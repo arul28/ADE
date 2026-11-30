@@ -5,7 +5,7 @@ import type { AgentChatEventEnvelope } from "../../../../shared/types";
 import { isGravityUrl, type CloudAccountState, type CloudSponsoredAd, type CloudSponsoredAdAnswer, type CloudSponsoredCardRules, type CloudSponsoredConsent, type CloudSponsoredFormat, type CloudSponsoredRouted } from "../../../../shared/adeCloud";
 import { CLOUD_ADS_WORDS, cloudAdsFineLine, cloudAdsSaysOn, cloudAdsSentence, cloudAdsViewOf, cloudRoutedCardLabel, type CloudAdsView } from "../../../../shared/cloudAdPriceWords";
 import { laneDisplayName } from "../../../../shared/laneDisplayName";
-import { TIMED_RETRY_MS, chatCardAnchor, noteChatCardAnchor, onNextInput, personActiveWithin, timedDueIn, timedNext } from "../../../state/sponsoredPresence";
+import { TIMED_NO_TURN_TRIES, TIMED_RETRY_MS, chatCardAnchor, noteChatCardAnchor, onNextInput, personActiveWithin, timedDueIn, timedNext } from "../../../state/sponsoredPresence";
 import { cloudAccountGeneration, cloudAccountNow, noteSponsoredNoticeShown, refreshCloudAccount, setCloudSponsoredConsent, useCloudAccount, useCloudRoutedParent } from "../../../state/cloudAccountStore";
 import { confirmDialog } from "../../ui/dialog";
 import { openExternalUrl } from "../../../lib/openExternal";
@@ -14,7 +14,7 @@ import { keepCloudAds, setCloudAdsOn, showCloudAdsAnswerFailure } from "./cloudA
 import { holdSponsoredPlace, releaseSponsoredPlace, sponsoredPlaceFreeNow, sponsoredPlaceReplaceableIn, useOnScreen, useSponsoredPlaceFree, useSponsoredPlaceHolder } from "./sponsoredOnScreen";
 import { SponsoredGravityCard, preloadGravityRenderer, type SponsoredGravityPlace } from "./SponsoredGravityCard";
 import { SponsoredOutletsContext, useSponsoredOutlet } from "./sponsoredOutlets";
-import { SPONSORED_TURN_FRESH_MS, lastFinishedTurn, lastUserMessage, runningTurnMessages, sentMessageText, sentTurn, sponsoredDevice } from "./sponsoredTurn";
+import { SPONSORED_TURN_FRESH_MS, lastFinishedTurn, lastUserMessage, runningTurnMessages, sentMessageText, sentTurn, sponsoredDevice, turnStartedAt } from "./sponsoredTurn";
 import { useDocumentVisible, useSponsoredViewer } from "./useSponsoredViewer";
 import "./sponsored.css";
 import { BRAND } from "../../../../shared/brand";
@@ -78,7 +78,9 @@ import { BRAND } from "../../../../shared/brand";
 const ANSWER_CACHE_LIMIT = 50;
 const NOT_CLOUD_RETRY_MS = 12_000;
 /** Answers that hold for the rest of the turn: no more timed asks in it (a routed ask waits `ROUTED_STOP_MS`). `limit` says when it passes (`retryInMs`). */
-const TIMED_STOPS = new Set<CloudSponsoredAdAnswer["reason"]>(["off", "plan", "country", "consent", "not_cloud", "notice", "unverified", "no_turn"]);
+const TIMED_STOPS = new Set<CloudSponsoredAdAnswer["reason"]>(["off", "plan", "country", "consent", "not_cloud", "notice", "unverified"]);
+/** Each running turn's `no_turn` answers to its timed asks, by `${sessionId}:${turnId}` (`TIMED_NO_TURN_TRIES`). */
+const timedNoTurn = new Map<string, number>();
 /** How long a finished reply's end may take to mount before an inline card goes under the reply instead. */
 const INLINE_HOST_WAIT_MS = 1_500;
 
@@ -204,9 +206,10 @@ export type SponsoredReplySlotProps = {
 export function SponsoredReplySlot(props: SponsoredReplySlotProps) {
   const { instanceId, sessionId, events, turnActive, paneVisible, freeModelChat = false, phoneId = null } = props;
   // A chat on the person's own machine reads the account only once the server names it as one that made a lane
-  // (a routed card's chat); else, as before routed cards, only a chat a card can show in reads it.
+  // (a routed card's chat); else, as before routed cards, only a chat a card can show in reads it. Until then it
+  // only reads the account at a moment (`useCloudRoutedParent`: its mount on a cold start, a turn's end).
   const local = !instanceId && !freeModelChat && !phoneId;
-  const routedParent = useCloudRoutedParent(sessionId, local);
+  const routedParent = useCloudRoutedParent(sessionId, local, turnActive);
   const account = useCloudAccount(Boolean(sessionId && (!local || routedParent)));
   if (!sessionId) return null;
   const rules = account?.sponsoredCards ?? null;
@@ -474,7 +477,8 @@ function SponsoredReplySlotOn({
     noteAsked(key, sendFormat);
     noteSentAsk(key, true);
     setSendDone(true);
-    noteChatCardAnchor(sessionId);
+    // No card anchor here: a window that opens on a turn already running asks now, but the turn's timed
+    // minutes count from its real start (`turnStartedAt`), as the server's own send mark does.
     void askAd({
       instanceId,
       ...(phoneId ? { phoneId } : {}),
@@ -585,20 +589,37 @@ function SponsoredReplySlotOn({
     let live = true;
     let timer: number | null = null;
     let cancelInput: (() => void) | null = null;
+    let cancelSent: (() => void) | null = null;
     const later = (inMs: number) => {
       timer = window.setTimeout(fire, Math.max(1_000, inMs));
     };
     function fire() {
       timer = null;
+      cancelSent?.();
+      cancelSent = null;
       if (!live || timedEveryMs == null || presenceMs == null) return;
       const { events: now, placeFree: free } = timedRef.current;
       const running = sentTurn(now);
       if (!running) return later(TIMED_RETRY_MS);
       // A turn that named no id has no ask at its send on the server: no timed card in it.
       if (!running.turnId) return;
+      const turnId = running.turnId;
+      const sendKey = `${sessionId}:${turnId}`;
+      // The turn's `no_turn` answers used up: none more in it, whatever restarts this effect.
+      if ((timedNoTurn.get(sendKey) ?? 0) > TIMED_NO_TURN_TRIES) return;
+      // Never before this window's ask at the turn's send was answered: that ask is what the server's timed
+      // claim looks for, and one that has not gone yet (the chat's end not on screen) still may.
+      if (sentAsks.get(sendKey) !== false) {
+        cancelSent = subscribeSentAsks(() => {
+          if (sentAsks.get(sendKey) !== false) return;
+          if (timer != null) window.clearTimeout(timer);
+          fire();
+        });
+        return later(TIMED_RETRY_MS);
+      }
       // The minutes count from the turn's own start (its first message, from the chat's events) or the chat's
       // last card request in this window, whichever is later; the server's own clock decides (`too_soon`).
-      const due = timedDueIn(chatCardAnchor(sessionId), running.startedAt, timedEveryMs, Date.now());
+      const due = timedDueIn(chatCardAnchor(sessionId), turnStartedAt(now, running), timedEveryMs, Date.now());
       if (due > 0) return later(due);
       if (!personActiveWithin(presenceMs)) {
         cancelInput = onNextInput(() => {
@@ -608,7 +629,6 @@ function SponsoredReplySlotOn({
         return;
       }
       if (!free) return later(TIMED_RETRY_MS);
-      const turnId = running.turnId;
       void askTimed({
         instanceId,
         ...(phoneId ? { phoneId } : {}),
@@ -626,7 +646,14 @@ function SponsoredReplySlotOn({
           // A free-model chat's card request starts the account's no-ads meter over on the server.
           if (answer && pausedRecovery && cloudAccountNow()?.freeModels?.throttle) refreshCloudAccount();
           if (!live || timedEveryMs == null) return;
-          const next = timedNext(answer, TIMED_STOPS, timedEveryMs, Date.now());
+          // `no_turn` is not the turn's last word: the server may not have its send yet (`TIMED_NO_TURN_TRIES`).
+          const noTurnTries = answer?.reason === "no_turn" ? (timedNoTurn.get(sendKey) ?? 0) + 1 : 0;
+          if (noTurnTries > 0) {
+            timedNoTurn.delete(sendKey);
+            timedNoTurn.set(sendKey, noTurnTries);
+            if (timedNoTurn.size > ANSWER_CACHE_LIMIT) timedNoTurn.delete(timedNoTurn.keys().next().value as string);
+          }
+          const next = timedNext(answer, TIMED_STOPS, timedEveryMs, Date.now(), noTurnTries);
           if (next.anchor != null) noteChatCardAnchor(sessionId, next.anchor);
           if (answer?.ad && answer.key && isGravityUrl(answer.ad.clickUrl)) setTimedAd({ key: answer.key, ad: answer.ad });
           if (next.stop) return;
@@ -639,6 +666,7 @@ function SponsoredReplySlotOn({
       live = false;
       if (timer != null) window.clearTimeout(timer);
       cancelInput?.();
+      cancelSent?.();
     };
   }, [mayTime, timedEveryMs, presenceMs, sessionId, instanceId, phoneId, pausedRecovery]);
   const timedHideKey = timedAd ? `${sessionId}:${timedAd.key}` : null;
@@ -754,13 +782,31 @@ const routedAskedAt = new Map<string, number>();
 const ROUTED_STOP_MS = 15 * 60_000;
 /** A routed card may take the place from a chat's own reply or timed card on screen at least this long (one card at a time stays). */
 const ROUTED_REPLACES_AFTER_MS = 2 * 60_000;
-const ROUTED_HOLD = { yields: true, replacesAfterMs: ROUTED_REPLACES_AFTER_MS } as const;
+/** How a routed card holds the place: yielding, and replacing a chat's own card after a while, at once when owed long (`ROUTED_OWED_TAKES_MS`). */
+const routedHold = (takes: boolean) => ({ yields: true, replacesAfterMs: takes ? 0 : ROUTED_REPLACES_AFTER_MS }) as const;
 /** When each chat's next routed ask may go, as the last answer said: kept across the slot's restarts (a turn's end, the pane coming back). */
 const routedNextAt = new Map<string, number>();
 /** A new chat's computer may not have saved its copy yet (`not_cloud`): asked again this soon, this many times, before `ROUTED_STOP_MS`. */
 const ROUTED_NOT_CLOUD_MS = 60_000;
 const ROUTED_NOT_CLOUD_TRIES = 3;
 const routedNotCloud = new Map<string, number>();
+/** Past `ROUTED_NOT_CLOUD_TRIES`, still a minute while the chat's first turn runs and this long after it ends (its copy is saved by then). */
+const ROUTED_FIRST_TURN_AFTER_MS = 2 * 60_000;
+/** A card owed this long (`needs_text` each time) takes the place even from a chat's own card younger than `ROUTED_REPLACES_AFTER_MS`. */
+const ROUTED_OWED_TAKES_MS = 5 * 60_000;
+/** Since when each chat's routed card is owed without showing, by `sessionId`: kept across the slot's restarts. */
+const routedOwedSince = new Map<string, number>();
+
+/** Whether the chat is in its first turn, or ended it under `ROUTED_FIRST_TURN_AFTER_MS` ago. */
+function inFirstTurn(events: readonly AgentChatEventEnvelope[], now: number): boolean {
+  let endedAt: number | null = null;
+  for (const { event, timestamp } of events) {
+    if (event.type !== "done") continue;
+    if (endedAt != null) return false;
+    endedAt = Date.parse(timestamp);
+  }
+  return endedAt == null || !(now - endedAt >= ROUTED_FIRST_TURN_AFTER_MS);
+}
 
 /**
  * A card for a lane this chat made on its own cloud computer (`phase:
@@ -777,7 +823,8 @@ const routedNotCloud = new Map<string, number>();
  * yielding: the chat's own card, or any other, takes it from a shown one,
  * which is then gone; a card that finds the place taken waits for it, or takes
  * it from a chat's own reply or timed card on screen for
- * `ROUTED_REPLACES_AFTER_MS`.
+ * `ROUTED_REPLACES_AFTER_MS`, or at once once it was owed
+ * `ROUTED_OWED_TAKES_MS` (a chat whose own cards come more often never starves it).
  */
 function SponsoredRoutedSlot({ instanceId, sessionId, events, turnActive, paneVisible, activeMs, gapMs, windowMs, test }: {
   instanceId: string | null;
@@ -799,7 +846,8 @@ function SponsoredRoutedSlot({ instanceId, sessionId, events, turnActive, paneVi
   const holder = useSponsoredPlaceHolder();
   const placeFree = useSponsoredPlaceFree(slotId, true);
   // `proved`: the card's request counted for its lane, so its label is true.
-  const [card, setCard] = useState<{ key: string; ad: CloudSponsoredAd; routed: CloudSponsoredRouted; proved: boolean; receivedAt: number } | null>(null);
+  // `takes`: it was owed long enough to take the place from a chat's own card at once (`ROUTED_OWED_TAKES_MS`).
+  const [card, setCard] = useState<{ key: string; ad: CloudSponsoredAd; routed: CloudSponsoredRouted; proved: boolean; receivedAt: number; takes: boolean } | null>(null);
   // Only between turns does the scan run; the reply's end is a moment to ask.
   const finished = useMemo(() => (turnActive ? null : lastFinishedTurn(events)), [events, turnActive]);
   const finishedId = finished?.turnId ?? null;
@@ -831,14 +879,15 @@ function SponsoredRoutedSlot({ instanceId, sessionId, events, turnActive, paneVi
         });
         return;
       }
-      // The place free, or held by this chat's own card long enough for a routed card to take it.
-      if (!askRef.current.placeFree && !sponsoredPlaceFreeNow(slotId, ROUTED_HOLD)) return later(ROUTED_FALLBACK_MS);
       routedAskedAt.set(sessionId, Date.now());
       if (routedAskedAt.size > ANSWER_CACHE_LIMIT) routedAskedAt.delete(routedAskedAt.keys().next().value as string);
       // First with no text: the server says whether a card is owed (`needs_text`) before any of the chat leaves.
+      // Asked even while another card holds the place: a card owed long enough takes it (`ROUTED_OWED_TAKES_MS`).
       send(false);
     }
-    function send(withText: boolean) {
+    /** The place free, or held by a chat's own card long enough for this routed card to take it. */
+    const mayTake = (takes: boolean) => askRef.current.placeFree || sponsoredPlaceFreeNow(slotId, routedHold(takes));
+    function send(withText: boolean, takes = false) {
       const { events: now, finished: done } = askRef.current;
       const running = done ? null : sentTurn(now);
       // The text on this screen, this chat's own (the lane's chat is not here): its last finished turn, the
@@ -861,18 +910,30 @@ function SponsoredRoutedSlot({ instanceId, sessionId, events, turnActive, paneVi
           if (!live) return;
           // Failed before the server answered: a minute, nothing kept.
           if (!answer) return later(ROUTED_FALLBACK_MS);
-          // Owed: ask again at once, now with the chat's text.
-          if (answer.reason === "needs_text") return withText ? later(ROUTED_FALLBACK_MS) : send(true);
+          // Owed: ask again at once, now with the chat's text, once the card could take the place.
+          if (answer.reason === "needs_text") {
+            if (withText) return later(ROUTED_FALLBACK_MS);
+            const owedSince = routedOwedSince.get(sessionId) ?? Date.now();
+            if (!routedOwedSince.has(sessionId)) {
+              routedOwedSince.set(sessionId, owedSince);
+              if (routedOwedSince.size > ANSWER_CACHE_LIMIT) routedOwedSince.delete(routedOwedSince.keys().next().value as string);
+            }
+            const owedLong = Date.now() - owedSince >= ROUTED_OWED_TAKES_MS;
+            return mayTake(owedLong) ? send(true, owedLong) : later(ROUTED_FALLBACK_MS);
+          }
           // A newer card replaces the one showing; no answer leaves it as it is.
           const { ad, key, routed } = answer;
-          const got = ad && key && routed && isGravityUrl(ad.clickUrl) ? { key, ad, routed, proved: answer.proved === true, receivedAt: Date.now() } : null;
+          const got = ad && key && routed && isGravityUrl(ad.clickUrl) ? { key, ad, routed, proved: answer.proved === true, receivedAt: Date.now(), takes } : null;
           if (got) setCard(got);
-          // A new chat's computer may still be saving its copy: a minute, a few times, before the long wait.
+          // The owed card came, or none is owed now.
+          routedOwedSince.delete(sessionId);
+          // A new chat's computer may still be saving its copy: a minute, a few times, and on while the chat's
+          // first turn runs and a little after it (`inFirstTurn`), before the long wait. The server still decides.
           const tries = answer.reason === "not_cloud" ? (routedNotCloud.get(sessionId) ?? 0) + 1 : 0;
           if (tries > 0) routedNotCloud.set(sessionId, tries);
           else routedNotCloud.delete(sessionId);
           if (routedNotCloud.size > ANSWER_CACHE_LIMIT) routedNotCloud.delete(routedNotCloud.keys().next().value as string);
-          const soonAgain = tries > 0 && tries <= ROUTED_NOT_CLOUD_TRIES;
+          const soonAgain = tries > 0 && (tries <= ROUTED_NOT_CLOUD_TRIES || inFirstTurn(askRef.current.events, Date.now()));
           // The server's own wait (the gap after a card, a slot too soon, the day's limit until midnight) holds
           // even if this slot starts again meanwhile.
           const stop = !soonAgain && answer.reason != null && TIMED_STOPS.has(answer.reason);
@@ -901,6 +962,7 @@ function SponsoredRoutedSlot({ instanceId, sessionId, events, turnActive, paneVi
 
   const hiddenKey = card ? `${card.routed.chatId}:${card.key}` : null;
   const showing = card !== null && visible && dock !== null && hiddenKey !== null && !hiddenTurns.has(hiddenKey);
+  const takes = card?.takes === true;
   // Tried again whenever the place changes hands: a card that found it taken shows once the other lets go.
   const [replaceTick, setReplaceTick] = useState(0);
   useEffect(() => {
@@ -908,13 +970,14 @@ function SponsoredRoutedSlot({ instanceId, sessionId, events, turnActive, paneVi
       releaseSponsoredPlace(slotId);
       return;
     }
-    if (holdSponsoredPlace(slotId, ROUTED_HOLD)) return;
+    const hold = routedHold(takes);
+    if (holdSponsoredPlace(slotId, hold)) return;
     // Held by a chat's own card: tried again once that card was on screen long enough to give way.
-    const inMs = sponsoredPlaceReplaceableIn(ROUTED_REPLACES_AFTER_MS);
+    const inMs = sponsoredPlaceReplaceableIn(hold.replacesAfterMs);
     if (inMs == null) return;
     const timer = window.setTimeout(() => setReplaceTick((tick) => tick + 1), inMs + 50);
     return () => window.clearTimeout(timer);
-  }, [showing, slotId, holder, replaceTick]);
+  }, [showing, takes, slotId, holder, replaceTick]);
   useEffect(() => () => releaseSponsoredPlace(slotId), [slotId]);
   // Another card took the place from a shown one: that one is done (its proof counted with its answer). One this
   // slot let go itself (the pane hidden, the window behind) is kept, to show again when it comes back.

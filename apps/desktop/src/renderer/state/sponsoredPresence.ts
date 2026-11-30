@@ -70,6 +70,12 @@ export function chatCardAnchor(chatId: string): number | null {
 
 /** A timed ask's next look after a failure before the server answered, or with no running turn to name yet. */
 export const TIMED_RETRY_MS = 60_000;
+/**
+ * `no_turn` (the server has no send of the running turn yet: its ask at the
+ * send still on its way, or the chat's copy not saved): asked again a minute
+ * later, this many times in one turn, then none more in it.
+ */
+export const TIMED_NO_TURN_TRIES = 3;
 
 /**
  * How long until a running turn's timed card is due here: `everyMs` after
@@ -86,15 +92,18 @@ export function timedDueIn(anchor: number | null, startedAt: number, everyMs: nu
  * card anchor (the request went, or the server said when the next may);
  * `retryInMs`, look again then, the anchor kept (a failure here consumes
  * nothing). A refusal that names a wait (`too_soon`, `limit` until the next
- * UTC day, `unavailable`) is asked again at that time.
+ * UTC day, `unavailable`) is asked again at that time. `noTurnTries`: the
+ * turn's `no_turn` answers so far, this one included (`TIMED_NO_TURN_TRIES`).
  */
 export function timedNext(
   answer: { reason?: string; retryInMs?: number } | null,
   stops: ReadonlySet<string | undefined>,
   everyMs: number,
   now: number,
+  noTurnTries = 0,
 ): { stop: boolean; anchor: number | null; retryInMs: number | null } {
   if (!answer) return { stop: false, anchor: null, retryInMs: TIMED_RETRY_MS };
+  if (answer.reason === "no_turn") return noTurnTries > TIMED_NO_TURN_TRIES ? { stop: true, anchor: null, retryInMs: null } : { stop: false, anchor: null, retryInMs: TIMED_RETRY_MS };
   if (answer.retryInMs != null && answer.retryInMs > 0) return { stop: false, anchor: now + answer.retryInMs - everyMs, retryInMs: null };
   if (stops.has(answer.reason)) return { stop: true, anchor: null, retryInMs: null };
   return { stop: false, anchor: now, retryInMs: null };

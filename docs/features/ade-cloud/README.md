@@ -507,34 +507,49 @@ is owed, sends Gravity that chat's last message and reply.
   `off`, both held under the deploy switch `GRAVITY_CARDS`, where unset is
   `off`). With both off every answer and every row is as before them: the
   account read leaves `sponsoredCards` out (and reads no tester row for it),
-  both phases answer `off`, `/seen` writes what it wrote before, the reply's
+  both phases answer `off`, a turn id starting `timed:` or `routed:` is
+  answered as any other, `/seen` writes what it wrote before, the reply's
   ask, its proof and the ask at the send are unchanged, and the owner's report
-  counts the old kinds as before. Only an app that sends the Pricing v3 header
-  gets either.
+  counts the old kinds as before. The few answers that changed for every
+  setting are fixes: a turn id under a row prefix (below), and the refusal
+  sentence for a lane a chat's agent starts. Only an app that sends the
+  Pricing v3 header, on an account Pricing v3 reaches, gets either: elsewhere
+  a timed ask answers `off`, writes nothing, and the account read names no
+  timed rule.
   - Timed (`phase: "timed"`): while a turn runs, one card docked above the
     prompt box, for that turn only. The ask names the running turn's id, and
     the server takes it only when that turn's own request is on record for
     this account and chat: the ask sent with the turn's message (`phase:
     "send"`, its turn row or its `ask:<turn>` mark), made in the last 12 hours
-    (`TIMED_TURN_MS`), with no reply's-end proof of the turn yet. Otherwise
-    `no_turn`. The card backs only the targets that turn's request named (its
+    (`TIMED_TURN_MS`), with no reply's-end proof of the turn yet, all read in
+    the slot's claim itself. Otherwise `no_turn`, which the app asks again a
+    minute later, 3 times at most in a turn. So one ask at the send opens its
+    turn for timed cards for 12 hours, at most one per spacing; a send ask the
+    day's limit refused opens it too. The turn id at the send is the app's
+    word. The card backs only the targets that turn's request named (its
     computer, or the cloud iPhone it held), never one the timed ask adds; a
     chat that request named none for gets `not_cloud`, except a DAEX Free
     Models chat on the person's own machine, whose card only starts its meter
     over. Spacing, all by the server's clock and claimed in one statement:
-    `gravity_timed_minutes` (15) since the chat's last card request or counted
-    proof (a message sent in the turn starts them again; marker rows never
-    do), at most one timed card per computer (or per the account's phone)
-    every `gravity_timed_minutes` whatever chat asks, and the account's gap.
-    Then the day's timed requests (`gravity_card_daily`, 60, kind
-    `card_request`); a refusal says when it works again (`retryInMs`: the
-    spacing's end, or the next UTC midnight for `limit`). Only a request that
-    goes writes what it buys, each write tried twice: a DAEX Free Models
-    chat's meter start over (`fmr:timed:<ms>`, once per slot) and the proof
-    for the named targets, kind `reply`, under the slot's key, with the same
-    window and 4-hour backing as a reply's proof. A write that fails gives the
-    slot back and answers `unavailable` with `proved: false`: the app asks
-    again in a minute. A turn no ask at its send was made for (the window
+    the owner setting `gravity_timed_minutes` (default 15) since the chat's
+    last card request or counted proof (a message sent in the turn starts
+    them again; marker rows never do) and since the turn's own `ask:<turn>`
+    mark (so the first timed card waits its spacing from the send), at most
+    one timed card per computer (or per the account's phone) every
+    `gravity_timed_minutes` whatever chat asks, and the account's gap. Then
+    the day's timed requests (the owner setting `gravity_card_daily`, default
+    60, kind `card_request`); a refusal says when it works again
+    (`retryInMs`: the spacing's end, or the next UTC midnight for `limit`,
+    which keeps no slot, so the ask at midnight is never refused for it).
+    Only a request that goes writes what it buys, each write tried twice: the
+    proof for the named targets first, kind `reply`, under the slot's key,
+    with the same window and 4-hour backing as a reply's proof, and only then
+    a DAEX Free Models chat's meter start over (`fmr:timed:<ms>`, once per
+    slot). A proof that fails gives the slot back, starts no meter over and
+    answers `unavailable` with `proved: false`: the app asks again in a
+    minute. The app waits for its own ask at the turn's send to be answered
+    before its first timed ask, and counts the minutes from the turn's own
+    start, not from when the window opened. A turn no ask at its send was made for (the window
     hidden then, the iPhone app, an older app, an agent's own continuation)
     gets no timed card: an honest limit.
   - Routed (`phase: "routed"`): a chat whose agent started a lane on DAEX Cloud
@@ -542,39 +557,56 @@ is owed, sends Gravity that chat's last message and reply.
     kept (`cloud_launches`, kept 7 days): `madeBy` with `agent: "chat"` naming
     the parent chat (the app's word: the server can't check which chat asked),
     a `session_id` (the lane's own chat, reported by the lane's launch), and a
-    copy of that chat saved by the lane's own computer as a person's chat. The
+    copy of that chat saved by the lane's own computer as a person's chat
+    (also the app's word: the lane's computer reports it). The
     parent's own computer, a lane whose chat is the parent, and a computer
     holding a copy of the parent are never its lane. A launch an automation or
     DAEX MCP asked for is never a chat's. The lane must be awake, at two
     prices, with no full-price work, its own chat not on a screen (`/seen`),
     and its ad time ended or ending within the gap; the server picks at most
     one, the soonest to end. The app asks first with no text: the server
-    answers `none_owed` (with when to ask again) or `needs_text` naming the
-    lane, and only then does the app send the parent chat's text (never the
-    lane's). Then the account's gap (5 minutes after a card, 1 minute after
-    a request that showed none) and its own day's count (`gravity_routed_daily`,
-    96, kind `routed_request`). A request that goes writes the lane's proof
-    first, tried twice, only while the lane's computer is still the account's
-    and not deleted (read in the insert), whatever the partner then answers
-    (a card, no card, a failure): `proved` says it counted. That proof buys
+    answers `none_owed` (with when to ask again), `too_soon` or `limit` when
+    the account's gap or the day's routed requests would refuse a card now,
+    or else `needs_text` naming the lane, and only then does the app send the
+    parent chat's text (never the lane's). Then the account's gap (the owner
+    setting `gravity_card_gap_minutes`, default 5 minutes after a card, 1
+    minute after a request that showed none) and its own day's count (the
+    owner setting `gravity_routed_daily`, default 96, kind `routed_request`;
+    a `limit` keeps no slot). A request that goes writes the lane's proof
+    first, before the partner is asked, tried twice, only while the lane's
+    computer is still the account's, not deleted and awake (read in the
+    insert), whatever the partner then answers (a card, no card, a failure):
+    `proved` says it counted. That proof buys
     one window for that one lane and nothing more: it backs no message, clears
     no opening (`lastCardSql`, `backedSql`, `openingTimesSql` and
     `accountOpeningTimesSql` leave routed rows out, matched case-exact), and
     starts no meter over. It fails closed on where the parent runs: a
-    computer the client names must be the account's own, live, and have saved
-    the parent's copy; a parent named on no computer must have no copy on any.
-    Only the chats in the account read's `routed.parentChats` (those that made
-    a lane on a computer the account still has, at most 20) ask, only while
-    the window is visible, with ads on and the notice shown. A chat on the
-    person's own machine watches only that list, not the account, until it is
-    named there.
+    computer the client names must be the account's own, not deleted, and have
+    saved the parent's copy; a parent named on no computer must have no copy
+    on any. Only the chats in the account read's `routed.parentChats` (those
+    that made a lane on a computer the account still has, at most 20) ask,
+    only while the window is visible, with ads on and the notice shown. A chat
+    on the person's own machine watches only that list, not the account, until
+    it is named there: it reads the account once when it mounts before any
+    read in the window, and, only while the account names routed cards, once
+    as each of its turns ends (at most one such read a minute). A parent on a
+    new cloud computer that answers `not_cloud` is asked again each minute
+    while its first turn runs and 2 minutes after it. A card owed 5 minutes
+    takes the place even from the chat's own card on screen less than 2
+    minutes.
   - Both: at most one timed or routed card per account every
-    `gravity_card_gap_minutes` (5), across chats and devices; a person's
-    recent input in the window (`gravity_active_minutes`, 5) gates only the
-    timed and routed asks, never the reply's ask, its proof or the ask at the
-    send (the app's word, like the card's place on screen). Keys `timed:<ms>`
-    and `routed:<ms>` are the server's; a turn id with those prefixes in any
-    letter case gets no card, and the server's queries match them case-exact.
+    `gravity_card_gap_minutes` (an owner setting, default 5), across chats and
+    devices; a person's recent input in the window (`gravity_active_minutes`,
+    an owner setting, default 5) gates only the timed and routed asks, never
+    the reply's ask, its proof or the ask at the send (the app's word, like
+    the card's place on screen). The desktop listens for that input only
+    while the account read names a timed or routed rule. Row prefixes are the
+    server's: a turn id starting with one it writes (`ref:`, `ask:`, `rel:`,
+    `fmr:`, `msg:`, `new:`, `cov:`) in any letter case gets `no_fill` on every
+    ask path whatever the settings (before, `ask:…` at a reply's end was
+    taken, a defect), and `/sent` stores every message under its own prefix.
+    Keys `timed:<ms>` and `routed:<ms>` are refused the same way while either
+    switch is on, and the server's queries match them case-exact.
     One card at a time per window: a routed card may take the place of the
     chat's own reply or timed card once that was on screen 2 minutes. Their
     fills and hides count as `card_fill` and `card_hide` in the owner's report,
@@ -1126,21 +1158,27 @@ sends.
     day; a free plan hold or no free plan keeps its own words.
 11. **Timed and routed cards are card requests of their own, and buy no
     more than one.** Each is one request under the server's key, behind
-    `GRAVITY_CARDS` and its setting, the account's gap and its own day's
-    count, reserved before any proof, mark or meter start over. A timed card
-    goes only in a turn whose own request at its send the server kept (12
-    hours, before its reply's-end proof), backs only the targets that request
-    named, at most one per chat and one per computer or phone every
-    `gravity_timed_minutes`; it buys what a reply's-end request buys. A routed
-    card backs only a lane the server found from its own launch record, with
-    the lane's own chat saved by the lane's own computer, never the parent's
-    computer, while that computer is live (read in the insert); it buys one
-    window for that lane, no backing and no cleared opening. Their proofs are
-    kind `reply`, so idle sleep and a free's wake rule (`kind = 'sent'`)
-    never read them as a person's act. Anything the account's token can send
-    (a turn id at the send, a chat's `madeBy`, an activity report, a chat id)
-    is the app's word: the bound is what one request buys and the day's
-    requests.
+    `GRAVITY_CARDS` and its setting (and Pricing v3 on the account), the
+    account's gap and its own day's count, reserved before any proof, mark or
+    meter start over; a `limit` keeps no slot. A timed card goes only in a
+    turn whose own request at its send the server kept (12 hours, before its
+    reply's-end proof, read in the claim), backs only the targets that
+    request named, at most one per chat and one per computer or phone every
+    `gravity_timed_minutes` and never sooner than that after the turn's send;
+    it buys what a reply's-end request buys, its proof written before any
+    meter start over. One send ask opens its turn for 12 hours, up to one
+    timed card per spacing, and a send ask the limit refused opens it too. A
+    routed card backs only a lane the server found from its own launch
+    record, never the parent's computer, while that computer is still the
+    account's, not deleted and awake (read in the insert); its proof is
+    written before the partner is asked, and it buys one window for that
+    lane, no backing and no cleared opening. Their proofs are kind `reply`, so
+    idle sleep and a free's wake rule (`kind = 'sent'`) never read them as a
+    person's act. A turn id under a prefix the server writes never names a
+    turn, in any letter case. Anything the account's token can send (the turn
+    id at the send, a chat's `madeBy`, a lane's chat saved by its own
+    computer, a presence report, a chat id) is the app's word: the bound is
+    what one request buys and the day's requests.
 
 What the server bounds, and what only the app bounds:
 
@@ -1154,13 +1192,13 @@ What the server bounds, and what only the app bounds:
 | With no card request: 3 window-opening messages per target and 6 per account a day | |
 | A covered message extends a window only from a proof that covers | |
 | A first message's room comes back only when its computer never ran at the ad price | |
-| The Free Models meter: reset only on a card request really made, once per turn | |
+| The Free Models meter: reset only on a card request really made, once per turn and once per timed slot | |
 | A kept answer backs only from its turn's own request, and only the targets that request named | |
 | Proofs from the account's own cloud computers' networks never count | |
 | Rate buckets on every sponsored path | |
-| Timed cards: only in a turn whose own send request is kept (12 hours, before its reply's end), only for the targets it named; one per chat and one per computer or phone every 15 minutes; the account's gap; 60 a UTC day | That the person used the window lately (`gravity_active_minutes`) |
-| Routed cards: only for a lane in the server's launch record whose own chat its own computer saved, never the parent's computer, the computer live at the proof's write; one window, no backing, no cleared opening; the gap (1 minute after no card); 96 a UTC day | Which chat made the lane (`madeBy.chatSessionId`), and that the parent chat sent is the one on screen |
-| Server keys refused in any letter case, matched case-exact in SQL | That the turn id the send ask names is the turn's real id |
+| Timed cards: only in a turn with a send request on record (12 hours, before its reply's end; one send ask, or one the limit refused, opens it for up to one card per spacing), only for the targets it named; one per chat and one per computer or phone every `gravity_timed_minutes` (setting, default 15), the first counted from the turn's send; the account's gap; `gravity_card_daily` a UTC day (setting, default 60) | That the person used the window lately (`gravity_active_minutes`, a presence report) |
+| Routed cards: only for a lane in the server's launch record, never the parent's computer, the lane's computer still the account's, not deleted and awake at the proof's write, which comes before the partner is asked; one window, no backing, no cleared opening; the gap (`gravity_card_gap_minutes`, setting, default 5; 1 minute after no card); `gravity_routed_daily` a UTC day (setting, default 96) | Which chat made the lane (`madeBy.chatSessionId`), that the lane's own chat was saved by the lane's own computer, and that the parent chat sent is the one on screen |
+| Server keys and row prefixes refused in any letter case, matched case-exact in SQL | That the turn id the send ask names is the turn's real id |
 
 What a script that never makes a card request gets at most a day: 6 windows
 for the account, each the window plus the cover, and 3 of them on one
@@ -1169,14 +1207,19 @@ limit refusals that count: each backs one computer for 4 hours from when it
 was made, and reading its kept answer again later backs nothing more (one
 reply proof per turn, its window from that read). With `/sent` after it, one
 request can hold its target about 5 hours (the 4 hours it backs, then a
-window and a covered message), then the target's own 3 openings. Both card
-switches on add, a UTC day: up to 60 timed requests, each buying exactly that
-(and each needs a send request of its own turn behind it, itself one of the
-day's 120), at most one per computer every 15 minutes; and up to 96 routed
-requests, each one lane's window and at most one covered message (75 minutes),
-no more. So the bound stays "the day's requests", now 120 replies, 60 timed
-and 96 routed, each buying the stated amount; no setting or client choice
-raises what one request buys.
+window and a covered message), then the target's own 3 openings. One counted
+request holds one target about 5 hours at most, never more by any client
+choice. The day's request counts, per account and UTC day: 120 first requests
+(400 in DAEX Free Models chats, their own count), second requests up to half
+of that (60, or 200), limit refusals that count as requests up to a day's
+first requests' worth (120, or 400), and with the card switches on, timed
+requests (`gravity_card_daily`, a setting, default 60; each needs a send
+request of its own turn behind it, itself one of the day's first requests),
+at most one per computer every `gravity_timed_minutes` (default 15), and
+routed requests (`gravity_routed_daily`, a setting, default 96), each one
+lane's window and at most one covered message, no more. So the bound stays
+"the day's requests", each buying the stated amount; no setting or client
+choice raises what one request buys.
 
 The honest cases that can be refused, each with its designed answer in a
 later change: an app with no send ask (the iPhone today) on a computer with no

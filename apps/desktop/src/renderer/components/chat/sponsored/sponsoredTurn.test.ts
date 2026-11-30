@@ -36,21 +36,26 @@ describe("lastFinishedTurn", () => {
 
 describe("sentTurn", () => {
   // The send's ask goes under the id its reply's end asks under (the turn's `done`), on every provider: most name
-  // the turn on its first message; Codex's app server names it when the turn starts.
+  // the turn on its first message; Codex's chat starts the turn with no id, and its app server names it in a second
+  // start before any item.
   const message = (turnId?: string) => env({ type: "user_message", text: "Fix the login bug", ...(turnId ? { turnId } : {}) });
   const started = (turnId?: string) => env({ type: "status", turnStatus: "started", ...(turnId ? { turnId } : {}) });
   const activity = env({ type: "activity", activity: "thinking" });
+  const text = (turnId?: string) => env({ type: "text", text: "Looking.", ...(turnId ? { turnId } : {}) });
   const now = Date.parse(at);
   it.each([
     ["a message that names its turn", [message("t1")], { turnId: "t1", index: 0 }],
     ["a message with no id, before its turn starts", [message()], null],
     ["a message with no id, then the turn's start that names it", [message(), started("codex-turn"), activity], { turnId: "codex-turn", index: 0 }],
-    ["Codex: ADE's start with no id, then the app server's start that names the turn", [message(), started(), activity, started("codex-turn")], { turnId: "codex-turn", index: 0 }],
-    ["Codex: ADE's start with no id, before the app server names the turn", [message(), started(), activity], null],
+    ["Codex: the chat's start with no id, then the app server's start that names the turn", [message(), started(), activity, started("codex-turn")], { turnId: "codex-turn", index: 0 }],
+    ["Codex: the chat's start with no id, before the app server names the turn", [message(), started(), activity], null],
+    ["Codex: the named start, then the reply", [message(), started(), activity, started("codex-turn"), text("codex-turn")], { turnId: "codex-turn", index: 0 }],
+    ["an unnamed start, then an item that names the turn: its start is still to come", [message(), started(), activity, text("codex-turn")], null],
+    ["an unnamed start, then an item with no id: the turn was never named", [message(), started(), activity, text()], { turnId: null, index: 0 }],
     ["a start before the message names nothing for it", [done("completed"), started("old"), message(), activity], { turnId: null, index: 2 }],
     ["a start after an earlier one in the same turn", [started("old"), message(), started("codex-turn"), started("later")], { turnId: "codex-turn", index: 1 }],
     ["a turn that went on with no start named", [message(), activity], { turnId: null, index: 0 }],
   ])("%s", (_name, events, expected) => {
-    expect(sentTurn(events as AgentChatEventEnvelope[], now)).toEqual(expected && { ...expected, startedAt: now });
+    expect(sentTurn(events as AgentChatEventEnvelope[], now)).toEqual(expected);
   });
 });

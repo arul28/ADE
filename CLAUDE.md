@@ -124,20 +124,25 @@ the last 4 hours or a proof just covered it; otherwise it opens one of a
 fixed few windows: 3 per target, 6 per account a day); a kept answer read
 again backs only from its turn's own request and only the targets that
 request named; a Free Models meter starts over once per turn, and once per
-timed slot; a
-window that was used is never refunded; rows that are no proof never count
-as a person's act; every count an app can raise has a per-account daily
+timed slot; a window that was used is never refunded; rows that are no proof
+never count as a person's act; a turn id under a prefix the server writes
+never names a turn; every count an app can raise has a per-account daily
 bound on the server, and every compare-then-write is one statement. Timed
-and routed cards are card requests of their own, behind `GRAVITY_CARDS`, the
-account's gap and their own daily counts, reserved before any proof: a timed
-card goes only in a turn whose own send request the server kept, backs only
-the targets that request named and buys what a reply's-end request buys; a
-routed card buys one window for one lane from the server's own launch record
-(the lane's chat saved by its own computer, never the parent's computer), no
-backing. What the account's token can send (a turn id, a chat's `madeBy`, an
-activity report) is the app's word, not a check. In
-`/quality`, name the partner request and the server-side daily bound behind
-each new proof or meter reset.
+and routed cards are card requests of their own, behind `GRAVITY_CARDS`,
+Pricing v3, the account's gap and their own daily counts (owner settings with
+defaults), reserved before any proof, and a `limit` keeps no slot: a timed
+card goes only in a turn whose own send request the server kept (one send
+ask, or one the limit refused, opens the turn for 12 hours, up to one card
+per spacing), backs only the targets that request named and buys what a
+reply's-end request buys, its proof before any meter start over; a routed
+card buys one window for one lane from the server's own launch record (never
+the parent's computer; the lane's computer not deleted and awake at the
+proof's write, which comes before the partner is asked), no backing. One
+counted request holds one target about 5 hours at most, by any client choice.
+What the account's token can send (the turn id at the send, a chat's
+`madeBy`, a lane's chat saved by its own computer, a presence report) is the
+app's word, not a check. In `/quality`, name the partner request and the
+server-side daily bound behind each new proof or meter reset.
 
 ## Main checkout
 

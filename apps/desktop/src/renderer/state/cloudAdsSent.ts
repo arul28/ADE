@@ -18,7 +18,9 @@ export type CloudAdsProofTarget = { sessionId: string | null; instanceId: string
  */
 export function noteCloudAdsSent(target: CloudAdsProofTarget, sessionId: string, messageId: string | null): void {
   // A send is a person at this window, and it starts the chat's timed card's minutes again (`sponsoredPresence.ts`).
-  if (target.sessionId === sessionId) {
+  // Only while the account read names a timed or routed rule: otherwise no input listener is ever installed.
+  const cardRules = cloudAccountNow()?.sponsoredCards;
+  if (target.sessionId === sessionId && (cardRules?.timed || cardRules?.routed)) {
     notePersonActive();
     noteChatCardAnchor(sessionId);
   }
