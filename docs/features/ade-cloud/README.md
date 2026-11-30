@@ -435,7 +435,10 @@ A disk only grows (`resize` with `disk`): by itself near full while idle
 (`cloudDiskGrow.ts`), from the Android pane (a first emulator needs ~7.2 GB;
 `androidDiskGuard.ts`), or by an agent (`daex cloud resize --free <GB>`,
 `cloud.grow_disk`, fit by `cloudDiskGrowFit`). Inside the size's maximum it needs
-no card; past it the server refuses (`tier_limit`). The grow restarts the
+no card; past it the server refuses (`tier_limit`). Disks grow in 4 GB steps
+from a 4 GB start, so a maximum off that ladder (Large's 50 GB) tops out at the
+last whole step (48): a `--disk` at or under the maximum stops there and says
+why, while a `--free` that needs more than it is refused. The grow restarts the
 computer at idle; chats continue after it (cause `disk_grow`). Chat cards come
 from `shared/cloudDiskGrowCard.ts`.
 
@@ -459,19 +462,38 @@ Chats on the person's own machines never get a card.
   client draws nothing of it. At the reply's end the client asks once more
   under the same id, as older apps do: every rule is checked again, that ask
   counts the ad price proof and delivers the notice, and it reads the kept
-  answer (no second Gravity request). Only that answer draws. A turn whose
-  first message carries no id (Codex's first message of a turn, before the
-  app server names it) is asked for only at its end. A failed or stopped turn
-  asks nothing at its end: its send's request, if one went, is never shown
-  and proves nothing (a Free Models `no_cards` refusal still asks, and reads
-  the kept answer). The iPhone app and older desktop builds ask only at the
-  reply's end, as before.
+  answer. When the send's request got no card (it had only the message),
+  the reply's end asks Gravity once more, for its own placement, with the
+  request and the reply, under one claim so several screens make one
+  request, and never a third. That second request is no new card event (no
+  Free Models meter reset) and no new proof, and it has its own daily count
+  (`ad_retry` 120, `fm_ad_retry` 400 in Free Models chats), so the first
+  requests' limits are as before; with that count used up, or Gravity down,
+  the send's no card is the turn's. A card once kept is never replaced: a
+  screen of another placement (the desktop sent, the iPhone or the web asks
+  at the reply's end) gets no card, as before. A request still out when the
+  reply's end asks is waited for, once per ask and from its start: every ask
+  is answered within 8 s (the apps wait 10 s), and makes a request of its own
+  only with 6.5 s still left (4 s for Gravity's answer, 1.5 s for the icon, a
+  second for the writes). Still out, it answers `unavailable`, which the apps
+  ask again on at the next look. A request whose claim was taken over (it
+  outlived the 15 s after which a claim counts as dead) never saves its late
+  answer and returns the turn's. Only the reply's end's answer draws. A turn
+  whose first message carries no id (Codex's first message of a turn, before
+  the app server names it) is asked for only at its end. A failed or stopped
+  turn asks nothing at its end: its send's request, if one went, is never
+  shown and proves nothing (a Free Models `no_cards` refusal still asks, and
+  reads the kept answer). The iPhone app and older desktop builds ask only at
+  the reply's end, as before, with three differences: two screens asking at
+  once now wait for the one request's answer, a request still out answers
+  `unavailable` instead of no card, and a claim left by a request that died
+  may be taken once more.
 - Gravity's own renderer is used when the client names one (`web1`, `psp1`); DAEX
   keeps placement, hide and link rules.
 - **Index pick** (`daex cloud recommend --need "…"`): an agent on a DAEX Cloud
   computer asks for a service; refused for people, DAEX MCP, automations and
   subagents, and while nobody has the computer's chat open.
-- Daily limits per account (120 ads, 20 searches); viewer rows pruned after a
+- Daily limits per account (120 ads, 20 searches, and the second requests' own 120 / 400); viewer rows pruned after a
   day. iOS asks App Tracking Transparency once before the first card.
 - **Small on Free** (before Pricing v3) needs cards: without a recent US look and a yes, Small costs
   half a credit an hour (`sponsoredSmall.ts`, `SMALL_NO_CARDS_RATE_MILLI`). A
@@ -792,7 +814,10 @@ the only caller of `inference.trygravity.ai`.
   200 calls or 16M input tokens the account is `slowed`: 2 calls a minute
   across every one of these chats (`free_models_slowed` bucket), the rest
   answered 429 `free_models_no_cards` with `retry-after` (the next minute),
-  which OpenCode waits out, so the turn goes on slowly. At 400 calls or 32M it
+  which OpenCode waits out, so the turn goes on slowly. A message sent during
+  the turn shares its id and asks for no new ad, so a slowed turn stays slow
+  until it ends; the next turn's message brings back full speed (the notice
+  says so). At 400 calls or 32M it
   is `paused`: 403 `free_models_no_cards` until the next ad request, or a
   day with no call going through (`METER_QUIET_RESET_MS`: a paused chat can
   age out of the day its ads count in, so a pause never holds for good).
@@ -1192,8 +1217,18 @@ provider's health and the newest disk measure.
 - **Codex runs with full access** (approval `never`, `danger-full-access`),
   except plan mode, side chats, agent-started and recovery chats and host
   policies. An agent never lifts a chat past its own level.
-- Every agent's prompt carries one line about the computer's memory and
-  `daex cloud resize --request` (`describeAdeCloudComputer`).
+- Every agent's prompt carries one line about the computer's memory, growing
+  its disk (`--free`, no card) and asking for more memory (`--request`)
+  (`describeAdeCloudComputer`). On a full computer (`/dev/kvm` present) it adds
+  that a Windows VM can test a Windows build, to offer and start only after the
+  person says yes (`daex-cloud` skill, `references/windows-vm.md`).
+- **Where an agent may write.** On a Linux cloud computer the worktree rule
+  every prompt carries (`laneWriteScopeSentence`: the system prompt, the lane
+  directive and the Claude background prompt) widens: repository changes stay
+  in the worktree, and the home folder and Docker are the lane's too, asking
+  the person before anything heavy. Without it agents refused a Windows VM, or
+  put its disk inside the repository, where lane backups carry it. A cloud Mac
+  keeps the normal rule (only `~/drive` survives a stop).
 
 ## Sleep and busy rules
 

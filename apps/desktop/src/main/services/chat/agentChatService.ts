@@ -1229,7 +1229,7 @@ import {
 } from "../../../shared/modelRegistry";
 import { isLaunchProfile, isTrackedCliPermissionMode, piSdkToolPolicyForPermissionMode, piThinkingLevel, type PiSdkMcpPolicy } from "../../../shared/cliLaunch";
 import { codexAppServerApprovalPolicy } from "../../../shared/codexApprovalPolicy";
-import { describeAdeCloudComputer, isAdeCloudComputer } from "../adeCloud/cloudComputerRules";
+import { describeAdeCloudComputer, isAdeCloudComputer, laneWriteScopeSentence } from "../adeCloud/cloudComputerRules";
 import { buildCloudMemoryKillNote, formatCloudMemoryKillNotice, type CloudMemoryKillAnswer, type CloudMemoryKillReport } from "../adeCloud/cloudMemoryKillNotice";
 import {
   claudeCodeRefusesBypassHere,
@@ -10429,7 +10429,7 @@ function buildLaneWorktreeDirective(args: { laneId: string; laneWorktreePath: st
   return [
     "[DAEX launch directive]",
     `DAEX launched this session in lane '${laneId}' at worktree '${laneWorktreePath}'.`,
-    "Read-only inspection outside that worktree is allowed when needed. Edit files and run mutating commands only inside that worktree unless DAEX explicitly relaunches you elsewhere.",
+    laneWriteScopeSentence("Read-only inspection outside that worktree is allowed when needed. Edit files and run mutating commands only inside that worktree unless DAEX explicitly relaunches you elsewhere."),
   ].join("\n");
 }
 
@@ -38556,7 +38556,7 @@ export function createAgentChatService(args: {
       "",
       "## DAEX Workspace",
       `DAEX launched this session in lane worktree: ${managed.laneWorktreePath}.`,
-      "Read-only inspection outside that worktree is allowed when needed. Edit files and run mutating commands only inside that worktree unless DAEX explicitly relaunches you elsewhere.",
+      laneWriteScopeSentence("Read-only inspection outside that worktree is allowed when needed. Edit files and run mutating commands only inside that worktree unless DAEX explicitly relaunches you elsewhere."),
       "",
       buildAdeSessionLineageGuidance(managed.session, spawnSelfReportOpts(managed.session)) ?? "",
       "",

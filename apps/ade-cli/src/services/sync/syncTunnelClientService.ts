@@ -1,5 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import { randomBytes } from "node:crypto";
+import os from "node:os";
 import { WebSocket, type RawData } from "ws";
 import {
   buildHostSignatureBase,
@@ -23,6 +24,11 @@ import type { RemoteMcpHttpRequest, RemoteMcpHttpResponse } from "../remoteMcp/r
 import { REMOTE_MCP_KEY_PATTERN } from "../remoteMcp/remoteMcpAccount";
 import type { MachinePowerSource } from "../power/machinePowerMonitor";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { captureProblem } from "../../../../desktop/src/shared/sentry/capture";
+import { createRelayOutageReporter } from "./relayOutageReport";
+import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
+
+declare const __ADE_VERSION__: string | undefined;
 
 type Logger = {
   info?: (event: string, data?: Record<string, unknown>) => void;
@@ -337,6 +343,15 @@ type RelaySelfProbeState = {
   inFlight: boolean;
 };
 
+/** False when the OS lists no network interface but loopback: an outage then is this machine's. */
+function hasNetworkInterface(): boolean {
+  try {
+    return Object.values(os.networkInterfaces()).some((entries) => entries?.some((entry) => !entry.internal));
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Exponential backoff with DECORRELATED jitter and a 1s floor, capped at 60s.
  * Exposed for tests so the reconnect schedule is verifiable without waiting on
@@ -591,6 +606,34 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
   // genuinely new episode (after a recovery) still reports.
   let controlSuppressionEpisodeId = 0;
   let controlFailingSinceMs: number | null = null;
+  const relayOutage = createRelayOutageReporter({
+    isNetworkUp: hasNetworkInterface,
+    machineKey: () => {
+      try {
+        return identity().machineKey || null;
+      } catch {
+        return null;
+      }
+    },
+    isCloudComputer: () => isAdeCloudComputer(),
+    report: (report) => {
+      log.info?.("sync_tunnel.outage_reported", { ...report });
+      captureProblem(`${BRAND.NAME} Relay stayed unreachable for 5 minutes`, {
+        level: "warning",
+        fingerprint: ["sync_tunnel.relay_outage"],
+        tags: {
+          "relay.close_code": report.closeCode ?? "none",
+          "relay.failure": report.failureKind,
+          "relay.host": report.relayHost,
+        },
+        extra: {
+          ...report,
+          appVersion: typeof __ADE_VERSION__ === "string" ? __ADE_VERSION__ : null,
+          platform: process.platform,
+        },
+      });
+    },
+  });
   let started = false;
   let stopped = false;
   /** Paused for a DAEX Cloud computer's sleep (`pauseForSleep`): no dial until it resumes. */
@@ -776,10 +819,26 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
     resetSelfProbeForControlGeneration();
   };
 
-  const recordControlFailure = (reason: string): void => {
+  /** `closeCode`: the control socket's close code when a close is the failure; null for a dial that failed. */
+  const recordControlFailure = (reason: string, closeCode: number | null = null): void => {
     lastControlError = reason;
     recordFailure(reason);
+    if (connected) return;
+    if (wantsRelay()) {
+      relayOutage.noteDown({ closeCode, failure: reason, relayUrl: relayHttpUrl() });
+    } else {
+      relayOutage.pause();
+    }
   };
+
+  /** Whether a closed control socket is an outage, not a choice (asleep, off, signed out, evicted, stopping). */
+  const wantsRelay = (): boolean =>
+    started
+    && !stopped
+    && pausedForSleep == null
+    && !controlReplacedStopped
+    && controlSuppressedReason == null
+    && accountSignedIn();
 
   const publishRotatedIdentityIfReady = (): void => {
     if (!identityRotationPendingPublish || !connected) return;
@@ -1205,6 +1264,7 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
         connected = true;
         lastError = null;
         controlFailingSinceMs = null;
+        relayOutage.noteUp();
         controlOpenedAtMs = Date.now();
         lastControlOpenAt = new Date().toISOString();
         // A new control socket starts "off" at the relay; say what is true.
@@ -1461,7 +1521,7 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
             : `Relay control closed (${code}).`;
           if (!socketState.failureReason) {
             socketState.failureReason = closeReason;
-            recordControlFailure(closeReason);
+            recordControlFailure(closeReason, code);
           }
           if (code === RELAY_CLOSE_CONTROL_REPLACED) {
             noteControlReplaced();
@@ -2409,6 +2469,7 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
   const pauseForSleep = (reason: string): void => {
     if (pausedForSleep != null || stopped) return;
     pausedForSleep = reason;
+    relayOutage.pause();
     clearReconnect();
     log.info?.("sync_tunnel.paused_for_sleep", { reason });
     closeRelayConnections("computer going to sleep");
@@ -2417,6 +2478,7 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
   const resumeAfterSleep = (reason: string): void => {
     if (pausedForSleep == null) return;
     pausedForSleep = null;
+    relayOutage.pause();
     log.info?.("sync_tunnel.resumed_after_sleep", { reason });
     if (!started || stopped || controlReplacedStopped) return;
     clearReconnect();
@@ -2450,11 +2512,17 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
       stopped = false;
       accountEligible = null;
       unsubscribePower = args.powerSource?.subscribe((event) => {
+        if (event.kind === "suspend" || event.kind === "resume") relayOutage.pause();
         if (event.kind === "resume") notifyHostResumed();
       }) ?? null;
       unsubscribeEligibility = args.subscribeEligibilityChanges?.(onEligibilityEvent) ?? null;
       accountStatusTimer = setInterval(
-        () => { void refreshAccountLease(); },
+        () => {
+          // The outage report rides this tick instead of a timer of its own.
+          if (!wantsRelay()) relayOutage.pause();
+          relayOutage.check();
+          void refreshAccountLease();
+        },
         args.accountStatusPollMs
           ?? (unsubscribeEligibility ? ACCOUNT_STATUS_BACKSTOP_POLL_MS : ACCOUNT_STATUS_POLL_MS),
       );
@@ -2523,6 +2591,7 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
     async stop(): Promise<void> {
       stopped = true;
       started = false;
+      relayOutage.pause();
       unsubscribePower?.();
       unsubscribePower = null;
       // A stop/start cycle is how the lease gate hands relay ownership between

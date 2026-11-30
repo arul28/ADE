@@ -31449,7 +31449,7 @@ async function runServe(
           onGrowing: chat
             ? async ({ fromGb, toGb, cardId }) => {
               shown.card = { cardId, fromGb, toGb };
-              await postGrowCard(chat, buildCloudDiskGrowCard({ cardId, fromGb, toGb, reason: ask.reason, phase: "growing" }));
+              await postGrowCard(chat, buildCloudDiskGrowCard({ cardId, fromGb, toGb, askedToGb: ask.toGb, reason: ask.reason, phase: "growing" }));
             }
             : undefined,
         });
@@ -31476,7 +31476,7 @@ async function runServe(
     const told = cloudDiskGrower.afterRestart();
     if (told && !told.cardId) cloudDiskGrower.noticesSent();
     if (told?.cardId) {
-      const card = buildCloudDiskGrowCard({ cardId: told.cardId, fromGb: told.fromGb, toGb: told.toGb, reason: told.reason, phase: told.grew === false ? "same" : "grew", freeGb: told.freeGb });
+      const card = buildCloudDiskGrowCard({ cardId: told.cardId, fromGb: told.fromGb, toGb: told.toGb, askedToGb: told.askedToGb, reason: told.reason, phase: told.grew === false ? "same" : "grew", freeGb: told.freeGb });
       let pending = told.chats;
       let sent = 0;
       const attempt = async (left: number): Promise<void> => {

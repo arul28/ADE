@@ -4522,7 +4522,8 @@ export type CloudSponsoredAdRequest = {
    * Models chat's meter over, but it counts no ad price proof, delivers no
    * notice, and the client draws nothing of it. Absent: the ask at the
    * reply's end (every rule again, the proof, then the kept answer, or a new
-   * request for a turn nobody asked for yet), as older apps ask.
+   * request for a turn nobody asked for yet), as older apps ask. After a
+   * send's no card, the reply's end asks Gravity once more with its own text.
    */
   phase?: "send";
   /** The latest request and reply; at the send, the turn's newest message (after the previous reply, if any). */

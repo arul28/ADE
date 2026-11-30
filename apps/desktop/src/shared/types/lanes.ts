@@ -1086,6 +1086,12 @@ export type NewLaneDefaultsSnapshot = {
   branchPrefix?: string;
   /** git `user.name` on this machine, slugged; null when it is not set. */
   branchUser?: string | null;
+  /**
+   * True while the saved pattern is the old `ade/{slug}` default, which now
+   * reads as `daex/{slug}`, and no pattern has been picked since. Absent from
+   * older brains.
+   */
+  branchPatternMovedFromOldDefault?: boolean;
 };
 
 /** `checkBranchName`: whether a new lane's branch can have this name on the lane's machine. */

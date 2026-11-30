@@ -22,8 +22,8 @@ import {
   type CloudSponsoredState,
 } from "./contract";
 import { readClerkUser } from "./email";
-import { adOfGravity, inlineFavicon, modelUsageOf, pickOfIndex } from "./gravityAd";
-import { TURN_TTL_MS, claimTurn, readTurn, releaseTurn, saveTurn } from "./sponsoredTurns";
+import { FAVICON_TIMEOUT_MS, adOfGravity, inlineFavicon, modelUsageOf, pickOfIndex } from "./gravityAd";
+import { STALE_CLAIM_MS, TURN_TTL_MS, claimRetry, claimTurn, readTurn, releaseTurn, saveTurn, type StoredTurn } from "./sponsoredTurns";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, knowsPricingV3, readJson, shortString } from "./http";
 import { utcDay } from "./plans";
 import { readCloudSettings, type CloudSettings } from "./settings";
@@ -364,6 +364,10 @@ const DAILY_REQUESTS = {
   ad: { kind: "ad_request", limit: ACCOUNT_DAILY_ADS },
   index: { kind: "index_request", limit: ACCOUNT_DAILY_INDEX },
   free_model_ad: { kind: "fm_ad", limit: ACCOUNT_DAILY_FREE_MODEL_ADS },
+  // A turn's second request (`claimRetry`) has its own count of the same size, so the day's
+  // first requests, and a DAEX Free Models chat's meter that they start over, are as before.
+  ad_retry: { kind: "ad_retry", limit: ACCOUNT_DAILY_ADS },
+  free_model_ad_retry: { kind: "fm_ad_retry", limit: ACCOUNT_DAILY_FREE_MODEL_ADS },
 } as const;
 
 /**
@@ -683,8 +687,11 @@ function used<T>(read: EarlyRead<T>): T {
  *   chat's look is noted here (`noteCardRequest`). It counts no proof,
  *   delivers no notice, and the client draws nothing of it.
  * - no phase, at the reply's end while the card's place is on screen: every
- *   rule again, the proof and the notice as before, then the kept answer,
- *   with no second request to Gravity. A turn nobody asked for at its send
+ *   rule again, the proof and the notice as before, then the kept answer.
+ *   A send that got no card had only the message: the reply's end asks once
+ *   more with the reply's own text (`claimRetry`, one screen of several),
+ *   under its own daily count (`ad_retry`), with no second card event or
+ *   proof. A kept card is never replaced. A turn nobody asked for at its send
  *   (an older app, which asks only here, or one sent while nobody watched)
  *   is asked for here, as always.
  */
@@ -814,19 +821,53 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   const slot = PLACEMENTS[format];
   const placementId = `ade-${surfaceOf(body.surface, device)}-${slot.slug}`;
   // One request per turn: the ask at the reply's end after the one at the send, a reload or a
-  // second screen reads the first answer.
-  const stored = await readTurn(env, userId, chatId, turnId, placementId, now);
-  // A real ad saved before ads went back to test ads still keeps to the countries, tester or not.
-  if (stored?.ad && !stored.ad.test && outsideCountryList(env, who.country)) return none("country");
-  if (stored) return json(stored);
+  // second screen reads the first answer. Except one: the send's request answered no card (it had
+  // only the message, not the reply), so the reply's end asks once more, for its own placement, with
+  // the reply's own text. A card kept is never replaced, whatever placement asks after it.
+  // One wait per request, from its start: answered by `ANSWER_BY_MS`, and a request of its own only
+  // with `ASK_COST_MS` still left before that.
+  const answerBy = now + ANSWER_BY_MS;
+  const whenAnswered = () => turnWhenAnswered(env, userId, chatId, turnId, placementId, now, answerBy);
+  let stored = await readTurn(env, userId, chatId, turnId, placementId, now);
+  // A request for this reply still out (the send's ask, or another screen's): its answer, once in.
+  if (!atSend && stored && (stored.state === "pending" || stored.state === "retrying")) stored = await whenAnswered();
   const messages = readMessages(body.messages, 2);
+  let retry = false;
+  if (stored && !atSend && stored.state !== "answer") {
+    const stale = Date.now() - stored.claimedAt > STALE_CLAIM_MS;
+    if (messages.length > 0 && (stored.state === "send_no_fill" || (stored.state === "pending" && stale))) {
+      // Too late in this request for one of its own: a later look asks.
+      if (Date.now() + ASK_COST_MS > answerBy) return none("unavailable");
+      retry = await claimRetry(env, userId, chatId, turnId, format, placementId, now);
+      // Another ask at the reply's end took it: its answer.
+      if (!retry) stored = await whenAnswered();
+    }
+    // Still out after the wait: no card yet, and the app asks on its next look (`unavailable` is never kept).
+    if (!retry && stored && (stored.state === "pending" || (stored.state === "retrying" && Date.now() - stored.claimedAt <= STALE_CLAIM_MS))) return none("unavailable");
+  }
+  // A real ad saved before ads went back to test ads still keeps to the countries, tester or not.
+  const kept = (answer: CloudSponsoredAdAnswer) => (answer.ad && !answer.ad.test && outsideCountryList(env, who.country) ? none("country") : json(answer));
+  /** The turn's row as another request left it: its answer, or no card yet (`unavailable`) while one is still out or none is kept. */
+  const keptOf = (found: StoredTurn | null) => {
+    if (!found || found.state === "pending" || found.state === "retrying") return none("unavailable");
+    return found.state === "answer" ? kept(found.answer) : none("no_fill");
+  };
+  if (!retry && stored) return keptOf(stored);
   if (!messages.length) return none("no_fill");
-  if (!(await claimTurn(env, userId, chatId, turnId, format, placementId, now))) return none("no_fill");
-  if (!(await reserveRequest(env, now, userId, free ? "free_model_ad" : "ad", live))) {
-    await releaseTurn(env, userId, chatId, turnId);
+  // Another ask claimed the turn between the read above and this claim: its answer, once in.
+  if (!retry && !(await claimTurn(env, userId, chatId, turnId, format, placementId, now))) return keptOf(await whenAnswered());
+  // The second request counts under its own kind (`ad_retry`): refused, the send's no card stands as the turn's.
+  if (!(await reserveRequest(env, now, userId, retry ? (free ? "free_model_ad_retry" : "ad_retry") : free ? "free_model_ad" : "ad", live))) {
+    if (retry) {
+      await saveTurn(env, userId, chatId, turnId, now, { ad: null, reason: "no_fill" });
+      return none("no_fill");
+    }
+    // A first claim goes, so a later ask may try.
+    await releaseTurn(env, userId, chatId, turnId, now);
     return none("limit");
   }
-  await noteCardRequest(env, account, request, who, { chatId, turnId, instanceId: cloudInstanceId }, free != null, lookUnder, now, waitUntil);
+  // The turn's one card event: its first request, never the second.
+  if (!retry) await noteCardRequest(env, account, request, who, { chatId, turnId, instanceId: cloudInstanceId }, free != null, lookUnder, now, waitUntil);
 
   const ip = clientIp(request);
   // The A/B test's counts (requests, fills and hides per format) only add up for the owner's numbers:
@@ -836,7 +877,8 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     if (waitUntil) waitUntil(work);
     else await work;
   };
-  await countLater([`ad_request:${format}`]);
+  // A second request in its own columns, so each format's fill rate stays the first requests'.
+  await countLater([retry ? `ad_retry:${format}` : `ad_request:${format}`]);
   const hashedEmail = hashedEmailFor(device, emailHash);
   const result = await gravityAds(
     {
@@ -881,7 +923,12 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   if (!result || (result.status !== 200 && result.status !== 204 && result.status !== 202)) {
     // Gravity's answer is never an error for the person: no card, and the owner hears of it.
     reportCloudFailure("cloud.sponsored.ad_failed", { status: result?.status ?? 0 });
-    await releaseTurn(env, userId, chatId, turnId);
+    // A second one was the turn's last: no card is kept. A first claim goes, so a later ask may try.
+    if (retry) {
+      await saveTurn(env, userId, chatId, turnId, now, { ad: null, reason: "no_fill" });
+      return none("no_fill");
+    }
+    await releaseTurn(env, userId, chatId, turnId, now);
     return none("unavailable");
   }
   const ad = adOfGravity(result.ads[0], !live, renderer);
@@ -891,9 +938,34 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     else delete ad.gravity.favicon;
   }
   const answer: CloudSponsoredAdAnswer = ad ? { ad } : { ad: null, reason: "no_fill" };
-  if (ad) await countLater(["ad_fill", `ad_fill:${format}`, ...(free ? ["fm_ad_fill"] : [])]);
-  await saveTurn(env, userId, chatId, turnId, answer);
+  if (ad) await countLater(retry ? ["ad_retry_fill", `ad_retry_fill:${format}`] : ["ad_fill", `ad_fill:${format}`, ...(free ? ["fm_ad_fill"] : [])]);
+  // Its claim was taken over meanwhile (`claimRetry`, a stale claim): the turn's kept answer, never a second card.
+  if (!(await saveTurn(env, userId, chatId, turnId, now, answer, { fromSend: atSend }))) return keptOf(await readTurn(env, userId, chatId, turnId, placementId, now));
   return json(answer);
+}
+
+/**
+ * The most one request of this server's for a card takes: DAEX's own time
+ * limit on Gravity's answer, the icon's, and a second for the writes.
+ */
+const ASK_COST_MS = REQUEST_TIMEOUT_MS + FAVICON_TIMEOUT_MS + 1_000;
+/**
+ * Every ask is answered by this long after it began, waits included: well
+ * inside the apps' 10 s limit, and past another request's `ASK_COST_MS`.
+ */
+const ANSWER_BY_MS = 8_000;
+const TURN_WAIT_STEP_MS = 250;
+
+/** The reply's row once no request for it is out, or as it is at `answerBy` (this request's one wait). */
+async function turnWhenAnswered(env: GravityEnv, userId: string, chatId: string, turnId: string, placementId: string, now: number, answerBy: number): Promise<StoredTurn | null> {
+  let stored = await readTurn(env, userId, chatId, turnId, placementId, now);
+  while (stored && (stored.state === "pending" || stored.state === "retrying") && Date.now() + TURN_WAIT_STEP_MS <= answerBy) {
+    // A claim never answered (its Worker stopped) won't be: no use waiting for it.
+    if (Date.now() - stored.claimedAt > STALE_CLAIM_MS) break;
+    await new Promise((resolve) => setTimeout(resolve, TURN_WAIT_STEP_MS));
+    stored = await readTurn(env, userId, chatId, turnId, placementId, now);
+  }
+  return stored;
 }
 
 /**
