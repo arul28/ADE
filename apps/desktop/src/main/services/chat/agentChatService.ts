@@ -55,6 +55,7 @@ import {
   readPersistedChatRecord,
   type DeletedChatReopenSource,
 } from "./deletedChats";
+import { discardKeptChatFiles, findKeptChatTranscript, keepDeletedChatFiles } from "./deletedChatFiles";
 import { agentCliDisplayName, agentCliRowTitle, createCliSessionLifecycle, isTrackedAgentCliRow, trackedCliIdentity, type CliSessionLifecycle } from "./cliSessionLifecycle";
 import {
   cliFreshReason,
@@ -1194,8 +1195,10 @@ import {
   codexMessagePhase,
   codexTurnsToChatEvents,
   deriveImportedChatTitle,
+  isExternalImportNotice,
   MAX_IMPORT_TRANSCRIPT_BYTES,
   readTailLines,
+  REOPENED_FROM_RECENTLY_DELETED,
 } from "./externalChatHistoryImport";
 import {
   replaceDynamicCopilotModelDescriptors,
@@ -1532,7 +1535,13 @@ import {
   rewriteLegacyBundledSkillCommand,
 } from "../../../shared/agentSkillRoots";
 import { CURSOR_CLOUD_RENAME_BLOCKED_MESSAGE, cursorOwnsSessionName } from "../../../shared/cursorCloudNaming";
-import { COMPACT_BLOCKED_TURN_ACTIVE, isManualCompactCommand, manualCompactInstructions } from "../../../shared/contextCompaction";
+import {
+  COMPACT_BLOCKED_TURN_ACTIVE,
+  isManualCompactCommand,
+  manualCompactDependsOnChat,
+  manualCompactInstructions,
+  providerSupportsManualCompact,
+} from "../../../shared/contextCompaction";
 import {
   deriveDeterministicAutoLaneIdentity,
   deriveDeterministicLaneNameFromPrompt,
@@ -6728,6 +6737,20 @@ type PreparedSendMessage = {
   runtime?: AgentChatRuntime;
   cloudOverrides?: AgentChatCloudOverrides;
 };
+
+/**
+ * OpenCode's refusal of a compaction with no conversation to compact yet
+ * (`{ type: "compaction.unavailable", message: "Nothing to compact yet" }`),
+ * as an event's error or a thrown client error.
+ */
+function isOpenCodeNothingToCompact(error: unknown): boolean {
+  const record = error && typeof error === "object" ? error as Record<string, unknown> : null;
+  const nested = [record, record?.error, record?.data, (record?.data as Record<string, unknown> | undefined)?.error]
+    .filter((value): value is Record<string, unknown> => Boolean(value) && typeof value === "object");
+  if (nested.some((value) => value.type === "compaction.unavailable")) return true;
+  const message = error instanceof Error ? error.message : typeof record?.message === "string" ? record.message : "";
+  return /\bnothing to compact yet\b/i.test(message);
+}
 
 /** Cursor Cloud agents compact on their own; only a local chat can be asked to. */
 function cursorRuntimeCanCompact(runtime: AgentChatRuntime | null | undefined): boolean {
@@ -43382,6 +43405,12 @@ export function createAgentChatService(args: {
         finishOpenCodeTurn(managed, runtime, { status: "completed" });
         return;
       case "session.execution.failed":
+        // A compaction with nothing to compact yet is a note (the mapper drew
+        // it from `session.compaction.failed`), not a failed turn.
+        if (isOpenCodeNothingToCompact(event.data.error)) {
+          finishOpenCodeTurn(managed, runtime, { status: "completed" });
+          return;
+        }
         finishOpenCodeTurn(managed, runtime, { status: "failed", error: event.data.error });
         return;
       case "session.execution.interrupted":
@@ -43833,6 +43862,15 @@ export function createAgentChatService(args: {
     } catch (error) {
       if (error instanceof OpenCodeSessionInPersonalStoreError || isOpenCodeNotFoundError(error)) {
         managed.runtimeInvalidated = true;
+      }
+      // The compaction call refused with "Nothing to compact yet": a note.
+      if (isOpenCodeNothingToCompact(error)) {
+        emitChatEvent(managed, {
+          type: "context_compact", trigger: "manual", state: "failed", failReason: "nothing_to_compact", provider: "opencode", turnId: turn.turnId,
+        });
+        finishOpenCodeTurn(managed, runtime, { status: "completed" });
+        restoreUsageLimitHeldSteers(managed, { promptSentOn: runtime });
+        return;
       }
       finishOpenCodeTurn(managed, runtime, { status: "failed", error });
       // Held messages this turn never sent go next, as turns of their own.
@@ -61516,16 +61554,57 @@ export function createAgentChatService(args: {
   /** Where Recently deleted found a deleted chat's conversation (deletedChats.ts). */
   type ImportReopenSource = DeletedChatReopenSource;
 
-  /** A reopened chat says where it came back from, not "imported from … CLI". */
+  /** A reopened chat says where it came back from, not "imported from …". */
   const labelReopenedEvents = (
     events: AgentChatEventEnvelope[],
     reopen: ImportReopenSource | undefined,
   ): AgentChatEventEnvelope[] => {
     if (!reopen) return events;
     return events.map((envelope) => envelope.event.type === "system_notice"
-      && envelope.event.message.startsWith("Session imported from ")
-      ? { ...envelope, event: { ...envelope.event, message: "Reopened from Recently deleted" } }
+      && isExternalImportNotice(envelope.event.message)
+      ? { ...envelope, event: { ...envelope.event, message: REOPENED_FROM_RECENTLY_DELETED } }
       : envelope);
+  };
+
+  /**
+   * DAEX's kept transcript of a deleted chat (`deletedChatFiles.ts`), its own
+   * events only. Empty when it is missing or unreadable: the agent's messages
+   * stand in then.
+   */
+  const readKeptChatTranscript = (kept: NonNullable<ImportReopenSource["keptTranscript"]>): AgentChatEventEnvelope[] => {
+    try {
+      return parseAgentChatTranscript(readHistoryFileSync(kept.path).toString("utf8"))
+        .filter((envelope) => envelope.sessionId === kept.sessionId);
+    } catch (error) {
+      logger.warn("agent_chat.reopen_kept_transcript_unreadable", { sessionId: kept.sessionId, error: getErrorMessage(error) });
+      return [];
+    }
+  };
+
+  /**
+   * The history a reopened chat shows. With DAEX's kept transcript that is
+   * the chat as it was (every turn, tool card, compaction divider, notice and
+   * turn stat), and one notice after it says where it came back from; the
+   * agent's session (resume or copy) is set up by the import as before.
+   * Without one, the agent's messages, labeled as reopened.
+   */
+  const reopenedHistoryEvents = (
+    managed: ManagedChatSession,
+    events: AgentChatEventEnvelope[],
+    reopen: ImportReopenSource | undefined,
+  ): AgentChatEventEnvelope[] => {
+    if (!reopen) return events;
+    const kept = reopen.keptTranscript ? readKeptChatTranscript(reopen.keptTranscript) : [];
+    if (!kept.length) return labelReopenedEvents(events, reopen);
+    const lastMs = Date.parse(kept[kept.length - 1]!.timestamp);
+    return [
+      ...kept.map((envelope) => ({ ...envelope, sessionId: managed.session.id })),
+      {
+        sessionId: managed.session.id,
+        timestamp: new Date(Math.max(Date.now(), Number.isFinite(lastMs) ? lastMs + 1 : 0)).toISOString(),
+        event: { type: "system_notice", noticeKind: "info", message: REOPENED_FROM_RECENTLY_DELETED },
+      },
+    ];
   };
 
   const loadExternalImportEvents = async (
@@ -61717,7 +61796,7 @@ export function createAgentChatService(args: {
         targetClaudeSessionId === externalSessionId ? "continue" : "fork",
       );
       persistChatState(managed);
-      await appendImportedChatEvents(managed, labelReopenedEvents(events, reopen));
+      await appendImportedChatEvents(managed, reopenedHistoryEvents(managed, events, reopen));
       persistChatState(managed);
       return await persistedImportedChatResult(managed, "claude", targetClaudeSessionId);
     } catch (error) {
@@ -61887,7 +61966,7 @@ export function createAgentChatService(args: {
       });
       applyImportedChatMetadata(managed, args, events, importedAt, args.fork ? "fork" : "continue");
       persistChatState(managed);
-      await appendImportedChatEvents(managed, labelReopenedEvents(events, reopen));
+      await appendImportedChatEvents(managed, reopenedHistoryEvents(managed, events, reopen));
       persistChatState(managed);
       return await persistedImportedChatResult(managed, "codex", targetThreadId);
     } catch (error) {
@@ -62143,7 +62222,14 @@ export function createAgentChatService(args: {
       }));
       applyImportedChatMetadata(managed, args, seeded, options.importedAt, "fork");
       persistChatState(managed);
-      if (seeded.length) await appendImportedChatEvents(managed, seeded);
+      // A chat back from Recently deleted is not a fork of another chat: it
+      // shows its own history (or the agent's messages) without the "Forked
+      // from the previous chat" divider the `handoff_fork` stamp draws. The
+      // agent still reads the same replay either way.
+      const shown = reopen
+        ? reopenedHistoryEvents(managed, envelopes.map((envelope) => ({ ...envelope, sessionId: created.id })), reopen)
+        : seeded;
+      if (shown.length) await appendImportedChatEvents(managed, shown);
       const replayFork = stageTranscriptReplayOnSession(
         managed,
         seeded,
@@ -62246,7 +62332,8 @@ export function createAgentChatService(args: {
       const events = loaded.map((envelope) => ({ ...envelope, sessionId: created.id }));
       applyImportedChatMetadata(managed, args, events, importedAt, "continue");
       persistChatState(managed);
-      if (events.length) await appendImportedChatEvents(managed, labelReopenedEvents(events, reopen));
+      const shown = reopenedHistoryEvents(managed, events, reopen);
+      if (shown.length) await appendImportedChatEvents(managed, shown);
       persistChatState(managed);
       return await persistedImportedChatResult(managed, provider, externalSessionId);
     } catch (error) {
@@ -62258,6 +62345,84 @@ export function createAgentChatService(args: {
           });
         });
       }
+      throw error;
+    }
+  };
+
+  /**
+   * A deleted OpenCode chat reopened in another folder (a lane restored from
+   * Recently deleted gets a new one). OpenCode still has the chat's session,
+   * so the chat goes on in a fork of it moved to the lane's folder, the way a
+   * chat moved between machines does, instead of a new session that only
+   * reads a replay. Null when OpenCode no longer finds the session (or the
+   * fork fails): the caller replays as before.
+   */
+  const importOpenCodeReopenedCopy = async (
+    args: AgentChatImportExternalSessionArgs,
+    laneWorktreePath: string,
+    importedAt: number,
+    requestedDescriptor: ReturnType<typeof getModelById> | null,
+    reopen: ImportReopenSource,
+  ): Promise<AgentChatImportExternalSessionResult | null> => {
+    const descriptor = (requestedDescriptor && resolveProviderGroupForModel(requestedDescriptor) === "opencode" ? requestedDescriptor : null)
+      ?? resolveImportFamilyModel("opencode", args.sourceModel)
+      ?? getDefaultModelDescriptor("opencode")
+      ?? null;
+    if (!descriptor || resolveProviderGroupForModel(descriptor) !== "opencode") return null;
+    const externalSessionId = args.externalSessionId;
+    // Read before the chat exists, so an unreadable session creates nothing.
+    const loaded = await loadExternalImportEvents(args, importedAt, reopen);
+    let createdSessionId: string | null = null;
+    const dropCreated = async (): Promise<void> => {
+      if (!createdSessionId) return;
+      await deleteSession({ sessionId: createdSessionId }).catch((cleanupError) => {
+        logger.warn("agent_chat.external_import_cleanup_failed", { sessionId: createdSessionId, error: getErrorMessage(cleanupError) });
+      });
+    };
+    let managed: ManagedChatSession;
+    let forkedId: string | null;
+    try {
+      const created = await createSession({
+        laneId: args.laneId,
+        provider: "opencode",
+        model: descriptor.isCliWrapped ? descriptor.providerModelId : descriptor.id,
+        modelId: descriptor.id,
+        ...(importedReasoningEffort(args, descriptor) ? { reasoningEffort: importedReasoningEffort(args, descriptor) } : {}),
+        ...(args.title?.trim() ? { title: args.title.trim() } : {}),
+      });
+      createdSessionId = created.id;
+      managed = ensureManagedSession(created.id);
+      forkedId = await withOpenCodeClient(managed, async (client) => {
+        const existing = await client.session.get({ sessionID: externalSessionId }).catch((error: unknown) => {
+          if (isOpenCodeNotFoundError(error)) return null;
+          throw error;
+        });
+        if (!existing) return null;
+        const forked = await client.session.fork({ sessionID: existing.id });
+        await client.session.move({ sessionID: forked.id, directory: laneWorktreePath });
+        return forked.id;
+      });
+    } catch (error) {
+      logger.warn("agent_chat.reopen_opencode_fork_failed", { externalSessionId, error: getErrorMessage(error) });
+      await dropCreated();
+      return null;
+    }
+    if (!forkedId) {
+      logger.info("agent_chat.reopen_opencode_session_missing", { externalSessionId });
+      await dropCreated();
+      return null;
+    }
+    try {
+      seedForkedProviderPointer(managed, { providerSessionId: forkedId });
+      const events = loaded.map((envelope) => ({ ...envelope, sessionId: managed.session.id }));
+      applyImportedChatMetadata(managed, args, events, importedAt, "fork");
+      persistChatState(managed);
+      const shown = reopenedHistoryEvents(managed, events, reopen);
+      if (shown.length) await appendImportedChatEvents(managed, shown);
+      persistChatState(managed);
+      return await persistedImportedChatResult(managed, "opencode", forkedId);
+    } catch (error) {
+      await dropCreated();
       throw error;
     }
   };
@@ -62335,6 +62500,10 @@ export function createAgentChatService(args: {
         targetDescriptor,
         reopen,
       );
+    }
+    if (provider === "opencode" && reopen) {
+      const forked = await importOpenCodeReopenedCopy(normalizedArgs, launchContext.laneWorktreePath, importedAt, targetDescriptor, reopen);
+      if (forked) return forked;
     }
     // Every other provider copies by replay, into the family's own model too:
     // none of them can fork a session into an ADE chat natively.
@@ -82975,6 +83144,10 @@ export function createAgentChatService(args: {
     loadDetail: (detailArgs, options) => loadExternalSessionDetail(detailArgs, options),
     reopenCli: (reopenArgs) => cliLifecycle.reopenCli(reopenArgs),
     readCliTerminalTail: (transcriptPath) => cliLifecycle.readTerminalTail(transcriptPath),
+    keptFiles: {
+      transcriptFor: (keptSessionId) => findKeptChatTranscript(layout, keptSessionId),
+      discard: (keptSessionId) => discardKeptChatFiles(layout, keptSessionId),
+    },
   });
 
   // Delete, archive and Recently deleted for tracked agent CLI terminals, so
@@ -83268,6 +83441,16 @@ export function createAgentChatService(args: {
 
     const persistedMetadataPath = metadataPathFor(trimmedSessionId);
     const recoverable = rememberDeletedChat(current, deletedManaged ?? null, persistedMetadataPath, deleteOptions.remember === true);
+    if (recoverable) {
+      // Recently deleted lists it: DAEX's record and transcript, the chat's
+      // only full history, move to the kept folder so a reopen shows it as it
+      // was. What a failed move leaves behind goes below, as before.
+      try {
+        keepDeletedChatFiles(layout, trimmedSessionId);
+      } catch (error) {
+        logger.warn("agent_chat.deleted_chat_files_keep_failed", { sessionId: trimmedSessionId, error: getErrorMessage(error) });
+      }
+    }
     const dedicatedTranscriptPath = path.join(chatTranscriptsDir, `${trimmedSessionId}.jsonl`);
     const transcriptPaths = new Set<string>([
       persistedMetadataPath,
@@ -85987,12 +86170,26 @@ export function createAgentChatService(args: {
     }
     const laneWorktreePath = resolveLaneWorktreePath();
 
+    // `/compact` is DAEX's own command wherever the chat can compact (the
+    // profile's `compaction` row), so the menu lists it even when the agent
+    // does not (OpenCode lists none; Droid's runs through droid-sdk). A chat
+    // that compacts only on some chats lists it from the agent's own list,
+    // except Cursor, whose local chats do and Cursor Cloud does not.
+    const compactListed = providerSupportsManualCompact(provider)
+      && (provider === "cursor" ? cursorRuntimeCanCompact(managed?.session.cursorRuntime) : !manualCompactDependsOnChat(provider));
     const localCommands: AgentChatSlashCommand[] = provider === "claude" || provider === "codex"
       ? []
       : [
           { name: "/clear", description: "Clear chat history", source: "local" },
-          ...(provider === "pi" ? [{ name: "/compact", description: "Summarize older context to free tokens.", source: "local" as const, argumentHint: "[instructions]" }] : []),
-          ...(provider === "cursor" && cursorRuntimeCanCompact(managed?.session.cursorRuntime) ? [{ name: "/compact", description: "Summarize older context to free tokens.", source: "local" as const }] : []),
+          ...(compactListed
+            ? [{
+                name: "/compact",
+                description: "Summarize older context to free tokens.",
+                source: "local" as const,
+                // OpenCode's and Cursor's compaction take no instructions.
+                ...(provider === "pi" || provider === "droid" ? { argumentHint: "[instructions]" } : {}),
+              }]
+            : []),
         ];
 
     // Claude command/skill files carry their kind and where they came from, so

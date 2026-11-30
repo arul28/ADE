@@ -17,7 +17,9 @@ struct WorkContextCompactDivider: View {
   private func field(_ key: String) -> String? {
     header.first(where: { $0.hasPrefix(key + ":") }).map { String($0.dropFirst(key.count + 1)) }
   }
-  private var failed: Bool { field("state") == "failed" }
+  /// Nothing went wrong: the chat had nothing to compact yet. A note, no Retry.
+  private var nothingToCompact: Bool { field("state") == "failed" && field("failReason") == "nothing_to_compact" }
+  private var failed: Bool { field("state") == "failed" && !nothingToCompact }
   /// The provider's own text. The parser writes it last behind a line-anchored
   /// `summary:` header, so match that line rather than any `summary:` substring
   /// (a failure message or account label could contain one).
@@ -29,6 +31,7 @@ struct WorkContextCompactDivider: View {
     return lines[index...].joined(separator: "\n")
   }
   private func title(at now: Date) -> String {
+    if nothingToCompact { return "Nothing to compact yet" }
     if failed {
       let detail = field("failure") ?? ""
       let reason = detail.localizedCaseInsensitiveContains("weekly limit") ? "weekly limit" : detail.localizedCaseInsensitiveContains("usage limit") ? "usage limit" : nil
@@ -79,7 +82,7 @@ struct WorkContextCompactDivider: View {
           Button { expanded.toggle() } label: { Text(title(at: context.date)) }
             .buttonStyle(.plain)
             .disabled(providerSummary == nil)
-          if !isInProgress && !failed { Text(trigger + countLabel).foregroundStyle(ADEColor.textMuted) }
+          if !isInProgress && !failed && !nothingToCompact { Text(trigger + countLabel).foregroundStyle(ADEColor.textMuted) }
           if failed, let onRetry { Button("Retry", action: onRetry).buttonStyle(.plain) }
           hairline
         }

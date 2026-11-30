@@ -377,6 +377,12 @@ export function createOpenCodeTurnMapper(args: {
       }
       case "session.compaction.failed": {
         const data = event.data;
+        // OpenCode's answer to a compaction with no conversation behind it yet
+        // (`{ type: "compaction.unavailable", message: "Nothing to compact yet" }`,
+        // e.g. right after one): a note, not a failure with a warning.
+        if (data.error?.type === "compaction.unavailable") {
+          return [{ event: { type: "context_compact", trigger: data.reason, state: "failed", failReason: "nothing_to_compact", failDetail: data.error?.message, turnId } }];
+        }
         return [{ event: { type: "context_compact", trigger: "auto", state: "failed", failReason: "provider_error", failDetail: data.error?.message, turnId } }, {
           event: {
             type: "system_notice",

@@ -162,7 +162,7 @@ describe("loadExternalSessionEvents — Claude", () => {
     expect(preview.events.some(({ event }) => event.type === "system_notice")).toBe(false);
 
     const imported = await load("claude", filePath, { purpose: "import" });
-    expect(shape(imported.events)[0]).toBe("notice:Session imported from claude CLI (sess-1)");
+    expect(shape(imported.events)[0]).toBe("notice:Imported from Claude (session sess-1)");
     expect(imported.events.slice(1)).toHaveLength(preview.events.length);
   });
 });
@@ -526,7 +526,7 @@ describe("loadExternalSessionEvents — other providers", () => {
     expect(shape(preview.events)).toEqual(["user_message:only sample"]);
     const imported = await load("qwen", null, { purpose: "import", record: sampled });
     expect(shape(imported.events)).toEqual([
-      "notice:Session imported from qwen CLI (sess-1)",
+      "notice:Imported from Qwen (session sess-1)",
       "user_message:only sample",
     ]);
   });

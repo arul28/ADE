@@ -1755,7 +1755,12 @@ export type AgentChatUserMessageDeliveryState =
   | "failed";
 
 /** Why a `context_compact` event ended in `state: "failed"`. */
-export type ContextCompactFailReason = "interrupted" | "timed_out" | "teardown" | "provider_error" | "quota";
+/**
+ * Why a compaction did not happen. `nothing_to_compact`: the agent had no
+ * conversation to compact yet (OpenCode's `compaction.unavailable`). It reads
+ * as a note, not a failure: no warning, no Retry, the row never says failed.
+ */
+export type ContextCompactFailReason = "interrupted" | "timed_out" | "teardown" | "provider_error" | "quota" | "nothing_to_compact";
 
 /** What a `generated_media` event made. `model` is a 3D model (GLB, glTF, FBX, USDZ). */
 export type GeneratedMediaKind = "image" | "video" | "model";

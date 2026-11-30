@@ -296,6 +296,15 @@ export function detectCompactionSignalText(text: string | null | undefined): boo
   return /\b(compact(ing|ed|ion)?|summariz(e|ing|ed|ation)?|trim(ming|med)?\s+context|context\s+(window\s+)?(trim|compact|summar))\b/.test(lower);
 }
 
+/**
+ * A compaction that did not happen for a reason that asks nothing of anyone:
+ * the person's Stop, or nothing to compact yet. Not a failure on the row, and
+ * no Retry.
+ */
+export function isQuietCompactionEnd(reason?: ContextCompactFailReason): boolean {
+  return reason === "interrupted" || reason === "nothing_to_compact";
+}
+
 export function compactionFailLabel(reason?: ContextCompactFailReason): string {
   switch (reason) {
     case "timed_out":
@@ -306,6 +315,8 @@ export function compactionFailLabel(reason?: ContextCompactFailReason): string {
     // spent the alarm on an outcome the model (or the person's Stop) chose.
     case "interrupted":
       return "Compaction cancelled";
+    case "nothing_to_compact":
+      return "Nothing to compact yet";
     case "teardown":
     case "provider_error":
     case "quota":

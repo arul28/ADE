@@ -179,7 +179,8 @@ import type {
 } from "../../../shared/types";
 import { legacyLaneEmojiIcon, legacyLaneIconEmoji, normalizeLaneEmoji } from "../../../shared/laneEmoji";
 import { resolveAdeLayout } from "../../../shared/adeLayout";
-import { readLaneChatRecords, recordChatsDeletedWithLane } from "../chat/deletedChats";
+import { pruneKeptDeletedChatFiles, readLaneChatRecords, recordChatsDeletedWithLane } from "../chat/deletedChats";
+import { keepDeletedChatFiles } from "../chat/deletedChatFiles";
 import { retireCursorSdkWorkspace } from "../chat/cursorSdkPool";
 import { requireNormalizedUuid } from "../../../shared/uuid";
 import {
@@ -5044,23 +5045,31 @@ export function createLaneService({
 
   /**
    * DAEX's own files for a deleted lane's chats and terminals, read before
-   * `cleanupLaneDatabaseRows` removes the rows that name them, and removed
+   * `cleanupLaneDatabaseRows` removes the rows that name them, and handled
    * only after it commits (`removeLaneSessionFiles`).
    *
-   * Nothing restores from them. Recently deleted and a restored lane
-   * (`refs/ade/deleted-lanes`) reopen a chat from the agent's own copy of the
-   * conversation (`deletedChatLocator`), and the lane delete records each chat
-   * there from its record before this runs (`recordChatsDeletedWithLane`). A
-   * lane's CLIs and shells are not offered in Recently deleted. So these go:
-   * a chat's record (`.json`, `.lkg`) and DAEX transcript, a terminal's log
-   * and snapshot, and every reopen claim. The agents' own copies stay (Recently
-   * deleted needs them; Settings › Disk space offers them), as does a CLI
-   * deleted on its own before the lane: its row is gone, so it is not listed
-   * here, and Recently deleted previews its log.
+   * A chat the lane delete put in Recently deleted (`recordChatsDeletedWithLane`)
+   * keeps its record and DAEX transcript: they are the chat's only full
+   * history, and a reopen or a restore of the lane (`refs/ade/deleted-lanes`)
+   * puts it back. They move to the kept folder (`deletedChatFiles.ts`) until
+   * the chat leaves Recently deleted or the keep window ends. The rest go: the
+   * files of chats nothing can reopen (subagents, side chats, chats that never
+   * reached their agent), a terminal's log and snapshot (a lane's CLIs and
+   * shells are not offered in Recently deleted), and every reopen claim. The
+   * agents' own copies stay, as does a CLI deleted on its own before the lane:
+   * its row is gone, so it is not listed here, and Recently deleted previews
+   * its log.
    *
    * Only paths inside this project's `.ade` folder are returned.
    */
-  const collectLaneSessionFiles = (laneId: string): { sessionIds: string[]; files: string[] } => {
+  type LaneSessionFiles = {
+    sessionIds: string[];
+    /** Each chat's own files, kept or removed as one. */
+    chats: Array<{ id: string; files: string[] }>;
+    /** Terminal files, always removed. */
+    files: string[];
+  };
+  const collectLaneSessionFiles = (laneId: string): LaneSessionFiles => {
     const layout = resolveAdeLayout(projectRoot);
     let rows: Array<{ id: string; toolType: string | null; transcriptPath: string | null }>;
     try {
@@ -5070,19 +5079,25 @@ export function createLaneService({
       );
     } catch (error) {
       logger.warn("lane.delete.session_files_query_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
-      return { sessionIds: [], files: [] };
+      return { sessionIds: [], chats: [], files: [] };
     }
     const adeRoot = path.resolve(layout.adeDir) + path.sep;
-    const files = new Set<string>();
-    const add = (candidate: string | null | undefined): void => {
+    const inAde = (candidate: string | null | undefined): string | null => {
       const value = candidate?.trim();
-      if (!value) return;
+      if (!value) return null;
       const resolved = path.resolve(path.isAbsolute(value) ? value : path.join(projectRoot, value));
-      if (resolved.startsWith(adeRoot)) files.add(resolved);
+      return resolved.startsWith(adeRoot) ? resolved : null;
     };
     const safeName = (id: string) => id.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const terminalFiles = new Set<string>();
+    const chats: LaneSessionFiles["chats"] = [];
     for (const row of rows) {
       const isChat = row.toolType === "cursor" || Boolean(row.toolType?.endsWith("-chat"));
+      const own = new Set<string>();
+      const add = (candidate: string | null | undefined): void => {
+        const resolved = inAde(candidate);
+        if (resolved) (isChat ? own : terminalFiles).add(resolved);
+      };
       if (isChat) {
         add(path.join(layout.chatSessionsDir, `${row.id}.json`));
         add(path.join(layout.chatSessionsDir, `${row.id}.json.lkg`));
@@ -5096,21 +5111,57 @@ export function createLaneService({
       if (transcript) {
         for (const suffix of ["", ".gz", ".rollover.json", ".rollover.pending.json", ".rollover.previous"]) add(`${transcript}${suffix}`);
       }
+      if (isChat) chats.push({ id: row.id, files: [...own] });
     }
-    return { sessionIds: rows.map((row) => row.id), files: [...files] };
+    return { sessionIds: rows.map((row) => row.id), chats, files: [...terminalFiles] };
   };
 
-  /** Removes what `collectLaneSessionFiles` listed, after the rows are gone. Never throws. */
-  const removeLaneSessionFiles = (laneId: string, collected: { sessionIds: string[]; files: string[] }): number => {
+  /**
+   * After the rows are gone: keeps the files of the lane's chats Recently
+   * deleted lists, removes the rest of what `collectLaneSessionFiles` listed.
+   * A chat whose files could not be kept is left exactly as it was, never
+   * removed. Never throws.
+   */
+  const removeLaneSessionFiles = (laneId: string, collected: LaneSessionFiles): number => {
+    const layout = resolveAdeLayout(projectRoot);
     let failed = 0;
-    for (const filePath of collected.files) {
+    const remove = (filePath: string): void => {
       try {
         fs.rmSync(filePath, { force: true });
       } catch (error) {
         failed += 1;
         logger.warn("lane.delete.session_file_remove_failed", { laneId, filePath, error: error instanceof Error ? error.message : String(error) });
       }
+    };
+    let listed: Set<string>;
+    try {
+      const ids = collected.chats.map((chat) => chat.id);
+      listed = new Set(ids.length
+        ? db.all<{ id: string }>(
+            `select id from deleted_chats where hidden_at is null and id in (${ids.map(() => "?").join(", ")})`,
+            ids,
+          ).map((row) => row.id)
+        : []);
+    } catch (error) {
+      // Unknown which chats Recently deleted holds: keep every chat's files.
+      logger.warn("lane.delete.deleted_chats_read_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
+      listed = new Set(collected.chats.map((chat) => chat.id));
     }
+    for (const chat of collected.chats) {
+      if (listed.has(chat.id)) {
+        try {
+          keepDeletedChatFiles(layout, chat.id);
+        } catch (error) {
+          // Left where it was rather than lost; Settings › Disk space offers it.
+          logger.warn("lane.delete.chat_files_keep_failed", { laneId, sessionId: chat.id, error: error instanceof Error ? error.message : String(error) });
+          continue;
+        }
+      }
+      // What the keep moved is gone from here; what is left is a duplicate
+      // (a legacy copy) or a chat nothing can reopen.
+      for (const filePath of chat.files) remove(filePath);
+    }
+    for (const filePath of collected.files) remove(filePath);
     failed += forgetCliReopenState(projectRoot, collected.sessionIds);
     if (failed > 0) logger.warn("lane.delete.session_files_left", { laneId, failed });
     return failed;
@@ -6663,8 +6714,8 @@ export function createLaneService({
           throw error;
         }
         const removedProofFiles = removeLaneArtifactFiles(laneId, laneArtifactFiles);
-        // The chats are in Recently deleted by now; DAEX's own files for them
-        // and for the lane's terminals restore nothing.
+        // The chats are in Recently deleted by now: their DAEX history is kept
+        // for a reopen or a restore; the lane's terminal files go.
         removeLaneSessionFiles(laneId, laneSessionFiles);
         // The lane's Apple device, build cache and recordings go with it.
         // Not awaited: `simctl delete` can take tens of seconds on a large
@@ -9560,12 +9611,22 @@ export function createLaneService({
       return (await listDeletedLaneSnapshots(projectRoot)).filter((snapshot) => Date.parse(snapshot.expiresAt) > now);
     },
 
-    /** Drops saves past their keep window. Called after a save and by the lifecycle scan. */
+    /**
+     * Drops saves past their keep window, and the kept history of deleted
+     * chats that left Recently deleted or outlived the same window. Called
+     * after a save and by the lifecycle scan.
+     */
     async pruneDeletedLanes(): Promise<void> {
       try {
         await pruneDeletedLaneSnapshots(projectRoot);
       } catch (error) {
         logger.warn("lane.deleted_snapshot.prune_failed", { error: error instanceof Error ? error.message : String(error) });
+      }
+      try {
+        const removed = pruneKeptDeletedChatFiles(db, resolveAdeLayout(projectRoot));
+        if (removed > 0) logger.info("lane.deleted_chat_files.pruned", { removed });
+      } catch (error) {
+        logger.warn("lane.deleted_chat_files.prune_failed", { error: error instanceof Error ? error.message : String(error) });
       }
     },
 

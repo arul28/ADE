@@ -1057,6 +1057,8 @@ type PtyEntry = {
   vendorPromptShown?: boolean;
   /** When that question was last looked for. */
   vendorPromptCheckedAt?: number;
+  /** One look after output goes quiet, for a question drawn inside the once-a-second window. */
+  vendorPromptTrailingTimer?: ReturnType<typeof setTimeout> | null;
   disposed: boolean;
   /** How this process itself exited, even when closeEntry kept the prior row's end state. */
   processExitCode: number | null;
@@ -2351,6 +2353,8 @@ const CLI_DEVICE_SIGN_IN_SCREENS: Partial<Record<TerminalToolType, { needles: re
 };
 /** How often a CLI that may be on its device sign-in has its screen read. */
 const CLI_DEVICE_SIGN_IN_CHECK_MS = 1_000;
+/** How long output stays quiet before the vendor-question look runs once more (`trackVendorFirstRunPrompt`). */
+const VENDOR_PROMPT_TRAILING_LOOK_MS = 400;
 
 /**
  * How DAEX answers a folder-trust dialog in a lane's CLI, so no question
@@ -3903,17 +3907,29 @@ export function createPtyService({
    * Grok's "Help improve Grok" consent), which no hook or OSC 7501 state
    * reports, and lets it go when the screen moves on. DAEX never answers
    * them. Looked for only until the launch's first turn (they come before
-   * it), at most once a second, and never during a turn.
+   * it), at most once a second, and never during a turn. Output that keeps
+   * coming inside that window (the question being drawn just after a look)
+   * gets one more look once it goes quiet, so the row never stays on Ready
+   * with the question up. That look is a single debounced timer, never a poll.
    */
-  const trackVendorFirstRunPrompt = (entry: PtyEntry): boolean => {
+  const trackVendorFirstRunPrompt = (entry: PtyEntry, options: { trailing?: boolean } = {}): boolean => {
     if (!entry.tracked || entry.disposed || !entry.cliTurn) return false;
     const provider = providerFromTool(entry.toolTypeHint);
     if (!hasVendorFirstRunPrompts(provider)) return false;
     if (entry.cliTurnSeenThisLaunch === true && entry.vendorPromptShown !== true) return false;
     if (cliTurnInProgress(entry)) return false;
     const now = Date.now();
-    if (entry.vendorPromptCheckedAt != null && now - entry.vendorPromptCheckedAt < CLI_DEVICE_SIGN_IN_CHECK_MS) {
-      return entry.vendorPromptShown === true;
+    if (!options.trailing) {
+      // Re-armed by every chunk: it fires once, after the screen stops changing.
+      if (entry.vendorPromptTrailingTimer) clearTimeout(entry.vendorPromptTrailingTimer);
+      entry.vendorPromptTrailingTimer = setTimeout(() => {
+        entry.vendorPromptTrailingTimer = null;
+        trackVendorFirstRunPrompt(entry, { trailing: true });
+      }, VENDOR_PROMPT_TRAILING_LOOK_MS);
+      entry.vendorPromptTrailingTimer.unref?.();
+      if (entry.vendorPromptCheckedAt != null && now - entry.vendorPromptCheckedAt < CLI_DEVICE_SIGN_IN_CHECK_MS) {
+        return entry.vendorPromptShown === true;
+      }
     }
     entry.vendorPromptCheckedAt = now;
     const screen = entry.terminalSnapshot
@@ -6513,6 +6529,8 @@ export function createPtyService({
     entry.cliGoalCheckTimer = null;
     if (entry.cliSubagentRecheckTimer) clearTimeout(entry.cliSubagentRecheckTimer);
     entry.cliSubagentRecheckTimer = null;
+    if (entry.vendorPromptTrailingTimer) clearTimeout(entry.vendorPromptTrailingTimer);
+    entry.vendorPromptTrailingTimer = null;
     // A prompt the terminal showed is gone with it; an agent's own ask stays.
     resolveCliTurnAttention(entry);
     clearIdleTimer(entry.sessionId);
@@ -13458,6 +13476,8 @@ export function createPtyService({
       entry.cliGoalCheckTimer = null;
       if (entry.cliSubagentRecheckTimer) clearTimeout(entry.cliSubagentRecheckTimer);
       entry.cliSubagentRecheckTimer = null;
+      if (entry.vendorPromptTrailingTimer) clearTimeout(entry.vendorPromptTrailingTimer);
+      entry.vendorPromptTrailingTimer = null;
       clearIdleTimer(entry.sessionId);
       setRuntimeState(entry.sessionId, "killed", { touch: false });
       runtimeStates.delete(entry.sessionId);

@@ -1,6 +1,7 @@
 import { hasNonEmptyRecord } from "../../../shared/agentObservationNormalizers";
 import type { AcpToolKind, AgentChatEvent } from "../../../shared/types/chat";
 import type { SessionActivityValue } from "../../../shared/types/sessions";
+import { isQuietCompactionEnd } from "../../../shared/contextCompaction";
 import { ADE_CLI_NAME_SOURCE } from "../../../shared/cliCommandNames";
 import { ENV_NAME_PREFIX_SOURCE } from "../../../shared/envAliases";
 
@@ -464,8 +465,8 @@ export function createSessionActivityDetector(): SessionActivityDetector {
         // than claiming an activity the chat never reported. A cancellation is
         // not a failure — the person's Stop or the provider aborting its own
         // `/compact` asks nothing of anyone, so it must not leave the amber
-        // "Compaction failed" row standing.
-        state = event.state === "failed" && event.failReason !== "interrupted"
+        // "Compaction failed" row standing. Nor is "nothing to compact yet".
+        state = event.state === "failed" && !isQuietCompactionEnd(event.failReason)
           ? "compaction_failed"
           : beforeCompaction;
         beforeCompaction = null;

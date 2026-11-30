@@ -954,7 +954,7 @@ describe("createAgentChatService", () => {
         "tool_call",
         "done",
       ]);
-      expect(history.events[0]!.event).toMatchObject({ type: "system_notice", message: "Session imported from claude CLI (11111111)" });
+      expect(history.events[0]!.event).toMatchObject({ type: "system_notice", message: "Imported from Claude (session 11111111)" });
       expect(history.events[1]!.event).toMatchObject({ type: "user_message", text: "Please inspect the failing test." });
       expect(history.events[2]!.event).toMatchObject({ type: "text", text: "I will check the focused test output." });
       await expect(service.getSessionSummary(result.chatSessionId)).resolves.toMatchObject({
