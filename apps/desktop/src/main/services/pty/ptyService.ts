@@ -170,6 +170,8 @@ import {
   withCodexNoAltScreen,
   withPowerShellProviderCommand,
   withProviderCommandWord,
+  missingCliFolderTrustArgs,
+  withArgsAfterProviderCommandWord,
   quotePowerShellArg,
   resolveWindowsShellLaunchFields,
   resolveWindowsShellKind,
@@ -248,6 +250,7 @@ import {
   type PinnedProviderCli,
 } from "./pinnedProviderCli";
 import { antigravityCredentialEnv, readAntigravitySettings } from "../ai/antigravityAuth";
+import { ensureCliFolderTrust } from "./cliFolderTrust";
 import { holdToolInstalls } from "../../../../../ade-cli/src/services/tools/inUse";
 import { museCredentialEnv } from "../ai/museAuth";
 import { withClaudePassEnv } from "../claudePass/claudePassLaunch";
@@ -2097,6 +2100,47 @@ function withBundledClaudePlugin(
 }
 
 /**
+ * Antigravity's first-run wizard (agy 1.5.19, on a machine where its
+ * onboarding never finished): a color scheme, then its terms with the
+ * data-use consent, which agy saves with the account. Lower case, as the
+ * readiness checks compare. The consent is the person's; DAEX never answers.
+ */
+const ANTIGRAVITY_FIRST_RUN_SCREENS = ["choose your color scheme:", "terms of service & data use"] as const;
+
+/**
+ * Add a provider's folder-trust flags (`CLI_FOLDER_TRUST_ARGS`) right after
+ * its command word, wherever the launch names it: the spawned command, the
+ * `-c` line of a POSIX shell wrapper, and the startup line a shell fallback
+ * types. Flags already present are not added twice.
+ */
+function withCliFolderTrustArgs(
+  parts: ProviderLaunchParts,
+  binaries: readonly string[],
+  trustArgs: readonly string[],
+): ProviderLaunchParts {
+  if (!trustArgs.length) return parts;
+  let { directArgs } = parts;
+  const { directCommand } = parts;
+  if (directCommand && binaries.some((binary) => isProviderBinaryCommand(directCommand, binary))) {
+    const missing = missingCliFolderTrustArgs(directArgs, trustArgs);
+    if (missing.length) directArgs = [...missing, ...directArgs];
+  } else if (directCommand && isPosixShellCommand(directCommand)) {
+    const index = shellCommandLineArgIndex(directArgs);
+    if (index >= 0) {
+      directArgs = directArgs.slice();
+      directArgs[index] = withArgsAfterProviderCommandWord(directArgs[index]!, binaries, trustArgs);
+    }
+  }
+  return {
+    directCommand,
+    directArgs,
+    startupCommand: parts.startupCommand
+      ? withArgsAfterProviderCommandWord(parts.startupCommand, binaries, trustArgs)
+      : parts.startupCommand,
+  };
+}
+
+/**
  * Add ADE's turn hooks (cliTurnSignals.ts) to a tracked Claude launch, where
  * the `claude` token lives — the same placement rule as the bundled plugin.
  * Null when the launch cannot carry them: no `ade` to run, no runtime endpoint
@@ -3350,10 +3394,45 @@ export function createPtyService({
     return true;
   };
 
+  /** What a launch dialog on screen asks, for the Work row and a refused send. */
+  const launchDialogDescription = (entry: PtyEntry, provider: TerminalResumeProvider): string => {
+    const label = LAUNCH_PROFILE_TITLE[provider] ?? provider;
+    const screen = agentCliReadinessText(entry).toLowerCase();
+    if (provider === "antigravity" && ANTIGRAVITY_FIRST_RUN_SCREENS.some((needle) => screen.includes(needle))) {
+      return `${label} is showing its first-run setup (a color scheme, then its terms and data-use consent)`;
+    }
+    if (screen.includes("trust")) return `${label} is asking whether to trust this folder`;
+    return `${label} is asking a question before it starts`;
+  };
+
+  /**
+   * A launch dialog (`LAUNCH_DIALOG_SCREENS`: folder trust, Antigravity's
+   * first-run wizard) sends no signal, so the Work row says the CLI waits on
+   * the person, as for Muse's sandbox setup. DAEX never answers it.
+   */
+  const raiseLaunchDialogAttention = (entry: PtyEntry): boolean => {
+    if (!entry.tracked) return false;
+    const provider = providerFromTool(entry.toolTypeHint);
+    if (!provider || !launchDialogVisible(entry, provider)) return false;
+    const session = sessionService.get(entry.sessionId);
+    if (!session || session.status !== "running" || session.attentionRequestedAt) return true;
+    const message = `${launchDialogDescription(entry, provider)}. Answer it in the terminal; ${BRAND.NAME} does not answer it for you.`;
+    const raised = onSessionAttentionRequested
+      ? onSessionAttentionRequested({ sessionId: entry.sessionId, message, source: "cli_prompt" })
+      : sessionService.requestAttention(entry.sessionId, message, "cli_prompt");
+    if (!raised) return true;
+    entry.attentionRequested = true;
+    entry.cliPromptAttentionRaised = true;
+    setRuntimeState(entry.sessionId, "waiting-input");
+    emitRuntimeSignalThrottled(entry, "waiting-input");
+    noteHeuristicCliRuntimeState(entry, "waiting-input");
+    return true;
+  };
+
   async function inspectIdleTerminal(entry: PtyEntry): Promise<void> {
     if (entry.disposed || entry.shellPromptVisible) return;
     if (runtimeStates.get(entry.sessionId)?.state !== "idle") return;
-    if (raiseMuseSandboxSetupAttention(entry) || !jevService) return;
+    if (raiseMuseSandboxSetupAttention(entry) || raiseLaunchDialogAttention(entry) || !jevService) return;
 
     const session = sessionService.get(entry.sessionId);
     if (!session || session.status !== "running" || session.attentionRequestedAt) return;
@@ -6619,6 +6698,11 @@ export function createPtyService({
     }
     if (provider === "droid") {
       const lastBlockerIndex = lastIndexOfAny(normalized, [
+        // Droid 1.23.0's folder trust dialog (`folderTrust` strings in the
+        // binary): "Trust this folder?" with "1. Trust this folder" and
+        // "2. Exit without trusting".
+        "trust this folder?",
+        "exit without trusting",
         "login required",
         "authentication required",
         "not authenticated",
@@ -6759,12 +6843,28 @@ export function createPtyService({
    * Kimi 2.8.1, Qwen 0.28.7) and Pi 1.7.0's trust dialog. Only dialogs: a
    * loading screen ("Loading:", "Preparing Kimi Code…") already shows the
    * composer, so a key there is the person's own message.
+   *
+   * DAEX trusts every lane up front (`cliFolderTrust.ts`), so the trust
+   * dialogs here are the fallback. Droid 1.23.0 ("Trust this folder?",
+   * "2. Exit without trusting"), Devin 3000.15.14 ("Do you trust the authors
+   * of this directory?", captured) and Antigravity 1.5.19 ("Yes, I trust this
+   * folder", "Do you trust the contents of this project?", from the binary)
+   * come from the pinned builds. Antigravity's first-run wizard ("Choose your
+   * color scheme:", captured; then "Terms of Service & Data Use", from the
+   * binary) asks for the person's consent: DAEX never answers it.
    */
   const LAUNCH_DIALOG_SCREENS: Partial<Record<TerminalResumeProvider, readonly string[]>> = {
     copilot: ["confirm folder trust", "do you trust the files in this folder"],
     kimi: ["trust this folder?"],
     qwen: ["do you trust this folder", "connect a provider"],
     pi: ["trust project folder?"],
+    droid: ["trust this folder?", "exit without trusting"],
+    devin: ["do you trust the authors of this directory"],
+    antigravity: [
+      "yes, i trust this folder",
+      "do you trust the contents of this project",
+      ...ANTIGRAVITY_FIRST_RUN_SCREENS,
+    ],
   };
 
   /**
@@ -8526,6 +8626,39 @@ export function createPtyService({
             }
           }
         }
+        // Folder trust (cliFolderTrust.ts): a DAEX lane never opens on a
+        // "trust this folder?" prompt. On this machine, which owns the lane:
+        // the vendor's trust entry for this launch's own config home, and the
+        // per-run flags, added to the bare launch so a fresh start, a resume
+        // and a typed fallback line all carry them. Never blocks the spawn.
+        const trustProvider = isTrackedAgentCliToolType(toolTypeHint) ? providerFromTool(toolTypeHint) : null;
+        const trustLaneRoot = workCopyShell ? cwd : worktreePath;
+        if (trustProvider && trustLaneRoot) {
+          try {
+            const { launchArgs } = ensureCliFolderTrust({
+              provider: trustProvider,
+              laneRoot: trustLaneRoot,
+              projectRoot,
+              cwd,
+              env: launchEnv,
+              logger,
+            });
+            const trustBinaries = pinnedCliProvider ? pinnedCliBinaries(pinnedCliProvider) : [];
+            if (launchArgs.length && trustBinaries.length) {
+              ({ directCommand, directArgs, startupCommand } = withCliFolderTrustArgs(
+                { directCommand, directArgs, startupCommand },
+                trustBinaries,
+                launchArgs,
+              ));
+            }
+          } catch (error) {
+            logger.warn("pty.cli_folder_trust_failed", {
+              sessionId,
+              provider: trustProvider,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
         // The provider word becomes ADE's pinned copy last, after every step
         // above has read and rewritten the launch in its bare form (resume
         // flags, `--plugin-dir`, preassigned session ids, OpenCode's attach).
@@ -9631,6 +9764,10 @@ export function createPtyService({
       const live = normalizedSessionId ? liveEntryBySessionId(normalizedSessionId) : undefined;
       const turn = live?.[1].cliTurn;
       if (turn && isExactCliTurnSource(turn.source) && turn.phase === "needs-input") return false;
+      // Never into a launch dialog (folder trust, Antigravity's first-run
+      // consent): the Enter after the text would answer it for the person.
+      const dialogProvider = live ? providerFromTool(live[1].toolTypeHint) : null;
+      if (live && dialogProvider && launchDialogVisible(live[1], dialogProvider)) return false;
       if (service.canAcceptScheduledTurn(normalizedSessionId)) return true;
       const session = normalizedSessionId ? sessionService.get(normalizedSessionId) : null;
       if (!session?.tracked || !isTrackedAgentCliToolType(session.toolType)) return false;
@@ -9725,6 +9862,13 @@ export function createPtyService({
         // A running CLI takes typed text without a provider ADE can name: only
         // a resume needs one.
         const provider = session?.resumeMetadata?.provider ?? providerFromTool(session?.toolType ?? entry.toolTypeHint);
+        // Typing into a launch dialog would answer it (a folder trust, or
+        // Antigravity's terms and data-use consent), so nothing is typed.
+        if (provider && launchDialogVisible(entry, provider)) {
+          throw ptySendPreDeliveryError(
+            `${launchDialogDescription(entry, provider)}. Answer it in the terminal, then send your message again; ${BRAND.NAME} did not type it.`,
+          );
+        }
         const written = await writeSubmittedText(sessionId, text, provider, {
           waitForReady: provider === "cursor",
         });

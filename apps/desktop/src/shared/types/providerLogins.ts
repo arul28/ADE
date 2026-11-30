@@ -213,7 +213,7 @@ export type ProviderLoginProviderStatus = {
     present?: boolean | null;
     /** The last Allow that put the sign-in in the account; null before the first. */
     allowedAt: string | null;
-    /** Plain words for the tile, such as "Copied from this computer on Nov 10, 2026. Allow again to update." */
+    /** Plain words for the tile, such as "Your DAEX account has a copy of this sign-in, made on Nov 10, 2026. …" */
     message: string;
   };
   /** Copilot only, on a person's own computer: this computer's GitHub CLI login (P5 G1). Absent elsewhere. */

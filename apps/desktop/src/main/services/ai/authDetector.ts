@@ -202,8 +202,12 @@ async function inspectAcpCliCredentials(
   }
 
   if (cli === "kimi") {
-    const root = dir(env.KIMI_CODE_HOME, ".kimi-code");
-    return { authenticated: await fileExists(path.join(root, "config.toml")), verified: false };
+    // The login itself: the token file in the slot Kimi reads for this
+    // environment (`resolveKimiCodeLogin`), the same read the sign-in check
+    // (`readAgentCliSavedLogin`) and the chat's account read make. `config.toml`
+    // outlives a logout, so its presence is not a sign-in.
+    const login = resolveKimiCodeLogin({ env, homeDir: home });
+    return { authenticated: login ? await nonEmptyFile(login.credentialPath) : false, verified: false };
   }
 
   if (cli === "devin") {

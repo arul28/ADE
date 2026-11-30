@@ -223,17 +223,32 @@ function antigravityTurnFailure(
  * Taken before a prompt: notes where the session log ends, and returns the
  * check that reads what the prompt added. Never throws.
  */
+let turnsEnded = 0;
+
+/**
+ * How many Antigravity chat turns have ended in this process. The quota
+ * reader (`usage/antigravityLiveQuota.ts`) reads agy's `/usage` again once
+ * this moves, so the top bar follows the chats run here.
+ */
+export function antigravityTurnsEnded(): number {
+  return turnsEnded;
+}
+
 export async function watchAntigravityTurnOutcome(
   { sessionId }: { sessionId: string },
   cliDir?: string,
 ): Promise<AcpTurnOutcomeCheck> {
-  const typedOnly: AcpTurnOutcomeCheck = async (response) => antigravityTurnFailure(response?.stopReason, undefined);
+  const typedOnly: AcpTurnOutcomeCheck = async (response) => {
+    turnsEnded += 1;
+    return antigravityTurnFailure(response?.stopReason, undefined);
+  };
   const file = antigravityConversationDb(sessionId, cliDir);
   if (!file) return typedOnly;
   // A session the CLI has not written yet starts at -1: every step is new.
   const startIndex = fs.existsSync(file) ? readSteps(file, lastStepIndex) : -1;
   if (startIndex === undefined) return typedOnly;
   return async (response: AcpPromptResponse | null) => {
+    turnsEnded += 1;
     if (response?.stopReason === "cancelled") return null;
     const step = readSteps(file, lastStepAfter(startIndex));
     return antigravityTurnFailure(response?.stopReason, step);

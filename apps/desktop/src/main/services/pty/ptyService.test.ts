@@ -6003,7 +6003,7 @@ describe("ptyService", () => {
         const spawn = (loadPty.mock.results[0]?.value as any).spawn;
         expect(spawn).toHaveBeenCalledWith(
           "/bin/bash",
-          ["--noprofile", "--norc", "-lc", `${PINNED_CURSOR} --model auto --resume cursor-chat-1`],
+          ["--noprofile", "--norc", "-lc", `${PINNED_CURSOR} --trust --model auto --resume cursor-chat-1`],
           expect.any(Object),
         );
         mockPty._emitter.emit("data", "Cursor Agent\nv2026.05.24\n→ Add a follow-up\n");
@@ -6084,7 +6084,7 @@ describe("ptyService", () => {
         const spawn = (loadPty.mock.results[0]?.value as any).spawn;
         expect(spawn).toHaveBeenCalledWith(
           "/bin/bash",
-          ["--noprofile", "--norc", "-lc", `${PINNED_CURSOR} --model auto --resume cursor-chat-trust`],
+          ["--noprofile", "--norc", "-lc", `${PINNED_CURSOR} --trust --model auto --resume cursor-chat-trust`],
           expect.any(Object),
         );
         expect(mockPty.write).not.toHaveBeenCalled();

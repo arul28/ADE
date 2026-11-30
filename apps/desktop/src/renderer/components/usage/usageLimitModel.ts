@@ -345,7 +345,7 @@ export function buildAccountRows(
 }
 
 const CLAUDE_AND_CODEX = ["claude", "codex"] as const;
-const EXTRA_QUOTA_PROVIDERS = ["cursor", "copilot", "grok", "opencode"] as const;
+const EXTRA_QUOTA_PROVIDERS = ["cursor", "copilot", "grok", "opencode", "antigravity"] as const;
 
 export type LiveQuotaVisibility = {
   connections: AiProviderConnections | null | undefined;

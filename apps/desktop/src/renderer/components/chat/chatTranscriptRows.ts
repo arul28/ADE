@@ -3238,6 +3238,10 @@ export function appendCollapsedChatTranscriptEvent(
   // A restart resume's "Woke at" line: the restart notice already says the
   // agent continues.
   if (event.type === "scheduled_work_update" && isRestartResumeScheduleId(event.id)) return;
+  // A permission DAEX answered itself in Full access (an ACP chat saved before
+  // those stopped being written): a bare "Accepted" card per tool call, with
+  // the tool's own row already beside it (ADE-303).
+  if (event.type === "approval_request" && readRecord(event.detail)?.autoApproved === true) return;
 
   if (event.type === "user_message") {
     const steerId = event.steerId?.trim();

@@ -53,13 +53,19 @@ describe("callerMcpServers", () => {
   describe("CALLER_MCP_SUPPORT", () => {
     it("names a mechanism for every provider ADE ships", () => {
       expect(Object.keys(CALLER_MCP_SUPPORT).sort()).toEqual([
+        "antigravity",
         "claude",
         "codex",
+        "copilot",
         "cursor",
+        "devin",
         "droid",
+        "grok",
+        "kimi",
         "muse",
         "opencode",
         "pi",
+        "qwen",
       ]);
     });
 
@@ -100,7 +106,7 @@ describe("callerMcpServers", () => {
       // The refusal message names these. A hand-written list drifts the moment
       // a provider is added.
       expect([...CALLER_MCP_CAPABLE_PROVIDERS].sort())
-        .toEqual(["claude", "codex", "cursor", "droid", "muse", "opencode"]);
+        .toEqual(["antigravity", "claude", "codex", "copilot", "cursor", "droid", "kimi", "muse", "opencode"]);
       expect(CALLER_MCP_CAPABLE_PROVIDERS).not.toContain("pi");
     });
   });

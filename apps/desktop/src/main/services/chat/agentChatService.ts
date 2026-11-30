@@ -38981,9 +38981,8 @@ export function createAgentChatService(args: {
    * True when ADE should answer a permission card itself rather than show it.
    *
    * Only the top of the ladder auto-approves, and only where the dialect could
-   * not be told to do it server-side. The answer is still emitted as a resolved
-   * pending-input row, so the transcript shows what was approved and by whom —
-   * the same contract as Pi's full-auto.
+   * not be told to do it server-side. No card is written for such an answer;
+   * the tool's own row is the record.
    */
   const acpAutoApprovesPermissions = (
     dialect: AcpDialect,
@@ -39198,24 +39197,16 @@ export function createAgentChatService(args: {
 
     if (acpAutoApprovesPermissions(runtime.dialect, runtime.permissionMode)) {
       // Full auto on a dialect ADE could not configure server-side. Answer the
-      // agent immediately, but still write the card and its resolution into the
-      // transcript so "auto-approved" is visible rather than invisible.
+      // agent immediately and write no card: the chat's Full access already
+      // says every call runs, and the tool's own row shows what ran. A card
+      // per call filled an Antigravity turn with dozens of bare "Accepted"
+      // rows (ADE-303). Transcripts saved before this hide those cards
+      // (`autoApproved` in chatTranscriptRows.ts).
       const allow = pending.options.find((option) => option.kind === "allow_once")
         ?? pending.options.find((option) => option.kind === "allow_always")
         ?? pending.options[0];
       if (allow) {
-        emitPendingInputRequest(managed, request, {
-          kind: "tool_call",
-          description: request.description ?? request.title ?? "Tool call",
-          detail: { acp: true, provider: runtime.provider, autoApproved: true },
-        });
         pending.select(allow.optionId);
-        emitPendingInputResolved(managed, {
-          itemId: cardItemId,
-          decision: "accept",
-          turnId: pending.turnId,
-          questions: request.questions,
-        });
         return;
       }
     }

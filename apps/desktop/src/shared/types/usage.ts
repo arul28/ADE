@@ -755,7 +755,7 @@ export type AdeUsageRollupActivity = {
 // Live quota tracking types (Claude/Codex API windows plus local runtime cost scans)
 // ---------------------------------------------------------------------------
 
-export type UsageProvider = "claude" | "codex" | "cursor" | "copilot" | "grok" | "opencode" | "kimi" | "muse";
+export type UsageProvider = "claude" | "codex" | "cursor" | "copilot" | "grok" | "opencode" | "kimi" | "muse" | "antigravity";
 
 /** Providers the live-quota poller can publish. History-only providers stay off this list. */
 export const LIVE_QUOTA_PROVIDERS = [
@@ -767,6 +767,7 @@ export const LIVE_QUOTA_PROVIDERS = [
   "opencode",
   "kimi",
   "muse",
+  "antigravity",
 ] as const satisfies readonly UsageProvider[];
 
 export type UsageWindowType = "five_hour" | "weekly" | "monthly" | "weekly_oauth_apps" | "weekly_cowork";

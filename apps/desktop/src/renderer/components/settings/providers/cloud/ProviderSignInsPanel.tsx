@@ -229,7 +229,8 @@ export function ProviderSignInsPanel({ provider, providerLabel }: { provider: Pr
                 onClick={allow}
                 style={outlineButton({ height: 28, padding: "0 11px", fontSize: 12 })}
               >
-                {allowing ? keyringWords.waiting : keyringWords.label}
+                {/* A copy is in the account: copying again is only for a newer sign-in here. */}
+                {allowing ? keyringWords.waiting : keychain.allowedAt ? "Copy again" : keyringWords.label}
               </button>
             ) : null}
           </div>

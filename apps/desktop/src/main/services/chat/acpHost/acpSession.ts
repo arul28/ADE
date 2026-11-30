@@ -541,14 +541,14 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
 
   try {
     let mode = entryPlan.mode;
-    if (mode !== "new") {
+    while (mode !== "new") {
       const storedId = args.existingSessionId as string;
       const behavior =
-        entryPlan.mode === "resume"
+        mode === "resume"
           ? behaviorOf(dialect.resumeSession)
           : behaviorOf(dialect.loadSession);
       if (!behavior) {
-        throw new Error(`${dialect.displayName} declares ${entryPlan.mode} but supplies no behavior.`);
+        throw new Error(`${dialect.displayName} declares ${mode} but supplies no behavior.`);
       }
       const call = behavior({ sessionId: storedId, cwd: args.cwd, mcpServers: effectiveMcpServers });
       suppressUpdates = entryPlan.suppressReplay;
@@ -558,18 +558,42 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
         entryResponseMeta = metaRecord(response._meta);
         initialConfigOptions = normalizeAcpConfigOptions(response.configOptions ?? []);
         initialModeId = response.modes?.currentModeId ?? null;
+        break;
       } catch (error) {
         // The agent has no such session: it never persisted one that did not
         // finish a turn, or its store was cleared. There is nothing left to
         // rejoin, so open a new session rather than leave the chat unopenable.
-        if (!isAcpRejoinSessionMissing(error)) throw error;
-        args.logger?.warn("agent_chat.acp_rejoin_session_missing", {
+        if (isAcpRejoinSessionMissing(error)) {
+          args.logger?.warn("agent_chat.acp_rejoin_session_missing", {
+            provider: dialect.providerId,
+            mode,
+            error: getErrorMessage(error),
+          });
+          entryPlan = { mode: "new", suppressReplay: false, reason: `agent has no stored session for ${mode}` };
+          mode = "new";
+          continue;
+        }
+        // A resume the agent refused for another reason gets one try with
+        // session/load when the agent offers it. Antigravity answers a resume
+        // of a session it cannot read with -32603 "…; retry, or load it with
+        // session/load" (1.5.19 and 1.5.20), and its load gives the verdict:
+        // the session, or -32002 when it is gone or belongs to another app.
+        const loadAvailable = mode === "resume"
+          && error instanceof AcpRpcError
+          && dialect.loadSession.declared
+          && hasAcpLoadSessionCapability(agentCapabilities);
+        if (!loadAvailable) throw error;
+        args.logger?.warn("agent_chat.acp_resume_failed_trying_load", {
           provider: dialect.providerId,
-          mode,
           error: getErrorMessage(error),
         });
-        entryPlan = { mode: "new", suppressReplay: false, reason: `agent has no stored session for ${mode}` };
-        mode = "new";
+        const adeHasTranscript = args.adeHasTranscript ?? false;
+        entryPlan = {
+          mode: "load",
+          suppressReplay: adeHasTranscript,
+          reason: "session/resume failed; session/load is the other rejoin method",
+        };
+        mode = "load";
       } finally {
         suppressUpdates = false;
       }

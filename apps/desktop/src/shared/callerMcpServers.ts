@@ -3,7 +3,7 @@ import type {
   AgentChatMcpServerConfig,
   AgentChatProvider,
 } from "./types/chat";
-import type { ShippedProvider } from "./providers";
+import { PROFILE_PROVIDER_IDS, mapProviderProfiles, type ProviderId } from "./providerCapabilities";
 import { claudeMcpToolName } from "./mcpApp";
 
 /**
@@ -75,86 +75,13 @@ export type CallerMcpSupport = {
  * the SDK's test fixture pins for `claude` and `pi`
  * (`packages/sdk/test/mockRuntime.ts`, `PROVIDER_MCP_VERDICTS`). Changing a
  * row's `level` is a change to both of those too.
+ *
+ * The rows live in the provider profiles (`shared/providerCapabilities.ts`,
+ * each profile's `chat.mcp`), so all 13 providers have one: a provider added
+ * without its MCP decision is a compile error there.
  */
-export const CALLER_MCP_SUPPORT = {
-  claude: {
-    level: "enforced",
-    mechanism: "Agent SDK option strictMcpConfig",
-    residual: null,
-    delivery: "Agent SDK option mcpServers (programmatic, additive to the user's own config)",
-    // `disallowedTools` removes a tool from the model's context. There is no
-    // matching "only these" switch for one server: hiding every tool not
-    // named needs the server's tool list, which ADE does not have at launch.
-    toolFilters: {
-      allowedTools: false,
-      disallowedTools: true,
-      mechanism: "Agent SDK option disallowedTools: mcp__<server>__<tool>",
-    },
-  },
-  codex: {
-    level: "best-effort",
-    mechanism: "thread config overlay: mcp_servers.<name>.enabled = false per configured server",
-    residual:
-      "Codex merges the thread `config` overlay into config.toml rather than replacing it, so "
-      + "there is no 'load nothing' switch — DAEX enumerates config.toml's mcp_servers table and "
-      + "disables each entry. A server contributed by a Codex *plugin* never appears in that table "
-      + "and cannot be enumerated, so it survives strict mode.",
-    delivery: "thread config overlay: mcp_servers.<name> with enabled = true",
-    // Codex's `mcp_servers` table has exactly two forms, `command` and `url`,
-    // and the `url` form is streamable HTTP. There is no `sse` variant, so an
-    // SSE server would be dialed as HTTP.
-    unsupportedTransports: ["sse"],
-    toolFilters: {
-      allowedTools: true,
-      disallowedTools: true,
-      mechanism: "thread config overlay: mcp_servers.<name>.enabled_tools / disabled_tools",
-    },
-  },
-  cursor: {
-    level: "best-effort",
-    mechanism: "local.settingSources with the project and plugin layers dropped",
-    residual:
-      "The Cursor SDK derives includeProjectMcp/includePluginMcp from settingSources, so dropping "
-      + "those layers drops their servers. The `user` layer must stay — DAEX's own preToolUse "
-      + "tool-gate hook is a user-layer artifact (~/.cursor/hooks.json) — so user-level MCP servers "
-      + "still load.",
-    delivery: "Cursor SDK inline mcpServers keyed by name",
-  },
-  droid: {
-    level: "best-effort",
-    mechanism: "session-scoped toggleMcpTool over the live MCP tool list",
-    residual:
-      "Droid has no config-level MCP switch, so DAEX disables non-DAEX MCP tools per session after "
-      + "the server list is live. A server whose tools appear only after the first disable pass is "
-      + "not covered until the next turn.",
-    delivery: "session mcpServers list supplied at session initialization",
-  },
-  opencode: {
-    level: "best-effort",
-    mechanism: "dedicated server with DAEX-authored config + OPENCODE_DISABLE_PROJECT_CONFIG=1",
-    residual:
-      "The project config layer is disabled and the config is DAEX-authored, but the dedicated "
-      + "server still resolves the user's global OpenCode config directory for auth.",
-    delivery: "dedicated server config `mcp` entries",
-  },
-  pi: {
-    level: "unsupported",
-    mechanism: "none — the Pi SDK exposes no MCP configuration",
-    residual: null,
-    delivery: "none — the Pi SDK exposes no MCP configuration",
-  },
-  muse: {
-    level: "best-effort",
-    mechanism: "none — MSP adds per-session servers but has no switch to drop the user's own",
-    residual:
-      "Muse merges session/start `config.mcpServers` with the servers in ~/.config/muse and a "
-      + "trusted workspace's `.mcp.json`. There is no per-session switch to turn those off, so "
-      + "strict mode cannot remove them.",
-    delivery: "MSP session/start `config.mcpServers` (granted `sessionMcp` capability)",
-    // SessionMcpServerConfig has exactly `stdio` and `streamableHttp`.
-    unsupportedTransports: ["sse"],
-  },
-} as const satisfies Record<ShippedProvider, CallerMcpSupport>;
+export const CALLER_MCP_SUPPORT: Readonly<Record<ProviderId, CallerMcpSupport>> =
+  mapProviderProfiles((profile) => profile.chat.mcp);
 
 /**
  * The only way to read the table. `hasOwnProperty` rather than a bare index:
@@ -166,7 +93,7 @@ export function callerMcpSupport(
   provider: AgentChatProvider | string,
 ): CallerMcpSupport | null {
   if (!Object.prototype.hasOwnProperty.call(CALLER_MCP_SUPPORT, provider)) return null;
-  return CALLER_MCP_SUPPORT[provider as ShippedProvider];
+  return CALLER_MCP_SUPPORT[provider as ProviderId];
 }
 
 /**
@@ -177,27 +104,14 @@ export function callerMcpSupport(
  * (`pi.registerMcpServer`). Pi has no legacy SSE client. Opening Pi to
  * caller-injected servers and strict mode is a separate SDK contract change
  * (the SDK fixture pins Pi's verdict), so it is not made here.
+ *
+ * Kimi, Copilot and Antigravity used to be listed here too, although their
+ * launch paths hand over the caller's servers along with the registry's
+ * (`callerMcpServersForLaunch`). They now have best-effort caller rows.
  */
 const REGISTRY_ONLY_MCP_SUPPORT: Readonly<Record<string, { unsupportedTransports: readonly AgentChatMcpServerConfig["type"][] }>> = {
   pi: { unsupportedTransports: ["sse"] },
-  // Kimi: ACP `session/new` `mcpServers` (stdio, HTTP and SSE, all advertised
-  // in its `initialize`). The servers in Kimi's own config also load, and a
-  // same-named one there wins (`providerOwnMcpServerNames`).
-  kimi: { unsupportedTransports: [] },
-  // Copilot: the SDK session's `mcpServers` (stdio, HTTP and SSE). The servers
-  // in Copilot's own `mcp-config.json` and the workspace `.mcp.json` also load.
-  copilot: { unsupportedTransports: [] },
-  // Antigravity: ACP `session/new` `mcpServers`. `agy acp` advertises no
-  // `mcpCapabilities`, so it takes stdio servers only. The servers in its own
-  // `mcp_config.json` also load.
-  antigravity: { unsupportedTransports: ["http", "sse"] },
 };
-
-/** Every provider the registry can reach: the caller-MCP table plus the registry-only rows. */
-export const REGISTRY_MCP_PROVIDER_IDS: readonly string[] = [
-  ...Object.keys(CALLER_MCP_SUPPORT),
-  ...Object.keys(REGISTRY_ONLY_MCP_SUPPORT).filter((id) => !Object.prototype.hasOwnProperty.call(CALLER_MCP_SUPPORT, id)),
-];
 
 /**
  * Whether a provider gets the MCP registry's servers, and which transports it
@@ -215,14 +129,17 @@ export function registryMcpSupport(
   return { unsupportedTransports: support.unsupportedTransports ?? [] };
 }
 
+/** Every provider the registry reaches, in profile order (Grok, Qwen and Devin do not). */
+export const REGISTRY_MCP_PROVIDER_IDS: readonly string[] =
+  PROFILE_PROVIDER_IDS.filter((provider) => registryMcpSupport(provider) != null);
+
 /**
  * Providers that can receive caller-injected MCP servers, in table order. The
  * refusal message names these rather than a hand-written list, so adding a
  * provider to the table is the only edit adding it needs.
  */
-export const CALLER_MCP_CAPABLE_PROVIDERS: readonly ShippedProvider[] =
-  (Object.keys(CALLER_MCP_SUPPORT) as ShippedProvider[])
-    .filter((name) => CALLER_MCP_SUPPORT[name].level !== "unsupported");
+export const CALLER_MCP_CAPABLE_PROVIDERS: readonly ProviderId[] =
+  PROFILE_PROVIDER_IDS.filter((name) => CALLER_MCP_SUPPORT[name].level !== "unsupported");
 
 /** True when the provider can receive caller-injected MCP servers at all. */
 export function providerAcceptsCallerMcpServers(

@@ -224,6 +224,7 @@ import {
   pollOpenCodeQuota,
 } from "./extraProviderQuota";
 import { createMuseQuotaStore, type MuseQuotaStore } from "./museLiveQuota";
+import { createAntigravityQuotaReader } from "./antigravityLiveQuota";
 import { PROVIDER_DISPLAY_NAME } from "../../../shared/providers";
 import { localDayKey, localDayOffset, localDayStart } from "./localDay";
 import { buildTurnUsageLedgerSummary, repriceTurnForUserPrices, type TurnUsageLedger } from "./turnUsageLedger";
@@ -3619,6 +3620,7 @@ const USAGE_PROVIDER_LABEL: Record<UsageProvider, string> = {
   opencode: "OpenCode",
   kimi: "Kimi",
   muse: PROVIDER_DISPLAY_NAME.muse,
+  antigravity: "Antigravity",
 };
 
 /**
@@ -4505,6 +4507,8 @@ export function createUsageTrackingService({
   // Muse's reading is pushed by its chat runtime (MSP `usage/read` and
   // `usage/changed`); the poll only publishes the latest one, no I/O.
   const runMuseUsagePoll = dependencies?.pollMuseUsage ?? (() => museQuota.poll());
+  // Antigravity's reading is agy's own `/usage`, read again only when due (antigravityLiveQuota.ts).
+  const runAntigravityUsagePoll = defaultExtraPoll(createAntigravityQuotaReader().poll);
   const providerStrategies: UsageProviderStrategy[] = [
     { provider: "claude", poll: (context) => runClaudeUsagePoll(context) },
     { provider: "codex", poll: (context) => runCodexUsagePoll(context) },
@@ -4514,6 +4518,7 @@ export function createUsageTrackingService({
     { provider: "opencode", poll: (context) => runOpenCodeUsagePoll(context) },
     { provider: "kimi", poll: (context) => runKimiUsagePoll(context) },
     { provider: "muse", poll: (context) => runMuseUsagePoll(context) },
+    { provider: "antigravity", poll: (context) => runAntigravityUsagePoll(context) },
   ];
   /**
    * A caller that injects any ledger scanner is a harness isolating the

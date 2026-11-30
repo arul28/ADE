@@ -3376,3 +3376,69 @@ const FREE_PROMPT_PROVIDERS: ReadonlySet<string> = new Set([
 export function agentCliReadsFreePrompt(provider: string | null | undefined): boolean {
   return provider != null && FREE_PROMPT_PROVIDERS.has(provider);
 }
+
+/**
+ * Per-run flags that trust the folder a CLI starts in, so a DAEX lane never
+ * opens on a "trust this folder?" prompt. The PTY boundary adds them to every
+ * tracked launch, fresh or resumed, right after the provider's command word
+ * (`cliFolderTrust.ts` decides when, and leaves Pi's and Grok's off when the
+ * person saved "don't trust"). Each one, from the pinned CLI:
+ *
+ * - Cursor 2026.11.22: `--trust`, "Trust the current workspace without
+ *   prompting"; the TUI then saves the workspace's trust itself.
+ * - Muse 1.4.7: `--trust-workspace`, "Trust this workspace for this run; does
+ *   not save trust" (chat passes the same flag).
+ * - Devin 3000.15.14: `--respect-workspace-trust false` skips the check
+ *   ("Defaults to true in every mode"); the task runner passes it too.
+ * - Pi 1.7.0: `--approve`, "Trust project-local files for this run"; it sets
+ *   only Pi's project-trust override, nothing about tools.
+ * - Grok 1.0.92: `--trust` grants folder trust and saves it in Grok's own
+ *   `trusted_folders.toml` (hidden from the short `--help`; its docs and
+ *   errors name it).
+ *
+ * The rest have no such flag: Claude, Codex, Copilot, Droid, Kimi and Qwen get
+ * a trust entry in their own config instead, OpenCode has no folder trust,
+ * and Antigravity's dialog is left to the launch-dialog check.
+ */
+export const CLI_FOLDER_TRUST_ARGS: Readonly<Partial<Record<CliProvider, readonly string[]>>> = {
+  cursor: ["--trust"],
+  muse: ["--trust-workspace"],
+  devin: ["--respect-workspace-trust=false"],
+  pi: ["--approve"],
+  grok: ["--trust"],
+};
+
+/** `args` (a provider's own argv) without any of `trustArgs` already in it. */
+export function missingCliFolderTrustArgs(args: readonly string[], trustArgs: readonly string[]): string[] {
+  return trustArgs.filter((flag) => {
+    const name = flag.split("=")[0]!;
+    return !args.some((arg) => arg === flag || arg === name || arg.startsWith(`${name}=`));
+  });
+}
+
+/**
+ * Insert `extraArgs` right after every command word of a canonical POSIX
+ * command line that names one of `binaries`. Unchanged when none does.
+ */
+export function withArgsAfterProviderCommandWord(
+  commandLine: string,
+  binaries: readonly string[],
+  extraArgs: readonly string[],
+): string {
+  if (!extraArgs.length) return commandLine;
+  const spans = providerCommandWordSpans(commandLine, binaries);
+  let next = commandLine;
+  for (const span of spans.slice().reverse()) {
+    const providerArgs = (() => {
+      try {
+        return parseCommandLine(next.slice(span.end), { platform: "linux" });
+      } catch {
+        return [];
+      }
+    })();
+    const missing = missingCliFolderTrustArgs(providerArgs, extraArgs);
+    if (!missing.length) continue;
+    next = `${next.slice(0, span.end)} ${commandArrayToLine(missing, { platform: "linux" })}${next.slice(span.end)}`;
+  }
+  return next;
+}

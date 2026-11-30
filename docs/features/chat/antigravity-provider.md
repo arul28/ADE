@@ -4,8 +4,9 @@ DAEX runs Google's Antigravity CLI, `agy`, two ways: chats run `agy acp` on the
 shared ACP host ([acp-providers-spec.md](acp-providers-spec.md)); terminals run
 the `agy` TUI. ACP lives in the CLI since 1.5.0 (the old standalone
 `agy_acp_server` is gone), so DAEX pins the CLI (tool `antigravity`, currently
-1.5.19). Facts below were verified on 1.5.6 and re-checked on 1.5.19
-(2026-11-28, Windows x64); re-verify when the pin moves.
+1.5.20). Facts below were verified on 1.5.6 and re-checked on 1.5.19
+(2026-11-28, Windows x64); 1.5.20's `initialize`, help and session errors were
+checked on 2026-11-29 without a sign-in. Re-verify when the pin moves.
 
 ## Source file map
 
@@ -16,7 +17,8 @@ the `agy` TUI. ACP lives in the CLI since 1.5.0 (the old standalone
 | `…/acpDialects/antigravitySessionUpdates.ts` | Tool-call fixes: edit paths and hunks, new-file text, command output. |
 | `…/acpDialects/antigravitySessionLog.ts` | Read-only, bounded reader of the SQLite session log. |
 | `…/acpDialects/antigravityChildWork.ts` | Background subagents read from the logs. |
-| `apps/desktop/src/main/services/chat/acpHost/fixtures/antigravity.initialize.json` | Captured `initialize` (1.5.19). |
+| `apps/desktop/src/main/services/chat/acpHost/fixtures/antigravity.initialize.json` | Captured `initialize` (1.5.20). |
+| `apps/desktop/src/main/services/usage/antigravityLiveQuota.ts` | The top bar's quota, from agy's own `/usage`. |
 | `apps/desktop/src/main/services/chat/acpHost/acpScratchDirs.ts` | Per-launch temp dirs. |
 | `apps/desktop/src/main/services/externalSessions/discoverAntigravity.ts`, `externalSessions/events/antigravity.ts` | Import of past agy conversations. |
 | `apps/desktop/src/main/services/ai/antigravityAuth.ts` | Signed-in check, credential env, DAEX's own settings. |
@@ -71,6 +73,13 @@ the `agy` TUI. ACP lives in the CLI since 1.5.0 (the old standalone
   `agent-platform`. Unauthenticated `session/new` → `-32000`.
 - `loadSession`; session `resume`, `close`, `load`, `list`,
   `additionalDirectories`. With close, chats in one lane share a process.
+- Rejoin: DAEX resumes a chat's session with `session/resume`. A session agy
+  cannot read answers -32603 "Failed to read session …; retry, or load it with
+  session/load" (1.5.19, 1.5.20), so DAEX tries `session/load` once; its
+  -32002 (gone, or since 1.5.20 "belongs to another app", a different
+  `--app-data-dir` such as the desktop app's) opens a new session with the
+  earlier turns summarized and a notice in the chat. DAEX never passes
+  `--app-data-dir`, so its own chats are never "another app's".
 - Images and embedded context; no audio.
 - `_meta.antigravity.systemPrompt.append` carries DAEX's lane guidance on every
   `session/new`, `resume` and `load` (`systemPromptMeta`).
@@ -91,8 +100,16 @@ the `agy` TUI. ACP lives in the CLI since 1.5.0 (the old standalone
   1.5.8 `usage_update` (`used`, `size`) also comes, at session start and after
   each model call; a turn's last one arrives before the prompt result, so the
   context meter shows that turn.
-- Gaps: no rewind or edit of earlier turns; no usage-limit meter (the quota API
-  needs the OAuth token, which DAEX does not read in the background).
+- Quota (top bar, Usage): `agy -p /usage --output-format json`, run from the
+  pin with agy's own login (DAEX reads no token). It sends no prompt, opens no
+  conversation and takes about 2 s. Groups of models share a weekly and a 5 h
+  limit (on a free account "Gemini Models" and "Claude and GPT models"); DAEX
+  shows each window's group closest to its limit and lists every group in
+  the window's breakdown. A key method has no quota (`/usage` exits 2). It is
+  read at the first poll, on a person's Refresh, after an Antigravity chat
+  turn ends here (at most every 2 min), after a shown reset passes, and
+  otherwise hourly.
+- Gaps: no rewind or edit of earlier turns.
 
 ### Failed turns
 
@@ -196,6 +213,14 @@ So DAEX reads the logs for subagent cards only (`dialect.backgroundWork`,
 payloads ≤ 256 KB) and never throws. The protobuf fields it reads are listed in
 its header; `trajectory_metadata_blob` holds the workspace, creation time and an
 ACP client's system prompt.
+
+### Saved conversations
+
+agy keeps every conversation in `conversations/`, each one's artifacts in
+`brain/<id>/`, and (1.5.20) the backups `agy conversations compact` makes in
+`conversations_precompact/`. Settings › Health › "Provider history on this
+machine" measures those three folders. agy manages them: `agy conversations
+clean` deletes old ones and `compact` shrinks idle ones.
 
 ### Import
 

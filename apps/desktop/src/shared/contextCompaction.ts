@@ -5,11 +5,10 @@ import type {
   AgentChatEvent,
   ContextCompactFailReason,
 } from "./types";
+import { chatProfileFor } from "./providerCapabilities";
 
 export type { ContextCompactFailReason };
 
-/** Providers whose `/compact` slash is a real compact action, not a normal prompt. */
-type ManualCompactProvider = "claude" | "codex" | "pi" | "opencode" | "copilot" | "cursor";
 
 /** Matches the host `/compact` slash, including optional trailing instructions. */
 export function isManualCompactCommand(text: string | null | undefined): boolean {
@@ -22,20 +21,15 @@ export function manualCompactInstructions(text: string): string {
   return text.trim().replace(/^\/compact(?:\s+|$)/i, "").trim();
 }
 
-export function providerSupportsManualCompact(
-  provider: string | null | undefined,
-): provider is ManualCompactProvider {
-  switch (provider) {
-    case "claude":
-    case "codex":
-    case "pi":
-    case "opencode":
-    case "copilot":
-    case "cursor":
-      return true;
-    default:
-      return false;
-  }
+/**
+ * Providers whose `/compact` slash is a real compact action the context meter
+ * offers, not a normal prompt: the profile's `compaction` row at `native` or
+ * `daex`. Muse's row is `partial` (it compacts on a typed `/compact`, but the
+ * meter's control is not wired for it), so it reads false here.
+ */
+export function providerSupportsManualCompact(provider: string | null | undefined): boolean {
+  const { compaction } = chatProfileFor(provider);
+  return compaction.level === "native" || compaction.level === "daex";
 }
 
 /**
@@ -44,7 +38,8 @@ export function providerSupportsManualCompact(
  * local chats but not Cursor Cloud.
  */
 export function manualCompactDependsOnChat(provider: string | null | undefined): boolean {
-  return provider === "opencode" || provider === "cursor";
+  const { compaction } = chatProfileFor(provider);
+  return compaction.level !== "none" && compaction.dependsOnChat;
 }
 
 export const COMPACT_BLOCKED_PENDING_INPUT =

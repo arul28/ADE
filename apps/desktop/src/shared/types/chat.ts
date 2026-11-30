@@ -36,6 +36,15 @@ import type { SessionBackgroundWork } from "../sessionCanonicalState";
 import type { RuntimeProcessSummary, SessionActivityReport } from "./sessions";
 import type { SubagentCapability } from "../subagentCapabilities";
 import { providerDisplayLabel } from "../pendingInputLabels";
+import {
+  PROFILE_PROVIDER_IDS,
+  PROVIDER_PROFILES,
+  chatProfileFor,
+  isProfileProvider,
+  isSupported,
+  mapProviderProfiles,
+  type ProviderId,
+} from "../providerCapabilities";
 import type { AgentChatStopMode as CanonicalAgentChatStopMode } from "../chatStopModes";
 import type { ClaudeContextCategoryKind } from "../claudeContextUsage";
 export type { AgentChatClaudeUsageArgs, ClaudeUsageReport } from "../claudeUsageReport";
@@ -6076,46 +6085,24 @@ export type ActiveTurnSendMode = "queue" | AgentChatDispatchSteerMode;
  * dispatch wiring, the main service's steer/dispatch guards.
  * iOS mirrors it by hand (it cannot import TS) — keep the two in step.
  *
- * Claude folds a message into the live query, so it has all three. Codex takes
- * the app-server's `turn/steer` request into the running turn, so it has
- * "inline" — but no interrupt-and-resend, so it stops there. Cursor has all
- * three since `@cursor/sdk` 1.0.31 added `Run.steer()`, which injects a message
- * into the live local run; its interrupt still means something different from
- * Claude's — it cancels the run and resends on the same agent thread — which is
- * why `activeTurnInterruptContinues` keeps saying so. OpenCode 2.0 admits a
- * mid-turn message to its session inbox: "inline" is `delivery: "steer"`,
- * delivered at the next step boundary, and "queue" is delivered after the
- * current reply, both inside the running execution. It has no
- * interrupt-and-resend. Everything else is queue-only.
+ * A view of the provider profiles' `steer.inline` / `steer.interrupt` rows
+ * (`shared/providerCapabilities.ts`, where each provider's mechanism and each
+ * "no" with its reason are written down): "inline" first when the provider
+ * has it, then "queue" (every provider can stage the next turn), then
+ * "interrupt". All 13 providers have a row, Droid and Devin included.
  *
  * Cursor's inline mode is effectively local-only. A cloud run implements
  * `Run.steer` but refuses every call, so a cloud turn degrades to a follow-up
  * message. This table stays per-provider; the renderer withholds the inline
  * handler for a cloud Cursor session so the default never lands on a mode that
  * always degrades.
- *
- * The ACP providers are stated rather than left to the fallback. ACP has no
- * mid-turn message method at all — `session/prompt` is one request per turn —
- * so inline is a protocol fact, not a gap waiting to be filled. Kimi adds
- * "interrupt", which ADE runs itself: `session/cancel`, then the message as
- * the next turn (the same redirect Cursor and Muse take).
  */
-export const ACTIVE_TURN_DISPATCH_MODES: Partial<Record<AgentChatProvider, readonly ActiveTurnSendMode[]>> = {
-  claude: ["inline", "queue", "interrupt"],
-  codex: ["inline", "queue"],
-  // Muse: `turn/steer` joins the live turn, `turn/start` with `ifBusy: queue`
-  // stages it, and interrupt is `turn/interrupt` then a fresh turn.
-  muse: ["inline", "queue", "interrupt"],
-  cursor: ["inline", "queue", "interrupt"],
-  opencode: ["inline", "queue"],
-  qwen: ["queue"],
-  kimi: ["queue", "interrupt"],
-  grok: ["queue"],
-  antigravity: ["queue"],
-  copilot: ["inline", "queue"],
-  // Pi: the SDK's `steer` joins the running turn; queue stages the next one.
-  pi: ["inline", "queue"],
-};
+export const ACTIVE_TURN_DISPATCH_MODES: Readonly<Record<ProviderId, readonly ActiveTurnSendMode[]>> =
+  mapProviderProfiles(({ chat: { steer } }): readonly ActiveTurnSendMode[] => [
+    ...(isSupported(steer.inline) ? ["inline" as const] : []),
+    "queue",
+    ...(isSupported(steer.interrupt) ? ["interrupt" as const] : []),
+  ]);
 
 /**
  * True when a Cursor session's turns run in cloud rather than on the local agent.
@@ -6144,18 +6131,19 @@ const QUEUE_ONLY_ACTIVE_TURN_MODES: readonly ActiveTurnSendMode[] = ["queue"];
 export function activeTurnDispatchModes(
   provider: AgentChatProvider | null | undefined,
 ): readonly ActiveTurnSendMode[] {
-  return ACTIVE_TURN_DISPATCH_MODES[provider ?? ""] ?? QUEUE_ONLY_ACTIVE_TURN_MODES;
+  const key = String(provider ?? "").trim().toLowerCase();
+  return isProfileProvider(key) ? ACTIVE_TURN_DISPATCH_MODES[key] : QUEUE_ONLY_ACTIVE_TURN_MODES;
 }
 
 /**
  * True when ADE itself holds `provider`'s staged queue and can change its
- * order. Codex keeps follow-ups in its app-server queue keyed by message id,
- * OpenCode in its own inbox, and Muse in its host queue (`turn/unqueue`);
- * none has a move operation. iOS mirrors
+ * order (the profile's `steer.queueReorder`). Codex keeps follow-ups in its
+ * app-server queue keyed by message id, OpenCode in its own inbox, and Muse in
+ * its host queue (`turn/unqueue`); none has a move operation. iOS mirrors
  * this by hand beside `ACTIVE_TURN_DISPATCH_MODES`.
  */
 export function queuedSteersCanReorder(provider: AgentChatProvider | null | undefined): boolean {
-  return provider !== "codex" && provider !== "opencode" && provider !== "muse";
+  return isSupported(chatProfileFor(provider).steer.queueReorder);
 }
 
 /** Pre-selected mode for a fresh session on `provider`. */
@@ -6182,9 +6170,11 @@ export function supportsActiveTurnDispatchMode(
  * or sent through interrupt-and-continue, which starts a real turn that carries
  * the attachments. Surfaces offering "inline" read this so they never offer a
  * steer that is certain to be refused. iOS mirrors it by hand beside the table.
+ * A provider with no inline mode reads true: there is no inline to refuse.
  */
 export function activeTurnInlineCarriesAttachments(provider: AgentChatProvider | null | undefined): boolean {
-  return provider !== "cursor";
+  const { inline } = chatProfileFor(provider).steer;
+  return inline.level === "none" || inline.attachments;
 }
 
 /**
@@ -6213,7 +6203,8 @@ export function activeTurnInlineAttachmentBlock(
  * needs it. iOS mirrors it by hand alongside the table.
  */
 export function activeTurnInterruptContinues(provider: AgentChatProvider | null | undefined): boolean {
-  return provider === "cursor" || provider === "muse" || provider === "kimi";
+  const { interrupt } = chatProfileFor(provider).steer;
+  return interrupt.level !== "none" && interrupt.continuesTurn;
 }
 
 /**
@@ -6249,10 +6240,13 @@ export function isUnsupportedActiveTurnDispatchModeError(message: string): boole
  * scheduled wakes and peer notes — and a provider that can only stage the next
  * turn would hold every one of them until the current turn ends.
  *
- * Deliberately NOT derived from `ACTIVE_TURN_DISPATCH_MODES`. That table
- * governs the composer's staged-message promotion menu; this is the CTO's own
- * eligibility contract. Reading one off the other would let a composer-menu
- * change silently decide who is allowed to be the CTO.
+ * A view of the provider profiles: the CTO's own eligibility contract is the
+ * profile's `steer.liveRedirect` row, which says per provider why it is in or
+ * out (Pi, Muse and Kimi redirect in a plain chat but have not passed the live
+ * check below). A provider is listed only when that row is supported AND it
+ * has a non-queue mode in `ACTIVE_TURN_DISPATCH_MODES`, because the CTO's send
+ * falls back to the first non-queue mode. So the composer menu can only take a
+ * provider off this list, never put one on it.
  *
  * Cursor qualifies through interrupt-and-resend: the live run is cancelled and
  * the message continues on the same agent thread, which is still a redirect of
@@ -6267,14 +6261,17 @@ export function isUnsupportedActiveTurnDispatchModeError(message: string): boole
  * `mode: "immediate"` (it interjects during an in-progress turn), and Pi
  * through its SDK's `steer`.
  *
- * In user copy the list reads "Claude, Codex, Cursor, OpenCode, Copilot, Pi or
- * Muse".
+ * In user copy the list reads "Claude, Codex, Cursor, OpenCode or Copilot"
+ * (`CTO_ELIGIBLE_PROVIDERS_COPY`).
  */
 // Verified live as the CTO on 2026-11-14: a message sent mid-turn joins the
 // same turn, the CTO's tools load, its notes reach the model, and `replyNow`
 // answers within seconds. Pi and Muse steer in a plain chat but are left out
 // until they pass the same check; neither could be signed in to test.
-export const CTO_LIVE_REDIRECT_PROVIDERS = ["claude", "codex", "cursor", "opencode", "copilot"] as const;
+export const CTO_LIVE_REDIRECT_PROVIDERS: readonly ProviderId[] = PROFILE_PROVIDER_IDS.filter((provider) => (
+  isSupported(PROVIDER_PROFILES[provider].chat.steer.liveRedirect)
+  && ACTIVE_TURN_DISPATCH_MODES[provider].some((mode) => mode !== "queue")
+));
 
 /**
  * `system_notice.status` of the quiet row ADE writes when it gives the CTO a

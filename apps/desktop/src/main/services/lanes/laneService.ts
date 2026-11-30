@@ -200,6 +200,7 @@ import {
   sqlAndroidLaneDeviceRepo,
 } from "../android/androidLaneRelease";
 import { BRAND } from "../../../shared/brand";
+import { ensureCliFolderTrustForNewLane } from "../pty/cliFolderTrust";
 
 /** `simctl` for the Apple-device half of a lane delete. Nothing else shells out here. */
 const execFileAsync = promisify(execFileCallback);
@@ -4554,6 +4555,12 @@ export function createLaneService({
     } finally {
       releasePendingWorktreeCreation();
     }
+
+    // A lane the person made is trusted for every CLI (cliFolderTrust.ts), in
+    // each config home on this machine, the lane's own. Off the creation
+    // path: file reads and add-only writes, no processes, never throws. A
+    // CLI's spawn ensures it again for its own home.
+    setImmediate(() => ensureCliFolderTrustForNewLane({ laneRoot: worktreePath, projectRoot, logger }));
 
     // Automatic lanes must remain local and renameable until their background
     // identity generation completes. Ordinary lane creation keeps the existing

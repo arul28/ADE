@@ -61,11 +61,14 @@ export function keyringAllowWords(store: ProviderLoginKeyringStore | null | unde
     : store === "credential_manager" ? "this computer's Credential Manager"
       : store === "keyring" ? "this computer's keyring"
         : "this computer's OS keyring";
-  const label = store === "keychain" ? "Allow on this Mac" : "Allow on this computer";
+  const label = store === "keychain" ? "Copy from Keychain"
+    : store === "credential_manager" ? "Copy from Credential Manager"
+      : store === "keyring" ? "Copy from keyring"
+        : "Copy sign-in";
   return {
     where,
     label,
-    aria: `${label}: ${BRAND.NAME} copies the Antigravity sign-in from ${where}`,
+    aria: `${label}: ${BRAND.NAME} copies the Antigravity sign-in from ${where} into your ${BRAND.NAME} account`,
     waiting: store === "keychain" ? "Waiting for macOS…"
       : store === "credential_manager" ? "Reading Credential Manager…"
         : store === "keyring" ? "Waiting for the keyring…"

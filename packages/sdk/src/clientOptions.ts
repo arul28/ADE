@@ -263,10 +263,16 @@ export type ThreadOpenOptions = {
    * | cursor   | best-effort | user-layer servers                             |
    * | droid    | best-effort | tools appearing only after the first sweep     |
    * | opencode | best-effort | the global OpenCode config dir (for auth)      |
+   * | muse     | best-effort | ~/.config/muse and a trusted `.mcp.json`       |
+   * | copilot  | best-effort | its mcp-config.json and the workspace `.mcp.json` |
+   * | kimi     | best-effort | servers in Kimi's own mcp.json                 |
+   * | antigravity | best-effort | its mcp_config.json (stdio servers only)    |
    * | pi       | unsupported | n/a — no MCP surface at all                    |
+   * | qwen, grok, devin | unsupported | n/a — DAEX hands them no MCP servers yet |
    *
    * That table is a summary of DAEX's own `CALLER_MCP_SUPPORT` table in
-   * `apps/desktop/src/shared/callerMcpServers.ts`, which is where each level,
+   * `apps/desktop/src/shared/callerMcpServers.ts` (a view of each provider
+   * profile's `chat.mcp` row in `shared/providerCapabilities.ts`), which is where each level,
    * mechanism and residual is decided; this doc comment restates it and must be
    * updated when a row there changes.
    *

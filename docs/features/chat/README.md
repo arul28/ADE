@@ -430,6 +430,38 @@ chat's persisted state carries a `runtimeOwner` stamp (`chatRuntimeOwnership.ts`
 - A non-owner never re-stamps or releases, reports `runtimeOwnedElsewhere`, and
   defers the chat's scheduled work.
 
+## Provider capability profiles
+
+`shared/providerCapabilities.ts` holds one profile per provider and surface:
+`PROVIDER_PROFILES[provider].chat` and `.cli`, keyed on all 13 providers
+(`ProviderId`, from `CHAT_PROVIDER_IDS`). A missing provider or a missing field
+is a compile error; there are no optional fields and no defaults. Each field
+says how it is delivered: `native` (the vendor's mechanism, DAEX maps it),
+`daex` (DAEX runs it itself), `partial` (with the `gap`) or `none` (with the
+`reason`). Caller MCP keeps its own vocabulary (`enforced`, `best-effort` with
+a residual, `unsupported`).
+
+The chat profile covers steer (`inline`, `interrupt`, `queueReorder`,
+`liveRedirect`), stop (`background`, `keepQueue`, `perTask`), `goals`,
+`subagents`, `compaction`, `rewind` and `mcp`. The CLI profile covers
+`turnState`, `mcpAtLaunch` and `goals`. The old tables are views of it:
+`ACTIVE_TURN_DISPATCH_MODES`, `queuedSteersCanReorder`,
+`activeTurnInlineCarriesAttachments`, `activeTurnInterruptContinues`,
+`CTO_LIVE_REDIRECT_PROVIDERS` (a provider must have `liveRedirect` and a
+non-queue mode), `providerStopModeSupport`, `providerSupportsPerTaskStop`,
+`SUBAGENT_CAPABILITIES`, `providerSupportsManualCompact`, `CALLER_MCP_SUPPORT`;
+the chat pane reads `goals` and `rewind` directly. `chatProfileFor` returns an
+all-`none` profile for a provider with no row. Static facts only: facts that
+depend on the lane's machine (a CLI version, a Cursor Cloud run) stay with the
+session.
+
+**Adding a feature:** add the field to `ProviderChatProfile` or
+`ProviderCliProfile`, fill it for all 13 providers (the compiler lists the
+ones left), and make the surface read the field. A provider that cannot do it
+gets `none` with a reason the UI can show. Never add a `provider === "x"` list.
+The iOS app still copies several of these tables by hand
+(`WorkModels.swift`); change them together.
+
 ## Caller-injected MCP
 
 An embedder (the DAEX SDK, or `daex chat create --arg-json`) can pass MCP
@@ -439,8 +471,10 @@ user's own MCP config. They merge with DAEX-managed servers.
 `resolveCallerMcpCapability` reports it as the session's `mcpCapability`
 (`level`, `mechanism`, `residual`, `delivered`, `strictRequested`).
 
-- Strict is **enforced only on Claude**; Codex, Cursor, Droid and OpenCode are
-  best-effort with a named residual; Pi refuses injected servers.
+- Strict is **enforced only on Claude**; Codex, Cursor, Droid, OpenCode, Muse,
+  Copilot, Kimi and Antigravity are best-effort with a named residual; Pi,
+  Qwen, Grok and Devin refuse injected servers. The rows are each provider
+  profile's `chat.mcp` ([Provider capability profiles](#provider-capability-profiles)).
 - Absent `strictMcpConfig` loads the user's MCP, except on the lightweight
   profile (SDK/personal chats), which is strict by default.
 - Create refuses invalid servers, reserved names (`computer_use`, `daex-cto`,
@@ -608,6 +642,11 @@ Claude's plan-quota snapshot and Codex's `account/rateLimits`),
 | Codex | App-server `thread/goal/*` (Edit, Pause/Resume, Clear). |
 | Claude | `/goal <condition>` / `/goal clear`; DAEX tracks it (`noteClaudeGoalCommand`, `settleClaudeGoalOnTurnEnd`) because `active_goal` messages are unreliable. |
 | Copilot | Autopilot goals ([Copilot doc](copilot-sdk-provider.md#goals-goal)). |
+| Muse | MSP `goal/*`, driven by `/goal` (set, edit, pause, resume, clear). The goal arrives as `codex_goal_*` events and shows in the Codex card; the card edits and clears between turns. |
+
+The pane picks the card and the controls from the profile's `goals` row
+(`card`, `control`), not from provider names. The other nine providers have no
+goal mechanism.
 
 The goal shows first in the actions drawer and as a Work-row glyph. Reached or
 blocked goals post `goal_reached` / `goal_blocked` notices, a phone push and an

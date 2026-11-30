@@ -138,6 +138,7 @@ import {
   isRedirectablePendingRequest,
 } from "../../../shared/pendingInputAnswers";
 import { resolveSubagentCapability } from "../../../shared/subagentCapabilities";
+import { chatProfileFor, isSupported } from "../../../shared/providerCapabilities";
 import { formatSubagentModelChip, subagentModelAttribution } from "../../../shared/chatSubagents";
 import {
   buildChatContextAttachmentPrompt,
@@ -6997,8 +6998,14 @@ export function AgentChatPane({
     }
     return sawGoalEvent ? goalFromEvents : (selectedSession?.codexGoal ?? null);
   }, [selectedEventsForDisplay, selectedSession?.codexGoal]);
-  // Claude's goal state also carries Copilot's /goal (Autopilot).
-  const sessionHasGoals = selectedSession?.provider === "claude" || selectedSession?.provider === "copilot";
+  // The provider profile's goal row decides which card a goal arrives as and
+  // how DAEX changes it: Codex's `thread/goal/*` calls, or `/goal …` sent
+  // between turns (Claude, Copilot's Autopilot, Muse). Muse's goal arrives as
+  // `codex_goal_*` events, so it uses the Codex card.
+  const selectedGoalProfile = chatProfileFor(selectedSession?.provider).goals;
+  const sessionHasGoals = selectedGoalProfile.level !== "none" && selectedGoalProfile.card === "claude";
+  const sessionHasCodexCardGoal = selectedGoalProfile.level !== "none" && selectedGoalProfile.card === "codex";
+  const goalControl = selectedGoalProfile.level !== "none" ? selectedGoalProfile.control : null;
   // Claude goal is owned by the CLI's /goal loop — read-only here. Mirror the
   // Codex derivation: latest claude_goal_updated/cleared wins, else the snapshot.
   const selectedClaudeGoal = useMemo<ClaudeActiveGoal | null>(() => {
@@ -20908,7 +20915,7 @@ export function AgentChatPane({
   const listAddAttachment = useLatestCallback(addAttachment);
   const listEditUnprocessedMessage = useLatestCallback(handleEditUnprocessedMessage);
   const listRewindFiles = useLatestCallback(
-    selectedSession?.provider === "claude" || selectedSession?.provider === "codex" || selectedSession?.provider === "copilot" ? rewindFilesFromMessage : undefined,
+    isSupported(chatProfileFor(selectedSession?.provider).rewind) ? rewindFilesFromMessage : undefined,
   );
   const listStopSubagent = useLatestCallback(
     !subagentView
@@ -21222,7 +21229,7 @@ export function AgentChatPane({
       capability={selectedSubagentCapability}
       selectedTaskId={subagentView?.taskId ?? null}
       sessionModelLabel={selectedModelDesc?.displayName ?? selectedSession?.model ?? null}
-      goal={selectedSession?.provider === "codex" ? selectedCodexGoal : null}
+      goal={sessionHasCodexCardGoal ? selectedCodexGoal : null}
       claudeGoal={sessionHasGoals ? selectedClaudeGoal : null}
       onEditClaudeGoal={
         sessionHasGoals && selectedSessionId
@@ -21237,21 +21244,29 @@ export function AgentChatPane({
       claudeGoalLocked={sessionHasGoals && turnActive}
       goalPending={selectedCodexGoalPending}
       onEditGoal={
-        selectedSession?.provider === "codex" && selectedSessionId
+        sessionHasCodexCardGoal && selectedSessionId && goalControl === "codex-thread-goal"
           ? (next) => {
               void setCodexGoalFromPanel(selectedSessionId, next);
             }
-          : undefined
+          // Muse: `/goal <objective>` between turns (MSP `goal/set` or `goal/edit`).
+          : sessionHasCodexCardGoal && selectedSessionId && goalControl === "goal-command" && !turnActive
+            ? (next) => {
+                const objective = next.replace(/\s*[\r\n]+\s*/g, " ").trim();
+                if (objective) void sendClaudeGoalCommand(selectedSessionId, objective);
+              }
+            : undefined
       }
       onClearGoal={
-        selectedSession?.provider === "codex" && selectedSessionId
+        sessionHasCodexCardGoal && selectedSessionId && goalControl === "codex-thread-goal"
           ? () => {
               void clearCodexGoalFromPanel(selectedSessionId);
             }
-          : undefined
+          : sessionHasCodexCardGoal && selectedSessionId && goalControl === "goal-command" && !turnActive
+            ? () => { void sendClaudeGoalCommand(selectedSessionId, "clear"); }
+            : undefined
       }
       onSetGoalStatus={
-        selectedSession?.provider === "codex" && selectedSessionId
+        sessionHasCodexCardGoal && selectedSessionId && goalControl === "codex-thread-goal"
           ? (status) => {
               void setCodexGoalStatusFromPanel(selectedSessionId, status);
             }

@@ -27,7 +27,23 @@
  * ## Verified (2026-11-11, agy 1.5.6, Windows x64; re-checked 2026-11-28 on 1.5.19)
  *
  * `fixtures/antigravity.initialize.json` holds the captured `initialize`
- * (1.5.19; the same as 1.5.6 apart from the version).
+ * (1.5.20, 2026-11-29; the same as 1.5.6 and 1.5.19 apart from the version).
+ *
+ * 1.5.20 (checked 2026-11-29 without a sign-in: `initialize`, `--help`, and
+ * `session/resume` and `session/load` of an unknown id): `session/load` and
+ * `session/resume` refuse a session another app saved (the Antigravity
+ * desktop app, a different `--app-data-dir`) with -32002 "Session not found:
+ * … belongs to another app (app data dir …)". DAEX never passes
+ * `--app-data-dir`, so the sessions its chats open are the CLI's own and
+ * resume as before. A resume of a session agy cannot read (gone, or never
+ * saved) is -32603 "Failed to read session …; retry, or load it with
+ * session/load" (1.5.19 too); `acpSession.ts` then tries `session/load`,
+ * whose -32002 opens a new session with the earlier turns summarized. New:
+ * `agy conversations compact` dedupes idle conversations' repeated turn
+ * metadata and keeps the originals in `conversations_precompact/`. The
+ * session log reader reads only `steps` and `trajectory_metadata_blob`; a
+ * compacted log is not verified yet (copies of real logs had nothing to
+ * reclaim).
  *
  * 1. ACP v1. `authMethods`: oauth-personal, oauth-business, gemini-api-key,
  *    agent-platform. `authenticate` opens the OS browser by itself and waits
