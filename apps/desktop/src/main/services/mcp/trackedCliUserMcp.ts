@@ -38,6 +38,7 @@ import { mcpPlainTextSecretFindings } from "../../../shared/mcpServerImport";
 import { callerMcpServersToOpenCodeConfig, type CallerMcpServers, type OpenCodeMcpServerConfig } from "../../../shared/callerMcpServers";
 import { resolveMcpRegistryForLaunch } from "../chat/mcpRegistryLaunch";
 import { createChatUserMcp } from "./chatUserMcp";
+import { cursorMcpPluginRoot, cursorMcpPluginSessionDirName } from "./cursorMcpPluginDir";
 import { captureError } from "../../../shared/sentry/capture";
 import { syncAntigravityWorkspaceMcp, type AntigravityWorkspaceMcpResult } from "./antigravityWorkspaceMcp";
 import { syncLaneMcpFile, type LaneMcpFileProvider, type LaneMcpFileResult } from "./laneMcpConfigFile";
@@ -498,8 +499,8 @@ export function writeCursorMcpPlugin(args: {
     let counter = 0;
     const nextVariable = () => `DAEX_MCP_VALUE_${++counter}`;
     const servers = Object.fromEntries(Object.entries(registry).map(([name, server]) => [name, cursorPluginServer(server, nextVariable, env)]));
-    const root = path.join(resolveMachineAdeLayout().adeDir, "cli-hook-plugins", "cursor-mcp");
-    const safeId = args.sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 120) || "session";
+    const root = cursorMcpPluginRoot();
+    const safeId = cursorMcpPluginSessionDirName(args.sessionId);
     const sessionDir = path.join(root, safeId);
     // Cursor names a `--plugin-dir` plugin by its folder.
     const pluginDir = path.join(sessionDir, "daex");

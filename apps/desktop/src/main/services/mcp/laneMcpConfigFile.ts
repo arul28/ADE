@@ -36,13 +36,14 @@ import type { CallerMcpServers } from "../../../shared/callerMcpServers";
 import { mcpPlainTextSecretFindings } from "../../../shared/mcpServerImport";
 import { maskTomlForLineScan, readTomlKeyPath, tomlBracketDepthChange } from "../pty/cliFolderTrust";
 import {
+  ANTIGRAVITY_WORKSPACE_MCP_RELATIVE,
   antigravityWorkspaceEntry,
   mergeAntigravityWorkspaceMcp,
   type AntigravityMcpEntry,
   type AntigravityWorkspaceMcpMerge,
   type AntigravityWorkspaceMcpOwned,
 } from "./antigravityWorkspaceMcp";
-import { excludeLaneFileFromGit, laneFileTrackedByGit } from "./laneFileGit";
+import { excludeLaneFileFromGit, laneFileTrackedByGit, removeLaneFileExclude } from "./laneFileGit";
 
 export type LaneMcpFileProvider = "kimi" | "grok" | "devin";
 
@@ -231,11 +232,65 @@ export function mergeGrokConfigMcp(text: string | null, owned: Owned, desired: R
 // The sync
 // ---------------------------------------------------------------------------
 
-function ownedRecordFile(provider: LaneMcpFileProvider, folder: string): string {
+/** Antigravity's record lives beside these under the same naming (`antigravityWorkspaceMcp.ts`). */
+function ownedRecordFile(provider: LaneMcpFileProvider | "antigravity", folder: string): string {
   const key = path.resolve(folder);
   const normalized = process.platform === "win32" ? key.toLowerCase() : key;
   const hash = createHash("sha256").update(normalized).digest("hex").slice(0, 24);
   return path.join(resolveMachineAdeLayout().adeDir, "mcp-launch", `${provider}-workspace`, `${hash}.json`);
+}
+
+const LANE_MCP_RECORD_FILES: Readonly<Record<LaneMcpFileProvider | "antigravity", string>> = {
+  ...LANE_MCP_FILES,
+  antigravity: ANTIGRAVITY_WORKSPACE_MCP_RELATIVE,
+};
+
+/**
+ * A lane was deleted: drop what DAEX kept for the MCP files it wrote into the
+ * lane's folder (Kimi, Grok, Devin, Antigravity). The ownership records under
+ * `mcp-launch/<provider>-workspace/` go, and the `.git/info/exclude` rule for
+ * a file DAEX created goes too, unless another folder still holds a file DAEX
+ * created at that path: the exclude list is shared by every worktree of the
+ * repository, so one rule covers them all. `repoFolder` is any checkout of
+ * the repository that still exists (the main checkout). Runs on the machine
+ * that held the lane. Never throws.
+ */
+export async function forgetLaneMcpFiles(folder: string, repoFolder: string): Promise<void> {
+  const target = path.resolve(folder);
+  const sameFolder = (other: string): boolean => process.platform === "win32"
+    ? other.toLowerCase() === target.toLowerCase()
+    : other === target;
+  for (const provider of Object.keys(LANE_MCP_RECORD_FILES) as Array<LaneMcpFileProvider | "antigravity">) {
+    let record: string;
+    let created = false;
+    try {
+      record = ownedRecordFile(provider, target);
+      const raw = JSON.parse(fs.readFileSync(record, "utf8")) as unknown;
+      created = isPlainObject(raw) && raw.created === true;
+    } catch {
+      continue; // No record: DAEX wrote nothing there.
+    }
+    try {
+      fs.rmSync(record, { force: true });
+      if (!created) continue;
+      const dir = path.dirname(record);
+      const stillCreatedElsewhere = fs.readdirSync(dir).some((name) => {
+        try {
+          const other = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")) as unknown;
+          return isPlainObject(other)
+            && other.created === true
+            && typeof other.folder === "string"
+            && !sameFolder(path.resolve(other.folder))
+            && fs.existsSync(other.folder);
+        } catch {
+          return false;
+        }
+      });
+      if (!stillCreatedElsewhere) await removeLaneFileExclude(repoFolder, LANE_MCP_RECORD_FILES[provider]);
+    } catch {
+      // A leftover record or rule is harmless; the delete goes on.
+    }
+  }
 }
 
 function readOwned(provider: LaneMcpFileProvider, folder: string): Owned {

@@ -128,7 +128,21 @@ export function getChatSessionLocalTouchTimestampForEvent(
 }
 
 export function shouldRefreshSessionListForChatEvent(envelope: AgentChatEventEnvelope): boolean {
-  return isPrWatchChangedOnlyMetaEvent(envelope.event) || getChatSessionLocalTouchTimestampForEvent(envelope) != null;
+  return isPrWatchChangedOnlyMetaEvent(envelope.event)
+    || isBackgroundTaskEdgeEvent(envelope.event)
+    || getChatSessionLocalTouchTimestampForEvent(envelope) != null;
+}
+
+/**
+ * A background task started or ended: the chat's background count changed
+ * (the Stop menu's "Turn + background (N jobs)", the Work row's "Background
+ * work"), so its summary is read again. Not chat activity: the chat does not
+ * move up the list.
+ */
+function isBackgroundTaskEdgeEvent(event: AgentChatEventEnvelope["event"]): boolean {
+  if (event.type === "subagent_started") return event.background === true || event.taskType === "background";
+  if (event.type === "subagent_result") return event.taskType === "background";
+  return false;
 }
 
 /**

@@ -2099,6 +2099,7 @@ import {
 } from "../pty/cliTurnSignals";
 import { createCliChildReports, type ChildCompletionDelivery } from "./cliChildReports";
 import { createAgentShellOutputObserver } from "../devServers/agentShellOutput";
+import { killDescendantsOrphanedSince, snapshotProcessDescendants } from "../devServers/devServerStop";
 import {
   createStaleRunSweep,
   STALE_RUN_EVENT_TYPES,
@@ -32361,6 +32362,17 @@ export function createAgentChatService(args: {
       rt.interrupted = true;
       rt.backgroundWork?.dispose();
       rt.backgroundWork = null;
+      // Commands the agent moved to the background (Grok, Qwen) report to
+      // this session only. Left "running", the stale-run sweep would later
+      // close them as a restart's loss and wake the chat to re-run them.
+      const lostBackground = acpRunningBackgroundWork(rt);
+      if (lostBackground.length) {
+        settleAcpBackgroundTaskRows(managed, rt, [...(rt.runningBackgroundTaskIds ?? [])], "runtime_exit");
+        reportLostBackgroundWork(managed, lostBackground, {
+          cause: options?.backgroundLossCause ?? backgroundLossCauseForTeardown(openCodeReason),
+          waiting: !rt.busy && options?.backgroundLossTurnImminent !== true,
+        });
+      }
       cancelQueuedSteers(managed, rt, "interrupted");
       cancelPendingInputsFrom(managed, "acp", "ade");
       // Persist before detaching: the ACP session id is this chat's only handle
@@ -40039,8 +40051,11 @@ export function createAgentChatService(args: {
         onEvents: (runtime, events) => {
           if (!runtime || managed.runtime !== runtime) return;
           for (const event of events) {
+            // Noted first, so the chat's summary read on this event already
+            // counts the task (the Stop menu's "Turn + background (N jobs)").
+            // False: DAEX already settled the row (a task the user stopped).
+            if (!noteAcpBackgroundTask(runtime, event)) continue;
             emitChatEvent(managed, event);
-            noteAcpBackgroundTask(runtime, event);
             const question = acpAsyncQuestionRequest(managed, runtime, event);
             if (question) raiseAsyncQuestion(managed, question);
           }
@@ -40278,18 +40293,107 @@ export function createAgentChatService(args: {
    * so Stop on one goes to the dialect's `backgroundTaskStop`, not its subagent stop.
    */
   const acpBackgroundTaskIds = new WeakMap<AcpRuntime, Set<string>>();
-  const noteAcpBackgroundTask = (runtime: AcpRuntime, event: AgentChatEvent): void => {
-    if (!runtime.dialect.backgroundTaskStop && !runtime.dialect.stopAllBackground) return;
+  /** Each running background task's row: the turn it started in and its label. */
+  const acpBackgroundTaskRows = new WeakMap<AcpRuntime, Map<string, { turnId?: string; label: string }>>();
+  /** Background tasks DAEX already settled (the user stopped them); the agent's late end is dropped. */
+  const acpSettledBackgroundTaskIds = new WeakMap<AcpRuntime, Set<string>>();
+  /** Track an ACP agent's background tasks. False: the event is a duplicate end, drop it. */
+  const noteAcpBackgroundTask = (runtime: AcpRuntime, event: AgentChatEvent): boolean => {
+    if (!runtime.dialect.backgroundTaskStop && !runtime.dialect.stopAllBackground) return true;
     if (event.type === "subagent_result" && event.taskType === "background") {
       runtime.runningBackgroundTaskIds?.delete(event.taskId);
-      return;
+      acpBackgroundTaskRows.get(runtime)?.delete(event.taskId);
+      return acpSettledBackgroundTaskIds.get(runtime)?.delete(event.taskId) !== true;
     }
-    if (event.type !== "subagent_started" || event.taskType !== "background") return;
+    if (event.type !== "subagent_started" || event.taskType !== "background") return true;
     (runtime.runningBackgroundTaskIds ??= new Set()).add(event.taskId);
-    if (!runtime.dialect.backgroundTaskStop) return;
+    let rows = acpBackgroundTaskRows.get(runtime);
+    if (!rows) acpBackgroundTaskRows.set(runtime, rows = new Map());
+    rows.set(event.taskId, {
+      ...(event.turnId ? { turnId: event.turnId } : {}),
+      label: event.description?.trim() || "Background command",
+    });
+    if (!runtime.dialect.backgroundTaskStop) return true;
     let ids = acpBackgroundTaskIds.get(runtime);
     if (!ids) acpBackgroundTaskIds.set(runtime, ids = new Set());
     ids.add(event.taskId);
+    return true;
+  };
+
+  /**
+   * End background-task rows DAEX knows are over without the agent saying so:
+   * a task the user stopped (Grok sends no `task_completed` for a killed task,
+   * so its row read "running" and the Work row "Background work"), or one
+   * whose agent process DAEX is ending. A row ended here is never counted as
+   * work a restart lost.
+   */
+  const settleAcpBackgroundTaskRows = (
+    managed: ManagedChatSession,
+    runtime: AcpRuntime,
+    taskIds: readonly string[],
+    by: "user" | "runtime_exit",
+  ): string[] => {
+    const settled: string[] = [];
+    const rows = acpBackgroundTaskRows.get(runtime);
+    for (const taskId of taskIds) {
+      if (!runtime.runningBackgroundTaskIds?.delete(taskId)) continue;
+      const row = rows?.get(taskId);
+      rows?.delete(taskId);
+      let done = acpSettledBackgroundTaskIds.get(runtime);
+      if (!done) acpSettledBackgroundTaskIds.set(runtime, done = new Set());
+      done.add(taskId);
+      emitChatEvent(managed, {
+        type: "subagent_result",
+        taskId,
+        status: "stopped",
+        summary: by === "user" ? "Stopped by user" : "The agent session closed before this command reported back.",
+        taskType: "background",
+        ...(by === "user"
+          ? { stopSource: "user" as const }
+          : { stopSource: "system" as const, stopReason: CHAT_STOP_REASON_RUNTIME_EXITED }),
+        ...(row?.turnId ? { turnId: row.turnId } : {}),
+      });
+      settled.push(taskId);
+    }
+    if (settled.length) persistChatState(managed);
+    return settled;
+  };
+
+  /** The running background-task rows of an ACP runtime, as work its end loses. */
+  const acpRunningBackgroundWork = (runtime: AcpRuntime): RestartCancelledWork[] => {
+    const rows = acpBackgroundTaskRows.get(runtime);
+    return [...(runtime.runningBackgroundTaskIds ?? [])].map((taskId) => ({
+      kind: "command" as const,
+      label: rows?.get(taskId)?.label ?? "Background command",
+      id: `subagent:${taskId}`,
+    }));
+  };
+
+  /**
+   * Run an ACP agent's own background-task stop, then kill what it left behind
+   * (`killDescendantsOrphanedSince`): Grok's `_x.ai/task/kill` ended only the
+   * shell wrapper on Windows and left the command running with no owner. The
+   * agent's process tree is read before the stop; a read that fails only
+   * skips the cleanup.
+   */
+  const withAcpOrphanCleanup = async <T>(
+    managed: ManagedChatSession,
+    runtime: AcpRuntime,
+    stop: () => Promise<T>,
+    stopped: (result: T) => boolean,
+  ): Promise<T> => {
+    const snapshot = await snapshotProcessDescendants(runtime.session.connection.pid, { logger }).catch(() => null);
+    const result = await stop();
+    if (snapshot && stopped(result)) {
+      void killDescendantsOrphanedSince(snapshot, { logger }).catch((error) => {
+        logger.warn("agent_chat.acp_orphan_cleanup_failed", {
+          sessionId: managed.session.id,
+          provider: runtime.provider,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
+    return result;
   };
 
   /**
@@ -40302,11 +40406,18 @@ export function createAgentChatService(args: {
     const stopAll = runtime.dialect.stopAllBackground;
     if (!stopAll) return;
     try {
-      const outcome = await stopAll({
-        sessionId: runtime.session.sessionId,
-        trackedTaskIds: [...(runtime.runningBackgroundTaskIds ?? [])],
-        request: (method, params) => runtime.session.connection.request(method, params, { timeoutMs: 10_000 }),
-      });
+      const outcome = await withAcpOrphanCleanup(
+        managed,
+        runtime,
+        () => stopAll({
+          sessionId: runtime.session.sessionId,
+          trackedTaskIds: [...(runtime.runningBackgroundTaskIds ?? [])],
+          request: (method, params) => runtime.session.connection.request(method, params, { timeoutMs: 10_000 }),
+        }),
+        (result) => result.stopped.length > 0,
+      );
+      // The agent may never report the end of a task it was told to stop.
+      settleAcpBackgroundTaskRows(managed, runtime, outcome.stopped, "user");
       if (outcome.failed.length) {
         logger.warn("agent_chat.acp_stop_background_partial", {
           sessionId: managed.session.id,
@@ -45283,13 +45394,20 @@ export function createAgentChatService(args: {
         );
         if (!found) return refuse(stop.lookup.notFound);
       }
-      const result = await runtime.session.connection.request(
+      const request = () => runtime.session.connection.request(
         stop.method,
         stop.params({ sessionId: acpSessionId, subagentId: taskId, found }),
         { timeoutMs: 10_000 },
       );
+      // A background command: kill what the agent's stop leaves behind, and
+      // end its row now, since the agent may never report a killed task.
+      const result = backgroundTask
+        ? await withAcpOrphanCleanup(managed, runtime, request, (answer) => stop.refusal(answer) === null)
+        : await request();
       const refusal = stop.refusal(result);
-      return refusal ? refuse(refusal) : { sessionId, taskId, stopped: true };
+      if (refusal) return refuse(refusal);
+      if (backgroundTask) settleAcpBackgroundTaskRows(managed, runtime, [taskId], "user");
+      return { sessionId, taskId, stopped: true };
     } catch (error) {
       logger.warn("agent_chat.provider_subagent_stop_failed", {
         sessionId: managed.session.id,
@@ -89285,6 +89403,16 @@ export function createAgentChatService(args: {
     if ((op === "set" || op === "edit") && !objective) throw new Error("A goal needs an objective.");
     const actor = args.runtimeActor ? { runtimeActor: args.runtimeActor } : {};
     const recorded = (): ChatGoal | null => chatGoalFromSnapshot(managed.session);
+    if (op === "resume" || op === "pause") {
+      // A goal that is already met has nothing to resume or pause: a resume
+      // sent OpenCode a visible `/goal resume` turn after its goal was met.
+      // OpenCode's plugin is read first, since a goal met while paused (its
+      // pause does not stop the running turn) may not have reported yet.
+      if (provider === "opencode" && managed.runtime?.kind === "opencode") await readOpenCodeGoal(managed, managed.runtime);
+      if (recorded()?.status === "reached") {
+        throw new Error(`This goal is already reached, so there is nothing to ${op}. Set a new goal instead.`);
+      }
+    }
 
     if (provider === "codex") {
       if (op === "set" || op === "edit") {

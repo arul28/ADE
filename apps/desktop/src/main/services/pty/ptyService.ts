@@ -209,7 +209,8 @@ import { discoverPiSessions } from "../externalSessions/discoverPi";
 import { cursorCliChatIdsCreatedBetween } from "../externalSessions/discoverCursor";
 import { droidProjectSlugForCwd } from "../externalSessions/discoverDroid";
 import { readKimiWorkspaceRoots } from "../externalSessions/discoverKimi";
-import { routeHomeLaunchEnv } from "../externalSessions/adeConfigHomes";
+import { adeHarnessConfigHomes, providerConfigHomeDirs, routeHomeLaunchEnv } from "../externalSessions/adeConfigHomes";
+import { resolveClaudeSdkTranscriptPath } from "../chat/claudeThinkingTranscriptRepair";
 import {
   captureProviderSessionFromPidTree,
   PROVIDER_SESSION_HANDLE_CAPTURE_DELAYS_MS,
@@ -289,7 +290,7 @@ import { CLAUDE_LANES_NOT_WORKTREES_PROMPT, claudeCliMachineSettings, mergeClaud
 import { readProviderMachineSettings } from "../ai/providerMachineSettings";
 import { summarizeTerminalSession } from "../../utils/sessionSummary";
 import { derivePreviewFromChunk, type PreviewCursorState } from "../../utils/terminalPreview";
-import { claudeConfigHome, codexConfigHome, factoryConfigHome, kimiCodeConfigHome } from "../shared/providerConfigHomes";
+import { claudeConfigHome, codexConfigHome, copilotConfigHome, factoryConfigHome, grokConfigHome, kimiCodeConfigHome } from "../shared/providerConfigHomes";
 import { checkKimiWindowsPrerequisites } from "../ai/acpExecutables";
 import {
   PINNED_CLI_PROVIDERS,
@@ -1138,6 +1139,13 @@ type PtyEntry = {
    * "Done" (`awaitingFirstPrompt`).
    */
   cliTurnRan?: boolean;
+  /**
+   * This process of the CLI ran a turn. A reopen counts as "has run" for the
+   * row's label (`cliTurnRan`), but its startup redraws are still no turn
+   * (`isCliStartupChatter`): an OpenCode TUI read "Working" for minutes after
+   * a silent reopen.
+   */
+  cliTurnSeenThisLaunch?: boolean;
   /** Records the turn again when the oldest live agent stops counting (`recordCliTurnRunning`). */
   cliSubagentRecheckTimer: ReturnType<typeof setTimeout> | null;
   /**
@@ -6875,7 +6883,7 @@ export function createPtyService({
   const isCliStartupChatter = (entry: PtyEntry): boolean => {
     const turn = entry.cliTurn;
     return Boolean(turn)
-      && entry.cliTurnRan !== true
+      && entry.cliTurnSeenThisLaunch !== true
       && entry.cliLaunchPending !== true
       && !turn!.turnAnnounced
       && !turn!.submittedSinceEnd;
@@ -6934,7 +6942,10 @@ export function createPtyService({
     recordCliTurnRunning(entry);
     if (!transition) return;
     // Startup chatter is not announced, so only a real turn ends "Ready".
-    if (transition.announce && transition.to !== "idle") entry.cliTurnRan = true;
+    if (transition.announce && transition.to !== "idle") {
+      entry.cliTurnRan = true;
+      entry.cliTurnSeenThisLaunch = true;
+    }
     // A turn the CLI said failed shows Failed at its prompt, not Done; the
     // next turn's start clears it, as a chat's does. Written before the row's
     // runtime state moves, so the row never shows Done in between.
@@ -8443,13 +8454,80 @@ export function createPtyService({
     });
   };
 
+  /**
+   * A CLI that ended before its first prompt never wrote its conversation, so
+   * `claude --resume <id>` printed "No conversation found with session ID" and
+   * the row stayed Stopped. True only when no config home this CLI can run
+   * under (the default, every account, preset and route home, plus the
+   * launch's own) holds the conversation: any doubt resumes, as before.
+   * Claude (`<home>/projects/<cwd>/<id>.jsonl`), Grok
+   * (`<home>/sessions/<cwd>/<id>/`) and Copilot (a `user.message` in
+   * `<home>/session-state/<id>/events.jsonl`): the CLIs with a pre-assigned id
+   * whose store layout is known. Qwen also pre-assigns one; its store is not
+   * read here, so it resumes as before.
+   */
+  const cliConversationNeverWritten = (
+    provider: TerminalResumeProvider,
+    targetId: string | null,
+    cwd: string | null,
+    launchEnv: Record<string, string> | undefined,
+  ): boolean => {
+    const id = targetId?.trim() ?? "";
+    if (!id || !/^[A-Za-z0-9_-]+$/.test(id)) return false;
+    try {
+      if (provider === "claude") {
+        const homes = providerConfigHomeDirs("claude", claudeConfigHome()).map((home) => home.dir);
+        const own = launchEnv?.CLAUDE_CONFIG_DIR?.trim();
+        if (own) homes.push(own);
+        return homes.every((home) => resolveClaudeSdkTranscriptPath(id, cwd, home) === null);
+      }
+      if (provider === "grok") {
+        const homes = [grokConfigHome(), ...adeHarnessConfigHomes("grok").map((home) => home.dir)];
+        const own = launchEnv?.GROK_HOME?.trim();
+        if (own) homes.push(own);
+        return homes.every((home) => {
+          const sessionsDir = path.join(home, "sessions");
+          let buckets: string[];
+          try {
+            buckets = fs.readdirSync(sessionsDir);
+          } catch {
+            return true;
+          }
+          return buckets.every((bucket) => !fs.existsSync(path.join(sessionsDir, bucket, id)));
+        });
+      }
+      if (provider === "copilot") {
+        const homes = [copilotConfigHome()];
+        const own = launchEnv?.COPILOT_HOME?.trim();
+        if (own) homes.push(own);
+        return homes.every((home) => {
+          let fd: number | null = null;
+          try {
+            fd = fs.openSync(path.join(home, "session-state", id, "events.jsonl"), "r");
+            // The first prompt is near the top; a long session is not read whole.
+            const buffer = Buffer.alloc(256 * 1024);
+            const read = fs.readSync(fd, buffer, 0, buffer.length, 0);
+            return !/"type"\s*:\s*"user\.message"/u.test(buffer.subarray(0, read).toString("utf8"));
+          } catch {
+            return true;
+          } finally {
+            if (fd !== null) fs.closeSync(fd);
+          }
+        });
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  };
+
   const buildResumeCommandForSession = (
     session: TerminalSessionSummary,
     provider: TerminalResumeProvider,
     overrides: ReturnType<typeof resumeLaunchOverrides> & { prompt?: string | null },
     codexComputerUse: CodexComputerUseMcpConfig | null = null,
     userMcp: TrackedCliUserMcp | null = null,
-  ): { launch: TrackedCliLaunchCommand | null; promptAtLaunch: boolean } => {
+  ): { launch: TrackedCliLaunchCommand | null; promptAtLaunch: boolean; neverPrompted: boolean } => {
     const prompt = typeof overrides.prompt === "string" && overrides.prompt.trim().length
       ? overrides.prompt
       : null;
@@ -8472,11 +8550,25 @@ export function createPtyService({
       ? resolveProviderInstanceForLaunch(metadata.provider, trackedCliResumeInstanceId(metadata))
       : null;
     const resumePreset = resolveResumePresetLaunch(provider, metadata);
+    const launchHomeEnv = withHarnessPresetEnv(
+      withProviderInstanceEnv({ startupCommand: "", args: [] } as TrackedCliLaunchCommand, resumeInstance),
+      resumePreset,
+    ).env;
+    const neverPrompted = metadata != null
+      && (provider === "claude" || provider === "grok" || provider === "copilot")
+      && cliConversationNeverWritten(provider, metadata.targetId, resolveSessionRunCwd(session), launchHomeEnv);
+    // Copilot's `--resume=<id>` reopens a session with no turn; the other two
+    // fail, so they start the conversation under the same id instead.
+    const freshSession = neverPrompted && provider !== "copilot";
+    if (neverPrompted) {
+      logger.info("pty.resume_never_prompted", { sessionId: session.id, provider, freshSession });
+    }
     const baseOverrides = {
       ...overrides,
       ...(resumeInstance ? { instance: resumeInstance } : {}),
       ...(resumePreset ? { preset: resumePreset } : {}),
       ...(userMcp ? { userMcp } : {}),
+      ...(freshSession ? { freshSession: true } : {}),
     };
     const metadataOverrides = provider === "cursor"
       ? { ...baseOverrides, prompt: null }
@@ -8546,6 +8638,7 @@ export function createPtyService({
     return {
       launch: withHarnessPresetEnv(withProviderInstanceEnv(launch, resumeInstance), resumePreset),
       promptAtLaunch: Boolean(launch && promptAtLaunch),
+      neverPrompted,
     };
   };
 
@@ -8554,6 +8647,7 @@ export function createPtyService({
     resumeLaunch: TrackedCliLaunchCommand,
     args: Pick<PtySendToSessionArgs, "cols" | "rows">,
     promptAtLaunch = false,
+    neverPrompted = false,
   ): { flight: Promise<PtyCreateResult>; created: boolean } => {
     let flight = resumeRuntimeFlights.get(session.id);
     if (flight) return { flight, created: false };
@@ -8575,6 +8669,7 @@ export function createPtyService({
       args: resumeLaunch.args,
       ...(resumeLaunch.env ? { env: resumeLaunch.env } : {}),
       ...(promptAtLaunch ? { promptSubmittedAtLaunch: true } : {}),
+      ...(neverPrompted ? { reopenNeverPrompted: true } : {}),
       // `resumeLaunch.initialInput` is deliberately NOT forwarded. On a fresh
       // launch it means "deliver this after the TUI starts", and `create()`
       // does exactly that. On a resume it only records that the builder kept
@@ -10350,8 +10445,10 @@ export function createPtyService({
             { promptSubmitted: effectiveArgs.promptSubmittedAtLaunch === true },
           )
           : null,
-        // A reopened session already ran turns; its idle row is Done.
-        cliTurnRan: priorEndState != null,
+        // A reopened session already ran turns; its idle row is Done. Not one
+        // whose conversation holds none (it never got a prompt): that is Ready.
+        cliTurnRan: priorEndState != null && effectiveArgs.reopenNeverPrompted !== true,
+        cliTurnSeenThisLaunch: false,
         cliPromptLine: "",
         cliPromptInPaste: false,
         cliTurnInterruptTimer: null,
@@ -11538,6 +11635,7 @@ export function createPtyService({
         resumeLaunch,
         args,
         promptAtLaunch,
+        builtResume.neverPrompted,
       );
       const created = await flight;
       // Held from launch: an exit removes the entry from the map, and the
@@ -11628,7 +11726,7 @@ export function createPtyService({
         : null;
       await prepareResumePresetLaunch(provider, resumableSession.resumeMetadata);
       const resumeUserMcp = await resolveResumeUserMcp(resumableSession, provider);
-      const { launch: resumeLaunch } = buildResumeCommandForSession(
+      const { launch: resumeLaunch, neverPrompted } = buildResumeCommandForSession(
         resumableSession,
         provider,
         resumeLaunchOverrides(args),
@@ -11639,7 +11737,7 @@ export function createPtyService({
         throw new Error(`Terminal session '${sessionId}' does not have a resume command.`);
       }
 
-      const { flight } = getOrCreateResumeFlight(resumableSession, resumeLaunch, args);
+      const { flight } = getOrCreateResumeFlight(resumableSession, resumeLaunch, args, false, neverPrompted);
       const created = await flight;
       return buildSessionActionResult(created, { resumed: true, reusedExistingRuntime: false });
     },
@@ -12972,7 +13070,10 @@ export function createPtyService({
             ? { activeGoal: { provider: liveEntry.cliGoal.provider ?? "claude", objective: liveEntry.cliGoal.condition, status: liveEntry.cliGoal.status } }
             : {}),
           // A CLI at its prompt that has run no turn has finished nothing.
-          ...(notYetPrompted || (liveEntry?.cliTurn && liveEntry.cliTurnRan !== true && runtimeState === "idle")
+          // A reopened CLI's startup redraw is no turn (idle above), but it did
+          // finish turns before, so it reads "Done".
+          ...((launching && isTrackedAgentCliToolType(row.toolType ?? null))
+            || (liveEntry?.cliTurn && liveEntry.cliTurnRan !== true && runtimeState === "idle")
             ? { awaitingFirstPrompt: true }
             : {}),
           // A CLI waiting on its sign-in raises the row's hand for as long as it

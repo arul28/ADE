@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { AdeDb, RemoteSettleTupleChange } from "../state/kvDb";
 import type { Logger } from "../logging/logger";
 import { deletePullRequestChatLinksForSessions } from "../prs/pullRequestRowCleanup";
+import { removeCursorMcpPlugin } from "../mcp/cursorMcpPluginDir";
 import { DEFAULT_PROCESS_REGISTRY_LIVENESS_WINDOW_MS, type ProcessRegistryService } from "../runtime/processRegistryService";
 import { RESTART_RESUME_MAX_AGE_MS } from "../../../shared/chatAutoResume";
 import { chatToolProvider, isChatToolType } from "../../../shared/sessionSpawnNesting";
@@ -1560,6 +1561,8 @@ export function createSessionService({
     if (!existing) return false;
     db.run("delete from terminal_sessions where id = ?", [trimmed]);
     statusNoteUpdatedAtById.delete(trimmed);
+    // A Cursor terminal's private MCP plugin folder, outside the lane.
+    removeCursorMcpPlugin(trimmed);
     // Reap the lifecycle token with its row. ADE has been bitten before by a
     // local table with no reaper, and every other session-keyed side table is
     // already cascaded here.

@@ -804,6 +804,11 @@ export type PtyCreateArgs = {
    */
   promptSubmittedAtLaunch?: boolean;
   /**
+   * Main-process only: a reopen of a CLI whose conversation holds no turn yet
+   * (it never got a prompt), so its idle row reads "Ready", not "Done".
+   */
+  reopenNeverPrompted?: boolean;
+  /**
    * Main-process only: DAEX's guidance for a CLI that reads it from a custom
    * instructions directory (`TrackedCliLaunchCommand.customInstructions`).
    */

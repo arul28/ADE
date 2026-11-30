@@ -2894,6 +2894,13 @@ export type TrackedCliResumeOverrides = {
    * omits it, and the terminal comes back on the harness's native sign-in.
    */
   preset?: TrackedCliPresetLaunch | null;
+  /**
+   * The target names a conversation the CLI never wrote (it got no prompt
+   * before it ended), so a resume would fail ("No conversation found with
+   * session ID"). Claude and Grok start a new conversation under the same id
+   * instead (`--session-id` / `-s`). Other providers ignore it.
+   */
+  freshSession?: boolean;
 };
 
 /** Canonical read of the account a tracked CLI session launched under. */
@@ -3063,8 +3070,11 @@ function buildProviderResumeLaunchCommand(
     parts.push(...claudeRuntimeEffortFlags(reasoningEffort));
     parts.push(...claudeSessionSettingsFlags(fastMode, reasoningEffort, permissionMode));
     parts.push(...trackedCliUserMcpFlags("claude", overrides.userMcp));
-    parts.push("--resume");
-    if (targetId) parts.push(targetId);
+    if (overrides.freshSession && targetId) parts.push("--session-id", targetId);
+    else {
+      parts.push("--resume");
+      if (targetId) parts.push(targetId);
+    }
     if (prompt) parts.push(prompt);
     return {
       command: parts[0]!,
@@ -3277,7 +3287,7 @@ function buildProviderResumeLaunchCommand(
       ...grokReasoningEffortFlags(reasoningEffort),
       ...permissionModeToGrokFlags(permissionMode),
     ];
-    if (targetId) parts.push("-r", targetId);
+    if (targetId) parts.push(overrides.freshSession ? "-s" : "-r", targetId);
     else parts.push("-c");
     // Argv on every platform, as on a fresh launch: `grok` is a native binary.
     // After `--`, so a prompt starting with `-` is not read as a flag.

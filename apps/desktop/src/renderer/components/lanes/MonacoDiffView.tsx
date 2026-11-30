@@ -58,9 +58,24 @@ export const MonacoDiffView = forwardRef<MonacoDiffHandle, { diff: FileDiff; edi
     const [diffPending, setDiffPending] = useState(false);
     const shownPathRef = useRef<string | null>(null);
     const pendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    /**
+     * Hide the editor's text while its diff is pending. Set on the element
+     * itself, before the model goes in: Monaco paints the new text at once,
+     * while a class from state lands a render later, so the first frame showed
+     * the text under "Loading diff…". Opacity, because a Monaco child that sets
+     * its own `visibility` would show through a hidden parent; Monaco still
+     * measures its size.
+     */
+    const hideEditorWhilePending = (pending: boolean) => {
+      const container = containerRef.current;
+      if (!container) return;
+      container.style.opacity = pending ? "0" : "";
+      container.style.pointerEvents = pending ? "none" : "";
+    };
     const settleDiffPending = () => {
       if (pendingTimerRef.current) clearTimeout(pendingTimerRef.current);
       pendingTimerRef.current = null;
+      hideEditorWhilePending(false);
       setDiffPending(false);
     };
     const stockTheme = theme === "light" ? "vs" : "vs-dark";
@@ -174,6 +189,7 @@ export const MonacoDiffView = forwardRef<MonacoDiffHandle, { diff: FileDiff; edi
           disposeDiffModels(editor, modelsRef.current);
           if (shownPathRef.current !== diff.path) {
             shownPathRef.current = diff.path;
+            hideEditorWhilePending(true);
             setDiffPending(true);
             // Monaco stops a long diff at its own limit and reports what it
             // has; this only covers a worker that never answers.
@@ -226,8 +242,8 @@ export const MonacoDiffView = forwardRef<MonacoDiffHandle, { diff: FileDiff; edi
         data-ade-find-scope="diff-editor"
         className={cn("relative h-full w-full overflow-hidden rounded-lg border border-border bg-card/60", className)}
       >
-        {/* `invisible`, not `hidden`: Monaco keeps measuring its size while it computes. */}
-        <div ref={containerRef} className={cn("h-full w-full", (failed || diff.isBinary) && "hidden", diffPending && "invisible")} />
+        {/* Hidden while the diff is pending by `hideEditorWhilePending`, not a class: Monaco keeps measuring its size while it computes. */}
+        <div ref={containerRef} className={cn("h-full w-full", (failed || diff.isBinary) && "hidden")} />
         {diff.isBinary ? (
           <div className="flex h-full w-full items-center justify-center p-4 text-xs text-muted-fg">
             Binary diff preview unavailable.

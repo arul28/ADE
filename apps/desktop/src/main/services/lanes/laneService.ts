@@ -69,6 +69,8 @@ import {
 // Imported from here by the Windows lock-retry regression test.
 export { removeWorktreeDirectoryWithRecovery };
 import { gitLongPathArgs } from "../git/gitLongPaths";
+import { removeCursorMcpPlugin } from "../mcp/cursorMcpPluginDir";
+import { forgetLaneMcpFiles } from "../mcp/laneMcpConfigFile";
 import { removeTreeOffProcess } from "../shared/removeTreeOffProcess";
 import { detectConflictKind } from "../git/gitConflictState";
 import { invalidateProjectPathInspectionCache } from "../projects/projectPathInspector";
@@ -6514,6 +6516,18 @@ export function createLaneService({
       }, { fatal: requireRemoteBranchDelete });
 
       if (remoteBranchStep && !remoteBranchAfterLocal) await runRemoteBranchStep();
+
+      // The MCP files DAEX wrote into the lane folder went with it; their
+      // ownership records and Git exclude rules live outside it, and so do
+      // its Cursor terminals' plugin folders.
+      if (row.worktree_path) await forgetLaneMcpFiles(row.worktree_path, projectRoot);
+      try {
+        for (const { id } of db.all<{ id: string }>("select id from terminal_sessions where lane_id = ?", [laneId])) {
+          removeCursorMcpPlugin(id);
+        }
+      } catch (error) {
+        logger.warn("lane.delete.cursor_plugin_cleanup_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
+      }
 
       await runStep("pack_dir_remove", async () => {
         if (await hasSymlinkInManagedPath(packAdeDir, lanePackDir)) {

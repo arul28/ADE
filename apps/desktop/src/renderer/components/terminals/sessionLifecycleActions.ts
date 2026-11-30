@@ -553,9 +553,10 @@ export async function restartAgentSession(
 }
 
 /**
- * Set a chat's goal: Codex through its goal API, Claude through its native
- * `/goal` command (sent like a typed command). Either way the agent keeps
- * working across turns until the goal is met.
+ * Set a chat's goal through the shared `chat.setGoal` action, on the chat's
+ * own machine: the brain picks the provider's engine (Codex's goal API,
+ * Claude's and the ACP agents' `/goal`, OpenCode's goal plugin, Muse's MSP).
+ * The agent keeps working across turns until the goal is met.
  */
 export async function setChatGoal(
   session: Pick<TerminalSessionSummary, "id" | "toolType">,
@@ -569,12 +570,7 @@ export async function setChatGoal(
   }))?.replace(/\s*[\r\n]+\s*/g, " ").trim();
   if (!objective) return;
   try {
-    if (session.toolType === "codex-chat") {
-      await withChatPin(pin, (target) => window.ade.agentChat.codex.setGoal({ sessionId: session.id, objective }, target));
-    } else {
-      const args = { sessionId: session.id, text: `/goal ${objective}` };
-      await sendWithCloudWakeMark(session.id, pin, () => withChatPin(pin, (target) => window.ade.agentChat.send(args, target)));
-    }
+    await sendWithCloudWakeMark(session.id, pin, () => withChatPin(pin, (target) => window.ade.agentChat.goal.set({ sessionId: session.id, objective }, target)));
     showToast({ id: `chat-goal:${session.id}`, title: "Goal set", message: objective });
   } catch (error) {
     reportFailure("Set goal", session.id, error);

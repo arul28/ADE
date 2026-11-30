@@ -29313,7 +29313,9 @@ async function runRuntimeCommand(
     });
   }
 
-  const socketOverride = readValue(args, ["--socket"]);
+  // The subcommand's own `--socket`, else the global one (`daex --socket X
+  // runtime status`), which the parser takes before the command name.
+  const socketOverride = readValue(args, ["--socket"]) ?? options.socketPath;
   const socketPath = await resolveMachineRuntimeSocketPath(socketOverride);
 
   if (sub === "status") {
@@ -29967,7 +29969,8 @@ async function runBrainCommand(
 ): Promise<unknown> {
   const args = [...rest];
   const sub = firstPositional(args) ?? "status";
-  const socketOverride = readValue(args, ["--socket"]);
+  // As `runtime status`: the global `--socket` counts too.
+  const socketOverride = readValue(args, ["--socket"]) ?? options.socketPath;
 
   if (sub === "status" || sub === "show") {
     const scanListeners = readFlag(args, ["--scan-listeners"]);
