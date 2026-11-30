@@ -43,6 +43,10 @@
  * CLI may never run on this machine); the spawn does, because the CLI is about
  * to run.
  *
+ * One write here is not trust: on Windows the Grok spawn also adds
+ * `program_status = "on"` to `[ui.notifications]` in Grok's `config.toml`
+ * (`ensureGrokProgramStatus`, approved 2026-11), under the same rules.
+ *
  * Copilot and Grok keep a lock file beside their config. Grok's `--trust`
  * writes under Grok's own lock. Copilot's `config.json.trusted-folders.lock`
  * is an OS file lock Node cannot take, so the Copilot write relies on the
@@ -532,6 +536,198 @@ function qwenTrustedFoldersFile(env: NodeJS.ProcessEnv): string {
 }
 
 // ---------------------------------------------------------------------------
+// Grok program status (its turn state over OSC 7501, on Windows)
+
+/**
+ * The text with comments and multi-line string bodies blanked to spaces
+ * (newlines kept, so offsets and lines match the original), or null when a
+ * string never closes. Single-line strings stay: quoted keys are read from them.
+ */
+function maskTomlForLineScan(text: string): string | null {
+  const blank = (part: string) => part.replace(/[^\n]/gu, " ");
+  let out = "";
+  let index = 0;
+  while (index < text.length) {
+    const char = text[index]!;
+    if (char === "#") {
+      const end = text.indexOf("\n", index);
+      const stop = end < 0 ? text.length : end;
+      out += blank(text.slice(index, stop));
+      index = stop;
+    } else if (text.startsWith("\"\"\"", index) || text.startsWith("'''", index)) {
+      const quote = text.slice(index, index + 3);
+      let end = index + 3;
+      while (end < text.length && !text.startsWith(quote, end)) end += quote === "\"\"\"" && text[end] === "\\" ? 2 : 1;
+      if (end >= text.length) return null;
+      out += `${quote}${blank(text.slice(index + 3, end))}${quote}`;
+      index = end + 3;
+    } else if (char === "\"" || char === "'") {
+      let end = index + 1;
+      while (end < text.length && text[end] !== char && text[end] !== "\n") end += char === "\"" && text[end] === "\\" ? 2 : 1;
+      if (text[end] !== char) return null;
+      out += text.slice(index, end + 1);
+      index = end + 1;
+    } else {
+      out += char;
+      index += 1;
+    }
+  }
+  return out;
+}
+
+/** A dotted TOML key at the start of `text` (bare, "basic" or 'literal' parts), and what follows it. */
+function readTomlKeyPath(text: string): { path: string[]; rest: string } | null {
+  const parts: string[] = [];
+  let rest = text.replace(/^\s+/u, "");
+  for (;;) {
+    const part = /^(?:([A-Za-z0-9_-]+)|"((?:[^"\\]|\\.)*)"|'([^']*)')/u.exec(rest);
+    if (!part) return null;
+    parts.push(part[1] ?? part[3] ?? tomlBasicUnescape(part[2]!));
+    rest = rest.slice(part[0].length);
+    const dot = /^\s*\.\s*/u.exec(rest);
+    if (!dot) return { path: parts, rest };
+    rest = rest.slice(dot[0].length);
+  }
+}
+
+/** `[` minus `]` outside strings on one masked line, to skip the lines of a multi-line array. */
+function tomlBracketDepthChange(line: string): number {
+  let depth = 0;
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index]!;
+    if (char === "\"" || char === "'") {
+      let end = index + 1;
+      while (end < line.length && line[end] !== char) end += char === "\"" && line[end] === "\\" ? 2 : 1;
+      index = end;
+    } else if (char === "[") depth += 1;
+    else if (char === "]") depth -= 1;
+  }
+  return depth;
+}
+
+const GROK_NOTIFICATIONS = ["ui", "notifications"];
+const GROK_PROGRAM_STATUS = [...GROK_NOTIFICATIONS, "program_status"];
+
+function startsWithPath(full: string[], prefix: string[]): boolean {
+  return prefix.length <= full.length && prefix.every((part, index) => full[index] === part);
+}
+
+/**
+ * Add `program_status = "on"` to `[ui.notifications]` in one Grok
+ * `config.toml`, so Grok reports its turn (working, waiting, done) over
+ * OSC 7501 in any terminal. Grok 1.0.92 turns it on by itself only after a
+ * terminal answers its support query, and it never sends that query on
+ * Windows (docs/user-guide 05-configuration "Program status"); its
+ * `GROK_CONFIG` overlay drops `ui`, so the file is the only switch.
+ *
+ * Add only, as the trust writers: any `program_status` the person set (a
+ * string, the `[ui.notifications.program_status]` table, a dotted key) is
+ * kept. The line goes first in an existing `[ui.notifications]` table, beside
+ * the person's own dotted `notifications.*` keys when the table is spelled
+ * that way, and otherwise in a new `[ui.notifications]` table at the end.
+ *
+ * Limits of this line scan (it is not a TOML parser): a `ui` or
+ * `ui.notifications` written as an inline table cannot be extended, so the
+ * file is left alone; an unclosed string or a second `[ui.notifications]`
+ * header leaves it alone too.
+ */
+export function addGrokProgramStatus(file: string, options: WriteOptions): VendorTrustWrite {
+  return rewriteVendorFile(file, (text) => {
+    const content = text ?? "";
+    const masked = maskTomlForLineScan(content);
+    if (masked === null) return { result: "unparseable" };
+    const eol = content.includes("\r\n") ? "\r\n" : "\n";
+    let table: string[] = [];
+    let arrayDepth = 0;
+    let headerEnd = -1;
+    let dotted: { start: number; indent: string; table: string[] } | null = null;
+    let offset = 0;
+    for (const raw of masked.split("\n")) {
+      const lineStart = offset;
+      offset += raw.length + 1;
+      const line = raw.replace(/\r$/u, "");
+      if (arrayDepth > 0) {
+        arrayDepth = Math.max(0, arrayDepth + tomlBracketDepthChange(line));
+        continue;
+      }
+      const header = /^\s*(\[\[?)(.*)$/u.exec(line);
+      if (header) {
+        const key = readTomlKeyPath(header[2]!);
+        const close = header[1] === "[[" ? /^\s*\]\]\s*$/u : /^\s*\]\s*$/u;
+        if (!key || !close.test(key.rest)) return { result: "unparseable" };
+        table = key.path;
+        if (startsWithPath(table, GROK_PROGRAM_STATUS)) return { result: "already" };
+        if (table.join("\0") === GROK_NOTIFICATIONS.join("\0")) {
+          // A second header, or `[[ui.notifications]]`: not a file to add to.
+          if (headerEnd >= 0 || header[1] === "[[") return { result: "unparseable" };
+          headerEnd = offset;
+        }
+        continue;
+      }
+      const key = readTomlKeyPath(line);
+      if (!key || !/^\s*=/u.test(key.rest)) continue;
+      const full = [...table, ...key.path];
+      if (startsWithPath(full, GROK_PROGRAM_STATUS)) return { result: "already" };
+      // `ui = { … }` or `notifications = { … }`: an inline table cannot be extended.
+      if (startsWithPath(GROK_NOTIFICATIONS, full)) {
+        return { result: /\bprogram_status\b/u.test(line) ? "already" : "unparseable" };
+      }
+      if (!dotted && table.length < GROK_NOTIFICATIONS.length && startsWithPath(full, GROK_NOTIFICATIONS)) {
+        dotted = { start: lineStart, indent: /^\s*/u.exec(line)![0], table };
+      }
+      arrayDepth = Math.max(0, tomlBracketDepthChange(key.rest.replace(/^\s*=/u, "")));
+    }
+    const entry = "program_status = \"on\"";
+    if (headerEnd >= 0) {
+      // The header was the last line, with no newline after it.
+      if (headerEnd > content.length) return { next: `${content}${eol}${entry}${eol}` };
+      return { next: `${content.slice(0, headerEnd)}${entry}${eol}${content.slice(headerEnd)}` };
+    }
+    if (dotted) {
+      const prefix = GROK_NOTIFICATIONS.slice(dotted.table.length).join(".");
+      return { next: `${content.slice(0, dotted.start)}${dotted.indent}${prefix}.${entry}${eol}${content.slice(dotted.start)}` };
+    }
+    const separator = !content ? "" : content.endsWith("\n") ? eol : `${eol}${eol}`;
+    return { next: `${content}${separator}[ui.notifications]${eol}${entry}${eol}` };
+  }, options);
+}
+
+/**
+ * Turn on Grok's program status for one Windows launch, in the `config.toml`
+ * of the Grok home that launch reads (`GROK_HOME`, else `~/.grok`, so a DAEX
+ * route or preset home gets its own line). Only into a home Grok already made:
+ * a missing folder means Grok never ran there, and its first launch keeps the
+ * screen guess. macOS and Linux need nothing: DAEX's PTY answers the query.
+ */
+export function ensureGrokProgramStatus(
+  env: NodeJS.ProcessEnv,
+  logger?: TrustLogger,
+  platform: NodeJS.Platform = process.platform,
+): VendorTrustWrite | "skipped" {
+  if (platform !== "win32") return "skipped";
+  const home = grokConfigHome({ env });
+  if (!statOrNull(home)?.isDirectory()) return "missing";
+  const file = path.join(home, "config.toml");
+  const cacheKey = confirmedKey("grok-program-status", file, home);
+  if (cacheKey && confirmed.has(cacheKey)) return "already";
+  let result: VendorTrustWrite;
+  try {
+    result = addGrokProgramStatus(file, { createIfMissing: true });
+  } catch {
+    result = "failed";
+  }
+  if (result === "written") logger?.info?.("cli_program_status.written", { provider: "grok", file });
+  else if (result === "unparseable" || result === "failed" || result === "contended") {
+    logger?.warn?.("cli_program_status.skipped", { provider: "grok", file, reason: result });
+  }
+  if (result === "written" || result === "already") {
+    const after = confirmedKey("grok-program-status", file, home);
+    if (after) confirmed.add(after);
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------------------
 // Saved "don't trust" decisions that a per-run flag must not override
 
 /** Pi's closest saved decision for `folder` (`<agent dir>/trust.json`), or null. */
@@ -682,6 +878,11 @@ export function ensureCliFolderTrust(args: CliFolderTrustArgs): { launchArgs: st
       runWrite(provider, file, laneRoot, logger, () => addQwenFolderTrust(file, { projectRoot, laneRoot }, options));
       break;
     }
+    case "grok":
+      // Not trust, but the same add-only write at the same spawn: Grok's turn
+      // state over OSC 7501 on Windows (`ensureGrokProgramStatus`).
+      ensureGrokProgramStatus(env, logger);
+      break;
     default:
       break;
   }

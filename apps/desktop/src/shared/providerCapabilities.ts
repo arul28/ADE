@@ -958,12 +958,13 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
       // Grok 1.0.92 sends its OSC 7501 probe only where it also asks the
       // terminal for its version, which it never does on Windows (its
       // docs/user-guide 21-terminal-support and 05-configuration). Only
-      // `[ui.notifications.program_status] mode = "on"` in the person's own
-      // config.toml turns it on there: the `GROK_CONFIG` overlay drops `ui`.
+      // `program_status = "on"` in `[ui.notifications]` of config.toml turns
+      // it on there (the `GROK_CONFIG` overlay drops `ui`), so the Windows
+      // spawn adds that one line when it is absent (`ensureGrokProgramStatus`).
       turnState: {
         level: "partial",
-        via: "Grok's own OSC 7501 reports once DAEX's PTY answers its probe (macOS and Linux; Grok 1.0.92 `program_status`), else the terminal screen",
-        gap: "On Windows Grok sends no probe, so working, idle and needs-input are guessed from its output unless `ui.notifications.program_status` is set to \"on\" in ~/.grok/config.toml. The macOS reports are not yet checked in a live turn.",
+        via: "Grok's own OSC 7501 reports (Grok 1.0.92 `program_status`): once DAEX's PTY answers its probe on macOS and Linux, and on Windows through `program_status = \"on\"`, which DAEX adds to the launch's Grok config.toml when it is not set",
+        gap: "A person's own `program_status` (\"off\", or a file DAEX cannot read) is kept, and that terminal falls back to guessing from its output; so does the first launch on a machine where Grok never ran. The reports are not yet checked in a live turn on either platform.",
       },
       mcpAtLaunch: NO_CLI_MCP,
       goals: TUI_GOALS,

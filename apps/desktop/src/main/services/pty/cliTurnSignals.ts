@@ -765,9 +765,10 @@ export function antigravityOscTurnSignal(state: string): CliTurnSignal | null {
  * (`program_status.rs`) and Devin 3000.15.14. Muse, Kimi and Grok report only
  * after a terminal answers their `ESC ] 7501 ; ?` probe, which the PTY does
  * for these (`OSC_7501_PROBE_REPLY`); Kimi also takes `PI_PROGRAM_STATUS=1`.
- * Grok sends no probe on Windows (it skips its terminal queries there), so a
- * Windows Grok terminal stays on the screen guess. Not yet checked in a live
- * turn.
+ * Grok sends no probe on Windows (it skips its terminal queries there), so the
+ * Windows spawn turns its reports on in its `config.toml` instead
+ * (`ensureGrokProgramStatus`); a person's own `program_status = "off"` keeps
+ * that terminal on the screen guess. Not yet checked in a live turn.
  */
 export const VENDOR_OSC_TURN_CLIS: Readonly<Record<string, string>> = {
   muse: "Muse",

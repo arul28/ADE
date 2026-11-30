@@ -54,7 +54,8 @@ const CATALOG_SETTLE_BOUND_MS = 6_000;
 /** A failed probe is not retried sooner, so a broken binary is not relaunched per picker open. */
 const ERROR_TTL_MS = 60_000;
 // 3: sign-in methods include cloud logins (OpenCode `external` methods).
-const PERSISTED_INVENTORY_VERSION = 3;
+// 4: a Google add-on OAuth is a `hidden` method, not a startable one.
+const PERSISTED_INVENTORY_VERSION = 4;
 
 /** Metadata for an OpenCode provider (integration) in settings. */
 export type OpenCodeProviderInfo = OpenCodeProviderSummary;

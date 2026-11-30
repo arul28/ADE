@@ -7,6 +7,7 @@ import {
   addCodexFolderTrust,
   addCopilotFolderTrust,
   addDroidFolderTrust,
+  addGrokProgramStatus,
   addKimiFolderTrust,
   addQwenFolderTrust,
   kimiWorkspaceTrustKey,
@@ -201,6 +202,46 @@ const rows: Row[] = [
     result: "unparseable",
     after: null,
   },
+  // Grok `program_status` (not trust: the same add-only TOML text edit)
+  ...([
+    ["no file yet", null, "written", "[ui.notifications]\nprogram_status = \"on\"\n"],
+    [
+      "appends a table after the person's own",
+      "[marketplace]\nx = true\n\n[[marketplace.sources]]\nname = \"xAI\"\n",
+      "written",
+      "[marketplace]\nx = true\n\n[[marketplace.sources]]\nname = \"xAI\"\n\n[ui.notifications]\nprogram_status = \"on\"\n",
+    ],
+    [
+      "goes first in an existing table, before a sub-table",
+      "# mine\n[ui.notifications]\nmethod = \"bel\"\n\n[ui.notifications.title]\nenabled = false\n",
+      "written",
+      "# mine\n[ui.notifications]\nprogram_status = \"on\"\nmethod = \"bel\"\n\n[ui.notifications.title]\nenabled = false\n",
+    ],
+    ["keeps CRLF", "[ ui . notifications ] # n\r\nmethod = \"bel\"\r\n", "written", "[ ui . notifications ] # n\r\nprogram_status = \"on\"\r\nmethod = \"bel\"\r\n"],
+    [
+      "joins dotted keys in their own table",
+      "[ui]\ntheme = \"dark\"\n  notifications.method = \"bel\"\n",
+      "written",
+      "[ui]\ntheme = \"dark\"\n  notifications.program_status = \"on\"\n  notifications.method = \"bel\"\n",
+    ],
+    [
+      "ignores a header inside a multi-line string",
+      "note = \"\"\"\n[ui.notifications]\n\"\"\"\n",
+      "written",
+      "note = \"\"\"\n[ui.notifications]\n\"\"\"\n\n[ui.notifications]\nprogram_status = \"on\"\n",
+    ],
+    ["the person's own value stays", "[ui.notifications]\nprogram_status = \"off\"\n", "already", null],
+    ["the person's own table stays", "[ui.notifications.program_status]\nmode = \"auto\"\n", "already", null],
+    ["an inline table is not extended", "[ui]\nnotifications = { method = \"bel\" }\n", "unparseable", null],
+    ["an open multi-line string is untouched", "note = '''\n[ui.notifications]\n", "unparseable", null],
+  ] as const).map(([name, before, result, expected]): Row => ({
+    name: `grok: ${name}`,
+    file: "config.toml",
+    before,
+    write: (file) => addGrokProgramStatus(file, opts),
+    result,
+    after: expected === null ? null : (text) => expect(text).toBe(expected),
+  })),
 ];
 
 describe("vendor folder-trust writers", () => {
