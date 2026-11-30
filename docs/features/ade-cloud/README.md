@@ -463,16 +463,23 @@ Chats on the person's own machines never get a card.
   with the model, and only while the chat's card place is on screen in a
   visible window. The server asks Gravity then and keeps the answer; the
   client draws nothing of it. At the reply's end the client asks once more
-  under the same id, as older apps do: every rule is checked again, that ask
-  counts the ad price proof and delivers the notice, and it reads the kept
-  answer. When the send's request got no card (it had only the message),
-  the reply's end asks Gravity once more, for its own placement, with the
-  request and the reply, under one claim so several screens make one
-  request, and never a third. That second request is no new card event (no
-  Free Models meter reset) and no new proof, and it has its own daily count
-  (`ad_retry` 120, `fm_ad_retry` 400 in Free Models chats), so the first
-  requests' limits are as before; with that count used up, or Gravity down,
-  the send's no card is the turn's. A card once kept is never replaced: a
+  under the same id, as older apps do, with the turn's text: every rule is
+  checked again, that ask counts the ad price proof and delivers the notice,
+  and it reads the kept answer. An ask with no text is answered no card and
+  is no proof and no notice. When the send's request got no card (it had
+  only the message), the reply's end asks Gravity once more, for its own
+  placement, with the request and the reply, under one claim so several
+  screens make one request, and never a third. The reply's end takes that
+  claim itself when it lost the first claim to the send's ask, or found a
+  first claim gone stale. After the send's answered no card, that second
+  request is no new card event (no Free Models meter reset); one that takes
+  over a stale first claim stands in for the turn's card request (its one
+  event, a reset in a Free Models chat). Neither is a new proof, and both
+  have their own daily count
+  (`ad_retry` 60, `fm_ad_retry` 200 in Free Models chats: half the first
+  requests', so the first requests' limits are as before and both together
+  stay under one and a half times them); with that count used up, or
+  Gravity down, the send's no card is the turn's. A card once kept is never replaced: a
   screen of another placement (the desktop sent, the iPhone or the web asks
   at the reply's end) gets no card, as before. A request still out when the
   reply's end asks is waited for, once per ask and from its start: every ask
@@ -496,7 +503,12 @@ Chats on the person's own machines never get a card.
 - **Index pick** (`daex cloud recommend --need "…"`): an agent on a DAEX Cloud
   computer asks for a service; refused for people, DAEX MCP, automations and
   subagents, and while nobody has the computer's chat open.
-- Daily limits per account (120 ads, 20 searches, and the second requests' own 120 / 400); viewer rows pruned after a
+- Daily limits per account (120 ads, 400 in DAEX Free Models chats, 20
+  searches, and the second requests' own 60 / 200), and an optional ceiling
+  on live requests a day for every account together (`GRAVITY_DAILY_LIMIT`,
+  ads and the Index; unset is none; test ads never count against it); all
+  sponsored calls share a rate bucket (`sponsored`, 30 a minute per
+  account), which only stops a loop. Viewer rows pruned after a
   day. iOS asks App Tracking Transparency once before the first card.
 - **Small on Free** (before Pricing v3) needs cards: without a recent US look and a yes, Small costs
   half a credit an hour (`sponsoredSmall.ts`, `SMALL_NO_CARDS_RATE_MILLI`). A
@@ -566,9 +578,17 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   full; otherwise a proof inside the window is the ad price, and no proof is
   full (`not_in_use`, or `unverified` after a request that did not count).
 - **Proofs** come from an app a person uses, never from the cloud computer: a
-  finished reply's ad request (`POST /cloud/sponsored/ad` at the reply's end,
-  counted when no ad fills too; the ask sent with the message, `phase: "send"`,
-  is never one) and a sent message (`POST /cloud/sponsored/sent`). Each restarts
+  finished reply's ad request (`POST /cloud/sponsored/ad` at the reply's end
+  with the turn's text, counted when no ad fills too, once the ask is a card
+  request; the ask sent with the message, `phase: "send"`, is never one: it
+  leaves a mark, `ask:<turn>`, that backs its computer's messages and moves no
+  window, for a brand-new chat no computer saved yet too (the account's own
+  computer it names); an ask that reads the turn's kept answer leaves no mark.
+  Desktop and web send it under the id the turn's reply ends with: the one
+  its first message carries, or for Codex, whose message carries none, the
+  one its app server names when it starts the turn, `sentTurn`; every chat
+  provider sends it on every turn; a CLI session sends none and holds the
+  full price) and a sent message (`POST /cloud/sponsored/sent`). Each restarts
   that computer's (or iPhone's, through `phoneId`) window. One (account, chat,
   turn or message) counts once on any number of devices (`cloud_ad_proofs`), and
   only for the caller's own computer. A DAEX Free Models chat's ad request
@@ -584,24 +604,78 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   on the tab's own machine), so the message sent right after a start names
   it.
   `/sent` has its own rate bucket (`sponsored_sent`, 60 a minute).
-- **Bounds on a message's proof** (`adProof.ts`; a proof is the app's word,
-  since the server never sees a cloud chat's messages): a `/sent` for a chat
-  with no saved copy on that computer (a first message, or a chat the server
-  has never seen) holds the price with ads for 10 minutes, not the window, and
-  counts at most 6 times a UTC day per computer (12 per iPhone session); a
-  saved chat gets the whole window. Past that cap the answer is
-  `{counted: false, reason: "not_cloud"}` (the contract has no other word):
-  apps send `/sent` and ignore the answer, and a surface that ever shows a
-  reason must not read `not_cloud` as "this chat doesn't use DAEX Cloud". A DAEX Free Models chat's message counts
-  only for the computer that saved it (or the iPhone it holds). `/ad` needs a
-  saved copy on that computer; its turn id is the app's word too, but every
-  `/ad` asks Gravity for an ad (at most 120 a day per account).
+- **Bounds on a message's proof** (`adProof.ts`, `adPrice.ts`
+  `countAdProof`; a proof is the app's word, since the server never sees a
+  cloud chat's messages). `/ad` needs a saved copy on that computer and the
+  turn's text; its turn id is the app's word too, but each reply's proof has
+  a card request behind it: it is written only once the ask reached Gravity's
+  request for its turn, read the kept answer of a request that went, or was
+  refused by the account's day of requests (120, 400 in DAEX Free Models
+  chats), and such refusals count only a day's requests' worth
+  (`DAILY_LIMITED`). An ask that asks nothing (no text, or no time left after
+  waiting for another request) proves nothing. A card request for a computer
+  (or the account's iPhone) is a reply's proof there or the mark of the ask
+  sent with a turn's message there. A message's proof (`/sent`, a message
+  that wakes a computer, and a new computer's first message) is judged on each
+  computer and iPhone it names, in this order:
+  - **backed**: that computer (or the iPhone, all its sessions as one) had a
+    card request of its own in the last 4 hours (`CARD_BACKS_MS`). It counts,
+    with no room needed, as a saved chat's message (`msg:`, the whole window,
+    no cap for a chat no computer saved yet): steering a long turn, a brand-new
+    chat's first turn, a person who saw a reply lately.
+  - **covered**: a proof that covers (a reply's, or a message's that was
+    backed or opened a window) was counted there in the last 15 minutes
+    (`MESSAGE_COVER_MS`). A stop and a resend: it counts, its window starts
+    again, and it costs nothing. Its own row (`cov:<message>`) never covers a
+    later message, so a window runs at most 15 minutes plus the window past
+    the last proof that covers. A chat no computer saved yet stays under its
+    cap (below) here too.
+  - **opening a window**: anything else. It counts only while that computer
+    (or the iPhone) has opened fewer than 3 since its own newest card request
+    (`OPEN_MESSAGES_AHEAD`) and the account fewer than 6 across every target
+    (`OPEN_MESSAGES_A_DAY`: computers, deleted ones, iPhone sessions, and
+    creates whose first message isn't counted yet), looking back a day
+    (`OPEN_MESSAGES_MS`). The 6 are a fixed number: more computers bring no
+    more. A card request clears only its own target's openings, never
+    another's, and nothing holds past a day. A message row opened a window
+    exactly when it was written more than 4 hours after its target's newest
+    card request, so no column says so. A create checks the account's day of
+    proof rows and its room in its reservation's own write
+    (`firstMessageRoom`) and otherwise starts at the full price.
+  One statement decides every target's rule and writes the message's rows
+  (one row when its targets agree), so a message counts once and moves the
+  owner's day count once. A message refused only for want of room is kept a
+  short while (`ref:`, no proof), in one statement that reads the same rules:
+  the app sends the turn's card ask with it, and when that ask's mark lands a
+  moment later the message counts after all (`noteSendCardRequest`, only on
+  the computer or iPhone the mark names). A mark that lands between the
+  message's refusal and its keep finds nothing to repair, so the message is
+  tried once more after the keep: in either order the message counts.
+  A `/sent` for a chat with no saved copy on that computer (a first message,
+  or a chat the server has never seen), covered or opening a window, holds
+  the price with ads for 10 minutes, not the window, and counts at most 6
+  times a UTC day per computer (12 per iPhone session); a saved chat, or any
+  backed message, gets the whole window. A
+  DAEX Free Models chat's message counts only for the computer that saved it
+  (or the iPhone it holds), by the same rule. Every proof row, of every kind
+  (a DAEX Free Models proof on the person's own machine too), counts at most
+  2,500 times a UTC day per account (`PROOFS_A_DAY`), a loop stop far past a
+  busy day. Every bound is read in the proof's insert itself, so two requests
+  at once never both pass the last room, and a message counts once under any
+  chat and any of its turn ids. Past a bound the answer is
+  `{counted: false, reason: "not_cloud"}` (the contract has no other word),
+  and the price is synced first, so the price shown is the one charged: apps
+  send `/sent` and ignore the answer, and a surface that ever shows a reason
+  must not read `not_cloud` as "this chat doesn't use DAEX Cloud". The day
+  starts over at 00:00 UTC.
 - **A message that wakes a computer at 0 credits**: the computer wakes at the
   price it has now (`wakeRateMilli`): a paid plan's Small at 0, a Small on Free
   with a live proof at 0. A person's message that wakes it is that message's
   proof first, so a Small on Free with ads on (country with ads, and the notice
   seen, a yes from before Pricing v3, or no answer yet where ads start on)
-  wakes at 0 credits at the price with ads: through the chat queue
+  wakes at 0 credits at the price with ads, while it counts by the rule above
+  (backed by a card request on that computer in the last 4 hours, covered, or
+  opening a window while there is room): through the chat queue
   (`POST /cloud/chats/.../messages`, a person's send), or
   `POST /cloud/instances/:id/start` with `adProof: { chatId, messageId }`. A
   new lane's first message is its new computer's proof the same way, counted
@@ -619,18 +693,24 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   that price: the message counts once, at the create, at a replay of it (with
   its other last steps: a block, an outside agent's work), or in the next
   minute tick, whichever comes first, and only ever the message the create
-  checked. A proof's row and its window are written in one batch, so a request
-  cut short keeps both or neither; each row keeps its own window start
+  checked. A proof's row goes in first, alone, and only the request that wrote
+  it moves the windows and the owner's day count after it, so two identical
+  requests in one millisecond count once; each row keeps its own window start
   (`cloud_ad_proofs.target_at`), and a repeat (a replay, the tick, or the
-  app's retry of a cut `/sent`) sets a window a row from an older Worker never
-  wrote back to that start, never later. Until the message counts, the price
+  app's retry of a cut `/sent`) sets a window a request cut between the two
+  (or a row from an older Worker) never wrote back to that start, never
+  later. Such a cut loses the owner's day count of that one proof. Until the message counts, the price
   sync holds it as the read does. A Retry of a failed launch deletes its computer, and with it that
   message's proof row and its day count (`releaseFirstProof`; a computer kept
   for its use falls back to its other rows, each at its own window start, so a
   chat no computer saved keeps its 10 minutes), so the Retry's
   new computer gets the price with ads from its first minute (a Free Small at
   0 credits starts), the message still counts once, and one live computer
-  holds it at a time. On desktop, a wake for a message sent from the app's own window
+  holds it at a time. A computer that ran at the price with ads keeps the
+  window its first message opened in the account's count: its row becomes a
+  released one (`rel:<computer>:<message>`, no window), so that Retry or
+  cancel uses one more of the account's 6; only a computer that never ran at
+  that price gives the room back. On desktop, a wake for a message sent from the app's own window
   (a send, or a new chat's first message) carries that message as its proof
   (`personMessageOf`, `remoteConnectionService.ts`), and the app's early
   refusal (`cloudLaneStartBlock`) lets a person's chat launch on a size free
@@ -653,7 +733,12 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   credits. The `out_of_hours` refusal on Free adds the same sentence with ads
   on, and "With ads on, Small computers keep working." where ads are offered
   but off (the country of the account's ads answer); nothing where there are
-  no ads.
+  no ads. A Small's wake or create whose message was refused only for want of
+  room says that instead (open one of its chats and look at the newest reply,
+  then send again, or try later) and carries `adProof: "no_room"`
+  (`CloudOutOfHoursDetail`); the apps show the server's sentence. The ask
+  sent with that message can't back the wake: the apps send it once the
+  computer has the turn, after the wake.
 - **Requests that do not count**: a proof from the network of one of the
   account's own cloud computers (its `net_asn`, or one it joined from in the
   last 30 days) is not counted, Gravity is not asked, the owner gets an alert
@@ -810,10 +895,35 @@ the only caller of `inference.trygravity.ai`.
   while locked: the order is the client's (card first, then the sheet).
 - **No ads, no free tokens** (`freeModelsMeter.ts`, migration `0072`
   `cloud_free_model_meters`, one row per account, never per chat): model
-  calls and input tokens since the account's last ad request in a chat
-  these models served (any answer, once per turn, as for Small's look; a
-  current desktop or web app asks when the turn's message is sent, so the meter
-  starts over at the turn's start, the iPhone at the reply's end). At
+  calls and input tokens since the account's last card request in a chat
+  these models served, with the turn's text, really made for the person: it
+  went to Gravity (whatever Gravity answers, or if Gravity fails: the
+  partner's failure is never the person's), or the day's limit alone refused
+  it. Once per turn: the turn's first request, or one that took over a first
+  claim that died; never a second request after an answered no card, an ask
+  the rules refuse (the yes, the switch, a chat these models didn't serve),
+  or an ask with no text. A turn the day's limit refused keeps that answer, so
+  its repeats start nothing again, and only a day's requests' worth of such
+  refusals start it over (`fm_ad_limited`); past that a refused ask starts
+  nothing and keeps no turn. A turn whose request failed keeps no card (the
+  send's no card, which the reply's end may ask about once more), so asking
+  it again starts nothing over. A turn starts the meter over at most once,
+  whichever of its card requests gets there first (`fmr:<turn>`, no proof,
+  whatever Pricing v3 says): its first request, a second one after the send's
+  no card, or the reply's end reading the kept answer of a request that went
+  before the chat was one of these. A request that goes starts it over before
+  Gravity is asked. A takeover of a dead first claim that the day's limits
+  refused keeps no answer, so a later read starts nothing. A current desktop or web app asks
+  when the turn's message is sent, so the meter starts over at the turn's
+  start, the iPhone at the reply's end. While the account is slowed or
+  paused, any chat these models served counts as one, however long ago within
+  the week a served chat is kept, so
+  the ask sent with a paused chat's next message lifts the pause even when it
+  lands before that message's refused model call. So is a chat they never
+  served that a person's app reported open with them in the last day
+  (`cloud_free_model_viewers`, written by `/cloud/free-models/seen` under
+  their yes, before a new chat's first message): a brand-new chat's first
+  message on a paused account recovers. At
   200 calls or 16M input tokens the account is `slowed`: 2 calls a minute
   across every one of these chats (`free_models_slowed` bucket), the rest
   answered 429 `free_models_no_cards` with `retry-after` (the next minute),
@@ -821,8 +931,7 @@ the only caller of `inference.trygravity.ai`.
   the turn shares its id and asks for no new ad, so a slowed turn stays slow
   until it ends; the next turn's message brings back full speed (the notice
   says so). At 400 calls or 32M it
-  is `paused`: 403 `free_models_no_cards` until the next ad request, or a
-  day with no call going through (`METER_QUIET_RESET_MS`: a paused chat can
+  is `paused`: 403 `free_models_no_cards` until the next card request, or a day with no call going through (`METER_QUIET_RESET_MS`: a paused chat can
   age out of the day its ads count in, so a pause never holds for good).
   The lines allow two of the longest replies (100-200 OpenCode steps each,
   50-100K input tokens a step) with no ad between them; a person in the app
@@ -843,13 +952,15 @@ the only caller of `inference.trygravity.ai`.
   DAEX Free Models yes and countries instead of the Free plan's, with their
   own day (`fm_ad`, 400 per account). The last call's usage rides on the
   ad request (Gravity's `usage`). Inference doesn't stop when the ads'
-  day is used.
+  day is used: a turn's ask that the day's limit refused starts the meter
+  over like a request that went, a day's requests' worth of times.
 - **Not for unattended work:** a DAEX Cloud automation can't be saved with
   one of these models, and a run of an older rule fails with the reason.
 - **Clean-up and report:** viewer rows go after a day, served chats after a
   week (minutes 23 and 53). The daily report has a line: requests, accounts,
   tokens, ads asked and filled in these chats, accounts slowed and paused
   for no ads, and refusals by reason.
+
 - **Catalog:** `GET /cloud/models` lists them in OpenCode's group with
   `free: {source: "ade-free", badge: "ad-supported"}`, beside OpenCode Zen's
   free tier (`source: "opencode-zen"`) from the newest models.dev snapshot.
@@ -858,6 +969,106 @@ the only caller of `inference.trygravity.ai`.
   had), and the DAEX Free Models rows only while their switch reaches the
   account. Clients still show DAEX Free Models only with `freeModels` in the
   account state.
+
+### Ads invariants
+
+Read these before you change `gravity.ts`, `gravityAd.ts`, `adPrice.ts`,
+`adProof.ts`, `sponsoredConsent.ts`, `sponsoredTurns.ts`,
+`sponsoredSmall.ts`, `sponsoredReport.ts` or `freeModelsMeter.ts`. A
+request from an app is the app's word; these rules hold whatever an app
+sends.
+
+1. **A proof needs a card request behind it.** A reply's proof is written
+   only once its ask (with the turn's text) reached Gravity's request for its
+   turn, read the kept answer of a request that went, or was refused by the
+   account's day of requests, a day's requests' worth of such refusals. An ask
+   that asks nothing proves nothing, checked before any kept answer is read.
+   A kept answer never makes new backing: read at the send it marks and
+   repairs nothing; read at the reply's end its proof backs from the turn's
+   own request time and only the targets that request named, its window from
+   now.
+2. **A card request backs only its own target.** A reply's proof on a
+   computer (or the iPhone), or the mark of the ask sent with a turn's
+   message there, lets every person's message there count for 4 hours, a
+   brand-new chat's too. It never backs or clears another computer.
+3. **With no card request, a fixed few windows.** A message neither backed
+   nor covered (a proof that covers there in the last 15 minutes; a covered
+   message's own row never covers the next) opens a window only while its
+   target opened fewer than 3 since its own card request and the account
+   fewer than 6 across every target, deleted computers and pending creates
+   included, looking back a day. More computers bring no more. A wake's
+   message and a create's first message follow the same rule.
+4. **No refund of a window that was used.** Releasing a first message
+   (a Retry, a cancel) gives its room back only for a computer that never ran
+   at the price with ads.
+5. **A Free Models meter reset needs a card request really made.** Gravity
+   was asked (whatever it answered, or it failed), or the day's limit alone
+   refused a valid ask, a day's requests' worth of times. At most once per
+   turn, whichever of its requests or kept-answer reads gets there first
+   (`fmr:<turn>`), whatever Pricing v3 says; never for an ask the rules
+   refuse, one with no text, or a takeover the limits refused.
+6. **Every count has a daily bound on the server, per account.** First
+   requests, second requests, limit refusals, Index searches and proof rows of
+   every kind each stop at a per-account UTC-day limit, checked in the same
+   write that counts. No proof, reset or request is free of one.
+7. **Every compare-then-write is one statement.** A message's rules on all
+   its targets, its rooms, the day's proofs and "no row of the same message
+   yet" are read in the insert itself, and so are a refused message's keep
+   and its repair; a takeover of a turn matches only the state it read. Two
+   requests at once never both pass the last room.
+8. **One turn, at most two requests and one card.** The second request goes
+   only after the first answered no card (or its claim died), under one
+   claim; a kept card is never replaced.
+9. **A count moves only with its own row.** A proof's rows go in first, in
+   one statement; only the request that wrote them moves the windows and day
+   counts, once per message, and each only while that row is still there, so
+   a repeat or two asks in one millisecond never count twice. A repeat sets
+   back only the ad window, never the Free Models one. A message counts once
+   under any chat and any of its turn ids. Rows that are no proof (`ref:`,
+   `ask:`, `rel:`, `fmr:`, `notMarkerSql`) never count as a person's act for
+   idle sleep or a free's wake rule.
+10. **A refused proof syncs the price, and its refusal tells the truth.** The
+    price shown is the price charged: a computer never runs at the ad rate
+    after a proof that didn't count. A wake or create refused for want of
+    room says so (`adProof: "no_room"`), names the pool that has none (the
+    computer's 3 or the account's 6) and when room comes back (`roomAt`); a
+    refusal for the day's proof rows says no message helps until the next UTC
+    day; a free plan hold or no free plan keeps its own words.
+
+What the server bounds, and what only the app bounds:
+
+| The server bounds (whatever the app sends) | Only the app bounds (trusted, not checked) |
+| --- | --- |
+| Requests per account per day, first and second, and the optional live ceiling (`GRAVITY_DAILY_LIMIT`) | That the card place was on screen in a visible window |
+| Limit refusals that count as card requests: a day's requests' worth | That a person typed the message a `/sent` names |
+| One proof per (account, chat, turn) or (account, message), only for the caller's own computer or phone | That the turn's text is the real request and reply |
+| Proof rows per account per day, of every kind | Asking once per turn, at the send and at the reply's end |
+| A card request backs its own computer or phone for 4 hours, never another | That a reply was finished, not stopped |
+| With no card request: 3 window-opening messages per target and 6 per account a day | |
+| A covered message extends a window only from a proof that covers | |
+| A first message's room comes back only when its computer never ran at the ad price | |
+| The Free Models meter: reset only on a card request really made, once per turn | |
+| A kept answer backs only from its turn's own request, and only the targets that request named | |
+| Proofs from the account's own cloud computers' networks never count | |
+| Rate buckets on every sponsored path | |
+
+What a script that never makes a card request gets at most a day: 6 windows
+for the account, each the window plus the cover, and 3 of them on one
+computer. With card requests it is bounded by the day's requests and the
+limit refusals that count: each backs one computer for 4 hours from when it
+was made, and reading its kept answer again later backs nothing more (one
+reply proof per turn, its window from that read). The honest cases that can
+be refused, each with its designed answer in a later change: an app with no
+send ask (the iPhone today) on a computer with no card request in the last 4
+hours keeps the price with ads through 3 window-opening messages (about 1 h
+40 min of steering every 20 minutes) and then waits for the reply's end
+(timed cards); and more than 6 computers or wakes in a day, or a 4th wake of
+one computer, with no reply looked at on them (routed cards). At 0 credits on
+Free those wakes and creates are refused, with a sentence that says which
+pool is used and when it frees.
+
+In `/quality`, name the partner request and the server-side daily bound
+behind each new proof or meter reset.
 
 ## Referrals and the free plan
 

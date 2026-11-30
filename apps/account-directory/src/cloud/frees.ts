@@ -9,6 +9,7 @@ import {
   readPushWorkTally,
   type PushWorkLane,
 } from "./computerCommands";
+import { notMarkerSql } from "./adPrice";
 import type { CloudFreeRecord, CloudFreeState } from "./contract";
 import { UNREADABLE_REQUEST_MESSAGE, UUID_PATTERN, badRequest, fail, json, readJson } from "./http";
 import { JOB_RECORD_TTL_MS, nudgeJob, readJob, registerJobKind, runJob, type CloudJobDeps, type JobContext, type JobRow, type StepResult } from "./jobs";
@@ -326,7 +327,8 @@ async function confirmDelete(env: CloudEnv, job: JobRow, ctx: JobContext): Promi
  * it under way, a chat message queued for it and not delivered, or a
  * person's act since the wake (a start or wake that isn't this free's, nor a
  * read that saw it started: `seen*`, a provider's `webhook_*`; a sent
- * message's proof, a chat message for it, real work its brain reported:
+ * message's proof, never a refused or released message's row
+ * (`notMarkerSql`); a chat message for it, real work its brain reported:
  * `last_active_at`). Null when nobody did.
  */
 async function usedSinceFreeWake(env: CloudEnv, computer: ComputerRow, wakeAskedAt: number, now: number): Promise<IdleBusyCause | null> {
@@ -336,7 +338,7 @@ async function usedSinceFreeWake(env: CloudEnv, computer: ComputerRow, wakeAsked
       exists (select 1 from cloud_chat_messages where instance_id = ?1 and state in ('queued', 'sending', 'waiting_for_sign_in') and updated_at >= ?3) as queued,
       (exists (select 1 from cloud_power_log where instance_id = ?1 and action in ('start', 'wake') and created_at >= ?2
           and coalesce(reason, '') <> 'free' and coalesce(reason, '') not like 'webhook%' and coalesce(reason, '') not like 'seen%')
-        or exists (select 1 from cloud_ad_proofs where instance_id = ?1 and kind = 'sent' and at >= ?2)
+        or exists (select 1 from cloud_ad_proofs where instance_id = ?1 and kind = 'sent' and at >= ?2 and ${notMarkerSql()})
         or exists (select 1 from cloud_chat_messages where instance_id = ?1 and created_at >= ?2)
         or exists (select 1 from cloud_computers where instance_id = ?1 and coalesce(last_active_at, 0) >= ?2)) as used
   `).bind(computer.instance_id, wakeAskedAt, now - IDLE_BUSY_RECENT_MS).first<{ launch: number; queued: number; used: number }>();

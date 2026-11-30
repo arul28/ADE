@@ -86,7 +86,7 @@ const DEFAULT_INFERENCE_BASE = "https://inference.trygravity.ai/v1";
 const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 /** Gravity's output limit per call. */
 const MAX_OUTPUT_TOKENS = 65_536;
-/** Calls one account may make a UTC day: under Gravity's 3,000 for one person. */
+/** Calls one account may make a UTC day: under the partner's limit for one person. */
 const ACCOUNT_DAILY_REQUESTS = 2_900;
 /** A person "has the chat open" when a device of theirs said so this recently. */
 const VIEWER_FRESH_MS = 10 * 60_000;
@@ -347,10 +347,11 @@ async function handleChat(request: Request, env: GravityEnv, userId: string, now
     void keep(markThrottle(env, userId, throttle, now).then((first) => (first ? countStatement(env, utcDay(now), ALL, `fm_${throttle}`).run() : null)));
     if (throttle === "paused") {
       // The refused reply still asks for its ad, and that request is what lifts the pause: the chat must
-      // read as one these models serve (`freeModelAdGate`), a new chat's first reply included.
+      // read as one these models serve today (`freeModelAdGate`), a new chat's first reply included, and
+      // an old one whose last call was more than a day ago too.
       await env.DB.prepare(`
         insert into cloud_free_model_chats (user_id, chat_id, first_at, last_at, requests) values (?, ?, ?, ?, 0)
-        on conflict (user_id, chat_id) do nothing
+        on conflict (user_id, chat_id) do update set last_at = max(last_at, excluded.last_at)
       `).bind(userId, chatId, now, now).run();
       return refuse("free_models_no_cards");
     }
@@ -445,8 +446,8 @@ function untilNextMinute(refusal: Response, now: number): Response {
   return new Response(refusal.body, { status: 429, headers });
 }
 
-/** A chat's id, never a launch's stand-in record (`launch:<id>`). */
-const isChatId = (chatId: string): boolean => ROW_ID.test(chatId) && !chatId.startsWith(LAUNCH_VIEWER_PREFIX);
+/** A chat's id, never a launch's stand-in record (`launch:<id>`, in any case: SQLite's `like` ignores it). */
+const isChatId = (chatId: string): boolean => ROW_ID.test(chatId) && !chatId.toLowerCase().startsWith(LAUNCH_VIEWER_PREFIX);
 
 /** The stand-in record a person's ADE Cloud launch leaves until its chat reports itself. */
 const LAUNCH_VIEWER_PREFIX = "launch:";
@@ -494,7 +495,7 @@ export async function noteFreeModelLaunch(env: GravityEnv, userId: string, reque
  */
 async function claimLaunchViewer(env: GravityEnv, userId: string, chatId: string, now: number): Promise<boolean> {
   const launch = await env.DB.prepare(`
-    select chat_id from cloud_free_model_viewers where user_id = ? and chat_id like 'launch:%' and seen_at >= ? order by seen_at desc limit 1
+    select chat_id from cloud_free_model_viewers where user_id = ? and chat_id glob 'launch:*' and seen_at >= ? order by seen_at desc limit 1
   `).bind(userId, now - LAUNCH_CLAIM_MS).first<{ chat_id: string }>();
   if (!launch) return false;
   // From the claim on, the usual windows run: the chat's own reports keep it watched.
