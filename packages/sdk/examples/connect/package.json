@@ -7,7 +7,7 @@
   "type": "module",
   "main": "server.mjs",
   "scripts": {
-    "prestart": "npm --prefix ../.. run build",
+    "prestart": "npm --prefix ../.. install --no-audit --no-fund && npm --prefix ../.. run build",
     "start": "node server.mjs"
   },
   "dependencies": {

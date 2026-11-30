@@ -38,11 +38,14 @@ export type ConnectClientError = { code: string; message: string; provider?: str
 export class ConnectClientFailure extends Error {
   readonly code: string;
   readonly detail: ConnectClientError;
-  constructor(detail: ConnectClientError) {
+  /** The HTTP status of the failed call, when it came from a response. */
+  readonly status?: number;
+  constructor(detail: ConnectClientError, status?: number) {
     super(detail.message);
     this.name = "ConnectClientFailure";
     this.code = detail.code;
     this.detail = detail;
+    this.status = status;
   }
 }
 
@@ -88,7 +91,7 @@ export function createConnectClient(options: ConnectClientOptions = {}) {
     const value = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     if (!response.ok) {
       const error = (value.error ?? { code: "http_error", message: `HTTP ${response.status}` }) as ConnectClientError;
-      throw new ConnectClientFailure(error);
+      throw new ConnectClientFailure(error, response.status);
     }
     return value as T;
   };
@@ -172,7 +175,8 @@ export function createConnectClient(options: ConnectClientOptions = {}) {
         } catch (error) {
           // A dropped connection or a server blip: the attempt's state is still
           // there, so ask again a few times before giving up.
-          const transient = !(error instanceof ConnectClientFailure) || error.code === "http_error";
+          // A server error (5xx) or no response at all; a 4xx (unknown attempt, signed out) is final.
+          const transient = !(error instanceof ConnectClientFailure) || (error.status ?? 0) >= 500;
           if (!transient || ++failedPolls > 5) throw error;
           continue;
         }

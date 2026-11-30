@@ -7,9 +7,10 @@
  * - the waiting itself runs in the process that started it, with its abort.
  *
  * A user holds at most `MAX_PER_USER` attempts; a new one aborts the oldest.
- * An attempt whose link never arrives is aborted, never left polling. A
- * sign-out on any instance leaves a sealed mark that stops every attempt
- * started before it from saving a key.
+ * An attempt whose link never arrives is aborted, never left polling. Each
+ * user has a sign-in generation (a random token in the vault); a sign-out on
+ * any instance replaces it, and an attempt saves only if the generation it
+ * started under is still current. No clocks are compared.
  */
 
 import { signInWithCursor } from "./cursor.js";
@@ -46,30 +47,40 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
     running.delete(signInId);
   };
   const stateKey = (signInId: string) => `cursor-signin/${signInId}`;
-  const signOutKey = async (userId: string) => `cursor-signout/${await sha256Hex(userId)}`;
+  const generationKey = async (userId: string) => `cursor-generation/${await sha256Hex(userId)}`;
+  /** Outlives every attempt, so a generation never expires under one. */
+  const GENERATION_TTL_MS = 2 * ATTEMPT_TTL_MS;
+
+  const currentGeneration = async (userId: string): Promise<string> => {
+    const key = await generationKey(userId);
+    const existing = await vault.readTemporary<string>(key);
+    const generation = typeof existing === "string" ? existing : randomToken(12);
+    await vault.putTemporary(key, generation, GENERATION_TTL_MS);
+    return generation;
+  };
 
   const makeRoom = (userId: string) => {
     const mine = [...running].filter(([, attempt]) => attempt.userId === userId);
     for (const [id] of mine.slice(0, Math.max(0, mine.length - MAX_PER_USER + 1))) stop(id);
   };
 
-  /** Signed out (on any instance) after this attempt started: do not reconnect. */
-  const signedOutSince = async (userId: string, startedAt: number): Promise<boolean> => {
-    const mark = await vault.readTemporary<number>(await signOutKey(userId));
-    return typeof mark === "number" && mark >= startedAt;
-  };
+  /** Signed out (on any instance) since this attempt started: do not reconnect. */
+  const signedOutSince = async (userId: string, startedUnder: string): Promise<boolean> =>
+    (await vault.readTemporary<string>(await generationKey(userId))) !== startedUnder;
 
   return {
     async start(userId) {
       makeRoom(userId);
       const signInId = randomToken(18);
       const abort = new AbortController();
-      const startedAt = Date.now();
+
       const record = (value: CursorSignInState) =>
         vault.putTemporary(stateKey(signInId), { userId, ...value } satisfies StoredAttempt, ATTEMPT_TTL_MS);
       // Take the slot before the first await, so parallel starts count each other.
       running.set(signInId, { userId, abort });
+      let generation: string;
       try {
+        generation = await currentGeneration(userId);
         await record({ state: "pending" });
       } catch (error) {
         running.delete(signInId);
@@ -97,7 +108,7 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
         .then(async (credential) => {
           try {
             // Cancelled (here, or by a sign-out on any instance): do not reconnect.
-            if (abort.signal.aborted || (await signedOutSince(userId, startedAt))) {
+            if (abort.signal.aborted || (await signedOutSince(userId, generation))) {
               await recordFailure(new ConnectError("sign_in_cancelled", "The sign-in was cancelled.", { provider: "cursor" }));
               return;
             }
@@ -137,7 +148,8 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
 
     async cancel(userId) {
       for (const [id, attempt] of running) if (attempt.userId === userId) stop(id);
-      await vault.putTemporary(await signOutKey(userId), Date.now(), ATTEMPT_TTL_MS);
+      // A new generation: every attempt started under the old one will not save.
+      await vault.putTemporary(await generationKey(userId), randomToken(12), GENERATION_TTL_MS);
     },
 
     async status(userId, signInId) {

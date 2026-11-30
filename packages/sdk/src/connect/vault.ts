@@ -278,16 +278,19 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
     async remove(userId, provider, removeOptions) {
       const storageKey = await credentialKey(userId, provider);
       const existing = await serial(storageKey, async () => {
-        let current: ConnectCredential | null = unsaved.get(storageKey)?.credential ?? null;
-        if (!current) {
-          try {
-            current = await read(storageKey);
-          } catch (error) {
-            // A storage failure leaves everything as it was, for a retry. A
-            // record that cannot be opened has nothing to revoke: delete it.
-            if (!(error instanceof ConnectError && error.code === "invalid_credential")) throw error;
-          }
+        let stored: ConnectCredential | null = null;
+        try {
+          stored = await read(storageKey);
+        } catch (error) {
+          // A storage failure leaves everything as it was, for a retry. A
+          // record that cannot be opened has nothing to revoke: delete it.
+          if (!(error instanceof ConnectError && error.code === "invalid_credential")) throw error;
         }
+        // The retained copy is the live token only while storage still holds
+        // the one it replaced; otherwise another sign-in replaced both.
+        const retained = unsaved.get(storageKey);
+        const current: ConnectCredential | null =
+          retained && stored?.provider === "codex" && stored.refreshToken === retained.replaced ? retained.credential : stored;
         await storage.delete(storageKey);
         // Only now: if the delete failed, the unsaved copy is still the live token.
         unsaved.delete(storageKey);
