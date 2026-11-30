@@ -9985,6 +9985,19 @@ describe("Pricing v3's ad price", () => {
       expect(proofs()).toEqual(["turn-1"]);
     });
 
+    it("the send's card was for the desktop and the iPhone asks at the reply's end: its own request and card; at most two requests a turn", async () => {
+      fills = [true, true, true];
+      const iphone = { device: { type: "mobile", os: "ios", osVersion: "27.0" }, surface: "ios" };
+      expect((await ask({ phase: "send", messages: atSendText })).ad).toMatchObject({ brand: "Neon" });
+      expect((await ask({ ...iphone, messages: replyText })).ad).toMatchObject({ brand: "Neon" });
+      const placements = gravity.map((body) => (body.placements as Row[])[0]?.placement_id);
+      expect([placements, gravity[1]?.messages, proofs()]).toEqual([["ade-desktop-below", "ade-ios-below"], replyText, ["turn-1"]]);
+      // The kept card is the iPhone's now: another screen reads it as no card, with nothing more asked.
+      expect(await ask({ surface: "web", messages: replyText })).toEqual({ ad: null, reason: "no_fill" });
+      expect((await ask({ ...iphone, messages: replyText })).ad).toMatchObject({ brand: "Neon" });
+      expect(gravity).toHaveLength(2);
+    });
+
     it("an app that asks only at the reply's end: one request, its no card kept, never asked again", async () => {
       fills = [false, false, true, true];
       for (const headers of [V3, {}]) {

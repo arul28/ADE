@@ -685,7 +685,9 @@ function used<T>(read: EarlyRead<T>): T {
  * - no phase, at the reply's end while the card's place is on screen: every
  *   rule again, the proof and the notice as before, then the kept answer.
  *   A send that got no card had only the message: the reply's end asks once
- *   more with the reply's own text (`claimRetry`, one screen of several),
+ *   more with the reply's own text (`claimRetry`, one screen of several), as
+ *   it does when the send's card was for another placement (the iPhone or
+ *   the web at the reply's end after the desktop's send),
  *   with no second card event or proof. A turn nobody asked for at its send
  *   (an older app, which asks only here, or one sent while nobody watched)
  *   is asked for here, as always.
@@ -816,8 +818,9 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   const slot = PLACEMENTS[format];
   const placementId = `ade-${surfaceOf(body.surface, device)}-${slot.slug}`;
   // One request per turn: the ask at the reply's end after the one at the send, a reload or a
-  // second screen reads the first answer. Except one: the send's request answered no card (it had only
-  // the message, not the reply), so the reply's end asks once more with the reply's own text.
+  // second screen reads the first answer. Except one: the send's request gave this asker no card (it
+  // had only the message, not the reply, or it was for another screen's placement), so the reply's
+  // end asks once more, for its own placement, with the reply's own text.
   let stored = await readTurn(env, userId, chatId, turnId, placementId, now);
   // A request for this reply still out (the send's ask, or another screen's): its answer, once in.
   if (!atSend && stored && (stored.state === "pending" || stored.state === "retrying")) stored = await turnWhenAnswered(env, userId, chatId, turnId, placementId, now);
@@ -825,14 +828,16 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   let retry = false;
   if (stored && !atSend && stored.state !== "answer") {
     const stale = now - stored.claimedAt > STALE_CLAIM_MS;
-    if (stored.state === "send_no_fill" || (stored.state === "pending" && stale)) {
-      retry = messages.length > 0 && (await claimRetry(env, userId, chatId, turnId, placementId, now));
+    if (stored.state === "send_no_card" || (stored.state === "pending" && stale)) {
+      retry = messages.length > 0 && (await claimRetry(env, userId, chatId, turnId, format, placementId, now));
       // Another ask at the reply's end took it: its answer.
       if (!retry) stored = await turnWhenAnswered(env, userId, chatId, turnId, placementId, now);
     }
     // Still out after the wait: no card yet, and the app asks again (`unavailable` is never kept).
     if (!retry && stored && (stored.state === "pending" || (stored.state === "retrying" && now - stored.claimedAt <= STALE_CLAIM_MS))) return none("unavailable");
   }
+  // The send's card for another placement is not this asker's: no card when it couldn't ask for its own.
+  if (!retry && stored?.state === "send_no_card") return none("no_fill");
   if (!retry && stored) {
     // A real ad saved before ads went back to test ads still keeps to the countries, tester or not.
     if (stored.answer.ad && !stored.answer.ad.test && outsideCountryList(env, who.country)) return none("country");

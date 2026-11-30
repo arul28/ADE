@@ -459,9 +459,11 @@ Chats on the person's own machines never get a card.
   client draws nothing of it. At the reply's end the client asks once more
   under the same id, as older apps do: every rule is checked again, that ask
   counts the ad price proof and delivers the notice, and it reads the kept
-  answer. When the send's request got no card (it had only the message), the
-  reply's end asks Gravity once more with the request and the reply, under one
-  claim so several screens make one request; that second request counts
+  answer. When the send's request got no card (it had only the message), or
+  got one for another placement (the desktop sent, the iPhone or the web asks
+  at the reply's end), the reply's end asks Gravity once more, for its own
+  placement, with the request and the reply, under one claim so several
+  screens make one request, and never a third; that second request counts
   against the daily limits but is no new card event and no new proof. A
   request still out when the reply's end asks is waited for (a few seconds),
   then answered `unavailable`, which the apps ask again on. Only that answer
@@ -798,7 +800,10 @@ the only caller of `inference.trygravity.ai`.
   200 calls or 16M input tokens the account is `slowed`: 2 calls a minute
   across every one of these chats (`free_models_slowed` bucket), the rest
   answered 429 `free_models_no_cards` with `retry-after` (the next minute),
-  which OpenCode waits out, so the turn goes on slowly. At 400 calls or 32M it
+  which OpenCode waits out, so the turn goes on slowly. A message sent during
+  the turn shares its id and asks for no new ad, so a slowed turn stays slow
+  until it ends; the next turn's message brings back full speed (the notice
+  says so). At 400 calls or 32M it
   is `paused`: 403 `free_models_no_cards` until the next ad request, or a
   day with no call going through (`METER_QUIET_RESET_MS`: a paused chat can
   age out of the day its ads count in, so a pause never holds for good).
