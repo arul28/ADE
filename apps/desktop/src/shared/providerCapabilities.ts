@@ -952,7 +952,22 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         delivery: "ACP session/new `mcpServers` (stdio, HTTP and SSE, all advertised in Grok's initialize)",
       },
     },
-    cli: { signIn: CLI_SIGN_IN.grok, skills: CLI_SKILLS.grok, turnState: vendorOscTurnState("once DAEX's PTY answers its probe (Grok 1.0.92 `program_status`, unless `ui.notifications.program_status` is off)"), mcpAtLaunch: NO_CLI_MCP, goals: TUI_GOALS },
+    cli: {
+      signIn: CLI_SIGN_IN.grok,
+      skills: CLI_SKILLS.grok,
+      // Grok 1.0.92 sends its OSC 7501 probe only where it also asks the
+      // terminal for its version, which it never does on Windows (its
+      // docs/user-guide 21-terminal-support and 05-configuration). Only
+      // `[ui.notifications.program_status] mode = "on"` in the person's own
+      // config.toml turns it on there: the `GROK_CONFIG` overlay drops `ui`.
+      turnState: {
+        level: "partial",
+        via: "Grok's own OSC 7501 reports once DAEX's PTY answers its probe (macOS and Linux; Grok 1.0.92 `program_status`), else the terminal screen",
+        gap: "On Windows Grok sends no probe, so working, idle and needs-input are guessed from its output unless `ui.notifications.program_status` is set to \"on\" in ~/.grok/config.toml. The macOS reports are not yet checked in a live turn.",
+      },
+      mcpAtLaunch: NO_CLI_MCP,
+      goals: TUI_GOALS,
+    },
   },
   copilot: {
     chat: {

@@ -174,6 +174,8 @@ import {
   type WindowsShellLaunchMode,
   agentCliReadsFreePrompt,
   LAUNCH_PROFILE_TITLE,
+  LAUNCH_PROFILE_TOOL_TYPE,
+  launchProfileForTerminalSession,
   withClaudePluginInCommandLine,
   withClaudeSessionIdInCommandLine,
   withClaudeSettingsInCommandLine,
@@ -229,7 +231,8 @@ import {
   type CliSubagentTracker,
   claudeHookTurnSignal,
   copilotHookSubagentChange,
-  copilotHookTurnSignal,
+  copilotHookTurnSignalFor,
+  cliTurnQuietEndAllowed,
   isHookCliTurnSource,
   cliTurnHooksOverdue,
   CLI_TURN_HOOK_COMMAND,
@@ -368,8 +371,23 @@ export function materializeRuntimeCliLaunch(
   });
 }
 
-/** Interactive agent TUIs often hide useful text in an alt-screen, so titles come from the first submitted user prompt instead of startup output. */
-const CLI_USER_TITLE_TOOL_TYPES = new Set<TerminalToolType>(["claude", "codex", "cursor-cli", "droid", "opencode", "pi", "muse"]);
+/**
+ * Every agent CLI's terminal (all 13 launch profiles): its title comes from the
+ * first prompt the person submitted, never from its startup screen. A TUI's
+ * screen is its own chrome (Grok's header, Copilot's "GitHub Sessions, Issues,
+ * Pull Requests" tab bar), so a title read from it names the vendor's UI.
+ */
+const CLI_USER_TITLE_TOOL_TYPES = new Set<TerminalToolType>(
+  Object.values(LAUNCH_PROFILE_TOOL_TYPE).filter((tool) => tool !== "shell"),
+);
+
+/**
+ * The CLIs whose own window title (OSC 0/2) is the conversation's: Claude
+ * Code's session summary, Codex's thread name and the like. Grok's is its
+ * status line (spinner, activity, "grok"), so the others keep their prompt
+ * title instead.
+ */
+const CLI_RUNTIME_WINDOW_TITLE_TOOL_TYPES = new Set<TerminalToolType>(["claude", "codex", "cursor-cli", "droid", "opencode", "pi", "muse"]);
 
 function shouldScheduleOutputSnippetTitle(tool: TerminalToolType | null): boolean {
   if (!tool || tool === "shell") return false;
@@ -801,7 +819,9 @@ function isCliPlaceholderTitle(title: string | null | undefined, toolType: Termi
   if (isProviderSlashCommandInput(normalized)) return true;
   if (toolType === "codex") return normalized === "codex" || normalized === "codex cli" || normalized === "codex session";
   if (toolType === "claude") return normalized === "claude" || normalized === "claude cli" || normalized === "claude session" || normalized === "claude code";
-  return false;
+  // Any other CLI: the tab title its launch profile opens with ("Grok CLI").
+  const profile = toolType ? launchProfileForTerminalSession({ toolType, resumeMetadata: null }) : null;
+  return profile != null && profile !== "shell" && normalized === LAUNCH_PROFILE_TITLE[profile].trim().toLowerCase();
 }
 
 function normalizePtySessionTitle(title: unknown): string {
@@ -956,6 +976,10 @@ type PtyEntry = {
   signInFirstMessage?: boolean;
   /** The CLI runs on the provider's default sign-in, so a signed-out CLI marks it for chats too. */
   signInReportsHealth?: boolean;
+  /** The CLI's own device sign-in screen is up (`CLI_DEVICE_SIGN_IN_SCREENS`): the row waits on the person. */
+  cliDeviceSignInShown?: boolean;
+  /** When that screen was last looked for, so a spinner's frames do not each read the screen. */
+  cliDeviceSignInCheckedAt?: number;
   disposed: boolean;
   /** How this process itself exited, even when closeEntry kept the prior row's end state. */
   processExitCode: number | null;
@@ -2173,6 +2197,23 @@ function withBundledClaudePlugin(
  * message goes in once agy's prompt opens (`runLaunchDialogStep`).
  */
 const ANTIGRAVITY_FIRST_RUN_SCREENS = ["choose your color scheme:", "terms of service & data use"] as const;
+
+/**
+ * A CLI's own device sign-in, which a person reaches by picking Open anyway on
+ * a signed-out launch: it shows a link and a code and waits, with a spinner,
+ * so the screen never goes quiet and the row read Working. Muse 1.4.25's
+ * strings ("Open the link to log in to Muse, and enter the code …", "Waiting
+ * for authorization"). The other CLIs' sign-in screens are menus that go
+ * quiet, which the idle screen check already reads.
+ */
+const CLI_DEVICE_SIGN_IN_SCREENS: Partial<Record<TerminalToolType, { needles: readonly string[]; message: string }>> = {
+  muse: {
+    needles: ["open the link to log in to muse", "waiting for authorization"],
+    message: "Muse is waiting for you to sign in: open the link it shows and enter the code.",
+  },
+};
+/** How often a CLI that may be on its device sign-in has its screen read. */
+const CLI_DEVICE_SIGN_IN_CHECK_MS = 1_000;
 
 /**
  * How DAEX answers a folder-trust dialog in a lane's CLI, so no question
@@ -3643,6 +3684,50 @@ export function createPtyService({
     return true;
   };
 
+  /**
+   * Keeps the Work row on Needs you while the CLI's device sign-in is on
+   * screen (`CLI_DEVICE_SIGN_IN_SCREENS`), and lets it go when the screen
+   * moves on. Returns whether that screen is up, so the output that redraws
+   * it (its spinner) does not read as work. Reads the screen at most once a
+   * second, and only for a CLI that has such a screen; a CLI that reports its
+   * own turn is left to that report.
+   */
+  const trackCliDeviceSignIn = (entry: PtyEntry): boolean => {
+    const screens = entry.toolTypeHint ? CLI_DEVICE_SIGN_IN_SCREENS[entry.toolTypeHint] : undefined;
+    if (!screens || !entry.tracked || entry.disposed) return false;
+    if (entry.cliTurn && isExactCliTurnSource(entry.cliTurn.source)) return false;
+    const now = Date.now();
+    if (entry.cliDeviceSignInCheckedAt != null && now - entry.cliDeviceSignInCheckedAt < CLI_DEVICE_SIGN_IN_CHECK_MS) {
+      return entry.cliDeviceSignInShown === true;
+    }
+    entry.cliDeviceSignInCheckedAt = now;
+    const screen = (entry.terminalSnapshot
+      ? visibleRowsFromTerminal(entry.terminalSnapshot.terminal).map((row) => stripAnsi(row.text)).join("\n")
+      : cliStatusScreenTextFromOutputTail(readRecentOutputTail(entry))).toLowerCase();
+    const shown = screens.needles.some((needle) => screen.includes(needle));
+    if (shown === (entry.cliDeviceSignInShown === true)) return shown;
+    entry.cliDeviceSignInShown = shown;
+    if (!shown) {
+      resolveCliTurnAttention(entry);
+      return false;
+    }
+    const session = sessionService.get(entry.sessionId);
+    if (session?.status === "running" && !session.attentionRequestedAt) {
+      const raised = onSessionAttentionRequested
+        ? onSessionAttentionRequested({ sessionId: entry.sessionId, message: screens.message, source: "cli_prompt" })
+        : sessionService.requestAttention(entry.sessionId, screens.message, "cli_prompt");
+      if (raised) {
+        entry.attentionRequested = true;
+        entry.cliPromptAttentionRaised = true;
+      }
+    }
+    clearIdleTimer(entry.sessionId);
+    setRuntimeState(entry.sessionId, "waiting-input");
+    emitRuntimeSignalThrottled(entry, "waiting-input");
+    noteHeuristicCliRuntimeState(entry, "waiting-input");
+    return true;
+  };
+
   /** Antigravity's first-run wizard (Google's terms) is on screen: the person's to finish. */
   const antigravityFirstRunVisible = (entry: PtyEntry, provider: TerminalResumeProvider): boolean => {
     if (provider !== "antigravity") return false;
@@ -4320,7 +4405,7 @@ export function createPtyService({
   };
 
   const adoptCliRuntimeWindowTitle = (entry: PtyEntry, data: string): void => {
-    if (!CLI_USER_TITLE_TOOL_TYPES.has(entry.toolTypeHint ?? "shell")) return;
+    if (!CLI_RUNTIME_WINDOW_TITLE_TOOL_TYPES.has(entry.toolTypeHint ?? "shell")) return;
     if (aiIntegrationService && aiIntegrationService.getMode() !== "guest" && isTitleGenerationEnabled()) return;
     const title = extractLatestOscWindowTitle(entry, data);
     if (!title) return;
@@ -4418,6 +4503,9 @@ export function createPtyService({
         current.idleTimer = null;
         // Codex reports every end, interrupts included; quiet proves nothing.
         if (!isHookCliTurnSource(exactTurn.source)) return;
+        // An approved Copilot tool still running (no stop since): a silent
+        // command is not a finished turn.
+        if (!cliTurnQuietEndAllowed(exactTurn)) return;
         // Claude's spinner redraws while it works, so this long a silence is a
         // turn that ended without a Stop (an interrupt, a queued line).
         applyCliTurnSignal(turnEntry, { kind: "ended", reason: "quiet" }, "heuristic");
@@ -6635,6 +6723,14 @@ export function createPtyService({
     // the output already marked as working, with no phase change.
     recordCliTurnRunning(entry);
     if (!transition) return;
+    // A turn the CLI said failed shows Failed at its prompt, not Done; the
+    // next turn's start clears it, as a chat's does. Written before the row's
+    // runtime state moves, so the row never shows Done in between.
+    if (transition.to === "idle" && transition.endReason === "failure") {
+      sessionService.markLastTurnFailed(entry.sessionId, new Date(now).toISOString());
+    } else if (transition.to === "working" && transition.from === "idle" && sessionService.get(entry.sessionId)?.lastTurnFailedAt) {
+      sessionService.clearLastTurnFailed(entry.sessionId, { wakeSnoozed: false });
+    }
     if (exact) {
       const runtimeState = exactCliRuntimeState(entry, turn);
       // The state, not output, says the turn moved; touch nothing so the quiet
@@ -6719,7 +6815,11 @@ export function createPtyService({
       // number or letter, Esc) answers it; moving the selection does not. The
       // turn goes on until its Stop, or for Esc the interrupt check below.
       if (before === "needs-input" && (submitted || interrupt || /^[0-9A-Za-z]$/.test(data))) {
+        // A Copilot approval answered: its tool may now run silently for a
+        // long time, so the turn holds until that tool reports done.
+        const answeredApproval = turn.source === "copilot-hooks" && turn.needsInputPrompt === "approval" && !interrupt;
         applyCliTurnSignal(entry, { kind: "working" }, turn.source);
+        if (answeredApproval) turn.approvedToolSince = Date.now();
       }
       if ((before === "working" || before === "needs-input") && interrupt) {
         scheduleCliTurnInterruptCheck(entry);
@@ -6874,8 +6974,13 @@ export function createPtyService({
     if (!entry?.cliTurn || entry.disposed) return;
     if (!entry.cliTurnHookToken || report.token !== entry.cliTurnHookToken) return;
     if (providerFromTool(entry.toolTypeHint) !== "copilot") return;
-    const signal = copilotHookTurnSignal(report.event, report.payload);
+    const signal = copilotHookTurnSignalFor(entry.cliTurn, report.event, report.payload, Date.now());
     if (signal) applyCliTurnSignal(entry, signal, "copilot-hooks");
+    // A held stop, or an approved tool that finished: the quiet fallback may
+    // end the turn again, so it is armed even if the screen stays still.
+    else if ((report.event === "agentStop" || report.event === "postToolUse") && entry.cliTurn.phase === "working") {
+      scheduleIdleTransition(entry.sessionId);
+    }
     const change = copilotHookSubagentChange(report.event, report.payload);
     if (change) {
       entry.cliSubagents ??= createCliSubagentTracker();
@@ -10005,7 +10110,9 @@ export function createPtyService({
         const attentionAtStart = !exactTurn && prevState === "waiting-input" && entry.cliPromptAttentionRaised
           ? sessionService.get(sessionId)
           : null;
-        if (!exactTurn) {
+        // The CLI's own device sign-in is up: its spinner is not work.
+        const deviceSignInShown = !exactTurn && trackCliDeviceSignIn(entry);
+        if (!exactTurn && !deviceSignInShown) {
           const markerState = runtimeStateFromOsc133Chunk(data, prevState, (marker) => {
             if (marker === "A") entry.shellPromptVisible = true;
             else if (marker === "B" || marker === "C") entry.shellPromptVisible = false;

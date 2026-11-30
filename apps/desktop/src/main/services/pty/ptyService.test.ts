@@ -6667,10 +6667,12 @@ describe("ptyService", () => {
       }
     });
 
+    // A TUI's startup screen is its own chrome (Copilot's tab bar, a trust
+    // dialog), so an agent CLI's title comes from the person's prompt only.
     it.each([
-      ["a fresh launch", null, true],
+      ["a fresh launch", null, false],
       ["an imported conversation", "57b78fec-325e-44cf-93f8-2be5234510a1", false],
-    ] as const)("titles %s of an output-titled CLI from its startup output only when it is new", async (_label, targetId, expectTitle) => {
+    ] as const)("never titles %s of an agent CLI from its startup screen", async (_label, targetId, expectTitle) => {
       vi.useFakeTimers();
       try {
         const aiIntegrationService = {

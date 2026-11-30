@@ -1550,19 +1550,20 @@ export function buildTrackedCliLaunchCommand(args: {
       ...(workspace ? ["--workspace", workspace] : []),
       ...museMcpServerConfigFlags(args.museMcpServers ?? args.userMcp?.muse),
     ];
-    // Muse has no system-prompt flag, so ADE's guidance rides the first user
-    // message, as it does for Codex. The prompt goes in argv on every
-    // platform: Muse ships only as a native executable (`muse` / `muse.exe`,
-    // never a `.cmd` shim) and the PTY boundary substitutes ADE's pinned
-    // binary path, so the spawn is direct and argv arrives intact. Typing it
-    // into the TUI instead would land it in Muse's first-run "Do you trust
-    // this workspace?" dialog; an argv prompt waits behind that dialog and is
-    // submitted once the user answers (verified against muse 1.4.7).
-    commandArgs.push(workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance));
+    // Muse has no system-prompt flag, so DAEX's guidance rides the first user
+    // message, typed in once Muse's composer is up, as for Codex and Cursor.
+    // Never in argv: a launch held for sign-in, or one that waited for DAEX's
+    // copy of Muse, is typed into a shell as one line, and the shell echoed
+    // the whole guidance onto the screen. Typing waits for the composer
+    // (`providerReadyMarkerVisible`), so it never answers the "Do you trust
+    // this workspace?" dialog (which `--trust-workspace` skips anyway) or
+    // Muse's own sign-in screen.
     return {
       command: MUSE_CLI_COMMAND,
       args: commandArgs,
       startupCommand: commandArrayToLine([MUSE_CLI_COMMAND, ...commandArgs], { platform: "linux" }),
+      initialInput: workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance),
+      initialInputDelayMs: 750,
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }

@@ -27614,9 +27614,18 @@ export function createAgentChatService(args: {
         event = { ...event, clientSendId, ...(sentAt ? { sentAt } : {}) };
       }
     }
-    // A reaction names its message by id; a Codex send writes the person's
-    // message before its turn has one, with no id at all.
-    if (event.type === "user_message" && managed.session.identityKey === "cto" && !event.messageId?.trim() && !event.steerId?.trim()) {
+    // A reaction and a file rewind name the message by id; a Codex send writes
+    // the person's message before its turn has one, and Droid, OpenCode and
+    // the ACP chats write it with none at all. Each rewind matches DAEX's own
+    // id (Codex by transcript order, Droid and OpenCode through the turn's
+    // rewind point, ACP by start time). Claude's id is the SDK's own, which
+    // its `rewindFiles` resolves, so a made-up one only goes to a CTO chat.
+    if (
+      event.type === "user_message"
+      && (managed.session.identityKey === "cto" || managed.session.provider !== "claude")
+      && !event.messageId?.trim()
+      && !event.steerId?.trim()
+    ) {
       event = { ...event, messageId: randomUUID() };
     }
     if (event.type === "user_message" && event.turnId && /^\/compact(?:\s|$)/i.test(event.text.trim())) {
@@ -28158,11 +28167,14 @@ export function createAgentChatService(args: {
       // Claude clears a goal when its Stop hook reports it met — or the user
       // sent `/goal clear` (then ADE cleared it already, `clearedByUser`).
       // Only the first is news worth an alert.
-      if (!options.clearedByUser) reportGoalEnded(managed, managed.session.claudeGoal.condition, "reached");
+      const announced = !options.clearedByUser && Boolean(managed.session.claudeGoal.condition?.trim());
+      if (announced) reportGoalEnded(managed, managed.session.claudeGoal.condition, "reached");
       managed.session.claudeGoal = null;
       emitChatEvent(managed, {
         type: "claude_goal_cleared",
         ...(turnId ? { turnId } : {}),
+        // The notice says it was met; no "Goal met" chip beside it.
+        ...(announced ? { announced: true } : {}),
       });
       persistChatState(managed);
       return;
@@ -30326,11 +30338,14 @@ export function createAgentChatService(args: {
     }
     const comparable = (value: ChatGoal) => JSON.stringify({ ...value, updatedAt: 0 });
     if (previous && comparable(previous) === comparable(next)) return;
-    if (previous && previous.status !== next.status && (next.status === "reached" || next.status === "blocked")) {
+    // The end is said once: the notice (which also alerts the phone), not a
+    // chip beside it.
+    const announced = Boolean(previous && previous.status !== next.status && (next.status === "reached" || next.status === "blocked"));
+    if (announced && (next.status === "reached" || next.status === "blocked")) {
       reportGoalEnded(managed, next.objective, next.status);
     }
     managed.session.chatGoal = next;
-    emitChatEvent(managed, { type: "goal_updated", goal: next, ...resolvedTurnId });
+    emitChatEvent(managed, { type: "goal_updated", goal: next, ...resolvedTurnId, ...(announced ? { announced: true } : {}) });
     persistChatState(managed);
   };
 
@@ -30432,8 +30447,11 @@ export function createAgentChatService(args: {
   ): CodexThreadGoal | null => {
     const previousStatus = managed.session.codexGoal?.status ?? null;
     const nextStatus = goal?.status ?? null;
-    if (nextStatus !== previousStatus && (nextStatus === "complete" || nextStatus === "blocked") && previousStatus) {
-      reportGoalEnded(managed, goal?.objective ?? managed.session.codexGoal?.objective, nextStatus === "complete" ? "reached" : "blocked");
+    const endedObjective = goal?.objective?.trim() || managed.session.codexGoal?.objective?.trim() || "";
+    // Said once: the notice, not a "Goal complete" chip beside it.
+    const announced = nextStatus !== previousStatus && (nextStatus === "complete" || nextStatus === "blocked") && Boolean(previousStatus) && Boolean(endedObjective);
+    if (announced) {
+      reportGoalEnded(managed, endedObjective, nextStatus === "complete" ? "reached" : "blocked");
     }
     const previousVisible = codexGoalVisibleState(managed.session.codexGoal ?? null);
     const sanitizedGoal = normalizeAdeCodexGoal(goal);
@@ -30446,6 +30464,7 @@ export function createAgentChatService(args: {
         goal: sanitizedGoal,
         updateKind,
         ...(resolvedTurnId ? { turnId: resolvedTurnId } : {}),
+        ...(announced ? { announced: true } : {}),
       });
     }
     return sanitizedGoal;
@@ -61995,10 +62014,15 @@ export function createAgentChatService(args: {
     // only discovered by a later transcript scan, clears here on its next turn.
     healStaleUsageLimitState(managed);
     const dispatchParentId = metadata?.spawnDispatch?.parentSessionId?.trim();
+    // The parent sending more work to a chat that stopped reporting takes it
+    // back as a subagent. Not the chat's opening message: that is the launch
+    // itself, and a chat launched to not report back (`daex new chat
+    // --no-report --prompt …`) keeps that.
     if (
       dispatchParentId
       && managed.session.spawnKind === "peer"
       && managed.session.orchestrationParentSessionId?.trim() === dispatchParentId
+      && readTranscriptEnvelopes(managed, { includeBuffered: true }).some((envelope) => envelope.event.type === "user_message")
     ) {
       applySpawnKindChange({
         sessionId,
@@ -68075,16 +68099,19 @@ export function createAgentChatService(args: {
         if (eventRecord.type === "session.task_complete" && target.session.claudeGoal) {
           const success = eventData.success === true;
           const goal = target.session.claudeGoal;
-          reportGoalEnded(target, typeof eventData.summary === "string" ? eventData.summary : goal.condition, success ? "reached" : "blocked", success ? null : copilotGoalBlockedDetail(eventData));
+          const endedText = typeof eventData.summary === "string" && eventData.summary.trim() ? eventData.summary : goal.condition;
+          reportGoalEnded(target, endedText, success ? "reached" : "blocked", success ? null : copilotGoalBlockedDetail(eventData));
           target.session.claudeGoal = null;
-          emitChatEvent(target, { type: "claude_goal_cleared" });
+          // The notice says how it ended (a blocked goal is not "Goal met").
+          emitChatEvent(target, { type: "claude_goal_cleared", ...(endedText?.trim() ? { announced: true } : {}) });
           persistChatState(target);
           emitSessionModeMeta(target);
         }
         if (eventRecord.type === "abort" && eventData.reason === "autopilot_credit_limit" && target.session.claudeGoal) {
+          const announced = Boolean(target.session.claudeGoal.condition?.trim());
           reportGoalEnded(target, target.session.claudeGoal.condition, "blocked");
           target.session.claudeGoal = null;
-          emitChatEvent(target, { type: "claude_goal_cleared" });
+          emitChatEvent(target, { type: "claude_goal_cleared", ...(announced ? { announced: true } : {}) });
           persistChatState(target);
           emitSessionModeMeta(target);
         }
@@ -71461,7 +71488,13 @@ export function createAgentChatService(args: {
     }
 
     if (managed.session.provider === "pi") {
-      if (managed.runtime?.kind === "pi" && managed.runtime.activeCompactionId) {
+      // A compaction, or "Send after turn" (a send with no mode) while a turn
+      // runs: DAEX's queue, sent when the turn ends (`deliverPiQueuedSteers`).
+      // Only an inline pick goes through Pi's `steer` into the running turn.
+      if (managed.runtime?.kind === "pi" && (
+        managed.runtime.activeCompactionId
+        || (dispatchMode == null && (managed.runtime.busy || managed.session.status === "active"))
+      )) {
         const preparedSteer = prepareSendMessage({
           sessionId,
           text: trimmed,
@@ -72274,7 +72307,12 @@ export function createAgentChatService(args: {
       input.push(...await buildCodexAttachmentInputItems(preparedSteer.resolvedAttachments));
 
       let deliveredTurnId = runtime.activeTurnId;
-      if (codexTurnRejectsSteer(runtime)) {
+      // "Send after turn" (and a send with no mode, which stages) goes on
+      // Codex's own queue for the next turn, never `turn/steer`; only an inline
+      // pick joins the running turn. A server older than the queue can only
+      // steer, which is what such a send always did there.
+      const stagesForNextTurn = dispatchMode !== "inline" && codexServerSupportsThreadQueue(runtime.serverVersion);
+      if (codexTurnRejectsSteer(runtime) || stagesForNextTurn) {
         if (!codexServerSupportsThreadQueue(runtime.serverVersion)) {
           emitChatEvent(managed, {
             type: "system_notice",

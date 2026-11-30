@@ -3539,6 +3539,15 @@ export function appendCollapsedChatTranscriptEvent(
     context?.errorKeysByTurn.add(semanticKey);
   }
 
+  // A goal that ended is said once, by its `goal_reached` / `goal_blocked`
+  // notice; the goal event beside it only moves the goal's state.
+  if (
+    (event.type === "goal_updated" || event.type === "codex_goal_updated" || event.type === "claude_goal_cleared")
+    && event.announced === true
+  ) {
+    return;
+  }
+
   if (event.type === "system_notice") {
     // Automatic retries are live provider health, not conversation content.
     // Hide this legacy durable shape during replay so old transcripts upgrade

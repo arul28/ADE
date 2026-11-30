@@ -80,6 +80,16 @@ export type CliTurnState = {
    * a UserPromptSubmit can land after its own Stop; it must not reopen the turn.
    */
   endedPromptIds: string[];
+  /**
+   * A Copilot approval was answered and its tool has not reported done
+   * (`postToolUse`). The approved command can run for a long time with no
+   * output, and Copilot's HTTP hooks are separate posts that can land out of
+   * order, so until then neither a quiet screen nor an `agentStop` ends the
+   * turn (`copilotStopHeldByApprovedTool`).
+   */
+  approvedToolSince: number | null;
+  /** An `agentStop` that came while an approved tool ran: when, so a post that only lost a race can still end the turn. */
+  heldStopAt: number | null;
 };
 
 export type CliTurnTransition = {
@@ -146,6 +156,8 @@ export function createCliTurnState(
     turnAnnounced: false,
     awaitingHookSince: null,
     endedPromptIds: [],
+    approvedToolSince: null,
+    heldStopAt: null,
   };
 }
 
@@ -243,6 +255,8 @@ export function reduceCliTurn(
     state.submittedSinceEnd = false;
     state.submittedWhileWorking = false;
     state.turnAnnounced = false;
+    state.approvedToolSince = null;
+    state.heldStopAt = null;
     const result = { ...transition("idle", announce), endReason: signal.reason };
     state.turnStartedAt = null;
     return result;
@@ -576,6 +590,10 @@ export const COPILOT_TURN_HOOK_EVENTS = [
   "userPromptSubmitted",
   "agentStop",
   "permissionRequest",
+  // A tool finished: the end of an approved tool (`copilotHookTurnSignalFor`).
+  // Never `preToolUse`: a preToolUse hook that fails denies the call, so a
+  // DAEX that is not listening would block every tool.
+  "postToolUse",
   "subagentStart",
   "subagentStop",
   "sessionEnd",
@@ -635,6 +653,48 @@ export function copilotHookTurnSignal(event: string, payload: Record<string, unk
     default:
       return null;
   }
+}
+
+/** How close a held `agentStop` and the approved tool's `postToolUse` must land to be one end whose posts raced. */
+export const COPILOT_HOOK_RACE_MS = 2_000;
+
+/**
+ * What one Copilot hook means for this terminal's turn, given an approval the
+ * person answered (`approvedToolSince`, set by the PTY on that key). Copilot's
+ * hooks are separate HTTP posts, so an `agentStop` can land while the approved
+ * command still runs; it is held, not applied. The tool's `postToolUse` ends
+ * the hold: right after the held stop (the two posts raced) it ends the turn,
+ * later it drops the stop as early and the turn waits for its own. A held stop
+ * on a quiet screen still ends the turn (the PTY's quiet fallback), which is
+ * the end of a denied approval, whose tool never runs.
+ */
+export function copilotHookTurnSignalFor(
+  state: CliTurnState,
+  event: string,
+  payload: Record<string, unknown>,
+  now: number,
+): CliTurnSignal | null {
+  if (event === "postToolUse") {
+    if (state.approvedToolSince == null) return null;
+    const heldStopAt = state.heldStopAt;
+    state.approvedToolSince = null;
+    state.heldStopAt = null;
+    return heldStopAt != null && now - heldStopAt <= COPILOT_HOOK_RACE_MS ? { kind: "ended", reason: "stop" } : null;
+  }
+  if (event === "agentStop" && state.approvedToolSince != null && state.phase === "working") {
+    state.heldStopAt = now;
+    return null;
+  }
+  return copilotHookTurnSignal(event, payload);
+}
+
+/**
+ * Whether a quiet screen may end this hook-reported turn. Not while an
+ * approved Copilot tool runs with no stop seen: a long command can print
+ * nothing for minutes.
+ */
+export function cliTurnQuietEndAllowed(state: CliTurnState): boolean {
+  return state.approvedToolSince == null || state.heldStopAt != null;
 }
 
 /** What one Copilot hook means for the agents beside the turn, or null. */
@@ -705,7 +765,9 @@ export function antigravityOscTurnSignal(state: string): CliTurnSignal | null {
  * (`program_status.rs`) and Devin 3000.15.14. Muse, Kimi and Grok report only
  * after a terminal answers their `ESC ] 7501 ; ?` probe, which the PTY does
  * for these (`OSC_7501_PROBE_REPLY`); Kimi also takes `PI_PROGRAM_STATUS=1`.
- * Not yet checked in a live turn.
+ * Grok sends no probe on Windows (it skips its terminal queries there), so a
+ * Windows Grok terminal stays on the screen guess. Not yet checked in a live
+ * turn.
  */
 export const VENDOR_OSC_TURN_CLIS: Readonly<Record<string, string>> = {
   muse: "Muse",

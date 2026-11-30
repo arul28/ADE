@@ -2560,6 +2560,8 @@ export type AgentChatEvent =
   | {
       type: "claude_goal_cleared";
       turnId?: string;
+      /** A `goal_reached` / `goal_blocked` notice says how the goal ended, so no chip is drawn for this. */
+      announced?: boolean;
     }
   | {
       /**
@@ -2570,6 +2572,8 @@ export type AgentChatEvent =
       type: "goal_updated";
       goal: ChatGoal;
       turnId?: string;
+      /** A `goal_reached` / `goal_blocked` notice says this goal ended, so no chip is drawn for this. */
+      announced?: boolean;
     }
   | {
       type: "goal_cleared";
@@ -2801,6 +2805,8 @@ export type AgentChatEvent =
       goal: CodexThreadGoal | null;
       updateKind?: CodexThreadGoalUpdateKind;
       turnId?: string;
+      /** A `goal_reached` / `goal_blocked` notice says this goal ended, so no chip is drawn for this. */
+      announced?: boolean;
     }
   | {
       type: "codex_goal_cleared";

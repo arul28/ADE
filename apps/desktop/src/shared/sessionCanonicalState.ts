@@ -452,6 +452,13 @@ export function canonicalSessionState(args: CanonicalSessionInputs): CanonicalSe
   if (chat && args.lastTurnFailedAt && !chatTurnLive) {
     return { phase: "failed", badge: BADGE_BY_KIND.failed, liveness: null };
   }
+  // A live agent CLI whose own turn signal said the turn ended on an error
+  // (Pi's or agy's OSC 7501 `error`, OpenCode's `session.execution.failed`,
+  // Claude's StopFailure): failed at its prompt, not done. The PTY sets the
+  // marker at that end and clears it when the next turn starts.
+  if (!chat && args.lastTurnFailedAt && args.runtimeState === "idle") {
+    return { phase: "failed", badge: BADGE_BY_KIND.failed, liveness: null };
+  }
 
   const silentPastStale = isSilentPast(args.lastActivityAt, nowMs, SESSION_STALE_AFTER_MS);
 

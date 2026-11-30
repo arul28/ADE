@@ -2649,7 +2649,9 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
     --on <remote|local|uncommitted>  Which copy of the branch to start from.
     --existing-branch <branch>  Work directly on an existing branch.
     --no-report            From an agent the new session is a subagent that
-                           reports back (the default). --no-report: it does not.
+                           reports back (the default). --no-report: it stays
+                           linked to that agent's chat but does not report back,
+                           until that agent sends it more work.
     --provider <name>      Chat: claude | codex | cursor | droid | opencode | pi | muse | qwen | kimi | grok | copilot | devin | antigravity.
                            CLI: claude | codex | cursor | droid | opencode | pi | muse | qwen | kimi | grok | copilot | devin | antigravity; CLI mode also accepts shell.
     --model <id>           Required (not for a plain shell). The model id:
@@ -2683,7 +2685,8 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
 
   Spawn lineage:
     From an agent, the new session is a subagent of that agent's chat and
-    reports back to it. --no-report: it does not report back. --no-parent: a
+    reports back to it. --no-report: it stays linked but does not report back
+    (a later message from that agent makes it a subagent again). --no-parent: a
     separate chat, only when the user asks. Plain shell terminals do not record
     lineage.
 

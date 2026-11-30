@@ -1240,6 +1240,20 @@ describe("createAgentChatService", () => {
         spawnKind: "peer",
       });
 
+      // The opening message is the launch itself (`--no-report --prompt`): it
+      // keeps the chat a peer.
+      await service.messageSession({
+        sessionId: child.id,
+        text: "Start here.",
+        metadata: {
+          spawnDispatch: { parentSessionId: parent.id, dispatchedAt: "2026-08-11T00:00:00.000Z" },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(events.some((event) => event.sessionId === child.id && event.event.type === "done")).toBe(true);
+      });
+      expect((await service.getSessionSummary(child.id))?.spawnKind).toBe("peer");
+
       await service.messageSession({
         sessionId: child.id,
         text: "Do this next.",
