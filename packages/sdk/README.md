@@ -13,6 +13,7 @@ of the `DAEX*` names.
 |---|---|
 | [Threads](https://ade-app.dev/docs/sdk/threads) | Lifecycle, attachments, paged history, configuration and model switching |
 | [Accounts](https://ade-app.dev/docs/sdk/accounts) | Isolated sign-in, provider accounts, credentials, endpoint presets and usage limits |
+| [Bring your own AI plan](https://ade-app.dev/docs/sdk/connect) | Sign in with ChatGPT or Cursor; AI calls on the user's own plan |
 | [MCP servers](https://ade-app.dev/docs/sdk/mcp) | Injected tools, credentials that change, resource links, and the strict-mode honesty table |
 | [Permissions](https://ade-app.dev/docs/sdk/permissions) | The policy object, per-provider enforcement, answering approvals |
 | [Accounts](https://ade-app.dev/docs/sdk/accounts) | Isolated sign-in, provider accounts, stored credentials, presets and usage limits |

@@ -178,6 +178,7 @@
               "sdk/chat-ui",
               "sdk/electron",
               "sdk/server",
+              "sdk/connect",
               "sdk/testing",
               "sdk/runtime",
               "sdk/bundling"
