@@ -234,8 +234,7 @@ import {
   type TrackedCliTurnStartedEvent,
 } from "./cliTurnSignals";
 import { summarizeTerminalSession } from "../../utils/sessionSummary";
-import { resolveModelDescriptor } from "../../../shared/modelRegistry";
-import { isSelfHostedModel } from "../chat/selfHostedModel";
+import { isSelfHostedModelRef } from "../chat/selfHostedModel";
 import { derivePreviewFromChunk, type PreviewCursorState } from "../../utils/terminalPreview";
 import { claudeConfigHome, codexConfigHome, factoryConfigHome, kimiCodeConfigHome } from "../shared/providerConfigHomes";
 import { checkKimiWindowsPrerequisites } from "../ai/acpExecutables";
@@ -3258,7 +3257,6 @@ export function createPtyService({
     };
   };
 
-
   const safeTerminalSnapshotPathFor = (sessionId: string): string => {
     const safeName = sessionId.replace(/[^a-zA-Z0-9._-]/g, "_");
     return path.join(terminalSnapshotDir, `${safeName}.json`);
@@ -3671,10 +3669,14 @@ export function createPtyService({
   const automaticCliTitleModelIds = (
     session: Parameters<typeof resolveCliTitleModelIds>[0],
   ): string[] => {
-    const customProviders = projectConfigService?.get().effective.ai?.customProviders;
-    return resolveCliTitleModelIds(session).filter((modelId) => (
-      !isSelfHostedModel(resolveModelDescriptor(modelId), customProviders)
-    ));
+    const modelIds = resolveCliTitleModelIds(session);
+    try {
+      const customProviders = projectConfigService?.get().effective.ai?.customProviders;
+      return modelIds.filter((modelId) => !isSelfHostedModelRef(modelId, customProviders));
+    } catch (error) {
+      logger.warn("pty.self_hosted_check_failed", { error: error instanceof Error ? error.message : String(error) });
+      return modelIds;
+    }
   };
 
   const resolveSessionLaunchModelId = (

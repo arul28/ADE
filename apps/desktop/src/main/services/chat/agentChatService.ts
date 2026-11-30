@@ -1218,7 +1218,6 @@ import {
   normalizeFastTier,
   resolveModelAlias,
   resolveOpenCodeFastEffortSelection,
-  resolveModelDescriptor,
   resolveModelDescriptorForProvider,
   findProviderModelByRecordedName,
   resolveProviderGroupForModel,
@@ -1753,7 +1752,7 @@ import {
 } from "./sessionNaming";
 import { createSessionMetadataRegenerator, type SessionMetadataRunOptions } from "./sessionMetadataService";
 import { createStatusLineStaleRegen } from "./statusLineStaleCheck";
-import { isSelfHostedModel } from "./selfHostedModel";
+import { isSelfHostedModelRef } from "./selfHostedModel";
 import {
   CURSOR_SDK_WORKING_ACTIVITY_DETAIL,
   createCursorSdkEventMapperState,
@@ -20078,19 +20077,21 @@ export function createAgentChatService(args: {
 
   /**
    * A model on a server the user hosts (LM Studio, Ollama, their own OpenCode
-   * provider). ADE starts no background call of its own on one: such a server
+   * provider). DAEX starts no background call of its own on one: such a server
    * often holds one model at a time, and a title or status call for a chat
    * that just finished reloads that chat's model over the one the next chat
    * is loading (#2712). The chat keeps a title from its words and its agent's
    * own notes; a rename the user asks for still runs.
    */
   const runsOnSelfHostedModel = (modelRef: string | null | undefined): boolean => {
-    const ref = modelRef?.trim();
-    if (!ref) return false;
-    return isSelfHostedModel(
-      resolveModelDescriptor(ref),
-      projectConfigService.get().effective.ai?.customProviders,
-    );
+    // Called where a turn settles: a failed check keeps the background call
+    // rather than break the turn's end.
+    try {
+      return isSelfHostedModelRef(modelRef, projectConfigService.get().effective.ai?.customProviders);
+    } catch (error) {
+      logger.warn("agent_chat.self_hosted_check_failed", { modelRef, error: getErrorMessage(error) });
+      return false;
+    }
   };
   const sessionRunsOnSelfHostedModel = (managed: ManagedChatSession): boolean =>
     runsOnSelfHostedModel(managed.session.modelId ?? managed.session.model);

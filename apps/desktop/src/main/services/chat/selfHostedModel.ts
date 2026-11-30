@@ -1,8 +1,9 @@
 import net from "node:net";
-import { isLocalProviderFamily, type ModelDescriptor } from "../../../shared/modelRegistry";
+import { isLocalProviderFamily, resolveModelDescriptor, type ModelDescriptor } from "../../../shared/modelRegistry";
 import { isTailnetHostname } from "../../../shared/tailnet";
 import type { AiCustomProviderConfig } from "../../../shared/types/config";
 import { isLocalHostname, isPrivateIpAddress } from "../net/publicHostGuard";
+import { findPersistedOpenCodeModelDescriptor } from "../opencode/openCodeInventory";
 
 /**
  * True when a base URL points at this computer or the user's own network
@@ -24,7 +25,7 @@ export function isSelfHostedBaseUrl(raw: string | null | undefined): boolean {
 
 /**
  * True when the model runs on a server the user hosts: LM Studio, Ollama, a
- * Pi provider on a local endpoint, an ADE custom provider whose address is on
+ * Pi provider on a local endpoint, a DAEX custom provider whose address is on
  * the user's own network, or an OpenCode provider that exists only in the
  * user's OpenCode config with no price.
  *
@@ -40,8 +41,28 @@ export function isSelfHostedModel(
   if (descriptor.authTypes.includes("local") || isLocalProviderFamily(descriptor.family)) return true;
   const providerId = descriptor.openCodeProviderId?.trim();
   if (descriptor.providerRoute !== "opencode" || !providerId) return false;
-  // ADE wrote this provider into OpenCode's config, so its address decides.
+  // DAEX wrote this provider into OpenCode's config, so its address decides.
   const custom = customProviders?.find((provider) => provider.id?.trim() === providerId);
   if (custom) return isSelfHostedBaseUrl(custom.baseURL);
   return descriptor.openCodeSelfDefined === true;
+}
+
+type CustomProviders = Parameters<typeof isSelfHostedModel>[1];
+
+/**
+ * `isSelfHostedModel` for a model id. Before this process reads OpenCode's
+ * inventory, the registry builds an OpenCode model from its id alone, without
+ * the inventory's `openCodeSelfDefined`; the last saved inventory still has it.
+ */
+export function isSelfHostedModelRef(modelRef: string | null | undefined, customProviders: CustomProviders): boolean {
+  const ref = modelRef?.trim();
+  if (!ref) return false;
+  const descriptor = resolveModelDescriptor(ref);
+  if (!descriptor) return false;
+  if (isSelfHostedModel(descriptor, customProviders)) return true;
+  const providerId = descriptor.openCodeProviderId?.trim();
+  const modelId = descriptor.openCodeModelId?.trim();
+  if (descriptor.providerRoute !== "opencode" || !providerId || !modelId) return false;
+  if (customProviders?.some((provider) => provider.id?.trim() === providerId)) return false;
+  return findPersistedOpenCodeModelDescriptor(providerId, modelId)?.openCodeSelfDefined === true;
 }

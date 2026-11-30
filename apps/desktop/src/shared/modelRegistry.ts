@@ -145,7 +145,7 @@ export type ModelDescriptor = {
    * OpenCode lists this model under a provider that exists only in the
    * user's own OpenCode config (not OpenCode's catalog), with no price. That
    * is a model the user serves themselves, such as LM Studio on another
-   * computer, whose address ADE cannot read.
+   * computer, whose address DAEX cannot read.
    */
   openCodeSelfDefined?: boolean;
   /**
