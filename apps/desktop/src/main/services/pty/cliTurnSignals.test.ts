@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  claudeHookGoalChange,
+  claudeHookPayloadSummary,
   cliTurnQuietEndAllowed,
   copilotHookTurnSignalFor,
   createCliTurnState,
+  reduceCliGoal,
   reduceCliTurn,
+  type CliGoalState,
   type CliTurnState,
 } from "./cliTurnSignals";
 
@@ -40,5 +44,48 @@ describe("Copilot hook turn state around an approved tool", () => {
     const state = createCliTurnState("copilot-hooks");
     runCopilotHooks(state, [["userPromptSubmitted", 0], ["agentStop", 5_000]]);
     expect(state.phase).toBe("idle");
+  });
+});
+
+describe("a Claude terminal's goal from its hooks", () => {
+  // Raw hook payloads, through the hook process's summary (all that crosses
+  // to the runtime), into the goal. "reached" stands for the PTY's quiet check
+  // after a Stop that asked for one.
+  const prompt = (text: string) => ({ hook_event_name: "UserPromptSubmit", prompt: text });
+  const setGoal = (input: Record<string, unknown>, response: Record<string, unknown>) =>
+    ({ hook_event_name: "PostToolUse", tool_name: "SetGoal", tool_input: input, tool_response: response });
+  const stop = (active = false) => ({ hook_event_name: "Stop", stop_hook_active: active });
+  type Step = Record<string, unknown> | "reached";
+  it.each<[string, Step[], Pick<CliGoalState, "condition" | "status"> | null]>([
+    ["/goal sets it; any later Stop asks for the check", [prompt("/goal tests pass"), stop()], { condition: "tests pass", status: "active" }],
+    ["reached after the quiet, and gone at the next prompt", [prompt("/goal tests pass"), stop(), "reached", prompt("thanks")], null],
+    ["a blocked stop after \"reached\" puts it back", [prompt("/goal tests pass"), stop(), "reached", stop(true)], { condition: "tests pass", status: "active" }],
+    ["/goal clear clears it", [prompt("/goal tests pass"), prompt("/goal clear")], null],
+    ["/clear (SessionEnd) clears it", [prompt("/goal tests pass"), { hook_event_name: "SessionEnd", reason: "clear" }], null],
+    ["a bare /goal only shows it", [prompt("/goal ship it"), stop(), "reached", prompt("/goal")], { condition: "ship it", status: "reached" }],
+    ["SetGoal set directly", [setGoal({ condition: "lint clean", ask_user: false }, { condition: "lint clean", askUser: false })], { condition: "lint clean", status: "active" }],
+    ["SetGoal only proposed (ask_user) is no goal", [setGoal({ condition: "lint clean" }, { condition: "lint clean", askUser: true })], null],
+    ["StopFailure leaves it in force", [prompt("/goal tests pass"), { hook_event_name: "StopFailure" }], { condition: "tests pass", status: "active" }],
+    ["an ordinary prompt is not a goal", [prompt("fix the /goal parser"), stop()], null],
+  ])("%s", (_label, steps, expected) => {
+    let goal = null as CliGoalState | null;
+    let checkAsked = false;
+    for (const [index, step] of steps.entries()) {
+      if (step === "reached") {
+        expect(checkAsked).toBe(true);
+        if (goal) goal = { ...goal, status: "reached" };
+        continue;
+      }
+      const change = claudeHookGoalChange(claudeHookPayloadSummary(step));
+      if (!change) continue;
+      const next = reduceCliGoal(goal, change, index);
+      goal = next.goal;
+      checkAsked = next.checkReached;
+    }
+    expect(goal ? { condition: goal.condition, status: goal.status } : null).toEqual(expected);
+  });
+
+  it("sends no prompt text but a /goal line's", () => {
+    expect(claudeHookPayloadSummary(prompt("my secret plan"))).toEqual({ hook_event_name: "UserPromptSubmit" });
   });
 });

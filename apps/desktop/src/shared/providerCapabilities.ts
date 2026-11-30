@@ -363,7 +363,12 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
       signIn: CLI_SIGN_IN.claude, skills: CLI_SKILLS.claude,
       turnState: { level: "native", via: "Claude Code hooks DAEX installs (turn, needs-input, subagent count)" },
       mcpAtLaunch: TRACKED_CLI_MCP,
-      goals: TUI_GOALS,
+      // `claudeHookGoalChange` in pty/cliTurnSignals.ts; display only.
+      goals: {
+        level: "partial",
+        via: "Claude Code hooks DAEX installs: the `/goal` line in UserPromptSubmit, a PostToolUse hook on SetGoal only, and the Stop after it (the screen going quiet) for \"Goal reached\"; shown on the Work row and the terminal header",
+        gap: "A goal Claude only proposed (SetGoal with ask_user) and the person approved in the TUI fires no hook, so it shows only if Claude sets it again; Claude 2.1.332 reports `active_goal` only on stream-json and in its transcript. \"Reached\" is read from a Stop and the quiet after it, since DAEX's Stop hook also fires on the stops the goal blocks; a later blocked stop puts the goal back. The row cannot change the goal.",
+      },
     },
   },
   codex: {

@@ -489,6 +489,16 @@ export function truncateSessionLabel(text: string, max = 24): string {
 }
 
 /**
+ * "Goal: <objective>", "Goal reached: <objective>" (a Claude terminal's goal,
+ * shown once), or the status in brackets when it is neither.
+ */
+export function sessionGoalTitle(goal: NonNullable<TerminalSessionSummary["activeGoal"]>): string {
+  if (goal.status === "reached") return `Goal reached: ${goal.objective}`;
+  const status = goal.status !== "active" ? ` (${goal.status.replace(/_/g, " ")})` : "";
+  return `Goal${status}: ${goal.objective}`;
+}
+
+/**
  * When this row last did anything — the one chain every "last activity" label
  * reads.
  *

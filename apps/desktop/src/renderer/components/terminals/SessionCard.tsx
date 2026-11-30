@@ -49,6 +49,7 @@ import {
   preferredSessionLabel,
   providerFromChatToolType,
   sessionActivityInstant,
+  sessionGoalTitle,
 } from "../../lib/sessions";
 import { relativeTimeCompact } from "../../lib/format";
 import { CHAT_MENTION_DND_MIME } from "../../../shared/chatMentions";
@@ -339,12 +340,6 @@ function LinkifiedPreviewLine({
  */
 function branchDisplayLabel(branchName: string): string {
   return stripDefaultLaneBranchPrefix(branchName);
-}
-
-/** "Goal: <objective>", with the status when it is not plain active. */
-function sessionGoalTitle(goal: NonNullable<TerminalSessionSummary["activeGoal"]>): string {
-  const status = goal.status !== "active" ? ` (${goal.status.replace(/_/g, " ")})` : "";
-  return `Goal${status}: ${goal.objective}`;
 }
 
 /** `·` between the adaptive "where" line's parts. Decoration, never read out. */
@@ -1437,7 +1432,9 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
           aria-label={goalTitle}
           className={cn(
             "inline-flex shrink-0 items-center justify-center",
-            activeGoal.status === "active" ? "text-amber-300/80" : "text-muted-fg/55",
+            activeGoal.status === "active"
+              ? "text-amber-300/80"
+              : activeGoal.status === "reached" ? "text-emerald-300/80" : "text-muted-fg/55",
           )}
         >
           <Target size={11} weight="duotone" />

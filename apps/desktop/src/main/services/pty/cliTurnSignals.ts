@@ -22,6 +22,9 @@
  * This module is pure: it holds no timers and touches no service.
  */
 
+import { parseClaudeGoalCommand } from "../../../shared/chatGoals";
+import { CLAUDE_SET_GOAL_TOOL, claudeSetGoalCondition } from "../chat/claudeMachineLaunch";
+
 export type CliTurnPhase = "working" | "idle" | "needs-input";
 export type CliTurnExactSource = "claude-hooks" | "copilot-hooks" | "codex-osc" | "antigravity-osc" | "vendor-osc" | "opencode-events";
 export type CliTurnSource = CliTurnExactSource | "heuristic";
@@ -313,7 +316,8 @@ export const CLI_TURN_HOOK_TOKEN_ENV = "ADE_CLI_TURN_HOOK_TOKEN";
  * The hook events ADE listens to, and nothing else: each one costs a process.
  * SubagentStart / SubagentStop track, by agent id, the agents that outlive the
  * turn (Claude sends Stop as soon as it starts a background agent); SessionEnd
- * clears them when the conversation ends (`/clear`, exit).
+ * clears them when the conversation ends (`/clear`, exit). PostToolUse is
+ * added too, matched on SetGoal only (`buildClaudeTurnHookSettings`).
  */
 export const CLAUDE_TURN_HOOK_EVENTS = [
   "UserPromptSubmit",
@@ -333,7 +337,7 @@ export const CLAUDE_TURN_HOOK_EVENTS = [
  * from waiting on ADE; a hook that cannot reach ADE exits 0 and changes nothing.
  */
 export function buildClaudeTurnHookSettings(args: { cliPath: string; sessionId: string }): {
-  hooks: Record<string, Array<{ hooks: Array<Record<string, unknown>> }>>;
+  hooks: Record<string, Array<{ matcher?: string; hooks: Array<Record<string, unknown>> }>>;
 } {
   const hook = {
     type: "command",
@@ -342,8 +346,11 @@ export function buildClaudeTurnHookSettings(args: { cliPath: string; sessionId: 
     async: true,
     timeout: 10,
   };
-  const hooks: Record<string, Array<{ hooks: Array<Record<string, unknown>> }>> = {};
+  const hooks: Record<string, Array<{ matcher?: string; hooks: Array<Record<string, unknown>> }>> = {};
   for (const event of CLAUDE_TURN_HOOK_EVENTS) hooks[event] = [{ hooks: [{ ...hook }] }];
+  // A goal Claude sets itself (`claudeHookGoalChange`). Matched on the one
+  // tool, so no other tool call starts a hook process.
+  hooks.PostToolUse = [{ matcher: CLAUDE_SET_GOAL_TOOL, hooks: [{ ...hook }] }];
   return { hooks };
 }
 
@@ -574,7 +581,113 @@ export function claudeHookPayloadSummary(payload: Record<string, unknown>): Reco
   }
   const message = stringField(payload, "message");
   if (message) summary.message = clip(message, 300);
+  // The goal fields (`claudeHookGoalChange`). Only a `/goal` line leaves the
+  // machine's hook process; any other prompt's text never does.
+  const event = summary.hook_event_name;
+  if (event === "UserPromptSubmit") {
+    const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
+    const command = /^\s*\/goal(?:\s|$)/u.test(prompt) ? parseClaudeGoalCommand(prompt) : null;
+    if (command) {
+      summary.goal_command = command.kind;
+      if (command.kind === "set") summary.goal_condition = clip(command.condition, CLI_GOAL_CONDITION_LIMIT);
+    }
+  } else if (event === "PostToolUse" && summary.tool_name === CLAUDE_SET_GOAL_TOOL) {
+    const condition = claudeSetGoalCondition(payload.tool_input, payload.tool_response);
+    if (condition) summary.goal_condition = clip(condition, CLI_GOAL_CONDITION_LIMIT);
+  } else if (event === "Stop" && payload.stop_hook_active === true) {
+    summary.stop_hook_active = "true";
+  }
   return summary;
+}
+
+// ---------------------------------------------------------------------------
+// Claude goals in a terminal
+// ---------------------------------------------------------------------------
+
+const CLI_GOAL_CONDITION_LIMIT = 500;
+
+/**
+ * A Claude terminal's goal as DAEX knows it from the hooks. `reached` shows
+ * once, until the person's next prompt or the session's end.
+ */
+export type CliGoalState = {
+  condition: string;
+  status: "active" | "reached";
+  updatedAt: number;
+};
+
+export type CliGoalHookChange =
+  | { kind: "set"; condition: string }
+  | { kind: "clear" }
+  /** The person sent a prompt that is not a `/goal` command. */
+  | { kind: "prompt" }
+  /** Claude stopped. `continued`: this stop follows one a Stop hook blocked. */
+  | { kind: "stop"; continued: boolean };
+
+/**
+ * What one Claude hook summary (`claudeHookPayloadSummary`) means for the
+ * terminal's goal:
+ *
+ * - `/goal <condition>` and a direct SetGoal call set it; `/goal clear` and
+ *   SessionEnd (`/clear`, exit) clear it. A SetGoal with `ask_user` only
+ *   proposes one, and the person's yes inside the TUI fires no hook, so such
+ *   a goal shows only once Claude sets it again, or not at all. Claude Code
+ *   2.1.332 reports the live goal (`active_goal`) only on its stream-json
+ *   output and in its transcript, which a terminal does not read.
+ * - A Stop may be the end: Claude's `/goal` is a Stop hook that keeps the turn
+ *   going until the condition holds, and DAEX's own Stop hook fires on every
+ *   stop attempt, the blocked ones too. So a Stop only starts the check for
+ *   "reached" (`scheduleCliGoalReachedCheck` in ptyService.ts: the screen
+ *   going quiet after it, as Claude's spinner stops); StopFailure and an interrupt leave
+ *   the goal in force.
+ */
+export function claudeHookGoalChange(payload: Record<string, unknown>): CliGoalHookChange | null {
+  const event = stringField(payload, "hook_event_name");
+  const condition = stringField(payload, "goal_condition");
+  switch (event) {
+    case "UserPromptSubmit": {
+      const command = stringField(payload, "goal_command");
+      if (command === "set" && condition) return { kind: "set", condition };
+      if (command === "clear") return { kind: "clear" };
+      return command ? null : { kind: "prompt" };
+    }
+    case "PostToolUse":
+      return condition ? { kind: "set", condition } : null;
+    case "Stop":
+      return { kind: "stop", continued: stringField(payload, "stop_hook_active") === "true" };
+    case "SessionEnd":
+      return { kind: "clear" };
+    default:
+      return null;
+  }
+}
+
+/**
+ * The goal after one change, and whether a "reached" check should start (a
+ * Stop with a goal in force). A Stop that follows a blocked one means the
+ * earlier "reached" was wrong: the goal is in force again.
+ */
+export function reduceCliGoal(
+  goal: CliGoalState | null,
+  change: CliGoalHookChange,
+  now: number,
+): { goal: CliGoalState | null; checkReached: boolean } {
+  switch (change.kind) {
+    case "set":
+      return { goal: { condition: change.condition, status: "active", updatedAt: now }, checkReached: false };
+    case "clear":
+      return { goal: null, checkReached: false };
+    case "prompt":
+      return { goal: goal?.status === "reached" ? null : goal, checkReached: false };
+    case "stop":
+      if (!goal) return { goal, checkReached: false };
+      if (goal.status === "reached") {
+        return change.continued
+          ? { goal: { ...goal, status: "active", updatedAt: now }, checkReached: true }
+          : { goal, checkReached: false };
+      }
+      return { goal, checkReached: true };
+  }
 }
 
 // ---------------------------------------------------------------------------

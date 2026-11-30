@@ -229,6 +229,9 @@ import {
   oldestCountedCliSubagentStart,
   pruneCliSubagentsSince,
   type CliSubagentTracker,
+  claudeHookGoalChange,
+  reduceCliGoal,
+  type CliGoalState,
   claudeHookTurnSignal,
   copilotHookSubagentChange,
   copilotHookTurnSignalFor,
@@ -1067,6 +1070,10 @@ type PtyEntry = {
   cliSubagents: CliSubagentTracker | null;
   /** After an Esc / Ctrl-C in a Claude turn: end it once the screen goes quiet. */
   cliTurnInterruptTimer: ReturnType<typeof setTimeout> | null;
+  /** A Claude terminal's goal, from its hooks (`claudeHookGoalChange`); shown on its row and header. */
+  cliGoal: CliGoalState | null;
+  /** After a Stop with a goal in force: "reached" once the screen goes quiet (`scheduleCliGoalReachedCheck`). */
+  cliGoalCheckTimer: ReturnType<typeof setTimeout> | null;
   /** Records the turn again when the oldest live agent stops counting (`recordCliTurnRunning`). */
   cliSubagentRecheckTimer: ReturnType<typeof setTimeout> | null;
   /**
@@ -6252,6 +6259,8 @@ export function createPtyService({
     scheduleTranscriptDependentWork(entry, "close");
     if (entry.cliTurnInterruptTimer) clearTimeout(entry.cliTurnInterruptTimer);
     entry.cliTurnInterruptTimer = null;
+    if (entry.cliGoalCheckTimer) clearTimeout(entry.cliGoalCheckTimer);
+    entry.cliGoalCheckTimer = null;
     if (entry.cliSubagentRecheckTimer) clearTimeout(entry.cliSubagentRecheckTimer);
     entry.cliSubagentRecheckTimer = null;
     // A prompt the terminal showed is gone with it; an agent's own ask stays.
@@ -6804,6 +6813,63 @@ export function createPtyService({
     entry.cliTurnInterruptTimer = setTimeout(check, CLI_TURN_INTERRUPT_QUIET_MS);
   };
 
+  const CLI_GOAL_REACHED_QUIET_MS = 3_000;
+  const CLI_GOAL_REACHED_WATCH_MS = 120_000;
+
+  const setCliGoal = (entry: PtyEntry, goal: CliGoalState | null): void => {
+    const before = entry.cliGoal;
+    entry.cliGoal = goal;
+    if (before?.condition === goal?.condition && before?.status === goal?.status) return;
+    try { sessionService.notifyChanged(entry.sessionId); } catch { /* best effort */ }
+  };
+
+  const cancelCliGoalReachedCheck = (entry: PtyEntry): void => {
+    if (entry.cliGoalCheckTimer) clearTimeout(entry.cliGoalCheckTimer);
+    entry.cliGoalCheckTimer = null;
+  };
+
+  /**
+   * A Stop with a goal in force may be the end or a stop Claude's goal hook
+   * blocked (`claudeHookGoalChange`). Claude's spinner redraws while it works
+   * on, so the screen going quiet after the Stop, with the turn still idle,
+   * says the goal was met. If Claude goes on after all, its next Stop arrives
+   * with `stop_hook_active` and puts the goal back in force (`reduceCliGoal`).
+   * A screen that never goes quiet within the watch leaves the goal in force;
+   * an Esc / Ctrl-C cancels the check (an interrupt does not meet a goal).
+   */
+  const scheduleCliGoalReachedCheck = (entry: PtyEntry): void => {
+    cancelCliGoalReachedCheck(entry);
+    const stoppedAt = Date.now();
+    const check = (): void => {
+      entry.cliGoalCheckTimer = null;
+      const goal = entry.cliGoal;
+      if (entry.disposed || !goal || goal.status !== "active") return;
+      if (entry.cliTurn && entry.cliTurn.phase !== "idle") return;
+      const now = Date.now();
+      const lastOutputAt = Math.max(stoppedAt, runtimeStates.get(entry.sessionId)?.lastActivityAt ?? stoppedAt);
+      const quietMs = now - lastOutputAt;
+      if (quietMs >= CLI_GOAL_REACHED_QUIET_MS) {
+        setCliGoal(entry, { ...goal, status: "reached", updatedAt: now });
+        return;
+      }
+      if (now - stoppedAt >= CLI_GOAL_REACHED_WATCH_MS) return;
+      entry.cliGoalCheckTimer = setTimeout(check, CLI_GOAL_REACHED_QUIET_MS - quietMs + 50);
+    };
+    entry.cliGoalCheckTimer = setTimeout(check, CLI_GOAL_REACHED_QUIET_MS);
+  };
+
+  /** One Claude hook's meaning for the terminal's goal. */
+  const applyClaudeGoalHook = (entry: PtyEntry, payload: Record<string, unknown>): void => {
+    if (entry.disposed) return;
+    const change = claudeHookGoalChange(payload);
+    if (!change) return;
+    // Anything but a Stop says Claude is not resting: a pending check is stale.
+    if (change.kind !== "stop") cancelCliGoalReachedCheck(entry);
+    const next = reduceCliGoal(entry.cliGoal, change, Date.now());
+    setCliGoal(entry, next.goal);
+    if (next.checkReached) scheduleCliGoalReachedCheck(entry);
+  };
+
   /** Input written to a tracked agent CLI, before it reaches the terminal. */
   const noteCliTurnInput = (entry: PtyEntry, data: string | undefined, submitted: boolean): void => {
     const turn = entry.cliTurn;
@@ -6824,6 +6890,9 @@ export function createPtyService({
       if ((before === "working" || before === "needs-input") && interrupt) {
         scheduleCliTurnInterruptCheck(entry);
       }
+      // Claude may be working on toward its goal after a blocked Stop, with the
+      // turn already idle here: an interrupt then is no goal reached.
+      if (interrupt) cancelCliGoalReachedCheck(entry);
     }
     if (submitted) noteCliTurnSubmit(turn, before);
   };
@@ -9865,6 +9934,8 @@ export function createPtyService({
           )
           : null,
         cliTurnInterruptTimer: null,
+        cliGoal: null,
+        cliGoalCheckTimer: null,
         cliSubagentRecheckTimer: null,
         cliTurnHookToken: launchEnv[CLI_TURN_HOOK_TOKEN_ENV] ?? copilotHookToken,
         cliTurnEnd: null,
@@ -12418,6 +12489,11 @@ export function createPtyService({
             : { currentTurnStartedAt: runningSince ? new Date(runningSince).toISOString() : null }),
           runtimeState,
           ...cliBackgroundWork,
+          // A Claude terminal's goal, from its hooks: this machine's live
+          // state, so a Work row on another machine reads it from here too.
+          ...(liveEntry?.cliGoal
+            ? { activeGoal: { provider: "claude", objective: liveEntry.cliGoal.condition, status: liveEntry.cliGoal.status } }
+            : {}),
           // A CLI waiting on its sign-in raises the row's hand for as long as it
           // waits; output never lowers it, only `releaseSignInHold`. Never stored.
           ...(liveEntry?.signInHold
@@ -12567,6 +12643,8 @@ export function createPtyService({
       scheduleTranscriptDependentWork(entry, "dispose");
       if (entry.cliTurnInterruptTimer) clearTimeout(entry.cliTurnInterruptTimer);
       entry.cliTurnInterruptTimer = null;
+      if (entry.cliGoalCheckTimer) clearTimeout(entry.cliGoalCheckTimer);
+      entry.cliGoalCheckTimer = null;
       if (entry.cliSubagentRecheckTimer) clearTimeout(entry.cliSubagentRecheckTimer);
       entry.cliSubagentRecheckTimer = null;
       clearIdleTimer(entry.sessionId);
@@ -12783,6 +12861,8 @@ export function createPtyService({
       if (args.provider !== "claude" || !isClaudeTrackedCliToolType(entry.toolTypeHint)) return true;
       const signal = claudeHookTurnSignal(args.payload);
       if (signal) applyCliTurnSignal(entry, signal, "claude-hooks");
+      // After the turn signal, so the goal check sees the turn's new phase.
+      applyClaudeGoalHook(entry, args.payload);
       const change = claudeHookSubagentChange(args.payload);
       if (change && !entry.disposed) {
         entry.cliSubagents ??= createCliSubagentTracker();
