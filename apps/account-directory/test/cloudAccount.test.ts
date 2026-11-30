@@ -10751,14 +10751,50 @@ describe("Pricing v3's ad price", () => {
       landBefore(proofWrite, async () => { throw new Error("D1 busy"); });
       expect((await timed()).ad).toMatchObject({ brand: "Neon" });
       expect([proofsOf("timed:").length, gravity.length]).toEqual([1, 2]);
-      // Its row goes in, then both tries fail after it (its windows' write, then their repeat): the row stands, so the
-      // slot stays and its request goes, never a proof with no request; written once more, its windows are set.
+      // Its row goes in, then both tries fail after it (its windows' batch, twice): the row stands, so the slot stays
+      // and its request goes, never a proof with no request; written once more, its windows are set and counted once.
+      const windowsBatch = /insert into cloud_sponsored_days \(day, user_id, kind, count\) select \?, '\*', \?, 1 where/;
+      const counted = () => harness.row("select coalesce(sum(count), 0) as n from cloud_sponsored_days where user_id = '*' and kind like 'proof:%'").n as number;
+      const before = counted();
       clock += 15 * 60_000;
-      landBefore(/insert into cloud_sponsored_days \(day, user_id, kind, count\) select \?, '\*', \?, 1 where/, async () => { throw new Error("D1 busy"); });
-      landBefore(/insert into cloud_ad_targets \(target, user_id, proof_at, updated_at\) values/, async () => { throw new Error("D1 busy"); });
+      landBefore(windowsBatch, async () => { throw new Error("D1 busy"); });
+      landBefore(windowsBatch, async () => { throw new Error("D1 busy"); });
       expect((await timed()).ad).toMatchObject({ brand: "Neon" });
-      expect([proofsOf("timed:").length, gravity.length, slots().length]).toEqual([2, 3, 2]);
+      expect([proofsOf("timed:").length, gravity.length, slots().length, counted()]).toEqual([2, 3, 2, before + 1]);
       expect(harness.row("select proof_at from cloud_ad_targets where target = ?", INSTANCE).proof_at).toBe(clock);
+      // A DAEX Free Models chat on that computer, ads declined. Its card's first try is cut after its row, before its
+      // windows: the retry sets the Free Models window (the only one that holds with ads off) and counts it once, all
+      // before its meter starts over.
+      freeModels();
+      harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+      saveChat("chat-fm");
+      harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-fm", first_at: clock, last_at: clock, requests: 1 });
+      harness.insert("cloud_free_model_meters", { user_id: OWNER, calls: 300, input_tokens: 0, since_at: clock - HOUR, updated_at: clock });
+      await sendAsk({ chatId: "chat-fm", turnId: "t-fm" });
+      clock += 15 * 60_000;
+      landBefore(windowsBatch, async () => { throw new Error("D1 busy"); });
+      expect((await timed({ chatId: "chat-fm", turnId: "t-fm" })).ad).toMatchObject({ brand: "Neon" });
+      expect([harness.row("select fm_proof_at from cloud_ad_targets where target = ?", INSTANCE).fm_proof_at, counted(), meterCalls()]).toEqual([clock, before + 2, 0]);
+      expect(priced()).toEqual({ rate: 0, adFull: 500 });
+      // Cut after its windows' batch committed (its answer lost): the retry finds them there and counts nothing again.
+      const db = harness.env.DB;
+      const tagged = (statement: D1PreparedStatement, sql: string): D1PreparedStatement =>
+        ({ ...statement, sql, bind: (...values: unknown[]) => tagged(statement.bind(...values), sql) }) as unknown as D1PreparedStatement;
+      harness.env.DB = {
+        prepare: (sql: string) => tagged(db.prepare(sql), sql),
+        batch: async (statements: Array<D1PreparedStatement & { sql?: string }>) => {
+          const results = await db.batch(statements);
+          if (statements.some((statement) => windowsBatch.test(statement.sql ?? ""))) {
+            harness.env.DB = db;
+            throw new Error("D1 connection lost");
+          }
+          return results;
+        },
+      } as unknown as D1Database;
+      harness.exec("update cloud_free_model_meters set calls = 300 where user_id = ?", OWNER);
+      clock += 15 * 60_000;
+      expect((await timed({ chatId: "chat-fm", turnId: "t-fm" })).ad).toMatchObject({ brand: "Neon" });
+      expect([harness.env.DB, harness.row("select fm_proof_at from cloud_ad_targets where target = ?", INSTANCE).fm_proof_at, counted(), meterCalls()]).toEqual([db, clock, before + 3, 0]);
     });
 
     it("with Pricing v3 not reaching the account, a timed ask is off: no card, no proof, no meter start over, and the account read names no timed card", async () => {
@@ -11238,6 +11274,30 @@ describe("Pricing v3's ad price", () => {
     // The words the server writes with no request where the account's ads answer has no ads: neither ads nor a message.
     harness.exec("update cloud_sponsored_consent set country = 'FR' where user_id = ?", OWNER);
     expect(await refusal(france)).toEqual(fromFrance);
+  });
+
+  // Free's Small at 0 credits, the same create from the same place and app, made by an agent (`ade_made_by_agent`) or
+  // by the person: where Pricing v3 reaches Free, the agent's lane gets its own refusal, whatever way out the account
+  // has (none, where ads don't reach it); elsewhere (Pricing v3 off, an app older than it) the person's, which the app knows.
+  it.each<[string, { consent?: "declined" | "FR"; place?: "FR"; v3Off?: true; olderApp?: true }, boolean]>([
+    ["ads on where it asks", {}, true],
+    ["ads off", { consent: "declined" }, true],
+    ["its ads answer given where there are no ads", { consent: "FR", place: "FR" }, true],
+    ["a yes from the US, asking from a place with no ads", { place: "FR" }, true],
+    ["Pricing v3 off", { v3Off: true }, false],
+    ["an app older than Pricing v3", { olderApp: true }, false],
+  ])("an agent's Small at 0 credits on Free, %s", async (_label, c, own) => {
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    if (c.consent === "declined") harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+    if (c.consent === "FR") harness.exec("update cloud_sponsored_consent set country = 'FR' where user_id = ?", OWNER);
+    if (c.v3Off) setting("pricing_v3", "off");
+    const send = c.place === "FR" ? from(HOME, "", "FR") : fromHome;
+    const headers: Record<string, string> = c.olderApp ? {} : { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+    const create = async (metadata: Row) => ((await (await send("POST", "/cloud/instances", { type: "default", resources: { cpu: 2, memory: 4 }, metadata }, headers)).json()) as { error: { code: string; message: string } }).error;
+    const agent = await create({ ade_made_by_agent: "chat" });
+    const person = await create({});
+    expect([agent.code, person.code, agent.message !== person.message]).toEqual(["out_of_hours", "out_of_hours", own]);
   });
 
   it("a window's end moved in the tick is charged once: the rest of the tick reads the rate and stretch it wrote", async () => {

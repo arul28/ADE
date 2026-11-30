@@ -553,7 +553,10 @@ is owed, sends Gravity that chat's last message and reply.
     again in a minute, and the reserved request that never went backs
     nothing. One whose row went in before its tries failed (or can't be read)
     keeps the slot and its request goes, so no proof stands without its
-    request; the proof is written once more, which sets its windows. The
+    request; the proof is written once more. The slot's key is the
+    request's own, so a try that finds its row finishes the cut try's
+    settle in the window that request names (a DAEX Free Models chat's
+    own), before any meter start over, and never counts it twice. The
     app waits for its own ask at the turn's send to be answered before its
     first timed ask, and counts the minutes from the turn's own
     start, not from when the window opened. A turn no ask at its send was made for (the window

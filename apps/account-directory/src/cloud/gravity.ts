@@ -1006,7 +1006,7 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     // own targets as a reply's does, whatever the partner answers. One that left no row gives the slot back and
     // shows no card (nothing else was written): the app asks again in a minute. One whose row stands goes on.
     if (timedFromCloudNetwork) await noteCloudNetworkProof(env, account, timedFromCloudNetwork.asn, now, waitUntil);
-    const proof = await writeCardProof(env, userId, chatId, key, () => countAdProof(env, account, { chatId, turnId: key, kind: "reply", freeModel: free != null, ...named, liveComputer: "kept" }, now));
+    const proof = await writeCardProof(env, userId, chatId, key, () => countAdProof(env, account, { chatId, turnId: key, kind: "reply", freeModel: free != null, ...named, liveComputer: "kept", ownTurn: true }, now));
     if (!proof) {
       await releaseCardSlot(env, userId, chatId, key);
       return none("unavailable", { retryInMs: CARD_RETRY_MS, proved: false });
@@ -1246,8 +1246,10 @@ async function twice<T>(write: () => Promise<T>, failure: string): Promise<{ val
  * reserved and before the partner is asked, tried twice. Null only when no row of it stands: the slot goes back
  * and no request goes, so a reserved request that never went backs nothing. A try can fail after its row went
  * in (its windows not set yet), and its retry can fail too: then the row stands, so the slot stays and the
- * request goes, never a proof with no request behind it, and the proof is written once more (a repeat sets its
- * windows back). A row that can't be read is taken as standing. `proved`: it counted, its windows set.
+ * request goes, never a proof with no request behind it, and the proof is written once more. The key is this
+ * request's own (`ownTurn`), so a try that finds its row lands the cut try's settle in full, in the window this
+ * request names (a DAEX Free Models card's own), before the meter starts over, and never counts it twice. A row
+ * that can't be read is taken as standing. `proved`: it counted, its windows set.
  */
 async function writeCardProof(env: GravityEnv, userId: string, chatId: string, key: string, write: () => Promise<ProofAnswer>): Promise<{ proved: boolean } | null> {
   const proof = await twice(write, "cloud.ad_price.proof_failed");
@@ -1368,7 +1370,7 @@ async function handleRoutedAd(
   if (network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
   const proof = await writeCardProof(
     env, userId, routed.chatId, key,
-    () => countAdProof(env, account, { chatId: routed.chatId, turnId: key, kind: "reply", freeModel: false, instanceId: routed.instanceId, phoneId: null, liveComputer: "awake" }, now),
+    () => countAdProof(env, account, { chatId: routed.chatId, turnId: key, kind: "reply", freeModel: false, instanceId: routed.instanceId, phoneId: null, liveComputer: "awake", ownTurn: true }, now),
   );
   if (!proof) {
     await releaseCardSlot(env, userId, routed.chatId, key);

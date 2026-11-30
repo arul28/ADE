@@ -1139,12 +1139,15 @@ export type ProofAnswer = CloudAdProofAnswer & { noRoom?: true };
  * (`returning`) moves the targets' windows and the owner's day count after
  * them, so a repeat or two identical requests in one millisecond count once.
  * A request cut between the two leaves the rows without their windows: a
- * repeat sets them back (`reassertProofs`).
+ * repeat sets them back (`reassertProofs`). `ownTurn`: the turn id is this
+ * request's own (a timed or routed card's slot key, which no other request
+ * writes), so a repeat is its own earlier try, and it lands that try's
+ * settle in full (`settleOwnRepeat`).
  */
 export async function countAdProof(
   env: GravityEnv,
   account: AccountRow,
-  proof: { chatId: string; turnId: string; kind: "reply" | "sent"; freeModel: boolean; targetAt?: number; cardAt?: number; messageId?: string; message?: { unsaved: boolean }; liveComputer?: LiveComputer } & ProofTargets,
+  proof: { chatId: string; turnId: string; kind: "reply" | "sent"; freeModel: boolean; targetAt?: number; cardAt?: number; messageId?: string; message?: { unsaved: boolean }; liveComputer?: LiveComputer; ownTurn?: true } & ProofTargets,
   now: number,
 ): Promise<ProofAnswer> {
   const keys = targetKeys(proof);
@@ -1157,8 +1160,12 @@ export async function countAdProof(
     return { sql: `${table}turn_id in (?, ?, ?)`, binds: messageTurnIds(proof.messageId) };
   };
   const repeat = async (): Promise<ProofAnswer> => {
-    const rows = same("p.");
-    await reassertProofs(env, account, await storedProofs(env, userId, rows.sql, rows.binds), now);
+    if (proof.ownTurn) {
+      await settleOwnRepeat(env, account, proof, now);
+    } else {
+      const rows = same("p.");
+      await reassertProofs(env, account, await storedProofs(env, userId, rows.sql, rows.binds), now);
+    }
     return { counted: false, reason: "repeat" };
   };
   const counted = () => {
@@ -1370,6 +1377,37 @@ async function reassertProofs(env: GravityEnv, account: AccountRow, rows: readon
   logCloud("cloud.ad_price.proof_window_restored", { userId: account.user_id, targets: moves.length });
   await syncAccountPrices(env, account, now, scope);
   await env.DB.batch(moves.map((move) => env.DB.prepare(raiseTargetSql("proof_at", "values (?, ?, ?, ?)")).bind(move.key, account.user_id, move.at, now)));
+  await syncAccountPrices(env, account, now, scope);
+}
+
+/**
+ * A repeat of this request's own proof (`ownTurn`): an earlier try wrote its
+ * row and was cut. Its settle (`settleProof`) is one batch, so it landed in
+ * full or not at all; a target whose window, in the column this request
+ * names (the DAEX Free Models one for a Free Models card), is still below the
+ * row's own start shows it never landed. Then it lands now, once: the
+ * windows, the owner's day count, the account's first proof. A window already
+ * there (the try was cut after its settle) moves nothing and counts nothing
+ * again. A row with no target has no window to read: its day count is not
+ * written twice, so a cut one stays uncounted.
+ */
+async function settleOwnRepeat(env: GravityEnv, account: AccountRow, proof: { chatId: string; turnId: string; kind: "reply" | "sent"; freeModel: boolean }, now: number): Promise<void> {
+  const column = proof.freeModel ? "fm_proof_at" : "proof_at";
+  const row = await env.DB.prepare(`
+    select p.chat_id, p.turn_id, p.instance_id, p.phone_id, p.target_at, p.at, ti.${column} as instance_at, tp.${column} as phone_at
+    from cloud_ad_proofs p
+    left join cloud_ad_targets ti on ti.target = p.instance_id
+    left join cloud_ad_targets tp on tp.target = 'phone:' || p.phone_id
+    where p.user_id = ? and p.chat_id = ? and p.turn_id = ?
+  `).bind(account.user_id, proof.chatId, proof.turnId).first<WrittenRow & { instance_at: number | null; phone_at: number | null }>();
+  if (!row) return;
+  const written = writtenProof(row);
+  const behind = (written.instanceId != null && (row.instance_at ?? 0) < written.targetAt) || (written.phoneId != null && (row.phone_at ?? 0) < written.targetAt);
+  if (!behind) return;
+  const scope = { instanceIds: written.instanceId ? [written.instanceId] : [] };
+  logCloud("cloud.ad_price.proof_window_restored", { userId: account.user_id, targets: Number(written.instanceId != null) + Number(written.phoneId != null) });
+  await syncAccountPrices(env, account, now, scope);
+  await settleProof(env, account.user_id, { kind: proof.kind, freeModel: proof.freeModel }, [written], now);
   await syncAccountPrices(env, account, now, scope);
 }
 
