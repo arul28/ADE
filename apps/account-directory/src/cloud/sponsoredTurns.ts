@@ -88,11 +88,19 @@ export async function claimTurn(env: GravityEnv, userId: string, chatId: string,
   return (claim?.meta?.changes ?? 0) === 1;
 }
 
-/** Saves the answer. `fromSend`: the ask sent with the message, whose no card the reply's end may ask about once more. */
-export async function saveTurn(env: GravityEnv, userId: string, chatId: string, turnId: string, answer: CloudSponsoredAdAnswer, { fromSend = false }: { fromSend?: boolean } = {}): Promise<void> {
+/**
+ * Saves the answer of the request that claimed the row at `claimedAt` (its
+ * `now`), only while that claim still holds it: a request whose claim was
+ * taken over (`claimRetry`, after `STALE_CLAIM_MS`) never overwrites the
+ * newer one. `fromSend`: the ask sent with the message, whose answer the
+ * reply's end may ask about once more.
+ */
+export async function saveTurn(env: GravityEnv, userId: string, chatId: string, turnId: string, claimedAt: number, answer: CloudSponsoredAdAnswer, { fromSend = false }: { fromSend?: boolean } = {}): Promise<void> {
   const reason = answer.ad ? (fromSend ? SEND_FILLED : null) : fromSend && (answer.reason ?? "no_fill") === "no_fill" ? SEND_NO_FILL : answer.reason ?? "no_fill";
-  await env.DB.prepare("update cloud_sponsored_turns set ad_json = ?, reason = ? where user_id = ? and chat_id = ? and turn_id = ?")
-    .bind(answer.ad ? JSON.stringify(answer.ad) : null, reason, userId, chatId, turnId).run();
+  await env.DB.prepare(`
+    update cloud_sponsored_turns set ad_json = ?, reason = ?
+    where user_id = ? and chat_id = ? and turn_id = ? and created_at = ? and ad_json is null and reason in (?, ?)
+  `).bind(answer.ad ? JSON.stringify(answer.ad) : null, reason, userId, chatId, turnId, claimedAt, PENDING_TURN, PENDING_RETRY).run();
 }
 
 /**
@@ -120,8 +128,8 @@ export async function claimRetry(env: GravityEnv, userId: string, chatId: string
   return (claim.meta?.changes ?? 0) === 1;
 }
 
-/** Gravity didn't answer: the claim goes, so a later ask for this reply may try again. */
-export async function releaseTurn(env: GravityEnv, userId: string, chatId: string, turnId: string): Promise<void> {
-  await env.DB.prepare("delete from cloud_sponsored_turns where user_id = ? and chat_id = ? and turn_id = ? and reason = ?")
-    .bind(userId, chatId, turnId, PENDING_TURN).run();
+/** Gravity didn't answer: the claim made at `claimedAt` goes, so a later ask for this reply may try again. */
+export async function releaseTurn(env: GravityEnv, userId: string, chatId: string, turnId: string, claimedAt: number): Promise<void> {
+  await env.DB.prepare("delete from cloud_sponsored_turns where user_id = ? and chat_id = ? and turn_id = ? and reason = ? and created_at = ?")
+    .bind(userId, chatId, turnId, PENDING_TURN, claimedAt).run();
 }

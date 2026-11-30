@@ -838,17 +838,21 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   }
   // The send's card for another placement is not this asker's: no card when it couldn't ask for its own.
   if (!retry && stored?.state === "send_no_card") return none("no_fill");
-  if (!retry && stored) {
-    // A real ad saved before ads went back to test ads still keeps to the countries, tester or not.
-    if (stored.answer.ad && !stored.answer.ad.test && outsideCountryList(env, who.country)) return none("country");
-    return json(stored.answer);
-  }
+  // A real ad saved before ads went back to test ads still keeps to the countries, tester or not.
+  const kept = (answer: CloudSponsoredAdAnswer) => (answer.ad && !answer.ad.test && outsideCountryList(env, who.country) ? none("country") : json(answer));
+  if (!retry && stored) return kept(stored.answer);
   if (!messages.length) return none("no_fill");
-  if (!retry && !(await claimTurn(env, userId, chatId, turnId, format, placementId, now))) return none("no_fill");
+  if (!retry && !(await claimTurn(env, userId, chatId, turnId, format, placementId, now))) {
+    // Another ask claimed the turn between the read above and this claim: its answer, once in.
+    const taken = await turnWhenAnswered(env, userId, chatId, turnId, placementId, now);
+    // Released (Gravity failed there) or still out: no card yet, and the app asks again (`unavailable` is never kept).
+    if (!taken || taken.state === "pending" || taken.state === "retrying") return none("unavailable");
+    return taken.state === "answer" ? kept(taken.answer) : none("no_fill");
+  }
   if (!(await reserveRequest(env, now, userId, free ? "free_model_ad" : "ad", live))) {
     // A first claim goes, so a later ask may try; a second one is the turn's last.
-    if (retry) await saveTurn(env, userId, chatId, turnId, { ad: null, reason: "limit" });
-    else await releaseTurn(env, userId, chatId, turnId);
+    if (retry) await saveTurn(env, userId, chatId, turnId, now, { ad: null, reason: "limit" });
+    else await releaseTurn(env, userId, chatId, turnId, now);
     return none("limit");
   }
   // The turn's one card event: its first request, never the second.
@@ -908,8 +912,8 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     // Gravity's answer is never an error for the person: no card, and the owner hears of it.
     reportCloudFailure("cloud.sponsored.ad_failed", { status: result?.status ?? 0 });
     // A first claim goes, so a later ask may try; a second one was the turn's last.
-    if (retry) await saveTurn(env, userId, chatId, turnId, { ad: null, reason: "no_fill" });
-    else await releaseTurn(env, userId, chatId, turnId);
+    if (retry) await saveTurn(env, userId, chatId, turnId, now, { ad: null, reason: "no_fill" });
+    else await releaseTurn(env, userId, chatId, turnId, now);
     return none("unavailable");
   }
   const ad = adOfGravity(result.ads[0], !live, renderer);
@@ -920,7 +924,7 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   }
   const answer: CloudSponsoredAdAnswer = ad ? { ad } : { ad: null, reason: "no_fill" };
   if (ad) await countLater(["ad_fill", `ad_fill:${format}`, ...(free ? ["fm_ad_fill"] : [])]);
-  await saveTurn(env, userId, chatId, turnId, answer, { fromSend: atSend });
+  await saveTurn(env, userId, chatId, turnId, now, answer, { fromSend: atSend });
   return json(answer);
 }
 

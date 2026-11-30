@@ -11,6 +11,7 @@ import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MA
 import { deleteAllAccountChats } from "../src/cloud/chats";
 import { CLOUD_MENTION_SNAPSHOT_MAX_BYTES } from "../../desktop/src/shared/cloudMentionSnapshot";
 import { pruneSponsored } from "../src/cloud/sponsoredReport";
+import { STALE_CLAIM_MS } from "../src/cloud/sponsoredTurns";
 import { handlePublicPricing, settlePhoneAtEnd } from "../src/cloud/adPrice";
 import { phoneCreditMilliOf } from "../src/cloud/credits";
 import { smallCloudLookAlarms, syncAllSmallRates } from "../src/cloud/sponsoredSmall";
@@ -9916,6 +9917,8 @@ describe("Pricing v3's ad price", () => {
     // Gravity answers no card, then a card, in the order given; each request's text is kept.
     let gravity: Row[] = [];
     let fills: boolean[] = [];
+    // Runs while Gravity answers the next request, before its answer goes back (a slow partner).
+    let whileAsked: (() => Promise<void>) | null = null;
     const ask = async (body: Row, headers: Record<string, string> = V3) => (await fromHome("POST", "/cloud/sponsored/ad", {
       instanceId: INSTANCE, chatId: "chat-1", turnId: "turn-1", device: { type: "desktop", os: "macos", osVersion: "15.1", ua: "ADE/1.2.133" },
       format: "below_reply", renderer: "web1", ...body,
@@ -9932,9 +9935,14 @@ describe("Pricing v3's ad price", () => {
         const body = JSON.parse(String(init?.body ?? "{}")) as Row;
         if (!body.messages) return new Response("{}", { status: 200 });
         gravity.push(body);
+        const fill = fills.shift();
+        const during = whileAsked;
+        whileAsked = null;
+        if (during) await during();
         const ad = { adText: "Serverless Postgres.", title: "Neon", brandName: "Neon", cta: "Try Neon", url: "https://neon.tech", clickUrl: "https://api.trygravity.ai/track/click?p=1", impUrl: "https://api.trygravity.ai/ack?p=1" };
-        return new Response(JSON.stringify(fills.shift() ? [ad] : []), { status: 200, headers: { "content-type": "application/json" } });
+        return new Response(JSON.stringify(fill ? [ad] : []), { status: 200, headers: { "content-type": "application/json" } });
       });
+      whileAsked = null;
       seedComputer(harness, { multiplier_milli: 500 });
       provide(harness);
       saveChat("chat-1");
@@ -9983,6 +9991,30 @@ describe("Pricing v3's ad price", () => {
       expect([first.ad?.brand, second!.ad?.brand]).toEqual(["Neon", "Neon"]);
       expect(gravity).toHaveLength(2);
       expect(proofs()).toEqual(["turn-1"]);
+    });
+
+    it("two asks at the reply's end that both found nothing kept: one request, and the one that lost the claim waits for its card", async () => {
+      fills = [true];
+      let second: { ad: Row | null } | null = null;
+      landBefore(/insert into cloud_sponsored_turns/, async () => {
+        second = await ask({ messages: replyText });
+      });
+      const first = await ask({ messages: replyText });
+      expect([first.ad?.brand, second!.ad?.brand, gravity.length]).toEqual(["Neon", "Neon", 1]);
+    });
+
+    it("a send's request so slow its claim was taken over never overwrites the reply's end's card", async () => {
+      fills = [false, true];
+      let reply: { ad: Row | null } | null = null;
+      whileAsked = async () => {
+        clock += STALE_CLAIM_MS + 1_000;
+        reply = await ask({ messages: replyText });
+      };
+      expect((await ask({ phase: "send", messages: atSendText })).reason).toBe("no_fill");
+      expect(reply!.ad).toMatchObject({ brand: "Neon" });
+      // The late "no card" was dropped: every later look reads the card, with no third request.
+      expect((await ask({ messages: replyText })).ad).toMatchObject({ brand: "Neon" });
+      expect([gravity.length, proofs()]).toEqual([2, ["turn-1"]]);
     });
 
     it("the send's card was for the desktop and the iPhone asks at the reply's end: its own request and card; at most two requests a turn", async () => {
