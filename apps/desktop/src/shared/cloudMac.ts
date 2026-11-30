@@ -22,9 +22,7 @@ export type { CloudComputerAction, CloudComputerOs, CloudMacOffer, CloudMacState
 
 /** The synced account setting: Linux or Mac for a new lane a person starts. */
 export const CLOUD_DEFAULT_OS_SETTING_KEY = "cloudDefaultOs";
-/** The synced account setting: the line that says what a Mac's stop keeps was read once. */
-export const CLOUD_MAC_STOP_EXPLAINED_SETTING_KEY = "cloudMacStopExplained";
-/** The synced account setting: that line was shown once more beside a Mac's first stop. */
+/** The synced account setting: the line that says what a Mac's stop keeps was shown beside its first stop. */
 export const CLOUD_MAC_STOP_SEEN_SETTING_KEY = "cloudMacStopSeen";
 /** The synced account setting: Settings' "How a DAEX Cloud Mac works" box was read. */
 export const CLOUD_MAC_EXPLAINER_READ_SETTING_KEY = "cloudMacExplainerRead";
@@ -87,6 +85,12 @@ export function cloudMacRateText(
  */
 export function cloudMacPricePerMinute<T extends { rateMilli: number; otherRateMilli: number }>(price: T): T {
   return { ...price, rateMilli: price.rateMilli / 60, otherRateMilli: price.otherRateMilli / 60 };
+}
+
+/** What a Mac's stop keeps and loses, in short sentences from the offer's numbers (the computer menu's "What stays when it stops"). */
+export function cloudMacStopText(offer: Pick<CloudMacOffer, "stopAfterIdleMinutes" | "driveGb">): string {
+  const minutes = offer.stopAfterIdleMinutes === 1 ? "1 minute" : `${offer.stopAfterIdleMinutes} minutes`;
+  return `The Mac stops ${minutes} after work stops. It keeps its ${offer.driveGb} GB drive: the lane, its chats, build caches and Simulator data. Programs installed outside the drive and running servers do not stay.`;
 }
 
 /** Minutes as "1 h 40 min", "45 min", "20 h", "0 min", rounded down. */

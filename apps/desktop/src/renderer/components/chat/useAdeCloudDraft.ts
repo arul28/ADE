@@ -48,7 +48,7 @@ export { ADE_CLOUD_MACHINE_ID };
  * (all the plan's cloud computers in use: free one up, delete a lane, or a
  * bigger plan), or the ads answer itself (`ads-on`, the Settings switch's yes).
  */
-export type AdeCloudTrayAction = "upgrade" | "free-space" | "settings" | "github" | "computer-limit" | "mac-stop-read" | "ads-on";
+export type AdeCloudTrayAction = "upgrade" | "free-space" | "settings" | "github" | "computer-limit" | "ads-on";
 
 /**
  * The label above the prompt box while ADE Cloud is picked and Send can't go:
@@ -116,11 +116,6 @@ export function adeCloudTrayActionRoute(action: AdeCloudTrayAction): string {
  * read gives its facts); every other action opens its Settings route.
  */
 export function runAdeCloudTrayAction(action: AdeCloudTrayAction, navigate: (route: string) => void): void {
-  if (action === "mac-stop-read") {
-    // Account-wide (synced): read on one machine is read everywhere.
-    rootAppStoreApi.getState().setCloudMacStopExplained(true);
-    return;
-  }
   if (action === "computer-limit") {
     openCloudComputerLimitCard();
     return;
@@ -591,16 +586,6 @@ export function useAdeCloudComposer(input: {
     input.providerLabel,
     input.showControls,
   ]);
-  /**
-   * What a Mac's stop keeps, said once (synced, account-wide) the first time a
-   * person picks a Mac for a new lane. It never holds Send; a send counts as read.
-   */
-  const macStopExplained = useRootAppStore((state) => state.cloudMacStopExplained);
-  const macKeeps = draft.macOffer?.keeps?.trim() || null;
-  const info = useMemo<AdeCloudTrayNotice | null>(() => {
-    if (!mode || !input.showControls || !newLane || draft.os !== "mac" || macStopExplained || !macKeeps) return null;
-    return { tone: "notice", message: macKeeps, short: "A Mac keeps only its drive when it stops.", actions: ["mac-stop-read"] };
-  }, [draft.os, input.showControls, macKeeps, macStopExplained, mode, newLane]);
   input.sendRef.current = mode
     ? {
         tierId: draft.tierId,
@@ -620,5 +605,5 @@ export function useAdeCloudComposer(input: {
     if (refusedNow) recheckGitPreflight();
   }, [recheckGitPreflight, refusedNow]);
 
-  return { shelfLanes, selectedLane, newLane, notice, info, openSettings, recheckSendBlock };
+  return { shelfLanes, selectedLane, newLane, notice, openSettings, recheckSendBlock };
 }

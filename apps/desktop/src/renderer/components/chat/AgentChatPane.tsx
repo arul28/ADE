@@ -15610,8 +15610,6 @@ export function AgentChatPane({
         }
         if (!paneMountedRef.current) return;
       }
-      // A send on a Mac counts as having read what its stop keeps (account-wide).
-      if (cloudSend.os === "mac") rootAppStoreApi.getState().setCloudMacStopExplained(true);
       const cloudLane = cloudSend.lane;
       const cloudRequestKey = `ade-cloud:${cloudLane?.laneId ?? "new"}:${draftLaunchRequestKey({
         kind,
@@ -19698,7 +19696,6 @@ export function AgentChatPane({
     selectedLane: adeCloudSelectedLane,
     newLane: adeCloudNewLane,
     notice: adeCloudNotice,
-    info: adeCloudInfo,
     openSettings: openAdeCloudSettings,
     recheckSendBlock: recheckAdeCloudSendBlock,
   } = useAdeCloudComposer({
@@ -20869,9 +20866,7 @@ export function AgentChatPane({
     selectedSessionId && renderedSessionId === selectedSessionId ? selectedEvents : EMPTY_CHAT_EVENTS,
   );
   const composerAboveSlot = useMemo(() => {
-    // A refusal holds Send; the Mac's one-time line (`adeCloudInfo`) never does.
-    const trayNotice = adeCloudNotice ?? adeCloudInfo;
-    const cloudTray = trayNotice ? <AdeCloudTray notice={trayNotice} onAction={openAdeCloudSettings} /> : null;
+    const cloudTray = adeCloudNotice ? <AdeCloudTray notice={adeCloudNotice} onAction={openAdeCloudSettings} /> : null;
     // The chat's ADE Cloud lane job (`chatLaneJob`, from the chat's own binding and lane), the one its Send reads too.
     const laneStatus = selectedSessionId && chatLaneJob ? <CloudLaneChatStatus job={chatLaneJob} /> : null;
     const tierRequests = selectedSessionId && cloudTierRequestCards.length > 0
@@ -20890,7 +20885,7 @@ export function AgentChatPane({
         {aboveComposer}
       </>
     );
-  }, [aboveComposer, adeCloudInfo, adeCloudNotice, chatLaneJob, cloudTierRequestCards, freeModelChat, isTileVisible, modelId, openAdeCloudSettings, providerSignInSlot, selectedSessionId]);
+  }, [aboveComposer, adeCloudNotice, chatLaneJob, cloudTierRequestCards, freeModelChat, isTileVisible, modelId, openAdeCloudSettings, providerSignInSlot, selectedSessionId]);
   // Layout effect, not effect: this publishes the machine the model memos above
   // read from, so running it after paint would show one frame of the previous
   // machine's model list when the composer switches machines. Setting the same

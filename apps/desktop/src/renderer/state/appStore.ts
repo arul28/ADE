@@ -1363,9 +1363,7 @@ type PersistedUserPreferences = {
    * without `--os` always start Linux, whatever this says.
    */
   cloudDefaultOs: CloudComputerOs;
-  /** The person dismissed (or sent past) the line that says what a Mac's stop keeps. Account-wide. */
-  cloudMacStopExplained: boolean;
-  /** That line was shown once more beside a Mac's first stop. Account-wide. */
+  /** The line that says what a Mac's stop keeps was shown beside a Mac's first stop. Account-wide. */
   cloudMacStopSeen: boolean;
   /** Settings' "How a DAEX Cloud Mac works" box was read ("Got it"). Account-wide. */
   cloudMacExplainerRead: boolean;
@@ -1459,7 +1457,6 @@ function readUnifiedUserPreferences(): PersistedUserPreferences | null {
       chatShellGeometry: normalizeChatShellGeometry(parsed.chatShellGeometry),
       cloudDefaultTier: normalizeCloudDefaultTier(parsed.cloudDefaultTier),
       cloudDefaultOs: normalizeCloudDefaultOs(parsed.cloudDefaultOs),
-      cloudMacStopExplained: parsed.cloudMacStopExplained === true,
       cloudMacStopSeen: parsed.cloudMacStopSeen === true,
       cloudMacExplainerRead: parsed.cloudMacExplainerRead === true,
       harnessPresets: readHarnessPresetList(parsed.harnessPresets),
@@ -1521,7 +1518,6 @@ function readLegacyUserPreferences(): PersistedUserPreferences {
     chatShellGeometry: "default",
     cloudDefaultTier: DEFAULT_CLOUD_TIER,
     cloudDefaultOs: "linux",
-    cloudMacStopExplained: false,
     cloudMacStopSeen: false,
     cloudMacExplainerRead: false,
     harnessPresets: [],
@@ -1570,7 +1566,6 @@ function persistUserPreferencesFrom(state: {
   chatShellGeometry: ChatShellGeometry;
   cloudDefaultTier: CloudTierId;
   cloudDefaultOs: CloudComputerOs;
-  cloudMacStopExplained: boolean;
   cloudMacStopSeen: boolean;
   cloudMacExplainerRead: boolean;
   harnessPresets: HarnessPreset[];
@@ -1603,7 +1598,6 @@ function persistUserPreferencesFrom(state: {
     chatShellGeometry: state.chatShellGeometry,
     cloudDefaultTier: state.cloudDefaultTier,
     cloudDefaultOs: state.cloudDefaultOs,
-    cloudMacStopExplained: state.cloudMacStopExplained,
     cloudMacStopSeen: state.cloudMacStopSeen,
     cloudMacExplainerRead: state.cloudMacExplainerRead,
     // Stored with the rows this build cannot read; the loader normalizes and
@@ -1993,7 +1987,6 @@ export type AppState = {
   draftsButtonEnabled: boolean;
   cloudDefaultTier: CloudTierId;
   cloudDefaultOs: CloudComputerOs;
-  cloudMacStopExplained: boolean;
   cloudMacStopSeen: boolean;
   cloudMacExplainerRead: boolean;
   voiceInputEnabled: boolean;
@@ -2197,8 +2190,6 @@ export type AppState = {
   setCloudDefaultTier: (tier: CloudTierId) => void;
   /** The person's Linux or Mac pick for new lanes they start (sync calls this too). */
   setCloudDefaultOs: (os: CloudComputerOs) => void;
-  /** Once true, it stays true: the Mac's stop was explained to this account. */
-  setCloudMacStopExplained: (explained: boolean) => void;
   /** Once true, it stays true: a Mac's first stop said what a stop keeps. */
   setCloudMacStopSeen: (seen: boolean) => void;
   /** Once true, it stays true: Settings' Mac box was read. */
@@ -2820,7 +2811,6 @@ const createAppState: StateCreator<AppState> = (set, get) => {
   draftsButtonEnabled: initialUserPreferences.draftsButtonEnabled,
   cloudDefaultTier: initialUserPreferences.cloudDefaultTier,
   cloudDefaultOs: initialUserPreferences.cloudDefaultOs,
-  cloudMacStopExplained: initialUserPreferences.cloudMacStopExplained,
   cloudMacStopSeen: initialUserPreferences.cloudMacStopSeen,
   cloudMacExplainerRead: initialUserPreferences.cloudMacExplainerRead,
   voiceInputEnabled: initialUserPreferences.voiceInputEnabled,
@@ -3612,14 +3602,6 @@ const createAppState: StateCreator<AppState> = (set, get) => {
     set((prev) => {
       persistUserPreferencesFrom({ ...prev, cloudDefaultOs: next });
       return { cloudDefaultOs: next };
-    });
-  },
-  setCloudMacStopExplained: (explained) => {
-    // Read once is read: an older value from another machine never takes it back.
-    if (!explained || get().cloudMacStopExplained) return;
-    set((prev) => {
-      persistUserPreferencesFrom({ ...prev, cloudMacStopExplained: true });
-      return { cloudMacStopExplained: true };
     });
   },
   setCloudMacStopSeen: (seen) => {
