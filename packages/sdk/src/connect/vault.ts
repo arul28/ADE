@@ -74,8 +74,12 @@ export type ConnectVaultOptions = {
 export type ConnectVault = {
   save(userId: string, credential: ConnectCredential): Promise<void>;
   load(userId: string, provider: ConnectProviderId): Promise<ConnectCredential | null>;
-  /** Forget a sign-in. ChatGPT sign-ins are also revoked at OpenAI unless `revoke: false`. */
-  remove(userId: string, provider: ConnectProviderId, options?: { revoke?: boolean }): Promise<void>;
+  /**
+   * Forget a sign-in. ChatGPT sign-ins are also revoked at OpenAI unless
+   * `revoke: false`; `revoked` says whether OpenAI confirmed it (null when not
+   * asked or nothing to revoke).
+   */
+  remove(userId: string, provider: ConnectProviderId, options?: { revoke?: boolean }): Promise<{ revoked: boolean | null }>;
   /** What the app may show, for every provider. Never contains a secret. */
   status(userId: string): Promise<ConnectSignInStatus[]>;
   /**
@@ -94,6 +98,8 @@ export type ConnectVault = {
 };
 
 const PREFIX = "daex-connect/v1";
+/** A refresh holds its sign-in's queue; a hung token endpoint must not hold sign-out with it. */
+const REFRESH_TIMEOUT_MS = 30_000;
 
 export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
   const { storage } = options;
@@ -103,6 +109,25 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
   const queues = new Map<string, Promise<unknown>>();
   /** A refresh that is queued or running, so concurrent callers share it. */
   const refreshing = new Map<string, Promise<CodexCredential>>();
+  /**
+   * A refreshed credential whose save failed. Its refresh token is the only
+   * live one (the old one was spent), so it is used and saved again later
+   * rather than lost. In this process only.
+   */
+  const unsaved = new Map<string, CodexCredential>();
+
+  /** Retry a failed save; the in-memory copy stays the truth until one lands. */
+  const flushUnsaved = async (storageKey: string): Promise<CodexCredential | undefined> => {
+    const pending = unsaved.get(storageKey);
+    if (!pending) return undefined;
+    try {
+      await write(storageKey, pending);
+      unsaved.delete(storageKey);
+    } catch {
+      // Still unsaved; the next access tries again.
+    }
+    return pending;
+  };
 
   const credentialKey = async (userId: string, provider: ConnectProviderId): Promise<string> => {
     if (typeof userId !== "string" || userId.length === 0) {
@@ -149,7 +174,7 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
     const job = serial(storageKey, async () => {
       // Read inside the queue: a sign-out, a new sign-in or another instance's
       // refresh may have landed since the caller looked.
-      const current = await read(storageKey);
+      const current = (await flushUnsaved(storageKey)) ?? (await read(storageKey));
       if (!current || current.provider !== "codex") {
         throw new ConnectError("not_signed_in", "ChatGPT is not connected.", { provider: "codex" });
       }
@@ -159,8 +184,19 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
       const due = current.expiresAt - Date.now() <= refreshAheadMs;
       if (!due && !force) return current;
       try {
-        const next = await refreshCodexCredential(current, { fetch: options.fetch });
-        await write(storageKey, next);
+        const timeout = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
+        let next: CodexCredential;
+        try {
+          next = await refreshCodexCredential(current, { fetch: options.fetch, signal: timeout });
+        } catch (error) {
+          if (!timeout.aborted) throw error;
+          throw new ConnectError("provider_unavailable", "OpenAI's sign-in service did not answer in time.", { provider: "codex", retryable: true, cause: error });
+        }
+        try {
+          await write(storageKey, next);
+        } catch {
+          unsaved.set(storageKey, next);
+        }
         return next;
       } catch (error) {
         if (error instanceof ConnectError && error.code === "sign_in_required") {
@@ -179,7 +215,7 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
   async function fresh(userId: string, provider: ConnectProviderId, freshOptions?: { forceRefresh?: boolean }): Promise<ConnectCredential>;
   async function fresh(userId: string, provider: ConnectProviderId, freshOptions?: { forceRefresh?: boolean }): Promise<ConnectCredential> {
     const storageKey = await credentialKey(userId, provider);
-    const credential = await read(storageKey);
+    const credential = (provider === "codex" ? unsaved.get(storageKey) : undefined) ?? (await read(storageKey));
     if (!credential) {
       throw new ConnectError("not_signed_in", `${connectProvider(provider).name} is not connected.`, { provider });
     }
@@ -202,7 +238,10 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
     async save(userId, credential) {
       const parsed = parseConnectCredential(credential);
       const storageKey = await credentialKey(userId, parsed.provider);
-      await serial(storageKey, () => write(storageKey, parsed));
+      await serial(storageKey, async () => {
+        await write(storageKey, parsed);
+        unsaved.delete(storageKey);
+      });
     },
 
     async load(userId, provider) {
@@ -212,13 +251,15 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
     async remove(userId, provider, removeOptions) {
       const storageKey = await credentialKey(userId, provider);
       const existing = await serial(storageKey, async () => {
-        const current = await read(storageKey).catch(() => null);
+        const current = unsaved.get(storageKey) ?? (await read(storageKey).catch(() => null));
+        unsaved.delete(storageKey);
         await storage.delete(storageKey);
         return current;
       });
-      if (existing?.provider === "codex" && removeOptions?.revoke !== false) {
-        await revokeCodexCredential(existing, { fetch: options.fetch });
+      if (existing?.provider === "codex" && removeOptions?.revoke !== false && existing.refreshToken) {
+        return { revoked: await revokeCodexCredential(existing, { fetch: options.fetch }) };
       }
+      return { revoked: null };
     },
 
     async status(userId) {

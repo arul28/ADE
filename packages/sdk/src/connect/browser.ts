@@ -150,7 +150,8 @@ export function createConnectClient(options: ConnectClientOptions = {}) {
     /** Run a provider's sign-in. Resolves when the server holds the sign-in. */
     signIn: (provider: ConnectProviderId, signInOptions?: SignInOptions): Promise<void> => signInFlows[provider](signInOptions),
 
-    signOut: (provider: ConnectProviderId) => call<{ ok: true }>(`/${provider}/sign-out`, { method: "POST", body: {} }),
+    /** `revoked`: whether the provider confirmed the sign-out (null when there was nothing to revoke). */
+    signOut: (provider: ConnectProviderId) => call<{ ok: true; revoked: boolean | null }>(`/${provider}/sign-out`, { method: "POST", body: {} }),
 
     models: (provider: ConnectProviderId) => call<{ models: ConnectModel[] }>(`/models?provider=${provider}`),
 

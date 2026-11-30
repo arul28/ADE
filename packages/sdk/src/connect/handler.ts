@@ -95,10 +95,24 @@ const ERROR_STATUS: Partial<Record<ConnectError["code"], number>> = {
   cancelled: 499,
 };
 
-function errorResponse(error: unknown): Response {
+/**
+ * The error body a browser gets. A provider's own message can carry request
+ * or server details, so `provider_error` text stays on the server unless the
+ * app exposes provider details; the code and `providerCode` always go.
+ */
+function publicError(error: unknown, exposeDetails: boolean): Record<string, unknown> {
   const connectError = error instanceof ConnectError ? error : new ConnectError("provider_error", "Something went wrong.", { cause: error });
-  return json({ error: connectError.toJSON() }, ERROR_STATUS[connectError.code] ?? 502);
+  const body = connectError.toJSON();
+  if (connectError.code === "provider_error" && !exposeDetails) body.message = "The AI provider returned an error.";
+  return body;
 }
+
+function errorResponse(error: unknown, exposeDetails: boolean): Response {
+  const code = error instanceof ConnectError ? error.code : "provider_error";
+  return json({ error: publicError(error, exposeDetails) }, ERROR_STATUS[code] ?? 502);
+}
+
+const codexSignInKey = (signInId: string) => `codex-signin/${signInId}`;
 
 async function body(request: Request): Promise<Record<string, unknown>> {
   try {
@@ -183,8 +197,7 @@ async function respondStream(reply: ConnectResponse, exposeDetails: boolean): Pr
           result = await iterator.next();
         }
       } catch (error) {
-        const connectError = error instanceof ConnectError ? error : new ConnectError("provider_error", "The reply failed.", { cause: error });
-        controller.enqueue(frame("error", connectError.toJSON()));
+        controller.enqueue(frame("error", publicError(error, exposeDetails)));
       } finally {
         controller.close();
       }
@@ -222,7 +235,7 @@ export function createConnectHandler(options: ConnectHandlerOptions): ConnectHan
         ...(reauth ? { reauth } : {}),
       });
       const signInId = randomToken(18);
-      await options.vault.putTemporary(`codex-signin/${signInId}`, { userId, pending }, CODEX_SIGN_IN_TTL_MS);
+      await options.vault.putTemporary(codexSignInKey(signInId), { userId, pending }, CODEX_SIGN_IN_TTL_MS);
       return json({ signInId, url, redirectUri: pending.redirectUri });
     },
 
@@ -231,7 +244,7 @@ export function createConnectHandler(options: ConnectHandlerOptions): ConnectHan
       if (typeof input.signInId !== "string" || typeof input.callbackUrl !== "string") {
         throw new ConnectError("invalid_request", "signInId and callbackUrl are required.", { provider: "codex" });
       }
-      const saved = await options.vault.readTemporary<{ userId: string; pending: CodexPendingSignIn }>(`codex-signin/${input.signInId}`);
+      const saved = await options.vault.readTemporary<{ userId: string; pending: CodexPendingSignIn }>(codexSignInKey(input.signInId));
       if (!saved || saved.userId !== userId) {
         throw new ConnectError("sign_in_failed", "This sign-in expired or belongs to someone else. Start again.", { provider: "codex" });
       }
@@ -240,7 +253,7 @@ export function createConnectHandler(options: ConnectHandlerOptions): ConnectHan
       if (callbackParams(input.callbackUrl).get("state") !== saved.pending.state) {
         throw new ConnectError("sign_in_failed", "That address is from a different sign-in. Paste the address this sign-in ended on.", { provider: "codex" });
       }
-      await options.vault.deleteTemporary(`codex-signin/${input.signInId}`);
+      await options.vault.deleteTemporary(codexSignInKey(input.signInId));
       const credential = await completeCodexSignIn(saved.pending, input.callbackUrl, { fetch: options.fetch });
       await options.vault.save(userId, credential);
       return json({ status: signInStatus(credential, "codex") });
@@ -283,8 +296,9 @@ export function createConnectHandler(options: ConnectHandlerOptions): ConnectHan
       CONNECT_PROVIDER_IDS.map((provider): [string, Route] => [
         `POST /${provider}/sign-out`,
         async ({ userId }) => {
-          await options.vault.remove(userId, provider);
-          return json({ ok: true });
+          if (provider === "cursor") cursorSignIns.cancel(userId);
+          const { revoked } = await options.vault.remove(userId, provider);
+          return json({ ok: true, revoked });
         },
       ]),
     ),
@@ -304,7 +318,7 @@ export function createConnectHandler(options: ConnectHandlerOptions): ConnectHan
       if (!route) return json({ error: { code: "not_found", message: "Unknown connect route." } }, 404);
       return await route({ userId, request, url });
     } catch (error) {
-      return errorResponse(error);
+      return errorResponse(error, exposeDetails);
     }
   };
   return Object.assign(handler, { basePath });

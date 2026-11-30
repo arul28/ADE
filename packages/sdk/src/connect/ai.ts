@@ -53,9 +53,10 @@ export function createConnectAI(options: ConnectAIOptions): ConnectAI {
     let credential = await vault.fresh(userId, "codex");
     let retried = false;
     while (true) {
-      const model = request.model ?? (await codexDefaultModel(credential));
       let produced = false;
       try {
+        // Inside the retry: a token OpenAI stopped accepting fails `/models` first.
+        const model = request.model ?? (await codexDefaultModel(credential));
         for await (const event of streamCodexResponse(credential, { ...request, model }, { fetch: options.fetch })) {
           produced = true;
           yield event;

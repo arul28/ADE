@@ -31,11 +31,13 @@ export type CursorSignIns = {
   start(userId: string): Promise<{ signInId: string; url: string }>;
   /** The attempt's state, or null when it is unknown or belongs to another user. */
   status(userId: string, signInId: string): Promise<CursorSignInState | null>;
+  /** Stop every attempt of `userId` in this process (on sign-out), so none saves a key afterwards. */
+  cancel(userId: string): void;
 };
 
 export function createCursorSignIns(options: { vault: ConnectVault; appName: string }): CursorSignIns {
   const { vault } = options;
-  const running = new Map<string, { userId: string; abort: AbortController; startedAt: number }>();
+  const running = new Map<string, { userId: string; abort: AbortController }>();
   const stop = (signInId: string) => {
     running.get(signInId)?.abort.abort();
     running.delete(signInId);
@@ -54,11 +56,17 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
       const abort = new AbortController();
       const record = (value: CursorSignInState) =>
         vault.putTemporary(stateKey(signInId), { userId, ...value } satisfies StoredAttempt, ATTEMPT_TTL_MS);
-      await record({ state: "pending" });
-      running.set(signInId, { userId, abort, startedAt: Date.now() });
+      // Take the slot before the first await, so parallel starts count each other.
+      running.set(signInId, { userId, abort });
+      try {
+        await record({ state: "pending" });
+      } catch (error) {
+        running.delete(signInId);
+        throw error;
+      }
       // An attempt nobody finishes stops at the same time its state expires.
       const expiry = setTimeout(() => stop(signInId), ATTEMPT_TTL_MS);
-      (expiry as { unref?: () => void }).unref?.();
+      if (typeof expiry === "object") expiry.unref?.();
 
       let resolveUrl: (url: string | undefined) => void = () => undefined;
       const urlReady = new Promise<string | undefined>((resolve) => {
@@ -70,6 +78,8 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
       void signInWithCursor({ appName: options.appName, signal: abort.signal, onLoginUrl: (url) => resolveUrl(url) })
         .then(
           async (credential) => {
+            // Cancelled meanwhile (signed out, or replaced): do not reconnect.
+            if (abort.signal.aborted) throw new ConnectError("sign_in_cancelled", "The sign-in was cancelled.", { provider: "cursor" });
             await vault.save(userId, credential);
             await record({ state: "done" });
           },
@@ -96,6 +106,10 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
         throw failure ?? new ConnectError("provider_unavailable", "Cursor did not start a sign-in.", { provider: "cursor", retryable: true });
       }
       return { signInId, url };
+    },
+
+    cancel(userId) {
+      for (const [id, attempt] of running) if (attempt.userId === userId) stop(id);
     },
 
     async status(userId, signInId) {

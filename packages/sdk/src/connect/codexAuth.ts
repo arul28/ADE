@@ -35,7 +35,6 @@ export const CODEX_DEFAULT_REDIRECT_URI = "http://127.0.0.1:1455/auth/callback";
 /** A pending sign-in older than this is refused. */
 export const CODEX_SIGN_IN_TTL_MS = 10 * 60 * 1000;
 
-
 /** Everything needed to finish a sign-in. Secret: keep it server-side or on the device. */
 export type CodexPendingSignIn = {
   provider: "codex";
@@ -234,6 +233,8 @@ function idTokenClaims(idToken: string, clientId: string, nonce: string | null):
   if (!audience.includes(clientId)) return fail("audience");
   if (nonce !== null && claims.nonce !== nonce) return fail("nonce");
   if (typeof claims.sub !== "string" || !claims.sub) return fail("subject");
+  // A minute of clock skew; the token was minted a moment ago.
+  if (typeof claims.exp !== "number" || claims.exp * 1000 < Date.now() - 60_000) return fail("expired");
   return { sub: claims.sub, ...(typeof claims.email === "string" && claims.email ? { email: claims.email } : {}) };
 }
 
@@ -359,28 +360,37 @@ export async function refreshCodexCredential(credential: CodexCredential, option
   };
 }
 
-/** Sign out at OpenAI (revokes the refresh token). Best effort; never throws for an already-dead token. */
-export async function revokeCodexCredential(credential: CodexCredential, options: CodexCallOptions = {}): Promise<void> {
-  if (!credential.refreshToken) return;
-  // Best effort: the local copy is dropped either way, and an unused refresh
-  // token dies in 30 days.
-  try {
-    const discovery = await codexFetch(OPENID_CONFIGURATION_URL, {}, options, "OpenAI's sign-in service");
-    const body = discovery.ok ? await readJson(discovery) : null;
-    const endpoint = typeof body?.revocation_endpoint === "string" ? body.revocation_endpoint : undefined;
-    if (!endpoint) return;
-    await codexFetch(
-      endpoint,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ token: credential.refreshToken, token_type_hint: "refresh_token", client_id: credential.clientId }).toString(),
-      },
-      options,
-      "OpenAI's sign-in service",
-    );
-  } catch {
-    // See above.
+/**
+ * Sign out at OpenAI (revokes the refresh token). Resolves `true` once OpenAI
+ * confirmed (an already-dead token counts), `false` when it could not be
+ * reached after a few tries. Never throws.
+ */
+export async function revokeCodexCredential(credential: CodexCredential, options: CodexCallOptions = {}): Promise<boolean> {
+  if (!credential.refreshToken) return true;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+    try {
+      const discovery = await codexFetch(OPENID_CONFIGURATION_URL, {}, options, "OpenAI's sign-in service");
+      const body = discovery.ok ? await readJson(discovery) : null;
+      const endpoint = typeof body?.revocation_endpoint === "string" ? body.revocation_endpoint : undefined;
+      if (!endpoint) continue;
+      const response = await codexFetch(
+        endpoint,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ token: credential.refreshToken, token_type_hint: "refresh_token", client_id: credential.clientId }).toString(),
+        },
+        options,
+        "OpenAI's sign-in service",
+      );
+      // RFC 7009: 200 for a revoked or already-invalid token; retry only server errors.
+      if (response.ok) return true;
+      if (response.status < 500) return false;
+    } catch (error) {
+      if (error instanceof ConnectError && error.code === "cancelled") return false;
+    }
   }
+  return false;
 }
 

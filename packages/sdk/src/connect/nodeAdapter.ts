@@ -3,8 +3,8 @@
  *
  *   http.createServer(toNodeListener(handler))
  *   app.use(toNodeListener(handler))              // other paths go to next(), body untouched
- *   app.use("/connect", toNodeListener(handler))  // works too (reads req.originalUrl)
- *   app.use("/api", toNodeListener(handler))      // routes at /api/connect/* or, with basePath "/api/connect", the same
+ *   app.use("/connect", toNodeListener(handler))  // mounted at its own path
+ *   app.use("/api", toNodeListener(handler))      // under a prefix: routes at /api/connect/*
  *
  * A request outside the handler's `basePath` is passed on before its body is
  * read. A body a parser such as `express.json()` already read is reused.
