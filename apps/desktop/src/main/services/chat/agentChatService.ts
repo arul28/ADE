@@ -324,7 +324,7 @@ import {
   resolveSpawnEndedTurnId,
   spawnDeliveryFailedChildTurnId,
 } from "./spawnMissionOwnership";
-import { planCodexRewind, type CodexRewindFileRestore, type CodexRewindPlan } from "./codexRewindPlan";
+import { planGitFileRewind, type GitFileRewindRestore, type GitFileRewindPlan } from "./gitFileRewindPlan";
 import {
   classifyCodexResumeFailure,
   type ResumeFailureClassification,
@@ -86724,8 +86724,9 @@ export function createAgentChatService(args: {
     return [...peers.values()];
   };
 
-  const buildCodexRewindPlan = (managed: ManagedChatSession, messageId: string): CodexRewindPlan =>
-    planCodexRewind({
+  /** DAEX's own file rewind, for an agent whose rewind leaves files (Codex, Grok). */
+  const buildGitFileRewindPlan = (managed: ManagedChatSession, messageId: string): GitFileRewindPlan =>
+    planGitFileRewind({
       envelopes: readFullTranscriptEnvelopesForSessionId(managed.session.id),
       messageId,
       peers: () => listWorktreePeerChats(managed).map((peer) => ({
@@ -86735,9 +86736,9 @@ export function createAgentChatService(args: {
       })),
     });
 
-  const restoreCodexRewindFilesFromGit = async (
+  const restoreRewindFilesFromGit = async (
     managed: ManagedChatSession,
-    files: CodexRewindFileRestore[],
+    files: GitFileRewindRestore[],
   ): Promise<string[]> => {
     if (!files.length) return [];
     // The session's own directory, not one re-resolved from its lane id. They
@@ -86754,7 +86755,7 @@ export function createAgentChatService(args: {
       if (existsAtBefore.exitCode === 0) {
         // Index and worktree both: the plan only restores a file that was
         // clean when the turn began, so whatever is staged for it now the turn
-        // staged (Codex runs `git add`), and leaving it would let the next
+        // staged (an agent may run `git add`), and leaving it would let the next
         // commit carry the work this rewind undid.
         const restore = await runGit(["restore", `--source=${file.beforeSha}`, "--staged", "--worktree", "--", file.path], { cwd, timeoutMs: 15_000 });
         if (restore.exitCode === 0) restored.push(file.path);
@@ -86781,6 +86782,17 @@ export function createAgentChatService(args: {
       }
     }
     return restored;
+  };
+
+  /** The files a DAEX file rewind left alone (`GitFileRewindPlan.skippedFiles`), once, after it ran. */
+  const emitRewindSkippedFilesNotice = (managed: ManagedChatSession, skippedFiles: GitFileRewindPlan["skippedFiles"]): void => {
+    if (!skippedFiles.length) return;
+    emitChatEvent(managed, {
+      type: "system_notice",
+      noticeKind: "info",
+      message: `${skippedFiles.length} file${skippedFiles.length === 1 ? " was" : "s were"} left as ${skippedFiles.length === 1 ? "it was" : "they were"}: restoring could have erased work this turn did not make.`,
+      detail: skippedFiles.map((file) => file.path).join("\n"),
+    });
   };
 
     const getClaudeControlQuery = async (
@@ -87185,7 +87197,9 @@ export function createAgentChatService(args: {
    * Qwen's rewind snapshots, Grok's rewind points). The person's message is
    * matched to the point of the prompt it started: by start time when the
    * agent gives one, else by its place among the chat's turns, and only when
-   * the agent's prompts and the chat's turns are the same count.
+   * the agent's prompts and the chat's turns are the same count. When the
+   * agent's rewind is conversation only (`restoresFiles: false`, Grok), DAEX
+   * restores the files from Git after the agent's rewind succeeds, as for Codex.
    */
   const rewindAcpChat = async (
     managed: ManagedChatSession,
@@ -87237,16 +87251,34 @@ export function createAgentChatService(args: {
     const fileChanges = affected.every((entry) => entry.filesChanged != null)
       ? affected.reduce((sum, entry) => sum + entry.filesChanged!, 0)
       : null;
-    const agentFiles = { agentName: name, fileChanges, restoresFiles };
+    // DAEX fills the gap a conversation-only rewind leaves, as it does for
+    // Codex: the files the chat's turns changed from this message on, from
+    // the turn diff summaries DAEX recorded from Git at each turn (a file a
+    // shell command changed included, which the agent's own snapshots miss),
+    // under the same safety rules. Only with no such record does the dialog
+    // fall back to the agent's own count, and say those files stay.
+    const daexPlan = restoresFiles ? null : buildGitFileRewindPlan(managed, messageId);
+    const daexFiles = daexPlan != null && (daexPlan.restoreFiles.length > 0 || daexPlan.skippedFiles.length > 0)
+      ? daexPlan
+      : null;
+    if (daexFiles?.busyPeerTitle) {
+      return refuse(`"${daexFiles.busyPeerTitle}" is working in this worktree. Wait for it to finish before rewinding files.`);
+    }
+    const skipped = daexFiles?.skippedFiles.length ? { skippedFiles: daexFiles.skippedFiles } : {};
+    // The agent's own count only where its numbers are the ones shown.
+    const agentFiles = daexFiles ? {} : { agentFiles: { agentName: name, fileChanges, restoresFiles } };
+    const insertions = daexFiles ? daexFiles.insertions : restoresFiles ? point.insertions ?? 0 : 0;
+    const deletions = daexFiles ? daexFiles.deletions : restoresFiles ? point.deletions ?? 0 : 0;
     if (dryRun) {
       return {
         canRewind: true,
-        filesChanged: [],
-        insertions: restoresFiles ? point.insertions ?? 0 : 0,
-        deletions: restoresFiles ? point.deletions ?? 0 : 0,
+        filesChanged: daexFiles?.filesChanged ?? [],
+        insertions,
+        deletions,
         dryRun,
         conversationRollback: true,
-        agentFiles,
+        ...agentFiles,
+        ...skipped,
       };
     }
     const executeParams = rewind.executeParams({ sessionId, point });
@@ -87278,8 +87310,11 @@ export function createAgentChatService(args: {
     });
     const outcome = rewind.readResult(executeResponse);
     if (outcome.error) return refuse(outcome.error, outcome.restored);
+    // The agent rolled its conversation back; only now are the files put back.
+    const daexRestored = daexFiles ? await restoreRewindFilesFromGit(managed, daexFiles.restoreFiles) : [];
+    const restored = [...new Set([...outcome.restored, ...daexRestored])];
     persistChatState(managed);
-    const leftAsIs = !restoresFiles && fileChanges !== 0
+    const leftAsIs = !restoresFiles && !daexFiles && fileChanges !== 0
       ? fileChanges == null
         ? ` Files ${name} changed after that point stay as they are.`
         : ` ${fileChanges} file change${fileChanges === 1 ? "" : "s"} ${name} made after that point stay as they are.`
@@ -87287,11 +87322,12 @@ export function createAgentChatService(args: {
     emitChatEvent(managed, {
       type: "system_notice",
       noticeKind: "file_persist",
-      message: outcome.restored.length
-        ? `${name} context rolled back and ${outcome.restored.length} file${outcome.restored.length === 1 ? "" : "s"} restored.`
+      message: restored.length
+        ? `${name} context rolled back and ${restored.length} file${restored.length === 1 ? "" : "s"} restored.`
         : `${name} context rolled back.${leftAsIs}`,
-      detail: outcome.restored.length ? outcome.restored.join("\n") : undefined,
+      detail: restored.length ? restored.join("\n") : undefined,
     });
+    emitRewindSkippedFilesNotice(managed, daexFiles?.skippedFiles ?? []);
     if (outcome.failed.length) {
       emitChatEvent(managed, {
         type: "system_notice",
@@ -87303,12 +87339,13 @@ export function createAgentChatService(args: {
     void refreshHeadShaStartForManagedExecutionLane(managed).catch(() => undefined);
     return {
       canRewind: true,
-      filesChanged: outcome.restored,
-      insertions: restoresFiles ? point.insertions ?? 0 : 0,
-      deletions: restoresFiles ? point.deletions ?? 0 : 0,
+      filesChanged: restored,
+      insertions,
+      deletions,
       dryRun,
       conversationRollback: true,
-      agentFiles,
+      ...agentFiles,
+      ...skipped,
     };
   };
 
@@ -87357,7 +87394,7 @@ export function createAgentChatService(args: {
       if (!sourceThreadId) {
         throw new Error("This Codex chat does not have a thread to rewind yet.");
       }
-      const plan = buildCodexRewindPlan(managed, messageId);
+      const plan = buildGitFileRewindPlan(managed, messageId);
       if (!plan.targetFound) {
         return {
           canRewind: false,
@@ -87414,7 +87451,7 @@ export function createAgentChatService(args: {
       }
 
       await rollbackCodexThreadBeforeTurn(managed, plan.targetTurnId);
-      const restoredFiles = await restoreCodexRewindFilesFromGit(managed, plan.restoreFiles);
+      const restoredFiles = await restoreRewindFilesFromGit(managed, plan.restoreFiles);
       persistChatState(managed);
       emitChatEvent(managed, {
         type: "system_notice",
@@ -87424,14 +87461,7 @@ export function createAgentChatService(args: {
           : "Codex context rolled back.",
         detail: restoredFiles.length ? restoredFiles.join("\n") : undefined,
       });
-      if (plan.skippedFiles.length) {
-        emitChatEvent(managed, {
-          type: "system_notice",
-          noticeKind: "info",
-          message: `${plan.skippedFiles.length} file${plan.skippedFiles.length === 1 ? " was" : "s were"} left as ${plan.skippedFiles.length === 1 ? "it was" : "they were"}: restoring could have erased work this turn did not make.`,
-          detail: plan.skippedFiles.map((file) => file.path).join("\n"),
-        });
-      }
+      emitRewindSkippedFilesNotice(managed, plan.skippedFiles);
       void refreshHeadShaStartForManagedExecutionLane(managed).catch(() => undefined);
       return {
         canRewind: true,

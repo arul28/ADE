@@ -943,10 +943,12 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         hasRichMetadata: false,
       },
       compaction: acpSlashCompaction("Grok 1.0.92 lists `compact` and reports the compaction over its xAI telemetry"),
+      // Grok's own rewind is the conversation engine; it leaves files as they
+      // are (1.0.92 `mode: "conversation_only"`), so DAEX's Git file rewind
+      // fills that part, as for Codex.
       rewind: {
-        level: "partial",
-        via: "Grok's `_x.ai/rewind/points` (`rewind_points[].prompt_index`, `created_at`, `num_file_snapshots`), then `_x.ai/rewind/execute` with `targetPromptIndex` and `force: true` (captured live from 1.0.92: without `force` a point with file changes answers `success: false` and no reason) (`grokRewind`, the shared ACP rewind)",
-        gap: "Conversation only: 1.0.92 answers `mode: \"conversation_only\"` with no `reverted_files`, and its docs say `/rewind` leaves files as they are, so files Grok changed after the point stay changed. The dialog shows Grok's count of file changes from the point and says they stay. Grok reports no line counts. A rewind that fails posts an error notice in the chat.",
+        level: "daex",
+        via: "Grok's `_x.ai/rewind/points` (`rewind_points[].prompt_index`, `created_at`) then `_x.ai/rewind/execute` with `targetPromptIndex` and `force: true` for the conversation (`grokRewind`, the shared ACP rewind), and DAEX restores the files from the turn's starting commit, leaving any it cannot restore safely; with no DAEX record of a turn's files the dialog shows Grok's count and says they stay",
       },
       mcp: {
         level: "best-effort",

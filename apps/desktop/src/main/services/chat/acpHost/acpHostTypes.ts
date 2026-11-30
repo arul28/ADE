@@ -702,7 +702,9 @@ export type AcpRewindPoint = {
 export type AcpRewind = {
   /**
    * False when the agent's rewind cuts only the conversation and leaves the
-   * files its later prompts changed as they are (Grok 1.0.92). Default true.
+   * files its later prompts changed as they are (Grok 1.0.92). DAEX then
+   * restores those files from Git itself after the rewind (`planGitFileRewind`).
+   * Default true.
    */
   readonly restoresFiles?: boolean;
   readonly listMethod: string;

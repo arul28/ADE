@@ -234,8 +234,9 @@ const grokFilePaths = (...values: unknown[]): string[] => {
  * conversation, but still `mode: "conversation_only"` with no reverted files,
  * and the file stays as the later prompt left it. Grok's own docs say the
  * same ("`/rewind` does not restore files on disk"). So the rewind is
- * conversation only (`restoresFiles: false`), and DAEX sends `force` because
- * its confirm dialog already told the person the files stay as they are.
+ * conversation only (`restoresFiles: false`): DAEX sends `force`, then
+ * restores the files itself from Git, as it does after a Codex rewind
+ * (`rewindAcpChat`, `planGitFileRewind`), and its confirm dialog lists them.
  *
  * Each field is read under its camelCase and snake_case names, since the
  * binary carries both spellings.

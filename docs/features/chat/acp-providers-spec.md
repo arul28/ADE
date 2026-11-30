@@ -256,7 +256,12 @@ quirks, cancel/close/usage behavior and the slash-command allowlist.
   `_x.ai/queue/*`, `_x.ai/subagent/list` and `_x.ai/session/turns/list` are
   `-32601` (leader route only). DAEX uses the rewind pair (`grokRewind`, the
   shared ACP rewind; the points' field names are read tolerantly, since no
-  signed-in session was available to capture them). Background commands
+  signed-in session was available to capture them). Grok's rewind rolls back
+  only the conversation (`mode: "conversation_only"`), so after it succeeds
+  DAEX restores the files from Git the way it does after a Codex rewind
+  (`planGitFileRewind`: each turn's starting commit and dirty-at-start
+  snapshot, shell edits included; dirty or peer-touched files are skipped).
+  Background commands
   (partial, not yet checked on a live task): the binary's `SessionUpdate`
   enum has `task_backgrounded { tool_call_id, task_id, command, cwd,
   output_file, monitor_description, background_reason }` and `task_completed

@@ -4241,8 +4241,10 @@ export type AgentChatRewindFilesResult = {
    * The agent's own snapshots decide the files and it names no paths before
    * the rewind (Qwen, Grok): `fileChanges` is the count of file changes it
    * recorded from this point on (null when it does not say), `restoresFiles`
-   * whether the rewind puts them back. Grok's rewind is conversation only, so
-   * its files stay as they are.
+   * whether the rewind puts them back. Grok's rewind is conversation only:
+   * DAEX restores its files from Git and lists them in `filesChanged` with no
+   * `agentFiles`; this is set for Grok only when DAEX has no record of them,
+   * and then those files stay as they are.
    */
   agentFiles?: AgentChatRewindAgentFiles;
 };

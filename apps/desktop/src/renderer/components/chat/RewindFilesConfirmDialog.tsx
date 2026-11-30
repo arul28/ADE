@@ -226,8 +226,10 @@ export function RewindFilesConfirmDialog({
 
   const { request, preview } = state;
   const agentFiles = preview.agentFiles;
-  // Files only the agent can name after it rewinds (Qwen, Grok): its count.
+  // Files only the agent can name after it rewinds (Qwen): its count.
   const agentFileCount = !preview.filesChanged.length && agentFiles?.restoresFiles ? agentFiles.fileChanges ?? 0 : 0;
+  // A conversation-only rewind (Grok) whose files DAEX has no record of. When
+  // DAEX has one it restores them, lists them here, and sends no `agentFiles`.
   const leavesFiles = agentFiles?.restoresFiles === false;
   const filesCount = preview.filesChanged.length || agentFileCount;
   const messagePreview = formatMessagePreview(request.text);
@@ -253,8 +255,8 @@ export function RewindFilesConfirmDialog({
       const changes = agentFiles.fileChanges;
       if (changes === 0) return `${agentFiles.agentName} recorded no file changes from this message on.`;
       return changes == null
-        ? `${agentFiles.agentName} rewinds only the conversation. Files it changed from this message on stay as they are.`
-        : `${agentFiles.agentName} rewinds only the conversation. The ${plural(changes, "file change")} it made from this message on stay as they are.`;
+        ? `${agentFiles.agentName} rewinds only the conversation, and ${BRAND.NAME} has no record of the files it changed from this message on, so they stay as they are.`
+        : `${agentFiles.agentName} rewinds only the conversation, and ${BRAND.NAME} has no record of the ${plural(changes, "file change")} it made from this message on, so they stay as they are.`;
     }
     if (agentFiles) {
       const changes = agentFiles.fileChanges;
