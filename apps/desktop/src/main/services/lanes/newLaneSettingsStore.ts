@@ -201,12 +201,17 @@ export function createNewLaneSettingsStore(args: {
    * An older app that saves writes back the pattern it read, or `ade/{slug}`
    * when it had none; once the marker exists, that `ade/{slug}` reads as a choice.
    */
-  const savedBranchPattern = (): string | null => {
+  const storedBranchPattern = (): string | null => {
     const own = read(BRANCH_PATTERN_KEY);
     const combined = read(DEFAULTS_KEY);
-    const raw = typeof own === "string" ? own : isRecord(combined) && typeof combined.branchPattern === "string" ? combined.branchPattern : null;
-    if (raw === null) return null;
-    if (raw === LEGACY_LANE_BRANCH_PATTERN && read(BRANCH_PATTERN_CHOSEN_KEY) !== true) return null;
+    return typeof own === "string" ? own : isRecord(combined) && typeof combined.branchPattern === "string" ? combined.branchPattern : null;
+  };
+  /** The stored pattern is the old `ade/{slug}` default, so it reads as the new one. */
+  const oldDefaultBranchPattern = (): boolean =>
+    storedBranchPattern() === LEGACY_LANE_BRANCH_PATTERN && read(BRANCH_PATTERN_CHOSEN_KEY) !== true;
+  const savedBranchPattern = (): string | null => {
+    const raw = storedBranchPattern();
+    if (raw === null || oldDefaultBranchPattern()) return null;
     return normalizeLaneBranchPattern(raw);
   };
 
@@ -216,19 +221,29 @@ export function createNewLaneSettingsStore(args: {
       return { kind: where.kind, repo: where.repo };
     },
 
+    /** New lanes moved from the old `ade/` default to `daex/`; no pattern was picked since. */
+    branchPatternMovedFromOldDefault(): boolean {
+      return oldDefaultBranchPattern();
+    },
+
     getDefaults(): NewLaneDefaults {
       const stored = read(DEFAULTS_KEY);
       const defaults = stored === undefined || stored === null ? legacyDefaults() : normalizeNewLaneDefaults(stored);
       return { ...defaults, branchPattern: savedBranchPattern() ?? DEFAULT_LANE_BRANCH_PATTERN };
     },
 
-    setDefaults(next: NewLaneDefaults): NewLaneDefaults {
+    /**
+     * `patternPicked`: the caller set the branch pattern itself (Settings, the
+     * CLI), so even the pattern in effect is stored as a choice. Picking the
+     * `daex/` preset after the move from `ade/` keeps it and ends the note.
+     */
+    setDefaults(next: NewLaneDefaults, options: { patternPicked?: boolean } = {}): NewLaneDefaults {
       const normalized = normalizeNewLaneDefaults(next);
       const saved = savedBranchPattern();
-      // Only a pattern that differs from the one in effect is a pick; a save
-      // of the start or template carries the pattern it was shown, and must
-      // not turn the default into a stored choice.
-      const picked = normalized.branchPattern !== (saved ?? DEFAULT_LANE_BRANCH_PATTERN);
+      // Otherwise only a pattern that differs from the one in effect is a
+      // pick; a save of the start or template carries the pattern it was
+      // shown, and must not turn the default into a stored choice.
+      const picked = options.patternPicked === true || normalized.branchPattern !== (saved ?? DEFAULT_LANE_BRANCH_PATTERN);
       const pattern = picked ? normalized.branchPattern : saved;
       // The combined object keeps a chosen pattern too, for brains that read
       // it from there; without one, an older brain uses its own default.

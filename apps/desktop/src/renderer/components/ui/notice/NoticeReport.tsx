@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { CaretRight, Check, PaperPlaneTilt } from "@phosphor-icons/react";
+import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { CaretRight, PaperPlaneTilt } from "@phosphor-icons/react";
 import { forwardSignalToSentry } from "../../../../shared/sentry/logBridge";
 import { useAppStore } from "../../../state/appStore";
 import {
@@ -10,7 +10,6 @@ import {
   type IssueReportState,
 } from "../../app/ReportIssueButton";
 import type { NoticeAction } from "./NoticeParts";
-import { BRAND } from "../../../../shared/brand";
 
 /**
  * What every error notice carries so a person can hand it to ADE: the raw
@@ -126,6 +125,8 @@ export function useNoticeFailure(notice: {
     technicalDetail: report?.technicalDetail?.trim() || null,
     projectRoot: report?.projectRoot ?? shownInProjectRoot,
   });
+  // This notice's pill opened the dialog (another notice can show the same failure).
+  const openedHereRef = useRef(false);
   if (!report) return { report: null, action: null, body: null };
   const detail = report.technicalDetail?.trim() || null;
   // A raw error that repeats what the notice already says is not shown twice.
@@ -134,23 +135,57 @@ export function useNoticeFailure(notice: {
   const sentOk = Boolean(state.sent);
   // "Report…", not the full sentence: the pill sits in a row of actions that
   // must fit a toast. The full sentence is its accessible name and tooltip.
-  const action: NoticeAction | null = state.available
+  // After a send the pill goes: the body's "Sent. Reference …" line says it.
+  const action: NoticeAction | null = state.available && !sentOk
     ? {
-        label: sentOk ? "Sent" : "Report…",
-        ariaLabel: sentOk ? `Sent to ${BRAND.NAME}` : REPORT_ERROR_LABEL,
+        label: "Report…",
+        ariaLabel: REPORT_ERROR_LABEL,
         variant: "secondary",
-        icon: sentOk ? <Check size={11} weight="bold" /> : <PaperPlaneTilt size={11} />,
-        disabled: sentOk || state.dialogOpen,
-        title: sentOk ? `Sent to ${BRAND.NAME}` : `${REPORT_ERROR_LABEL} ${reportControlTitle()}`,
-        onClick: state.openDialog,
+        icon: <PaperPlaneTilt size={11} />,
+        disabled: state.dialogOpen,
+        title: `${REPORT_ERROR_LABEL} ${reportControlTitle()}`,
+        onClick: () => {
+          openedHereRef.current = true;
+          state.openDialog();
+        },
       }
     : null;
-  const body = shownDetail || sentOk ? <NoticeReportBody detail={shownDetail} state={state} /> : null;
+  const body = shownDetail || sentOk
+    ? <NoticeReportBody detail={shownDetail} state={state} openedHereRef={openedHereRef} />
+    : null;
   return { report, action, body };
 }
 
-function NoticeReportBody({ detail, state }: { detail: string | null; state: IssueReportState }): JSX.Element {
+function NoticeReportBody({
+  detail,
+  state,
+  openedHereRef,
+}: {
+  detail: string | null;
+  state: IssueReportState;
+  openedHereRef: MutableRefObject<boolean>;
+}): JSX.Element {
   const [open, setOpen] = useState(false);
+  // After a send the pill that opened the dialog is gone, so closing the
+  // dialog would drop focus on the page: it goes to the "Sent" line instead,
+  // where Tab reaches Copy next.
+  const resultRef = useRef<HTMLDivElement | null>(null);
+  const dialogWasOpenRef = useRef(state.dialogOpen);
+  useEffect(() => {
+    const closed = dialogWasOpenRef.current && !state.dialogOpen;
+    dialogWasOpenRef.current = state.dialogOpen;
+    if (!closed) return;
+    const openedHere = openedHereRef.current;
+    openedHereRef.current = false;
+    if (!openedHere || !state.sent) return;
+    // The dialog unmounts in its own host after this commit: look once it has.
+    const timer = window.setTimeout(() => {
+      const focused = document.activeElement;
+      const dropped = !focused || focused === document.body || !focused.isConnected || focused.closest("[role='dialog']") != null;
+      if (dropped) resultRef.current?.focus({ preventScroll: true });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [openedHereRef, state.dialogOpen, state.sent]);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0, marginTop: 2 }}>
       {detail ? (
@@ -176,7 +211,9 @@ function NoticeReportBody({ detail, state }: { detail: string | null; state: Iss
           {detail}
         </pre>
       ) : null}
-      <ReportIssueResult state={state} className="text-[11px] leading-[1.5] " />
+      <div ref={resultRef} tabIndex={-1} className="outline-none">
+        <ReportIssueResult state={state} className="text-[11px] leading-[1.5] " />
+      </div>
     </div>
   );
 }
