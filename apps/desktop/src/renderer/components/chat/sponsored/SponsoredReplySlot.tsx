@@ -637,6 +637,8 @@ function SponsoredReplySlotOn({
           if (!live) return;
           // Refused for spacing: the server's clock says when the next one may go.
           if (answer.reason === "too_soon" && answer.retryInMs) noteChatCardAnchor(sessionId, Date.now() + answer.retryInMs - timedEveryMs);
+          // The server sees no turn running yet (its computer's report comes a little after the turn starts): soon again.
+          if (answer.reason === "no_turn") noteChatCardAnchor(sessionId, Date.now() + TIMED_RETRY_MS - timedEveryMs);
           if (answer.ad && answer.key && isGravityUrl(answer.ad.clickUrl)) setTimedAd({ key: answer.key, ad: answer.ad });
           // Off, a refusal that won't pass this turn: no more asks in it.
           if (answer.reason && TIMED_STOPS.has(answer.reason)) return;
@@ -757,6 +759,10 @@ const ROUTED_FALLBACK_MS = 60_000;
 /** Never two routed asks from one chat closer than this, however often it comes in front. */
 const ROUTED_FLOOR_MS = 20_000;
 const routedAskedAt = new Map<string, number>();
+/** A refusal that won't pass soon (`TIMED_STOPS`): a routed ask waits this long, across the slot's restarts. */
+const ROUTED_STOP_MS = 15 * 60_000;
+/** When each chat's next routed ask may go, as the last answer said: kept across the slot's restarts (a turn's end, the pane coming back). */
+const routedNextAt = new Map<string, number>();
 
 /**
  * A card for a lane this chat made on its own cloud computer (`phase:
@@ -791,7 +797,8 @@ function SponsoredRoutedSlot({ instanceId, sessionId, events, turnActive, paneVi
   const slotId = useId();
   const holder = useSponsoredPlaceHolder();
   const placeFree = useSponsoredPlaceFree(slotId, true);
-  const [card, setCard] = useState<{ key: string; ad: CloudSponsoredAd; routed: CloudSponsoredRouted; receivedAt: number } | null>(null);
+  // `proved`: the card's request counted for its lane, so its label is true.
+  const [card, setCard] = useState<{ key: string; ad: CloudSponsoredAd; routed: CloudSponsoredRouted; proved: boolean; receivedAt: number } | null>(null);
   // Only between turns does the scan run; the reply's end is a moment to ask.
   const finished = useMemo(() => (turnActive ? null : lastFinishedTurn(events)), [events, turnActive]);
   const finishedId = finished?.turnId ?? null;
@@ -814,6 +821,8 @@ function SponsoredRoutedSlot({ instanceId, sessionId, events, turnActive, paneVi
       if (!live) return;
       const since = Date.now() - (routedAskedAt.get(sessionId) ?? Number.NEGATIVE_INFINITY);
       if (since < ROUTED_FLOOR_MS) return later(ROUTED_FLOOR_MS - since);
+      const waitFor = (routedNextAt.get(sessionId) ?? 0) - Date.now();
+      if (waitFor > 0) return later(waitFor);
       if (!personActiveWithin(activeMs)) {
         cancelInput = onNextInput(() => {
           cancelInput = null;
@@ -845,9 +854,14 @@ function SponsoredRoutedSlot({ instanceId, sessionId, events, turnActive, paneVi
           if (!live) return;
           // A newer card replaces the one showing; no answer leaves it as it is.
           const { ad, key, routed } = answer;
-          const got = ad && key && routed && isGravityUrl(ad.clickUrl) ? { key, ad, routed, receivedAt: Date.now() } : null;
+          const got = ad && key && routed && isGravityUrl(ad.clickUrl) ? { key, ad, routed, proved: answer.proved === true, receivedAt: Date.now() } : null;
           if (got) setCard(got);
-          if (answer.reason && TIMED_STOPS.has(answer.reason)) return;
+          // The server's own wait (the gap after a card, a slot too soon) holds even if this slot starts again meanwhile.
+          const stop = answer.reason != null && TIMED_STOPS.has(answer.reason);
+          const wait = stop ? ROUTED_STOP_MS : Math.max(answer.reason === "too_soon" ? answer.retryInMs ?? 0 : 0, got ? askRef.current.gapMs : 0);
+          if (wait > 0) routedNextAt.set(sessionId, Date.now() + wait);
+          if (routedNextAt.size > ANSWER_CACHE_LIMIT) routedNextAt.delete(routedNextAt.keys().next().value as string);
+          if (stop) return;
           later(Math.max(ROUTED_FALLBACK_MS, answer.retryInMs ?? 0, got ? askRef.current.gapMs : 0));
         });
     }
@@ -875,16 +889,17 @@ function SponsoredRoutedSlot({ instanceId, sessionId, events, turnActive, paneVi
     else releaseSponsoredPlace(slotId);
   }, [showing, slotId, holder]);
   useEffect(() => () => releaseSponsoredPlace(slotId), [slotId]);
-  // Another card took the place from a shown one: that one is done (its proof counted with its answer).
+  // Another card took the place from a shown one: that one is done (its proof counted with its answer). One this
+  // slot let go itself (the pane hidden, the window behind) is kept, to show again when it comes back.
   const holds = holder === slotId;
   const wasHeld = useRef(false);
   useEffect(() => {
     if (holds) wasHeld.current = true;
     else if (wasHeld.current) {
       wasHeld.current = false;
-      setCard(null);
+      if (holder !== null) setCard(null);
     }
-  }, [holds]);
+  }, [holds, holder]);
 
   if (!holds || !showing || !card || !dock) return null;
   const hide = () => {
@@ -893,10 +908,11 @@ function SponsoredRoutedSlot({ instanceId, sessionId, events, turnActive, paneVi
     void window.ade?.cloud?.sponsoredHide?.({ chatId: card.routed.chatId, turnId: card.key }).catch(() => undefined);
   };
   const gravityAd = card.ad.gravity;
-  const label = cloudRoutedCardLabel(card.routed.laneName ? laneDisplayName({ name: card.routed.laneName }) : null);
+  // The line naming the lane only when the card's request counted for it (`proved`): otherwise it is not true.
+  const label = card.proved ? cloudRoutedCardLabel(card.routed.laneName ? laneDisplayName({ name: card.routed.laneName }) : null) : null;
   return createPortal(
     <div className="ade-sponsored-routed">
-      <p className="ade-sponsored-routed-label">{label}</p>
+      {label ? <p className="ade-sponsored-routed-label">{label}</p> : null}
       {gravityAd && isGravityUrl(gravityAd.clickUrl)
         ? <SponsoredGravityCard ad={gravityAd} place="bottom_page" brand={card.ad.brand} onHide={hide} />
         : <SponsoredDockCard ad={card.ad} test={test} onHide={hide} />}

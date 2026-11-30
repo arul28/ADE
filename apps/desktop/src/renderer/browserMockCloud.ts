@@ -1012,7 +1012,7 @@ export function applyBrowserMockCloud(ade: any): void {
       const key = routed ? `routed:${Date.now()}` : input?.phase === "timed" ? `timed:${Date.now()}` : undefined;
       return {
         ...(key ? { key } : {}),
-        ...(routed ? { routed: { chatId: "mock-lane-chat", instanceId: "i9d1l2e3", laneName: "pricing-page" } } : {}),
+        ...(routed ? { routed: { chatId: "mock-lane-chat", instanceId: "i9d1l2e3", laneName: "pricing-page" }, proved: true } : {}),
         ad: {
           id: "mock-ad-1",
           brand: "Northwind Postgres",

@@ -264,7 +264,7 @@ export function cloudAdsWhereShown(account: Pick<CloudAccountState, "sponsoredCa
 
 /** The line above a card shown for a lane this chat made (`phase: "routed"`); its name as `laneDisplayName` gives it. */
 export function cloudRoutedCardLabel(laneName: string | null): string {
-  return laneName ? `Keeps lane "${laneName}" at the ad price` : "Keeps a lane this chat made at the ad price";
+  return laneName ? `Keeps lane "${laneName}" at the price with ads` : "Keeps a lane this chat made at the price with ads";
 }
 
 /** The notice when a person starts an agent CLI on a cloud computer while ads are on. */
