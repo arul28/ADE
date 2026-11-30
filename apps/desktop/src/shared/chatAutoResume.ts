@@ -890,11 +890,16 @@ const BACKGROUND_LOSS_WAKE_COPY: Record<BackgroundLossWake, string> = {
 const LOSS_NOTICE_NAMES = 3;
 const LOSS_NOTICE_NAME_CHARS = 60;
 
-/** The chat notice for background work lost with the agent process. */
+/**
+ * The chat notice for background work lost with the agent process.
+ * `restartCause`, when this brain knows why the previous one ended, names it
+ * for a `brain_restart` loss ("DAEX restarted for an update to 1.2.3").
+ */
 export function formatBackgroundLossNotice(args: {
   cause: BackgroundLossCause;
   lost: readonly RestartCancelledWork[];
   wake: BackgroundLossWake;
+  restartCause?: RestartCause | null;
 }): string {
   const { lost } = args;
   const names = lost
@@ -908,7 +913,10 @@ export function formatBackgroundLossNotice(args: {
     .join(", ");
   const more = lost.length > LOSS_NOTICE_NAMES ? ` and ${lost.length - LOSS_NOTICE_NAMES} more` : "";
   const count = lost.length === 1 ? "1 background job" : `${lost.length} background jobs`;
-  return `${count} ended with the agent process (${BACKGROUND_LOSS_CAUSE_COPY[args.cause]}): ${names}${more}. ${BACKGROUND_LOSS_WAKE_COPY[args.wake]}`;
+  const why = args.cause === "brain_restart" && args.restartCause
+    ? restartCauseShort(args.restartCause)
+    : BACKGROUND_LOSS_CAUSE_COPY[args.cause];
+  return `${count} ended with the agent process (${why}): ${names}${more}. ${BACKGROUND_LOSS_WAKE_COPY[args.wake]}`;
 }
 
 /** Append a note to a pending one; a note already pending is not repeated. */
@@ -920,19 +928,53 @@ export function mergePendingRestartNote(existing: string | null | undefined, nex
   return `${current}\n\n${addition}`;
 }
 
+/** Clock slack between a chat's events and the brain's run record and last heartbeat. */
+const RESTART_CAUSE_CHAT_SLACK_MS = 60_000;
+
+/**
+ * The restart cause, when it is the restart that cut this chat off: the chat
+ * has an event from the run that restart ended (from the previous brain's
+ * start to `cause.endedAtMs`, never past this brain's start, whose own
+ * events say nothing about that run). A chat with none lost its work at an
+ * older restart (the brain restarted again before this recovery, and the run
+ * in between never touched the chat), so its cause is unknown here: null.
+ */
+export function restartCauseForChat(args: {
+  cause: RestartCause | null;
+  /** When the brain the cause describes started, and when the next one (this one) did. */
+  run: { startedAtMs: number; nextStartedAtMs: number } | null;
+  /** The chat's transcript events. */
+  events: Iterable<{ timestamp?: string | null }>;
+}): RestartCause | null {
+  const { cause, run } = args;
+  if (!cause || !run || !Number.isFinite(run.startedAtMs) || !Number.isFinite(run.nextStartedAtMs)) return null;
+  if (cause.endedAtMs == null || !Number.isFinite(cause.endedAtMs)) return null;
+  const from = run.startedAtMs - RESTART_CAUSE_CHAT_SLACK_MS;
+  const to = Math.min(cause.endedAtMs + RESTART_CAUSE_CHAT_SLACK_MS, run.nextStartedAtMs);
+  for (const event of args.events) {
+    const atMs = event.timestamp ? Date.parse(event.timestamp) : Number.NaN;
+    if (atMs >= from && atMs <= to) return cause;
+  }
+  return null;
+}
+
 /**
  * The one-time note the next turn carries after a restart. It goes to the
- * model only — never a user bubble — and is cleared once delivered.
+ * model only — never a user bubble — and is cleared once delivered. `cause`,
+ * when this brain knows why the previous one ended, names it; with none the
+ * note says only that ADE restarted.
  */
 export function buildRestartNote(args: {
   interruptedTurn: boolean;
   cancelled: readonly RestartCancelledWork[];
+  cause?: RestartCause | null;
 }): string | null {
   if (!args.interruptedTurn && args.cancelled.length === 0) return null;
+  const restarted = args.cause ? restartCauseShort(args.cause) : `${BRAND.NAME} restarted`;
   const lines = [
     args.interruptedTurn
-      ? `${BRAND.NAME} restarted while your previous turn was running, so that turn ended early.`
-      : `${BRAND.NAME} restarted since your previous turn.`,
+      ? `${restarted} while your previous turn was running, so that turn ended early.`
+      : `${restarted} since your previous turn.`,
   ];
   if (args.cancelled.length > 0) {
     lines.push("This background work was cancelled by the restart and is no longer running:");
