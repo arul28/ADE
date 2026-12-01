@@ -143,7 +143,7 @@ import { isRuntimeTransportTimeoutError, REMOTE_CONNECT_STOPPED_NOTICE } from ".
 import { findMachineProject } from "../../../shared/projectIdentity";
 import { isMachineScopeOlderBrainError, MACHINE_SCOPE_PROJECT_ID, machineScopeDomainAnswered, machineScopeUpdateMessage } from "../../../shared/machineScope";
 // How long a woken machine gets to come back online before the call fails as usual.
-import { WOKEN_MACHINE_CONNECT_WAIT_MS, wokenMachineConnectWaitMs, type WokeForUse } from "../../../shared/wokenMachine";
+import { wokenMachineConnectWaitMs, type WokeForUse } from "../../../shared/wokenMachine";
 import { BRAND } from "../../../shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
 import { checkLinkAlive, LINK_PING_TIMEOUT_MS } from "./remoteLinkLiveness";
@@ -223,9 +223,10 @@ const WOKEN_MACHINE_RETRY_MS = 1_500;
  * (WOKEN_MACHINE_CONNECT_WAIT_MS), the last attempt's initialize and projects list
  * (PAIRED_RUNTIME_HANDSHAKE_TIMEOUT_MS each), and 45 s for the account token, the socket and the hello.
  * Every step has its own timer; this caps their sum, so no path (an account read, a wake, a route that opens and
- * never answers) leaves a machine "connecting" for good. 150 s.
+ * never answers) leaves a machine "connecting" for good. 150 s; a Mac's wake waits its own minutes
+ * (`wokenMachineConnectWaitMs`), so a Mac it woke gets that wait instead.
  */
-const CONNECTING_STATUS_DEADLINE_MS = WOKEN_MACHINE_CONNECT_WAIT_MS + 2 * PAIRED_RUNTIME_HANDSHAKE_TIMEOUT_MS + 45_000;
+const connectingStatusDeadlineMs = (mac: boolean): number => wokenMachineConnectWaitMs(mac) + 2 * PAIRED_RUNTIME_HANDSHAKE_TIMEOUT_MS + 45_000;
 /**
  * How long a person's write to a DAEX Cloud computer in its idle sleep's
  * freeze waits for the freeze to end (`waitOutCloudFreeze`): a Mac's stop
@@ -510,7 +511,7 @@ function isRetriableAfterSleep(
 
 export class RemoteConnectionService {
   private readonly statusById = new Map<string, StatusPatch>();
-  /** The newest connect per machine: only its CONNECTING_STATUS_DEADLINE_MS may end "connecting". */
+  /** The newest connect per machine: only its connecting deadline may end "connecting". */
   private readonly latestConnectAttemptById = new Map<string, object>();
   /** The connect in flight per machine, and the disconnect generation it started in (`connect`). */
   private readonly connectsInFlightById = new Map<
@@ -1393,7 +1394,7 @@ export class RemoteConnectionService {
 
   /**
    * One dial per machine at a time. A connect nobody asked for (the 30 s maintenance, a host-return redial, an
-   * autoconnect) joins the one in flight: past CONNECTING_STATUS_DEADLINE_MS a slow dial reads "error", which the
+   * autoconnect) joins the one in flight: past the connecting deadline a slow dial reads "error", which the
    * maintenance does not skip, and while that dial waits on a wake or between its woken-machine attempts the pool
    * holds no entry to join, so a second connect there would start a second dial and a second hello. A person's
    * Connect still dials as theirs (it may wake the machine and start its brain).
@@ -1463,29 +1464,39 @@ export class RemoteConnectionService {
     this.mergeStatus(target.id, quietRedial || reusesOpenLink
       ? { lastAttemptedAt: Date.now() }
       : { state: "connecting", lastAttemptedAt: Date.now(), lastError: null });
-    // "connecting" ends by CONNECTING_STATUS_DEADLINE_MS whatever the dial is waiting on (a wake, an account
+    // "connecting" ends by the connecting deadline whatever the dial is waiting on (a wake, an account
     // token, a route): the windows read a machine in "connecting" as still coming back and keep its rows, and
     // must not for ever. The dial itself goes on, so the status says so; it is not a failure (no backoff, no
     // redial count). A late success turns it connected, a late failure shows that failure (below).
     const attempt = {};
     this.latestConnectAttemptById.set(target.id, attempt);
-    const connectingDeadline = quietRedial || reusesOpenLink ? null : setTimeout(() => {
-      if (this.latestConnectAttemptById.get(target.id) !== attempt) return;
-      if (this.statusById.get(target.id)?.state !== "connecting") return;
-      if (!this.isDisconnectGenerationCurrent(target.id, disconnectGeneration)) return;
-      // `recovery` stays as it was: a dropped link's redial still reads as redialing (inside its fast window,
-      // `connectionPhase`), and a person's Connect, which has none, reads offline, the bound.
-      this.mergeStatus(target.id, {
-        state: "error",
-        ...errorStatusPatch(new Error(`${target.name} is taking longer than expected to connect. ${BRAND.NAME} is still trying.`)),
-      });
-    }, CONNECTING_STATUS_DEADLINE_MS);
-    connectingDeadline?.unref?.();
+    const connectingSince = Date.now();
+    const armConnectingDeadline = (ms: number) => {
+      const timer = setTimeout(() => {
+        if (this.latestConnectAttemptById.get(target.id) !== attempt) return;
+        if (this.statusById.get(target.id)?.state !== "connecting") return;
+        if (!this.isDisconnectGenerationCurrent(target.id, disconnectGeneration)) return;
+        // `recovery` stays as it was: a dropped link's redial still reads as redialing (inside its fast window,
+        // `connectionPhase`), and a person's Connect, which has none, reads offline, the bound.
+        this.mergeStatus(target.id, {
+          state: "error",
+          ...errorStatusPatch(new Error(`${target.name} is taking longer than expected to connect. ${BRAND.NAME} is still trying.`)),
+        });
+      }, ms);
+      timer.unref?.();
+      return timer;
+    };
+    let connectingDeadline = quietRedial || reusesOpenLink ? null : armConnectingDeadline(connectingStatusDeadlineMs(false));
     try {
       // Asked even with a pool entry: a sleeping box's relay tunnel can look
       // open until a call times out. Only cloud boxes cost a lookup.
       // No await without a wake hook: a pending connect's timing is part of the disconnect race.
       const woke = explicit && !unattended && options.wake !== false && this.options.wakeForUse ? await this.wakeForUse(target, { via: "connect" }) : false;
+      // A Mac it started takes minutes to come up: "connecting" holds for its wait, not a Linux computer's.
+      if (connectingDeadline && woke !== true && woke !== false && woke.mac) {
+        clearTimeout(connectingDeadline);
+        connectingDeadline = armConnectingDeadline(connectingStatusDeadlineMs(true) - (Date.now() - connectingSince));
+      }
       // An explicit connect counts as the person asking for this machine
       // (Connect, Test, Try again, and opening or switching to one of its
       // projects), so it may start the machine's brain. Unattended

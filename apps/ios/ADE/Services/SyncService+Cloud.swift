@@ -1950,7 +1950,8 @@ extension SyncService {
       AccountService.shared.machines.first { $0.machineKey == accountKey }
     }
     let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: cloudWakeWait(fleetKey: fleetKey))
+    let wakeWait = cloudWakeWait(fleetKey: fleetKey)
+    let deadline = clock.now.advanced(by: wakeWait)
     var lastFailure: String?
     var lastAttempt: (at: ContinuousClock.Instant, signal: CloudPairingSignal)?
     while !Task.isCancelled {
@@ -1986,7 +1987,7 @@ extension SyncService {
     // A computer that is still starting is not a network problem on the
     // phone: say it did not answer, never the local-network advice.
     if waking || lastFailure == nil {
-      return .failed("\(name) did not answer within 2 minutes. Try again.")
+      return .failed(Self.cloudWakeTimeoutMessage(name: name, wait: wakeWait))
     }
     return .failed(lastFailure ?? "\(name) did not answer. Try again.")
   }

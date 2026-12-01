@@ -32036,6 +32036,13 @@ extension SyncService {
     cloudComputerIsMac(fleetKey: fleetKey) ? Self.cloudMacWakeConnectTimeout : Self.cloudWakeConnectTimeout
   }
 
+  /// What a wake that waited `wait` and never heard back says: the wait it
+  /// really gave, so a Mac's names its minutes, not a Linux computer's.
+  static func cloudWakeTimeoutMessage(name: String, wait: Duration) -> String {
+    let minutes = max(1, Int((Double(wait.components.seconds) / 60).rounded()))
+    return "\(name) did not answer within \(minutes) minute\(minutes == 1 ? "" : "s"). Try again."
+  }
+
   /// An ADE Cloud computer that is not connected: the phone asks it to wake
   /// before it dials, through a machine it is connected to, and marks it
   /// waking until `endCloudWake`. False for any other machine, or when no
@@ -32151,7 +32158,8 @@ extension SyncService {
     // and the phone never dialing it.
     await dialFocusedLinkForPerson()
     let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: cloudWakeWait(fleetKey: key))
+    let wakeWait = cloudWakeWait(fleetKey: key)
+    let deadline = clock.now.advanced(by: wakeWait)
     var nextAccountRead = clock.now.advanced(by: .seconds(3))
     while clock.now < deadline, !Task.isCancelled {
       guard focusedMachineKey == key, !autoReconnectPausedByUser else { return false }
@@ -32169,7 +32177,7 @@ extension SyncService {
     if focusedMachineKey == key, connectionState == .connected { return true }
     if focusedMachineKey == key, !autoReconnectPausedByUser, !Task.isCancelled {
       let name = cloudMachineName(fleetKey: key) ?? "The cloud computer"
-      recordCloudWakeFailure(fleetKey: key, message: "\(name) did not answer within 2 minutes. Try again.")
+      recordCloudWakeFailure(fleetKey: key, message: Self.cloudWakeTimeoutMessage(name: name, wait: wakeWait))
     }
     return false
   }
