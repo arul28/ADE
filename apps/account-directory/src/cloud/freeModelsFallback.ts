@@ -23,9 +23,10 @@ import { fallbackStream, readRefusal, relayHeaders, relayPlain, tokenCount, type
  * reserves the call's worst case against both and fails when either has no
  * room; when the call ends the reservation is corrected to its real cost.
  * A call the upstream refused, or a stream that broke before its answer
- * began, gives it all back; a plain call whose answer was lost keeps it all
- * (its work may have been done). No room, or the switch off: the call gets
- * the answer it gets without the fallback.
+ * began, gives it all back; a plain call whose answer was lost, or an
+ * answered call that could not be counted, keeps it all (its work may have
+ * been done). No room, or the switch off: the call gets the answer it gets
+ * without the fallback.
  */
 
 /**
@@ -340,7 +341,8 @@ export type FallbackResult =
  * it, only a refusal of the request itself (400, 413, 422) is the person's
  * answer. A call that wasn't answered is never counted. Its reservation
  * goes back when no work was done (a refusal, or a stream that broke before
- * its answer began) and stays spent when a plain call's answer was lost.
+ * its answer began) and stays spent when a plain call's answer was lost, or
+ * when the upstream answered and the call could not be counted.
  */
 export async function callFallback(call: FallbackCall): Promise<FallbackResult> {
   const { env, model, now } = call;
@@ -383,7 +385,7 @@ export async function callFallback(call: FallbackCall): Promise<FallbackResult> 
   try {
     await call.count();
   } catch (error) {
-    await call.keep(giveBackFallback(env, reservation));
+    // The upstream already answered: its work is done or under way, so the reservation stays spent.
     await answer.body?.cancel().catch(() => undefined);
     throw error;
   }

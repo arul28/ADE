@@ -9785,6 +9785,17 @@ describe("ADE Free Models", () => {
       expect(counted()).toEqual({ account: 1, all: 1, chat: 1, meter: 1 });
     });
 
+    it("a call the fallback answered keeps its reservation when its count then fails", async () => {
+      (harness.env as unknown as Row).FREE_MODELS_FALLBACK = "only";
+      setting("free_models_fallback", "only");
+      // The count's own write fails, after the upstream answered.
+      harness.exec("create trigger count_fails before insert on cloud_free_model_chats begin select raise(abort, 'count failed'); end");
+      await chat().then((response) => response.text(), () => undefined);
+      expect(fallback).toHaveLength(1);
+      const worst = Math.ceil(new TextEncoder().encode(JSON.stringify(fallback[0]!.body)).byteLength * 0.15 + 32_000 * 0.6);
+      expect(heldSpend()).toEqual([{ user_id: "*", micros: worst, calls: 1 }, { user_id: OWNER, micros: worst, calls: 1 }]);
+    });
+
     it("two calls at once never both take the last room; a call that ends gives back all but its real cost, and one the fallback refuses gives back all", async () => {
       // Room for exactly one more worst case on the account's day.
       harness.insert("cloud_free_model_spend", { day, user_id: OWNER, micros: 1_000_000 - ROOM, calls: 4 });

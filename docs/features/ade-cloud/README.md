@@ -1193,7 +1193,8 @@ the only caller of `inference.trygravity.ai`.
   refused, or a stream that broke before its answer began, gives it all
   back; a plain call whose answer was lost (the connection broke, or its
   body couldn't be read) keeps it all, since its work may have been done,
-  and a lost body answers `free_models_unavailable`. A stream asks for its
+  and a lost body answers `free_models_unavailable`. An answered call that
+  the server could not count keeps it all too. A stream asks for its
   usage (`stream_options.include_usage`). No
   room, the switch off, or OpenRouter busy or down: the call gets the answer
   it gets without the fallback (Gravity's 429 `provider_rate_limited`, or,
