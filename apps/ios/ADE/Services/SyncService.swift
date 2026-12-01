@@ -4972,6 +4972,11 @@ final class SyncService: ObservableObject {
   /// own `runtimeState` (which the database does keep) still decides which
   /// marks are live, so a turn that ends darkens its marks with no new list.
   private(set) var sessionToolUseOverlay: [String: SessionToolUseOverlay] = [:]
+  /// Counts roster updates that changed `sessionToolUseOverlay`, and the count
+  /// at each chat's latest one. A Work list asked for before a chat's roster
+  /// update is older than it, so it never writes over that chat's marks.
+  private var sessionToolUseRosterGeneration = 0
+  private var sessionToolUseRosterWrites: [String: Int] = [:]
   private struct ChatModelsCacheEntry {
     var models: [AgentChatModelInfo]
     var fetchedAt: Date
@@ -12387,6 +12392,8 @@ final class SyncService: ObservableObject {
     let scope = try captureHydrationProjectScope()
     try requireCurrentHydrationProjectScope(scope)
     let statusAttempt = beginDomainHydrationAttempt([.work])
+    // Roster updates from here on are newer than the list this asks for.
+    let toolUseGenerationAtRequest = sessionToolUseRosterGeneration
     do {
       // Conditional list: a host that still has the same 200 rows answers
       // with a signature only, and the saved copy of that exact list is
@@ -12502,15 +12509,16 @@ final class SyncService: ObservableObject {
                 sessionParentIdentityKeys[session.id] != key else { continue }
           sessionParentIdentityKeys[session.id] = key
         }
-        // A head row speaks for itself: its marks replace the remembered ones.
-        for session in sessions {
+        // A head row speaks for itself: its marks replace the remembered ones,
+        // unless a roster update since the request said newer ones.
+        for session in sessions where (sessionToolUseRosterWrites[session.id] ?? 0) <= toolUseGenerationAtRequest {
           let overlay = SessionToolUseOverlay(session)
           guard sessionToolUseOverlay[session.id] != overlay else { continue }
           sessionToolUseOverlay[session.id] = overlay
         }
       } else {
         ingestSessionParentIdentityKeys(from: sessions)
-        ingestSessionToolUse(from: sessions)
+        ingestSessionToolUse(from: sessions, rosterNewerThan: toolUseGenerationAtRequest)
       }
       let knownLaneIds = Set(database.fetchLanes(includeArchived: true).map(\.id))
       if !syncMissingWorkSessionLaneIds(sessions: sessions, knownLaneIds: knownLaneIds).isEmpty {
@@ -13784,14 +13792,23 @@ final class SyncService: ObservableObject {
     sessionParentIdentityKeys = next
   }
 
-  /// Replace the remembered tool use with what a full `work.listSessions` says.
-  func ingestSessionToolUse(from sessions: [TerminalSessionSummary]) {
+  /// Replace the remembered tool use with what a full `work.listSessions` says,
+  /// except a chat's marks a roster update wrote after the list was asked for
+  /// (`rosterNewerThan`: the roster count at the request), which are newer.
+  func ingestSessionToolUse(from sessions: [TerminalSessionSummary], rosterNewerThan generation: Int? = nil) {
     var next: [String: SessionToolUseOverlay] = [:]
     next.reserveCapacity(sessions.count)
     for session in sessions {
       let overlay = SessionToolUseOverlay(session)
       guard overlay.toolUse != nil || overlay.currentTurnStartedAt != nil else { continue }
       next[session.id] = overlay
+    }
+    if let generation {
+      for (chatId, written) in sessionToolUseRosterWrites where written > generation {
+        next[chatId] = sessionToolUseOverlay[chatId]
+      }
+      // Older roster writes are covered by this list from now on.
+      sessionToolUseRosterWrites = sessionToolUseRosterWrites.filter { $0.value > generation }
     }
     guard next != sessionToolUseOverlay else { return }
     sessionToolUseOverlay = next
@@ -27517,6 +27534,7 @@ final class SyncService: ObservableObject {
       // from another project must never lend its lineage to a row here.
       sessionParentIdentityKeys.removeAll()
       sessionToolUseOverlay.removeAll()
+      sessionToolUseRosterWrites.removeAll()
     }
     localStateRevision += 1
   }
@@ -29725,20 +29743,30 @@ extension SyncService {
   private func applyRosterToolUse(_ projects: [RemoteRosterProject]) {
     guard let active = activeProject else { return }
     let activeRoot = normalizedProjectRoot(active.rootPath)
-    var changed = false
+    var changedChats: [String] = []
     for project in projects {
       guard project.projectId == active.id
         || (activeRoot != nil && normalizedProjectRoot(project.rootPath) == activeRoot)
       else { continue }
       for chat in project.chats {
-        guard let listed = chat.toolUse, let uses = listed.uses else { continue }
+        // No list: an older host, or an unbooted project; the remembered marks stand.
+        guard let listed = chat.toolUse else { continue }
+        // A list this build cannot read: no marks rather than old ones. The row stays.
+        guard let uses = listed.uses else {
+          if sessionToolUseOverlay.removeValue(forKey: chat.id) != nil { changedChats.append(chat.id) }
+          continue
+        }
         let overlay = SessionToolUseOverlay(toolUse: uses, currentTurnStartedAt: chat.currentTurnStartedAt)
         guard sessionToolUseOverlay[chat.id] != overlay else { continue }
         sessionToolUseOverlay[chat.id] = overlay
-        changed = true
+        changedChats.append(chat.id)
       }
     }
-    if changed { localStateRevision += 1 }
+    guard !changedChats.isEmpty else { return }
+    sessionToolUseRosterGeneration += 1
+    for chatId in changedChats { sessionToolUseRosterWrites[chatId] = sessionToolUseRosterGeneration }
+    // The Work list reloads on its projection revision, not on a database write.
+    workProjectionRevision += 1
   }
 
   private func rosterDeltaChangesContent(

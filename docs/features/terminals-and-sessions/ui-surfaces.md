@@ -227,7 +227,10 @@ session's summary.
   and `LinuxLogo` assets. The marks and turn start
   have no database column, so `SyncService.sessionToolUseOverlay` keeps them
   from the last Work list, as it keeps `parentIdentityKey`, and each roster
-  delta updates its chats' entries (`applyRosterToolUse`). The phone's price sheet
+  delta updates its chats' entries and reloads the Work list
+  (`applyRosterToolUse`, `workProjectionRevision`). A list the phone cannot
+  read clears that chat's marks, and a Work list asked for before a chat's
+  roster update never writes over it. The phone's price sheet
   uses the same "no message or reply in its chat" reason as desktop.
 
 ## Work view: `WorkViewArea.tsx`

@@ -346,6 +346,19 @@ struct CloudIphoneSheet: View {
   // MARK: - Shared pieces
 
   private func header(_ status: CloudIphoneStatus) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      headerRow(status)
+      // Why the live phone has the full price, as desktop's sheet says it.
+      if status.phone != nil, let reason = phonePriceNow?.reason {
+        Text(reason)
+          .font(.system(size: 12))
+          .foregroundStyle(ADEColor.textMuted)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+
+  private func headerRow(_ status: CloudIphoneStatus) -> some View {
     HStack(spacing: 8) {
       ADEKitDot(tone: status.isReady ? .ok : (status.isStarting ? .warn : .neutral), size: 7)
       Text(cloudIphoneDeviceName(status.phone?.device))
@@ -358,7 +371,6 @@ struct CloudIphoneSheet: View {
           .foregroundStyle(ADEColor.textSecondary)
           .lineLimit(1)
           .fixedSize()
-          .accessibilityLabel(price.reason.map { "\(price.short). \($0)" } ?? price.short)
       }
       Spacer(minLength: 8)
       if let minutes = status.minutes {
