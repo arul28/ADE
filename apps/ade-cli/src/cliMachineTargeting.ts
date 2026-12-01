@@ -644,20 +644,29 @@ type MachineCallRules = Pick<typeof import("./services/account/agentMachineBridg
  * Whether a command does work on the machine it targets: any of its steps
  * would start a sleeping cloud computer (`machineCallStartsComputer`). Then
  * every call of it may start one, its lookups too (the lane a chat create
- * starts in, the defaults a lane create reads first), so a lookup never
- * fails a command that was allowed to start the computer. A step whose
- * params need earlier answers is judged by what it names without them.
+ * starts in, the draft an update reads first), so a lookup never fails a
+ * command that was allowed to start the computer. A step whose params are
+ * built from earlier answers is judged by the call it names (`calls`), never
+ * by its arguments; one that names none and can't be built without them
+ * counts as work: a step that can't be read never makes a command a read.
  */
-export async function commandStartsComputer(steps: ReadonlyArray<{ method: string; params?: JsonObject | ((values: JsonObject) => JsonObject | undefined) }>): Promise<boolean> {
+export async function commandStartsComputer(steps: ReadonlyArray<{
+  method: string;
+  params?: JsonObject | ((values: JsonObject) => JsonObject | undefined);
+  calls?: { name: string; domain?: string; action?: string };
+}>): Promise<boolean> {
   const { machineCallStartsComputer } = await import("./services/account/agentMachineBridge");
   return steps.some((step) => {
-    let params: JsonObject | undefined;
-    try {
-      params = typeof step.params === "function" ? step.params({}) : step.params;
-    } catch {
-      return false;
+    if (typeof step.params !== "function") return machineCallStartsComputer(step.method, step.params);
+    if (step.calls) {
+      const { name, domain, action } = step.calls;
+      return machineCallStartsComputer(step.method, { name, arguments: domain || action ? { domain, action, args: {} } : {} });
     }
-    return machineCallStartsComputer(step.method, params);
+    try {
+      return machineCallStartsComputer(step.method, step.params({}));
+    } catch {
+      return true;
+    }
   });
 }
 

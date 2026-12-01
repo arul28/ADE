@@ -117,6 +117,10 @@ describe("a --machine command's calls to a sleeping cloud computer", () => {
   it.each<[string, string[], boolean]>([
     ["daex chat create does work there", ["chat", "create", "--provider", "codex", "--model", "gpt-5"], true],
     ["daex lanes create --from reads the defaults first, for work", ["lanes", "create", "feature", "--from", "lane-1"], true],
+    // The write is built from the read before it: judged by the call it names, never by a build that has no answer yet.
+    ["daex drafts update --in reads the draft first, for work", ["drafts", "update", "draft-1", "--in", "30m"], true],
+    ["daex github issue comment reads the repository first, for work", ["github", "issue", "comment", "12", "--body", "done"], true],
+    ["daex github issue view only reads, its call built the same way", ["github", "issue", "view", "12"], false],
     ["daex chat list only reads", ["chat", "list"], false],
     ["daex lanes list only reads", ["lanes", "list"], false],
   ])("%s", async (_label, argv, starts) => {

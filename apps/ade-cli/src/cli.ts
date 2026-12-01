@@ -1020,7 +1020,16 @@ export type InvocationStep = {
   /** Not run when this says so, given the earlier steps' values (a fallback for an older host). */
   skipWhen?: (values: JsonObject) => boolean;
   injectProjectRootIntoArgs?: boolean;
+  /**
+   * What a step whose `params` are built from earlier answers calls, known
+   * before they are built: a `--machine` command tells work from a read by it
+   * (`commandStartsComputer`) with no answer in hand.
+   */
+  calls?: InvocationStepCall;
 };
+
+/** A step's call without its arguments: a tool by name, or `run_ade_action`'s domain and action. */
+export type InvocationStepCall = { name: string; domain?: string; action?: string };
 
 export type FormatterId =
   | "settings-find"
@@ -15074,6 +15083,7 @@ function buildDraftsUpdatePlan(args: string[]): CliPlan {
       {
         key: "result",
         method: "ade/actions/call",
+        calls: { name: "run_ade_action", domain: "chat", action: "updateDraft" },
         params: (values) => {
           const existing = findDraftById(draftEntriesFromResult(values.existing), id);
           if (!existing) {
@@ -24106,6 +24116,7 @@ export function derivedActionStep(
     key,
     method: "ade/actions/call",
     unwrapToolResult: true,
+    calls: { name: "run_ade_action", domain, action },
     params: (values) => asUsage(() => ({
       name: "run_ade_action",
       arguments: { domain, action, ...build(values) },
