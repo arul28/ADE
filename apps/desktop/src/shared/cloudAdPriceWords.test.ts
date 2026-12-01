@@ -44,6 +44,10 @@ describe("the computer menu's reason for its price", () => {
     ["ad price, no end sent: no time", { ...AD, adUntil: null }, view({ on: true }), "reason"],
     ["full price, ads off: a reason", { ...ADS_OFF, adUntil: null }, view({ on: false }), "reason"],
     ["full price, not in use: a reason", full("not_in_use"), view({ on: true }), "reason"],
+    ["full price, a CLI session: a reason", full("cli_session"), view({ on: true }), "reason"],
+    ["full price, an automation: a reason", full("automation"), view({ on: true }), "reason"],
+    ["full price, an outside agent: a reason", full("outside_agent"), view({ on: true }), "reason"],
+    ["full price, not checked yet: a reason", full("unverified"), view({ on: true }), "reason"],
     ["full price, a reason this app doesn't know", full(null), view({ on: true }), "reason"],
     ["no ads in this country: nothing", ad, view({ available: false, on: false }), null],
     ["full price, no ads here: nothing", full("no_ads_here"), view({ on: true }), null],
@@ -56,7 +60,8 @@ describe("the computer menu's reason for its price", () => {
   });
 
   it("tells the full-price reasons apart", () => {
-    const lines = ["ads_off", "not_in_use", "cli_session", null].map((reason) => cloudPriceWhyLine(full(reason), view({ on: true }), at));
-    expect(new Set(lines).size).toBe(4);
+    const reasons = ["ads_off", "not_in_use", "cli_session", "automation", "outside_agent", "unverified", null];
+    const lines = reasons.map((reason) => cloudPriceWhyLine(full(reason), view({ on: true }), at));
+    expect(new Set(lines).size).toBe(reasons.length);
   });
 });
