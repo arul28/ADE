@@ -645,19 +645,40 @@ func cloudHeldPhoneId(sessionId: String, named: String?, phoneOn: Bool, status: 
 /// a lost proof only means full price until the first message.
 @MainActor func cloudNotePersonStart(instanceId: String?) async {
   guard let instanceId, !instanceId.isEmpty, let pricing = cloudPricing(), pricing.ads.available else { return }
-  let send = Task { @MainActor in
-    guard let client = await SyncMenuSafePublisher.shared.service.cloudServerClient() else { return }
-    do {
-      try await client.sponsoredStarted(instanceId: instanceId, startId: UUID().uuidString.lowercased())
-    } catch {
-      cloudSponsoredLog.notice("ad proof (started) failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
+  // The first of the answer and the cap resumes the start; the request is
+  // never cancelled and finishes on its own after the cap.
+  await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+    let once = CloudPersonStartWait(resume)
+    Task { @MainActor in
+      if let client = await SyncMenuSafePublisher.shared.service.cloudServerClient() {
+        do {
+          try await client.sponsoredStarted(instanceId: instanceId, startId: UUID().uuidString.lowercased())
+        } catch {
+          cloudSponsoredLog.notice("ad proof (started) failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
+        }
+      }
+      once.finish()
+    }
+    Task {
+      try? await Task.sleep(nanoseconds: 1_500_000_000)
+      once.finish()
     }
   }
-  await withTaskGroup(of: Void.self) { group in
-    group.addTask { await send.value }
-    group.addTask { try? await Task.sleep(nanoseconds: 1_500_000_000) }
-    await group.next()
-    group.cancelAll()
+}
+
+/// `cloudNotePersonStart`'s wait: resumed once, by the answer or the cap, whichever comes first.
+private final class CloudPersonStartWait: @unchecked Sendable {
+  private let lock = NSLock()
+  private var resume: CheckedContinuation<Void, Never>?
+
+  init(_ resume: CheckedContinuation<Void, Never>) { self.resume = resume }
+
+  func finish() {
+    lock.lock()
+    let pending = resume
+    resume = nil
+    lock.unlock()
+    pending?.resume()
   }
 }
 

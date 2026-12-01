@@ -948,7 +948,11 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   its composer shows the desktop's sentence. Its Wake button carries a
   person's start (`/started`), so at 0 credits it wakes a paid plan's Small
   and, on Free with ads on, a Small at the price with ads; the server
-  refuses with its own sentence when the press doesn't count.
+  refuses with its own sentence when the press doesn't count. On desktop and
+  web the Wake and Start buttons have no credit check of their own (the
+  server answers), and a tool pane's gate offers its Wake at 0 credits for a
+  size free with ads (`freeWithAdsNow`), while its wake on opening the tool
+  stays blocked.
   An automation's or agent's launch has no such proof. Known
   limit: a new lane in a DAEX Free Models chat with ads off gets none (its
   proof is the first reply's ad request), so at 0 credits such a new lane is

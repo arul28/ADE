@@ -5,7 +5,7 @@ import { cloudTierOfMachine, cloudTiers, cloudTierUsesHours } from "../../../sha
 import type { OpenProjectBinding } from "../../../shared/types";
 import { openCloudPlanSettings } from "../remoteTargets/openCloudPlanSettings";
 import { CloudLaneSavedWork } from "../cloudLane/CloudLaneSavedWork";
-import type { CloudLaneMachine } from "../../../shared/cloudLaneLaunch";
+import { freeWithAdsNow, type CloudLaneMachine } from "../../../shared/cloudLaneLaunch";
 import { computerIsDown, useCloudComputer } from "../remoteTargets/useCloudComputer";
 import { Banner, type BannerModel } from "../ui/notice";
 import { useNativeToolFeeds } from "./NativeToolFeedsContext";
@@ -134,6 +134,10 @@ export function CloudToolGate({
   // A free plan the GitHub rule holds has no hours for any size, Small too: the hold says why, not "out of credits".
   const hold = account && cloudOutOfHours(account) && !account.extraHours?.enabled ? freePlanGithubHold(account) : null;
   const outOfHours = hold != null || (cloudOutOfHours(account) && !(tier && !cloudTierUsesHours(tier)));
+  // At 0 credits a person's own Wake of a size free with ads (Free's Small, ads
+  // on) is its own proof of use, so the gate offers it; the server decides.
+  // A wake on opening the tool stays blocked (`outOfHours`): it is no press.
+  const pressWakes = outOfHours && hold == null && box?.os !== "mac" && account != null && tier != null && freeWithAdsNow(account, tier);
   const { busy: cardBusy, addCard } = useCloudFreeUnlock({ purpose: "credits", onUnlocked: refresh });
   const instanceId = box?.instanceId ?? null;
   // A computer the server can't wake now, or a Mac whose drive is lost: no wake to offer, its sentence instead.
@@ -220,7 +224,7 @@ export function CloudToolGate({
       </div>
     );
   }
-  if (outOfHours && down) {
+  if (outOfHours && down && !pressWakes) {
     return restingGate({
       id: "cloud-tool-out-of-hours",
       title: "Out of credits",
@@ -243,6 +247,8 @@ export function CloudToolGate({
           title: box.os === "mac"
             ? comingUp ? "Starting this lane's Mac…" : "This lane's Mac is stopped"
             : comingUp ? "Waking this lane's computer…" : "This lane's computer is asleep",
+          // Out of credits, but a Small with ads on still wakes from this button.
+          detail: pressWakes && !comingUp ? "You're out of credits. With ads on, a Small computer still wakes when you wake it." : undefined,
           actions: comingUp ? undefined : [{ label: box.os === "mac" ? "Start" : "Wake", variant: "solid", onClick: () => wake(true) }],
         }}
       />
