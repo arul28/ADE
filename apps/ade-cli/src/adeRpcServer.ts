@@ -7916,6 +7916,44 @@ async function runTool(args: {
       const { connectionSignal: _callerSupplied, ...leaseArgs } = scopedObjectArgs;
       scopedObjectArgs = session.connectionSignal ? { ...leaseArgs, connectionSignal: session.connectionSignal } : leaseArgs;
     }
+    const drivenDevice = isUserClient
+      ? null
+      : domain === "ios_simulator" && APPLE_AGENT_DRIVING_ACTIONS.has(action)
+        ? "apple"
+        : domain === "mac_desktop" && MAC_DESKTOP_AGENT_DRIVING_ACTIONS.has(action)
+          ? "mac-desktop"
+          : domain === "app_control" && APP_CONTROL_AGENT_DRIVING_ACTIONS.has(action)
+            ? "app-control"
+            : domain === "android_emulator" && ANDROID_AGENT_DRIVING_ACTIONS.has(action)
+              ? "android"
+              : null;
+    // The session's "tool in use" mark (`sessionToolUseRecord.ts`). A chat or
+    // a tracked CLI session alike: both reach here with their own id.
+    const toolUseSessionId = isUserClient ? null : asOptionalTrimmedString(session.identity.chatSessionId);
+    const usedTool: SessionToolUseTool | null = !toolUseSessionId
+      ? null
+      : drivenDevice === "apple"
+        ? "ios-simulator"
+        : drivenDevice === "android"
+          ? "android-emulator"
+          : drivenDevice === "mac-desktop"
+            ? "desktop"
+            : drivenDevice === "app-control"
+              ? "app-control"
+              : domain === "built_in_browser" && noteBrowserActivityOnSuccess
+                ? "browser"
+                : domain === "cloud_phone" && CLOUD_PHONE_SPEND_ACTIONS.has(action)
+                  ? "cloud-iphone"
+                  : null;
+    // Noted as the call starts, so a slow first call (a navigation, a wait)
+    // shows its mark while it runs; a call that fails takes it back.
+    const undoToolUse = toolUseSessionId && usedTool
+      ? runtime.sessionToolUse?.noteUse({
+        sessionId: toolUseSessionId,
+        tool: usedTool,
+        ...(usedTool === "desktop" ? { desktopKind: hostDesktopKind() } : {}),
+      })
+      : undefined;
     if (prepareBeforeCall) await prepareBeforeCall();
     try {
       if (!scopedResultHandled) {
@@ -7933,6 +7971,7 @@ async function runTool(args: {
       }
     } catch (error) {
       undoBrowserActivityOnFailure?.();
+      undoToolUse?.();
       // A stop that failed still ended the recording in the desktop app.
       if (domain === "built_in_browser" && action === "stopRecording") noteBrowserRecording(session, false);
       throw error;
@@ -7971,17 +8010,6 @@ async function runTool(args: {
         }
       }
     }
-    const drivenDevice = isUserClient
-      ? null
-      : domain === "ios_simulator" && APPLE_AGENT_DRIVING_ACTIONS.has(action)
-        ? "apple"
-        : domain === "mac_desktop" && MAC_DESKTOP_AGENT_DRIVING_ACTIONS.has(action)
-          ? "mac-desktop"
-          : domain === "app_control" && APP_CONTROL_AGENT_DRIVING_ACTIONS.has(action)
-            ? "app-control"
-            : domain === "android_emulator" && ANDROID_AGENT_DRIVING_ACTIONS.has(action)
-              ? "android"
-              : null;
     if (domain === "app_control") {
       // Coarse usage facts only: the outcome, never the lane, chat or app. A
       // recording counts once it was filed as proof.
@@ -7990,31 +8018,6 @@ async function runTool(args: {
       } else if (action === "stopRecording" && isRecord(result) && typeof result.proofArtifactId === "string") {
         captureAppControlAnalytics({ analytics: runtime.productAnalyticsService, outcome: "recorded" });
       }
-    }
-    // The session's "tool in use" mark (`sessionToolUseRecord.ts`). A chat or
-    // a tracked CLI session alike: both reach here with their own id.
-    const toolUseSessionId = isUserClient ? null : asOptionalTrimmedString(session.identity.chatSessionId);
-    const usedTool: SessionToolUseTool | null = !toolUseSessionId
-      ? null
-      : drivenDevice === "apple"
-        ? "ios-simulator"
-        : drivenDevice === "android"
-          ? "android-emulator"
-          : drivenDevice === "mac-desktop"
-            ? "desktop"
-            : drivenDevice === "app-control"
-              ? "app-control"
-              : domain === "built_in_browser" && noteBrowserActivityOnSuccess
-                ? "browser"
-                : domain === "cloud_phone" && CLOUD_PHONE_SPEND_ACTIONS.has(action)
-                  ? "cloud-iphone"
-                  : null;
-    if (toolUseSessionId && usedTool) {
-      runtime.sessionToolUse?.noteUse({
-        sessionId: toolUseSessionId,
-        tool: usedTool,
-        ...(usedTool === "desktop" ? { desktopKind: hostDesktopKind() } : {}),
-      });
     }
     if (drivenDevice) {
       // An agent just drove its chat's device or lane display. The desktop

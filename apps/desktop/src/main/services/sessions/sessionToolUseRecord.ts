@@ -62,6 +62,8 @@ export type SessionToolUseRecord = ReturnType<typeof createSessionToolUseRecord>
 /** Sessions kept at most; the oldest-noted ones go first. Bounds the memory of a long-lived brain. */
 export const SESSION_TOOL_USE_MAX_SESSIONS = 500;
 
+const noUndo = (): void => {};
+
 export function createSessionToolUseRecord(args: {
   now?: () => number;
   /** The live marks of these sessions may have changed: push their rows and headers. */
@@ -143,12 +145,16 @@ export function createSessionToolUseRecord(args: {
   };
 
   return {
-    /** An agent of this session just used a tool. Pushes the session's row when the use adds a mark. */
-    noteUse(note: SessionToolUseNote): void {
+    /**
+     * An agent of this session is using a tool. Pushes the session's row when
+     * the use adds a mark. Answers an undo for a call that then failed: it
+     * takes this use back unless another use of the tool came since.
+     */
+    noteUse(note: SessionToolUseNote): () => void {
       const sessionId = note.sessionId?.trim();
-      if (!sessionId) return;
+      if (!sessionId) return noUndo;
       const machineKey = note.machine?.key?.trim() || null;
-      if (note.tool === "machine" && !machineKey) return;
+      if (note.tool === "machine" && !machineKey) return noUndo;
       const at = new Date(now()).toISOString();
       let sessionUses = uses.get(sessionId);
       if (!sessionUses) {
@@ -162,20 +168,33 @@ export function createSessionToolUseRecord(args: {
       }
       const key = sessionToolUseKey({ tool: note.tool, machineKey });
       const existing = sessionUses.get(key);
-      sessionUses.set(key, {
+      const written: SessionToolUse = {
         tool: note.tool,
         ...(machineKey ? { machineKey, machineName: note.machine?.name ?? null, machinePlatform: note.machine?.platform ?? null } : {}),
         ...(note.desktopKind ?? existing?.desktopKind ? { desktopKind: note.desktopKind ?? existing?.desktopKind ?? null } : {}),
         since: existing?.since ?? at,
         lastUsedAt: at,
         held: false,
-      });
+      };
+      sessionUses.set(key, written);
       const shown = shownKeys.get(sessionId) ?? "";
-      if (!shown.split("|").includes(key)) {
+      const addedMark = !shown.split("|").includes(key);
+      if (addedMark) {
         // Shown from now on; a second use in the same turn pushes nothing.
         shownKeys.set(sessionId, shown ? `${shown}|${key}` : key);
         notify([sessionId]);
       }
+      return () => {
+        const current = uses.get(sessionId);
+        // Another use since (a concurrent call) replaced this one: it stands.
+        if (current?.get(key) !== written) return;
+        if (existing) current.set(key, existing);
+        else current.delete(key);
+        if (!addedMark) return;
+        // The next read decides the mark again; push so the row drops it now.
+        shownKeys.set(sessionId, (shownKeys.get(sessionId) ?? "").split("|").filter((entry) => entry && entry !== key).join("|"));
+        notify([sessionId]);
+      };
     },
 
     /** A service that holds tools for sessions. `null` removes it. */

@@ -110,6 +110,23 @@ describe("sessionToolUseRecord: pushes", () => {
     expect(h.changed.mock.calls).toEqual([[["s1"]]]);
   });
 
+  it("takes back a failed call's use, but not when another call used the tool since", () => {
+    const h = harness();
+    const shown = () => (h.record.forSession({ id: "s1", ...running }) ?? []).map((use) => use.tool);
+    // The first browser call of the turn shows its mark while it runs, then fails.
+    const undoFailed = h.record.noteUse({ sessionId: "s1", tool: "browser" });
+    expect(shown()).toEqual(["browser"]);
+    undoFailed();
+    expect(shown()).toEqual([]);
+    expect(h.changed.mock.calls).toEqual([[["s1"]], [["s1"]]]);
+    // Two calls at once: the slow one fails after the fast one used the browser.
+    const undoSlow = h.record.noteUse({ sessionId: "s1", tool: "browser" });
+    h.at(IN_TURN + 1_000);
+    h.record.noteUse({ sessionId: "s1", tool: "browser" });
+    undoSlow();
+    expect(shown()).toEqual(["browser"]);
+  });
+
   it("keeps reading the other holds when one source throws", () => {
     const h = harness();
     h.record.setHoldSource("broken", () => { throw new Error("gone"); });
