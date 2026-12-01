@@ -110,11 +110,6 @@ export type AdeCliAutoInstall = {
   /** `installed` = ADE placed it; `already-available` = another install owns it. */
   outcome: "installed" | "already-available";
   command: string;
-  /**
-   * Not read by any code. Kept so saved state that carries it, and two tests
-   * that still set it, type-check; the test step removes it.
-   */
-  daexAliasCheckedAt?: string;
   /** When the `daex` check, made from the install folder's files, found `daex` there or nothing of ours to add it beside. */
   daexAliasCheckedV2At?: string;
   /**

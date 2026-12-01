@@ -7,6 +7,8 @@ import {
   judgeCtoChildStall,
   type CtoChildFacts,
 } from "./ctoStallJudge";
+import { ctoChildReportDelivered } from "./ctoChildReports";
+import type { AgentChatEventEnvelope, AgentChatSpawnCompletion } from "../../../shared/types/chat";
 
 const T0 = Date.parse("2026-11-25T10:00:00.000Z");
 const MIN = 60_000;
@@ -163,6 +165,68 @@ describe("createCtoStallJudge", () => {
     expect(h.wakes[0].text).toContain("Last message: \"Ready to migrate.\"");
     await pass(h, T0 + 30 * MIN);
     expect(h.wakes).toHaveLength(1);
+  });
+
+  describe("an idle child whose last turn the CTO may already have as a report", () => {
+    const notice = (overrides: Partial<AgentChatSpawnCompletion> = {}, atMs = 2 * MIN): AgentChatEventEnvelope => ({
+      sessionId: "cto",
+      timestamp: at(atMs),
+      event: {
+        type: "system_notice",
+        noticeKind: "info",
+        status: "spawn_completed",
+        message: "Chat \"Fix login\" finished its turn",
+        detail: {
+          spawnCompletion: {
+            childSessionId: "child-1",
+            childTitle: "Fix login",
+            spawnKind: "subagent",
+            childTurnId: "turn-9",
+            status: "completed",
+            ...overrides,
+          },
+        },
+      },
+    });
+    const wake = (childTurnId = "turn-9"): AgentChatEventEnvelope => ({
+      sessionId: "cto",
+      timestamp: at(2 * MIN),
+      event: {
+        type: "user_message",
+        text: "A chat you started finished its turn.",
+        metadata: { hostContinuation: { reason: "cto_child_report", childSessionId: "child-1", childTurnId } },
+      },
+    });
+
+    it.each<[string, AgentChatEventEnvelope[], number]>([
+      ["its report and the wake that carried it", [notice(), wake()], 0],
+      ["a notice that came with no wake", [notice()], 1],
+      ["a peer chat's notice", [notice({ spawnKind: "peer" }), wake()], 1],
+      ["a report for an earlier turn", [notice({ childTurnId: "turn-8" }), wake("turn-8")], 1],
+      ["a turn that failed", [notice({ status: "failed" }), wake()], 1],
+      ["a report from before the child last moved", [notice({}, -MIN), wake()], 1],
+      ["no events kept for the CTO", [], 1],
+    ])("%s", async (_name, ring, nudges) => {
+      const h = harness();
+      const facts = child();
+      h.put({
+        ...facts,
+        lastTurnReported: ctoChildReportDelivered({
+          ring,
+          childSessionId: facts.sessionId,
+          childTurnId: "turn-9",
+          movedAt: ctoChildMovedAt(facts),
+        }),
+      });
+      await pass(h, T0 + 4 * MIN);
+      expect(h.wakes).toHaveLength(nudges);
+      if (nudges) expect(h.wakes[0].text).toContain("child-1");
+
+      // Later the report can no longer be read (the CTO's events released, a restart): still no late nudge.
+      h.put({ ...facts, lastTurnReported: false });
+      await pass(h, T0 + 40 * MIN);
+      expect(h.wakes).toHaveLength(nudges);
+    });
   });
 
   it("does not tell the same stall again after a restart", async () => {
