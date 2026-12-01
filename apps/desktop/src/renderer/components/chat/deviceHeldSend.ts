@@ -3,7 +3,9 @@ import { stripElectronErrorWrapper } from "../../../shared/codedError";
 import { chatSendReach, isCloudPin, SAVED_CHAT_COMPUTER_GONE_MESSAGE } from "../../state/cloudSavedChats";
 import type { AgentChatApi } from "./agentChatApi";
 import { withChatPin } from "./chatMachinePin";
-import { hasHeldAttachments, stageHeldAttachments } from "./heldChatAttachments";
+import { attachmentMachine } from "./draftAttachmentSources";
+import { copyDraftAttachmentsToMachine } from "./draftAttachmentTransfer";
+import { hasHeldAttachments, isHeldAttachmentPath, stageHeldAttachments } from "./heldChatAttachments";
 import { threadCommentsHeldOnDevice } from "./threadCommentsHeldOnDevice";
 import { handOverHeldThreadComments } from "./threadCommentsStore";
 import { BRAND } from "../../../shared/brand";
@@ -17,7 +19,7 @@ import { BRAND } from "../../../shared/brand";
  */
 function notReached(what: "files" | "comments", machineName: string | null | undefined, error: unknown): Error {
   const reason = stripElectronErrorWrapper(error instanceof Error ? error.message : String(error));
-  console.warn(`[chat] held ${what} did not reach the chat's machine`, reason);
+  console.warn(`[chat] ${what} for a send did not reach the chat's machine`, reason);
   if (reason.includes(SAVED_CHAT_COMPUTER_GONE_MESSAGE)) return new Error(`Not sent. ${SAVED_CHAT_COMPUTER_GONE_MESSAGE}`);
   const machine = machineName?.trim() || "the chat's computer";
   return new Error(what === "files"
@@ -76,6 +78,36 @@ export async function prepareDeviceHeldForSend(args: {
 
   let attachments = args.attachments;
   let stagedHeldPaths: string[] = [];
+  // Files the composer saved on another machine (the chat's machine was not
+  // known yet, as while a new ADE Cloud lane is set up) are copied to the
+  // chat's machine, because a path on one machine names nothing on another.
+  // Only for a chat: a draft's files follow its machine as it changes
+  // (`useDraftAttachmentTransfer`).
+  if (sessionId && pin) {
+    const savedElsewhere = (attachment: AgentChatFileRef): OpenProjectBinding | null => {
+      if (attachment.type === "image-url" || isHeldAttachmentPath(attachment.path)) return null;
+      const machine = attachmentMachine(attachment.path);
+      return machine && machine.key !== pin.key ? machine : null;
+    };
+    if (attachments.some(savedElsewhere)) {
+      try {
+        attachments = await Promise.all(attachments.map(async (attachment) => {
+          const from = savedElsewhere(attachment);
+          if (!from || attachment.type === "image-url") return attachment;
+          const [copy] = await copyDraftAttachmentsToMachine({
+            attachments: [attachment],
+            sourceBinding: from,
+            targetBinding: pin,
+            api,
+            onTarget: onSendMachine,
+          });
+          return copy!;
+        }));
+      } catch (error) {
+        throw notReached("files", args.machineName, error);
+      }
+    }
+  }
   if (hasHeldAttachments(attachments)) {
     try {
       ({ attachments, stagedHeldPaths } = await stageHeldAttachments(attachments, {

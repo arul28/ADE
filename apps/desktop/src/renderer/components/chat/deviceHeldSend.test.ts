@@ -1,7 +1,10 @@
+/* @vitest-environment jsdom */
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenProjectBinding } from "../../../shared/types";
 import type { AgentChatApi } from "./agentChatApi";
 import { prepareDeviceHeldForSend } from "./deviceHeldSend";
+import { rememberAttachmentMachine } from "./draftAttachmentSources";
 import { holdAttachmentBytes, releaseHeldAttachments } from "./heldChatAttachments";
 
 const PIN: OpenProjectBinding = { kind: "local", key: "machine-a", rootPath: "/work/widgets", displayName: "Studio" };
@@ -57,5 +60,64 @@ describe("prepareDeviceHeldForSend", () => {
       [{ data: "c2Vjb25k", filename: "log.txt" }, PIN],
       [{ data: "c2Vjb25k", filename: "log.txt" }, PIN],
     ]);
+  });
+
+  it("a chat's image saved on the tab's machine goes to the chat's machine before the send; a copy that fails sends nothing", async () => {
+    // The chat runs on another computer. The composer saved the paste on the
+    // tab's machine while the chat's machine was not known yet (a new ADE
+    // Cloud lane still being set up).
+    const TAB: OpenProjectBinding = { kind: "local", key: "local:/work/widgets", rootPath: "/work/widgets", displayName: "This Mac" };
+    const CHAT: OpenProjectBinding = {
+      kind: "remote",
+      key: "remote:target-studio:project-a",
+      targetId: "target-studio",
+      runtimeName: "Studio",
+      projectId: "project-a",
+      rootPath: "/home/node/widgets",
+      displayName: "widgets",
+    };
+    const pasted = "/work/widgets/.ade/attachments/shot.png";
+    const there = "/home/node/widgets/.ade/attachments/notes.txt";
+    rememberAttachmentMachine(pasted, TAB);
+    rememberAttachmentMachine(there, CHAT);
+    const url = { path: "https://example.com/a.png", type: "image-url" as const, url: "https://example.com/a.png" };
+    // The IPC boundary: reading the image where it was saved, and saving it on the chat's machine.
+    const getImageDataUrl = vi.fn(async (_path: string, _pin: OpenProjectBinding) => ({ dataUrl: "data:image/png;base64,aW1n" }));
+    window.ade = { agentChat: { getImageDataUrl } } as unknown as typeof window.ade;
+    let saves = 0;
+    const saveTempAttachment = vi.fn(async (file: { data: string; filename: string }, _pin: OpenProjectBinding) => {
+      if (saves++ === 0) throw new Error("Error invoking remote method 'ade.agentChat.saveTempAttachment': Error: relay closed");
+      return { path: `/home/node/widgets/.ade/attachments/copy-${file.filename}` };
+    });
+    const send = (attachments: Parameters<typeof prepareDeviceHeldForSend>[0]["attachments"]) => prepareDeviceHeldForSend({
+      api: { saveTempAttachment } as unknown as AgentChatApi,
+      sessionId: "chat-1",
+      pin: CHAT,
+      attachments,
+      carriesComments: false,
+      machineRests: false,
+      machineName: "Studio",
+    });
+    const box = [{ path: pasted, type: "image" as const }, { path: there, type: "file" as const }, url];
+
+    // The copy fails: the send refuses in plain words, naming the machine, before any message goes.
+    const refused = await send(box).then(() => null, (error: unknown) => error);
+    expect((refused as Error).message).toMatch(/^Not sent\..*Studio/);
+    expect((refused as Error).message).not.toContain("relay closed");
+
+    // Send again: the image goes to the chat's machine and the send names it there; the rest pass as they are.
+    const ready = await send(box);
+    expect(ready.attachments).toEqual([
+      { path: "/home/node/widgets/.ade/attachments/copy-shot.png", type: "image" },
+      { path: there, type: "file" },
+      url,
+    ]);
+    expect(getImageDataUrl).toHaveBeenCalledWith(pasted, TAB);
+    expect(saveTempAttachment).toHaveBeenLastCalledWith({ data: "aW1n", filename: "shot.png" }, CHAT);
+
+    // A send of the copies (the put-back after a later failure) copies nothing again.
+    saveTempAttachment.mockClear();
+    await expect(send(ready.attachments)).resolves.toMatchObject({ attachments: ready.attachments });
+    expect(saveTempAttachment).not.toHaveBeenCalled();
   });
 });
