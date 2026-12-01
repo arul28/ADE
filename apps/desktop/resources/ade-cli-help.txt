@@ -120,6 +120,7 @@ Agent-focused command-line interface for DAEX.
 
   Global options:
     --project-root <path>   DAEX project root. Inside a lane worktree, this resolves to the parent project.
+                            A project id (project_…, from daex projects list) works too.
     --workspace-root <path> Lane/worktree to treat as the active workspace.
     --headless              Skip the machine brain and run an in-process DAEX runtime.
     --socket                Require a live DAEX endpoint; fail instead of falling back to headless.
@@ -1023,6 +1024,7 @@ Agent-focused command-line interface for DAEX.
 
   Global options:
     --project-root <path>   DAEX project root. Inside a lane worktree, this resolves to the parent project.
+                            A project id (project_…, from daex projects list) works too.
     --workspace-root <path> Lane/worktree to treat as the active workspace.
     --headless              Skip the machine brain and run an in-process DAEX runtime.
     --socket                Require a live DAEX endpoint; fail instead of falling back to headless.
@@ -1318,6 +1320,7 @@ Agent-focused command-line interface for DAEX.
 
   Global options:
     --project-root <path>   DAEX project root. Inside a lane worktree, this resolves to the parent project.
+                            A project id (project_…, from daex projects list) works too.
     --workspace-root <path> Lane/worktree to treat as the active workspace.
     --headless              Skip the machine brain and run an in-process DAEX runtime.
     --socket                Require a live DAEX endpoint; fail instead of falling back to headless.

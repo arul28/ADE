@@ -584,6 +584,12 @@ export type SpawnCompletedNotice = {
   childSessionId: string | null;
   childTitle: string;
   childMachineName: string | null;
+  /** The child turn the notice reports; null when the detail has none. */
+  childTurnId: string | null;
+  /** How that turn ended; null when the detail lost its completion. */
+  status: AgentChatSpawnCompletion["status"] | null;
+  /** Whether the child reports back (`subagent`) or not (`peer`); null when the detail lost its completion. */
+  spawnKind: AgentChatSpawnKind | null;
 };
 
 /**
@@ -623,6 +629,9 @@ export function readSpawnCompletedNotice(event: AgentChatEvent): SpawnCompletedN
       || SPAWN_COMPLETED_TITLE_PATTERN.exec(event.message)?.[1]?.trim()
       || "Chat",
     childMachineName: completion?.childMachineName?.trim() || null,
+    childTurnId: completion?.childTurnId?.trim() || null,
+    status: completion?.status ?? null,
+    spawnKind: completion?.spawnKind ?? null,
   };
 }
 

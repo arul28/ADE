@@ -23,6 +23,7 @@ All under `apps/ade-cli/src/services/remoteMcp/` unless noted.
 |---|---|
 | `remoteMcpService.ts` | The server: HTTP router (stateless Streamable HTTP, JSON answers), token checks (`authenticate`), OAuth endpoints, Settings actions. |
 | `remoteMcpProtocol.ts` | MCP JSON-RPC: tools, the `daex://commands` resource, prompts, run limits. |
+| `remoteMcpRunSlots.ts` | The run slots: the per-machine and per-connection caps and the line a call waits in for a slot. |
 | `remoteMcpOAuth.ts`, `remoteMcpOAuthRoutes.ts`, `remoteMcpKnownApps.ts` | Stateless registration, redirect rules, PKCE, pending sign-ins and codes, the pages; which app a sign-in is. |
 | `remoteMcpTools.ts` | Typed tools: inputs, argv, JSON trimming, `next` hints, result shapes, `printsAgentOutput`. |
 | `remoteMcpCommandPolicy.ts` | Which commands each access level runs; argv splitting; log redaction. |
@@ -138,8 +139,13 @@ call under its own policy. No new trust between brains.
   answers a repeated (connection, call id) once for two minutes.
 - Budget: the tool's timeout + 30 s, at most 10 minutes.
 - `machine: "all"` on `projects_list`, `chat_list`, `inbox`, `usage_limits`,
-  `lanes_list` runs on every included computer (six at a time, 60 s each) and
-  returns one row per computer.
+  `lanes_list` runs on every included computer (six at a time) and returns one
+  row per computer. Each computer, the answering one included, gets 30 s:
+  20 s to answer plus the 10 s a busy one may keep the call in line for a run
+  slot. One that does not answer in time (asleep, busy, stuck, a half-open
+  socket) gets the row "<name> didn't answer within 30s. It may still be
+  running the call." and the others' rows stand; the answering machine's own
+  run goes on to finish in the background.
 - Online state comes from the account directory (cached 15 s).
 
 ## Typed tools
@@ -164,7 +170,9 @@ Reads: `projects_list`, `lanes_list`, `lanes_show`, `files_tree`, `files_read`,
   picks one for an outside app) and, like `lanes_create`, `project` (and
   `machine` on the account URL). `chat_start` sends `full-auto` unless told
   otherwise and reports the chat's real settings; its `phase` is the chat's
-  (`running`, `setting_up`, `failed`, `cancelled`).
+  (`running`, `setting_up`, `failed`, `cancelled`). On a new lane it also gives
+  the lane's `branch` and `startedFrom` (`ref`, `sha`, and `notes` when the
+  start went another way than asked); `title` names the chat.
 - **A chat id finds its computer.** Chat tools without `machine` run here first;
   if the project has no such chat, `daex chat locate` asks every online computer,
   and the call reruns in the right project or forwards there, remembered per
@@ -306,7 +314,9 @@ Revoking stops new calls, not what already ran.
 - stdin is closed unless the call passes `stdin` (256 KB max); stdin-reading
   commands are refused without it.
 - 120 s default (5–600 s), then a process-group kill; 200 KB per stream; at most
-  4 runs per machine and 3 per connection. Runs past 20 s log
+  4 runs per machine and 3 per connection. A call over a cap waits in line
+  (oldest first, at most 12 waiting) up to 10 s for a slot, then is refused;
+  its own timeout starts when it gets the slot. Runs past 20 s log
   `remote_mcp.slow_run`.
 - Failures come back as `isError: true` results with an actionable sentence;
   typed tools know their commands' non-error exit codes.

@@ -7,10 +7,12 @@ import { getErrorMessage } from "../shared/utils";
  * The CTO's stall judge: it notices a chat the CTO started that has stopped
  * moving, and wakes the CTO once about it.
  *
- * The CTO wakes on its own for a person's message, a child's finished turn and
- * a schedule. A child that sits on a permission prompt, an unanswered
- * question, a red PR, or just idle after its turn reaches nobody: its finished
- * turn woke the CTO once, and the CTO may have stayed quiet then. The judge
+ * The CTO wakes on its own for a person's message, a subagent's finished turn
+ * and a schedule. A child that sits on a permission prompt, an unanswered
+ * question, a red PR, or idle after a turn whose report never woke the CTO
+ * (a peer, failed, stopped, still waiting) reaches nobody. A subagent idle
+ * after a completed turn whose report did wake the CTO is not nudged: that
+ * report was the news, and the CTO already chose what to do with it. The judge
  * reads each child's state when it changes (chat events) and on a slow timer,
  * and when one has been stuck for a few minutes it sends the CTO a
  * "Stall nudge:" message naming what is stuck and the child's last words.
@@ -96,6 +98,12 @@ export type CtoChildFacts = {
    * schedule or a PR watch.
    */
   quietOnPurpose: boolean;
+  /**
+   * The child's last turn finished cleanly and its report for that turn
+   * already reached the CTO, after the child's last move. False when that
+   * cannot be shown here (a restart, a report still waiting).
+   */
+  lastTurnReported: boolean;
   /** The open PR the child works on, when there is one. */
   pr: {
     number: number;
@@ -471,6 +479,7 @@ export function createCtoStallJudge(deps: CtoStallJudgeDeps): CtoStallJudge {
     }
 
     const due: CtoChildStall[] = [];
+    let reportedTold = false;
     let nextCheckMs: number | null = null;
     const noteNext = (ms: number) => {
       if (ms > nowMs && (nextCheckMs === null || ms < nextCheckMs)) nextCheckMs = ms;
@@ -491,8 +500,18 @@ export function createCtoStallJudge(deps: CtoStallJudgeDeps): CtoStallJudge {
         nudged.add(stall.stateKey);
         continue;
       }
+      if (stall.kind === "idle" && child.lastTurnReported) {
+        // The child's report for its clean last turn already woke the CTO:
+        // that was the news. Kept like a sent nudge, so the same idle stall is
+        // not sent once its report can no longer be read here (the CTO's
+        // recent events released, a restart).
+        nudged.add(stall.stateKey);
+        reportedTold = true;
+        continue;
+      }
       due.push(stall);
     }
+    if (reportedTold) saveNudged();
     // The reads above can take a while: a brain shutting down stops here, and
     // the gap is measured from the send, not from the start of the pass.
     if (disposed || !due.length) return nextCheckMs;
