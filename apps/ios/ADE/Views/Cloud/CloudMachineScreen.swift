@@ -1172,6 +1172,10 @@ enum CloudLaneComputerDelete {
     let failure: String?
     /// The computer is gone but some of its saved chats are not.
     let chatsLeft: Bool
+    /// Nothing broke: the computer was used or woke since its work was read
+    /// (`CloudRefusalCode.deleteWaits`), so it stays and the person checks
+    /// again. `failure` holds the server's sentence.
+    var checkAgain = false
   }
 
   @MainActor
@@ -1181,13 +1185,16 @@ enum CloudLaneComputerDelete {
     accountMachineKey: String?,
     laneId: String,
     onlyChats: Set<String>? = nil,
+    onlyIfRestedAt: Double? = nil,
     sync: SyncService
   ) async -> Outcome {
     do {
       // Waits until ADE Cloud confirms the computer is gone.
-      guard try await client.deleteInstanceConfirmed(instanceId) else {
+      guard try await client.deleteInstanceConfirmed(instanceId, onlyIfRestedAt: onlyIfRestedAt) else {
         return Outcome(failure: "\(Brand.cloudName) took the delete but the computer is still there. Check again in a minute; if it stays, delete it again.", chatsLeft: true)
       }
+    } catch CloudServerClient.Failure.refused(let code, let message) where CloudRefusalCode.deleteWaits.contains(code) {
+      return Outcome(failure: message, chatsLeft: true, checkAgain: true)
     } catch {
       return Outcome(failure: cloudServerFailureMessage(error), chatsLeft: true)
     }
@@ -1240,6 +1247,10 @@ struct CloudLaneDeleteSheet: View {
   @State private var deleting = false
   /// Why the last delete didn't go through; it stays in the sheet, not only in a toast.
   @State private var failure: String?
+  /// The rest the sheet read the computer at when it opened (`savedRestStamp`):
+  /// the delete goes only while the computer still rests from it, so a start
+  /// since, from any device, can't take work the person never saw.
+  @State private var restRead: Task<Double?, Never>?
 
   var body: some View {
     NavigationStack {
@@ -1291,8 +1302,24 @@ struct CloudLaneDeleteSheet: View {
     }
     .presentationDetents([.medium, .large])
     .interactiveDismissDisabled(deleting)
+    // One read as the sheet opens: what the person looks at is that rest's work.
+    .onAppear {
+      if restRead == nil { restRead = readRest() }
+    }
     // A failure shows here, over the sheet that stays open.
     .cloudLaneActionsHost()
+  }
+
+  /// The computer's rest as the sheet opened, with no wake; nil when it is
+  /// awake, its work isn't all saved, or the read failed (the delete then
+  /// goes as before, with no stamp).
+  private func readRest() -> Task<Double?, Never> {
+    let instanceId = target.instanceId
+    let sync = syncService
+    return Task { @MainActor in
+      guard let client = await sync.cloudServerClient() else { return nil }
+      return (try? await client.instance(instanceId))?.savedRestStamp
+    }
   }
 
   private func delete() async {
@@ -1325,13 +1352,28 @@ struct CloudLaneDeleteSheet: View {
     } catch {
       // A read that didn't answer: the delete below says whether it worked.
     }
+    let restedAt = await (restRead ?? readRest()).value
     let outcome = await CloudLaneComputerDelete.run(
       client: client,
       instanceId: target.instanceId,
       accountMachineKey: target.accountMachineKey,
       laneId: target.laneId,
+      onlyIfRestedAt: restedAt,
       sync: syncService
     )
+    if outcome.checkAgain {
+      // Used or woken since its work was read: nothing broke and nothing was
+      // deleted. A plain notice; the sheet closes, and opening it again reads
+      // the work again.
+      actions.closeDelete()
+      actions.toast = ADEToastMessage(
+        text: "\(target.laneName) isn't deleted",
+        kind: .info,
+        detail: outcome.failure ?? "This computer was used after \(Brand.name) checked its work. Check again, then delete."
+      )
+      await syncService.refreshCloudServerInstances()
+      return
+    }
     if let why = outcome.failure {
       fail(why)
       return

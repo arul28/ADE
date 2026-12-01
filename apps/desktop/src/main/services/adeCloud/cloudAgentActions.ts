@@ -59,6 +59,7 @@ import {
   cloudShape,
   cloudShapeById,
   cloudShapeWithin,
+  cloudSizeName,
   cloudUnattendedHoursBlock,
   cloudLimitsPresetOf,
   CLOUD_DEFAULT_AGENT_LIMITS,
@@ -762,7 +763,7 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
       const yes = await approve(approval, {
         action: "spend",
         title: `Make "${name}" on ${BRAND.CLOUD_NAME}`,
-        body: `A ${shape.label}${kind === "vm" ? " full computer" : " computer"} (${shape.cpu} CPU, ${shape.memoryGb} GB). ${describeCloudHoursUse(kind, shape.id, cloudCatalogOf(account), cloudUnitWords(account))}`,
+        body: `A ${cloudSizeName(kind, shape, cloudCatalogOf(account)) ?? "new"}${kind === "vm" ? " full computer" : " computer"} (${shape.cpu} CPU, ${shape.memoryGb} GB). ${describeCloudHoursUse(kind, shape.id, cloudCatalogOf(account), cloudUnitWords(account))}`,
         confirm: "Make it",
         newMachine: true,
         makesComputer: true,
@@ -803,7 +804,7 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
       const approval = readApproval(args);
       await approve(approval, {
         action: "spend",
-        title: `Resize "${box.name ?? box.instanceId}" to ${shape.label}`,
+        title: `Resize "${box.name ?? box.instanceId}" to ${cloudSizeName(cloudMachineKindOf(box.type), shape, cloudCatalogOf(account)) ?? `${shape.cpu} CPU, ${shape.memoryGb} GB`}`,
         body: `It restarts to change size: files stay, running chats, terminals and processes stop. ${describeCloudHoursUse(cloudMachineKindOf(box.type), shape.id, cloudCatalogOf(account), cloudUnitWords(account))}`,
         confirm: "Resize",
         shape: shapeId,

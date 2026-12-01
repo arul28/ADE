@@ -1510,7 +1510,7 @@ extension SyncService {
     var pairingFailure: String?
     let clock = ContinuousClock()
     var nextPair = clock.now
-    let connectBy = clock.now.advanced(by: waking ? Self.cloudWakeConnectTimeout : Self.launchedComputerConnectTimeout)
+    let connectBy = clock.now.advanced(by: waking ? cloudWakeWait(fleetKey: fleetKey) : Self.launchedComputerConnectTimeout)
     var listBy: ContinuousClock.Instant?
     var lastPhase: CloudLaunchConnectPhase?
     while true {
@@ -1950,7 +1950,7 @@ extension SyncService {
       AccountService.shared.machines.first { $0.machineKey == accountKey }
     }
     let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: Self.cloudWakeConnectTimeout)
+    let deadline = clock.now.advanced(by: cloudWakeWait(fleetKey: fleetKey))
     var lastFailure: String?
     var lastAttempt: (at: ContinuousClock.Instant, signal: CloudPairingSignal)?
     while !Task.isCancelled {

@@ -143,7 +143,7 @@ import { isRuntimeTransportTimeoutError, REMOTE_CONNECT_STOPPED_NOTICE } from ".
 import { findMachineProject } from "../../../shared/projectIdentity";
 import { isMachineScopeOlderBrainError, MACHINE_SCOPE_PROJECT_ID, machineScopeDomainAnswered, machineScopeUpdateMessage } from "../../../shared/machineScope";
 // How long a woken machine gets to come back online before the call fails as usual.
-import { WOKEN_MAC_CONNECT_WAIT_MS, WOKEN_MACHINE_CONNECT_WAIT_MS, type WokeForUse } from "../../../shared/wokenMachine";
+import { WOKEN_MACHINE_CONNECT_WAIT_MS, wokenMachineConnectWaitMs, type WokeForUse } from "../../../shared/wokenMachine";
 import { BRAND } from "../../../shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
 import { checkLinkAlive, LINK_PING_TIMEOUT_MS } from "./remoteLinkLiveness";
@@ -199,7 +199,7 @@ type RemoteConnectionServiceOptions = {
    * an explicit Connect and for a call that changes something: background
    * reads never wake a box, or an open window would keep it awake forever.
    */
-  wakeForUse?: (target: RemoteRuntimeTarget, use?: { adProof?: { chatId: string; messageId: string } | null }) => Promise<WokeForUse>;
+  wakeForUse?: (target: RemoteRuntimeTarget, use?: { adProof?: { chatId: string; messageId: string } | null; cause?: "machine_call" }) => Promise<WokeForUse>;
   /**
    * Whether a cloud computer is asleep or stopped. Asked when a call to it
    * fails the way a sleeping computer fails (its relay tunnel looks open until
@@ -2214,7 +2214,16 @@ export class RemoteConnectionService {
     targetId: string,
     projectId: string,
     request: RemoteRuntimeActionRequest,
-    options?: { projectRootPath?: string | null },
+    options?: {
+      projectRootPath?: string | null;
+      /**
+       * `user`: a person's own act in a window (the renderer's call). Any
+       * other caller (an agent's pinned write, DAEX's own work) is logged as a
+       * `machine_call` start, unless it carries a person's message. Log truth
+       * only: who may wake does not change, and the price never reads it.
+       */
+      wakeCause?: "user";
+    },
   ): Promise<RemoteRuntimeActionResult> {
     // Sending to a chat or changing anything on a sleeping cloud machine wakes
     // it first, and waits for it to come back. The app's own background writes don't.
@@ -2235,7 +2244,7 @@ export class RemoteConnectionService {
         }
         if (this.isManuallyDisconnected(sleeping)) throw new Error(REMOTE_RUNTIME_MANUALLY_DISCONNECTED_MESSAGE);
       }
-      const woke = sleeping ? await this.wakeForUse(sleeping, { via: "action", action: `${request.domain}.${request.action}` }, personMessageOf(request)) : false;
+      const woke = sleeping ? await this.wakeForUse(sleeping, { via: "action", action: `${request.domain}.${request.action}`, wakeCause: options?.wakeCause }, personMessageOf(request)) : false;
       if (sleeping && woke) {
         this.clearAutomaticReconnectState(targetId);
         wokenProjects = this.noteWokenProjects(targetId, await this.connectWokenMachine(sleeping, woke));
@@ -2259,18 +2268,22 @@ export class RemoteConnectionService {
         // it never went out; otherwise its unknown outcome stands, and the
         // person's retry reaches the woken machine.
         if (!wakes) throw error;
-        const cause = { via: "action_retry", action: `${request.domain}.${request.action}` } as const;
+        // The write went out and its answer was lost: it may have run, so a
+        // reconnect that fails keeps that truth, never "nothing was run".
+        const outcomeUnknown = error instanceof RemoteActionOutcomeUnknownError;
+        const cause = { via: "action_retry", action: `${request.domain}.${request.action}`, wakeCause: options?.wakeCause } as const;
         const woke = await this.wakeForUse(target, cause, personMessageOf(request));
         if (woke) {
-          wokenProjects = this.noteWokenProjects(targetId, await this.connectWokenMachine(target, woke));
+          wokenProjects = this.noteWokenProjects(targetId, await this.connectWokenMachine(target, woke, { outcomeUnknown }));
         } else {
-          const reconnected = await this.waitOutCloudFreeze(target, cause, personMessageOf(request));
+          const reconnected = await this.waitOutCloudFreeze(target, cause, personMessageOf(request), { outcomeUnknown });
           if (!reconnected) throw error;
           if (reconnected !== "link") wokenProjects = this.noteWokenProjects(targetId, reconnected);
         }
         this.clearAutomaticReconnectState(targetId);
+        // Reconnected now: an earlier "could not reconnect" no longer holds.
         if (error instanceof RemoteActionOutcomeUnknownError
-          && !isRetriableAfterSleep(request, this.statusById.get(targetId)?.capabilities)) throw error;
+          && !isRetriableAfterSleep(request, this.statusById.get(targetId)?.capabilities)) throw error.reconnected === true ? error : new RemoteActionOutcomeUnknownError(true);
         result = await this.pool.callActionForTarget(target, await routedProjectId(target), request);
       }
       this.mergeStatus(targetId, {
@@ -3042,12 +3055,16 @@ export class RemoteConnectionService {
    */
   private async wakeForUse(
     target: RemoteRuntimeTarget,
-    cause: { via: "connect" | "action" | "action_retry"; action?: string },
+    cause: WakeForUseCause,
     adProof: { chatId: string; messageId: string } | null = null,
   ): Promise<WokeForUse> {
     if (!this.options.wakeForUse) return false;
-    const woke = await this.options.wakeForUse(target, adProof ? { adProof } : undefined);
-    if (woke) this.options.logger?.info("remote.cloud_woken_for_use", { targetId: target.id, via: cause.via, action: cause.action ?? null, mac: woke !== true });
+    // A person's Connect, a person's message, or a call a window made: the
+    // person's start. Anything else here is a call DAEX or an agent made.
+    const startCause = cause.via === "connect" || adProof != null || cause.wakeCause === "user" ? "user" : "machine_call";
+    const use = { ...(adProof ? { adProof } : {}), ...(startCause === "machine_call" ? { cause: startCause } : {}) };
+    const woke = await this.options.wakeForUse(target, Object.keys(use).length > 0 ? use : undefined);
+    if (woke) this.options.logger?.info("remote.cloud_woken_for_use", { targetId: target.id, via: cause.via, action: cause.action ?? null, cause: startCause, mac: woke !== true });
     return woke;
   }
 
@@ -3065,8 +3082,9 @@ export class RemoteConnectionService {
    */
   private async waitOutCloudFreeze(
     target: RemoteRuntimeTarget,
-    cause: { via: "action_retry"; action: string },
+    cause: WakeForUseCause & { via: "action_retry"; action: string },
     adProof: { chatId: string; messageId: string } | null,
+    connect: { outcomeUnknown?: boolean } = {},
   ): Promise<"link" | RemoteRuntimeConnectResult | null> {
     // Not a cloud computer (null), or the check failed: the failure stands.
     if ((await this.options.asleepForUse?.(target)) == null) return null;
@@ -3083,7 +3101,7 @@ export class RemoteConnectionService {
         if (error instanceof PairedRuntimeRelayAuthRequiredError || this.pool.needsUserAction(target.id)) throw error;
       }
       const woke = await this.wakeForUse(target, cause, adProof);
-      if (woke) return await this.connectWokenMachine(target, woke);
+      if (woke) return await this.connectWokenMachine(target, woke, connect);
     }
     this.options.logger?.info("remote.cloud_freeze_wait_ran_out", { targetId: target.id, action: cause.action });
     return null;
@@ -3094,10 +3112,13 @@ export class RemoteConnectionService {
    * seconds after a Linux computer's wake, minutes after a Mac's start
    * (`woke`: what the wake started). One that a wake here started and that
    * never answers in time says so: it was started, and nothing was run.
+   * `outcomeUnknown`: a write already went out before this wake and its
+   * answer was lost, so it may have run; out of time, that unknown outcome
+   * is the answer (`RemoteActionOutcomeUnknownError`), not "nothing was run".
    */
-  private async connectWokenMachine(target: RemoteRuntimeTarget, woke: WokeForUse = true): Promise<RemoteRuntimeConnectResult> {
+  private async connectWokenMachine(target: RemoteRuntimeTarget, woke: WokeForUse = true, options: { outcomeUnknown?: boolean } = {}): Promise<RemoteRuntimeConnectResult> {
     const mac = woke !== true && woke !== false && woke.mac;
-    const waitMs = mac ? WOKEN_MAC_CONNECT_WAIT_MS : WOKEN_MACHINE_CONNECT_WAIT_MS;
+    const waitMs = wokenMachineConnectWaitMs(mac);
     const deadline = Date.now() + waitMs;
     for (;;) {
       try {
@@ -3106,6 +3127,10 @@ export class RemoteConnectionService {
         // Waiting fixes a relay that isn't up yet, not a sign-in or a pairing.
         if (error instanceof PairedRuntimeRelayAuthRequiredError || this.pool.needsUserAction(target.id)) throw error;
         if (Date.now() + WOKEN_MACHINE_RETRY_MS > deadline) {
+          if (options.outcomeUnknown) {
+            this.options.logger?.info("remote.cloud_woken_connect_timed_out", { targetId: target.id, waitMs, outcomeUnknown: true, error: errorMessage(error) });
+            throw new RemoteActionOutcomeUnknownError(false);
+          }
           if (!mac) throw error;
           this.options.logger?.info("remote.cloud_woken_connect_timed_out", { targetId: target.id, waitMs, error: errorMessage(error) });
           throw new AdeExpectedError(
@@ -3413,6 +3438,9 @@ export class RemoteConnectionService {
  * the same the window sends to `/sent`. Null for anything else, an agent's or
  * a CLI's call included, so only a person's message counts.
  */
+/** What asked for a wake for use, and (`wakeCause`) whether a window asked for it. */
+type WakeForUseCause = { via: "connect" | "action" | "action_retry"; action?: string; wakeCause?: "user" };
+
 function personMessageOf(request: RemoteRuntimeActionRequest): { chatId: string; messageId: string } | null {
   if (request.domain !== "chat" || (request.action !== "sendMessage" && request.action !== "createSessionAndSend")) return null;
   const record = (value: unknown) => (value && typeof value === "object" ? value as Record<string, unknown> : null);

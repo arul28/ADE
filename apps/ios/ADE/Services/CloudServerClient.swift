@@ -44,6 +44,13 @@ enum CloudRefusalCode {
     "mac_unsupported", "mac_busy", "computer_unavailable",
   ]
 
+  /// A delete that waited on the computer's saved work (`onlyIfRestedAt`)
+  /// refused because the computer was used or woke since its work was read:
+  /// nothing was deleted, and the person checks again. Not a failure.
+  static let deleteWaits: Set<String> = [
+    "work_changed", "computer_awake", "backup_not_current", "backup_never_saved",
+  ]
+
   /// Refusals of the Linear, Jira and limits routes (`CLOUD_INTEGRATION_ERROR_CODES`,
   /// `limits_changed`). Each comes with the sentence to show; none is a
   /// reason to stop other ADE Cloud work.
@@ -93,6 +100,10 @@ struct CloudServerInstance: Decodable, Equatable {
   let unsupported: [String]
   /// Why it reads as it does (`statusReason`); `computer_unavailable` means no wake and no send now.
   let statusReason: StatusReason?
+  /// Its lane backups (`backups`): `saved` while it rests with every lane's
+  /// work saved, and `restedAt`, the rest those backups are from. A delete
+  /// sends `restedAt` back (`onlyIfRestedAt`). Nil from an older server.
+  let backups: Backups?
 
   struct StatusReason: Decodable, Equatable {
     let code: String?
@@ -105,10 +116,30 @@ struct CloudServerInstance: Decodable, Equatable {
     let disk: Double
   }
 
+  struct Backups: Decodable, Equatable {
+    let saved: Bool
+    let restedAt: Double?
+
+    private enum CodingKeys: String, CodingKey { case saved, restedAt }
+
+    init(from decoder: Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      saved = c.lenient(Bool.self, forKey: .saved) ?? false
+      restedAt = c.lenient(Double.self, forKey: .restedAt)
+    }
+  }
+
+  /// The rest a delete may wait on (`onlyIfRestedAt`): only a computer that
+  /// rests with every lane's work saved has one.
+  var savedRestStamp: Double? {
+    guard isResting, backups?.saved == true else { return nil }
+    return backups?.restedAt
+  }
+
   private enum CodingKeys: String, CodingKey {
     case id, name, status, pastDue, idleSaving, metadata, laneWork, type, resources, lastActiveAt, created, diskUsage
     case templateVersion, targetTemplate, updateState, ignoredFiles
-    case os, mac, unsupported, statusReason
+    case os, mac, unsupported, statusReason, backups
   }
 
   init(id: String, name: String?, status: String, pastDue: Bool, idleSaving: Bool = false, metadata: [String: String], laneWork: CloudPhoneMachine.LaneWork? = nil) {
@@ -132,6 +163,7 @@ struct CloudServerInstance: Decodable, Equatable {
     mac = nil
     unsupported = []
     statusReason = nil
+    backups = nil
   }
 
   init(from decoder: Decoder) throws {
@@ -156,6 +188,7 @@ struct CloudServerInstance: Decodable, Equatable {
     mac = os == "mac" ? c.lenient(CloudMacState.self, forKey: .mac) : nil
     unsupported = c.lenient([String].self, forKey: .unsupported) ?? []
     statusReason = c.lenient(StatusReason.self, forKey: .statusReason)
+    backups = c.lenient(Backups.self, forKey: .backups)
   }
 
   var isMac: Bool { os == "mac" }
@@ -678,10 +711,17 @@ struct CloudServerClient {
   /// a computer on that branch (a free, `reason: "freed"`).
   /// `keepLane`: the lane and its chats stay as a lane without a computer.
   /// With no branch the server takes the lane's branch from its own row.
-  func deleteInstance(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false) async throws {
+  /// `onlyIfRestedAt`: the rest the person's look at its saved work read
+  /// (`savedRestStamp`); the server deletes only while the computer still
+  /// rests from it, else refuses with one of `CloudRefusalCode.deleteWaits`.
+  func deleteInstance(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false, onlyIfRestedAt: Double? = nil) async throws {
     let keeps = keepLane || keepLaneBranch != nil
     var payload: [String: Any] = ["reason": keeps ? "freed" : "user"]
     if keeps { payload["keepLane"] = ["branchRef": keepLaneBranch.map { $0 as Any } ?? NSNull()] }
+    // The server compares the stamp exactly: a whole number goes as one.
+    if !keeps, let onlyIfRestedAt, onlyIfRestedAt.isFinite {
+      payload["onlyIfRestedAt"] = onlyIfRestedAt.rounded() == onlyIfRestedAt ? Int64(onlyIfRestedAt) as Any : onlyIfRestedAt
+    }
     let body = try JSONSerialization.data(withJSONObject: payload)
     _ = try await send("DELETE", "cloud/instances/\(segment(instanceId))", body: body, timeout: 60)
   }
@@ -1005,7 +1045,7 @@ func cloudServerFailure(status: Int, body: Data) -> CloudServerClient.Failure {
   if code == CloudComputerLimit.code {
     return .computerLimit(CloudComputerLimit(refusal: body, message: message))
   }
-  if let code, CloudRefusalCode.all.contains(code) || CloudRefusalCode.reads.contains(code) {
+  if let code, CloudRefusalCode.all.contains(code) || CloudRefusalCode.reads.contains(code) || CloudRefusalCode.deleteWaits.contains(code) {
     return .refused(code: code, message: message ?? "\(Brand.cloudName) can't do that right now.")
   }
   if status == 403 { return message.map { .refused(code: code ?? "forbidden", message: $0) } ?? .unauthorized }
@@ -1232,9 +1272,9 @@ extension CloudServerClient {
   /// or `deleted`), as `cloudMachines.run("delete")` does. A repeat delete's
   /// 404 is what a delete wants. False when the delete was taken but isn't
   /// finished yet.
-  func deleteInstanceConfirmed(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false) async throws -> Bool {
+  func deleteInstanceConfirmed(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false, onlyIfRestedAt: Double? = nil) async throws -> Bool {
     do {
-      try await deleteInstance(instanceId, keepLaneBranch: keepLaneBranch, keepLane: keepLane)
+      try await deleteInstance(instanceId, keepLaneBranch: keepLaneBranch, keepLane: keepLane, onlyIfRestedAt: onlyIfRestedAt)
     } catch Failure.noAccess {
       // Already gone.
     }

@@ -9,8 +9,12 @@
 import type { RemoteRuntimeTarget } from "../../../shared/types/remoteRuntime";
 import type { WokeForUse } from "../../../shared/wokenMachine";
 
-/** `adProof`: a person's message is why it wakes (Pricing v3, `POST .../start`). */
-export type CloudWakeUse = { adProof?: { chatId: string; messageId: string } | null };
+/**
+ * `adProof`: a person's message is why it wakes (Pricing v3, `POST .../start`).
+ * `cause: "machine_call"`: no person's act in a window asked for it (an
+ * agent's pinned write, DAEX's own call); the power log says so, nothing else.
+ */
+export type CloudWakeUse = { adProof?: { chatId: string; messageId: string } | null; cause?: "machine_call" };
 
 type WakeForUse = (target: RemoteRuntimeTarget, use?: CloudWakeUse) => Promise<WokeForUse>;
 

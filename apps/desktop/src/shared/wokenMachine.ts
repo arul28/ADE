@@ -15,10 +15,20 @@ export const WOKEN_MACHINE_CONNECT_WAIT_MS = 45_000;
  */
 export const WOKEN_MAC_CONNECT_WAIT_MS = 6 * 60_000;
 
+/**
+ * The wait a woken machine gets by its kind (`mac`: a DAEX Cloud Mac), the
+ * one place a surface that woke it reads it from.
+ */
+export function wokenMachineConnectWaitMs(mac: boolean): number {
+  return mac ? WOKEN_MAC_CONNECT_WAIT_MS : WOKEN_MACHINE_CONNECT_WAIT_MS;
+}
+
 /** A cloud computer's start (or other lifecycle) request: it answers once the computer reached its new state. */
 export const CLOUD_LIFECYCLE_REQUEST_MS = 3 * 60_000;
 /** How long a wake retries through the provider's "still changing state" answers before its last start request. */
 export const CLOUD_WAKE_RETRY_MS = 15_000;
+/** A wake's start, end to end: its retries through "still changing state", then its last start request. */
+export const CLOUD_WAKE_START_MS = CLOUD_WAKE_RETRY_MS + CLOUD_LIFECYCLE_REQUEST_MS;
 /** `ade cloud push-work` (the push, or its check) on the computer: 3 minutes plus the minute the git warm-up may take. */
 export const CLOUD_PUSH_WORK_COMMAND_MS = 4 * 60_000;
 /** The reads around a command, its answer and the reply to the app. */
@@ -29,7 +39,7 @@ const CLOUD_COMMAND_REPLY_MS = 60_000;
  * the command and the reply. Every wait above a push or a check derives from
  * this one sum (the IPC waits in `ipcTimeouts.ts`).
  */
-export const CLOUD_WOKEN_PUSH_WORK_MS = CLOUD_WAKE_RETRY_MS + CLOUD_LIFECYCLE_REQUEST_MS + WOKEN_MAC_CONNECT_WAIT_MS + CLOUD_PUSH_WORK_COMMAND_MS + CLOUD_COMMAND_REPLY_MS;
+export const CLOUD_WOKEN_PUSH_WORK_MS = CLOUD_WAKE_START_MS + WOKEN_MAC_CONNECT_WAIT_MS + CLOUD_PUSH_WORK_COMMAND_MS + CLOUD_COMMAND_REPLY_MS;
 
 /**
  * What a wake for use started: a computer (true), a DAEX Cloud Mac
@@ -48,7 +58,9 @@ const MAC_RUNNING_POLL_MS = 5_000;
  * command waits on the computer itself. Only a start that failed ends the
  * wait early; a read that fails, or a state from before this start (still
  * `stopped` a moment after it), is read again. Throws the true sentence
- * (nothing ran) when the Mac doesn't come up in time or its start failed.
+ * (nothing ran) when the Mac doesn't come up in time or its start failed;
+ * when no read answered in all that time, it says the Mac's state couldn't
+ * be read, never that it is still starting.
  */
 export async function waitForStartedMac(
   instanceId: string,
@@ -59,14 +71,20 @@ export async function waitForStartedMac(
   const now = deps.now ?? (() => Date.now());
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const deadline = now() + WOKEN_MAC_CONNECT_WAIT_MS;
+  const minutes = Math.round(WOKEN_MAC_CONNECT_WAIT_MS / 60_000);
+  let everRead = false;
   for (;;) {
     const instance = await Promise.resolve().then(read).catch(() => null);
+    if (instance) everRead = true;
     if (instance?.status === "running") return;
     if (instance?.mac?.startFailed) {
       throw new Error(`The Mac didn't start, so nothing was run.${instance.mac.message ? ` ${instance.mac.message}` : ""}`);
     }
     if (now() >= deadline) {
-      throw new Error(`${BRAND.NAME} started the Mac, but it didn't finish starting within ${Math.round(WOKEN_MAC_CONNECT_WAIT_MS / 60_000)} minutes, so nothing was run. It is still starting: try again in a minute.`);
+      if (!everRead) {
+        throw new Error(`${BRAND.NAME} started the Mac, but couldn't read its state for ${minutes} minutes, so nothing was run. Check the Mac in ${BRAND.CLOUD_NAME}, then try again.`);
+      }
+      throw new Error(`${BRAND.NAME} started the Mac, but it didn't finish starting within ${minutes} minutes, so nothing was run. It is still starting: try again in a minute.`);
     }
     await sleep(MAC_RUNNING_POLL_MS);
   }

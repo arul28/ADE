@@ -1927,11 +1927,12 @@ export function registerRuntimeBridge({
         { ...request!, domain, action },
         event.sender.id,
       );
+      // A window's call: a wake it causes is the person's own start.
       const result = await remoteConnectionService.callAction(
         target.id,
         projectId,
         actionRequest,
-        { projectRootPath },
+        { projectRootPath, wakeCause: "user" },
       );
       trackPageFileWatch(event.sender, remoteFileWatchRuntimeKey(target.id, projectId), actionRequest, (fileRequest) =>
         remoteConnectionService.callAction(target.id, projectId, fileRequest, { projectRootPath }));

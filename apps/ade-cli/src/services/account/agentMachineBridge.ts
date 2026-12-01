@@ -61,7 +61,7 @@ import { CLEANUP_ADE_TOOLS, isAdeToolWrite } from "../../adeToolAccess";
 import { isRuntimeTransportTimeoutError } from "../../../../desktop/src/shared/runtimeErrors";
 import { remoteActionResult } from "./agentRemoteRpc";
 import { BRAND } from "../../../../desktop/src/shared/brand";
-import { WOKEN_MAC_CONNECT_WAIT_MS } from "../../../../desktop/src/shared/wokenMachine";
+import { CLOUD_WAKE_START_MS, WOKEN_MAC_CONNECT_WAIT_MS } from "../../../../desktop/src/shared/wokenMachine";
 
 const AGENT_PAIRED_STORE_FILE = "agent-paired-machines.json";
 /** Checkout picks one process remembers (`preferCheckoutWithCopy`): one per machine, repository and chat. */
@@ -313,13 +313,15 @@ const MACHINE_CALL_OUTER_MARGIN_MS = 60_000;
  * How long the caller of `machines.call` (the CLI) waits for its answer: every
  * budget the brain spends on it in turn, plus a margin. The command's own
  * budget (`clampMachineCallTimeout`); when the call may start a sleeping cloud
- * computer, the longest start (a Mac's, since the caller can't tell the kind)
- * and the connects retried after it; under `--clone`, the clone there. So the
- * caller never gives up while the brain still waits or the command still runs.
+ * computer, the start request itself (`wakeForUse`: its retries, then a start
+ * that answers once the computer reached its new state), the longest wait to
+ * show online (a Mac's, since the caller can't tell the kind) and the
+ * connects retried after it; under `--clone`, the clone there. So the caller
+ * never gives up while the brain still waits or the command still runs.
  */
 export function machineCallOuterBudgetMs(input: { timeoutMs?: number; label?: string | null; mayWake: boolean; clone?: boolean }): number {
   return clampMachineCallTimeout(input.timeoutMs, input.label)
-    + (input.mayWake ? WOKEN_MAC_ONLINE_WAIT_MS + WOKEN_MACHINE_CONNECT_RETRY_MS : 0)
+    + (input.mayWake ? CLOUD_WAKE_START_MS + WOKEN_MAC_ONLINE_WAIT_MS + WOKEN_MACHINE_CONNECT_RETRY_MS : 0)
     + (input.clone ? MACHINE_CLONE_TIMEOUT_MS : 0)
     + MACHINE_CALL_OUTER_MARGIN_MS;
 }

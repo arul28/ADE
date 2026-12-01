@@ -30544,7 +30544,7 @@ extension SyncService: ChatThreadTransport {
     if key.machineKey == focusedMachineKey {
       _ = await wakeFocusedCloudMachineIfAsleep()
     } else {
-      _ = await machineFleet?.connect(machineKey: key.machineKey, timeout: Self.cloudWakeConnectTimeout)
+      _ = await machineFleet?.connect(machineKey: key.machineKey, timeout: cloudWakeWait(fleetKey: key.machineKey))
     }
   }
 
@@ -31998,6 +31998,24 @@ extension SyncService {
   /// How long an open waits for an ADE Cloud computer it woke: the wake
   /// starts the computer, and its ADE answers once the computer is up.
   static let cloudWakeConnectTimeout: Duration = .seconds(120)
+  /// The same wait for a DAEX Cloud Mac: its session, boot and the brain's
+  /// start take minutes (the desktop's `WOKEN_MAC_CONNECT_WAIT_MS`).
+  static let cloudMacWakeConnectTimeout: Duration = .seconds(6 * 60)
+
+  /// Whether the ADE Cloud computer behind `fleetKey` is a DAEX Cloud Mac:
+  /// the account server's row says so, else the account machine's platform.
+  func cloudComputerIsMac(fleetKey: String?) -> Bool {
+    guard let fleetKey else { return false }
+    if let instance = cloudServerInstance(fleetKey: fleetKey) { return instance.isMac }
+    guard isCloudFleetKey(fleetKey) else { return false }
+    return AccountService.shared.machine(forFleetKey: fleetKey)?.platform?.lowercased() == "darwin"
+  }
+
+  /// How long the phone waits for the ADE Cloud computer behind `fleetKey`
+  /// to answer after a wake, by its kind: a Mac's start takes minutes.
+  func cloudWakeWait(fleetKey: String?) -> Duration {
+    cloudComputerIsMac(fleetKey: fleetKey) ? Self.cloudMacWakeConnectTimeout : Self.cloudWakeConnectTimeout
+  }
 
   /// An ADE Cloud computer that is not connected: the phone asks it to wake
   /// before it dials, through a machine it is connected to, and marks it
@@ -32114,7 +32132,7 @@ extension SyncService {
     // and the phone never dialing it.
     await dialFocusedLinkForPerson()
     let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: Self.cloudWakeConnectTimeout)
+    let deadline = clock.now.advanced(by: cloudWakeWait(fleetKey: key))
     var nextAccountRead = clock.now.advanced(by: .seconds(3))
     while clock.now < deadline, !Task.isCancelled {
       guard focusedMachineKey == key, !autoReconnectPausedByUser else { return false }
