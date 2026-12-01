@@ -158,7 +158,9 @@ session's summary.
   bridge's `onSend`; it never starts a project that is not running). Either
   way the mark shows while the call runs, a call that fails (or a status read
   there with no copy) takes it back, and a use counts for the turn its call
-  began in, never a later one. Holds come from the services that own them:
+  began in, never a later one. Each tool's entry keeps its running calls'
+  own starts apart from the calls that worked, so overlapping calls give the
+  same marks in whatever order they start and end. Holds come from the services that own them:
   device leases, the screen's input lease, the cloud iPhone's holder (the chat
   that started the phone until a call reaches it).
 - **Live with no timer.** A mark is live while the session holds the tool, or

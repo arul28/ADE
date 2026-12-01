@@ -85,15 +85,21 @@ export function createSessionToolUseRecord(args: {
   logger?: { warn(event: string, data: Record<string, unknown>): void } | null;
 } = {}) {
   const now = args.now ?? Date.now;
-  const uses = new Map<string, Map<string, SessionToolUse>>();
+  /**
+   * Each session's uses, one entry per tool and machine. An entry keeps the
+   * calls that worked (their earliest and latest start) apart from the calls
+   * still running (each with its own start), and its use is read from both:
+   * so the order calls start and end in never changes what it shows, and a
+   * call that fails leaves no trace.
+   */
+  const uses = new Map<string, Map<string, UseEntry>>();
   const sources = new Map<string, SessionToolHoldSource>();
   /** The hold keys each session had at the last `refreshHolds`, to tell which rows to push. */
   let holdSnapshot = new Map<string, string>();
   /** The keys each session's last read showed, so a use that adds a key pushes the row. */
   const shownKeys = new Map<string, string>();
-  /** For a failed call's undo: the use each use replaced, and the uses whose call failed. */
-  const previousUse = new WeakMap<SessionToolUse, SessionToolUse>();
-  const failedUses = new WeakSet<SessionToolUse>();
+  /** Names each running call within its entry. */
+  let callSeq = 0;
   /** True for a session whose stamped calls may come from another session (`setCallerGuard`). */
   let callerGuard: ((sessionId: string) => boolean) | null = null;
   /** The guard threw once: said once, not on every read. */
@@ -173,7 +179,10 @@ export function createSessionToolUseRecord(args: {
     // state is a guess (a chat with no summary reads idle) must not erase the
     // marks of a turn that still runs. One entry per tool and machine, and the
     // session cap, bound what stays.
-    for (const [key, use] of sessionUses ?? []) if (isSessionToolUseLive(use, row)) merged.set(key, use);
+    for (const [key, entry] of sessionUses ?? []) {
+      const use = entryUse(entry);
+      if (use && isSessionToolUseLive(use, row)) merged.set(key, use);
+    }
     const at = new Date(now()).toISOString();
     for (const hold of holds ?? []) {
       const key = sessionToolUseKey(hold);
@@ -195,9 +204,10 @@ export function createSessionToolUseRecord(args: {
   };
 
   /**
-   * The use of a call that starts now. Answers `settle`, called once when the
-   * call ends: a call that failed (`false`) takes this use back unless another
-   * use of the tool came since; one that worked (`true`) keeps it.
+   * The use of a call that starts now: it shows while the call runs. Answers
+   * `settle`, called once when the call ends: a call that worked (`true`)
+   * counts from its own start; one that failed (`false`) is gone, and the
+   * entry reads as the other calls make it, whatever their order.
    */
   const startUse = (note: SessionToolUseNote): ((ok: boolean) => void) => {
     const sessionId = note.sessionId?.trim();
@@ -218,17 +228,18 @@ export function createSessionToolUseRecord(args: {
       }
     }
     const key = sessionToolUseKey({ tool: note.tool, machineKey });
-    const existing = sessionUses.get(key);
-    const written: SessionToolUse = {
-      tool: note.tool,
-      ...(machineKey ? { machineKey, machineName: note.machine?.name ?? null, machinePlatform: note.machine?.platform ?? null } : {}),
-      ...(note.desktopKind ?? existing?.desktopKind ? { desktopKind: note.desktopKind ?? existing?.desktopKind ?? null } : {}),
-      since: existing?.since && existing.since < at ? existing.since : at,
-      // A call that began before the last use keeps the later time.
-      lastUsedAt: existing && existing.lastUsedAt > at ? existing.lastUsedAt : at,
-      held: false,
-    };
-    sessionUses.set(key, written);
+    let entry = sessionUses.get(key);
+    if (!entry) {
+      entry = { tool: note.tool, machineKey, machineName: null, machinePlatform: null, desktopKind: null, okSince: null, okLast: null, running: new Map() };
+      sessionUses.set(key, entry);
+    }
+    if (machineKey) {
+      entry.machineName = note.machine?.name ?? entry.machineName;
+      entry.machinePlatform = note.machine?.platform ?? entry.machinePlatform;
+    }
+    entry.desktopKind = note.desktopKind ?? entry.desktopKind;
+    const call = ++callSeq;
+    entry.running.set(call, at);
     const shown = shownKeys.get(sessionId) ?? "";
     const addedMark = !shown.split("|").includes(key);
     if (addedMark) {
@@ -236,28 +247,27 @@ export function createSessionToolUseRecord(args: {
       shownKeys.set(sessionId, shown ? `${shown}|${key}` : key);
       notify([sessionId]);
     }
-    // Kept only while this call runs: its failure steps back to it.
-    if (existing) previousUse.set(written, existing);
+    const started = entry;
+    let settled = false;
     return (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      // The session ended, was forgotten or capped out since: nothing to settle.
+      if (uses.get(sessionId)?.get(key) !== started) return;
+      const before = entryUse(started)?.lastUsedAt ?? null;
+      started.running.delete(call);
       if (ok) {
-        // Done: nothing will take this use back, so it needs no history.
-        previousUse.delete(written);
+        if (!started.okSince || at < started.okSince) started.okSince = at;
+        if (!started.okLast || at > started.okLast) started.okLast = at;
         return;
       }
-      failedUses.add(written);
-      const current = uses.get(sessionId);
-      // Another use since (a concurrent call) replaced this one: it stands.
-      if (current?.get(key) !== written) return;
-      // Back to the last use whose call did not fail: an overlapping call
-      // that failed first must not come back when this one fails too.
-      let previous = previousUse.get(written);
-      while (previous && failedUses.has(previous)) previous = previousUse.get(previous);
-      if (previous) current.set(key, previous);
-      else current.delete(key);
+      if (!started.okLast && !started.running.size) uses.get(sessionId)?.delete(key);
+      const after = entryUse(started)?.lastUsedAt ?? null;
+      if (after === before) return;
       const shownNow = (shownKeys.get(sessionId) ?? "").split("|");
       if (!shownNow.includes(key)) return;
       // The next read decides the mark again; push so the row drops it now.
-      shownKeys.set(sessionId, shownNow.filter((entry) => entry && entry !== key).join("|"));
+      shownKeys.set(sessionId, shownNow.filter((shownKey) => shownKey && shownKey !== key).join("|"));
       notify([sessionId]);
     };
   };
@@ -345,6 +355,39 @@ export function createSessionToolUseRecord(args: {
 /** The kind of desktop this host's lane screens are: the mark's glyph. */
 export function hostDesktopKind(platform: NodeJS.Platform = process.platform): SessionToolUseDesktopKind {
   return platform === "win32" ? "windows" : platform === "linux" ? "linux" : "mac";
+}
+
+/** One tool on one machine for a session: the calls that worked, and those still running. */
+type UseEntry = {
+  tool: SessionToolUseTool;
+  machineKey: string | null;
+  machineName: string | null;
+  machinePlatform: string | null;
+  desktopKind: SessionToolUseDesktopKind | null;
+  /** The earliest and latest start (ISO) of the calls that worked; null when none has. */
+  okSince: string | null;
+  okLast: string | null;
+  /** Each running call's own start (ISO). */
+  running: Map<number, string>;
+};
+
+/** The entry's use: from its worked calls and its running ones; null when it has neither. */
+function entryUse(entry: UseEntry): SessionToolUse | null {
+  let since = entry.okSince;
+  let last = entry.okLast;
+  for (const at of entry.running.values()) {
+    if (!since || at < since) since = at;
+    if (!last || at > last) last = at;
+  }
+  if (!since || !last) return null;
+  return {
+    tool: entry.tool,
+    ...(entry.machineKey ? { machineKey: entry.machineKey, machineName: entry.machineName, machinePlatform: entry.machinePlatform } : {}),
+    ...(entry.desktopKind ? { desktopKind: entry.desktopKind } : {}),
+    since,
+    lastUsedAt: last,
+    held: false,
+  };
 }
 
 function withoutToolUse<T extends { toolUse?: SessionToolUse[] }>(row: T): T {
