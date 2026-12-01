@@ -982,6 +982,15 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   const hostSessionsKeyRef = useRef<string | null>(null);
   const laneRecoveryRefreshKeyRef = useRef<string | null>(null);
   const isWorkRoute = active && (location.pathname === "/work" || location.pathname.startsWith("/work/"));
+  // Held under CTO or History, the list is on screen in the sidebar even though
+  // Work is not.
+  const sidebarHeld = useProjectSidebarHeld();
+  // These reads go to whichever project the window shows, so a parked tab that
+  // kept loading would fill itself with the visible project's chats.
+  const isVisibleProject = useRootAppStore((s) => selectActiveProjectStateKey(s) === projectStateKey);
+  // The list is on screen: on Work, or held in the sidebar. It follows the
+  // tab's changes in both, or a chat the CTO starts stays out of it.
+  const listShown = isWorkRoute || (sidebarHeld && isVisibleProject);
 
   useEffect(() => {
     projectRootRef.current = projectRoot;
@@ -2129,7 +2138,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   }, []);
 
   const scheduleBackgroundRefresh = useCallback((delayMs = 450) => {
-    if (!isWorkRoute) return;
+    if (!listShown) return;
     if (backgroundRefreshTimerRef.current != null) return;
     backgroundRefreshTimerRef.current = window.setTimeout(() => {
       backgroundRefreshTimerRef.current = null;
@@ -2139,7 +2148,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
       }
       void refresh({ showLoading: false }).catch(() => {});
     }, delayMs);
-  }, [isWorkRoute, refresh]);
+  }, [listShown, refresh]);
 
   const markSessionListDirtyOrRefresh = useCallback((delayMs: number) => {
     invalidateSessionListCache();
@@ -2227,7 +2236,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   }, [appStore, hostSessions, projectStateKey]);
 
   useEffect(() => {
-    if (!projectRoot || !isWorkRoute) return;
+    if (!projectRoot || !listShown) return;
     if (pendingProjectSwitchRef.current != null) return;
     if (!missingSessionLaneIdsSignature) {
       laneRecoveryRefreshKeyRef.current = null;
@@ -2236,13 +2245,16 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
     const recoveryKey = `${projectStateKey}:${missingSessionLaneIdsSignature}`;
     if (laneRecoveryRefreshKeyRef.current === recoveryKey) return;
     laneRecoveryRefreshKeyRef.current = recoveryKey;
+    // Fresh: this runs once per missing set, and a read already on its way
+    // may predate the lane (a CTO spawn makes the lane, then its chat).
     void refreshLanes({
       includeStatus: false,
       includeSnapshots: false,
       includeConflictStatus: false,
+      fresh: true,
     }).catch(() => {});
   }, [
-    isWorkRoute,
+    listShown,
     missingSessionLaneIdsSignature,
     projectRoot,
     projectStateKey,
@@ -2274,13 +2286,8 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
     });
   }, [accountDropEpoch, isWorkRoute, projectRoot, projectStateKey, refresh, remoteTargetId, tabCopyPinKey, tabMachineReconnecting]);
 
-  // Held under CTO or History, the list is on screen in the sidebar even though
-  // Work is not: load it once, or it reads "No sessions" when the app opens
-  // straight onto CTO.
-  const sidebarHeld = useProjectSidebarHeld();
-  // These reads go to whichever project the window shows, so a parked tab that
-  // kept loading would fill itself with the visible project's chats.
-  const isVisibleProject = useRootAppStore((s) => selectActiveProjectStateKey(s) === projectStateKey);
+  // Held in the sidebar: load it once, or it reads "No sessions" when the app
+  // opens straight onto CTO.
   useEffect(() => {
     if (!projectRoot || !projectStateKey || isWorkRoute || !sidebarHeld || !isVisibleProject) return;
     if (hasLoadedOnceRef.current) return;
@@ -2293,11 +2300,11 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   }, [isVisibleProject, isWorkRoute, projectRoot, projectStateKey, refresh, remoteTargetId, sidebarHeld]);
 
   useEffect(() => {
-    if (isWorkRoute) return;
+    if (listShown) return;
     if (backgroundRefreshTimerRef.current == null) return;
     window.clearTimeout(backgroundRefreshTimerRef.current);
     backgroundRefreshTimerRef.current = null;
-  }, [isWorkRoute]);
+  }, [listShown]);
 
   useEffect(() => {
     // Refresh scheduling is active-binding-only; foreign slices have their own
@@ -2448,7 +2455,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
 
   useEffect(() => {
     const hostPin = tabCopyPinRef.current;
-    if (!isWorkRoute || !hostPin) return;
+    if (!listShown || !hostPin) return;
     const unsubExit = window.ade.pty.onExit((event) => {
       const currentProjectRoot = projectRootRef.current;
       if (event.projectRoot && event.projectRoot !== currentProjectRoot) return;
@@ -2470,26 +2477,26 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
       }
       clearInterval(t);
     };
-  }, [isRemoteProject, isWorkRoute, markSessionListDirtyOrRefresh, projectRoot, scheduleBackgroundRefresh, tabCopyPinKey]);
+  }, [isRemoteProject, listShown, markSessionListDirtyOrRefresh, projectRoot, scheduleBackgroundRefresh, tabCopyPinKey]);
 
   useEffect(() => {
     const hostPin = tabCopyPinRef.current;
-    if (!isWorkRoute || !hostPin) return;
+    if (!listShown || !hostPin) return;
     const unsubscribe = window.ade.agentChat.onEvent((payload) => {
       if (!shouldRefreshSessionListForChatEvent(payload)) return;
       markSessionListDirtyOrRefresh(220);
     }, hostPin);
     return unsubscribe;
-  }, [isWorkRoute, markSessionListDirtyOrRefresh, tabCopyPinKey]);
+  }, [listShown, markSessionListDirtyOrRefresh, tabCopyPinKey]);
 
   useEffect(() => {
     const hostPin = tabCopyPinRef.current;
-    if (!isWorkRoute || !hostPin) return;
+    if (!listShown || !hostPin) return;
     const unsubscribe = window.ade.sessions.onChanged(() => {
       markSessionListDirtyOrRefresh(80);
     }, hostPin);
     return unsubscribe;
-  }, [isWorkRoute, markSessionListDirtyOrRefresh, tabCopyPinKey]);
+  }, [listShown, markSessionListDirtyOrRefresh, tabCopyPinKey]);
 
   useEffect(() => {
     return () => {
@@ -2500,7 +2507,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   }, []);
 
   useEffect(() => {
-    if (!isWorkRoute) return;
+    if (!listShown) return;
     const refreshVisibleWork = () => {
       if (document.visibilityState !== "visible") return;
       const hadHiddenChanges = pendingHiddenSessionRefreshRef.current;
@@ -2515,7 +2522,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
       window.removeEventListener("focus", refreshVisibleWork);
       document.removeEventListener("visibilitychange", refreshVisibleWork);
     };
-  }, [isRemoteProject, isWorkRoute, scheduleBackgroundRefresh]);
+  }, [isRemoteProject, listShown, scheduleBackgroundRefresh]);
 
   // Cancel/Delete (or a fallback to the legacy launch path) removed a launch:
   // close its tab and, if it was on screen, go back to the draft of that kind so
@@ -3241,6 +3248,8 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   );
 
   return {
+    /** The list is on screen: on Work, or held in the sidebar under CTO or History. */
+    listShown,
     // Raw active-binding inventory; SessionListPane layers foreign rows from
     // the cross-machine store rather than treating them as local refresh data.
     sessions,

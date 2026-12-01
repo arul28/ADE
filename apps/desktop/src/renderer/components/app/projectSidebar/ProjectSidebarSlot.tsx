@@ -52,14 +52,38 @@ function noopSetSlot(): void {}
  * sidebar looks exactly as you left it.
  */
 const ProjectSidebarHoldContext = createContext(false);
+const ShowHeldPageContext = createContext<(() => void) | null>(null);
 
 /** True while this page is held under CTO or History, with its list still in the sidebar. */
 export function useProjectSidebarHeld(): boolean {
   return useContext(ProjectSidebarHoldContext);
 }
 
-export function ProjectSidebarHold({ held, children }: { held: boolean; children: React.ReactNode }) {
-  return <ProjectSidebarHoldContext.Provider value={held}>{children}</ProjectSidebarHoldContext.Provider>;
+/**
+ * Brings the held page back on screen; null when the page is not held. A
+ * control in the held list that opens something on its page (a new chat
+ * draft, the new-lane dialog) calls it first: the page draws nothing while
+ * CTO or History covers it, so the press would otherwise do nothing visible.
+ */
+export function useShowHeldPage(): (() => void) | null {
+  return useContext(ShowHeldPageContext);
+}
+
+export function ProjectSidebarHold({
+  held,
+  onShowPage,
+  children,
+}: {
+  held: boolean;
+  /** Navigates back to the held page. */
+  onShowPage?: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <ProjectSidebarHoldContext.Provider value={held}>
+      <ShowHeldPageContext.Provider value={held ? onShowPage ?? null : null}>{children}</ShowHeldPageContext.Provider>
+    </ProjectSidebarHoldContext.Provider>
+  );
 }
 
 /**

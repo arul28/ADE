@@ -1,7 +1,9 @@
+import type { ReactNode } from "react";
 import type { AuthType, ProviderFamily } from "../../../../shared/modelRegistry";
-import type { AgentChatModelCatalogRefreshProvider } from "../../../../shared/types";
+import type { AgentChatModelCatalogRefreshProvider, OpenProjectBinding } from "../../../../shared/types";
 import { railSelectionFamily, type AuthStatus, type RailSelection } from "./ModelPickerRail";
 import { ProviderEmptyState } from "./providerEmptyState";
+import { ProviderToolGate } from "./ProviderToolGate";
 
 export type ModelPickerEmptyStateProps = {
   selection: RailSelection;
@@ -15,6 +17,12 @@ export type ModelPickerEmptyStateProps = {
   onOpenSignIn?: (family?: ProviderFamily, authTypes?: readonly AuthType[]) => void;
   getProviderLabel: (provider: AgentChatModelCatalogRefreshProvider) => string;
   isProviderReady: (status: AuthStatus | undefined) => boolean;
+  /** The machine the picker is for; a provider page shows its agent's download there. */
+  runtimePin: OpenProjectBinding | null;
+  /** The picker is for a terminal. */
+  cli?: boolean;
+  /** A download the page watched landed: read the machine's models again. */
+  onProviderToolReady?: () => void;
 };
 
 export function ModelPickerEmptyState({
@@ -29,6 +37,9 @@ export function ModelPickerEmptyState({
   onOpenSignIn,
   getProviderLabel,
   isProviderReady,
+  runtimePin,
+  cli = false,
+  onProviderToolReady,
 }: ModelPickerEmptyStateProps) {
   // The provider pages. The harnesses tab and the Free page draw their own
   // empty states, so they never reach here.
@@ -43,17 +54,31 @@ export function ModelPickerEmptyState({
         />
       );
     }
+    // An empty provider page may only lack its agent on this machine: the
+    // page offers the download first, and its usual words otherwise.
+    const toolGate = (fallback: ReactNode) => (
+      <ProviderToolGate
+        key={`${family}:${runtimePin?.key ?? "tab"}`}
+        family={family}
+        cli={cli}
+        runtimePin={runtimePin}
+        variant="page"
+        {...(onProviderToolReady ? { onReady: onProviderToolReady } : {})}
+      >
+        {fallback}
+      </ProviderToolGate>
+    );
     if (
       opencodeBinaryKnown
       && !opencodeBinaryInstalled
       && (family === "opencode" || family === "ollama" || family === "lmstudio")
     ) {
-      return (
+      return toolGate(
         <ProviderEmptyState
           mode="opencode-required"
           family={family}
           {...(onOpenSignIn ? { onOpenSignIn } : {})}
-        />
+        />,
       );
     }
     if (refreshingProvider) {
@@ -73,12 +98,12 @@ export function ModelPickerEmptyState({
         </div>
       );
     }
-    return (
+    return toolGate(
       <ProviderEmptyState
         family={family}
         mode={isProviderReady(providerAuthStatus?.[family]) ? "discovery-empty" : "default"}
         {...(onOpenSignIn ? { onOpenSignIn } : {})}
-      />
+      />,
     );
   }
 

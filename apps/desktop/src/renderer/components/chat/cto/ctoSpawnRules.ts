@@ -82,6 +82,10 @@ function isUnloadedChildCard(event: ChatTranscriptGroupedEnvelope["event"]): boo
  * - A run of stopped cards goes back to its cards, so it draws as spawn rows
  *   and not as a "N agents stopped" card.
  * - A child chat's card with no loaded start draws nothing.
+ * - The turn's "Turn details" row (safety checks, optional integration
+ *   warnings, an automatic recovery) draws nothing: the CTO thread shows its
+ *   replies, not its plumbing. A recovery that failed stays, since the person
+ *   must act on it.
  * `visible` is the input of the grouping pass; it holds a stopped run's cards.
  */
 export function ctoTranscriptRows(
@@ -113,6 +117,10 @@ export function ctoTranscriptRows(
       continue;
     }
     if (isUnloadedChildCard(event)) {
+      changed = true;
+      continue;
+    }
+    if (event.type === "turn_details" && event.recovery?.state !== "failed") {
       changed = true;
       continue;
     }

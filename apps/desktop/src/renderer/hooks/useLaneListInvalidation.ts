@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import type { AppState } from "../state/appStore";
 import type { LaneLifecycleEvent, OpenProjectBinding } from "../../shared/types";
 import { invalidateLaneReadCache } from "../lib/laneReadCache";
+import { requestCrossMachineLanesForMachine, unionSlotIdForBinding } from "../state/crossMachineLanes";
 
 export const LANE_LIST_LIFECYCLE_REFRESH_DEBOUNCE_MS = 180;
 export const LANE_LIST_LIFECYCLE_FOLLOWUP_REFRESH_DELAY_MS = 1_500;
@@ -107,6 +108,66 @@ export function useDebouncedLaneLifecycleRefresh({
       document.removeEventListener("visibilitychange", refreshPendingIfVisible);
     };
   }, [active, pinKey, debounceMs, onEvent, onRefresh, selectPendingEvent]);
+}
+
+/**
+ * The tab's lane list follows its copy's lane lifecycle on every page the
+ * Lanes page does not own (Work, CTO, the rest). The sidebar there reads the
+ * same list, and nothing re-read it, so a lane made by someone else (the CTO,
+ * an agent, the CLI, another window) stayed out of it until a reload. An
+ * identity read: the store measures the new lane's status on its own.
+ */
+export function useTabLaneListFollowsLifecycle({
+  active,
+  pin,
+  refreshLanes,
+}: {
+  active: boolean;
+  /** The tab's copy. Null: no copy online, so no subscription. */
+  pin: OpenProjectBinding | null;
+  refreshLanes: RefreshLanes;
+}): void {
+  const handleRefresh = useCallback(() => {
+    void refreshLanes({ includeStatus: false, includeSnapshots: false, fresh: true }).catch((error) => {
+      console.warn("[Lanes] Failed to refresh lane list after a lane lifecycle event:", error);
+    });
+  }, [refreshLanes]);
+  useDebouncedLaneLifecycleRefresh({
+    active,
+    pin,
+    debounceMs: LANE_LIST_LIFECYCLE_REFRESH_DEBOUNCE_MS,
+    onEvent: invalidateLaneReadCache,
+    onRefresh: handleRefresh,
+  });
+}
+
+/**
+ * Another machine's lane list follows that machine's lane lifecycle while a
+ * surface is working with it (the CTO page when its home is not the tab's
+ * copy). The union otherwise reads that machine's lanes on its slow cadence.
+ * Call it only for a pin whose events the surface already hears, so this adds
+ * a listener to that machine's pump and no pump of its own.
+ */
+export function useMachineLaneListFollowsLifecycle({
+  active,
+  pin,
+}: {
+  active: boolean;
+  /** The other machine's copy. Null: nothing to follow. */
+  pin: OpenProjectBinding | null;
+}): void {
+  const pinRef = useRef(pin);
+  pinRef.current = pin;
+  const handleRefresh = useCallback(() => {
+    const current = pinRef.current;
+    if (current) requestCrossMachineLanesForMachine(unionSlotIdForBinding(current));
+  }, []);
+  useDebouncedLaneLifecycleRefresh({
+    active,
+    pin,
+    debounceMs: LANE_LIST_LIFECYCLE_REFRESH_DEBOUNCE_MS,
+    onRefresh: handleRefresh,
+  });
 }
 
 export function useLaneListInvalidation({

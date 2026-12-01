@@ -164,6 +164,11 @@ import {
 } from "../usage/cursorUsageMapping";
 import { recordCursorBilledUsage } from "../usage/cursorBilledUsageStore";
 import { pinnedToolInstallGeneration, retryPinnedToolDownload } from "../../../../../ade-cli/src/services/tools/onDemand";
+import {
+  installAgentToolSignInFetch,
+  requestAgentToolSignInFetch,
+  requestSavedKeyAgentTool,
+} from "../tools/agentToolSignInFetch";
 import { AdeExpectedError, markExpected } from "../../../shared/expectedError";
 import { isSecureStorageCheckPending } from "../shared/secureStorage";
 import {
@@ -1074,6 +1079,8 @@ export function createAiIntegrationService(args: {
   modelManifest?: { adeVersion: string | null; fetchRemote: boolean };
 }) {
   const { db, logger, projectConfigService, projectRoot } = args;
+  // A sign-in after launch downloads its provider's tool (once per process).
+  installAgentToolSignInFetch();
 
   // Non-blocking: fetch models.dev data and enrich pricing + registry. The
   // enrichment step lives inside modelsDevService.initialize() so the periodic
@@ -2351,6 +2358,9 @@ export function createAiIntegrationService(args: {
      */
     getStatus: async (options?: { force?: boolean; refreshOpenCodeInventory?: boolean }): Promise<AiIntegrationStatus> => {
       dropCachesAfterLoginChange();
+      // A sign-in made outside DAEX since the last check is only seen on
+      // disk: let its tool start downloading (throttled, after this read).
+      requestAgentToolSignInFetch({ reason: "status-read" });
       const now = Date.now();
       const runtimeHealthVersion = getProviderRuntimeHealthVersion();
       if (
@@ -2763,11 +2773,16 @@ export function createAiIntegrationService(args: {
     verifyApiKeyConnection,
     storeApiKey(provider: string, key: string): void {
       storeStoredApiKey(provider, key);
-      if (provider.trim().toLowerCase() === "cursor") clearCursorCliModelsCache();
-      // A saved key's models run on OpenCode, and its model list needs
-      // OpenCode on this machine. Saving one is the person setting that up,
-      // so this (not a status read) is where OpenCode starts downloading.
-      else if (!isProviderDisabled(projectConfigService.get().effective.ai, "opencode")) void retryPinnedToolDownload("opencode");
+      if (provider.trim().toLowerCase() === "cursor") {
+        clearCursorCliModelsCache();
+      } else if (!requestSavedKeyAgentTool(provider) && !isProviderDisabled(projectConfigService.get().effective.ai, "opencode")) {
+        // A key its provider's own agent reads (Muse, Devin, Antigravity)
+        // starts that agent's download above. Any other saved key's models
+        // run on OpenCode, and its model list needs OpenCode on this machine.
+        // Saving one is the person setting that up, so this (not a status
+        // read) is where OpenCode starts downloading.
+        void retryPinnedToolDownload("opencode");
+      }
       invalidateProviderReadinessCaches();
     },
     deleteApiKey(provider: string): void {

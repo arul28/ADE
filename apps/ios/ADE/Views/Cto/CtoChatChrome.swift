@@ -440,7 +440,11 @@ func ctoStepWords(toolName: String, argsText: String?) -> String? {
   case "gitStatus", "gitListRecentCommits", "gitListBranches": return "Checking git"
   case "getRecentEvents", "getProjectHealthSummary": return "Catching up on the project"
   case "listSubagents": return "Checking helpers"
-  case "Bash", "PowerShell": return "Running a command"
+  case "Bash", "PowerShell":
+    // Claude writes a short plain description for each command ("Count
+    // Linear issues by state"); it says more than "Running a command".
+    let description = (args["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return !description.isEmpty && description.count <= 80 ? description : "Running a command"
   case "ToolSearch", "loadCtoTools": return "Finding the right tool"
   case "WebSearch", "WebFetch": return "Searching the web"
   case "Task", "Agent": return "Starting a helper"
@@ -782,9 +786,10 @@ struct CtoFreshContextDivider: View {
 
 // MARK: - Working line
 
-/// The live turn: the CTO at work on a soft glow, big enough to move, the
-/// step it is on in plain words, and how long the turn has run. Tap for the
-/// steps.
+/// The live turn, in one small line: the CTO's own avatar shrunk to 28 pt,
+/// the step it is on in plain words, and how long the turn has run
+/// ("Checking Linear 3m 10s"). No card, no step count. A tap opens the steps
+/// so far, with nothing on the line advertising it (desktop `CtoWorkingLine`).
 struct CtoWorkingLine: View {
   let look: CtoAvatarLook?
   let members: [WorkToolGroupMember]
@@ -792,74 +797,33 @@ struct CtoWorkingLine: View {
   let startedAt: Date?
   var onOpenSteps: (() -> Void)? = nil
 
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  private var step: String { ctoWorkingLineStep(members: members, streamingText: streamingText) }
 
-  private var running: Bool { members.contains { $0.status == .running } }
-  private var doneCount: Int { members.filter { $0.status != .running }.count }
-
-  private var step: String {
-    if let words = ctoLatestStepWords(members) { return words }
-    if streamingText { return "Writing" }
-    return running ? "Working" : "Thinking"
+  /// Thinking before any step or text; working once it acts or writes.
+  private var avatarState: CtoAvatarState {
+    members.isEmpty && !streamingText ? .thinking : .working
   }
 
   var body: some View {
-    let accent = look.ctoAccent
-    let row = HStack(spacing: 12) {
-      ZStack {
-        Circle()
-          .fill(RadialGradient(colors: [accent.opacity(0.34), accent.opacity(0)], center: .center, startRadius: 0, endRadius: 30))
-          .frame(width: 60, height: 60)
-          // A phase animator, not a one-shot state: the row remounts inside a
-          // Button once the first step lands, and the glow must keep breathing.
-          .phaseAnimator(reduceMotion ? [false] : [false, true]) { glow, up in
-            glow
-              .scaleEffect(up ? 1.06 : 0.92)
-              .opacity(up ? 0.85 : 0.45)
-          } animation: { _ in
-            .easeInOut(duration: streamingText ? 0.8 : 1.2)
-          }
-        CtoAvatarView(
-          look: look,
-          state: streamingText && !running ? .thinking : .working,
-          size: 44,
-          motion: .live,
-          blips: false
-        )
-      }
-      .frame(width: 48, height: 48)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(step)
-          .font(.subheadline.weight(.semibold))
-          .foregroundStyle(ADEColor.textPrimary.opacity(0.9))
-          .lineLimit(1)
-          .truncationMode(.tail)
-        HStack(spacing: 6) {
-          // Only the time ticks; the avatar is not redrawn every second.
-          TimelineView(.periodic(from: .now, by: 1)) { context in
-            Text(WorkActivityIndicator.formatElapsedSeconds(Int(context.date.timeIntervalSince(startedAt ?? context.date))))
-              .monospacedDigit()
-          }
-          if doneCount > 0 {
-            Text("·").foregroundStyle(ADEColor.textMuted.opacity(0.6))
-            Text(doneCount == 1 ? "1 step" : "\(doneCount) steps")
-          }
-          if onOpenSteps != nil, !members.isEmpty {
-            Image(systemName: "chevron.right")
-              .font(.system(size: 9, weight: .bold))
-              .foregroundStyle(ADEColor.textMuted.opacity(0.7))
-          }
-        }
-        .font(.caption)
-        .foregroundStyle(ADEColor.textMuted)
+    let row = HStack(spacing: 7) {
+      // The CTO's own avatar at work, shrunk to the smallest size that
+      // still moves (it holds still at 24 pt and under).
+      CtoAvatarView(look: look, state: avatarState, size: 28, motion: .live, blips: false)
+        .frame(width: 28, height: 28)
+      Text(step)
+        .foregroundStyle(ADEColor.textSecondary)
         .lineLimit(1)
+        .truncationMode(.tail)
+      // Only the time ticks; the rest of the line is not redrawn every second.
+      TimelineView(.periodic(from: .now, by: 1)) { context in
+        Text(WorkActivityIndicator.formatElapsedSeconds(Int(context.date.timeIntervalSince(startedAt ?? context.date))))
+          .monospacedDigit()
+          .foregroundStyle(ADEColor.textMuted)
       }
+      .fixedSize()
     }
-    .padding(.vertical, 6)
-    .padding(.leading, 6)
-    .padding(.trailing, 16)
-    .background(accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(accent.opacity(0.16), lineWidth: 0.5))
+    .font(.caption)
+    .padding(.vertical, 2)
     .contentShape(Rectangle())
     Group {
       if let onOpenSteps, !members.isEmpty {
@@ -873,296 +837,88 @@ struct CtoWorkingLine: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .combine)
     .accessibilityLabel(step)
-    .accessibilityValue(doneCount == 0 ? "" : (doneCount == 1 ? "1 step done" : "\(doneCount) steps done"))
     .accessibilityIdentifier("Cto.WorkingLine")
   }
 }
 
-/// CTO-thread cards that are plumbing, not news: its quiet context refreshes
-/// and the "approaching plan limit" warning (the composer's usage ring says
-/// the same). Desktop hides the same two.
+/// The working line's words: the newest running step, with the providers'
+/// generic waits ("Running a command") read as "Working".
+func ctoWorkingLineStep(members: [WorkToolGroupMember], streamingText: Bool) -> String {
+  if let words = ctoLatestStepWords(members) { return words == "Running a command" ? "Working" : words }
+  if streamingText { return "Writing" }
+  return members.contains { $0.status == .running } ? "Working" : "Thinking"
+}
+
+/// CTO-thread cards that are plumbing, not news: its quiet context refreshes,
+/// the "approaching plan limit" warning (the composer's usage ring says the
+/// same), its thinking, its task list, hook and config notices, turn details
+/// that hold only moderation checks and optional integrations, and a
+/// connection recovery that worked or is still trying. What says something is
+/// broken stays, as on desktop: a warning notice ("<server> needs a
+/// sign-in", "could not compact"), turn details that folded one in, and a
+/// recovery that failed.
 func ctoThreadHidesCard(_ card: WorkEventCardModel) -> Bool {
-  if card.kind == "ctoFresh" { return true }
-  return card.noticeKind == "rate_limit" && (card.body ?? "").hasPrefix("Approaching")
-}
-
-// MARK: - Waiting on you
-
-private struct CtoStoreKey: EnvironmentKey {
-  static let defaultValue: CtoStore? = nil
-}
-
-extension EnvironmentValues {
-  /// Set on the CTO thread only: the "Waiting on you" card reads its needs.
-  var ctoStore: CtoStore? {
-    get { self[CtoStoreKey.self] }
-    set { self[CtoStoreKey.self] = newValue }
-  }
-}
-
-extension View {
-  /// Keeps the CTO store's needs fresh while the CTO thread is on screen, and
-  /// reports whether the "Waiting on you" card shows. A no-op off the CTO
-  /// thread (no `ctoStore` in the environment).
-  ///
-  /// Reads on appear and on app foreground, when a CTO turn ends, shortly
-  /// after chat events settle, and every 60 s while on screen with the app
-  /// active (children move without CTO events). Nothing runs while hidden.
-  func ctoNeedsFeed(sessionId: String, turnActive: Bool, eventToken: Int, shown: Binding<Bool>) -> some View {
-    modifier(CtoNeedsFeed(sessionId: sessionId, turnActive: turnActive, eventToken: eventToken, shown: shown))
+  switch card.kind {
+  case "ctoFresh", "reasoning", "taskList", "todo":
+    return true
+  case "turnDiagnostics":
+    // Keep it when it folded in a notice the standalone rule shows: a
+    // warning, or a rate limit that is not just "Approaching" the limit.
+    let warningTitle = noticeTitle(for: "warning")
+    let rateLimitTitle = noticeTitle(for: "rate_limit")
+    return !card.diagnosticWarnings.contains { warning in
+      warning.title == warningTitle
+        || (warning.title == rateLimitTitle && !warning.message.hasPrefix("Approaching"))
+    }
+  case "codexRecoveryReceipt":
+    return card.tint != .danger
+  case "notice":
+    if card.noticeKind == "rate_limit" { return (card.body ?? "").hasPrefix("Approaching") }
+    return ["hook", "config"].contains(card.noticeKind?.lowercased() ?? "")
+  default:
+    return false
   }
 }
 
-private struct CtoNeedsFeed: ViewModifier {
-  let sessionId: String
-  let turnActive: Bool
-  let eventToken: Int
-  @Binding var shown: Bool
-
-  @Environment(\.ctoStore) private var store
-  @Environment(\.ctoLiveModel) private var live
-
-  func body(content: Content) -> some View {
-    if let store, let live {
-      content.modifier(CtoNeedsFeedAwake(live: live, store: store, sessionId: sessionId, turnActive: turnActive, eventToken: eventToken, shown: $shown))
-    } else if let store {
-      content.modifier(CtoNeedsFeedActive(store: store, asleep: false, sessionId: sessionId, turnActive: turnActive, eventToken: eventToken, shown: $shown))
-    } else {
-      content
-    }
+/// Rows the CTO thread draws nothing for, so they leave no empty row (and its
+/// spacing) behind: every tool, command, file-change, background-job and
+/// proof row, and the turn-end stats. What stays is the conversation: the
+/// replies and the person's messages, questions and approvals that wait on
+/// the person, real errors, the spawn rows, and the state chips (Scheduled,
+/// Tracking, Done) a tool group or turn end carries. A failed turn keeps its
+/// fold, so what went wrong can still be opened.
+func ctoThreadHidesEntry(_ entry: WorkTimelineEntry, activity: WorkTurnToolActivityIndex) -> Bool {
+  switch entry.payload {
+  case .eventCard(let card):
+    return ctoThreadHidesCard(card)
+  case .toolCard, .commandCard, .fileChangeCard, .changedFiles, .backgroundJob, .backgroundJobRun, .proof:
+    return true
+  case .toolGroup(let group):
+    return ctoChips(for: group.members).isEmpty
+  case .subagent(let row):
+    return row.kind == .backgroundCommand
+  case .turnEndMarker(let marker):
+    return ctoChips(for: activity.completedByTurnId[marker.turnId]?.members ?? []).isEmpty
+  case .turnFold(let model):
+    return model.status != "failed"
+  default:
+    return false
   }
 }
 
-/// Watches the CTO's sleep: the card hides while it sleeps, so the composer keeps no room for it.
-private struct CtoNeedsFeedAwake: ViewModifier {
-  @ObservedObject var live: CtoLiveModel
-  let store: CtoStore
-  let sessionId: String
-  let turnActive: Bool
-  let eventToken: Int
-  @Binding var shown: Bool
+/// The CTO thread's visible rows, filtered once per thread frame: a cell
+/// reads them on every dequeue, and a CTO thread runs long.
+final class CtoVisibleEntriesCache {
+  private var key: String?
+  private var entries: [WorkTimelineRenderEntry] = []
 
-  func body(content: Content) -> some View {
-    content.modifier(CtoNeedsFeedActive(store: store, asleep: live.asleep, sessionId: sessionId, turnActive: turnActive, eventToken: eventToken, shown: $shown))
-  }
-}
-
-private struct CtoNeedsFeedActive: ViewModifier {
-  @ObservedObject var store: CtoStore
-  let asleep: Bool
-  let sessionId: String
-  let turnActive: Bool
-  let eventToken: Int
-  @Binding var shown: Bool
-
-  @Environment(\.scenePhase) private var scenePhase
-  @State private var visible = false
-
-  private var active: Bool { visible && scenePhase == .active }
-
-  func body(content: Content) -> some View {
-    content
-      .onAppear { visible = true }
-      .onDisappear { visible = false }
-      // The card's own condition (`CtoWaitingOnYouSlot`).
-      .onChange(of: !asleep && (!store.needs.isEmpty || store.needsFailed), initial: true) { _, show in
-        if shown != show { shown = show }
-      }
-      // Appear, foreground, then every 60 s while on screen and active.
-      .task(id: "\(sessionId)|\(active)") {
-        guard active else { return }
-        await store.loadNeeds(force: true)
-        while !Task.isCancelled {
-          try? await Task.sleep(nanoseconds: 60_000_000_000)
-          guard !Task.isCancelled else { return }
-          await store.loadNeeds(force: true)
-        }
-      }
-      // Chat events for the CTO: one read once they settle (throttled).
-      .task(id: eventToken) {
-        try? await Task.sleep(nanoseconds: 2_000_000_000)
-        guard !Task.isCancelled, active else { return }
-        await store.loadNeeds()
-      }
-      .onChange(of: turnActive) { wasActive, isActive in
-        guard wasActive, !isActive, active else { return }
-        Task { await store.loadNeeds(force: true) }
-      }
-  }
-}
-
-/// The foot of the CTO thread, above the composer: one row per chat the CTO
-/// started that needs the person, with the CTO's line saying what to do. A
-/// row opens that chat. Draws nothing off the CTO thread or with nothing
-/// waiting; `ctoNeedsFeed` keeps it fresh.
-struct CtoWaitingOnYouSlot: View {
-  @Environment(\.ctoStore) private var store
-  @Environment(\.ctoLiveModel) private var live
-
-  var body: some View {
-    if let store, let live {
-      CtoWaitingOnYouAwake(live: live, store: store)
-    } else if let store {
-      CtoWaitingOnYouCard(store: store)
-    }
-  }
-}
-
-/// The card hides while the CTO sleeps; its lines come back when it wakes.
-private struct CtoWaitingOnYouAwake: View {
-  @ObservedObject var live: CtoLiveModel
-  let store: CtoStore
-
-  var body: some View {
-    if !live.asleep {
-      CtoWaitingOnYouCard(store: store)
-    }
-  }
-}
-
-private struct CtoWaitingOnYouCard: View {
-  @ObservedObject var store: CtoStore
-
-  @Environment(\.ctoLiveModel) private var live
-  /// "+N more" opens the rest in place, as on desktop.
-  @State private var expanded = false
-
-  private static let maxRows = 3
-
-  private var accent: Color { live?.look.ctoAccent ?? ADEColor.ctoAccent }
-
-  var body: some View {
-    if !store.needs.isEmpty {
-      card
-    } else if store.needsFailed {
-      failedCard
-    }
-  }
-
-  private var header: some View {
-    HStack(spacing: 6) {
-      Circle()
-        .fill(accent)
-        .frame(width: 6, height: 6)
-      Text("Waiting on you")
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(ADEColor.textSecondary)
-      Spacer(minLength: 0)
-    }
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(.isHeader)
-  }
-
-  /// The lines could not be read and none are known: say so, with a retry.
-  private var failedCard: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      header
-      HStack(spacing: 10) {
-        Text("Couldn't load what's waiting on you.")
-          .font(.subheadline)
-          .foregroundStyle(ADEColor.textSecondary)
-        Spacer(minLength: 0)
-        Button("Retry") {
-          ADEHaptics.light()
-          Task { await store.loadNeeds(force: true) }
-        }
-        .font(.caption.weight(.semibold))
-        .buttonStyle(.plain)
-        .foregroundStyle(accent)
-      }
-    }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 10)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .workChatGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("Cto.WaitingOnYou")
-  }
-
-  private var card: some View {
-    let rows = expanded ? store.needs : Array(store.needs.prefix(Self.maxRows))
-    let more = store.needs.count - rows.count
-    return VStack(alignment: .leading, spacing: 0) {
-      header
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
-        .padding(.bottom, 2)
-
-      if expanded {
-        // Every line: it scrolls past a few rows, so the composer stays on screen.
-        ScrollView {
-          rowList(rows)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: 220)
-      } else {
-        rowList(rows)
-      }
-
-      if more > 0 {
-        Button {
-          ADEHaptics.light()
-          withAnimation(.snappy(duration: 0.2)) { expanded = true }
-        } label: {
-          Text("+\(more) more")
-            .font(.caption.weight(.medium))
-            .foregroundStyle(ADEColor.textMuted)
-            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
-            .padding(.horizontal, 14)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("Shows the rest of the chats waiting on you")
-      }
-    }
-    .padding(.bottom, 4)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .workChatGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("Cto.WaitingOnYou")
-  }
-
-  private func rowList(_ rows: [CtoNeed]) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
-      ForEach(Array(rows.enumerated()), id: \.element.id) { index, need in
-        if index > 0 {
-          Rectangle().fill(ADEColor.glassBorder).frame(height: 0.5).padding(.horizontal, 14)
-        }
-        row(need)
-      }
-    }
-  }
-
-  private func row(_ need: CtoNeed) -> some View {
-    Button {
-      ADEHaptics.light()
-      store.openNeed(need)
-    } label: {
-      HStack(spacing: 8) {
-        VStack(alignment: .leading, spacing: 1) {
-          Text(need.childTitle.isEmpty ? "Untitled chat" : need.childTitle)
-            .font(.caption)
-            .foregroundStyle(ADEColor.textSecondary)
-            .lineLimit(1)
-          Text(need.line)
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(ADEColor.textPrimary)
-            .lineLimit(2)
-            .multilineTextAlignment(.leading)
-        }
-        Spacer(minLength: 0)
-        Image(systemName: "chevron.right")
-          .font(.system(size: 10, weight: .bold))
-          .foregroundStyle(ADEColor.textMuted.opacity(0.7))
-      }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 7)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("\(need.childTitle.isEmpty ? "Untitled chat" : need.childTitle): \(need.line)")
-    .accessibilityHint("Opens that chat")
+  /// `key` names one frame of one chat; nil builds every time.
+  func entries(key: String?, build: () -> [WorkTimelineRenderEntry]) -> [WorkTimelineRenderEntry] {
+    if let key, key == self.key { return entries }
+    let built = build()
+    self.key = key
+    entries = built
+    return built
   }
 }
 
