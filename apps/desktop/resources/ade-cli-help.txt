@@ -548,6 +548,9 @@ Shell sessions
   Files made there that git does not track (a generated .xcodeproj, a pushed
   file) stay through a sync; edits there to the repo's files refuse it.
   --no-code needs no commit or push, only a project open in DAEX there.
+  A sleeping DAEX Cloud computer starts for a command that does work
+  there and the command waits for it (a Mac takes a few minutes); a read never
+  starts one. --no-wake keeps it asleep and fails instead.
   The shell runs in the background there; no list on that machine shows it.
   To move a file, use daex files push|pull --machine <name> (see daex files
   --help), never base64 or echo inside a shell command.

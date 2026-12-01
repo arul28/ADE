@@ -113,6 +113,11 @@ export type CrossMachineHandoffTransport = {
     action: string;
     args: Record<string, unknown>;
     timeoutMs?: number;
+    /**
+     * Start a sleeping cloud computer for this call even when it only reads:
+     * a step of a move someone asked for. Unset: only a write starts one.
+     */
+    wake?: boolean;
   }): Promise<{ machine: { machineKey: string; name: string }; project?: { projectId: string } | null; result: unknown }>;
   /**
    * The request may have reached the destination but its answer was lost
@@ -989,6 +994,8 @@ export function createCrossMachineHandoffOrchestrator(deps: CrossMachineHandoffO
       originUrl: string;
       clone?: boolean;
       args: Record<string, unknown>;
+      /** The move dialog's preview: a read, so a sleeping cloud computer stays asleep. A move's own check starts it. */
+      preview?: boolean;
     },
   ): Promise<AgentChatCrossMachineDestinationPreflightResult> => {
     const response = await transport.callAction({
@@ -998,6 +1005,7 @@ export function createCrossMachineHandoffOrchestrator(deps: CrossMachineHandoffO
       action: "preflightCrossMachineDestination",
       args: input.args,
       timeoutMs: PREFLIGHT_TIMEOUT_MS,
+      ...(input.preview ? {} : { wake: true }),
     });
     return decodeCrossMachineDestinationPreflightResult(unwrapActionResult(response.result));
   };
@@ -1481,6 +1489,7 @@ export function createCrossMachineHandoffOrchestrator(deps: CrossMachineHandoffO
     const preflight = await callPreflight(transport, {
       machine: machine.machineKey,
       originUrl: inspection.originUrl,
+      preview: true,
       args: {
         targetModelId,
         sourceBranchRef: inspection.branchRef,

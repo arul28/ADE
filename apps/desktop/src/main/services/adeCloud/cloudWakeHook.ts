@@ -7,11 +7,12 @@
  */
 
 import type { RemoteRuntimeTarget } from "../../../shared/types/remoteRuntime";
+import type { WokeForUse } from "../../../shared/wokenMachine";
 
 /** `adProof`: a person's message is why it wakes (Pricing v3, `POST .../start`). */
 export type CloudWakeUse = { adProof?: { chatId: string; messageId: string } | null };
 
-type WakeForUse = (target: RemoteRuntimeTarget, use?: CloudWakeUse) => Promise<boolean>;
+type WakeForUse = (target: RemoteRuntimeTarget, use?: CloudWakeUse) => Promise<WokeForUse>;
 
 let hook: WakeForUse | null = null;
 
@@ -19,7 +20,7 @@ export function setCloudWakeForUse(next: WakeForUse | null): void {
   hook = next;
 }
 
-export async function cloudWakeForUse(target: RemoteRuntimeTarget, use?: CloudWakeUse): Promise<boolean> {
+export async function cloudWakeForUse(target: RemoteRuntimeTarget, use?: CloudWakeUse): Promise<WokeForUse> {
   return hook ? await hook(target, use) : false;
 }
 
