@@ -55,6 +55,8 @@ export const PROVIDER_IMPORT_RULES: Record<ExternalSessionProvider, ProviderImpo
   grok: { chatContinue: "none", chatCopy: "any", cliContinue: "home", cliCopy: "home" },
   copilot: { chatContinue: "root", chatCopy: "any", cliContinue: "home", cliCopy: "none" },
   antigravity: { chatContinue: "none", chatCopy: "any", cliContinue: "home", cliCopy: "none" },
+  // Recently deleted only: a reopened Devin chat is a copy of DAEX's kept transcript.
+  devin: { chatContinue: "none", chatCopy: "any", cliContinue: "home", cliCopy: "none" },
 };
 
 const RULE_RANK: Record<ImportLaneRule, number> = { none: 0, root: 1, home: 2, any: 3 };

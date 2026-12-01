@@ -1,4 +1,13 @@
 import { describe, expect, it } from "vitest";
+import type { AgentChatPermissionMode } from "../../shared/types";
+import {
+  buildTrackedCliLaunchCommand,
+  LAUNCH_PROFILE_TOOL_TYPE,
+  TRACKED_CLI_PERMISSION_MODES,
+  validateLaunchProfilePermissionMode,
+  type CliProvider,
+  type LaunchProfile,
+} from "../../shared/cliLaunch";
 import {
   agentCliStateFromChunk,
   buildTrackedCliResumeCommand,
@@ -129,7 +138,7 @@ describe("terminalSessionSignals", () => {
       model: "auto",
     });
     expect(parseTrackedCliLaunchConfig("cursor-agent --mode ask", "cursor-cli")).toEqual({
-      permissionMode: "plan",
+      permissionMode: "edit",
     });
     expect(parseTrackedCliLaunchConfig("qwen -m qwen3-coder-plus --approval-mode auto-edit", "qwen")).toEqual({
       permissionMode: "edit",
@@ -197,6 +206,59 @@ describe("terminalSessionSignals", () => {
       permissionMode: "config-toml",
     });
   });
+
+  // Resume and relaunch rebuild a terminal from the mode read back off its
+  // launch line, so a misread changes the permission posture it comes back in.
+  // Where a CLI has one flag set for two DAEX modes, the line reads as the
+  // mode that set is canonical for; the rebuilt line must still be identical.
+  const sharedFlagModes: Partial<Record<string, AgentChatPermissionMode>> = {
+    "codex:edit": "default",
+    "kimi:edit": "default",
+    "pi:default": "plan",
+    "muse:auto": "default",
+  };
+  const roundTripCases = (Object.keys(LAUNCH_PROFILE_TOOL_TYPE) as LaunchProfile[])
+    .filter((profile): profile is CliProvider => profile !== "shell")
+    .flatMap((provider) => TRACKED_CLI_PERMISSION_MODES
+      .filter((mode) => {
+        try {
+          validateLaunchProfilePermissionMode(provider, mode);
+          return true;
+        } catch {
+          return false;
+        }
+      })
+      .map((mode) => [provider, mode] as const));
+
+  it.each(roundTripCases)("reads a %s launch in %s back as the mode it launched in", (provider, mode) => {
+    const toolType = LAUNCH_PROFILE_TOOL_TYPE[provider];
+    const line = buildTrackedCliLaunchCommand({ provider, permissionMode: mode }).startupCommand;
+    const parsed = parseTrackedCliLaunchConfig(line, toolType);
+    expect(parsed?.permissionMode).toBe(sharedFlagModes[`${provider}:${mode}`] ?? mode);
+    const relaunched = buildTrackedCliLaunchCommand({
+      provider,
+      permissionMode: parsed?.permissionMode ?? "default",
+      droidPermissionMode: parsed?.droidPermissionMode ?? null,
+      musePermissionMode: parsed?.musePermissionMode ?? null,
+      devinPermissionMode: parsed?.devinPermissionMode ?? null,
+    }).startupCommand;
+    expect(relaunched).toBe(line);
+  });
+
+  it.each(["ask", "plan", "normal", "accept-edits", "smart", "bypass"] as const)(
+    "reads a Devin launch in its own %s mode back, with or without a prompt",
+    (devinPermissionMode) => {
+      for (const initialPrompt of [null, "fix it\nthen test"]) {
+        const line = buildTrackedCliLaunchCommand({
+          provider: "devin",
+          permissionMode: "default",
+          devinPermissionMode,
+          initialPrompt,
+        }).startupCommand;
+        expect(parseTrackedCliLaunchConfig(line, "devin")?.devinPermissionMode).toBe(devinPermissionMode);
+      }
+    },
+  );
 
   it("builds permission-aware resume commands with or without a concrete target", () => {
     expect(buildTrackedCliResumeCommand({

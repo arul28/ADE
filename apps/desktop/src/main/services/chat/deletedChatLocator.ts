@@ -129,6 +129,9 @@ export function createDeletedChatLocator(logger: LoggerLike) {
           || codexThreadIsArchived(row.externalId, archivedNames(candidate)));
       return home ? { configHome: home, env: accountEnv("codex", home) } : null;
     }
+    // DAEX has no reader for Devin's own store: its chats reopen from the
+    // kept transcript (`reopenSourceFor` in deletedChats.ts).
+    if (row.externalProvider === "devin") return null;
     const key = `${row.externalProvider}:${row.externalId}`;
     const cached = otherCache.get(key);
     if (cached && Date.now() - cached.at < OTHER_TTL_MS) {

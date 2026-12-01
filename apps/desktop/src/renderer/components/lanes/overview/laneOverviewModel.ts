@@ -134,6 +134,13 @@ function rowFromChat(chat: AgentChatSessionSummary, nowMs: number): LaneChatRow 
     lastActivityAt: chat.lastActivityAt ?? null,
     lastOutputPreview: chat.lastOutputPreview ?? null,
     activePrWatch: chat.activePrWatch,
+    // A chat that has run no turn reads "Ready", as on the Work list
+    // (`chatAwaitingFirstPrompt` in chatSessionProjection.ts), never "Done".
+    awaitingFirstPrompt: chat.status === "idle"
+      && !chat.turnAcceptedAt
+      && !chat.idleSinceAt
+      && !chat.completion
+      && !chat.lastOutputPreview?.trim(),
     nowMs,
   };
   const state = sessionCanonicalUiState(input);

@@ -4902,15 +4902,22 @@ export function createPtyService({
           ? await sessionService.readTranscriptTail(session.transcriptPath, 220_000)
           : "";
 
-        const summary = summarizeTerminalSession({
-          title: session.title,
-          goal: session.goal,
-          toolType: session.toolType,
-          exitCode: session.exitCode,
-          transcript
-        });
+        // A CLI that never got a prompt did no work to name: its screen is
+        // only the vendor's start page.
+        const neverPromptedCli = context?.neverPrompted === true && isTrackedAgentCliToolType(session.toolType);
 
-        sessionService.setSummary(sessionId, summary);
+        // Nor to sum up: "Ran Claude Code (ENDED)" stood in for its
+        // placeholder title on the Work list (`primarySessionLabel`).
+        if (!neverPromptedCli) {
+          const summary = summarizeTerminalSession({
+            title: session.title,
+            goal: session.goal,
+            toolType: session.toolType,
+            exitCode: session.exitCode,
+            transcript
+          });
+          sessionService.setSummary(sessionId, summary);
+        }
 
         const hasAi = Boolean(aiIntegrationService && aiIntegrationService.getMode() !== "guest");
 
@@ -4920,9 +4927,6 @@ export function createPtyService({
         // reply) would replace the person's request.
         const firstPromptTitled = CLI_USER_TITLE_TOOL_TYPES.has(session.toolType ?? "shell")
           && Boolean(session.goal?.trim());
-        // A CLI that never got a prompt did no work to name: its screen is
-        // only the vendor's start page.
-        const neverPromptedCli = context?.neverPrompted === true && isTrackedAgentCliToolType(session.toolType);
         if (neverPromptedCli) logger.info("pty.session_title_skipped_never_prompted", { sessionId });
         if (hasAi && !firstPromptTitled && !neverPromptedCli) {
           try {
@@ -10646,6 +10650,8 @@ export function createPtyService({
         summarizeSessionBestEffort(sessionId, {
           laneWorktreePath: worktreePath,
           boundCwd: cwd,
+          // The launch failed: an agent CLI here never got a prompt.
+          neverPrompted: true,
         });
         broadcastExit({ ptyId, sessionId, projectRoot, exitCode: null });
         throw err;

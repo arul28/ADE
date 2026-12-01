@@ -9281,15 +9281,21 @@ function attachmentRootsField(value: unknown): { attachmentRoots?: string[] } {
   return roots.length ? { attachmentRoots: roots } : {};
 }
 
+/**
+ * A new chat's placeholder title, "<Provider> chat" for every provider, the
+ * name the Work list falls back to (`defaultSessionLabel`). Grok, Qwen and
+ * the rest read "AI Chat" while Codex read "Codex Chat".
+ */
 function defaultChatSessionTitle(provider: AgentChatProvider): string {
-  if (provider === "pi") return "Pi Chat";
-  if (provider === "codex") return "Codex Chat";
-  if (provider === "claude") return "Claude Chat";
-  if (provider === "cursor") return "Cursor Chat";
-  if (provider === "droid") return "Droid Chat";
-  if (provider === "muse") return "Muse Chat";
-  return "AI Chat";
+  // The short names the Work list's own labels use ("Copilot chat", "Muse chat").
+  const name = provider === "copilot" ? "Copilot" : provider === "muse" ? "Muse" : providerDisplayLabel(provider, "AI");
+  return `${name} chat`;
 }
+
+const AGENT_CHAT_PROVIDERS_FOR_TITLES: readonly AgentChatProvider[] = [
+  "claude", "codex", "cursor", "droid", "opencode", "pi", "muse",
+  "qwen", "kimi", "grok", "copilot", "devin", "antigravity",
+];
 
 function handoffProviderLabel(provider: AgentChatProvider): string {
   return providerDisplayLabel(provider, String(provider));
@@ -9299,9 +9305,15 @@ function handoffProviderLabel(provider: AgentChatProvider): string {
 // Cursor has named it. Treating it as a default keeps it from being adopted as a session title
 // (and from standing ADE's own auto-naming down behind a name that says nothing).
 const DEFAULT_SESSION_TITLES = new Set(["Codex Chat", "Claude Chat", "AI Chat", "Cursor Chat", "Droid Chat", "Pi Chat", "Cursor cloud agent"]);
+// The placeholders chats were given before "<Provider> chat", and today's.
 const DEFAULT_SESSION_TITLES_NORMALIZED = new Set(
-  [...DEFAULT_SESSION_TITLES, "OpenCode Chat", "Open Code Chat", "Muse Chat"]
-    .map((title) => title.toLowerCase()),
+  [
+    ...DEFAULT_SESSION_TITLES,
+    "OpenCode Chat",
+    "Open Code Chat",
+    "Muse Chat",
+    ...AGENT_CHAT_PROVIDERS_FOR_TITLES.map(defaultChatSessionTitle),
+  ].map((title) => title.toLowerCase()),
 );
 const CURSOR_RUNTIME_AUTH_ERROR =
   "Cursor rejected the configured API key for agent/model access. Re-enter a Cursor API key from the Cursor dashboard API page.";
@@ -9731,6 +9743,8 @@ function hasCustomChatSessionTitle(title: string | null | undefined, provider: A
   const normalized = String(title ?? "").trim();
   return normalized.length > 0
     && normalized !== defaultChatSessionTitle(provider)
+    // A chat from before the placeholder changed still has the old one.
+    && !DEFAULT_SESSION_TITLES_NORMALIZED.has(normalized.toLowerCase())
     && !isProviderSlashCommandInput(normalized);
 }
 
@@ -40861,7 +40875,11 @@ export function createAgentChatService(args: {
             spawnSelfReportOpts(managed.session),
           ),
         );
-        if (acpLaneGuidance) prompt = `${acpLaneGuidance}\n\n${prompt}`;
+        // The person's text goes first and the guidance after a `---` rule, as
+        // on a CLI's first message (`workTabCliPrompt`): an agent names its
+        // session from the start of the first prompt, and Devin's sessions
+        // were all titled with DAEX's guidance. ACP has no title to set.
+        if (acpLaneGuidance) prompt = `${prompt}\n\n---\n\n${acpLaneGuidance}`;
       }
 
       const imagePrompt = runtime.dialect.imagePrompts.declared
@@ -42871,6 +42889,53 @@ export function createAgentChatService(args: {
     cancelQueuedSteers(managed, runtime, reason);
   };
 
+  /**
+   * A "Turn only" Stop keeps OpenCode's inbox, but OpenCode starts no
+   * execution for an inbox it already holds: the kept messages waited for the
+   * person's next send and then ran after it. So the head leaves the inbox and
+   * runs as the next turn, as the other providers' kept queues do
+   * (`deliverNextQueuedSteer`); the rest stay in OpenCode's inbox and run
+   * behind it, in order. Taken off DAEX's mirror before the cancel, so the
+   * inbox's cancel event settles nothing.
+   */
+  const runOpenCodeQueueKeptByStop = async (
+    managed: ManagedChatSession,
+    runtime: OpenCodeRuntime,
+  ): Promise<void> => {
+    const idle = (): boolean => !managed.closed && managed.runtime === runtime && !runtime.activeTurn && !runtime.busy;
+    if (!idle()) return;
+    const head = runtime.pendingSteers.shift();
+    if (!head) return;
+    if (head.inboxId) {
+      try {
+        await runtime.handle.client.session.inbox.cancel({ sessionID: runtime.handle.sessionId, inboxID: head.inboxId });
+      } catch (error) {
+        // Gone from the inbox already (delivered or cancelled elsewhere):
+        // sending it again could run it twice, so it stays as it was.
+        runtime.pendingSteers.unshift(head);
+        logger.warn("agent_chat.opencode_kept_queue_take_failed", {
+          sessionId: managed.session.id,
+          steerId: head.steerId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+    }
+    runtime.pendingSteers.unshift(head);
+    // OpenCode started a turn of its own meanwhile (a background child
+    // finished): the head is out of the inbox now, so it goes after that turn.
+    while (runtime.activeTurn && managed.runtime === runtime && !managed.closed) {
+      await runtime.activeTurn.settled;
+    }
+    if (!idle() || runtime.pendingSteers[0] !== head) return;
+    await deliverNextQueuedSteer(managed, runtime).catch((error) => {
+      logger.warn("agent_chat.opencode_deliver_kept_queue_failed", {
+        sessionId: managed.session.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  };
+
   const finishOpenCodeTurn = (
     managed: ManagedChatSession,
     runtime: OpenCodeRuntime,
@@ -42940,6 +43005,8 @@ export function createAgentChatService(args: {
     runtime.usageLimitResetAt = openCodeLimit?.retryAfterMs
       ? new Date(Date.now() + openCodeLimit.retryAfterMs).toISOString()
       : null;
+    // Read before the cancel below consumes it.
+    const queueKeptByStop = outcome.status === "interrupted" && runtime.preserveQueuedSteersOnInterrupt === true;
     cancelOpenCodeInboxRows(managed, runtime, outcome.status === "interrupted" ? "interrupted" : "failed");
     if (outcome.status === "interrupted") {
       emitChatEvent(managed, { type: "status", turnStatus: "interrupted", turnId });
@@ -42968,6 +43035,7 @@ export function createAgentChatService(args: {
     }
     persistChatState(managed);
     turn.settle();
+    if (queueKeptByStop && runtime.pendingSteers.length) void runOpenCodeQueueKeptByStop(managed, runtime);
   };
 
   /** The child-session state of a runtime, as the pure child tracker reads it. */
@@ -62448,7 +62516,10 @@ export function createAgentChatService(args: {
     const provider = args.provider;
     const externalSessionId = typeof args.externalSessionId === "string" ? args.externalSessionId.trim() : "";
     const laneId = typeof args.laneId === "string" ? args.laneId.trim() : "";
-    if (!isExternalSessionProvider(provider)) {
+    // A Devin chat comes back only from Recently deleted, replaying DAEX's
+    // kept transcript: the importer has no reader for Devin's own store.
+    const reopensKeptDevin = provider === "devin" && reopen?.replayKept === true && Boolean(reopen.keptTranscript);
+    if (!isExternalSessionProvider(provider) && !reopensKeptDevin) {
       throw externalChatImportError("EXTERNAL_CHAT_SESSION_INVALID_ARGS", `Unsupported chat import provider '${String(provider)}'.`);
     }
     if (!externalSessionId) {
@@ -68633,6 +68704,7 @@ export function createAgentChatService(args: {
         if (runtime.activeTurnId !== turnId) return;
         runtime.busy = false;
         runtime.activeTurnId = null;
+        void emitTurnDiffSummaryIfChanged(managed, turnId);
         markSessionIdleWithFreshCache(managed);
         const held = runtime.eventMapperState.heldRateLimitError;
         runtime.eventMapperState.heldRateLimitError = null;
@@ -69556,6 +69628,9 @@ export function createAgentChatService(args: {
       runtime.busy = false;
       runtime.activeTurnId = null;
       runtime.turnSettled = undefined;
+      // The turn's files from Git, with the start state a file rewind (Undo)
+      // needs; Copilot's own edit events alone carry neither.
+      void emitTurnDiffSummaryIfChanged(managed, turnId);
       markSessionIdleWithFreshCache(managed);
       // A rate-limit error held for the Auto-switch question that nothing
       // answered with "yes" is still this turn's error.
@@ -69584,6 +69659,7 @@ export function createAgentChatService(args: {
       runtime.activeTurnId = null;
       runtime.turnSettled?.(runtime.interrupted);
       runtime.turnSettled = undefined;
+      void emitTurnDiffSummaryIfChanged(managed, turnId);
       markSessionIdleWithFreshCache(managed);
       const message = error instanceof Error ? error.message : String(error);
       // An interrupt (the user's, or the worker dying, which reports itself)

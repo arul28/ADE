@@ -17,7 +17,7 @@ import type { TerminalResumeMetadata } from "../../../shared/types/sessions";
 import type { ExternalSessionDetail } from "../../../shared/types/externalSessionDetail";
 import { importProviderLabel } from "../../../shared/externalSessionPolicy";
 import {
-  EXTERNAL_SESSION_PROVIDERS,
+  DELETED_CHAT_PROVIDERS,
   type ExternalSessionProvider,
 } from "../../../shared/types/externalSessions";
 import type { AdeDb } from "../state/kvDb";
@@ -110,7 +110,8 @@ const ROW_COLUMNS = `
 /** Newest first; enough for any real history without an unbounded read. */
 const LIST_LIMIT = 500;
 
-const EXTERNAL_PROVIDERS = new Set<string>(EXTERNAL_SESSION_PROVIDERS);
+// The importer's providers and Devin, whose chats reopen from the kept transcript.
+const EXTERNAL_PROVIDERS = new Set<string>(DELETED_CHAT_PROVIDERS);
 
 function asText(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
@@ -944,11 +945,19 @@ export function createDeletedChatsService(deps: DeletedChatsServiceDeps) {
     const cli = await requireCliRow(args?.id);
     if (cli && !cli.source) return cliTerminalDetail(cli.row);
     const { row, source } = cli ? { row: cli.row, source: cli.source! } : await requireRow(args?.id);
-    if ("replayKept" in source && source.replayKept) {
-      const kept = keptTranscriptOf(row.id);
-      if (kept) return keptTranscriptDetail(row, kept);
-    }
     const before = typeof args?.before === "string" && args.before.trim() ? args.before.trim() : null;
+    const replayKept = "replayKept" in source && source.replayKept === true;
+    // DAEX's kept transcript first, for every provider: it is the chat as the
+    // person saw it. The agent's own copy can hold none of it (a Codex copy's
+    // history lives in the thread it was copied from), and a page past the
+    // first (`before`) is the agent's, which the kept one has no cursor for.
+    if (!before || replayKept) {
+      const kept = keptTranscriptOf(row.id);
+      if (kept) {
+        const keptDetail = keptTranscriptDetail(row, kept);
+        if (keptDetail.messages.length > 0 || replayKept) return keptDetail;
+      }
+    }
     return deps.loadDetail(
       { provider: row.externalProvider, sessionId: row.externalId, ...(before ? { before } : {}) },
       { includeAdeOwned: true, ...(source.env ? { env: source.env } : {}) },

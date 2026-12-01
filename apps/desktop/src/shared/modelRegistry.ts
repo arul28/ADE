@@ -2305,11 +2305,18 @@ export function normalizeAnthropicRuntimeAlias(modelId: string): {
 }
 
 function formatOpenCodeDisplayName(modelId: string): string {
-  return modelId
-    .split(/[-_/]+/g)
-    .filter(Boolean)
-    .map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1))
-    .join(" ");
+  const words: string[] = [];
+  for (const segment of modelId.split(/[-_/]+/g).filter(Boolean)) {
+    const previous = words[words.length - 1];
+    // A version's parts join with dots: `claude-haiku-4-5` is "Claude Haiku
+    // 4.5", not "4 5". Short numbers only; a date stamp stays its own word.
+    if (previous !== undefined && /^\d{1,2}$/.test(segment) && /\d$/.test(previous)) {
+      words[words.length - 1] = `${previous}.${segment}`;
+      continue;
+    }
+    words.push(segment.charAt(0).toUpperCase() + segment.slice(1));
+  }
+  return words.join(" ");
 }
 
 /** Model-line words Devin writes in capitals. */

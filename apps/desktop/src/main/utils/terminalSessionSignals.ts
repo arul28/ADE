@@ -2,6 +2,7 @@ import type {
   AgentChatClaudePermissionMode,
   AgentChatCodexApprovalPolicy,
   AgentChatCodexSandbox,
+  AgentChatDevinPermissionMode,
   AgentChatDroidPermissionMode,
   AgentChatMusePermissionMode,
   AgentChatPermissionMode,
@@ -21,7 +22,10 @@ import {
   sanitizeTrackedCliResumeTargetId,
 } from "../../shared/cliLaunch";
 import { parseCommandLine } from "../../shared/shell";
-import { legacyPermissionModeFromMusePermissionMode } from "../../shared/modelPermissions";
+import {
+  legacyPermissionModeFromDevinPermissionMode,
+  legacyPermissionModeFromMusePermissionMode,
+} from "../../shared/modelPermissions";
 
 const OSC_133_REGEX = /\u001b\]133;([ABCD])(?:;[^\u0007\u001b]*)?(?:\u0007|\u001b\\)/g;
 const RESUME_BACKTICK_REGEX = /`([^`\r\n]*(?:claude|codex|cursor-agent|droid|opencode|pi|qwen|kimi|grok|copilot)\s+[^`\r\n]*(?:--resume|-r|resume|--continue|-c|--session|-s)[^`\r\n]*)`/gi;
@@ -243,7 +247,8 @@ function extractTrackedCliPermissionMode(command: string, provider: TerminalResu
   if (provider === "cursor") {
     if (normalized.includes("--force") || normalized.includes("--yolo")) return "full-auto";
     if (normalized.includes("--mode plan") || normalized.includes("--plan")) return "plan";
-    if (normalized.includes("--mode ask")) return "plan";
+    // Edit launches as `--mode ask` (`permissionModeToCursorFlags`).
+    if (normalized.includes("--mode ask")) return "edit";
     return "default";
   }
 
@@ -260,7 +265,9 @@ function extractTrackedCliPermissionMode(command: string, provider: TerminalResu
     if (tools.includes("bash")) return "full-auto";
     if (tools.includes("edit") || tools.includes("write")) return "edit";
     if (tools.length > 0) return "plan";
-    return "default";
+    // No `--tools` allowlist: Pi's own settings decide (`piToolFlags`). Reading
+    // it as `default` would resume the terminal read-only.
+    return "config-toml";
   }
 
   if (provider === "qwen") {
@@ -302,8 +309,15 @@ function extractTrackedCliPermissionMode(command: string, provider: TerminalResu
     return "default";
   }
 
+  if (provider === "devin") {
+    return legacyPermissionModeFromDevinPermissionMode(extractDevinPermissionMode(command));
+  }
+
   if (provider === "copilot") {
-    if (normalized.includes("--allow-all-tools")) return "full-auto";
+    // Full access launches as `--allow-all` (alias `--yolo`); lines from
+    // before 1.0.117 carry `--allow-all-tools`. `--allow-all-paths` and
+    // `--allow-all-urls` alone are not full access.
+    if (/(?:^|\s)(?:--allow-all|--allow-all-tools|--yolo)(?:\s|=|$)/.test(normalized)) return "full-auto";
     if (normalized.includes("--deny-tool=write") && normalized.includes("--deny-tool=shell")) return "plan";
     if (normalized.includes("--allow-tool=write")) return "edit";
     return "default";
@@ -337,6 +351,21 @@ function extractMusePermissionMode(command: string): AgentChatMusePermissionMode
   return undefined;
 }
 
+/**
+ * The Devin mode a launch line sets: Ask and Plan are an `/ask` or `/plan`
+ * first message after `--` (`devinFirstMessageForMode`), the rest Devin's own
+ * `--permission-mode` value (`dangerous` is Bypass).
+ */
+function extractDevinPermissionMode(command: string): AgentChatDevinPermissionMode | undefined {
+  const normalized = command.toLowerCase();
+  const firstMessageMode = normalized.match(/(?:^|\s)--\s+(?:\$?['"])?\/(ask|plan)(?=\\n|\n|['"\s]|$)/)?.[1];
+  if (firstMessageMode === "ask" || firstMessageMode === "plan") return firstMessageMode;
+  const flag = extractCliFlagValue(normalized, "--permission-mode");
+  if (flag === "dangerous" || flag === "bypass") return "bypass";
+  if (flag === "normal" || flag === "accept-edits" || flag === "smart") return flag;
+  return undefined;
+}
+
 export function parseTrackedCliLaunchConfig(
   startupCommand: string,
   toolType: TerminalToolType | null | undefined,
@@ -351,6 +380,7 @@ export function parseTrackedCliLaunchConfig(
     ? droidNativePermissionModeFromSettings(droidSettings)
     : null;
   const musePermissionMode = provider === "muse" ? extractMusePermissionMode(normalized) ?? null : null;
+  const devinPermissionMode = provider === "devin" ? extractDevinPermissionMode(normalized) ?? null : null;
   const permissionMode = droidPermissionModeFromSettings(droidSettings)
     ?? extractTrackedCliPermissionMode(normalized, provider);
   const openCodeIntent = provider === "opencode" ? readOpenCodeLaunchIntent(normalized) : null;
@@ -419,6 +449,7 @@ export function parseTrackedCliLaunchConfig(
     ...(permissionMode ? { permissionMode } : {}),
     ...(droidPermissionMode ? { droidPermissionMode } : {}),
     ...(musePermissionMode ? { musePermissionMode } : {}),
+    ...(devinPermissionMode ? { devinPermissionMode } : {}),
     ...(model ? { model } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(fastMode !== undefined ? { fastMode } : {}),

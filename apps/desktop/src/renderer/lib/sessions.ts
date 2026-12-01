@@ -433,6 +433,9 @@ export function preferredSessionLabel(raw: string | null | undefined): string | 
 export function isGenericSessionTitle(session: TerminalSessionSummary, value: string): boolean {
   const normalized = value.trim().toLowerCase();
   if (!normalized.length) return true;
+  // Every chat's placeholder ("Grok chat"), and the "AI Chat" chats other
+  // than Claude's, Codex's and Cursor's were given before it.
+  if (normalized === "ai chat" || normalized === defaultSessionLabel(session.toolType).toLowerCase()) return true;
   if (
     normalized === "opencode chat" ||
     normalized === "claude chat" ||

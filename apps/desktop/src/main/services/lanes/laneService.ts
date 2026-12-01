@@ -54,7 +54,7 @@ import { fetchRemoteTrackingBranch } from "../shared/remoteTrackingBranch";
 import { isPathInside, pathKey, pathsEqual } from "../shared/pathCompare";
 import { nonAsarFs } from "../shared/nonAsarFs";
 import { sameFolder } from "../shared/sameFolder";
-import { deletingTrashName, isInUseError } from "../shared/deletingTrash";
+import { isInUseError } from "../shared/deletingTrash";
 import {
   gitAdminDirStillExists,
   LaneFolderBusyError,
@@ -1487,6 +1487,8 @@ async function resolveImportBranchTarget(args: {
 }
 
 const LANE_DELETE_PROGRESS_HISTORY_TTL_MS = 60_000;
+/** How long a Windows lane delete waits for its stopped processes to let go of the folder. */
+const LANE_DELETE_FOLDER_RELEASE_WAIT_MS = 15_000;
 const STORAGE_LIFECYCLE_LOCK_LEASE_MS = 15 * 60_000;
 const STORAGE_LIFECYCLE_LOCK_HEARTBEAT_MS = 60_000;
 
@@ -6457,10 +6459,14 @@ export function createLaneService({
               // folder is back and `git worktree remove` decides.
               const { trashPath } = await moveWorktreeAsideAndPrune(target, {
                 moveAside: async (folder) => {
-                  const aside = path.join(path.dirname(folder), deletingTrashName(path.basename(folder)));
                   try {
-                    await fs.promises.rename(folder, aside);
-                    return aside;
+                    // The lane's chats, terminals and agent CLIs were just
+                    // stopped, and Windows keeps their processes' handles
+                    // (a shell's cwd, an MCP child, a worker) for a few
+                    // seconds after: the rename waits for them to let go,
+                    // as Archive & Reclaim's does, instead of falling back
+                    // at once to a removal that stops at the first held file.
+                    return await moveLaneFolderAsideWhenReleased(folder, { waitMs: LANE_DELETE_FOLDER_RELEASE_WAIT_MS });
                   } catch (error) {
                     // A handle still open inside the tree blocks the rename;
                     // `git worktree remove` gets its usual chance below.

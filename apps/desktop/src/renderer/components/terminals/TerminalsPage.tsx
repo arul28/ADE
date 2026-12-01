@@ -108,6 +108,25 @@ import {
   useRootAppStore,
   type WorkDraftKind,
 } from "../../state/appStore";
+import {
+  LANE_LIST_LIFECYCLE_REFRESH_DEBOUNCE_MS,
+  useDebouncedLaneLifecycleRefresh,
+} from "../../hooks/useLaneListInvalidation";
+import type { LaneLifecycleEvent } from "../../../shared/types";
+
+/** Lane events that change which lanes the Work list groups sessions under. */
+const WORK_LANE_LIST_EVENTS: ReadonlySet<LaneLifecycleEvent["type"]> = new Set([
+  "lane-created",
+  "lane-deleted",
+  "lane-renamed",
+  "lane-archived",
+  "lane-unarchived",
+  "lane-restored",
+]);
+
+function keepWorkLaneListEvent(current: LaneLifecycleEvent | null, next: LaneLifecycleEvent): LaneLifecycleEvent {
+  return current && WORK_LANE_LIST_EVENTS.has(current.type) && !WORK_LANE_LIST_EVENTS.has(next.type) ? current : next;
+}
 import { ADE_OPEN_BUILT_IN_BROWSER_EVENT, navigateToAppTarget, openExternalUrl } from "../../lib/openExternal";
 import {
   ADE_WORK_SIDEBAR_BROWSER_RESIZE_END_EVENT,
@@ -277,6 +296,23 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
   const refreshWork = work.refresh;
   const selectedLaneId = useAppStore((s) => s.selectedLaneId);
   const refreshLanes = useAppStore((s) => s.refreshLanes);
+  // A lane made anywhere else (the CLI, another window, an agent) joins the
+  // list as it is made; until now only the Lanes page heard it, and its
+  // sessions read "Orphaned sessions" here until a refresh. Only the events
+  // that add, remove or rename a lane, and a list read without git status.
+  const refreshLanesForWork = useCallback((event: LaneLifecycleEvent) => {
+    if (!WORK_LANE_LIST_EVENTS.has(event.type)) return;
+    void refreshLanes({ includeStatus: false }).catch(() => undefined);
+  }, [refreshLanes]);
+  useDebouncedLaneLifecycleRefresh({
+    active: active && Boolean(projectRoot),
+    pin: projectBinding,
+    debounceMs: LANE_LIST_LIFECYCLE_REFRESH_DEBOUNCE_MS,
+    onRefresh: refreshLanesForWork,
+    // A lane-set change waiting for the debounce is not lost to a later
+    // event the list does not need.
+    selectPendingEvent: keepWorkLaneListEvent,
+  });
   const sortedLanes = useMemo(() => sortLanesForTabs(work.lanes), [work.lanes]);
   const handoffLaunchJobsScopeKey = useMemo(
     () => buildHandoffLaunchJobsScopeKey({ projectBinding, projectRoot }),

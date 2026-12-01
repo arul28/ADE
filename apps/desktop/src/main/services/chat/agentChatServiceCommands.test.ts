@@ -1734,7 +1734,7 @@ describe("createAgentChatService", () => {
       });
 
       expect(sessionService.updateMeta).toHaveBeenCalledWith(
-        expect.objectContaining({ sessionId: session.id, title: "AI Chat" }),
+        expect.objectContaining({ sessionId: session.id, title: "OpenCode chat" }),
       );
     });
 
@@ -1928,7 +1928,7 @@ describe("createAgentChatService", () => {
         onEvent: (event: AgentChatEventEnvelope) => events.push(event),
       });
       // A provider-level failure condemns each provider in turn, so the chain
-      // runs out of models — the chat must still never sit on "Claude Chat".
+      // runs out of models — the chat must still never sit on "Claude chat".
       aiIntegrationService.summarizeTerminal.mockRejectedValue(
         new Error("The model is not supported when using Codex with a ChatGPT account."),
       );
@@ -1936,11 +1936,11 @@ describe("createAgentChatService", () => {
       const session = await service.createSession({ laneId: "lane-1", provider: "claude", model: "sonnet" });
       await service.sendMessage({ sessionId: session.id, text: "Rewrite the lane naming fallback chain" });
       await waitForEvent(events, (event): event is AgentChatEventEnvelope => event.event.type === "done");
-      await waitFor(() => (sessionService.get(session.id)?.title ?? "") !== "Claude Chat");
+      await waitFor(() => (sessionService.get(session.id)?.title ?? "") !== "Claude chat");
 
       const title = sessionService.get(session.id)?.title ?? "";
       expect(aiIntegrationService.summarizeTerminal).toHaveBeenCalled();
-      expect(title).not.toBe("Claude Chat");
+      expect(title).not.toBe("Claude chat");
       expect(title.split(/\s+/).filter(Boolean).length).toBeGreaterThanOrEqual(2);
       expect(title.toLowerCase()).toContain("lane");
     });
