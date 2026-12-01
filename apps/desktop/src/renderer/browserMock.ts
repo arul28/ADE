@@ -5,6 +5,12 @@ import { browserMockProviderContextInventory } from "./browserMockProviderContex
 import type { GetProviderContextInventoryArgs } from "../shared/types/providerContext";
 import type { TerminalShellSettings } from "../shared/types/terminalShells";
 import type { ProjectHealthIssue } from "../shared/types/projectHealth";
+import {
+  ATTENTION_DEVICE_CUSTOM_NAME_MAX,
+  cleanAttentionDeviceCustomName,
+  type AttentionScopePatch,
+} from "../shared/types/attention";
+import { applyAttentionScopePatchLocally } from "../shared/attention/attentionScope";
 import { playDemoReply, startManualDemoClock, type DemoChildChat } from "./browserMockDemoReplies";
 import { getAppearanceState } from "./state/appearanceStore";
 import { ADE_NAVIGATE_TARGET_EVENT } from "./lib/openExternal";
@@ -2220,6 +2226,61 @@ function browserMockActivityItems(): any[] {
 }
 
 const BROWSER_MOCK_DELETED_CLOUD_ACTIVITY_ID = "mock-deleted-cloud-pricing";
+
+/**
+ * `?mockPhones`: an account service that answers, with an iPhone and an iPad
+ * registered, so Settings › Notifications shows its phone rows and their
+ * rename. It lists `device-names` the way the relay does and keeps every
+ * change in memory for the page's life. `&mockPhoneRenameFails` makes each
+ * rename fail, to show the error.
+ */
+function browserMockPhoneAttention(): Record<string, unknown> {
+  const now = Date.now();
+  const devices = [
+    { deviceId: "mock-iphone", reportedName: "iPhone", customName: null as string | null, kind: "phone", lastSeenAt: new Date(now - 300_000).toISOString() },
+    { deviceId: "mock-ipad", reportedName: "iPad", customName: "Studio iPad" as string | null, kind: "tablet", lastSeenAt: new Date(now - 86_400_000).toISOString() },
+  ];
+  const preferences: Record<string, any> = {
+    account: {},
+    devices: { "mock-ipad": { customName: "Studio iPad" } },
+    machines: {},
+    projects: {},
+    mutedSessionIds: [],
+    relayFeatures: ["scope-event-policies", "device-names"],
+  };
+  // A phone's `customName` rides the same patch; the helper treats every
+  // field but `eventPolicies` alike (`null` removes it).
+  const patchScope = (collection: "devices" | "machines" | "projects", id: string, patch: Record<string, unknown>) => {
+    const next = applyAttentionScopePatchLocally(preferences[collection][id], patch as AttentionScopePatch);
+    preferences[collection] = { ...preferences[collection], [id]: next };
+  };
+  return {
+    getPreferences: async () => structuredClone(preferences),
+    putPreferences: async (_owner: string, next: Record<string, unknown>) => {
+      preferences.account = structuredClone(next.account ?? {});
+      return structuredClone(preferences);
+    },
+    listDevices: async () => devices.map((device) => ({ ...device, name: device.customName ?? device.reportedName })),
+    putDevicePreferences: async (_owner: string, id: string, patch: Record<string, unknown>) => patchScope("devices", id, patch),
+    putMachinePreferences: async (_owner: string, id: string, patch: Record<string, unknown>) => patchScope("machines", id, patch),
+    putProjectPreferences: async (_owner: string, id: string, patch: Record<string, unknown>) => patchScope("projects", id, patch),
+    renameDevice: async (_owner: string, deviceId: string, customName: string | null) => {
+      await new Promise((resolve) => window.setTimeout(resolve, 300));
+      if (browserMockFlag("mockPhoneRenameFails")) throw new Error("push relay renameAttentionDevice failed: device not found");
+      const device = devices.find((entry) => entry.deviceId === deviceId);
+      if (!device) throw new Error("push relay renameAttentionDevice failed: device not found");
+      // The relay's rule: over the limit is refused, the rest cleaned, and
+      // nothing left clears.
+      if (customName !== null && customName.trim().length > ATTENTION_DEVICE_CUSTOM_NAME_MAX) {
+        throw new Error("push relay renameAttentionDevice failed: custom name too long");
+      }
+      const cleaned = customName === null ? null : cleanAttentionDeviceCustomName(customName);
+      device.customName = cleaned;
+      patchScope("devices", deviceId, { customName: cleaned });
+      return { customName: cleaned };
+    },
+  };
+}
 
 /**
  * The mock's `attention.openItem`. A deleted cloud computer's row gets what
@@ -6786,7 +6847,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
   const mockActivityItems = browserMockActivityItems();
 
   (window as any).ade = {
-    ...(mockActivityItems.length
+    ...(mockActivityItems.length || browserMockFlag("mockPhones")
       ? {
           attention: {
             getSnapshot: async () => ({
@@ -6802,6 +6863,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
             getPreferences: async () => null,
             putPreferences: async () => null,
             openItem: async (item: Parameters<typeof browserMockOpenActivityItem>[0]) => browserMockOpenActivityItem(item),
+            ...(browserMockFlag("mockPhones") ? browserMockPhoneAttention() : {}),
           },
         }
       : {}),

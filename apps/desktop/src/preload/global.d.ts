@@ -2403,6 +2403,16 @@ declare global {
           preferences: AttentionScopePatch,
         ) => Promise<void>;
         /**
+         * Name one phone on the account (`preferences.devices[deviceId].customName`),
+         * or clear its name with `null`. Account data on the relay, so no pin.
+         * Resolves to the name the relay stored. Absent on an older host.
+         */
+        renameDevice?: (
+          accountOwnerId: string,
+          deviceId: string,
+          customName: string | null,
+        ) => Promise<{ customName: string | null }>;
+        /**
          * One project's override (`preferences.projects[projectId]`, keyed by
          * the machine-independent project id). Account-scoped, no pin. Absent
          * on an older host; an older account service answers 404.

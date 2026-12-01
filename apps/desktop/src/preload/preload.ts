@@ -8082,6 +8082,17 @@ const adeBridge = {
         deviceId,
         preferences,
       }),
+    // Account data on the relay, so no pin: the name is the same from every machine.
+    renameDevice: async (
+      accountOwnerId: string,
+      deviceId: string,
+      customName: string | null,
+    ): Promise<{ customName: string | null }> =>
+      ipcRenderer.invoke(IPC.attentionRenameDevice, {
+        accountOwnerId,
+        deviceId,
+        customName,
+      }),
     putProjectPreferences: async (
       accountOwnerId: string,
       projectId: string,
