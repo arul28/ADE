@@ -196,9 +196,19 @@ describe("runMachineWipe", () => {
     expect(fs.existsSync(path.join(held, "x"))).toBe(true);
     expect(sent).toEqual([]);
 
+    // The person signs in here again and works; the wipe is still unfinished.
+    // A later start retries only what was left, never their new chats.
+    write(path.join(project, ".ade/transcripts/chat/new.jsonl"));
+    write(path.join(home, "ade.db"));
+    await finishMachineWipe(deps);
+    expect(fs.existsSync(path.join(project, ".ade/transcripts/chat/new.jsonl"))).toBe(true);
+    expect(fs.existsSync(path.join(home, "ade.db"))).toBe(true);
+    expect(sent).toEqual([]);
+
     fs.chmodSync(held, 0o700);
     await finishMachineWipe(deps);
     expect(fs.existsSync(held)).toBe(false);
+    expect(fs.existsSync(path.join(project, ".ade/transcripts/chat/new.jsonl"))).toBe(true);
     expect(sent).toEqual(["n0nce"]);
   });
 });

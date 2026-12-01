@@ -18,6 +18,10 @@ export type MachineWipeMarker = {
   requestedAt: number | null;
   /** Home paths a held file kept (Windows); the next brain start removes them. Projects are swept again instead. */
   leftovers: string[];
+  /** Project paths a sweep could not remove; retried one by one against the keep rules and git. */
+  projectLeftovers: Array<{ root: string; target: string }>;
+  /** The first start after the wipe swept everything once; later starts retry only what was left. */
+  finalSweepDone: boolean;
   /** The receipt still to send, or null once the account took it. */
   receipt: { baseUrl: string; machineKey: string; nonce: string; signature: string } | null;
   /** The desktop app cleared its window data (storage, caches, the in-app browser's sign-ins). */

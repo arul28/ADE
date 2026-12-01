@@ -99,12 +99,12 @@ describe("sign out and wipe a computer", () => {
     // unfinished wipe with a new nonce, never "wiped" from the last one.
     // It came back with a new identity key: the new wipe checks that one.
     const reborn = machineKeyPair();
-    expect((await registerAs(await mintFreshAuthToken("user_1"), "laptop", reborn.pubkey, { pairing: true })).status).toBe(200);
+    expect((await registerAs(await mintFreshAuthToken("user_1"), "laptop", reborn.pubkey, { pairing: true, deviceId: "device-laptop-2" })).status).toBe(200);
     // The race: this request read the roster before the re-pair (no row), and
     // the batch runs after it. The wipe must still check the key the
     // computer holds now, read inside the batch.
     const again = await requestMachineWipe(data.DB, { userId: "user_1", machineKey: "laptop", existing: null, from: "desk" });
-    expect(again).toMatchObject({ state: "pending", confirmedAt: null });
+    expect(again).toMatchObject({ state: "pending", confirmedAt: null, deviceId: "device-laptop-2" });
     const second = await (await registerAs(owner, "laptop", reborn.pubkey)).json() as { wipe: { nonce: string } };
     expect(second.wipe.nonce).not.toBe(refusal.wipe.nonce);
     const confirm = await call(new Request("https://directory.test/account/machines/laptop/wipe-receipt", {

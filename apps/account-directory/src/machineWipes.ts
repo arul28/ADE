@@ -110,7 +110,13 @@ async function recordMachineWipe(
       insert into machine_wipes(user_id, machine_key, device_id, name, pubkey, nonce, requested_at, requested_by)
       values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
       on conflict(user_id, machine_key) do update set
-        device_id = coalesce(?3, machine_wipes.device_id),
+        -- Read from the roster row in this batch too: a re-pair may have
+        -- brought a new device id, the one other computers must drop.
+        device_id = coalesce(
+          (select m.device_id from machines m where m.user_id = ?1 and m.machine_key = ?2),
+          ?3,
+          machine_wipes.device_id
+        ),
         name = coalesce(?4, machine_wipes.name),
         -- The re-paired computer's current key, read from its roster row in
         -- this batch: a receipt is verified against the key it holds now.

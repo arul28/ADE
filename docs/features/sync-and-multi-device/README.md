@@ -644,9 +644,11 @@ decides; the computers only carry it out.
    bearer; Ed25519 over `daex-machine-wipe-receipt-v1\n<key>\n<nonce>`
    against the `pubkey` copied at request time; compare-then-write in one
    statement; no receipt without a key), never goes from the wiping brain:
-   the next start sweeps the projects again with a fresh git answer, retries
-   held home files, a busy or unreadable copied-sign-in record and the
-   keychain, and sends it only once nothing is left. Without a durable marker
+   the next start sweeps everything once more (before DAEX can be used again);
+   every later start retries only the exact paths left, judged again against
+   the keep rules and git, plus a busy or unreadable record and the keychain,
+   so it never sweeps over chats made since. The receipt goes only once
+   nothing is left; a start that cannot record its sweep does not start DAEX. Without a durable marker
    nothing is deleted. The OS credential deletes run only through a command
    runner the caller passes (`systemCommandRunner` in production).
 4. The desktop app watches the DAEX home for the marker (`fs.watch`, no

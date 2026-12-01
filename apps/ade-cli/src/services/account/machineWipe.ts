@@ -125,15 +125,22 @@ export function machineWipeReceiptMessage(machineKey: string, nonce: string): st
 /** `security` exits 44 (errSecItemNotFound) once a service has no item left. */
 const MACOS_ITEM_NOT_FOUND = 44;
 
+/** A project path a sweep could not remove or list, retried with a fresh git answer. */
+type ProjectLeftover = { root: string; target: string };
+
 /** What one sweep could not finish. Any of it holds the receipt back. */
 type SweepOutcome = {
-  /** Home paths a held file kept (Windows); retried by path. */
+  /** Home paths a held file kept (Windows); retried by path, inside the home only. */
   leftovers: string[];
-  /** Projects to sweep again, with a fresh git answer, never by replaying a path. */
-  dirtyRoots: Set<string>;
-  /** A home folder could not be listed: the sweep runs again next start. */
+  /** Project paths left; retried one by one against the keep rules and git. */
+  projectLeftovers: ProjectLeftover[];
+  /** A home folder could not be listed: the home sweep runs again next start. */
   unreadable: boolean;
 };
+
+function emptyOutcome(): SweepOutcome {
+  return { leftovers: [], projectLeftovers: [], unreadable: false };
+}
 
 /** A name as the file system compares it: Windows ignores case. */
 function nameKey(name: string, platform: NodeJS.Platform): string {
@@ -212,83 +219,115 @@ function gitTracked(root: string, adeDirName: string, platform: NodeJS.Platform)
 /**
  * Removes what git does not track below `dir`, keeping each tracked file and
  * the folders above it: a committed `.ade/transcripts/README.md` keeps that
- * file, never the private chats beside it. Answers false when something
- * could not be read or removed.
+ * file, never the private chats beside it. Records each path left in `failed`.
  */
 function sweepUntracked(
   dir: string,
   below: string,
   tracked: { files: Set<string>; dirs: Set<string> },
   platform: NodeJS.Platform,
-): boolean {
+  failed: string[],
+): void {
   const entries = listDir(dir);
-  if (entries === null) return false;
-  let clean = true;
+  if (entries === null) {
+    failed.push(dir);
+    return;
+  }
   for (const entry of entries) {
     const key = nameKey(below ? `${below}/${entry}` : entry, platform);
     if (tracked.files.has(key)) continue;
     const target = path.join(dir, entry);
     if (tracked.dirs.has(key) && directoryState(target) === "dir") {
-      clean = sweepUntracked(target, key, tracked, platform) && clean;
+      sweepUntracked(target, key, tracked, platform, failed);
       continue;
     }
-    clean = removePath(target, platform) && clean;
+    if (!removePath(target, platform)) failed.push(target);
   }
-  return clean;
 }
 
 /**
- * Deletes DAEX's local files in one project. Never its own files, git data,
- * committed DAEX files or lanes. Answers false when anything was left or
- * could not be read: the project is swept again later, with a fresh git answer.
+ * Removes one path below a project's DAEX folder (`segments`, first is the
+ * top entry) unless the keep rules or git say it is the person's: never a
+ * kept entry, a tracked file, or (when git cannot answer) anything outside
+ * DAEX's git-ignored entries.
  */
-function wipeProject(root: string, platform: NodeJS.Platform): boolean {
-  const kept = keySet(KEPT_PROJECT_ENTRIES, platform);
-  const knownLocal = keySet(KNOWN_LOCAL_PROJECT_ENTRIES, platform);
-  let clean = true;
-  for (const name of ADE_DIR_NAMES) {
-    const adeDir = path.join(root, name);
-    const state = directoryState(adeDir);
-    // A link (the renamed folder points at the other name) is followed by the other pass.
-    if (state === "absent") continue;
-    const entries = state === "dir" ? listDir(adeDir) : null;
-    if (entries === null) {
-      clean = false;
-      continue;
-    }
-    const tracked = gitTracked(root, name, platform);
-    for (const entry of entries) {
-      const key = nameKey(entry, platform);
-      if (kept.has(key)) continue;
-      const target = path.join(adeDir, entry);
-      if (!tracked) {
-        // Git could not answer (timeout, dubious ownership): take only what
-        // DAEX keeps out of git by design, never a file a project may commit.
-        if (knownLocal.has(key) || key.startsWith("ade.db")) clean = removePath(target, platform) && clean;
-        continue;
-      }
-      if (tracked.files.has(key)) continue;
-      if (tracked.dirs.has(key) && directoryState(target) === "dir") {
-        clean = sweepUntracked(target, key, tracked, platform) && clean;
-        continue;
-      }
-      clean = removePath(target, platform) && clean;
-    }
+function sweepProjectPath(
+  root: string,
+  adeDirName: string,
+  segments: readonly string[],
+  tracked: { files: Set<string>; dirs: Set<string> } | null,
+  platform: NodeJS.Platform,
+  failed: string[],
+): void {
+  const top = nameKey(segments[0] ?? "", platform);
+  if (!top || keySet(KEPT_PROJECT_ENTRIES, platform).has(top)) return;
+  const target = path.join(root, adeDirName, ...segments);
+  if (!tracked) {
+    // Git could not answer (timeout, dubious ownership): take only what
+    // DAEX keeps out of git by design, never a file a project may commit.
+    if (!keySet(KNOWN_LOCAL_PROJECT_ENTRIES, platform).has(top) && !top.startsWith("ade.db")) return;
+    if (!removePath(target, platform)) failed.push(target);
+    return;
   }
-  return clean;
+  const key = nameKey(segments.join("/"), platform);
+  if (tracked.files.has(key)) return;
+  if (tracked.dirs.has(key) && directoryState(target) === "dir") {
+    sweepUntracked(target, key, tracked, platform, failed);
+    return;
+  }
+  if (!removePath(target, platform)) failed.push(target);
+}
+
+/** Sweeps one of a project's DAEX folders (`.daex` or `.ade`) in full. */
+function sweepAdeDir(root: string, adeDirName: string, platform: NodeJS.Platform, out: SweepOutcome): void {
+  const adeDir = path.join(root, adeDirName);
+  const state = directoryState(adeDir);
+  // A link (the renamed folder points at the other name) is followed by the other pass.
+  if (state === "absent") return;
+  const entries = state === "dir" ? listDir(adeDir) : null;
+  if (entries === null) {
+    out.projectLeftovers.push({ root, target: adeDir });
+    return;
+  }
+  const tracked = gitTracked(root, adeDirName, platform);
+  const failed: string[] = [];
+  for (const entry of entries) sweepProjectPath(root, adeDirName, [entry], tracked, platform, failed);
+  for (const target of failed) out.projectLeftovers.push({ root, target });
+}
+
+/** Deletes DAEX's local files in one project, in full. Never its own files, git data, committed DAEX files or lanes. */
+function wipeProject(root: string, platform: NodeJS.Platform, out: SweepOutcome): void {
+  for (const name of ADE_DIR_NAMES) sweepAdeDir(root, name, platform, out);
 }
 
 /**
- * Deletes DAEX's data in the home and in each project. `keepHomeEntries`
- * names home entries to leave for now (a record the wipe still has to read).
+ * Tries one recorded project path again, judged afresh: what git tracks, or
+ * which folder is the person's, may have changed since it was recorded.
  */
-function sweepDaexData(
+function retryProjectLeftover(leftover: ProjectLeftover, platform: NodeJS.Platform, out: SweepOutcome): void {
+  const relative = path.relative(leftover.root, leftover.target);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return;
+  const [adeDirName, ...segments] = relative.split(/[\\/]/).filter(Boolean);
+  if (!adeDirName || !ADE_DIR_NAMES.some((name) => nameKey(name, platform) === nameKey(adeDirName, platform))) return;
+  if (segments.length === 0) {
+    // The whole DAEX folder could not be listed: sweep it now that it may be.
+    sweepAdeDir(leftover.root, adeDirName, platform, out);
+    return;
+  }
+  const failed: string[] = [];
+  sweepProjectPath(leftover.root, adeDirName, segments, gitTracked(leftover.root, adeDirName, platform), platform, failed);
+  for (const target of failed) out.projectLeftovers.push({ root: leftover.root, target });
+}
+
+/**
+ * Deletes DAEX's data in the home, in full. `keepHomeEntries` names home
+ * entries to leave for now (a record the wipe still has to read).
+ */
+function sweepHome(
   deps: Pick<MachineWipeDeps, "adeHome" | "platform">,
-  roots: readonly string[],
-  keepHomeEntries: readonly string[] = [],
-): SweepOutcome {
-  const out: SweepOutcome = { leftovers: [], dirtyRoots: new Set(), unreadable: false };
-  for (const root of roots) if (!wipeProject(root, deps.platform)) out.dirtyRoots.add(root);
+  keepHomeEntries: readonly string[],
+  out: SweepOutcome,
+): void {
   const keptHome = keySet([...KEPT_HOME_ENTRIES, ...keepHomeEntries], deps.platform);
   const keptRuntime = keySet(KEPT_RUNTIME_ENTRIES, deps.platform);
   const entries = listDir(deps.adeHome);
@@ -311,7 +350,6 @@ function sweepDaexData(
     const target = path.join(deps.adeHome, entry);
     if (!removePath(target, deps.platform)) out.leftovers.push(target);
   }
-  return out;
 }
 
 /**
@@ -388,6 +426,8 @@ function readMarker(adeHome: string): MachineWipeMarker | null {
       pendingCarriedSignIns: Array.isArray(parsed.pendingCarriedSignIns) ? parsed.pendingCarriedSignIns : [],
       carriedSignInsUnreadable: parsed.carriedSignInsUnreadable === true,
       projectListUnreadable: parsed.projectListUnreadable === true,
+      projectLeftovers: Array.isArray(parsed.projectLeftovers) ? parsed.projectLeftovers : [],
+      finalSweepDone: parsed.finalSweepDone === true,
       keychainPending: parsed.keychainPending === true,
     };
   } catch {
@@ -414,7 +454,9 @@ function writeMarker(adeHome: string, marker: MachineWipeMarker, logger: Machine
 
 /** Nothing is left to remove and the final sweep ran, so the receipt may say "wiped". */
 function wipeIsComplete(marker: MachineWipeMarker): boolean {
-  return marker.leftovers.length === 0
+  return marker.finalSweepDone
+    && marker.leftovers.length === 0
+    && marker.projectLeftovers.length === 0
     && marker.pendingCarriedSignIns.length === 0
     && !marker.carriedSignInsUnreadable
     && !marker.projectListUnreadable
@@ -456,6 +498,8 @@ export async function runMachineWipe(
     wipedAt: now(),
     requestedAt: wipe.requestedAt,
     leftovers: [],
+    projectLeftovers: [],
+    finalSweepDone: false,
     receipt: { baseUrl: wipe.baseUrl, machineKey: wipe.machineKey, nonce: wipe.nonce, signature: signature ?? "" },
     desktopCleared: false,
     resweepProjectRoots: roots,
@@ -480,8 +524,13 @@ export async function runMachineWipe(
   marker.pendingCarriedSignIns = await removeCarriedSignIns(marker.pendingCarriedSignIns as AppliedEntry[]);
 
   // 3. DAEX data. An unreadable record stays until it can be read.
-  const swept = sweepDaexData(deps, roots, heldHomeEntries(marker));
+  // The next start sweeps these places once more in full (this brain's chats
+  // can still write while it stops); it re-finds anything left now.
+  const swept = emptyOutcome();
+  for (const root of roots) wipeProject(root, deps.platform, swept);
+  sweepHome(deps, heldHomeEntries(marker), swept);
   marker.leftovers = swept.leftovers;
+  marker.projectLeftovers = swept.projectLeftovers;
   marker.sweepIncomplete = swept.unreadable;
 
   // 4. Keychain items (macOS).
@@ -490,7 +539,7 @@ export async function runMachineWipe(
   deps.logger.warn("account.machine_wipe_finished", {
     carriedSignInsPending: marker.pendingCarriedSignIns.length,
     projects: roots.length,
-    dirtyProjects: swept.dirtyRoots.size,
+    projectLeftovers: marker.projectLeftovers.length,
     leftovers: marker.leftovers.length,
     sweepIncomplete: marker.sweepIncomplete,
     keychainPending: marker.keychainPending,
@@ -526,6 +575,8 @@ export async function finishMachineWipe(
         ...marker,
         resweepProjectRoots: [...new Set([...(marker.resweepProjectRoots ?? []), ...listed])],
         projectListUnreadable: false,
+        // Held out of the home sweep until now; removed by path once read.
+        leftovers: [...marker.leftovers, path.join(deps.adeHome, PROJECT_LIST_FILE)],
       };
       // Saved before the sweep removes the list it came from.
       if (!writeMarker(deps.adeHome, recovered, deps.logger)) return "unsaved";
@@ -537,24 +588,39 @@ export async function finishMachineWipe(
     if (carried !== "unreadable") {
       // Saved before anything removes them or their record, or a stop in
       // between would lose them.
-      const recovered = { ...marker, pendingCarriedSignIns: [...marker.pendingCarriedSignIns, ...carried], carriedSignInsUnreadable: false };
+      const recovered = {
+        ...marker,
+        pendingCarriedSignIns: [...marker.pendingCarriedSignIns, ...carried],
+        carriedSignInsUnreadable: false,
+        leftovers: [...marker.leftovers, path.join(deps.adeHome, CARRIED_SIGN_INS_DIR)],
+      };
       if (!writeMarker(deps.adeHome, recovered, deps.logger)) return "unsaved";
       Object.assign(marker, recovered);
     }
   }
   marker.pendingCarriedSignIns = await removeCarriedSignIns(marker.pendingCarriedSignIns as AppliedEntry[]);
-  // Projects are swept again, never by replaying a path the last sweep saved:
-  // what git tracks may have changed since.
-  const swept = sweepDaexData(deps, marker.resweepProjectRoots ?? [], heldHomeEntries(marker));
-  marker.resweepProjectRoots = swept.dirtyRoots.size > 0 ? [...swept.dirtyRoots] : null;
-  const leftovers = [...swept.leftovers];
+  // A full sweep happens once: on the first start after the wipe (before the
+  // person can use DAEX here again), and for projects whose list only now
+  // became readable. Every later start retries only the exact paths that were
+  // left, so it never sweeps over chats or sign-ins made since.
+  const swept = emptyOutcome();
+  for (const root of marker.resweepProjectRoots ?? []) wipeProject(root, deps.platform, swept);
+  marker.resweepProjectRoots = null;
+  if (!marker.finalSweepDone) {
+    sweepHome(deps, heldHomeEntries(marker), swept);
+    // An unreadable home is swept in full again; it cannot hold new data either.
+    marker.finalSweepDone = !swept.unreadable;
+  }
   for (const target of marker.leftovers) {
-    // Home paths only (projects are swept, not replayed), never outside it.
+    // Home paths only, never outside the home.
     const relative = path.relative(deps.adeHome, target);
     if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) continue;
-    if (!removePath(target, deps.platform)) leftovers.push(target);
+    if (!removePath(target, deps.platform)) swept.leftovers.push(target);
   }
-  marker.leftovers = [...new Set(leftovers)];
+  for (const leftover of marker.projectLeftovers) retryProjectLeftover(leftover, deps.platform, swept);
+  marker.leftovers = [...new Set(swept.leftovers)];
+  const seen = new Set<string>();
+  marker.projectLeftovers = swept.projectLeftovers.filter((leftover) => !seen.has(leftover.target) && Boolean(seen.add(leftover.target)));
   marker.sweepIncomplete = swept.unreadable;
   if (marker.keychainPending && deps.platform === "darwin") marker.keychainPending = !clearKeychain(deps.run);
   // Unsaved, the disk still says "unfinished" and the next start would sweep
@@ -566,7 +632,7 @@ export async function finishMachineWipe(
   }
   deps.logger.info("account.machine_wipe_resumed", {
     leftovers: marker.leftovers.length,
-    dirtyProjects: swept.dirtyRoots.size,
+    projectLeftovers: marker.projectLeftovers.length,
     carriedSignInsPending: marker.pendingCarriedSignIns.length,
     keychainPending: marker.keychainPending,
     receiptPending: marker.receipt !== null,
