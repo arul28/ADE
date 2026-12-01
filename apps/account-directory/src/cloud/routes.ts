@@ -123,7 +123,7 @@ import {
 import { CloudProviderError, cloudErrorMessage, type CloudProvider } from "./provider";
 import { createComputerProvider } from "./computerProvider";
 import { templateDriveFor } from "./macDrives";
-import { hiddenMacInstance, isMacRow, macsStoppedByPerson, touchMac } from "./macProvider";
+import { hiddenMacInstance, isMacRow, macExecRefusal, macsStoppedByPerson, touchMac } from "./macProvider";
 import { macIdleStopMinutes, macReaches } from "./macSwitch";
 import {
   accountComputerCount,
@@ -1577,15 +1577,18 @@ async function handleStart(request: Request, env: CloudEnv, computer: ComputerRo
   // Before the provider is asked: an idle cleanup in flight sees this start before its delete.
   const refused = await idleUseRefusal(env, computer, now);
   if (refused) return refused;
+  // `cause: "machine_call"`: DAEX started it for a `--machine` call (an agent's or a CLI command's), not a person's Start;
+  // the power log says so. It changes nothing else about the start.
+  const reason = body.cause === "machine_call" ? "machine_call" : "user";
   let status: string;
   try {
-    status = await provider.startInstance(computer.instance_id, "user");
+    status = await provider.startInstance(computer.instance_id, reason);
   } catch (error) {
     // The provider holds a computer whose plan payment failed: the server's sentence (CONTRACTS 5), not the provider's.
     if (error instanceof CloudProviderError && error.code === "instance_suspended") return fail("plan_past_due", CLOUD_PLAN_PAST_DUE_SENTENCE, 402);
     throw error;
   }
-  await recordStatus(env, computer, status, now, "user");
+  await recordStatus(env, computer, status, now, reason);
   return json({ status });
 }
 
@@ -1863,6 +1866,9 @@ async function handleExec(request: Request, env: CloudEnv, computer: ComputerRow
   const timeoutMs = typeof body.timeoutMs === "number" && Number.isFinite(body.timeoutMs)
     ? Math.min(MAX_EXEC_TIMEOUT_MS, Math.max(1_000, Math.round(body.timeoutMs)))
     : undefined;
+  // A Mac is never started for a command (`macExecRefusal`): nothing runs, so nothing is billed.
+  const macRefusal = isMacRow(computer) ? macExecRefusal(computer) : null;
+  if (macRefusal) return fail("try_again", macRefusal, 409);
   const asleep = !isMeteredStatus(computer.status);
   if (asleep) {
     const accountBlock = await blockedNow(env, computer.user_id);

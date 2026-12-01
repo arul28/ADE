@@ -205,6 +205,18 @@ NoMac, everything else to Agent 37. Contract shapes: `CloudMacOffer`,
   Accessibility, so `daex screen` drives the Mac's own screen. A brain of a
   later release brings an older drive's scripts to its own. Details:
   `infra/ade-cloud-mac/README.md`.
+- **Commands and `--machine` calls.** A Mac takes minutes to start, longer
+  than a command waits, so `POST .../exec` never starts one (`macExecRefusal`):
+  a Mac that isn't running answers `409 try_again` ("…so nothing was run")
+  with nothing started or billed. A client that needs to run something
+  (Push all, a lane's Keep for later) starts it and waits up to 6 minutes for
+  `running` first (`waitForStartedMac`). A `daex … --machine` call waits the
+  same 6 minutes for a Mac to come online (a Linux computer: 60 s), prints its
+  progress, and on timeout says DAEX started it and nothing was run there.
+  Only a call that does work starts a computer; a read on one at rest answers
+  that it is asleep, and `--no-wake` never starts one. That start sends
+  `cause: "machine_call"`, so the power log names the call, not the person's
+  Start.
 - **Not on a Mac.** Resize, disk grow, copy, move, update, backups, public
   ports, signed URLs, auto-sleep settings: `409 mac_unsupported` with the
   sentence in `CLOUD_MAC_UNSUPPORTED_SENTENCES`.

@@ -21,6 +21,7 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  *   POST   /cloud/instances/:id/start          { status }   ({ origin: "mcp" }: an outside agent asked; 403 `outside_agent_free_plan` on the free plan.
  *                                                            Pricing v3: { adProof: { chatId, messageId } }: a person's message wakes it, counted as its proof first, so a Small on Free with ads wakes at 0 credits.
  *                                                            A person's own Start, Wake or Try again sends POST /cloud/sponsored/started first: the same proof, with no message)
+ *                                                            { cause: "machine_call" }: DAEX started it for a `--machine` call, logged as that, not as the person's Start
  *   POST   /cloud/instances/:id/stop           { status }
  *   POST   /cloud/instances/:id/idle           { status }   the computer asks to be slept ({ backupReportId }: it rests with that backup report)
  *   POST   /cloud/instances/:id/update         { status, templateVersion }   409 `update_in_progress`
@@ -40,7 +41,7 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  *   POST   /cloud/instances/:id/signed-url     { url, expiresAt }
  *   PUT    /cloud/instances/:id/name           { ok: true }
  *   PUT    /cloud/instances/:id/metadata       { ok: true }
- *   POST   /cloud/instances/:id/exec           { exitCode, stdout, stderr }
+ *   POST   /cloud/instances/:id/exec           { exitCode, stdout, stderr }   (a Mac that isn't running: 409 `try_again`, never started for it)
  *   POST   /cloud/instances/:id/move           CloudMoveRecord   (CloudMoveRequest; 201 new, 200 the same move again or the move of this computer already running)
  *   POST   /cloud/instances/:id/free           CloudFreeRecord   ({ freeId }: push every lane's work, then delete the computer and keep its lane; 201 new, 200 the same id again)
  *   GET    /cloud/frees/:free                  CloudFreeRecord

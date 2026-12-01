@@ -2018,6 +2018,19 @@ describe("ADE Cloud account", () => {
     expect(harness.rows("select instance_id from cloud_computers where deleted_at is null")).toHaveLength(refusedExpected || action !== "create" ? 1 : 2);
   });
 
+  // Who a start is logged as: a person's own Start, or DAEX's start for a `--machine` call (an agent's or a CLI command's).
+  it.each<[string, Row, string]>([
+    ["a person's Start", {}, "user"],
+    ["a `--machine` call's start", { cause: "machine_call" }, "machine_call"],
+  ])("the power log names who started it: %s", async (_label, body, reason) => {
+    seedAccount(harness, OWNER);
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    seedComputer(harness, { status: "stopped", awake_since: null });
+    provide(harness, INSTANCE, "stopped");
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/start`, body)).status).toBe(200);
+    expect(harness.rows("select action, reason from cloud_power_log where instance_id = ?", INSTANCE)).toEqual([{ action: "start", reason }]);
+  });
+
   // The owner's alert emails (steps and the limit): every email but the daily report (the day's run is marked done, so only a new day sends one).
   const stepEmails = () => providerCalls(harness, /POST https:\/\/api\.resend\.com\/emails$/)
     .map((call) => String(call.body?.subject)).filter((subject) => !/daily report/i.test(subject));
@@ -12164,6 +12177,23 @@ describe("Pricing v3's ad price", () => {
       const v1 = createHmac("sha256", "whsec_test").update(`${t}.${raw}`).digest("hex");
       return handleNomacWebhook(new Request("https://directory.test/cloud/nomac/webhook", { method: "POST", headers: { "nomac-signature": `t=${t},v1=${v1}` }, body: raw }), harness.env, clock);
     };
+
+    // A Mac takes minutes to start, longer than a command waits: a command never starts one, so nothing is billed for it.
+    it("a command for a stopped Mac starts nothing and says nothing ran", async () => {
+      seedMac({ status: "stopped", awake_since: null, mac_state: "stopped", mac_session_id: null, mac_booted_session: null });
+      const nomac = globalThis.fetch;
+      const calls: string[] = [];
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.startsWith("https://nomac.app/")) calls.push(`${init?.method ?? "GET"} ${url.replace("https://nomac.app/api/v1", "")}`);
+        return nomac(input, init);
+      });
+      const answer = await harness.send(OWNER, "POST", `/cloud/instances/${MAC}/exec`, { command: "true" });
+      expect([answer.status, await answer.json()]).toMatchObject([409, { error: { code: "try_again", message: expect.stringContaining("nothing was run") } }]);
+      expect(calls.filter((call) => call.startsWith("POST /mac/sessions"))).toEqual([]);
+      expect(computer(harness, MAC)).toMatchObject({ status: "stopped", awake_since: null });
+      expect(harness.rows("select action from cloud_power_log where instance_id = ?", MAC)).toEqual([]);
+    });
 
     // A Mac's idle "sleep" is a stop with a drive save, and NoMac has no sleep of its own to fall back on:
     // a launch under way holds it twice at most, and the third ask stops it. A Mac asks after its idleMinutes (5)

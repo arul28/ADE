@@ -30,6 +30,7 @@ import { cloudMachineRefusal, runCloudMachineLifecycleAction } from "../../../sh
 import { CLOUD_ACCESS_REFUSED, CloudProviderError, type CloudProvider, type CloudInstance } from "./cloudProvider";
 import { deleteCloudInstanceConfirmed, lookUpCloudInstance } from "./cloudPendingCreates";
 import { wakeThroughTransition } from "./cloudInstanceOps";
+import { waitForStartedMac } from "../../../shared/wokenMachine";
 import { getErrorMessage } from "../shared/utils";
 import { withDeadline } from "../shared/withTimeout";
 import { pushWorkCommand } from "../../../../../account-directory/src/cloud/computerCommands";
@@ -555,6 +556,7 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
       if (!client) return { tally: null, error: (await deps.whyNoClient?.()) ?? `${BRAND.CLOUD_NAME} isn't available on this account yet.` };
       try {
         await wakeThroughTransition(client, instanceId, now);
+        await waitForStartedMac(() => client.getInstance(instanceId), { now, sleep });
         const ran = await client.exec(instanceId, options.check ? PUSH_WORK_CHECK_COMMAND : PUSH_ALL_WORK_COMMAND, { timeoutMs: PUSH_ALL_WORK_TIMEOUT_MS });
         const tally = ran.exitCode === 0 ? readPushAllTally(ran.stdout) : null;
         logger.info?.("cloud.push_work_ran", { instanceId, check: options.check, exitCode: ran.exitCode, pushed: tally?.pushed, failed: tally?.failed });
@@ -571,6 +573,7 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
       if (!client) return { ok: false, blocker: null, message: (await deps.whyNoClient?.()) ?? `${BRAND.CLOUD_NAME} isn't available on this account yet.` };
       try {
         await wakeThroughTransition(client, instanceId, now);
+        await waitForStartedMac(() => client.getInstance(instanceId), { now, sleep });
         const ran = await client.exec(instanceId, PUSH_ALL_WORK_COMMAND, { timeoutMs: PUSH_ALL_WORK_TIMEOUT_MS });
         const tally = readPushAllTally(ran.stdout);
         logger.info?.("cloud.push_all_work", { instanceId, exitCode: ran.exitCode, ...(tally ?? {}) });
