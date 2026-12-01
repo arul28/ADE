@@ -162,23 +162,27 @@ export function useCtoHome(active: boolean, options?: { pullFirst?: boolean }): 
         account = await readAccountCtoHome(keys.accountScope, pin, { syncFirst: true });
       }
       if (generation !== readGeneration.current) return;
-      // Asked to pull first, and the pull failed: only this machine's copy answered.
-      const pullFailed = pullFirst && account.synced === false;
+      // Asked to pull first: a failed pull leaves only this machine's copy (not
+      // confirmed); with nobody signed in there is no account to ask, so this
+      // machine's record is all there is, as on the CTO page. An older brain
+      // reports nothing, and counts as pulled.
+      const pull = pullFirst ? account.pulled : undefined;
+      const pulledRead: CtoHomeAccountRead = pull === "failed" ? "failed" : pull === "no-account" ? "none" : "confirmed";
       if (account.available && account.value) {
         const record = account.value;
         if (!local || local.chosenAt !== record.chosenAt) {
           // Keep the offline copy in step with the account.
           await persistCtoHome({ accountScope: null, pin: null, localKey: keys.localKey, record });
         }
-        setStored({ key: storeKey, loaded: true, record, localOnly: false, accountRead: pullFailed ? "failed" : "confirmed" });
+        setStored({ key: storeKey, loaded: true, record, localOnly: false, accountRead: pulledRead });
         return;
       }
-      if (account.available && local && !pullFailed) {
+      if (account.available && local && pulledRead === "confirmed") {
         // The account has no choice but this machine does (made while signed
         // out). Share it, so other machines agree.
         void persistCtoHome({ accountScope: keys.accountScope, pin: pin, localKey: keys.localKey, record: local });
       }
-      const accountRead: CtoHomeAccountRead = pullFailed ? "failed" : account.available ? "confirmed" : account.failed ? "failed" : "none";
+      const accountRead: CtoHomeAccountRead = !account.available ? (account.failed ? "failed" : "none") : pulledRead;
       setStored({ key: storeKey, loaded: true, record: local, localOnly: !account.available, accountRead });
     })();
     // `pin` follows the binding's key (`keys`); its object can be rebuilt with the same key.

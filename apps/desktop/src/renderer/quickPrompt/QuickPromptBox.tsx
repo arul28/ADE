@@ -8,10 +8,12 @@ import {
   createQuickPromptContextRequests,
   quickPromptBindingAfterResult,
   quickPromptBindingForSend,
+  quickPromptDestination,
   quickPromptErrorTone,
   quickPromptMaySendAgain,
   quickPromptSendUnconfirmed,
   type QuickPromptContext,
+  type QuickPromptDestination,
   type QuickPromptError,
   type QuickPromptFile,
   type QuickPromptSendBinding,
@@ -28,7 +30,7 @@ const SENT_ROW_MS = 4_000;
 type Phase =
   | { kind: "editing" }
   | { kind: "sending"; requestId: string | null; clientSendId: string }
-  | { kind: "sent"; sent: QuickPromptSent }
+  | { kind: "sent"; sent: QuickPromptSent; projectKey: string | null }
   | { kind: "failed"; error: QuickPromptError };
 
 /** Stage 1 writes to the CTO only (`QuickPromptTarget`). */
@@ -38,10 +40,11 @@ function newSendId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `quick-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
-/** Where the message goes, for the line above the text. */
-function whereLine(context: QuickPromptContext | null): string | null {
-  if (!context?.ok) return null;
-  return context.ctoMachineName ? `${context.projectName} · runs on ${context.ctoMachineName}` : context.projectName;
+/** Where the message goes, for the line above the text: a bound message names its own project. */
+function whereLine(destination: QuickPromptDestination | null): string | null {
+  if (!destination) return null;
+  const project = destination.bound ? QUICK_PROMPT_COPY.boundDestination(destination.projectName) : destination.projectName;
+  return destination.ctoMachineName ? `${project} · runs on ${destination.ctoMachineName}` : project;
 }
 
 /** The chip's label: what happened to this message, or why it can't go yet. */
@@ -85,6 +88,12 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
    * A new one after "Sent" and after any edit (`quickPromptBindingAfterResult`).
    */
   const bindingRef = useRef<QuickPromptSendBinding | null>(null);
+  // The same binding, for what the box shows (the ref is for callbacks).
+  const [binding, setBindingState] = useState<QuickPromptSendBinding | null>(null);
+  const setBinding = useCallback((next: QuickPromptSendBinding | null) => {
+    bindingRef.current = next;
+    setBindingState(next);
+  }, []);
   /** Only the latest context request's answer is shown (`createQuickPromptContextRequests`). */
   const contextRequestsRef = useRef(createQuickPromptContextRequests());
   /**
@@ -94,9 +103,9 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
    */
   const lockedRef = useRef<{ clientSendId: string; error: QuickPromptError } | null>(null);
   const forgetSendId = useCallback(() => {
-    bindingRef.current = null;
+    setBinding(null);
     lockedRef.current = null;
-  }, []);
+  }, [setBinding]);
 
   const refreshContext = useCallback(() => {
     if (!bridge) return;
@@ -147,15 +156,16 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
     return bridge.onResult(({ requestId, result }) => {
       const current = phaseRef.current;
       if (current.kind !== "sending" || (current.requestId && current.requestId !== requestId)) return;
+      const sentKey = bindingRef.current?.projectKey ?? null;
       if (bindingRef.current?.clientSendId === current.clientSendId) {
-        bindingRef.current = quickPromptBindingAfterResult(bindingRef.current, result);
+        setBinding(quickPromptBindingAfterResult(bindingRef.current, result));
       }
       if (result.ok) {
         setText("");
         setFiles([]);
         setFileNote(null);
         forgetSendId();
-        setPhase({ kind: "sent", sent: result.sent });
+        setPhase({ kind: "sent", sent: result.sent, projectKey: sentKey });
       } else {
         if (!quickPromptMaySendAgain(result.error)) lockedRef.current = { clientSendId: current.clientSendId, error: result.error };
         setPhase({ kind: "failed", error: result.error });
@@ -164,7 +174,7 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
         askFocus();
       }
     });
-  }, [askFocus, bridge, forgetSendId, refreshContext]);
+  }, [askFocus, bridge, forgetSendId, refreshContext, setBinding]);
 
   // The "Sent" row: up to four seconds, then out of the way.
   useEffect(() => {
@@ -220,12 +230,26 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
 
   const pickFiles = useCallback(async () => {
     if (!bridge || phaseRef.current.kind === "sending") return;
-    const picked = await bridge.pickFiles().catch(() => ({ files: [], refused: QUICK_PROMPT_COPY.filesUnreadable }));
-    if (picked.files.length) {
-      forgetSendId();
-      setFiles((current) => [...current, ...picked.files].slice(0, QUICK_PROMPT_MAX_FILES));
+    // The dialog and main's read of the picked files count as files still
+    // loading (`reading`): nothing is sent until they are in.
+    setReading((count) => count + 1);
+    try {
+      const picked = await bridge.pickFiles().catch(() => ({ files: [], refused: QUICK_PROMPT_COPY.filesUnreadable }));
+      // Read again after the wait: the phase may have moved on meanwhile.
+      const phaseNow = phaseRef.current as Phase;
+      if (phaseNow.kind === "sending") {
+        // Never added to a message already going out (it would be cleared unsent).
+        if (picked.files.length) setFileNote(QUICK_PROMPT_COPY.filesWhileSending);
+        return;
+      }
+      if (picked.files.length) {
+        forgetSendId();
+        setFiles((current) => [...current, ...picked.files].slice(0, QUICK_PROMPT_MAX_FILES));
+      }
+      setFileNote(picked.refused);
+    } finally {
+      setReading((count) => count - 1);
     }
-    setFileNote(picked.refused);
     focusText();
   }, [bridge, focusText, forgetSendId]);
 
@@ -238,10 +262,11 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
       return;
     }
     // A new message goes to the project shown; a retry keeps its first project.
-    const binding = quickPromptBindingForSend(bindingRef.current, context.ok ? context.projectKey : null, newSendId);
-    if (!binding) return;
-    bindingRef.current = binding;
-    const { clientSendId, projectKey } = binding;
+    const next = quickPromptBindingForSend(bindingRef.current, context, newSendId);
+    if (!next) return;
+    setBinding(next);
+    const { clientSendId, projectKey } = next;
+    const sentTo = next.sentTo ?? null;
     const locked = lockedRef.current;
     if (locked && locked.clientSendId === clientSendId) {
       setPhase({ kind: "failed", error: locked.error });
@@ -250,7 +275,7 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
     }
     setPhase({ kind: "sending", requestId: null, clientSendId });
     try {
-      const { requestId } = await bridge.submit({ target: TARGET, text, files, clientSendId, projectKey });
+      const { requestId } = await bridge.submit({ target: TARGET, text, files, clientSendId, projectKey, sentTo });
       setPhase((current) => (current.kind === "sending" ? { ...current, requestId } : current));
     } catch {
       // Main refused the request itself, before any project window heard it.
@@ -258,11 +283,12 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
       // Focus once the text box is enabled again, as after a failed result.
       askFocus();
     }
-  }, [askFocus, bridge, context, files, reading, text]);
+  }, [askFocus, bridge, context, files, reading, setBinding, text]);
 
-  const open = useCallback((sessionId: string | null) => {
+  /** Opens that project's CTO: the message's own project, never just the window in front. */
+  const open = useCallback((sessionId: string | null, projectKey: string | null) => {
     if (!bridge) return;
-    void bridge.open({ target: TARGET, sessionId });
+    void bridge.open({ target: TARGET, sessionId, projectKey });
   }, [bridge]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -296,9 +322,10 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
   useEffect(() => {
     if (phase.kind !== "sent") return;
     const sent = phase.sent;
+    const sentKey = phase.projectKey;
     const onWindowKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") bridge?.hide("escape");
-      if (event.key === "Enter") open(sent.sessionId);
+      if (event.key === "Enter") open(sent.sessionId, sentKey);
     };
     window.addEventListener("keydown", onWindowKey);
     return () => window.removeEventListener("keydown", onWindowKey);
@@ -314,7 +341,7 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
           <CheckCircle size={16} weight="fill" className="ade-qp-sent-icon" aria-hidden />
           <span className="ade-qp-sent-title">Sent to the CTO</span>
           <span className="ade-qp-sent-where">{where}</span>
-          <button type="button" className="kit-btn" data-size="sm" onClick={() => open(phase.sent.sessionId)}>
+          <button type="button" className="kit-btn" data-size="sm" onClick={() => open(phase.sent.sessionId, phase.projectKey)}>
             Open in {BRAND.NAME}
             <kbd className="kit-kbd" data-size="sm">↵</kbd>
           </button>
@@ -328,13 +355,15 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
   const error = failedSend ? phase.error : context && !context.ok ? context.error : null;
   const errorActions: StatusChipAction[] = [];
   if (failedSend && error?.action === "retry") errorActions.push({ label: "Try again", onClick: () => void send() });
-  if (error?.action === "open-cto") errorActions.push({ label: "Open the CTO", onClick: () => open(null) });
-  if (error?.action === "open-daex") errorActions.push({ label: `Open ${BRAND.NAME}`, onClick: () => open(null) });
+  const destination = quickPromptDestination(binding, context);
+  const destinationKey = destination?.projectKey ?? null;
+  if (error?.action === "open-cto") errorActions.push({ label: "Open the CTO", onClick: () => open(null, destinationKey) });
+  if (error?.action === "open-daex") errorActions.push({ label: `Open ${BRAND.NAME}`, onClick: () => open(null, destinationKey) });
   // Second to the CTO: it reuses this message's send id, so a plain send that did land is not repeated.
   if (failedSend && error && quickPromptSendUnconfirmed(error.kind) && quickPromptMaySendAgain(error)) {
     errorActions.push({ label: "Send again", onClick: () => void send() });
   }
-  const where = whereLine(context);
+  const where = whereLine(destination);
   const canSend = !sending && context != null && reading === 0 && (text.trim().length > 0 || files.length > 0);
 
   return (

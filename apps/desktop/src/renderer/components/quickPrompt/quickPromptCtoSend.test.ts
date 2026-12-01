@@ -1,14 +1,19 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { CtoHomePull } from "../../../shared/ctoHomeMachine";
+import { readAccountCtoHome } from "../cto/ctoHomeMachine";
 import type { OpenProjectBinding } from "../../../shared/types";
 import {
   createQuickPromptContextRequests,
   quickPromptBindingAfterResult,
   quickPromptBindingForSend,
+  quickPromptDestination,
   quickPromptMaySendAgain,
   quickPromptSendUnconfirmed,
+  type QuickPromptContext,
   type QuickPromptError,
   type QuickPromptResult,
   type QuickPromptSendBinding,
+  type QuickPromptSentTo,
   type QuickPromptSubmit,
 } from "../../../shared/quickPrompt";
 import {
@@ -58,6 +63,8 @@ function harness(options: {
   steers?: Array<Error | "ok" | "queue_full" | "hang">;
   modelId?: string | null;
   saveError?: Error;
+  /** The CTO chat `ensureSession` answers with (default "cto-session"). */
+  sessionId?: string;
 } = {}) {
   const calls: Call[] = [];
   const delivered: string[] = [];
@@ -77,7 +84,7 @@ function harness(options: {
     api: {
       ensureSession: async (pin) => {
         calls.push({ call: "ensureSession", pin: pinOf(pin) });
-        return { id: "cto-session", modelId: options.modelId ?? "anthropic/claude-opus-5" };
+        return { id: options.sessionId ?? "cto-session", modelId: options.modelId ?? "anthropic/claude-opus-5" };
       },
       saveTempAttachment: async (args, pin) => {
         calls.push({ call: "saveTempAttachment", pin: pinOf(pin), args });
@@ -201,6 +208,27 @@ describe("sendQuickPromptToCto", () => {
     expect(!result.ok && quickPromptSendUnconfirmed(result.error.kind)).toBe(unconfirmed);
   });
 
+  // A retry goes only to the CTO home and chat its first attempt may have
+  // reached: the send id dedupes within one chat, not across homes or chats.
+  it.each<[string, Parameters<typeof harness>[0], string, number]>([
+    ["the same home and chat: it goes, with the same id", {}, "sent", 1],
+    ["the CTO's home moved to another computer: refused, nothing sent", { home: { status: "ready", pin: TAB_PIN, machineName: "Laptop" } }, "cto-moved", 0],
+    ["the CTO is a new chat: refused, nothing sent", { sessionId: "cto-session-2" }, "cto-moved", 0],
+  ])("a retry to %s", async (_name, options, kind, sendCalls) => {
+    const sentTo: QuickPromptSentTo = { homeKey: HOME_PIN.key, sessionId: "cto-session", machineName: "Mac Studio" };
+    const { deps, calls } = harness(options);
+    expect(kindOf(await sendQuickPromptToCto({ ...SUBMIT, sentTo }, deps))).toBe(kind);
+    const sends = calls.filter((entry) => entry.call === "send");
+    expect(sends).toHaveLength(sendCalls);
+    for (const send of sends) expect((send.args as { clientSendId?: string }).clientSendId).toBe("send-1");
+  });
+
+  it("returns where an unconfirmed send went, so its retry can only go there", async () => {
+    const { deps } = harness({ sends: [new Error("socket closed")] });
+    const result = await sendQuickPromptToCto(SUBMIT, deps);
+    expect(result.ok ? null : result.error.sentTo).toEqual({ homeKey: HOME_PIN.key, sessionId: "cto-session", machineName: "Mac Studio" });
+  });
+
   // A retry after an unclear failure must not put the message in front of a
   // full-auto agent twice.
   it("sends a retry with the same send id, so a send that landed is not repeated", async () => {
@@ -277,28 +305,74 @@ describe("the box's context and send binding", () => {
     expect(requests.isCurrent(shownAgain)).toBe(true);
   });
 
-  const failure = (kind: QuickPromptError["kind"]): QuickPromptResult => ({ ok: false, error: { kind, message: "x" } });
+  const failure = (kind: QuickPromptError["kind"], sentTo?: QuickPromptSentTo): QuickPromptResult =>
+    ({ ok: false, error: { kind, message: "x", ...(sentTo ? { sentTo } : {}) } });
   const newId = () => "send-2";
+  const shownRepo: QuickPromptContext = { ok: true, projectName: "ADE", projectKey: "/repo", ctoMachineName: "Laptop" };
+  const shownWebsite: QuickPromptContext = { ok: true, projectName: "Website", projectKey: "/website", ctoMachineName: null };
+  const bound = (over: Partial<QuickPromptSendBinding> = {}): QuickPromptSendBinding => ({
+    clientSendId: "send-1",
+    projectKey: "/repo",
+    projectName: "ADE",
+    ctoMachineName: "Laptop",
+    mayHaveGone: true,
+    ...over,
+  });
+  const studio: QuickPromptSentTo = { homeKey: HOME_PIN.key, sessionId: "cto-session", machineName: "Mac Studio" };
 
   // A retry keeps the id and the project of its first attempt, whatever the
   // box shows now; a new message takes the project shown.
-  it.each<[string, QuickPromptSendBinding | null, string | null, QuickPromptSendBinding | null]>([
-    ["a new message takes the project shown", null, "/website", { clientSendId: "send-2", projectKey: "/website", mayHaveGone: false }],
-    ["a retry keeps its first project", { clientSendId: "send-1", projectKey: "/repo", mayHaveGone: true }, "/website", { clientSendId: "send-1", projectKey: "/repo", mayHaveGone: true }],
+  it.each<[string, QuickPromptSendBinding | null, QuickPromptContext | null, QuickPromptSendBinding | null]>([
+    ["a new message takes the project shown", null, shownWebsite, { clientSendId: "send-2", projectKey: "/website", projectName: "Website", ctoMachineName: null, mayHaveGone: false }],
+    ["a retry keeps its first project", bound(), shownWebsite, bound()],
     ["nothing shown, nothing sent", null, null, null],
   ])("%s", (_name, binding, shown, expected) => {
     expect(quickPromptBindingForSend(binding, shown, newId)).toEqual(expected);
   });
 
-  // After a failure the binding stays (marked) wherever the message may have
-  // gone, so it stays with that project until an edit; a message that surely
-  // went nowhere is free to take the project shown next.
+  // After a failure the binding stays (marked, with where the first attempt
+  // went) wherever the message may have gone, so it stays with that project
+  // and that CTO chat until an edit; a message that surely went nowhere is
+  // free to take the project shown next.
   it.each<[string, QuickPromptSendBinding, QuickPromptResult, QuickPromptSendBinding | null]>([
-    ["unconfirmed: kept and marked", { clientSendId: "send-1", projectKey: "/repo", mayHaveGone: false }, failure("send-unconfirmed"), { clientSendId: "send-1", projectKey: "/repo", mayHaveGone: true }],
-    ["refused for another project after it may have gone: kept", { clientSendId: "send-1", projectKey: "/repo", mayHaveGone: true }, failure("project-changed"), { clientSendId: "send-1", projectKey: "/repo", mayHaveGone: true }],
-    ["refused for another project, never sent: dropped", { clientSendId: "send-1", projectKey: "/repo", mayHaveGone: false }, failure("project-changed"), null],
+    ["unconfirmed: kept, marked, with the CTO home and chat it went to", bound({ mayHaveGone: false }), failure("send-unconfirmed", studio), bound({ sentTo: studio, ctoMachineName: "Mac Studio" })],
+    ["a later attempt never replaces the first destination", bound({ sentTo: studio, ctoMachineName: "Mac Studio" }), failure("send-unconfirmed", { ...studio, sessionId: "other" }), bound({ sentTo: studio, ctoMachineName: "Mac Studio" })],
+    ["refused for another project after it may have gone: kept", bound(), failure("project-changed"), bound()],
+    ["refused for another project, never sent: dropped", bound({ mayHaveGone: false }), failure("project-changed"), null],
   ])("%s", (_name, binding, result, expected) => {
     expect(quickPromptBindingAfterResult(binding, result)).toEqual(expected);
+  });
+
+  // The box names where a send would go: a bound message's own project and
+  // CTO computer while the binding holds, whatever project is in front.
+  it.each<[string, QuickPromptSendBinding | null, QuickPromptContext | null, ReturnType<typeof quickPromptDestination>]>([
+    ["nothing bound: the project in front", null, shownRepo, { projectKey: "/repo", projectName: "ADE", ctoMachineName: "Laptop", bound: false }],
+    ["bound to ADE while Website is in front: ADE, on its CTO's computer", bound({ sentTo: studio, ctoMachineName: "Mac Studio" }), shownWebsite, { projectKey: "/repo", projectName: "ADE", ctoMachineName: "Mac Studio", bound: true }],
+    ["nothing bound, nothing in front", null, null, null],
+  ])("%s", (_name, binding, shown, expected) => {
+    expect(quickPromptDestination(binding, shown)).toEqual(expected);
+  });
+});
+
+describe("readAccountCtoHome on the direct account path", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // Tabs the account answers (DAEX Cloud) and the web client read the store
+  // directly; they are signed in, so a pull that did not reach "ready" failed
+  // and must not count as the account's answer.
+  it.each<[string, unknown, CtoHomePull]>([
+    ["the pull worked", { ok: true, value: "ready" }, "ready"],
+    ["the pull failed", { ok: true, value: "failed" }, "failed"],
+    ["the pull was unavailable", { ok: true, value: "unavailable" }, "failed"],
+    ["the call itself failed", { ok: false }, "failed"],
+  ])("%s", async (_name, syncAnswer, pulled) => {
+    // The preload's account settings bridge, the only thing this path calls.
+    vi.stubGlobal("window", {
+      ade: { accountSettings: { sync: async () => syncAnswer, get: async () => ({ ok: true, value: null }) } },
+    });
+    await expect(readAccountCtoHome("repo:acme/app", null, { syncFirst: true })).resolves.toMatchObject({ available: true, pulled });
   });
 });
 

@@ -28,6 +28,28 @@ export function ctoHomeCloudInstanceId(record: CtoHomeMachineRecord | null | und
   return typeof id === "string" && id.trim().length > 0 ? id.trim() : null;
 }
 
+/**
+ * What a pull from the account means before the CTO's home is read for a
+ * quick prompt send:
+ * - `ready`: the account answered; the read is the account's as of now.
+ * - `no-account`: nobody is signed in, so there is no account to ask; the
+ *   send uses this machine's record, as the CTO page does.
+ * - `failed`: there is an account and the pull did not finish (it failed, the
+ *   relay or token was unavailable, the account switched mid-pull, a page
+ *   would not advance); the send refuses rather than go on a stale copy.
+ *
+ * The account store answers "unavailable" both when nobody is signed in and
+ * when a signed-in pull could not run, so the status alone cannot tell them
+ * apart: whether someone is signed in decides. One function for the brain's
+ * `cto.getHomeMachine` and the renderer's direct store path, so they agree.
+ */
+export type CtoHomePull = "ready" | "no-account" | "failed";
+
+export function ctoHomePullOutcome(syncStatus: unknown, signedIn: boolean): CtoHomePull {
+  if (!signedIn) return "no-account";
+  return syncStatus === "ready" ? "ready" : "failed";
+}
+
 export function isCtoHomeMachineRecord(value: unknown): value is CtoHomeMachineRecord {
   if (!value || typeof value !== "object") return false;
   const record = value as Record<string, unknown>;

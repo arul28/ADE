@@ -33,8 +33,10 @@ import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff"
 import type { OpenProjectBinding } from "../../../shared/types";
 import {
   CTO_HOME_SETTING_KEY,
+  ctoHomePullOutcome,
   isCtoHomeMachineRecord,
   type CtoHomeMachineRecord,
+  type CtoHomePull,
 } from "../../../shared/ctoHomeMachine";
 
 export { CTO_HOME_SETTING_KEY, isCtoHomeMachineRecord, type CtoHomeMachineRecord };
@@ -126,7 +128,7 @@ export async function readAccountCtoHome(
   accountScope: string | null,
   pin: OpenProjectBinding | null,
   options?: { syncFirst?: boolean },
-): Promise<{ available: boolean; value: CtoHomeMachineRecord | null; failed?: true; synced?: boolean }> {
+): Promise<{ available: boolean; value: CtoHomeMachineRecord | null; failed?: true; pulled?: CtoHomePull }> {
   if (!accountScope) return { available: false, value: null };
   const cto = typeof window === "undefined" ? null : window.ade?.cto;
   // The machine that holds the checkout reads it: it proves the repository's
@@ -146,11 +148,15 @@ export async function readAccountCtoHome(
   const api = typeof window === "undefined" ? null : window.ade?.accountSettings;
   if (!api?.get) return { available: false, value: null };
   try {
-    const pulled = options?.syncFirst && api.sync ? await api.sync().catch(() => null) : undefined;
+    const sync = options?.syncFirst && api.sync ? await api.sync().catch(() => null) : undefined;
     const result = await api.get({ scope: accountScope, key: CTO_HOME_SETTING_KEY });
     if (!result.ok) return { available: false, value: null, failed: true };
     const value = isCtoHomeMachineRecord(result.value) ? result.value : null;
-    return pulled === undefined ? { available: true, value } : { available: true, value, synced: pulled?.ok === true };
+    if (sync === undefined) return { available: true, value };
+    // This path serves tabs the account answers (DAEX Cloud) and the hosted
+    // web client: both need a signed-in account, so a pull that did not reach
+    // "ready" failed (`{ ok: true, value: "failed" }` is a failed pull too).
+    return { available: true, value, pulled: ctoHomePullOutcome(sync?.ok ? sync.value : null, true) };
   } catch {
     return { available: false, value: null, failed: true };
   }

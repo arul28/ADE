@@ -2,7 +2,13 @@ import type { AgentChatFileRef, AgentChatSendArgs, AgentChatSteerArgs, AgentChat
 import { DEFAULT_ATTACHMENT_ONLY_PROMPT } from "../../../shared/types/chat";
 import { isAdeFreeModelId } from "../../../shared/adeFreeModels";
 import { isNoActiveTurnToSteerError, isTurnAlreadyActiveError } from "../../../shared/codedError";
-import { QUICK_PROMPT_COPY, type QuickPromptError, type QuickPromptResult, type QuickPromptSubmit } from "../../../shared/quickPrompt";
+import {
+  QUICK_PROMPT_COPY,
+  type QuickPromptError,
+  type QuickPromptResult,
+  type QuickPromptSentTo,
+  type QuickPromptSubmit,
+} from "../../../shared/quickPrompt";
 import { plainErrorText } from "../../lib/plainError";
 
 /**
@@ -106,7 +112,11 @@ function failed(error: QuickPromptError): QuickPromptResult {
   return { ok: false, error };
 }
 
-const UNCONFIRMED: QuickPromptError = { kind: "send-unconfirmed", message: QUICK_PROMPT_COPY.unconfirmed, action: "open-cto" };
+/** An unconfirmed plain send, with the CTO home and chat it went to: a retry can only go there. */
+function unconfirmedAt(sentTo: QuickPromptSentTo): QuickPromptError {
+  return { kind: "send-unconfirmed", message: QUICK_PROMPT_COPY.unconfirmed, action: "open-cto", sentTo };
+}
+const CTO_MOVED: QuickPromptError = { kind: "cto-moved", message: QUICK_PROMPT_COPY.ctoMoved, action: "open-cto" };
 const STEER_UNCONFIRMED: QuickPromptError = { kind: "steer-unconfirmed", message: QUICK_PROMPT_COPY.steerUnconfirmed, action: "open-cto", steerAttempted: true };
 const IN_FLIGHT: QuickPromptError = { kind: "send-in-flight", message: QUICK_PROMPT_COPY.inFlight, action: "open-cto", steerAttempted: true };
 
@@ -152,6 +162,10 @@ async function sendOnce(submit: QuickPromptSubmit, deps: QuickPromptCtoDeps): Pr
   const pin = home.pin;
   // This message already went to a working CTO and nobody knows if it landed.
   if (deps.unconfirmedSteers.has(submit.clientSendId)) return failed(STEER_UNCONFIRMED);
+  // A retry goes only to the CTO home its first attempt may have reached: the
+  // send id dedupes within one chat, not across homes or chats.
+  const sentBefore = submit.sentTo ?? null;
+  if (sentBefore && sentBefore.homeKey !== pin.key) return failed(CTO_MOVED);
 
   let session: { id: string; modelId?: string | null } | null = null;
   try {
@@ -162,6 +176,9 @@ async function sendOnce(submit: QuickPromptSubmit, deps: QuickPromptCtoDeps): Pr
   if (!session?.id) {
     return failed({ kind: "cto-waking", message: QUICK_PROMPT_COPY.ctoWaking, action: "retry" });
   }
+  // ...and only to the same chat there (a new CTO chat would not know the id).
+  if (sentBefore && sentBefore.sessionId !== session.id) return failed(CTO_MOVED);
+  const sentTo: QuickPromptSentTo = { homeKey: pin.key, sessionId: session.id, machineName: home.machineName };
   // DAEX Free Models answer only while someone has the chat open; the box is
   // not the chat, so it does not say it is.
   if (isAdeFreeModelId(session.modelId ?? null)) {
@@ -191,7 +208,7 @@ async function sendOnce(submit: QuickPromptSubmit, deps: QuickPromptCtoDeps): Pr
     await send();
     return sent;
   } catch (error) {
-    if (!isTurnAlreadyActiveError(error)) return failed(UNCONFIRMED);
+    if (!isTurnAlreadyActiveError(error)) return failed(unconfirmedAt(sentTo));
   }
   // A turn is running: the send was refused, so the message goes as a steer.
   // Marked first: from here on, a retry of this id never steers again.
@@ -208,7 +225,7 @@ async function sendOnce(submit: QuickPromptSubmit, deps: QuickPromptCtoDeps): Pr
       await send();
       return sent;
     } catch {
-      return failed(UNCONFIRMED);
+      return failed(unconfirmedAt(sentTo));
     }
   }
   if (steered.reason === "queue_full") {

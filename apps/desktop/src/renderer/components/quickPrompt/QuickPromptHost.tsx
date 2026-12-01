@@ -140,11 +140,15 @@ export function QuickPromptHost() {
         });
         return { kind: "submit", result };
       }
-      case "open":
-        // Main has already brought this window forward; with no project open
-        // there is no CTO to show, so the window stays where it is.
-        if (binding) navigate("/cto");
+      case "open": {
+        // Main has already brought this window forward. It opens the CTO of
+        // the project asked for only: a window on another project (or with
+        // none open) stays where it is, never opening another project's CTO.
+        const wanted = request.open.projectKey;
+        if (!binding || (wanted && wanted !== selectActiveProjectStateKey(state))) return { kind: "open", ok: false };
+        navigate("/cto");
         return { kind: "open", ok: true };
+      }
     }
   }, [navigate, resolveCtoHome]);
 

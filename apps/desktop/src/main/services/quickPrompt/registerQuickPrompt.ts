@@ -25,6 +25,7 @@ import {
   type QuickPromptHostRequest,
   type QuickPromptOpenRef,
   type QuickPromptResult,
+  type QuickPromptSentTo,
   type QuickPromptSettings,
   type QuickPromptStatus,
   type QuickPromptSubmit,
@@ -345,7 +346,8 @@ export function registerQuickPrompt(args: {
 
   boxOnly(IPC.quickPromptBoxOpen, async (_event, input: unknown) => {
     const ref = readOpenRef(input);
-    const host = hostWindow();
+    // A window showing the message's project, so its CTO is the one opened.
+    const host = hostWindow(ref.projectKey ?? undefined);
     controller.hide("open");
     if (!host) return { ok: false };
     args.bringForward(host);
@@ -393,30 +395,53 @@ export function registerQuickPrompt(args: {
   return { dispose };
 }
 
+/*
+ * The host's answers, checked field for field against their types in
+ * `shared/quickPrompt.ts`: every required field present, of its type, and a
+ * name or id that means a real value is not empty or blank.
+ */
 const isObject = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object";
+const isFilled = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
+const isNameOrNull = (value: unknown): boolean => value === null || typeof value === "string";
 const ERROR_KINDS: ReadonlySet<string> = new Set(QUICK_PROMPT_ERROR_KINDS);
+const ERROR_ACTIONS: ReadonlySet<unknown> = new Set(["open-daex", "open-cto", "retry"]);
 
-/** A failure the box can show: a known kind and a sentence. */
-function isHostError(value: unknown): boolean {
-  return isObject(value) && typeof value.kind === "string" && ERROR_KINDS.has(value.kind) && typeof value.message === "string";
+/** `QuickPromptSentTo`: the CTO home and chat a send went to. */
+function isSentTo(value: unknown): boolean {
+  return isObject(value) && isFilled(value.homeKey) && isFilled(value.sessionId) && isNameOrNull(value.machineName);
 }
 
-/** `QuickPromptResult`: a "sent" with its session, or a failure the box can show. */
+/** `QuickPromptError`: a known kind, a sentence, and its optional fields of their types. */
+function isHostError(value: unknown): boolean {
+  return isObject(value)
+    && typeof value.kind === "string" && ERROR_KINDS.has(value.kind)
+    && isFilled(value.message)
+    && (value.action === undefined || ERROR_ACTIONS.has(value.action))
+    && (value.steerAttempted === undefined || value.steerAttempted === true)
+    && (value.sentTo === undefined || isSentTo(value.sentTo));
+}
+
+/** `QuickPromptSent`: the CTO target, the chat, the project, and the home's name or null. */
+function isHostSent(value: unknown): boolean {
+  return isObject(value)
+    && isObject(value.target) && value.target.kind === "cto"
+    && isFilled(value.sessionId)
+    && isFilled(value.projectName)
+    && isNameOrNull(value.machineName);
+}
+
+/** `QuickPromptResult`: a "sent" (`QuickPromptSent`), or a failure the box can show. */
 function isHostResult(value: unknown): boolean {
   if (!isObject(value)) return false;
-  if (value.ok === true) {
-    const sent = value.sent;
-    return isObject(sent) && typeof sent.sessionId === "string" && typeof sent.projectName === "string";
-  }
+  if (value.ok === true) return isHostSent(value.sent);
   return value.ok === false && isHostError(value.error);
 }
 
-/** `QuickPromptContext`: a project with its name and key, or a failure the box can show. */
+/** `QuickPromptContext`: a project with its name, key and the CTO home's name or null, or a failure. */
 function isHostContext(value: unknown): boolean {
   if (!isObject(value)) return false;
   if (value.ok === true) {
-    return typeof value.projectName === "string" && typeof value.projectKey === "string" && value.projectKey !== ""
-      && (value.ctoMachineName === null || typeof value.ctoMachineName === "string");
+    return isFilled(value.projectName) && isFilled(value.projectKey) && isNameOrNull(value.ctoMachineName);
   }
   return value.ok === false && isHostError(value.error);
 }
@@ -450,7 +475,7 @@ type ReadSubmit = { ok: true; submit: QuickPromptSubmit } | { ok: false; error: 
 function readSubmit(input: unknown): ReadSubmit {
   const empty: ReadSubmit = { ok: false, error: { kind: "send-failed", message: QUICK_PROMPT_COPY.writeFirst } };
   if (!input || typeof input !== "object") return empty;
-  const record = input as { target?: unknown; text?: unknown; files?: unknown; clientSendId?: unknown; projectKey?: unknown };
+  const record = input as { target?: unknown; text?: unknown; files?: unknown; clientSendId?: unknown; projectKey?: unknown; sentTo?: unknown };
   const target = record.target && typeof record.target === "object" && (record.target as { kind?: unknown }).kind === "cto"
     ? { kind: "cto" as const }
     : null;
@@ -485,14 +510,18 @@ function readSubmit(input: unknown): ReadSubmit {
   if (!text.trim() && files.length === 0) return empty;
   // The box makes one id per message; a box that sent none gets a fresh one (no retry can match it).
   const sentId = typeof record.clientSendId === "string" ? record.clientSendId.trim().slice(0, MAX_SEND_ID_CHARS) : "";
-  return { ok: true, submit: { target, text, files, clientSendId: sentId || randomUUID(), projectKey } };
+  // A retry's first destination; a malformed one refuses the retry rather than send it unbound.
+  if (record.sentTo !== undefined && record.sentTo !== null && !isSentTo(record.sentTo)) return empty;
+  const sentTo = record.sentTo ? record.sentTo as QuickPromptSentTo : null;
+  return { ok: true, submit: { target, text, files, clientSendId: sentId || randomUUID(), projectKey, sentTo } };
 }
 
 function readOpenRef(input: unknown): QuickPromptOpenRef {
-  const record = input && typeof input === "object" ? input as { sessionId?: unknown } : {};
+  const record = input && typeof input === "object" ? input as { sessionId?: unknown; projectKey?: unknown } : {};
   return {
     target: { kind: "cto" },
     sessionId: typeof record.sessionId === "string" && record.sessionId.trim() ? record.sessionId.trim() : null,
+    projectKey: typeof record.projectKey === "string" && record.projectKey ? record.projectKey : null,
   };
 }
 

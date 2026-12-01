@@ -68,10 +68,16 @@ which may wake the CTO's computer). The box is never left waiting.
    another project before any machine call ("DAEX is now on another project",
    not sent); the box then reads where a send would go now. A message whose
    earlier attempt may have reached a CTO stays bound to that project until
-   the person edits it. The box shows only its latest context request's
-   answer, so a late answer never puts another project on screen. A send that
-   waits for the CTO's home (step 2) takes only an answer for the project it
-   was made in.
+   the person edits it, and while it is bound the box names that project (and
+   its CTO's computer) above the text, "Still goes to …", whatever project is
+   in front (`quickPromptDestination`). An unconfirmed plain send also returns
+   the CTO home and chat it went to (`sentTo`); a retry carries them, and the
+   host refuses it before any send when the CTO's home or chat is another one
+   now ("The CTO has moved…", not sent; the message stays bound until edited),
+   because the send id dedupes only within one chat. The box shows only its
+   latest context request's answer, so a late answer never puts another
+   project on screen. A send that waits for the CTO's home (step 2) takes only
+   an answer for the project it was made in.
 2. The CTO's home, as the account says for this send. The host mounts
    `useCtoHome` afresh with `pullFirst` and waits, up to 8 s, for its account
    read (`accountRead`); it never uses the CTO page's cached answer, and never
@@ -80,12 +86,18 @@ which may wake the CTO's computer). The box is never left waiting.
    true })` on the checkout's machine: that brain first pulls the account's
    settings (one account-settings sync: it uploads its queued writes and
    downloads what changed, a round trip to the account server), then reads its
-   copy. "Confirmed" means that pull worked; a pull that failed (`synced:
-   false`) is a failed read, so the send refuses with "DAEX couldn't confirm
-   which computer the CTO runs on" rather than go on a stale copy. The pull
-   runs only for a send; the CTO page and the capture gesture read as before.
-   With no account to ask (no git origin, signed out) the local record is
-   used, as on the CTO page.
+   copy. What the pull means (`pulled`, from `ctoHomePullOutcome`, which the
+   brain and the renderer's direct account path share): `ready`, the account
+   answered, so the home is confirmed; `no-account`, nobody is signed in, so
+   the send uses this machine's record, as the CTO page does; `failed`,
+   someone is signed in and the pull did not finish (it failed, or the store
+   was unavailable), so the send refuses with "DAEX couldn't confirm which
+   computer the CTO runs on" rather than go on a stale copy. The store answers
+   "unavailable" both when nobody is signed in and when a signed-in pull
+   could not run, so whether someone is signed in decides between the two.
+   The pull runs only for a send; the CTO page and the capture gesture read as
+   before. With no git origin there is no account record at all, and the
+   local record is used.
 3. `cto.ensureSession({}, homePin)`, then each file with
    `agentChat.saveTempAttachment(…, homePin)`, then `agentChat.send` with the
    box's send id as `clientSendId`. When a turn is running, the send is refused
@@ -163,7 +175,8 @@ it is warm, so a click away loses nothing. Each time the box comes back it
 reads the project in front again and shows where the message would go now,
 and Send waits for that answer; after 10 minutes hidden the box and its draft
 are gone. Send also waits for pasted or dropped files still being read, and
-while a message is going out the box takes no new files (one added then
+while a message is going out the box takes no new files, and the file
+picker and main's read of the picked files hold the send the same way (one added then
 would be cleared with the sent message). Main refuses a message whose files
 it would have to drop (too many, unreadable, over the limit): the text never
 goes without them.
@@ -235,6 +248,7 @@ The text stays in the box for every one of them.
 | The window didn't say where it goes | Can't send yet | DAEX couldn't tell where this message would go. Try again in a moment. |
 | Project switching | Not sent | DAEX is still opening this project. Try again in a moment. [Try again] |
 | The window is now on another project (or switched while the send waited) | Not sent | DAEX is now on another project, so this wasn't sent. Check where it goes, then send it again. [Try again] |
+| A retry whose CTO moved to another computer or chat | Not sent | The CTO has moved to another computer or chat since this message was first sent, so it wasn't sent again. Check the CTO, then change the message to send it again. [Open the CTO] |
 | No CTO home chosen | Not sent | The CTO isn't set up for {project} yet. [Open the CTO] |
 | Home offline | Not sent | The CTO runs on {machine}, which can't be reached right now. [Open the CTO] |
 | Home not confirmed by the account in 8 s | Not sent | DAEX couldn't confirm which computer the CTO runs on. Try again. [Try again] |
@@ -267,17 +281,22 @@ The text stays in the box for every one of them.
 - The CTO's home is the account's as of the pull a send makes. A move made on
   another device that has not reached the account server yet (that device
   is offline, or still uploading) is not seen. A brain older than this
-  change pulls but does not report whether the pull worked, so its answer
-  counts as confirmed.
+  change pulls but does not report what the pull meant, so its answer counts
+  as confirmed. Signed out, the send uses this machine's record, which may be
+  out of date.
+- A retry is held to the CTO home and chat of its first attempt only when that
+  attempt reached the send call (that is the only retryable "couldn't
+  confirm"). Every other "couldn't confirm" (a steer, the window closing, no
+  answer in 90 s) is never sent again as it is.
 - A message is bound to its project by key. When main's window maps name the
   same project differently from the renderer (a path spelled another way), the
   send goes through the window used last, which refuses it as another
   project's; the person then opens that project and sends again. A refused
   message is never sent elsewhere.
-- "Open in DAEX" opens the CTO in the window in front, not necessarily the
-  project the message went to.
-- With no git origin or while signed out there is no account to confirm the
-  CTO's home, so the send uses this computer's record, as the CTO page does.
+- "Open in DAEX" and "Open the CTO" open the CTO of the message's project:
+  main brings forward a window showing it. When no window shows that project,
+  the window used last comes forward and stays where it is, never opening
+  another project's CTO.
 
 ## Performance
 

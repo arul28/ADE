@@ -190,6 +190,34 @@ describe("registerQuickPrompt", () => {
     expect(results()).toEqual([expect.objectContaining({ ok: false }), { ok: true, sent }]);
   });
 
+  // A "sent" settles only when it is a whole `QuickPromptSent`: the box clears
+  // the draft and names the project and chat from it.
+  const SENT = { target: { kind: "cto" }, sessionId: "cto-session", projectName: "ADE", machineName: null };
+  it.each<[string, unknown]>([
+    ["an empty session id", { ...SENT, sessionId: "" }],
+    ["a blank project name", { ...SENT, projectName: "   " }],
+    ["no target", { sessionId: SENT.sessionId, projectName: SENT.projectName, machineName: null }],
+    ["another target kind", { ...SENT, target: { kind: "chat" } }],
+    ["a machine name that is not a string or null", { ...SENT, machineName: 42 }],
+  ])("does not settle a send whose \"sent\" has %s", async (_name, sent) => {
+    const { projectWindow } = start({ enabled: true, accelerator: KEY });
+    electron.shortcuts.get(KEY)!();
+    const box = electron.FakeBrowserWindow.made.at(-1)!;
+    electron.handlers.get(IPC.quickPromptBoxSubmit)!(
+      { sender: { id: box.webContents.id } },
+      { target: { kind: "cto" }, text: "Why is CI red?", files: [], clientSendId: "send-1", projectKey: "/repo" },
+    );
+    const request = projectWindow.webContents.sent.find(([channel]) => channel === IPC.quickPromptHostRequest)![1] as { requestId: string };
+    const hostEvent = {
+      sender: { id: projectWindow.webContents.id, isDestroyed: () => false, getURL: () => RENDERER_URL },
+      senderFrame: { url: RENDERER_URL },
+    };
+    const answer = (payload: unknown) =>
+      electron.handlers.get(IPC.quickPromptHostAnswer)!(hostEvent, { requestId: request.requestId, answer: payload });
+    expect(answer({ kind: "submit", result: { ok: true, sent } })).toEqual({ accepted: false });
+    expect(answer({ kind: "submit", result: { ok: true, sent: SENT } })).toEqual({ accepted: true });
+  });
+
   it("answers the box's channels from the box's current page only", async () => {
     const { projectWindow, submitFrom } = start({ enabled: true, accelerator: KEY });
     expect(() => submitFrom(projectWindow.webContents.id)).toThrow();

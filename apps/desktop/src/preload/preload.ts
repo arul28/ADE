@@ -1,7 +1,7 @@
 import type { SlowLinkPreference } from "../shared/slowLinkMode";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
-import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
+import type { CtoHomeMachineRecord, CtoHomePull } from "../shared/ctoHomeMachine";
 import type {
   AgentChatFallbackChainView,
   AgentChatGetFallbackChainArgs,
@@ -16235,7 +16235,7 @@ const adeBridge = {
      * The CTO's home record, read by the machine that holds the checkout
      * (pass the checkout's pin): it proves the repository's addresses itself.
      */
-    getHomeMachine: async (args: { syncFirst?: boolean }, pin: OpenProjectBinding | null): Promise<{ available: boolean; value: CtoHomeMachineRecord | null }> =>
+    getHomeMachine: async (args: { syncFirst?: boolean }, pin: OpenProjectBinding | null): Promise<{ available: boolean; value: CtoHomeMachineRecord | null; pulled?: CtoHomePull }> =>
       callPinnedOrBoundRuntimeActionOr(pin, "cto_state", "getHomeMachine", { args: { syncFirst: args?.syncFirst === true } }, async () => ({ available: false, value: null })),
     setHomeMachine: async (args: { record: CtoHomeMachineRecord }, pin: OpenProjectBinding | null): Promise<{ synced: boolean }> =>
       callPinnedOrBoundRuntimeActionOr(pin, "cto_state", "setHomeMachine", { args: { record: args.record } }, async () => ({ synced: false })),

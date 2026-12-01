@@ -183,7 +183,16 @@ export type QuickPromptSubmit = {
    * call when the project it would send for is another one.
    */
   projectKey: string;
+  /**
+   * On a retry: the CTO home and chat its first attempt may have reached. The
+   * host refuses the retry before any send when the CTO's home or chat is
+   * another one now (the send id only dedupes within one chat).
+   */
+  sentTo?: QuickPromptSentTo | null;
 };
+
+/** The CTO home (its pin's key) and chat a send went to, and the home's name to show. */
+export type QuickPromptSentTo = { homeKey: string; sessionId: string; machineName: string | null };
 
 export const QUICK_PROMPT_ERROR_KINDS = [
   "no-project",
@@ -194,6 +203,7 @@ export const QUICK_PROMPT_ERROR_KINDS = [
   "cto-not-set-up",
   "cto-offline",
   "cto-home-unconfirmed",
+  "cto-moved",
   "cto-waking",
   "cto-free-models",
   "attachment-failed",
@@ -254,6 +264,8 @@ export type QuickPromptError = {
   action?: QuickPromptErrorAction;
   /** A steer may have gone out for this message (or nobody can tell): it is never sent again as it is. */
   steerAttempted?: true;
+  /** An unconfirmed send: the CTO home and chat it went to, so a retry can only go there. */
+  sentTo?: QuickPromptSentTo;
 };
 
 export type QuickPromptSent = {
@@ -300,12 +312,16 @@ export function createQuickPromptContextRequests() {
   };
 }
 
-/** The send id a message carries and the project it is bound to. */
+/** The send id a message carries and the project it is bound to, with that project's name to show. */
 export type QuickPromptSendBinding = {
   clientSendId: string;
   projectKey: string;
+  projectName: string;
+  ctoMachineName: string | null;
   /** An attempt with this id may have reached a CTO: it stays bound to its project until an edit. */
   mayHaveGone: boolean;
+  /** The CTO home and chat an unconfirmed attempt went to; a retry may go there only. */
+  sentTo?: QuickPromptSentTo | null;
 };
 
 /**
@@ -316,11 +332,44 @@ export type QuickPromptSendBinding = {
  */
 export function quickPromptBindingForSend(
   binding: QuickPromptSendBinding | null,
-  shownProjectKey: string | null,
+  shown: QuickPromptContext | null,
   newId: () => string,
 ): QuickPromptSendBinding | null {
   if (binding) return binding;
-  return shownProjectKey ? { clientSendId: newId(), projectKey: shownProjectKey, mayHaveGone: false } : null;
+  if (!shown?.ok) return null;
+  return {
+    clientSendId: newId(),
+    projectKey: shown.projectKey,
+    projectName: shown.projectName,
+    ctoMachineName: shown.ctoMachineName,
+    mayHaveGone: false,
+  };
+}
+
+/** Where a send would go, as the box shows it above the text. */
+export type QuickPromptDestination = {
+  projectKey: string;
+  projectName: string;
+  ctoMachineName: string | null;
+  /** The message is bound to its first attempt's project, which may not be the one in front. */
+  bound: boolean;
+};
+
+/**
+ * What the box shows as the destination: a bound message's own project for as
+ * long as the binding holds, whatever project is in front (that is where
+ * "Send again" and Enter send it); otherwise the project in front. The box
+ * never names one project while a send would go to another.
+ */
+export function quickPromptDestination(
+  binding: QuickPromptSendBinding | null,
+  shown: QuickPromptContext | null,
+): QuickPromptDestination | null {
+  if (binding) {
+    return { projectKey: binding.projectKey, projectName: binding.projectName, ctoMachineName: binding.ctoMachineName, bound: true };
+  }
+  if (!shown?.ok) return null;
+  return { projectKey: shown.projectKey, projectName: shown.projectName, ctoMachineName: shown.ctoMachineName, bound: false };
 }
 
 /**
@@ -334,12 +383,31 @@ export function quickPromptBindingAfterResult(
   result: QuickPromptResult,
 ): QuickPromptSendBinding | null {
   if (!binding || result.ok) return null;
-  if (quickPromptSendUnconfirmed(result.error.kind)) return { ...binding, mayHaveGone: true };
+  if (quickPromptSendUnconfirmed(result.error.kind)) {
+    // The first attempt's CTO home and chat stay with the message (and its
+    // home's name is shown); a later attempt never replaces them.
+    const sentTo = binding.sentTo ?? result.error.sentTo ?? null;
+    return {
+      ...binding,
+      mayHaveGone: true,
+      sentTo,
+      ctoMachineName: sentTo?.machineName ?? binding.ctoMachineName,
+    };
+  }
   return binding.mayHaveGone ? binding : null;
 }
 
 /** "Open in DAEX" after a send (`sessionId` null: just bring the project forward). */
-export type QuickPromptOpenRef = { target: QuickPromptTarget; sessionId: string | null };
+export type QuickPromptOpenRef = {
+  target: QuickPromptTarget;
+  sessionId: string | null;
+  /**
+   * The project whose CTO to open (the message's, or the one shown). Main
+   * brings forward a window showing it; a window on another project comes
+   * forward without opening a CTO, never another project's.
+   */
+  projectKey: string | null;
+};
 
 /** What main asks the project window that sends for the box. */
 export type QuickPromptHostRequest =
@@ -386,6 +454,7 @@ export const QUICK_PROMPT_COPY = {
   ctoOffline: (machineName: string | null) =>
     `The CTO runs on ${machineName || "another computer"}, which can't be reached right now.`,
   ctoHomeUnconfirmed: `${BRAND.NAME} couldn't confirm which computer the CTO runs on. Try again.`,
+  ctoMoved: "The CTO has moved to another computer or chat since this message was first sent, so it wasn't sent again. Check the CTO, then change the message to send it again.",
   ctoWaking: "The CTO chat is still waking up. Try again in a moment.",
   ctoFreeModels: `The CTO runs on ${BRAND.NAME} Free Models, which answer only while the chat is open. Open the CTO to send this.`,
   attachmentFailed: (fileName: string, reason: string) => `${fileName} couldn't be attached. ${reason}`,
@@ -413,6 +482,7 @@ export const QUICK_PROMPT_COPY = {
   suggestedHint: "Suggested for this Mac. Turn the quick prompt on to use it.",
   readyHint: `Works in every app, ${BRAND.NAME} too.`,
   offHint: (label: string) => `The quick prompt is off. Turn it on to use ${label}.`,
+  boundDestination: (projectName: string) => `Still goes to ${projectName}, where it was first sent`,
   checkIdle: (label: string) => `Some apps take keys without the system saying so. Press ${label} to be sure it reaches ${BRAND.NAME}.`,
   checkListening: (label: string) => `Press ${label} now.`,
   checkHeard: (label: string) => `It works: ${label} reached ${BRAND.NAME}.`,
