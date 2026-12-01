@@ -1249,6 +1249,7 @@ import type {
   StorageCleanupResult,
   StorageCleanupTarget,
   StorageCompressionResult,
+  StorageCopySize,
   StorageSnapshot,
 } from "../shared/types/storage";
 import type {
@@ -1519,6 +1520,8 @@ declare global {
       storage: {
         getPressure: () => Promise<DiskPressureSnapshot>;
         getSnapshot: (args: { forceRefresh?: boolean; measureLanes?: boolean } | undefined, pin: OpenProjectBinding) => Promise<StorageSnapshot>;
+        /** The copy's checkout folder and what DAEX keeps for it, on the copy's machine (Settings › Projects). */
+        getCopySize?: (pin: OpenProjectBinding) => Promise<StorageCopySize>;
         compressNow: (pin: OpenProjectBinding) => Promise<StorageCompressionResult>;
         runMaintenanceNow: (pin: OpenProjectBinding) => Promise<MaintenanceRunReport>;
         deletedLaneChatsSummary: (pin: OpenProjectBinding) => Promise<DeletedLaneChatsSummary>;

@@ -292,6 +292,7 @@ import type {
   StorageCleanupResult,
   StorageCleanupTarget,
   StorageCompressionResult,
+  StorageCopySize,
   StorageSnapshot,
 } from "../shared/types/storage";
 import type {
@@ -6193,6 +6194,10 @@ const adeBridge = {
       callPinnedOrBoundRuntimeActionOr(pin, "storage", "getSnapshot", { args }, () =>
         ipcRenderer.invoke(IPC.storageGetSnapshot, args),
       ),
+    // One copy's size on its own machine (Settings › Projects). Always pinned:
+    // with no pin there is no copy to name.
+    getCopySize: async (pin: OpenProjectBinding): Promise<StorageCopySize> =>
+      callPinnedRuntimeAction<StorageCopySize>(pin, "storage", "getCopySize", { args: {} }),
     compressNow: async (pin?: OpenProjectBinding | null): Promise<StorageCompressionResult> =>
       callPinnedOrBoundRuntimeActionOr(pin, "storage", "compressNow", { args: {} }, () =>
         ipcRenderer.invoke(IPC.storageCompressNow),

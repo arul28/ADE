@@ -5156,6 +5156,21 @@ export function registerIpc({
         logger: getCtx().logger,
       });
     },
+    // Settings › Projects: the size of this computer's copy of a project the
+    // window has not opened. Only a folder this computer registered as a
+    // project (or holds in its recents); the bridge allows only the
+    // read-only `storage.getCopySize` through it.
+    authorizeLocalCopySizeRoot: (requestedRootPath) => {
+      const key = path.resolve(requestedRootPath);
+      const recent = listLocalRecentProjectSummaries().find((entry) =>
+        entry.kind !== "remote" && entry.exists && path.resolve(entry.rootPath) === key);
+      if (recent) return recent.rootPath;
+      try {
+        return (localProjectRegistryForAuthorization ??= new ProjectRegistry()).findAtRootPath(requestedRootPath)?.rootPath ?? null;
+      } catch {
+        return null;
+      }
+    },
     bindRemoteProject,
     getGitHubTokenForRemoteClone: async () => {
       try {

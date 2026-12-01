@@ -19,6 +19,7 @@ import type {
   StorageCleanupResult,
   StorageCleanupTarget,
   StorageCompressionResult,
+  StorageCopySize,
   StorageItem,
   StorageSafety,
   StorageSnapshot,
@@ -58,6 +59,8 @@ import { deriveSyncBookkeepingAction, mapDbBreakdown } from "./storageDbBreakdow
 import { appendMaintenanceJournal, readMaintenanceJournal } from "./storageMaintenanceJournal";
 import { deriveCategoryPolicyChips } from "./storageLedger";
 import { readStorageVolumes, readVolumeSpace } from "./volume";
+import { measureTree } from "./diskUsage";
+import { ADE_DIR_NAME, LEGACY_ADE_DIR_NAME } from "../../../shared/adeDirNames";
 import { createLaneSizeMeasurer, type LaneSizeRecord } from "./laneSizes";
 import { createLinkedFileTally, pnpmSharedStoreDir } from "./diskUsage";
 import { createLaneBuildOutputSweeper } from "./laneBuildOutput";
@@ -67,6 +70,11 @@ import { isDirectChildFolder, isFolderInside, sameFolder } from "../shared/sameF
 import { BRAND } from "../../../shared/brand";
 
 const DEFAULT_CACHE_TTL_MS = 5 * 60_000;
+/** The checkout folder's size is kept this long (Settings › Projects). */
+const COPY_SIZE_CACHE_MS = 5 * 60_000;
+/** One checkout walk stops after this many entries or this long; the size then reads "at least". */
+const COPY_SIZE_ENTRY_LIMIT = 400_000;
+const COPY_SIZE_BUDGET_MS = 15_000;
 const DEFAULT_SCAN_ENTRY_LIMIT = 200_000;
 const DEFAULT_SCAN_BUDGET_MS = 20_000;
 const WALK_CONCURRENCY = 8;
@@ -1981,8 +1989,55 @@ export function createStorageInsightsService(options: StorageInsightsServiceOpti
     lifecycleTimer = null;
   };
 
+  // The checkout folder's own size, for Settings › Projects: one bounded walk
+  // at most every few minutes, shared by every caller while it runs.
+  let checkoutSize: { value: { bytes: number; partial: boolean; measuredAt: number }; createdAt: number } | null = null;
+  let checkoutSizeRun: Promise<{ bytes: number; partial: boolean; measuredAt: number }> | null = null;
+  const measureCheckout = async (): Promise<{ bytes: number; partial: boolean; measuredAt: number }> => {
+    if (checkoutSize && Date.now() - checkoutSize.createdAt < COPY_SIZE_CACHE_MS) return checkoutSize.value;
+    checkoutSizeRun ??= (async () => {
+      // The DAEX folder (its lanes, chats and caches) is the DAEX part, so it is left out here.
+      const skip = new Set([ADE_DIR_NAME, LEGACY_ADE_DIR_NAME, path.basename(layout.adeDir)]);
+      const names = (await readdirOrEmpty(projectRoot)).filter((name) => !skip.has(name));
+      const deadline = Date.now() + COPY_SIZE_BUDGET_MS;
+      let entriesLeft = COPY_SIZE_ENTRY_LIMIT;
+      let bytes = 0;
+      let partial = false;
+      for (const name of names) {
+        if (entriesLeft <= 0 || Date.now() >= deadline) {
+          partial = true;
+          break;
+        }
+        const measured = await measureTree(path.join(projectRoot, name), { entryLimit: entriesLeft, deadline });
+        bytes += measured.bytes;
+        entriesLeft -= measured.entries;
+        if (measured.truncated) partial = true;
+      }
+      const value = { bytes, partial, measuredAt: Date.now() };
+      checkoutSize = { value, createdAt: Date.now() };
+      return value;
+    })().finally(() => {
+      checkoutSizeRun = null;
+    });
+    return checkoutSizeRun;
+  };
+
+  /** Read-only: the checkout folder's size and the Disk space total, both from short caches. */
+  const getCopySize = async (): Promise<StorageCopySize> => {
+    const [checkout, snapshot] = await Promise.all([measureCheckout(), getSnapshot()]);
+    return {
+      repoBytes: checkout.bytes,
+      repoPartial: checkout.partial,
+      adeBytes: snapshot.totalAdeBytes,
+      adePartial: snapshot.truncated,
+      platform: process.platform,
+      measuredAt: new Date(checkout.measuredAt).toISOString(),
+    };
+  };
+
   return {
     getSnapshot,
+    getCopySize,
     cleanupPreview,
     cleanup,
     compressNow,

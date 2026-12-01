@@ -8,6 +8,7 @@ import {
   copyComputers,
   repositoryTabFromAccountProject,
   type CopyComputers,
+  type MachineAddress,
   type RepositoryCopy,
 } from "../../../../shared/repositoryTab";
 import { useProjectRecords } from "../../../lib/useProjectRecords";
@@ -32,8 +33,9 @@ import "./projectsSettings.css";
  * was last used, the space DAEX keeps for it there, and Remove.
  *
  * The list is the account's (no machine is asked to draw it). A copy's size is
- * read from that copy's own machine through its pin, only while its row is
- * open and its machine is online; a DAEX Cloud lane computer is never read,
+ * (its checkout folder, and what DAEX keeps for it) is read from that copy's
+ * own machine through its pin, only while its row is open and its machine is
+ * online; a DAEX Cloud lane computer is never read,
  * so this page never wakes one. "Last used" is what the machine itself
  * reported (this computer's recents, a connected machine's project list);
  * an offline machine shows when the account last saw the copy.
@@ -80,16 +82,40 @@ function machineLabel(copy: RepositoryCopy, machineNames: Readonly<Record<string
 
 type SizeState =
   | { kind: "reading" }
-  | { kind: "ready"; text: string }
+  | { kind: "ready"; text: string; title: string }
   | { kind: "failed"; message: string };
 
-/** How long a size read may take on another machine: a cold scan takes seconds. */
+/** How long a size read may take on another machine: a cold walk takes seconds. */
 const SIZE_READ_TIMEOUT_MS = 30_000;
 
+/** "Repo 1.2 GB · DAEX 3.3 GB", read on the copy's machine; an older machine gives DAEX's part only. */
+async function readCopySize(pin: MachineAddress): Promise<{ text: string; title: string }> {
+  const getCopySize = window.ade.storage.getCopySize;
+  if (typeof getCopySize === "function") {
+    try {
+      const size = await getCopySize(pin);
+      const repo = formatMeasuredBytes(size.repoBytes, size.repoPartial, size.platform);
+      const ade = formatMeasuredBytes(size.adeBytes, size.adePartial, size.platform);
+      return {
+        text: `Repo ${repo} · ${BRAND.NAME} ${ade}`,
+        title: `The checkout folder takes ${repo} (without its ${BRAND.NAME} folder). ${BRAND.NAME} keeps ${ade} for this project there: lanes, chats and caches.`,
+      };
+    } catch (error) {
+      // A machine on an older DAEX has no such action: its Disk space total still answers.
+      if (!/unknown action|not (?:supported|available)|getCopySize/i.test(ipcErrorMessage(error))) throw error;
+    }
+  }
+  const snapshot = await window.ade.storage.getSnapshot({}, pin);
+  const ade = formatMeasuredBytes(snapshot.totalAdeBytes, snapshot.truncated, snapshot.platform);
+  return { text: `${BRAND.NAME} ${ade}`, title: `${BRAND.NAME} keeps ${ade} for this project there. Update ${BRAND.NAME} on that computer to see the folder's own size.` };
+}
+
 /**
- * The space DAEX keeps for this project on the copy's machine (Disk space's
- * total), read once through the copy's pin when the row opens. Keyed on the
- * pin's key, so a rebuilt pin does not read again.
+ * The copy's size on its own machine (the checkout folder, and what DAEX
+ * keeps for it), read once through the copy's pin when the row opens. That
+ * machine keeps both parts for a few minutes, so opening the row again does
+ * not walk the folder again. Keyed on the pin's key, so a rebuilt pin does
+ * not read again.
  */
 function CopySize({ copy }: { copy: RepositoryCopy }) {
   const pin = copy.address;
@@ -99,12 +125,11 @@ function CopySize({ copy }: { copy: RepositoryCopy }) {
     if (!pin) return undefined;
     let cancelled = false;
     setState({ kind: "reading" });
-    const call = window.ade.storage.getSnapshot({}, pin);
+    const call = readCopySize(pin);
     const timed = copy.isThisMachine ? call : withMachineTimeout(call, copy.machineName, SIZE_READ_TIMEOUT_MS);
     timed.then(
-      (snapshot) => {
-        if (cancelled) return;
-        setState({ kind: "ready", text: formatMeasuredBytes(snapshot.totalAdeBytes, snapshot.truncated, snapshot.platform) });
+      (size) => {
+        if (!cancelled) setState({ kind: "ready", ...size });
       },
       (error: unknown) => {
         if (!cancelled) setState({ kind: "failed", message: ipcErrorMessage(error) || "No answer." });
@@ -125,12 +150,8 @@ function CopySize({ copy }: { copy: RepositoryCopy }) {
       </span>
     );
   }
-  if (state.kind === "failed") {
-    // This window reaches only the projects it has open on this computer.
-    const text = copy.isThisMachine ? "Open the project to see its size" : "Size not available";
-    return <span className="ade-projects-size" title={state.message}>{text}</span>;
-  }
-  return <span className="ade-projects-size">{`${BRAND.NAME} keeps ${state.text} here`}</span>;
+  if (state.kind === "failed") return <span className="ade-projects-size" title={state.message}>Size not available</span>;
+  return <span className="ade-projects-size" title={state.title}>{state.text}</span>;
 }
 
 function CopyRow({

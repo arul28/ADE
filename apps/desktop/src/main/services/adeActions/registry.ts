@@ -5408,6 +5408,8 @@ function buildStorageDomainService(runtime: AdeRuntime): OpaqueService | null {
   if (!storageInsightsService) return null;
   return {
     getSnapshot: (args?: { forceRefresh?: boolean; measureLanes?: boolean }) => storageInsightsService.getSnapshot(args),
+    // Read-only, no arguments: Settings › Projects reads a copy's size through its pin.
+    getCopySize: () => storageInsightsService.getCopySize(),
     compressNow: () => storageInsightsService.compressNow(),
     runMaintenanceNow: () => storageInsightsService.runMaintenanceNow(),
     deletedLaneChatsSummary: () => storageInsightsService.deletedLaneChatsSummary(),

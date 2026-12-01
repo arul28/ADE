@@ -215,6 +215,25 @@ export type StorageSnapshot = {
   lifecycle?: StorageLifecycleSnapshot;
 };
 
+/**
+ * One copy's size on its machine (Settings › Projects): the checkout folder
+ * itself, its DAEX folder left out, and what DAEX keeps for the project (the
+ * Disk space total). Read-only; both parts come from caches of a few minutes.
+ */
+export type StorageCopySize = {
+  /** The checkout folder's own files (node_modules included, the DAEX folder not). */
+  repoBytes: number;
+  /** The walk stopped at its budget: `repoBytes` is a lower bound. */
+  repoPartial: boolean;
+  /** `totalAdeBytes` of the Disk space snapshot. */
+  adeBytes: number;
+  adePartial: boolean;
+  /** `process.platform` of the machine measured. */
+  platform: string;
+  /** When the checkout folder was measured (ISO). */
+  measuredAt: string;
+};
+
 export type StorageLifecycleSnapshot = {
   lastScanAt: string | null;
   nextScanAt: string | null;
