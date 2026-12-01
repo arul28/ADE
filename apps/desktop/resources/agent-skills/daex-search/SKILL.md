@@ -16,8 +16,9 @@ lanes, workspace files, Linear issues, and proof artifacts — come from the
 active project. Personal/no-project chats are intentionally excluded and stay
 on the separate personal-chat surface.
 
-This policy is identical for session-bound agents and unbound human shells;
-search does not silently narrow chat hits to the caller's own session. It is
+It searches this machine only (other machines' chats: `daex chat list
+--all-machines --text`). Run from inside a chat, it leaves out that chat's own
+hits and `--text` says how many; prefix `DAEX_CHAT_SESSION_ID=` to keep them. It is
 not a grep over `.ade/`: the runtime keeps each project index fresh and the
 machine router combines bounded chat result pages. Each project contributes at
 most its first 200 matches to one aggregate query; `resultsTruncated: true` (and

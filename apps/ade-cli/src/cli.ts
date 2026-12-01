@@ -2248,6 +2248,11 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
   Personal/no-project chats are excluded. Returns ranked matches with a deep
   link per result. Prefer this over grepping .ade/ internals.
 
+  It searches this machine only; for other machines' chats use
+  daex chat list --all-machines --text. Run from inside a chat, hits from that
+  chat itself are left out (--text says how many); prefix the command with
+  DAEX_CHAT_SESSION_ID= to keep them.
+
     $ daex search "login redirect" --text
     $ daex search "flaky test" --kind chat,terminal --text
     $ daex search "auth" --lane fix-login --limit 10 --json
@@ -11636,6 +11641,29 @@ function searchResultCount(result: unknown): number {
   return Array.isArray(results) ? results.length : 0;
 }
 
+/**
+ * The calling chat's own hits (its prompt matches its own query) left out of a
+ * search's results, with how many were left out (`callerChatHitsOmitted`, only
+ * when there were some). Anything that is not a result list stays as it is.
+ */
+function withoutCallerChatHits(value: unknown, callerSessionId: string): unknown {
+  if (!isRecord(value) || !Array.isArray(value.results)) return value;
+  const kept = value.results.filter((item) => !(isRecord(item) && item.sessionId === callerSessionId));
+  const omitted = value.results.length - kept.length;
+  if (omitted === 0) return value;
+  // The per-kind counts stop counting what was left out, so the summary agrees.
+  const totalByKind = isRecord(value.totalByKind) ? { ...value.totalByKind } : null;
+  if (totalByKind) {
+    for (const item of value.results) {
+      if (!isRecord(item) || item.sessionId !== callerSessionId) continue;
+      const kind = asString(item.kind);
+      const count = kind ? totalByKind[kind] : undefined;
+      if (kind && typeof count === "number") totalByKind[kind] = Math.max(0, count - 1);
+    }
+  }
+  return { ...value, results: kept, ...(totalByKind ? { totalByKind } : {}), callerChatHitsOmitted: omitted };
+}
+
 function buildSearchPlan(args: string[]): CliPlan {
   if (readFlag(args, ["--actions"])) {
     return {
@@ -11712,12 +11740,15 @@ function buildSearchPlan(args: string[]): CliPlan {
   if (laneId) queryArgs.laneId = laneId;
   if (limit != null) queryArgs.limit = limit;
   if (cursor) queryArgs.cursor = cursor;
+  // Run from a chat, its own prompt is the best match for its own query: left out.
+  const callerSessionId = process.env.ADE_CHAT_SESSION_ID?.trim() || null;
 
   return {
     kind: "execute",
     label: "search query",
     formatter: "search-results",
     steps: [actionStep("result", "search", "query", queryArgs)],
+    ...(callerSessionId ? { shapeResult: (values: JsonObject) => withoutCallerChatHits(unwrapActionEnvelope(values.result), callerSessionId) } : {}),
     // Script-friendly: a query that matches nothing exits nonzero so callers
     // can branch on `ade search ... && ...` without parsing the payload.
     exitCodeFromResult: (result) => (searchResultCount(result) > 0 ? 0 : 1),
@@ -24054,15 +24085,33 @@ function hasLinearFieldInput(input: LinearFieldInput): boolean {
   return Object.values(input).some((value) => (Array.isArray(value) ? value.length > 0 : value !== undefined));
 }
 
+/** Past this many characters `daex linear issue --text` cuts the description and says so. */
+const LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS = 20_000;
+
+/** `ABC-12  Title  (In Progress)` for a parent or a sub-issue. */
+function linearIssueRefLine(ref: unknown): string | null {
+  if (!isRecord(ref)) return null;
+  const identifier = asString(ref.identifier);
+  if (!identifier) return null;
+  const state = asString(ref.stateName);
+  return `${identifier}  ${asString(ref.title) ?? ""}${state ? `  (${state})` : ""}`.trimEnd();
+}
+
 /**
- * `daex linear issue <id> --text`: the facts, then the whole description (the
- * generic key-value view cut it at 96 characters).
+ * `daex linear issue <id> --text`: the facts (parent, sub-issues and comment
+ * count included), then the description, whole up to a generous cap that says
+ * where it was cut (the generic key-value view cut it at 96 characters).
  */
 function formatLinearIssueText(result: unknown, fallbackId: string): string {
   const value = unwrapActionEnvelope(result);
   if (!isRecord(value)) return `Linear issue ${fallbackId} was not found.`;
   const issue = isRecord(value.issue) ? value.issue : value;
   const labels = Array.isArray(issue.labels) ? issue.labels.map((label) => asString(label)).filter(Boolean).join(", ") : null;
+  const children = Array.isArray(issue.childIssues) ? issue.childIssues.map(linearIssueRefLine).filter((line): line is string => Boolean(line)) : [];
+  // The detail read asks for the first 50 comments' ids (`ISSUE_DETAIL_FIELDS_FRAGMENT`); the issue keeps them in `raw`.
+  const comments = isRecord(issue.raw) && isRecord(issue.raw.comments) ? issue.raw.comments : null;
+  const commentNodes = comments && Array.isArray(comments.nodes) ? comments.nodes.length : null;
+  const moreComments = comments && isRecord(comments.pageInfo) && comments.pageInfo.hasNextPage === true;
   const facts = renderKeyValues(
     `${asString(issue.identifier) ?? fallbackId}  ${asString(issue.title) ?? ""}`.trimEnd(),
     [
@@ -24070,13 +24119,26 @@ function formatLinearIssueText(result: unknown, fallbackId: string): string {
       ["assignee", asString(issue.assigneeName) ?? "unassigned"],
       ["labels", labels],
       ["project", asString(issue.projectName)],
+      ["parent", linearIssueRefLine(issue.parentIssue)],
+      ["sub-issues", children.length ? children.length : null],
+      ["comments", commentNodes == null ? null : moreComments ? `${commentNodes}+` : commentNodes],
       ["archived", asString(issue.archivedAt)],
       ["url", asString(issue.url)],
     ],
-    ["labels", "url"],
+    ["labels", "parent", "url"],
   );
-  const description = asString(issue.description)?.trim();
-  return [facts, "", description || "(no description)"].join("\n");
+  const childLines = children.map((line) => `  ${line}`);
+  const description = asString(issue.description)?.trim() ?? "";
+  const cut = description.length > LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS;
+  return [
+    facts,
+    ...(childLines.length ? ["", "Sub-issues:", ...childLines] : []),
+    "",
+    cut ? description.slice(0, LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS) : description || "(no description)",
+    ...(cut
+      ? ["", `(Description cut at ${LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS.toLocaleString("en-US")} of ${description.length.toLocaleString("en-US")} characters. \`daex linear issue ${asString(issue.identifier) ?? fallbackId} --json\` prints all of it.)`]
+      : []),
+  ].join("\n");
 }
 
 /** `Updated ADE-12: Title` plus the state line and URL; `fallbackId` when the action returns nothing. */
@@ -35746,6 +35808,18 @@ function runIdFromWatchValues(values: JsonObject): string {
   return requireValue(null, "run id");
 }
 
+/**
+ * A DAEX Cloud lane computer holds only its own lane, so its lane list reads
+ * as if no other lane existed. Name where the others are. A merged
+ * `--all-machines` list already shows them.
+ */
+function withOtherMachinesLanesHint(text: string, value: unknown): string {
+  if (!isAdeCloudComputer()) return text;
+  const lanes = isRecord(value) && Array.isArray(value.lanes) ? value.lanes : [];
+  if (lanes.some((lane) => isRecord(lane) && MACHINE_ROW_KEY in lane)) return text;
+  return `${text}\n\nOther machines' lanes: daex cloud lanes · daex lanes list --machine <name>`;
+}
+
 function renderLaneGraph(result: unknown): string {
   const lanesRaw =
     isRecord(result) && Array.isArray(result.lanes) ? result.lanes : [];
@@ -37675,6 +37749,11 @@ export function renderTable(
      * it is a wrong one ("Browser tab not found").
      */
     fullColumns?: readonly string[];
+    /**
+     * A line printed under the table when any cell was shortened, naming the
+     * form that prints them whole. Nothing is printed when every cell fits.
+     */
+    cutNote?: string;
   } = {},
 ): string {
   if (rows.length === 0) return emptyMessage;
@@ -37704,10 +37783,16 @@ export function renderTable(
       )
       .join("  ")
       .trimEnd();
+  const cut = options.cutNote
+    ? rows.some((row) => row.some((entry, index) =>
+      cellWidth(index) !== Number.POSITIVE_INFINITY
+        && cell(entry, cellWidth(index)) !== cell(entry, Number.POSITIVE_INFINITY)))
+    : false;
   return [
     renderRow(headers),
     widths.map((width) => "-".repeat(width)).join("  "),
     ...rows.map(renderRow),
+    ...(cut ? ["", options.cutNote] : []),
   ].join("\n");
 }
 
@@ -38172,7 +38257,14 @@ function formatSearchResults(value: unknown): string {
   const projectsUnavailable = Array.isArray(record.projectsUnavailable)
     ? record.projectsUnavailable.filter((project): project is string => typeof project === "string" && project.trim().length > 0)
     : [];
-  if (projectsSearched != null) lines.push(`coverage: ${projectsSearched} project${projectsSearched === 1 ? "" : "s"} searched`);
+  // The search reads this machine's index only; other machines' chats are one command away.
+  if (projectsSearched != null) {
+    lines.push(`coverage: ${projectsSearched} project${projectsSearched === 1 ? "" : "s"} searched, on this machine only (other machines' chats: daex chat list --all-machines --text)`);
+  }
+  const callerHitsOmitted = typeof record.callerChatHitsOmitted === "number" ? record.callerChatHitsOmitted : 0;
+  if (callerHitsOmitted > 0) {
+    lines.push(`left out: ${callerHitsOmitted} hit${callerHitsOmitted === 1 ? "" : "s"} from this chat (DAEX_CHAT_SESSION_ID= daex search … includes them)`);
+  }
   if (projectsUnavailable.length) lines.push(`unavailable projects: ${projectsUnavailable.join(", ")}`);
   const nextCursor = asString(record.nextCursor);
   if (nextCursor) lines.push(`more: --cursor ${nextCursor}`);
@@ -38435,6 +38527,9 @@ function chatListLastActivity(session: JsonObject): string {
   return at ? relativeTime(at) : "";
 }
 
+/** Under a chat list whose titles (or other cells) were shortened to fit. */
+const CHAT_LIST_CUT_NOTE = "Some cells are shortened to fit. Run the same command with --json to print them whole.";
+
 function formatChatList(value: unknown): string {
   const sessions = firstArray(value, ["sessions", "chats", "items"]);
   const hasCliRows = sessions.some((session) => session.kind === "cli");
@@ -38448,7 +38543,7 @@ function formatChatList(value: unknown): string {
       session.laneId,
       session.title,
     ]);
-    return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "lane"] });
+    return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "lane"], cutNote: CHAT_LIST_CUT_NOTE });
   }
   // A tracked CLI child reads its terminal status (and exit code) in place of
   // a chat's; its parent column is what an agent polling its children needs.
@@ -38471,7 +38566,7 @@ function formatChatList(value: unknown): string {
       ];
     },
   );
-  return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "lane", "parent"] });
+  return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "lane", "parent"], cutNote: CHAT_LIST_CUT_NOTE });
 }
 
 function formatChatSummary(value: unknown): string {
@@ -38777,7 +38872,13 @@ function formatChatRead(value: unknown): string {
     lines.push(row.timestamp ? `${row.role} ${row.timestamp}` : row.role);
     lines.push(row.text.length ? row.text : "(empty)");
   }
-  if (record.truncated === true) lines.push("", "(bounded transcript window; more content exists)");
+  if (record.truncated === true) {
+    // The read is bounded by --limit messages and a --max-chars budget, and a
+    // message that did not fit ends in "...". Say which knob gets the rest.
+    const total = typeof record.totalEntries === "number" ? record.totalEntries : null;
+    const shown = total !== null ? `${entries.length} of ${total} messages shown` : "more content exists";
+    lines.push("", `(Cut to fit: ${shown}; a cut message ends in "...". The budget is --max-chars, default 8000, up to 120000. For more: --max-chars 120000, --limit <n>, or --page for older messages.)`);
+  }
   if (typeof record.nextCursor === "number") {
     lines.push(`more: --page --cursor ${record.nextCursor}`);
   }
@@ -41494,7 +41595,7 @@ function formatTextOutput(
     typeof value.visual === "string" &&
     (!formatter || formatter === "lanes")
   )
-    return value.visual;
+    return formatter === "lanes" ? withOtherMachinesLanesHint(value.visual, value) : value.visual;
   switch (formatter) {
     case "settings-find":
       return formatSettingsFind(value);
@@ -41698,7 +41799,7 @@ function formatTextOutput(
     case "linear-quick-view":
       return formatLinearQuickView(value);
     case "lanes":
-      return renderLaneGraph(value);
+      return withOtherMachinesLanesHint(renderLaneGraph(value), value);
     case "lane-detail":
       return formatLaneDetail(value);
     case "git-status":
