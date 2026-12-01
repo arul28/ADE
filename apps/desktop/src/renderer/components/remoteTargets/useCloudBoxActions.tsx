@@ -18,6 +18,7 @@ import {
   cloudShapeFor,
   cloudShapeRunsAndroid,
   cloudFullComputerSizeLabel,
+  cloudSizeName,
 } from "../../../shared/adeCloud";
 import {
   ACCOUNT_MACHINE_FORGET_CONFIRM_LABEL,
@@ -683,7 +684,7 @@ function CloudResizeDialog({
                 data-current={isCurrent ? "true" : undefined}
                 onClick={() => setPicked(shape.id)}
               >
-                <span className="ade-cx-cloud-shape-size kit-num">{shape.label} · {shape.cpu} CPU · {shape.memoryGb} GB</span>
+                <span className="ade-cx-cloud-shape-size kit-num">{[cloudSizeName(kind, shape, catalog), `${shape.cpu} CPU · ${shape.memoryGb} GB`].filter(Boolean).join(" · ")}</span>
                 <span className="ade-cx-cloud-shape-price kit-num">{rate}</span>
                 {isCurrent ? <span className="kit-tag">Now</span> : null}
               </button>

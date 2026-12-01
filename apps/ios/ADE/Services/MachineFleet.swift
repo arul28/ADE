@@ -496,7 +496,9 @@ final class MachineFleet: ObservableObject {
     let choice = keepLiveChoices
     let dropped = pinsBefore.filter { !pinnedKeys.contains($0) }
     let clock = ContinuousClock()
-    let deadline = clock.now.advanced(by: waking ? max(timeout, SyncService.cloudWakeConnectTimeout) : timeout)
+    let wakeWait = syncService?.cloudWakeWait(fleetKey: machineKey) ?? SyncService.cloudWakeConnectTimeout
+    let waitedFor = waking ? max(timeout, wakeWait) : timeout
+    let deadline = clock.now.advanced(by: waitedFor)
     // A woken computer comes up with a new heartbeat and maybe a new address:
     // the account is read every few seconds during the wake, and each change
     // dials it at once with what it published (`accountMachinesLoaded`).
@@ -544,7 +546,7 @@ final class MachineFleet: ObservableObject {
       if case .needsAttention(let detail)? = machine(for: machineKey)?.state {
         message = "Couldn't connect to \(name): \(detail)"
       } else {
-        message = "\(name) did not answer within 2 minutes. Try again."
+        message = SyncService.cloudWakeTimeoutMessage(name: name, wait: waitedFor)
       }
       syncService?.recordCloudWakeFailure(fleetKey: machineKey, message: message)
     }

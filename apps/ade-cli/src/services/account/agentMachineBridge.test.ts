@@ -4,6 +4,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AccountProjectView } from "../../../../desktop/src/shared/accountProject";
+import { CLOUD_WAKE_START_MS } from "../../../../desktop/src/shared/wokenMachine";
 
 // The network boundary only: the account directory, the account token, and
 // opening a paired connection, which here is an in-memory pipe into a target
@@ -327,18 +328,21 @@ describe("agent machine bridge", () => {
   // A call that starts a sleeping cloud computer waits for it as long as its kind takes to start (a Mac
   // takes minutes), says so as it waits, and when it never comes up says it was started and nothing ran.
   // Its caller (the CLI) waits the budget the bridge names for such a call, so it hears that answer.
-  it.each<[string, string, string, number | null, "answers" | RegExp]>([
-    ["a Linux computer up in 30 s answers", "Cloud box", "machine-cloud", 30_000, "answers"],
-    ["a Mac up in 3 minutes answers", "Cloud Mac", "machine-cloud-mac", 3 * 60_000, "answers"],
-    ["a Mac that never comes up says it was started, and that nothing ran", "Cloud Mac", "machine-cloud-mac", null, /started Cloud Mac, but it didn't come online within 6 minutes, so nothing was run there/],
-    ["a Linux computer that never comes up says the same in its own budget", "Cloud box", "machine-cloud", null, /started Cloud box, but it didn't come online within a minute, so nothing was run there/],
-  ])("a call that starts a sleeping cloud computer: %s", async (_label, machine, machineKey, upAfterMs, expected) => {
+  // The last column is how long the start request itself takes before the wait begins.
+  it.each<[string, string, string, number | null, "answers" | RegExp, number]>([
+    ["a Linux computer up in 30 s answers", "Cloud box", "machine-cloud", 30_000, "answers", 0],
+    ["a Mac up in 3 minutes answers", "Cloud Mac", "machine-cloud-mac", 3 * 60_000, "answers", 0],
+    ["a Mac that never comes up says it was started, and that nothing ran", "Cloud Mac", "machine-cloud-mac", null, /started Cloud Mac, but it didn't come online within 6 minutes, so nothing was run there/, 0],
+    ["a Linux computer that never comes up says the same in its own budget", "Cloud box", "machine-cloud", null, /started Cloud box, but it didn't come online within a minute, so nothing was run there/, 0],
+    ["a Mac whose start request takes its whole time, then never comes up, still answers before its caller gives up", "Cloud Mac", "machine-cloud-mac", null, /started Cloud Mac, but it didn't come online within 6 minutes, so nothing was run there/, CLOUD_WAKE_START_MS],
+  ])("a call that starts a sleeping cloud computer: %s", async (_label, machine, machineKey, upAfterMs, expected, startTakesMs) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     try {
       const { createAgentMachineBridge, machineCallOuterBudgetMs } = await import("./agentMachineBridge");
       target.cloud.upAfterMs[machineKey] = upAfterMs;
       delete target.cloud.wokeAt[machineKey];
       const wakeForUse = vi.fn(async () => {
+        if (startTakesMs > 0) await new Promise((resolve) => setTimeout(resolve, startTakesMs));
         target.cloud.wokeAt[machineKey] = Date.now();
         return true;
       });
@@ -356,7 +360,7 @@ describe("agent machine bridge", () => {
         onWakeProgress: ({ state, mac }) => progress.push({ state, mac }),
       }).then(() => { outcome = { ok: true }; }, (error: Error) => { outcome = { ok: false, error }; }).finally(() => { answeredAt = Date.now(); });
       // The clock moves a second at a time; the paired pipe answers on the real event loop in between.
-      for (let step = 0; step < 15 * 60 && !outcome; step += 1) {
+      for (let step = 0; step < 20 * 60 && !outcome; step += 1) {
         await vi.advanceTimersByTimeAsync(1_000);
         await new Promise((resolve) => setImmediate(resolve));
       }

@@ -400,6 +400,7 @@ describe("a push on a Mac it just started", () => {
     ["a state from before the start (still stopped) reads again", MAC, [{ status: "stopped", mac: { state: "stopped" } }, { status: "starting", mac: { state: "starting" } }, { status: "running" }], null],
     ["a start that failed ends the wait, and nothing runs", MAC, [{ status: "stopped", mac: { state: "stopped", startFailed: true, message: "No Mac was free." } }], /^The Mac didn't start, so nothing was run\. No Mac was free\.$/],
     ["a Mac that never comes up stops after 6 minutes, and nothing runs", MAC, [{ status: "starting", mac: { state: "starting" } }], /didn't finish starting within 6 minutes, so nothing was run/],
+    ["a Mac no read answers for 6 minutes says its state couldn't be read, not that it is starting", MAC, ["fails"], /couldn't read its state for 6 minutes, so nothing was run/],
     ["any other computer runs at once, with no read", "box0abcdef", [], null],
   ])("%s", async (_label, instanceId, reads, refusal) => {
     let nowMs = 1_000_000;

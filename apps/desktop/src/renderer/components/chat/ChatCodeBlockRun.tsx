@@ -12,7 +12,7 @@ import { requestChatTerminalFocus } from "./chatTerminalFocus";
 import { CODE_BLOCK_ACTION_BUTTON_CLASS, CODE_BLOCK_ACTION_BUTTON_STYLE } from "./codeBlockActionButton";
 import { captureError } from "../../../shared/sentry/capture";
 import { useChatMachineWake } from "./useChatMachineWake";
-import { WOKEN_MACHINE_CONNECT_WAIT_MS } from "../../../shared/wokenMachine";
+import { wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
 import { withChatPin } from "./chatMachinePin";
 import { BRAND } from "../../../shared/brand";
 import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
@@ -484,7 +484,7 @@ export function ShellCodeBlockRunButton({ code, language }: { code: string; lang
     // sentence.
     setRunAfterWake(true);
     void machine
-      .wakeThen(() => setLaneWaitUntil(Date.now() + WOKEN_MACHINE_CONNECT_WAIT_MS))
+      .wakeThen(() => setLaneWaitUntil(Date.now() + wokenMachineConnectWaitMs(machine.mac === true)))
       .finally(() => setRunAfterWake(false));
   };
 

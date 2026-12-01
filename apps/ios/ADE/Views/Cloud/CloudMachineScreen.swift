@@ -1172,6 +1172,10 @@ enum CloudLaneComputerDelete {
     let failure: String?
     /// The computer is gone but some of its saved chats are not.
     let chatsLeft: Bool
+    /// Nothing broke: the computer was used or woke since its work was read
+    /// (`CloudRefusalCode.deleteWaits`), so it stays and the person checks
+    /// again. `failure` holds the server's sentence.
+    var checkAgain = false
   }
 
   @MainActor
@@ -1181,13 +1185,16 @@ enum CloudLaneComputerDelete {
     accountMachineKey: String?,
     laneId: String,
     onlyChats: Set<String>? = nil,
+    onlyIfRestedAt: Double? = nil,
     sync: SyncService
   ) async -> Outcome {
     do {
       // Waits until ADE Cloud confirms the computer is gone.
-      guard try await client.deleteInstanceConfirmed(instanceId) else {
+      guard try await client.deleteInstanceConfirmed(instanceId, onlyIfRestedAt: onlyIfRestedAt) else {
         return Outcome(failure: "\(Brand.cloudName) took the delete but the computer is still there. Check again in a minute; if it stays, delete it again.", chatsLeft: true)
       }
+    } catch CloudServerClient.Failure.refused(let code, let message) where CloudRefusalCode.deleteWaits.contains(code) {
+      return Outcome(failure: message, chatsLeft: true, checkAgain: true)
     } catch {
       return Outcome(failure: cloudServerFailureMessage(error), chatsLeft: true)
     }
@@ -1240,6 +1247,24 @@ struct CloudLaneDeleteSheet: View {
   @State private var deleting = false
   /// Why the last delete didn't go through; it stays in the sheet, not only in a toast.
   @State private var failure: String?
+  /// The computer as the sheet read it when it opened: the work it warns
+  /// about and the rest the delete sends (`savedRestStamp`), from one read so
+  /// they can't disagree. The delete goes only while the computer still rests
+  /// from that read, so work added since, from any device, can't go unseen.
+  /// Nil until the read answers; Delete waits for it.
+  @State private var opened: OpenedRead?
+
+  struct OpenedRead {
+    let unpushed: Bool?
+    let restedAt: Double?
+  }
+
+  /// The work the sheet warns about: the opening read's, else (that read
+  /// failed or hasn't answered) the list's.
+  private var unpushed: Bool? {
+    if let opened { return opened.unpushed }
+    return target.unpushed
+  }
 
   var body: some View {
     NavigationStack {
@@ -1252,9 +1277,9 @@ struct CloudLaneDeleteSheet: View {
             .font(.subheadline)
             .foregroundStyle(ADEColor.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
-          if target.unpushed != false {
+          if unpushed != false {
             ADESettingsNotice(
-              message: target.unpushed == true
+              message: unpushed == true
                 ? "This lane has work that isn't on GitHub. Deleting the lane deletes \(Brand.cloudName)'s saved copy too."
                 : "\(Brand.name) can't tell whether all of this lane's work is on GitHub. Deleting the lane deletes \(Brand.cloudName)'s saved copy too.",
               tone: .warn
@@ -1274,7 +1299,7 @@ struct CloudLaneDeleteSheet: View {
             }
           }
           .buttonStyle(ADEKitButtonStyle(tone: .crit, wide: true))
-          .disabled(deleting)
+          .disabled(deleting || opened == nil)
           .adeInspectable("CloudLane.Delete.Confirm")
         }
         .padding(16)
@@ -1291,8 +1316,23 @@ struct CloudLaneDeleteSheet: View {
     }
     .presentationDetents([.medium, .large])
     .interactiveDismissDisabled(deleting)
+    // One read as the sheet opens: what the person looks at is that rest's work.
+    .task {
+      if opened == nil { opened = await readOpened() }
+    }
     // A failure shows here, over the sheet that stays open.
     .cloudLaneActionsHost()
+  }
+
+  /// The computer's work and rest as the sheet opened, with no wake. A read
+  /// that failed keeps the list's work and sends no stamp (the delete then
+  /// goes as before); an awake computer, or one whose work isn't all saved,
+  /// has no stamp either.
+  private func readOpened() async -> OpenedRead {
+    guard let client = await syncService.cloudServerClient(),
+          let instance = try? await client.instance(target.instanceId)
+    else { return OpenedRead(unpushed: target.unpushed, restedAt: nil) }
+    return OpenedRead(unpushed: instance.laneWork?.unpushed, restedAt: instance.savedRestStamp)
   }
 
   private func delete() async {
@@ -1330,8 +1370,22 @@ struct CloudLaneDeleteSheet: View {
       instanceId: target.instanceId,
       accountMachineKey: target.accountMachineKey,
       laneId: target.laneId,
+      onlyIfRestedAt: opened?.restedAt,
       sync: syncService
     )
+    if outcome.checkAgain {
+      // Used or woken since its work was read: nothing broke and nothing was
+      // deleted. A plain notice; the sheet closes, and opening it again reads
+      // the work again.
+      actions.closeDelete()
+      actions.toast = ADEToastMessage(
+        text: "\(target.laneName) isn't deleted",
+        kind: .info,
+        detail: outcome.failure ?? "This computer was used after \(Brand.name) checked its work. Check again, then delete."
+      )
+      await syncService.refreshCloudServerInstances()
+      return
+    }
     if let why = outcome.failure {
       fail(why)
       return
