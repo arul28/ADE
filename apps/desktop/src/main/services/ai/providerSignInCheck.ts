@@ -16,7 +16,7 @@ import { AcpProbeLimitError, probeAcpProviderAuth } from "./acpAuthProbe";
 import { checkCliSignInLive, savedCliSignInPresent, verifyProviderApiKey, type DetectedAuth } from "./authDetector";
 import { getCursorSdkAuthSnapshot } from "./cursorSdkAuth";
 import { inspectMuseCredentials } from "./museAuth";
-import { resolvePiInstallation, type PiInstallation, type PiProfileInventory } from "./piInstallation";
+import { resolvePiInstallation, withPiSignInRefusals, type PiInstallation, type PiProfileInventory } from "./piInstallation";
 import type { CopilotSdkAuthProbe } from "./providerConnectionStatus";
 import { isRuntimeHealthProvider, noteProviderLoginChanged, noteProviderModelsChanged } from "./providerLoginChanged";
 import { getProviderRuntimeHealth, reportProviderRuntimeAuthFailure, reportProviderRuntimeReady } from "./providerRuntimeHealth";
@@ -110,11 +110,15 @@ export function createProviderSignInCheck(deps: ProviderSignInCheckDeps) {
       case "pi": {
         const installation = resolvePiInstallation();
         if (!installation.sdkAvailable) return { state: "unknown", reason: installation.blocker ?? "Pi is not ready on this computer." };
-        const inventory = await deps.refreshPiInventoryNow(installation);
+        // What the status reads: a refused or expired sign-in is not one.
+        const inventory = withPiSignInRefusals(await deps.refreshPiInventoryNow(installation));
         const signedIn = inventory.providers.some((entry) => entry.configured && entry.authType !== "local");
-        return signedIn
-          ? { state: "signed-in", reason: null }
-          : { state: "signed-out", reason: "Pi has no provider with a key or a sign-in." };
+        if (signedIn) return { state: "signed-in", reason: null };
+        const dead = inventory.signInRefused?.join(", ");
+        return {
+          state: "signed-out",
+          reason: dead ? `Pi's sign-in to ${dead} has expired or was revoked.` : "Pi has no provider with a key or a sign-in.",
+        };
       }
       case "opencode": {
         const status = await deps.readOpenCodeProviders();

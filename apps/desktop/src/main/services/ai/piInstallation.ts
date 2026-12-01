@@ -14,7 +14,7 @@ import {
 import type { AiPiProviderAuthSource, AiPiProviderStatus } from "../../../shared/types/config";
 import { getPinnedToolStatus, resolvePinnedTool } from "../../../../../ade-cli/src/services/tools/pinnedTool";
 import { pinnedToolBlocker } from "./pinnedProviderTools";
-import { piSignInRefusedProviders } from "./piSignInRefusals";
+import { piExpiredSignIns, piSignInRefusedProviders } from "./piSignInRefusals";
 import { BRAND } from "../../../shared/brand";
 
 export { PI_SDK_MIN_NODE } from "../chat/piSdkProtocol";
@@ -68,7 +68,7 @@ export type PiProfileInventory = {
   modelsFileDetected: boolean;
   settingsFileDetected: boolean;
   error?: string | null;
-  /** Names of the providers whose saved sign-in their server refused (`withPiSignInRefusals`). */
+  /** Names of the providers whose saved sign-in their server refused or that expired with nothing to renew it (`withPiSignInRefusals`). */
   signInRefused?: string[];
   /**
    * A profile-file reading served while Pi's worker is still listing the
@@ -323,10 +323,13 @@ export function readPiProfileInventory(installation = resolvePiInstallation()): 
  */
 export function withPiSignInRefusals(inventory: PiProfileInventory): PiProfileInventory {
   const refused = piSignInRefusedProviders(inventory.authPath);
-  if (refused.size === 0) return inventory;
+  // An OAuth sign-in past its expiry with no refresh token is as dead as a
+  // refused one, with no chat needed to find out.
+  const expired = piExpiredSignIns(inventory.authPath);
+  if (refused.size === 0 && expired.size === 0) return inventory;
   const names: string[] = [];
   const providers = inventory.providers.map((provider) => {
-    if (!refused.has(provider.id)) return provider;
+    if (!refused.has(provider.id) && !expired.has(provider.id)) return provider;
     names.push(provider.name !== provider.id ? provider.name : refused.get(provider.id) ?? provider.id);
     return { ...provider, configured: false };
   });

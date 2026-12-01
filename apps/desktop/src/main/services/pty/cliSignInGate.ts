@@ -23,7 +23,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
 import type { TerminalResumeProvider } from "../../../shared/types";
-import { COPILOT_TOKEN_ENV_KEYS, ghHostsFiles } from "../shared/providerConfigHomes";
+import { COPILOT_TOKEN_ENV_KEYS, factoryConfigHome, ghHostsFiles } from "../shared/providerConfigHomes";
 import { withCopilotCarriedEnv } from "../providerLogins/providerLoginCopilotEnv";
 import { isAdeCloudComputer } from "../adeCloud/cloudComputerRules";
 import { loadQwenUserSettings } from "../ai/qwenUserSettings";
@@ -89,8 +89,15 @@ export async function readCliLaunchSignIn(
       }
       case "droid": {
         if (envSet(env, "FACTORY_API_KEY")) return "signed-in";
-        const { readAgentCliSavedLogin } = await import("../ai/authDetector");
-        return (await readAgentCliSavedLogin("droid", env)).signedIn ? "signed-in" : "signed-out";
+        const { peekDroidSavedLoginVerdict, readAgentCliSavedLogin } = await import("../ai/authDetector");
+        if (!(await readAgentCliSavedLogin("droid", env)).signedIn) return "signed-out";
+        // The login is encrypted: a dead one (a copy from another computer)
+        // still has its files. What `droid doctor` already said about this
+        // machine's own login holds it back; another Factory home is unknown.
+        if (factoryConfigHome({ env }) === factoryConfigHome() && peekDroidSavedLoginVerdict()?.state === "signed-out") {
+          return "signed-out";
+        }
+        return "signed-in";
       }
       case "grok": {
         if (envSet(env, "XAI_API_KEY")) return "signed-in";

@@ -2,6 +2,7 @@
 // Auth Detector — discovers available authentication methods
 // ---------------------------------------------------------------------------
 
+import { statSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
@@ -39,6 +40,7 @@ import { expectedErrorKind, markExpected } from "../../../shared/expectedError";
 import { isOfflineFetchError } from "../../../shared/sentry/expectedFailure";
 import { forwardLogToSentry } from "../../../shared/sentry/logBridge";
 import { resolveMuseExecutable } from "./museExecutable";
+import { savedLoginUsability } from "./providerCredentialSources";
 import { BRAND } from "../../../shared/brand";
 
 type CliName =
@@ -181,7 +183,7 @@ async function inspectAcpCliCredentials(
     // either one means the CLI can start. GROK_HOME is vendor-supported and
     // must be the same path used by the ACP host and diagnostics.
     if (env.XAI_API_KEY?.trim()) return { authenticated: true, verified: false };
-    return { authenticated: await fileExists(path.join(grokConfigHome({ env, homeDir: home }), "auth.json")), verified: false };
+    return { authenticated: await grokAuthFileUsable(path.join(grokConfigHome({ env, homeDir: home }), "auth.json")), verified: false };
   }
 
   if (cli === "qwen") {
@@ -205,9 +207,10 @@ async function inspectAcpCliCredentials(
     // The login itself: the token file in the slot Kimi reads for this
     // environment (`resolveKimiCodeLogin`), the same read the sign-in check
     // (`readAgentCliSavedLogin`) and the chat's account read make. `config.toml`
-    // outlives a logout, so its presence is not a sign-in.
+    // outlives a logout, so its presence is not a sign-in, and neither is a
+    // token file nothing can renew past its expiry.
     const login = resolveKimiCodeLogin({ env, homeDir: home });
-    return { authenticated: login ? await nonEmptyFile(login.credentialPath) : false, verified: false };
+    return { authenticated: login ? await kimiTokenFileUsable(login.credentialPath) : false, verified: false };
   }
 
   if (cli === "devin") {
@@ -300,6 +303,51 @@ async function fileExists(target: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** A saved login file is a few kilobytes; anything far larger is not one to parse. */
+const LOGIN_FILE_MAX_BYTES = 1024 * 1024;
+
+async function readJsonRecord(target: string): Promise<Record<string, unknown> | null> {
+  try {
+    const info = await stat(target);
+    if (!info.isFile() || info.size === 0 || info.size > LOGIN_FILE_MAX_BYTES) return null;
+    const parsed: unknown = JSON.parse(await readFile(target, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether Kimi's OAuth token file (`access_token`, `refresh_token`,
+ * `expires_at` in epoch seconds) can still sign in. A copy the DAEX account
+ * wrote has no refresh token, so past its expiry it is not a login.
+ */
+async function kimiTokenFileUsable(file: string): Promise<boolean> {
+  const data = await readJsonRecord(file);
+  if (!data) return false;
+  return savedLoginUsability({
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token,
+    expiresAt: data.expires_at,
+  }) === "usable";
+}
+
+/**
+ * Whether Grok's `auth.json` holds a login it can still use: one entry per
+ * auth server, each a session `key` with an ISO `expires_at` and, on some
+ * versions, a refresh field. Expired with nothing to renew it is not a login.
+ */
+async function grokAuthFileUsable(file: string): Promise<boolean> {
+  const data = await readJsonRecord(file);
+  if (!data) return false;
+  return Object.values(data).some((value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const entry = value as Record<string, unknown>;
+    const refreshToken = Object.entries(entry).find(([name, field]) => /refresh/i.test(name) && typeof field === "string")?.[1];
+    return savedLoginUsability({ accessToken: entry.key, refreshToken, expiresAt: entry.expires_at }) === "usable";
+  });
 }
 
 const AUTH_INDICATORS = [
@@ -1597,8 +1645,9 @@ export type CliSignInLiveCheck = {
  * 1.23.0): it loads the saved login, tries Factory's token refresh and asks
  * Factory who it is. No model call, and it writes no credential (measured on
  * a dead login, 2026-11-28: about 0.5 s, `auth.v2.file` untouched). It needs
- * the network, so only the one-provider check and a sign-in run it, never a
- * status read. `env` is the one the CLI runs with (its `FACTORY_HOME_OVERRIDE`
+ * the network, so the one-provider check and a sign-in run it, and a status
+ * read only in the background, once per saved login (`droidSavedLoginVerdict`).
+ * `env` is the one the CLI runs with (its `FACTORY_HOME_OVERRIDE`
  * names the login checked). Null when it gave no answer this can read.
  */
 async function droidDoctorSignIn(pinned: PinnedCliCommand, env: NodeJS.ProcessEnv = probeEnv("droid")): Promise<CliSignInLiveCheck | null> {
@@ -1654,6 +1703,75 @@ export function droidSavedLoginFiles(env: NodeJS.ProcessEnv): string[] {
   return [...DROID_SIGN_IN_FILES, "auth.v2.key"].map((name) => path.join(home, name));
 }
 
+/** The saved login's files as they are now: a new or renewed login is a new stamp. */
+function droidSavedLoginStamp(env: NodeJS.ProcessEnv = process.env): string {
+  return droidSavedLoginFiles(env).map((file) => {
+    try {
+      const info = statSync(file);
+      return `${info.mtimeMs}:${info.size}`;
+    } catch {
+      return "none";
+    }
+  }).join("|");
+}
+
+/** What `droid doctor` last said about this machine's saved login, for the login files of `stamp`. */
+let droidSavedLoginAnswer: { stamp: string; state: CliSignInLiveCheck["state"]; reason: string | null } | null = null;
+/** The stamp whose check is running now. */
+let droidSavedLoginChecking: string | null = null;
+
+function noteDroidSavedLoginAnswer(stampBefore: string, answer: CliSignInLiveCheck): void {
+  // A live login can be renewed by the check itself, which rewrites its file:
+  // the answer holds for the files as the check left them too.
+  const stampAfter = droidSavedLoginStamp();
+  droidSavedLoginAnswer = { stamp: stampAfter, state: answer.state, reason: answer.reason };
+  if (stampAfter !== stampBefore && answer.state === "signed-out") {
+    // A sign-in landed while the check ran: its answer is not this login's.
+    droidSavedLoginAnswer = null;
+  }
+}
+
+/**
+ * What `droid doctor` said about the saved login in this machine's default
+ * Factory home as it is on disk now, or null when it has not answered for it.
+ * Starts nothing.
+ */
+export function peekDroidSavedLoginVerdict(): CliSignInLiveCheck | null {
+  if (!droidSavedLoginAnswer || droidSavedLoginAnswer.stamp !== droidSavedLoginStamp()) return null;
+  return { state: droidSavedLoginAnswer.state, reason: droidSavedLoginAnswer.reason };
+}
+
+/**
+ * Whether Droid's saved sign-in on disk still works, as Droid itself says
+ * (`droid doctor`). Droid keeps its login encrypted, so the files alone only
+ * say one is there; one copied from another computer through the DAEX account
+ * can be long dead. `null` means not known yet: the first call for a login
+ * starts the check in the background (about 0.5 s, no model call), once per
+ * login, and the answer lands as Droid's runtime health, which moves the
+ * status cache on. Only a status read that saw an unproven sign-in calls this.
+ */
+export function droidSavedLoginVerdict(): CliSignInLiveCheck | null {
+  const known = peekDroidSavedLoginVerdict();
+  if (known) return known;
+  const stamp = droidSavedLoginStamp();
+  if (droidSavedLoginChecking === stamp) return null;
+  const pinned = pinnedCliCommand("droid");
+  if (!pinned) return null;
+  droidSavedLoginChecking = stamp;
+  void droidDoctorSignIn(pinned)
+    .catch(() => null)
+    .then((doctor) => {
+      if (droidSavedLoginChecking === stamp) droidSavedLoginChecking = null;
+      const answer: CliSignInLiveCheck = doctor ?? { state: "unknown", reason: "Droid could not check its sign-in." };
+      noteDroidSavedLoginAnswer(stamp, answer);
+      if (answer.state === "signed-in") reportProviderRuntimeReady("droid");
+      if (answer.state === "signed-out") {
+        reportProviderRuntimeAuthFailure("droid", answer.reason ?? "Droid's saved sign-in no longer works. Sign in to Droid again.");
+      }
+    });
+  return null;
+}
+
 const LIVE_CHECK_LABEL: Record<"claude" | "codex" | "droid", string> = {
   claude: "Claude Code",
   codex: "Codex",
@@ -1673,8 +1791,13 @@ export async function checkCliSignInLive(cli: "claude" | "codex" | "droid"): Pro
     return { state: "unknown", reason: `${BRAND.NAME}'s copy of ${label} is not on this computer yet, so it could not check.` };
   }
   if (cli === "droid") {
+    const stamp = droidSavedLoginStamp();
     const doctor = await droidDoctorSignIn(pinned);
-    if (doctor) return doctor;
+    if (doctor) {
+      // The status read's background check keys on the same login.
+      noteDroidSavedLoginAnswer(stamp, doctor);
+      return doctor;
+    }
     // A copy whose doctor gave no answer this can read: the check is that it
     // runs and its saved sign-in is there.
     const presence = await inspectDroidCliPresence(pinned, { deep: true });
@@ -1733,7 +1856,7 @@ export async function readAgentCliSavedLogin(
   switch (provider) {
     case "grok": {
       const file = path.join(grokConfigHome({ env }), "auth.json");
-      return { signedIn: await nonEmptyFile(file), fingerprint: await fingerprintOf([file]) };
+      return { signedIn: await grokAuthFileUsable(file), fingerprint: await fingerprintOf([file]) };
     }
     case "devin": {
       const files = devinCredentialFiles({ env });
@@ -1768,7 +1891,7 @@ export async function readAgentCliSavedLogin(
       if (!login) {
         return { signedIn: false, fingerprint: "none", ...(kimiCodeLoginInKeyring({ env }) ? { inKeyring: true } : {}) };
       }
-      return { signedIn: await nonEmptyFile(login.credentialPath), fingerprint: await fingerprintOf([login.credentialPath]) };
+      return { signedIn: await kimiTokenFileUsable(login.credentialPath), fingerprint: await fingerprintOf([login.credentialPath]) };
     }
   }
 }

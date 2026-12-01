@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AiProviderConnectionStatus, AiProviderConnections, AiProviderSignInState } from "../../../shared/types";
-import type { CliAuthStatus } from "./authDetector";
+import { droidSavedLoginVerdict, type CliAuthStatus } from "./authDetector";
 import type { CopilotSdkRuntimeResolution } from "./acpExecutables";
 import {
   isCodexTokenStale,
@@ -575,9 +575,18 @@ export async function buildProviderConnections(
   const droidRuntimeDetected = Boolean(droidCli?.installed);
   const droidCliOk = Boolean(droidCli?.installed && droidCli.authenticated);
   const droidExplicitlyBad = Boolean(droidCli?.installed && droidCli.verified && !droidCli.authenticated);
-  const droidAuthAvailable = Boolean(droidCliOk || factoryEnvAuth);
+  const droidHealth = getProviderRuntimeHealth("droid");
+  // Droid's saved login is encrypted, so the files only say one is there, not
+  // that Factory still takes it (a copy from another computer can be long
+  // dead). Until a chat or Droid's own check says so, it is not a sign-in:
+  // `droid doctor` answers in the background (`droidSavedLoginVerdict`).
+  const droidLoginUnproven = droidCliOk && !droidCli?.verified && !factoryEnvAuth;
+  const droidSavedLogin = droidLoginUnproven && !droidHealth ? droidSavedLoginVerdict() : null;
+  const droidLoginDead = droidLoginUnproven && droidSavedLogin?.state === "signed-out";
+  const droidLoginProven = !droidLoginUnproven || droidSavedLogin?.state === "signed-in";
+  const droidAuthAvailable = Boolean((droidCliOk && !droidLoginDead) || factoryEnvAuth);
   const droidRuntimeAvailable = Boolean(
-    droidAuthAvailable && droidRuntimeDetected && !(droidExplicitlyBad && !factoryEnvAuth),
+    droidAuthAvailable && droidLoginProven && droidRuntimeDetected && !(droidExplicitlyBad && !factoryEnvAuth),
   );
   const droidFlags = {
     runtimeDetected: droidRuntimeDetected,
@@ -591,8 +600,14 @@ export async function buildProviderConnections(
   let droidBlocker: string | null = null;
   if (!droidFlags.runtimeDetected) {
     droidBlocker = runtimeMissingBlocker("droid", droidCli);
+  } else if (droidLoginDead) {
+    droidBlocker = "Droid's saved sign-in no longer works. Sign in to Droid again.";
   } else if (!droidFlags.authAvailable) {
     droidBlocker = "No Droid credentials were detected. Set FACTORY_API_KEY or sign in with Droid (`droid`).";
+  } else if (!droidLoginProven) {
+    droidBlocker = droidSavedLogin?.state === "unknown"
+      ? `Droid could not check its saved sign-in${droidSavedLogin.reason ? `: ${droidSavedLogin.reason.replace(/\.$/, "")}` : ""}. Re-check, or sign in to Droid again.`
+      : `${BRAND.NAME} is checking Droid's saved sign-in.`;
   }
 
   const droid: AiProviderConnectionStatus = {
@@ -617,14 +632,16 @@ export async function buildProviderConnections(
       },
     ],
     blocker: droidBlocker,
-    // Droid's saved login is encrypted, so the files only say one is there,
-    // not that Factory still takes it: "unknown" until a chat or the sign-in
-    // check (applied below) proves it either way. A key is a real answer.
-    signInState: droidCliOk && !droidCli?.verified && !factoryEnvAuth
-      ? "unknown"
-      : signInStateFromFlags(droidFlags),
+    // An unproven saved login is "unknown" until a chat, the sign-in check or
+    // `droid doctor` (applied above, or as health below) says either way. A
+    // key is a real answer.
+    signInState: droidLoginDead
+      ? "signed-out"
+      : droidLoginUnproven && !droidLoginProven
+        ? "unknown"
+        : signInStateFromFlags(droidFlags),
   };
-  applyRuntimeHealth(droid, getProviderRuntimeHealth("droid"));
+  applyRuntimeHealth(droid, droidHealth);
 
   const piInstallation = options?.piInstallation ?? null;
   const piInventory = options?.piInventory ?? null;

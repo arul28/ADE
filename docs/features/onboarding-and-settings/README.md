@@ -656,6 +656,20 @@ doctor** does.
   (`BAILIAN_CODING_PLAN_API_KEY`, `BAILIAN_TOKEN_PLAN_API_KEY`,
   `QWENCLOUD_API_KEY`) exported in the environment counts as signed in when
   Qwen's settings.json names it as a provider's `envKey`.
+- **Signed in** means a credential that can work, never just a file
+  (`buildProviderConnections`, `authDetector.ts`). A saved OAuth login with no
+  refresh token whose expiry has passed is not a sign-in
+  (`savedLoginUsability`: Kimi's token file, Grok's `auth.json`, a Pi
+  provider's entry). Sign-ins the DAEX account copies to a machine are written
+  without their refresh token, so a copy its origin stopped renewing reads
+  "needs sign-in" there. Droid's login is encrypted: the status read reads
+  "unknown" and offers no Droid models until a chat, Re-check or
+  `droid doctor --checks auth`, run once in the background per saved login
+  (`droidSavedLoginVerdict`), says it works. A turn that fails with the
+  vendor's own sign-in error (`classifyProviderAccountRefusal`: "Authentication
+  required", "No access token available", a 401) flips the provider to "Sign
+  in needed" on that machine at once, also when the agent ends the turn
+  normally and only its log says so (Kimi).
 - **Plan names** are the vendor's: Claude's comes from the `planDisplayName`
   Claude Code saves in `.claude.json` (shown `Claude <name>`, as Claude Code
   does), falling back to the subscription slug

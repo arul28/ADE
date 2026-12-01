@@ -2350,10 +2350,12 @@ export function createAiIntegrationService(args: {
 
     /**
      * The status every surface reads. It reads saved logins from disk and
-     * never starts an agent, a provider CLI, an SDK process or a login, forced
-     * or not. `force` drops the caches and reads the disk again.
-     * `refreshOpenCodeInventory` is the one exception, for OpenCode's own
-     * Refresh: it asks OpenCode's server for its provider list.
+     * never starts an agent, an SDK process or a login, forced or not.
+     * `force` drops the caches and reads the disk again.
+     * `refreshOpenCodeInventory` is one exception, for OpenCode's own
+     * Refresh: it asks OpenCode's server for its provider list. The other is
+     * Droid's encrypted login: `droid doctor` checks it once per saved login,
+     * in the background (`droidSavedLoginVerdict`).
      */
     getStatus: async (options?: { force?: boolean; refreshOpenCodeInventory?: boolean }): Promise<AiIntegrationStatus> => {
       dropCachesAfterLoginChange();

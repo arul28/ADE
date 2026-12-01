@@ -41128,7 +41128,16 @@ export function createAgentChatService(args: {
       // The agent answered the turn as finished, but it failed upstream (a
       // quota, an API error the agent only wrote as text).
       const upstreamFailure = interrupted ? null : outcome.failure ?? null;
-      if (!interrupted) reportProviderRuntimeReady(provider);
+      // A turn the agent ended because its sign-in was refused (Kimi writes
+      // that to its wire log and answers `end_turn`) proves the opposite of
+      // ready: the provider reads "Sign in needed" until a sign-in or a turn
+      // that works. Any other upstream failure still means the agent runs.
+      if (upstreamFailure && upstreamFailure.kind !== "usage_limit"
+        && classifyProviderAccountRefusal(upstreamFailure.message, upstreamFailure.code) === "auth") {
+        reportProviderRuntimeAuthFailure(provider, upstreamFailure.message);
+      } else if (!interrupted) {
+        reportProviderRuntimeReady(provider);
+      }
       if (upstreamFailure) emitAcpUpstreamFailure(managed, runtime, turnId, upstreamFailure);
       if (devinCloudTurn) {
         if (devinCloudFirstTurn && !interrupted && managed.session.devinCloud) {
