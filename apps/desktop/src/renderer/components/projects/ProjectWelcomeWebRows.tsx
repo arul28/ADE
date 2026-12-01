@@ -159,7 +159,7 @@ export type WebRowChrome = {
  * prefix is recognised by shape as a fallback. Display only — the full path
  * stays in the tooltip.
  */
-function welcomeDisplayPath(rootPath: string): string {
+export function welcomeDisplayPath(rootPath: string): string {
   const abbreviated = abbreviateHome(rootPath);
   if (abbreviated !== rootPath) return abbreviated;
   const normalized = rootPath.replace(/\\/g, "/");
@@ -169,11 +169,17 @@ function welcomeDisplayPath(rootPath: string): string {
   return rootPath;
 }
 
-/** Middle truncation: the folder name survives, the parent path gives way. */
-function MiddleTruncatedPath({ path, title }: { path: string; title: string }) {
+/**
+ * Middle truncation: the last two folder names survive ("…/cto-rebuild/demo-project"),
+ * the parent path gives way. The full path is the hover.
+ */
+export function MiddleTruncatedPath({ path, title }: { path: string; title: string }) {
   const trimmed = path.replace(/[\\/]+$/, "");
-  const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  // The separator leads the tail, so a clipped head reads "~/Projects/…/ADE".
+  const lastCut = (value: string) => Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\"));
+  const last = lastCut(trimmed);
+  const parent = last > 0 ? lastCut(trimmed.slice(0, last)) : -1;
+  // The separator leads the tail, so a clipped head reads "~/Projects/…/parent/ADE".
+  const cut = parent > 0 ? parent : last;
   const head = cut > 0 ? trimmed.slice(0, cut) : "";
   const tail = cut > 0 ? trimmed.slice(cut) : trimmed;
   return (

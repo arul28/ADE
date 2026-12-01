@@ -701,6 +701,37 @@ html[data-scene="image"] .ade-home-line { font-weight: 500; }
 /* "Only on <computer>": a computer name, so no forced capitals. */
 .ade-welcome-local-head { text-transform: none; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* "12 folders only on <computer>": one quiet line that opens its folders. */
+.ade-welcome-fold {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--kit-text-3);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.ade-welcome-fold > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ade-welcome-fold:hover:not(:disabled) { background: var(--kit-hover); color: var(--color-fg); }
+.ade-welcome-fold:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.ade-welcome-fold:disabled { cursor: default; }
+.ade-welcome-fold-caret { flex: none; transition: transform 120ms ease; }
+.ade-welcome-fold[aria-expanded="true"] .ade-welcome-fold-caret { transform: rotate(90deg); }
+/* The card head's search: at the far end of the head. */
+.ade-welcome-search-open { margin-left: auto; }
+/* The Projects dialog's search box, above the list (it does not scroll away). */
+.ade-welcome-search { position: relative; display: flex; align-items: center; margin-top: 10px; }
+.ade-welcome-search > svg { position: absolute; left: 9px; color: var(--kit-text-3); pointer-events: none; }
+.ade-welcome-search > input { width: 100%; padding-left: 28px; }
+
 /* The parent path gives way long before the folder name does. */
 .ade-welcome-path { display: flex; min-width: 0; white-space: nowrap; }
 .ade-welcome-path > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
