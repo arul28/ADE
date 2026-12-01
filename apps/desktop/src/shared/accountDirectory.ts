@@ -529,7 +529,7 @@ export function parseForgottenAccountMachines(payload: unknown): AdeAccountForgo
     const forgottenAt = typeof raw.forgottenAt === "number" && Number.isFinite(raw.forgottenAt) ? raw.forgottenAt : null;
     if (!machineKey || forgottenAt === null || seen.has(machineKey)) continue;
     seen.add(machineKey);
-    forgotten.push({ machineKey, name: boundedString(raw.name, MAX_LABEL_CHARS), forgottenAt });
+    forgotten.push({ machineKey, deviceId: boundedString(raw.deviceId, MAX_ID_CHARS), name: boundedString(raw.name, MAX_LABEL_CHARS), forgottenAt });
   }
   return forgotten;
 }

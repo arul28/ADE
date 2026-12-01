@@ -268,7 +268,8 @@ const weeklyDigest: LifecycleCampaign = {
         select user_id from cloud_computer_days where day >= ? and day < ? and metered_ms > 0
         union select user_id from cloud_chat_copies where last_activity_at >= ? and last_activity_at < ?
       ) a
-      where ${openRowSql("a", "?")}
+      -- Usage kept after an account was deleted is re-keyed deleted:<hash>: never a recipient.
+      where a.user_id not like 'deleted:%' and ${openRowSql("a", "?")}
       limit ?
     `).bind(utcDay(week.startMs), utcDay(week.endMs), week.startMs, week.endMs, "weekly_digest", week.key, ...openRowBinds(now, DIGEST_RETRY_AFTER_MS), limit)
       .all<{ user_id: string }>();

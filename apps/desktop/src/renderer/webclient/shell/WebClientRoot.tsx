@@ -370,6 +370,7 @@ export function WebClientRoot({
     accountMachines: accountClient.getSnapshot().machines,
     snapshot: sessionManager.getSnapshot(),
     relayBaseUrls: accountClient.getRelayBaseUrls(),
+    forgottenMachines: accountClient.getSnapshot().forgotten,
   }), [accountClient, sessionManager]);
 
   const clearPendingTarget = useCallback(() => {

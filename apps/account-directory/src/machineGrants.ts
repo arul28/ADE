@@ -126,20 +126,24 @@ export async function refuseSignedOutMachine(
  */
 export async function storeMachineGrant(
   env: MachineGrantEnv,
-  args: { userId: string; machineKey: string; refreshToken: string; nowMs: number; revokeOlder: boolean },
+  args: { userId: string; machineKey: string; refreshToken: string; nowMs: number; revokeOlder: boolean; queueIfSignedOut?: boolean },
 ): Promise<"stored" | "unavailable" | "too_many"> {
   const key = await tokenKey(env.MACHINE_GRANT_SEAL_KEY);
   if (!key) return "unavailable";
   const grantId = await sha256Hex(args.refreshToken);
   const sealed = await seal(key, args.refreshToken, grantAad(args.userId, args.machineKey, grantId));
   const result = await env.DB.prepare(`
-    insert into machine_grants (user_id, machine_key, grant_id, sealed_refresh_token, oauth_client_id, created_at)
-    select ?1, ?2, ?3, ?4, ?5, ?6
+    insert into machine_grants (user_id, machine_key, grant_id, sealed_refresh_token, oauth_client_id, created_at, revoke_requested_at, revoke_next_at)
+    -- An upload that lands after Remove (?9 = 1) goes straight into the revoke
+    -- queue, in this same statement, so Remove can never miss it.
+    select ?1, ?2, ?3, ?4, ?5, ?6,
+      case when ?9 = 1 and exists (select 1 from revoked_machines where user_id = ?1 and machine_key = ?2 and sign_out = 1) then ?6 end,
+      case when ?9 = 1 and exists (select 1 from revoked_machines where user_id = ?1 and machine_key = ?2 and sign_out = 1) then ?6 end
      where exists (select 1 from machine_grants where user_id = ?1 and machine_key = ?2 and grant_id = ?3)
         or ?8 = 1
         or (select count(*) from machine_grants where user_id = ?1 and machine_key = ?2) < ?7
     on conflict (user_id, machine_key, grant_id) do nothing
-  `).bind(args.userId, args.machineKey, grantId, sealed, env.CLERK_OAUTH_CLIENT_ID, args.nowMs, MAX_GRANTS_PER_MACHINE, args.revokeOlder ? 1 : 0).run();
+  `).bind(args.userId, args.machineKey, grantId, sealed, env.CLERK_OAUTH_CLIENT_ID, args.nowMs, MAX_GRANTS_PER_MACHINE, args.revokeOlder ? 1 : 0, args.queueIfSignedOut ? 1 : 0).run();
   if ((result.meta?.changes ?? 0) === 0) {
     const kept = await env.DB.prepare("select 1 as n from machine_grants where user_id = ? and machine_key = ? and grant_id = ?")
       .bind(args.userId, args.machineKey, grantId).first<{ n: number }>();

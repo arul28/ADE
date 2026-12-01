@@ -180,6 +180,8 @@ export type AdeAccountMachinesResult = {
  */
 export type AdeAccountForgottenMachine = {
   machineKey: string;
+  /** The computer's device id, so a client can match a pairing it saved by device. Absent from older servers. */
+  deviceId?: string | null;
   /** The name the list showed when it was forgotten (the person's own name first). */
   name: string | null;
   /** Epoch ms. */

@@ -125,6 +125,7 @@ export function useWebMachines(): WebMachineEntry[] {
           accountMachines: workspace.account.machines,
           snapshot: workspace.snapshot,
           relayBaseUrls: workspace.account.relayBaseUrls,
+          forgottenMachines: workspace.account.forgotten,
         })
       : []
   ), [workspace]);

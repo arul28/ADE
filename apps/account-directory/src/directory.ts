@@ -1298,15 +1298,16 @@ const MAX_FORGOTTEN_LISTED = 100;
 async function forgottenMachines(
   env: Env,
   userId: string,
-): Promise<Array<{ machineKey: string; name: string | null; forgottenAt: number }>> {
+): Promise<Array<{ machineKey: string; deviceId: string | null; name: string | null; forgottenAt: number }>> {
   try {
     const rows = (await env.DB.prepare(`
-      select machine_key, name, forgotten_at from forgotten_machines
+      select machine_key, device_id, name, forgotten_at from forgotten_machines
        where user_id = ?
        order by forgotten_at desc
        limit ?
-    `).bind(userId, MAX_FORGOTTEN_LISTED).all<{ machine_key: string; name: string | null; forgotten_at: number }>()).results ?? [];
-    return rows.map((row) => ({ machineKey: row.machine_key, name: row.name, forgottenAt: row.forgotten_at }));
+    `).bind(userId, MAX_FORGOTTEN_LISTED).all<{ machine_key: string; device_id: string | null; name: string | null; forgotten_at: number }>()).results ?? [];
+    // deviceId lets a browser match the computer it remembers by device and hide it too.
+    return rows.map((row) => ({ machineKey: row.machine_key, deviceId: row.device_id ?? null, name: row.name, forgottenAt: row.forgotten_at }));
   } catch (error) {
     reportCloudFailure("directory.forgotten_read_failed", { userId, message: scrubString(error instanceof Error ? error.message : String(error)) });
     return [];
@@ -1628,7 +1629,8 @@ async function handleGrantUpload(request: Request, env: Env, userId: string, mac
     return json({ error: "this computer was removed from the account", code: "machine_signed_out", revokedAt: state.signed_out_at }, { status: 403 });
   }
   if (!Number(state?.known)) return json({ error: "machine not found", code: "not_found" }, { status: 404 });
-  const outcome = await storeMachineGrant(env, { userId, machineKey, refreshToken, nowMs: Date.now(), revokeOlder: false });
+  // The removal check above can race Remove: the insert also queues the grant for revocation if Remove landed meanwhile.
+  const outcome = await storeMachineGrant(env, { userId, machineKey, refreshToken, nowMs: Date.now(), revokeOlder: false, queueIfSignedOut: true });
   if (outcome === "unavailable") return json({ error: "grant storage is not configured", code: "grant_escrow_unavailable" }, { status: 503 });
   if (outcome === "too_many") return json({ error: "too many grants on file for this computer", code: "too_many_grants" }, { status: 429 });
   return new Response(null, { status: 204 });
