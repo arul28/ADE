@@ -36,7 +36,9 @@ describe("sessionToolUseRecord: a session's marks", () => {
     { name: "a hold and a use of another tool", useAt: IN_TURN, hold: true, row: running, ended: false, marks: ["ios-simulator:true", "browser:false"] },
     { name: "a hold and a use of the same tool", useAt: IN_TURN, hold: true, row: running, ended: false, tool: "ios-simulator" as const, marks: ["ios-simulator:true"] },
     { name: "an ended session's hold", useAt: IN_TURN, hold: true, row: running, ended: true, marks: [] },
-  ])("$name", ({ useAt, hold, row, ended, tool, marks }) => {
+    // A read that guessed idle (a chat with no summary) must not erase the running turn's marks.
+    { name: "a use read once as idle, then in its running turn", useAt: IN_TURN, hold: false, row: running, ended: false, readFirst: idle, marks: ["browser:false"] },
+  ])("$name", ({ useAt, hold, row, ended, tool, readFirst, marks }) => {
     const h = harness();
     if (useAt != null) {
       h.at(useAt);
@@ -44,6 +46,7 @@ describe("sessionToolUseRecord: a session's marks", () => {
     }
     if (hold) h.hold([{ sessionId: "s1", tool: "ios-simulator" }]);
     h.at(IN_TURN);
+    if (readFirst) h.record.forSession({ id: "s1", ...readFirst });
     const shown = h.record.forSession({ id: "s1", ended, ...row }) ?? [];
     expect(shown.map((use) => `${use.tool}:${use.held}`)).toEqual(marks);
   });

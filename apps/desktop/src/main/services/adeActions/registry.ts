@@ -4747,7 +4747,7 @@ export function noteCloudPhoneHolderMayHaveMoved(): void {
     try {
       onChange();
     } catch (error) {
-      console.warn("[cloud-phone] a project could not refresh its cloud iPhone mark", error);
+      captureError(error, { level: "warning", tags: { area: "session_tool_use", step: "cloud_phone_holder_moved" }, fingerprint: ["session_tool_use", "cloud_phone_holder_moved"] });
     }
   }
 }

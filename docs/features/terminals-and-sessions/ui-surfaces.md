@@ -143,6 +143,42 @@ output → summary → goal) and quiet facts. Rows never fade by state. Only
 - A card with `disabledReason` (lane being deleted) blocks selection, drag and menu.
 - Activity groups agents by the board's columns through `activityBoardColumn` (`shared/attention/activityBoardColumn.ts`); see [Desktop Activity](../sync-and-multi-device/push-notifications.md#desktop-activity).
 
+### Tool-use marks
+
+A row, the chat header and the CLI header show which tools the session is
+using: the iOS Simulator, the Android emulator, the desktop screen, App
+Control, the browser, the DAEX Cloud iPhone, and other machines it ran work on.
+All three draw `SessionToolUseMarks` from one field, `toolUse`, on the
+session's summary.
+
+- **One record per brain.** `sessionToolUseRecord.ts` notes a use when the
+  brain dispatches a tool action stamped with the caller's chat
+  (`adeRpcServer.ts`) and when `machines.call` forwards shell, simulator or
+  desktop work to another machine (`multiProjectRpcServer.ts`, detached so the
+  answer never waits). Holds come from the services that own them: device
+  leases, the screen's input lease, the cloud iPhone's holder.
+- **Live with no timer.** A mark is live while the session holds the tool, or
+  while the turn that used it runs (`isSessionToolUseLive`: held, or running or
+  waiting on the person, and used since the turn began). A client applies the
+  same rule to the row it has, so a finished turn darkens its marks with no
+  push. A read never deletes a use; a session's uses go when it ends or is
+  deleted, and the record keeps at most 500 sessions.
+- **Pushes.** A use that adds a mark, or a hold taken or let go, pushes the row
+  (`sessionService.notifyChanged`) and the chat header (`session_meta_updated`
+  with `toolUse`). The cloud iPhone is the machine's, so its calls tell every
+  open project (`noteCloudPhoneHolderMayHaveMoved`).
+- **Other machines and sleep.** A foreign row carries `toolUse` from its own
+  brain. A sleeping DAEX Cloud lane's saved summary has none, so it shows no
+  marks and the read never wakes it. A brain restart loses uses; holds come
+  back only when their claim survives.
+- **Fold.** A row shows three marks and the header five; the rest fold into
+  "+N" (the header's opens a menu with each one's action). The cloud iPhone
+  never folds.
+- **Cloud iPhone.** Its mark opens the phone's status sheet with "In use by
+  <chat> (<machine>)". The top bar shows the phone only when no mark on screen
+  claims it (`useCloudPhoneMarkShown`, counted with an IntersectionObserver).
+  `cloudPhoneLive` is an account-owned cache.
+
 ## Work view: `WorkViewArea.tsx`
 
 No session tabs: one `SessionSurface`, a grid (`WorkGridView`), or the draft.

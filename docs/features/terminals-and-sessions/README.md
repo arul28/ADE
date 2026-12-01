@@ -45,6 +45,7 @@ changing it.
 | `main/utils/terminalPreview.ts` | The one-line preview: a column-cursor model over cells, not an ANSI stripper. |
 | `sessions/sessionService.ts` | `terminal_sessions` CRUD, resume metadata, reconcile, stranded-row close, settle/snooze/attention/failure marks, `reopen` and stale-detach repair. |
 | `sessions/chatSessionProjection.ts` | Projects chat summaries onto session rows for every list/detail read; hydration failure reads quiet. |
+| `sessions/sessionToolUseRecord.ts` | The per-session "tool in use" record behind `TerminalSessionSummary.toolUse` ([Tool-use marks](./ui-surfaces.md#tool-use-marks)). |
 | `sessions/settleLifecycleWriter.ts` | The one writer of the settle tuple ([design §3a, §6d](./settle-teardown-design.md)). |
 | `sessions/settleTerminalSession.ts`, `settleTurnCheck.ts`, `settleWiring.ts` | The settle transaction, its turn check and host wiring. |
 | `sessions/settledLaneReleaseService.ts`, `sessions/sessionLifecycleSettings.ts` | Release what settled chats were using. |
@@ -69,6 +70,7 @@ Shared and renderer:
 | `apps/desktop/src/shared/sessionCanonicalState.ts` | The canonical phase and bucket (mirrored on iOS). |
 | `apps/desktop/src/shared/sessionStatusPresentation.ts` | Label, glyph and tone per phase; stall and wake deadlines. |
 | `apps/desktop/src/shared/sessionActivity.ts` | The activity vocabulary. |
+| `apps/desktop/src/shared/sessionToolUse.ts`, `components/terminals/SessionToolUseMarks.tsx` | The tool-use mark type, its liveness rule, and the one component the row and both headers draw. |
 | `apps/desktop/src/shared/sessionSpawnNesting.ts` | By-lane filing of subagents and shells; `isChatToolType`. |
 | `apps/desktop/src/shared/types/sync.ts` | Terminal stream envelopes (`terminal_subscribe` … `terminal_resize`). |
 | `renderer/lib/sessionSnooze.ts`, `components/terminals/sessionLifecycleActions.ts` | Snooze presets and the one place for snooze/wake/override writes. |

@@ -115,8 +115,9 @@ survive between runs. A new copy waits up to 20 s, else answers
   copy as its lane (`remoteWorkLaneIdFor`), preferring one of the user's own free
   simulators; a device DAEX made is held while the copy exists.
 - **Where it shows.** The chat's brain records each forwarded shell and
-  simulator call in memory (`noteRemoteWork`); the chat header shows that
-  machine's logo with the commands and Stop. Settings › Machines lists copies
+  simulator call in memory (`noteRemoteWork`); the chat's row and header show
+  that machine's mark ([tool-use marks](../terminals-and-sessions/ui-surfaces.md#tool-use-marks)),
+  whose menu lists the commands and Stop. Settings › Machines lists copies
   (`remote_work.list`, `remote_work.delete`).
 
 ## Choosing a machine for new work

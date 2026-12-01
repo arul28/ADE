@@ -10,6 +10,7 @@ import { resolveCurrentCliEntry } from "./lib/cliDelegation";
 import { isInsideTempFolder } from "../../desktop/src/main/services/shared/pathCompare";
 import { checkHostReachability } from "./services/sync/hostReachabilityCheck";
 import { ACTION_NOT_CALLABLE_CODE, encodeCodedErrorMessage } from "../../desktop/src/shared/codedError";
+import { captureError } from "../../desktop/src/shared/sentry/capture";
 import { markExpected } from "../../desktop/src/shared/expectedError";
 import { createAdeRpcRequestHandler } from "./adeRpcServer";
 import { conditionalActionResult } from "./conditionalActionResult";
@@ -4484,7 +4485,9 @@ export function createMultiProjectRpcRequestHandler(
           };
           void (located?.runtime ? Promise.resolve(located.runtime) : locateSessionRuntime(callerChat))
             .then((owner) => owner?.sessionToolUse?.noteUse(toolUse))
-            .catch((error: unknown) => console.warn("[remote-work] could not mark the session's work on another machine", error));
+            .catch((error: unknown) => {
+              captureError(error, { level: "warning", tags: { area: "session_tool_use", step: "note_remote_use" }, fingerprint: ["session_tool_use", "note_remote_use"] });
+            });
           try {
             located?.runtime.agentChatService?.noteRemoteWork({
               terminalId: remoteWorkKind === "shell" ? remoteWorkCreatedTerminalId(answer.result) : null,
