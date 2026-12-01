@@ -466,7 +466,12 @@ struct CtoFallbackChainEditor: View {
     Section {
       ForEach(AgentChatFallbackTrigger.allCases.filter { $0 == .usageLimit || supported.contains($0) }) { trigger in
         let locked = trigger == .usageLimit
-        let undetectable = !locked && view.detectableTriggers.map { !$0.contains(trigger) } == true
+        // The host's list describes the saved chain; a backup added in this
+        // draft can report more (only "CLI missing" depends on the provider:
+        // Cursor and Pi run in an SDK worker and never report it).
+        let draftReports = trigger == .cliMissing
+          && rows.contains { !["cursor", "pi"].contains(providerFamilyKey($0.step.provider)) }
+        let undetectable = !locked && !draftReports && view.detectableTriggers.map { !$0.contains(trigger) } == true
         Toggle(isOn: Binding(
           get: { locked || triggers.contains(trigger) },
           set: { on in

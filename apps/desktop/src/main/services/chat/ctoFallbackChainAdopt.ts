@@ -185,7 +185,10 @@ export function createCtoFallbackChainAdopt<M extends CtoFallbackChainAdoptSessi
    *   replaced, which is not added back);
    * - the same main model at another thinking level: the return lands on that
    *   level. With no level stored, the return keeps its own.
-   * Any other new main model moved the thread itself, which removed the chain.
+   * - another model became the main without moving the thread (an
+   *   identity-only change): the return lands on that new main model.
+   * A main change made through a model switch moved the thread itself, which
+   * removed the chain.
    */
   const syncCtoChainPlaceWithMain = (managed: M): void => {
     const state = managed.session.fallbackChainState;
@@ -204,9 +207,23 @@ export function createCtoFallbackChainAdopt<M extends CtoFallbackChainAdoptSessi
       logger.info("agent_chat.cto_fallback_step_became_main", { sessionId: managed.session.id, modelId: main.modelId });
       return;
     }
+    // A third model became the main (an identity-only change, such as
+    // `cto.updateIdentity`): the thread stays on its step, and the return
+    // lands on the new main model, never on the one it replaced.
+    if (main.modelId !== state.origin.modelId) {
+      chains.setPlace(managed, {
+        stepIndex: state.stepIndex,
+        origin: {
+          ...main,
+          reasoningEffort: main.reasoningEffort ?? state.origin.reasoningEffort ?? null,
+        },
+        returnAt: state.returnAt,
+      });
+      logger.info("agent_chat.cto_fallback_return_retargeted", { sessionId: managed.session.id, modelId: main.modelId });
+      return;
+    }
     if (
-      main.modelId === state.origin.modelId
-      && main.reasoningEffort != null
+      main.reasoningEffort != null
       && main.reasoningEffort !== (state.origin.reasoningEffort ?? null)
     ) {
       chains.setPlace(managed, {
