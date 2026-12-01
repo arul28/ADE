@@ -56,6 +56,8 @@ struct CtoBrainPage: View {
   }
 
   private var runningOnBackup: Bool {
+    // The chain's place when it is read: a backup can be the main model on another account.
+    if let view = store.fallbackChainView { return view.activeStepIndex != nil }
     guard let liveModelId, !mainModelId.isEmpty else { return false }
     return !workModelIdsEquivalent(liveModelId, mainModelId)
   }
@@ -121,7 +123,7 @@ struct CtoBrainPage: View {
     .scrollContentBackground(.hidden)
     .background(ADEColor.pageBackground.ignoresSafeArea())
     .ctoSettingsPage(title: "Brain", store: store)
-    .task(id: mainProvider) { await loadAccounts() }
+    .task(id: accountsTaskKey) { await loadAccounts() }
     // Read again when the home changes, or comes online, or learns the calls.
     .task(id: "\(store.fallbackChainAvailability)|\(store.ctoSession?.sessionId ?? "")|\(store.isFixture ? "" : syncPublishes.service.ctoHomeMachineKey ?? "")") {
       await store.loadFallbackChain()
@@ -304,10 +306,20 @@ struct CtoBrainPage: View {
     .accessibilityLabel("Account, \(current?.displayName ?? "default")")
   }
 
+  /// The home and the provider the account list belongs to: either changing reads it again.
+  private var accountsTaskKey: String {
+    "\(store.isFixture ? "" : syncPublishes.service.ctoHomeMachineKey ?? "")|\(providerFamilyKey(mainProvider))"
+  }
+
   @MainActor
   private func loadAccounts() async {
-    guard let provider = accountProvider else { accounts = []; return }
-    accounts = await ctoChainLoadAccounts(provider, isFixture: store.isFixture)
+    let key = accountsTaskKey
+    // Another home's logins are never offered while this one's are read.
+    accounts = []
+    guard let provider = accountProvider else { return }
+    let read = await ctoChainLoadAccounts(provider, isFixture: store.isFixture)
+    guard !Task.isCancelled, key == accountsTaskKey else { return }
+    accounts = read
   }
 
   @MainActor
@@ -377,6 +389,15 @@ struct CtoBrainPage: View {
     }
     var patch = CtoIdentityPatch()
     patch.modelPreferences = preferences
+    // Fast is the thread's, not the preference's: on a backup it is not sent,
+    // so a pick that changes it saves nothing (no "Saved" for a dropped change).
+    if !store.isFixture, let live = store.ctoSession, pick.fastMode != live.effectiveFastMode,
+       store.fallbackChainView?.fallbackChainState?.origin != nil,
+       workModelIdsEquivalent(option.id, previousMainId) {
+      store.errorText = "Fast can't change while the CTO runs on a backup. Change it once it is back on its own model."
+      ADEHaptics.error()
+      return
+    }
 
     modelBusy = true
     defer { modelBusy = false }

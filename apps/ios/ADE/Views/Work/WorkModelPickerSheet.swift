@@ -166,6 +166,11 @@ struct WorkModelPickerSheet: View {
   @State private var isLoadingCatalog = false
   /// Why ADE Cloud's model list didn't load (the account server failed).
   @State private var cloudCatalogError: String?
+  /// Why another machine's model list didn't load (`catalogMachine`): shown
+  /// with a retry instead of the "connect a provider" empty state.
+  @State private var machineCatalogError: String?
+  /// The `catalogMachineKey` whose models the page lists.
+  @State private var loadedCatalogMachineKey: String?
   @State private var didPickInitialSelection = false
   @State private var selectedProviderTabKey: String?
   @State private var selectedModelId: String
@@ -274,6 +279,15 @@ struct WorkModelPickerSheet: View {
     case .automatic: return false
     case .host(let host): return !(host === syncService)
     case .unreachable: return true
+    }
+  }
+
+  /// Which machine `catalogMachine` names, for the load's identity.
+  private var catalogMachineKey: String {
+    switch catalogMachine {
+    case .automatic: return "auto"
+    case .unreachable: return "none"
+    case .host(let host): return "host:\(ObjectIdentifier(host))"
     }
   }
 
@@ -412,6 +426,8 @@ struct WorkModelPickerSheet: View {
           loadingState
         } else if let cloudCatalogError, catalog.isEmpty {
           cloudCatalogErrorState(cloudCatalogError)
+        } else if let machineCatalogError, catalog.isEmpty {
+          catalogErrorState(title: "Couldn't load that computer's models.", message: machineCatalogError)
         } else if catalog.isEmpty && !customHarnessesAvailable && !showsFreeEntry {
           catalogEmptyState
         } else {
@@ -500,7 +516,12 @@ struct WorkModelPickerSheet: View {
         picker.load(syncService: syncService)
       }
     }
-    .task(id: "\(currentModelId)\u{0}\(currentProvider)\u{0}\(cloudCatalog.map { "\($0.version ?? "")/\($0.providers.count)" } ?? "")") {
+    .task(id: "\(currentModelId)\u{0}\(currentProvider)\u{0}\(cloudCatalog.map { "\($0.version ?? "")/\($0.providers.count)" } ?? "")\u{0}\(catalogMachineKey)") {
+      // Another machine now (the CTO's home moved): its list replaces the old one's, never joins it.
+      if loadedCatalogMachineKey != catalogMachineKey {
+        if loadedCatalogMachineKey != nil { setHostGroups([]) }
+        loadedCatalogMachineKey = catalogMachineKey
+      }
       await loadLiveCatalog()
       pickInitialSelectionIfNeeded()
       if case .providerGroup(let key, _) = selection {
@@ -827,12 +848,16 @@ struct WorkModelPickerSheet: View {
   }
 
   private func cloudCatalogErrorState(_ message: String) -> some View {
+    catalogErrorState(title: "Couldn't load \(Brand.cloudName)'s models.", message: message)
+  }
+
+  private func catalogErrorState(title: String, message: String) -> some View {
     VStack(spacing: 12) {
       Spacer(minLength: 24)
       Image(systemName: "exclamationmark.icloud")
         .font(.title3.weight(.semibold))
         .foregroundStyle(ADEColor.textMuted)
-      Text("Couldn't load \(Brand.cloudName)'s models.")
+      Text(title)
         .font(.subheadline.weight(.semibold))
         .foregroundStyle(ADEColor.textPrimary)
       Text(message)
@@ -997,12 +1022,14 @@ struct WorkModelPickerSheet: View {
       apply(hostCatalog: cached)
     }
 
+    machineCatalogError = nil
     do {
       let hostCatalog = try await modelCatalog(mode: "cached")
       guard !Task.isCancelled else { return }
       apply(hostCatalog: hostCatalog)
     } catch {
       guard !Task.isCancelled else { return }
+      if catalogOffPrimary { machineCatalogError = error.localizedDescription }
     }
   }
 
@@ -1128,9 +1155,11 @@ struct WorkModelPickerSheet: View {
       )
     }
     if catalogOffPrimary {
-      guard case .host(let host) = catalogMachine,
-            let catalog = await workModelCatalog(on: host, mode: mode, refreshProvider: refreshProvider) else {
-        throw NSError(domain: "ADE", code: 14, userInfo: [NSLocalizedDescriptionKey: "That machine's models could not be read."])
+      guard case .host(let host) = catalogMachine else {
+        throw NSError(domain: "ADE", code: 14, userInfo: [NSLocalizedDescriptionKey: "That computer isn't connected. Connect it, then try again."])
+      }
+      guard let catalog = await workModelCatalog(on: host, mode: mode, refreshProvider: refreshProvider) else {
+        throw NSError(domain: "ADE", code: 14, userInfo: [NSLocalizedDescriptionKey: "That computer's models could not be read. Try again."])
       }
       return catalog
     }

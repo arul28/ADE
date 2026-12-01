@@ -6294,11 +6294,6 @@ type ManagedChatSession = {
    */
   ctoFreshThreadUnused?: boolean;
   /**
-   * CTO only: the message key (text) ADE already re-sent after an overflow,
-   * so the same message is never re-sent twice for the same cause.
-   */
-  ctoResentMessageKeys?: Set<string>;
-  /**
    * CTO only: the backup an older build left the thread on
    * (`PersistedChatState.ctoFallback`), until `adoptCtoFallbackChain` turns it
    * into the fallback chain's place. Written back while it waits.

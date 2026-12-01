@@ -122,7 +122,9 @@ export function createCtoFallbackChainAdopt<M extends CtoFallbackChainAdoptSessi
     let adopted = false;
     try {
       if (!chain.steps.length) {
-        if (managed.session.fallbackChain) chains.set({ sessionId, chain: null });
+        // A home move with no chain clears this one; an old backup list none
+        // of whose entries resolve leaves it, as when the checks drop them all.
+        if (source === "home_move" && managed.session.fallbackChain) chains.set({ sessionId, chain: null });
       } else {
         adopted = chains.carryOver({ sessionId, chain }, {
           top: main ? { modelId: main.modelId!, instanceId: main.instanceId } : null,
@@ -190,8 +192,14 @@ export function createCtoFallbackChainAdopt<M extends CtoFallbackChainAdoptSessi
     if (managed.session.identityKey !== "cto" || state?.stepIndex == null || !state.origin) return;
     const main = readMainModel();
     if (!main?.modelId) return;
-    // A backup on another account of the main model itself is still a backup.
-    if (main.modelId === managed.session.modelId && main.modelId !== state.origin.modelId) {
+    // A backup on another account of the main model itself is still a backup,
+    // unless the main moved to the account that backup runs on.
+    const provider = managed.session.provider;
+    const sessionInstance = isProviderInstanceProvider(provider)
+      ? managed.session.instanceId?.trim() || deps.currentDefaultInstanceId(provider) || null
+      : null;
+    const mainAccountTakesStep = sessionInstance === main.instanceId && (state.origin.instanceId ?? null) !== main.instanceId;
+    if (main.modelId === managed.session.modelId && (main.modelId !== state.origin.modelId || mainAccountTakesStep)) {
       chains.settleOnStepAsMain(managed, { modelId: main.modelId, instanceId: main.instanceId });
       logger.info("agent_chat.cto_fallback_step_became_main", { sessionId: managed.session.id, modelId: main.modelId });
       return;

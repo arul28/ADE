@@ -49,7 +49,6 @@ export type CtoSettleSession = {
   lastTurnFailure: AgentChatLastTurnFailure | null;
   lastUserMessageSequence?: number;
   ctoRefreshPending?: CtoProviderThreadRefreshReason | null;
-  ctoResentMessageKeys?: Set<string>;
   ctoAccountApplied?: string;
   ctoPendingSettledAction?: CtoPendingSettledAction | null;
   ctoMidTaskReplies?: { granted: number; posted: number } | null;
@@ -119,6 +118,9 @@ export function createCtoThreadSettle<M extends CtoSettleSession>(deps: CtoThrea
     if (!last || !last.text.trim()) return null;
     if (failedTurnId && last.turnId && last.turnId !== failedTurnId) return null;
     if (!isPersonAuthoredUserMessage(last.metadata)) return null;
+    // DAEX's own resend that overflowed again is not sent once more: each
+    // message is re-sent at most once (by the message, not its words).
+    if (last.metadata?.ctoResend) return null;
     const shown = last.displayText?.trim() || null;
     const text = last.metadata?.ctoMidTask === true && shown ? shown : last.text.trim();
     const { ctoMidTask: _midTask, ctoResend: _resend, ...metadata } = last.metadata ?? {};
@@ -139,11 +141,7 @@ export function createCtoThreadSettle<M extends CtoSettleSession>(deps: CtoThrea
    */
   const refreshAndResend = async (managed: M, message: CtoResendMessage | null, stillCurrent = true): Promise<CtoRefreshContextResult> => {
     const result = refreshCtoProviderThread(managed, "overflow");
-    const key = `overflow:${message?.text ?? ""}`;
-    const keys = managed.ctoResentMessageKeys ?? new Set<string>();
-    managed.ctoResentMessageKeys = keys;
-    if (result.refreshed && stillCurrent && message && !keys.has(key)) {
-      keys.add(key);
+    if (result.refreshed && stillCurrent && message) {
       await sendMessage({
         sessionId: managed.session.id,
         ...message,
@@ -263,7 +261,6 @@ export function createCtoThreadSettle<M extends CtoSettleSession>(deps: CtoThrea
   ): void => {
     // Quick replies belong to the turn that got the mid-task message.
     managed.ctoMidTaskReplies = null;
-    if (done.status === "completed") managed.ctoResentMessageKeys?.clear();
     const thisTurnOverflowed = done.status === "failed"
       && managed.lastTurnFailure?.kind === "context_overflow"
       && (!done.turnId || managed.lastTurnFailure.turnId === done.turnId);
@@ -305,7 +302,12 @@ export function createCtoThreadSettle<M extends CtoSettleSession>(deps: CtoThrea
         // Done, or kept for its own retry (which refreshes too): nothing more here.
         else if ((await runCtoPendingSettledAction(managed))?.refreshed || managed.ctoPendingSettledAction) return;
         if (thisTurnOverflowed) {
-          await refreshAndResend(managed, failedMessage, (managed.lastUserMessageSequence ?? 0) === sequenceAtFailure);
+          const result = await refreshAndResend(managed, failedMessage, (managed.lastUserMessageSequence ?? 0) === sequenceAtFailure);
+          // A refusal that can pass keeps the whole action (the resend too), as the busy path does.
+          if (!result.refreshed && result.retryable && !managed.ctoPendingSettledAction && !managed.closed && !managed.deleted) {
+            deferCtoSettledAction(managed, { kind: "overflow", message: failedMessage, userMessageSequence: sequenceAtFailure });
+            persistChatState(managed);
+          }
           return;
         }
         const reason = managed.ctoRefreshPending ?? (dueForOccupancy ? "occupancy" : null);

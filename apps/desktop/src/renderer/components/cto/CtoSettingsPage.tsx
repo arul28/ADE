@@ -520,7 +520,7 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
     // Asked on the chain as the CTO's machine holds it now: this page's copy
     // can be older (a save from the composer, a move down the chain).
     let steps: number | null = chainSteps;
-    let liveModelId = currentModelId;
+    let liveModelId: string | null = currentModelId;
     if (pin && sessionId && window.ade?.agentChat?.getFallbackChain) {
       try {
         const view = await window.ade.agentChat.getFallbackChain({ sessionId }, pin);
@@ -528,8 +528,10 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
         liveModelId = view.modelId ?? currentModelId;
         onFallbackChainSaved?.(view);
       } catch {
-        // Not readable now: ask anyway rather than drop a chain unasked.
+        // Not readable now: ask anyway rather than drop a chain unasked,
+        // whatever this page's (maybe stale) copy says the thread runs.
         steps = null;
+        liveModelId = null;
       }
     }
     if (steps !== 0 && modelId !== liveModelId) {

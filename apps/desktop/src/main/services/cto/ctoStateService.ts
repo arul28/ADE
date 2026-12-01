@@ -1154,7 +1154,8 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
    * `undefined` removes one.
    */
   const writePreferences = (prefs: Partial<Omit<CtoPreferencesDoc, "version" | "updatedAt">>): void => {
-    const merged = { ...readPreferences(), ...prefs };
+    // A sidecar that could not be read is never written over: it may hold a waiting chain.
+    const merged = { ...readPreferences({ throwOnReadError: true }), ...prefs };
     const doc: CtoPreferencesDoc = {
       version: 1,
       ...(merged.avatar !== undefined ? { avatar: merged.avatar } : {}),

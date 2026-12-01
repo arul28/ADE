@@ -528,6 +528,13 @@ struct CtoFallbackChainEditor: View {
     let tiers = effortTiers(for: step)
     let usable = providerAccounts.filter(\.canTakeChats)
     let takesAccount = ProviderAccountProvider(rawValue: providerFamilyKey(step.provider)) != nil
+    // A backup of the CTO's own model never runs on the CTO's own account
+    // (the host refuses it): that account, and Default when it is that one, are left out.
+    let ownModel = workModelIdsEquivalent(step.modelId, topModelId)
+    let defaultId = usable.first(where: \.isDefault)?.id
+    let ownAccountId = ownModel ? (mainAccountId ?? defaultId) : nil
+    let defaultIsOwn = ownModel && (ownAccountId == nil || ownAccountId == defaultId)
+    let pickable = usable.filter { $0.id != ownAccountId }
     return ADEMenu {
       if !tiers.isEmpty {
         ADEMenu {
@@ -541,9 +548,11 @@ struct CtoFallbackChainEditor: View {
       }
       if takesAccount && (usable.count >= 2 || step.account != nil) {
         ADEMenu {
-          accountButton(row: row, rule: nil, title: "Default account", checked: step.account == nil)
+          if !defaultIsOwn {
+            accountButton(row: row, rule: nil, title: "Default account", checked: step.account == nil)
+          }
           accountButton(row: row, rule: .mostRoom, title: "Most room left", checked: step.account == .mostRoom)
-          ForEach(usable) { account in
+          ForEach(pickable) { account in
             accountButton(row: row, rule: .account(instanceId: account.id), title: account.displayName, checked: step.account == .account(instanceId: account.id))
           }
         } label: {

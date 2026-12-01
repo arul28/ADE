@@ -174,6 +174,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
   const [homeCrossMachine, setHomeCrossMachine] = useState<boolean | null>(null);
   /** The CTO the page is showing now; a read answered for another is dropped. */
   const lastCacheKeyRef = useRef(sessionCacheKey);
+  /** Bumped by every chain save: a session read started before one is older than the page's chain. */
+  const chainSaveVersionRef = useRef(0);
   const isCurrentCto = (key: string) => lastCacheKeyRef.current === key;
 
   const [session, setSession] = useState<AgentChatSession | null>(() => ctoPrimarySessions.get(sessionCacheKey) ?? null);
@@ -272,9 +274,10 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     void loadSummary();
     if (!settingsOpen || !ctoPin || !window.ade?.cto || !ctoPrimarySessions.has(sessionCacheKey)) return;
     const key = sessionCacheKey;
+    const saveVersion = chainSaveVersionRef.current;
     void window.ade.cto.ensureSession({}, ctoPin)
       .then((next) => {
-        if (!isCurrentCto(key)) return;
+        if (!isCurrentCto(key) || chainSaveVersionRef.current !== saveVersion) return;
         ctoPrimarySessions.set(key, next);
         setSession(next);
       })
@@ -402,7 +405,9 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
       const keepsChainStep = sameMain && Boolean(session && window.ade.agentChat.getFallbackChain
         ? await window.ade.agentChat.getFallbackChain({ sessionId: session.id }, ctoPin)
           .then((view) => view.fallbackChainState?.origin)
-          .catch(() => session.fallbackChainState?.origin)
+          // Unknown: this page's copy may be stale, so the thread is left as
+          // it is and only the preference is saved (the next ensure applies it).
+          .catch(() => true)
         : session?.fallbackChainState?.origin);
       if (session && !keepsChainStep) {
         const modelUpdate = selection.modelId === session.modelId
@@ -431,6 +436,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
 
   /** The chain editor in settings saved: this page's copy of the CTO session shows it at once. */
   const handleFallbackChainSaved = useCallback((view: AgentChatFallbackChainView) => {
+    chainSaveVersionRef.current += 1;
     setSession((current) => {
       if (!current || current.id !== view.sessionId) return current;
       const next: AgentChatSession = {

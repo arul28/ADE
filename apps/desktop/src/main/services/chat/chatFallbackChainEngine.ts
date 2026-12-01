@@ -892,9 +892,11 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     // not a new limit (Claude reports one twice); Turn on still re-arms.
     if (turnId) deps.rememberBoundedId(fallbackChainEndedTurnIds, turnId, 256);
     const end = chain.end;
+    // A failure again after the one retry ends as `stop` (below): recorded so.
+    const outcome = failure && failureRetryArmed.has(sessionId) ? "stop" : end;
     setState(managed, {
       ...working,
-      lastMove: { at: nowIso(), outcome: end, from: from.label, toStepIndex: null, to: null, skipped },
+      lastMove: { at: nowIso(), outcome, from: from.label, toStepIndex: null, to: null, skipped },
     });
     logger.info("agent_chat.fallback_chain_ended", { sessionId, end, skipped: skipped.length, ...(failure ? { failure } : {}) });
     if (failure) {

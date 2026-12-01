@@ -294,6 +294,8 @@ final class CtoStore: ObservableObject {
   private var needsGeneration = 0
   /// Bumps with the home too: a skill save's answer from the old home is dropped.
   private var homeGeneration = 0
+  /// Bumps with each chain save: a chain read started before one is dropped.
+  private var chainSaveCount = 0
 
   private var sync: SyncService? { isFixture ? nil : SyncService.shared }
 
@@ -999,9 +1001,10 @@ final class CtoStore: ObservableObject {
     if let id = ctoSession?.sessionId ?? sessionId { return id }
     guard let sync else { throw CancellationError() }
     let generation = homeGeneration
+    let home = sync.ctoHomeMachineKey
     let session = try await sync.ensureCtoSession()
     // The CTO moved while this waited: the old home's chat is not this one's.
-    guard generation == homeGeneration else { throw CancellationError() }
+    guard generation == homeGeneration, home == sync.ctoHomeMachineKey else { throw CancellationError() }
     ctoSession = session
     return session.sessionId
   }
@@ -1012,8 +1015,10 @@ final class CtoStore: ObservableObject {
   func ensureCurrentCtoSession() async throws -> AgentChatSessionSummary? {
     guard let sync else { return ctoSession }
     let generation = homeGeneration
+    let home = sync.ctoHomeMachineKey
     let session = try await sync.ensureCtoSession()
-    guard generation == homeGeneration else { return nil }
+    // The home can move by sync before this store rebinds: compare it too.
+    guard generation == homeGeneration, home == sync.ctoHomeMachineKey else { return nil }
     ctoSession = session
     return session
   }
@@ -1059,11 +1064,13 @@ final class CtoStore: ObservableObject {
     fallbackChainLoading = true
     defer { fallbackChainLoading = false }
     let generation = homeGeneration
+    let saves = chainSaveCount
     do {
       let id = try await ctoChatSessionId()
       let view = try await sync.getChatFallbackChain(sessionId: id)
-      // An answer from the CTO's old home is not this one's.
-      guard generation == homeGeneration else { return }
+      // An answer from the CTO's old home is not this one's, and one read
+      // before a save is older than what the save answered.
+      guard generation == homeGeneration, saves == chainSaveCount else { return }
       fallbackChainView = view
       fallbackChainError = nil
     } catch {
@@ -1104,6 +1111,7 @@ final class CtoStore: ObservableObject {
       let id = try await ctoChatSessionId()
       let view = try await sync.setChatFallbackChain(sessionId: id, chain: input)
       guard generation == homeGeneration else { return "The CTO moved to another home. Open the page again." }
+      chainSaveCount += 1
       fallbackChainView = view
       fallbackChainError = nil
       savedTick += 1
