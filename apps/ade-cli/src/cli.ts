@@ -3422,6 +3422,8 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
                             Only when the user asks for one.
     --no-report             With a parent, the chat does not report back. By
                             default it reports back after every turn.
+                            ${BRAND.NAME} Free Models: use --no-parent. An agent's chat
+                            under itself can't start on them.
 
   Transcript read flags:
     --limit <n>             Messages per bounded window (default 50, max 100).

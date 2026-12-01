@@ -2308,11 +2308,17 @@ struct WorkChatSessionView: View {
     return sponsoredInstanceId
   }
 
-  /// The ADE Free Models state of a chat that shows their cards: never a
-  /// subagent's view. Personal chats count: they are on any machine too.
+  /// The ADE Free Models state of a chat that shows their cards: a chat of
+  /// its own, also one under a parent it does not report to (the desktop's
+  /// rule, `chatReportsToParent`). Never a chat that reports to its parent:
+  /// the brain refuses its turns, so it sends no "seen" report and shows no
+  /// card. Personal chats count: they are on any machine too.
   var sponsoredChatFreeModels: CloudFreeModelsState? {
     guard let sponsoredFreeModels, chatSummaryContext.isAvailable,
-          chatSummaryContext.spawnKind != .subagent, chatSummaryContext.orchestrationParentSessionId == nil else { return nil }
+          !workChatReportsToParent(
+            spawnKind: chatSummaryContext.spawnKind,
+            parentSessionId: chatSummaryContext.orchestrationParentSessionId
+          ) else { return nil }
     return sponsoredFreeModels
   }
 
@@ -3728,6 +3734,10 @@ struct WorkChatSessionView: View {
             cloudCatalog: modelPickerCloudCatalog,
             // The chat's own machine: a chat elsewhere never downloads here.
             freeModelsMachine: isPersonalChat ? .automatic : (providerSignInHost.map { WorkFreeModelsMachine.host($0) } ?? .unreachable),
+            adeFreeModelsBlockedInChat: workChatReportsToParent(
+              spawnKind: chatSummaryContext.spawnKind,
+              parentSessionId: chatSummaryContext.orchestrationParentSessionId
+            ),
             onSelect: { option, pickedReasoning, pickedProvider, pickedFastMode in
               Task { @MainActor in
                 modelUpdateInFlight = true
