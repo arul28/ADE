@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore, type RefObject } from "react";
 import type { OpenProjectBinding } from "../../shared/types";
 import { CLOUD_PHONE_IDLE_SECONDS, CLOUD_PHONE_MAX_MINUTES, type CloudPhoneStatusView } from "../../shared/cloudPhone";
 import { registerAccountOwnedCache } from "./accountOwnedCaches";
@@ -196,17 +196,37 @@ function subscribePhoneMarks(listener: () => void): () => void {
 
 const phoneMarkShown = (): boolean => phoneMarks > 0;
 
-/** A cloud iPhone mark is on screen while `shown`. */
-export function useCloudPhoneMarkOnScreen(shown: boolean): void {
+/**
+ * Counts the cloud iPhone mark at `ref` while it is on screen: in the
+ * viewport and not hidden with its page (Work stays mounted under another
+ * tab) or scrolled out of a list. Without an IntersectionObserver (tests) a
+ * mounted mark counts.
+ */
+export function useCloudPhoneMarkOnScreen(ref: RefObject<Element | null>): void {
   useEffect(() => {
-    if (!shown) return undefined;
-    phoneMarks += 1;
-    for (const listener of phoneMarkListeners) listener();
-    return () => {
-      phoneMarks -= 1;
+    const el = ref.current;
+    if (!el) return undefined;
+    let counted = false;
+    const set = (next: boolean) => {
+      if (next === counted) return;
+      counted = next;
+      phoneMarks += next ? 1 : -1;
       for (const listener of phoneMarkListeners) listener();
     };
-  }, [shown]);
+    if (typeof IntersectionObserver === "undefined") {
+      set(true);
+      return () => set(false);
+    }
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      if (entry) set(entry.isIntersecting);
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      set(false);
+    };
+  }, [ref]);
 }
 
 /** Whether a session on screen shows the cloud iPhone mark. */

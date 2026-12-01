@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { SessionToolUse } from "../../../shared/sessionToolUse";
 import { createSessionToolUseRecord, type SessionToolHold } from "./sessionToolUseRecord";
 
 const TURN_START = "2026-12-01T10:00:00.000Z";
@@ -9,7 +10,7 @@ const IN_TURN = Date.parse("2026-12-01T10:00:30.000Z");
 function harness() {
   let now = IN_TURN;
   let holds: SessionToolHold[] = [];
-  const changed = vi.fn<(ids: string[]) => void>();
+  const changed = vi.fn<[string[]], void>();
   const record = createSessionToolUseRecord({ now: () => now, onChanged: changed });
   record.setHoldSource("leases", () => holds);
   return {
@@ -53,7 +54,7 @@ describe("sessionToolUseRecord: a session's marks", () => {
     h.record.noteUse({ sessionId: "s1", tool: "machine", machine: { key: "mk-a", name: "Studio", platform: "darwin" } });
     h.record.noteUse({ sessionId: "s1", tool: "machine", machine: { key: "mk-b", name: "Box", platform: "linux" } });
     h.hold([{ sessionId: "s2", tool: "desktop", desktopKind: "mac" }]);
-    const rows = h.record.withToolUse([
+    const rows = h.record.withToolUse<{ id: string; status: string; runtimeState: string; currentTurnStartedAt: string | null; toolUse?: SessionToolUse[] }>([
       { id: "s1", status: "running", ...running },
       { id: "s2", status: "running", ...idle },
       { id: "s3", status: "running", ...running },

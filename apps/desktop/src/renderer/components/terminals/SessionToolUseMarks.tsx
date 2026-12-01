@@ -14,11 +14,11 @@ import { AppleLogo } from "../ui/appleIcons";
 import { AnchoredMenu } from "../ui/AnchoredMenu";
 import { PaneTooltip } from "../ui/PaneTooltip";
 import { cn } from "../ui/cn";
-import { MENU_MIN_WIDTH_CLASS, MENU_SCROLL_CLASS, MENU_SURFACE_CLASS } from "../ui/paneMenuTokens";
+import { MENU_ITEM_CLASS, MENU_MIN_WIDTH_CLASS, MENU_SCROLL_CLASS, MENU_SURFACE_CLASS } from "../ui/paneMenuTokens";
 import { WORK_HEADER_ICON_BUTTON_CLASS } from "../work/WorkHeaderPaneToggles";
 import { MachinePlatformLogo } from "../remoteTargets/MachineIdentity";
 import { RemoteWorkMachine } from "../chat/RemoteWorkMarks";
-import { CloudIphoneSheet, useCloudIphoneSheetAnchor } from "../app/CloudIphoneTopBarButton";
+import { CloudIphoneSheet, useCloudIphoneSheetAnchor } from "../app/CloudIphoneSheet";
 import { useCloudPhoneMarkOnScreen } from "../../state/cloudPhoneLive";
 import { useTabCopyPin } from "../../state/repositoryScope";
 import { workToolDefinition } from "./workTools";
@@ -141,8 +141,6 @@ export function SessionToolUseMarks({
   const header = variant === "header";
   const cap = header ? HEADER_MARKS : ROW_MARKS;
   const { shown, folded } = foldMarks(uses, cap);
-  const phoneShown = shown.some((use) => use.tool === "cloud-iphone");
-  useCloudPhoneMarkOnScreen(phoneShown);
   if (!session || !uses.length) return null;
   const inUseBy = session.title ? `${session.title}${machineName ? ` (${machineName})` : ""}` : machineName;
   return (
@@ -161,16 +159,15 @@ export function SessionToolUseMarks({
           onOpenTool={onOpenTool}
         />
       ))}
-      {folded.length ? (
+      {folded.length && header ? (
+        <FoldedHeaderMarks folded={folded} remoteWork={session.remoteWork ?? null} onOpenTool={onOpenTool} />
+      ) : folded.length ? (
         <PaneTooltip label={folded.map(sessionToolUseLabel).join(", ")} className="shrink-0 items-center">
           <span
             role="img"
             aria-label={folded.map(sessionToolUseLabel).join(", ")}
             data-session-tool-use-more={folded.length}
-            className={cn(
-              "inline-flex shrink-0 items-center rounded px-0.5 font-semibold tabular-nums",
-              header ? "text-[11px] text-white" : "text-[9.5px] leading-[14px] text-muted-fg/80",
-            )}
+            className="inline-flex shrink-0 items-center rounded px-0.5 text-[9.5px] font-semibold leading-[14px] tabular-nums text-muted-fg/80"
           >
             +{folded.length}
           </span>
@@ -216,6 +213,73 @@ function ToolUseMark({
         {glyph}
       </span>
     </PaneTooltip>
+  );
+}
+
+/**
+ * The header's "+N": a menu with each folded mark's own action, so a fold
+ * never takes one away: a tool opens in the tools pane, a machine lists its
+ * commands with Stop.
+ */
+function FoldedHeaderMarks({
+  folded,
+  remoteWork,
+  onOpenTool,
+}: {
+  folded: readonly SessionToolUse[];
+  remoteWork: readonly AgentChatRemoteWorkUse[] | null;
+  onOpenTool?: (tab: WorkSidebarTab) => void;
+}) {
+  const anchorRef = useRef<HTMLButtonElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const label = folded.map(sessionToolUseLabel).join(", ");
+  return (
+    <>
+      <button
+        ref={anchorRef}
+        type="button"
+        data-session-tool-use-more={folded.length}
+        className={cn(WORK_HEADER_ICON_BUTTON_CLASS, "w-auto px-1 text-[11px] font-semibold tabular-nums")}
+        title={label}
+        aria-label={label}
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        +{folded.length}
+      </button>
+      <AnchoredMenu open={open} anchorRef={anchorRef} onClose={() => setOpen(false)} placement="bottom-end" remeasureKey={folded.length}>
+        <div className={cn(MENU_SURFACE_CLASS, MENU_MIN_WIDTH_CLASS, MENU_SCROLL_CLASS, "max-w-[340px]")} role="menu">
+          {folded.map((use) => {
+            const machineEntries = use.tool === "machine" ? (remoteWork ?? []).filter((entry) => entry.machineKey === use.machineKey) : [];
+            if (machineEntries.length) {
+              return machineEntries.map((entry) => <RemoteWorkMachine key={remoteWorkUseKey(entry)} use={entry} active={open} />);
+            }
+            const tab = toolTab(use);
+            const glyph = <ToolGlyph use={use} size={12} tinted />;
+            return tab && onOpenTool ? (
+              <button
+                key={sessionToolUseKey(use)}
+                type="button"
+                role="menuitem"
+                className={MENU_ITEM_CLASS}
+                onClick={() => {
+                  setOpen(false);
+                  onOpenTool(tab);
+                }}
+              >
+                {glyph}
+                <span className="min-w-0 flex-1 truncate">{sessionToolUseLabel(use)}</span>
+              </button>
+            ) : (
+              <div key={sessionToolUseKey(use)} className={cn(MENU_ITEM_CLASS, "cursor-default")}>
+                {glyph}
+                <span className="min-w-0 flex-1 truncate">{sessionToolUseLabel(use)}</span>
+              </div>
+            );
+          })}
+        </div>
+      </AnchoredMenu>
+    </>
   );
 }
 
@@ -277,6 +341,7 @@ function CloudIphoneMark({
   // The phone is the account's: any brain answers for it, so the tab's machine reads and stops it.
   const pin = useTabCopyPin();
   const sheet = useCloudIphoneSheetAnchor();
+  useCloudPhoneMarkOnScreen(sheet.buttonRef);
   const handlers = useMemo(() => ({ onPointerDown: stop, onMouseDown: stop, onKeyDown: stop }), []);
   return (
     <>

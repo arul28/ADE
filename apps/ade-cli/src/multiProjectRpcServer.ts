@@ -4474,18 +4474,17 @@ export function createMultiProjectRpcRequestHandler(
         if (callerChat && remoteWorkKind && (remoteWorkKind === "shell" || remoteWorkKind === "simulator" || workCopyLaneId)) {
           // The caller's "tool in use" mark (`sessionToolUseRecord.ts`): a chat,
           // or a tracked CLI session (its terminal id), whose row is in a
-          // project this brain already has open.
-          try {
-            const owner = located?.runtime ?? await locateSessionRuntime(callerChat);
-            owner?.sessionToolUse?.noteUse({
-              sessionId: callerChat,
-              tool: REMOTE_WORK_TOOL[remoteWorkKind],
-              machine: { key: answer.machine.machineKey, name: answer.machine.name, platform: answer.machine.platform ?? null },
-              ...(remoteWorkKind === "desktop" ? { desktopKind: desktopKindOfPlatform(answer.machine.platform ?? null) } : {}),
-            });
-          } catch (error) {
-            console.warn("[remote-work] could not mark the session's work on another machine", error);
-          }
+          // project this brain has open. Detached: finding the row may wait on
+          // a project that is still opening, and the answer never waits on a mark.
+          const toolUse = {
+            sessionId: callerChat,
+            tool: REMOTE_WORK_TOOL[remoteWorkKind],
+            machine: { key: answer.machine.machineKey, name: answer.machine.name, platform: answer.machine.platform ?? null },
+            ...(remoteWorkKind === "desktop" ? { desktopKind: desktopKindOfPlatform(answer.machine.platform ?? null) } : {}),
+          };
+          void (located?.runtime ? Promise.resolve(located.runtime) : locateSessionRuntime(callerChat))
+            .then((owner) => owner?.sessionToolUse?.noteUse(toolUse))
+            .catch((error: unknown) => console.warn("[remote-work] could not mark the session's work on another machine", error));
           try {
             located?.runtime.agentChatService?.noteRemoteWork({
               terminalId: remoteWorkKind === "shell" ? remoteWorkCreatedTerminalId(answer.result) : null,
