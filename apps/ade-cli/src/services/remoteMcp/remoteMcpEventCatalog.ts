@@ -43,6 +43,21 @@ const CURSOR_PREFIX = "ade1_";
 
 export const CHAT_EVENT_NAMES = new Set<McpEventName>(MCP_EVENT_NAMES.filter((name) => name.startsWith("chat.")));
 
+/**
+ * The groups `follow`'s `what` names (remoteMcpFollow.ts). `chat.deleted`
+ * always comes: it ends a chat's follow. The CTO's `followChat` names the
+ * same groups (`cto/ctoChatFollows.ts`).
+ */
+export const FOLLOW_GROUPS: Readonly<Record<string, readonly McpEventName[]>> = {
+  turns: ["chat.turn_ended"],
+  input: ["chat.needs_input", "chat.input_resolved"],
+  children: ["chat.child_finished"],
+  notices: ["chat.notified"],
+  proof: ["chat.proof"],
+  limits: ["chat.usage_limit"],
+  prs: ["pr.changed"],
+};
+
 const FILTER_INPUTS = {
   project: { type: "string", description: "A project id or name: only its events." },
   machine: { type: "string", description: "A machine key or name from machines_list: only its events." },
@@ -191,7 +206,15 @@ export type EventFilter = {
   includeReply: boolean;
   /** Quiet turn ends too (`chat.turn_ended` with `quiet: true`). */
   includeQuiet: boolean;
+  /**
+   * A chat follow's lane: with `session`, that lane's PR events (`pr.changed`
+   * has no chat) come too. Set from the follow record, never from an app's arguments.
+   */
+  lane?: FollowLane | null;
 };
+
+/** The followed chat's lane, and its project as every machine names it (the account's id, else this machine's). */
+export type FollowLane = { laneId: string; project: string };
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -323,8 +346,7 @@ export function eventsPollToolDefinition() {
   return {
     name: EVENTS_POLL_TOOL_NAME,
     title: "Chat and PR events",
-    description: "What happened on every machine since `cursor`, each with a `summary` line: turns ended (with the reply), waits on an answer, "
-      + "answers, child chats done, notices, proof, usage limits, deleted chats, PR changes (`names`, default all). "
+    description: "What happened on every machine since `cursor`: any event (`names`, default all), each with a `summary`. "
       + "With no filters it reads what you follow (follow). Omit `cursor` to start now, then pass back each answer's.",
     inputSchema: {
       type: "object" as const,

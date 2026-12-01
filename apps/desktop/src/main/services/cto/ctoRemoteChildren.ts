@@ -30,8 +30,11 @@ export type CtoRemoteChild = {
   startedAt: string;
 };
 
+/** What `spawnChat` notes about a chat it started on another machine; the host adds the CTO and the time. */
+export type CtoRemoteChildNote = Omit<CtoRemoteChild, "startedAt" | "ctoSessionId">;
+
 export type CtoRemoteChildren = {
-  note: (child: Omit<CtoRemoteChild, "startedAt">) => void;
+  note: (child: CtoRemoteChildNote & { ctoSessionId: string }) => void;
   /** The row for a chat this CTO started on another machine, or null. */
   find: (ctoSessionId: string, childSessionId: string) => CtoRemoteChild | null;
 };

@@ -49,6 +49,7 @@ import { formatLaneBaseAge } from "../../../shared/defaultRemoteLaneBase";
 import type { Logger } from "../logging/logger";
 import { getErrorMessage } from "../shared/utils";
 import { runGit } from "../git/git";
+import { parseWorktreeStatusPorcelainV2 } from "../lanes/laneBranchDrift";
 import type { LaneCreateRuntimeOptions } from "../lanes/laneService";
 import type { ChatLaunchEnvironmentPlan } from "../lanes/laneEnvironmentSetup";
 import { createChatLaunchRecordStore, type ChatLaunchRecord as LaunchRecord } from "./chatLaunchRecords";
@@ -711,18 +712,19 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
     const defaults = laneDefaults();
     const branch = laneStartSourceBranch(start, { defaultBranch: defaults?.defaultBranch, primaryBranch: defaults?.primaryBranch });
     if (!branch || defaults?.primaryBranch !== branch) return [];
-    const status = await runGit(["status", "--porcelain=v1", "--branch"], { cwd: deps.projectRoot, timeoutMs: MAIN_CHECKOUT_STATUS_TIMEOUT_MS })
-      .catch(() => null);
+    const status = await runGit(
+      ["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "-z"],
+      { cwd: deps.projectRoot, timeoutMs: MAIN_CHECKOUT_STATUS_TIMEOUT_MS },
+    ).catch(() => null);
     if (!status || status.exitCode !== 0) return [];
-    const [head = "", ...files] = status.stdout.split(/\r?\n/).filter((line) => line.trim());
-    // `## main...origin/main [ahead 1, behind 40]`
-    const parsed = /^## (\S+?)(?:\.\.\.(\S+))?(?: \[([^\]]*)\])?$/.exec(head.trim());
-    if (!parsed || parsed[1] !== branch) return [];
+    const parsed = parseWorktreeStatusPorcelainV2(status.stdout);
+    // A detached HEAD (null) or another branch: nothing to say about this one.
+    if (parsed.headBranchRef !== branch) return [];
     return mainCheckoutNoteLines({
       for: "new-lane",
-      uncommittedFiles: start.on === "local" ? files.length : 0,
-      behind: parsed[2] ? Number(/behind (\d+)/.exec(parsed[3] ?? "")?.[1] ?? 0) : 0,
-      upstream: parsed[2] ?? null,
+      uncommittedFiles: start.on === "local" ? parsed.changedFileCount : 0,
+      behind: parsed.upstreamBehind ?? 0,
+      upstream: parsed.upstreamRef ?? null,
       branch,
     });
   };

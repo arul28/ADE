@@ -108,8 +108,12 @@ export function eventSummary(name: McpEventName, data: Record<string, unknown>, 
             : `${pr} is now ${String(data.state)}.`;
       break;
     }
-    default:
+    default: {
+      // Every event name has its case: a new one is a type error here. Still a safe line at run time.
+      const unhandled: never = name;
+      void unhandled;
       line = `${chat} changed.`;
+    }
   }
   const clean = redactOutgoingChatText(line).replace(/\s+/g, " ").trim();
   return clean.length > MAX_SUMMARY_CHARS ? `${clean.slice(0, MAX_SUMMARY_CHARS - 1)}…` : clean;

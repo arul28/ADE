@@ -1,4 +1,5 @@
-import type { AgentChatEventMetadata } from "../../../../desktop/src/shared/types/chat";
+import { isAutoResumeScheduledWork, isRestartResumeScheduleId } from "../../../../desktop/src/shared/chatAutoResume";
+import type { AgentChatEventMetadata, AgentChatHostContinuationReason } from "../../../../desktop/src/shared/types/chat";
 
 /**
  * What a chat's turn ends say about who started the turn, read from the
@@ -15,7 +16,7 @@ export const MCP_TURN_TRIGGERS = ["person", "app", "schedule", "chat", "daex"] a
 export type McpTurnTrigger = (typeof MCP_TURN_TRIGGERS)[number];
 
 /** Host continuations another chat caused; every other reason is DAEX's own, except the person's clicks below. */
-const CHAT_CONTINUATIONS = new Set([
+const CHAT_CONTINUATIONS: ReadonlySet<AgentChatHostContinuationReason> = new Set<AgentChatHostContinuationReason>([
   "cto_child_report",
   "chat_wait",
   "subagent_question",
@@ -24,22 +25,24 @@ const CHAT_CONTINUATIONS = new Set([
   "cto_follow",
 ]);
 /** Host continuations that carry the person's own click (Nudge, a plan decision, a card answer). */
-const PERSON_CONTINUATIONS = new Set(["stall_nudge", "plan_followup", "card_answer"]);
-/** The usage-limit resume's schedule: DAEX resuming the chat, not the person's schedule. */
-const AUTO_RESUME_SCHEDULE_PREFIX = "auto-resume:";
+const PERSON_CONTINUATIONS: ReadonlySet<AgentChatHostContinuationReason> = new Set<AgentChatHostContinuationReason>(["stall_nudge", "plan_followup", "card_answer"]);
 
 const has = (value: unknown): boolean => Boolean(value) && typeof value === "object";
 
-export function turnTriggerOf(metadata: AgentChatEventMetadata | null | undefined): McpTurnTrigger {
+export function mcpTurnTriggerOf(metadata: AgentChatEventMetadata | null | undefined): McpTurnTrigger {
   if (!metadata) return "person";
   if (has(metadata.remoteMcp)) return "app";
+  // The person's Resume now on a usage-limit pause.
+  if (metadata.usageLimitResume === "manual") return "person";
   const wake = metadata.scheduledWake;
   if (wake && typeof wake === "object") {
-    return typeof wake.scheduleId === "string" && wake.scheduleId.startsWith(AUTO_RESUME_SCHEDULE_PREFIX) ? "daex" : "schedule";
+    // The usage-limit resume and the resume after a restart are DAEX's own, not the person's schedule.
+    const scheduleId = typeof wake.scheduleId === "string" ? wake.scheduleId : null;
+    return isAutoResumeScheduledWork({ id: scheduleId }) || isRestartResumeScheduleId(scheduleId) ? "daex" : "schedule";
   }
   if (has(metadata.automationRun)) return "schedule";
   const reason = metadata.hostContinuation?.reason;
-  if (typeof reason === "string") {
+  if (reason) {
     if (CHAT_CONTINUATIONS.has(reason)) return "chat";
     if (PERSON_CONTINUATIONS.has(reason)) return "person";
     return "daex";

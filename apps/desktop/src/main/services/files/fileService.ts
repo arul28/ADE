@@ -59,7 +59,7 @@ import { BRAND } from "../../../shared/brand";
 import { isAdeDirName, isUnderAdeDirRelative } from "../../../shared/adeDirNames";
 import { isVolatileAdeRuntimePath } from "../../../shared/adeLayout";
 import { projectAttachmentsDir } from "../../../shared/chatAttachmentStagingFs";
-import { sniffImageMimeType } from "../../../shared/imageSniff";
+import { MAX_INLINE_PICTURE_BYTES, sniffWebPictureType } from "../../../shared/imageSniff";
 import { pathIsWithinRoot } from "../../../shared/pathContainment";
 export { createExternalFilesWorkspaceRegistry, type ExternalFilesWorkspaceRegistry } from "./externalFilesWorkspaceRegistry";
 
@@ -70,8 +70,12 @@ export type FileServiceLaneAdapter = Pick<
 
 const MAX_EDITOR_TEXT_READ_BYTES = 1024 * 1024;
 const MAX_INLINE_IMAGE_PREVIEW_BYTES = 1024 * 1024;
-/** The most a caller may raise that to (`FilesReadFileArgs.maxImageBytes`). */
-const MAX_REQUESTED_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
+/**
+ * The most a caller may raise that to (`FilesReadFileArgs.maxImageBytes`):
+ * DAEX MCP's picture limit, which fits the relay's 4 MiB answer once base64
+ * grows it by a third.
+ */
+const MAX_REQUESTED_INLINE_IMAGE_BYTES = MAX_INLINE_PICTURE_BYTES;
 const MAX_INLINE_BINARY_BYTES = 256 * 1024;
 const MAX_TREE_CHILDREN_PER_DIRECTORY = 1_000;
 // Streaming reads: first chunk size for an oversized text file, and the hard cap
@@ -456,6 +460,8 @@ function resolvesIntoVolatileAdePath(rootPath: string, joinedPath: string): bool
 }
 
 function imageLimitFor(args: FilesReadFileArgs): number {
+  // A lane-sharing guest's read keeps the editor's limit, whatever it asks.
+  if (args.refuseIgnored) return MAX_INLINE_IMAGE_PREVIEW_BYTES;
   return typeof args.maxImageBytes === "number" && Number.isFinite(args.maxImageBytes)
     ? Math.min(MAX_REQUESTED_INLINE_IMAGE_BYTES, Math.max(MAX_INLINE_IMAGE_PREVIEW_BYTES, Math.floor(args.maxImageBytes)))
     : MAX_INLINE_IMAGE_PREVIEW_BYTES;
@@ -497,8 +503,8 @@ async function readChatAttachmentPicture(projectRoot: string, filePath: string, 
     return omittedFileContent({ relPath, size: stat.size, encoding: "base64", mimeType: inferImageMimeType(relPath), reason: "too_large" });
   }
   const bytes = await nonAsarFs.promises.readFile(real);
-  const mimeType = sniffImageMimeType(bytes);
-  if (!mimeType || !CHAT_PICTURE_TYPES.has(mimeType)) refuse("Only a chat's PNG, JPEG, WebP or GIF pictures can be read.");
+  const mimeType = sniffWebPictureType(bytes);
+  if (!mimeType) refuse("Only a chat's PNG, JPEG, WebP or GIF pictures can be read.");
   return {
     content: bytes.toString("base64"),
     encoding: "base64",
@@ -689,9 +695,6 @@ function parseFileTreeStatus(code: string): FileTreeChangeStatus {
   if (combined.includes("M")) return "modified";
   return "unknown";
 }
-
-/** The picture types a chat attachment read returns; the bytes decide, never the name. */
-const CHAT_PICTURE_TYPES: ReadonlySet<string> = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 export function createFileService({
   laneService,

@@ -210,6 +210,7 @@ import { ARCHIVE_ITEM_KINDS, type ArchiveItemKind } from "../../desktop/src/shar
 import { archiveKindCountParts } from "../../desktop/src/shared/archive";
 import {
   permissionLevelRank,
+  SESSION_PERMISSION_FIELDS,
   sessionPermissionLevel,
   type PermissionLevel,
   type SessionPermissionFields,
@@ -12558,11 +12559,7 @@ function remoteMcpTurnMetadata(): { remoteMcp: { connectionId: string; label: st
 }
 
 /** Every field that sets a chat's access; a caller that set any of them chose a mode. */
-const CHAT_PERMISSION_ARG_KEYS = [
-  "permissionMode", "permissionPolicy", "interactionMode", "claudePermissionMode", "codexApprovalPolicy", "codexSandbox",
-  "codexConfigSource", "opencodePermissionMode", "droidPermissionMode", "copilotPermissionMode", "acpPermissionMode",
-  "devinPermissionMode", "musePermissionMode", "cursorModeId",
-] as const;
+const CHAT_PERMISSION_ARG_KEYS = [...SESSION_PERMISSION_FIELDS, "permissionPolicy"] as const;
 
 /**
  * A chat an app starts through DAEX MCP's generic `daex` tool, with no mode,
@@ -24273,14 +24270,6 @@ const LINEAR_LIFECYCLE_COMMANDS: Record<string, { verb: string; action: string; 
 function formatLinearLifecycle(result: unknown, undoCommand: string): string {
   const value = unwrapActionEnvelope(result);
   if (!isRecord(value)) return "Done.";
-  // `cancelIssue` answers `{ canceled, issue }` with no message.
-  if (typeof value.canceled === "boolean") {
-    const issue = isRecord(value.issue) ? value.issue : {};
-    const name = asString(issue.identifier) ?? "The issue";
-    return value.canceled
-      ? `Canceled ${name}. To undo, run \`daex linear reopen ${name}\`.`
-      : `${name} is already ${asString(issue.stateName) ?? "closed"}; nothing changed.`;
-  }
   const message = asString(value.message) ?? "Done.";
   const issue = isRecord(value.issue) ? value.issue : null;
   const identifier = issue ? asString(issue.identifier) : null;
@@ -24596,7 +24585,7 @@ function buildLinearPlan(args: string[]): CliPlan {
         const value = unwrapActionEnvelope(result);
         const message = isRecord(value) ? asString(value.message) : null;
         const previous = isRecord(value) ? asString(value.previousBody) : null;
-        const head = message ? message.replace("post previousBody again", "post it again with `daex linear comment`") : `Deleted comment ${commentId}.`;
+        const head = `${message ?? `Deleted comment ${commentId}.`} To undo, post it again with \`daex linear comment\`.`;
         return previous ? `${head}\nIts text was:\n${previous}` : head;
       },
     };

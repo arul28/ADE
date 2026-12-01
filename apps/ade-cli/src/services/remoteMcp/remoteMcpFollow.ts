@@ -1,19 +1,22 @@
 import { createHash, randomBytes } from "node:crypto";
+import { getErrorMessage } from "../../../../desktop/src/main/services/shared/utils";
 import type { RemoteMcpConnectionSummary } from "../../../../desktop/src/shared/types/remoteMcp";
 import { MCP_EVENT_NAMES, type McpEventName } from "./remoteMcpEventHub";
 import {
   EVENTS_ERROR,
+  FOLLOW_GROUPS,
   McpEventsError,
   canonicalJson,
   encodeCursor,
   invalid,
   isRecord,
   parseFilter,
+  type FollowLane,
   type McpOccurrence,
 } from "./remoteMcpEventCatalog";
 import type { McpWebhooks, StoredSubscription } from "./remoteMcpEventWebhooks";
 import type { RemoteMcpToolResult } from "./remoteMcpForward";
-import type { RemoteMcpProject } from "./remoteMcpProjects";
+import { projectsNamed, type RemoteMcpProject } from "./remoteMcpProjects";
 
 /**
  * `follow`: live updates from a chat, a project, a machine or everything a
@@ -30,23 +33,12 @@ import type { RemoteMcpProject } from "./remoteMcpProjects";
  *   it, the followed chat is deleted, the connection is removed, or every
  *   delivery failed for 14 days; the app gets one signed `ended` message. A
  *   follow read by poll lives 14 days past the last `follow` or `events_poll`.
+ * - A chat follow covers that chat even when another chat started it, and the
+ *   PR events of its lane when the call could see the chat (on its machine).
  */
 
 export const FOLLOW_TOOL_NAME = "follow";
 
-/**
- * The groups `what` names. `chat.deleted` always comes: it ends a chat's
- * follow. The CTO's `followChat` names the same groups (`cto/ctoChatFollows.ts`).
- */
-export const FOLLOW_GROUPS: Readonly<Record<string, readonly McpEventName[]>> = {
-  turns: ["chat.turn_ended"],
-  input: ["chat.needs_input", "chat.input_resolved"],
-  children: ["chat.child_finished"],
-  notices: ["chat.notified"],
-  proof: ["chat.proof"],
-  limits: ["chat.usage_limit"],
-  prs: ["pr.changed"],
-};
 const GROUP_WORDS: Readonly<Record<string, string>> = {
   turns: "turns ended (with the reply and who started them)",
   input: "questions and approvals",
@@ -68,9 +60,9 @@ export function followToolDefinition() {
   return {
     name: FOLLOW_TOOL_NAME,
     title: "Follow chats",
-    description: "Live updates from a chat (`session`), a project, or all chats, until stopped: turns ended (the reply, and who "
-      + "started it: the person, an app, a schedule, another chat), questions, chats it started finishing, notices, proof, usage limits, "
-      + "PR changes; each with a one-line `summary`. Use it for \"track this\" or \"tell me when it's done\". Updates POST to "
+    description: "Live updates from a chat (`session`), a project, or all chats, until stopped: turns ended (with the reply and who "
+      + "started it), questions, chats it started finishing, notices, proof, usage limits, "
+      + "PR changes; each with a one-line `summary`. Updates POST to "
       + "`url` (given once; signed), else events_poll reads them. `stop` ends one, `list` shows them.",
     inputSchema: {
       type: "object" as const,
@@ -111,12 +103,26 @@ function groupsOf(names: readonly string[]): string[] {
   return Object.keys(FOLLOW_GROUPS).filter((group) => FOLLOW_GROUPS[group]!.some((name) => names.includes(name)));
 }
 
-/** Whether a read event is one this follow covers. Matches by the fields every machine puts on an event. */
+/** A PR event of a chat follow's lane, in the lane's project. */
+function onFollowedLane(lane: FollowLane | undefined, event: McpOccurrence): boolean {
+  return Boolean(lane) && event.name === "pr.changed" && event.data.laneId === lane!.laneId
+    && (event.data.projectId === lane!.project || event.data.accountProjectId === lane!.project);
+}
+
+/**
+ * Whether a read event is one this follow covers. Matches by the fields every
+ * machine puts on an event. A chat follow takes its chat (child or not) and
+ * its lane's PRs; any other follow leaves chats another chat started out.
+ */
 function followMatches(follow: StoredSubscription, event: McpOccurrence): boolean {
-  if (!(follow.names ?? [follow.name]).includes(event.name)) return false;
+  if (!follow.names.includes(event.name)) return false;
   const args = follow.arguments;
   const data = event.data;
-  if (typeof args.session === "string" && data.sessionId !== args.session) return false;
+  if (typeof args.session === "string") {
+    if (data.sessionId !== args.session && !onFollowedLane(follow.lane, event)) return false;
+  } else if (typeof data.parentSessionId === "string" && data.parentSessionId) {
+    return false;
+  }
   if (follow.machineKey && isRecord(data.machine) && data.machine.key !== follow.machineKey) return false;
   if (typeof args.project === "string") {
     const wanted = args.project.toLowerCase();
@@ -133,6 +139,11 @@ export function createMcpFollows(deps: {
   selfKey: () => string;
   listProjects: () => RemoteMcpProject[];
   machineKeyNamed: (connection: RemoteMcpConnectionSummary, machine: string) => Promise<string>;
+  /** A chat's lane, when this machine can see the chat. */
+  chatLane: (sessionId: string) => Promise<FollowLane | null>;
+  /** The account's id for the project the words name, from the account's project list; null when it can't tell. */
+  accountProjectIdOf: (requested: string) => string | null;
+  warn: (event: string, data?: Record<string, unknown>) => void;
 }) {
   const { webhooks, now } = deps;
 
@@ -141,17 +152,15 @@ export function createMcpFollows(deps: {
 
   /**
    * A project as every machine can match it: the account's id for it when
-   * this machine has it under the account, else this machine's id, else the
-   * words given (a project only another machine has).
+   * this machine has it under the account, else this machine's id. A project
+   * only another machine has is found in the account's project list (by name,
+   * folder name or path), so the poll matches it as the webhook does; else
+   * the words given.
    */
   const portableProject = (requested: string): string => {
-    const lower = requested.toLowerCase();
-    const found = deps.listProjects().filter((project) => project.projectId === requested
-      || project.accountProjectId === requested
-      || project.displayName.toLowerCase() === lower
-      || project.rootPath === requested
-      || project.rootPath.split(/[\\/]/).pop()?.toLowerCase() === lower);
-    return found.length === 1 ? found[0]!.accountProjectId || found[0]!.projectId : requested;
+    const found = projectsNamed(deps.listProjects(), requested);
+    if (found.length === 1) return found[0]!.accountProjectId || found[0]!.projectId;
+    return deps.accountProjectIdOf(requested) ?? requested;
   };
 
   /** Follows read by poll live 14 days past the last call; a call renews them, at most once a day. */
@@ -177,7 +186,7 @@ export function createMcpFollows(deps: {
     const follows = liveFollows(connection.id).map((follow) => ({
       id: follow.id,
       following: describeScope(follow.arguments as Scope),
-      what: groupsOf(follow.names ?? [follow.name]),
+      what: groupsOf(follow.names),
       ...(follow.arguments.include_quiet === true ? { includeQuiet: true } : {}),
     }));
     const to = callback ? new URL(callback.url).host : null;
@@ -229,19 +238,29 @@ export function createMcpFollows(deps: {
     if (!Array.isArray(what) || what.some((group) => typeof group !== "string" || !Object.hasOwn(FOLLOW_GROUPS, group))) {
       throw invalid(`\`what\` lists some of ${Object.keys(FOLLOW_GROUPS).join(", ")}.`);
     }
-    const names = MCP_EVENT_NAMES.filter((name) => name === "chat.deleted" || what.some((group) => FOLLOW_GROUPS[group as string]!.includes(name)));
+    const asked = MCP_EVENT_NAMES.filter((name) => name === "chat.deleted" || what.some((group) => FOLLOW_GROUPS[group as string]!.includes(name)));
+    const existing = webhooks.stored(connection.id).find((follow) => follow.id === id);
+    // A PR names no chat: a chat follow gets its lane's PRs only when this machine can see the chat.
+    const lane = session && asked.includes("pr.changed") ? (await deps.chatLane(session)) ?? existing?.lane ?? null : null;
+    const names = session && !lane ? asked.filter((name) => name !== "pr.changed") : asked;
+    if (asked.length > 1 && names.length === 1) {
+      throw invalid(`This machine can't see chat ${session}, so it can't tell which PRs are its; follow its project with what ["prs"] instead.`);
+    }
     // Quiet turns are left out unless asked for (`include_quiet` is a turn-end argument only).
     const args: Record<string, unknown> = { ...scope, ...(names.includes("chat.turn_ended") ? { include_quiet: input.include_quiet === true } : {}) };
     parseFilter(names, args);
     // Only that machine's events; a connection kept to one machine follows only it.
     const machineKey = machine ? await deps.machineKeyNamed(connection, machine) : connection.onlyMachine?.machineKey ?? null;
-    const shownSecret = await takeAddress(connection, input);
-    const existing = webhooks.stored(connection.id).find((follow) => follow.id === id);
+    // Every refusal comes before the address is saved, so a refused call changes nothing.
     if (!existing && webhooks.liveCount(connection.id) >= webhooks.maxPerConnection) {
       throw new McpEventsError(EVENTS_ERROR.resourceExhausted, `One app can keep at most ${webhooks.maxPerConnection} follows and subscriptions. Stop one (follow with stop) first.`, { limit: "subscriptions", max: webhooks.maxPerConnection });
     }
+    const addressBefore = webhooks.callback(connection.id);
+    const shownSecret = await takeAddress(connection, input);
+    // One cursor reads every follow: a later follow never hands out a newer one, which would skip the others' unread updates.
+    const earlier = liveFollows(connection.id).filter((follow) => follow.id !== id);
     const at = now();
-    webhooks.save({
+    const record: StoredSubscription = {
       v: 2,
       id,
       connectionId: connection.id,
@@ -249,6 +268,7 @@ export function createMcpFollows(deps: {
       names: [...names],
       follow: true,
       arguments: args,
+      ...(lane ? { lane } : {}),
       url: "",
       secret: "",
       createdAt: existing?.createdAt ?? at,
@@ -257,17 +277,32 @@ export function createMcpFollows(deps: {
       cursor: null,
       machineKey,
       servedBy: deps.selfKey(),
-    });
+    };
+    try {
+      webhooks.save(record);
+    } catch (error) {
+      // The app never sees a secret DAEX made for a follow that failed: the address goes back as it was.
+      const addressNow = webhooks.callback(connection.id);
+      if (addressNow?.url !== addressBefore?.url || addressNow?.secret !== addressBefore?.secret) {
+        webhooks.restoreCallback(connection.id, addressBefore);
+      }
+      deps.warn("remote_mcp.follow_save_failed", { connectionId: connection.id, error: getErrorMessage(error) });
+      throw error;
+    }
     renewPollFollows(connection.id);
     const callback = webhooks.callback(connection.id);
     const following = describeScope(scope);
     const groups = groupsOf(names);
-    // A poll from here reads every machine's events since this follow began.
-    const cursor = callback ? null : encodeCursor({ t: existing?.startAt ?? at, m: {} });
+    // A poll from here reads every machine's events since the earliest follow began.
+    const cursorFrom = Math.min(existing?.startAt ?? at, ...earlier.map((follow) => follow.startAt));
+    const cursor = callback ? null : encodeCursor({ t: cursorFrom, m: {} });
+    const keepCursor = !callback && earlier.length > 0;
     const to = callback ? new URL(callback.url).host : null;
     const next = callback
       ? "Updates arrive as they happen. Tell the person what each one's `summary` says when it matters to them."
-      : `Read updates with events_poll, passing only this cursor, when the person asks or every few minutes while you work alongside; pass back each answer's cursor.`;
+      : keepCursor
+        ? "Keep the events_poll cursor you have: it reads this follow too. Only if you have none, use this cursor; pass back each answer's."
+        : `Read updates with events_poll, passing only this cursor, when the person asks or every few minutes while you work alongside; pass back each answer's cursor.`;
     const lines = [
       `Following ${following}: ${groups.map((group) => GROUP_WORDS[group]).join(", ")}${args.include_quiet === true ? ", quiet turns too" : ""}.`,
       to
@@ -301,13 +336,14 @@ export function createMcpFollows(deps: {
     connection: RemoteMcpConnectionSummary,
     input: Record<string, unknown>,
     /** An account-wide read of these event names (remoteMcpEvents.ts `pollAccount`). */
-    read: (names: McpEventName[]) => Promise<PollPage>,
+    read: (names: McpEventName[], args: Record<string, unknown>) => Promise<PollPage>,
   ): Promise<(PollPage & { following: number; ended: string[] }) | null> => {
     if (POLL_FILTER_INPUTS.some((key) => input[key] !== undefined && input[key] !== null)) return null;
     const follows = liveFollows(connection.id);
     if (!follows.length) return null;
-    const names = MCP_EVENT_NAMES.filter((name) => follows.some((follow) => (follow.names ?? [follow.name]).includes(name)));
-    const page = await read([...names]);
+    const names = MCP_EVENT_NAMES.filter((name) => follows.some((follow) => follow.names.includes(name)));
+    // A chat follow takes its chat even when another chat started it; followMatches keeps the rest out.
+    const page = await read([...names], follows.some((follow) => typeof follow.arguments.session === "string") ? { include_subagents: true } : {});
     const events = page.events.filter((event) => follows.some((follow) => followMatches(follow, event)));
     const ended: string[] = [];
     for (const follow of follows) {

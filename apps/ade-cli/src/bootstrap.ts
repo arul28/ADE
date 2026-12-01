@@ -3357,6 +3357,7 @@ export async function createAdeRuntime(args: {
     let linearAgentRuntime: LinearAgentRuntime | null = null;
     if (resolvedArgs.chatRuntime === "agent") {
       agentChatService = createAgentChatService({
+        mcpHubProjectId: mcpProjectId,
         listActivePrWatches: () => headlessLinearServices.prService.chatWatchStore.activeBySession(),
         machineAdeHome: resolveMachineAdeLayout().adeDir,
         // One value per machine: this brain decides its own resumes.

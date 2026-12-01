@@ -198,7 +198,8 @@ export type IssueTracker = {
    * Moves the issue to its team's Canceled state. Reads the live issue first,
    * so an issue that is already completed or canceled is left as it is.
    */
-  cancelIssue(issueId: string): Promise<{ canceled: boolean; issue: NormalizedLinearIssue | null }>;
+  /** Moves an issue to its team's Canceled state; `canceled` and the whole `issue` are what the Linear tab reads. */
+  cancelIssue(issueId: string): Promise<IssueTrackerLifecycleResult & { canceled: boolean; issue: NormalizedLinearIssue | null }>;
   /** Archives an issue; `restoreIssue` undoes it. */
   archiveIssue(issueId: string): Promise<IssueTrackerLifecycleResult>;
   /** Brings back an archived issue or one in Linear's trash. */

@@ -90,7 +90,9 @@ function titleSimilarity(left: string, right: string): number {
   return shared / Math.min(a.size, b.size);
 }
 
-function issueBrief(issue: NormalizedLinearIssue): IssueTrackerLifecycleResult["issue"] {
+type IssueBrief = NonNullable<IssueTrackerLifecycleResult["issue"]>;
+
+function issueBrief(issue: IssueBrief): IssueBrief {
   return { id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url, stateName: issue.stateName };
 }
 
@@ -475,13 +477,7 @@ export function createLinearIssueTracker(args: {
           return {
             created: false,
             reason: "duplicate",
-            duplicateOf: {
-              id: duplicate.id,
-              identifier: duplicate.identifier,
-              title: duplicate.title,
-              url: duplicate.url,
-              stateName: duplicate.stateName,
-            },
+            duplicateOf: issueBrief(duplicate),
           };
         }
       }
@@ -511,14 +507,20 @@ export function createLinearIssueTracker(args: {
     },
 
     async cancelIssue(issueId) {
-      const issue = await args.client.fetchIssueById(issueId);
-      if (!issue) throw new Error(`Linear issue ${issueId} was not found.`);
-      if (issue.stateType === "completed" || issue.stateType === "canceled") return { canceled: false, issue };
+      const issue = await requireIssue(issueId);
+      if (issue.stateType === "completed" || issue.stateType === "canceled") {
+        return { canceled: false, changed: false, issue, message: `${issueLabel(issue)} is already ${issue.stateName}; nothing changed.` };
+      }
       const states = await args.client.listWorkflowStates(issue.teamKey);
       const canceled = states.find((state) => state.type === "canceled" && state.teamKey === issue.teamKey);
       if (!canceled) throw new Error(`Team ${issue.teamKey} has no Canceled state.`);
       await args.client.updateIssueState(issue.id, canceled.id);
-      return { canceled: true, issue: await args.client.fetchIssueById(issue.id) };
+      return {
+        canceled: true,
+        changed: true,
+        issue: await args.client.fetchIssueById(issue.id),
+        message: `Canceled ${issueLabel(issue)}. To undo, reopen it.`,
+      };
     },
 
     async archiveIssue(issueId) {
@@ -617,7 +619,7 @@ export function createLinearIssueTracker(args: {
         issueIdentifier: comment.issueIdentifier,
         previousBody: comment.body,
         message: `Deleted the comment${comment.issueIdentifier ? ` on ${comment.issueIdentifier}` : ""}. `
-          + "Linear cannot bring a comment back; to undo, post previousBody again.",
+          + "Linear cannot bring a comment back.",
       };
     },
 

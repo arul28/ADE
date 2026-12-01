@@ -15,13 +15,16 @@ import {
   readOrReport,
   REMOTE_LANE_CREATE_TIMEOUT_MS,
   SPAWN_REMOTE_CHAT_BUDGET_MS,
-  spawnedChatAccess,
   spawnedChatAccountChoice,
   spawnWarnings,
   summarizeLane,
   withSpawnWarnings,
 } from "./ctoCrossMachineTools";
 import { createFollowChatTool, type CtoFollowChatsDeps } from "./ctoFollowTools";
+import { linearLifecycleToolBuilders } from "./ctoLinearLifecycleTools";
+import { spawnedChatAccess } from "../../../../shared/permissionLadder";
+import type { CtoRemoteChildNote } from "../../cto/ctoRemoteChildren";
+import type { CtoNamedMachine } from "../../cto/ctoStallJudgeHost";
 import { DEFAULT_ADE_TOOL_BUDGET_MS, REMOTE_CALL_ALLOWANCE_MS } from "./toolDeadline";
 import {
   CTO_PROOF_SHOW_LIMIT,
@@ -65,7 +68,7 @@ import type {
   TerminalWatchArgs,
   TerminalWatchResult,
 } from "../../../../shared/terminalWatch";
-import type { IssueTracker, IssueTrackerLifecycleResult } from "../../cto/issueTracker";
+import type { IssueTracker } from "../../cto/issueTracker";
 import { extractLinearImageRefs, isLinearUploadUrl } from "../../cto/linearImages";
 import { resolveAdeLayout } from "../../../../shared/adeLayout";
 import type { createFileService } from "../../files/fileService";
@@ -211,19 +214,14 @@ export interface CtoOperatorToolDeps {
   setNeed?: (args: {
     childSessionId: string;
     line: string | null;
-    machine?: { machineId: string; name: string } | null;
+    machine?: CtoNamedMachine | null;
   }) => Promise<{ set: boolean; line: string | null }>;
   /**
    * `spawnChat` made a chat on another machine (or on DAEX Cloud, whose
    * computer is not known yet: machineId null). The CTO's own record that it
    * started that chat, which `setNeed` reads.
    */
-  noteRemoteChild?: (child: {
-    childSessionId: string;
-    machineId: string | null;
-    machineName: string | null;
-    title: string | null;
-  }) => void;
+  noteRemoteChild?: (child: CtoRemoteChildNote) => void;
   /** `followChat`: this CTO's follows of chats it did not start (`ctoFollowTools.ts`). */
   followChats?: CtoFollowChatsDeps | null;
   listChats: (laneId?: string, options?: { includeIdentity?: boolean; includeAutomation?: boolean; includeArchived?: boolean }) => Promise<AgentChatSessionSummary[]>;
@@ -2424,122 +2422,10 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     },
   }));
 
-  /** A Linear lifecycle tool: one issue in, what happened and the tool that undoes it out. */
-  const linearLifecycleTool = (
-    description: string,
-    run: (tracker: IssueTracker, issueId: string) => Promise<IssueTrackerLifecycleResult>,
-    undoTool: string,
-  ) => linear({
-    description,
-    inputSchema: z.object({ issueId: z.string().trim().min(1) }),
-    execute: async ({ issueId }) => {
-      if (!deps.issueTracker) return { success: false, error: "Linear issue tracker is not available." };
-      try {
-        const result = await run(deps.issueTracker, issueId);
-        return {
-          success: true,
-          changed: result.changed,
-          issue: result.issue,
-          message: result.changed ? `${result.message} Undo: ${undoTool}.` : result.message,
-        };
-      } catch (error) {
-        return { success: false, error: getErrorMessage(error) };
-      }
-    },
-  });
-
-  defineLazyTool(tools, "archiveLinearIssue", () => linearLifecycleTool(
-    "Archive a Linear issue. restoreLinearIssue brings it back.",
-    (tracker, issueId) => tracker.archiveIssue(issueId),
-    "restoreLinearIssue",
-  ));
-
-  defineLazyTool(tools, "restoreLinearIssue", () => linearLifecycleTool(
-    "Bring back an archived Linear issue, or one in Linear's trash.",
-    (tracker, issueId) => tracker.restoreIssue(issueId),
-    "archiveLinearIssue",
-  ));
-
-  defineLazyTool(tools, "deleteLinearIssue", () => linearLifecycleTool(
-    "Move a Linear issue to Linear's trash (never a permanent delete). Linear keeps trashed issues for 30 days; restoreLinearIssue brings it back in that time.",
-    (tracker, issueId) => tracker.deleteIssue(issueId),
-    "restoreLinearIssue",
-  ));
-
-  defineLazyTool(tools, "reopenLinearIssue", () => linearLifecycleTool(
-    "Reopen a completed or canceled Linear issue: moves it to its team's first open state.",
-    (tracker, issueId) => tracker.reopenIssue(issueId),
-    "updateLinearIssueState",
-  ));
-
-  defineLazyTool(tools, "cancelLinearIssue", () => linearLifecycleTool(
-    "Cancel a Linear issue: moves it to its team's Canceled state. An issue already done or canceled stays as it is.",
-    async (tracker, issueId) => {
-      const result = await tracker.cancelIssue(issueId);
-      const issue = result.issue;
-      const name = issue ? `${issue.identifier} "${issue.title}"` : issueId;
-      return {
-        changed: result.canceled,
-        issue: issue ? { id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url, stateName: issue.stateName } : null,
-        message: result.canceled ? `Canceled ${name}.` : `${name} is already ${issue?.stateName ?? "closed"}; nothing changed.`,
-      };
-    },
-    "reopenLinearIssue",
-  ));
-
-  defineLazyTool(tools, "markLinearIssueDuplicate", () => linear({
-    description: "Mark a Linear issue a duplicate of another: links them and moves it to its team's Duplicate (or Canceled) state.",
-    inputSchema: z.object({
-      issueId: z.string().trim().min(1),
-      duplicateOfId: z.string().trim().min(1),
-    }),
-    execute: async ({ issueId, duplicateOfId }) => {
-      if (!deps.issueTracker) return { success: false, error: "Linear issue tracker is not available." };
-      try {
-        const result = await deps.issueTracker.markIssueDuplicate({ issueId, duplicateOfId });
-        return { success: true, changed: result.changed, issue: result.issue, relationId: result.relationId, message: `${result.message} Undo: reopenLinearIssue.` };
-      } catch (error) {
-        return { success: false, error: getErrorMessage(error) };
-      }
-    },
-  }));
-
-  defineLazyTool(tools, "editLinearComment", () => linear({
-    description: "Replace the text of a Linear comment. Comment ids come from the issue's comments.",
-    inputSchema: z.object({
-      commentId: z.string().trim().min(1),
-      body: z.string().min(1),
-    }),
-    execute: async ({ commentId, body }) => {
-      if (!deps.issueTracker) return { success: false, error: "Linear issue tracker is not available." };
-      try {
-        await deps.issueTracker.updateComment(commentId, body);
-        return { success: true, commentId, message: "Updated the comment. To undo, edit it again with its old text." };
-      } catch (error) {
-        return { success: false, error: getErrorMessage(error) };
-      }
-    },
-  }));
-
-  defineLazyTool(tools, "deleteLinearComment", () => linear({
-    description: "Delete a Linear comment. Linear cannot bring it back; the result keeps its text (previousBody) so it can be posted again.",
-    inputSchema: z.object({ commentId: z.string().trim().min(1) }),
-    execute: async ({ commentId }) => {
-      if (!deps.issueTracker) return { success: false, error: "Linear issue tracker is not available." };
-      try {
-        const result = await deps.issueTracker.deleteComment(commentId);
-        return {
-          success: true,
-          commentId: result.commentId,
-          issueIdentifier: result.issueIdentifier,
-          previousBody: result.previousBody,
-          message: result.message.replace("post previousBody again", "post previousBody again with commentOnLinearIssue"),
-        };
-      } catch (error) {
-        return { success: false, error: getErrorMessage(error) };
-      }
-    },
-  }));
+  // Archive, restore, delete, reopen, cancel, duplicate and comment edits (`ctoLinearLifecycleTools.ts`).
+  for (const [name, build] of Object.entries(linearLifecycleToolBuilders(() => deps.issueTracker ?? null))) {
+    defineLazyTool(tools, name, () => linear(build()));
+  }
 
   defineLazyTool(tools, "updateLinearIssueAssignee", () => linear({
     description: "Assign or unassign a Linear issue.",

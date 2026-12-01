@@ -21,7 +21,10 @@ import { BRAND } from "../../../shared/brand";
  * A webhook lives 7 days past the chat's last activity (a message sent to it,
  * or a delivery that got through), and ends when the chat is deleted. An end
  * the receiver did not ask for posts once: `chat.deleted`, or
- * `chat.webhook_ended` with `reason: "expired"`. Cancelling posts nothing.
+ * `chat.webhook_ended` with `reason: "expired"`. The end is queued in the
+ * file like any news, so a restart does not lose it; two brains that both do
+ * not run the chat can each post it, and a receiver treats it as the same end.
+ * Cancelling posts nothing.
  *
  * Only the brain that runs a chat reads its state and queues news, so two
  * brains on one project never both report one change. A delivery already
@@ -173,10 +176,9 @@ export function createChatWebhookRegistry(deps: {
     if (hook.endReason) return;
     hook.endReason = reason;
     hook.expiresAt = new Date(now()).toISOString();
+    const event: ChatWebhookEvent = reason === "chat_deleted" ? "chat.deleted" : "chat.webhook_ended";
     hook.deliveries.push({
-      body: JSON.stringify(reason === "chat_deleted"
-        ? { event: "chat.deleted", sessionId: hook.sessionId, at: hook.expiresAt }
-        : { event: "chat.webhook_ended", reason, sessionId: hook.sessionId, at: hook.expiresAt }),
+      body: JSON.stringify({ event, ...(reason === "expired" ? { reason } : {}), sessionId: hook.sessionId, at: hook.expiresAt }),
       attempts: 0,
       nextAt: now(),
     });

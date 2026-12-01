@@ -1486,9 +1486,9 @@ import { createHostSleepChipTracker, sessionTurnInFlight } from "./hostSleepChip
 import { ChatWakeDeferredError, createChatWaitRegistry, type ChatWaitRegistry } from "./chatWaitRegistry";
 import type { CtoStallJudge } from "../cto/ctoStallJudge";
 import { createCtoStallJudgeHost } from "../cto/ctoStallJudgeHost";
-import { createCtoChatFollows, type CtoChatFollows } from "../cto/ctoChatFollows";
+import { bindFollowTools, createCtoChatFollows, type CtoChatFollows } from "../cto/ctoChatFollows";
 import type { CtoFollowChatsDeps } from "../ai/tools/ctoFollowTools";
-import { createCtoOrphanWakeGate, ctoOrphanPrEventKey, relinkedToParent } from "../cto/ctoOrphanReports";
+import { createCtoOrphanReportRouter, newestRelinkParent } from "../cto/ctoOrphanReports";
 import { ctoChildReportDelivered } from "../cto/ctoChildReports";
 import { createChatWebhookRegistry, type ChatWebhookRegistry } from "./chatWebhookRegistry";
 import { createAgentCliTyping } from "./agentCliTyping";
@@ -12789,6 +12789,12 @@ export function createAgentChatService(args: {
    */
   getLocalMachineKey?: () => string | null;
   prService?: ReturnType<typeof createPrService> | null;
+  /**
+   * The id this project's events carry in the DAEX MCP event hub (the brain
+   * feeds the hub). The CTO's follows keep only that project's events. Absent
+   * (no hub here): the follows hear nothing.
+   */
+  mcpHubProjectId?: string | null;
   diskPressureMonitor?: DiskPressureMonitor | null;
   /**
    * A sentence when this host must not start a chat turn now, else null. An
@@ -54117,46 +54123,20 @@ export function createAgentChatService(args: {
     history: readonly AgentChatEventEnvelope[],
     parentSessionId: string,
     turnId: string,
-  ): boolean => {
-    for (let index = history.length - 1; index >= 0; index -= 1) {
-      const event = history[index]!.event;
-      if (event.type === "done" && event.turnId !== turnId) return false;
-      if (event.type === "system_notice" && event.status === "spawn_parent_relinked") {
-        return event.openSessionId === parentSessionId;
-      }
-    }
-    return false;
-  };
+  ): boolean => newestRelinkParent(history, turnId) === parentSessionId;
 
   // A chat relinked to the CTO because the chat that started it is gone wakes
   // the CTO only for a failed turn or a PR event (`cto/ctoOrphanReports.ts`).
-  const ctoOrphanWakeGate = createCtoOrphanWakeGate();
-
-  /**
-   * The report as the CTO should get it. A chat the CTO did not start (its
-   * newest relink line names the CTO) gets a quiet line for a turn that
-   * neither failed nor carried a PR event the CTO has not heard; every other
-   * report is returned unchanged.
-   */
+  const routeCtoOrphanReportFor = createCtoOrphanReportRouter({
+    isCto: (sessionId) => sessionIdentityKeyNow(sessionId) === "cto",
+    prForLane: (laneId) => prService?.getForLane(laneId) ?? null,
+    logger,
+  });
   const routeCtoOrphanReport = (
     child: ManagedChatSession,
     wake: ExternalParentWake,
     readHistory: () => readonly AgentChatEventEnvelope[],
-  ): ExternalParentWake => {
-    if (wake.spawnKind !== "subagent" || wake.routeQuietly || wake.notice) return wake;
-    if (sessionIdentityKeyNow(wake.parentSessionId) !== "cto") return wake;
-    if (!relinkedToParent(readHistory(), wake.parentSessionId)) return wake;
-    const pr = prService?.getForLane(child.session.laneId) ?? null;
-    const prIsThisChats = Boolean(pr && (!pr.chatSessionIds?.length || pr.chatSessionIds.includes(child.session.id)));
-    const prEventKey = ctoOrphanPrEventKey(prIsThisChats ? pr : null, wake.ctoPrNumber ?? null);
-    if (ctoOrphanWakeGate.shouldWake(child.session.id, { failed: wake.resultStatus === "failed", prEventKey })) return wake;
-    logger.info("agent_chat.cto_orphan_report_quiet", {
-      childSessionId: child.session.id,
-      parentSessionId: wake.parentSessionId,
-      childTurnId: wake.spawnCompletion.childTurnId ?? null,
-    });
-    return { ...wake, routeQuietly: true, spawnCompletion: { ...wake.spawnCompletion, ctoQuiet: "orphan" } };
-  };
+  ): ExternalParentWake => routeCtoOrphanReportFor(child.session, wake, readHistory);
 
   const reportChildSpawnEnded = (
     childSessionId: string,
@@ -75570,7 +75550,9 @@ export function createAgentChatService(args: {
   const ctoFollows = createCtoChatFollows({
     db: db ?? null,
     logger,
-    knownChat: (sessionId) => managedSessions.has(sessionId) || sessionService.get(sessionId) != null,
+    hubProjectId: args.mcpHubProjectId ?? null,
+    // In memory only: a chat this brain has not loaded reads as unknown.
+    laneOfChat: (sessionId) => managedSessions.get(sessionId)?.session.laneId,
     isCtoSession: (sessionId) => managedSessions.get(sessionId)?.session.identityKey === "cto",
     ctoBusy: ctoThreadBusy,
     ownedByAnotherBrain: (sessionId) => chatOwnedByAnotherBrain(sessionId),
@@ -75585,35 +75567,21 @@ export function createAgentChatService(args: {
     },
   });
   ctoChatFollows = ctoFollows;
-  /**
-   * `followChat`'s view of the follows, for one CTO thread. A hoisted
-   * function that reads the service only when a tool runs, so a tool map
-   * built at any time is safe.
-   */
+  /** `followChat`'s deps for one CTO thread; hoisted, so a tool map built at any time is safe. */
   function ctoFollowToolDeps(ctoSessionId: string): CtoFollowChatsDeps {
-    const service = (): CtoChatFollows => {
-      if (!ctoChatFollows) throw new Error("Following chats is not ready yet.");
-      return ctoChatFollows;
-    };
-    return {
-      follow: (args) => service().follow({ ctoSessionId, ...args }),
-      stop: (args) => service().stop({ ctoSessionId, ...args }),
-      list: () => service().list(ctoSessionId),
+    return bindFollowTools(() => ctoChatFollows, ctoSessionId, {
       chatHere: (sessionId) => {
         const managed = managedSessions.get(sessionId);
         if (managed?.deleted) return null;
         const row = sessionService.get(sessionId);
         if (!managed && !row) return null;
-        return {
-          title: row?.title ?? null,
-          isCto: sessionId === ctoSessionId || managed?.session.identityKey === "cto",
-        };
+        return { title: row?.title ?? null, isCto: managed?.session.identityKey === "cto" };
       },
-      remoteChildMachine: (sessionId) => {
-        const launched = ctoStallJudgeHost.findRemoteChild(ctoSessionId, sessionId);
+      remoteChildMachine: (ctoId, sessionId) => {
+        const launched = ctoStallJudgeHost.findRemoteChild(ctoId, sessionId);
         return launched ? launched.machineName ?? "another machine" : null;
       },
-    };
+    });
   }
 
   const getSessionSummary = async (sessionId: string): Promise<AgentChatSessionSummary | null> => {

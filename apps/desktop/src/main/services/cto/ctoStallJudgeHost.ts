@@ -14,7 +14,7 @@ import {
   type CtoStallJudge,
   type KvDb,
 } from "./ctoStallJudge";
-import { createCtoRemoteChildren, type CtoRemoteChild } from "./ctoRemoteChildren";
+import { createCtoRemoteChildren, type CtoRemoteChild, type CtoRemoteChildNote } from "./ctoRemoteChildren";
 
 /**
  * The chat service's side of the CTO stall judge: it reads the CTO's children
@@ -69,7 +69,7 @@ export type CtoStallJudgeHostDeps = {
 };
 
 /** The machine a CTO tool call named, resolved. */
-export type CtoNeedMachine = { machineId: string; name: string };
+export type CtoNamedMachine = { machineId: string; name: string };
 
 export type CtoStallJudgeHost = {
   judge: CtoStallJudge;
@@ -85,16 +85,10 @@ export type CtoStallJudgeHost = {
     childSessionId: string;
     line: string | null;
     /** The machine the tool call named; null or absent for this machine. */
-    machine?: CtoNeedMachine | null;
+    machine?: CtoNamedMachine | null;
   }) => Promise<{ set: boolean; line: string | null }>;
   /** `spawnChat` started a chat on another machine (or on DAEX Cloud, machine not known yet). */
-  noteRemoteChild: (child: {
-    ctoSessionId: string;
-    childSessionId: string;
-    machineId: string | null;
-    machineName: string | null;
-    title: string | null;
-  }) => void;
+  noteRemoteChild: (child: CtoRemoteChildNote & { ctoSessionId: string }) => void;
   /** The CTO's row for a chat it started on another machine, or null (`ctoRemoteChildren.ts`). */
   findRemoteChild: (ctoSessionId: string, childSessionId: string) => CtoRemoteChild | null;
 };
@@ -360,7 +354,7 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
        * child lives there. A row with no machine (a DAEX Cloud launch) takes
        * the machine the call names.
        */
-      const setRemote = (machine: CtoNeedMachine | null) => {
+      const setRemote = (machine: CtoNamedMachine | null) => {
         const launched = remoteChildren.find(args.ctoSessionId, childSessionId);
         if (!launched) throw notStarted();
         if (machine && launched.machineId && launched.machineId !== machine.machineId) {

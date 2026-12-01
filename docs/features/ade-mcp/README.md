@@ -24,13 +24,14 @@ All under `apps/ade-cli/src/services/remoteMcp/` unless noted.
 | `remoteMcpService.ts` | The server: HTTP router (stateless Streamable HTTP, JSON answers), token checks (`authenticate`), OAuth endpoints, Settings actions. |
 | `remoteMcpProtocol.ts` | MCP JSON-RPC: tools, the `daex://commands` resource, prompts, run limits. |
 | `remoteMcpRunSlots.ts` | The run slots: the per-machine and per-connection caps and the line a call waits in for a slot. |
+| `remoteMcpCallCancel.ts` | Calls in progress by request id, so `notifications/cancelled` stops one. |
 | `remoteMcpOAuth.ts`, `remoteMcpOAuthRoutes.ts`, `remoteMcpKnownApps.ts` | Stateless registration, redirect rules, PKCE, pending sign-ins and codes, the pages; which app a sign-in is. |
 | `remoteMcpTools.ts` | Typed tools: inputs, argv, JSON trimming, `next` hints, result shapes, `printsAgentOutput`. |
 | `remoteMcpImages.ts` | Pictures both ways: `files_read`/`proof_review` image blocks, saving a call's `images`, checking `attach`. |
 | `remoteMcpCommandPolicy.ts` | Which commands each access level runs; argv splitting; log redaction. |
 | `remoteMcpRunner.ts` | Runs the CLI as a child of the brain: no shell, role by access, timeout, output cap, tree kill. |
 | `remoteMcpStore.ts`, `remoteMcpAccount.ts`, `remoteMcpShared.ts` | Connections in the account vault (hashes only) and the legacy-file migration; the account secret and settings keys; the machine's one service instance. |
-| `remoteMcpForward.ts`, `remoteMcpHttp.ts`, `remoteMcpChatRouting.ts`, `remoteMcpProjects.ts` | The account's computers and forwarding; brain→relay requests, retry rules and the replay guard; chat-id routing; project resolution. |
+| `remoteMcpForward.ts`, `remoteMcpHttp.ts`, `remoteMcpChatRouting.ts`, `remoteMcpProjects.ts` | The account's computers and forwarding; brain→relay requests, retry rules and the replay guard; chat-id routing; project resolution, and sending a call to a computer that holds the project. |
 | `remoteMcpEventHub.ts`, `remoteMcpEvents.ts`, `remoteMcpEventCatalog.ts`, `remoteMcpEventWebhooks.ts` | MCP Events: the in-memory hub, `events/*` and `events_poll`, types and cursor, webhooks, an app's callback address. |
 | `remoteMcpFollow.ts`, `remoteMcpEventSignals.ts`, `remoteMcpEventSummary.ts` | The `follow` tool and the follow-scoped `events_poll`; who started a turn and quiet endings; each event's one-line `summary`. |
 | `remoteMcpActivityLog.ts` | `<ade home>/remote-mcp/activity.jsonl` (512 KB, one rolled file). |
@@ -218,19 +219,19 @@ Reads: `projects_list`, `lanes_list`, `lanes_show`, `files_tree`, `files_read`,
 - **Access and account.** `chat_status` adds `access` (`plan`, `ask`,
   `auto-edit`, `full-auto`, or `unknown`), read from the chat's permission
   fields by the ladder the CTO's `spawnChat` uses (`spawnedChatAccess`), and
-  shows the provider account as `instanceLabel`. `chat status` prints only
-  `permissionMode` and `claudePermissionMode` (`CHAT_SETTING_FIELDS`), so
-  providers whose access lives in their own fields (Codex, Droid, Copilot,
-  OpenCode, Muse, Kimi on `edit`) read `unknown`.
+  shows the provider account as `instanceLabel`. `chat status` prints every
+  provider's own access fields (`CHAT_SETTING_FIELDS`), so `access` is read
+  from those, and is `unknown` only when the provider sets none of them.
 - **A chat id finds its computer.** Chat tools without `machine` run here first;
   if the project has no such chat, `daex chat locate` asks every online computer,
   and the call reruns in the right project or forwards there, remembered per
   connection. Gone chats answer `state: "deleted"` (with `reopenable`) or
   `"not_found"`.
 - **Knowing a chat finished.** `chat_events` answers what happened since a cursor;
-  `chat_wait` waits 25 s by default and at most 50 s a call, whatever
-  `timeout_seconds` asks (the schema still takes up to 300, counted as 50),
-  because the MCP SDK client gives up on a request after 60 s (-32001). Its
+  `chat_wait` waits 25 s by default and at most 45 s a call, whatever
+  `timeout_seconds` asks (the schema still takes up to 300, counted as 45),
+  because the MCP SDK client gives up on a request after 60 s (-32001) and a
+  wait for a run slot can add 10 s. Its
   run is stopped 8 s after its wait. When the time runs out the answer says
   `waitAgain: true` and the next step says to call it again. `chat_start`'s `notify_url` / `notify_token` arm a
   webhook (`chatWebhookRegistry.ts`, stored in `.ade/secrets/chat-webhooks.json`
@@ -270,14 +271,14 @@ All of it lives in `remoteMcpImages.ts`.
 | See a picture in a lane | `files_read` with its path: an `image` block plus `{path, size, mimeType, picture: true}` | 2.5 MB (`MAX_TOOL_IMAGE_BYTES`) |
 | See a picture a chat made | `proof_review` with `session` (its newest) or `proof` | 2.5 MB |
 | See a picture a message carried | `chat_read` lists it in the entry's `attachments` (`{path, type}`); `files_read` with the chat's lane and that path | 10 per message listed; 2.5 MB |
-| Show a picture to a chat | `chat_send` (or `chat_start`) with `images: [{data, mime_type, name?}]`, `data` in base64 | 700 KB in all per call (`MAX_SEND_IMAGE_BYTES`) |
+| Show a picture to a chat | `chat_send` (or `chat_start`) with `images: [{data, name?}]`, `data` in base64 | 700 KB in all per call (`MAX_SEND_IMAGE_BYTES`) |
 | Show a lane file to a chat | `chat_send` (or `chat_start`) with `attach: ["<path from the lane's root>"]` | 10 pictures and files per message, `images` and `attach` together |
 | Send a larger picture or any file | `files_write` with `base64: true` in 256 KB chunks (`offset`), then `attach` its path | 64 MB per chunked file |
 
 - **Read.** `files_read` runs `daex files read` with `--arg maxImageBytes=2500000`
-  (the file service's inline picture limit is 1 MB otherwise, 4 MB at most), so
+  (the file service's inline picture limit is 1 MB otherwise, 2.5 MB at most), so
   it keeps the lane containment, the link checks and the read-only `.env` rule of
-  any read. The bytes decide (`sendablePictureType`, `shared/imageSniff.ts`):
+  any read. The bytes decide (`sniffWebPictureType`, `shared/imageSniff.ts`):
   PNG, JPEG, WebP or GIF become an image block; SVG and other text read as text
   (an SVG can carry script); BMP, HEIC, TIFF and the like answer their type and
   a next step, never bytes. A larger picture answers its size and to save a
@@ -303,7 +304,7 @@ All of it lives in `remoteMcpImages.ts`.
 Safety, one line each:
 
 - Only write connections send pictures (`chat_send`, `chat_start` are write tools).
-- Only PNG, JPEG, WebP and GIF, judged by their bytes; `mime_type` is not trusted.
+- Only PNG, JPEG, WebP and GIF, judged by their bytes; a `mime_type` an older app sends is ignored.
 - 700 KB per picture and per call, 10 pictures and files per message.
 - DAEX makes every saved file's name (a UUID); `name` is only a label in the answer.
 - `attach` takes paths from the lane's root: absolute paths, `..` and DAEX's own folder are refused, and the chat checks again, through links, that the file stays in its lane.
@@ -511,8 +512,9 @@ Arguments: `project`, `machine`, and for chat events `session`,
 - **Trigger** (`remoteMcpEventSignals.ts`), from the message that started the
   turn: `app` (sent over DAEX MCP), `schedule` (a scheduled wake or an
   automation run), `chat` (another chat: a CTO child report, a spawn result,
-  a relay, a subagent question), `daex` (DAEX itself: a usage-limit resume, a
-  PR or terminal watch, other host continuations), else `person`.
+  a relay, a subagent question), `daex` (DAEX itself: a usage-limit resume, the
+  resume after a restart, a PR or terminal watch, other host continuations),
+  else `person` (the person's own Resume now on a usage-limit pause too).
 - **Quiet turns**: a turn that completes with no reply and either ended on
   purpose (the CTO's `noReply` tool or a reaction) or was started by a
   schedule or DAEX is left out unless `include_quiet` is true; then it comes
@@ -548,6 +550,12 @@ description, and the `next` hints of `chat_start`, `chat_send` and
   comes. `include_quiet` adds quiet turns. `list` shows the follows; `stop`
   with the same scope ends one. `chat_start` and `chat_send` take
   `follow: true` to follow the chat they start or message.
+- **A chat follow** covers that chat even when another chat started it, and
+  the PRs of its lane when the machine that takes the `follow` call can see
+  the chat (it saves the lane on the follow). When it can't, `prs` is left
+  out of the answer's list, and `what: ["prs"]` alone is refused. A project,
+  machine or every-chat follow leaves out chats another chat started; the
+  parent's `children` group reports them.
 - **Address**: `url` is given once per connection. DAEX checks it (public
   https), sends the signed verification challenge, and keeps it in the account
   vault (`event-callback:<connection id>`). Without `secret`, DAEX makes a
@@ -555,17 +563,27 @@ description, and the `next` hints of `chat_start`, `chat_send` and
   old one for every follow; the same `url` with a new secret keeps the old
   one valid for a short overlap (two signatures).
 - **No address**: the follow is still kept. `events_poll` with no filters
-  reads every follow's events since the first follow began (the answer to
-  `follow` carries a starting cursor). Such a follow lasts 14 days past the
+  reads every follow's events with one cursor, since the first follow began.
+  The first `follow` answer carries a starting cursor; a later one says to
+  keep the cursor the app has, and gives the earliest live follow's cursor
+  only for an app that has none (repeats are possible, a missed update is
+  not). Such a follow lasts 14 days past the
   connection's last `follow` or `events_poll` call (renewal writes at most once
   a day).
 - **Lifetime with an address**: no fixed end. A follow ends on `stop`, when
   its chat is deleted (the `chat.deleted` event goes first), when the
-  connection is removed, or after 14 days in which every delivery failed. An
+  connection is removed, or once deliveries failed for 14 days with no success
+  between. The callback record keeps `failingSince` (the first failure) and
+  `lastFailureAt` (moved at most once a day); the address counts as dead only
+  when the failures span the period, so one failure and quiet days end
+  nothing. The machine that saved the address decides, any machine a day
+  later. A removed connection's address and follows go the same way: its own
+  machine removes them at once, any machine once the address (or, with no
+  address, the follow) is a day old. An
   end the app did not ask for sends one signed message:
   `{"type":"ended","reason":"chat_deleted"|"connection_removed"|"delivery_failed","follow":{"id","session",...}}`.
-- **Storage and limits**: a follow is one vault record (`v: 2`, with `names`
-  and `follow: true`, no URL or secret of its own) and counts toward the 100
+- **Storage and limits**: a follow is one vault record (`v: 2`, with `names`,
+  and `lane` for a chat follow when known; no URL or secret of its own) and counts toward the 100
   subscriptions a connection may keep. Older brains skip `v: 2` records. Two
   follows that cover one event deliver it once per machine.
 - **Access**: a read-only connection may follow, like `events_poll`; follows

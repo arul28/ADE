@@ -4651,7 +4651,11 @@ export function createMultiProjectRpcRequestHandler(
           projectId ? `No project ${projectId} on this computer.` : "projects.addToAccount requires rootPath or projectId.",
         );
       }
-      const record = projectRegistry.add(folder, { catalogVisibility: "recent", registrationSource: "cli-explicit" });
+      // A project already registered keeps its record as it is (its place in
+      // the project list included); only a new folder is registered here.
+      const record = known
+        ?? projectRegistry.findByRootPath(folder)
+        ?? projectRegistry.add(folder, { catalogVisibility: "recent", registrationSource: "cli-explicit" });
       const answer = await addRegisteredProjectToAccount(record);
       if (!answer.ok) throw new JsonRpcError(JsonRpcErrorCode.invalidRequest, answer.message, { code: answer.code });
       return answer;

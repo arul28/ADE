@@ -103,11 +103,16 @@ when it's done" or "keep me posted", follow the chat. It lasts until stopped.
   and PR you can read. `chat_start` and `chat_send` take `follow: true`.
 - You get: turns ended (with the reply and `trigger`, who started the turn:
   `person`, `app`, `schedule`, `chat` or `daex`), questions waiting, chats it
-  started finishing, notices from the agent, usage-limit pauses and resumes,
-  PR changes, and the chat's deletion. Each has a one-line `summary` you can
-  tell the person as it is. Scheduled turns that found nothing to say are left
-  out; `include_quiet: true` keeps them. `what` narrows the groups (`turns`,
-  `input`, `children`, `notices`, `limits`, `prs`).
+  started finishing, notices from the agent, proof filed, usage-limit pauses
+  and resumes, PR changes, and the chat's deletion. Each has a one-line
+  `summary` you can tell the person as it is. Scheduled turns that found
+  nothing to say are left out; `include_quiet: true` keeps them. `what` narrows
+  the groups (`turns`, `input`, `children`, `notices`, `proof`, `limits`,
+  `prs`).
+- A chat follow covers that chat even when another chat started it, and its
+  lane's PRs when DAEX can see the chat from the machine that answers; when it
+  can't, the answer's list leaves `prs` out. A project or every-chat follow
+  leaves out chats another chat started (their parent's `children` covers them).
 - **With a webhook** (a bot, a server): pass `url` once, a public https
   address. DAEX sends it a signed `{"type":"verification","challenge":"…"}`
   first: answer 200 with `{"challenge":"<the same value>"}`. Without `secret`, DAEX
@@ -126,18 +131,19 @@ when it's done" or "keep me posted", follow the chat. It lasts until stopped.
   with each `v1,…` value in `webhook-signature`; refuse a timestamp more than
   5 minutes off. The `standardwebhooks` package does this. When a follow ends
   without you asking (its chat was deleted, the connection was removed, or
-  every POST failed for 14 days) one `{"type":"ended","reason":"…"}` POST
+  POSTs kept failing for 14 days with none getting through) one `{"type":"ended","reason":"…"}` POST
   comes.
 - **No webhook** (claude.ai, ChatGPT, a script that runs now and then): the
   answer gives a `cursor`. Call `events_poll` with only that cursor when the
   person asks or every few minutes while you work alongside, and pass back
-  each answer's `cursor`. It reads just what you follow. Such a follow lasts
+  each answer's `cursor`. It reads just what you follow. One cursor reads every
+  follow: after a second `follow`, keep the cursor you have. Such a follow lasts
   14 days past your last `follow` or `events_poll` call.
 - `{"list":true}` shows your follows; the same scope with `"stop":true` ends
   one.
 
 **Wait a moment for one turn: `chat_wait`.** It waits 25 s by default and at
-most 50 s a call (a larger `timeout_seconds` counts as 50), under the 60 s most
+most 45 s a call (a larger `timeout_seconds` counts as 45), under the 60 s most
 clients put on one request. When the time runs out the answer says
 `waitAgain: true`: call it again, or follow the chat. Cancelling a call from
 your client stops it on DAEX too.
@@ -205,13 +211,13 @@ A chat that is gone says why: `state: "deleted"` with `deletedAt` and
   carried: `chat_read` lists it in that entry's `attachments` (`path`,
   `type`); `files_read` with the chat's lane and that path shows it.
 - **Show a picture to a chat**: `chat_send` (or `chat_start`) with `images`,
-  each `{"data":"<base64>","mime_type":"image/png","name":"bug.png"}`, up to
-  700 KB in all per call. DAEX reads the bytes, not the type you name, and
+  each `{"data":"<base64>","name":"bug.png"}`, up to 700 KB in all per call.
+  DAEX tells the type from the bytes, and
   the agent gets it as a picture pasted in DAEX.
 
   ```json
   {"name":"chat_send","arguments":{"session":"<id>","text":"This is what I see",
-   "images":[{"data":"iVBORw0KGgo…","mime_type":"image/png"}]}}
+   "images":[{"data":"iVBORw0KGgo…"}]}}
   ```
 - **Show a file already in the lane**: `attach` with its path from the
   lane's root, e.g. `"attach":["shots/bug.png"]`. At most 10 pictures and

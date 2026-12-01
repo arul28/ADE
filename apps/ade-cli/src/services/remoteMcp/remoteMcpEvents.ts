@@ -1,5 +1,6 @@
 import { getErrorMessage } from "../../../../desktop/src/main/services/shared/utils";
 import { redactOutgoingChatText } from "../../../../desktop/src/main/utils/redaction";
+import type { AccountProjectView } from "../../../../desktop/src/shared/accountProject";
 import type { RemoteMcpActivityEntry, RemoteMcpConnectionSummary } from "../../../../desktop/src/shared/types/remoteMcp";
 import {
   MCP_EVENT_NAMES,
@@ -9,6 +10,7 @@ import {
   mcpHubHead,
   mcpHubPositionAt,
   onMcpEvent,
+  QUIET_SETTLE_MS,
   readMcpHub,
   type McpChatIdentity,
   type McpEventName,
@@ -35,6 +37,7 @@ import {
   EVENTS_POLL_TOOL_NAME,
   eventsPollText,
   type EventFilter,
+  type FollowLane,
   type MachineRead,
   type McpOccurrence,
   type ReadHereArgs,
@@ -42,9 +45,9 @@ import {
 import { createMcpWebhooks } from "./remoteMcpEventWebhooks";
 import { eventSummary } from "./remoteMcpEventSummary";
 import { createMcpFollows, FOLLOW_TOOL_NAME } from "./remoteMcpFollow";
-import { toolError, type RemoteMcpCallContext, type RemoteMcpMachineRouter, type RemoteMcpRosterMachine, type RemoteMcpToolResult } from "./remoteMcpForward";
+import { NO_CALL_CONTEXT, toolError, type RemoteMcpCallContext, type RemoteMcpMachineRouter, type RemoteMcpRosterMachine, type RemoteMcpToolResult } from "./remoteMcpForward";
 import type { RemoteMcpVault } from "./remoteMcpStore";
-import type { RemoteMcpProject } from "./remoteMcpProtocol";
+import { accountCopiesIn, projectsNamed, type RemoteMcpProject } from "./remoteMcpProjects";
 
 /**
  * ADE MCP Events: SEP-3415 (`io.modelcontextprotocol/events`) over the
@@ -61,21 +64,15 @@ import type { RemoteMcpProject } from "./remoteMcpProtocol";
  */
 
 const NEXT_POLL_MS = 15_000;
-/** A follow made by chat_start / chat_send: answered here, never forwarded. */
-const NO_CONTEXT: RemoteMcpCallContext = { bearer: null, via: null, protocolVersion: null, accountMount: false };
 const FORWARD_TIMEOUT_MS = 12_000;
 /** A reply read finds nothing this soon after the turn: read again next time instead of keeping "no reply". */
 const REPLY_RETRY_WINDOW_MS = 5_000;
-/**
- * A turn end that is quiet when it wrote no reply is read this long after the
- * turn at the earliest, so a reply still on its way to the file is not taken
- * for none.
- */
-const QUIET_SETTLE_MS = 1_500;
 
 export type McpEventsDeps = {
   machines: RemoteMcpMachineRouter;
   listProjects: () => RemoteMcpProject[];
+  /** The account's projects as this computer last read them, or null when signed out or never read. */
+  accountProjects?: () => Readonly<Record<string, AccountProjectView>> | null;
   vault: RemoteMcpVault;
   /** The connection behind a principal, or null when it was removed. */
   connection: (id: string) => RemoteMcpConnectionSummary | null;
@@ -108,7 +105,10 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
   };
 
   const identities = new WeakMap<McpHubEntry, Promise<McpChatIdentity | null>>();
-  const replies = new WeakMap<McpHubEntry, Promise<Record<string, unknown> | null>>();
+  /** A reply read that failed: unknown, never taken for "no reply". */
+  const REPLY_READ_FAILED = Symbol("reply read failed");
+  type ReplyRead = Record<string, unknown> | null | typeof REPLY_READ_FAILED;
+  const replies = new WeakMap<McpHubEntry, Promise<ReplyRead>>();
 
   const identityOf = (entry: McpHubEntry): Promise<McpChatIdentity | null> => {
     let pending = identities.get(entry);
@@ -125,12 +125,13 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
     if (entry.sessionId && entry.name !== "chat.deleted" && CHAT_EVENT_NAMES.has(entry.name)) void identityOf(entry);
   });
 
-  const replyOf = (entry: McpHubEntry): Promise<Record<string, unknown> | null> => {
+  const replyOf = (entry: McpHubEntry): Promise<ReplyRead> => {
     let pending = replies.get(entry);
     if (!pending) {
       const source = mcpChatSource(entry.projectId);
-      pending = source && entry.sessionId
-        ? source.finalReply(entry.sessionId, entry.turnId, entry.turnStartedAt, entry.at, entry.nextTurnStartedAt).then((reply) => {
+      const sessionId = entry.sessionId;
+      pending = source && sessionId
+        ? source.finalReply(sessionId, entry.turnId, entry.turnStartedAt, entry.at, entry.nextTurnStartedAt).then((reply) => {
           if (!reply?.text.trim()) return null;
           const text = redactOutgoingChatText(reply.text.trim());
           return {
@@ -138,27 +139,24 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
             messageId: reply.messageId,
             ...(text.length > MAX_REPLY_CHARS ? { truncated: true } : {}),
           };
-        }).catch(readFailed("reply", entry.sessionId))
+        }).catch((error: unknown): ReplyRead => {
+          readFailed("reply", sessionId)(error);
+          return REPLY_READ_FAILED;
+        })
         : Promise.resolve(null);
       replies.set(entry, pending);
-      // Just after the turn, the reply may still be on its way to the file.
+      // Just after the turn, the reply may still be on its way to the file. A failed read is
+      // not kept either: the next read of this event tries once more.
       void pending.then((reply) => {
-        if (!reply && now() - entry.at < REPLY_RETRY_WINDOW_MS && replies.get(entry) === pending) replies.delete(entry);
+        const retry = reply === REPLY_READ_FAILED || (!reply && now() - entry.at < REPLY_RETRY_WINDOW_MS);
+        if (retry && replies.get(entry) === pending) replies.delete(entry);
       });
     }
     return pending;
   };
 
-  /** The projects a `project` argument names: by id, account id, name or folder name. */
-  const projectIdsNamed = (projects: readonly RemoteMcpProject[], requested: string): Set<string> => {
-    const lower = requested.toLowerCase();
-    return new Set(projects.filter((project) =>
-      project.projectId === requested
-      || project.accountProjectId === requested
-      || project.displayName.toLowerCase() === lower
-      || project.rootPath === requested
-      || project.rootPath.split(/[\\/]/).pop()?.toLowerCase() === lower).map((project) => project.projectId));
-  };
+  const projectIdsNamed = (projects: readonly RemoteMcpProject[], requested: string): Set<string> =>
+    new Set(projectsNamed(projects, requested).map((project) => project.projectId));
 
   const occurrenceOf = async (
     entry: McpHubEntry,
@@ -185,8 +183,10 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
     if (typeof data.title === "string") data.title = redactOutgoingChatText(data.title);
     // A turn that may be quiet needs its reply read to tell, even when the app left the reply out.
     const readsReply = entry.name === "chat.turn_ended" && (filter.includeReply || entry.quietIfNoReply === true);
-    const reply = readsReply ? await replyOf(entry) : undefined;
-    if (entry.quietIfNoReply && !reply) {
+    const read = readsReply ? await replyOf(entry) : undefined;
+    // undefined: not read, or the read failed. A failed read never makes a turn quiet: it comes without its reply.
+    const reply = read === REPLY_READ_FAILED ? undefined : read;
+    if (entry.quietIfNoReply && reply === null) {
       if (!filter.includeQuiet) return null;
       data.quiet = true;
     }
@@ -196,7 +196,12 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
     data.project = project?.name ?? null;
     if (project?.accountProjectId) data.accountProjectId = project.accountProjectId;
     data.machine = { key: self.key, name: self.name };
-    data.summary = eventSummary(entry.name, data, reply === undefined ? undefined : typeof reply?.text === "string" ? reply.text : null);
+    // The reply's text reaches the summary only when the app asked for the reply.
+    const summaryReply = reply === undefined ? undefined
+      : reply === null ? null
+      : filter.includeReply && typeof reply.text === "string" ? reply.text
+      : filter.includeReply ? null : undefined;
+    data.summary = eventSummary(entry.name, data, summaryReply);
     return { eventId: entry.eventId, name: entry.name, timestamp: new Date(entry.at).toISOString(), data };
   };
 
@@ -209,11 +214,16 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
     const projectList = deps.listProjects();
     const projectNames = new Map(projectList.map((project) => [project.projectId, { name: project.displayName, accountProjectId: project.accountProjectId ?? null }]));
     const projects = args.filter.project ? projectIdsNamed(projectList, args.filter.project) : null;
+    // A chat follow's lane: that lane's PR events, which name no chat, come with the chat's own.
+    const lane = args.filter.session ? args.filter.lane ?? null : null;
+    const laneProjects = lane ? projectIdsNamed(projectList, lane.project) : null;
+    const laneEvent = (entry: McpHubEntry): boolean => lane !== null && laneProjects !== null
+      && entry.name === "pr.changed" && entry.data.laneId === lane.laneId && laneProjects.has(entry.projectId);
     const page = readMcpHub({
       after,
       match: (entry) => args.filter.names.has(entry.name)
         && (!projects || projects.has(entry.projectId))
-        && (!args.filter.session || entry.sessionId === args.filter.session),
+        && (!args.filter.session || entry.sessionId === args.filter.session || laneEvent(entry)),
       max: 1_000,
       notBefore: args.maxAgeMs !== null ? now() - args.maxAgeMs : null,
     });
@@ -383,12 +393,29 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
     machineKeyNamed,
   });
 
+  /** A chat's lane, when a project open on this machine has the chat; null otherwise. */
+  const chatLane = async (sessionId: string): Promise<FollowLane | null> => {
+    for (const project of deps.listProjects()) {
+      const source = mcpChatSource(project.projectId);
+      if (!source) continue;
+      const identity = await source.identity(sessionId).catch((error: unknown) => {
+        warn("remote_mcp.follow_lane_read_failed", { sessionId, projectId: project.projectId, error: getErrorMessage(error) });
+        return null;
+      });
+      if (identity?.laneId) return { laneId: identity.laneId, project: project.accountProjectId || project.projectId };
+    }
+    return null;
+  };
+
   const follows = createMcpFollows({
     webhooks: webhooks.follows,
     now,
     selfKey,
     listProjects: deps.listProjects,
     machineKeyNamed,
+    chatLane,
+    warn,
+    accountProjectIdOf: (requested) => accountCopiesIn(deps.accountProjects?.() ?? null, requested)?.accountProjectId ?? null,
   });
 
   const record = (
@@ -442,8 +469,8 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
         record(connection, name, { command, outcome: "ok", startedAt });
         return answer;
       }
-      const followed = await follows.pollFollowed(connection, input, (names) =>
-        pollAccount(connection, context, { names, arguments: {}, cursor: input.cursor, maxEvents: input.max, maxAgeMs: undefined }));
+      const followed = await follows.pollFollowed(connection, input, (names, readArgs) =>
+        pollAccount(connection, context, { names, arguments: readArgs, cursor: input.cursor, maxEvents: input.max, maxAgeMs: undefined }));
       if (followed) {
         record(connection, name, { command: "", outcome: "ok", startedAt });
         const { following, ended, ...page } = followed;
@@ -487,7 +514,7 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
       || (typeof value.sessionId === "string" && value.sessionId.trim())
       || null;
     const answer = session
-      ? await toolCall(connection, FOLLOW_TOOL_NAME, { session }, NO_CONTEXT)
+      ? await toolCall(connection, FOLLOW_TOOL_NAME, { session }, NO_CALL_CONTEXT)
       : toolError("Not followed yet: the chat has no id until its lane is set up. Call follow with its session after chat_wait shows it.");
     const followText = answer.content.find((item) => item?.type === "text" && typeof item.text === "string")?.text ?? "";
     const followed = isRecord(answer.structuredContent) ? answer.structuredContent : null;

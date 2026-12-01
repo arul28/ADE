@@ -2,12 +2,14 @@ import {
   mcpChatSource,
   mcpDeletedChat,
   onMcpEvent,
+  QUIET_SETTLE_MS,
   type McpChatIdentity,
   type McpEventName,
   type McpHubEntry,
 } from "../../../../../ade-cli/src/services/remoteMcp/remoteMcpEventHub";
 import { eventSummary } from "../../../../../ade-cli/src/services/remoteMcp/remoteMcpEventSummary";
-import { FOLLOW_GROUPS } from "../../../../../ade-cli/src/services/remoteMcp/remoteMcpFollow";
+import { FOLLOW_GROUPS } from "../../../../../ade-cli/src/services/remoteMcp/remoteMcpEventCatalog";
+import type { CtoFollowChatsDeps } from "../ai/tools/ctoFollowTools";
 import type { Logger } from "../logging/logger";
 import { getErrorMessage } from "../shared/utils";
 import type { KvDb } from "./ctoStallJudge";
@@ -35,19 +37,18 @@ import type { KvDb } from "./ctoStallJudge";
  *   CTO's own thread), like the stall judge holds a nudge while the CTO is busy.
  * - Quiet turns (no reply on purpose, or a scheduled or DAEX-started turn with
  *   no reply) are left out unless the follow asks for them.
- * - Stored in the project's kv (`cto:follows:v1`, at most 50). A follow ends
+ * - Stored in the project's kv (`cto:follows:v1`, at most 50; a new follow
+ *   past that ends the oldest, and `followChat` names it). A follow ends
  *   when the CTO stops it or its chat is deleted. Events queued when the brain
  *   stops are lost; the follows themselves are kept.
  */
 
 const FOLLOWS_STATE_KEY = "cto:follows:v1";
-const FOLLOWS_CAP = 50;
+export const CTO_FOLLOWS_CAP = 50;
 /** Events wait this long, so a burst from one chat is one wake. */
 const BATCH_WAIT_MS = 5_000;
 /** After the CTO's own turn ends, a held batch goes this soon. */
 const AFTER_CTO_TURN_MS = 2_000;
-/** A turn end that may be quiet is read no sooner, so its reply can land (as for apps). */
-const QUIET_SETTLE_MS = 1_500;
 /** Events held per CTO while it is busy; older ones beyond this are counted, not kept. */
 const QUEUE_CAP = 50;
 /** Lines in one wake; the rest are counted. */
@@ -90,7 +91,7 @@ export type CtoChatFollows = {
     label?: string | null;
     what?: readonly string[] | null;
     includeQuiet?: boolean;
-  }) => { follow: CtoFollowView; replaced: boolean };
+  }) => { follow: CtoFollowView; replaced: boolean; evicted: CtoFollowView[] };
   /** Null when nothing followed that scope. */
   stop: (args: { ctoSessionId: string; sessionId?: string | null; laneId?: string | null }) => CtoFollowView | null;
   list: (ctoSessionId: string) => CtoFollowView[];
@@ -100,8 +101,16 @@ export type CtoChatFollows = {
 export type CtoChatFollowsDeps = {
   db: KvDb | null;
   logger: Pick<Logger, "info" | "warn">;
-  /** A chat of this project with a row here. Cheap and synchronous. */
-  knownChat: (sessionId: string) => boolean;
+  /**
+   * The id this project's events carry in the event hub (a brain hub serves
+   * every project). Null: no hub feeds this project, so nothing is heard.
+   */
+  hubProjectId: string | null;
+  /**
+   * A chat's lane when this brain holds it in memory, else undefined (known
+   * only after the identity read). Cheap and synchronous: no database read.
+   */
+  laneOfChat?: (sessionId: string) => string | null | undefined;
   /** This chat is a CTO thread. Cheap and synchronous. */
   isCtoSession: (sessionId: string) => boolean;
   /** The CTO is mid-turn or blocked on the person: events wait. */
@@ -171,7 +180,7 @@ export function createCtoChatFollows(deps: CtoChatFollowsDeps): CtoChatFollows {
   };
   let follows: StoredFollow[] = read();
   const save = (): void => {
-    follows = follows.slice(-FOLLOWS_CAP);
+    follows = follows.slice(-CTO_FOLLOWS_CAP);
     try {
       deps.db?.setJson(FOLLOWS_STATE_KEY, follows);
     } catch (error) {
@@ -179,9 +188,9 @@ export function createCtoChatFollows(deps: CtoChatFollowsDeps): CtoChatFollows {
     }
   };
 
-  /** The hub's id for this project, learned from an event of one of its chats (a brain hub serves every project). */
-  let hubProjectId: string | null = null;
-  type Queue = { entries: McpHubEntry[]; dropped: number; timer: unknown; flushing: boolean };
+  const hubProjectId = deps.hubProjectId;
+  /** `unsure`: queued events whose lane a lane follow needs is known only after the identity read. */
+  type Queue = { entries: McpHubEntry[]; unsure: Set<McpHubEntry>; dropped: number; timer: unknown; flushing: boolean };
   const queues = new Map<string, Queue>();
   let disposed = false;
 
@@ -195,7 +204,7 @@ export function createCtoChatFollows(deps: CtoChatFollowsDeps): CtoChatFollows {
     }, ms);
   };
 
-  /** Whether an event, as read now, is one this follow tells; and the follows it ends. */
+  /** Whether an event, as read now, is one this follow tells. */
   const matches = (follow: StoredFollow, entry: McpHubEntry, identity: McpChatIdentity | null): boolean => {
     if (!namesOf(follow).has(entry.name)) return false;
     const parentId = identity?.parentSessionId ?? null;
@@ -239,6 +248,7 @@ export function createCtoChatFollows(deps: CtoChatFollowsDeps): CtoChatFollows {
     const entries = queue.entries;
     const dropped = queue.dropped;
     queue.entries = [];
+    queue.unsure = new Set();
     queue.dropped = 0;
     queue.flushing = true;
     try {
@@ -285,29 +295,45 @@ export function createCtoChatFollows(deps: CtoChatFollowsDeps): CtoChatFollows {
   const unsubscribe = onMcpEvent((entry) => {
     if (!follows.length || disposed) return;
     const sessionId = entry.sessionId;
-    // One row read per event of a project not yet known to be this one.
-    if (entry.projectId !== hubProjectId && sessionId && deps.knownChat(sessionId)) hubProjectId = entry.projectId;
-    if (entry.projectId !== hubProjectId) return;
+    // Another project's event (or no hub for this one): nothing to read.
+    if (!hubProjectId || entry.projectId !== hubProjectId) return;
     if (sessionId && deps.isCtoSession(sessionId)) {
       // The CTO's own thread: never followed. Its turn end frees a held batch.
       if (queues.has(sessionId) && CTO_SETTLED.has(entry.name)) arm(sessionId, AFTER_CTO_TURN_MS);
       return;
     }
-    const ctoIds = new Set<string>();
+    // The event's lane without a read: a PR event carries it, a chat's comes
+    // from memory (or a CLI turn's own data); undefined when only the identity read knows it.
+    const dataLane = typeof entry.data.laneId === "string" ? entry.data.laneId : null;
+    const lane: string | null | undefined = sessionId
+      ? deps.laneOfChat?.(sessionId) ?? (dataLane ?? undefined)
+      : dataLane;
+    // Per CTO: true when a follow matches on what is known now, "maybe" when only the lane is still unknown.
+    const ctoMatches = new Map<string, true | "maybe">();
     for (const follow of follows) {
       if (!namesOf(follow).has(entry.name)) continue;
-      if (follow.sessionId && follow.sessionId !== sessionId) continue;
-      ctoIds.add(follow.ctoSessionId);
+      let match: true | "maybe" | false;
+      if (follow.sessionId) match = follow.sessionId === sessionId;
+      else if (!follow.laneId) match = true;
+      else if (lane === undefined) match = "maybe";
+      else match = lane === follow.laneId;
+      if (match === false) continue;
+      if (ctoMatches.get(follow.ctoSessionId) !== true) ctoMatches.set(follow.ctoSessionId, match);
     }
-    for (const ctoSessionId of ctoIds) {
+    for (const [ctoSessionId, match] of ctoMatches) {
       let queue = queues.get(ctoSessionId);
       if (!queue) {
-        queue = { entries: [], dropped: 0, timer: null, flushing: false };
+        queue = { entries: [], unsure: new Set(), dropped: 0, timer: null, flushing: false };
         queues.set(ctoSessionId, queue);
       }
       queue.entries.push(entry);
+      if (match === "maybe") queue.unsure.add(entry);
       if (queue.entries.length > QUEUE_CAP) {
-        queue.entries.shift();
+        // Past the cap, an event whose lane is not known yet goes before one that matched.
+        const [oldestUnsure] = queue.unsure;
+        const index = oldestUnsure ? queue.entries.indexOf(oldestUnsure) : 0;
+        const [gone] = queue.entries.splice(Math.max(0, index), 1);
+        if (gone) queue.unsure.delete(gone);
         queue.dropped += 1;
       }
       if (queue.timer == null && !queue.flushing) arm(ctoSessionId, BATCH_WAIT_MS);
@@ -332,8 +358,10 @@ export function createCtoChatFollows(deps: CtoChatFollowsDeps): CtoChatFollows {
         createdAt: existing?.createdAt ?? new Date(now()).toISOString(),
       };
       follows = [...follows.filter((follow) => follow.id !== id), next];
+      // The oldest follows past the cap end here; the tool names them.
+      const evicted = follows.slice(0, Math.max(0, follows.length - CTO_FOLLOWS_CAP));
       save();
-      return { follow: view(next), replaced: Boolean(existing) };
+      return { follow: view(next), replaced: Boolean(existing), evicted: evicted.map(view) };
     },
     stop: ({ ctoSessionId, sessionId, laneId }) => {
       const session = sessionId?.trim() || null;
@@ -351,5 +379,37 @@ export function createCtoChatFollows(deps: CtoChatFollowsDeps): CtoChatFollows {
       for (const queue of queues.values()) if (queue.timer != null) clearTimer(queue.timer);
       queues.clear();
     },
+  };
+}
+
+/**
+ * `followChat`'s view of the follows, bound to one CTO thread. `follows` is
+ * read only when a tool runs, so a tool map built before the service exists
+ * is safe.
+ */
+export function bindFollowTools(
+  follows: () => CtoChatFollows | null,
+  ctoSessionId: string,
+  lookups: {
+    /** A chat of this project on this machine, or null; `isCto` when it is a CTO thread. */
+    chatHere: (sessionId: string) => { title: string | null; isCto: boolean } | null;
+    /** The machine's name a chat this CTO started elsewhere runs on, or null. */
+    remoteChildMachine: (ctoSessionId: string, sessionId: string) => string | null;
+  },
+): CtoFollowChatsDeps {
+  const service = (): CtoChatFollows => {
+    const found = follows();
+    if (!found) throw new Error("Following chats is not ready yet.");
+    return found;
+  };
+  return {
+    follow: (args) => service().follow({ ctoSessionId, ...args }),
+    stop: (args) => service().stop({ ctoSessionId, ...args }),
+    list: () => service().list(ctoSessionId),
+    chatHere: (sessionId) => {
+      const chat = lookups.chatHere(sessionId);
+      return chat ? { title: chat.title, isCto: chat.isCto || sessionId === ctoSessionId } : null;
+    },
+    remoteChildMachine: (sessionId) => lookups.remoteChildMachine(ctoSessionId, sessionId),
   };
 }

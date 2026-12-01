@@ -16,6 +16,8 @@ import {
   invalid,
   isRecord,
   parseFilter,
+  type EventFilter,
+  type FollowLane,
   type MachineRead,
   type McpOccurrence,
   type ReadHereArgs,
@@ -57,8 +59,10 @@ const CALLBACK_KEY_PREFIX = "event-callback:";
 const REPLY_SETTLE_MS = 600;
 /** An expired subscription its own machine never came back to remove: any machine removes it after this. */
 const ORPHAN_AFTER_MS = 24 * 60 * 60_000;
-/** A follow whose every delivery failed this long ends (and its address is dropped). */
+/** A follow whose deliveries failed this long, with no success between, ends (and its address is dropped). */
 export const FOLLOW_FAILING_END_MS = 14 * 24 * 60 * 60_000;
+/** A failing address's `lastFailureAt` moves at most once a day: one vault write a day, never one per delivery. */
+const FAILURE_STAMP_EVERY_MS = 24 * 60 * 60_000;
 /** A follow with an address has no time limit: it lives until it ends for a reason. */
 const NO_EXPIRY = Number.MAX_SAFE_INTEGER;
 /** Hub events each connection's follows sent from this machine, so two overlapping follows send one once. */
@@ -140,9 +144,12 @@ export type StoredSubscription = {
   /** The ADE MCP connection that subscribed: the principal. */
   connectionId: string;
   name: McpEventName;
-  /** A follow's event names (`name` is the first). */
-  names?: McpEventName[];
+  /** The event names it covers: `[name]` for a subscription, a follow's several (`name` is the first). */
+  names: McpEventName[];
+  /** Set when read from a `v: 2` record; the vault keeps only `v`. */
   follow?: true;
+  /** A chat follow's lane, when the follow call could see the chat: its PR events come too. */
+  lane?: FollowLane;
   arguments: Record<string, unknown>;
   /** A follow's is its connection's callback, filled in when read; empty without one. */
   url: string;
@@ -170,11 +177,16 @@ function parseSubscription(raw: string | null): StoredSubscription | null {
     if (!isRecord(value) || (value.v !== 1 && value.v !== 2) || typeof value.id !== "string" || typeof value.connectionId !== "string") return null;
     if (typeof value.refreshBefore !== "number" || !isEventName(value.name)) return null;
     if (value.v === 1) {
-      return typeof value.url === "string" && typeof value.secret === "string" ? value as unknown as StoredSubscription : null;
+      return typeof value.url === "string" && typeof value.secret === "string"
+        ? { ...(value as unknown as StoredSubscription), names: [value.name], follow: undefined }
+        : null;
     }
     // A follow from a newer DAEX may name events this one doesn't have: it keeps the ones it knows.
     const names = Array.isArray(value.names) ? value.names.filter(isEventName) : [];
-    return names.length ? { ...(value as unknown as StoredSubscription), names, follow: true, url: "", secret: "" } : null;
+    const lane = isRecord(value.lane) && typeof value.lane.laneId === "string" && typeof value.lane.project === "string"
+      ? { laneId: value.lane.laneId, project: value.lane.project }
+      : undefined;
+    return names.length ? { ...(value as unknown as StoredSubscription), names, follow: true, lane, url: "", secret: "" } : null;
   } catch {
     return null;
   }
@@ -193,6 +205,8 @@ export type StoredCallback = {
   savedBy: string;
   /** Since when every delivery to it failed; absent while one gets through. */
   failingSince?: number;
+  /** The latest failure since `failingSince`, moved at most once a day. */
+  lastFailureAt?: number;
 };
 
 function parseCallback(raw: string | null): StoredCallback | null {
@@ -274,8 +288,10 @@ function createSubscriptionStore(vault: RemoteMcpVault, warn: (event: string, da
       return readSubscriptions().filter((entry) => entry.follow && (!connectionId || entry.connectionId === connectionId));
     },
     save(subscription: StoredSubscription): void {
-      // A follow is stored without the callback it is read with.
-      set(keyOf(subscription.id), subscription.follow ? { ...subscription, url: "", secret: "", previousSecret: undefined, previousSecretUntil: undefined } : subscription, "subscription");
+      // A follow is stored without the callback it is read with, and `v: 2` alone marks it.
+      set(keyOf(subscription.id), subscription.follow
+        ? { ...subscription, follow: undefined, url: "", secret: "", previousSecret: undefined, previousSecretUntil: undefined }
+        : subscription, "subscription");
     },
     callbacks: readCallbacks,
     callback(connectionId: string): StoredCallback | null {
@@ -433,6 +449,7 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
       id,
       connectionId: connection.id,
       name,
+      names: [name],
       arguments: args,
       url,
       secret,
@@ -497,20 +514,34 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
   // ── Delivery (each machine sends its own events) ───────────────────────────
 
   /** `endsFollow`: the followed chat's deletion; the follow ends once it is told. */
-  type Pending = { eventId: string; seq: number; body: string; attempts: number; nextAt: number; endsFollow?: true };
-  /** Per connection, the hub events its follows already sent from this machine (newest last). */
+  type Pending = { eventId: string; hubEventId: string; seq: number; body: string; attempts: number; nextAt: number; endsFollow?: true };
+  /** Per connection, the hub events its follows got through (a 2xx) from this machine, newest last. */
   const followSent = new Map<string, Set<string>>();
-  /** False when another follow of the same app already sent this event; else marks it sent. */
-  const claimForFollow = (subscription: StoredSubscription, hubEventId: string): boolean => {
-    if (!subscription.follow) return true;
+  const followAlreadySent = (subscription: StoredSubscription, hubEventId: string): boolean =>
+    Boolean(subscription.follow && followSent.get(subscription.connectionId)?.has(hubEventId));
+  /** Marks a follow's event as taken by the app, so the app's other follows skip it. */
+  const noteFollowSent = (subscription: StoredSubscription, hubEventId: string): void => {
+    if (!subscription.follow) return;
     let sent = followSent.get(subscription.connectionId);
     if (!sent) followSent.set(subscription.connectionId, sent = new Set());
-    if (sent.has(hubEventId)) return false;
     sent.add(hubEventId);
     if (sent.size > FOLLOW_SENT_MEMORY) sent.delete(sent.values().next().value!);
-    return true;
+  };
+  /**
+   * When another live follow of the same app is sending this event now, or
+   * waits to retry it: when this one should look again. Null when none is, so
+   * this follow sends it itself (a repeat is possible, a loss is not).
+   */
+  const sendingElsewhere = (subscription: StoredSubscription, hubEventId: string): number | null => {
+    if (!subscription.follow) return null;
+    for (const [id, other] of states) {
+      if (id === subscription.id || other.connectionId !== subscription.connectionId || other.pending?.hubEventId !== hubEventId) continue;
+      return Math.max(now() + 1_000, other.pending.nextAt);
+    }
+    return null;
   };
   type DeliveryState = {
+    connectionId: string;
     after: McpHubPosition;
     /** This run started after the subscription did: tell the app it may have missed events. */
     gapOwed: boolean;
@@ -564,7 +595,7 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
       const startMs = given ? Math.min(given.t, subscription.startAt) : subscription.startAt;
       const after = resumed ?? mcpHubPositionAt(startMs);
       const gapOwed = !resumed && !mcpHubCovers(startMs);
-      state = { after, gapOwed, gapRetryAt: null, gapAttempts: 0, settleAt: null, pending: null, lastDeliveryAt: null, lastError: null, failedSince: null };
+      state = { connectionId: subscription.connectionId, after, gapOwed, gapRetryAt: null, gapAttempts: 0, settleAt: null, pending: null, lastDeliveryAt: null, lastError: null, failedSince: null };
       states.set(subscription.id, state);
     }
     return state;
@@ -572,16 +603,21 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
 
   /**
    * A follow's address answered, or failed: the first failure starts the
-   * account-wide clock, the next success stops it. One vault write each, never
-   * one per delivery.
+   * account-wide clock (`failingSince`), later failures move `lastFailureAt`
+   * at most once a day, and the next success clears both. So the address
+   * counts as dead only when failures span the whole period, not after one
+   * failure and quiet days. At most one vault write a day, never one per delivery.
    */
   const noteCallbackAnswer = (subscription: StoredSubscription, ok: boolean): void => {
     if (!subscription.follow) return;
     const callback = store.callback(subscription.connectionId);
-    if (!callback || callback.url !== subscription.url || ok === (callback.failingSince === undefined)) return;
-    const { failingSince: _since, ...rest } = callback;
+    if (!callback || callback.url !== subscription.url) return;
+    const at = now();
+    const failing = callback.failingSince !== undefined;
+    if (ok ? !failing : failing && callback.lastFailureAt !== undefined && at - callback.lastFailureAt < FAILURE_STAMP_EVERY_MS) return;
+    const { failingSince: _since, lastFailureAt: _last, ...rest } = callback;
     try {
-      store.saveCallback(ok ? rest : { ...rest, failingSince: now() });
+      store.saveCallback(ok ? rest : { ...rest, failingSince: callback.failingSince ?? at, lastFailureAt: at });
       deps.syncSoon();
     } catch (error) {
       warn("remote_mcp.follow_callback_save_failed", { connectionId: subscription.connectionId, error: getErrorMessage(error) });
@@ -601,6 +637,19 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
     states.delete(subscription.id);
     waiting.delete(subscription.id);
     deps.syncSoon();
+    // The next run removes a dead address once its last follow is gone.
+    kick();
+  };
+
+  /**
+   * A follow's address changed (a new URL or secret) or was removed since
+   * this pass began: no more POSTs to the old one. The next run sends from
+   * the same position to the address there is then.
+   */
+  const addressMoved = (subscription: StoredSubscription): boolean => {
+    if (!subscription.follow) return false;
+    const current = store.callback(subscription.connectionId);
+    return !current || current.url !== subscription.url || current.secret !== subscription.secret;
   };
 
   /** True when the event is finished with: delivered, refused for good, or out of tries. */
@@ -613,6 +662,7 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
       body: pending.body,
     }), pending.body, false);
     if (answer.status >= 200 && answer.status < 300) {
+      noteFollowSent(subscription, pending.hubEventId);
       state.lastDeliveryAt = now();
       state.lastError = null;
       state.failedSince = null;
@@ -632,10 +682,19 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
     return false;
   };
 
+  /**
+   * What a subscription's deliveries read. A chat follow covers its chat even
+   * when another chat started it, and its lane's PR events when the lane is known.
+   */
+  const readFilterOf = (subscription: StoredSubscription): EventFilter => {
+    const filter = parseFilter(subscription.names, subscription.arguments);
+    return subscription.follow && filter.session ? { ...filter, includeSubagents: true, lane: subscription.lane ?? null } : filter;
+  };
+
   /** Sends a subscription its waiting events, in order. True when more wait than one pass sends. */
   const deliver = async (subscription: StoredSubscription): Promise<boolean> => {
     const state = stateFor(subscription);
-    const filter = parseFilter(subscription.names ?? [subscription.name], subscription.arguments);
+    const filter = readFilterOf(subscription);
     for (let sent = 0; sent < DELIVERIES_PER_PASS; sent += 1) {
       if (!state.pending) {
         const read = await readHere({ filter, part: encodePosition(state.after), sinceMs: null, max: 1, maxAgeMs: null });
@@ -649,6 +708,7 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
           if (state.gapRetryAt !== null && state.gapRetryAt > now()) return false;
           // Past the gap, so the next read doesn't find it again; it stays owed until the app takes the notice.
           if (read.truncated) state.after = first ? { boot: mcpHubHead().boot, seq: first.seq - 1 } : decodePosition(read.part) ?? state.after;
+          if (addressMoved(subscription)) return false;
           const told = await sendControl(subscription, { type: "gap", cursor: encodeCursor({ t: subscription.startAt, m: { [selfKey()]: encodePosition(state.after) } }) });
           const delay = told ? undefined : RETRY_DELAYS_MS[state.gapAttempts + 1];
           if (delay !== undefined) {
@@ -675,8 +735,15 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
         const entryPosition = { boot: mcpHubHead().boot, seq: first.seq };
         const deletesFollowed = subscription.follow && first.occurrence.name === "chat.deleted"
           && typeof subscription.arguments.session === "string" && subscription.arguments.session === first.occurrence.data.sessionId;
-        // Another follow of the same app sent it already: this one skips it, and still ends with its chat.
-        if (!claimForFollow(subscription, first.occurrence.eventId)) {
+        const sentByAnother = followAlreadySent(subscription, first.occurrence.eventId);
+        // Another follow of the same app is sending it: this one looks again once that one is done.
+        const waitFor = sentByAnother ? null : sendingElsewhere(subscription, first.occurrence.eventId);
+        if (waitFor !== null) {
+          state.settleAt = waitFor;
+          return false;
+        }
+        // Another follow of the same app got it through already: this one skips it, and still ends with its chat.
+        if (sentByAnother) {
           state.after = entryPosition;
           if (deletesFollowed) {
             await endFollow(subscription, "chat_deleted");
@@ -693,7 +760,7 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
           // Safe to keep: everything up to this event is delivered or given up on.
           cursor: encodeCursor({ t: subscription.startAt, m: { [selfKey()]: encodePosition(entryPosition) } }),
         };
-        state.pending = { eventId: deliveryId, seq: first.seq, body: JSON.stringify(occurrence), attempts: 0, nextAt: now(), ...(deletesFollowed ? { endsFollow: true as const } : {}) };
+        state.pending = { eventId: deliveryId, hubEventId: first.occurrence.eventId, seq: first.seq, body: JSON.stringify(occurrence), attempts: 0, nextAt: now(), ...(deletesFollowed ? { endsFollow: true as const } : {}) };
       }
       const pending = state.pending;
       if (pending.nextAt > now()) return false;
@@ -704,6 +771,7 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
         || subscription.refreshBefore <= now()
         || !deps.connection(subscription.connectionId)
         || !deps.servingHere()
+        || addressMoved(subscription)
       ) return false;
       const finished = await attempt(subscription, state, pending);
       if (!finished) return false;
@@ -757,13 +825,19 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
     for (const id of states.keys()) if (!ids.has(id)) states.delete(id);
     queuedThisRun = new Set();
     const serving = deps.servingHere();
-    // A follow address whose every delivery failed for 14 days: its machine (or, a day later, any) ends its follows.
+    // A follow address of a removed connection, or one whose deliveries failed for 14 days with
+    // no success between: its machine ends its follows at once, any machine a day later.
     const deadCallbacks = new Set<string>();
     for (const callback of store.callbacks()) {
       const failingFor = callback.failingSince === undefined ? 0 : now() - callback.failingSince;
+      const failuresSpan = callback.failingSince !== undefined && callback.lastFailureAt !== undefined
+        && callback.lastFailureAt - callback.failingSince >= FOLLOW_FAILING_END_MS - ORPHAN_AFTER_MS;
+      const failed = failingFor >= FOLLOW_FAILING_END_MS && failuresSpan;
+      // A removed connection never delivers, so its address's age stands in for the failing clock.
       const gone = !deps.connection(callback.connectionId);
-      const decides = callback.savedBy === self || failingFor >= FOLLOW_FAILING_END_MS + ORPHAN_AFTER_MS;
-      if ((gone || failingFor >= FOLLOW_FAILING_END_MS) && decides) deadCallbacks.add(callback.connectionId);
+      const decides = callback.savedBy === self
+        || (gone ? now() - callback.savedAt >= ORPHAN_AFTER_MS : failingFor >= FOLLOW_FAILING_END_MS + ORPHAN_AFTER_MS);
+      if ((gone || failed) && decides) deadCallbacks.add(callback.connectionId);
     }
     for (const subscription of subscriptions) {
       const owner = subscription.servedBy === self;
@@ -775,7 +849,9 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
       }
       const connection = deps.connection(subscription.connectionId);
       if (!connection || (subscription.follow && deadCallbacks.has(subscription.connectionId))) {
-        if (subscription.follow && (owner || deadCallbacks.has(subscription.connectionId))) {
+        // A removed connection's follow with no address: its machine ends it at once, any machine once it is a day old.
+        const orphanFollow = !subscription.url && now() - subscription.createdAt >= ORPHAN_AFTER_MS;
+        if (subscription.follow && (owner || deadCallbacks.has(subscription.connectionId) || orphanFollow)) {
           enqueue(subscription.id, () => endFollow(subscription, connection ? "delivery_failed" : "connection_removed"));
         } else if (owner) {
           enqueue(subscription.id, async () => {
@@ -786,8 +862,13 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
         states.delete(subscription.id);
         continue;
       }
-      // A follow with no address yet is read by poll; nothing to send.
-      if (!subscription.url) continue;
+      // A follow with no address (yet, or any more) is read by poll; nothing to send, and
+      // nothing to retry: an event waiting for an address that went is not tried again.
+      if (!subscription.url) {
+        const state = states.get(subscription.id);
+        if (state) Object.assign(state, { pending: null, settleAt: null, gapRetryAt: null });
+        continue;
+      }
       const onlyKey = subscription.machineKey ?? connection.onlyMachine?.machineKey ?? null;
       if (!serving || (onlyKey && onlyKey !== self)) continue;
       enqueue(subscription.id, () => deliver(subscription).catch((error: unknown) => {
@@ -795,9 +876,15 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
         return false;
       }));
     }
-    // The address goes after its follows' `ended` messages are queued (they read it from the subscription).
-    for (const connectionId of deadCallbacks) store.removeCallback(connectionId);
-    if (deadCallbacks.size) deps.syncSoon();
+    // A dead address goes only once every follow of its connection has ended: an `ended`
+    // message still to send (a follow that was delivering when this run queued its end) reads it.
+    let removedCallback = false;
+    for (const connectionId of deadCallbacks) {
+      if (store.storedFollows(connectionId).length) continue;
+      store.removeCallback(connectionId);
+      removedCallback = true;
+    }
+    if (removedCallback) deps.syncSoon();
     // Expired, removed, revoked or no longer served here since it was queued: it waits no more.
     for (const id of waiting.keys()) if (!queuedThisRun.has(id)) waiting.delete(id);
     pump();
@@ -916,6 +1003,17 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
       },
       callback: (connectionId: string): StoredCallback | null => store.callback(connectionId),
       setCallback,
+      /** Puts a connection's address back as it was (`null`: none), after a follow that changed it failed to save. */
+      restoreCallback(connectionId: string, previous: StoredCallback | null): void {
+        try {
+          if (previous) store.saveCallback(previous);
+          else store.removeCallback(connectionId);
+        } catch (error) {
+          warn("remote_mcp.follow_callback_restore_failed", { connectionId, error: getErrorMessage(error) });
+        }
+        deps.syncSoon();
+        noticeSubscriptions();
+      },
     },
   };
 }

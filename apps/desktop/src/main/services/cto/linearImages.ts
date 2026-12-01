@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { sniffWebPictureType, WEB_PICTURE_EXTENSIONS } from "../../../shared/imageSniff";
 import type { Logger } from "../logging/logger";
+import { getErrorMessage } from "../shared/utils";
 
 /**
  * Pictures in a Linear issue or comment, saved where an agent can read them.
@@ -21,6 +23,8 @@ import type { Logger } from "../logging/logger";
  *   cache folder only; nothing from the URL becomes a path.
  * - A failed picture is a one-line note, never a failed read. Logs carry the
  *   host and the reason, never the address's path, query or the token.
+ * - Before a download, issue folders not written for 7 days are removed, so
+ *   the cache does not grow without end.
  */
 
 /** Linear's upload host. The credential is sent nowhere else. */
@@ -29,27 +33,10 @@ export const LINEAR_IMAGE_MAX_COUNT = 10;
 export const LINEAR_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 20_000;
 const MAX_REDIRECTS = 3;
+/** An issue's picture folder not written for this long is removed before the next download. */
+const CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
-type ImageKind = { contentType: string; extension: string; matches: (bytes: Uint8Array) => boolean };
-
-const IMAGE_KINDS: readonly ImageKind[] = [
-  {
-    contentType: "image/png",
-    extension: "png",
-    matches: (b) => b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a,
-  },
-  { contentType: "image/jpeg", extension: "jpg", matches: (b) => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
-  {
-    contentType: "image/gif",
-    extension: "gif",
-    matches: (b) => b.length >= 6 && String.fromCharCode(...b.subarray(0, 6)).match(/^GIF8[79]a$/) !== null,
-  },
-  {
-    contentType: "image/webp",
-    extension: "webp",
-    matches: (b) => b.length >= 12 && String.fromCharCode(...b.subarray(0, 4)) === "RIFF" && String.fromCharCode(...b.subarray(8, 12)) === "WEBP",
-  },
-];
+const PICTURE_TYPES = Object.keys(WEB_PICTURE_EXTENSIONS);
 
 export type LinearImageRef = {
   url: string;
@@ -122,9 +109,16 @@ function issueFolderName(issueKey: string): string {
 
 class ImageDownloadError extends Error {}
 
+const tooLarge = (cap: number) => new ImageDownloadError(`larger than ${Math.round(cap / (1024 * 1024))} MB`);
+
+/** The body, refused as soon as it passes `cap` while it streams. */
 async function readCapped(response: Response, cap: number): Promise<Uint8Array> {
   const reader = response.body?.getReader();
-  if (!reader) return new Uint8Array(await response.arrayBuffer()).subarray(0, cap + 1);
+  if (!reader) {
+    const whole = new Uint8Array(await response.arrayBuffer());
+    if (whole.byteLength > cap) throw tooLarge(cap);
+    return whole;
+  }
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
@@ -133,7 +127,7 @@ async function readCapped(response: Response, cap: number): Promise<Uint8Array> 
     total += value.byteLength;
     if (total > cap) {
       await reader.cancel().catch(() => {});
-      throw new ImageDownloadError(`larger than ${Math.round(cap / (1024 * 1024))} MB`);
+      throw tooLarge(cap);
     }
     chunks.push(value);
   }
@@ -150,7 +144,7 @@ async function download(args: {
   url: URL;
   authorization: string;
   fetchImpl: typeof fetch;
-}): Promise<{ bytes: Uint8Array; kind: ImageKind }> {
+}): Promise<{ bytes: Uint8Array; contentType: string }> {
   let current = args.url;
   // Once a redirect leaves Linear's host the credential is gone for good.
   let sendCredential = LINEAR_UPLOAD_HOSTS.has(current.hostname.toLowerCase());
@@ -179,8 +173,7 @@ async function download(args: {
         throw new ImageDownloadError(`HTTP ${response.status}`);
       }
       const declaredType = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
-      const declaredKind = IMAGE_KINDS.find((kind) => kind.contentType === declaredType || (declaredType === "image/jpg" && kind.extension === "jpg"));
-      if (!declaredKind) {
+      if (!PICTURE_TYPES.includes(declaredType === "image/jpg" ? "image/jpeg" : declaredType)) {
         await response.body?.cancel().catch(() => {});
         throw new ImageDownloadError(`not a picture (${declaredType || "no content type"})`);
       }
@@ -191,9 +184,9 @@ async function download(args: {
       }
       const bytes = await readCapped(response, LINEAR_IMAGE_MAX_BYTES);
       // The bytes decide: a body that is not the picture it claims is dropped.
-      const kind = IMAGE_KINDS.find((candidate) => candidate.matches(bytes));
-      if (!kind) throw new ImageDownloadError("the bytes are not a PNG, JPEG, WebP or GIF");
-      return { bytes, kind };
+      const contentType = sniffWebPictureType(bytes);
+      if (!contentType) throw new ImageDownloadError("the bytes are not a PNG, JPEG, WebP or GIF");
+      return { bytes, contentType };
     } catch (error) {
       if (error instanceof ImageDownloadError) throw error;
       throw new ImageDownloadError(controller.signal.aborted ? "timed out" : "download failed");
@@ -202,6 +195,43 @@ async function download(args: {
     }
   }
 }
+
+/**
+ * Removes issue folders under `linearDir` not written for 7 days: one
+ * readdir and one stat each. A folder's time moves when a picture is saved
+ * in it, so every picture removed is at least that old. Errors are logged,
+ * never thrown.
+ */
+async function pruneOldIssueFolders(linearDir: string, logger: Logger | null | undefined, now: number): Promise<void> {
+  let names: string[];
+  try {
+    names = await fs.promises.readdir(linearDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      logger?.warn("linear.image_cache_prune_failed", { error: getErrorMessage(error) });
+    }
+    return;
+  }
+  await Promise.all(names.map(async (name) => {
+    const folder = path.join(linearDir, name);
+    try {
+      const stat = await fs.promises.stat(folder);
+      if (now - stat.mtimeMs < CACHE_MAX_AGE_MS) return;
+      await fs.promises.rm(folder, { recursive: true, force: true });
+    } catch (error) {
+      logger?.warn("linear.image_cache_prune_failed", { error: getErrorMessage(error) });
+    }
+  }));
+}
+
+const fileSize = async (file: string): Promise<number | null> => {
+  try {
+    const stat = await fs.promises.stat(file);
+    return stat.isFile() ? stat.size : null;
+  } catch {
+    return null;
+  }
+};
 
 /**
  * Downloads the Linear-hosted pictures among `refs` into
@@ -217,7 +247,8 @@ export async function saveLinearImages(args: {
   logger?: Logger | null;
 }): Promise<LinearIssueImagesResult> {
   const cacheRoot = path.resolve(args.cacheDir);
-  const dir = path.join(cacheRoot, "linear", issueFolderName(args.issueKey));
+  const linearDir = path.join(cacheRoot, "linear");
+  const dir = path.join(linearDir, issueFolderName(args.issueKey));
   const result: LinearIssueImagesResult = { issue: args.issueKey, dir, images: [], notes: [] };
   if (!dir.startsWith(`${cacheRoot}${path.sep}`)) {
     result.notes.push("The picture folder would fall outside the cache folder, so nothing was saved.");
@@ -241,30 +272,37 @@ export async function saveLinearImages(args: {
     result.notes.push("Pictures not downloaded: Linear is not connected on this machine.");
     return result;
   }
-  fs.mkdirSync(dir, { recursive: true });
+  await pruneOldIssueFolders(linearDir, args.logger, Date.now());
+  try {
+    await fs.promises.mkdir(dir, { recursive: true });
+  } catch (error) {
+    args.logger?.warn("linear.image_cache_mkdir_failed", { error: getErrorMessage(error) });
+    result.notes.push("Pictures not downloaded: the picture folder could not be made.");
+    return result;
+  }
   const fetchImpl = args.fetchImpl ?? fetch;
   for (const [index, ref] of taken.entries()) {
     const hash = createHash("sha256").update(ref.url).digest("hex").slice(0, 16);
-    const existing = IMAGE_KINDS
-      .map((kind) => ({ kind, file: path.join(dir, `${hash}.${kind.extension}`) }))
-      .find((candidate) => fs.existsSync(candidate.file));
+    let existing: LinearSavedImage | null = null;
+    for (const [contentType, extension] of Object.entries(WEB_PICTURE_EXTENSIONS)) {
+      const file = path.join(dir, `${hash}.${extension}`);
+      const size = await fileSize(file);
+      if (size !== null) {
+        existing = { path: file, source: ref.source, alt: ref.alt, contentType, bytes: size };
+        break;
+      }
+    }
     if (existing) {
-      result.images.push({
-        path: existing.file,
-        source: ref.source,
-        alt: ref.alt,
-        contentType: existing.kind.contentType,
-        bytes: fs.statSync(existing.file).size,
-      });
+      result.images.push(existing);
       continue;
     }
     try {
-      const { bytes, kind } = await download({ url: new URL(ref.url), authorization, fetchImpl });
-      const file = path.join(dir, `${hash}.${kind.extension}`);
+      const { bytes, contentType } = await download({ url: new URL(ref.url), authorization, fetchImpl });
+      const file = path.join(dir, `${hash}.${WEB_PICTURE_EXTENSIONS[contentType]}`);
       const temp = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(temp, bytes);
-      fs.renameSync(temp, file);
-      result.images.push({ path: file, source: ref.source, alt: ref.alt, contentType: kind.contentType, bytes: bytes.byteLength });
+      await fs.promises.writeFile(temp, bytes);
+      await fs.promises.rename(temp, file);
+      result.images.push({ path: file, source: ref.source, alt: ref.alt, contentType, bytes: bytes.byteLength });
     } catch (error) {
       const reason = error instanceof ImageDownloadError ? error.message : "could not be saved";
       args.logger?.warn("linear.image_download_failed", { host: new URL(ref.url).hostname, reason, index });

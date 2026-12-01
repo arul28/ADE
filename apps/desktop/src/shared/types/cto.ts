@@ -1117,8 +1117,11 @@ export type CtoNeed = {
    * there, never on the CTO's machine. Absent from older hosts and for a chat
    * on the CTO's own machine.
    */
-  machine?: { id: string; name: string | null } | null;
+  machine?: CtoNeedMachine;
 };
+
+/** The machine a need's chat runs on: the account machine key, and its name when the CTO knew it. */
+export type CtoNeedMachine = { id: string; name: string | null };
 
 /** The CTO's open needs, oldest first. Read with `cto.getNeeds` on the CTO's home machine. */
 export type CtoNeedsSnapshot = {

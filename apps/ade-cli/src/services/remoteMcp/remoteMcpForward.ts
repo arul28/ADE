@@ -17,7 +17,7 @@ import {
   isTimeoutError,
   REMOTE_MCP_CALL_ID_HEADER,
 } from "./remoteMcpHttp";
-import { findTypedTool } from "./remoteMcpTools";
+import { findTypedTool, MACHINES_TOOL_NAME } from "./remoteMcpTools";
 
 /**
  * The account's computers as ADE MCP sees them, and sending a tool call on to
@@ -54,6 +54,9 @@ export type RemoteMcpCallContext = {
   /** The app reached the account address (any computer may answer it). */
   accountMount: boolean;
 };
+
+/** A call the HTTP layer said nothing about: no bearer to forward, not forwarded, the per-machine address. */
+export const NO_CALL_CONTEXT: RemoteMcpCallContext = { bearer: null, via: null, protocolVersion: null, accountMount: false };
 
 type RemoteMcpMachineRef = { key: string; name: string };
 
@@ -95,7 +98,8 @@ export type RemoteMcpDirectoryMachine = { machineKey: string; name: string | nul
 
 /** How long passing a cancel on to another computer may take. */
 const CANCEL_SEND_TIMEOUT_MS = 5_000;
-const FORWARD_CANCELLED_TEXT = "The app cancelled this call, so DAEX stopped it.";
+/** What a call the app cancelled answers (the app no longer reads it) and logs. */
+export const CANCELLED_TEXT = "The app cancelled this call, so DAEX stopped it.";
 /** How long a directory read is reused; Settings and machines_list both read it. */
 const DIRECTORY_TTL_MS = 15_000;
 const DIRECTORY_FAILURE_TTL_MS = 5_000;
@@ -366,7 +370,7 @@ export function createRemoteMcpMachineRouter(deps: {
     if (!relay) return toolError(`This machine has no relay address yet, so it can't reach ${machine.name}.`);
     if (!context.bearer) return toolError(`This call has no token to send on to ${machine.name}.`);
     if (!machine.endpointKey) return toolError(unavailableReason(machine) ?? `${machine.name} can't take calls.`);
-    if (signal?.aborted) return toolError(FORWARD_CANCELLED_TEXT);
+    if (signal?.aborted) return toolError(CANCELLED_TEXT);
     // A read-only typed tool may be sent twice; anything else is tried again
     // only when the first try never left this computer, and goes out on a
     // connection of its own.
@@ -411,7 +415,7 @@ export function createRemoteMcpMachineRouter(deps: {
       }, timeoutMs, { retryAfterSend, ...(signal ? { cancel: signal } : {}) });
       body = await response.text();
     } catch (error) {
-      if (signal?.aborted) return toolError(FORWARD_CANCELLED_TEXT);
+      if (signal?.aborted) return toolError(CANCELLED_TEXT);
       if (isTimeoutError(error)) {
         return toolError(`${machine.name} didn't answer within ${Math.round(timeoutMs / 1000)}s. It may still be running the call.`);
       }
@@ -483,5 +487,66 @@ export function withMachineLabel(result: RemoteMcpToolResult, machine: RemoteMcp
     ...(result.structuredContent && typeof result.structuredContent === "object"
       ? { structuredContent: { ...result.structuredContent, machine: machineRef } }
       : {}),
+  };
+}
+
+/**
+ * This machine's own row of a run on every machine, held to the same budget as
+ * a forwarded one: past it, the row says what the forwarder says for a machine
+ * that did not answer, and the run goes on to finish (and free its slot) on its
+ * own. The timer is cleared when the run answers first and never keeps the
+ * process alive.
+ */
+export async function withinDeadline(run: Promise<RemoteMcpToolResult>, timeoutMs: number, machineName: string): Promise<RemoteMcpToolResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<RemoteMcpToolResult>((resolve) => {
+    timer = setTimeout(
+      () => resolve(toolError(`${machineName} didn't answer within ${Math.round(timeoutMs / 1000)}s. It may still be running the call.`)),
+      timeoutMs,
+    );
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([run, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function machinesToolDefinition() {
+  return {
+    name: MACHINES_TOOL_NAME,
+    title: "List machines",
+    description: "The machines on this DAEX account: online, serving or why not, and which one answers.",
+    inputSchema: { type: "object", properties: {} as Record<string, unknown> },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  };
+}
+
+/** machines_list's answer: every machine of the account, its state, and which one answers. */
+export function machinesListAnswer(roster: readonly RemoteMcpRosterMachine[]): RemoteMcpToolResult {
+  const machines = roster.map((machine) => ({
+    name: machine.name,
+    key: machine.machineKey,
+    ...(machine.hostname ? { hostname: machine.hostname } : {}),
+    online: machine.online,
+    included: machine.included,
+    // null: its ADE never reported, so whether it serves is unknown.
+    serving: servingStateKnown(machine) ? machine.serving : null,
+    notServingReason: machine.notServingReason,
+    reportedAt: machine.reportedAt,
+    lastSeenAt: machine.lastSeenAt ?? null,
+    supported: machine.supported,
+    isThisMachine: machine.isThisMachine,
+  }));
+  const describe = (machine: RemoteMcpRosterMachine) => [
+    machine.isThisMachine ? `${machine.name} (answering)` : machine.name,
+    machine.online === null ? "online unknown" : machine.online ? "online" : "offline",
+    rosterStateWords(machine),
+  ].join(" · ");
+  return {
+    content: [{ type: "text", text: roster.map(describe).join("\n") || "No machines found." }],
+    structuredContent: { view: MACHINES_TOOL_NAME, machines },
+    isError: false,
   };
 }

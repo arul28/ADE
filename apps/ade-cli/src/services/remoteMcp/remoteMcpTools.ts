@@ -4,7 +4,7 @@ import { launchModelRequiredMessage } from "../../../../desktop/src/shared/launc
 import { redactOutgoingChatText } from "../../../../desktop/src/main/utils/redaction";
 import { CHAT_SETTING_FIELDS } from "../../../../desktop/src/shared/chatTurnStatus";
 import type { SessionPermissionFields } from "../../../../desktop/src/shared/permissionLadder";
-import { spawnedChatAccess } from "../../../../desktop/src/main/services/ai/tools/ctoCrossMachineTools";
+import { spawnedChatAccess } from "../../../../desktop/src/shared/permissionLadder";
 import type { RemoteMcpToolResult } from "./remoteMcpForward";
 import { MAX_OUTPUT_BYTES, MAX_STDIN_BYTES, type RemoteRunResult } from "./remoteMcpRunner";
 import { ADE_DIR_NAME_PATTERN } from "../../../../desktop/src/shared/adeDirNames";
@@ -263,9 +263,9 @@ function timestamp(value: unknown): number {
 
 /**
  * The access a chat runs with (plan, ask, auto-edit, full-auto), read from
- * its permission fields by the ladder the CTO's spawnChat uses; "unknown" when
- * the fields the answer carries can't tell (most providers but Claude need
- * their own fields, which `chat status` does not print). Null without a provider.
+ * each provider's own permission fields (which `chat status` prints) by the
+ * ladder the CTO's spawnChat uses; "unknown" only when the provider sets none
+ * of them. Null without a provider.
  */
 function chatAccess(settings: Record<string, unknown>, provider: string | null): string | null {
   if (!provider) return null;
@@ -336,9 +336,10 @@ const DEFAULT_WAIT_SECONDS = 25;
 /**
  * The longest one chat_wait call waits, whatever it asks for. The MCP SDK
  * client gives up on a request after 60 s (error -32001); a longer wait went
- * on here after the app stopped listening and held a run slot.
+ * on here after the app stopped listening and held a run slot. A wait for a
+ * run slot can add 10 s before it starts, so 45 keeps the whole call under 60.
  */
-const WAIT_CAP_SECONDS = 50;
+const WAIT_CAP_SECONDS = 45;
 /** Time for the CLI to start and answer after its wait ends; the whole run stays under the client's 60 s. */
 const WAIT_ANSWER_MS = 8_000;
 
@@ -355,15 +356,16 @@ const START_WAIT_SECONDS = 45;
 
 const WAITS_ON_PERSON = "It waits on the person: see inbox.";
 /** chat_start and chat_send: also follow the chat (remoteMcpFollow.ts), handled by the protocol after the call. */
-const FOLLOW_INPUT = { type: "boolean", description: "Also follow it (see follow)." };
+const FOLLOW_INPUT = { type: "boolean", description: "Also follow it." };
 /** chat_send and chat_start: pictures and lane files the message carries (remoteMcpImages.ts). */
 const IMAGES_INPUT = {
   type: "array",
   maxItems: MAX_SEND_ATTACHMENTS,
-  description: `Pictures to show the agent: PNG, JPEG, WebP or GIF, ${MAX_SEND_IMAGE_BYTES / 1000} KB in all. Larger: files_write, then attach.`,
+  description: `PNG/JPEG/WebP/GIF, ${MAX_SEND_IMAGE_BYTES / 1000} KB in all; larger: files_write, then attach.`,
   items: {
     type: "object",
-    properties: { data: { type: "string", description: "Base64." }, mime_type: { type: "string" }, name: { type: "string" } },
+    // The type is read from the bytes; a `mime_type` an older app still sends is ignored, not refused.
+    properties: { data: { type: "string", description: "Base64." }, name: { type: "string" } },
     required: ["data"],
   },
 };
@@ -536,7 +538,7 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
   {
     name: "files_read",
     title: "Read a file in a lane",
-    description: "Reads a file in a lane. A PNG, JPEG, WebP or GIF comes back as a picture you see; a chat's picture too, by its chat_read path. Large text comes back in part (isPartial).",
+    description: "Reads a file in a lane. A PNG/JPEG/WebP/GIF, or a chat_read attachment path, comes back as an image. Large text comes back in part (isPartial).",
     properties: { lane: LANE, path: RELATIVE_PATH },
     required: ["lane", "path"],
     build: (input) => {

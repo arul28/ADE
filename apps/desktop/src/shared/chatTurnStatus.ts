@@ -10,6 +10,7 @@ import type {
 } from "./types/chat";
 import type { CliSessionFacts } from "./cliChildSession";
 import { BRAND } from "./brand";
+import { SESSION_PERMISSION_FIELDS } from "./permissionLadder";
 
 /**
  * `waiting`: no turn is running, but background work the chat started (a
@@ -56,11 +57,9 @@ export type ChatTurnStatusSubagent = {
  */
 export const CHAT_SETTING_FIELDS = [
   "laneId", "title", "provider", "model", "modelId", "reasoningEffort", "fastMode", "instanceId", "instanceLabel",
-  // Each provider's own access fields (`SessionPermissionFields`): DAEX MCP's
-  // `access` reads them, and a provider with none set reads as unknown.
-  "permissionMode", "interactionMode", "claudePermissionMode", "codexApprovalPolicy", "codexSandbox", "codexConfigSource",
-  "opencodePermissionMode", "droidPermissionMode", "copilotPermissionMode", "acpPermissionMode", "devinPermissionMode",
-  "musePermissionMode", "cursorModeId",
+  // Each provider's own access fields: DAEX MCP's `access` reads them, and a
+  // provider with none set reads as unknown.
+  ...SESSION_PERMISSION_FIELDS,
 ] as const;
 
 export type ChatTurnStatusSnapshot = {

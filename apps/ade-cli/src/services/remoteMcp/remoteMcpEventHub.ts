@@ -10,7 +10,7 @@ import type { PrChecksStatus, PrEventPayload, PrReviewStatus, PrState, PrSummary
 import type { TrackedCliTurnEndedEvent } from "../../../../desktop/src/main/services/pty/cliTurnSignals";
 import { readPendingInputRequest } from "../../../../desktop/src/shared/pendingInputRequest";
 import { redactOutgoingChatText } from "../../../../desktop/src/main/utils/redaction";
-import { isQuietEndingTool, turnTriggerOf, type McpTurnTrigger } from "./remoteMcpEventSignals";
+import { isQuietEndingTool, mcpTurnTriggerOf, type McpTurnTrigger } from "./remoteMcpEventSignals";
 
 /**
  * The turning points of this machine's chats and PRs, for ADE MCP Events
@@ -82,6 +82,12 @@ export type McpChatSource = {
 };
 
 export const MCP_HUB_RING_MAX = 1_000;
+/**
+ * A turn end that is quiet when it wrote no reply is read this long after the
+ * turn at the earliest, so a reply still on its way to the file is not taken
+ * for none.
+ */
+export const QUIET_SETTLE_MS = 1_500;
 const MAX_TEXT_CHARS = 500;
 /** Sessions whose last ended turn is remembered, so a turn reported twice (status, then done) counts once. */
 const MAX_TRACKED_SESSIONS = 2_000;
@@ -286,7 +292,7 @@ function noteSideEvent(projectId: string, envelope: AgentChatEventEnvelope): voi
     const metadata = event.metadata ?? null;
     // A steer joins the turn that runs; it never names who started it.
     if (!event.steerId) {
-      const trigger = turnTriggerOf(metadata);
+      const trigger = mcpTurnTriggerOf(metadata);
       const running = turnStarts.has(sessionId) ? runningTriggers.get(sessionId) : undefined;
       // The message a turn starts with may come just after the turn's start.
       if (running && (running.trigger === null || (turnId !== null && running.turnId === turnId))) running.trigger = trigger;

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathIsWithinRoot } from "../../../../desktop/src/shared/pathContainment";
 import { isUnderAdeDirRelative, resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
-import { sniffImageMimeType } from "../../../../desktop/src/shared/imageSniff";
+import { MAX_INLINE_PICTURE_BYTES, sniffWebPictureType, WEB_PICTURE_EXTENSIONS } from "../../../../desktop/src/shared/imageSniff";
 import { projectAttachmentsDir, stageAttachmentBytes, unlinkStagedAttachmentQuietly } from "../../../../desktop/src/shared/chatAttachmentStagingFs";
 
 /**
@@ -21,7 +21,7 @@ import { projectAttachmentsDir, stageAttachmentBytes, unlinkStagedAttachmentQuie
  * The largest picture sent out. It fits the relay's 4 MB answer once base64
  * grows it by a third, with room for the text beside it.
  */
-export const MAX_TOOL_IMAGE_BYTES = 2_500_000;
+export const MAX_TOOL_IMAGE_BYTES = MAX_INLINE_PICTURE_BYTES;
 
 /**
  * The most picture bytes one call may send in (each picture and all of them
@@ -36,27 +36,14 @@ export const MAX_SEND_ATTACHMENTS = 10;
 /** The input the protocol fills with the pictures it saved; never taken from a caller. */
 export const STAGED_PICTURES_INPUT = "_daex_staged_pictures";
 
-const SENDABLE_TYPES: Readonly<Record<string, string>> = {
-  "image/png": ".png",
-  "image/jpeg": ".jpg",
-  "image/webp": ".webp",
-  "image/gif": ".gif",
-};
-
 const kb = (bytes: number) => `${Math.round(bytes / 1000)} KB`;
 const mb = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`;
-
-/** The picture type of these bytes when DAEX MCP sends it, else null. */
-export function sendablePictureType(bytes: Uint8Array): string | null {
-  const type = sniffImageMimeType(bytes);
-  return type && Object.hasOwn(SENDABLE_TYPES, type) ? type : null;
-}
 
 export type ImageBlock = { type: "image"; data: string; mimeType: string };
 
 /** Bytes as an MCP image block, or why they are not sent. */
 export function imageBlockFromBytes(bytes: Buffer): ImageBlock | { error: string } {
-  const mimeType = sendablePictureType(bytes);
+  const mimeType = sniffWebPictureType(bytes);
   if (!mimeType) return { error: "The file is not a PNG, JPEG, WebP or GIF picture." };
   if (bytes.byteLength > MAX_TOOL_IMAGE_BYTES) return { error: tooLargeToSend(bytes.byteLength) };
   return { type: "image", data: bytes.toString("base64"), mimeType };
@@ -126,7 +113,7 @@ export function shapeFileRead(value: unknown, filePath: string | null): unknown 
       return { ...at, size, mimeType: declared, contentOmitted: true, omittedReason: value.omittedReason ?? null };
     }
     const data = typeof value.content === "string" ? value.content : "";
-    const picture = sendablePictureType(base64Head(data));
+    const picture = sniffWebPictureType(base64Head(data));
     if (picture) return { ...at, size, mimeType: picture, picture: true };
     const bytes = Buffer.from(data, "base64");
     if (looksLikeText(bytes)) return shapeFileRead({ ...value, encoding: "utf-8", content: bytes.toString("utf8"), isBinary: false }, filePath);
@@ -142,7 +129,7 @@ export function shapeFileRead(value: unknown, filePath: string | null): unknown 
 /** The picture in the file service's answer, as base64, when DAEX MCP sends it. */
 export function fileReadPicture(value: unknown): string | null {
   if (!isRecord(value) || value.encoding !== "base64" || typeof value.content !== "string" || !value.content) return null;
-  return sendablePictureType(base64Head(value.content)) ? value.content : null;
+  return sniffWebPictureType(base64Head(value.content)) ? value.content : null;
 }
 
 /** The next step after `files_read`, from its shaped result. */
@@ -218,7 +205,7 @@ export async function stagePictures(
     const which = `Picture ${index + 1}`;
     const data = isRecord(image) && typeof image.data === "string" ? decodeBase64(image.data) : null;
     if (!data?.byteLength) return { error: `${which} needs \`data\`: the picture's bytes as base64.` };
-    const mimeType = sendablePictureType(data);
+    const mimeType = sniffWebPictureType(data);
     if (!mimeType) return { error: `${which} is not a PNG, JPEG, WebP or GIF (DAEX reads its bytes, not its name).` };
     total += data.byteLength;
     checked.push({ bytes: data, mimeType, name: cleanLabel(isRecord(image) ? image.name : null) });
@@ -234,7 +221,7 @@ export async function stagePictures(
     for (const picture of checked) {
       const saved = await stageAttachmentBytes({
         content: picture.bytes,
-        filename: `picture${SENDABLE_TYPES[picture.mimeType]}`,
+        filename: `picture.${WEB_PICTURE_EXTENSIONS[picture.mimeType]}`,
         attachmentsDir: projectAttachmentsDir(projectRoot),
       });
       staged.push({ path: saved.path, mimeType: picture.mimeType, bytes: picture.bytes.byteLength, ...(picture.name ? { name: picture.name } : {}) });

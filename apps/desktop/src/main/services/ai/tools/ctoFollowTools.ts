@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { laneDisplayName } from "../../../../shared/laneDisplayName";
-import { CTO_FOLLOW_GROUPS, type CtoFollowView } from "../../cto/ctoChatFollows";
+import { CTO_FOLLOW_GROUPS, CTO_FOLLOWS_CAP, type CtoFollowView } from "../../cto/ctoChatFollows";
 import { getErrorMessage } from "../../shared/utils";
 import type { ExecutableTool } from "./executableTool";
 
@@ -19,7 +19,7 @@ export type CtoFollowChatsDeps = {
     label: string | null;
     what: readonly string[] | null;
     includeQuiet: boolean;
-  }) => { follow: CtoFollowView; replaced: boolean };
+  }) => { follow: CtoFollowView; replaced: boolean; evicted: CtoFollowView[] };
   stop: (args: { sessionId: string | null; laneId: string | null }) => CtoFollowView | null;
   list: () => CtoFollowView[];
   /** A chat of this project on this machine (a chat or a tracked provider CLI), or null. */
@@ -97,7 +97,7 @@ export function createFollowChatTool(args: {
           if (!lane) return { success: false, error: `Lane not found on this machine: ${laneId}.` };
           label = laneDisplayName(lane);
         }
-        const { follow, replaced } = follows.follow({
+        const { follow, replaced, evicted } = follows.follow({
           sessionId,
           laneId,
           label,
@@ -110,6 +110,9 @@ export function createFollowChatTool(args: {
           what: follow.what,
           ...(follow.includeQuiet ? { includeQuiet: true } : {}),
           ...(replaced ? { replaced: true } : {}),
+          ...(evicted.length
+            ? { stopped: evicted.map((old) => `Stopped following ${old.following}: the limit is ${CTO_FOLLOWS_CAP}.`) }
+            : {}),
           next: "Updates wake you as a short list. Stop with followChat stop and the same sessionId or laneId.",
         };
       } catch (error) {
