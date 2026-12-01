@@ -14,6 +14,8 @@
  * turns.
  */
 
+import type { AgentChatFallbackChainInput } from "./chatFallbackChain";
+
 export const CTO_ACCOUNT_COPY_VAULT_KIND = "cto_copy";
 export const CTO_ACCOUNT_COPY_VAULT_KEY = "cto";
 /** The relay's ceiling for the kind is 48,000 chars; the encoder stays under this. */
@@ -65,6 +67,13 @@ export type CtoAccountCopy = {
    * tail (`main/services/cto/ctoStory.ts`). Missing in copies from older builds.
    */
   story?: CtoAccountCopyStory | null;
+  /**
+   * The CTO chat's fallback chain, as a new home sets it: a named account by
+   * its email (account ids are per machine), most room as `auto`. No steps:
+   * the CTO had none. Missing in copies from builds before the CTO used the
+   * chain; those carry `identity.fallbackModels` instead.
+   */
+  fallbackChain?: AgentChatFallbackChainInput;
 };
 
 export type CtoAccountCopyStory = {

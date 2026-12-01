@@ -9052,6 +9052,9 @@ function AgentChatComposerImpl({
           {modelAccessory}
         </>
       ) : null}
+      {/* A surface that hides model controls (the CTO) still shows the
+          chat's fallback chain mark: it says the chat is on a backup. */}
+      {hideModelControls ? modelAccessory : null}
       {/* The harness a Custom pick runs in, next to the model it applies
           to. Only a Custom pick gets one: every other model names its own
           provider already, in the trigger beside this. */}

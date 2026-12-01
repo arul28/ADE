@@ -869,7 +869,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex actions run chat.getFallbackChain --input-json '{\"sessionId\":\"chat-123\"}' --json",
     },
     setFallbackChain: {
-      description: "Set or clear a chat's fallback chain. At a usage limit the chat moves to the next step that can run, keeps the conversation and continues. Up to 6 steps; account rules only on Claude and Codex steps. Refused on the CTO (it has its own fallback models) and on subagents. A later model change by a person or an agent removes the chain.",
+      description: "Set or clear a chat's fallback chain. At a usage limit the chat moves to the next step that can run, keeps the conversation and continues. Up to 6 steps; account rules only on Claude and Codex steps. On the CTO, steps must be Claude, Codex, Cursor, OpenCode or Copilot models. Refused on subagents and side chats. A later model change by a person or an agent removes the chain.",
       input: "object { sessionId: string, chain: { steps: [{ modelId: string, reasoningEffort?: string, account?: \"auto\" | <account id or email> }], end?: \"wait\" | \"stop\", returnWhenReset?: boolean } | null }",
       example: "daex actions run chat.setFallbackChain --input-json '{\"sessionId\":\"chat-123\",\"chain\":{\"steps\":[{\"modelId\":\"openai/gpt-6.2-sol\",\"reasoningEffort\":\"high\"}],\"end\":\"wait\",\"returnWhenReset\":true}}' --json",
     },

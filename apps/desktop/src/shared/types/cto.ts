@@ -49,13 +49,6 @@ export type CtoIdentity = {
    * that names it from any caller but the desktop.
    */
   crossMachineEnabled?: boolean | null;
-  /**
-   * Backup models, in order. When the main model fails for a reason a
-   * different model would not hit (usage or rate limit, sign-in, provider
-   * down), ADE moves the thread to the next one and sends the message again.
-   * Each entry passes the same live-redirect check as `modelPreferences`.
-   */
-  fallbackModels?: CtoModelPreferences[];
   /** How the CTO looks. Absent means the default look. */
   avatar?: CtoAvatarLook | null;
   /** How the CTO talks. Absent means "focused". */
@@ -108,9 +101,6 @@ export const DEFAULT_CTO_AVATAR_LOOK: CtoAvatarLook = {
   eyes: "caret",
   energy: "lively",
 };
-
-/** Most backup models the CTO keeps. */
-export const CTO_MAX_FALLBACK_MODELS = 3;
 
 export const CTO_PERSONALITIES = ["focused", "friendly", "playful"] as const;
 export type CtoPersonality = (typeof CTO_PERSONALITIES)[number];

@@ -7,6 +7,7 @@ import type {
   CtoIdentity,
   CtoSnapshot,
 } from "../../../shared/types";
+import type { AgentChatFallbackChainView } from "../../../shared/chatFallbackChain";
 import { AgentChatPane } from "../chat/AgentChatPane";
 import type { ComposerMachineChipAction } from "../chat/AgentChatComposer";
 import { useChatMachineLanes } from "../chat/ChatRuntimeScope";
@@ -380,7 +381,12 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
           },
         },
       }, ctoPin);
-      if (session) {
+      // On a fallback step, a thinking-level change of the main model is
+      // saved for when the chain brings the thread back; moving the thread to
+      // the main model now would be a model change, which removes the chain.
+      const keepsChainStep = Boolean(session?.fallbackChainState?.origin)
+        && selection.modelId === ctoIdentity?.modelPreferences?.modelId;
+      if (session && !keepsChainStep) {
         const modelUpdate = selection.modelId === session.modelId
           ? { reasoningEffort: selection.reasoningEffort }
           : {};
@@ -403,7 +409,21 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     } finally {
       setSwitchingModel(false);
     }
-  }, [ctoPin, currentFastMode, refreshSession, session, sessionCacheKey, switchingModel]);
+  }, [ctoIdentity, ctoPin, currentFastMode, refreshSession, session, sessionCacheKey, switchingModel]);
+
+  /** The chain editor in settings saved: this page's copy of the CTO session shows it at once. */
+  const handleFallbackChainSaved = useCallback((view: AgentChatFallbackChainView) => {
+    setSession((current) => {
+      if (!current || current.id !== view.sessionId) return current;
+      const next: AgentChatSession = {
+        ...current,
+        fallbackChain: view.fallbackChain,
+        fallbackChainState: view.fallbackChainState ?? null,
+      };
+      ctoPrimarySessions.set(sessionCacheKey, next);
+      return next;
+    });
+  }, [sessionCacheKey]);
 
   /**
    * Which account runs the main model (null: the provider's default). Saved
@@ -849,6 +869,9 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
               loadingModels={loadingModels}
               switchingModel={switchingModel}
               onModelChange={(modelId, reasoningEffort) => void handleModelChange(modelId, reasoningEffort)}
+              fallbackChain={session?.fallbackChain ?? null}
+              fallbackChainState={session?.fallbackChainState ?? null}
+              onFallbackChainSaved={handleFallbackChainSaved}
               onAccountChange={handleAccountChange}
               onFastModeChange={(enabled) => void handleFastModeChange(enabled)}
               onOpenProviderSettings={openProviderSettings}

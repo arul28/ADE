@@ -6,6 +6,7 @@ import { pickAlternateInstanceForLimitedChat } from "../usage/accountBalance";
 import { BRAND } from "../../../shared/brand";
 import {
   emptyFallbackChainState,
+  fallbackAllowedStepProviders,
   FALLBACK_CHAIN_RETRY_MS,
   FALLBACK_PROVIDER_TRAITS,
   fallbackChainUnsupportedReason,
@@ -17,6 +18,7 @@ import {
   fallbackStateForEditedChain,
   fallbackStateForNewChain,
   fallbackStepLabel,
+  fallbackStepProviderRefusal,
   isEmptyFallbackChainState,
   missingFallbackAccountEmail,
   missingFallbackAccountId,
@@ -32,6 +34,7 @@ import {
   type AgentChatFallbackSkip,
   type AgentChatFallbackStep,
   type AgentChatGetFallbackChainArgs,
+  type FallbackChainInputContext,
   type AgentChatPortableFallbackPlace,
   type AgentChatSetFallbackChainArgs,
 } from "../../../shared/chatFallbackChain";
@@ -421,6 +424,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
    * is skipped. Nothing changes here; the switch itself can still refuse.
    */
   const resolveStep = async (
+    managed: M,
     step: AgentChatFallbackStep,
     stepIndex: number,
     limitedKey: string,
@@ -434,6 +438,9 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     if (!descriptor) return skip("unknown_model", "that model is not in this machine's model list");
     const provider = resolveProviderGroupForModel(descriptor);
     const modelKey = fallbackModelKey(provider, descriptor.id, null);
+    // A chain saved before the rule (or carried from elsewhere) can still name one.
+    const refused = fallbackStepProviderRefusal(managed.session, provider);
+    if (refused) return skip("unavailable", refused);
     const unavailable = await providerUnavailable(provider);
     if (unavailable) return skip("unavailable", unavailable);
     // Read after the wait: a backup whose limit reset meanwhile can run.
@@ -652,7 +659,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     for (let index = state.stepIndex == null ? 0 : state.stepIndex + 1; index < chain.steps.length; index += 1) {
       if (managed.closed || managed.deleted) return;
       const step = chain.steps[index]!;
-      const resolved = await resolveStep(step, index, limitedKey, fromModelKey, working);
+      const resolved = await resolveStep(managed, step, index, limitedKey, fromModelKey, working);
       if (!chainStillOwnsMove()) return superseded();
       if (!resolved.ok) {
         skipped.push(resolved.skip);
@@ -890,6 +897,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
 
   const view = (managed: M, notes: string[] = []): AgentChatFallbackChainView => {
     const unsupported = fallbackChainUnsupportedReason(managed.session);
+    const allowedStepProviders = fallbackAllowedStepProviders(managed.session);
     const liveLimit = resolveUsageLimitResumeState(managed.usageLimitResume ?? null);
     const limitedNow = liveLimit && liveLimit.state !== "resuming" && liveLimit.provider === managed.session.provider
       ? { resetAt: liveLimit.resetAt ?? null }
@@ -902,6 +910,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
       fallbackChainState: managed.session.fallbackChainState ?? null,
       supported: !unsupported,
       ...(unsupported ? { unsupportedReason: unsupported } : {}),
+      ...(allowedStepProviders ? { allowedStepProviders } : {}),
       canFallFromCurrent: providerReportsUsageLimit(managed.session.provider),
       limitedNow,
       notes,
@@ -1047,9 +1056,13 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
    * any chat it may change the model of, but no step may be a switch it
    * could not make itself (`updateSession`'s permission ceiling). Starting a
    * new chain forgets where an old one had moved the chat; the limits it saw
-   * stay.
+   * stay. `onInvalidStep` (DAEX's own carry-over only, never a caller's save)
+   * leaves out a step that fails a check instead of refusing the chain.
    */
-  const set = ({ sessionId, chain, runtimeActor }: AgentChatSetFallbackChainArgs): AgentChatFallbackChainView => {
+  const set = (
+    { sessionId, chain, runtimeActor }: AgentChatSetFallbackChainArgs,
+    options: { onInvalidStep?: FallbackChainInputContext["onInvalidStep"] } = {},
+  ): AgentChatFallbackChainView => {
     const normalizedSessionId = typeof sessionId === "string" ? sessionId.trim() : "";
     if (!normalizedSessionId) throw new AdeExpectedError("chat.setFallbackChain needs { sessionId, chain }.", "user");
     deps.assertChatRuntimeOwnedHere(normalizedSessionId, "set the fallback chain of");
@@ -1082,10 +1095,14 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
           ? { instanceId: instance.id, label: providerAccountDisplayName(instance) }
           : null;
       },
+      refuseStepProvider: (provider) => fallbackStepProviderRefusal(managed.session, provider),
+      ...(options.onInvalidStep ? { onInvalidStep: options.onInvalidStep } : {}),
       ...(runtimeActor?.kind === "agent"
         ? { assertStepAllowed: (modelId: string) => deps.assertAgentModelSwitchCeiling(managed, runtimeActor, modelId) }
         : {}),
     });
+    // Only a carry-over that left every step out gets here.
+    if (!normalized.steps.length) throw new AdeExpectedError("No step of this fallback chain could be kept.", "user");
     const next: AgentChatFallbackChain = {
       steps: normalized.steps,
       end: normalized.end,

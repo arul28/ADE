@@ -1014,6 +1014,38 @@ describe("createAgentChatService", () => {
       db.close();
     });
 
+    // Data-loss path: an older build's backup list becomes the CTO chat's
+    // fallback chain once, and is never applied again.
+    it("turns the CTO's stored backup list into its fallback chain once", async () => {
+      const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
+      const preferencesPath = path.join(tmpRoot, ".ade", "cto", "preferences.json");
+      fs.writeFileSync(preferencesPath, JSON.stringify({
+        version: 1,
+        fallbackModels: [
+          { provider: "openai", model: "gpt-5.5", modelId: "openai/gpt-5.5", reasoningEffort: "high" },
+          // Droid cannot be the CTO, and nothing names this one: both are dropped.
+          { provider: "droid", model: "gpt-6-luna", modelId: "droid/gpt-6-luna" },
+          { provider: "nobody", model: "no-such-model" },
+        ],
+        updatedAt: "2026-11-01T00:00:00.000Z",
+      }));
+      const { service } = createService({ ctoStateService, ctoMemoryService });
+
+      const session = await service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1" });
+
+      const chain = service.getFallbackChain({ sessionId: session.id }).fallbackChain;
+      expect(chain).toMatchObject({ end: "wait", returnWhenReset: true });
+      expect(chain?.steps).toEqual([{ modelId: "openai/gpt-5.5", provider: "codex", reasoningEffort: "high" }]);
+      expect(JSON.parse(fs.readFileSync(preferencesPath, "utf8")).fallbackModels).toBeUndefined();
+
+      // The person clears the chain: the next load does not bring the old list back.
+      service.setFallbackChain({ sessionId: session.id, chain: null });
+      await service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1" });
+      expect(service.getFallbackChain({ sessionId: session.id }).fallbackChain).toBeNull();
+
+      db.close();
+    });
+
     it("refuses to move the CTO onto a provider that cannot steer a live turn", async () => {
       const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
       const { service } = createService({ ctoStateService, ctoMemoryService });

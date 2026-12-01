@@ -20887,9 +20887,9 @@ export function AgentChatPane({
   // session summary (kept live by `session_meta_updated`); the editor reads the
   // host's view only when it opens. Every call goes to the rendered chat's own
   // machine. A personal or shared-lane pane's adapter has no chain calls, and
-  // the CTO, a subagent and a side chat carry no chain (the host's own rule).
+  // a subagent and a side chat carry no chain (the host's own rule). The CTO
+  // carries one; its settings page edits it too.
   const fallbackChainAvailable = !isBoundScopePane
-    && !isPersistentIdentitySurface
     && !subagentView
     && Boolean(renderedSessionId && renderedSession && renderedChatRuntimePin)
     && Boolean(renderedSession && !fallbackChainUnsupportedReason(renderedSession))

@@ -292,6 +292,12 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
     setDraggingKey(null);
   };
 
+  // The chat may limit which providers a step runs on (the CTO); the host refuses the others.
+  const allowedStepProviders = view?.allowedStepProviders ?? null;
+  const stepModelFilter = useCallback((model: ModelDescriptor): boolean =>
+    stepCanRunModel(model)
+    && (!allowedStepProviders || allowedStepProviders.includes(resolveProviderGroupForModel(model))), [allowedStepProviders]);
+
   const incomplete = steps.some((step) => !step.modelId || missingAccountEmail(step) != null);
   const hadChain = Boolean(view?.fallbackChain?.steps.length);
   // Save only when the draft differs from what the host holds: an empty
@@ -542,7 +548,7 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
                         // A step carries a model, not a preset or a stored key,
                         // so Custom picks and key-bound rows would be dropped.
                         listsHarnessPresets={false}
-                        filter={stepCanRunModel}
+                        filter={stepModelFilter}
                         runtimePin={pin}
                         compact
                       />

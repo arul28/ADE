@@ -2,7 +2,14 @@ import { BRAND } from "./brand";
 import { AdeExpectedError } from "./expectedError";
 import { unknownModelHint } from "./launchModelRule";
 import { getModelById, resolveModelAlias, resolveProviderGroupForModel, type ModelDescriptor } from "./modelRegistry";
-import type { AgentChatProvider, AgentChatRuntimeActor, AgentChatSpawnKind, ChatProviderId } from "./types/chat";
+import {
+  CTO_LIVE_REDIRECT_PROVIDERS,
+  providerSupportsLiveRedirect,
+  type AgentChatProvider,
+  type AgentChatRuntimeActor,
+  type AgentChatSpawnKind,
+  type ChatProviderId,
+} from "./types/chat";
 import { isProviderInstanceProvider } from "./types/providerInstances";
 import { usageLimitResumeProviderLabel } from "./usageLimitResumePresentation";
 
@@ -24,7 +31,7 @@ export const FALLBACK_CHAIN_REMOVED_MESSAGE = "This chat's fallback chain was re
 /** At most this many steps after the chat's own model. */
 export const FALLBACK_CHAIN_MAX_STEPS = 6;
 
-/** Without a published reset, a model left at a limit counts as limited for this long (the CTO's rule too). */
+/** Without a published reset, a model left at a limit counts as limited for this long. */
 export const FALLBACK_CHAIN_RETRY_MS = 30 * 60_000;
 
 /**
@@ -163,9 +170,14 @@ export type AgentChatFallbackChainView = {
   modelId: string | null;
   fallbackChain: AgentChatFallbackChain | null;
   fallbackChainState: AgentChatFallbackChainState | null;
-  /** False on chats that cannot carry a chain (the CTO, subagents, side chats). */
+  /** False on chats that cannot carry a chain (subagents, side chats). */
   supported: boolean;
   unsupportedReason?: string;
+  /**
+   * The only providers a step may run on, when the chat limits them (the
+   * CTO runs only where a message can join a running turn); absent means any.
+   */
+  allowedStepProviders?: AgentChatProvider[];
   /** Whether the chat's current provider reports usage limits, so the chain can start from it. */
   canFallFromCurrent: boolean;
   /**
@@ -244,20 +256,15 @@ export function providerReportsUsageLimit(provider: string | null | undefined): 
 }
 
 /**
- * Why a chat cannot carry a fallback chain, or null when it can: the CTO (its
- * own backup models), a subagent (its parent decides) and a side chat (it
- * stays on its main chat's model). The host, the chat view and the session
- * menu all ask this one rule. A provider CLI in a terminal is refused
- * separately: it is not a chat.
+ * Why a chat cannot carry a fallback chain, or null when it can: a subagent
+ * (its parent decides) and a side chat (it stays on its main chat's model).
+ * The host, the chat view and the session menu all ask this one rule. A
+ * provider CLI in a terminal is refused separately: it is not a chat.
  */
 export function fallbackChainUnsupportedReason(session: {
-  identityKey?: string | null;
   spawnKind?: AgentChatSpawnKind | null;
   sideChatParentSessionId?: string | null;
 }): string | null {
-  if (session.identityKey === "cto") {
-    return "The CTO has its own fallback models. Set them in the CTO's settings under Fallback models, not on this chat.";
-  }
   if (session.spawnKind === "subagent") {
     return "A subagent chat does not use a fallback chain; at a limit, its parent decides.";
   }
@@ -265,6 +272,22 @@ export function fallbackChainUnsupportedReason(session: {
     return "A side chat stays on its main chat's model, so it cannot carry a fallback chain.";
   }
   return null;
+}
+
+/**
+ * The only providers this chat's steps may run on, or null for any. The CTO
+ * runs only on a provider whose chat takes a message mid-turn
+ * (`CTO_LIVE_REDIRECT_PROVIDERS`); the switch itself refuses the others.
+ */
+export function fallbackAllowedStepProviders(session: { identityKey?: string | null }): AgentChatProvider[] | null {
+  return session.identityKey === "cto" ? [...CTO_LIVE_REDIRECT_PROVIDERS] : null;
+}
+
+/** Why `provider` cannot be one of this chat's steps, or null when it can. */
+export function fallbackStepProviderRefusal(session: { identityKey?: string | null }, provider: string): string | null {
+  if (session.identityKey !== "cto" || providerSupportsLiveRedirect(provider)) return null;
+  const allowed = CTO_LIVE_REDIRECT_PROVIDERS.map((id) => usageLimitResumeProviderLabel(id));
+  return `the CTO runs only on ${allowed.slice(0, -1).join(", ")} or ${allowed.at(-1)}, so ${usageLimitResumeProviderLabel(provider)} cannot be one of its backups`;
 }
 
 /**
@@ -694,6 +717,14 @@ export type FallbackChainInputContext = {
   resolveAccount: (provider: AgentChatProvider, value: string) => { instanceId: string; label: string } | null;
   /** Refuses a step this caller could not switch the chat to itself (an agent's permission ceiling). Throws a plain sentence. */
   assertStepAllowed?: (modelId: string) => void;
+  /** Why a step's provider cannot run this chat (`fallbackStepProviderRefusal`), or null. */
+  refuseStepProvider?: (provider: AgentChatProvider) => string | null;
+  /**
+   * Given, a step that fails a check is left out (and reported here) instead
+   * of refusing the whole chain. For chains DAEX carries over by itself (the
+   * CTO's backup list from before the chain), never for a caller's save.
+   */
+  onInvalidStep?: (index: number, message: string) => void;
 };
 
 const plainMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -723,7 +754,7 @@ export function normalizeFallbackChainInput(
   const steps: AgentChatFallbackStep[] = [];
   const seen = new Set<string>();
   const notes: string[] = [];
-  chain.steps.forEach((input, index) => {
+  const checkStep = (input: AgentChatFallbackStepInput, index: number): void => {
     const position = `Step ${index + 1}`;
     const modelText = typeof input?.modelId === "string" ? input.modelId.trim() : "";
     if (!modelText) throw new AdeExpectedError(`${position} needs a modelId.`, "user");
@@ -731,6 +762,8 @@ export function normalizeFallbackChainInput(
     if (!descriptor) throw new AdeExpectedError(`${position}: unknown model '${modelText}'. ${unknownModelHint()}`, "user");
     const provider = resolveProviderGroupForModel(descriptor);
     const providerLabel = usageLimitResumeProviderLabel(provider);
+    const providerRefused = ctx.refuseStepProvider?.(provider);
+    if (providerRefused) throw new AdeExpectedError(`${position}: ${providerRefused[0]!.toUpperCase()}${providerRefused.slice(1)}.`, "user");
     if (ctx.assertStepAllowed) {
       try {
         ctx.assertStepAllowed(descriptor.id);
@@ -792,6 +825,18 @@ export function normalizeFallbackChainInput(
       ...(account ? { account } : {}),
       ...(accountLabel ? { accountLabel } : {}),
     });
+  };
+  chain.steps.forEach((input, index) => {
+    if (!ctx.onInvalidStep) {
+      checkStep(input, index);
+      return;
+    }
+    try {
+      checkStep(input, index);
+    } catch (error) {
+      if (!(error instanceof AdeExpectedError)) throw error;
+      ctx.onInvalidStep(index, plainMessage(error));
+    }
   });
   if (!providerReportsUsageLimit(ctx.provider)) {
     notes.unshift(`${usageLimitResumeProviderLabel(ctx.provider)} reports no usage limit to ${BRAND.NAME}, so this chat cannot fall from its current model.`);

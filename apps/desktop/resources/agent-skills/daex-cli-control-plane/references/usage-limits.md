@@ -117,8 +117,10 @@ daex chat fallback clear --text
 - Changing the chat's model (`daex chat update --model`) removes the chain; the
   update's JSON carries `fallbackChainRemoved`, and `--text` says so.
 - The chain moves with the chat to another machine (when the model is kept).
-- Not for the CTO (use its own fallback models), subagents, side chats, or
-  provider CLIs in a terminal. "Don't continue" does not stop a chain.
+- The CTO's chat carries one too (its settings call it Fallback chain); its
+  steps must be Claude, Codex, Cursor, OpenCode or Copilot models.
+- Not for subagents, side chats, or provider CLIs in a terminal. "Don't
+  continue" does not stop a chain.
 
 | Provider | Can fall from | Can fall to | Account rule |
 |---|---|---|---|

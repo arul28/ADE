@@ -6406,8 +6406,8 @@ export const CTO_LIVE_REDIRECT_PROVIDERS = ["claude", "codex", "cursor", "openco
 
 /**
  * `system_notice.status` of the quiet row ADE writes when it gives the CTO a
- * fresh provider thread (context nearly full, a compaction, an overflow, a
- * model fallback, or the person's "Refresh context"). The ADE session and its
+ * fresh provider thread (context nearly full, a compaction, an overflow, or
+ * the person's "Refresh context"). The ADE session and its
  * transcript stay the same; only the provider-side thread is new. The CTO page
  * draws it as a hairline divider.
  */
