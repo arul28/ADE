@@ -3,8 +3,9 @@
  *
  *   Look          the avatar (live preview + state strip), name, shape, colour,
  *                 eyes, energy, personality. Saves as you go.
- *   Brain         main model, reasoning and Fast; up to three backup models;
- *                 Refresh context; the home machine and cross-machine reach.
+ *   Brain         main model, reasoning and Fast; the CTO chat's fallback
+ *                 chain (the shared chain editor); Refresh context; the home
+ *                 machine and cross-machine reach.
  *   Memory        project notes, notes about the person, open work.
  *   Routines      everything the CTO has scheduled on its chat.
  *   Instructions  standing instructions, and the whole prompt (folded).
@@ -20,6 +21,9 @@
  *   switchingModel          a model switch is in flight.
  *   onModelChange(modelId, effort)       switch the main model (the page
  *                           writes `modelPreferences` and moves the thread).
+ *   fallbackChain / fallbackChainState   the CTO chat's chain, from its session.
+ *   onFallbackChainSaved?(view)          the chain editor saved; the page
+ *                           patches its copy of the session.
  *   onFastModeChange?(on)   toggle Fast on the thread.
  *   onOpenProviderSettings  jump to Settings › AI › Providers.
  *   onIdentityChange(patch) => Promise   `cto.updateIdentity({ patch }, pin)`
@@ -34,31 +38,33 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowDown,
   ArrowLeft,
   ArrowsClockwise,
-  ArrowUp,
   Brain,
   Notebook,
   Scroll,
-  X,
 } from "@phosphor-icons/react";
 import {
   CTO_AVATAR_EYES,
   CTO_AVATAR_SHAPES,
-  CTO_MAX_FALLBACK_MODELS,
   CTO_PERSONALITIES,
   type CtoAvatarEyes,
   type CtoAvatarLook,
   type CtoAvatarShape,
   type CtoAvatarState,
   type CtoIdentity,
-  type CtoModelPreferences,
   type CtoPersonality,
   type OpenProjectBinding,
 } from "../../../shared/types";
+import type {
+  AgentChatFallbackChain,
+  AgentChatFallbackChainState,
+  AgentChatFallbackChainView,
+} from "../../../shared/chatFallbackChain";
 import { getModelById } from "../../../shared/modelRegistry";
-import { providerAccountCanTakeChats } from "../../../shared/types/providerInstances";
+import { FallbackChainEditor } from "../chat/fallbackChain/FallbackChainEditor";
+import { fallbackChainMarkModel } from "../chat/fallbackChain/fallbackChainPresentation";
+import { confirmDialog } from "../ui/dialog/confirm";
 import {
   ModernPage,
   ModernRow,
@@ -71,7 +77,7 @@ import {
 } from "../settings/primitives";
 import { ModelPicker } from "../shared/ModelPicker/ModelPicker";
 import { ReasoningEffortPicker } from "../shared/ModelPicker/ReasoningEffortPicker";
-import { CtoAccountPicker, ctoAccountProviderFor } from "./CtoAccountPicker";
+import { CtoAccountPicker } from "./CtoAccountPicker";
 import { ProjectSidebarSlot, useHasProjectSidebar } from "../app/projectSidebar/ProjectSidebarSlot";
 import { useFastModeEnabled } from "../../lib/fastModePolicy";
 import { ipcErrorMessage } from "../../lib/format";
@@ -85,7 +91,6 @@ import { AutosaveTextArea, CTO_SETTINGS_GROUP } from "./ctoSettingsUi";
 import {
   CTO_ELIGIBLE_PROVIDERS_COPY,
   ctoModelSupportsLiveRedirect,
-  toCtoModelPreferences,
 } from "./useCtoModelOptions";
 import { BRAND } from "../../../shared/brand";
 
@@ -94,7 +99,7 @@ export type CtoSettingsSection = "look" | "brain" | "memory" | "routines" | "ins
 /** The identity fields this page writes. */
 export type CtoIdentityPatch = Partial<Pick<
   CtoIdentity,
-  "name" | "systemPromptExtension" | "crossMachineEnabled" | "avatar" | "personality" | "fallbackModels"
+  "name" | "systemPromptExtension" | "crossMachineEnabled" | "avatar" | "personality"
 >>;
 
 export type CtoSettingsPageProps = {
@@ -109,6 +114,11 @@ export type CtoSettingsPageProps = {
   loadingModels: boolean;
   switchingModel: boolean;
   onModelChange: (modelId: string, reasoningEffort: string | null) => void | Promise<void>;
+  /** The CTO chat's fallback chain and where it stands (`shared/chatFallbackChain.ts`). */
+  fallbackChain?: AgentChatFallbackChain | null;
+  fallbackChainState?: AgentChatFallbackChainState | null;
+  /** The chain editor saved or removed the chain; the host's answer. */
+  onFallbackChainSaved?: (view: AgentChatFallbackChainView) => void;
   /** Which signed-in account runs the main model; null is the provider's default. */
   onAccountChange?: (instanceId: string | null) => void | Promise<void>;
   onFastModeChange?: (enabled: boolean) => void | Promise<void>;
@@ -471,29 +481,13 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
     crossMachineAvailable = false,
     home,
     name,
+    fallbackChain,
+    fallbackChainState,
+    onFallbackChainSaved,
   } = props;
   const fastModeAllowed = useFastModeEnabled();
-  const [fallbacks, setFallbacks] = useState<CtoModelPreferences[]>(identity?.fallbackModels ?? []);
-  const fallbackKey = JSON.stringify(identity?.fallbackModels ?? []);
-  const fallbackSave = useSavedFlash();
   const [refresh, setRefresh] = useState<{ kind: "idle" | "busy" | "done" | "error"; message?: string }>({ kind: "idle" });
-
-  useEffect(() => {
-    setFallbacks(identity?.fallbackModels ?? []);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the stored list's value
-  }, [fallbackKey]);
-
-  const saveFallbacks = async (next: CtoModelPreferences[]) => {
-    const previous = fallbacks;
-    setFallbacks(next);
-    try {
-      await onIdentityChange({ fallbackModels: next });
-      fallbackSave.flash();
-    } catch (err) {
-      setFallbacks(previous);
-      fallbackSave.fail(ipcErrorMessage(err) || "Couldn't save the backup models.");
-    }
-  };
+  const [chainEditorOpen, setChainEditorOpen] = useState(false);
 
   // The main model is the person's pick (the identity preference), not the
   // thread's: after a limit the thread can be on a backup for now.
@@ -503,55 +497,56 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
     : currentReasoningEffort;
   const runningOnBackup = Boolean(currentModelId && mainModelId && currentModelId !== mainModelId);
 
-  const usedIds = new Set([mainModelId, ...fallbacks.map((entry) => entry.modelId ?? "")]);
-  // A model on a multi-account provider stays listed: the same model on
-  // another account is a real backup (its own limits).
-  const backupFilter = (exceptId?: string) => (descriptor: Parameters<typeof ctoModelSupportsLiveRedirect>[0]) =>
-    ctoModelSupportsLiveRedirect(descriptor)
-    && (descriptor.id === exceptId || !usedIds.has(descriptor.id) || ctoAccountProviderFor(descriptor.id) != null);
-
-  const choiceKey = (entry: { modelId?: string; instanceId?: string | null }) => `${entry.modelId ?? ""}@${entry.instanceId ?? ""}`;
-  const mainChoice = { modelId: mainModelId, instanceId: identity?.modelPreferences?.instanceId ?? null };
+  // The backups are the CTO chat's fallback chain, edited in the same editor
+  // as any chat's, on the CTO's own machine.
+  const chainSteps = fallbackChain?.steps.length ?? 0;
+  const chainModel = fallbackChain && chainSteps ? fallbackChainMarkModel(fallbackChain, fallbackChainState) : null;
+  const chainSummary = !chainModel
+    ? "No backups. At a usage limit the CTO waits for the reset."
+    : chainModel.onBackup
+      ? `${chainSteps} backup${chainSteps === 1 ? "" : "s"} · on ${chainModel.label}`
+      : `${chainSteps} backup${chainSteps === 1 ? "" : "s"}`;
+  const chainEditable = Boolean(pin && sessionId && window.ade?.agentChat);
 
   /**
-   * A backup for a model already in the list goes on an account not used for
-   * it yet; with none left, nothing is added.
+   * A new main model changes the CTO chat's model, which removes its fallback
+   * chain (as on any chat); ask first. A thinking-level change keeps it.
    */
-  const addBackup = async (modelId: string) => {
-    const preference = toCtoModelPreferences(modelId);
-    if (!preference) return;
-    const taken = new Set([choiceKey(mainChoice), ...fallbacks.map(choiceKey)]);
-    if (!taken.has(choiceKey(preference))) {
-      await saveFallbacks([...fallbacks, preference]);
+  const changeMainModel = async (modelId: string, reasoningEffort: string | null) => {
+    if (modelId === mainModelId) {
+      await onModelChange(modelId, reasoningEffort);
       return;
     }
-    const provider = ctoAccountProviderFor(modelId);
-    const accounts = provider && window.ade?.providerInstances?.list
-      ? (await window.ade.providerInstances.list({ provider }, pin ?? null).catch(() => []))
-        .filter(providerAccountCanTakeChats)
-      : [];
-    const free = accounts.find((account) => !taken.has(choiceKey({ modelId, instanceId: account.isDefault ? null : account.id })));
-    if (!free) {
-      fallbackSave.fail(`Already a backup on every account`);
-      return;
+    // Asked on the chain as the CTO's machine holds it now: this page's copy
+    // can be older (a save from the composer, a move down the chain).
+    let steps: number | null = chainSteps;
+    let liveModelId: string | null = currentModelId;
+    if (pin && sessionId && window.ade?.agentChat?.getFallbackChain) {
+      try {
+        const view = await window.ade.agentChat.getFallbackChain({ sessionId }, pin);
+        steps = view.fallbackChain?.steps.length ?? 0;
+        liveModelId = view.modelId ?? currentModelId;
+        onFallbackChainSaved?.(view);
+      } catch {
+        // Not readable now: ask anyway rather than drop a chain unasked,
+        // whatever this page's (maybe stale) copy says the thread runs.
+        steps = null;
+        liveModelId = null;
+      }
     }
-    await saveFallbacks([...fallbacks, { ...preference, ...(free.isDefault ? {} : { instanceId: free.id }) }]);
-  };
-
-  const setBackupAccount = (index: number, instanceId: string | null) => {
-    void saveFallbacks(fallbacks.map((current, i) => {
-      if (i !== index) return current;
-      const { instanceId: _previous, ...rest } = current;
-      return instanceId ? { ...rest, instanceId } : rest;
-    }));
-  };
-
-  const move = (index: number, delta: number) => {
-    const target = index + delta;
-    if (target < 0 || target >= fallbacks.length) return;
-    const next = [...fallbacks];
-    [next[index], next[target]] = [next[target]!, next[index]!];
-    void saveFallbacks(next);
+    if (steps !== 0 && modelId !== liveModelId) {
+      const ok = await confirmDialog({
+        title: "Change the main model?",
+        message: steps == null
+          ? `Changing the main model removes ${name}'s fallback chain, if it has one. Changing only the thinking level keeps it.`
+          : `Changing the main model removes ${name}'s fallback chain (${steps} backup${steps === 1 ? "" : "s"}). Changing only the thinking level keeps it.`,
+        confirmLabel: "Continue",
+        cancelLabel: "Cancel",
+        tone: "warning",
+      });
+      if (!ok) return;
+    }
+    await onModelChange(modelId, reasoningEffort);
   };
 
   const runRefresh = async () => {
@@ -594,18 +589,8 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
                     ? "Switching…"
                     : runningOnBackup
                       ? (
-                        <span className="inline-flex min-w-0 max-w-full items-center gap-2">
-                          <span className="truncate" title={`On ${modelName(currentModelId)} until ${modelName(mainModelId)} is back`}>
-                            On {modelName(currentModelId)} for now
-                          </span>
-                          <button
-                            type="button"
-                            className="kit-btn shrink-0"
-                            data-size="xs"
-                            onClick={() => void onModelChange(mainModelId, mainReasoningEffort)}
-                          >
-                            Switch back
-                          </button>
+                        <span className="block truncate" title={chainModel?.tooltip ?? `On ${modelName(currentModelId)} after a limit`}>
+                          On {modelName(currentModelId)} for now
                         </span>
                       )
                       : null
@@ -623,7 +608,7 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
                   fastMode={fastModeAllowed ? currentFastMode : false}
                   onFastModeChange={fastModeAllowed && onFastModeChange ? (next) => void onFastModeChange(next) : undefined}
                   fastModeAllowed={fastModeAllowed}
-                  onChange={(modelId) => void onModelChange(modelId, mainReasoningEffort)}
+                  onChange={(modelId) => void changeMainModel(modelId, mainReasoningEffort)}
                   onOpenSignIn={onOpenProviderSettings}
                 />
                 {mainModelId ? (
@@ -652,96 +637,43 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
       <ModernSection
         group={CTO_SETTINGS_GROUP}
         anchor="cto.brain.fallbacks"
-        title="Backup models"
-        hint="Used in order when limits hit"
-        actions={<SavedFlash state={fallbackSave.state} />}
+        title="Fallback chain"
+        hint="Backup models, in order, when a usage limit or a failure you pick hits"
       >
         <ModernRows>
-          {fallbacks.map((entry, index) => (
-            <ModernRow
-              key={`${entry.modelId ?? entry.model}-${index}`}
-              leading={
-                <span className="kit-num flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--kit-hover)] text-[11px] text-[var(--kit-text-2)]">
-                  {index + 1}
-                </span>
-              }
-              title={
-                <ModelPicker
-                  value={entry.modelId ?? ""}
-                  availableModelIds={availableModelIds}
-                  filter={backupFilter(entry.modelId)}
-                  runtimePin={pin}
-                  onChange={(modelId) => {
-                    const preference = toCtoModelPreferences(modelId);
-                    if (!preference) return;
-                    // Same provider keeps the row's account; another provider has none.
-                    const keep = entry.instanceId && ctoAccountProviderFor(modelId) === ctoAccountProviderFor(entry.modelId)
-                      ? { instanceId: entry.instanceId }
-                      : {};
-                    void saveFallbacks(fallbacks.map((current, i) => (i === index ? { ...preference, ...keep } : current)));
-                  }}
-                  onOpenSignIn={onOpenProviderSettings}
-                />
-              }
-              control={
-                <>
-                  <CtoAccountPicker
-                    modelId={entry.modelId}
-                    value={entry.instanceId ?? null}
-                    pin={pin}
-                    onChange={(instanceId) => setBackupAccount(index, instanceId)}
-                  />
-                  <button
-                    type="button"
-                    className="kit-icon-btn"
-                    title="Move up"
-                    aria-label={`Move ${modelName(entry.modelId)} up`}
-                    disabled={index === 0}
-                    onClick={() => move(index, -1)}
-                  >
-                    <ArrowUp size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="kit-icon-btn"
-                    title="Move down"
-                    aria-label={`Move ${modelName(entry.modelId)} down`}
-                    disabled={index === fallbacks.length - 1}
-                    onClick={() => move(index, 1)}
-                  >
-                    <ArrowDown size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="kit-icon-btn"
-                    title="Remove"
-                    aria-label={`Remove ${modelName(entry.modelId)}`}
-                    onClick={() => void saveFallbacks(fallbacks.filter((_, i) => i !== index))}
-                  >
-                    <X size={13} />
-                  </button>
-                </>
-              }
-            />
-          ))}
-          {fallbacks.length < CTO_MAX_FALLBACK_MODELS ? (
-            <ModernRow
-              title={
-                <ModelPicker
-                  value=""
-                  emptyLabel={fallbacks.length === 0 ? "Add a backup" : "Add another"}
-                  availableModelIds={availableModelIds}
-                  filter={backupFilter()}
-                  runtimePin={pin}
-                  disabled={loadingModels}
-                  onChange={(modelId) => void addBackup(modelId)}
-                  onOpenSignIn={onOpenProviderSettings}
-                />
-              }
-            />
-          ) : null}
+          <ModernRow
+            title="Backups"
+            hint={
+              <span className="block truncate" title={chainModel?.tooltip ?? `Only ${CTO_ELIGIBLE_PROVIDERS_COPY} models can be backups`}>
+                {chainEditable ? chainSummary : `Available once ${name} is awake`}
+              </span>
+            }
+            control={
+              <button
+                type="button"
+                className="kit-btn"
+                data-size="sm"
+                data-testid="cto-fallback-chain-edit"
+                disabled={!chainEditable}
+                onClick={() => setChainEditorOpen(true)}
+              >
+                {chainSteps ? "Edit" : "Add a backup"}
+              </button>
+            }
+          />
         </ModernRows>
       </ModernSection>
+      {chainEditorOpen && pin && sessionId && window.ade?.agentChat ? (
+        <FallbackChainEditor
+          key={`${pin.key}:${sessionId}`}
+          sessionId={sessionId}
+          pin={pin}
+          api={window.ade.agentChat}
+          chatTitle={name}
+          onClose={() => setChainEditorOpen(false)}
+          onSaved={(view) => onFallbackChainSaved?.(view)}
+        />
+      ) : null}
 
       <ModernSection group={CTO_SETTINGS_GROUP} anchor="cto.brain.context" title="Context">
         <ModernRows>

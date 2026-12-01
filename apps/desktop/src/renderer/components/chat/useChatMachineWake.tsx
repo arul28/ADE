@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { CLOUD_COMPUTER_UNAVAILABLE_SENTENCE } from "../../../../../account-directory/src/cloud/contract";
-import { WOKEN_MAC_CONNECT_WAIT_MS, WOKEN_MACHINE_CONNECT_WAIT_MS } from "../../../shared/wokenMachine";
+import { WOKEN_MAC_CONNECT_WAIT_MS, wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
 import { isCloudConnectionTarget, isSavedChatsMachineId, savedChatComputerGone } from "../../state/cloudSavedChats";
 import { useCloudViewOnScreen } from "../../state/crossMachineLanes";
 import { useCloudLaneComputer } from "../../state/adeCloudLaneIndex";
@@ -28,8 +28,8 @@ export type ChatMachineWake = {
    * sleeping cloud computer wakes (`remoteConnectionService` wakes on an
    * explicit connect). True once the scope reads online. False, with `error`
    * set, when the connect fails, another wake already runs, or the machine
-   * does not read online within `WOKEN_MACHINE_CONNECT_WAIT_MS` (a Mac:
-   * `WOKEN_MAC_CONNECT_WAIT_MS`, it takes minutes to start): the caller's
+   * does not read online within `wokenMachineConnectWaitMs` (a Mac takes
+   * minutes to start): the caller's
    * control comes back.
    *
    * `pressed`: a person pressed an explicit Start, Wake or Try again button,
@@ -203,7 +203,7 @@ export function ChatMachineWakeProvider({ children }: { children: ReactNode }) {
             ? `Your ${BRAND.CLOUD_NAME} Mac didn't come online within ${Math.round(WOKEN_MAC_CONNECT_WAIT_MS / 60_000)} minutes. It may still be starting: try again in a minute.`
             : `Your ${BRAND.CLOUD_NAME} computer didn't come back online in time. Try again.`);
           settle(false);
-        }, mac ? WOKEN_MAC_CONNECT_WAIT_MS : WOKEN_MACHINE_CONNECT_WAIT_MS);
+        }, wokenMachineConnectWaitMs(mac));
         pendingRef.current = { resolve, timer };
       });
     } finally {

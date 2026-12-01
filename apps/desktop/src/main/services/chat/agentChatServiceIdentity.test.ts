@@ -1014,6 +1014,175 @@ describe("createAgentChatService", () => {
       db.close();
     });
 
+    // Data-loss path: an older build's backup list becomes the CTO chat's
+    // fallback chain once, and is never applied again.
+    it("turns the CTO's stored backup list into its fallback chain once", async () => {
+      const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
+      const preferencesPath = path.join(tmpRoot, ".ade", "cto", "preferences.json");
+      fs.writeFileSync(preferencesPath, JSON.stringify({
+        version: 1,
+        fallbackModels: [
+          { provider: "openai", model: "gpt-5.5", modelId: "openai/gpt-5.5", reasoningEffort: "high" },
+          // Droid cannot be the CTO, and nothing names this one: both are dropped.
+          { provider: "droid", model: "gpt-6-luna", modelId: "droid/gpt-6-luna" },
+          { provider: "nobody", model: "no-such-model" },
+        ],
+        updatedAt: "2026-11-01T00:00:00.000Z",
+      }));
+      const { service } = createService({ ctoStateService, ctoMemoryService });
+
+      const session = await service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1" });
+
+      const chain = service.getFallbackChain({ sessionId: session.id }).fallbackChain;
+      // The old list moved on every failure another model would not hit, so every trigger stays on.
+      expect(chain).toMatchObject({
+        end: "wait",
+        returnWhenReset: true,
+        triggers: ["usage_limit", "overloaded", "model_unavailable", "budget", "access", "cli_missing"],
+      });
+      expect(chain?.steps).toEqual([{ modelId: "openai/gpt-5.5", provider: "codex", reasoningEffort: "high" }]);
+      expect(JSON.parse(fs.readFileSync(preferencesPath, "utf8")).fallbackModels).toBeUndefined();
+
+      // The person clears the chain: the next load does not bring the old list back.
+      service.setFallbackChain({ sessionId: session.id, chain: null });
+      await service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1" });
+      expect(service.getFallbackChain({ sessionId: session.id }).fallbackChain).toBeNull();
+
+      db.close();
+    });
+
+    // Data-loss path: an older build had the CTO on one of its backups at the
+    // upgrade. The list becomes the chain after the main model (not after the
+    // backup it runs on), the thread stays on that backup as the chain's
+    // place, and the return that build planned stands.
+    it("keeps an older CTO on the backup it was on when its list becomes the chain", async () => {
+      const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
+      ctoStateService.updateIdentity({
+        modelPreferences: { provider: "claude", model: "claude-sonnet-5", modelId: "anthropic/claude-sonnet-5" },
+      });
+      const preferencesPath = path.join(tmpRoot, ".ade", "cto", "preferences.json");
+      fs.writeFileSync(preferencesPath, JSON.stringify({
+        version: 1,
+        fallbackModels: [
+          // No model names this one: left out before the chain's checks.
+          { provider: "nobody", model: "no-such-model" },
+          // The older build moved the thread here (its index 1).
+          { provider: "openai", model: "gpt-5.5", modelId: "openai/gpt-5.5", reasoningEffort: "high" },
+          { provider: "anthropic", model: "claude-haiku-5-5", modelId: "anthropic/claude-haiku-5-5" },
+        ],
+        updatedAt: "2026-11-01T00:00:00.000Z",
+      }));
+      const { service, sessionService } = createService({ ctoStateService, ctoMemoryService });
+      const sessionId = "cto-on-older-backup";
+      sessionService.create({
+        sessionId,
+        laneId: "lane-1",
+        toolType: "codex-chat",
+        title: "CTO",
+        startedAt: "2026-11-30T00:00:00.000Z",
+      });
+      const retryAt = Date.parse("2026-12-01T18:00:00.000Z");
+      fs.mkdirSync(path.join(tmpRoot, ".ade", "cache", "chat-sessions"), { recursive: true });
+      writePersistedChatState(sessionId, {
+        version: 2,
+        sessionId,
+        laneId: "lane-1",
+        provider: "codex",
+        model: "gpt-5.5",
+        modelId: "openai/gpt-5.5",
+        identityKey: "cto",
+        ctoFallback: { index: 1, since: retryAt - 30 * 60_000, retryAt },
+        updatedAt: "2026-11-30T00:00:05.000Z",
+      });
+
+      const session = await service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1" });
+
+      expect(session.id).toBe(sessionId);
+      // Still on the backup: the reconcile to the main model did not run, and the chain stayed.
+      expect(session.modelId).toBe("openai/gpt-5.5");
+      const view = service.getFallbackChain({ sessionId });
+      expect(view.fallbackChain?.steps).toEqual([
+        { modelId: "openai/gpt-5.5", provider: "codex", reasoningEffort: "high" },
+        { modelId: "anthropic/claude-haiku-5-5", provider: "claude" },
+      ]);
+      expect(view.fallbackChainState).toMatchObject({
+        stepIndex: 0,
+        origin: { provider: "claude", modelId: "anthropic/claude-sonnet-5" },
+        returnAt: new Date(retryAt).toISOString(),
+      });
+      expect(JSON.parse(fs.readFileSync(preferencesPath, "utf8")).fallbackModels).toBeUndefined();
+      // A second load changes nothing.
+      await service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1" });
+      expect(service.getFallbackChain({ sessionId })).toMatchObject({
+        modelId: "openai/gpt-5.5",
+        fallbackChainState: { stepIndex: 0 },
+      });
+
+      // The person makes the backup it runs on its main model: that step leaves
+      // the chain (a chain never lists its own model), the others stay, and
+      // the thread is off any step.
+      ctoStateService.updateIdentity({
+        modelPreferences: { provider: "codex", model: "gpt-5.5", modelId: "openai/gpt-5.5", reasoningEffort: "high" },
+      });
+      await service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1" });
+      const settled = service.getFallbackChain({ sessionId });
+      expect(settled.modelId).toBe("openai/gpt-5.5");
+      expect(settled.fallbackChain?.steps).toEqual([{ modelId: "anthropic/claude-haiku-5-5", provider: "claude" }]);
+      expect(settled.fallbackChainState?.stepIndex ?? null).toBeNull();
+      expect(settled.fallbackChainState?.origin ?? null).toBeNull();
+
+      db.close();
+    });
+
+    // Data-loss path: a chain carried over for the CTO's main model waits for
+    // the reconcile that puts the thread on that model. A restart in between
+    // must not turn that reconcile into a person's pick that removes it.
+    it("keeps a carried-over CTO chain across a restart before its reconcile", async () => {
+      const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
+      ctoStateService.updateIdentity({
+        modelPreferences: { provider: "claude", model: "claude-sonnet-5", modelId: "anthropic/claude-sonnet-5" },
+      });
+      const { service, sessionService } = createService({ ctoStateService, ctoMemoryService });
+      const sessionId = "cto-carried-chain";
+      sessionService.create({
+        sessionId,
+        laneId: "lane-1",
+        toolType: "codex-chat",
+        title: "CTO",
+        startedAt: "2026-11-30T00:00:00.000Z",
+      });
+      fs.mkdirSync(path.join(tmpRoot, ".ade", "cache", "chat-sessions"), { recursive: true });
+      // As the carry-over left it on disk: the chain is in, the reconcile is not.
+      writePersistedChatState(sessionId, {
+        version: 2,
+        sessionId,
+        laneId: "lane-1",
+        provider: "codex",
+        model: "gpt-5.5",
+        modelId: "openai/gpt-5.5",
+        identityKey: "cto",
+        fallbackChain: {
+          steps: [{ modelId: "openai/gpt-5.5", provider: "codex", reasoningEffort: "high" }],
+          end: "wait",
+          returnWhenReset: true,
+          updatedAt: "2026-11-30T00:00:04.000Z",
+        },
+        ctoChainAdoptedAwaitingReconcile: true,
+        updatedAt: "2026-11-30T00:00:05.000Z",
+      });
+
+      const session = await service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1" });
+
+      expect(session.modelId).toBe("anthropic/claude-sonnet-5");
+      expect(service.getFallbackChain({ sessionId }).fallbackChain?.steps).toEqual([
+        { modelId: "openai/gpt-5.5", provider: "codex", reasoningEffort: "high" },
+      ]);
+      // Done waiting, on disk too: a later main-model change is the person's.
+      expect(readPersistedChatState(sessionId).ctoChainAdoptedAwaitingReconcile).toBeUndefined();
+
+      db.close();
+    });
+
     it("refuses to move the CTO onto a provider that cannot steer a live turn", async () => {
       const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
       const { service } = createService({ ctoStateService, ctoMemoryService });

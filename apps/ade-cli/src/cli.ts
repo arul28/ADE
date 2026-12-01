@@ -21,8 +21,10 @@ import { stripAnsiWithOptions } from "../../desktop/src/shared/ansiStrip";
 import {
   describeFallbackChain,
   FALLBACK_CHAIN_REMOVED_MESSAGE,
+  FALLBACK_CHAIN_TRIGGERS,
   parseFallbackChain,
   parseFallbackChainState,
+  parseFallbackTriggers,
   parseFallbackStepSpec,
 } from "../../desktop/src/shared/chatFallbackChain";
 import { githubSlugUrl, isGitRemoteAddress } from "../../desktop/src/shared/accountSettingsScope";
@@ -3228,8 +3230,9 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex chat switch-account <session> --account <email>  Move a Claude or Codex chat to another account; same thread
                                                     Accounts: daex providers accounts list. Exit 1 when refused.
     $ daex chat fallback show|set|clear [session]   The chat's fallback chain: backup models it moves down at a
-                                                    usage limit, same chat. set: --step "<model>[:effort][@account|@auto]"
-                                                    (repeat, in order), --end wait|stop, --return-when-reset.
+                                                    usage limit (or other failures you turn on), same chat. set:
+                                                    --step "<model>[:effort][@account|@auto]" (repeat, in order),
+                                                    --end wait|stop, --return-when-reset, --on <triggers>.
                                                     Session defaults to your own chat. See: daex chat fallback --help
     $ daex chat note "testing desktop auth fallback" # Update the Work status line (aim for ${STATUS_NOTE_GUIDELINE_WORDS} words or fewer; truncated past ${MAX_STATUS_NOTE_CHARACTERS} characters)
     $ daex chat activity debugging                   Name what this turn is doing when ${BRAND.NAME}'s own detection (from tool calls) cannot tell; use clear to remove it
@@ -3595,15 +3598,17 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   "chat fallback": `${ADE_BANNER}
   Chat fallback chain
 
-  Backup models a chat moves down when its own model stops at a usage limit.
-  The chat's current model is the top; the chain holds what comes after it.
+  Backup models a chat moves down when its own model stops at a usage limit,
+  or fails in another way you turn on (--on). The chat's current model is the
+  top; the chain holds what comes after it.
   At a limit ${BRAND.NAME} waits for the turn to end, moves the SAME chat to the
   next step that can run (whole conversation kept) and continues the task.
   It only goes down. A model change by a person or an agent removes the chain.
 
     $ daex chat fallback show [session] --text
     $ daex chat fallback set [session] --step openai/gpt-6.2-sol:high --step anthropic/claude-sonnet-5-5@auto --end wait --text
-    $ daex chat fallback set [session] --input-json '{"chain":{"steps":[{"modelId":"openai/gpt-6.2-sol"}],"end":"stop","returnWhenReset":true}}'
+    $ daex chat fallback set [session] --step openai/gpt-6.2-sol --on overloaded,model_unavailable --text
+    $ daex chat fallback set [session] --input-json '{"chain":{"steps":[{"modelId":"openai/gpt-6.2-sol"}],"end":"stop","returnWhenReset":true,"triggers":["overloaded"]}}'
     $ daex chat fallback clear [session]
 
   The session defaults to your own chat ($DAEX_CHAT_SESSION_ID); name another
@@ -3618,6 +3623,19 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
                            (default), or stop and wait for the person.
   --return-when-reset      Go back to the model the chain left once its limit
                            resets (between turns; 30 minutes when no reset is known).
+  --on <trigger,...>       The failures that move the chat down (comma list or
+                           repeat; "all" for every one). A usage limit always
+                           does. Others: overloaded (the provider's servers are
+                           busy or failing), model_unavailable (the model is not
+                           served, or not to this account), budget (no money or
+                           credits left), access (signed out, or the plan does
+                           not allow the model), cli_missing (the provider's own
+                           program is not installed). Without --on, set keeps the
+                           chain's current triggers. After a failure that is not a
+                           limit there is no reset: the left model counts as
+                           failed for 30 minutes (return uses that; "wait" tries
+                           it once more then, and stops if it fails again).
+                           A Stop, a tool error or any other failure never moves.
 
   A step is skipped (the notice says why) when its provider is not signed in
   here, the switch is refused (the chat's MCP servers), it is the same model
@@ -3628,8 +3646,9 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   moves with the chat to another machine. "Don't continue" does not stop it.
   Can fall FROM: Claude, Codex, Cursor, OpenCode, Copilot, Droid, Antigravity.
   Pi, Muse, Qwen, Kimi, Grok and Devin report no usage limit: a chain can fall
-  TO them, not past them. Not for the CTO (its own fallback models), subagents,
-  side chats, or provider CLIs in a terminal.
+  TO them, not past them. On the CTO's chat, steps must be Claude, Codex,
+  Cursor, OpenCode or Copilot models (the CTO runs only there). Not for
+  subagents, side chats, or provider CLIs in a terminal.
 `,
   "chat resolve-unprocessed": `${ADE_BANNER}
   Resolve an unprocessed chat message
@@ -39031,6 +39050,28 @@ export function formatChatContinueOnAccount(value: unknown): string {
 export const CHAT_FALLBACK_VERBS: ReadonlySet<string> = new Set(["show", "get", "set", "clear", "remove", "off"]);
 
 /**
+ * `--on overloaded,model-unavailable --on budget`: the chain's triggers, in
+ * the host's words. `all` turns every one on. An unknown word is refused here
+ * (the host would drop it quietly).
+ */
+export function parseFallbackTriggerFlags(values: string[]): string[] {
+  const known = new Set<string>(FALLBACK_CHAIN_TRIGGERS);
+  const words = values
+    .flatMap((value) => value.split(","))
+    .map((part) => part.trim().toLowerCase().replace(/[-\s]+/g, "_"))
+    .filter(Boolean);
+  // `--on=` or `--on ","` names nothing: refused, never saved as limits only.
+  if (!words.length) {
+    throw new CliUsageError(`--on needs a trigger. Use: ${FALLBACK_CHAIN_TRIGGERS.join(", ")}, or all.`);
+  }
+  const unknown = words.find((word) => word !== "all" && !known.has(word));
+  if (unknown) {
+    throw new CliUsageError(`Unknown --on trigger '${unknown}'. Use: ${FALLBACK_CHAIN_TRIGGERS.join(", ")}, or all.`);
+  }
+  return parseFallbackTriggers(words.includes("all") ? FALLBACK_CHAIN_TRIGGERS : words);
+}
+
+/**
  * `daex chat fallback show|set|clear [session]`. The session is the
  * positional after the verb, `--session`, `sessionId` in `--input-json`, or
  * the caller's own chat ($DAEX_CHAT_SESSION_ID). `set` takes repeatable
@@ -39042,6 +39083,7 @@ function buildChatFallbackPlan(args: string[], explicitSessionId: string | null)
   const endText = readValue(args, ["--end", "--at-end"]);
   const returnWhenReset = readFlag(args, ["--return-when-reset", "--return"]);
   const noReturn = readFlag(args, ["--no-return-when-reset", "--no-return"]);
+  const onTexts = readRepeatedValues(args, ["--on", "--triggers"]);
   const input = collectGenericObjectArgs(args);
   let verb = "show";
   let positionalSession: string | null = null;
@@ -39067,8 +39109,8 @@ function buildChatFallbackPlan(args: string[], explicitSessionId: string | null)
       ?? asString(process.env.ADE_CHAT_SESSION_ID),
     "sessionId",
   );
-  if (verb !== "set" && (stepSpecs.length || endText !== null || returnWhenReset || noReturn)) {
-    throw new CliUsageError("--step, --end and --return-when-reset go with `daex chat fallback set`.");
+  if (verb !== "set" && (stepSpecs.length || endText !== null || returnWhenReset || noReturn || onTexts.length)) {
+    throw new CliUsageError("--step, --end, --return-when-reset and --on go with `daex chat fallback set`.");
   }
   if (verb === "show") {
     return {
@@ -39092,7 +39134,9 @@ function buildChatFallbackPlan(args: string[], explicitSessionId: string | null)
       ...(Array.isArray(input.steps) ? { steps: input.steps } : {}),
       ...(input.end !== undefined ? { end: input.end } : {}),
       ...(input.returnWhenReset !== undefined ? { returnWhenReset: input.returnWhenReset } : {}),
+      ...(input.triggers !== undefined ? { triggers: input.triggers } : {}),
     };
+  if (onTexts.length) chain.triggers = parseFallbackTriggerFlags(onTexts);
   if (stepSpecs.length) {
     try {
       chain.steps = stepSpecs.map((spec) => parseFallbackStepSpec(spec));
@@ -39151,7 +39195,7 @@ export function formatChatFallback(value: unknown, verb: "show" | "set" | "clear
   }
   const notes = Array.isArray(record.notes) ? record.notes.filter((note): note is string => typeof note === "string") : [];
   if (record.canFallFromCurrent === false && verb === "show" && chain) {
-    lines.push("Note: this chat's current provider reports no usage limit, so it cannot fall from it.");
+    lines.push("Note: this chat's current provider reports no usage limit, so it cannot fall from it at a usage limit.");
   }
   for (const note of notes) lines.push(`Note: ${note}`);
   return lines.join("\n");

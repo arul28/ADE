@@ -3,7 +3,12 @@ import { DotsSixVertical, Hourglass, LinkSimple, Plus, StopCircle, X } from "@ph
 
 import { BRAND } from "../../../../shared/brand";
 import {
+  detectableFallbackTriggers,
   FALLBACK_CHAIN_MAX_STEPS,
+  FALLBACK_CHAIN_TRIGGERS,
+  FALLBACK_TRIGGER_COPY,
+  fallbackChainRefusalText,
+  fallbackChainTriggers,
   fallbackModelLabel,
   isMissingFallbackAccount,
   missingFallbackAccountEmail,
@@ -12,6 +17,7 @@ import {
   type AgentChatFallbackChainEnd,
   type AgentChatFallbackChainState,
   type AgentChatFallbackChainView,
+  type AgentChatFallbackTrigger,
 } from "../../../../shared/chatFallbackChain";
 import { resolveProviderGroupForModel, type ModelDescriptor } from "../../../../shared/modelRegistry";
 import type { OpenProjectBinding } from "../../../../shared/types";
@@ -159,6 +165,8 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
   const [spentKeys, setSpentKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [end, setEnd] = useState<AgentChatFallbackChainEnd>("wait");
   const [returnWhenReset, setReturnWhenReset] = useState(false);
+  /** The failures that move the chat down; `usage_limit` is always on. */
+  const [triggers, setTriggers] = useState<AgentChatFallbackTrigger[]>(["usage_limit"]);
   const [availableModelIds, setAvailableModelIds] = useState<string[]>([]);
   const [accounts, setAccounts] = useState<Partial<Record<ProviderInstanceProvider, ProviderInstance[]>>>({});
   /** The account list could not be read on the chat's machine: account pickers would look empty for no reason. */
@@ -199,6 +207,7 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
         setSpentKeys(new Set(onIndex != null ? drafts.slice(0, onIndex).map((draft) => draft.key) : []));
         setEnd(view.fallbackChain?.end ?? "wait");
         setReturnWhenReset(view.fallbackChain?.returnWhenReset === true);
+        setTriggers(fallbackChainTriggers(view.fallbackChain));
       },
       (error: unknown) => {
         if (alive) setLoaded({ kind: "error", message: plainErrorText(error, `${BRAND.NAME} couldn't read this chat's fallback chain.`) });
@@ -292,6 +301,12 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
     setDraggingKey(null);
   };
 
+  // The chat may limit which providers a step runs on (the CTO); the host refuses the others.
+  const allowedStepProviders = view?.allowedStepProviders ?? null;
+  const stepModelFilter = useCallback((model: ModelDescriptor): boolean =>
+    stepCanRunModel(model)
+    && (!allowedStepProviders || allowedStepProviders.includes(resolveProviderGroupForModel(model))), [allowedStepProviders]);
+
   const incomplete = steps.some((step) => !step.modelId || missingAccountEmail(step) != null);
   const hadChain = Boolean(view?.fallbackChain?.steps.length);
   // Save only when the draft differs from what the host holds: an empty
@@ -300,16 +315,31 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
     rows: ReadonlyArray<{ modelId: string; reasoningEffort?: string | null; account?: AgentChatFallbackAccountRule | null }>,
     chainEnd: AgentChatFallbackChainEnd,
     chainReturns: boolean,
+    chainTriggers: readonly AgentChatFallbackTrigger[],
   ): string => JSON.stringify([
     rows.map((row) => [row.modelId, row.reasoningEffort ?? null, accountRuleValue(row.account ?? null)]),
     rows.length ? chainEnd : null,
     rows.length ? chainReturns : null,
+    rows.length ? chainTriggers : null,
   ]);
-  const dirty = Boolean(view) && chainSignature(steps, end, returnWhenReset) !== chainSignature(
+  const dirty = Boolean(view) && chainSignature(steps, end, returnWhenReset, triggers) !== chainSignature(
     view?.fallbackChain?.steps ?? [],
     view?.fallbackChain?.end ?? "wait",
     view?.fallbackChain?.returnWhenReset === true,
+    fallbackChainTriggers(view?.fallbackChain),
   );
+  // An older host knows usage limits only: no section, and no triggers sent.
+  const hostTakesTriggers = Boolean(view?.supportedTriggers?.length);
+  // Only what a model in this chain can report, plus any already on.
+  const detectable = detectableFallbackTriggers([homeProvider, ...steps.map((step) => stepProvider(step.modelId, pinKey))]);
+  const shownTriggers = FALLBACK_CHAIN_TRIGGERS.filter((trigger) => trigger === "usage_limit"
+    || triggers.includes(trigger)
+    || detectable.includes(trigger));
+  const toggleTrigger = (trigger: AgentChatFallbackTrigger, on: boolean) => {
+    if (trigger === "usage_limit") return;
+    setSaveError(null);
+    setTriggers((current) => FALLBACK_CHAIN_TRIGGERS.filter((entry) => (entry === trigger ? on : current.includes(entry))));
+  };
 
   const write = async (mode: "save" | "remove") => {
     if (saving) return;
@@ -326,12 +356,13 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
           })),
           end,
           returnWhenReset,
+          ...(hostTakesTriggers ? { triggers } : {}),
         };
       const next = await withChatPin(pinRef.current, (chatPin) => apiRef.current.setFallbackChain({ sessionId, chain }, chatPin));
       onSaved?.(next);
       onClose();
     } catch (error) {
-      setSaveError(plainErrorText(error, `${BRAND.NAME} couldn't save the fallback chain.`));
+      setSaveError(fallbackChainRefusalText(plainErrorText(error, `${BRAND.NAME} couldn't save the fallback chain.`)));
     } finally {
       setSaving(null);
     }
@@ -389,7 +420,7 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
         ) : !supported ? (
           <Banner
             layout="inline"
-            model={{ id: "fallback-chain-unsupported", tone: "info", title: "This chat can't have a fallback chain", detail: view?.unsupportedReason ?? undefined, report: false }}
+            model={{ id: "fallback-chain-unsupported", tone: "info", title: "This chat can't have a fallback chain", detail: fallbackChainRefusalText(view?.unsupportedReason) ?? undefined, report: false }}
           />
         ) : (
           <div className="fc-chain">
@@ -542,7 +573,7 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
                         // A step carries a model, not a preset or a stored key,
                         // so Custom picks and key-bound rows would be dropped.
                         listsHarnessPresets={false}
-                        filter={stepCanRunModel}
+                        filter={stepModelFilter}
                         runtimePin={pin}
                         compact
                       />
@@ -642,6 +673,34 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
             </ol>
             {steps.length >= FALLBACK_CHAIN_MAX_STEPS ? (
               <p className="fc-line pl-[42px]">A chain holds at most {FALLBACK_CHAIN_MAX_STEPS} backups.</p>
+            ) : null}
+
+            {steps.length > 0 && hostTakesTriggers ? (
+              <section className="mt-3 pl-[42px]" aria-label="Move on when" data-testid="fallback-chain-triggers">
+                <div className="fc-eyebrow"><span>Move on when…</span></div>
+                <ul className="mt-1 space-y-1.5">
+                  {shownTriggers.map((trigger) => {
+                    const copy = FALLBACK_TRIGGER_COPY[trigger];
+                    const always = trigger === "usage_limit";
+                    return (
+                      <li key={trigger}>
+                        <label className={`flex items-start justify-between gap-3 ${always ? "" : "cursor-pointer"}`}>
+                          <span className="min-w-0">
+                            <span className="block text-[11.5px] text-fg/80">{copy.label}</span>
+                            <span className="block text-[11px] leading-4 text-[color:var(--kit-text-3)]">{copy.line}</span>
+                          </span>
+                          <DrawerSwitch
+                            label={copy.label}
+                            checked={always || triggers.includes(trigger)}
+                            disabled={always}
+                            onChange={(on) => toggleTrigger(trigger, on)}
+                          />
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
             ) : null}
 
             {accountsError ? (

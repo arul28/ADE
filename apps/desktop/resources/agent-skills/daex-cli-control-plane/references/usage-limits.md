@@ -96,8 +96,19 @@ runs out, go on with Codex"); name another chat only when they ask.
 daex chat fallback show --text                                   # your own chat; or: show <session>
 daex chat fallback set --step openai/gpt-6.2-sol:high --step anthropic/claude-sonnet-5-5@auto --end wait --text
 daex chat fallback set <session> --step openai/gpt-6.2-sol --end stop --return-when-reset --text
+daex chat fallback set --step openai/gpt-6.2-sol --on overloaded,model_unavailable --text
 daex chat fallback clear --text
 ```
+
+- `--on <trigger,...>` (comma list or repeated; `all` for every one) picks
+  which failures move the chat besides a usage limit (always on):
+  `overloaded`, `model_unavailable`, `budget`, `access` (signed out, or the
+  plan does not allow the model), `cli_missing`. Without `--on`, `set` keeps
+  the chain's current ones; `show` prints them ("Moves on: …"). In
+  `--input-json` it is `chain.triggers`. A non-limit failure has no reset:
+  the left model counts as failed for 30 minutes (return uses that; at the
+  chain's end, `--end wait` tries it once more then, and stops if that try
+  fails too). A Stop, a tool error or any other failure never moves the chat.
 
 - `--step "<model>[:effort][@account|@auto]"`, repeated in order, at most 6.
   Model ids come from `daex chat models --text`. `@account` (an email or id)
@@ -117,8 +128,11 @@ daex chat fallback clear --text
 - Changing the chat's model (`daex chat update --model`) removes the chain; the
   update's JSON carries `fallbackChainRemoved`, and `--text` says so.
 - The chain moves with the chat to another machine (when the model is kept).
-- Not for the CTO (use its own fallback models), subagents, side chats, or
-  provider CLIs in a terminal. "Don't continue" does not stop a chain.
+- The CTO's chat carries one too (its settings call it Fallback chain); its
+  steps must be Claude, Codex, Cursor, OpenCode or Copilot models. A chain
+  migrated from the CTO's old backup list has every trigger on.
+- Not for subagents, side chats, or provider CLIs in a terminal. "Don't
+  continue" does not stop a chain.
 
 | Provider | Can fall from | Can fall to | Account rule |
 |---|---|---|---|

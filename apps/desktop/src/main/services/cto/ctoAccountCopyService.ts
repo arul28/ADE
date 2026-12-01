@@ -39,6 +39,8 @@ import {
 } from "../../../shared/ctoAccountCopy";
 import { CTO_HOME_SETTING_KEY, isCtoHomeMachineRecord, type CtoHomeMachineRecord } from "../../../shared/ctoHomeMachine";
 import { CTO_USER_NOTES_MAX_BYTES, type CtoIdentity } from "../../../shared/types/cto";
+import { parseFallbackChainInput, type AgentChatFallbackChainInput } from "../../../shared/chatFallbackChain";
+import { ctoLegacyFallbackChainInput } from "./ctoStateService";
 import { ACCOUNT_VAULT_NO_REVISION } from "../../../shared/types/accountVault";
 import { writeTextAtomic } from "../shared/utils";
 import { isAdeCloudComputer } from "../adeCloud/cloudComputerRules";
@@ -93,6 +95,8 @@ export type CtoAccountCopySettings = {
 export type CtoAccountCopySources = {
   tail: string;
   routines: CtoAccountCopyRoutine[];
+  /** The CTO chat's fallback chain as it travels (`CtoAccountCopy.fallbackChain`); null with no CTO thread. */
+  fallbackChain: AgentChatFallbackChainInput | null;
 };
 
 export type CtoHomeGate =
@@ -117,6 +121,8 @@ export type CtoAccountCopyServiceArgs = {
   ctoState: {
     getIdentity: () => CtoIdentity;
     updateIdentity: (patch: Partial<Omit<CtoIdentity, "version" | "updatedAt">>) => unknown;
+    /** The chain the move brought waits here until this machine's CTO chat takes it. */
+    setPendingFallbackChain: (chain: AgentChatFallbackChainInput) => void;
   };
   ctoMemory: Pick<
     CtoMemoryService,
@@ -175,7 +181,6 @@ function portableIdentity(identity: CtoIdentity): Record<string, unknown> {
     ...(identity.systemPromptExtension !== undefined ? { systemPromptExtension: identity.systemPromptExtension } : {}),
     ...(identity.onboardingState !== undefined ? { onboardingState: identity.onboardingState } : {}),
     modelPreferences: withoutAccount(identity.modelPreferences),
-    fallbackModels: (identity.fallbackModels ?? []).map((prefs) => withoutAccount(prefs)),
     avatar: identity.avatar ?? null,
     personality: identity.personality ?? null,
     timeZone: identity.timeZone ?? null,
@@ -217,6 +222,7 @@ export function decodeCtoAccountCopy(value: string | null | undefined): CtoAccou
   try {
     const parsed = JSON.parse(gunzipSync(Buffer.from(value.slice(ENCODED_PREFIX.length), "base64")).toString("utf8")) as Partial<CtoAccountCopy>;
     if (parsed?.v !== 1 || typeof parsed.ownerDeviceId !== "string" || !parsed.ownerDeviceId.trim()) return null;
+    const fallbackChain = parseFallbackChainInput(parsed.fallbackChain);
     return {
       v: 1,
       ownerDeviceId: parsed.ownerDeviceId,
@@ -243,6 +249,7 @@ export function decodeCtoAccountCopy(value: string | null | undefined): CtoAccou
         ? parsed.routines.filter((routine): routine is CtoAccountCopyRoutine =>
           Boolean(routine) && typeof routine.prompt === "string" && typeof routine.cron === "string" && routine.cron.trim().length > 0)
         : [],
+      ...(fallbackChain ? { fallbackChain } : {}),
       tail: typeof parsed.tail === "string" ? parsed.tail : "",
       story: parsed.story
         && typeof parsed.story.summary === "string"
@@ -414,6 +421,7 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
       routines: readJson<{ routines?: CtoAccountCopyRoutine[] }>(carriedRoutinesPath)?.routines ?? sources.routines,
       tail,
       story: readPortableStory(),
+      ...(sources.fallbackChain ? { fallbackChain: sources.fallbackChain } : {}),
     };
   };
 
@@ -644,7 +652,12 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
    * the next try restores it again.
    */
   const restore = async (copy: CtoAccountCopy, home: CtoHomeMachineRecord | null): Promise<boolean> => {
-    const identity = { ...copy.identity } as Partial<Omit<CtoIdentity, "version" | "updatedAt">>;
+    // The backups travel as the CTO chat's fallback chain; a copy from an
+    // older build carries its backup list instead, which becomes that chain.
+    const { fallbackModels: legacyBackups, ...portable } = copy.identity;
+    const identity = { ...portable } as Partial<Omit<CtoIdentity, "version" | "updatedAt">>;
+    const carriedChain = copy.fallbackChain
+      ?? (legacyBackups !== undefined ? ctoLegacyFallbackChainInput(legacyBackups).chain : null);
     // Account ids are this machine's own: keep the account it already picked
     // for the same provider, instead of falling back to the default one.
     const localPrefs = args.ctoState.getIdentity().modelPreferences;
@@ -656,6 +669,20 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
         args.ctoState.updateIdentity(identity);
       } catch (error) {
         logger.warn("cto.account_copy_identity_failed", { error: error instanceof Error ? error.message : String(error) });
+        // Not taken without its main model: the staged chain is checked
+        // against that model, so the next try restores the pair again.
+        return false;
+      }
+    }
+    // The chain is staged only once the main model it is checked against is
+    // saved: an adoption between the two would read the old main model.
+    if (carriedChain) {
+      try {
+        args.ctoState.setPendingFallbackChain(carriedChain);
+      } catch (error) {
+        logger.warn("cto.account_copy_fallback_chain_failed", { error: error instanceof Error ? error.message : String(error) });
+        // Not taken without its chain: the next try restores the same copy.
+        return false;
       }
     }
     const steps: Array<[string, () => void]> = [

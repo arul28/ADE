@@ -20,6 +20,7 @@ import {
   buildPairingQrPayload,
   encodePairingQrUrl,
 } from "../../../shared/pairingQr";
+import type { WokeForUse } from "../../../shared/wokenMachine";
 import type { RemoteConnectionPool } from "./remoteConnectionPool";
 import {
   automaticReconnectBackoffMs,
@@ -33,6 +34,7 @@ import {
   PairedRuntimeSshTrustRequiredError,
   PairedRuntimeTransportUnavailableError,
   PairedRuntimeSupersededError,
+  RemoteActionOutcomeUnknownError,
   RemoteConnectBackoffError,
 } from "./pairedRuntimeErrors";
 
@@ -1061,6 +1063,56 @@ describe("RemoteConnectionService", () => {
       await Promise.all([first, second]);
       expect(status()?.state).toBe("connected");
       expect(status()?.lastError).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // A Mac this Connect starts: its start request alone can take minutes, and
+    // "connecting" holds through that and the Mac's own wait. A Mac that never
+    // answers still ends in its real failure, not in "still trying".
+    vi.useFakeTimers();
+    const mac = target("cloud-mac", 1_700_000_000);
+    const macRegistry = {
+      list: vi.fn(() => [mac]),
+      get: vi.fn((id: string) => (id === mac.id ? mac : null)),
+    } as unknown as RemoteTargetRegistry;
+    let macUp = false;
+    const macPool = {
+      connect: vi.fn(async (t: RemoteRuntimeTarget) => {
+        if (!macUp) throw new PairedRuntimeTransportUnavailableError("Can't reach cloud-mac.");
+        return connectResult(t);
+      }),
+      disconnect: vi.fn(),
+      onHostStorageWait: vi.fn(() => () => {}),
+      onEntryConnected: vi.fn(() => () => {}),
+      onDialFailed: vi.fn(() => () => {}),
+      onEntryEvicted: vi.fn(() => () => {}),
+      ...poolConnectStateStubs(),
+    } as unknown as RemoteConnectionPool;
+    // The start request goes out (the hook says it starts a Mac) and answers 160 s later.
+    const macWake = vi.fn(async (_t: RemoteRuntimeTarget, use?: { onStarting?: (start: { mac: boolean }) => void }) => {
+      use?.onStarting?.({ mac: true });
+      await new Promise((resolve) => setTimeout(resolve, 160_000));
+      return { mac: true } as const;
+    });
+    const macService = new RemoteConnectionService(macRegistry, macPool, { wakeForUse: macWake });
+    const macStatus = () => macService.snapshot().connections[0];
+    try {
+      const up = macService.connect(mac.id, { explicit: true });
+      await vi.advanceTimersByTimeAsync(160_000 + 3 * 60_000);
+      expect(macStatus()?.state).toBe("connecting");
+      expect(macStatus()?.lastError ?? null).toBeNull();
+      macUp = true;
+      await vi.advanceTimersByTimeAsync(2_000);
+      await up;
+      expect(macStatus()?.state).toBe("connected");
+
+      macUp = false;
+      const failed = expect(macService.connect(mac.id, { explicit: true })).rejects.toThrow(/didn't answer within 6 minutes/);
+      await vi.advanceTimersByTimeAsync(160_000 + 6 * 60_000 + 5_000);
+      await failed;
+      expect(macStatus()?.state).toBe("error");
+      expect(macStatus()?.lastError).toMatch(/didn't answer within 6 minutes/);
     } finally {
       vi.useRealTimers();
     }
@@ -2132,8 +2184,14 @@ describe("RemoteConnectionService", () => {
     // Up per the provider, but ADE there does not answer yet: one dial fails.
     let starting = false;
     const notUpYet = () => new PairedRuntimeTransportUnavailableError("Can't reach cloud-computer — it may be asleep or ADE may be stopped there.");
+    // The next write goes out but its answer is lost; the wake after it
+    // answers `retryWake`, and the computer then never comes back (`down`).
+    let loseNextReply: WokeForUse | null = null;
+    let retryWake: WokeForUse | null = null;
+    let down = false;
     const pool = {
       connect: vi.fn(async (target: RemoteRuntimeTarget) => {
+        if (down) throw notUpYet();
         if (starting) {
           starting = false;
           throw notUpYet();
@@ -2144,6 +2202,12 @@ describe("RemoteConnectionService", () => {
       callActionForTarget: vi.fn(async (_target: RemoteRuntimeTarget, _projectId: string, request: { domain: string; action: string }) => {
         if (frozen) throw new Error("Remote ADE service timed out waiting for method ade/actions/call (25000ms).");
         if (starting) throw notUpYet();
+        if (loseNextReply !== null) {
+          retryWake = loseNextReply;
+          loseNextReply = null;
+          down = true;
+          throw new RemoteActionOutcomeUnknownError(false);
+        }
         return { domain: request.domain, action: request.action, result: { ok: true }, statusHints: {} };
       }),
       onHostStorageWait: vi.fn(() => () => {}),
@@ -2155,7 +2219,12 @@ describe("RemoteConnectionService", () => {
     let asleep = false;
     const asleepForUse = vi.fn(() => Promise.resolve(asleep));
     let wokenElsewhere = false;
-    const wakeForUse = vi.fn(async () => {
+    const wakeForUse = vi.fn(async (): Promise<WokeForUse> => {
+      if (retryWake !== null) {
+        const woke = retryWake;
+        retryWake = null;
+        return woke;
+      }
       if (wokenElsewhere) return false;
       frozen = false;
       return true;
@@ -2189,8 +2258,8 @@ describe("RemoteConnectionService", () => {
     expect(vi.mocked(pool.callActionForTarget).mock.calls.length).toBe(sent);
     expect(wakeForUse).not.toHaveBeenCalled();
 
-    // A person's write wakes it and goes through.
-    await service.callAction(computer.id, "project-1", { domain: "lane", action: "create" });
+    // A person's write (from a window, `wakeCause: "user"`) wakes it and goes through.
+    await service.callAction(computer.id, "project-1", { domain: "lane", action: "create" }, { wakeCause: "user" });
     expect(wakeForUse).toHaveBeenCalledTimes(1);
     expect(wakeForUse).toHaveBeenLastCalledWith(computer, undefined);
     expect(service.snapshot().connections[0]?.state).toBe("connected");
@@ -2198,7 +2267,8 @@ describe("RemoteConnectionService", () => {
 
     // Pricing v3: a person's message from this window (a new chat's first one
     // too) wakes it with that message as its ad proof; a send with no window
-    // origin (an agent's, a CLI's) wakes it with none.
+    // origin (an agent's, a CLI's) wakes it with none, and its start is logged
+    // as a machine call, not a person's act.
     const sleepAgain = async () => {
       frozen = true;
       await expect(read()).rejects.toThrow(/timed out/i);
@@ -2217,7 +2287,7 @@ describe("RemoteConnectionService", () => {
     expect(wakeForUse).toHaveBeenLastCalledWith(computer, { adProof: { chatId: "chat-1", messageId: "send-1" } });
     await sleepAgain();
     await service.callAction(computer.id, "project-1", { domain: "chat", action: "sendMessage", args: { sessionId: "chat-1", ...message } });
-    expect(wakeForUse).toHaveBeenLastCalledWith(computer, undefined);
+    expect(wakeForUse).toHaveBeenLastCalledWith(computer, { cause: "machine_call" });
     expect(wakeForUse).toHaveBeenCalledTimes(4);
 
     // Asleep again, then woken by another device: the write still goes through.
@@ -2248,6 +2318,29 @@ describe("RemoteConnectionService", () => {
       vi.useRealTimers();
     }
     expect(service.snapshot().connections[0]?.state).toBe("connected");
+
+    // A write goes out and its answer is lost, so it may have run. The wake
+    // after it works, but the reconnect runs out of time (a Linux computer's
+    // wait, then a Mac's): the answer stays "outcome unknown", never "nothing
+    // was run", and the write is not sent a second time.
+    vi.useFakeTimers();
+    try {
+      for (const woke of [true, { mac: true }] as const) {
+        loseNextReply = woke;
+        const sent = vi.mocked(pool.callActionForTarget).mock.calls.length;
+        const write = service.callAction(computer.id, "project-1", { domain: "lane", action: "create" }, { wakeCause: "user" });
+        const settled = expect(write).rejects.toMatchObject({ code: "REMOTE_ACTION_OUTCOME_UNKNOWN", reconnected: false });
+        await vi.advanceTimersByTimeAsync(7 * 60_000);
+        await settled;
+        expect(retryWake).toBeNull();
+        expect(vi.mocked(pool.callActionForTarget).mock.calls.length).toBe(sent + 1);
+        // Back up, and past the reconnect backoff that failure set.
+        down = false;
+        await vi.advanceTimersByTimeAsync(2 * 60_000);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
