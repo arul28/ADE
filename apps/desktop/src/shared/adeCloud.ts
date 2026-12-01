@@ -400,7 +400,7 @@ export function cloudMachineRunsAndroid(machine: Pick<CloudMachine, "type" | "sh
  * Large is a full 4 CPU / 8 GB, X-Large a full 4 / 16). The shape's own label
  * names the standard computer of that shape.
  */
-function cloudFullComputerSizeLabel(shape: CloudShape): string {
+export function cloudFullComputerSizeLabel(shape: CloudShape): string {
   if (shape.id === "4x8") return "Large";
   if (shape.id === "4x16") return "X-Large";
   return shape.label;
