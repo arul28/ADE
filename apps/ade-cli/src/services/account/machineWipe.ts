@@ -77,6 +77,18 @@ const KNOWN_LOCAL_PROJECT_ENTRIES = [
   "attachments",
 ];
 /**
+ * Every top-level entry DAEX itself writes in a project's DAEX folder (its
+ * layout), apart from the person's kept work. Inside a linked data folder,
+ * which this project's git cannot see into, these are what the wipe removes;
+ * nothing else there is DAEX's to delete.
+ */
+const DAEX_OWNED_PROJECT_ENTRIES = [
+  ...ADE_LAYOUT_DEFINITIONS
+    .filter((entry) => !entry.relativePath.includes("/") && !KEPT_PROJECT_ENTRIES.includes(entry.relativePath))
+    .map((entry) => entry.relativePath),
+  "attachments",
+];
+/**
  * Keychain items DAEX itself writes (the same list `daex reset` clears, minus
  * Electron's Safe Storage key: that key is shared by every DAEX channel on
  * the computer, and the files it sealed are deleted here anyway).
@@ -295,18 +307,30 @@ function sweepProjectPath(
   root: string,
   adeDirName: string,
   segments: readonly string[],
-  tracked: { files: Set<string>; dirs: Set<string> } | null,
+  tracked: { files: Set<string>; dirs: Set<string> } | "linked" | null,
   platform: NodeJS.Platform,
   failed: string[],
 ): void {
   const top = nameKey(segments[0] ?? "", platform);
   if (!top || keySet(KEPT_PROJECT_ENTRIES, platform).has(top)) return;
   const target = path.join(root, adeDirName, ...segments);
+  const daexOwned = keySet(DAEX_OWNED_PROJECT_ENTRIES, platform).has(top) || top.startsWith("ade.db");
+  if (tracked === "linked") {
+    // A linked data folder DAEX uses: everything DAEX writes there goes (CTO
+    // memory included); nothing else is DAEX's.
+    if (daexOwned && !removePath(target, platform)) failed.push(target);
+    return;
+  }
   if (!tracked) {
-    // Git could not answer (timeout, dubious ownership): take only what
-    // DAEX keeps out of git by design, never a file a project may commit.
-    if (!keySet(KNOWN_LOCAL_PROJECT_ENTRIES, platform).has(top) && !top.startsWith("ade.db")) return;
-    if (!removePath(target, platform)) failed.push(target);
+    // Git could not answer (timeout, dubious ownership). What DAEX keeps out
+    // of git by design goes now. What a project may commit (CTO memory) is
+    // recorded instead, so the wipe stays unfinished and a later start
+    // judges it with git; never deleted blind, never skipped silently.
+    if (keySet(KNOWN_LOCAL_PROJECT_ENTRIES, platform).has(top) || top.startsWith("ade.db")) {
+      if (!removePath(target, platform)) failed.push(target);
+    } else if (daexOwned && fs.existsSync(target)) {
+      failed.push(target);
+    }
     return;
   }
   const key = nameKey(segments.join("/"), platform);
@@ -351,7 +375,7 @@ function sweepAdeDir(root: string, adeDirName: string, platform: NodeJS.Platform
     for (const entry of entries) {
       const key = nameKey(entry, platform);
       if (key === ".git" || linkTargetTracked.has(key)) continue;
-      sweepProjectPath(root, adeDirName, [entry], null, platform, failed);
+      sweepProjectPath(root, adeDirName, [entry], "linked", platform, failed);
     }
     for (const target of failed) out.projectLeftovers.push({ root, target });
     return;
@@ -382,7 +406,16 @@ function retryProjectLeftover(leftover: ProjectLeftover, platform: NodeJS.Platfo
     return;
   }
   const failed: string[] = [];
-  sweepProjectPath(leftover.root, adeDirName, segments, gitTracked(leftover.root, adeDirName, platform), platform, failed);
+  // A leftover inside a linked data folder is judged as the sweep judged it.
+  const linked = linkedDirectory(path.join(leftover.root, adeDirName)) !== null;
+  sweepProjectPath(
+    leftover.root,
+    adeDirName,
+    segments,
+    linked ? "linked" : gitTracked(leftover.root, adeDirName, platform),
+    platform,
+    failed,
+  );
   for (const target of failed) out.projectLeftovers.push({ root: leftover.root, target });
 }
 

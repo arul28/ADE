@@ -207,12 +207,31 @@ describe("runMachineWipe", () => {
     write(path.join(project, "src/app.ts"), "keep");
     const elsewhere = path.join(root, "external-disk/.daex");
     write(path.join(elsewhere, "transcripts/chat/2.jsonl"));
+    write(path.join(elsewhere, "cto/MEMORY.md"));
     write(path.join(elsewhere, "worktrees/lane-c/src.ts"));
     fs.symlinkSync(elsewhere, path.join(project, ".daex"), "dir");
     const { deps } = wipeDeps({ home, project, privateKey });
     await runMachineWipe(deps, WIPE);
     expect(fs.readdirSync(elsewhere)).toEqual(["worktrees"]);
     expect(fs.existsSync(path.join(elsewhere, "worktrees/lane-c/src.ts"))).toBe(true);
+  });
+
+  it("when git cannot answer, holds CTO memory for a later start that can ask git, and keeps the receipt until then", async () => {
+    const { root, home, privateKey } = fixture();
+    const project = path.join(root, "no-git-yet");
+    write(path.join(project, ".ade/cto/MEMORY.md"));
+    write(path.join(project, ".ade/cache/x"));
+    const sent: string[] = [];
+    const { deps } = wipeDeps({ home, project, privateKey, sendReceipt: async (receipt) => { sent.push(receipt.nonce); return true; } });
+    await runMachineWipe(deps, WIPE);
+    expect(await finishMachineWipe(deps)).toBe("pending");
+    expect(fs.readdirSync(path.join(project, ".ade"))).toEqual(["cto"]);
+    expect(sent).toEqual([]);
+
+    execFileSync("git", ["init", "-q"], { cwd: project, env: { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" } });
+    expect(await finishMachineWipe(deps)).toBe("finished");
+    expect(fs.readdirSync(path.join(project, ".ade"))).toEqual([]);
+    expect(sent).toEqual(["n0nce"]);
   });
 
   it.skipIf(process.platform === "win32")("never enters a .daex link DAEX ignores (beside a real .ade, leading into another repository)", async () => {
