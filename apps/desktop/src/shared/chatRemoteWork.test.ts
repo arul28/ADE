@@ -42,6 +42,8 @@ describe("other-machine marks across brain versions", () => {
     { name: "an older brain's summary shows the machine its running turn used", summary: { remoteWork: [studio] }, turn: running, machines: ["mk-studio"] },
     { name: "an older brain's summary shows nothing once the turn ended", summary: { remoteWork: [studio] }, turn: idle, machines: [] },
     { name: "an older brain's summary with no remote work shows nothing", summary: {}, turn: running, machines: [] },
+    // An older brain sends one entry per project there: one mark per machine, as the record keeps them.
+    { name: "an older brain's summary with two projects on one machine shows it once", summary: { remoteWork: [studio, { ...studio, projectId: "p2", projectRootPath: "/p2" }] }, turn: running, machines: ["mk-studio"] },
   ])("chat summary: $name", ({ summary, turn, machines }) => {
     expect(liveSessionToolUse(sessionToolUseOf(summary, "chatSummary"), turn).map((use) => use.machineKey)).toEqual(machines);
   });

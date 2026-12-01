@@ -75175,15 +75175,17 @@ export function createAgentChatService(args: {
 
   /**
    * The chat's live tool marks, by the same rule its Work row uses: a chat
-   * that ended or was archived has none; a turn accepted but not started yet
-   * counts as running from its acceptance.
+   * that ended has none and forgets its uses; an archived one shows none but
+   * keeps them; a turn accepted but not started yet counts as running from
+   * its acceptance.
    */
   const chatToolUse = (
     sessionId: string,
     state: { status: AgentChatSessionStatus; currentTurnStartedAt: string | null; turnAcceptedAt: string | null; archived: boolean },
   ): SessionToolUse[] | null => args.sessionToolUse?.forSession({
     id: sessionId,
-    ended: state.archived || state.status === "ended",
+    ended: state.status === "ended",
+    hidden: state.archived,
     ...chatToolUseTurn(state),
   }) ?? null;
 

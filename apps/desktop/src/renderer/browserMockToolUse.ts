@@ -12,6 +12,7 @@
  *  - The fourth chat drives a Windows desktop and works on a Linux machine.
  * `?mockToolUse=phone-free`: the phone is on and no chat holds it, so the
  * top bar shows it.
+ * Stop on the phone's sheet ends the phone and drops its mark, as a brain does.
  */
 
 type AnyApi = Record<string, any>;
@@ -100,8 +101,31 @@ export function applyBrowserMockToolUse(api: AnyApi, deps: { sessions: any[] }):
       currentTurnStartedAt: runs ? turnStart : null,
     };
   };
+  // Stop pushes the holder's row and header, as a brain's session change and meta update do.
+  const sessionListeners = new Set<(event: { sessionId: string; reason: "meta-updated" }) => void>();
+  const chatListeners = new Set<(envelope: any) => void>();
+  const sessions = api.sessions ?? {};
+  api.sessions = {
+    ...sessions,
+    onChanged: (listener: (event: { sessionId: string; reason: "meta-updated" }) => void, ...rest: unknown[]) => {
+      sessionListeners.add(listener);
+      const off = sessions.onChanged?.(listener, ...rest);
+      return () => {
+        sessionListeners.delete(listener);
+        off?.();
+      };
+    },
+  };
   api.agentChat = {
     ...chat,
+    onEvent: (listener: (envelope: any) => void, ...rest: unknown[]) => {
+      chatListeners.add(listener);
+      const off = chat.onEvent?.(listener, ...rest);
+      return () => {
+        chatListeners.delete(listener);
+        off?.();
+      };
+    },
     getSummary: async (args: any) => withMarks(await chat.getSummary?.(args)),
     list: async (args: any) => {
       const listed = await chat.list?.(args);
@@ -110,7 +134,7 @@ export function applyBrowserMockToolUse(api: AnyApi, deps: { sessions: any[] }):
   };
 
   // The account's cloud iPhone, on for 25 minutes.
-  const phone = {
+  const phone: AnyApi = {
     access: "on",
     minutes: { included: 300, used: 58, left: 242 },
     phone: { id: "mock-phone-1", state: "ready", device: "iphone", readyAt: now - 25 * 60_000, queueUntil: null, endReason: null, stopNotice: null },
@@ -120,10 +144,23 @@ export function applyBrowserMockToolUse(api: AnyApi, deps: { sessions: any[] }):
     lastActivityAt: now - 10_000,
     chatSessionId: phoneHolder,
   };
+  const holderRow = phoneHolder ? chats.find((row) => row.id === phoneHolder) ?? null : null;
   api.cloudPhone = {
     ...(api.cloudPhone ?? {}),
-    status: async () => phone,
-    stop: async () => ({ ok: true }),
-    keepAlive: async () => ({ ok: true }),
+    status: async () => ({ ...phone }),
+    stop: async () => {
+      if (phone.phone?.state === "ended") return { stopped: false };
+      phone.phone = { ...phone.phone, state: "ended", endReason: "stopped", stopNotice: null };
+      phone.chatSessionId = null;
+      phone.lastActivityAt = null;
+      if (holderRow) {
+        holderRow.toolUse = (holderRow.toolUse ?? []).filter((use: any) => use.tool !== "cloud-iphone");
+        for (const listener of sessionListeners) listener({ sessionId: holderRow.id, reason: "meta-updated" });
+        const envelope = { sessionId: holderRow.id, timestamp: new Date().toISOString(), event: { type: "session_meta_updated", toolUse: holderRow.toolUse } };
+        for (const listener of chatListeners) listener(envelope);
+      }
+      return { stopped: true };
+    },
+    keepAlive: async () => ({ ok: phone.phone?.state === "ready" }),
   };
 }

@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore, type RefObject } from "react";
 import type { OpenProjectBinding } from "../../shared/types";
-import { CLOUD_PHONE_IDLE_SECONDS, CLOUD_PHONE_MAX_MINUTES, type CloudPhoneStatusView } from "../../shared/cloudPhone";
+import { CLOUD_PHONE_IDLE_MINUTES, CLOUD_PHONE_IDLE_SECONDS, CLOUD_PHONE_MAX_MINUTES, type CloudPhoneStatusView } from "../../shared/cloudPhone";
+import { BRAND } from "../../shared/brand";
 import { registerAccountOwnedCache } from "./accountOwnedCaches";
 import { accountReadStamp, accountScope, isAccountReadCurrent, type AccountReadStamp } from "./accountScopedStorage";
 
@@ -163,6 +164,23 @@ export function useCloudPhoneIdleCountdown(value: CloudPhoneLive, active: boolea
 }
 
 export const CLOUD_PHONE_ALREADY_STOPPED = "The phone already stopped.";
+
+const CLOUD_PHONE_END_REASONS: Readonly<Record<string, string>> = {
+  idle: `It stopped after ${CLOUD_PHONE_IDLE_MINUTES} minutes with nothing to do.`,
+  time_limit: "It reached its time limit.",
+  // No per-phone billing mode reaches the app (a phone started before credits keeps minutes): true for both.
+  spend_cap: "It reached its spend limit.",
+  stopped: "It was stopped.",
+  credit: `${BRAND.CLOUD_NAME} could not keep it running.`,
+  crashed: "It crashed.",
+  no_capacity: "No cloud iPhone was free.",
+};
+
+/** Why an ended phone ended, as one sentence (the pane's strip, the phone's sheet). */
+export function cloudPhoneEndedWords(endReason: string | null | undefined): string {
+  if (!endReason) return "It stopped.";
+  return CLOUD_PHONE_END_REASONS[endReason] ?? `It ended (${endReason}).`;
+}
 
 /** What a Keep on answer means for the person: null when it worked. */
 export async function keepCloudPhoneOn(pin: OpenProjectBinding | null): Promise<string | null> {

@@ -40,12 +40,20 @@ describe("sessionToolUseRecord: a session's marks", () => {
     { name: "a use read once as idle, then in its running turn", useAt: IN_TURN, hold: false, row: running, ended: false, readFirst: idle, marks: ["browser:false"] },
     // A shared agent process stamps every chat's calls with one chat's id: no mark beats a wrong one.
     { name: "a use and a hold of a chat whose calls may be another chat's", useAt: IN_TURN, hold: true, row: running, ended: false, ambiguous: true, marks: [] },
-  ])("$name", ({ useAt, hold, row, ended, tool, readFirst, ambiguous, marks }) => {
+    // A guard that cannot answer (a chat service without one) hides nobody's marks.
+    { name: "a use and a hold when the guard that tells chats apart throws", useAt: IN_TURN, hold: true, row: running, ended: false, guardThrows: true, marks: ["ios-simulator:true", "browser:false"] },
+    // A call to another machine is noted when it reaches there; it counts for the turn it began in.
+    { name: "a call that began before the turn, noted in it", useAt: IN_TURN, usedAt: BEFORE_TURN, hold: false, row: running, ended: false, marks: [] },
+    { name: "a call that began in the turn, noted later in it", useAt: IN_TURN + 5_000, usedAt: IN_TURN, hold: false, row: running, ended: false, marks: ["browser:false"] },
+    // Archiving hides; it does not end the turn's uses, so unarchiving mid-turn shows them again.
+    { name: "a use read once as archived, then unarchived in its running turn", useAt: IN_TURN, hold: false, row: running, ended: false, readFirst: { ...running, hidden: true }, marks: ["browser:false"] },
+  ])("$name", ({ useAt, usedAt, hold, row, ended, tool, readFirst, ambiguous, guardThrows, marks }) => {
     const h = harness();
     if (ambiguous) h.record.setCallerGuard((sessionId) => sessionId === "s1");
+    if (guardThrows) h.record.setCallerGuard(() => { throw new TypeError("toolCallerIsAmbiguous is not a function"); });
     if (useAt != null) {
       h.at(useAt);
-      h.record.noteUse({ sessionId: "s1", tool: tool ?? "browser" });
+      h.record.noteUse({ sessionId: "s1", tool: tool ?? "browser", ...(usedAt != null ? { usedAt } : {}) });
     }
     if (hold) h.hold([{ sessionId: "s1", tool: "ios-simulator" }]);
     h.at(IN_TURN);
@@ -70,6 +78,21 @@ describe("sessionToolUseRecord: a session's marks", () => {
       ["desktop@here"],
       [],
     ]);
+  });
+
+  // A row's status can leave `running` while the chat's turn runs (a dispose by id).
+  it.each([
+    { name: "a row disposed while its turn runs keeps the turn's uses", first: { status: "disposed", runtimeState: "running" }, marks: ["browser"] },
+    { name: "a row archived while its turn runs hides them, and keeps them", first: { status: "running", runtimeState: "running", archivedAt: TURN_START }, marks: ["browser"] },
+    { name: "a row that ended forgets them", first: { status: "completed", runtimeState: "exited" }, marks: [] },
+  ])("$name", ({ first, marks }) => {
+    const h = harness();
+    h.record.noteUse({ sessionId: "s1", tool: "browser" });
+    type Row = { id: string; status: string; runtimeState: string; currentTurnStartedAt: string | null; archivedAt?: string | null; toolUse?: SessionToolUse[] };
+    const [then] = h.record.withToolUse<Row>([{ id: "s1", currentTurnStartedAt: TURN_START, ...first }]);
+    if (first.archivedAt) expect(then?.toolUse).toBeUndefined();
+    const [now] = h.record.withToolUse<Row>([{ id: "s1", status: "running", ...running }]);
+    expect((now?.toolUse ?? []).map((use) => use.tool)).toEqual(marks);
   });
 
   it("drops a released hold at the next read", () => {

@@ -4757,8 +4757,16 @@ export function noteCloudPhoneHolderMayHaveMoved(): void {
  * (`CloudPhoneService.keepsComputerAwake`): the computer's keep-awake asks
  * once a minute. False with no read at all until a phone call made the service.
  */
-export function cloudPhoneKeepsComputerAwake(): Promise<boolean> {
-  return cloudPhoneServiceSingleton ? cloudPhoneServiceSingleton.keepsComputerAwake() : Promise.resolve(false);
+export async function cloudPhoneKeepsComputerAwake(): Promise<boolean> {
+  const service = cloudPhoneServiceSingleton;
+  if (!service) return false;
+  const holderBefore = service.holder()?.chatSessionId ?? null;
+  try {
+    return await service.keepsComputerAwake();
+  } finally {
+    // Its read can find the phone ended and drop the run: the holder's mark goes with it.
+    if ((service.holder()?.chatSessionId ?? null) !== holderBefore) noteCloudPhoneHolderMayHaveMoved();
+  }
 }
 
 /**

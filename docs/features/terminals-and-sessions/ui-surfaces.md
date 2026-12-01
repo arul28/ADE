@@ -151,22 +151,28 @@ Control, the browser, the DAEX Cloud iPhone, and other machines it ran work on.
 All three draw `SessionToolUseMarks` from one field, `toolUse`, on the
 session's summary.
 
-- **One record per brain.** `sessionToolUseRecord.ts` notes a use when the
+- **One record per brain.** `sessionToolUseRecord.ts` notes a use as the
   brain dispatches a tool action stamped with the caller's chat
-  (`adeRpcServer.ts`) and when `machines.call` forwards shell, simulator or
-  desktop work to another machine (`multiProjectRpcServer.ts`, detached so the
-  answer never waits). Holds come from the services that own them: device
-  leases, the screen's input lease, the cloud iPhone's holder.
+  (`adeRpcServer.ts`), and as `machines.call` sends shell, device, desktop or
+  App Control work to another machine (`multiProjectRpcServer.ts`, through the
+  bridge's `onSend`; it never starts a project that is not running). Either
+  way the mark shows while the call runs, a call that fails (or a status read
+  there with no copy) takes it back, and a use counts for the turn its call
+  began in, never a later one. Holds come from the services that own them:
+  device leases, the screen's input lease, the cloud iPhone's holder (the chat
+  that started the phone until a call reaches it).
 - **Live with no timer.** A mark is live while the session holds the tool, or
   while the turn that used it runs (`isSessionToolUseLive`: held, or running or
   waiting on the person, and used since the turn began). A client applies the
   same rule to the row it has, so a finished turn darkens its marks with no
-  push. A read never deletes a use; a session's uses go when it ends or is
-  deleted, and the record keeps at most 500 sessions.
+  push. A read never deletes a use; a session's uses go when it ends (its row
+  left `running` and its turn does not run) or is deleted, and the record
+  keeps at most 500 sessions. An archived session shows none but keeps them.
 - **Pushes.** A use that adds a mark, or a hold taken or let go, pushes the row
   (`sessionService.notifyChanged`) and the chat header (`session_meta_updated`
   with `toolUse`). The cloud iPhone is the machine's, so its calls tell every
-  open project (`noteCloudPhoneHolderMayHaveMoved`). The sync roster carries
+  open project (`noteCloudPhoneHolderMayHaveMoved`), as does a keep-awake read
+  that finds the phone ended. The sync roster carries
   each booted chat's `toolUse` and `currentTurnStartedAt` (`rosterBuilder.ts`),
   so a phone's rows follow the marks between Work refreshes.
 - **Other machines and sleep.** A foreign row carries `toolUse` from its own
@@ -177,7 +183,11 @@ session's summary.
   "+N" (the header's opens a menu with each one's action). The cloud iPhone
   never folds.
 - **Cloud iPhone.** Its mark opens the phone's status sheet with "In use by
-  <chat> (<machine>)". The top bar shows the phone only when no mark on screen
+  <chat> (<machine>)". The sheet reads the phone as it opens (a mark can show
+  before this window knows the phone): "Reading the phone…", then the phone,
+  "The phone is off.", or the read's error. A phone that ended shows Off and
+  why, with no Keep on or Stop. Near the window's bottom it hangs above its
+  mark. The top bar shows the phone only when no mark on screen
   claims it (`useCloudPhoneMarkShown`, counted with an IntersectionObserver).
   `cloudPhoneLive` is an account-owned cache.
 - **A wrong mark is worse than none.** Kimi, Grok, Devin and Antigravity chats
@@ -185,7 +195,9 @@ session's summary.
   call from that process carries the chat id of whichever chat started it. So
   while two or more such chats of one provider are open on one lane, none of
   them records uses or shows marks, holds included (`toolCallerIsAmbiguous`,
-  the record's caller guard). Not supported for that case; a lone chat of
+  the record's caller guard; a host whose chat service has none, the headless
+  one, installs no guard, and a guard that throws is logged once and hides
+  nothing). Not supported for that case; a lone chat of
   those providers gets its marks. Qwen and Pi run one process per chat. A Pi
   chat whose activity scope does not resolve gets no chat id, so no mark.
 - **Glyphs.** A brand tool shows the real mark the tools pane ships
@@ -200,8 +212,9 @@ session's summary.
 - **Older brains.** A brain from before the record sends no `toolUse`. Rows
   then read its `remoteWorkActiveMachineKeys` and the chat header its
   `remoteWork`, both under the turn rule, so it shows its other-machine marks
-  and no device marks (`sessionToolUseOf`). A current brain keeps sending
-  `remoteWorkActiveMachineKeys` so an older app keeps its badge.
+  and no device marks (`sessionToolUseOf`), one per machine. A current brain
+  keeps sending `remoteWorkActiveMachineKeys` (every machine its marks name,
+  devices there included) so an older app keeps its badge.
 
 ## Work view: `WorkViewArea.tsx`
 

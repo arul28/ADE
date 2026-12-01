@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DeviceMobile } from "@phosphor-icons/react";
 import type { OpenProjectBinding } from "../../../shared/types";
 import { CLOUD_PHONE_IDLE_MINUTES, CLOUD_PHONE_MODELS, CLOUD_PHONE_MAX_MINUTES, cloudPhoneDeviceOf } from "../../../shared/cloudPhone";
@@ -6,6 +6,7 @@ import { ipcErrorMessage } from "../../lib/format";
 import { navigateToAppTarget } from "../../lib/openExternal";
 import { fixedFrameOf, fixedRect, fixedViewport } from "../../lib/webZoom";
 import {
+  cloudPhoneEndedWords,
   cloudPhoneIsUp,
   cloudPhoneMinutesLeft,
   formatPhoneSpan,
@@ -32,11 +33,25 @@ import { BRAND } from "../../../shared/brand";
 
 /** The sheet's width (`w-[300px]`). */
 const SHEET_WIDTH_PX = 300;
+/** About the sheet's height with a live phone: below this much room it hangs above its button when there is more room there. */
+const SHEET_TALL_PX = 320;
+/** The gap between the button and the sheet, and between the sheet and the window's edge. */
+const SHEET_GAP_PX = 6;
+const SHEET_EDGE_PX = 8;
 
-/** Where the sheet hangs: its top, and its right edge or its left one. */
-export type CloudIphoneSheetPos = { top: number; right: number; left?: undefined } | { top: number; left: number; right?: undefined };
+/**
+ * Where the sheet hangs: under its button (`top`) or over it (`bottom`), by
+ * its right edge or its left one, never taller than the room there.
+ */
+export type CloudIphoneSheetPos = {
+  top?: number;
+  bottom?: number;
+  right?: number;
+  left?: number;
+  maxHeight: number;
+};
 
-/** Where the phone's sheet hangs: under the button that opened it. */
+/** Where the phone's sheet hangs: under the button that opened it, or over it near the window's bottom. */
 export function useCloudIphoneSheetAnchor() {
   const [pos, setPos] = useState<CloudIphoneSheetPos | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
@@ -51,8 +66,18 @@ export function useCloudIphoneSheetAnchor() {
       // (a mark on a Work row, at the window's left).
       const frame = fixedFrameOf(null);
       const rect = fixedRect(frame, el.getBoundingClientRect());
-      if (rect.right < SHEET_WIDTH_PX + 8) return { top: rect.bottom + 6, left: Math.max(8, rect.left) };
-      return { top: rect.bottom + 6, right: Math.max(8, fixedViewport(frame).width - rect.right) };
+      const viewport = fixedViewport(frame);
+      const horizontal = rect.right < SHEET_WIDTH_PX + SHEET_EDGE_PX
+        ? { left: Math.max(SHEET_EDGE_PX, rect.left) }
+        : { right: Math.max(SHEET_EDGE_PX, viewport.width - rect.right) };
+      // A low Work row: over the button when the room under it is short and
+      // there is more above, and never past the window's edge either way.
+      const below = viewport.height - rect.bottom - SHEET_GAP_PX - SHEET_EDGE_PX;
+      const above = rect.top - SHEET_GAP_PX - SHEET_EDGE_PX;
+      if (below < SHEET_TALL_PX && above > below) {
+        return { ...horizontal, bottom: viewport.height - rect.top + SHEET_GAP_PX, maxHeight: above };
+      }
+      return { ...horizontal, top: rect.bottom + SHEET_GAP_PX, maxHeight: Math.max(0, below) };
     });
   }, []);
   return { pos, open: pos != null, buttonRef, close, toggle };
@@ -77,6 +102,21 @@ export function CloudIphoneSheet({
   const live = useCloudPhoneLive();
   const panelRef = useRef<HTMLDivElement>(null);
   const { now, stopAt, warn } = useCloudPhoneIdleCountdown(live, cloudPhoneIsUp(live), true);
+  // A mark can show before any read in this window knows the phone (a chat
+  // just started it): the sheet reads it once as it opens. No poll.
+  const [reading, setReading] = useState<SheetRead>({ state: "loading" });
+  const pinRef = useRef(pin);
+  pinRef.current = pin;
+  const pinKey = pin?.key ?? null;
+  useEffect(() => {
+    let current = true;
+    setReading({ state: "loading" });
+    readCloudPhoneStatus(pinRef.current).then(
+      () => { if (current) setReading({ state: "done" }); },
+      (caught: unknown) => { if (current) setReading({ state: "failed", error: caught instanceof Error ? ipcErrorMessage(caught) : String(caught) }); },
+    );
+    return () => { current = false; };
+  }, [pinKey]);
   return (
     <HeaderSheet
       open
@@ -85,13 +125,22 @@ export function CloudIphoneSheet({
       title={`${BRAND.CLOUD_NAME} iPhone`}
       ariaLabelledBy="cloud-iphone-sheet-title"
       width="w-[300px]"
-      panelStyle={pos.left != null ? { top: pos.top, left: pos.left, right: "auto" } : { top: pos.top, right: pos.right, left: "auto" }}
+      panelStyle={{
+        top: pos.top ?? "auto",
+        bottom: pos.bottom ?? "auto",
+        left: pos.left ?? "auto",
+        right: pos.right ?? "auto",
+        maxHeight: pos.maxHeight,
+      }}
       onClose={onClose}
     >
-      <CloudIphoneDetails now={now} warn={warn} stopAt={stopAt} pin={pin} inUseBy={inUseBy} onDone={onClose} />
+      <CloudIphoneDetails now={now} warn={warn} stopAt={stopAt} pin={pin} inUseBy={inUseBy} reading={reading} onDone={onClose} />
     </HeaderSheet>
   );
 }
+
+/** The sheet's own read of the phone as it opened. */
+type SheetRead = { state: "loading" } | { state: "done" } | { state: "failed"; error: string };
 
 function CloudIphoneDetails({
   now,
@@ -99,6 +148,7 @@ function CloudIphoneDetails({
   stopAt,
   pin,
   inUseBy,
+  reading,
   onDone,
 }: {
   now: number;
@@ -106,6 +156,7 @@ function CloudIphoneDetails({
   stopAt: number | null;
   pin: OpenProjectBinding | null;
   inUseBy: string | null;
+  reading: SheetRead;
   onDone: () => void;
 }) {
   const live = useCloudPhoneLive();
@@ -116,8 +167,44 @@ function CloudIphoneDetails({
   const words = cloudUnitWords(account);
   const [busy, setBusy] = useState<"stop" | "keep" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (!phone) return null;
+  const readFailed = reading.state === "failed" ? (
+    <InlineErrorNotice id="cloud_iphone.sheet_read" message={reading.error} />
+  ) : null;
+  // Nothing known yet: what the read says when it answers.
+  if (!phone) {
+    return (
+      <div className="flex flex-col gap-2.5 p-4 pt-3" data-testid="cloud-iphone-details">
+        {reading.state === "loading" ? (
+          <p className="font-sans text-[11.5px] text-muted-fg" role="status">Reading the phone…</p>
+        ) : reading.state === "done" ? (
+          <p className="font-sans text-[11.5px] text-fg/90">The phone is off.</p>
+        ) : null}
+        {readFailed}
+      </div>
+    );
+  }
   const model = CLOUD_PHONE_MODELS[cloudPhoneDeviceOf(phone.device)];
+  // The phone stopped while the mark still shows its turn: no live state, price or controls.
+  if (phone.state === "ended") {
+    return (
+      <div className="flex flex-col gap-2.5 p-4 pt-3" data-testid="cloud-iphone-details">
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 font-sans text-[11.5px]">
+          <dt className="text-muted-fg">Device</dt>
+          <dd className="min-w-0 text-fg/90">{model.label} · iOS 27</dd>
+          <dt className="text-muted-fg">State</dt>
+          <dd className="min-w-0 text-fg/90">Off</dd>
+          {inUseBy ? (
+            <>
+              <dt className="text-muted-fg">Used by</dt>
+              <dd className="min-w-0 text-fg/90">{inUseBy}</dd>
+            </>
+          ) : null}
+        </dl>
+        <p className="font-sans text-[11px] leading-snug text-muted-fg">{cloudPhoneEndedWords(phone.endReason)}</p>
+        {readFailed}
+      </div>
+    );
+  }
   const starting = phone.state === "starting";
   const left = cloudPhoneMinutesLeft(live, now);
   const stopping = stopAt != null && stopAt - now <= 0;
@@ -163,6 +250,7 @@ function CloudIphoneDetails({
       <p className="font-sans text-[11px] leading-snug text-muted-fg">
         One phone for the account: every chat that uses ios@cloud drives this one. It stops after {CLOUD_PHONE_IDLE_MINUTES} minutes with no command or input.
       </p>
+      {readFailed}
       {error ? (
         <InlineErrorNotice
           id="cloud_iphone.top_bar"
