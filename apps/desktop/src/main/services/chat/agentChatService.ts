@@ -19625,24 +19625,31 @@ export function createAgentChatService(args: {
     if (!replay && !reconstruction && !restartNote) return null;
     const hadReplay = replay.length > 0;
     const hadReconstruction = reconstruction.length > 0;
+
+    // The restart note is a few short lines and is never cut; the replay and
+    // continuity sections share whatever room is left.
+    let budget = 0;
+    if (maxComposedChars !== undefined) {
+      const restartNoteChars = restartNote ? restartNote.length + 64 : 0;
+      const dividerChars = hadReplay ? CROSS_PROVIDER_REPLAY_USER_DIVIDER.length + 2 : 0;
+      budget = Number.isFinite(maxComposedChars)
+        ? Math.max(0, Math.floor(maxComposedChars) - restartNoteChars - dividerChars)
+        : 0;
+      replay = fitTranscriptReplayTextToBudget(replay, budget);
+    }
+
     // A replay carries the whole conversation, so the tail (always the last
     // section) on top of it hands the model the same turns twice. A switch
     // stages both: the new thread arms the tail, and the replay follows.
-    const tailSpan = hadReplay
+    // Decided after the fit: a replay the budget cut to nothing leaves the
+    // tail as the only history this turn carries.
+    const tailSpan = replay
       ? managed.pendingReconstructionSections?.find((span) => span.id === "tail") ?? null
       : null;
     if (tailSpan) reconstruction = reconstruction.slice(0, tailSpan.start).trim();
     const fullReconstructionChars = reconstruction.length;
 
     if (maxComposedChars !== undefined) {
-      // The restart note is a few short lines and is never cut; the replay and
-      // continuity sections share whatever room is left.
-      const restartNoteChars = restartNote ? restartNote.length + 64 : 0;
-      const dividerChars = hadReplay ? CROSS_PROVIDER_REPLAY_USER_DIVIDER.length + 2 : 0;
-      const budget = Number.isFinite(maxComposedChars)
-        ? Math.max(0, Math.floor(maxComposedChars) - restartNoteChars - dividerChars)
-        : 0;
-      replay = fitTranscriptReplayTextToBudget(replay, budget);
       const reconstructionPrefix = "System context (DAEX continuity, do not echo verbatim):\n";
       const separatorLength = replay && reconstruction ? 2 : 0;
       const reconstructionBudget = Math.max(
@@ -19671,7 +19678,7 @@ export function createAgentChatService(args: {
       }
     }
     // The replay said those turns, so the tail stands down with it.
-    if (tailSpan && replay) delivered.add("tail");
+    if (tailSpan) delivered.add("tail");
     if (hadReplay) managed.pendingTranscriptReplay = null;
     if (restartNote) managed.pendingRestartNote = null;
     if (hadReconstruction) {
@@ -32095,29 +32102,36 @@ export function createAgentChatService(args: {
       // Released here: a run still settling must not release it again.
       rt.pendingModelSwitchReset = false;
       // A run cut off here no longer owns the chat (its catch and finally
-      // check `managed.runtime`), so its turn ends now, once, and the run is
-      // stopped rather than left editing the worktree.
-      if (rt.busy && rt.activeTurnId) {
+      // check `managed.runtime`), so its turn ends now, once. A shutdown
+      // leaves it unsettled, so restart recovery picks the turn up again.
+      if (rt.busy && rt.activeTurnId && openCodeReason !== "shutdown") {
         const turnId = rt.activeTurnId;
         rt.interrupted = true;
-        const cloudAgentId = managed.session.cursorCloudAgentId;
-        const cloudApiKey = rt.activeCloudRunId && cloudAgentId ? getCursorSdkApiKey() : null;
-        if (rt.activeCloudRunId && cloudAgentId && cloudApiKey) {
-          void rt.sdk.request("cloud.run.cancel", {
-            apiKey: cloudApiKey,
-            agentId: cloudAgentId,
-            runId: rt.activeCloudRunId,
-          }).catch(() => undefined);
-        } else {
-          void rt.sdk.cancel().catch(() => undefined);
+        // Only a move to another provider stops the run itself, rather than
+        // leaving it editing the worktree for a chat that is no longer
+        // Cursor's. Every other reason only releases the worker, as before:
+        // a Cursor Cloud run lives on and reopening the chat re-attaches it.
+        if (openCodeReason === "model_switch") {
+          const cloudAgentId = managed.session.cursorCloudAgentId;
+          const cloudApiKey = rt.activeCloudRunId && cloudAgentId ? getCursorSdkApiKey() : null;
+          if (rt.activeCloudRunId && cloudAgentId && cloudApiKey) {
+            void rt.sdk.request("cloud.run.cancel", {
+              apiKey: cloudApiKey,
+              agentId: cloudAgentId,
+              runId: rt.activeCloudRunId,
+            }).catch(() => undefined);
+          } else {
+            void rt.sdk.cancel().catch(() => undefined);
+          }
         }
         cancelQueuedSteers(managed, rt, "interrupted");
+        void emitTurnDiffSummaryIfChanged(managed, turnId);
         emitCursorTurnInterrupted(managed, {
           turnId,
           turnModel: managed.session.model,
           turnModelId: managed.session.modelId,
         });
-        markSessionIdleWithFreshCache(managed);
+        if (managed.session.status === "active") markSessionIdleWithFreshCache(managed);
       }
       settleCursorPermissionWaiters(
         managed,
@@ -65154,6 +65168,9 @@ export function createAgentChatService(args: {
           runtime: "local",
           done: doneEvent,
         });
+        // The usage read can take seconds; a teardown in that time ended
+        // this turn and gave the chat away.
+        if (managed.runtime !== runtime) return { kind: "settled" };
       }
       if (runtime.interrupted || resultStatus === "cancelled") {
         markSessionIdleWithFreshCache(managed);
@@ -65970,6 +65987,12 @@ export function createAgentChatService(args: {
           runtime: "cloud",
           done: doneEventTagged,
         });
+        // The usage read can take seconds; a teardown in that time ended
+        // this turn and gave the chat away.
+        if (managed.runtime !== runtime) {
+          turnStatus = "interrupted";
+          return { runId: completedRunId ?? "", status: turnStatus };
+        }
       }
 
       if (runtime.interrupted || resultStatus === "cancelled") {
@@ -66006,8 +66029,13 @@ export function createAgentChatService(args: {
       if (failedBeforeDispatch) runtime.pendingDispatchAck = undefined;
       // A teardown (a move to another provider) already ended this turn and
       // gave the chat away: nothing here may settle the chat's new turn.
+      // The tag keeps the send path from reporting the turn again, on a chat
+      // the new provider may own by now.
       if (managed.runtime !== runtime) {
-        if (failedBeforeDispatch) throw error;
+        if (failedBeforeDispatch) {
+          markCursorTurnReported(error);
+          throw error;
+        }
         return { runId: completedRunId ?? "", status: turnStatus };
       }
       markSessionIdleWithFreshCache(managed);
@@ -66048,7 +66076,11 @@ export function createAgentChatService(args: {
         });
       }
       persistChatState(managed);
-      if (failedBeforeDispatch) throw error;
+      // This turn's terminal set is out; the tag stops a second report.
+      if (failedBeforeDispatch) {
+        markCursorTurnReported(error);
+        throw error;
+      }
     } finally {
       runtime.busy = false;
       runtime.activeTurnId = null;
