@@ -71,6 +71,11 @@ export function accountProjectOrigins(project: Pick<AccountProjectView, "repoKey
   });
 }
 
+/** An origin URL for an account project with no copy that names one: its key as an `https://` URL. */
+export function accountProjectOriginUrl(project: Pick<AccountProjectView, "repoKey" | "aliases">): string {
+  return `https://${accountProjectOrigins(project)[0]}`;
+}
+
 /** A project on the account (the server's view without its aliases and copies). */
 export type AccountProject = Pick<
   AccountProjectView,

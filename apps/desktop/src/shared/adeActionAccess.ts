@@ -531,7 +531,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "checkBudget", "getConfig", "getCumulativeUsage",
     ],
     write: [
-      "recordUsage", "updateConfig",
+      "updateConfig",
     ],
   },
   update: {

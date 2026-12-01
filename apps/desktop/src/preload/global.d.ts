@@ -1259,6 +1259,8 @@ import type {
   StorageCleanupResult,
   StorageCleanupTarget,
   StorageCompressionResult,
+  StorageCopySize,
+  RemoteProjectCopySize,
   StorageSnapshot,
 } from "../shared/types/storage";
 import type {
@@ -1609,6 +1611,8 @@ declare global {
         switchToPath: (rootPath: string) => Promise<ProjectInfo>;
         /** The state of this computer's copy, for the remove dialog. */
         inspectRemoval?: (rootPath: string) => Promise<ProjectRemovalReport>;
+        /** This computer's copy: its checkout folder and its DAEX folder, measured with no project open. */
+        getCopySize?: (rootPath: string) => Promise<StorageCopySize>;
         /** Removes this computer's entry for a project and, when asked, moves its folder to the Trash. */
         removeCopy?: (rootPath: string, request: ProjectRemovalRequest) => Promise<ProjectRemovalOutcome>;
         forgetRecent: (keyOrRootPath: string) => Promise<RecentProjectSummary[]>;
@@ -1825,6 +1829,8 @@ declare global {
           id: string,
           projectId: string,
         ) => Promise<RemoteProjectRemovalInspection>;
+        /** The host's copy of a project, measured there with no project open. Only for a connected machine; never wakes one. */
+        getProjectCopySize?: (id: string, projectId: string) => Promise<RemoteProjectCopySize>;
         /** Removes the host's entry for a project and, when asked, deletes its folder there for good. */
         removeProjectCopy?: (
           id: string,

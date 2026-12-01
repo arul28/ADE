@@ -411,6 +411,8 @@ const REQUESTS_PER_MINUTE = {
   uploads: 1_200,
   /** Agent limits, event-wake topics, the account lane index and model favorites changes. */
   settings: 120,
+  /** The spend cap (`spendCap/`): a machine's turn reports (one per finished pay-per-use turn, batched) and totals reads. */
+  spend: 120,
   /** Sponsored cards and the Index (`gravity.ts`): a few per finished reply and open chat; this stops a loop. */
   sponsored: 30,
   /** A brain's report of which chat drove a phone (`POST /cloud/phone/chat`): once per pair, so this only stops a loop. */

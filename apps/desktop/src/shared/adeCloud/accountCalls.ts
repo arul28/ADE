@@ -21,6 +21,7 @@ import {
   CLOUD_LINEAR_OPS,
   type AccountLaneIndexRow,
   type AccountModelFavorites,
+  type AccountSpendTotals,
   type CloudAccountSecretKind,
   type CloudAccountSecrets,
   type CloudAccountSignInsWithCarried,
@@ -50,6 +51,8 @@ export type AdeCloudAccountCall =
   | { call: "accountSecrets"; kind?: CloudAccountSecretKind | null; origin?: string | null }
   | { call: "accountLanes"; project?: string | null; pr?: number | null }
   | { call: "modelFavorites" }
+  /** The spend cap's counted dollars, for the editor (`shared/spendCap.ts`). */
+  | { call: "spendTotals"; repoKey?: string | null; dayStart: number; weekStart: number }
   | { call: "changeModelFavorites"; add?: string[]; remove?: string[]; account?: string }
   | { call: "savedSession"; machineKey: string; sessionId: string }
   /** The `@` menu a resting computer saved for one project (`cloudMentionSnapshot.ts`). */
@@ -70,6 +73,7 @@ export type AdeCloudAccountResults = {
   accountSecrets: CloudAccountSecrets | null;
   accountLanes: { lanes: AccountLaneIndexRow[] } | null;
   modelFavorites: AccountModelFavorites | null;
+  spendTotals: AccountSpendTotals | null;
   changeModelFavorites: AccountModelFavorites | null;
   savedSession: CloudSessionCopy | null;
   mentionSnapshot: { unchanged: true; savedAt: number } | { unchanged?: false; snapshot: CloudMentionSnapshot } | null;
@@ -224,6 +228,14 @@ async function dispatch(api: CloudApiClient, call: Record<string, unknown>): Pro
     }
     case "modelFavorites":
       return await api.modelFavorites();
+    case "spendTotals": {
+      const repoKey = call.repoKey == null ? null : text(call.repoKey, ORIGIN_MAX);
+      if (call.repoKey != null && !repoKey) throw new InvalidCall(`${BRAND.NAME} couldn't read the project for this request.`);
+      const dayStart = Number(call.dayStart);
+      const weekStart = Number(call.weekStart);
+      if (!Number.isFinite(dayStart) || !Number.isFinite(weekStart)) throw new InvalidCall(`${BRAND.NAME} couldn't read the day for this request.`);
+      return await api.spendTotals({ repoKey, dayStart, weekStart });
+    }
     case "changeModelFavorites": {
       const add = modelIds(call.add);
       const remove = modelIds(call.remove);

@@ -1,0 +1,59 @@
+/*
+ * Settings › Projects: one line per account project that opens to its
+ * copies. Kit tokens only.
+ */
+
+.ade-projects-page { display: flex; flex-direction: column; gap: 10px; }
+
+.ade-projects-search { position: relative; display: flex; align-items: center; }
+.ade-projects-search > svg { position: absolute; left: 9px; color: var(--kit-text-3); pointer-events: none; }
+.ade-projects-search > input { width: 100%; padding-left: 28px; }
+
+.ade-projects-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--kit-panel-edge);
+  background: var(--kit-panel-bg);
+  overflow: hidden;
+}
+.ade-projects-row + .ade-projects-row { border-top: 1px solid var(--kit-panel-edge); }
+
+.ade-projects-row-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--color-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ade-projects-row-head:hover { background: var(--kit-hover); }
+.ade-projects-row-head:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.ade-projects-caret { flex: none; color: var(--kit-text-3); transition: transform 120ms ease; }
+.ade-projects-row[data-open="true"] .ade-projects-caret { transform: rotate(90deg); }
+.ade-projects-row-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ade-projects-row-name { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ade-projects-row-repo {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--kit-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ade-projects-row-count { flex: none; font-size: 11.5px; color: var(--kit-text-3); }
+
+.ade-projects-copies { padding: 0 14px 12px 35px; }
+
+.ade-projects-copy-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ade-projects-ellipsis { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ade-projects-copy-hint { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ade-projects-path { display: block; min-width: 0; max-width: 100%; }
+.ade-projects-copy-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.ade-projects-size { display: inline-flex; align-items: center; gap: 4px; }

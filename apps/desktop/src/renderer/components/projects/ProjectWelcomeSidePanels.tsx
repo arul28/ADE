@@ -37,7 +37,7 @@ import {
 import { useUsageSnapshot } from "../usage/useUsageSnapshot";
 import { windowLabel } from "../usage/usageWindowFormat";
 import type { WebMachineEntry } from "../../webclient/workspace/webWorkspaceModel";
-import { welcomeRelativeTime } from "./ProjectWelcomeWebRows";
+import { welcomeRelativeTime } from "./projectPathText";
 import "../activity/Activity.css";
 import { humanizeProvider } from "../usage/usageProviderNames";
 import { Banner } from "../ui/notice";

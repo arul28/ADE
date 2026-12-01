@@ -326,8 +326,8 @@ export interface CtoOperatorToolDeps {
     getUsageSnapshot: () => Promise<any> | any;
   } | null;
   budgetService?: {
-    getConfig: () => any;
-    getGlobalCumulativeUsage: () => any;
+    /** The spend caps in force, what each has spent, and what a chat send gets now. */
+    describeSpendCap: () => Promise<unknown>;
   } | null;
   projectConfigService?: {
     get: () => any;
@@ -4299,15 +4299,12 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
   }));
 
   defineLazyTool(tools, "getBudgetStatus", () => insights({
-    description: "Read the project's spend caps, cumulative usage against them, and whether the budget currently blocks work.",
+    description: "Read the project's spend caps (the account's, or this computer's), the dollars each has spent today or this week, and whether a chat send is allowed, warned or blocked now.",
     inputSchema: z.object({}),
     execute: async () => {
       const budget = deps.budgetService;
       if (!budget) return unavailable("Budget caps");
-      return attempt(() => ({
-        config: budget.getConfig(),
-        cumulativeUsageThisWeek: budget.getGlobalCumulativeUsage(),
-      }));
+      return attempt(() => budget.describeSpendCap());
     },
   }));
 

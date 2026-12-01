@@ -474,6 +474,7 @@
 		5E77000000000000000B0004 /* SettingsProvidersPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E77000000000000000A0004 /* SettingsProvidersPage.swift */; };
 		5E77000000000000000B0005 /* SettingsIntegrationsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E77000000000000000A0005 /* SettingsIntegrationsPage.swift */; };
 		5E77000000000000000B0006 /* SettingsLanesPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E77000000000000000A0006 /* SettingsLanesPage.swift */; };
+		5E77000000000000000B00F1 /* SettingsSpendCapPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E77000000000000000A00F1 /* SettingsSpendCapPage.swift */; };
 		5E77000000000000000B0007 /* SyncService+SettingsPages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E77000000000000000A0007 /* SyncService+SettingsPages.swift */; };
 		F1000000000000000000AB01 /* SettingsWebhooksPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000AB01 /* SettingsWebhooksPage.swift */; };
 		F10000000000000000000009 /* SettingsUsageChart.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000009 /* SettingsUsageChart.swift */; };
@@ -1146,6 +1147,7 @@
 		5E77000000000000000A0004 /* SettingsProvidersPage.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SettingsProvidersPage.swift; path = ADE/Views/Settings/SettingsProvidersPage.swift; sourceTree = "<group>"; };
 		5E77000000000000000A0005 /* SettingsIntegrationsPage.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SettingsIntegrationsPage.swift; path = ADE/Views/Settings/SettingsIntegrationsPage.swift; sourceTree = "<group>"; };
 		5E77000000000000000A0006 /* SettingsLanesPage.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SettingsLanesPage.swift; path = ADE/Views/Settings/SettingsLanesPage.swift; sourceTree = "<group>"; };
+		5E77000000000000000A00F1 /* SettingsSpendCapPage.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SettingsSpendCapPage.swift; path = ADE/Views/Settings/SettingsSpendCapPage.swift; sourceTree = "<group>"; };
 		5E77000000000000000A0007 /* SyncService+SettingsPages.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "SyncService+SettingsPages.swift"; path = "ADE/Services/SyncService+SettingsPages.swift"; sourceTree = "<group>"; };
 		F2000000000000000000AB01 /* SettingsWebhooksPage.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SettingsWebhooksPage.swift; path = ADE/Views/Settings/SettingsWebhooksPage.swift; sourceTree = "<group>"; };
 		F20000000000000000000009 /* SettingsUsageChart.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SettingsUsageChart.swift; path = ADE/Views/Settings/SettingsUsageChart.swift; sourceTree = "<group>"; };
@@ -1834,6 +1836,7 @@
 				C1AD000000000000000A0003 /* SettingsCloudAccountProviders.swift */,
 				5E77000000000000000A0005 /* SettingsIntegrationsPage.swift */,
 				5E77000000000000000A0006 /* SettingsLanesPage.swift */,
+				5E77000000000000000A00F1 /* SettingsSpendCapPage.swift */,
 				D2000000000000000000DE23 /* SettingsDeletedArchivedPage.swift */,
 				D2000000000000000000DE22 /* SettingsArchiveSection.swift */,
 				D2000000000000000000DE29 /* SettingsDeletedArchivedPreviews.swift */,
@@ -2743,6 +2746,7 @@
 				C1AD000000000000000B0003 /* SettingsCloudAccountProviders.swift in Sources */,
 				5E77000000000000000B0005 /* SettingsIntegrationsPage.swift in Sources */,
 				5E77000000000000000B0006 /* SettingsLanesPage.swift in Sources */,
+				5E77000000000000000B00F1 /* SettingsSpendCapPage.swift in Sources */,
 				5E77000000000000000B0007 /* SyncService+SettingsPages.swift in Sources */,
 				F10000000000000000000009 /* SettingsUsageChart.swift in Sources */,
 				G10000000000000000000001 /* PrModels.swift in Sources */,

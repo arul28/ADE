@@ -297,6 +297,8 @@ import type {
   StorageCleanupResult,
   StorageCleanupTarget,
   StorageCompressionResult,
+  StorageCopySize,
+  RemoteProjectCopySize,
   StorageSnapshot,
 } from "../shared/types/storage";
 import type {
@@ -6451,6 +6453,9 @@ const adeBridge = {
     },
     inspectRemoval: async (rootPath: string): Promise<ProjectRemovalReport> =>
       ipcRenderer.invoke(IPC.projectInspectRemoval, { rootPath }),
+    // This computer's copy of a project, measured with no project open (Settings › Projects).
+    getCopySize: async (rootPath: string): Promise<StorageCopySize> =>
+      ipcRenderer.invoke(IPC.projectGetCopySize, { rootPath }),
     removeCopy: async (rootPath: string, request: ProjectRemovalRequest): Promise<ProjectRemovalOutcome> =>
       ipcRenderer.invoke(IPC.projectRemoveCopy, { rootPath, request }),
     retryOpen: async (rootPath: string): Promise<boolean> =>
@@ -6713,6 +6718,8 @@ const adeBridge = {
       projectId: string,
     ): Promise<RemoteProjectRemovalInspection> =>
       ipcRenderer.invoke(IPC.remoteRuntimeInspectProjectRemoval, { id, projectId }),
+    getProjectCopySize: async (id: string, projectId: string): Promise<RemoteProjectCopySize> =>
+      ipcRenderer.invoke(IPC.remoteRuntimeGetProjectCopySize, { id, projectId }),
     removeProjectCopy: async (
       id: string,
       projectId: string,

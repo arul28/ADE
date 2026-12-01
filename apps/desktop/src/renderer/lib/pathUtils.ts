@@ -120,6 +120,27 @@ export function normalizePath(value: string): string {
   return root === "/" ? `/${normalizedSegments.join("/")}` : `${root}${root.endsWith("/") ? "" : "/"}${normalizedSegments.join("/")}`;
 }
 
+/** POSIX temp folders: macOS (`/tmp` is `/private/tmp`, `$TMPDIR` is under `/var/folders`) and Linux. */
+const POSIX_TEMP_ROOTS = ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/var/folders", "/private/var/folders"];
+
+/**
+ * A folder inside the system's temp location, by the path's own shape, so a
+ * path from another machine is judged by that machine's rules: macOS `/tmp`,
+ * `/private/tmp` and `/var/folders` (where `$TMPDIR` lives); Linux `/tmp` and
+ * `/var/tmp`; Windows `%TEMP%` (`<home>\AppData\Local\Temp`) and
+ * `C:\Windows\Temp`, compared without case. A `$TMPDIR` moved somewhere else is
+ * not known here.
+ */
+export function isSystemTempPath(value: string): boolean {
+  const normalized = normalizePath(value.trim());
+  if (!normalized) return false;
+  if (isWindowsAbsolutePath(normalized)) {
+    const lower = normalized.toLowerCase();
+    return /^(?:\/\/\?\/)?[a-z]:\/windows\/temp(?:\/|$)/.test(lower) || /\/appdata\/local\/temp(?:\/|$)/.test(lower);
+  }
+  return POSIX_TEMP_ROOTS.some((root) => normalized === root || normalized.startsWith(`${root}/`));
+}
+
 export function normalizePathForComparison(value: string): string {
   const normalized = normalizePath(value);
   return isWindowsAbsolutePath(normalized) ? normalized.toLowerCase() : normalized;

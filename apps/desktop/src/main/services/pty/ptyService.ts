@@ -2893,6 +2893,7 @@ export function createPtyService({
   onSessionAttentionResolved,
   diskPressureMonitor,
   launchRefusal,
+  launchSpendNotice,
   releaseChatBrowser,
   appVersion,
   terminalShellPreferences,
@@ -2951,6 +2952,13 @@ export function createPtyService({
    * Absent: no such refusal.
    */
   launchRefusal?: (() => string | null) | null;
+  /**
+   * The spend cap's sentence for a tracked agent CLI that just started, or
+   * null. DAEX can't stop a CLI's turn, so a reached cap is said in the
+   * terminal and never refuses the launch (`budgetCapService.checkSpendCap`
+   * with surface `cli`).
+   */
+  launchSpendNotice?: ((args: { provider: string; laneId: string }) => Promise<string | null>) | null;
   /**
    * A tracked agent CLI with no owning chat ended: let go of anything it held
    * outside ADE (the brain detaches its `ade browser attach`).
@@ -7822,6 +7830,21 @@ export function createPtyService({
         if (decision && !decision.allowed) {
           // The machine's full disk, not a defect: the person frees space.
           throw markExpected(Object.assign(new Error(decision.message), { code: decision.code }), "environment");
+        }
+        // A reached spend cap is said in the terminal; the CLI still starts.
+        const cliProvider = launchSpendNotice ? providerFromTool(toolTypeHint) : null;
+        if (cliProvider && launchSpendNotice) {
+          void launchSpendNotice({ provider: cliProvider, laneId: args.laneId })
+            .then((text) => {
+              if (!text) return;
+              // After the process is up and its first screen drawn.
+              const timer = setTimeout(() => service.showSessionNotice(sessionId, text), 1_500);
+              timer.unref?.();
+            })
+            .catch((error: unknown) => {
+              // The CLI runs either way; only the notice is lost.
+              logger.warn("pty.spend_cap_notice_failed", { error: error instanceof Error ? error.message : String(error) });
+            });
         }
       }
       if (toolTypeHint === "kimi") {

@@ -1498,9 +1498,9 @@ import {
   subagentAgentKey,
   subagentSnapshotsFromEvents,
 } from "../../../shared/chatSubagents";
+import { isKnownTimeZone } from "../../../shared/timeZones";
 import {
   deriveBackgroundItems,
-  isKnownTimeZone,
   resolveScheduledWorkTiming,
   mergeScheduledWorkEvent,
   SCHEDULED_WAKE_FIRE_TOLERANCE_MS,
@@ -1816,6 +1816,8 @@ import { recordCursorBilledUsage } from "../usage/cursorBilledUsageStore";
 import type { TurnUsageLedger } from "../usage/turnUsageLedger";
 import type { ModelRouterService } from "../router/modelRouterService";
 import { scheduleTurnUsageFollowUps } from "../usage/turnUsageReconcilers";
+import { noteSpendCapAmendment, noteSpendCapTurn } from "../usage/spendCapAccount";
+import { createChatSpendCapGate, type ChatSpendCapCheck } from "./chatSpendCapGate";
 import { usageAccountId } from "../usage/usageAccountId";
 import {
   codexFiveHourUsedPercent,
@@ -12845,6 +12847,12 @@ export function createAgentChatService(args: {
    */
   turnStartRefusal?: (() => string | null) | null;
   /**
+   * The spend cap (`budgetCapService.checkSpendCap`), asked before a send
+   * starts a turn on an idle chat. A steer into a running turn is never
+   * asked: a turn already running always finishes. Absent: no spend cap.
+   */
+  spendCapGate?: ChatSpendCapCheck | null;
+  /**
    * Makes sure this host has applied the account's sign-in for `provider`
    * before a scheduled turn starts. An ADE Cloud computer that just started
    * (or woke from a stop) applies them a few seconds after its chats can run,
@@ -13248,6 +13256,7 @@ export function createAgentChatService(args: {
     prService,
     diskPressureMonitor,
     turnStartRefusal,
+    spendCapGate,
     ensureTurnSignIn,
     freeModelsRelay,
     getTestService,
@@ -26716,6 +26725,17 @@ export function createAgentChatService(args: {
     }
   };
 
+  /** The spend cap's check before a turn starts (`chatSpendCapGate.ts`). */
+  const spendCap = createChatSpendCapGate<ManagedChatSession>({
+    check: spendCapGate,
+    logger,
+    resolveLaunchPlan: (managed) => resolveSessionLaunchPlan(managed),
+    lookupInstance: (provider, instanceId) => turnUsageAccounts.lookupInstance(provider, instanceId),
+    emitEvent: (managed, event) => emitChatEvent(managed, event),
+    emitRefusedUserMessage: (managed, sent, turnId) => emitRefusedUserMessage(managed, sent, turnId),
+    persist: (managed) => persistChatState(managed),
+  });
+
   /**
    * Writes the finished turn to the usage ledger, then starts the provider
    * follow-ups that correct the row once the provider's own record exists.
@@ -26727,6 +26747,8 @@ export function createAgentChatService(args: {
     if (!turnUsageLedger) return;
     const record = turnUsageLedger.settle({ session: managed.session, event, projectRoot });
     if (!record) return;
+    spendCap.noteSettledTurn(managed, record.account);
+    noteSpendCapTurn(record);
     const runtime = managed.runtime;
     // A cloud run's usage is filed under the cloud agent, not the local
     // worker's agent (which a promoted chat may still hold from earlier turns).
@@ -26741,9 +26763,16 @@ export function createAgentChatService(args: {
       : cloudTurn
         ? managed.session.cursorCloudAgentId ?? null
         : runtime.sdkAgentId;
+    // A correction that changes what the turn cost goes to the spend cap too,
+    // on top of the corrections before it.
+    let amended = record;
     scheduleTurnUsageFollowUps({
       ledger: turnUsageLedger,
       record,
+      onAmended: (patch) => {
+        amended = { ...amended, ...patch };
+        noteSpendCapAmendment(amended, patch);
+      },
       cursorAgentId,
       droidSessionId: runtime?.kind === "droid" ? runtime.sdkSessionId : null,
       logger,
@@ -69858,6 +69887,11 @@ export function createAgentChatService(args: {
     // steer() (which has no disk gate of its own), so checking after the route
     // would let critical/exhausted pressure keep appending user input and
     // driving provider work for active sessions while only idle sends paused.
+    // A new turn (never a steer) asks the spend cap, on the route the turn
+    // will really use: the check runs after the last await before the turn
+    // starts (a CTO may move back to its main model first).
+    const capRoute = (): string => [managed.session.provider, managed.session.modelId ?? managed.session.model ?? "", managed.session.instanceId ?? ""].join("\u0000");
+    let capCheckDue = false;
     if (routableText) {
       const diskDecision = diskPressureMonitor?.canPerform("chat_turn");
       if (diskDecision && !diskDecision.allowed) {
@@ -69894,6 +69928,7 @@ export function createAgentChatService(args: {
           emitLaunchRouteSendFailure(managed, args, signedOut);
           return;
         }
+        capCheckDue = true;
       }
     }
     // A user-originated message clears the lifecycle markers (settled /
@@ -69963,6 +69998,16 @@ export function createAgentChatService(args: {
     }
     await refreshCtoLiveStateForTurn(args.sessionId);
     if (!options?.preparedMessage) await recoverMissingLaneWorktree(managed);
+    // The route can change while the check waits; the turn starts only on a
+    // route the cap has answered for.
+    for (let checkedRoute: string | null = null; capCheckDue && checkedRoute !== capRoute();) {
+      checkedRoute = capRoute();
+      const capRefusal = await spendCap.refuse(managed, args);
+      if (capRefusal) {
+        throwForScheduledWakeRefusal(capRefusal);
+        return;
+      }
+    }
     assertUsageLimitReleased(managed, options?.releasingHeldSteer);
     if (options?.releasingHeldSteer) assertExpectedTurn(managed, args.expectedTurnId);
     const prepared = options?.preparedMessage
@@ -86201,6 +86246,9 @@ export function createAgentChatService(args: {
     if (diskDecision && !diskDecision.allowed) throw new Error(diskDecision.message);
     const refusedTurn = turnStartRefusal?.() ?? null;
     if (refusedTurn) throw new Error(refusedTurn);
+    // A rerun is a new turn: the spend cap is asked as for a send.
+    const capRefusal = await spendCap.refuse(managed, null);
+    if (capRefusal) throw new Error(capRefusal);
     assertContinuityDispatchAllowed(managed);
 
     let conversationRollback: AgentChatRerunLastTurnResult["conversationRollback"] = "not_delivered";

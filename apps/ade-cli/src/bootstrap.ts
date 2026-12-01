@@ -211,6 +211,7 @@ import {
   type UsageTrackingHost,
 } from "../../desktop/src/main/services/usage/usageTrackingService";
 import { createBudgetCapService } from "../../desktop/src/main/services/usage/budgetCapService";
+import { installedSpendCapAccount } from "../../desktop/src/main/services/usage/spendCapAccount";
 import { getSharedTurnUsageLedger } from "../../desktop/src/main/services/usage/turnUsageLedger";
 import {
   attachSharedUsageResearchUploader,
@@ -1899,6 +1900,10 @@ export async function createAdeRuntime(args: {
       newLaneSettings,
     });
 
+    // The spend cap (budgetCapService.ts), made further down; the chat
+    // service's send check and the account sync below reach it late-bound.
+    let spendCapServiceRef: ReturnType<typeof createBudgetCapService> | null = null;
+
     // Automation rules follow the account too: rows per rule under the
     // repository, each run only by its home computer. Rules already in
     // `.ade/local.yaml` move once the store has synced (so another computer's
@@ -1932,6 +1937,8 @@ export async function createAdeRuntime(args: {
               // (write-if-absent), and the old per-computer new-lane choices.
               projectConfigService.moveSettingsToAccount();
               newLaneSettings.adoptLegacySettings();
+              // The old spend cap in `.ade/local.yaml` moves to the account once.
+              spendCapServiceRef?.moveLocalCapToAccount();
             }
             const moved = projectConfigService.migrateAutomationRulesToAccount();
             const settled = projectConfigService.reconcileAutomationRules({ confirmed: confirmed && moved.moved === 0 });
@@ -2212,6 +2219,13 @@ export async function createAdeRuntime(args: {
       diskPressureMonitor,
       // An ADE Cloud computer that the server deletes now opens no new terminal (`cloudDeleteFreeze.ts`).
       ...(isAdeCloudComputer() ? { launchRefusal: () => cloudDeleteFreezeRefusal() } : {}),
+      // The spend cap warns a CLI (it can't be stopped mid-turn); late-bound, made below.
+      launchSpendNotice: async ({ provider }) => {
+        const decision = await spendCapServiceRef?.checkSpendCap({ surface: "cli", provider });
+        return decision && decision.action !== "allow" && decision.message
+          ? `${decision.message} CLI sessions are warned, not stopped.`
+          : null;
+      },
       onSessionEnded: (event) => {
         void sessionDeltaService.computeSessionDelta(event.sessionId).catch((error) => {
           logger.warn("runtime.session_delta_compute_failed", {
@@ -3424,6 +3438,12 @@ export async function createAdeRuntime(args: {
         issueTrackerService,
         prService: headlessLinearServices.prService,
         diskPressureMonitor,
+        // The spend cap, asked before a send starts a turn (budgetCapService.checkSpendCap).
+        spendCapGate: async (gate) => spendCapServiceRef
+          ? await spendCapServiceRef.checkSpendCap(gate)
+          : { action: "allow", message: null, noticeKey: null, capSource: "none" },
+        // The CTO's getBudgetStatus tool reads the same caps and spend.
+        getBudgetService: () => spendCapServiceRef,
         // An ADE Cloud computer that the server deletes now takes no new turn (`cloudDeleteFreeze.ts`).
         ...(isAdeCloudComputer() ? { turnStartRefusal: () => cloudDeleteFreezeRefusal() } : {}),
         // A scheduled wake on an ADE Cloud computer that just started: when the chat's provider isn't
@@ -4810,7 +4830,43 @@ export async function createAdeRuntime(args: {
       logger,
       projectConfigService,
       usageTrackingService,
+      projectRoot,
+      // The account's cap (repository and all-projects rows) and its counted
+      // dollars; signed out, or a folder with no GitHub origin, keeps this
+      // computer's cap in `.ade/local.yaml`.
+      account: accountSettingsStore
+        ? {
+            readSetting: (scope, key) => accountSettingsStore.get(scope, key),
+            writeSetting: (scope, key, value) => accountSettingsStore.set(scope, key, value),
+            signedIn: () => accountAuthService.getStatus().signedIn,
+            accountUserId: () => accountAuthService.getStatus().userId ?? null,
+            repositoryKeys: ctoRepoKeys,
+            spend: installedSpendCapAccount,
+            computerName: () => os.hostname().replace(/\.local$/i, ""),
+            machineKey: () => {
+              try {
+                return cloudRelayStore.getMachineIdentity().machineKey;
+              } catch (error) {
+                logger.warn("budgetCap.machine_key_failed", { error: error instanceof Error ? error.message : String(error) });
+                return null;
+              }
+            },
+          }
+        : null,
+      ledger: getSharedTurnUsageLedger(resolveMachineAdeLayout().adeDir, logger).store,
     });
+    spendCapServiceRef = budgetCapService;
+    // The rules' sync above moves the old cap once the account answered; it
+    // may have answered before this service existed, so ask once more here.
+    if (accountSettingsStore) {
+      void accountSettingsStore.sync()
+        .then((status) => {
+          if (status === "ready") budgetCapService.moveLocalCapToAccount();
+        })
+        .catch((error: unknown) => {
+          logger.warn("budgetCap.account_sync_failed", { error: error instanceof Error ? error.message : String(error) });
+        });
+    }
     // Cloud tunnel relay (phone → Cloudflare DO → this brain). The store
     // instance is shared with the sync service so the relay candidate in
     // pairingConnectInfo and the tunnel client use one machine identity.

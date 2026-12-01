@@ -89,7 +89,7 @@ import type { BudgetCapProvider } from "../../../shared/types/usage";
 import { buildClaudeReadOnlyWorkerAllowedTools } from "../ai/tools/workerSandboxDefaults";
 import { isRecord, matchesGlob, normalizeSet, nowIso, resolvePathWithinRoot, safeJsonParse } from "../shared/utils";
 import { terminateProcessTree } from "../shared/processExecution";
-import { getAppDefaultModelDescriptor, getDefaultModelDescriptor, getModelById, modelSupportsFastMode, resolveChatProviderForDescriptor, resolveProviderGroupForModel } from "../../../shared/modelRegistry";
+import { getAppDefaultModelDescriptor, getDefaultModelDescriptor, getModelById, getModelDescriptorForPermissionMode, modelSupportsFastMode, resolveChatProviderForDescriptor, resolveProviderGroupForModel } from "../../../shared/modelRegistry";
 import { isAdeFreeModelId } from "../../../shared/adeFreeModels";
 import { ADE_FREE_MODELS_UNWATCHED_MESSAGE } from "../freeModels/adeFreeModelsLaunch";
 import { cursorPermissionFromMisfiledOpenCode } from "../../../shared/cursorModes";
@@ -634,7 +634,6 @@ type AutomationScheduledCleanupRow = {
 
 type ProjectConfigService = ReturnType<typeof createProjectConfigService>;
 
-const AUTOMATION_SCOPE = "automation-rule";
 const AUTOMATION_TOOL_BASELINE = buildClaudeReadOnlyWorkerAllowedTools();
 const PUBLISH_CAPABLE_TOOL_FAMILIES = new Set<AutomationToolFamily>(["github", "linear", "browser"]);
 const TOOL_FAMILY_ALLOWED_TOOLS: Record<AutomationToolFamily, string[]> = {
@@ -4574,25 +4573,50 @@ export function createAutomationService({
           summary: args.rule.prompt?.trim() || `${args.rule.name} agent session dispatched`,
           ingressEventId: args.trigger.ingressEventId ?? null,
         });
-    // New runs start at zero; the `usd-per-run` preflight catches resumed runs
-    // with existing usage while in-flight enforcement uses records for this run id.
-    const budgetCheck = budgetCapServiceRef?.checkBudget(
-      AUTOMATION_SCOPE as Parameters<NonNullable<typeof budgetCapServiceRef>["checkBudget"]>[0],
-      args.rule.id,
-      budgetProvider,
-      { runScopeId: run.id },
-    );
+    // A rule bound to one chat runs there: no new chat, and no new lane either
+    // (the chat already lives in one).
+    const boundChatId = args.trigger.linearAgent ? null : args.rule.execution?.session?.chatSessionId?.trim() || null;
+    const chatService = agentChatServiceRef;
+    // The spend cap (account-wide, `budgetCapService.checkSpendCap`): a cap
+    // set to block automations stops the run, and the run's history says why;
+    // the next run checks again. Returns the refusal, or null.
+    // A local model is free and never capped. A rule bound to a chat runs on
+    // that chat's own model, so the chat's model decides; an unreadable chat
+    // counts as paid.
+    const spendCapRefusal = async (): Promise<string | null> => {
+      let capModel: { authTypes: readonly string[] } | undefined = modelDescriptor;
+      let capProvider: string = resolvedChat?.provider ?? budgetProvider;
+      if (boundChatId) {
+        capModel = undefined;
+        try {
+          const chat = await chatService.getSessionSummary(boundChatId);
+          const chatModel = chat?.modelId ?? chat?.model ?? "";
+          capModel = chatModel ? getModelDescriptorForPermissionMode(chatModel) : undefined;
+          if (chat?.provider) capProvider = chat.provider;
+        } catch (error) {
+          logger.warn("automations.spend_cap_chat_read_failed", {
+            automationId: args.rule.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      if (capModel?.authTypes.length && capModel.authTypes.every((type) => type === "local")) return null;
+      const decision = await budgetCapServiceRef?.checkSpendCap({
+        surface: "automation",
+        provider: capProvider,
+        automationRuleId: args.rule.id,
+      });
+      return decision?.action === "block" ? decision.message ?? "The spend cap stopped this automation run." : null;
+    };
+    const capRefusal = await spendCapRefusal();
     reportRunId?.(run.id);
-    if (budgetCheck && !budgetCheck.allowed) {
-      const message = budgetCheck.reason ?? "Budget cap blocked automation run.";
+    if (capRefusal) {
+      const message = capRefusal;
       updateRun(run.id, { ended_at: nowIso(), status: "failed", error_message: message });
       emit({ type: "runs-updated", automationId: args.rule.id, runId: run.id });
       throw new Error(message);
     }
 
-    // A rule bound to one chat runs there: no new chat, and no new lane either
-    // (the chat already lives in one).
-    const boundChatId = args.trigger.linearAgent ? null : args.rule.execution?.session?.chatSessionId?.trim() || null;
     // On ADE Cloud the lane is made with the chat, on its own computer (below).
     // A Linear agent run answers in its own lane here.
     const cloudTarget = args.trigger.linearAgent ? null : automationCloudTarget(args.rule.execution);
@@ -4704,7 +4728,6 @@ export function createAutomationService({
     }
 
     if (boundChatId) {
-      const chatService = agentChatServiceRef;
       try {
         sessionId = boundChatId;
         updateRun(run.id, {
@@ -4714,15 +4737,21 @@ export function createAutomationService({
           confidence_json: JSON.stringify(confidence),
         });
         emit({ type: "runs-updated", automationId: args.rule.id, runId: run.id });
-        const result = await runInBoundChat(boundChatId, () => chatService.runSessionTurn({
-          sessionId: boundChatId,
-          text: prompt,
-          // What the chat shows as the incoming message: which automation, and what set it off.
-          displayText: `${args.rule.name}${args.trigger.summary?.trim() ? ` · ${args.trigger.summary.trim()}` : ""}`,
-          metadata: { automationRun: { automationId: args.rule.id, runId: run.id, name: args.rule.name } },
-          reasoningEffort,
-          ...agentTurnLimits(args.rule.execution?.session),
-        }));
+        const result = await runInBoundChat(boundChatId, async () => {
+          // A run queued behind another one in this chat asks the cap again
+          // when its turn comes.
+          const queuedRefusal = await spendCapRefusal();
+          if (queuedRefusal) throw new Error(queuedRefusal);
+          return chatService.runSessionTurn({
+            sessionId: boundChatId,
+            text: prompt,
+            // What the chat shows as the incoming message: which automation, and what set it off.
+            displayText: `${args.rule.name}${args.trigger.summary?.trim() ? ` · ${args.trigger.summary.trim()}` : ""}`,
+            metadata: { automationRun: { automationId: args.rule.id, runId: run.id, name: args.rule.name } },
+            reasoningEffort,
+            ...agentTurnLimits(args.rule.execution?.session),
+          });
+        });
         const unfinished = unfinishedAgentTurn(result);
         if (unfinished) throw new Error(unfinished.output);
         finishAction({ id: actionId, status: "succeeded", output: result.outputText || `Ran in chat ${boundChatId}.` });

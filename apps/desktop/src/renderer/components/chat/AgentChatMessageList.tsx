@@ -4826,7 +4826,12 @@ function renderEvent(
           title={recovery?.kind === "capacity" ? "Model at capacity" : undefined}
           repeatCount={envelope.repeatCount ?? 1}
           disabled={Boolean(options?.sessionTurnActive)}
-          {...(freeModelsRefusal === "locked" ? { action: { label: "Add a card", onClick: () => void askAdeFreeModelsUnlock() } } : {})}
+          {...(freeModelsRefusal === "locked"
+            ? { action: { label: "Add a card", onClick: () => void askAdeFreeModelsUnlock() } }
+            : errorCategory === "budget"
+              // A send the spend cap refused (`agentChatService` refusedBySpendCap).
+              ? { action: { label: "Change spend cap", to: "/settings?tab=project-agents#budget-cap" } }
+              : {})}
           onRetry={options?.onRetryProviderFailure
             ? () => options.onRetryProviderFailure!(event.turnId ?? null)
             : undefined}

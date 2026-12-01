@@ -1156,8 +1156,10 @@ import type {
   StorageCleanupResult,
   StorageCleanupTarget,
   StorageCompressionResult,
+  StorageCopySize,
   StorageSnapshot,
 } from "../../../shared/types/storage";
+import { measureProjectCopySize } from "../storage/projectCopySize";
 import type { createBudgetCapService } from "../usage/budgetCapService";
 import type { createSyncHostService } from "../sync/syncHostService";
 import type { createSyncService } from "../sync/syncService";
@@ -5383,6 +5385,33 @@ export function registerIpc({
     const rootPath = typeof arg?.rootPath === "string" ? arg.rootPath.trim() : "";
     if (!rootPath) throw new Error("Project path is required.");
     return await projectRemoval.inspect(rootPath);
+  });
+
+  // One copy's size on this computer (Settings › Projects), measured with the
+  // project closed. Only a folder this computer knows as a project. The brain
+  // measures a project it registered (`projects.copySize`), off this process;
+  // a recent it does not list, or no brain, is measured here.
+  handle(IPC.projectGetCopySize, async (_event, arg: { rootPath?: string }): Promise<StorageCopySize> => {
+    const given = typeof arg?.rootPath === "string" && arg.rootPath.trim() ? path.resolve(arg.rootPath.trim()) : "";
+    if (!given) throw new Error("Project path is required.");
+    const registry = (localProjectRegistryForAuthorization ??= new ProjectRegistry());
+    const registered = registry.findAtRootPath(given);
+    const known = registered?.rootPath
+      ?? listLocalRecentProjectSummaries().find((project) => pathsEqual(path.resolve(project.rootPath), given))?.rootPath
+      ?? null;
+    if (!known) {
+      getCtx().logger.warn("project.copy_size_refused", { reason: "unknown_project" });
+      throw new AdeExpectedError(`${BRAND.NAME} doesn't know that project on this computer.`, "user");
+    }
+    const pool = localRuntimeConnectionPool;
+    if (pool && registered) {
+      try {
+        return await pool.callSync<StorageCopySize>("projects.copySize", { projectId: registered.projectId }, { timeoutMs: 30_000 });
+      } catch (error) {
+        getCtx().logger.warn("project.copy_size_brain_failed", { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    return await measureProjectCopySize(known);
   });
 
   handle(

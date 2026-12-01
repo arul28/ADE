@@ -22,6 +22,9 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Hashable {
   case notifications
   case appearance
   case lanes
+  /// What agents may spend on the open project (the desktop's Project ›
+  /// Agents page; the spend cap follows the account, so the phone edits it).
+  case agents
   /// Recently deleted and the archive, from every live computer with the
   /// project (the desktop's Deleted & Archived page).
   case deletedArchived
@@ -41,6 +44,7 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Hashable {
     case .notifications: return "Notifications"
     case .appearance: return "Appearance"
     case .lanes: return "Lanes"
+    case .agents: return "Agents"
     case .deletedArchived: return "Deleted & Archived"
     case .machines: return "Machines"
     case .advanced: return "Advanced"
@@ -59,6 +63,7 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Hashable {
     case .notifications: return "What \(Brand.name) tells you about running work, and where."
     case .appearance: return "How \(Brand.name) looks on this \(UIDevice.current.model)."
     case .lanes: return "How new lanes start in this project."
+    case .agents: return "What agents may spend on this project, on every computer."
     case .deletedArchived: return "Lanes and chats you deleted or archived, on every computer."
     case .advanced: return "How this phone reaches its machine, delivery checks, and this build."
     }
@@ -76,6 +81,7 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Hashable {
     case .notifications: return "bell"
     case .appearance: return "circle.lefthalf.filled"
     case .lanes: return "arrow.triangle.branch"
+    case .agents: return "dollarsign.circle"
     case .deletedArchived: return "clock.arrow.circlepath"
     case .machines: return "desktopcomputer"
     case .advanced: return "wrench.and.screwdriver"
@@ -95,6 +101,7 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Hashable {
     case .notifications: return .red
     case .appearance: return .teal
     case .lanes: return .amber
+    case .agents: return .green
     case .deletedArchived: return .orange
     case .machines: return .pink
     case .advanced: return .slate
@@ -106,7 +113,7 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Hashable {
     case .machines, .general: return .overview
     case .account, .usage: return .you
     case .chat, .providers, .integrations, .adeCloud, .notifications, .appearance: return .app
-    case .lanes, .deletedArchived: return .project
+    case .lanes, .agents, .deletedArchived: return .project
     case .advanced: return .system
     }
   }

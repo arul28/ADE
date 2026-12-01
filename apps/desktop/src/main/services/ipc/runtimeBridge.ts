@@ -19,6 +19,7 @@ import type {
   ProjectRemovalRequest,
   RemoteProjectRemovalInspection,
 } from "../../../shared/projectRemoval";
+import type { RemoteProjectCopySize } from "../../../shared/types/storage";
 import { describeReportForMachine, type HostReachabilityReport } from "../../../shared/connectionDiagnosis";
 import { remoteProjectBindingKey } from "../../../shared/projectIdentity";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
@@ -1726,6 +1727,16 @@ export function registerRuntimeBridge({
       const projectId = typeof arg?.projectId === "string" ? arg.projectId.trim() : "";
       if (!projectId) throw new Error("Remote project id is required.");
       return await remoteConnectionService.inspectProjectRemoval(id, projectId);
+    },
+  );
+
+  handle(
+    IPC.remoteRuntimeGetProjectCopySize,
+    async (_event, arg: { id: string; projectId: string }): Promise<RemoteProjectCopySize> => {
+      const id = typeof arg?.id === "string" ? arg.id.trim() : "";
+      const projectId = typeof arg?.projectId === "string" ? arg.projectId.trim() : "";
+      if (!projectId) throw new Error("Remote project id is required.");
+      return await remoteConnectionService.getProjectCopySize(id, projectId);
     },
   );
 
