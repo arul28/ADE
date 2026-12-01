@@ -44,6 +44,9 @@ Switches:
   settings                               every switch, its deploy ceiling and what is in force
   set <key> <value> [--note "why"]       gravity_ads off|testers|all, gravity_live off|on,
                                          gravity_inference off|testers|all (ADE Free Models),
+                                         free_models_fallback off|on|only (their paid fallback; only: it first),
+                                         free_models_fallback_daily_usd 20|5|10|40|80 (all accounts a UTC day),
+                                         free_models_fallback_account_daily_usd 5|1|2|10|20 (one account a UTC day),
                                          pricing_v3 off|testers|all (the ad price, credit scale 10),
                                          ad_discount_pct 0-50 in steps of 5 (start 20),
                                          ad_window_minutes 5|10|15|30|45|60|90|120|240|480|720|1440 (start 60),

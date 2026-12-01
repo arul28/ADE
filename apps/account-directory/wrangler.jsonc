@@ -141,6 +141,18 @@
   // `https://inference.trygravity.ai/v1`). Left unset in every environment
   // until the owner adds the key and turns it on.
   //
+  // SECRET — OPENROUTER_FREE_MODELS_KEY (DAEX Free Models' paid fallback,
+  // src/cloud/freeModelsFallback.ts)
+  // OpenRouter's key: a call Gravity's capacity refused goes there instead,
+  // under two dollar limits a UTC day. Only this Worker holds it. Set out of
+  // band, here and with `--env production`; apply
+  // migrations/0090_free_models_fallback.sql first. Var: the instant
+  // `free_models_fallback` setting (off | on | only, starts off; `only` sends
+  // every call the fallback serves there first) is held under
+  // FREE_MODELS_FALLBACK (unset or `off`: a hard off). Without the key the
+  // fallback is off whatever both say. The limits are instant settings
+  // (`free_models_fallback_daily_usd`, `free_models_fallback_account_daily_usd`).
+  //
   // VAR — PRICING_V3 (the ad price, src/cloud/adPrice.ts)
   // The highest the instant `pricing_v3` setting (off | testers | all, starts
   // off) may go. Unset or `off`: a hard off, every answer is today's. `all` in
@@ -423,6 +435,11 @@
         // the models (also the default).
         "GRAVITY_INFERENCE": "all",
         "GRAVITY_INFERENCE_COUNTRIES": "US,CA",
+        // DAEX Free Models' paid fallback (src/cloud/freeModelsFallback.ts): the
+        // ceiling of the instant `free_models_fallback` setting, which starts
+        // off (no row reads off); the owner flips that setting.
+        // OPENROUTER_FREE_MODELS_KEY is a secret; without it the fallback is off.
+        "FREE_MODELS_FALLBACK": "only",
         // Pricing v3 (src/cloud/adPrice.ts): the ceiling of the instant
         // `pricing_v3` setting, which starts off (no row reads off). The owner
         // flips that setting; `off` here (or unset) is the hard off.

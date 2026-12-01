@@ -15028,8 +15028,8 @@ const adeBridge = {
     sponsoredAd: (input: CloudSponsoredAdRequest): Promise<CloudSponsoredAdAnswer> => ipcRenderer.invoke(IPC.cloudSponsoredAd, input),
     sponsoredViewed: (impUrl: string): Promise<boolean> => ipcRenderer.invoke(IPC.cloudSponsoredViewed, { impUrl }),
     // ADE Free Models: account level, no pin (the chat may be on any machine).
-    setFreeModelsConsent: (consent: CloudSponsoredConsent): Promise<CloudFreeModelsState | null> =>
-      ipcRenderer.invoke(IPC.cloudFreeModelsConsent, { consent }),
+    setFreeModelsConsent: (consent: CloudSponsoredConsent, termsVersion?: number): Promise<CloudFreeModelsState | null> =>
+      ipcRenderer.invoke(IPC.cloudFreeModelsConsent, { consent, termsVersion }),
     freeModelsSeen: (input: CloudFreeModelsSeenRequest): Promise<boolean> => ipcRenderer.invoke(IPC.cloudFreeModelsSeen, input),
     openCheckout: (plan?: CloudPaidPlanId, cleanup?: CloudPlanCleanupPick): Promise<CloudOpenCheckoutResult> =>
       ipcRenderer.invoke(IPC.cloudOpenCheckout, plan ? { plan, ...(cleanup ? { cleanup } : {}) } : undefined),

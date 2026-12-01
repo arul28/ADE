@@ -313,14 +313,37 @@ struct CloudAccountSignIns: Decodable, Equatable {
   /// Provider sign-ins carried from ADE desktop to ADE Cloud, by provider
   /// (`carried.antigravity`). Empty when the server left it out.
   let carried: [String: Bool]
+  /// How many Claude passes the account keeps.
+  let claudePasses: Int
+  /// Of `carried`, what reaches DAEX Cloud (`CloudCarriedSignInsOn`): nil from
+  /// a server that leaves it out, which reads every carried sign-in as on.
+  let carriedOn: CloudCarriedSignInsOn?
 
-  private enum CodingKeys: String, CodingKey { case signIns, unknown, carried }
+  private enum CodingKeys: String, CodingKey { case signIns, unknown, carried, claudePasses, carriedOn }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     signIns = c.lenient([CloudAccountSignIn].self, forKey: .signIns) ?? []
     unknown = c.lenient(Bool.self, forKey: .unknown) ?? false
     carried = c.lenient([String: Bool].self, forKey: .carried) ?? [:]
+    claudePasses = c.lenient(Int.self, forKey: .claudePasses) ?? 0
+    carriedOn = c.lenient(CloudCarriedSignInsOn.self, forKey: .carriedOn)
+  }
+}
+
+/// `carriedOn` of `GET /cloud/sign-ins`: `enabled` false when all of DAEX
+/// Cloud's sign-ins are switched off; `providers` the providers with a carried
+/// sign-in still on for DAEX Cloud.
+struct CloudCarriedSignInsOn: Decodable, Equatable {
+  let enabled: Bool
+  let providers: [String: Bool]
+
+  private enum CodingKeys: String, CodingKey { case enabled, providers }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    enabled = c.lenient(Bool.self, forKey: .enabled) ?? true
+    providers = c.lenient([String: Bool].self, forKey: .providers) ?? [:]
   }
 }
 
@@ -346,6 +369,16 @@ enum CloudSignInCodeOutcome: Equatable {
 extension CloudServerClient {
   private struct LaunchList: Decodable { let launches: [CloudLaunchRecord] }
 
+  /// The query field `CLOUD_LAUNCH_ZEN_QUERY` in the server's contract.
+  static let cloudLaunchZenQuery = "zenFreeModel"
+
+  /// A launch call's query: every launch call says this app knows OpenCode
+  /// Zen's free model at the sign-in step (`cloudLaunchZenQuery`), so the
+  /// server may offer it there.
+  private static func launchQuery(_ extra: URLQueryItem...) -> [URLQueryItem] {
+    extra + [URLQueryItem(name: cloudLaunchZenQuery, value: "1")]
+  }
+
   func modelCatalog() async throws -> CloudModelCatalog {
     // This app knows free models (their Free page and consent): the server lists them only for an app that says so.
     try decode(CloudModelCatalog.self, from: try await send("GET", "cloud/models", query: [URLQueryItem(name: "freeModels", value: "1")]))
@@ -369,19 +402,19 @@ extension CloudServerClient {
   func startLaunch(_ body: RemoteJSONValue) async throws -> CloudLaunchRecord {
     let data = try JSONEncoder().encode(body)
     // A Small start takes 30 to 60 s, a slow provider longer (the web waits 120 s too).
-    return try decode(CloudLaunchRecord.self, from: try await send("POST", "cloud/launches", body: data, timeout: 120, resendOnLostConnection: true))
+    return try decode(CloudLaunchRecord.self, from: try await send("POST", "cloud/launches", query: Self.launchQuery(), body: data, timeout: 120, resendOnLostConnection: true))
   }
 
   /// Stops a launch before its agent starts; the server refuses once it has (`launch_started`).
   /// A computer someone used stays (`keptComputerId`) unless `deleteComputer`: sent only after
   /// the person confirmed a cancel whose warning said that work goes too.
   func cancelLaunch(_ launchId: String, deleteComputer: Bool = false) async throws -> CloudLaunchRecord {
-    let query = deleteComputer ? [URLQueryItem(name: "deleteComputer", value: "1")] : []
+    let query = deleteComputer ? Self.launchQuery(URLQueryItem(name: "deleteComputer", value: "1")) : Self.launchQuery()
     return try decode(CloudLaunchRecord.self, from: try await send("DELETE", "cloud/launches/\(segment(launchId))", query: query))
   }
 
   func launch(_ launchId: String) async throws -> CloudLaunchRecord {
-    try decode(CloudLaunchRecord.self, from: try await send("GET", "cloud/launches/\(launchId)"))
+    try decode(CloudLaunchRecord.self, from: try await send("GET", "cloud/launches/\(launchId)", query: Self.launchQuery()))
   }
 
   /// A chat launch's messages, in order (row 1 is the first message).
@@ -403,7 +436,7 @@ extension CloudServerClient {
 
   /// The account's launches still in progress, and failures of the last day.
   func activeLaunches() async throws -> [CloudLaunchRecord] {
-    try decode(LaunchList.self, from: try await send("GET", "cloud/launches", query: [URLQueryItem(name: "active", value: "1")])).launches
+    try decode(LaunchList.self, from: try await send("GET", "cloud/launches", query: Self.launchQuery(URLQueryItem(name: "active", value: "1")))).launches
   }
 
   func accountSignIns() async throws -> CloudAccountSignIns {
@@ -435,11 +468,12 @@ extension CloudServerClient {
   }
 
   /// "Start with … instead": the launch waiting on a sign-in starts its chat
-  /// on the DAEX Free Model the server offered, on the same computer
-  /// (`POST /cloud/launches/:id/free-model`). An account call, with no pin.
+  /// on the free model the server offered (a DAEX Free Model, else OpenCode
+  /// Zen's), on the same computer (`POST /cloud/launches/:id/free-model`).
+  /// An account call, with no pin.
   /// Refusals: `launch_not_waiting`, `free_models_unavailable`, `free_models_consent`.
   func startLaunchOnFreeModel(_ launchId: String) async throws -> CloudLaunchRecord {
-    try decode(CloudLaunchRecord.self, from: try await send("POST", "cloud/launches/\(segment(launchId))/free-model", body: Data("{}".utf8)))
+    try decode(CloudLaunchRecord.self, from: try await send("POST", "cloud/launches/\(segment(launchId))/free-model", query: Self.launchQuery(), body: Data("{}".utf8)))
   }
 
 }
@@ -517,6 +551,13 @@ func cloudSetupStepStates(_ record: CloudLaunchRecord?) -> CloudSetupStepStates 
 
 // MARK: - Store
 
+/// When a sign-in read or save started: the account and the sign-in revision
+/// then (`AccountCloudLaunchStore.signInsStamp()`).
+struct AccountSignInsStamp: Equatable {
+  fileprivate let account: Int
+  fileprivate let revision: Int
+}
+
 /// The phone's ADE Cloud chat launches: the ones it started, and the
 /// account's active ones from any device (`GET /cloud/launches?active=1`), so
 /// a launch started on the web shows here too. While a launch is in
@@ -564,15 +605,15 @@ final class AccountCloudLaunchStore: ObservableObject {
 
     var isLane: Bool { kind == "lane" }
     /// The model the chat answers with: the server's record once it names a
-    /// DAEX Free Model (a "Start with … instead" from any device, also after
-    /// a failed setup), else this phone's pick at Send.
+    /// free model (a "Start with … instead" from any device, also after a
+    /// failed setup), else this phone's pick at Send.
     var shownModelId: String? {
-      if let recorded = record?.modelId, workIsAdeFreeModel(recorded) { return recorded }
+      if let recorded = record?.modelId, workIsFreeModel(recorded) { return recorded }
       return modelId ?? record?.modelId
     }
     /// The provider of `shownModelId`.
     var shownProvider: String? {
-      if let recorded = record?.modelId, workIsAdeFreeModel(recorded) { return record?.provider ?? provider }
+      if let recorded = record?.modelId, workIsFreeModel(recorded) { return record?.provider ?? provider }
       return provider ?? record?.provider
     }
     /// A start whose answer was lost is followed as in progress, even over an
@@ -641,6 +682,9 @@ final class AccountCloudLaunchStore: ObservableObject {
   /// Provider sign-ins ADE desktop carried to ADE Cloud (`carried` of
   /// `GET /cloud/sign-ins`), read with the catalog. Empty until read.
   @Published private(set) var carriedSignIns: [String: Bool] = [:]
+  /// The whole answer of that read, for the new chat's free default
+  /// (`workCloudNothingSignedIn`). Nil until read.
+  @Published private(set) var accountSignIns: CloudAccountSignIns?
 
   private var pollTask: Task<Void, Never>?
   /// Bumped for each poll loop and by `reset`: a loop clears the handle only while it is still the current one.
@@ -650,6 +694,9 @@ final class AccountCloudLaunchStore: ObservableObject {
   /// The account generation whose ADE Cloud sign-ins were read: a read that
   /// failed or was cancelled leaves it behind, so the next load reads again.
   private var signInsReadGeneration: Int?
+  /// Bumped when a save's answer lands or the sign-ins may have changed: a
+  /// read that started before it is older than what the store knows.
+  private var signInsRevision = 0
   private var activeReadAt: Date?
   private static let lastModelKey = "ade.cloudChat.lastModel.v1"
 
@@ -701,14 +748,48 @@ final class AccountCloudLaunchStore: ObservableObject {
     }
     guard needsSignIns else { return }
     // Whether a desktop-only sign-in (Antigravity) already reached ADE Cloud.
+    guard generation == accountGeneration else { return }
+    let stamp = signInsStamp()
     do {
-      let signIns = try await client.accountSignIns()
-      guard generation == accountGeneration else { return }
-      carriedSignIns = signIns.carried
-      signInsReadGeneration = generation
+      noteAccountSignIns(try await client.accountSignIns(), readAt: stamp)
     } catch {
       cloudLaunchLog.notice("cloud_launches read=sign_ins failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
     }
+  }
+
+  /// The new chat screen opened: its next load (when DAEX Cloud is picked)
+  /// reads the account's sign-ins again, so a sign-in or key saved or removed
+  /// elsewhere since reaches the free default. Reads nothing by itself.
+  func signInsMayHaveChanged() {
+    signInsReadGeneration = nil
+    signInsRevision &+= 1
+  }
+
+  /// Take this when a sign-in read or save starts, and pass it back with its answer.
+  func signInsStamp() -> AccountSignInsStamp {
+    AccountSignInsStamp(account: accountGeneration, revision: signInsRevision)
+  }
+
+  /// The answer of a sign-in read (`GET /cloud/sign-ins`). The store keeps it
+  /// only while the account is the same and no save or change came after
+  /// the read started.
+  func noteAccountSignIns(_ answer: CloudAccountSignIns, readAt stamp: AccountSignInsStamp) {
+    guard stamp == signInsStamp() else { return }
+    keepSignIns(answer)
+  }
+
+  /// The answer of a key save or removal. The store keeps it while the
+  /// account is the same, and drops every read that started before it.
+  func noteAccountSignIns(_ answer: CloudAccountSignIns, savedAt stamp: AccountSignInsStamp) {
+    guard stamp.account == accountGeneration else { return }
+    signInsRevision &+= 1
+    keepSignIns(answer)
+  }
+
+  private func keepSignIns(_ answer: CloudAccountSignIns) {
+    carriedSignIns = answer.carried
+    accountSignIns = answer
+    signInsReadGeneration = accountGeneration
   }
 
   /// The model the picker starts on: the last one used, when the list still
@@ -1375,6 +1456,7 @@ final class AccountCloudLaunchStore: ObservableObject {
     pollTask = nil
     pollGeneration += 1
     carriedSignIns = [:]
+    accountSignIns = nil
     accountGeneration += 1
     entries = []
     pendingFiles = [:]

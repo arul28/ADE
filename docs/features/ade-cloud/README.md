@@ -336,6 +336,54 @@ the saved transcript. The new computer moves the saved copy to its machine key
 launch per lane and chat (`cloud_launches_continue`); a second send joins it.
 Brain side: [cross-machine session handoff](../sync-and-multi-device/cross-machine-session-handoff.md#continue-on-a-new-daex-cloud-computer).
 
+### A new chat with nothing signed in
+
+A new chat bound for DAEX Cloud takes its free default from the account, never
+from a computer (one may not exist yet, and a read never wakes one). The rule
+is `cloudChatFreeDefaultModelId` in `apps/desktop/src/shared/freeModels.ts`
+(iOS: `workCloudFreeDefaultModelId`).
+
+- **Nothing signed in** means no sign-in that reaches DAEX Cloud (carried, with
+  its DAEX Cloud switch on), no saved DAEX Cloud key and no Claude pass. One
+  rule, `cloudNothingSignedIn` over `CloudSignInFacts` (iOS:
+  `workCloudNothingSignedIn` over `WorkCloudSignInFacts`), with one adapter per
+  source. The desktop reads the facts from the account read its DAEX Cloud
+  sign-in check already makes (`cloudSignInFactsOfAccount`), while the draft
+  is bound for DAEX Cloud, on any model, and again on each sign-in change
+  event; the answer is dropped when the draft stops being bound there or the
+  account changes. ADE Web reads `GET /cloud/sign-ins` once for each fresh
+  DAEX Cloud draft and account (`cloudSignInFactsOfSignIns`, the read
+  `useAdeCloudDraft.ts` makes for Antigravity), kept for that draft only. The
+  phone reads the same route with the model list, again each time the new
+  chat screen opens, and takes the answer of its keys screen's read, save or
+  removal. That route's `carriedOn` (from the account setting
+  `providerLogins.cloud`) says which carried sign-ins reach DAEX Cloud; a
+  server without it reads every carried sign-in as on. Not known (a read
+  missing or failed, DAEX Cloud sign-ins switched off) keeps today's default.
+- **The model** is the first DAEX Free Model DAEX Cloud lists while the account
+  state's `freeModels` are available, not locked, not paused and not answered
+  `declined` (a yes, or no answer yet); otherwise OpenCode Zen's free model
+  (`zenFreeDefaultModelId`: the manifest's `defaults.free`, else Big Pickle;
+  the phone has no manifest list and prefers Big Pickle).
+- **The yes is asked at the first message.** When a person sends the first
+  message of a new DAEX Cloud chat on a DAEX Free Model, the account state
+  lists them as available and not locked, and `freeModels.consent` is not
+  `granted`, Send opens the existing consent sheet once (desktop and web:
+  `confirmCloudFreeModelSend` in `useFreeModelsDraft`, called from
+  `AgentChatPane`'s cloud send; iPhone: `workCloudFreeModelsAsk` from
+  `submitOnCloud`). Otherwise the send goes on as it is. A yes is saved, then the
+  message goes. A no is saved, the draft moves to the Zen model the rule
+  picks, and the same message goes on it with no second press (no Zen model
+  listed: nothing is sent). Closing the sheet sends nothing and keeps the
+  composer as it was; a save that fails keeps the sheet open with its error.
+  A second press while the sheet is open does nothing, and a model the
+  picker already asked for (a yes) is not asked again.
+- A model picked by hand, a restored draft, CLI mode, a parallel set and a
+  subagent keep their model. The pick is not remembered as a launch default.
+- Only the composer does this. A launch from an automation, an outside agent
+  or the CLI runs the model it names, and never sees the sheet; neither do a
+  queued message or a saved chat that is continued.
+
 ### Refusals and what is not built
 
 Every wake, start, send and create refusal is `{ code, message }` from
@@ -997,8 +1045,19 @@ the only caller of `inference.trygravity.ai`.
   `free_models_off`.
 - **Routes** (`CLOUD_PATHS.freeModels*`, the account's own sign-in):
   `PUT /cloud/free-models/consent` (`granted` | `declined`, per account, with
-  the hashed email and `CLOUD_FREE_MODELS_TERMS_VERSION`; an older version
-  reads as no answer; a no clears the viewer rows; Global Privacy Control
+  the hashed email and the terms version the app's sheet showed, sent as
+  `termsVersion`: `CLOUD_FREE_MODELS_TERMS_VERSION` is 2 since the sheet
+  says other model providers, reached through OpenRouter, get what these
+  chats send the model too (never the IP address or the email hash). A yes
+  is stored with the stated version, held to the newest (an app may show
+  newer terms than the server knows); none (an app released before
+  version 2, which showed version 1: `LEGACY_SHEET_TERMS_VERSION`), zero,
+  a negative or not a whole number is 1. A newer yes
+  replaces an older one, and an older one never lowers a newer one. A yes to
+  version 1 (`FREE_MODELS_OLDEST_ANSWER_VERSION`) still runs these models on
+  Gravity and reads as `granted`; an older version reads as no answer. Only a
+  yes at or above `FREE_MODELS_OTHER_PROVIDERS_VERSION` (2) lets a call go
+  to the paid fallback; a no clears the viewer rows; Global Privacy Control
   from the US turns a yes not given from such a browser into a no);
   `POST /cloud/free-models/seen` (`chatId`, `device`: someone has that chat
   open, kept with Cloudflare's `cf-connecting-ip`, user agent, device and
@@ -1088,6 +1147,71 @@ the only caller of `inference.trygravity.ai`.
   asks for an ad with every turn. The account state's `freeModels.throttle`
   says `slowed` or `paused`. The daily report counts accounts slowed and
   paused (`fm_slowed`, `fm_paused`, once a stretch).
+- **Paid fallback** (`freeModelsFallback.ts`, migration `0090`): a call
+  that passed every rule above and that Gravity's capacity then refused
+  (Gravity's retry-safe `provider_rate_limited`, or the 550 a minute for every
+  account) goes to OpenRouter's OpenAI-compatible API instead, under the same
+  alias and with the same ads; never for the account's own minute or day, an
+  account the meter slowed or paused, an account whose yes is to terms older
+  than `FREE_MODELS_OTHER_PROVIDERS_VERSION` (read from the consent row the
+  call already loads; such a call stays on Gravity and nothing is reserved),
+  or a call any rule refused. A call it answered counts in the meter and the
+  account's counts as any call, once (a call Gravity counted before its busy
+  answer is not counted again); a call it refused or never answered counts
+  nowhere. Switch: the instant
+  `free_models_fallback` setting (`off` | `on` | `only`, starts `off`), held
+  under the deploy variable `FREE_MODELS_FALLBACK`, and off without the
+  Worker secret `OPENROUTER_FREE_MODELS_KEY`. At `only`, a call that passed
+  every rule, for an alias the fallback serves, goes to the fallback first
+  and Gravity is not asked; with no room, the key refused, or an alias it
+  doesn't serve, the call goes to Gravity under every account's minute as at
+  `on`. From `only` back to `on`, each chat follows the stretch rule below
+  (no other state). Tried first (at `only`, or a chat inside its stretch),
+  any refusal there sends the call on to Gravity under every account's
+  minute. Tried after Gravity's capacity refused the call, only a refusal of
+  the request itself (400, 413, 422) is the person's answer
+  (`context_length_exceeded`, too large, or a wrong request with DAEX's words,
+  never OpenRouter's); any other refusal leaves the capacity refusal's
+  answer. An answer passes through as it comes (a stream untouched, as
+  Gravity's). It serves `deepseek-v4.1-flash` only
+  (`FALLBACK_MODELS`, one OpenRouter model per alias); a `glm-5.3-flash` call
+  Gravity's capacity refuses gets the answer it gets without the fallback
+  (Gravity's 429 `provider_rate_limited`, which OpenCode retries, nothing reserved). Routed by price (`FALLBACK_ROUTING`, `:floor`), with
+  `provider.data_collection: "deny"` (no host that keeps or trains on
+  prompts) and a price ceiling per million tokens (`provider.max_price`).
+  Only the listed request fields pass (no account identity, no Gravity
+  field); the output limit is the alias's and always sent; text only; at most
+  1 MiB sent. Money, per UTC day in integer micros (`cloud_free_model_spend`):
+  every account together (`free_models_fallback_daily_usd`, default $20) and
+  one account (`free_models_fallback_account_daily_usd`, default $5). One
+  statement reserves the call's worst case (its bytes as sent as input tokens
+  and the output limit it carries, at the ceiling) against both and fails
+  when either has no room; when the call ends it becomes the cost OpenRouter reported
+  (`usage.cost`), or with none the tokens at the ceiling, or for a stream
+  stopped with no usage the bytes sent and the bytes of text streamed back
+  (content, reasoning, tool calls) at the ceiling. A call OpenRouter
+  refused, or a stream that broke before its answer began, gives it all
+  back; a plain call whose answer was lost (the connection broke, or its
+  body couldn't be read) keeps it all, since its work may have been done,
+  and a lost body answers `free_models_unavailable`. An answered call that
+  the server could not count keeps it all too. A stream asks for its
+  usage (`stream_options.include_usage`). No
+  room, the switch off, or OpenRouter busy or down: the call gets the answer
+  it gets without the fallback (Gravity's 429 `provider_rate_limited`, or,
+  with every account's minute used, 429 `free_models_limit` with
+  `retry-after`). A chat the fallback served stays on it for at
+  most 10 minutes from the start of its present stretch, while there is room
+  (one upstream keeps the prompt cache); then its next call tries Gravity
+  first, and only a new refusal of Gravity's capacity starts a new stretch. A
+  refused key or no credit reaches Sentry
+  (`cloud.free_models.fallback_refused`), emails the owner once a day, and
+  skips the fallback for 15 minutes; that call, like the ones after it, gets
+  the answer it gets without the fallback. The owner is
+  emailed when every account's day passes half its limit (after a call
+  settles) and when a reservation failed for every account's room (the
+  day's limit has no room for the next call), once each per day and limit,
+  never in the call's time. The fallback's usage never rides on a
+  card (only Gravity's calls' does).
 - **Errors** are OpenAI-shaped (`{error: {message, type, code}}`,
   `CloudFreeModelsErrorCode`). Only Gravity's retry-safe
   `provider_rate_limited`, a slowed account's 429 and the two minute limits'
@@ -1106,10 +1230,19 @@ the only caller of `inference.trygravity.ai`.
   over like a request that went, a day's requests' worth of times.
 - **Not for unattended work:** a DAEX Cloud automation can't be saved with
   one of these models, and a run of an older rule fails with the reason.
+- **Network:** a card request in one of these chats from the network of the
+  account's own DAEX Cloud computers (`cloudNetworkOf` `own`) gets no card,
+  sends nothing to Gravity and starts no meter over, whatever Pricing v3
+  says; the owner hears of it once a week per account. Under Pricing v3 that
+  is the ad price's note (`ad_cloud_request`); with it off, a DAEX Free
+  Models note and abuse row of its own (`free_models_cloud_request`), which
+  says nothing of a price.
 - **Clean-up and report:** viewer rows go after a day, served chats after a
-  week (minutes 23 and 53). The daily report has a line: requests, accounts,
-  tokens, ads asked and filled in these chats, accounts slowed and paused
-  for no ads, and refusals by reason.
+  week, the fallback's day rows after 35 days (minutes 23 and 53). The daily
+  report has a line: requests, accounts, tokens, ads asked and filled in
+  these chats, accounts slowed and paused for no ads, and refusals by
+  reason; and one for the fallback: dollars, calls, accounts, the five
+  accounts that spent the most, and the UTC month's spend so far.
 
 - **Catalog:** `GET /cloud/models` lists them in OpenCode's group with
   `free: {source: "ade-free", badge: "ad-supported"}`, beside OpenCode Zen's
@@ -1158,7 +1291,8 @@ sends.
    (`fmr:<turn>`, written in one transaction with the start over, so a failed
    write leaves neither), and once per timed slot (`fmr:timed:<ms>`), whatever
    Pricing v3 says; never for an ask the rules
-   refuse, one with no text, or a takeover the limits refused.
+   refuse, one with no text, one from the network of the account's own cloud
+   computers, or a takeover the limits refused.
 6. **Every count has a daily bound on the server, per account.** First
    requests, second requests, limit refusals, Index searches and proof rows of
    every kind each stop at a per-account UTC-day limit, checked in the same
@@ -1226,7 +1360,8 @@ What the server bounds, and what only the app bounds:
 | A first message's room comes back only when its computer never ran at the ad price | |
 | The Free Models meter: reset only on a card request really made, once per turn and once per timed slot | |
 | A kept answer backs only from its turn's own request, and only the targets that request named | |
-| Proofs from the account's own cloud computers' networks never count | |
+| Proofs from the account's own cloud computers' networks never count; a DAEX Free Models card request from there never goes and starts no meter over, with Pricing v3 on or off | |
+| The DAEX Free Models fallback's money: per account and every account together a UTC day (`free_models_fallback_account_daily_usd`, default $5; `free_models_fallback_daily_usd`, default $20), the call's worst case reserved against both in one statement before it goes | Which chat a model call is for (`X-ADE-Chat-Id`), which decides how long a chat stays on the fallback |
 | Rate buckets on every sponsored path | |
 | Timed cards: only in a turn with a send request on record (12 hours, before its reply's end; one send ask, or one the limit refused, opens it for up to one card per spacing), only for the targets it named; one per chat and one per computer or phone every `gravity_timed_minutes` (setting, default 15), the first counted from the turn's send; the account's gap; `gravity_card_daily` a UTC day (setting, default 60) | That the person used the window lately (`gravity_active_minutes`, a presence report) |
 | Routed cards: only for a lane in the server's launch record, never the parent's computer, the lane's computer still the account's, not deleted and awake at the proof's write, which comes before the partner is asked; one window, no backing, no cleared opening; the gap (`gravity_card_gap_minutes`, setting, default 5; 1 minute after no card); `gravity_routed_daily` a UTC day (setting, default 96) | Which chat made the lane (`madeBy.chatSessionId`), that the lane's own chat was saved by the lane's own computer, and that the parent chat sent is the one on screen |
@@ -1469,6 +1604,25 @@ and cloud automations send it with no computer. Routes:
   prefetches the agent's tool, and runs `chat.startLaunch` with the same ids,
   posting stage changes (`PUT .../stages`). A provider that needs a sign-in there
   reports `waiting_for_sign_in` (30 minutes on the computer, 45 on the server).
+- **The sign-in step's free way out**: on each read the server adds
+  `signIn.freeModel`, the model **Start with … instead** moves the chat to, and
+  the clients show its `label` as sent. It is the first DAEX Free Model while
+  they reach the account, else OpenCode Zen's free model; none for a launch
+  that continues a saved chat, a chat already on a free model, or when the
+  account can't be read. `POST /cloud/launches/:id/free-model` asks the same
+  gate: DAEX Free Models when they can take the chat (409
+  `free_models_consent` while there is no answer yet: the client asks, then
+  calls again), Zen's model when they can't or the account said no to them.
+  The first message, its files and its id
+  stay, the computer stays, `chat.switchedFrom` keeps the first choice (a Retry
+  that sends it again keeps the move), it runs once per launch, and an outside
+  agent (`origin: "mcp"`) is refused. The computer starts the chat on the new
+  model on its next read (`cloudLaunchSignInWait.ts`, any free model). Zen is
+  offered and taken only for a client that sends `?zenFreeModel=1`
+  (`CLOUD_LAUNCH_ZEN_QUERY`) on its launch calls; any other client gets the
+  DAEX Free Model or nothing, also after a no (the move then answers
+  `free_models_consent`), and `free_models_unavailable` from the move when
+  they can't take the chat.
 - **A failed launch's computer**: a launch that never joined or never finished
   its sign-in loses its computer at the next tick, and a Retry deletes the old
   computer before it makes a new one. The exception is a computer the person

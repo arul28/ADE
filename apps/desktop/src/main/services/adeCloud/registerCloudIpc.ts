@@ -390,10 +390,13 @@ export function registerCloudIpc(args: {
   // ADE Free Models (`freeModels.ts`): account level, so no pin. The chat may
   // run on any machine; the server checks the answer, the country, and that
   // someone has the chat open before it serves a request.
-  ipcMain.handle(IPC.cloudFreeModelsConsent, async (event, arg: { consent?: unknown } | undefined): Promise<CloudFreeModelsState | null> => {
+  ipcMain.handle(IPC.cloudFreeModelsConsent, async (event, arg: { consent?: unknown; termsVersion?: unknown } | undefined): Promise<CloudFreeModelsState | null> => {
     if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudFreeModelsConsent)) return null;
     if (arg?.consent !== "granted" && arg?.consent !== "declined") throw new AdeExpectedError("Pick yes or no.", "user");
-    const state = await accountApi().freeModelsConsent(arg.consent);
+    // The version of the sheet's text the renderer showed; absent when it showed none.
+    const raw = arg.termsVersion;
+    const termsVersion = typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0 ? raw : undefined;
+    const state = await accountApi().freeModelsConsent(arg.consent, termsVersion);
     logger.info("cloud.free_models_consent", { consent: arg.consent });
     sendToAllWindows(IPC.cloudStatusChanged);
     return state;

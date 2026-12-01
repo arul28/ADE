@@ -681,6 +681,8 @@ struct WorkNewChatScreen: View {
   @State private var busy: Bool = false
   @State private var errorMessage: String?
   @State private var modelPickerPresented = false
+  /// The DAEX Free Models sheet the first message of a DAEX Cloud chat opened.
+  @State private var cloudFreeModelsAsk: WorkCloudFreeModelsAsk?
   /// The page is on a display with a vertical edge bar (see `body`).
   @State private var displayHasEdgeRail = false
   @State private var runtimeMode: String = "full-auto"
@@ -1226,6 +1228,8 @@ struct WorkNewChatScreen: View {
       }
     }
     .onAppear {
+      // A sign-in or key may have changed since the last read: DAEX Cloud's next load reads them again.
+      cloudLaunches.signInsMayHaveChanged()
       // No computer of the person's own serves this project: start on ADE Cloud.
       if selectedMachineKey == nil, workNewChatPrefersCloud(syncService: syncService) {
         selectMachine(workNewChatCloudOption())
@@ -1284,6 +1288,7 @@ struct WorkNewChatScreen: View {
     // "A newer version is out" for the composer's model on the chosen machine.
     .modifier(WorkModelUpgradeRefreshTask(key: modelUpgradeTaskKey) { await refreshModelUpgrade() })
     .task(id: launchAccountsTaskKey) { await loadLaunchAccounts() }
+    .workCloudFreeModelsAsk($cloudFreeModelsAsk)
     .sheet(isPresented: $linearIssuePickerPresented) {
       WorkLinearIssuePickerSheet(syncService: syncService, onPick: addLinearLaunchIssue)
     }
@@ -1373,9 +1378,27 @@ struct WorkNewChatScreen: View {
     // machine and the end of a launch all run the free default again.
     // The machine itself, too: the primary connection can move to another one.
     let host = selectedMachineHost
-    let machine = host.map { WorkFreeModelsStatusStore.key(for: $0) } ?? "none"
+    let machine = host.map { WorkFreeModelsStatusStore.key(for: $0) } ?? (isCloudSelected ? "cloud" : "none")
     let generation = host.map { freeModelsStore.generation(for: $0) } ?? 0
-    return "\(machine)|\(phase)|\(sessionMode)|\(generation)|\(busy)"
+    // DAEX Cloud: the account's answer arriving (sign-ins, the model list) runs it again.
+    let cloud = isCloudSelected ? (cloudFreeDefaultModelId ?? "-") : ""
+    return "\(machine)|\(phase)|\(sessionMode)|\(generation)|\(busy)|\(cloud)"
+  }
+
+  /// DAEX Cloud's free default for a new chat, from the account only (its
+  /// DAEX Cloud sign-ins, its `freeModels`, DAEX Cloud's list), never a
+  /// computer: nil while anything is signed in there or it isn't known. The
+  /// account state not read yet is not known either: it would read as Zen.
+  private var cloudFreeDefaultModelId: String? {
+    guard isCloudSelected, workCloudNothingSignedIn(WorkCloudSignInFacts(cloudLaunches.accountSignIns)) == true,
+          let listed = cloudOpenCodeModelIds, let account = cloudStore.account
+    else { return nil }
+    return workCloudFreeDefaultModelId(freeModels: account.freeModels, listedModelIds: listed)
+  }
+
+  /// The OpenCode models DAEX Cloud lists for this account (its free models among them); nil before the list is read.
+  private var cloudOpenCodeModelIds: [String]? {
+    cloudLaunches.catalog?.providers.first { $0.provider == "opencode" }?.models.map(\.id)
   }
 
   /// Nothing signed in on the chosen machine: start on its free default (the
@@ -1388,6 +1411,17 @@ struct WorkNewChatScreen: View {
     guard let host = selectedMachineHost else {
       freeModelsStatus = nil
       freeDefaultModelId = nil
+      // DAEX Cloud with nothing on the account to run a chat: its free default.
+      if let pick = cloudFreeDefaultModelId {
+        guard !busy, sessionMode == .chat, !modelPickedByPerson, selectedPreset == nil,
+              isOnFreeDefault || !workIsFreeModel(modelId),
+              !(isOnFreeDefault && modelId == pick)
+        else { return }
+        let selection = freeModelSelection(pick)
+        freeDefaultSelection = selection
+        applyFreeModelSelection(selection)
+        return
+      }
       revertFreeDefaultUnlessBusy()
       return
     }
@@ -2366,6 +2400,34 @@ struct WorkNewChatScreen: View {
     guard let project = syncService.activeAccountProjectForCloud else {
       errorMessage = "Add this project to your account to use \(Brand.cloudName)."
       return false
+    }
+    // The first message on a DAEX Free Model with no yes to its ads yet (the
+    // free default can pick one before the person answered): the one-time
+    // sheet asks now. A yes is saved before the send; a no is saved and the
+    // same message goes on OpenCode Zen's free model; closing it sends
+    // nothing and the draft stays (false restores it).
+    // Only while they run for this person here (listed, not locked); otherwise the send goes on as it is.
+    if workAdeFreeModel(modelId: modelId) != nil, let free = cloudStore.account?.freeModels,
+       free.available, free.locked == nil, !free.granted {
+      let name = cloudProviderEntry?.models.first { $0.id == modelId }?.displayName ?? modelId
+      busy = true
+      let answer = await workAskCloudFreeModels(modelId: modelId, modelName: name, into: $cloudFreeModelsAsk)
+      busy = false
+      switch answer {
+      case CloudSponsoredState.granted?:
+        break
+      case CloudSponsoredState.declined?:
+        guard let zen = workZenFreeDefaultModelId(listedModelIds: cloudOpenCodeModelIds ?? []) else {
+          errorMessage = "Pick a model \(Brand.cloudName) runs."
+          return false
+        }
+        modelPickedByPerson = true
+        freeDefaultSelection = nil
+        selectedPreset = nil
+        applyFreeModelSelection(freeModelSelection(zen))
+      default:
+        return false
+      }
     }
     guard let entry = cloudProviderEntry, entry.models.contains(where: { $0.id == modelId }) else {
       errorMessage = "Pick a model \(Brand.cloudName) runs."

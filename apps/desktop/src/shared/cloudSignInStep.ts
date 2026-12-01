@@ -1,3 +1,4 @@
+import { isAdeFreeModelId } from "./adeFreeModels";
 import { BRAND } from "./brand";
 
 /**
@@ -43,6 +44,8 @@ export type CloudSignInStepWords = {
 };
 
 export const CLOUD_SIGN_IN_FREE_MODEL_NOTE = "The model is free with ads. The computer is charged as usual, from when this wait started.";
+/** The same note for OpenCode Zen's free model, which the step offers when DAEX Free Models can't take the chat: no ads. */
+export const CLOUD_SIGN_IN_ZEN_MODEL_NOTE = "The model is free. The computer is charged as usual, from when this wait started.";
 
 function timeLeftOf(expiresAt: number | null | undefined, now: number): string | null {
   if (expiresAt == null || !Number.isFinite(expiresAt)) return null;
@@ -70,7 +73,9 @@ export function cloudSignInStepWords(signIn: CloudSignInStepFacts, now: number):
     timeLeft: timeLeftOf(signIn.expiresAt, now),
     charge: signIn.charge?.sentence?.trim() || null,
     freeModelButton: signIn.freeModel ? `Start with ${signIn.freeModel.label} instead` : null,
-    freeModelNote: signIn.freeModel ? CLOUD_SIGN_IN_FREE_MODEL_NOTE : null,
+    freeModelNote: signIn.freeModel
+      ? isAdeFreeModelId(signIn.freeModel.modelId) ? CLOUD_SIGN_IN_FREE_MODEL_NOTE : CLOUD_SIGN_IN_ZEN_MODEL_NOTE
+      : null,
     ownComputer: signIn.ownComputer
       ? `Signed in on your own computer? Turn on Share my sign-ins in Settings › ${BRAND.CLOUD_NAME}, and this step goes away.`
       : null,

@@ -5360,7 +5360,8 @@ declare global {
          * sheet, and a person's look at a chat that uses them (true once the
          * server has it). A missing method means the feature is off here.
          */
-        setFreeModelsConsent?: (consent: CloudSponsoredConsent) => Promise<CloudFreeModelsState | null>;
+        /** `termsVersion`: the version of the sheet's text shown with this answer; left out when none was shown. */
+        setFreeModelsConsent?: (consent: CloudSponsoredConsent, termsVersion?: number) => Promise<CloudFreeModelsState | null>;
         freeModelsSeen?: (input: CloudFreeModelsSeenRequest) => Promise<boolean>;
         /**
          * A tester's pick of who runs their ADE Cloud iPhones (account level,
