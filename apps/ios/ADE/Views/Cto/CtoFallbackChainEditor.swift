@@ -41,15 +41,15 @@ func ctoChainLoadAccounts(_ provider: ProviderAccountProvider, isFixture: Bool) 
   await ctoChainReadAccounts(provider, isFixture: isFixture) ?? []
 }
 
-/// The same, or nil when the home could not be asked (not connected, the read failed).
+/// The same, or nil when the home could not be asked (not connected, a home
+/// that lists no accounts to the phone, the read failed).
 @MainActor
 func ctoChainReadAccounts(_ provider: ProviderAccountProvider, isFixture: Bool) async -> [ProviderAccount]? {
   #if DEBUG
   if isFixture { return ProviderAccountsPreviewData.accounts.filter { $0.provider == provider.rawValue } }
   #endif
   // The home's accounts, not the focused machine's: the chain runs on the home.
-  guard let host = SyncService.shared?.ctoProviderAccountsHost() else { return nil }
-  guard host.supportsProviderAccounts else { return [] }
+  guard let host = SyncService.shared?.ctoProviderAccountsHost(), host.supportsProviderAccounts else { return nil }
   return try? await ProviderAccountsClient(host: host).list(provider)
 }
 

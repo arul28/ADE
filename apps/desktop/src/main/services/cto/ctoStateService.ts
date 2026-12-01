@@ -1122,12 +1122,16 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
 
   /* ── v2 preferences sidecar (.ade/cto/preferences.json) ── */
 
-  /** The stored sidecar, or null when it is missing or unreadable. */
-  const readPreferences = (): CtoPreferencesDoc | null => {
+  /**
+   * The stored sidecar, or null when it is missing or unreadable.
+   * `throwOnReadError`: a read that failed (not a missing file) throws instead.
+   */
+  const readPreferences = (options: { throwOnReadError?: boolean } = {}): CtoPreferencesDoc | null => {
     let raw: string;
     try {
       raw = fs.readFileSync(preferencesPath, "utf8");
-    } catch {
+    } catch (error) {
+      if (options.throwOnReadError && (error as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw error;
       return null;
     }
     const parsed = safeJsonParse<unknown>(raw, null);
@@ -1173,18 +1177,11 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
    */
   const readPendingFallbackChain = (): CtoPendingFallbackChain | null => {
     if (!mayHavePendingFallbackChain) return null;
-    const prefs = readPreferences();
+    // A missing (or unparseable) sidecar holds nothing; one that could not be
+    // read throws to the caller, so the next load tries again.
+    const prefs = readPreferences({ throwOnReadError: true });
     if (prefs?.pendingFallbackChain) return { source: "home_move", chain: prefs.pendingFallbackChain, dropped: [] };
     if (prefs?.fallbackModels !== undefined) return { source: "backup_list", ...ctoLegacyFallbackChainInput(prefs.fallbackModels) };
-    if (!prefs) {
-      // A missing (or unparseable) sidecar holds nothing; one that could not
-      // be read throws to the caller, so the next load tries again.
-      try {
-        fs.readFileSync(preferencesPath, "utf8");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw error;
-      }
-    }
     mayHavePendingFallbackChain = false;
     return null;
   };

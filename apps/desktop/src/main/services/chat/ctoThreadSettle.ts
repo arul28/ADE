@@ -205,7 +205,16 @@ export function createCtoThreadSettle<M extends CtoSettleSession>(deps: CtoThrea
     if (!pending) return null;
     managed.ctoPendingSettledAction = null;
     const stillCurrent = (managed.lastUserMessageSequence ?? 0) === pending.userMessageSequence;
-    return await refreshAndResend(managed, pending.message, stillCurrent);
+    const result = await refreshAndResend(managed, pending.message, stillCurrent);
+    // A refusal that can pass (busy, a refresh already running, a write that
+    // failed) keeps the action, whichever path ran it: the deferred timer
+    // (within its bound) or the next settled turn tries again.
+    if (!result.refreshed && result.retryable && managed.ctoPendingSettledAction === null
+      && !managed.closed && !managed.deleted) {
+      managed.ctoPendingSettledAction = pending;
+      persistChatState(managed);
+    }
+    return result;
   };
 
   /**
@@ -224,15 +233,9 @@ export function createCtoThreadSettle<M extends CtoSettleSession>(deps: CtoThrea
           if (attempts < 24) setTimeout(retry, 5_000).unref?.();
           return;
         }
-        const result = await runCtoPendingSettledAction(managed);
-        // A refusal that can pass (a write that failed, a refresh already
-        // running) keeps the action for the next try, within the same bound.
-        if (result && !result.refreshed && result.retryable && attempts < 24
-          && managed.ctoPendingSettledAction === null && !managed.closed && !managed.deleted) {
-          managed.ctoPendingSettledAction = action;
-          persistChatState(managed);
-          setTimeout(retry, 5_000).unref?.();
-        }
+        await runCtoPendingSettledAction(managed);
+        // Kept after a refusal that can pass: try again, within the same bound.
+        if (managed.ctoPendingSettledAction === action && attempts < 24) setTimeout(retry, 5_000).unref?.();
       })().catch((error) => {
         logger.warn("agent_chat.cto_turn_settled_action_failed", {
           sessionId: managed.session.id,
@@ -299,7 +302,8 @@ export function createCtoThreadSettle<M extends CtoSettleSession>(deps: CtoThrea
       try {
         // This turn's own overflow supersedes one an earlier turn left behind.
         if (thisTurnOverflowed) managed.ctoPendingSettledAction = null;
-        else if ((await runCtoPendingSettledAction(managed))?.refreshed) return;
+        // Done, or kept for its own retry (which refreshes too): nothing more here.
+        else if ((await runCtoPendingSettledAction(managed))?.refreshed || managed.ctoPendingSettledAction) return;
         if (thisTurnOverflowed) {
           await refreshAndResend(managed, failedMessage, (managed.lastUserMessageSequence ?? 0) === sequenceAtFailure);
           return;

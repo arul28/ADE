@@ -513,10 +513,31 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
    * chain (as on any chat); ask first. A thinking-level change keeps it.
    */
   const changeMainModel = async (modelId: string, reasoningEffort: string | null) => {
-    if (chainSteps && modelId !== mainModelId && modelId !== currentModelId) {
+    if (modelId === mainModelId) {
+      await onModelChange(modelId, reasoningEffort);
+      return;
+    }
+    // Asked on the chain as the CTO's machine holds it now: this page's copy
+    // can be older (a save from the composer, a move down the chain).
+    let steps: number | null = chainSteps;
+    let liveModelId = currentModelId;
+    if (pin && sessionId && window.ade?.agentChat?.getFallbackChain) {
+      try {
+        const view = await window.ade.agentChat.getFallbackChain({ sessionId }, pin);
+        steps = view.fallbackChain?.steps.length ?? 0;
+        liveModelId = view.modelId ?? currentModelId;
+        onFallbackChainSaved?.(view);
+      } catch {
+        // Not readable now: ask anyway rather than drop a chain unasked.
+        steps = null;
+      }
+    }
+    if (steps !== 0 && modelId !== liveModelId) {
       const ok = await confirmDialog({
         title: "Change the main model?",
-        message: `Changing the main model removes ${name}'s fallback chain (${chainSteps} backup${chainSteps === 1 ? "" : "s"}). Changing only the thinking level keeps it.`,
+        message: steps == null
+          ? `Changing the main model removes ${name}'s fallback chain, if it has one. Changing only the thinking level keeps it.`
+          : `Changing the main model removes ${name}'s fallback chain (${steps} backup${steps === 1 ? "" : "s"}). Changing only the thinking level keeps it.`,
         confirmLabel: "Continue",
         cancelLabel: "Cancel",
         tone: "warning",

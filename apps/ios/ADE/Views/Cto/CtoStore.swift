@@ -1006,6 +1006,18 @@ final class CtoStore: ObservableObject {
     return session.sessionId
   }
 
+  /// Ensures the CTO chat on its home and keeps it, unless the CTO moved
+  /// while this waited: nil then, and the new home's binding owns `ctoSession`.
+  @discardableResult
+  func ensureCurrentCtoSession() async throws -> AgentChatSessionSummary? {
+    guard let sync else { return ctoSession }
+    let generation = homeGeneration
+    let session = try await sync.ensureCtoSession()
+    guard generation == homeGeneration else { return nil }
+    ctoSession = session
+    return session
+  }
+
   /// The CTO moved to another home from this page: the old home's chat and
   /// chain are not this one's. Drops them at once (saves wait for the new
   /// chain's read), binds the new home's CTO chat as a load does

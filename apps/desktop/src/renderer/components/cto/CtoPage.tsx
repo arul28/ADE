@@ -397,8 +397,13 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
       // On a fallback step, a thinking-level change of the main model is
       // saved for when the chain brings the thread back; moving the thread to
       // the main model now would be a model change, which removes the chain.
-      const keepsChainStep = Boolean(session?.fallbackChainState?.origin)
-        && selection.modelId === ctoIdentity?.modelPreferences?.modelId;
+      // Read where the chain is now: this page's copy of the session can be older.
+      const sameMain = selection.modelId === ctoIdentity?.modelPreferences?.modelId;
+      const keepsChainStep = sameMain && Boolean(session && window.ade.agentChat.getFallbackChain
+        ? await window.ade.agentChat.getFallbackChain({ sessionId: session.id }, ctoPin)
+          .then((view) => view.fallbackChainState?.origin)
+          .catch(() => session.fallbackChainState?.origin)
+        : session?.fallbackChainState?.origin);
       if (session && !keepsChainStep) {
         const modelUpdate = selection.modelId === session.modelId
           ? { reasoningEffort: selection.reasoningEffort }

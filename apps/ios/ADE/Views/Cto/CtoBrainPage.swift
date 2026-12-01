@@ -160,7 +160,7 @@ struct CtoBrainPage: View {
     ) { pick in
       Button("Cancel", role: .cancel) {}
       Button("Change model", role: .destructive) {
-        Task { @MainActor in await setMain(pick) }
+        Task { @MainActor in await setMain(pick, confirmed: true) }
       }
     } message: { _ in
       Text("This removes the CTO's fallback chain (\(chainBackupCount) backup\(chainBackupCount == 1 ? "" : "s")). Changing only the thinking level keeps it.")
@@ -319,9 +319,9 @@ struct CtoBrainPage: View {
     var patch = CtoIdentityPatch()
     patch.modelPreferences = preferences
     guard await store.updateIdentity(patch) else { return }
-    if !store.isFixture, let sync = SyncService.shared {
+    if !store.isFixture {
       // The host moves the thread on ensure, or when the next turn starts if one is running.
-      if let session = try? await sync.ensureCtoSession() { store.ctoSession = session }
+      _ = try? await store.ensureCurrentCtoSession()
       await store.reloadIdentity()
     }
     ADEHaptics.light()
@@ -335,11 +335,8 @@ struct CtoBrainPage: View {
   private func handleQueuedMainPick() {
     guard let pick = queuedMainPick else { return }
     queuedMainPick = nil
-    if chainBackupCount > 0, !workModelIdsEquivalent(pick.option.id, liveModelId) {
-      confirmingMainPick = pick
-    } else {
-      Task { @MainActor in await setMain(pick) }
-    }
+    // `setMain` asks first when the change removes a chain (read when it runs).
+    Task { @MainActor in await setMain(pick) }
   }
 
   /// Desktop `CtoPage.handleModelChange`: the identity preference first (the
@@ -347,12 +344,21 @@ struct CtoBrainPage: View {
   /// level change of the main model waits in the preference for the chain's
   /// return, since moving the thread now would be a model change.
   @MainActor
-  private func setMain(_ pick: CtoMainModelPick) async {
+  private func setMain(_ pick: CtoMainModelPick, confirmed: Bool = false) async {
     // Whether the chain stays turns on the chain's place and size: until the
     // home answers for them, nothing changes (as a chain save waits).
     if !store.isFixture, store.fallbackChainAvailability == .available, store.fallbackChainView == nil {
       store.errorText = "The fallback chain hasn't loaded, so the main model stays as it is. Try again in a moment."
       ADEHaptics.error()
+      return
+    }
+    // Asked here, on the chain as it is now (it may have loaded since the
+    // pick): a new model that is neither the main nor the backup the CTO
+    // runs on removes the chain.
+    if !confirmed, chainBackupCount > 0,
+       !workModelIdsEquivalent(pick.option.id, mainModelId),
+       !workModelIdsEquivalent(pick.option.id, liveModelId) {
+      confirmingMainPick = pick
       return
     }
     let option = pick.option
@@ -383,7 +389,13 @@ struct CtoBrainPage: View {
     guard let sync = SyncService.shared else { return }
     do {
       let session: AgentChatSessionSummary
-      if let existing = store.ctoSession { session = existing } else { session = try await sync.ensureCtoSession() }
+      if let existing = store.ctoSession {
+        session = existing
+      } else if let ensured = try await store.ensureCurrentCtoSession() {
+        session = ensured
+      } else {
+        throw NSError(domain: "ADE", code: 14, userInfo: [NSLocalizedDescriptionKey: "The CTO moved to another home. Try again."])
+      }
       let keepsChainStep = store.fallbackChainView?.fallbackChainState?.origin != nil
         && workModelIdsEquivalent(option.id, previousMainId)
       if !keepsChainStep {
@@ -397,7 +409,7 @@ struct CtoBrainPage: View {
           codexFastMode: pick.fastMode == session.effectiveFastMode ? nil : pick.fastMode
         )
       }
-      store.ctoSession = try await sync.ensureCtoSession()
+      try await store.ensureCurrentCtoSession()
       await store.reloadIdentity()
       // A model change removes the chain, a move to its backup clears the return: read it again.
       await store.loadFallbackChain()

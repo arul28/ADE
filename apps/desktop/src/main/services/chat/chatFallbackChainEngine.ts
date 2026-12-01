@@ -1325,6 +1325,11 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
       top?: { modelId: string; instanceId: string | null } | null;
       onInvalidStep: NonNullable<FallbackChainInputContext["onInvalidStep"]>;
       onAccountDropped?: FallbackChainInputContext["onAccountDropped"];
+      /**
+       * Forget the chat's place on its old chain (a home move: the moved-in
+       * main model is the top, never the model this machine's chain left).
+       */
+      resetPlace?: boolean;
     },
   ): AgentChatFallbackChainView | null => applyChain(args, { ...options, carry: true });
 
@@ -1335,6 +1340,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
       top?: { modelId: string; instanceId: string | null } | null;
       onInvalidStep?: FallbackChainInputContext["onInvalidStep"];
       onAccountDropped?: FallbackChainInputContext["onAccountDropped"];
+      resetPlace?: boolean;
     },
   ): AgentChatFallbackChainView | null => {
     const normalizedSessionId = typeof sessionId === "string" ? sessionId.trim() : "";
@@ -1401,7 +1407,9 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
       ...(triggers.length > 1 ? { triggers } : {}),
       updatedAt: nowIso(),
     };
-    const nextState = fallbackStateForEditedChain(managed.session.fallbackChain ?? null, next, previousState);
+    const nextState = options.resetPlace
+      ? fallbackStateForNewChain(previousState)
+      : fallbackStateForEditedChain(managed.session.fallbackChain ?? null, next, previousState);
     failureRetryArmed.delete(normalizedSessionId);
     managed.session.fallbackChain = next;
     managed.ctoChainAdoptedAwaitingReconcile = false;

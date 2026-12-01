@@ -126,6 +126,9 @@ export function createCtoFallbackChainAdopt<M extends CtoFallbackChainAdoptSessi
       } else {
         adopted = chains.carryOver({ sessionId, chain }, {
           top: main ? { modelId: main.modelId!, instanceId: main.instanceId } : null,
+          // A home move brings its own main model: the place this machine's
+          // chain had (and its return to the model it left) does not carry.
+          resetPlace: source === "home_move",
           onInvalidStep: (index, message) => {
             leftOut.add(index);
             logger.warn("agent_chat.cto_fallback_step_dropped", { sessionId, source, step: index + 1, reason: message });
