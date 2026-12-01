@@ -851,19 +851,24 @@ func ctoWorkingLineStep(members: [WorkToolGroupMember], streamingText: Bool) -> 
 
 /// CTO-thread cards that are plumbing, not news: its quiet context refreshes,
 /// the "approaching plan limit" warning (the composer's usage ring says the
-/// same), its thinking, its task list, the turn details and the routine
-/// warnings, hook and config notices those fold into, and a connection
-/// recovery that worked or is still trying. A recovery that failed stays: the
-/// person acts on it.
+/// same), its thinking, its task list, hook and config notices, turn details
+/// that hold only moderation checks and optional integrations, and a
+/// connection recovery that worked or is still trying. What says something is
+/// broken stays, as on desktop: a warning notice ("<server> needs a
+/// sign-in", "could not compact"), turn details that folded one in, and a
+/// recovery that failed.
 func ctoThreadHidesCard(_ card: WorkEventCardModel) -> Bool {
   switch card.kind {
-  case "ctoFresh", "reasoning", "taskList", "todo", "turnDiagnostics":
+  case "ctoFresh", "reasoning", "taskList", "todo":
     return true
+  case "turnDiagnostics":
+    let warningTitle = noticeTitle(for: "warning")
+    return !card.diagnosticWarnings.contains { $0.title == warningTitle }
   case "codexRecoveryReceipt":
     return card.tint != .danger
   case "notice":
     if card.noticeKind == "rate_limit" { return (card.body ?? "").hasPrefix("Approaching") }
-    return ["warning", "hook", "config"].contains(card.noticeKind?.lowercased() ?? "")
+    return ["hook", "config"].contains(card.noticeKind?.lowercased() ?? "")
   default:
     return false
   }
