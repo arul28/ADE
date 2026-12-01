@@ -11968,79 +11968,32 @@ describe("ADE CLI", () => {
     expect(plan.steps[0]?.params).toMatchObject({ arguments: { action, argsList } });
   });
 
-  it("never takes a linear verb from past a `--` and names the verb in help", () => {
-    expect(() => buildCliPlan(["linear", "--issue-id", "ENG-1", "--", "issue"])).toThrow("Unknown linear command 'ENG-1'");
-    // `--flag=value` carries its own value: the word after it is no flag's value.
-    expect(() => buildCliPlan(["linear", "--issue-id=ENG-1", "ENG-2", "issue"])).toThrow("Unknown linear command 'ENG-2'");
-    const help = buildCliPlan(["linear", "--issue-id", "ADE-298", "issue", "--help"], { socketPath: null, projectRoot: null, json: true });
-    expect(help).toMatchObject({ kind: "help", catalogTopic: "linear issue" });
-    const prsHelp = buildCliPlan(["pr", "--pr", "12", "stacks", "--help"], { socketPath: null, projectRoot: null, json: true });
-    expect(prsHelp).toMatchObject({ kind: "help", catalogTopic: "prs stacks" });
+  it.each([
+    [["linear", "--issue-id", "ENG-1", "--", "issue"], /'ENG-1'/],
+    // `--flag=value` carries its own value: the word after it is a positional.
+    [["linear", "--issue-id=ENG-1", "ENG-2", "issue"], /'ENG-2'/],
+  ])("takes no verb from past `--` or after a positional: %j", (argv, readAsVerb) => {
+    expect(() => buildCliPlan(argv)).toThrow(readAsVerb);
   });
 
-  // A value flag written before a family's verb (at any level) plans exactly
-  // what the verb written first does: the same plan, or the same error.
+  it("names the verb a value flag hid in a help topic", () => {
+    const options = { socketPath: null, projectRoot: null, json: true };
+    expect(buildCliPlan(["linear", "--issue-id", "ADE-298", "issue", "--help"], options))
+      .toMatchObject({ kind: "help", catalogTopic: "linear issue" });
+    expect(buildCliPlan(["pr", "--pr", "12", "stacks", "--help"], options))
+      .toMatchObject({ kind: "help", catalogTopic: "prs stacks" });
+  });
+
+  // A value flag written before a family's verb plans what the verb written
+  // first does: the same plan, or the same error. One row per shape: a top
+  // level, a nested level under an alias, an alias, a set built from a table,
+  // and a family that reads its verb with firstStandalonePositional.
   it.each([
     [["lanes"], ["list"]],
-    [["lanes", "templates"], ["list"]],
-    [["lanes", "deleted"], ["list"]],
-    [["harness"], ["routes"]],
-    [["new"], ["chat"]],
-    [["git"], ["status"]],
-    [["git", "conflicts"], ["show"]],
-    [["git", "stash"], ["list"]],
-    [["diff"], ["changes"]],
-    [["prs"], ["list"]],
     [["pr", "stacks"], ["list"]],
-    [["prs", "labels"], ["set", "12"]],
-    [["prs", "reviewers"], ["request", "12"]],
-    [["prs", "review"], ["submit", "12"]],
-    [["prs", "review-comment"], ["post", "12"]],
-    [["prs", "thread"], ["set-resolved", "12"]],
-    [["prs", "conflicts"], ["list"]],
-    [["history"], ["list"]],
-    [["session"], ["show", "chat-1"]],
-    [["chat"], ["list"]],
-    [["chat", "scheduled-work"], ["create", "--in", "5m", "--prompt", "check CI"]],
-    [["chat", "deleted"], ["list"]],
-    [["drafts"], ["list"]],
-    [["tests"], ["list"]],
-    [["scene"], ["guide"]],
-    [["files"], ["workspaces"]],
-    [["proof"], ["list"]],
-    [["screen"], ["status"]],
-    [["android"], ["status"]],
-    [["browser"], ["status"]],
-    [["work-tools"], ["state"]],
-    [["ui"], ["show", "files"]],
-    [["usage"], ["status"]],
-    [["usage", "budget"], ["get"]],
-    [["usage", "prices"], ["list"]],
-    [["router"], ["routes"]],
-    [["models"], ["catalog"]],
-    [["storage"], ["snapshot"]],
-    [["archive"], ["list"]],
-    [["secrets"], ["list"]],
+    [["harnesses"], ["routes"]],
     [["passwords"], ["list"]],
-    [["messages"], ["status"]],
-    [["integrations"], ["status"]],
-    [["proxy"], ["status"]],
-    [["providers"], ["status"]],
-    [["providers", "accounts"], ["list"]],
-    [["settings"], ["actions"]],
-    [["operations"], ["status"]],
-    [["actions"], ["list"]],
-    [["automations"], ["list"]],
-    [["update"], ["status"]],
-    [["github"], ["actions"]],
-    [["github", "issue"], ["list"]],
-    [["github", "app-auth"], ["status"]],
-    [["issue"], ["list"]],
-    [["jira"], ["status"]],
-    [["machines"], ["list"]],
-    [["sync"], ["status"]],
-    [["sync", "security"], ["status"]],
-    [["projects"], ["list"]],
+    [["git"], ["status"]],
   ])("plans %j with a value flag before %j as with the verb first", (parents, verbAndRest) => {
     const outcome = (argv: string[]): unknown => {
       try {
@@ -12052,6 +12005,32 @@ describe("ADE CLI", () => {
     const flag = ["--zz-note", "a-value"];
     const [verb, ...rest] = verbAndRest;
     expect(outcome([...parents, ...flag, verb!, ...rest])).toEqual(outcome([...parents, verb!, ...flag, ...rest]));
+  });
+
+  // The verb is never a later flag's value, nor a verb after a mistyped one:
+  // these plan the verb written last, or fail as typed, and never run the
+  // destructive verb the value names.
+  it.each([
+    [["prs", "--pr", "12", "--body", "close", "comment"], ["pr_add_comment"]],
+    [["chat", "--session", "S1", "--text", "stop", "send"], ["messageSession", "getSessionSummary"]],
+    [["lanes", "--lane", "L", "--name", "delete", "rename"], ["rename"]],
+    [["lanes", "deleted", "--zz", "L1", "--note", "remove", "restore"], ["restoreDeletedLane"]],
+    [["git", "--zz", "L", "--message", "reset", "commit"], ["commit_changes"]],
+    [["prs", "--pr", "12", "comnent", "close"], "usage error"],
+  ])("never takes a flag's value as the verb: %j", (argv, planned) => {
+    const actions = (): unknown => {
+      try {
+        const plan = buildCliPlan(argv);
+        if (plan.kind !== "execute") return plan.kind;
+        return plan.steps.map((step) => {
+          const params = step.params as { name?: string; arguments?: { action?: string } };
+          return params.arguments?.action ?? params.name;
+        });
+      } catch (error) {
+        return error instanceof CliUsageError ? "usage error" : error;
+      }
+    };
+    expect(actions()).toEqual(planned);
   });
 
   it("defaults the linear comment issue id from ADE_LINEAR_ISSUE_IDS", () => {

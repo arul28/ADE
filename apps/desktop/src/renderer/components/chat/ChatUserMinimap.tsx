@@ -325,8 +325,9 @@ export function ChatUserMinimap({
                     <span
                       className={cn(
                         "mb-1 block text-[10px] font-semibold uppercase tracking-wide",
-                        // Shades light pages restate as deep ones, at full
-                        // strength: 10px text must clear 4.5:1 on a light popover.
+                        // Pale shades: light themes remap them to deep ones
+                        // (theming.md, Status tints). No opacity, so 10px text
+                        // clears 4.5:1 on a light popover.
                         previewEntry.turnOutcome === "failed" ? "text-red-300" : "text-amber-200",
                       )}
                     >
