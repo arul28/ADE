@@ -987,6 +987,64 @@ private struct WorkLanePickerMenuPreviewHost: View {
   .environmentObject(WorkPreviewData.syncService)
 }
 
+/// Two chats a person took over from a parent chat. Long-press each row: the
+/// one on a DAEX Free Model shows "Report back to …" grey, with its reason.
+private struct WorkReportBackMenuPreviewHost: View {
+  @State private var selectedSessionId: String?
+
+  private static func takenOverChat(id: String, title: String, provider: String, modelId: String) -> (TerminalSessionSummary, AgentChatSessionSummary) {
+    var summary = WorkPreviewData.chatSummary
+    summary.sessionId = id
+    summary.title = title
+    summary.provider = provider
+    summary.model = modelId
+    summary.modelId = modelId
+    summary.spawnKind = .peer
+    summary.orchestrationParentSessionId = "preview-parent-chat"
+    var session = WorkPreviewData.terminalSession
+    session.id = id
+    session.title = title
+    return (session, summary)
+  }
+
+  var body: some View {
+    let chats = [
+      Self.takenOverChat(id: "preview-free-chat", title: "Write the tests", provider: "opencode", modelId: "opencode/ade-free/deepseek-v4.1-flash"),
+      Self.takenOverChat(id: "preview-paid-chat", title: "Review the app", provider: "claude", modelId: "anthropic/claude-sonnet-5"),
+    ]
+    ScrollView {
+      VStack(alignment: .leading, spacing: 12) {
+        ForEach(chats, id: \.0.id) { session, summary in
+          WorkSessionListRow(
+            session: session,
+            lane: WorkPreviewData.lane,
+            chatSummary: summary,
+            isArchived: false,
+            transitionNamespace: nil,
+            selectedSessionId: $selectedSessionId,
+            isSelecting: false,
+            isChecked: false,
+            onLongPressSelect: { _ in },
+            onToggleSelect: { _ in },
+            onOpen: { _ in },
+            onPin: { _ in },
+            onRename: { _ in },
+            onStopRuntime: { _ in },
+            onDelete: { _ in },
+            onCopyId: { _ in },
+            onCopyDeepLink: { _ in },
+            onGoToLane: { _ in },
+            parentChatTitle: "Fix checkout and write tests",
+            spawnKindUpdateAvailable: true
+          )
+        }
+      }
+      .padding(20)
+    }
+    .background(ADEColor.pageBackground)
+  }
+}
+
 private struct WorkPreviewSessionListScreen: View {
   @State private var selectedSessionId: String?
 
@@ -1653,6 +1711,9 @@ enum ADEPreviewScreen: String, CaseIterable {
   case modelPickerFreeSetup = "model-picker-free-setup"
   /// The Free page while OpenCode downloads: "Getting free models…".
   case modelPickerFreeDownloading = "model-picker-free-downloading"
+  /// Two chats taken over from a parent chat. Long-press a row for "Report
+  /// back to …": grey with its reason on the DAEX Free Model one.
+  case workReportBack = "work-report-back"
   /// New Chat on a machine with nothing signed in: it starts on the free
   /// default.
   case newChatFree = "new-chat-free"
@@ -2086,6 +2147,8 @@ struct ADEPreviewScreenHost: View {
       WorkFreeModelsPickerPreviewHost(opencode: .missing)
     case .modelPickerFreeDownloading:
       WorkFreeModelsPickerPreviewHost(opencode: .downloading)
+    case .workReportBack:
+      WorkReportBackMenuPreviewHost()
     case .newChatFree:
       WorkNewChatPreviewHost(freeModelsFixture: true)
     case .chatSignInFree:

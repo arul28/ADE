@@ -117,7 +117,7 @@ Read `AgentChatEvent` in `shared/types/chat.ts` for fields. Notes per type:
 | `conversation_reset` | New Claude conversation inside one DAEX session. |
 | `interrupt_receipt`, `queue_recovery`, `command_lifecycle` | Claude queue state after Stop; Undo window (8 s); DAEX-owned message lifecycle. |
 | `claude_goal_updated` / `_cleared` | Claude `/goal`. |
-| `session_meta_updated` | Title and mode fields changed elsewhere; re-seeds composer controls live. |
+| `session_meta_updated` | Title, mode or model fields changed elsewhere; re-seeds composer controls live. |
 | `turn_diff_summary` | Git before/after SHAs and per-file stats for a turn on a lane. |
 | `context_usage` | Occupancy samples (`origin`: `live`, `snapshot`, `compact`, `command`); `state` other than `measured` hides the old percentage. `/context` renders its breakdown card. |
 | `context_compact` | Compaction lifecycle per `compactionId`: `started` once, `completed` (tokens, summary) or `failed` (`failReason`). Open compactions close as failed when their turn ends. |

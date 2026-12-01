@@ -217,6 +217,17 @@ Classify affected behavior across **Windows**, **macOS**, **Linux/headless**,
 not applicable with a concrete reason; do not use one desktop run as proof for
 the matrix.
 
+**Another machine before "unverified".** This machine's OS is not a reason to
+leave a host unproven. Before you record a host as unverified, external proof
+or waiting on the owner, list the account's machines and devices (`daex
+machines list --projects --text`, `daex devices --text`). If a suitable one is
+online, ask the person once (`daex chat ask`, naming the machine and why) and
+run the check there yourself with `--machine` (skills
+**daex-cli-control-plane**, **daex-computer-use**). Leave for the person only
+what needs their hands (a keypress no DAEX surface can make, such as a global
+shortcut on a Mac; a permission or password prompt; a clean-host install), as
+a short concrete list. The evidence rules below apply to that run unchanged.
+
 **Windows parity gate (applies to every run).** Windows parity is a default
 requirement for all new code, so **Windows starts as applicable** and only a
 concrete, stated reason moves it to capability-blocked or not-applicable. "The

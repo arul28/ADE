@@ -83,6 +83,7 @@ import { getErrorMessage, isRecord } from "../shared/utils";
 import { normalizeAppPackageChannel } from "../../../shared/packageChannel";
 import { createCloudPendingCreateStore, sweepCloudPendingCreates } from "./cloudPendingCreates";
 import { createLaneFollower } from "./cloudLaneFollow";
+import { isCloudMacId } from "./cloudComputerRules";
 import type { MachineConnector, MachineWakeResult } from "../machines/machineConnector";
 import { BRAND } from "../../../shared/brand";
 
@@ -635,8 +636,10 @@ export function registerCloudIpc(args: {
       logger.info("cloud.wake_for_use_refused", { code: result.code ?? null });
       throw Object.assign(new AdeExpectedError(result.message, "user"), { code: result.code ?? null });
     }
-    if (result.state === "woken") sendToAllWindows(IPC.cloudStatusChanged);
-    return result.state === "woken";
+    if (result.state !== "woken") return false;
+    sendToAllWindows(IPC.cloudStatusChanged);
+    // A Mac's start takes minutes: the connect waits that long for it.
+    return isCloudMacId(result.instanceId) ? { mac: true } : true;
   });
 
   // A call to a sleeping computer times out on a relay tunnel that still looks

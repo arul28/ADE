@@ -291,9 +291,11 @@ export type ComputerRow = {
   mac_start_token?: string | null;
   mac_boot_job_id?: string | null;
   mac_boot_failures?: number | null;
-  /** A launch's delete that waits on the drive's save (`deleteLaunchComputer`): when it was asked, and its `{ who, reason }`. */
+  /** A delete that waits on NoMac (`markMacDeleteAfterSave`): when it was asked, and its `MacDeleteAfterSave`. */
   mac_delete_after_save_at?: number | null;
   mac_delete_after_save_json?: string | null;
+  /** The session DAEX itself last asked to stop (migration 0092): its end is no failed start. */
+  mac_stopped_session_id?: string | null;
 };
 
 export type AccountRow = {

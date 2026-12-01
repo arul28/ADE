@@ -114,6 +114,12 @@ export type ModelListRowProps = {
    * place of the details.
    */
   lockedLine?: string | null;
+  /**
+   * The locked row is not offered here (ADE Free Models in a chat that
+   * reports to its parent): it looks unavailable and reads as unavailable to
+   * assistive tech, and a press still goes to `onSelect`, which says why.
+   */
+  lockedDimmed?: boolean;
 };
 
 export const ModelListRow = memo(function ModelListRow({
@@ -144,6 +150,7 @@ export const ModelListRow = memo(function ModelListRow({
   omitProviderInDetail = false,
   freeBadge = null,
   lockedLine = null,
+  lockedDimmed = false,
 }: ModelListRowProps) {
   const sub = subProviderLabel(model);
   const showCopilotContextChip = Boolean(onCopilotContextTierChange)
@@ -333,10 +340,10 @@ export const ModelListRow = memo(function ModelListRow({
           role="option"
           tabIndex={isFocused ? 0 : -1}
           id={`model-picker-row-${encodeURIComponent(model.id)}`}
-          aria-disabled={!isAvailable || undefined}
+          aria-disabled={!isAvailable || (Boolean(lockedLine) && lockedDimmed) || undefined}
           aria-selected={isActive}
           aria-current={isFocused ? "true" : undefined}
-          aria-label={`${model.displayName}${sub ? `, ${sub}` : ""}${freeBadge ? `, ${FREE_MODEL_BADGE_LABELS[freeBadge].toLowerCase()}` : ""}${maxModeBadge ? ", max mode only" : ""}${newerVersion ? `, previous version of ${newerVersion.displayName}` : ""}${isActive ? ", selected" : ""}${!isAvailable ? ", unavailable" : needsSignIn ? ", not signed in" : ""}${lockedLine ? `, locked. ${lockedLine}` : ""}${
+          aria-label={`${model.displayName}${sub ? `, ${sub}` : ""}${freeBadge ? `, ${FREE_MODEL_BADGE_LABELS[freeBadge].toLowerCase()}` : ""}${maxModeBadge ? ", max mode only" : ""}${newerVersion ? `, previous version of ${newerVersion.displayName}` : ""}${isActive ? ", selected" : ""}${!isAvailable || (lockedLine && lockedDimmed) ? ", unavailable" : needsSignIn ? ", not signed in" : ""}${lockedLine ? `, locked. ${lockedLine}` : ""}${
             // This label replaces the descendants' accessible names, so the
             // badge beside the chip is otherwise invisible to a screen reader —
             // and "the server gave you a different tier" is exactly the kind of
@@ -365,7 +372,7 @@ export const ModelListRow = memo(function ModelListRow({
             isActive
               ? "bg-fg/[0.065] text-fg"
               : "text-fg/85 hover:bg-fg/[0.04] hover:text-fg",
-            !isAvailable && "opacity-55",
+            (!isAvailable || (lockedLine && lockedDimmed)) && "opacity-55",
           )}
         >
           <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">

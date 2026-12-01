@@ -81,6 +81,17 @@ Unqualified files are in `apps/desktop/src/renderer/components/chat/`.
 - **Native permission updates serialize** (`pendingNativeControlUpdateRef`);
   `submit()` awaits it.
 - **Inbound mode changes re-seed the composer** on `session_meta_updated`.
+- **A model change made somewhere else reaches every open copy.** Each save of
+  the chat state compares the model, the preset and the effort with what it
+  last sent (`announceSessionModelIfChanged` in `agentChatService.ts`) and
+  sends `session_meta_updated` with `provider`, `model`, `modelId`, `presetId`
+  and `reasoningEffort` together (null = cleared), so every change path
+  (the CLI, an agent, a fallback, the provider itself) sends it. The desktop
+  and web pane patch the summary; the iPhone keeps the change with a stamp
+  (`chatLiveModelChanges`) and reads the summary again, also for a chat on a
+  computer that is not the focused one. An unsent model pick in the prompt
+  box stays. The notice refreshes the Work list and does not move the chat
+  up.
 
 **Menus and chips**
 

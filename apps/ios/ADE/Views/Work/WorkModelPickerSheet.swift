@@ -73,6 +73,10 @@ struct WorkModelPickerSheet: View {
   /// these instead of asking the connected machine, which may not exist.
   let cloudCatalog: CloudModelCatalog?
   let freeModelsMachine: WorkFreeModelsMachine
+  /// The chat reports to its parent (`workChatReportsToParent`), so it never
+  /// runs an ADE Free Model: their rows stay listed, greyed with the lock and
+  /// the reason, and a tap only says why.
+  let adeFreeModelsBlockedInChat: Bool
 
   init(
     currentModelId: String,
@@ -96,10 +100,12 @@ struct WorkModelPickerSheet: View {
     onSelectCopilotTiers: ((String, String?) -> Void)? = nil,
     cloudCatalog: CloudModelCatalog? = nil,
     freeModelsMachine: WorkFreeModelsMachine = .automatic,
+    adeFreeModelsBlockedInChat: Bool = false,
     onSelect: @escaping (WorkModelOption, String?, String, Bool) -> Void
   ) {
     self.cloudCatalog = cloudCatalog
     self.freeModelsMachine = freeModelsMachine
+    self.adeFreeModelsBlockedInChat = adeFreeModelsBlockedInChat
     self.currentModelId = currentModelId
     self.currentProvider = currentProvider
     self.currentReasoningEffort = currentReasoningEffort
@@ -137,6 +143,8 @@ struct WorkModelPickerSheet: View {
   /// The ADE Free Model the person picked while it is locked or before
   /// agreeing to the sheet: the one sheet shows the lock, then the consent.
   @State private var consentModel: WorkModelOption?
+  /// A tap on an ADE Free Model in a chat that reports to its parent: the reason, nothing picked.
+  @State private var blockedFreeModelNotice = false
   @State private var selection: ModelPickerRailSelection = .favorites
   @State private var searchText: String = ""
   /// `scopedCatalog` is O(models) and `catalog` is read ~10x per body pass, which
@@ -446,9 +454,12 @@ struct WorkModelPickerSheet: View {
                 },
                 onRefreshFreeModels: { Task { await refreshFreeCatalog() } },
                 freeModelsLockLine: { model in
+                  // The chat's block wins over the account's lock: unlocking would not let this chat run them.
+                  if adeFreeModelsBlockedInChat, workIsAdeFreeModel(model.id) { return workAdeFreeModelsReportingRowLine }
                   guard let state = accountStore.account?.freeModels, state.isLocked(model.id) else { return nil }
                   return state.locked?.rowLine
-                }
+                },
+                freeModelsLockDimmed: adeFreeModelsBlockedInChat
               )
               .task(id: freeSetupTaskKey) { await checkFreeSetupIfNeeded() }
             }
@@ -492,6 +503,11 @@ struct WorkModelPickerSheet: View {
     .onChange(of: cursorAvailabilityMode) { _, _ in rescopeCatalog() }
     // The account's ADE Free Models answer (a consent, a country) moves their rows.
     .onChange(of: accountStore.account?.freeModels) { _, _ in rescopeCatalog() }
+    .alert("This model is not available in this chat", isPresented: $blockedFreeModelNotice) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text(workAdeFreeModelsReportingChatMessage)
+    }
     .sheet(item: $consentModel) { model in
       WorkFreeModelsGateSheet(modelId: model.id, modelName: model.displayName) {
         if let failure = await cloudSaveFreeModelsAnswer(CloudSponsoredState.granted) { return failure }
@@ -1149,7 +1165,13 @@ struct WorkModelPickerSheet: View {
 
   /// An ADE Free Model the GitHub rule holds: its sheet opens (the lock,
   /// then the consent once unlocked) and nothing is picked.
+  /// In a chat that reports to its parent, an ADE Free Model says why and
+  /// opens no sheet.
   private func opensFreeModelsLock(_ model: WorkModelOption) -> Bool {
+    if adeFreeModelsBlockedInChat, workIsAdeFreeModel(model.id) {
+      blockedFreeModelNotice = true
+      return true
+    }
     guard workIsAdeFreeModel(model.id), accountStore.account?.freeModels?.isLocked(model.id) == true else { return false }
     consentModel = model
     return true
@@ -1437,6 +1459,8 @@ struct ModelPickerContentPane: View {
   var onRefreshFreeModels: () -> Void = {}
   /// A locked ADE Free Model's short line (`CloudFreeModelsLock.rowLine`); nil for every other row.
   var freeModelsLockLine: (WorkModelOption) -> String? = { _ in nil }
+  /// Locked rows look unavailable (a chat that reports to its parent), not only locked.
+  var freeModelsLockDimmed = false
 
   private var favoritesSet: Set<String> { Set(favorites) }
 
@@ -1530,7 +1554,8 @@ struct ModelPickerContentPane: View {
                     isClaudeLoginBusy: isClaudeLoginBusy,
                     onPiLogin: onPiLogin,
                     isPiLoginBusy: isPiLoginBusy,
-                    lockLine: freeModelsLockLine(model)
+                    lockLine: freeModelsLockLine(model),
+                    lockDimmed: freeModelsLockDimmed
                   )
                 }
                 }
@@ -1889,6 +1914,14 @@ struct ModelPickerListRow: View {
   /// A locked ADE Free Model: a small lock and this line under its name.
   /// Still tappable: the tap opens the lock sheet, never picks it.
   var lockLine: String? = nil
+  /// The locked row is not offered in this chat: greyed and read as
+  /// unavailable, and still tappable so the tap can say why.
+  var lockDimmed = false
+
+  /// Drawn and read as available: neither unavailable nor a dimmed lock.
+  private var looksAvailable: Bool {
+    model.isAvailable && !(lockDimmed && lockLine != nil)
+  }
 
   private var isHighlighted: Bool {
     isSelected
@@ -2004,7 +2037,7 @@ struct ModelPickerListRow: View {
         WorkModelNameWithFreeBadge(modelId: model.id) {
           Text(model.displayName)
             .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
-            .foregroundStyle(model.isAvailable ? ADEColor.textPrimary : ADEColor.textMuted)
+            .foregroundStyle(looksAvailable ? ADEColor.textPrimary : ADEColor.textMuted)
             .lineLimit(1)
           if newerVersionName != nil {
             previousVersionTag
@@ -2038,7 +2071,7 @@ struct ModelPickerListRow: View {
         WorkModelNameWithFreeBadge(modelId: model.id) {
           Text(model.displayName)
             .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
-            .foregroundStyle(model.isAvailable ? ADEColor.textPrimary : ADEColor.textMuted)
+            .foregroundStyle(looksAvailable ? ADEColor.textPrimary : ADEColor.textMuted)
             .lineLimit(1)
           if newerVersionName != nil {
             previousVersionTag
@@ -2096,7 +2129,7 @@ struct ModelPickerListRow: View {
       newerVersionName.map { "Previous version. \($0) is the newer version" },
       piContextLabel,
       lockLine,
-      model.isAvailable ? "Available" : "Unavailable",
+      looksAvailable ? "Available" : "Unavailable",
       isSelected ? "Selected" : nil,
     ]
       .compactMap { $0 }

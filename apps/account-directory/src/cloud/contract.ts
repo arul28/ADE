@@ -21,6 +21,7 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  *   POST   /cloud/instances/:id/start          { status }   ({ origin: "mcp" }: an outside agent asked; 403 `outside_agent_free_plan` on the free plan.
  *                                                            Pricing v3: { adProof: { chatId, messageId } }: a person's message wakes it, counted as its proof first, so a Small on Free with ads wakes at 0 credits.
  *                                                            A person's own Start, Wake or Try again sends POST /cloud/sponsored/started first: the same proof, with no message)
+ *                                                            { cause: "machine_call" }: DAEX started it for a `--machine` call, logged as that, not as the person's Start
  *   POST   /cloud/instances/:id/stop           { status }
  *   POST   /cloud/instances/:id/idle           { status }   the computer asks to be slept ({ backupReportId }: it rests with that backup report)
  *   POST   /cloud/instances/:id/update         { status, templateVersion }   409 `update_in_progress`
@@ -40,7 +41,7 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  *   POST   /cloud/instances/:id/signed-url     { url, expiresAt }
  *   PUT    /cloud/instances/:id/name           { ok: true }
  *   PUT    /cloud/instances/:id/metadata       { ok: true }
- *   POST   /cloud/instances/:id/exec           { exitCode, stdout, stderr }
+ *   POST   /cloud/instances/:id/exec           { exitCode, stdout, stderr }   (a Mac that isn't running: 409 `try_again`, never started for it)
  *   POST   /cloud/instances/:id/move           CloudMoveRecord   (CloudMoveRequest; 201 new, 200 the same move again or the move of this computer already running)
  *   POST   /cloud/instances/:id/free           CloudFreeRecord   ({ freeId }: push every lane's work, then delete the computer and keep its lane; 201 new, 200 the same id again)
  *   GET    /cloud/frees/:free                  CloudFreeRecord
@@ -116,6 +117,9 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  * the same kind answers 409 `computer_deleting` too. A server that honors
  * `onlyIfSaved` says so on the instance (`deleteOnlyIfSaved`); a client
  * sends it only then, because an older server ignores it.
+ * `{ onlyIfRestedAt }` (the `backups.restedAt` a work check read the lane's
+ * work from): the same guard for any delete, and the rest must still be that
+ * one; else 409 `work_changed` (or the codes above), and nothing is deleted.
  * `POST /cloud/instances` with `{ moveFromInstanceId }` gives the new computer
  * that computer's disk (a move). A move never counts against the computer
  * limit (its computer replaces the old one).
@@ -514,7 +518,12 @@ export type CloudInstance = {
    * lane's work saved (a cleanup may delete it with no wake), and the lanes
    * its last save couldn't save, each with why. Null before its first report.
    */
-  backups?: { saved: boolean; problems: CloudBackupProblem[] } | null;
+  /**
+   * `restedAt`: when it began the rest its backups are from (any start
+   * ends it); a delete that sends it back as `onlyIfRestedAt` goes only while
+   * that rest holds. Absent from an older server.
+   */
+  backups?: { saved: boolean; problems: CloudBackupProblem[]; restedAt?: number | null } | null;
   /** The files git ignores on it, as it last read them: no saved copy holds them. Null before its first read. */
   ignoredFiles?: CloudIgnoredFiles | null;
   /**

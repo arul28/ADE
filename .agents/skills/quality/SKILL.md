@@ -199,6 +199,16 @@ additional checks apply:
   CI can prove contracts; installed Stable/Beta isolation, second-account pipe
   denial, clean-host restart, and GUI evidence remain explicit blockers until
   captured on the corresponding hosts.
+- Before you record any platform check (Windows, macOS, Linux, iPhone) as
+  unverified, external proof or waiting on the owner, list the account's
+  machines and devices (`daex machines list --projects --text`, `daex devices
+  --text`). If a suitable one is online, ask the person once (`daex chat ask`,
+  naming the machine and why) and capture the evidence there yourself with
+  `--machine` (skills **daex-cli-control-plane**, **daex-computer-use**). Leave
+  for the person only what needs their hands (a keypress no DAEX surface can
+  make, such as a global shortcut on a Mac; a permission or password prompt; a
+  clean-host install), as a short concrete list. This changes who captures
+  the evidence, never whether the gate blocks without it.
 
 ### Shared-flow parity (desktop, web, iPhone)
 

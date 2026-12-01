@@ -147,7 +147,7 @@ export type CrossMachineBatchMoveHook = {
   resolveMachine: (selector: string) => Promise<CrossMachineHandoffMachine>;
   callPreflight: (
     transport: CrossMachineHandoffTransport,
-    input: { machine: string; originUrl: string; clone?: boolean; args: Record<string, unknown> },
+    input: { machine: string; originUrl: string; clone?: boolean; args: Record<string, unknown>; preview?: boolean },
   ) => Promise<AgentChatCrossMachineDestinationPreflightResult>;
   /**
    * Sends one lane import to the destination; its answer, unwrapped from the

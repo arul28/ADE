@@ -1632,6 +1632,45 @@ describe("createAgentChatService", () => {
       expect(metaEvent?.opencodePermissionMode).toBe("plan");
     });
 
+    it("tells the open copies the model and effort when a save changes them, and only then", async () => {
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({
+        onEvent: (event: AgentChatEventEnvelope) => events.push(event),
+      });
+      const session = await service.createSession({
+        laneId: "lane-1",
+        provider: "opencode",
+        model: "",
+        modelId: "opencode/anthropic/claude-sonnet-5",
+      });
+      const modelNotices = () => events
+        .map((envelope) => envelope.event)
+        .filter((event): event is Extract<typeof event, { type: "session_meta_updated" }> =>
+          event.type === "session_meta_updated" && "modelId" in event);
+      events.length = 0;
+
+      await service.updateSession({ sessionId: session.id, modelId: "opencode/openai/gpt-5.5" });
+      expect(modelNotices()).toHaveLength(1);
+      expect(modelNotices()[0]).toMatchObject({
+        provider: "opencode",
+        modelId: "opencode/openai/gpt-5.5",
+        presetId: null,
+      });
+      expect(modelNotices()[0]?.model).toBe((await service.getSessionSummary(session.id))?.model);
+
+      await service.updateSession({ sessionId: session.id, reasoningEffort: "high" });
+      expect(modelNotices()).toHaveLength(2);
+      expect(modelNotices()[1]).toMatchObject({
+        modelId: "opencode/openai/gpt-5.5",
+        reasoningEffort: "high",
+      });
+
+      // A save that leaves the model as it is sends no model notice.
+      await service.updateSession({ sessionId: session.id, title: "Renamed" });
+      await service.updateSession({ sessionId: session.id, opencodePermissionMode: "plan" });
+      expect(modelNotices()).toHaveLength(2);
+    });
+
     it("replays the full transcript when switching to an out-of-family model", async () => {
       const { service } = createService();
       const session = await service.createSession({

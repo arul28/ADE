@@ -1949,7 +1949,8 @@ everything else declined) with a notice; elsewhere the card waits 5 min
 
 When Claude Code retries a refused turn on its fallback model with session scope
 (`system/model_refusal_fallback`), DAEX writes the fallback model to the session
-(`followClaudeRefusalFallbackModel`) and emits `session_meta_updated`.
+(`followClaudeRefusalFallbackModel`); the save sends the model notice
+(`session_meta_updated`).
 `scope: "local"` changes nothing; presets and stored credentials keep their
 model.
 

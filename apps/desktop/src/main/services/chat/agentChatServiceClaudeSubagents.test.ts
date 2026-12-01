@@ -1276,6 +1276,104 @@ describe("createAgentChatService", () => {
       )).toBe(false);
     });
 
+    // A chat that reports to its parent shows no sponsored card, so no path
+    // may leave a free-model chat there.
+    const FREE_MODEL_ID = "opencode/ade-free/deepseek-v4.1-flash";
+    const PAID_OPENCODE_MODEL_ID = "opencode/anthropic/claude-sonnet-5";
+    type FreeModelRow = {
+      start: { modelId: string; spawnKind: "peer" | "subagent" };
+      act: (
+        service: ReturnType<typeof createService>["service"],
+        childId: string,
+        parentId: string,
+      ) => Promise<unknown>;
+      kept: { modelId: string; spawnKind: "peer" | "subagent" };
+      /** Restore the child from disk on a fresh service before acting. */
+      restoreOnFreeModel?: boolean;
+      /** A person's idle send is refused in the chat (a failed turn), not thrown. */
+      refusedInChat?: boolean;
+    };
+    it.each<[string, FreeModelRow]>([
+      ["a parent's dispatch to a free-model peer is refused and it stays a peer", {
+        start: { modelId: FREE_MODEL_ID, spawnKind: "peer" },
+        act: (service, childId, parentId) => service.messageSession({
+          sessionId: childId,
+          text: "Do this next.",
+          metadata: { spawnDispatch: { parentSessionId: parentId, dispatchedAt: "2026-12-01T00:00:00.000Z" } },
+        }),
+        kept: { modelId: FREE_MODEL_ID, spawnKind: "peer" },
+      }],
+      ["setSpawnKind cannot make a free-model peer report", {
+        start: { modelId: FREE_MODEL_ID, spawnKind: "peer" },
+        act: async (service, childId) => service.setSpawnKind({ sessionId: childId, spawnKind: "subagent" }),
+        kept: { modelId: FREE_MODEL_ID, spawnKind: "peer" },
+      }],
+      ["updateSession cannot make a free-model peer report", {
+        start: { modelId: FREE_MODEL_ID, spawnKind: "peer" },
+        act: (service, childId) => service.updateSession({ sessionId: childId, spawnKind: "subagent" }),
+        kept: { modelId: FREE_MODEL_ID, spawnKind: "peer" },
+      }],
+      ["a reporting child cannot switch to a free model", {
+        start: { modelId: PAID_OPENCODE_MODEL_ID, spawnKind: "subagent" },
+        act: (service, childId) => service.updateSession({ sessionId: childId, modelId: FREE_MODEL_ID }),
+        kept: { modelId: PAID_OPENCODE_MODEL_ID, spawnKind: "subagent" },
+      }],
+      ["a reporting child restored on a free model runs no turn", {
+        start: { modelId: PAID_OPENCODE_MODEL_ID, spawnKind: "subagent" },
+        restoreOnFreeModel: true,
+        refusedInChat: true,
+        act: (service, childId) => service.sendMessage({ sessionId: childId, text: "Report back." }),
+        kept: { modelId: FREE_MODEL_ID, spawnKind: "subagent" },
+      }],
+    ])("a free-model chat never ends up reporting to a parent: %s", async (_label, row) => {
+      const events: AgentChatEventEnvelope[] = [];
+      const onEvent = (event: AgentChatEventEnvelope) => events.push(event);
+      // Signed in, so only the reporting rule can refuse. The relay is this
+      // process's local server to the account server: registering a chat on it
+      // is the start of a free-model turn.
+      const freeModelsRelay = {
+        available: () => true,
+        register: vi.fn(async () => ({ baseURL: "http://127.0.0.1:1/c/x/v1", apiKey: "test", release: () => {} })),
+        close: () => {},
+      };
+      const first = createService({ onEvent, freeModelsRelay });
+      const parent = await first.service.createSession({ laneId: "lane-1", provider: "claude", model: "sonnet" });
+      const child = await first.service.createSession({
+        laneId: "lane-1",
+        provider: "opencode",
+        model: "",
+        modelId: row.start.modelId,
+        orchestrationParentSessionId: parent.id,
+        spawnKind: row.start.spawnKind,
+      });
+      expect(child).toMatchObject(row.start);
+
+      let service = first.service;
+      if (row.restoreOnFreeModel) {
+        writePersistedChatState(child.id, { ...readPersistedChatState(child.id), modelId: FREE_MODEL_ID });
+        service = createService({ onEvent, freeModelsRelay }).service;
+      }
+
+      const childEvents = () => events.filter((event) => event.sessionId === child.id).map((event) => event.event);
+      if (row.refusedInChat) {
+        await expect(row.act(service, child.id, parent.id)).resolves.toBeUndefined();
+        expect(childEvents()).toContainEqual(
+          expect.objectContaining({ type: "status", turnStatus: "failed", message: expect.stringMatching(/free model/i) }),
+        );
+      } else {
+        await expect(row.act(service, child.id, parent.id)).rejects.toThrow(/free model/i);
+      }
+
+      await expect(service.getSessionSummary(child.id)).resolves.toMatchObject({
+        ...row.kept,
+        orchestrationParentSessionId: parent.id,
+      });
+      expect(readPersistedChatState(child.id)).toMatchObject(row.kept);
+      // No turn started: the chat never reached the relay or the provider.
+      expect(freeModelsRelay.register).not.toHaveBeenCalled();
+      expect(childEvents()).not.toContainEqual(expect.objectContaining({ type: "status", turnStatus: "started" }));
+    });
+
     it("persists the takeover prompt as shown without changing spawn kind", async () => {
       const { service } = createService();
       const parent = await service.createSession({ laneId: "lane-1", provider: "claude", model: "sonnet" });

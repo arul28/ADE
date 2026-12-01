@@ -225,7 +225,12 @@ extension WorkComposerPillRenderer {
       let logoRect = CGRect(x: margin + pad, y: (height - logoSide) / 2, width: logoSide, height: logoSide)
       if let asset = parts.logoAssetName,
          let logo = UIImage(named: asset, in: nil, compatibleWith: traits) {
-        logo.draw(in: aspectFit(logo.size, in: logoRect))
+        // A one-colour mark is white in its file: draw it in the text colour,
+        // so it shows on the light theme too.
+        let mark = ADEProviderMark.monochrome.contains(asset)
+          ? logo.withTintColor(textColor, renderingMode: .alwaysOriginal)
+          : logo
+        mark.draw(in: aspectFit(mark.size, in: logoRect))
       } else {
         let configuration = UIImage.SymbolConfiguration(pointSize: labelSize - 3, weight: .semibold)
         if let symbol = UIImage(systemName: "cpu", withConfiguration: configuration)?

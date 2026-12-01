@@ -190,21 +190,51 @@ NoMac, everything else to Agent 37. Contract shapes: `CloudMacOffer`,
   Mac's (no plan disk). A kept drive unused for 25 days gets a short upkeep
   session (DAEX pays). The owner report carries Mac minutes, drive saves and
   upkeep.
-- **Delete while the drive saves.** NoMac refuses a label's delete until the
-  drive is saved. A person's own Delete answers "The Mac is still saving its
-  drive. Try again in a minute." A launch's own delete (a cancel, a failed or
-  timed-out launch, a Retry) instead marks the stopped Mac
-  (`mac_delete_after_save_at`) and answers as usual; the marked Mac holds no
-  place on the account, is left out of the person's instance list and account
-  read (reported with `deletedInstanceIds`), cannot start, gets no upkeep, and
-  the launch sweep
-  (`deleteMacsAfterSave`) deletes it and its drive after the save.
+- **Delete while the drive saves.** NoMac refuses a label's delete while a
+  session of the label shuts down (`label_in_use`) or the drive saves
+  (`label_busy`, `drive_saving`), and a 5xx, 429 or timeout is a wait too
+  (`macLabelDeleteError`). Any delete that meets a wait (the person's, an
+  agent's, a launch's cancel, failed or timed-out launch, a Retry) marks the
+  stopped Mac (`mac_delete_after_save_at`) and answers as deleted; the marked
+  Mac holds no place on the account, is left out of the person's instance list
+  and account read (reported with `deletedInstanceIds`), cannot start, gets no
+  upkeep, and the launch sweep (`deleteOwedComputers`) deletes it and its
+  drive once NoMac lets it go. A person's delete that keeps no lane runs its
+  after-steps (backups, saved @ menus: `afterComputerDeleted`) there, once,
+  never before the Mac is gone. Any other refusal is reported and answers
+  `mac_delete_failed` ("DAEX Cloud couldn't delete the Mac. DAEX has been
+  told. Try again later."), with nothing marked or deleted.
+- **A stopped Mac's work check.** The delete's work check never starts a Mac:
+  one that rested with every lane saved answers from its backups, and any
+  other says it can't be checked without a start
+  (`cloudRestingWorkState`), so the delete warns and offers Delete anyway,
+  with no push. A session DAEX stopped itself (`mac_stopped_session_id`,
+  written with the stop) never reads as a failed start, whenever NoMac
+  reports its end.
 - **Updates and the screen.** Each session's start brings a Mac's DAEX to
   its channel's newest build before the brain starts (forward only, bounded,
   `ADE_MIN_VERSION` as the floor), and grants the brain Screen Recording and
   Accessibility, so `daex screen` drives the Mac's own screen. A brain of a
   later release brings an older drive's scripts to its own. Details:
   `infra/ade-cloud-mac/README.md`.
+- **Commands and `--machine` calls.** A Mac takes minutes to start, longer
+  than a command waits, so `POST .../exec` never starts one (`macExecRefusal`):
+  a Mac that isn't running answers `409 try_again` ("…so nothing was run")
+  with nothing started or billed. A client that needs to run something
+  (Push all, a lane's Keep for later) starts it and waits up to 6 minutes for
+  `running` first (`waitForStartedMac`); a failed read or a state from before
+  that start reads again, and only a failed start ends the wait early. The
+  app's wait for the whole run derives from the same parts
+  (`CLOUD_WOKEN_PUSH_WORK_MS`). A `daex … --machine` call waits the
+  same 6 minutes for a Mac to come online (a Linux computer: 60 s), prints its
+  progress, and on timeout says DAEX started it and nothing was run there; the
+  CLI waits that start on top of the command's own budget
+  (`machineCallOuterBudgetMs`). Only a command that does work starts a
+  computer, and then its lookups may too (the lane a `chat create` starts in:
+  `commandStartsComputer`); a read on one at rest answers that it is asleep,
+  and `--no-wake` never starts one. That start sends
+  `cause: "machine_call"`, so the power log names the call, not the person's
+  Start.
 - **Not on a Mac.** Resize, disk grow, copy, move, update, backups, public
   ports, signed URLs, auto-sleep settings: `409 mac_unsupported` with the
   sentence in `CLOUD_MAC_UNSUPPORTED_SENTENCES`.
@@ -1264,6 +1294,21 @@ the only caller of `inference.trygravity.ai`.
   over like a request that went, a day's requests' worth of times.
 - **Not for unattended work:** a DAEX Cloud automation can't be saved with
   one of these models, and a run of an older rule fails with the reason.
+- **Only a chat of its own:** where a card can show, these models run; where
+  it can't, they don't. A chat that reports to a parent chat (`subagent`
+  with a parent, `chatReportsToParent` in `shared/adeFreeModels.ts`) shows no
+  card, so no client sends its look (`/cloud/free-models/seen`) and its brain
+  refuses its turns, a switch to one of these models, and making such a chat
+  report; the model pickers list them greyed with the reason, and "Report
+  back" on a chat that runs one is greyed with "Not with a free model"
+  (desktop, web and iPhone). A new chat on
+  one is refused, on the model the chat would store, when it would report or
+  an agent starts it under itself (`--no-parent` makes a chat of its own). A
+  chat that stopped reports to its parent (`peer`) is its own: it runs them
+  with cards, and its parent's message is refused with its own sentence, so
+  it never becomes a helper again. A chat of its own keeps its look while the
+  person reads one of its subagents' transcripts. The apps and the chat's
+  brain hold this rule.
 - **Network:** a card request in one of these chats from the network of the
   account's own DAEX Cloud computers (`cloudNetworkOf` `own`) gets no card,
   sends nothing to Gravity and starts no meter over, whatever Pricing v3
@@ -1751,6 +1796,14 @@ never a pin.
   kept-lane restore. Actions `cloud.kept_lane_move_preview` / `kept_lane_move` /
   `kept_lane_move_status` go to the destination's pin. DAEX Cloud is never a
   destination.
+- **Delete after a check of the saved copy**: when the work check of a
+  resting computer read its backups (`checkedBy: "backups"`, with the
+  instance's `backups.restedAt`), the lane delete on desktop and web (the
+  dialog and `cloud.lane_delete`) sends that stamp back as `onlyIfRestedAt`.
+  The server deletes only while the computer still rests from that same
+  rest, in the claim's one write (`claimSavedDelete`); a start since, from
+  any device, refuses it with `409 work_changed` or `computer_awake`, nothing
+  is deleted, and the person checks again (a notice, not a failure).
 - **Keep the lane on a fresh computer**: push first, then the server deletes the
   computer with `keepLane` (`cloud_lanes_without_computer`).
 - **A message to a chat whose computer is gone** (`chatMessages.ts`

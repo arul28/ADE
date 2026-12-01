@@ -6,7 +6,8 @@ import type {
   TerminalSessionSummary,
 } from "../../../shared/types";
 import { isTurnInFlightError } from "../../../shared/codedError";
-import { showToast } from "../app/toast/toastStore";
+import { READABLE_TOAST_DURATION_MS, showToast } from "../app/toast/toastStore";
+import { ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE } from "../../../shared/adeFreeModels";
 import { confirmDialog, promptDialog } from "../ui/dialog";
 import {
   canonicalInputFromSummary,
@@ -506,6 +507,19 @@ export async function setChatSpawnKind(
       tone: "success",
     });
   } catch (error) {
+    // The free-model rule is an answer, not a failure: the person takes the
+    // chat over or starts a new one. It is said as it is, with no "failed" and
+    // no Report. The text is the match: an error's kind does not cross IPC.
+    if (machineErrorText(error).includes(ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE)) {
+      showToast({
+        id: `session-spawn-kind-refused:${session.id}`,
+        tone: "info",
+        title: "This chat can't report back",
+        message: ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE,
+        durationMs: READABLE_TOAST_DURATION_MS,
+      });
+      return;
+    }
     reportFailure(reports ? "Report back" : "Stop reports", session.id, error);
   }
 }

@@ -54,6 +54,7 @@ import {
   CLOUD_COMPUTER_LIST_REQUEST,
   MACHINE_ROW_KEY,
   cloudComputerKeysOf,
+  commandStartsComputer,
   createMachineRemoteConnection,
   machineListLabel,
   markCloudComputers,
@@ -927,6 +928,13 @@ export type GlobalOptions = {
   projectSelector?: string | null;
   /** `--clone`: set the repository up on that machine when it is missing. */
   machineClone?: boolean;
+  /** `--no-wake`: a sleeping cloud computer stays asleep, and the command fails instead of starting it. */
+  machineNoWake?: boolean;
+  /**
+   * With --machine: this command does work there (`commandStartsComputer`),
+   * so every call of it may start a sleeping cloud computer, its lookups too.
+   */
+  machineCommandWakes?: boolean;
   /** `--size` with `--machine cloud`: the new ADE Cloud computer's size (the person's saved size for new lanes when unset). */
   cloudSize?: string | null;
   /** `--os mac` with `--machine cloud`: a DAEX Cloud Mac for this start only (never a saved default). */
@@ -1016,7 +1024,16 @@ export type InvocationStep = {
   injectProjectRootIntoArgs?: boolean;
   /** The step makes a lane: its template's steps print to stderr as they run (`watchLaneSetupProgress`). */
   reportLaneSetupProgress?: boolean;
+  /**
+   * What a step whose `params` are built from earlier answers calls, known
+   * before they are built: a `--machine` command tells work from a read by it
+   * (`commandStartsComputer`) with no answer in hand.
+   */
+  calls?: InvocationStepCall;
 };
+
+/** A step's call without its arguments: a tool by name, or `run_ade_action`'s domain and action. */
+export type InvocationStepCall = { name: string; domain?: string; action?: string };
 
 export type FormatterId =
   | "settings-find"
@@ -3024,6 +3041,9 @@ ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
   Files made there that git does not track (a generated .xcodeproj, a pushed
   file) stay through a sync; edits there to the repo's files refuse it.
   --no-code needs no commit or push, only a project open in ${BRAND.NAME} there.
+  A sleeping ${BRAND.CLOUD_NAME} computer starts for a command that does work
+  there and the command waits for it (a Mac takes a few minutes); a read never
+  starts one. --no-wake keeps it asleep and fails instead.
   The shell runs in the background there; no list on that machine shows it.
   To move a file, use daex files push|pull --machine <name> (see daex files
   --help), never base64 or echo inside a shell command.
@@ -3435,6 +3455,8 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
                             Only when the user asks for one.
     --no-report             With a parent, the chat does not report back. By
                             default it reports back after every turn.
+                            ${BRAND.NAME} Free Models: use --no-parent. An agent's chat
+                            under itself can't start on them.
 
   Transcript read flags:
     --limit <n>             Messages per bounded window (default 50, max 100).
@@ -12569,7 +12591,9 @@ async function runChatLaunchCommand(
   }
   let connection: CliConnection;
   try {
-    connection = await createConnection(options, { autoRegisterProject: true });
+    // A launch is work: with --machine, each of its calls may start a sleeping cloud computer, the defaults read first too.
+    const launchOptions = options.machine?.trim() && !options.machineNoWake ? { ...options, machineCommandWakes: true } : options;
+    connection = await createConnection(launchOptions, { autoRegisterProject: true });
   } catch (error) {
     throw new CliExecutionError(
       `Failed to initialize ${BRAND.NAME} CLI connection for chat launch.`,
@@ -15198,6 +15222,7 @@ function buildDraftsUpdatePlan(args: string[]): CliPlan {
       {
         key: "result",
         method: "ade/actions/call",
+        calls: { name: "run_ade_action", domain: "chat", action: "updateDraft" },
         params: (values) => {
           const existing = findDraftById(draftEntriesFromResult(values.existing), id);
           if (!existing) {
@@ -24228,6 +24253,7 @@ export function derivedActionStep(
     key,
     method: "ade/actions/call",
     unwrapToolResult: true,
+    calls: { name: "run_ade_action", domain, action },
     params: (values) => asUsage(() => ({
       name: "run_ade_action",
       arguments: { domain, action, ...build(values) },
@@ -33531,8 +33557,10 @@ async function runServe(
           const resolved = resolveAccountProject({ kind: "id", id }, readAccountProjectState(path.dirname(projectRegistry.path)).projects);
           return resolved.kind === "found" ? resolved : null;
         },
-        // A call to a sleeping cloud box wakes it with the account's key.
+        // A call that does work on a sleeping cloud box wakes it with the account's key.
         wakeForUse: async (machine) => (await getCloudBrainAccess()).wakeForUse(machine),
+        // A read of one says it is asleep, from the account, with no wake.
+        asleepForUse: async (machine) => (await getCloudBrainAccess()).asleep(machine),
       }),
     );
     return agentMachineBridge;
@@ -33720,6 +33748,8 @@ async function runServe(
         caller: { chatSessionId: null, permissionLevel: null },
         ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
         ...(input.clone ? { clone: true } : {}),
+        // A move's own steps start a sleeping cloud computer; its dialog's preview (a read) doesn't.
+        ...(input.wake ? { wake: true } : {}),
       }),
       // A timeout or a dropped connection after sending (machineBridge's
       // MachineCallTimeoutError / MachineConnectionDroppedError, matched by
@@ -44833,10 +44863,14 @@ async function executePlan(
       : baseConnectionOptions;
   // An explicit --timeout-ms above the floor still wins; the floor only stops
   // the client from giving up while the daemon is still inside its own budget.
-  const connectionOptions =
+  const timedConnectionOptions =
     plan.minTimeoutMs != null && plan.minTimeoutMs > roledConnectionOptions.timeoutMs
       ? { ...roledConnectionOptions, timeoutMs: plan.minTimeoutMs }
       : roledConnectionOptions;
+  // A --machine command that does work there may start the computer for each of its calls, lookups included.
+  const connectionOptions = timedConnectionOptions.machine?.trim() && !timedConnectionOptions.machineNoWake && await commandStartsComputer(plan.steps)
+    ? { ...timedConnectionOptions, machineCommandWakes: true }
+    : timedConnectionOptions;
   try {
     connection = await createConnection(connectionOptions, {
       autoRegisterProject: shouldAutoRegisterProjectForPlan(plan),
