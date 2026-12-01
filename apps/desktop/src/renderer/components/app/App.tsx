@@ -53,6 +53,7 @@ const ProjectWelcomePage = React.lazy(() => import("../projects/ProjectWelcomePa
 import { OnboardingBootstrap } from "../onboarding/OnboardingBootstrap";
 import { LaunchGate } from "../onboarding/LaunchGate";
 import { UpdateRequiredGate } from "./UpdateRequiredGate";
+import { FoundFeatureToastHost } from "../onboarding/tips/FoundFeatureToasts";
 import { OnboardingHintHost } from "../onboarding/hints/OnboardingHintHost";
 import { OnboardingTourHost } from "../onboarding/tour/OnboardingTourHost";
 import { AdeTipsDialogHost } from "../onboarding/tips/AdeTipsDialog";
@@ -224,6 +225,7 @@ import { adeCloudProjectForTabId } from "../../state/adeCloudTabs";
 import { adeCloudBinding, isAdeCloudBinding, openAdeCloudTabFor } from "../../../shared/adeCloud/binding";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import { getDirtyFileTextForWindow } from "../../lib/dirtyWorkspaceBuffers";
+import { markFoundHere } from "../../onboarding/foundFeatures";
 import { filesProjectCacheKey, releaseFilesProjectCaches } from "../files/v2/filesTreeCache";
 import { getAiStatusCached } from "../../lib/aiDiscoveryCache";
 import { dispatchWorkSurfaceRevealed } from "../terminals/workSurfaceVisibility";
@@ -256,6 +258,7 @@ import { cloudKeptLaneSettingsPath, isCloudLaneKeptWithoutComputer } from "../cl
 import { buildPrsRouteSearch } from "../prs/prsRouteState";
 import { CloudViewsShownContext, requestCloudSavedChatsRead, useCrossMachineLaneSync } from "../../state/crossMachineLanes";
 import { useTabCopyPin } from "../../state/repositoryScope";
+import { useTabLaneListFollowsLifecycle } from "../../hooks/useLaneListInvalidation";
 import { runFirstLoadWithRetry } from "../../lib/firstLoadRetry";
 import { useHomeAppEffects } from "../home/useHomeAppEffects";
 import { BootSplashReveal, useBootSplashHold } from "./BootSplashReveal";
@@ -567,6 +570,16 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
   }, [isCtoRoute]);
   const ctoSurfaceRef = React.useRef<HTMLDivElement | null>(null);
   useParkedSurfaceFocus(ctoSurfaceRef, !isCtoRoute, ctoMounted);
+  // A control in a held list that opens something on its page (a new chat, the
+  // new-lane dialog) brings that page back first, the way a chat row does.
+  // Stable, so the parked Work surface below does not render again on a
+  // switch between two other tabs.
+  const heldPageNavRef = React.useRef({ pagePath, navigate });
+  heldPageNavRef.current = { pagePath, navigate };
+  const showHeldPage = React.useCallback(() => {
+    const { pagePath: path, navigate: go } = heldPageNavRef.current;
+    if (path) go(path);
+  }, []);
   const shouldRenderWork = workMounted || isWorkRoute || heldWork;
   const shouldRenderLanes = pageMounted && (isLanesRoute || heldLanes);
   const visibleWorkRoute = isWorkRoute ? route : workRoute;
@@ -577,6 +590,11 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
   // `ade ui show` requests come from the tab's copy, and the answer goes back there.
   const showRequestPin = useTabCopyPin();
   useWorkToolShowRequestListener(Boolean(active && projectRoot && showRequestPin), showRequestPin);
+  // A lane made while this tab is in front (by the CTO, an agent, the CLI)
+  // reaches the sidebar's list on Work, CTO and every other page. The Lanes
+  // page reads it deeper itself.
+  const refreshLanes = useAppStore((s) => s.refreshLanes);
+  useTabLaneListFollowsLifecycle({ active: Boolean(active && projectRoot && !isLanesRoute), pin: showRequestPin, refreshLanes });
 
   // The account's Fast-mode permission, once per window and again whenever the
   // window regains focus (another machine may have turned it on or off). The
@@ -660,7 +678,7 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
           >
             <PageErrorBoundary>
               <React.Suspense fallback={<WorkLoadingFallback shown={workShown} />}>
-                <ProjectSidebarHold held={heldWork}>
+                <ProjectSidebarHold held={heldWork} onShowPage={showHeldPage}>
                   <CloudViewsShownContext.Provider value={workShown}>
                     <TerminalsPage active={workShown} />
                   </CloudViewsShownContext.Provider>
@@ -671,7 +689,7 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
         } />
       </Routes>
     </ProjectSurfaceRouterScope>
-  ) : null), [heldWork, isWorkRoute, shouldRenderWork, visibleWorkRoute, workShown]);
+  ) : null), [heldWork, isWorkRoute, shouldRenderWork, showHeldPage, visibleWorkRoute, workShown]);
 
   const lanesSurface = shouldRenderLanes ? (
     <Routes location={visibleLanesRoute}>
@@ -683,7 +701,7 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
         >
           <PageErrorBoundary>
             <React.Suspense fallback={LazyFallback}>
-              <ProjectSidebarHold held={heldLanes}>
+              <ProjectSidebarHold held={heldLanes} onShowPage={showHeldPage}>
                 <CloudViewsShownContext.Provider value={active && isLanesRoute}>
                   <ProjectPageScope shown={active && isLanesRoute}>
                     <LanesPage active={active && isLanesRoute} />
@@ -1962,7 +1980,13 @@ function AppNavigationBridge() {
     const onNavigate = window.ade?.app?.onNavigate;
     if (!onNavigate) return;
     return onNavigate((request: AppNavigationRequest) => {
-      void dispatchLatest(request.target);
+      // A DAEX link (from the OS, a chat or the phone; `protocolHandler.ts`
+      // tags those `deeplink:*`) that landed on its target. A notification's
+      // own jump is not a link someone opened.
+      const isLink = request.source?.startsWith("deeplink:") === true;
+      void dispatchLatest(request.target).then((landed) => {
+        if (landed && isLink) markFoundHere("deep-links");
+      });
     });
   }, [dispatchLatest]);
 
@@ -2019,6 +2043,10 @@ function AppNavigationBridge() {
   // schemes and silently drops the click). External http(s)/file URLs never
   // reach here — their callers keep the built-in browser path.
   React.useEffect(() => {
+    // A link someone clicked that landed is the deep-link feature at work.
+    const openLink = (target: AppNavigationTarget) => dispatchLatest(target).then((landed) => {
+      if (landed) markFoundHere("deep-links");
+    });
     const onOpenDeeplink = (event: Event) => {
       const url = (event as CustomEvent<OpenDeeplinkDetail>).detail?.url;
       if (!url) return;
@@ -2028,7 +2056,7 @@ function AppNavigationBridge() {
       // A link that names an account project goes through main too: main
       // reads the account list and picks the copy (L33).
       if (!ownershipOfTarget(parsed.target) && !accountProjectIdOfTarget(parsed.target)) {
-        void dispatchLatest(target);
+        void openLink(target);
         return;
       }
       // A link that names its computer and project opens there, the way one
@@ -2038,14 +2066,14 @@ function AppNavigationBridge() {
       const unowned = { ...target, ownership: null } as AppNavigationTarget;
       const handOff = window.ade?.app?.openOwnedDeeplink;
       if (!handOff) {
-        void dispatchLatest(unowned);
+        void openLink(unowned);
         return;
       }
       void handOff(url)
         .then((accepted) => {
-          if (!accepted) void dispatchLatest(unowned);
+          if (!accepted) void openLink(unowned);
         })
-        .catch(() => dispatchLatest(unowned));
+        .catch(() => openLink(unowned));
     };
     window.addEventListener(ADE_OPEN_DEEPLINK_EVENT, onOpenDeeplink);
     return () => window.removeEventListener(ADE_OPEN_DEEPLINK_EVENT, onOpenDeeplink);
@@ -2196,6 +2224,8 @@ export function App() {
           <AnnouncementsHostLoader />
           {/* ADE Tips, opened from the help menu, the home widget or the palette. */}
           <AdeTipsDialogHost />
+          {/* A quiet toast when a feature is used for the first time, on any machine. */}
+          <FoundFeatureToastHost />
           {/* The ring "Try it" leaves around the control it went to. */}
           <SpotlightHost />
           {/* "May this agent use the ADE browser?" — only when the setting asks. */}

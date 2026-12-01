@@ -227,6 +227,12 @@ must succeed. npm can take ~10 minutes to show new versions after a successful
 publish; the run log's `+ @daex-dev/runtime@<V>` lines are the proof. Done when
 `npm view @daex-dev/runtime@<V> version` answers `<V>`.
 
+DAEX Cloud Macs update themselves at each start from their channel's feed (stable
+for a stable release, the Beta feed for a beta). Rebuilding the channel's Mac
+template is optional; it lets a new lane skip that first update and get the
+release's drive scripts: `daex secrets exec --env nomac_key -- sh -c 'NOMAC_API_KEY="$nomac_key" node infra/ade-cloud-mac/build-template.mjs --drive adem:template:<channel> --version <V>'`,
+then `daex secrets exec --env CLOUD_OWNER_TOKEN -- node scripts/cloud-owner.mjs mac-template <channel> --drive adem:template:<channel> --min-version <V>` (owner's call: it changes a server setting).
+
 ### 5. Cloudflare
 
 When `scope.sh` shows every surface at `undeployed_commits=0`, CI already

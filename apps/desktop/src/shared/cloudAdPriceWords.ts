@@ -95,6 +95,14 @@ export function cloudRateText(
   return `${single} · ${ad === 0 ? "Free" : cloudRateNumber(ad, words)} with ads`;
 }
 
+/** The price paid now of a pair, and whether that is the price with ads. */
+function compactRate(pair: CloudRatePair, view: CloudAdsView | null, leadAd: boolean): { value: number; withAds: boolean } {
+  const full = Math.max(0, pair.fullMilli);
+  const ad = pair.adMilli == null ? null : Math.max(0, pair.adMilli);
+  const withAds = Boolean(view?.available && ad != null && ad !== full && leadAd);
+  return { value: withAds ? ad! : full, withAds };
+}
+
 /** The compact form for narrow places: "8/h with ads", "10/h", "Free", "4/min with ads". */
 export function cloudRateCompact(
   pair: CloudRatePair,
@@ -103,12 +111,22 @@ export function cloudRateCompact(
   unit: CloudRateUnit = "hour",
   leadAd: boolean = view?.on === true,
 ): string {
-  const full = Math.max(0, pair.fullMilli);
-  const ad = pair.adMilli == null ? null : Math.max(0, pair.adMilli);
-  const withAds = Boolean(view?.available && ad != null && ad !== full && leadAd);
-  const value = withAds ? ad! : full;
+  const { value, withAds } = compactRate(pair, view, leadAd);
   if (value === 0) return withAds ? "Free with ads" : "Free";
   return `${cloudRateNumber(value, words)}${shortPer(unit)}${withAds ? " with ads" : ""}`;
+}
+
+/** The compact form with the account's unit, where nothing else names it: "5 credits/min", "4 credits/min with ads", "Free". */
+export function cloudRateCompactCounted(
+  pair: CloudRatePair,
+  view: CloudAdsView | null,
+  words: CloudUnitWords,
+  unit: CloudRateUnit = "hour",
+  leadAd: boolean = view?.on === true,
+): string {
+  const { value, withAds } = compactRate(pair, view, leadAd);
+  if (value === 0) return withAds ? "Free with ads" : "Free";
+  return `${words.count(value / 1000)}${shortPer(unit)}${withAds ? " with ads" : ""}`;
 }
 
 /** A catalog size's two prices. */

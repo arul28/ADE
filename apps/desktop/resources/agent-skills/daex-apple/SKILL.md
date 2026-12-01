@@ -162,6 +162,7 @@ machine's DAEX is too old for it (then the person updates DAEX; don't look for
 another cause). It spends
 the account's DAEX Cloud credits (one a minute); a Mac of the person's
 (`ios@<Mac>`) spends none, so prefer one that is listed.
+On a DAEX Cloud Mac there is no `ios@cloud`: that Mac runs the simulator itself, so use `daex apple` as it is.
 
 ```bash
 "$DAEX_CLI_PATH" devices use ios@cloud   # this chat's iPhone

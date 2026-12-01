@@ -3,6 +3,7 @@ import path from "node:path";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { SyncPeerMetadata } from "../../../../desktop/src/shared/types";
 import { nowIso, safeJsonParse, writeTextAtomic } from "../../../../desktop/src/main/services/shared/utils";
+import { markFeatureFound } from "../../../../desktop/src/main/services/onboarding/featureFound";
 import {
   isVerifiedAccountAttestation,
   type VerifiedAccountAttestation,
@@ -204,6 +205,15 @@ function pairingError(code: "pin_not_set" | "invalid_pin" | "account_not_verifie
   const err = new Error(message) as Error & { code?: string };
   err.code = code;
   return err;
+}
+
+/**
+ * The ADE Tips a new pairing record finds: a phone now trusts this computer,
+ * or another computer does. A browser peer matches neither tip.
+ */
+function markPairingFeatureFound(peer: SyncPeerMetadata): void {
+  if (peer.deviceType === "phone") markFeatureFound("phone");
+  else if (peer.deviceType === "desktop") markFeatureFound("connect-machine");
 }
 
 export function createSyncPairingStore(args: SyncPairingStoreArgs) {
@@ -481,6 +491,7 @@ export function createSyncPairingStore(args: SyncPairingStoreArgs) {
         displacedAccountSecretHashes: displacedAfterRestaging(existing),
       };
       writeRecords(records);
+      markPairingFeatureFound(peer);
       return { deviceId: peer.deviceId, secret, pendingRotationExpiresAtMs: expiresAtMs };
     }
     // Account adoption of a record that already exists. It used to write the
@@ -527,6 +538,7 @@ export function createSyncPairingStore(args: SyncPairingStoreArgs) {
               ...stagedAfterDisplacedProof(current, provedStaged!.secretHash),
             };
         writeRecords(records);
+        markPairingFeatureFound(peer);
         return {
           deviceId: peer.deviceId,
           secret: presented,
@@ -548,12 +560,14 @@ export function createSyncPairingStore(args: SyncPairingStoreArgs) {
         displacedAccountSecretHashes: displacedAfterRestaging(current),
       };
       writeRecords(records);
+      markPairingFeatureFound(peer);
       // No window for the caller to arm: the staged secret never expires and
       // the first hello that presents it promotes it.
       return { deviceId: peer.deviceId, secret, pendingRotationExpiresAtMs: null };
     }
     records[peer.deviceId] = replacement;
     writeRecords(records);
+    markPairingFeatureFound(peer);
     return {
       deviceId: peer.deviceId,
       secret,

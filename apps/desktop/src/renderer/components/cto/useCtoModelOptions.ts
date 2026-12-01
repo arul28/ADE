@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import type { ProviderFamily } from "../../../shared/modelRegistry";
 import { useNavigate } from "react-router-dom";
 import {
   getModelById,
@@ -7,7 +8,7 @@ import {
   type ModelDescriptor,
 } from "../../../shared/modelRegistry";
 import { providerSupportsLiveRedirect } from "../../../shared/types/chat";
-import type { CtoModelPreferences, OpenProjectBinding } from "../../../shared/types";
+import type { AiProviderConnections, CtoModelPreferences, OpenProjectBinding } from "../../../shared/types";
 import { deriveConfiguredModelIds } from "../../lib/modelOptions";
 import { settingsRouteFor } from "../settings/settingsManifest";
 
@@ -73,6 +74,34 @@ export function toCtoModelPreferences(
   };
 }
 
+/** The CTO's providers that DAEX downloads, by their picker family. */
+const CTO_DOWNLOADED_PROVIDERS = [
+  { provider: "claude", family: "anthropic" },
+  { provider: "codex", family: "openai" },
+  { provider: "copilot", family: "github-copilot" },
+] as const satisfies readonly { provider: keyof AiProviderConnections; family: ProviderFamily }[];
+
+/**
+ * The CTO's providers that are signed in on its machine but whose agent is
+ * not there yet, so they list no models: a sign-in made after launch, before
+ * the download finishes (or after it failed). Each gets its download shown.
+ */
+function ctoProvidersAwaitingTool(
+  connections: Partial<AiProviderConnections> | null | undefined,
+  modelIds: readonly string[],
+): ProviderFamily[] {
+  const listedFamilies = new Set(modelIds.map((id) => getModelById(id)?.family).filter(Boolean));
+  return CTO_DOWNLOADED_PROVIDERS
+    .filter(({ provider, family }) => {
+      const connection = connections?.[provider];
+      return providerSupportsLiveRedirect(provider)
+        && connection?.authAvailable === true
+        && connection.runtimeDetected === false
+        && !listedFamilies.has(family);
+    })
+    .map(({ family }) => family);
+}
+
 /**
  * Loads the models the user has set up (API keys, signed-in CLIs) on the
  * CTO's home machine, narrowed to the ones the CTO can run on, so the CTO's
@@ -82,33 +111,46 @@ export function toCtoModelPreferences(
 export function useCtoModelOptions(pin: OpenProjectBinding | null = null): {
   availableModelIds: string[];
   loadingModels: boolean;
+  /** Signed in on the CTO's machine, its agent still downloading or missing there. */
+  awaitingToolFamilies: ProviderFamily[];
+  /** Read the machine's models again (an agent just landed there). */
+  reloadModels: () => void;
   openProviderSettings: () => void;
 } {
   const navigate = useNavigate();
   const [availableModelIds, setAvailableModelIds] = useState<string[]>([]);
+  const [awaitingToolFamilies, setAwaitingToolFamilies] = useState<ProviderFamily[]>([]);
   const [loadingModels, setLoadingModels] = useState(true);
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     if (!pin) {
       // No home machine to ask yet.
       setAvailableModelIds([]);
+      setAwaitingToolFamilies([]);
       setLoadingModels(false);
       return () => { cancelled = true; };
     }
     void (async () => {
       try {
         // The CTO runs on its home machine, so its models are that machine's.
-        const status = await window.ade.ai.getStatus(undefined, pin);
+        // A reload follows an agent landing there: past the status cache.
+        const status = await window.ade.ai.getStatus(reloadTick > 0 ? { force: true } : undefined, pin);
         if (cancelled) return;
         // Narrowed here as well as in the picker's filter, so "no models set
         // up" counts only models the CTO can use.
-        setAvailableModelIds(deriveConfiguredModelIds(status).filter((modelId) => {
+        const modelIds = deriveConfiguredModelIds(status).filter((modelId) => {
           const descriptor = getModelById(modelId);
           return descriptor ? ctoModelSupportsLiveRedirect(descriptor) : false;
-        }));
+        });
+        setAvailableModelIds(modelIds);
+        setAwaitingToolFamilies(ctoProvidersAwaitingTool(status.providerConnections, modelIds));
       } catch {
-        if (!cancelled) setAvailableModelIds([]);
+        if (!cancelled) {
+          setAvailableModelIds([]);
+          setAwaitingToolFamilies([]);
+        }
       } finally {
         if (!cancelled) setLoadingModels(false);
       }
@@ -118,11 +160,13 @@ export function useCtoModelOptions(pin: OpenProjectBinding | null = null): {
     };
     // Keyed on the pin's key, not the object (CLAUDE.md, remote machines item 3).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pin?.key]);
+  }, [pin?.key, reloadTick]);
+
+  const reloadModels = useCallback(() => setReloadTick((tick) => tick + 1), []);
 
   const openProviderSettings = useCallback(() => {
     navigate(settingsRouteFor("agents.providers"));
   }, [navigate]);
 
-  return { availableModelIds, loadingModels, openProviderSettings };
+  return { availableModelIds, loadingModels, awaitingToolFamilies, reloadModels, openProviderSettings };
 }

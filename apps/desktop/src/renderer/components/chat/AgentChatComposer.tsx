@@ -204,6 +204,7 @@ import {
 import {
   draftAttachmentPastedLines,
   draftAttachmentSource,
+  rememberAttachmentMachine,
   rememberDraftAttachmentSource,
 } from "./draftAttachmentSources";
 import { holdAttachmentBytes, isHeldAttachmentPath, releaseHeldAttachments } from "./heldChatAttachments";
@@ -4605,6 +4606,8 @@ function AgentChatComposerImpl({
             rememberPreviewUrl(staged.path, staged.previewDataUrl ?? pendingImage?.previewUrl);
           }
           rememberAttachmentSize(staged.path, file.size);
+          // Saved where the call went: a send to a chat elsewhere copies it there first.
+          if (!isHeldAttachmentPath(staged.path)) rememberAttachmentMachine(staged.path, attachmentApiPin);
           const pastedLineCount = pastedTextFilesRef.current.get(file);
           if (pastedLineCount != null) {
             pastedTextLineCountsRef.current.set(staged.path, pastedLineCount);
@@ -4780,6 +4783,7 @@ function AgentChatComposerImpl({
         return;
       }
       rememberPreviewUrl(tempPath, localPreview);
+      if (!heldPath) rememberAttachmentMachine(tempPath, attachmentApiPin);
       onAddAttachment({ path: tempPath, type: inferAttachmentType(tempPath, image.mimeType) });
       queueAttachmentChip(tempPath, pendingChipPlacement);
       dropPendingImageAttachment(pendingImage.id);

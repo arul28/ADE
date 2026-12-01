@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CaretDown, CaretRight, Check } from "@phosphor-icons/react";
+import { Check } from "@phosphor-icons/react";
 import type { OperatorNavigationSuggestion } from "../../../../shared/types";
 import { subscribeToTicker } from "../../../lib/ticker";
 import { CtoAvatar } from "../../cto/avatar/CtoAvatar";
@@ -16,9 +16,9 @@ function formatElapsed(totalSeconds: number): string {
 }
 
 /**
- * The CTO thread's live turn, in one line: its avatar at work, the step it is
- * on in plain words ("Checking PR #12"), and how long the turn has run. Click
- * to see the steps so far; the raw tool calls are one more click away.
+ * The CTO thread's live turn, in one small line: its avatar at work, the step
+ * it is on in plain words ("Checking PR #12") and how long the turn has run. Click to see
+ * the steps so far; the raw tool calls are one more click away.
  *
  * Stands in for the generic working indicator on the CTO surface only. The
  * elapsed counter writes its text through a ref on the shared one-second
@@ -73,42 +73,30 @@ export function CtoWorkingLine({
   const step = ctoLatestStepWords(toolEntries) ?? plainActivity ?? (running || activity ? "Working" : "Thinking");
   const steps = useMemo(() => (open ? ctoStepList(toolEntries) : []), [open, toolEntries]);
   const hasSteps = toolEntries.length > 0;
-  const Caret = open ? CaretDown : CaretRight;
 
-  const avatarState = !running && activity === "Thinking" ? "thinking" : "working";
-  const doneCount = toolEntries.filter((entry) => entry.status !== "running").length;
-  // The avatar at work, big enough to move (it holds still at 24 px and
-  // under): it bobs and reads while it works and types while it writes.
+  const state = !running && activity === "Thinking" ? "thinking" : "working";
+  // One small line, like a status bar: the CTO's avatar at work, shrunk to the
+  // smallest size that still moves (it holds still at 24 px and under), the
+  // step in plain words, and the time. The steps hide behind a click with
+  // nothing on the line advertising them.
   const line = (
     <>
       <span className="ade-cto-working-avatar" aria-hidden>
-        <span className="ade-cto-working-glow" />
-        <CtoAvatar look={look} state={avatarState} size={44} motion="live" />
+        <CtoAvatar look={look} state={state} size={28} motion="live" />
       </span>
-      <span className="ade-cto-working-text">
-        <span className="ade-cto-working-step" title={step}>{step}</span>
-        <span className="ade-cto-working-meta">
-          <span ref={attachTimer} className="ade-cto-working-time">0s</span>
-          {doneCount > 0 ? (
-            <>
-              <span className="ade-cto-working-sep" aria-hidden>·</span>
-              <span>{doneCount === 1 ? "1 step" : `${doneCount} steps`}</span>
-            </>
-          ) : null}
-          {hasSteps ? <Caret size={9} weight="bold" className="ade-cto-working-caret" aria-hidden /> : null}
-        </span>
-      </span>
+      <span className="ade-cto-working-step" title={step}>{step}</span>
+      <span ref={attachTimer} className="ade-cto-working-time">0s</span>
     </>
   );
 
   return (
-    <div className="ade-cto-working" data-testid="cto-working-line" data-open={open ? "true" : undefined} data-state={avatarState}>
+    <div className="ade-cto-working" data-testid="cto-working-line" data-open={open ? "true" : undefined} data-state={state}>
       {hasSteps ? (
         <button
           type="button"
           className="ade-cto-working-line"
           aria-expanded={open}
-          aria-label={`${open ? "Hide" : "Show"} steps: ${step}${doneCount > 0 ? `, ${doneCount === 1 ? "1 step" : `${doneCount} steps`} done` : ""}`}
+          aria-label={`${open ? "Hide" : "Show"} steps: ${step}`}
           onClick={() => setOpen((value) => !value)}
         >
           {line}

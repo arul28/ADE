@@ -317,6 +317,14 @@ enum CtoPreviewData {
       envelope(18, .userMessage(text: "Is staging green too?", attachments: nil, turnId: "t2", steerId: "steer-1", deliveryState: "delivered", processed: true), minutesAgo: 0.6),
       envelope(19, .assistantText(text: "Yes, staging passed at 9:12. Checking #482 now.", turnId: "t2", itemId: "m-2"), minutesAgo: 0.5),
       envelope(20, .toolCall(tool: "mcp__ade__getPullRequestStatus", argsText: #"{"prNumber":482}"#, itemId: "tc-6", parentItemId: nil, turnId: "t2"), minutesAgo: 0.3),
+      // What the thread keeps out of sight: two routine warnings (one "Turn
+      // details" row elsewhere), a finished background command, and a running
+      // command whose description names the step on the working line.
+      envelope(23, .systemNotice(kind: "warning", message: "The Linear MCP server answered slowly.", detail: nil, turnId: "t2", steerId: nil), minutesAgo: 0.95),
+      envelope(24, .systemNotice(kind: "warning", message: "A hook took longer than 5 s.", detail: nil, turnId: "t2", steerId: nil), minutesAgo: 0.94),
+      envelope(25, .scheduledWorkUpdate(id: "bg-1", kind: "background_task", status: "running", origin: nil, title: "Fetch all Linear issues and count by state", summary: nil, prompt: nil, reason: nil, cron: nil, nextRunAt: nil, lastRunAt: nil, firedAt: nil, late: nil, recurring: nil, durable: nil, sourceToolUseId: nil, sourceTaskId: "bg-1", turnId: "t2", error: nil), minutesAgo: 0.8),
+      envelope(26, .scheduledWorkUpdate(id: "bg-1", kind: "background_task", status: "completed", origin: nil, title: "Fetch all Linear issues and count by state", summary: nil, prompt: nil, reason: nil, cron: nil, nextRunAt: nil, lastRunAt: nil, firedAt: nil, late: nil, recurring: nil, durable: nil, sourceToolUseId: nil, sourceTaskId: "bg-1", turnId: "t2", error: nil), minutesAgo: 0.42),
+      envelope(27, .toolCall(tool: "Bash", argsText: #"{"command":"linear issues --json | jq 'group_by(.state)'","description":"Count Linear issues by state"}"#, itemId: "tc-7", parentItemId: nil, turnId: "t2"), minutesAgo: 0.2),
     ]
   }
 }
@@ -493,6 +501,9 @@ private struct CtoThreadFixture: View {
   private var reactableThread: WorkChatSessionView {
     var view = workPreviewChatSessionView(transcript: transcript, isStreaming: isStreaming, ctoLive: live)
     view.onReactToAssistantMessage = { _, _ in }
+    // The chat filed proof: a Work chat would float a "24 proof" pill.
+    view.chatInfoPill = WorkChatInfoPillModel(running: 0, proof: 24)
+    view.onOpenChatInfo = {}
     return view
   }
 

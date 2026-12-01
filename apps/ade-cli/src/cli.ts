@@ -72,7 +72,7 @@ import {
   restingCloudChatLocation,
   type ChatLocateReport,
 } from "./cliChatLocate";
-import { isDevicesCommand, runDevicesCommand, withChatDeviceChoice } from "./cliDevices";
+import { cloudIphoneCommandRefusal, isDevicesCommand, runDevicesCommand, withChatDeviceChoice } from "./cliDevices";
 import { cloudIphoneHelpTail, cloudMachineAppleCommand, runCloudIphoneCommand } from "./cliCloudIphone";
 import {
   isNoneValue,
@@ -31193,6 +31193,18 @@ async function runServe(
   const cloudKeepAwakeModule = !embedded && servesMachineEndpoint
     ? await import("./services/power/cloudKeepAwake")
     : null;
+  // A DAEX Cloud Mac: the drive's scripts come to this build's, and its screen gets its grants.
+  const cloudMacRuntimeRoot = process.env.ADE_RUNTIME_ROOT?.trim();
+  if (!embedded && servesMachineEndpoint && isAdeCloudMac() && cloudMacRuntimeRoot) {
+    void import("./services/power/cloudMacDriveScripts")
+      .then(({ refreshCloudMacDriveScripts }) => refreshCloudMacDriveScripts({
+        runtimeRoot: cloudMacRuntimeRoot,
+        version: VERSION,
+        adeHome: layout.adeDir,
+        logger: headlessProjectLogger,
+      }))
+      .catch((error) => headlessProjectLogger.warn("cloud_mac.drive_scripts_refresh_failed", { error: error instanceof Error ? error.message : String(error) }));
+  }
   // This brain's agents reaching the account's other machines. One per brain
   // (it owns the agents' paired connections), built on first use; an embedded
   // guest has no machine authority and gets none.
@@ -44559,6 +44571,9 @@ async function runCli(
       const help = await runParsedCli(extractMachineTargeting({ ...chosen, command: ["apple", ...cloudCommand] }));
       return { ...help, output: `${help.output}${await cloudIphoneHelpTail(chosen)}` };
     }
+    // A cloud Mac runs its own simulator: `--machine cloud` would charge the cloud iPhone on top. A read or a stop still goes.
+    const refusal = cloudIphoneCommandRefusal(cloudCommand);
+    if (refusal) throw new CliUsageError(refusal);
     await applyAccountProjectSelector(chosen.options);
     return await withShellScopeFor(chosen.options, async () => await runCloudIphoneCommand(chosen, cloudCommand));
   }

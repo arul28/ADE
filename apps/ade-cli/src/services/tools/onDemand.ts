@@ -214,6 +214,20 @@ export function pinnedToolDownload(name: string, context: ToolsContext = {}): Pr
 }
 
 /**
+ * A download on a sign of use, not a use: a sign-in to the tool's provider
+ * appeared on this machine (`agentToolSignInFetch.ts` in desktop). Like
+ * `pinnedToolDownload`, held back by a recent failure and off where
+ * downloads are off, but it records no use, so a sign-in alone never keeps a
+ * tool current at launch. Null when there is nothing to fetch.
+ */
+export function prefetchPinnedTool(name: string, context: ToolsContext = {}): Promise<ToolError | null> | null {
+  const running = inFlight.get(name);
+  if (running) return running;
+  if (!pinnedToolNeedsFetch(name, context)) return null;
+  return startTrackedDownload(name, context);
+}
+
+/**
  * An explicit Download/Retry from the user: like `pinnedToolDownload`, but
  * not held back by a recent failure. Still null when downloads are off here,
  * the host has no pin, or the tool is already on disk.

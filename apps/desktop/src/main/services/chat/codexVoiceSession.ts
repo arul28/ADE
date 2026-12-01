@@ -50,6 +50,7 @@ import {
 import { activeTurnDispatchModes } from "../../../shared/types/chat";
 import { providerDisplayLabel } from "../../../shared/pendingInputLabels";
 import type { Logger } from "../logging/logger";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { captureFeatureUsedAnalytics, type FeatureAnalytics } from "../analytics/featureProductAnalytics";
 import { startCodexVoiceHost, type CodexVoiceHost } from "./codexVoiceHost";
 import { createVoiceNarration, type VoiceNarrator } from "./codexVoiceNarration";
@@ -800,6 +801,7 @@ export function createCodexVoiceSessions<
         provider: chat.session.provider,
         sessionId: chat.session.id,
       });
+      markFeatureFound("voice");
       return { threadId: transport.threadId, sdp: answerSdp, token: session.token };
     } catch (error) {
       const message = humanizeError(error instanceof Error ? error.message : String(error));

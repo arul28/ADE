@@ -21,6 +21,7 @@ import { resolveMachineAdeDir } from "../../../../../ade-cli/src/services/projec
 import { prepareHarnessLaunch } from "./harnessLaunchPrepare";
 import { resolveCodexComputerUseMcpConfig } from "../../utils/codexComputerUse";
 import { resolveTrackedCliUserMcp } from "../mcp/trackedCliUserMcp";
+import { markFeatureFound } from "../onboarding/featureFound";
 
 type LaneServiceForCliLaunch = Pick<
   ReturnType<typeof createLaneService>,
@@ -239,6 +240,7 @@ export async function launchAgentChatCli(
     provider,
     attachedLinearIssueCount: attachedLinearIssueIds.length,
   });
+  markFeatureFound("cli-chats");
 
   return {
     sessionId: result.sessionId,

@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { isWebClientMode } from "../../lib/webClientMode";
+import { markFoundHere } from "../../onboarding/foundFeatures";
 
 type ProductAnalyticsLifecycleArgs = {
   projectRoot: string | null;
@@ -74,6 +75,8 @@ export function useProductAnalyticsLifecycle({
 
   useEffect(() => {
     if (!isWebClientMode()) return;
+    // A person opened DAEX in a browser and it is running: the web app is found.
+    markFoundHere("web-app");
     captureHostedWebStartup();
   }, []);
 }

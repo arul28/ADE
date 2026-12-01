@@ -47,7 +47,7 @@ import type {
   UsageWindow,
 } from "../../../shared/types";
 import { poolLiveQuota } from "../../../shared/usageLiveQuota";
-import { localDayKey, localDayOrdinal } from "./localDay";
+import { calculateStreaks, localDayKey, localDayOrdinal } from "./localDay";
 import { isSameTranscriptSource } from "./accountUsageSource";
 import { addCostSplit, emptyCostSplit, finalizeCostSplit, parseCostSplit } from "../../../shared/usageCostSplit";
 import { BRAND } from "../../../shared/brand";
@@ -886,6 +886,27 @@ export function mergeAccountUsageStats({
   }
   for (const day of activity.activeDates) activeDates.add(day);
   stats.summary.activeDays = Math.max(stats.summary.activeDays ?? 0, activeDates.size);
+  // Streaks too: a day on any machine keeps the run going, whatever range is
+  // on show, so other machines' days before the range count as well. The
+  // local streak reads every day this database ever saw; the larger wins.
+  const toUntil: RangeBounds = { since: null, until: bounds.until };
+  const streakDates = new Set(activeDates);
+  for (const entry of accepted) {
+    if (entry.isLocal || !entry.rollup) continue;
+    for (const row of entry.rollup.rows) {
+      if (row.totalTokens > 0 && dateInBounds(row.date, toUntil)) streakDates.add(row.date);
+    }
+  }
+  for (const entry of contributions) {
+    for (const database of entry.rollup?.activity?.dbs ?? []) {
+      for (const [day, counts] of Object.entries(database.days)) {
+        if (counts.some((count) => count > 0) && dateInBounds(day, toUntil)) streakDates.add(day);
+      }
+    }
+  }
+  const streaks = calculateStreaks(streakDates, localStats.range.until);
+  stats.summary.currentStreakDays = Math.max(stats.summary.currentStreakDays ?? 0, streaks.current);
+  stats.summary.longestStreakDays = Math.max(stats.summary.longestStreakDays ?? 0, streaks.longest);
 
   // Live quota pools across every machine that reported it, local first. Live
   // readings do not depend on the historical rollup being ready, so this reads

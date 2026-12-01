@@ -10,6 +10,10 @@ DAEX was called ADE: the CLI is `daex`, and `ade …` still works the same (olde
 DAEX Cloud gives a lane its own Linux computer on the person's DAEX account. The
 computer sleeps when idle. The person manages lanes, not computers.
 
+On a DAEX Cloud Mac the shell is zsh: quote globs and URLs (`'*.swift'`,
+`'https://…?a=1'`), or zsh stops with "no matches found". `timeout` and
+`gtimeout` are on the PATH, and `daex screen` drives the Mac's own screen.
+
 What a plan includes (read the numbers from `plans` in the status, never from
 here or memory):
 - Unlimited Small computers. They never use the plan's credits.
@@ -130,6 +134,7 @@ warnings; using the computer, or "Keep it" in Settings › DAEX Cloud, keeps it.
 `iphone` is in the status only when the account has the DAEX Cloud iPhone.
 Without it, the account has none: don't offer it. With it,
 `daex devices use ios@cloud`, then `daex apple …` (daex-apple).
+On a DAEX Cloud Mac it is no choice: that Mac runs the simulator itself (`daex apple` as it is).
 
 - It spends the account's credits while it runs, building included
   (`credits.iphonePerMinute` a minute; `iphone.creditsUsed` this period). They

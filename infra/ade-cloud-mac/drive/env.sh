@@ -4,7 +4,7 @@
 #
 # Only ~/drive outlives a stop (NoMac deletes the rest, the keychain
 # included), so everything DAEX keeps is on it:
-#   ~/drive/.daex/        these scripts, the template's DAEX (ade/) and its baked agents (tools/)
+#   ~/drive/.daex/        these scripts, bin/ (timeout), the template's DAEX (ade/) and its baked agents (tools/)
 #   ~/drive/.ade/         the brain's home (ADE_HOME, as ~/.ade): identity, databases, sign-ins, `ade brain update`'s DAEX
 #   ~/drive/.daex/home/   the dotfiles agents keep in $HOME (linked back by boot.sh)
 #   ~/drive/src/<repo>    the lane's repositories (NoMac's advice, so builds stay incremental)
@@ -53,6 +53,12 @@ export NODE_PATH="$daex_runtime/node_modules"
 case ":$PATH:" in
   *":${daex_bin%/ade}:"*) ;;
   *) export PATH="${daex_bin%/ade}:$PATH" ;;
+esac
+# The drive's own small tools (`timeout` and `gtimeout`: macOS has none), last
+# on PATH so anything the agent installs comes first.
+case ":$PATH:" in
+  *":$daex_root/bin:"*) ;;
+  *) export PATH="$PATH:$daex_root/bin" ;;
 esac
 
 # The agents the template's DAEX pins, baked on the drive; the brain uses a

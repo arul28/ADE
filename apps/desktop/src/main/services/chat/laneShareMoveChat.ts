@@ -146,7 +146,10 @@ export type LaneShareMoveChatDeps = {
   logger: { warn(event: string, fields?: Record<string, unknown>): void };
   laneService: {
     list(args: { includeArchived: boolean; includeStatus: boolean }): Promise<Array<{ branchRef: string }>>;
-    importBranch(args: { branchRef: string; name: string; description: string; publishUpstream: boolean; disableGitHooks: boolean }): Promise<MoveLane>;
+    importBranch(
+      args: { branchRef: string; name: string; description: string; publishUpstream: boolean; disableGitHooks: boolean },
+      options?: { origin?: "move" },
+    ): Promise<MoveLane>;
     delete(args: { laneId: string; deleteBranch: boolean; force: boolean }): Promise<unknown>;
   };
   models: {
@@ -409,7 +412,7 @@ export function createLaneShareMoveChat(deps: LaneShareMoveChatDeps) {
       // The work may hold commits the other person never pushed.
       publishUpstream: false,
       disableGitHooks: true,
-    });
+    }, { origin: "move" });
     const deleteLane = async (laneId: string) => {
       await laneService.delete({ laneId, deleteBranch: true, force: true });
     };

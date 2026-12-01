@@ -199,6 +199,12 @@ NoMac, everything else to Agent 37. Contract shapes: `CloudMacOffer`,
   read (reported with `deletedInstanceIds`), cannot start, gets no upkeep, and
   the launch sweep
   (`deleteMacsAfterSave`) deletes it and its drive after the save.
+- **Updates and the screen.** Each session's start brings a Mac's DAEX to
+  its channel's newest build before the brain starts (forward only, bounded,
+  `ADE_MIN_VERSION` as the floor), and grants the brain Screen Recording and
+  Accessibility, so `daex screen` drives the Mac's own screen. A brain of a
+  later release brings an older drive's scripts to its own. Details:
+  `infra/ade-cloud-mac/README.md`.
 - **Not on a Mac.** Resize, disk grow, copy, move, update, backups, public
   ports, signed URLs, auto-sleep settings: `409 mac_unsupported` with the
   sentence in `CLOUD_MAC_UNSUPPORTED_SENTENCES`.

@@ -41,6 +41,7 @@ import {
 export type { CloudAgentsServiceDeps };
 import { devinCloudAgents } from "./cloudAgents/devinCloudAgents";
 import { cursorCloudAgents } from "./cloudAgents/cursorCloudAgents";
+import { markFeatureFound } from "../onboarding/featureFound";
 
 
 
@@ -91,12 +92,18 @@ export function createCloudAgentsService(deps: CloudAgentsServiceDeps) {
 
   const launch = async (args: CloudAgentLaunchArgs): Promise<CloudAgentOpenResult> => {
     const laneId = args.laneId?.trim();
-    if (!laneId) return await strategies[args.provider].launch(args);
+    if (!laneId) {
+      const result = await strategies[args.provider].launch(args);
+      markFeatureFound("cloud-agents");
+      return result;
+    }
     // A second launch into a lane whose first is still starting would pass
     // the running-chat check (no chat yet) and put two VMs on one branch.
     const key = `lane:${laneId}`;
     if (inflight.has(key)) throw new Error(ONE_AGENT_PER_LANE_MESSAGE);
-    return await shareFlight(key, () => strategies[args.provider].launch({ ...args, laneId }));
+    const result = await shareFlight(key, () => strategies[args.provider].launch({ ...args, laneId }));
+    markFeatureFound("cloud-agents");
+    return result;
   };
 
   return { list, open, stop, archive, launch };

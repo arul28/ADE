@@ -28,6 +28,7 @@ import {
   type HarnessPresetDraft,
 } from "../../../../shared/harnessPresets";
 import { saveHarnessPresetsToAccount } from "../../../lib/harnessPresetAccountSync";
+import { markFoundHere } from "../../../onboarding/foundFeatures";
 
 /** Ids are opaque and local: nothing outside this list resolves them. */
 function mintPresetId(): string {
@@ -94,6 +95,8 @@ export function useHarnessPresets(): HarnessPresetsApi {
         name: uniqueHarnessPresetName(candidate.name, presets.map((entry) => entry.name)),
       };
       setHarnessPresets((prev) => [...prev, stored]);
+      // The person built a custom provider; it shows in every model picker.
+      markFoundHere("custom-provider");
       return { preset: stored, accountError: await confirmAccountWrite() };
     },
     [confirmAccountWrite, presets, setHarnessPresets],

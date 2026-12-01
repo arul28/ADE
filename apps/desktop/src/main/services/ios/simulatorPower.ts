@@ -1,4 +1,5 @@
 import { markExpected } from "../../../shared/expectedError";
+import { markFeatureFound } from "../onboarding/featureFound";
 import type { IosSimulatorDevice } from "../../../shared/types/iosSimulator";
 
 /**
@@ -137,6 +138,7 @@ export function createSimulatorPower(deps: SimulatorPowerDeps): SimulatorPower {
     if (booted) {
       deps.invalidateDeviceList();
       await deps.resetHelperDevice(device.udid, "boot");
+      markFeatureFound("ios-simulator");
     }
     return booted;
   };

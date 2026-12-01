@@ -49,7 +49,9 @@ Go down this list and stop at the first step that answers the question:
 A lane screen costs the user something. It adds a display to their Mac, so
 macOS rearranges their screens while it is up. A permission or sign-in prompt
 can open on it, where the user cannot see it. So use it only for step 3, and
-stop it when you are done (see **Rules that will bite you**).
+stop it when you are done (see **Rules that will bite you**). On a DAEX Cloud
+Mac the whole Mac is the lane's: nobody else's screens move, but still stop
+the screen when you are done.
 
 ## Pick the surface
 

@@ -4,6 +4,7 @@ import { updateTrackLabel, type UpdateTrack } from "../../../shared/updateTrack"
 import { captureError } from "../../../shared/sentry/capture";
 import { confirmDialog } from "../ui/dialog";
 import { Banner, type BannerModel } from "../ui/notice";
+import { markFoundHere } from "../../onboarding/foundFeatures";
 import { ModernRow, ModernRows, SettingsSegmented } from "./primitives";
 import { BRAND } from "../../../shared/brand";
 
@@ -127,6 +128,8 @@ export function UpdateTrackControls({ snapshot }: { snapshot: AutoUpdateSnapshot
       if (!confirmed) return;
       const result = await window.ade.updateSwitchTrack(target);
       if (!result.ok) setBlocked({ target, reason: result.reason });
+      // The person chose Beta for this computer, and the switch was accepted.
+      else if (target === "beta") markFoundHere("beta-track");
     } catch (error) {
       captureError(error, { tags: { area: "update_track", step: "switch" }, fingerprint: ["update_track", "switch"] });
       setBlocked({ target, reason: `${BRAND.NAME} couldn't start the switch. Try again.` });
