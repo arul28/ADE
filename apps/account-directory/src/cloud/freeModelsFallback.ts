@@ -405,7 +405,8 @@ export async function callFallback(call: FallbackCall): Promise<FallbackResult> 
   try {
     text = await answer.text();
   } catch (error) {
-    // The work was done and its answer lost: the reservation stays spent, and the person hears it failed.
+    // The work was done and its answer lost: the reservation stays spent. The person stopped it, or hears it failed.
+    if (call.signal?.aborted) return { kind: "cancelled" };
     reportCloudFailure("cloud.free_models.fallback_body_failed", { message: error instanceof Error ? error.message : "unknown" });
     return { kind: "unavailable" };
   }
