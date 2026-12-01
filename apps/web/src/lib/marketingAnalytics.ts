@@ -652,7 +652,9 @@ export class MarketingAnalytics {
   ): CaptureDisposition {
     const current = state.current;
     const eventKey = `${event}:${key}`;
-    const nowMs = now.getTime();
+    // Duplicates are judged by when the event happened; a held event can be
+    // released long after. The day's quota still counts at send time.
+    const nowMs = (heldEvent?.at ?? now).getTime();
     const lastCapturedAt = current.lastCapturedAt[eventKey] ?? 0;
     if (nowMs - lastCapturedAt < MARKETING_ANALYTICS_LIMITS.dedupeMs[event]) {
       return this.recordDrop(state, "duplicate");

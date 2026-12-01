@@ -110,8 +110,12 @@ function onHumanSignal(event: Event): void {
   if (event.type === "pointermove" || event.type === "pointerdown") {
     const pointer = event as PointerEvent;
     if (pointer.pointerType === "touch") return markHuman();
-    if (event.type === "pointerdown") return;
-    // An automated click moves the pointer once, straight to its target.
+    if (event.type === "pointerdown") {
+      // An automated click moves the pointer once, straight to its target, then
+      // presses: the moves have to come between presses, never add up across them.
+      pointerMoves = 0;
+      return;
+    }
     const position = `${pointer.screenX},${pointer.screenY}`;
     if (position === lastPointer) return;
     lastPointer = position;
