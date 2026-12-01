@@ -1905,10 +1905,7 @@ struct WorkTurnEndMarkerView: View {
   @ViewBuilder
   private var runtimeGlyph: some View {
     if let asset = providerAssetName(marker.provider) {
-      Image(asset)
-        .resizable()
-        .scaledToFit()
-        .frame(width: 11, height: 11)
+      ADEProviderMark(assetName: asset, size: 11)
         .opacity(0.9)
     } else {
       Circle()

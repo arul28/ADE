@@ -2637,6 +2637,19 @@ function isDeferredComposerModelSelection(
   return Boolean(composerModelId && sessionModelId && composerModelId !== sessionModelId);
 }
 
+/**
+ * A preset picked in this chat and not sent yet, when it differs from the
+ * chat's own. It can keep the chat's model, so the model check above cannot
+ * see it.
+ */
+function isPendingSessionRoutePick(
+  pick: { sessionId: string; presetId: string | null } | null,
+  sessionId: string | null | undefined,
+  sessionPresetId: string | null | undefined,
+): boolean {
+  return Boolean(pick && sessionId && pick.sessionId === sessionId && pick.presetId !== (sessionPresetId ?? null));
+}
+
 function runtimeFacingModelId(desc: ModelDescriptor | null | undefined, registryModelId: string): string {
   if (!desc?.isCliWrapped) return registryModelId;
   if (desc.family === "cursor" || desc.family === "openai" || desc.family === "factory" || desc.family === "muse") {
@@ -8635,6 +8648,11 @@ export function AgentChatPane({
       // would snap the new model's picker back to its default.
       return;
     }
+    if (isPendingSessionRoutePick(sessionRoutePickRef.current, session.sessionId, session.presetId)) {
+      // A preset with the chat's own model is local until Send too: its
+      // effort must not go back to the chat's effort before the send.
+      return;
+    }
     if (nextModelId) {
       setModelId(nextModelId);
     }
@@ -8682,10 +8700,15 @@ export function AgentChatPane({
     setCursorModeId(cursorModeWasExplicitlyCleared
       ? null
       : session.cursorModeId ?? session.cursorModeSnapshot?.currentModeId ?? initialNativeControls.cursorModeId);
+    // The chat's own values are the newest: the host makes the snapshot
+    // again only on a mode change, so the snapshot fills in the rest.
     setCursorConfigValues(
       cursorModeWasExplicitlyCleared
         ? normalizeCursorConfigValues(session.cursorConfigValues)
-        : cursorConfigValuesFromSnapshot(session.cursorModeSnapshot),
+        : {
+            ...cursorConfigValuesFromSnapshot(session.cursorModeSnapshot),
+            ...normalizeCursorConfigValues(session.cursorConfigValues),
+          },
     );
   }, [
     applyLaunchConfigToComposer,
@@ -12216,6 +12239,14 @@ export function AgentChatPane({
           summaryPatch.subagentTakeoverPromptShownAt = meta.subagentTakeoverPromptShownAt;
         }
         if (meta.remoteWork !== undefined) summaryPatch.remoteWork = meta.remoteWork;
+        // The chat's model, preset or effort changed (here, the CLI, an
+        // agent, another window, a phone, the provider). The summary names
+        // the chat's model, and the prompt box follows the summary.
+        if (meta.provider !== undefined) summaryPatch.provider = meta.provider;
+        if (meta.model !== undefined) summaryPatch.model = meta.model;
+        if (meta.modelId !== undefined) summaryPatch.modelId = meta.modelId ?? undefined;
+        if (meta.presetId !== undefined) summaryPatch.presetId = meta.presetId ?? undefined;
+        if (meta.reasoningEffort !== undefined) summaryPatch.reasoningEffort = meta.reasoningEffort;
         if (Object.keys(summaryPatch).length > 0) {
           patchSessionSummary(envelope.sessionId, summaryPatch);
         }
@@ -12223,12 +12254,11 @@ export function AgentChatPane({
         // summary content, so a summary patch alone won't re-seed the selected
         // chat. Apply the authoritative mode fields directly to composer state
         // (mirrors the plan-mode transition special-case below). Every key in
-        // `summaryPatch` is a mode field EXCEPT the ones listed below — the
-        // title, the spawn/takeover bookkeeping, and the usage-limit resume
-        // state, which is a lifecycle fact about the chat and not a mode the
-        // composer holds. Keep this list in step with the patch above: a key
-        // that is not a mode but is not excluded here re-seeds composer state
-        // on every host republish of it.
+        // `summaryPatch` is a mode field EXCEPT the ones listed below: none of
+        // them is a mode the composer holds (the model follows the summary
+        // through `syncComposerToSession`). Keep this list in step with the
+        // patch above: a key that is not a mode but is not excluded here
+        // re-seeds composer state on every host republish of it.
         const modeChanged = Object.keys(summaryPatch).some((key) =>
           key !== "title"
           && key !== "spawnKind"
@@ -12238,6 +12268,11 @@ export function AgentChatPane({
           && key !== "fallbackChain"
           && key !== "fallbackChainState"
           && key !== "remoteWork"
+          && key !== "provider"
+          && key !== "model"
+          && key !== "modelId"
+          && key !== "presetId"
+          && key !== "reasoningEffort"
         );
         if (
           modeChanged
@@ -19253,11 +19288,7 @@ export function AgentChatPane({
     // picker is showing the NEW preset's ladder, so updating the old preset's
     // session now can clear a level the new preset supports. Send carries the
     // selected effort with the preset switch instead.
-    const pendingRoute = sessionRoutePickRef.current;
-    if (
-      pendingRoute?.sessionId === selectedSessionId
-      && pendingRoute.presetId !== (selectedSession?.presetId ?? null)
-    ) {
+    if (isPendingSessionRoutePick(sessionRoutePickRef.current, selectedSessionId, selectedSession?.presetId)) {
       return;
     }
     if (isDeferredComposerModelSelection(
