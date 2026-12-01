@@ -14,7 +14,8 @@ import {
  * `PRIVACY_POLICY_VERSION` in `apps/desktop/src/shared/legalLinks.ts` and
  * `PrivacyPolicyNotice.version` in `apps/ios/ADE/App/ContentView.swift`, so the
  * apps show their one-time "We updated our Privacy Policy" notice again, and add
- * a dated entry to `changelog` below.
+ * a dated entry to `changelog` below. A second change on the same date keeps
+ * this date and adds `.2` to those two versions.
  */
 const LAST_UPDATED = "December 1, 2026";
 const CONTACT_EMAIL = "arulsharma1028@gmail.com";

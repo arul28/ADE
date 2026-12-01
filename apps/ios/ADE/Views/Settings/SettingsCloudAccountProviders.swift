@@ -65,19 +65,19 @@ struct SettingsCloudAccountProviders: View {
     }
   }
 
-  private func beginSave() -> Int {
+  private func beginSave() -> SettingsCloudKeySave {
     saveGeneration += 1
     savesOut += 1
     if savesOut > 1 { savesOverlapped = true }
-    return saveGeneration
+    return SettingsCloudKeySave(generation: saveGeneration, stamp: launches.signInsStamp())
   }
 
-  private func finishSave(_ reply: CloudAccountSignIns?, generation: Int) {
+  private func finishSave(_ reply: CloudAccountSignIns?, save: SettingsCloudKeySave) {
     savesOut -= 1
-    if let reply, generation == saveGeneration {
+    if let reply, save.generation == saveGeneration {
       signIns = reply
       // The new chat's free default reads the same answer (`workCloudNothingSignedIn`).
-      launches.noteAccountSignIns(reply)
+      launches.noteAccountSignIns(reply, savedAt: save.stamp)
     }
     guard savesOut == 0, savesOverlapped else { return }
     savesOverlapped = false
@@ -85,6 +85,7 @@ struct SettingsCloudAccountProviders: View {
   }
 
   private func loadSignIns() async {
+    let stamp = launches.signInsStamp()
     guard let client = await syncService.cloudServerClient() else {
       signInsError = "Sign in to \(Brand.name) again to see your saved keys."
       return
@@ -92,12 +93,18 @@ struct SettingsCloudAccountProviders: View {
     do {
       let read = try await client.accountSignIns()
       signIns = read
-      launches.noteAccountSignIns(read)
+      launches.noteAccountSignIns(read, readAt: stamp)
       signInsError = nil
     } catch {
       signInsError = cloudServerFailureMessage(error)
     }
   }
+}
+
+/// One key save: the view's save counter and the store's sign-in stamp when it started.
+private struct SettingsCloudKeySave {
+  let generation: Int
+  let stamp: AccountSignInsStamp
 }
 
 private struct SettingsCloudProviderRow: View {
@@ -107,8 +114,8 @@ private struct SettingsCloudProviderRow: View {
   let vaultUnknown: Bool
   /// Whether ADE desktop's sign-in reached ADE Cloud (a `desktop` provider); nil when unknown.
   let carried: Bool?
-  let beginSave: () -> Int
-  let finishSave: (CloudAccountSignIns?, _ generation: Int) -> Void
+  let beginSave: () -> SettingsCloudKeySave
+  let finishSave: (CloudAccountSignIns?, _ save: SettingsCloudKeySave) -> Void
   @Environment(\.openURL) private var openURL
   @State private var editing = false
   @State private var value = ""
@@ -227,12 +234,12 @@ private struct SettingsCloudProviderRow: View {
     busy = true
     error = nil
     fieldFocused = false
-    let generation = beginSave()
+    let ticket = beginSave()
     Task {
       var reply: CloudAccountSignIns?
       defer {
         busy = false
-        finishSave(reply, generation)
+        finishSave(reply, ticket)
       }
       guard let client = await syncService.cloudServerClient() else {
         error = "Sign in to \(Brand.name) again, then try again."

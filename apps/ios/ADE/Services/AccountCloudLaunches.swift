@@ -551,6 +551,13 @@ func cloudSetupStepStates(_ record: CloudLaunchRecord?) -> CloudSetupStepStates 
 
 // MARK: - Store
 
+/// When a sign-in read or save started: the account and the sign-in revision
+/// then (`AccountCloudLaunchStore.signInsStamp()`).
+struct AccountSignInsStamp: Equatable {
+  fileprivate let account: Int
+  fileprivate let revision: Int
+}
+
 /// The phone's ADE Cloud chat launches: the ones it started, and the
 /// account's active ones from any device (`GET /cloud/launches?active=1`), so
 /// a launch started on the web shows here too. While a launch is in
@@ -687,6 +694,9 @@ final class AccountCloudLaunchStore: ObservableObject {
   /// The account generation whose ADE Cloud sign-ins were read: a read that
   /// failed or was cancelled leaves it behind, so the next load reads again.
   private var signInsReadGeneration: Int?
+  /// Bumped when a save's answer lands or the sign-ins may have changed: a
+  /// read that started before it is older than what the store knows.
+  private var signInsRevision = 0
   private var activeReadAt: Date?
   private static let lastModelKey = "ade.cloudChat.lastModel.v1"
 
@@ -738,12 +748,10 @@ final class AccountCloudLaunchStore: ObservableObject {
     }
     guard needsSignIns else { return }
     // Whether a desktop-only sign-in (Antigravity) already reached ADE Cloud.
+    guard generation == accountGeneration else { return }
+    let stamp = signInsStamp()
     do {
-      let signIns = try await client.accountSignIns()
-      guard generation == accountGeneration else { return }
-      carriedSignIns = signIns.carried
-      accountSignIns = signIns
-      signInsReadGeneration = generation
+      noteAccountSignIns(try await client.accountSignIns(), readAt: stamp)
     } catch {
       cloudLaunchLog.notice("cloud_launches read=sign_ins failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
     }
@@ -754,11 +762,31 @@ final class AccountCloudLaunchStore: ObservableObject {
   /// elsewhere since reaches the free default. Reads nothing by itself.
   func signInsMayHaveChanged() {
     signInsReadGeneration = nil
+    signInsRevision &+= 1
   }
 
-  /// A fresh answer of `GET /cloud/sign-ins` this phone already has (the
-  /// keys screen's read, save or removal): kept as the last read.
-  func noteAccountSignIns(_ answer: CloudAccountSignIns) {
+  /// Take this when a sign-in read or save starts, and pass it back with its answer.
+  func signInsStamp() -> AccountSignInsStamp {
+    AccountSignInsStamp(account: accountGeneration, revision: signInsRevision)
+  }
+
+  /// The answer of a sign-in read (`GET /cloud/sign-ins`). The store keeps it
+  /// only while the account is the same and no save or change came after
+  /// the read started.
+  func noteAccountSignIns(_ answer: CloudAccountSignIns, readAt stamp: AccountSignInsStamp) {
+    guard stamp == signInsStamp() else { return }
+    keepSignIns(answer)
+  }
+
+  /// The answer of a key save or removal. The store keeps it while the
+  /// account is the same, and drops every read that started before it.
+  func noteAccountSignIns(_ answer: CloudAccountSignIns, savedAt stamp: AccountSignInsStamp) {
+    guard stamp.account == accountGeneration else { return }
+    signInsRevision &+= 1
+    keepSignIns(answer)
+  }
+
+  private func keepSignIns(_ answer: CloudAccountSignIns) {
     carriedSignIns = answer.carried
     accountSignIns = answer
     signInsReadGeneration = accountGeneration

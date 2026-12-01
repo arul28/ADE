@@ -8,6 +8,9 @@
 /** A streamed line longer than this is never the usage line: it isn't kept to be read. */
 const MAX_WATCHED_LINE_CHARS = 64_000;
 
+/** A refusal's body is read to this many bytes at most (4,000 characters of any text). */
+const MAX_REFUSAL_BYTES = 16_000;
+
 type Usage = Record<string, unknown>;
 type FoundUsage = { usage: Usage; model: unknown };
 
@@ -26,16 +29,21 @@ function streamLines(read: (line: string) => void, skipped: (bytes: number) => v
   let skipping = false;
   return {
     push(chunk: Uint8Array) {
-      if (skipping) skipped(chunk.byteLength);
-      const lines = (pending + decoder.decode(chunk, { stream: true })).split("\n");
-      pending = lines.pop() ?? "";
-      for (const line of lines) {
-        if (skipping) {
-          skipping = false;
-          continue;
+      let text = decoder.decode(chunk, { stream: true });
+      if (skipping) {
+        // The rest of the long line: its bytes up to the line's end, each counted once.
+        const end = text.indexOf("\n");
+        if (end < 0) {
+          skipped(chunk.byteLength);
+          return;
         }
-        read(line);
+        skipped(encoder.encode(text.slice(0, end + 1)).byteLength);
+        text = text.slice(end + 1);
+        skipping = false;
       }
+      const lines = (pending + text).split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) read(line);
       if (pending.length > MAX_WATCHED_LINE_CHARS) {
         skipped(encoder.encode(pending).byteLength);
         pending = "";
@@ -207,8 +215,30 @@ export function relayPlain(text: string, status: number, headers: Record<string,
 /** An upstream's refusal, read once: its status, and its OpenAI-shaped error's code and message when it sent one. */
 export type UpstreamRefusal = { status: number; code: string; message: string };
 
+/** The start of a refusal's body, enough for its error: the rest is never read. An unreadable body is empty. */
+async function refusalText(upstream: Response): Promise<string> {
+  const reader = upstream.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    for (let bytes = 0; bytes < MAX_REFUSAL_BYTES;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch {
+    // The status decides.
+    return "";
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return text.slice(0, 4_000);
+}
+
 export async function readRefusal(upstream: Response): Promise<UpstreamRefusal> {
-  const text = (await upstream.text().catch(() => "")).slice(0, 4_000);
+  const text = await refusalText(upstream);
   let error: Record<string, unknown> = {};
   try {
     const parsed = JSON.parse(text) as { error?: unknown };

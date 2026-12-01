@@ -390,11 +390,14 @@ export async function callFallback(call: FallbackCall): Promise<FallbackResult> 
     throw error;
   }
   // A new stretch starts only when none is running: the window counts from its first call, never its last.
+  // The call is counted and its answer is paid for: a failed write here never costs the person the answer.
   await env.DB.prepare(`
     update cloud_free_model_chats set fallback_requests = fallback_requests + 1,
       fallback_since = case when fallback_since is null or fallback_since < ? then ? else fallback_since end
     where user_id = ? and chat_id = ?
-  `).bind(now - FALLBACK_STICKY_MS, now, call.userId, call.chatId).run();
+  `).bind(now - FALLBACK_STICKY_MS, now, call.userId, call.chatId).run().catch((error: unknown) => {
+    reportCloudFailure("cloud.free_models.fallback_stretch_failed", { message: error instanceof Error ? error.message : "unknown" });
+  });
   // The reservation becomes the call's real cost, and its tokens count as any call's. Its usage never rides on
   // the chat's next card: that is Gravity's own calls' usage only.
   const ended = (usage: Record<string, unknown> | null, answerBytes: number) => call.keep((async () => {

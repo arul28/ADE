@@ -141,8 +141,9 @@ export async function sponsoredAbReport(env: GravityEnv, now: number, days: numb
 /**
  * Lines for the owner's daily report: ADE's own counts of the day, and what
  * Gravity says the day paid (ads and the Index), against `freeCostMicros`, the
- * day's cost of free-plan use. Nothing while the switch is off and the day
- * had no requests. Gravity's reports are best effort: a failed read says so.
+ * day's cost of free-plan use. With the switches off and no requests in the
+ * day, only the fallback's line when it has one. Gravity's reports are best
+ * effort: a failed read says so.
  */
 export async function sponsoredReportLines(env: GravityEnv, day: string, freeCostMicros: number | null): Promise<string[]> {
   const rows = (await env.DB.prepare("select kind, count from cloud_sponsored_days where day = ? and user_id = ?")
@@ -150,7 +151,12 @@ export async function sponsoredReportLines(env: GravityEnv, day: string, freeCos
   const counts = new Map(rows.map((row) => [row.kind, row.count]));
   const { mode, live } = await gravitySwitches(env);
   const inference = await inferenceSwitch(env);
-  if (mode === "off" && inference.mode === "off" && rows.length === 0) return [];
+  // Read first: a day's fallback spend shows even when the day has no other row.
+  const fallback = await fallbackReportLines(env, day).catch((error: unknown) => {
+    reportCloudFailure("cloud.free_models.fallback_report_failed", { message: error instanceof Error ? error.message : "unknown" });
+    return ["DAEX Free Models fallback: the day's numbers couldn't be read."];
+  });
+  if (mode === "off" && inference.mode === "off" && rows.length === 0) return fallback;
   const n = (kind: string) => counts.get(kind) ?? 0;
   const lines = [
     `Sponsored (${mode}${live ? ", live" : ", test ads"}): ${n("ad_request")} ad requests, ${n("ad_fill")} filled; `
@@ -172,10 +178,7 @@ export async function sponsoredReportLines(env: GravityEnv, day: string, freeCos
       + `refused ${refused.length ? refused.join(", ") : "none"}.`,
     );
   }
-  lines.push(...await fallbackReportLines(env, day).catch((error: unknown) => {
-    reportCloudFailure("cloud.free_models.fallback_report_failed", { message: error instanceof Error ? error.message : "unknown" });
-    return ["DAEX Free Models fallback: the day's numbers couldn't be read."];
-  }));
+  lines.push(...fallback);
   lines.push(...await adPriceReportLines(env, day).catch(() => ["Ad price: the day's numbers couldn't be read."]));
   if (!env.GRAVITY_API_KEY?.trim()) return lines;
   const key = env.GRAVITY_API_KEY.trim();

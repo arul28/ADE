@@ -521,7 +521,7 @@ private struct CloudFreeNewChatFixture: View {
     AccountCloudLaunchStore.shared.noteAccountSignIns(CloudNoComputerFixtureData.decode(#"""
     {"signIns":[{"id":"anthropic","label":"Anthropic API key","providers":["claude"],"method":"key","keyName":"API key","keyUrl":null,"saved":false,"savedAt":null}],
      "claudePasses":0,"unknown":false,"carried":{"claude":false,"codex":false,"antigravity":false},"carriedOn":{"enabled":true,"providers":{}}}
-    """#))
+    """#), readAt: AccountCloudLaunchStore.shared.signInsStamp())
   }
 
   var body: some View {
