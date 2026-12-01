@@ -425,10 +425,13 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     /** The server wakes a sleeping computer first. `computerIdle` is needed to grow the disk of a running one. */
     resize: (instanceId: string, args: { cpu?: number; memory?: number; disk?: number; computerIdle?: boolean; origin?: "mcp" }) =>
       request<{ status: string }>("POST", `${instancePath(instanceId)}/resize`, { body: args, timeoutMs: LIFECYCLE_TIMEOUT_MS }),
-    /** `keepLane.onlyIfSaved`: only while it rests with every lane's work saved (409 otherwise, nothing deleted). */
+    /**
+     * `keepLane.onlyIfSaved`: only while it rests with every lane's work saved (409 otherwise, nothing deleted).
+     * `onlyIfRestedAt`: the same, and only while it still rests from that rest (409 `work_changed` otherwise).
+     */
     deleteComputer: (
       instanceId: string,
-      args: { who?: string | null; reason?: string | null; keepLane?: { branchRef: string | null; onlyIfSaved?: boolean } } = {},
+      args: { who?: string | null; reason?: string | null; keepLane?: { branchRef: string | null; onlyIfSaved?: boolean }; onlyIfRestedAt?: number } = {},
     ) =>
       request<{ deleted: true }>("DELETE", instancePath(instanceId), { body: args }),
     /** Runs a shell command on the computer; the server wakes a sleeping one for it (that uses hours). */

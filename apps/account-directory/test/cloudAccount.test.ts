@@ -23,6 +23,7 @@ import { CloudProviderError, createCloudProvider } from "../src/cloud/provider";
 import { startCloudUpdate } from "../src/cloud/updates";
 import { failUnjoinedLaunches, MACHINE_LAUNCH_MIN_VERSION_SETTING } from "../src/cloud/launches";
 import { createComputerProvider } from "../src/cloud/computerProvider";
+import { markMacDeleteAfterSave } from "../src/cloud/macProvider";
 import { chargeSignInWait } from "../src/cloud/signInWait";
 import { blockAccount, enforceBlockOnComputer } from "../src/cloud/safety";
 import { ACCOUNT_BLOCKED_MESSAGE } from "../src/cloud/blocks";
@@ -2176,6 +2177,33 @@ describe("ADE Cloud account", () => {
     // A refusal deletes nothing and leaves no keep-the-lane mark behind; a delete keeps the lane.
     if (code) expect(computer(harness)).toEqual(expect.objectContaining({ deleted_at: null, lane_keep_reason: null }));
     expect(harness.rows("select lane_id from cloud_lanes_without_computer")).toEqual(code ? [] : [{ lane_id: "lane_pricing" }]);
+  });
+
+  // A person's lane delete whose work check read the saved copy sends back the rest it read (`onlyIfRestedAt`):
+  // the computer goes only while it still rests from that rest. A start since, from any device, may have made work
+  // the check never saw, so nothing is deleted.
+  it.each<[string, string, number | null, number, string | null]>([
+    ["it still rests from the rest the check read", "sleeping", null, 200, null],
+    ["it was used and rested again since (a newer saved copy)", "sleeping", NOW - MINUTE, 409, "work_changed"],
+    ["it is awake now", "running", null, 409, "computer_awake"],
+  ])("a lane delete after a check of its saved copy: %s", async (_label, status, restedAgainAt, expected, code) => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { status: "sleeping", awake_since: null, lane_id: "lane_pricing", lane_name: "pricing", backup_rest_at: NOW - HOUR, backup_report_id: SAVED_REPORT, backup_report_state: "current" });
+    provide(harness, INSTANCE, "sleeping");
+    // The work check's read: the rest its backups are from.
+    const checked = ((await (await harness.send(OWNER, "GET", instancePath)).json()) as { backups?: { restedAt?: number | null } }).backups?.restedAt;
+    expect(checked).toBe(NOW - HOUR);
+    if (restedAgainAt != null) harness.exec("update cloud_computers set backup_rest_at = ? where instance_id = ?", restedAgainAt, INSTANCE);
+    if (status === "running") {
+      harness.exec("update cloud_computers set status = 'running', awake_since = ? where instance_id = ?", NOW, INSTANCE);
+      harness.net.instances.get(INSTANCE)!.status = "running";
+    }
+
+    const response = await harness.send(OWNER, "DELETE", instancePath, { reason: "user", onlyIfRestedAt: checked });
+
+    expect([response.status, code ? (await errorOf(response))?.code : null]).toEqual([expected, code]);
+    expect(providerCalls(harness, new RegExp(`DELETE .*/instances/${INSTANCE}$`))).toHaveLength(code ? 0 : 1);
+    if (code) expect(computer(harness)).toEqual(expect.objectContaining({ deleted_at: null, idle_deleting_at: null }));
   });
 
   // While a move from the saved copy deletes the computer, no wake or command reaches it; a wake that got there first calls the delete off.
@@ -12516,7 +12544,13 @@ describe("Pricing v3's ad price", () => {
         const deletedAt = clock;
         expect(computer(harness, MAC).deleted_at).toBe(deletedAt);
         expect(saved().backups).toHaveLength(2);
+        // Storage is back but the @ menu's delete fails: the backups go, the menu stays for the next sweep.
         storageDown = false;
+        harness.injectFault((sql) => /delete from cloud_mention_snapshots/.test(sql));
+        await tickAt(clock + MINUTE);
+        await sweep();
+        harness.injectFault(null);
+        expect(saved()).toEqual({ backups: [], menus: [{ machine_key: "mk-mac" }] });
         await tickAt(clock + MINUTE);
         await sweep();
         expect(computer(harness, MAC).deleted_at).toBe(deletedAt);
@@ -12568,6 +12602,33 @@ describe("Pricing v3's ad price", () => {
         expect(labelDeletes).toBe(refusedAt + 1);
         expect(computer(harness, MAC).deleted_at).toBe(clock);
         expect(saved()).toEqual({ backups: [], menus: [] });
+      });
+
+      // A launch's delete and a person's, both waiting on NoMac at once: the second mark keeps the first's time and adds
+      // what the person's delete runs after, so the lane's saved work still goes with the Mac.
+      it("a person's delete marked after a launch's keeps the first mark's time and still takes the lane's saved work", async () => {
+        const first = clock;
+        await markMacDeleteAfterSave(harness.env, { instance_id: MAC, user_id: OWNER }, { who: null, reason: "launch_cancel" }, first);
+        await markMacDeleteAfterSave(harness.env, { instance_id: MAC, user_id: OWNER }, { who: null, reason: "user", after: { personDeletedLane: true, laneId: "lane-mac", machineKey: "mk-mac" } }, first + MINUTE);
+        expect(computer(harness, MAC).mac_delete_after_save_at).toBe(first);
+        await tickAt(clock + 2 * MINUTE);
+        await sweep();
+        expect(computer(harness, MAC).deleted_at).toBe(clock);
+        expect(saved()).toEqual({ backups: [], menus: [] });
+      });
+
+      // Deleted Macs whose after-steps keep failing never hold back one that hasn't been tried: the longest waiting goes first.
+      it("a deleted Mac's after-steps run before rows that failed since, however many", async () => {
+        const after = (machineKey: string) => ({ who: null, reason: "user", after: { personDeletedLane: false, laneId: null, machineKey } });
+        for (let i = 0; i < 20; i += 1) {
+          seedComputer(harness, { instance_id: `mac${String(i).padStart(32, "0")}`, provider: "nomac", os: "mac", status: "stopped", awake_since: null, machine_key: `mk-fail-${i}`,
+            deleted_at: clock - HOUR, mac_delete_after_save_at: clock - DAY + i, mac_delete_after_save_json: JSON.stringify({ ...after(`mk-fail-${i}`), afterTries: 3, afterTriedAt: clock - MINUTE }) });
+        }
+        harness.exec("update cloud_computers set deleted_at = ?, mac_delete_after_save_at = ?, mac_delete_after_save_json = ?, lane_id = null where instance_id = ?",
+          clock - HOUR, clock - HOUR, JSON.stringify(after("mk-mac")), MAC);
+        await sweep();
+        expect(JSON.parse(computer(harness, MAC).mac_delete_after_save_json as string)).toMatchObject({ afterDone: true });
+        expect(saved().menus).toEqual([]);
       });
     });
 

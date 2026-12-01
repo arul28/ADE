@@ -525,9 +525,14 @@ export async function stopMac(env: CloudEnv, row: ComputerRow, now: number, reas
   // write one after it (the write needs the token).
   // The session it stops is marked as DAEX's own stop in the same write: its end is then never read as a failed start
   // (`macObservedStatements`), whenever NoMac reports it.
-  const current = await env.DB.prepare(`update cloud_computers set mac_start_token = null, mac_stopped_session_id = coalesce(mac_session_id, mac_stopped_session_id)
-    where instance_id = ? returning mac_session_id, mac_state`)
-    .bind(row.instance_id).first<{ mac_session_id: string | null; mac_state: string | null }>();
+  // The mark it replaces is read in the same batch, so a stop NoMac refuses can put it back.
+  const [before, marked] = await env.DB.batch<{ mac_session_id: string | null; mac_state: string | null; mac_stopped_session_id: string | null }>([
+    env.DB.prepare("select mac_stopped_session_id from cloud_computers where instance_id = ?").bind(row.instance_id),
+    env.DB.prepare(`update cloud_computers set mac_start_token = null, mac_stopped_session_id = coalesce(mac_session_id, mac_stopped_session_id)
+      where instance_id = ? returning mac_session_id, mac_state`).bind(row.instance_id),
+  ]);
+  const current = marked?.results?.[0] ?? null;
+  const priorMark = before?.results?.[0]?.mac_stopped_session_id ?? null;
   row.mac_start_token = null;
   if (current) {
     row.mac_session_id = current.mac_session_id;
@@ -547,6 +552,12 @@ export async function stopMac(env: CloudEnv, row: ComputerRow, now: number, reas
   const sessionId = row.mac_session_id;
   // `confirm`: a stop ADE decided wins over a command another key sent in the last minutes.
   const answer = await macCall(env, "DELETE", `/mac/sessions/${encodeURIComponent(sessionId)}?confirm=true`);
+  if (answer.status >= 400 && answer.status < 500 && answer.status !== 404 && answer.status !== 410) {
+    // NoMac refused the stop outright: the session runs on, so its end is its own again (a failed start reads as one).
+    // A 5xx or no answer may have stopped it: the mark stays.
+    await env.DB.prepare("update cloud_computers set mac_stopped_session_id = ? where instance_id = ? and mac_stopped_session_id = ?")
+      .bind(priorMark, row.instance_id, sessionId).run();
+  }
   if (answer.status >= 400 && answer.status !== 404 && answer.status !== 410) {
     throw new CloudProviderError(CLOUD_MAC_STATE_SENTENCES.stopping, TRY_AGAIN_CODE, 503);
   }
@@ -641,12 +652,16 @@ export type MacDeleteAfterSave = {
  * A Mac whose delete NoMac refused for now (`try_again`): stopped already, it
  * is gone for the person from this write (no place on the account, not in
  * the lists, can't start), and the launch sweep deletes it and its drive once
- * NoMac lets it go (`deleteOwedComputers`). A second mark keeps the first.
+ * NoMac lets it go (`deleteOwedComputers`).
  */
 export async function markMacDeleteAfterSave(env: CloudEnv, row: Pick<ComputerRow, "instance_id" | "user_id">, why: MacDeleteAfterSave, now: number): Promise<void> {
+  // A second mark (a launch's delete and a person's, both waiting at once) keeps the first's time, its who and
+  // reason, and the sweep's retry facts, and adds what runs after the delete (`after`) when the first had none:
+  // `json_patch(new, first)` lets the first win every key it has.
   await env.DB.prepare(`
-    update cloud_computers set mac_delete_after_save_at = coalesce(mac_delete_after_save_at, ?), mac_delete_after_save_json = coalesce(mac_delete_after_save_json, ?)
-    where instance_id = ? and user_id = ? and deleted_at is null
+    update cloud_computers set mac_delete_after_save_at = coalesce(mac_delete_after_save_at, ?1),
+      mac_delete_after_save_json = case when json_valid(mac_delete_after_save_json) then json_patch(?2, mac_delete_after_save_json) else ?2 end
+    where instance_id = ?3 and user_id = ?4 and deleted_at is null
   `).bind(now, JSON.stringify(why), row.instance_id, row.user_id).run();
 }
 

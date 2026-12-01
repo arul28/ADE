@@ -214,7 +214,7 @@ export function createCloudLaneAccount(deps: CloudLaneAccountDeps) {
    * chats go too, unless `keepChats`: then they stay readable from ADE Cloud.
    * `onlyChats` deletes only those (a move's), and keeps the rest.
    */
-  const deleteLane = async (args: { instanceId: string; skipCheck?: boolean; keepChats?: boolean; onlyChats?: readonly string[]; keepLane?: boolean }): Promise<CloudLaneDeleteResult> => {
+  const deleteLane = async (args: { instanceId: string; skipCheck?: boolean; keepChats?: boolean; onlyChats?: readonly string[]; keepLane?: boolean; onlyIfRestedAt?: number }): Promise<CloudLaneDeleteResult> => {
     if (busy(args.instanceId)) {
       // A tier change mid-way would make a computer the delete doesn't know.
       return { ok: false, message: "This lane is changing size. Wait for it to finish, or cancel it, then delete.", unpushed: null, unpushedLanes: [], chatsKept: true };
@@ -224,7 +224,15 @@ export function createCloudLaneAccount(deps: CloudLaneAccountDeps) {
     // "Delete anyway" keeps the lane and its chats, and checks, saves and pushes nothing.
     const keepLane = args.keepLane === true;
     const state = args.skipCheck || keepLane || !instance ? null : await workState({ instanceId: args.instanceId, instance });
-    const result = await deps.machines.run({ action: "delete", instanceId: args.instanceId, machineKey, ...(keepLane ? { keepLane: { branchRef: null } } : {}) });
+    // A check read from the saved copy holds only while the computer still rests from that rest (the server refuses otherwise).
+    const onlyIfRestedAt = keepLane ? undefined : args.onlyIfRestedAt ?? state?.restedAt;
+    const result = await deps.machines.run({
+      action: "delete",
+      instanceId: args.instanceId,
+      machineKey,
+      ...(keepLane ? { keepLane: { branchRef: null } } : {}),
+      ...(typeof onlyIfRestedAt === "number" ? { onlyIfRestedAt } : {}),
+    });
     // The chats go after the computer, so a turn that saves a last part can't bring one back.
     const chatsDeleted = result.ok && !args.keepChats && !keepLane && machineKey
       ? await deleteSavedChatsOf({ machineKey, formerMachineKeys: formerMachineKeysOf(instance?.metadata), onlyChats: args.onlyChats ? new Set(args.onlyChats) : null })

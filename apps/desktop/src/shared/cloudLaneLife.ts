@@ -58,6 +58,12 @@ export type CloudLaneWorkState = {
    */
   checkedBy?: "computer" | "backups";
   /**
+   * With `backups`: the rest those backups are from (`backups.restedAt`). The
+   * delete sends it back (`onlyIfRestedAt`), so a start since, from any
+   * device, which may have made work this check never saw, refuses it.
+   */
+  restedAt?: number;
+  /**
    * A DAEX Cloud Mac that isn't on: nothing was read on it, and nothing on it
    * can be pushed without starting it, so no push is offered. What the
    * account saved of its lanes still shows.
@@ -118,7 +124,7 @@ export function cloudWorkLanesFromBackups(backups: readonly CloudLaneBackupFacts
  * a read that fails leaves the saved case to the computer (a Mac: unknown).
  */
 export async function cloudRestingWorkState(
-  instance: { status: string; os?: string | null; backups?: { saved: boolean } | null } | null,
+  instance: { status: string; os?: string | null; backups?: { saved: boolean; restedAt?: number | null } | null } | null,
   machineKey: string | null,
   readBackups: ((machineKey: string) => Promise<readonly CloudLaneBackupFacts[]>) | null,
   onReadFailed?: (error: unknown) => void,
@@ -127,7 +133,15 @@ export async function cloudRestingWorkState(
   if (instance.backups?.saved === true && machineKey && readBackups) {
     try {
       const unpushedLanes = cloudWorkLanesFromBackups(await readBackups(machineKey));
-      return { unpushed: unpushedLanes.length > 0, unpushedLanes, message: null, checkedBy: "backups", ...(instance.os === "mac" ? { macAtRest: true as const } : {}) };
+      const restedAt = instance.backups.restedAt;
+      return {
+        unpushed: unpushedLanes.length > 0,
+        unpushedLanes,
+        message: null,
+        checkedBy: "backups",
+        ...(typeof restedAt === "number" ? { restedAt } : {}),
+        ...(instance.os === "mac" ? { macAtRest: true as const } : {}),
+      };
     } catch (error) {
       onReadFailed?.(error);
     }
@@ -151,6 +165,12 @@ export type CloudLaneDeleteOptions = {
    * Nothing is checked, saved or pushed first.
    */
   keepLane?: boolean;
+  /**
+   * The rest the work check read the lane's work from (`CloudLaneWorkState.restedAt`):
+   * the computer goes only while it still rests from it, else nothing is deleted
+   * and the answer says to check again.
+   */
+  onlyIfRestedAt?: number;
 };
 
 export type CloudLaneDeleteResult = {

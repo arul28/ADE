@@ -1936,7 +1936,9 @@ async function runAfterSteps(env: CloudEnv, computer: ComputerRow, after: AfterS
   try {
     // The lane and key as at the delete: the close clears the row's lane.
     const text = (value: unknown, fallback: string | null | undefined) => (typeof value === "string" ? value : fallback ?? null);
-    await afterComputerDeleted(env, { ...computer, lane_id: text(after.laneId, computer.lane_id), machine_key: text(after.machineKey, computer.machine_key) }, after.personDeletedLane === true);
+    const finished = await afterComputerDeleted(env, { ...computer, lane_id: text(after.laneId, computer.lane_id), machine_key: text(after.machineKey, computer.machine_key) }, after.personDeletedLane === true);
+    // Done only when every step went: a step that failed is tried again at the next tick.
+    if (!finished) throw new Error("A step after the delete didn't finish.");
     await setMarkFacts(env, computer, { afterDone: true });
   } catch (error) {
     const prior = parseJsonColumn<{ afterTries?: unknown } | null>(computer.mac_delete_after_save_json ?? null, null, { launchId: computer.instance_id, column: "mac_delete_after_save_json" });
@@ -1948,12 +1950,15 @@ async function runAfterSteps(env: CloudEnv, computer: ComputerRow, after: AfterS
   }
 }
 
-/** Deleted Macs whose after-steps (`runAfterSteps`) haven't run to the end: tried again, a share of the tick. */
+/**
+ * Deleted Macs whose after-steps (`runAfterSteps`) haven't run to the end: tried again, a share of the tick, the
+ * longest waiting first (by the last try, else the mark), so rows that keep failing never hold the rest back.
+ */
 async function finishAfterSteps(env: CloudEnv, now: number, markSql: (path: string) => string): Promise<void> {
   const rows = (await env.DB.prepare(`
     select * from cloud_computers where deleted_at is not null and mac_delete_after_save_at is not null
       and ${markSql("$.after")} is not null and ${markSql("$.afterDone")} is null
-    order by mac_delete_after_save_at limit ?
+    order by coalesce(${markSql("$.afterTriedAt")}, mac_delete_after_save_at) limit ?
   `).bind(UNJOINED_PER_TICK).all<ComputerRow>()).results ?? [];
   for (const computer of rows) {
     const why = parseJsonColumn<{ after?: AfterSteps } | null>(computer.mac_delete_after_save_json ?? null, null, { launchId: computer.instance_id, column: "mac_delete_after_save_json" });

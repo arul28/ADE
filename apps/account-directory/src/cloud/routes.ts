@@ -1735,16 +1735,23 @@ const COMPUTER_ALREADY_DELETING_MESSAGE = "DAEX Cloud is deleting this computer 
  * backups in that write, so the claim fails.
  * Null when it holds; else the refusal, with nothing deleted.
  */
-async function claimSavedDelete(env: CloudEnv, computer: ComputerRow, now: number): Promise<Response | null> {
+async function claimSavedDelete(env: CloudEnv, computer: ComputerRow, now: number, restedAt: number | null = null): Promise<Response | null> {
   const claimed = await env.DB.prepare(`
     update cloud_computers set idle_deleting_at = ?
     where instance_id = ? and deleted_at is null and (idle_deleting_at is null or idle_deleting_at < ?)
       and backup_rest_at is not null and backup_report_state = 'current' and status in ('sleeping', 'stopped')
-  `).bind(now, computer.instance_id, now - SAVED_DELETE_CLAIM_STALE_MS).run();
+      and (? is null or backup_rest_at = ?)
+  `).bind(now, computer.instance_id, now - SAVED_DELETE_CLAIM_STALE_MS, restedAt, restedAt).run();
   if ((claimed.meta?.changes ?? 0) === 1) return null;
   const saved = await restingBackupState(env, computer.instance_id);
-  return saved.ok ? fail("computer_deleting", COMPUTER_ALREADY_DELETING_MESSAGE, 409) : fail(saved.code, saved.reason, 409);
+  if (!saved.ok) return fail(saved.code, saved.reason, 409);
+  const rest = restedAt == null ? null : await env.DB.prepare("select backup_rest_at from cloud_computers where instance_id = ?")
+    .bind(computer.instance_id).first<{ backup_rest_at: number | null }>();
+  return rest && rest.backup_rest_at !== restedAt ? fail("work_changed", WORK_CHANGED_MESSAGE, 409) : fail("computer_deleting", COMPUTER_ALREADY_DELETING_MESSAGE, 409);
 }
+
+/** A delete whose work check read a rest that has ended since: someone used the computer after the check. */
+const WORK_CHANGED_MESSAGE = "This computer was used after DAEX checked its work, so it wasn't deleted. Check again, then delete.";
 
 /** A delete that didn't happen gives its claim back, so the computer takes work again. */
 const unclaimSavedDelete = (env: CloudEnv, instanceId: string, now: number): Promise<unknown> =>
@@ -1779,14 +1786,17 @@ async function handleDelete(request: Request, env: CloudEnv, computer: ComputerR
   const keepLane = body.keepLane && typeof body.keepLane === "object" && !Array.isArray(body.keepLane)
     ? body.keepLane as Record<string, unknown>
     : null;
-  // A move from the saved copy: the computer goes only while it rests with every lane saved.
-  const onlyIfSaved = keepLane?.onlyIfSaved === true;
+  // A move from the saved copy: the computer goes only while it rests with every lane saved. A delete whose
+  // work check read the saved copy (`onlyIfRestedAt`) goes only while it still rests from that same rest:
+  // a start since (by any device) may have made work the check never saw.
+  const restedAt = typeof body.onlyIfRestedAt === "number" && Number.isFinite(body.onlyIfRestedAt) ? body.onlyIfRestedAt : null;
+  const onlyIfSaved = keepLane?.onlyIfSaved === true || restedAt != null;
   if (onlyIfSaved) {
     const rests = await refuseUnlessRestsSaved(env, provider, computer);
     if (rests instanceof Response) return rests;
     // From here no wake goes through until the delete ends or the claim is given back.
     // Gone already: nothing can wake it, so no claim; the close below finishes the delete.
-    const refused = rests === "gone" ? null : await claimSavedDelete(env, computer, now);
+    const refused = rests === "gone" ? null : await claimSavedDelete(env, computer, now, restedAt);
     if (refused) return refused;
   }
   /** Nothing was deleted: the claim goes, so the computer takes work again. */

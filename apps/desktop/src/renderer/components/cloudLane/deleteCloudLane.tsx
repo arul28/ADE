@@ -135,6 +135,8 @@ export async function deleteCloudLaneWithCheck(input: CloudLaneDeleteOptions & {
 
   let deleted = false;
   let keepChats = input.keepChats === true;
+  /** The rest the last check read the work from: the delete goes only while the computer still rests from it. */
+  let restedAt: number | undefined;
   try {
     setDeletePhase(instanceId, "checking");
     // On an awake computer the check runs while the question is up, so a yes
@@ -158,6 +160,7 @@ export async function deleteCloudLaneWithCheck(input: CloudLaneDeleteOptions & {
       progress("Checking for work that isn't on GitHub…");
       checking ??= readWork();
       const work = await checking;
+      restedAt = work.restedAt;
       if (work.unpushed === false) break;
       dismissToast(toastId);
       let pushFirst = false;
@@ -221,7 +224,12 @@ export async function deleteCloudLaneWithCheck(input: CloudLaneDeleteOptions & {
 
     setDeletePhase(instanceId, "deleting");
     progress("Deleting its computer…");
-    const done = await deleteCloudLane(instanceId, { skipCheck: true, keepChats, ...(input.onlyChats ? { onlyChats: input.onlyChats } : {}) });
+    const done = await deleteCloudLane(instanceId, {
+      skipCheck: true,
+      keepChats,
+      ...(input.onlyChats ? { onlyChats: input.onlyChats } : {}),
+      ...(restedAt != null ? { onlyIfRestedAt: restedAt } : {}),
+    });
     if (!done.ok && done.retryLater) {
       // Nothing broke (a Mac still saving its drive): a plain notice to try again, no report.
       showToast({ id: toastId, tone: "info", title: `${laneName} isn't deleted yet`, message: done.message, durationMs: CLOUD_LANE_JOB_RESULT_MS, replayMask: { title: true } });

@@ -105,7 +105,7 @@ export type CloudProvider = {
    * `reason` and `who` go in the server's delete log. `keepLane` keeps the
    * lane the computer was made for as a lane without a computer.
    */
-  deleteInstance(id: string, context?: { who?: string | null; reason?: string; keepLane?: { branchRef: string | null } | null }): Promise<void>;
+  deleteInstance(id: string, context?: { who?: string | null; reason?: string; keepLane?: { branchRef: string | null } | null; onlyIfRestedAt?: number }): Promise<void>;
   /** The account's lanes whose computer is gone while the lane stays. Needs no wake. */
   listLanesWithoutComputer(): Promise<CloudLaneWithoutComputer[]>;
   /** Ends a lane without a computer (the person deleted the lane). True when there was one. */

@@ -587,7 +587,9 @@ export function buildCloudLaneVerbs(deps: CloudLaneVerbDeps) {
           work = await account.workState({ instanceId, instance });
           // Work not checked (a stopped Mac, a check that failed): what the account saved of the lane, which goes with it.
           const saved = work.unpushed === null && lane.backup
-            ? `${BRAND.CLOUD_NAME} saved its work on ${lane.backup.savedAt.slice(0, 10)} (${workLine({ ahead: lane.backup.commits, dirty: lane.backup.files > 0, files: lane.backup.files })}); that saved copy goes with the lane.`
+            ? `${BRAND.CLOUD_NAME} saved its work on ${lane.backup.savedAt.slice(0, 10)} (${lane.backup.commits > 0 || lane.backup.files > 0
+              ? workLine({ ahead: lane.backup.commits, dirty: lane.backup.files > 0, files: lane.backup.files })
+              : "no unpushed commits or changed files"}); that saved copy goes with the lane.`
             : null;
           return [goesLine(lane.chats), workBody(work), saved].filter(Boolean).join("\n");
         },
@@ -618,8 +620,10 @@ export function buildCloudLaneVerbs(deps: CloudLaneVerbDeps) {
         }
       }
       return await shownInChat(approval, { running: `Deleting ${lane.name}…`, done: `Deleted ${lane.name}`, failed: `Couldn't delete ${lane.name}` }, async () => {
-        const deleted = await countFailure("cloud_lane_deleted", account.deleteLane({ instanceId, skipCheck: true }));
         const checked = work as CloudLaneWorkState | null;
+        // The card's check read the saved copy: the delete goes only while the computer still rests from that rest
+        // (the server refuses in the same write that would let it go; the read above only says so sooner).
+        const deleted = await countFailure("cloud_lane_deleted", account.deleteLane({ instanceId, skipCheck: true, ...(checked?.restedAt != null ? { onlyIfRestedAt: checked.restedAt } : {}) }));
         logger.info?.("cloud.lane_delete_verb", { ok: deleted.ok, by: approval.by, checked: checked != null });
         captureCloudLaneAnalytics(deps.analytics, "api", "cloud_lane_deleted", !deleted.ok ? "failed" : deleted.chatsKept ? "partial" : "completed");
         return {

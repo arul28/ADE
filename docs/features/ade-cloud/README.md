@@ -1763,6 +1763,14 @@ never a pin.
   kept-lane restore. Actions `cloud.kept_lane_move_preview` / `kept_lane_move` /
   `kept_lane_move_status` go to the destination's pin. DAEX Cloud is never a
   destination.
+- **Delete after a check of the saved copy**: when the work check of a
+  resting computer read its backups (`checkedBy: "backups"`, with the
+  instance's `backups.restedAt`), the lane delete on desktop and web (the
+  dialog and `cloud.lane_delete`) sends that stamp back as `onlyIfRestedAt`.
+  The server deletes only while the computer still rests from that same
+  rest, in the claim's one write (`claimSavedDelete`); a start since, from
+  any device, refuses it with `409 work_changed` or `computer_awake`, nothing
+  is deleted, and the person checks again (a notice, not a failure).
 - **Keep the lane on a fresh computer**: push first, then the server deletes the
   computer with `keepLane` (`cloud_lanes_without_computer`).
 - **A message to a chat whose computer is gone** (`chatMessages.ts`
