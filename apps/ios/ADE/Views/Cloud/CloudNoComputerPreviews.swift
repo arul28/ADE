@@ -126,6 +126,10 @@ enum CloudNoComputerPreviews {
       // The picker of a chat that reports to a parent chat: the DAEX Free
       // Models rows are grey, with a lock and the reason.
       return AnyView(CloudModelsFixture(catalog: CloudNoComputerFixtureData.freeCatalog, currentModelId: "opencode/opencode/big-pickle", currentProvider: "opencode", reportsToParent: true))
+    case "duo-cloud-models-ad-current":
+      // A chat on a DAEX Free Model: the current-model bar shows its name
+      // and tag beside the effort and Fast labels.
+      return AnyView(CloudModelsFixture(catalog: CloudNoComputerFixtureData.freeCatalog, currentModelId: "opencode/ade-free/deepseek-v4.1-flash", currentProvider: "opencode", offersFreeModels: true))
     case "duo-cloud-lanes":
       return AnyView(CloudLanesFixture())
     case "duo-cloud-new-chat-free":
@@ -572,6 +576,8 @@ private struct CloudModelsFixture: View {
   var currentModelId = "anthropic/claude-sonnet-4-5"
   var currentProvider = "claude"
   var reportsToParent = false
+  /// The account offers the DAEX Free Models (always so when `reportsToParent`).
+  var offersFreeModels = false
 
   var body: some View {
     ADEColor.pageBackground.ignoresSafeArea()
@@ -586,7 +592,7 @@ private struct CloudModelsFixture: View {
       }
       .task {
         AccountCloudLaunchStore.shared.seedPreview(catalog: catalog, catalogError: nil, entries: [])
-        guard reportsToParent else { return }
+        guard reportsToParent || offersFreeModels else { return }
         // The account offers the DAEX Free Models and the person said yes, so
         // only the reporting rule keeps the rows off.
         let account: CloudPhoneAccount? = try? JSONDecoder().decode(CloudPhoneAccount.self, from: Data(#"{"plan":"free","hours":{"includedMilli":600000,"usedMilli":0,"leftMilli":600000,"percentUsed":0,"state":"none"},"freeModels":{"modelIds":["opencode/ade-free/deepseek-v4.1-flash","opencode/ade-free/glm-5.3-flash"],"available":true,"consent":"granted","format":"below_reply"}}"#.utf8))
