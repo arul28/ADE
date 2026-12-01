@@ -399,7 +399,8 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
   }, [selectableSessionsById]);
 
   // TEMPORARY stuck-sidebar diagnostic (`workSidebarClickDiagnostics.ts`): what the Work page knows about a clicked row, read at check time.
-  const sidebarClickDiagnostics = useWorkSidebarClickDiagnostics(active, (id, binding) => {
+  const sidebarPaneRef = useRef<HTMLDivElement | null>(null);
+  const sidebarClickDiagnostics = useWorkSidebarClickDiagnostics(active, sidebarPaneRef, (id, binding) => {
     const root = rootAppStoreApi.getState();
     const rawMachines = Object.values(root.crossMachineLanesByMachineId ?? {});
     const session = selectableSessionsById.get(id) ?? null;
@@ -2275,7 +2276,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
 
   const sessionListPane = useMemo(
     () => (
-      <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col" data-tour="work.sessionsPane">
+      <div ref={sidebarPaneRef} className="flex h-full min-h-0 min-w-0 flex-1 flex-col" data-tour="work.sessionsPane">
           {/* Active-binding inventory only: this pane reads and filters foreign
               rows from its own cross-machine union subscription. */}
           <SessionListPane
