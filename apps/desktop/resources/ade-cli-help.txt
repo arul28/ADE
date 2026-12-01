@@ -410,6 +410,10 @@ DAEX Search
   Personal/no-project chats are excluded. Returns ranked matches with a deep
   link per result. Prefer this over grepping .ade/ internals.
 
+  It searches this machine only; for other machines' chats use
+  daex chat list --all-machines --text. Run from inside a chat, --text marks
+  that chat's own hits [this chat].
+
     $ daex search "login redirect" --text
     $ daex search "flaky test" --kind chat,terminal --text
     $ daex search "auth" --lane fix-login --limit 10 --json
