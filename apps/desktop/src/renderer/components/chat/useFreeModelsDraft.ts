@@ -201,6 +201,19 @@ export function useFreeModelsDraft(args: {
   }, [draftKey]);
   useEffect(() => {
     const state = freeDefaultRef.current;
+    // The answer moved while the draft still sits on the model it put there
+    // (a DAEX Cloud account's `freeModels` read after its sign-ins and model
+    // list): follow it. A model someone chose stays.
+    if (
+      state.settled && state.appliedId && freeDefaultModelId && freeDefaultModelId !== state.appliedId
+      && modelId === state.appliedId && !draftModelChosenRef.current && defaultDraft && nothingSignedIn
+    ) {
+      if (adeModelChangeRef.current?.(freeDefaultModelId)) {
+        state.appliedId = freeDefaultModelId;
+        draftKeepsMachineDefaultsRef.current = true;
+      }
+      return;
+    }
     if (state.settled || !defaultDraft || !composerReady || !nothingSignedIn) return;
     if (state.baseModelId === null) state.baseModelId = modelId;
     // A model someone chose wins, also one chosen before the status arrived,

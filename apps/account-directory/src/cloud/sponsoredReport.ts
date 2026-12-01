@@ -3,6 +3,7 @@ import { ALL, INDEX_REPORT_URL, PLACEMENTS, PLATFORM_URL, SPLIT_ARMS, type Gravi
 import { TURN_TTL_MS } from "./sponsoredTurns";
 import { utcDay } from "./plans";
 import { readCloudSettings } from "./settings";
+import { reportCloudFailure } from "./store";
 import { gravitySwitches, inferenceSwitch } from "./sponsoredSwitch";
 import { adPriceReportLines } from "./adPrice";
 import { fallbackReportLines } from "./freeModelsFallback";
@@ -171,7 +172,10 @@ export async function sponsoredReportLines(env: GravityEnv, day: string, freeCos
       + `refused ${refused.length ? refused.join(", ") : "none"}.`,
     );
   }
-  lines.push(...await fallbackReportLines(env, day).catch(() => ["DAEX Free Models fallback: the day's numbers couldn't be read."]));
+  lines.push(...await fallbackReportLines(env, day).catch((error: unknown) => {
+    reportCloudFailure("cloud.free_models.fallback_report_failed", { message: error instanceof Error ? error.message : "unknown" });
+    return ["DAEX Free Models fallback: the day's numbers couldn't be read."];
+  }));
   lines.push(...await adPriceReportLines(env, day).catch(() => ["Ad price: the day's numbers couldn't be read."]));
   if (!env.GRAVITY_API_KEY?.trim()) return lines;
   const key = env.GRAVITY_API_KEY.trim();

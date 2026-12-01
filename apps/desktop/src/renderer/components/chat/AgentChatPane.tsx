@@ -20541,11 +20541,15 @@ export function AgentChatPane({
   // account's sign-ins itself (`useAdeCloudComposer`), as the check above can't there.
   const adeCloudFreeDraft = freeDefaultDraftOpen && adeCloudMode && !isWorkCliLaunchDraft && !launchRunsOnAdeCloud;
   const adeCloudAccountNothingSignedIn = isWebClientMode() ? adeCloudWebNothingSignedIn : adeCloudNothingSignedIn;
+  // No answer until the account state is read: an account not read yet is
+  // not one the DAEX Free Models don't reach (that reads as Zen). A read that
+  // fails leaves the draft on the model it has, which the person picks.
+  const adeCloudAccountRead = adeCloud.account != null;
   const adeCloudFreeDefaultModelId = useMemo(
-    () => (adeCloudFreeDraft && adeCloudAccountNothingSignedIn === true && adeCloudModelIds
+    () => (adeCloudFreeDraft && adeCloudAccountNothingSignedIn === true && adeCloudModelIds && adeCloudAccountRead
       ? cloudChatFreeDefaultModelId({ freeModels: adeCloud.account?.freeModels ?? null, listedModelIds: adeCloudModelIds })
       : null),
-    [adeCloud.account?.freeModels, adeCloudAccountNothingSignedIn, adeCloudFreeDraft, adeCloudModelIds],
+    [adeCloud.account?.freeModels, adeCloudAccountNothingSignedIn, adeCloudAccountRead, adeCloudFreeDraft, adeCloudModelIds],
   );
   // Free models (`shared/freeModels.ts`), from the composer machine's status
   // like the sign-in check above, or the account's answer for DAEX Cloud.

@@ -1387,12 +1387,13 @@ struct WorkNewChatScreen: View {
 
   /// DAEX Cloud's free default for a new chat, from the account only (its
   /// DAEX Cloud sign-ins, its `freeModels`, DAEX Cloud's list), never a
-  /// computer: nil while anything is signed in there or it isn't known.
+  /// computer: nil while anything is signed in there or it isn't known. The
+  /// account state not read yet is not known either: it would read as Zen.
   private var cloudFreeDefaultModelId: String? {
     guard isCloudSelected, workCloudNothingSignedIn(WorkCloudSignInFacts(cloudLaunches.accountSignIns)) == true,
-          let listed = cloudOpenCodeModelIds
+          let listed = cloudOpenCodeModelIds, let account = cloudStore.account
     else { return nil }
-    return workCloudFreeDefaultModelId(freeModels: cloudStore.account?.freeModels, listedModelIds: listed)
+    return workCloudFreeDefaultModelId(freeModels: account.freeModels, listedModelIds: listed)
   }
 
   /// The OpenCode models DAEX Cloud lists for this account (its free models among them); nil before the list is read.

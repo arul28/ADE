@@ -7,7 +7,7 @@ import { handleCloudBillingPublicRequest, reportExtraHours } from "../src/cloud/
 import { enforcePhoneAllowance, handleNomacWebhook, runPhoneChecks } from "../src/cloud/phones";
 import { revylSpentMicros } from "../src/cloud/phoneRoute";
 import { deleteCloudAccount } from "../src/cloud/accountDeletion";
-import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, CLOUD_FREE_MODELS_TERMS_VERSION, type CloudAccountState, type CloudPhoneState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, CLOUD_LAUNCH_CLEANUP_DELETE_REASON, CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_FAILED_COMPUTER_KEPT, CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, type CloudModelCatalog } from "../src/cloud/contract";
+import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, CLOUD_FREE_MODELS_TERMS_VERSION, type CloudAccountState, type CloudPhoneState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, CLOUD_LAUNCH_ZEN_QUERY, CLOUD_LAUNCH_CLEANUP_DELETE_REASON, CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_FAILED_COMPUTER_KEPT, CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, type CloudModelCatalog } from "../src/cloud/contract";
 import { deleteAllAccountChats } from "../src/cloud/chats";
 import { CLOUD_MENTION_SNAPSHOT_MAX_BYTES } from "../../desktop/src/shared/cloudMentionSnapshot";
 import { pruneSponsored } from "../src/cloud/sponsoredReport";
@@ -4284,6 +4284,44 @@ describe("ADE Cloud server launcher", () => {
       freeModelsOn();
       await startWaiting();
       const move = (body: Row = {}) => harness.send(OWNER, "POST", `/cloud/launches/${LAUNCH}/free-model`, body);
+      // The step's offer, for a client that doesn't know Zen's free model and one that does, by the account's answer.
+      const DAEX = "opencode/ade-free/deepseek-v4.1-flash";
+      const ZEN = "opencode/opencode/big-pickle";
+      const offered = async (query: string) => {
+        const body = (await (await harness.send(OWNER, "GET", `/cloud/launches/${LAUNCH}${query}`)).json()) as { signIn: { freeModel: { modelId: string } | null } | null };
+        return body.signIn?.freeModel?.modelId ?? null;
+      };
+      const answered = (consent: "granted" | "declined" | null) => {
+        harness.exec("delete from cloud_free_model_consent where user_id = ?", OWNER);
+        if (consent) harness.insert("cloud_free_model_consent", { user_id: OWNER, consent, email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: CLOUD_FREE_MODELS_TERMS_VERSION });
+      };
+      const moveRefusal = async (query: string) => {
+        const response = await harness.send(OWNER, "POST", `/cloud/launches/${LAUNCH}/free-model${query}`, {});
+        return [response.status, ((await response.json()) as { error?: { code?: string } }).error?.code];
+      };
+      const offers: Array<[string, () => void, string | null, string]> = [
+        ["yes", () => answered("granted"), DAEX, DAEX],
+        ["no answer", () => answered(null), DAEX, DAEX],
+        ["no", () => answered("declined"), DAEX, ZEN],
+        ["not reached", () => { answered("granted"); harness.exec("delete from cloud_sponsored_testers where user_id = ?", OWNER); }, null, ZEN],
+      ];
+      for (const [label, arrange, plain, zenAware] of offers) {
+        arrange();
+        expect([label, await offered(""), await offered(`?${CLOUD_LAUNCH_ZEN_QUERY}=1`)]).toEqual([label, plain, zenAware]);
+      }
+      // The move asks the same gate: a missing yes is asked for (Zen or not); a no moves only a client that knows Zen.
+      answered(null);
+      harness.insert("cloud_sponsored_testers", { user_id: OWNER, added_at: NOW });
+      expect(await moveRefusal("")).toEqual([409, "free_models_consent"]);
+      expect(await moveRefusal(`?${CLOUD_LAUNCH_ZEN_QUERY}=1`)).toEqual([409, "free_models_consent"]);
+      answered("declined");
+      expect(await moveRefusal("")).toEqual([409, "free_models_consent"]);
+      harness.exec("delete from cloud_sponsored_testers where user_id = ?", OWNER);
+      answered("granted");
+      expect(await moveRefusal("")).toEqual([409, "free_models_unavailable"]);
+      harness.insert("cloud_sponsored_testers", { user_id: OWNER, added_at: NOW });
+      // A refused move changed nothing: the chat is still offered the way out.
+      expect(await offered("")).toBe(DAEX);
       // An outside agent never takes it for the person.
       expect((await move({ origin: "mcp" })).status).toBe(403);
       const moved = await move();
@@ -4820,6 +4858,37 @@ describe("ADE Cloud account data and event wakes", () => {
       expect(text).not.toMatch(/secret-value|secret_value|login-secret|antigravity/);
     },
   );
+
+  // Which carried sign-ins DAEX Cloud may use: the vault's key names and the account's `providerLogins.cloud`
+  // setting; a setting that can't be read names none (never "all on").
+  it.each<[string, Response | Row | null, Row | undefined]>([
+    ["never set: every carried sign-in on", null, { enabled: true, providers: { codex: true, antigravity: true } }],
+    ["one provider's key switched off", { off: ["codex/0123456789ab.default"] }, { enabled: true, providers: { antigravity: true } }],
+    ["all switched off", { enabled: false }, { enabled: false, providers: { codex: true, antigravity: true } }],
+    ["unreadable", new Response("{}", { status: 500 }), undefined],
+    ["on a later page", new Response(JSON.stringify({ settings: [], truncated: true }), { status: 200 }), undefined],
+  ])("a carried sign-in's switch for DAEX Cloud, setting %s", async (_label, setting, carriedOn) => {
+    seedAccount(harness, OWNER);
+    const keys = ["codex/0123456789ab.default", "antigravity/0123456789ab.default"].map((key) => ({ scope: "all", kind: "provider_login", key, updatedAt: "2026-11-01T00:00:00.000Z" }));
+    Object.assign(harness.env, {
+      PUSH_RELAY_URL: RELAY,
+      ACTIVITY_RELAY: {
+        fetch: async (input: RequestInfo | URL) => {
+          const url = new URL(String(input));
+          if (url.pathname === "/attention/account/vault/keys") return new Response(JSON.stringify({ ok: true, items: keys }), { status: 200 });
+          if (url.pathname !== "/attention/account/settings") return new Response("{}", { status: 404 });
+          if (setting instanceof Response) return setting;
+          return new Response(JSON.stringify({ settings: setting ? [{ key: "providerLogins.cloud", value: setting }] : [], truncated: false }), { status: 200 });
+        },
+      },
+    });
+    const response = await harness.send(OWNER, "GET", "/cloud/sign-ins");
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { carried?: Row; carriedOn?: Row };
+    // What was carried reads the same whatever the switch says.
+    expect(body.carried).toEqual({ codex: true, antigravity: true });
+    expect(body.carriedOn).toEqual(carriedOn);
+  });
 
   // A repository renamed on GitHub: its current name also finds what the old name saved (names only, never a value),
   // and an old name, which a new repository may have taken, reads only its own.
@@ -9583,6 +9652,15 @@ describe("ADE Free Models", () => {
      * million: under $0.02), never two.
      */
     const ROOM = 30_000;
+    /** The account's place in the day, every account's, the chat's `requests` and the meter's `calls`. */
+    const counted = () => ({
+      account: harness.rows("select count from cloud_sponsored_days where day = ? and user_id = ? and kind = 'fm_request'", day, OWNER)[0]?.count ?? 0,
+      all: harness.rows("select count from cloud_sponsored_days where day = ? and user_id = '*' and kind = 'fm_request'", day)[0]?.count ?? 0,
+      chat: harness.rows("select requests from cloud_free_model_chats where user_id = ? and chat_id = 'chat-1'", OWNER)[0]?.requests ?? 0,
+      meter: harness.rows("select calls from cloud_free_model_meters where user_id = ?", OWNER)[0]?.calls ?? 0,
+    });
+    /** The spend rows that still hold money or a call (a give-back leaves zeros). */
+    const heldSpend = () => spend().filter((row) => row.micros !== 0 || row.calls !== 0);
 
     beforeEach(() => {
       Object.assign(harness.env, { OPENROUTER_FREE_MODELS_KEY: "sk-or-v1-test", FREE_MODELS_FALLBACK: "on" });
@@ -9626,8 +9704,9 @@ describe("ADE Free Models", () => {
       expect(JSON.stringify(sent)).not.toContain(OWNER);
     });
 
-    it.each<[string, () => void, "fallback" | "gravity", Row?]>([
+    it.each<[string, () => void, "fallback" | "gravity" | "fallback, then gravity", Row?]>([
       ["nothing refused it: the fallback first", () => undefined, "fallback"],
+      ["the fallback is down", () => { fallbackUpstream = () => new Response("{}", { status: 503 }); }, "fallback, then gravity"],
       ["the deploy variable allows only `on`", () => { (harness.env as unknown as Row).FREE_MODELS_FALLBACK = "on"; }, "gravity"],
       ["the account is slowed for no ads", () => { harness.insert("cloud_free_model_meters", { user_id: OWNER, calls: 200, input_tokens: 0, since_at: NOW - HOUR, updated_at: NOW }); }, "gravity"],
       ["no room on the account's day", () => { harness.insert("cloud_free_model_spend", { day, user_id: OWNER, micros: 1_000_000, calls: 9 }); }, "gravity"],
@@ -9639,7 +9718,12 @@ describe("ADE Free Models", () => {
       arrange();
       const response = await chat(body);
       expect(response.status).toBe(200);
-      expect([inference.length, fallback.length]).toEqual(goes === "fallback" ? [0, 1] : [1, 0]);
+      expect([inference.length, fallback.length]).toEqual({ fallback: [0, 1], gravity: [1, 0], "fallback, then gravity": [1, 1] }[goes]);
+      if (goes !== "fallback, then gravity") return;
+      // The fallback's refusal spent nothing, and the call counts once, by Gravity, which answered it.
+      expect(await response.text()).toBe(SSE);
+      expect(heldSpend()).toEqual([]);
+      expect(counted()).toEqual({ account: 1, all: 1, chat: 1, meter: 1 });
     });
 
     it.each<[string, Array<number | undefined>, number]>([
@@ -9677,9 +9761,28 @@ describe("ADE Free Models", () => {
       gravityMinuteUsed();
       setting("free_models_fallback_account_daily_usd", "5");
       harness.exec("update cloud_free_model_spend set micros = 5000000 where user_id = ?", OWNER);
+      const before = counted();
       const waited = await chat();
       expect([waited.status, waited.headers.get("retry-after") != null, await code(waited)]).toEqual([429, true, "free_models_limit"]);
       expect(fallback).toHaveLength(2);
+      // A call that went to no upstream keeps no place in the account's day, and the meter didn't move.
+      expect(counted()).toEqual(before);
+    });
+
+    // A lost answer is never read as free: a stream's headers come before its work, a plain call's work may be done.
+    it.each<[string, Row, () => Response, number, string, "given back" | "kept"]>([
+      ["a stream whose connection fails before its answer", {}, () => { throw new TypeError("network connection lost"); }, 429, "provider_rate_limited", "given back"],
+      ["a plain call whose connection fails before its answer", { stream: false }, () => { throw new TypeError("network connection lost"); }, 429, "provider_rate_limited", "kept"],
+      ["a plain call whose answer breaks while it is read", { stream: false }, () => new Response(new ReadableStream({ start: (controller) => controller.error(new TypeError("connection reset")) }), { status: 200, headers: { "content-type": "application/json" } }), 424, "free_models_unavailable", "kept"],
+    ])("Gravity busy, %s", async (_label, body, answer, status, errorCode, reservation) => {
+      fallbackUpstream = answer;
+      const response = await chat(body);
+      expect([response.status, await code(response), fallback.length]).toEqual([status, errorCode, 1]);
+      // The worst case reserved: the request's bytes as sent and its 32,000 output tokens, at $0.15 and $0.60 a million.
+      const worst = Math.ceil(new TextEncoder().encode(JSON.stringify(fallback[0]!.body)).byteLength * 0.15 + 32_000 * 0.6);
+      expect(heldSpend()).toEqual(reservation === "kept" ? [{ user_id: "*", micros: worst, calls: 1 }, { user_id: OWNER, micros: worst, calls: 1 }] : []);
+      // Gravity counted the call before its busy answer; the fallback never counts it again.
+      expect(counted()).toEqual({ account: 1, all: 1, chat: 1, meter: 1 });
     });
 
     it("two calls at once never both take the last room; a call that ends gives back all but its real cost, and one the fallback refuses gives back all", async () => {
@@ -9712,6 +9815,31 @@ describe("ADE Free Models", () => {
       const refused = await chat();
       expect([refused.status, await code(refused), fallback.length]).toEqual([429, "provider_rate_limited", 3]);
       expect(spend()).toEqual([{ user_id: "*", micros: 1_000_000 - ROOM + 123, calls: 5 }, { user_id: OWNER, micros: 1_000_000 - ROOM + 123, calls: 5 }]);
+      // The owner's "no room left today" mail: never for one account's room, once a day for every account's.
+      // Sent after the answer (`waitUntil`): each call here waits for that work.
+      const chatAndItsWork = async () => {
+        const work: Array<Promise<unknown>> = [];
+        const response = await handleCloudRequest(new Request(`https://directory.test${CHAT}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${tokens[OWNER]}`, "content-type": "application/json", "x-ade-chat-id": "chat-1", "cf-connecting-ip": MACHINE_IP },
+          body: JSON.stringify({ model: "ade-free/deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }], stream: true }),
+        }), harness.env, (promise) => { work.push(promise); });
+        const answered = [response.status, await code(response)];
+        await Promise.all(work);
+        return answered;
+      };
+      const noRoomMails = () => harness.rows("select alert_key from cloud_owner_alerts where kind = 'free_models_fallback_spend' and alert_key like '%:100'");
+      // Past the 15 minutes the refused key paused the fallback for, the same day.
+      clock = NOW + 16 * 60_000;
+      harness.exec("update cloud_free_model_viewers set seen_at = ?", clock);
+      harness.exec("update cloud_free_model_spend set micros = 2000000 where user_id = ?", OWNER);
+      expect(await chatAndItsWork()).toEqual([429, "provider_rate_limited"]);
+      expect(noRoomMails()).toEqual([]);
+      harness.exec("update cloud_free_model_spend set micros = case user_id when '*' then 20000000 else 0 end");
+      expect(await chatAndItsWork()).toEqual([429, "provider_rate_limited"]);
+      expect(await chatAndItsWork()).toEqual([429, "provider_rate_limited"]);
+      expect(noRoomMails()).toEqual([{ alert_key: `free_models_fallback_spend:${day}:20000000:100` }]);
+      expect(fallback).toHaveLength(3);
     });
   });
 });
