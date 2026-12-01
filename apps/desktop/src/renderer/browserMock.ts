@@ -10488,7 +10488,8 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         model: "sonnet",
         identityKey: "cto",
         capabilityMode: "full_tooling",
-        status: "idle",
+        // `?mockCtoSpawns=working` leaves the CTO's own turn running.
+        status: BROWSER_MOCK_CTO_SPAWNS === "working" ? "active" : "idle",
         createdAt: now,
         lastActivityAt: now,
       }),

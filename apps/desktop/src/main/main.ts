@@ -2330,7 +2330,14 @@ app.whenReady().then(async () => {
   let machineTrustResetRestartRequired = false;
   if (app.isPackaged) {
     try {
-      machineTrustResetRestartRequired = runMachineTrustResetMigration(machineAdeLayout).restartRequired;
+      machineTrustResetRestartRequired = runMachineTrustResetMigration(machineAdeLayout, {
+        // The state migration returns early (didRun false) only when a desktop
+        // finished a launch on this home. With neither that nor any saved
+        // project (a remote one counts: the desktop paired that machine), only
+        // the CLI has used the home (a server set up with install.sh): its
+        // pairings are current and must survive.
+        desktopUsedHomeBefore: !machineStateMigration.didRun || (saved.recentProjects ?? []).length > 0,
+      }).restartRequired;
     } catch (error) {
       // Leave the reset incomplete so the next launch retries. A filesystem
       // permission problem must not prevent ADE itself from starting. The

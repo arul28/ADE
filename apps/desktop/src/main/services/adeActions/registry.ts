@@ -75,6 +75,7 @@ import type {
 } from "../../../shared/types/agentCliLogin";
 import { getLastFetchedAt as getModelsDevLastFetchedAt, refreshNow as refreshModelsDevNow } from "../ai/modelsDevService";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
+import { requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
 import { buildHarnessLaunchEnv, listHarnessRouteCatalog, probeOpenCodeKeyModelsInBackground } from "../chat/harnessRouteCatalog";
 import { testHarnessRoute } from "../chat/harnessRouteTest";
 import { resolveHarnessPresetForLaunch } from "../chat/harnessPresetLaunch";
@@ -3309,6 +3310,7 @@ function buildAiDomainService(runtime: AdeRuntime): OpaqueService | null {
         key: requireNonEmptyString(args?.key, "key"),
       });
       invalidateReadiness(provider);
+      requestSavedKeyAgentTool(provider);
       return getApiCredentialSummary(provider, credentialId);
     },
     removeApiCredential: (args?: { provider?: string; credentialId?: string }) => {

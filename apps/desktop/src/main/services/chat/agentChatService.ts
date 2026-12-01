@@ -323,6 +323,7 @@ import {
 import { planCodexRewind, type CodexRewindFileRestore, type CodexRewindPlan } from "./codexRewindPlan";
 import {
   classifyCodexResumeFailure,
+  isCodexThreadWriterLockedMessage,
   type ResumeFailureClassification,
 } from "./providerResumeClassifier";
 import { probeCodexRolloutFile } from "../externalSessions/discoverCodex";
@@ -48782,9 +48783,11 @@ export function createAgentChatService(args: {
   /**
    * A chat that left a shared app-server releases its thread there
    * (interrupt + unsubscribe); its next runtime waits for that, so a resume
-   * never races the release.
+   * never races the release. Keyed by chat id, not the managed object: a chat
+   * that was ended or disposed and opened again gets a new object, and its
+   * resume must still wait for the old one's release.
    */
-  const codexHostReleases = new WeakMap<ManagedChatSession, Promise<void>>();
+  const codexHostReleases = new Map<string, Promise<void>>();
   const codexAppServerPool = createCodexAppServerPool({
     terminate: terminateChildProcessTree,
     threadIdOf: extractCodexThreadId,
@@ -48832,7 +48835,25 @@ export function createAgentChatService(args: {
     const remaining = host.detach(client, threadIds);
     if (options?.unresponsive) {
       // `detach` already stopped a private process and the last chat's one.
-      if (remaining > 0) host.poison();
+      if (remaining > 0) {
+        host.poison();
+        // The retired process keeps running for the chats still on it, and
+        // with it this chat's thread and its writer lock: ask it to unload
+        // the thread anyway, so the chat can resume it on its next process.
+        // A process this silent may not answer; the resume then unloads it
+        // again or moves on (`freeCodexThreadWriter`).
+        for (const threadId of threadIds) {
+          void host.unloadReleasedThread(threadId, CODEX_SHARED_RELEASE_TIMEOUT_MS).then((outcome) => {
+            if (outcome === "timeout") {
+              logger.warn("agent_chat.codex_retired_release_timeout", {
+                sessionId: managed?.session.id ?? null,
+                threadId,
+                pid: host.process.pid ?? null,
+              });
+            }
+          });
+        }
+      }
       return true;
     }
     // A process that already exited holds nothing to release.
@@ -48871,8 +48892,63 @@ export function createAgentChatService(args: {
       });
       host.kill();
     });
-    if (managed) codexHostReleases.set(managed, release);
+    if (managed) {
+      const sessionId = managed.session.id;
+      codexHostReleases.set(sessionId, release);
+      void release.finally(() => {
+        if (codexHostReleases.get(sessionId) === release) codexHostReleases.delete(sessionId);
+      });
+    }
     return true;
+  };
+
+  /**
+   * Frees a thread Codex refused to resume because another process has it
+   * loaded ("already has an active writer"). Only DAEX's own app-servers are
+   * asked: one this chat left that still holds the thread unloads it. A
+   * process DAEX did not start (the person's own `codex` in a terminal, or
+   * another DAEX brain on this computer) is never touched; the caller then
+   * moves the chat to a fresh thread. True when the lock should be free now.
+   */
+  const freeCodexThreadWriter = async (
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+    threadId: string,
+  ): Promise<boolean> => {
+    const pendingRelease = codexHostReleases.get(managed.session.id);
+    if (pendingRelease) await pendingRelease;
+    const result = await codexAppServerPool.unloadReleasedThread({
+      threadId,
+      except: codexHostByRuntime.get(runtime)?.host ?? null,
+      timeoutMs: CODEX_SHARED_RELEASE_TIMEOUT_MS,
+    });
+    logger.info("agent_chat.codex_thread_writer_free", {
+      sessionId: managed.session.id,
+      threadId,
+      waitedForRelease: Boolean(pendingRelease),
+      heldByDaex: result.found,
+      unloaded: result.unloaded,
+    });
+    return Boolean(pendingRelease) || result.unloaded;
+  };
+
+  /**
+   * `thread/resume`, and once more after {@link freeCodexThreadWriter} when
+   * Codex refuses it for a writer lock one of DAEX's own processes still holds.
+   */
+  const resumeCodexThreadFreeingWriter = async <T,>(
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+    params: { threadId: string } & Record<string, unknown>,
+    options?: CodexRequestOptions,
+  ): Promise<T> => {
+    try {
+      return await resumeCodexThread<T>(runtime, params, options);
+    } catch (error) {
+      if (!isCodexThreadWriterLockedMessage(error instanceof Error ? error.message : String(error))) throw error;
+      if (!(await freeCodexThreadWriter(managed, runtime, params.threadId))) throw error;
+      return await resumeCodexThread<T>(runtime, params, options);
+    }
   };
 
   /**
@@ -49445,11 +49521,8 @@ export function createAgentChatService(args: {
 
   const attachNewCodexRuntime = async (managed: ManagedChatSession): Promise<CodexRuntime> => {
     runtimeBudget.enforce(managed.session.id);
-    const release = codexHostReleases.get(managed);
-    if (release) {
-      await release;
-      if (codexHostReleases.get(managed) === release) codexHostReleases.delete(managed);
-    }
+    const release = codexHostReleases.get(managed.session.id);
+    if (release) await release;
     const runtime = await startCodexRuntime(managed, { shared: true });
     runtimeCompactionSettings.set(runtime, compactionSignatureFor(managed));
     managed.runtime = runtime;
@@ -61830,14 +61903,24 @@ export function createAgentChatService(args: {
   const automaticContinuityRecoveryAt = new Map<string, number>();
 
   /**
+   * A Codex thread another process still has open, which DAEX could not free
+   * (`freeCodexThreadWriter`): the person's own `codex`, another DAEX brain, or
+   * a stuck process. Waiting on it fixes nothing, so it is rebuilt like a lost one.
+   */
+  const isCodexWriterLockedRecovery = (recovery: AgentChatContinuityRecovery): boolean =>
+    recovery.provider === "codex" && isCodexThreadWriterLockedMessage(recovery.detail);
+
+  /**
    * A provider thread that is simply gone (the provider says it has no such
-   * conversation) is rebuilt from ADE's copy straight away, and the user's
-   * unanswered message is answered there. The user only gets the choices when
-   * that fails. Returns true when an attempt was started.
+   * conversation), or a Codex thread another process will not let go of, is
+   * rebuilt from ADE's copy straight away, and the user's unanswered message
+   * is answered there. The user only gets the choices when that fails.
+   * Returns true when an attempt was started.
    */
   const startAutomaticContinuityRecovery = (managed: ManagedChatSession, turnId?: string): boolean => {
     const recovery = managed.session.continuityRecovery;
-    if (recovery?.state !== "required" || recovery.reason !== "thread_missing") return false;
+    if (recovery?.state !== "required") return false;
+    if (recovery.reason !== "thread_missing" && !isCodexWriterLockedRecovery(recovery)) return false;
     if (managed.session.provider !== "claude" && managed.session.provider !== "codex") return false;
     const sessionId = managed.session.id;
     const lastTriedAt = automaticContinuityRecoveryAt.get(sessionId);
@@ -61956,6 +62039,7 @@ export function createAgentChatService(args: {
     managed: ManagedChatSession,
     threadId: string,
     error: unknown,
+    options?: { automaticRecovery?: boolean },
   ): CodexResumeFailureError => {
     const classification = classifyCodexResumeFailure(error, threadId);
     logger.warn("agent_chat.codex_resume_failure_classified", {
@@ -61976,7 +62060,8 @@ export function createAgentChatService(args: {
       };
       managed.session.continuityRecovery = recovery;
       persistChatState(managed);
-      if (!startAutomaticContinuityRecovery(managed)) {
+      // "Try again" rebuilds by itself when it has to (`recoverContinuity`).
+      if (options?.automaticRecovery === false || !startAutomaticContinuityRecovery(managed)) {
         emitContinuityRecoveryNotice(managed, recovery);
       }
     }
@@ -68453,7 +68538,7 @@ export function createAgentChatService(args: {
               { allowDefault: !presetTiers?.length, tiers: presetTiers },
             );
             managed.session.reasoningEffort = resumeReasoningEffort;
-            const resumeResponse = await resumeCodexThread<CodexThreadLifecycleResponse>(runtime, {
+            const resumeResponse = await resumeCodexThreadFreeingWriter<CodexThreadLifecycleResponse>(managed, runtime, {
               threadId: threadIdToResume,
               model: managed.session.model,
               cwd: managed.laneWorktreePath,
@@ -73423,7 +73508,7 @@ export function createAgentChatService(args: {
           // `thread/resume` has no dynamicTools field; refresh ADE's local
           // handler map while leaving tool registration to the original thread.
           refreshCodexDynamicTools(managed, runtime);
-          const resumeResponse = await resumeCodexThread<CodexThreadLifecycleResponse>(runtime, {
+          const resumeResponse = await resumeCodexThreadFreeingWriter<CodexThreadLifecycleResponse>(managed, runtime, {
             threadId,
             model: managed.session.model,
             cwd: managed.laneWorktreePath,
@@ -73744,7 +73829,7 @@ export function createAgentChatService(args: {
           const runtime = await ensureCodexSessionRuntime(managed);
           const { codexPolicy } = resolveCodexThreadParams(managed);
           refreshCodexDynamicTools(managed, runtime);
-          const resumeResponse = await resumeCodexThread<CodexThreadLifecycleResponse>(runtime, {
+          const resumeResponse = await resumeCodexThreadFreeingWriter<CodexThreadLifecycleResponse>(managed, runtime, {
             threadId: originalThreadId,
             model: managed.session.model,
             cwd: managed.laneWorktreePath,
@@ -73773,31 +73858,48 @@ export function createAgentChatService(args: {
           emitReconnectedToOriginalThread(managed, recovery);
           return { ok: true, mode: args.mode, threadId: resumedThreadId };
         } catch (error) {
-          const classifiedError = codexResumeFailureError(managed, originalThreadId, error);
-          const classification = classifiedError.resumeFailureClassification;
-          // The retry met an app-server that never answered, exactly as a send
-          // does (`emitManagedSendFailure`). Retire it here too: otherwise the
-          // pool hands the same silent process back, and every "Try again"
-          // waits out the same deadline without the process ever changing.
-          if (isCodexAppServerUnresponsiveError(classifiedError) && managed.runtime?.kind === "codex") {
-            teardownRuntime(managed, "handle_close", { codexAppServerUnresponsive: true });
-          }
-          if (!managed.session.continuityRecovery) {
+          const errorText = error instanceof Error ? error.message : String(error);
+          if (isCodexThreadWriterLockedMessage(errorText)) {
+            logger.info("agent_chat.continuity_retry_writer_locked", { sessionId, threadId: originalThreadId });
             managed.session.continuityRecovery = {
               state: "required",
-              reason: classification?.kind ?? "unknown",
+              reason: recovery.reason,
               provider: "codex",
               originalThreadId,
               at: nowIso(),
-              detail: classification?.detail ?? classifiedError.message,
+              detail: errorText.slice(0, 2_000),
             };
             persistChatState(managed);
-            emitContinuityRecoveryNotice(managed, managed.session.continuityRecovery);
+            // "Try again" met a Codex thread another process will not let go
+            // of even after DAEX freed its own: fall through and rebuild it
+            // from history (below) instead of failing again, as an automatic
+            // recovery would.
+          } else {
+            const classifiedError = codexResumeFailureError(managed, originalThreadId, error, { automaticRecovery: false });
+            const classification = classifiedError.resumeFailureClassification;
+            // The retry met an app-server that never answered, exactly as a send
+            // does (`emitManagedSendFailure`). Retire it here too: otherwise the
+            // pool hands the same silent process back, and every "Try again"
+            // waits out the same deadline without the process ever changing.
+            if (isCodexAppServerUnresponsiveError(classifiedError) && managed.runtime?.kind === "codex") {
+              teardownRuntime(managed, "handle_close", { codexAppServerUnresponsive: true });
+            }
+            if (!managed.session.continuityRecovery) {
+              managed.session.continuityRecovery = {
+                state: "required",
+                reason: classification?.kind ?? "unknown",
+                provider: "codex",
+                originalThreadId,
+                at: nowIso(),
+                detail: classification?.detail ?? classifiedError.message,
+              };
+              persistChatState(managed);
+              emitContinuityRecoveryNotice(managed, managed.session.continuityRecovery);
+            }
+            return { ok: false, mode: args.mode, reason: classification?.kind ?? "unknown" };
           }
-          return { ok: false, mode: args.mode, reason: classification?.kind ?? "unknown" };
         }
-      }
-      if (managed.session.provider === "claude") {
+      } else if (managed.session.provider === "claude") {
         const runtime = ensureClaudeSessionRuntime(managed);
         resetClaudeQuerySession(managed, runtime, "session_reset");
         adoptClaudeProviderSessionId(managed, runtime, originalThreadId);
@@ -73817,8 +73919,9 @@ export function createAgentChatService(args: {
           persistChatState(managed);
           return { ok: false, mode: args.mode, reason: "thread_missing" };
         }
+      } else {
+        return { ok: false, mode: args.mode, reason: "unsupported_provider" };
       }
-      return { ok: false, mode: args.mode, reason: "unsupported_provider" };
     }
 
     const diskDecision = diskPressureMonitor?.canPerform("chat_turn");
@@ -85864,7 +85967,7 @@ export function createAgentChatService(args: {
           { allowDefault: !presetTiers?.length, tiers: presetTiers },
         );
         managed.session.reasoningEffort = resumeReasoningEffort;
-        const resumeResponse = await resumeCodexThread<CodexThreadLifecycleResponse>(runtime, {
+        const resumeResponse = await resumeCodexThreadFreeingWriter<CodexThreadLifecycleResponse>(managed, runtime, {
           threadId,
           model: managed.session.model,
           cwd: managed.laneWorktreePath,

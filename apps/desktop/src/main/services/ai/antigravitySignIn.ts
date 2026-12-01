@@ -63,6 +63,7 @@ import {
   writeAdeAntigravityAgentPlatformConfig,
 } from "./antigravityAuth";
 import { requirePinnedProviderExecutable } from "./pinnedProviderTools";
+import { requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
 import { providerSelfUpdateEnv } from "../../../shared/pinnedToolSpawnEnv";
 import { getErrorMessage } from "../shared/utils";
 import { BRAND } from "../../../shared/brand";
@@ -510,6 +511,7 @@ export async function startAntigravitySignIn(args: AntigravitySignInStartArgs): 
           key: apiKey,
           envVar: "GOOGLE_API_KEY",
         });
+        requestSavedKeyAgentTool(ANTIGRAVITY_AGENT_PLATFORM_KEY_CREDENTIAL);
       }
     } catch (error) {
       finish(flow, "failed", `${BRAND.NAME} could not save the Agent Platform settings: ${getErrorMessage(error)}`);

@@ -59,6 +59,7 @@ import type { AgentChatModelCatalogRefreshProvider, OpenProjectBinding } from ".
 import { familyForRefreshProvider, refreshProviderForFamily } from "./runtimeCatalogCache";
 import { CustomPickerPane } from "./CustomPickerPane";
 import { FreeModelsEmptyState } from "./FreeModelsEmptyState";
+import { familyToolProvider, ProviderToolGate } from "./ProviderToolGate";
 import { useFreeModelsStatus } from "./useFreeModelsStatus";
 import { freeModelEntry, freeModelSourceLabel, isFreeModel } from "../../../../shared/freeModels";
 import { ADE_FREE_MODELS_SOURCE_ID, ADE_FREE_OPENCODE_PROVIDER_ID, isAdeFreeModelId } from "../../../../shared/adeFreeModels";
@@ -1156,6 +1157,25 @@ export const ModelPickerContent = memo(function ModelPickerContent({
     && !activeFamilyNeedsOpencode
     && !activeProviderRefreshFailed
     && !activeProviderRefreshing;
+  const setupBanner = showSetupBanner && activeProviderFamily
+    ? <ProviderSetupBanner family={activeProviderFamily} onOpenSignIn={onOpenSignIn} />
+    : null;
+
+  // A provider that is not ready may only lack its downloaded agent on the
+  // picker's machine (a sign-in made after launch): the banner says so, with
+  // the download, before any sign-in prompt. Not mounted for a ready provider.
+  const showToolGateBanner =
+    activeProviderFamily != null
+    && !isEmpty
+    && !familyIsReady(activeProviderFamily)
+    && familyToolProvider(activeProviderFamily, { cli: allowCliOnlyModels }) != null
+    && !activeProviderRefreshFailed
+    && !activeProviderRefreshing;
+  // The agent landed on the machine: read its status and this page's models again.
+  const handleProviderToolReady = useCallback(() => {
+    void refreshFreeModelsMachine();
+    if (activeCatalogFamily && onProviderRailSelect) onProviderRailSelect(activeCatalogFamily, { force: true });
+  }, [activeCatalogFamily, onProviderRailSelect, refreshFreeModelsMachine]);
 
   // Which providers are spreading new chats across their accounts. Read once
   // per mount; the setting only changes from Settings, which is not open at the
@@ -1392,9 +1412,19 @@ export const ModelPickerContent = memo(function ModelPickerContent({
               </div>
             ) : null}
 
-            {showSetupBanner && activeProviderFamily ? (
-              <ProviderSetupBanner family={activeProviderFamily} onOpenSignIn={onOpenSignIn} />
-            ) : null}
+            {showToolGateBanner && activeProviderFamily ? (
+              <ProviderToolGate
+                // One instance per provider and machine: its read belongs to them.
+                key={`${activeProviderFamily}:${runtimePin?.key ?? "tab"}`}
+                family={activeProviderFamily}
+                cli={allowCliOnlyModels}
+                runtimePin={runtimePin}
+                variant="banner"
+                onReady={handleProviderToolReady}
+              >
+                {setupBanner}
+              </ProviderToolGate>
+            ) : setupBanner}
 
             {activeProviderRefreshFailed && activeRefreshProvider && !isEmpty ? (
               <ProviderRefreshError
@@ -1432,6 +1462,9 @@ export const ModelPickerContent = memo(function ModelPickerContent({
                 providerAuthStatus={effectiveAuth}
                 getProviderLabel={refreshProviderLabel}
                 isProviderReady={providerIsReady}
+                runtimePin={runtimePin}
+                cli={allowCliOnlyModels}
+                onProviderToolReady={handleProviderToolReady}
                 {...(onOpenSignIn
                   && (!activeProviderFamily || !hideSignInFamilies?.includes(activeProviderFamily))
                   ? { onOpenSignIn }

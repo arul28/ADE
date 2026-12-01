@@ -139,6 +139,18 @@ describe("codexAppServerPool", () => {
     // ...but the chat still on it keeps its process (and its turn) alive.
     expect(terminate).not.toHaveBeenCalled();
     expect(staying.exits).toEqual([]);
+    // The leaving chat's thread is still loaded there, so its writer lock
+    // blocks a resume anywhere else: the pool unloads it on request, and
+    // never a thread a chat still on the process owns.
+    await expect(pool.unloadReleasedThread({ threadId: "thread-staying", timeoutMs: 1_000 }))
+      .resolves.toEqual({ found: 0, unloaded: false });
+    const unloading = pool.unloadReleasedThread({ threadId: "thread-leaving", timeoutMs: 1_000 });
+    await settle();
+    const unsubscribe = proc.written.find((line) => line.method === "thread/unsubscribe");
+    expect(unsubscribe).toMatchObject({ params: { threadId: "thread-leaving" } });
+    proc.say({ id: unsubscribe!.id, result: { status: "unsubscribed" } });
+    proc.say({ method: "thread/closed", params: { threadId: "thread-leaving" } });
+    await expect(unloading).resolves.toEqual({ found: 1, unloaded: true });
     // The last chat leaving stops it, as it does for any shared process.
     expect(host.detach(staying.client, ["thread-staying"])).toBe(0);
     expect(terminate).toHaveBeenCalledWith(proc, null);

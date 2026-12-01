@@ -3,6 +3,8 @@
  * started work the way the CTO does: two child chats (one on a fresh lane, one
  * on another provider), a read-only helper chat (`permissionMode "plan"`) and
  * a native background subagent. `?mockCtoSpawns=running` leaves them running.
+ * `?mockCtoSpawns=working` also adds a second turn that is still running a
+ * shell command, so the CTO's working line shows.
  * The normal Work chat `mock-session-claude-1` gets the same turn, so the
  * regular subagent cards it still draws sit beside the CTO's quiet rows.
  */
@@ -10,7 +12,7 @@ const SESSION_IDS: ReadonlySet<string> = new Set(["mock-cto-session", "mock-sess
 
 export function browserMockCtoSpawnEvents(sessionId: string, mode: string | null): any[] {
   if (!mode || !SESSION_IDS.has(sessionId)) return [];
-  const running = mode === "running";
+  const running = mode === "running" || mode === "working";
   const base = Date.now() - 10 * 60_000;
   let tick = 0;
   const at = () => new Date(base + (tick += 1500)).toISOString();
@@ -72,6 +74,13 @@ export function browserMockCtoSpawnEvents(sessionId: string, mode: string | null
   push({ type: "text", text: "On it. I'll tell you when they're done.", messageId: `${turnId}:m1`, turnId });
   push({ type: "status", turnStatus: "completed", turnId });
   push({ type: "done", turnId, status: "completed", model: "claude-opus-5-5", modelId: "anthropic/claude-opus-5-5" });
+  if (mode === "working") {
+    const workTurn = "cto-spawn-turn-2";
+    const bashItem = `${workTurn}:b1`;
+    push({ type: "user_message", text: "Wipe the completed and duplicate Linear issues.", turnId: workTurn });
+    push({ type: "status", turnStatus: "started", turnId: workTurn });
+    push({ type: "tool_call", tool: "Bash", args: { command: "daex linear graphql --query-file issues.graphql", description: "Count Linear issues by state" }, itemId: bashItem, logicalItemId: bashItem, turnId: workTurn });
+  }
   if (!running) {
     push({ type: "subagent_result", taskId: "native-task-1", agentId: "native-agent-1", agentType: "Explore", parentToolUseId: nativeItem, status: "completed", summary: "Deploys wait 4 minutes on a cold Docker layer cache." });
     push({ type: "subagent_result", taskId: "chat:mock-cto-helper-1", agentId: "mock-cto-helper-1", provider: "codex", agentType: "codex", parentToolUseId: null, status: "completed", summary: "The slow step is the image build." });

@@ -366,7 +366,12 @@ home, including lanes the copy names (`lanesNamedInText`).
 - **Calm chat** (`presentation.profile === "persistent_identity"`): one
   `CtoWorkingLine` for the live turn, quiet chips for state changes, a
   `cto_learned` row with Undo, spawn rows ("Started a new task", "N background
-  tasks"), reaction badges, and a "Fresh context" hairline.
+  tasks"), reaction badges, and a "Fresh context" hairline. The working line
+  is the CTO's own avatar, shrunk, with one status phrase. A digest line
+  ("N need you · N working") opens Waiting on you. Real warnings (a failed
+  check, a hit rate limit) still show; hook, config and "approaching" notices
+  do not. iOS follows the same rules (`CtoChatChrome.swift`,
+  `CtoWaitingOnYou.swift`).
 
 ### Welcome
 

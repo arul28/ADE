@@ -897,6 +897,52 @@ describe("explicit provider-thread continuity recovery", () => {
     });
   });
 
+  type ContinuityService = ReturnType<typeof createService>["service"];
+  it.each([
+    {
+      entry: "a send",
+      recovering: false,
+      act: (service: ContinuityService, sessionId: string) =>
+        expect(service.sendMessage({ sessionId, text: "Continue." }, { awaitDispatch: true }))
+          .rejects.toThrow("already has an active writer"),
+    },
+    {
+      entry: "Try again",
+      recovering: true,
+      act: (service: ContinuityService, sessionId: string) =>
+        expect(service.recoverContinuity({ sessionId, mode: "retry_original" }))
+          .resolves.toMatchObject({ ok: true, threadId: "thread-2" }),
+    },
+  ])("rebuilds from history when $entry meets a Codex thread another process will not release", async ({ recovering, act }) => {
+    const session = await createPersistedCodexThread();
+    if (recovering) {
+      writePersistedChatState(session.id, {
+        ...readPersistedChatState(session.id),
+        continuityRecovery: {
+          state: "required",
+          reason: "unknown",
+          provider: "codex",
+          originalThreadId: "thread-1",
+          at: new Date().toISOString(),
+        },
+      });
+    }
+    // Held by a process no DAEX app-server owns (the person's own `codex`).
+    mockState.codexResponseOverrides.set("thread/resume", {
+      error: { code: -32600, message: "thread thread-1 already has an active writer" },
+    });
+    const { service } = createService();
+    mockState.codexRequestPayloads = [];
+
+    await act(service, session.id);
+    await vi.waitFor(() => expect(readPersistedChatState(session.id).continuityRecovery).toMatchObject({
+      state: "reconstructed",
+      originalThreadId: "thread-1",
+      reconstructedThreadId: "thread-2",
+    }));
+    expect(mockState.codexRequestPayloads.filter((payload) => payload.method === "thread/start")).toHaveLength(1);
+  });
+
   it("rejects a concurrent continuity recovery for the same session", async () => {
     const session = await createPersistedCodexThread();
     writePersistedChatState(session.id, {
