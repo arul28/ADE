@@ -308,7 +308,8 @@ describe("account vault store", () => {
     expect(makeStore().get("all", "provider_key", "anthropic")).toBeNull();
   });
 
-  it("writes the cache with owner-only permissions", () => {
+  // Windows has no POSIX mode bits: `stat.mode` always reads 0666 there.
+  it.skipIf(process.platform === "win32")("writes the cache with owner-only permissions", () => {
     const store = makeStore();
     store.set("all", "provider_key", "anthropic", "sk-live-abc");
 

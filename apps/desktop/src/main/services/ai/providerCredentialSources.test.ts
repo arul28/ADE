@@ -81,9 +81,12 @@ describe("claudeKeychainServiceName", () => {
     expect(claudeKeychainServiceName()).toBe("Claude Code-credentials");
     // Claude Code appends the first 8 hex characters of the SHA-256 of the
     // resolved config directory. Fixed vector so a hash/format change here is a
-    // failing test rather than a silently invisible account.
-    expect(claudeKeychainServiceName("/tmp/ade-claude-account"))
-      .toBe("Claude Code-credentials-9a35bdb5");
+    // failing test rather than a silently invisible account. The Keychain is
+    // macOS's, and the vector is of the POSIX path (Windows resolves it to `C:\tmp\…`).
+    if (process.platform !== "win32") {
+      expect(claudeKeychainServiceName("/tmp/ade-claude-account"))
+        .toBe("Claude Code-credentials-9a35bdb5");
+    }
   });
 });
 

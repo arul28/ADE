@@ -189,9 +189,12 @@ describe("createReadFileRangeTool", () => {
 
   it("returns error when path is outside the repo root", async () => {
     const cwd = makeTmpDir("read-escape-");
+    // A file that exists on every OS, outside the root (`/etc/passwd` is missing on Windows).
+    const outside = makeTmpDir("read-escape-outside-");
+    writeFixtureFile(outside, "secret.txt", "secret\n");
 
     const tool = createReadFileRangeTool(cwd);
-    const result = await tool.execute({ file_path: "/etc/passwd" });
+    const result = await tool.execute({ file_path: path.join(outside, "secret.txt") });
 
     expect(result.error).toBeDefined();
     expect(result.error).toContain("outside the repo root");

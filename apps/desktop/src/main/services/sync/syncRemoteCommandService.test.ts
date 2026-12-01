@@ -5,6 +5,7 @@ import {
   MOBILE_SYNC_REQUIRED_FILE_REQUEST_ACTIONS,
   MOBILE_SYNC_REQUIRED_REMOTE_COMMAND_ACTIONS,
 } from "../../../shared/syncMobileCompatibility";
+import { droidLaunchLineSettings } from "../../../shared/cliLaunch";
 
 function createLogger() {
   return {
@@ -1701,8 +1702,10 @@ describe("createSyncRemoteCommandService", () => {
       }));
 
       const call = ptyService.create.mock.calls.at(-1)?.[0];
-      expect(call?.startupCommand).toContain('\\\"interactionMode\\\":\\\"agi\\\"');
-      expect(call?.startupCommand).toContain('\\\"autonomyLevel\\\":\\\"off\\\"');
+      // The settings the launch line writes, read back from either shell's line (sh or PowerShell).
+      expect(droidLaunchLineSettings(String(call?.startupCommand ?? ""))?.settings).toMatchObject({
+        sessionDefaultSettings: { interactionMode: "agi", autonomyLevel: "off" },
+      });
     });
 
     it("work.startCliSession uses desktop-sized defaults when dimensions are omitted", async () => {
@@ -1762,9 +1765,14 @@ describe("createSyncRemoteCommandService", () => {
       const call = ptyService.create.mock.calls.at(-1)?.[0];
       expect(call?.command).toBeTruthy();
       expect(call?.args).toEqual(expect.any(Array));
-      expect(call?.env).toEqual(expect.objectContaining({
-        ZDOTDIR: "/var/empty",
-      }));
+      if (process.platform === "win32") {
+        // Windows ignores $SHELL: a PowerShell without the person's profile.
+        expect(call?.args).toContain("-NoProfile");
+      } else {
+        expect(call?.env).toEqual(expect.objectContaining({
+          ZDOTDIR: "/var/empty",
+        }));
+      }
       expect(call).not.toHaveProperty("startupCommand");
       expect(ptyService.writeBySessionId).not.toHaveBeenCalled();
     });

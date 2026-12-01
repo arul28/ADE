@@ -29,6 +29,9 @@ import {
 
 type SqlValue = string | number | null | Uint8Array;
 
+/** A run-command that prints the folder it runs in, the same through `sh -lc` and `cmd.exe /c` (`pwd` is not a Windows command). */
+const PRINT_CWD = `"${process.execPath}" -e "process.stdout.write(process.cwd())"`;
+
 type AdeDb = {
   run: (sql: string, params?: SqlValue[]) => void;
   runChanged: (sql: string, params?: SqlValue[]) => number;
@@ -224,7 +227,8 @@ describe("advanceLaneToPrHead", () => {
     try {
       await advanceLaneToPrHead(lane, "Bump", 7);
       expect(git(lane, "rev-parse", "HEAD")).toBe(prHead);
-      expect(fs.readFileSync(path.join(lane, "a.txt"), "utf8")).toBe("two\n");
+      // The content is the contract; git may check it out with CRLF on Windows (core.autocrlf).
+      expect(fs.readFileSync(path.join(lane, "a.txt"), "utf8").replace(/\r\n/g, "\n")).toBe("two\n");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -1438,8 +1442,8 @@ describe("automationService integration", () => {
       name: "Lane command",
       trigger: { type: "manual" as const },
       triggers: [{ type: "manual" as const }],
-      execution: { kind: "built-in" as const, targetLaneId: "lane-target", builtIn: { actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }] } },
-      actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }],
+      execution: { kind: "built-in" as const, targetLaneId: "lane-target", builtIn: { actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }] } },
+      actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }],
       enabled: true
     };
 
@@ -1490,9 +1494,9 @@ describe("automationService integration", () => {
       execution: {
         kind: "built-in" as const,
         laneMode: "require-on-trigger" as const,
-        builtIn: { actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }] },
+        builtIn: { actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }] },
       },
-      actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }],
+      actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }],
       enabled: true
     };
 
@@ -1541,9 +1545,9 @@ describe("automationService integration", () => {
       execution: {
         kind: "built-in" as const,
         laneMode: "require-on-trigger" as const,
-        builtIn: { actions: [{ type: "run-command" as const, command: "pwd", targetLaneId: "lane-action", timeoutMs: 10_000 }] },
+        builtIn: { actions: [{ type: "run-command" as const, command: PRINT_CWD, targetLaneId: "lane-action", timeoutMs: 10_000 }] },
       },
-      actions: [{ type: "run-command" as const, command: "pwd", targetLaneId: "lane-action", timeoutMs: 10_000 }],
+      actions: [{ type: "run-command" as const, command: PRINT_CWD, targetLaneId: "lane-action", timeoutMs: 10_000 }],
       enabled: true
     };
 
@@ -1591,8 +1595,8 @@ describe("automationService integration", () => {
       name: "Resume rule",
       trigger: { type: "github.issue_opened" as const },
       triggers: [{ type: "github.issue_opened" as const }],
-      execution: { kind: "built-in" as const, builtIn: { actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }] } },
-      actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }],
+      execution: { kind: "built-in" as const, builtIn: { actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }] } },
+      actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }],
       enabled: true,
     };
     const insertAcceptedEvent = (id: string, eventKey: string) => raw.run(
@@ -1663,9 +1667,9 @@ describe("automationService integration", () => {
       execution: {
         kind: "built-in" as const,
         laneMode: "require-on-trigger" as const,
-        builtIn: { actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }] },
+        builtIn: { actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }] },
       },
-      actions: [{ type: "run-command" as const, command: "pwd", timeoutMs: 10_000 }],
+      actions: [{ type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 }],
       enabled: true
     };
 
@@ -2595,11 +2599,11 @@ describe("automationService integration", () => {
         targetLaneId: "lane-rule",
         builtIn: {
           actions: [
-            { type: "run-command" as const, command: "pwd", targetLaneId: "lane-action", timeoutMs: 10_000 },
+            { type: "run-command" as const, command: PRINT_CWD, targetLaneId: "lane-action", timeoutMs: 10_000 },
           ],
         },
       },
-      actions: [{ type: "run-command" as const, command: "pwd", targetLaneId: "lane-action", timeoutMs: 10_000 }],
+      actions: [{ type: "run-command" as const, command: PRINT_CWD, targetLaneId: "lane-action", timeoutMs: 10_000 }],
       enabled: true,
     };
 
@@ -3313,8 +3317,8 @@ describe("automationService integration", () => {
           laneNamePreset: "issue-title" as const,
           builtIn: {
             actions: [
-              { type: "run-command" as const, command: "pwd", timeoutMs: 10_000 },
-              { type: "run-command" as const, command: "pwd", timeoutMs: 10_000 },
+              { type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 },
+              { type: "run-command" as const, command: PRINT_CWD, timeoutMs: 10_000 },
             ],
           },
         },

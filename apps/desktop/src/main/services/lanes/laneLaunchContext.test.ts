@@ -1,3 +1,4 @@
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -79,9 +80,10 @@ describe("resolveLaneLaunchContext", () => {
       cwd: "/real/lane/root/src",
       execStrategy: "local",
     });
+    // The relative cwd joins the lane root as a path of this OS (`C:\real\lane\root\src` on Windows).
     expect(mocks.resolvePathWithinRoot).toHaveBeenCalledWith(
       "/real/lane/root",
-      "/real/lane/root/src",
+      path.resolve("/real/lane/root", "src"),
     );
   });
 
