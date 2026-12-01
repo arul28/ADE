@@ -4,6 +4,7 @@ import type { OpenProjectBinding } from "../../../shared/types";
 import type { CopilotShellAuthPrompt } from "../../../shared/copilotShellAuth";
 import { BRAND } from "../../../shared/brand";
 import { isAdeAvailable } from "../../lib/adeAvailability";
+import { plainErrorText } from "../../lib/plainError";
 import { Button } from "../ui/Button";
 import { showToast } from "../app/toast/toastStore";
 import { withChatPin } from "./chatMachinePin";
@@ -103,8 +104,22 @@ const CopilotShellAuthPromptRow = memo(function CopilotShellAuthPromptRow(props:
         if (!result?.delivered) {
           showToast({ id: `copilot-shell-auth:${sessionId}`, title: "That prompt already closed", message: "The command finished or stopped waiting before the answer arrived.", tone: "warning" });
         }
-      }, () => {
-        showToast({ id: `copilot-shell-auth:${sessionId}`, title: "That answer did not reach the chat", message: "The chat's computer could not be reached. The command will time out.", tone: "warning" });
+      }, (error: unknown) => {
+        // A failure: the error template, with the caught error behind Details
+        // and Report. The typed answer never rides along, even if an error
+        // were to quote it.
+        const hide = (text: string) => (typed ? text.split(typed).join("•••") : text);
+        showToast({
+          id: `copilot-shell-auth:${sessionId}`,
+          tone: "error",
+          title: "That answer did not reach the chat",
+          message: `${hide(plainErrorText(error, "The chat's computer could not be reached."))} The command will time out.`,
+          report: {
+            surface: "copilot_shell_auth",
+            code: "shell_auth_answer_failed",
+            technicalDetail: hide(error instanceof Error ? error.message : String(error)),
+          },
+        });
       })
       .finally(() => setSending(false));
   }, [confirm, prompt.promptId, sessionId]);

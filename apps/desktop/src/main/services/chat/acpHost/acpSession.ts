@@ -312,6 +312,12 @@ export type AcpMidTurnArgs = {
   /** True when the message carries attachments an `ext`-style send cannot. */
   hasAttachments: boolean;
   onLateRefusal?: (reason: string) => void;
+  /**
+   * A `drain`-style message the agent never asked for before a Stop ended the
+   * turn. It reached no one: the caller re-stages it or reports it dropped.
+   * Never runs for a `prompt` or `ext` send, which the agent already received.
+   */
+  onDropped?: () => void;
 };
 
 export type AcpMidTurnResult = { delivered: true } | { delivered: false; reason: string };
@@ -425,13 +431,24 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     && dialect.midTurnMessage.advertised(connection.initializeResult ?? null),
   );
   /** Messages held for an agent that asks for them itself (`style: "drain"`), oldest first. */
-  let drainWaiting: Array<{ text: string; blocks: AcpContentBlock[]; onLateRefusal?: (reason: string) => void }> = [];
+  let drainWaiting: Array<{
+    text: string;
+    blocks: AcpContentBlock[];
+    onLateRefusal?: (reason: string) => void;
+    onDropped?: () => void;
+  }> = [];
   /** The turn ended with messages the agent never asked for: hand them back to be sent after it. */
   const returnUndrained = (): void => {
     const left = drainWaiting;
     drainWaiting = [];
-    // A Stop ends the turn the message was meant for, as with a `prompt`-style send.
-    if (cancelRequested || closed) return;
+    // A closing session takes its messages with it.
+    if (closed) return;
+    // A Stop ends the turn the message was meant for, but unlike a
+    // `prompt`-style send the agent never read it: the caller decides.
+    if (cancelRequested) {
+      for (const message of left) message.onDropped?.();
+      return;
+    }
     for (const message of left) message.onLateRefusal?.(`The turn ended before ${dialect.displayName} took the message.`);
   };
   const unsubscribers: Array<() => void> = [];
@@ -821,7 +838,7 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
       return midTurnOffered() && turnPhase === "prompting" && !cancelRequested;
     },
 
-    sendMidTurn: async ({ text, blocks, hasAttachments, onLateRefusal }) => {
+    sendMidTurn: async ({ text, blocks, hasAttachments, onLateRefusal, onDropped }) => {
       const midTurn = dialect.midTurnMessage;
       if (!midTurn || !midTurnOffered()) {
         return { delivered: false, reason: `${dialect.displayName} does not take a message into the running turn.` };
@@ -833,7 +850,12 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
       }
       if (midTurn.style === "drain") {
         // Held until the agent asks; one it never asks for goes back at the turn's end.
-        drainWaiting.push({ text, blocks, ...(onLateRefusal ? { onLateRefusal } : {}) });
+        drainWaiting.push({
+          text,
+          blocks,
+          ...(onLateRefusal ? { onLateRefusal } : {}),
+          ...(onDropped ? { onDropped } : {}),
+        });
         if (midTurn.sendNowMethod) {
           // Ask it to come for the message now. Best-effort: on a refusal the
           // message still waits for the next safe point.

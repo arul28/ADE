@@ -41,7 +41,7 @@ import {
   type HostSleepNoticeShape,
 } from "../../../shared/hostSleepNotice";
 import { isLegacyProviderRetryNotice } from "../../../shared/providerRetryPresentation";
-import { isDroppedSteerDeliveryState, isSettledSteerDeliveryState } from "../../../shared/chatTranscript";
+import { isDroppedSteerDeliveryState, isSettledSteerDeliveryState, isSteerDeliveringNotice } from "../../../shared/chatTranscript";
 import { groupStoppedSubagentResultCards, subagentResultKey, subagentSpawnKey } from "./chatSubagentCardGrid";
 import { groupedEnvelopeTurnId } from "./chatTranscriptTurnFolds";
 import { computerUseEntryWroteImage } from "./chatComputerUseRows";
@@ -4782,12 +4782,7 @@ function dropDeliveredSteerNotices(rows: ChatTranscriptRenderEnvelope[]): ChatTr
   }
   if (!delivered) return rows;
   const done = delivered;
-  return rows.filter(({ event }) => !(
-    event.type === "system_notice"
-    && event.steerId
-    && done.has(event.steerId)
-    && /\bdelivering\b/i.test(event.message)
-  ));
+  return rows.filter(({ event }) => !(isSteerDeliveringNotice(event) && done.has(event.steerId)));
 }
 
 type TerminusDoneEvent = Extract<AgentChatEvent, { type: "done" }>;

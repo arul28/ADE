@@ -7975,13 +7975,18 @@ async function runTool(args: {
       scopedObjectArgs = session.connectionSignal ? { ...leaseArgs, connectionSignal: session.connectionSignal } : leaseArgs;
     }
     // Who makes a lane is the runtime's to say (`callerLaneCreator`); a value
-    // the caller sent is replaced. A positional call names no one: unknown.
+    // the caller sent is replaced, in the object args or in a positional
+    // call's first argument when that is an object.
+    let dispatchArgsList = argsList;
     if (
       ((domain === "lane" && (action === "create" || action === "importBranch")) || (domain === "chat" && action === "startLaunch"))
-      && !argsList
       && !hasScalarArg
     ) {
-      scopedObjectArgs = { ...scopedObjectArgs, createdBy: await callerLaneCreator(runtime, session) };
+      if (!argsList) {
+        scopedObjectArgs = { ...scopedObjectArgs, createdBy: await callerLaneCreator(runtime, session) };
+      } else if (isRecord(argsList[0])) {
+        dispatchArgsList = [{ ...argsList[0], createdBy: await callerLaneCreator(runtime, session) }, ...argsList.slice(1)];
+      }
     }
     // Last, on the very object dispatched (positional args were refused above).
     if (personMarkedDraftAction) scopedObjectArgs = withDraftPersonMark(session, scopedObjectArgs);
@@ -7989,8 +7994,8 @@ async function runTool(args: {
     try {
       if (!scopedResultHandled) {
         // Keep in step with `firstDispatchedAdeActionArg`, which guards read.
-        if (argsList) {
-          result = await (callable as (...params: unknown[]) => Promise<unknown>).apply(service, argsList);
+        if (dispatchArgsList) {
+          result = await (callable as (...params: unknown[]) => Promise<unknown>).apply(service, dispatchArgsList);
         } else if (hasScalarArg) {
           result = await (callable as (arg: unknown) => Promise<unknown>).call(service, toolArgs.arg);
         } else {
@@ -8183,7 +8188,7 @@ async function runTool(args: {
       : spawnKind === "subagent" && parentLevel === "full-auto"
         ? "full-auto"
         : configuredCliLaunchPermissionMode(runtime, provider) ?? requestedPermissionMode;
-    // A mode the provider has no tier for (`auto` on Kimi, Pi, Copilot) runs as its nearest one.
+    // A mode the provider has no tier for (`auto` on Pi, Copilot) runs as its nearest one.
     const permissionMode = clampLaunchProfilePermissionMode(provider, cliCeiling
       ? clampGenericPermissionMode(defaultPermissionMode, cliCeiling) as AgentChatPermissionMode
       : defaultPermissionMode);

@@ -562,9 +562,7 @@ export const IPC = {
   agentChatGetEventHistoryPage: "ade.agentChat.getEventHistoryPage",
   agentChatReadTranscript: "ade.agentChat.readTranscript",
   agentChatCodexGetGoal: "ade.agentChat.codex.goal.get",
-  agentChatCodexSetGoal: "ade.agentChat.codex.goal.set",
   agentChatCodexSetGoalStatus: "ade.agentChat.codex.goal.setStatus",
-  agentChatCodexClearGoal: "ade.agentChat.codex.goal.clear",
   /** `{ op, args }`: the local fallback of `chat.setGoal` ... `chat.clearGoal`. */
   agentChatGoalControl: "ade.agentChat.goal.control",
   agentChatCodexRealtimeStart: "ade.agentChat.codex.realtime.start",

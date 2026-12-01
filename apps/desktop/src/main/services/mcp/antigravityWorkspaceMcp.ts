@@ -29,19 +29,19 @@
  *   variable declared there), so a server with headers (a key, a DAEX
  *   sign-in's `Authorization`) or a URL that carries credentials, a query or
  *   a fragment is left out, and the chat says so.
+ *
+ * The sync itself is the one Kimi's, Grok's and Devin's files use
+ * (`laneMcpConfigFile.ts`, `syncLaneMcpFile({ provider: "antigravity" })`).
+ * This file holds what is Antigravity's own: the entry mapping, the JSON
+ * merge (Kimi and Devin share it), the global file's names and the notice.
  */
 
-import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { ensurePrivateDirectory, writePrivateFile } from "../../../../../ade-cli/src/lib/trustedWindowsTools";
-import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/projects/machineLayout";
 import { BRAND } from "../../../shared/brand";
 import type { CallerMcpServers } from "../../../shared/callerMcpServers";
 import { mcpPlainTextSecretFindings } from "../../../shared/mcpServerImport";
-import { excludeLaneFileFromGit, laneFileTrackedByGit } from "./laneFileGit";
 
 /** The workspace file, relative to the lane folder. */
 export const ANTIGRAVITY_WORKSPACE_MCP_RELATIVE = ".agents/mcp_config.json";
@@ -167,60 +167,8 @@ export function antigravityWorkspaceEntry(
   };
 }
 
-function ownedRecordFile(folder: string): string {
-  const key = path.resolve(folder);
-  const normalized = process.platform === "win32" ? key.toLowerCase() : key;
-  const hash = createHash("sha256").update(normalized).digest("hex").slice(0, 24);
-  return path.join(resolveMachineAdeLayout().adeDir, "mcp-launch", "antigravity-workspace", `${hash}.json`);
-}
-
-function readOwned(folder: string): AntigravityWorkspaceMcpOwned {
-  try {
-    const raw = JSON.parse(fs.readFileSync(ownedRecordFile(folder), "utf8")) as unknown;
-    if (!isPlainObject(raw) || !isPlainObject(raw.servers)) return NOTHING_OWNED;
-    const servers: Record<string, AntigravityMcpEntry> = {};
-    for (const [name, entry] of Object.entries(raw.servers)) {
-      if (isPlainObject(entry)) servers[name] = entry;
-    }
-    return { created: raw.created === true, servers };
-  } catch {
-    return NOTHING_OWNED;
-  }
-}
-
-function writeOwned(folder: string, owned: AntigravityWorkspaceMcpOwned): void {
-  const file = ownedRecordFile(folder);
-  if (!owned.created && !Object.keys(owned.servers).length) {
-    fs.rmSync(file, { force: true });
-    return;
-  }
-  ensurePrivateDirectory(path.dirname(file));
-  writePrivateFile(file, `${JSON.stringify({ folder: path.resolve(folder), ...owned }, null, 2)}\n`);
-}
-
-/**
- * The names DAEX itself wrote into this folder's workspace file and that are
- * still as DAEX wrote them. The MCP scan leaves these out of "the provider's
- * own servers", or the next launch would take DAEX's entry for the person's.
- */
-export function daexOwnedAntigravityWorkspaceMcpNames(folder: string): Set<string> {
-  const owned = readOwned(folder);
-  const names = new Set<string>();
-  if (!Object.keys(owned.servers).length) return names;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(folder, ANTIGRAVITY_WORKSPACE_MCP_RELATIVE), "utf8").replace(/^﻿/, "")) as unknown;
-    const servers = isPlainObject(parsed) && isPlainObject(parsed.mcpServers) ? parsed.mcpServers : {};
-    for (const [name, entry] of Object.entries(owned.servers)) {
-      if (Object.prototype.hasOwnProperty.call(servers, name) && canonical(servers[name]) === canonical(entry)) names.add(name);
-    }
-  } catch {
-    // No file, or one DAEX cannot read: nothing of DAEX's is in it.
-  }
-  return names;
-}
-
 /** The server names in agy's global `~/.gemini/config/mcp_config.json`: the person's, so DAEX adds none of them. */
-function globalServerNames(homeDir: string): Set<string> {
+export function antigravityGlobalServerNames(homeDir: string): Set<string> {
   try {
     const parsed = JSON.parse(fs.readFileSync(path.join(homeDir, ".gemini", "config", "mcp_config.json"), "utf8").replace(/^﻿/, "")) as unknown;
     return new Set(isPlainObject(parsed) && isPlainObject(parsed.mcpServers) ? Object.keys(parsed.mcpServers) : []);
@@ -241,95 +189,6 @@ export type AntigravityWorkspaceMcpResult = {
   /** The file is not plain JSON, or Git tracks it, so DAEX left it alone. */
   leftAlone: "unreadable" | "tracked" | null;
 };
-
-const queues = new Map<string, Promise<unknown>>();
-
-/**
- * Brings DAEX's entries in `<folder>/.agents/mcp_config.json` to `servers`'
- * HTTP servers (stdio ones go by ACP `session/new`). Runs on the machine that
- * holds the folder, just before agy starts there. Launches in one folder run
- * one at a time; a file changed between the read and the write is left alone.
- */
-export function syncAntigravityWorkspaceMcp(args: {
-  folder: string;
-  servers: CallerMcpServers | null;
-  homeDir?: string;
-}): Promise<AntigravityWorkspaceMcpResult> {
-  const folder = path.resolve(args.folder);
-  const key = process.platform === "win32" ? folder.toLowerCase() : folder;
-  const previous = queues.get(key) ?? Promise.resolve();
-  const run = previous.catch(() => undefined).then(() => syncNow(folder, args.servers, args.homeDir ?? os.homedir()));
-  queues.set(key, run);
-  void run.finally(() => {
-    if (queues.get(key) === run) queues.delete(key);
-  }).catch(() => undefined);
-  return run;
-}
-
-async function syncNow(folder: string, servers: CallerMcpServers | null, homeDir: string): Promise<AntigravityWorkspaceMcpResult> {
-  const result: AntigravityWorkspaceMcpResult = { written: [], secret: [], sse: [], collisions: [], leftAlone: null };
-  const globalNames = globalServerNames(homeDir);
-  const desired: Record<string, AntigravityMcpEntry> = {};
-  for (const [name, server] of Object.entries(servers ?? {})) {
-    const mapped = antigravityWorkspaceEntry(server);
-    if (!mapped) continue;
-    if ("skip" in mapped) {
-      result[mapped.skip].push(name);
-      continue;
-    }
-    if (globalNames.has(name)) {
-      result.collisions.push(name);
-      continue;
-    }
-    desired[name] = mapped.entry;
-  }
-  const owned = readOwned(folder);
-  // Nothing to add and nothing of DAEX's to take out: no file read, no git.
-  if (!Object.keys(desired).length && !Object.keys(owned.servers).length && !owned.created) return result;
-
-  const file = path.join(folder, ANTIGRAVITY_WORKSPACE_MCP_RELATIVE);
-  const readText = (): string | null => {
-    try {
-      return fs.readFileSync(file, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw error;
-    }
-  };
-  const text = readText();
-  if (text != null && await laneFileTrackedByGit(folder, ANTIGRAVITY_WORKSPACE_MCP_RELATIVE)) {
-    result.leftAlone = "tracked";
-    return result;
-  }
-  const merge = mergeAntigravityWorkspaceMcp(text, owned, desired);
-  result.collisions.push(...merge.collisions);
-  if (merge.kind === "unreadable") {
-    result.leftAlone = "unreadable";
-    return result;
-  }
-  // The person may have saved the file while DAEX read it: leave it then.
-  if (merge.kind !== "unchanged" && readText() !== text) {
-    result.leftAlone = "unreadable";
-    return result;
-  }
-  if (merge.kind === "write") {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const temp = `${file}.daex-${process.pid}-${Date.now()}.tmp`;
-    fs.writeFileSync(temp, merge.text, "utf8");
-    fs.renameSync(temp, file);
-    if (merge.owned.created && text == null) await excludeLaneFileFromGit(folder, ANTIGRAVITY_WORKSPACE_MCP_RELATIVE);
-  } else if (merge.kind === "delete") {
-    fs.rmSync(file, { force: true });
-    try {
-      fs.rmdirSync(path.dirname(file));
-    } catch {
-      // `.agents/` holds other things (skills, rules): it stays.
-    }
-  }
-  writeOwned(folder, merge.owned);
-  result.written = Object.keys(merge.owned.servers);
-  return result;
-}
 
 /** The chat line for servers the workspace file could not carry; null when none. */
 export function antigravityWorkspaceMcpNotice(result: AntigravityWorkspaceMcpResult): string | null {

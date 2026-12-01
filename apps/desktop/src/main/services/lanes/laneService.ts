@@ -184,7 +184,7 @@ import { normalizeLaneCreator, parseLaneCreatorJson } from "../../../shared/lane
 import { legacyLaneEmojiIcon, legacyLaneIconEmoji, normalizeLaneEmoji } from "../../../shared/laneEmoji";
 import { resolveAdeLayout } from "../../../shared/adeLayout";
 import { pruneKeptDeletedChatFiles, readLaneChatRecords, recordChatsDeletedWithLane } from "../chat/deletedChats";
-import { keepDeletedChatFiles } from "../chat/deletedChatFiles";
+import { chatOwnFilePaths, keepDeletedChatFiles } from "../chat/deletedChatFiles";
 import { retireCursorSdkWorkspace } from "../chat/cursorSdkPool";
 import { releaseOpenCodeDirectory } from "../opencode/openCodeServer";
 import { requireNormalizedUuid } from "../../../shared/uuid";
@@ -200,7 +200,7 @@ import { DEFAULT_NEW_LANE_DEFAULTS, normalizeLaneStart, plainLaneStartBranch, ty
 import { createLaneBranchNaming } from "./laneBranchNaming";
 
 import { appleLaneDerivedDataPath, endLaneDeviceOnDisk, releaseLaneAppleDevice } from "../ios/laneDeviceRelease";
-import { sessionActiveKind } from "../../../shared/sessionSpawnNesting";
+import { isChatToolType, sessionActiveKind } from "../../../shared/sessionSpawnNesting";
 import { anotherLaneHoldsUdid, readLaneAppleDeviceRecord } from "../ios/laneDeviceRows";
 import { bareSimulatorPowerOff } from "../ios/simulatorPower";
 import {
@@ -212,7 +212,6 @@ import {
 import { BRAND } from "../../../shared/brand";
 import { ensureCliFolderTrustForNewLane } from "../pty/cliFolderTrust";
 import { forgetCliReopenState } from "../pty/cliReopenAfterRestart";
-import { legacyChatTranscriptPaths } from "../storage/legacyChatTranscripts";
 import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /** `simctl` for the Apple-device half of a lane delete. Nothing else shells out here. */
@@ -5139,29 +5138,26 @@ export function createLaneService({
       logger.warn("lane.delete.session_files_query_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
       return { sessionIds: [], chats: [], files: [] };
     }
-    const adeRoot = path.resolve(layout.adeDir) + path.sep;
+    const adeRoot = path.resolve(layout.adeDir);
     const inAde = (candidate: string | null | undefined): string | null => {
       const value = candidate?.trim();
       if (!value) return null;
       const resolved = path.resolve(path.isAbsolute(value) ? value : path.join(projectRoot, value));
-      return resolved.startsWith(adeRoot) ? resolved : null;
+      // Inside the folder, never the folder itself.
+      return isPathInside(resolved, adeRoot) && !pathsEqual(resolved, adeRoot) ? resolved : null;
     };
     const safeName = (id: string) => id.replace(/[^a-zA-Z0-9._-]/g, "_");
     const terminalFiles = new Set<string>();
     const chats: LaneSessionFiles["chats"] = [];
     for (const row of rows) {
-      const isChat = row.toolType === "cursor" || Boolean(row.toolType?.endsWith("-chat"));
+      const isChat = isChatToolType(row.toolType);
       const own = new Set<string>();
       const add = (candidate: string | null | undefined): void => {
         const resolved = inAde(candidate);
         if (resolved) (isChat ? own : terminalFiles).add(resolved);
       };
       if (isChat) {
-        add(path.join(layout.chatSessionsDir, `${row.id}.json`));
-        add(path.join(layout.chatSessionsDir, `${row.id}.json.lkg`));
-        add(path.join(layout.chatTranscriptsDir, `${row.id}.jsonl`));
-        add(path.join(layout.chatTranscriptsDir, `${row.id}.jsonl.gz`));
-        for (const legacy of legacyChatTranscriptPaths(layout.transcriptsDir, row.id)) add(legacy);
+        for (const file of chatOwnFilePaths(layout, row.id)) add(file);
       } else {
         add(path.join(layout.cacheDir, "terminal-snapshots", `${safeName(row.id)}.json`));
       }
@@ -5817,6 +5813,18 @@ export function createLaneService({
     });
   };
 
+  /** Best-effort: every OpenCode server lets go of a lane folder that is about to move or go. */
+  const releaseOpenCodeLaneFolder = async (laneId: string, folder: string): Promise<void> => {
+    try {
+      await releaseOpenCodeDirectory(folder, logger);
+    } catch (error) {
+      logger.warn("lane.release_opencode_folder_failed", {
+        laneId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
   /**
    * Stop everything a lane is still running: chat sessions, PTY sessions, file
    * watchers, and the rebase machinery watching it.
@@ -5830,18 +5838,6 @@ export function createLaneService({
    * to stop, and the caller's port-lease release is what actually needs the
    * processes gone.
    */
-  /** Best-effort: every OpenCode server lets go of a lane folder that is about to move or go. */
-  const releaseOpenCodeLaneFolder = async (laneId: string, folder: string): Promise<void> => {
-    try {
-      await releaseOpenCodeDirectory(folder, logger);
-    } catch (error) {
-      logger.warn("lane.release_opencode_folder_failed", {
-        laneId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  };
-
   const stopLaneRuntimeWork = async (laneId: string): Promise<void> => {
     const warn = (step: string, error: unknown): void => {
       logger.warn("lane_runtime_teardown.step_failed", {
@@ -9732,7 +9728,7 @@ export function createLaneService({
         logger.warn("lane.deleted_snapshot.prune_failed", { error: error instanceof Error ? error.message : String(error) });
       }
       try {
-        const removed = pruneKeptDeletedChatFiles(db, resolveAdeLayout(projectRoot));
+        const removed = pruneKeptDeletedChatFiles(db, resolveAdeLayout(projectRoot), logger);
         if (removed > 0) logger.info("lane.deleted_chat_files.pruned", { removed });
       } catch (error) {
         logger.warn("lane.deleted_chat_files.prune_failed", { error: error instanceof Error ? error.message : String(error) });

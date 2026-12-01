@@ -27,6 +27,8 @@ import { resolveAdeLayout } from "../../../shared/adeLayout";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
 import { hasTable, openReadOnlyDatabase } from "../projects/readOnlySqlite";
 import { assertStorageAnswering } from "../state/unansweringRoots";
+import { pathsEqual } from "../shared/pathCompare";
+import { getErrorMessage } from "../shared/utils";
 import { createDeletedChatLocator, type DeletedChatSource, type LoggerLike } from "./deletedChatLocator";
 import { DELETED_CHAT_FILES_KEEP_DAYS, pruneKeptChatFiles } from "./deletedChatFiles";
 import { markFeatureFound } from "../onboarding/featureFound";
@@ -511,8 +513,17 @@ function keptChatFilesWanted(db: DeletedChatsDb, id: string, nowMs: number): boo
  * keep window (the deleted-lane window). Run by the lane lifecycle scan with
  * the deleted-lane prune. Returns how many chats' files went. Never throws.
  */
-export function pruneKeptDeletedChatFiles(db: DeletedChatsDb, layout: Parameters<typeof pruneKeptChatFiles>[0], now: Date = new Date()): number {
-  return pruneKeptChatFiles(layout, (id) => keptChatFilesWanted(db, id, now.getTime()));
+export function pruneKeptDeletedChatFiles(
+  db: DeletedChatsDb,
+  layout: Parameters<typeof pruneKeptChatFiles>[0],
+  logger: LoggerLike,
+  now: Date = new Date(),
+): number {
+  return pruneKeptChatFiles(
+    layout,
+    (id) => keptChatFilesWanted(db, id, now.getTime()),
+    (id, error) => logger.warn("agent_chat.kept_files_prune_failed", { sessionId: id, error: getErrorMessage(error) }),
+  );
 }
 
 function getDeletedChatRow(db: DeletedChatsDb, id: string): DeletedChatRow | null {
@@ -710,11 +721,7 @@ export type DeletedChatsServiceDeps = {
 /** Two folders are the same one (case-insensitive where the file system is). */
 function sameFolder(left: string | null | undefined, right: string | null | undefined): boolean {
   if (!left?.trim() || !right?.trim()) return false;
-  const normalize = (value: string) => {
-    const resolved = path.resolve(value.trim()).replace(/[\\/]+$/u, "");
-    return process.platform === "win32" || process.platform === "darwin" ? resolved.toLowerCase() : resolved;
-  };
-  return normalize(left) === normalize(right);
+  return pathsEqual(path.resolve(left.trim()), path.resolve(right.trim()));
 }
 
 const LOCATE_CONCURRENCY = 6;

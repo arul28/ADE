@@ -63,7 +63,8 @@ import type {
   TurnDiffSummary,
 } from "../../../shared/types";
 import { sideChatSendBlocksToMarkdown } from "../../../shared/sideChat";
-import { codexAutoReviewItemId } from "../../../shared/codexAutoReview";
+import { codexAutoReviewItemId, type CodexAutoReviewVerdict } from "../../../shared/codexAutoReview";
+import type { ChatGoalStatus } from "../../../shared/chatGoals";
 import { CLAUDE_ROOT_FULL_ACCESS_NOTICE_STATUS, CTO_CONTEXT_REFRESHED_STATUS, SUBAGENT_ANSWER_UNSENT_NOTICE_STATUS, assistantMessageReactionKey } from "../../../shared/types/chat";
 import { CloudQueuedBubbleStatus } from "./CloudQueuedMessages";
 import { SideChatTranscriptContext } from "./sideChatState";
@@ -3126,6 +3127,22 @@ function CodexApproveAnywayButton({ reviewId, onApprove }: { reviewId: string; o
   );
 }
 
+const AUTO_REVIEW_VERDICT_LABEL: Record<CodexAutoReviewVerdict, string> = {
+  approved: "Auto-review approved",
+  denied: "Auto-review blocked",
+  timedOut: "Auto-review timed out",
+  aborted: "Auto-review stopped",
+};
+
+/** The goal row's words; an active goal with progress reads "Goal N% done" instead. */
+const GOAL_ROW_ACTION: Record<ChatGoalStatus, string> = {
+  active: "Goal set",
+  paused: "Goal paused",
+  reached: "Goal reached",
+  blocked: "Goal blocked",
+  cleared: "Goal cleared",
+};
+
 function renderEvent(
   envelope: RenderEnvelope,
   options?: SpawnedChatProviderProps & {
@@ -3804,15 +3821,7 @@ function renderEvent(
     // Codex 0.172 sends a verdict; a row from before that read as approved.
     const verdict = isStarted ? null : event.verdict ?? "approved";
     const blocked = verdict === "denied";
-    const label = isStarted
-      ? "Auto-review checking"
-      : verdict === "denied"
-        ? "Auto-review blocked"
-        : verdict === "timedOut"
-          ? "Auto-review timed out"
-          : verdict === "aborted"
-            ? "Auto-review stopped"
-            : "Auto-review approved";
+    const label = verdict ? AUTO_REVIEW_VERDICT_LABEL[verdict] : "Auto-review checking";
     const reviewId = event.reviewId;
     const canApprove = blocked && event.overridable === true && reviewId != null && options?.onApproval != null;
     return (
@@ -4097,17 +4106,8 @@ function renderEvent(
     const percent = typeof goal?.percentComplete === "number" && goal.percentComplete > 0
       ? Math.round(goal.percentComplete)
       : null;
-    const action = !goal || goal.status === "cleared"
-      ? "Goal cleared"
-      : goal.status === "reached"
-        ? "Goal reached"
-        : goal.status === "blocked"
-          ? "Goal blocked"
-          : goal.status === "paused"
-            ? "Goal paused"
-            : percent != null
-              ? `Goal ${percent}% done`
-              : "Goal set";
+    const status = goal?.status ?? "cleared";
+    const action = status === "active" && percent != null ? `Goal ${percent}% done` : GOAL_ROW_ACTION[status];
     const message = goal && goal.status !== "cleared" && objective ? `${action}: ${objective}` : action;
     return (
       <div className="inline-flex max-w-[var(--chat-content-width,52rem)] items-center gap-2 rounded-lg border border-amber-400/16 bg-amber-500/[0.055] px-2.5 py-1.5 font-sans text-[length:calc(var(--chat-font-size)*10.5/14)] text-amber-100/78">

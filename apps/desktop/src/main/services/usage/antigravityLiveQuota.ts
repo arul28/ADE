@@ -51,6 +51,7 @@
 import os from "node:os";
 import type { UsageProviderMessage, UsageWindow, UsageWindowType } from "../../../shared/types";
 import { providerSelfUpdateEnv } from "../../../shared/pinnedToolSpawnEnv";
+import { captureError } from "../../../shared/sentry/capture";
 import { resolveAcpExecutable } from "../ai/acpExecutables";
 import { antigravityCredentialEnv, inspectAntigravityCredentials, readAntigravitySettings } from "../ai/antigravityAuth";
 import { runReapedCommand } from "../shared/runReapedCommand";
@@ -249,8 +250,19 @@ export function createAntigravityQuotaReader(): AntigravityQuotaReader {
     return reason === "user" ? age >= USER_MIN_AGE_MS : age >= CACHE_MS;
   };
 
+  /** A failure the reading shows as "no reading"; reported so it is not silent. */
+  const reportFailure = (step: string, error: unknown): null => {
+    captureError(error, {
+      fingerprint: ["usage", "antigravity_live_quota", step],
+      tags: { area: "antigravity_live_quota", step },
+      handled: true,
+      level: "warning",
+    });
+    return null;
+  };
+
   const read = async (): Promise<void> => {
-    const key = await accountSignInKey().catch(() => null);
+    const key = await accountSignInKey().catch((error: unknown) => reportFailure("sign_in", error));
     signedIn = key !== null;
     if (!key) {
       latest = null;
@@ -262,15 +274,22 @@ export function createAntigravityQuotaReader(): AntigravityQuotaReader {
       failedAtMs = Date.now();
       return;
     }
-    const usage = await runSlashCommand(binary, "/usage").catch(() => null);
+    const usage = await runSlashCommand(binary, "/usage").catch((error: unknown) => reportFailure("usage_spawn", error));
     const groups = usage == null ? null : parseAntigravityUsage(usage);
+    if (usage != null && !groups) {
+      // agy answered, in a shape this reader does not know (a new agy build).
+      reportFailure("usage_parse", new Error(`agy /usage output did not parse (${usage.length} bytes)`));
+    }
     if (!groups) {
       failedAtMs = Date.now();
       return;
     }
     // Same cadence as the quota: read only alongside it, never on its own.
-    const creditsOut = await runSlashCommand(binary, "/credits").catch(() => null);
+    const creditsOut = await runSlashCommand(binary, "/credits").catch((error: unknown) => reportFailure("credits_spawn", error));
     const credits = creditsOut == null ? null : parseAntigravityCredits(creditsOut);
+    if (creditsOut != null && credits == null) {
+      reportFailure("credits_parse", new Error(`agy /credits output did not parse (${creditsOut.length} bytes)`));
+    }
     latest = { groups, credits: credits ?? latest?.credits ?? null, readAtMs: Date.now(), signInKey: key };
     failedAtMs = 0;
   };

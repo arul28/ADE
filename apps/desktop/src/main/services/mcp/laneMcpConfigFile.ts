@@ -12,10 +12,14 @@
  * - Devin 3000.15.14 reads `.devin/mcp_config.local.json`, its personal file
  *   that it keeps out of Git itself (docs reference/configuration).
  *
- * The rules are Antigravity's (`antigravityWorkspaceMcp.ts`): add only, the
- * person's entries never changed, DAEX's own recorded outside the file with
- * the exact value written, a committed or unreadable file left alone, a file
- * DAEX creates kept out of Git.
+ * - Antigravity reads `.agents/mcp_config.json` (`antigravityWorkspaceMcp.ts`
+ *   holds its entry mapping, its merge and its chat notice); only its web
+ *   servers go there, and a name in agy's global file is the person's.
+ *
+ * One sync (`syncLaneMcpFile`) serves all four, from `LANE_MCP_SPECS`: add
+ * only, the person's entries never changed, DAEX's own recorded outside the
+ * file with the exact value written, a committed or unreadable file left
+ * alone, a file DAEX creates kept out of Git.
  *
  * No secret is written, and no `${VAR}` either. Grok expands `${VAR}` in these
  * fields, but the file is read by every Grok in the lane (a DAEX chat there,
@@ -28,24 +32,30 @@
 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { ensurePrivateDirectory, writePrivateFile } from "../../../../../ade-cli/src/lib/trustedWindowsTools";
 import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/projects/machineLayout";
 import type { CallerMcpServers } from "../../../shared/callerMcpServers";
 import { mcpPlainTextSecretFindings } from "../../../shared/mcpServerImport";
-import { maskTomlForLineScan, readTomlKeyPath, tomlBracketDepthChange } from "../pty/cliFolderTrust";
+import { isPathInside, pathKey } from "../shared/pathCompare";
+import { maskTomlForLineScan, readTomlKeyPath, tomlBracketDepthChange } from "../shared/tomlLineScan";
 import {
   ANTIGRAVITY_WORKSPACE_MCP_RELATIVE,
+  antigravityGlobalServerNames,
   antigravityWorkspaceEntry,
   mergeAntigravityWorkspaceMcp,
   type AntigravityMcpEntry,
   type AntigravityWorkspaceMcpMerge,
   type AntigravityWorkspaceMcpOwned,
 } from "./antigravityWorkspaceMcp";
-import { excludeLaneFileFromGit, laneFileTrackedByGit, removeLaneFileExclude } from "./laneFileGit";
+import { excludeLaneFileFromGit, laneFileExcludeRule, laneFileTrackedByGit, removeLaneFileExcludeRule } from "./laneFileGit";
+import { isPathEnvKey } from "./pathEnvKey";
 
 export type LaneMcpFileProvider = "kimi" | "grok" | "devin";
+/** Every CLI whose project MCP file in the lane folder DAEX syncs. */
+export type LaneMcpSyncProvider = LaneMcpFileProvider | "antigravity";
 
 /** Each CLI's project MCP file, relative to the lane folder (forward slashes). */
 export const LANE_MCP_FILES: Readonly<Record<LaneMcpFileProvider, string>> = {
@@ -64,10 +74,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === "object" && !Array.isArray(value);
 }
 
-function isPathKey(key: string): boolean {
-  return process.platform === "win32" ? key.toUpperCase() === "PATH" : key === "PATH";
-}
-
 /**
  * One registry server as `provider`'s file names it, or why it stays out:
  * "secret" (it needs a value the file must not hold) or "sse" (the CLI has no
@@ -84,7 +90,7 @@ export function laneMcpEntry(
   };
   if (server.type === "stdio") {
     const env = Object.entries(server.env ?? {});
-    if (env.some(([key]) => !isPathKey(key))) return { skip: "secret" };
+    if (env.some(([key]) => !isPathEnvKey(key))) return { skip: "secret" };
     const args = [...(server.args ?? [])];
     if (mcpPlainTextSecretFindings({ args }).some((finding) => finding.kind === "value")) return { skip: "secret" };
     return {
@@ -232,68 +238,120 @@ export function mergeGrokConfigMcp(text: string | null, owned: Owned, desired: R
 // The sync
 // ---------------------------------------------------------------------------
 
-/** Antigravity's record lives beside these under the same naming (`antigravityWorkspaceMcp.ts`). */
-function ownedRecordFile(provider: LaneMcpFileProvider | "antigravity", folder: string): string {
+/** How one CLI's project MCP file is named, filled and merged. */
+type LaneMcpSpec = {
+  /** The file, relative to the lane folder (forward slashes). */
+  relative: string;
+  /** One registry server as the file names it, why it stays out, or null when it is not for this file. */
+  mapEntry: (server: CallerMcpServers[string]) => { entry: Entry } | { skip: "secret" | "sse" } | null;
+  /** The add-only merge of DAEX's entries into the file's text (null: no file). Pure. */
+  merge: (text: string | null, owned: Owned, desired: Readonly<Record<string, Entry>>) => Merge;
+  /** Names the person already uses outside the file (a global config), so DAEX adds none of them. */
+  extraCollisions?: (homeDir: string) => Set<string>;
+};
+
+export const LANE_MCP_SPECS: Readonly<Record<LaneMcpSyncProvider, LaneMcpSpec>> = {
+  kimi: {
+    relative: LANE_MCP_FILES.kimi,
+    mapEntry: (server) => laneMcpEntry("kimi", server),
+    merge: mergeAntigravityWorkspaceMcp,
+  },
+  grok: {
+    relative: LANE_MCP_FILES.grok,
+    mapEntry: (server) => laneMcpEntry("grok", server),
+    merge: mergeGrokConfigMcp,
+  },
+  devin: {
+    relative: LANE_MCP_FILES.devin,
+    mapEntry: (server) => laneMcpEntry("devin", server),
+    merge: mergeAntigravityWorkspaceMcp,
+  },
+  // Web servers only: agy's stdio servers ride ACP `session/new`.
+  antigravity: {
+    relative: ANTIGRAVITY_WORKSPACE_MCP_RELATIVE,
+    mapEntry: antigravityWorkspaceEntry,
+    merge: mergeAntigravityWorkspaceMcp,
+    extraCollisions: antigravityGlobalServerNames,
+  },
+};
+
+const LANE_MCP_SYNC_PROVIDERS = Object.keys(LANE_MCP_SPECS) as LaneMcpSyncProvider[];
+
+/** The folder of `provider`'s ownership records: `mcp-launch/<provider>-workspace/`. */
+function ownedRecordDir(provider: LaneMcpSyncProvider): string {
+  return path.join(resolveMachineAdeLayout().adeDir, "mcp-launch", `${provider}-workspace`);
+}
+
+function ownedRecordFile(provider: LaneMcpSyncProvider, folder: string): string {
+  // The record's name is part of what is on disk: keep this hash input as it is.
   const key = path.resolve(folder);
   const normalized = process.platform === "win32" ? key.toLowerCase() : key;
   const hash = createHash("sha256").update(normalized).digest("hex").slice(0, 24);
-  return path.join(resolveMachineAdeLayout().adeDir, "mcp-launch", `${provider}-workspace`, `${hash}.json`);
+  return path.join(ownedRecordDir(provider), `${hash}.json`);
 }
 
-const LANE_MCP_RECORD_FILES: Readonly<Record<LaneMcpFileProvider | "antigravity", string>> = {
-  ...LANE_MCP_FILES,
-  antigravity: ANTIGRAVITY_WORKSPACE_MCP_RELATIVE,
-};
+/** Every ownership record of `provider` with the folder it names. */
+function listOwnedRecords(provider: LaneMcpSyncProvider): Array<{ file: string; folder: string; created: boolean }> {
+  const dir = ownedRecordDir(provider);
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names.flatMap((name) => {
+    const file = path.join(dir, name);
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+      if (!isPlainObject(raw) || typeof raw.folder !== "string") return [];
+      return [{ file, folder: path.resolve(raw.folder), created: raw.created === true }];
+    } catch {
+      return [];
+    }
+  });
+}
 
 /**
  * A lane was deleted: drop what DAEX kept for the MCP files it wrote into the
- * lane's folder (Kimi, Grok, Devin, Antigravity). The ownership records under
+ * lane's folder or any folder under it (a terminal started in a subfolder):
+ * Kimi, Grok, Devin, Antigravity. The ownership records under
  * `mcp-launch/<provider>-workspace/` go, and the `.git/info/exclude` rule for
  * a file DAEX created goes too, unless another folder still holds a file DAEX
- * created at that path: the exclude list is shared by every worktree of the
- * repository, so one rule covers them all. `repoFolder` is any checkout of
- * the repository that still exists (the main checkout). Runs on the machine
- * that held the lane. Never throws.
+ * created under the same rule: the exclude list is shared by every worktree
+ * of the repository, so one rule covers them all. `folder` is the lane's
+ * worktree, already gone, so a subfolder's rule is read from its path under
+ * it. `repoFolder` is any checkout of the repository that still exists (the
+ * main checkout). Runs on the machine that held the lane. Never throws.
  */
 export async function forgetLaneMcpFiles(folder: string, repoFolder: string): Promise<void> {
   const target = path.resolve(folder);
-  const sameFolder = (other: string): boolean => process.platform === "win32"
-    ? other.toLowerCase() === target.toLowerCase()
-    : other === target;
-  for (const provider of Object.keys(LANE_MCP_RECORD_FILES) as Array<LaneMcpFileProvider | "antigravity">) {
-    let record: string;
-    let created = false;
+  for (const provider of LANE_MCP_SYNC_PROVIDERS) {
+    const relative = LANE_MCP_SPECS[provider].relative;
     try {
-      record = ownedRecordFile(provider, target);
-      const raw = JSON.parse(fs.readFileSync(record, "utf8")) as unknown;
-      created = isPlainObject(raw) && raw.created === true;
-    } catch {
-      continue; // No record: DAEX wrote nothing there.
-    }
-    try {
-      fs.rmSync(record, { force: true });
-      if (!created) continue;
-      const dir = path.dirname(record);
-      const stillCreatedElsewhere = fs.readdirSync(dir).some((name) => {
-        try {
-          const other = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")) as unknown;
-          return isPlainObject(other)
-            && other.created === true
-            && typeof other.folder === "string"
-            && !sameFolder(path.resolve(other.folder))
-            && fs.existsSync(other.folder);
-        } catch {
-          return false;
-        }
-      });
-      if (!stillCreatedElsewhere) await removeLaneFileExclude(repoFolder, LANE_MCP_RECORD_FILES[provider]);
+      const records = listOwnedRecords(provider);
+      const rules = new Set<string>();
+      for (const record of records) {
+        if (!isPathInside(record.folder, target)) continue;
+        fs.rmSync(record.file, { force: true });
+        if (!record.created) continue;
+        const sub = path.relative(target, record.folder).split(path.sep).filter(Boolean).join("/");
+        rules.add(`/${sub ? `${sub}/` : ""}${relative}`);
+      }
+      if (!rules.size) continue;
+      // Another folder's file DAEX created keeps its rule.
+      for (const other of records) {
+        if (!rules.size) break;
+        if (!other.created || isPathInside(other.folder, target) || !fs.existsSync(other.folder)) continue;
+        rules.delete(await laneFileExcludeRule(other.folder, relative));
+      }
+      for (const rule of rules) await removeLaneFileExcludeRule(repoFolder, rule);
     } catch {
       // A leftover record or rule is harmless; the delete goes on.
     }
   }
 }
 
-function readOwned(provider: LaneMcpFileProvider, folder: string): Owned {
+function readOwned(provider: LaneMcpSyncProvider, folder: string): Owned {
   try {
     const raw = JSON.parse(fs.readFileSync(ownedRecordFile(provider, folder), "utf8")) as unknown;
     if (!isPlainObject(raw) || !isPlainObject(raw.servers)) return NOTHING_OWNED;
@@ -307,7 +365,7 @@ function readOwned(provider: LaneMcpFileProvider, folder: string): Owned {
   }
 }
 
-function writeOwned(provider: LaneMcpFileProvider, folder: string, owned: Owned): void {
+function writeOwned(provider: LaneMcpSyncProvider, folder: string, owned: Owned): void {
   const file = ownedRecordFile(provider, folder);
   if (!owned.created && !Object.keys(owned.servers).length) {
     fs.rmSync(file, { force: true });
@@ -331,13 +389,13 @@ function canonical(value: unknown): string {
  * still as DAEX wrote them. The MCP scan leaves these out of "the provider's
  * own servers", or the next launch would take DAEX's entry for the person's.
  */
-export function daexOwnedLaneMcpNames(provider: LaneMcpFileProvider, folder: string): Set<string> {
+export function daexOwnedLaneMcpNames(provider: LaneMcpSyncProvider, folder: string): Set<string> {
   const owned = readOwned(provider, folder);
   const names = new Set<string>();
   if (!Object.keys(owned.servers).length) return names;
   let text: string;
   try {
-    text = fs.readFileSync(path.join(folder, LANE_MCP_FILES[provider]), "utf8");
+    text = fs.readFileSync(path.join(folder, LANE_MCP_SPECS[provider].relative), "utf8");
   } catch {
     return names; // No file: nothing of DAEX's is in it.
   }
@@ -379,18 +437,20 @@ const queues = new Map<string, Promise<unknown>>();
 /**
  * Brings DAEX's entries in `provider`'s project MCP file in `folder` to
  * `servers`. Runs on the machine that holds the folder, just before the CLI
- * starts there. Launches in one folder run one at a time; a file changed
- * between the read and the write is left alone.
+ * (or an Antigravity chat) starts there. Launches in one folder run one at a
+ * time; a file changed between the read and the write is left alone.
+ * `homeDir` is where a provider's global config is read (Antigravity's).
  */
 export function syncLaneMcpFile(args: {
-  provider: LaneMcpFileProvider;
+  provider: LaneMcpSyncProvider;
   folder: string;
   servers: CallerMcpServers | null;
+  homeDir?: string;
 }): Promise<LaneMcpFileResult> {
   const folder = path.resolve(args.folder);
-  const key = `${args.provider}\0${process.platform === "win32" ? folder.toLowerCase() : folder}`;
+  const key = `${args.provider}\0${pathKey(folder)}`;
   const previous = queues.get(key) ?? Promise.resolve();
-  const run = previous.catch(() => undefined).then(() => syncNow(args.provider, folder, args.servers));
+  const run = previous.catch(() => undefined).then(() => syncNow(args.provider, folder, args.servers, args.homeDir ?? os.homedir()));
   queues.set(key, run);
   void run.finally(() => {
     if (queues.get(key) === run) queues.delete(key);
@@ -398,15 +458,27 @@ export function syncLaneMcpFile(args: {
   return run;
 }
 
-async function syncNow(provider: LaneMcpFileProvider, folder: string, servers: CallerMcpServers | null): Promise<LaneMcpFileResult> {
-  const relative = LANE_MCP_FILES[provider];
+async function syncNow(
+  provider: LaneMcpSyncProvider,
+  folder: string,
+  servers: CallerMcpServers | null,
+  homeDir: string,
+): Promise<LaneMcpFileResult> {
+  const spec = LANE_MCP_SPECS[provider];
+  const relative = spec.relative;
   const file = path.join(folder, relative);
   const result: LaneMcpFileResult = { file, written: [], secret: [], sse: [], collisions: [], leftAlone: null };
+  const taken = spec.extraCollisions?.(homeDir) ?? null;
   const desired: Record<string, Entry> = {};
   for (const [name, server] of Object.entries(servers ?? {})) {
-    const mapped = laneMcpEntry(provider, server);
+    const mapped = spec.mapEntry(server);
+    if (!mapped) continue;
     if ("skip" in mapped) {
       result[mapped.skip].push(name);
+      continue;
+    }
+    if (taken?.has(name)) {
+      result.collisions.push(name);
       continue;
     }
     desired[name] = mapped.entry;
@@ -428,9 +500,7 @@ async function syncNow(provider: LaneMcpFileProvider, folder: string, servers: C
     result.leftAlone = "tracked";
     return result;
   }
-  const merge = provider === "grok"
-    ? mergeGrokConfigMcp(text, owned, desired)
-    : mergeAntigravityWorkspaceMcp(text, owned, desired);
+  const merge = spec.merge(text, owned, desired);
   result.collisions.push(...merge.collisions);
   if (merge.kind === "unreadable") {
     result.leftAlone = "unreadable";
@@ -452,7 +522,7 @@ async function syncNow(provider: LaneMcpFileProvider, folder: string, servers: C
     try {
       fs.rmdirSync(path.dirname(file));
     } catch {
-      // The folder holds other things (skills, settings): it stays.
+      // The folder holds other things (skills, rules, settings): it stays.
     }
   }
   writeOwned(provider, folder, merge.owned);

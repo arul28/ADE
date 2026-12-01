@@ -44,6 +44,22 @@ function exists(filePath: string): boolean {
   }
 }
 
+/**
+ * Every file of DAEX's own copy of one chat in the project's `.ade` folder:
+ * its record (and the record's last-known-good copy) and its transcript in
+ * each form (dedicated, compressed, legacy).
+ */
+export function chatOwnFilePaths(layout: KeptChatLayout, sessionId: string): string[] {
+  const id = sessionId.trim();
+  return [
+    path.join(layout.chatSessionsDir, `${id}.json`),
+    path.join(layout.chatSessionsDir, `${id}.json.lkg`),
+    path.join(layout.chatTranscriptsDir, `${id}.jsonl`),
+    path.join(layout.chatTranscriptsDir, `${id}.jsonl.gz`),
+    ...legacyChatTranscriptPaths(layout.transcriptsDir, id),
+  ];
+}
+
 /** Moves one file; a copy and remove when the rename crosses devices. */
 function moveFile(from: string, to: string): void {
   try {
@@ -101,9 +117,15 @@ export function discardKeptChatFiles(layout: KeptChatLayout, sessionId: string):
 
 /**
  * Drops every kept chat `keep` no longer wants (left Recently deleted, or
- * past the keep window). Returns how many went. Never throws.
+ * past the keep window). Returns how many went. Never throws: a folder that
+ * would not go is reported to `onRemoveFailed` (the caller logs it) and
+ * tried again on the next prune.
  */
-export function pruneKeptChatFiles(layout: KeptChatLayout, keep: (sessionId: string) => boolean): number {
+export function pruneKeptChatFiles(
+  layout: KeptChatLayout,
+  keep: (sessionId: string) => boolean,
+  onRemoveFailed?: (sessionId: string, error: unknown) => void,
+): number {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(keptRoot(layout), { withFileTypes: true });
@@ -124,8 +146,13 @@ export function pruneKeptChatFiles(layout: KeptChatLayout, keep: (sessionId: str
     try {
       fs.rmSync(path.join(keptRoot(layout), entry.name), { recursive: true, force: true });
       removed += 1;
-    } catch {
+    } catch (error) {
       // Tried again on the next prune.
+      try {
+        onRemoveFailed?.(entry.name, error);
+      } catch {
+        // The report must not stop the prune.
+      }
     }
   }
   return removed;

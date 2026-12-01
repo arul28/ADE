@@ -497,8 +497,6 @@ function installAdeMocks(options?: {
   const archive = vi.fn().mockResolvedValue(undefined);
   const unarchive = vi.fn().mockResolvedValue(undefined);
   const getSubagentTranscript = vi.fn().mockResolvedValue([]);
-  const setCodexGoal = vi.fn().mockResolvedValue(null);
-  const clearCodexGoal = vi.fn().mockResolvedValue(null);
   const setCodexGoalStatus = vi.fn().mockResolvedValue(null);
   const goalActions = {
     set: vi.fn().mockResolvedValue(null),
@@ -647,8 +645,6 @@ function installAdeMocks(options?: {
       goal: goalActions,
       codex: {
         getGoal: vi.fn().mockResolvedValue(null),
-        setGoal: setCodexGoal,
-        clearGoal: clearCodexGoal,
         setGoalStatus: setCodexGoalStatus,
         resetMemory: vi.fn().mockResolvedValue(undefined),
         terminateBackgroundTerminal: vi.fn().mockResolvedValue(undefined),
@@ -773,8 +769,6 @@ function installAdeMocks(options?: {
     archive,
     unarchive,
     getSubagentTranscript,
-    setCodexGoal,
-    clearCodexGoal,
     setCodexGoalStatus,
     goalActions,
     setScheduledWorkPaused,

@@ -21,9 +21,9 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { homedir } from "node:os";
 import type { TerminalResumeProvider } from "../../../shared/types";
-import { COPILOT_TOKEN_ENV_KEYS, factoryConfigHome, ghHostsFiles } from "../shared/providerConfigHomes";
+import { COPILOT_TOKEN_ENV_KEYS, factoryConfigHome, ghHostsFiles, qwenConfigHome } from "../shared/providerConfigHomes";
+import { captureError } from "../../../shared/sentry/capture";
 import { withCopilotCarriedEnv } from "../providerLogins/providerLoginCopilotEnv";
 import { isAdeCloudComputer } from "../adeCloud/cloudComputerRules";
 import { loadQwenUserSettings } from "../ai/qwenUserSettings";
@@ -147,8 +147,7 @@ export async function readCliLaunchSignIn(
           (!isAdeCloudComputer(env) && envSet(env, "OPENAI_API_KEY"))
           || envSet(env, "QWEN_API_KEY", "DASHSCOPE_API_KEY")
         ) return "signed-in";
-        const configured = env.QWEN_HOME?.trim();
-        const root = configured ? path.resolve(configured) : path.join(homedir(), ".qwen");
+        const root = qwenConfigHome({ env });
         const [oauth, dotenvFile, settings] = await Promise.all([
           nonEmptyFile(path.join(root, "oauth_creds.json")),
           nonEmptyFile(path.join(root, ".env")),
@@ -166,7 +165,15 @@ export async function readCliLaunchSignIn(
       case "pi":
         return "unknown";
     }
-  } catch {
+  } catch (error) {
+    // A read that failed never holds a launch; it is reported so the gate's
+    // blind spots show.
+    captureError(error, {
+      fingerprint: ["pty", "cli_sign_in_gate_read", provider],
+      tags: { area: "cli_sign_in_gate", provider },
+      handled: true,
+      level: "warning",
+    });
     return "unknown";
   }
   return "unknown";

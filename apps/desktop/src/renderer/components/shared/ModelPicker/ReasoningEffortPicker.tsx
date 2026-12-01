@@ -12,7 +12,7 @@ import { DEFAULT_RUNTIME_CATALOG_SCOPE, getSharedRuntimeCatalog } from "./runtim
 import { capitalizeWord } from "./modelFacts";
 import { useReasoningByFamily } from "./useReasoningByFamily";
 import type { AgentChatCopilotAutoTier } from "../../../../shared/types/chat";
-import { copilotAutoTierLabel, copilotAutoTierPickerOptions, normalizeCopilotAutoTier } from "../../../../shared/copilotAutoTier";
+import { copilotAutoTierIsMultiPass, copilotAutoTierLabel, copilotAutoTierPickerOptions, normalizeCopilotAutoTier } from "../../../../shared/copilotAutoTier";
 import { openExternalUrl } from "../../../lib/openExternal";
 
 export type ReasoningEffortPickerProps = {
@@ -552,7 +552,7 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
     const listed = copilotAutoTierPickerOptions(descriptor?.copilotAutoTiers);
     const options = listed.some((option) => option.tier === selected)
       ? listed
-      : [...listed, { tier: selected, label: copilotAutoTierLabel(selected), enabled: true, multiPass: selected === "high" || selected === "max" }];
+      : [...listed, { tier: selected, label: copilotAutoTierLabel(selected), enabled: true, multiPass: copilotAutoTierIsMultiPass(selected) }];
     const selectedLabel = options.find((option) => option.tier === selected)?.label ?? copilotAutoTierLabel(selected);
     const selectedMultiPass = options.find((option) => option.tier === selected)?.multiPass === true;
     const handleOptionKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
+import { resolveMachineAdeDir } from "../../../../../ade-cli/src/services/projects/machineLayout";
 import {
   DEFAULT_PROVIDER_MACHINE_SETTINGS,
   isPiCacheWarmingMode,
@@ -29,7 +29,7 @@ import { writeFileAtomic } from "../state/durableFile";
 export const PROVIDER_MACHINE_SETTINGS_FILE = "provider-machine-settings.json";
 
 function machineAdeHome(env: NodeJS.ProcessEnv): string {
-  return env.ADE_HOME?.trim() || resolveDefaultAdeHome(null);
+  return resolveMachineAdeDir(env);
 }
 
 export function providerMachineSettingsPath(env: NodeJS.ProcessEnv = process.env): string {

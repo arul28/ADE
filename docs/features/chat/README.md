@@ -630,7 +630,7 @@ Antigravity names in its turn outcome, `antigravityTurnOutcome.ts`),
 `chatAutoResumeCoordinator.ts` arms a one-shot at reset + 90 s
 (`source: "auto_resume_limit"`, id `auto-resume:<sessionId>`). Others show
 `no_reset`. Which providers publish one is the
-`PROVIDER_USAGE_LIMIT_RESUME` table in `shared/providerCapabilities.ts`.
+`PROVIDER_USAGE_LIMIT_RESUME` table in `shared/providerCapabilityTables.ts`.
 
 - **The limit holds the queue:** messages queued behind the limited turn move to
   `usageLimitHeldSteers` (persisted) and go with the next turn. A model or

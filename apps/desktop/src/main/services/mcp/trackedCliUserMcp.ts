@@ -40,11 +40,12 @@ import { resolveMcpRegistryForLaunch } from "../chat/mcpRegistryLaunch";
 import { createChatUserMcp } from "./chatUserMcp";
 import { cursorMcpPluginRoot, cursorMcpPluginSessionDirName } from "./cursorMcpPluginDir";
 import { captureError } from "../../../shared/sentry/capture";
-import { syncAntigravityWorkspaceMcp, type AntigravityWorkspaceMcpResult } from "./antigravityWorkspaceMcp";
+import type { AntigravityWorkspaceMcpResult } from "./antigravityWorkspaceMcp";
 import { syncLaneMcpFile, type LaneMcpFileProvider, type LaneMcpFileResult } from "./laneMcpConfigFile";
 import { isRecord } from "./mcpProviderConfigScan";
 import { resolveClaudeUserServers, resolveCodexUserServers } from "./mcpUserServersForLaunch";
 import { sharedNpxDirectLauncher } from "./npxDirectLaunch";
+import { isPathEnvKey } from "./pathEnvKey";
 
 /**
  * The main checkout of a git worktree (its `.git` file reads
@@ -79,8 +80,7 @@ const CREDENTIAL_FLAG = /^--?[\w-]*(token|key|secret|pass|cookie|session|auth|be
  */
 function codexEntryCarriesSecret(entry: Record<string, unknown>): boolean {
   // The only env a re-pointed server may carry is the PATH ADE built.
-  const isPathKey = (key: string) => (process.platform === "win32" ? key.toUpperCase() === "PATH" : key === "PATH");
-  if (isRecord(entry.env) && Object.keys(entry.env).some((key) => !isPathKey(key))) return true;
+  if (isRecord(entry.env) && Object.keys(entry.env).some((key) => !isPathEnvKey(key))) return true;
   if (isRecord(entry.http_headers) && Object.keys(entry.http_headers).length) return true;
   const args = Array.isArray(entry.args) ? entry.args.filter((arg): arg is string => typeof arg === "string") : [];
   if (args.some((arg) => CREDENTIAL_FLAG.test(arg))) return true;
@@ -110,41 +110,13 @@ function codexEntryCarriesSecret(entry: Record<string, unknown>): boolean {
   return mcpPlainTextSecretFindings({ args, url }).some((finding) => finding.kind === "value");
 }
 
-/** How long a written config is kept. Claude reads it once, at startup. */
-const CLAUDE_MCP_CONFIG_KEEP_MS = 24 * 60 * 60 * 1000;
-
 /**
- * Write a Claude MCP config into ADE's own private folder and answer its
- * path. Named by its content, so a resume that resolves the same servers
- * reuses the same file. Claude reads it only when it starts and every
- * resume writes it again, so copies older than a day are removed: a value
- * the user rotated does not stay on disk.
+ * Write a Claude, Copilot or Qwen MCP config (`{ mcpServers }`) into DAEX's
+ * own private folder and answer its path (`writePrivateLaunchFile`). The CLI
+ * reads it only when it starts, and every resume writes it again.
  */
 function writeClaudeMcpConfigFile(servers: Record<string, unknown>, prefix: "claude" | "copilot" | "qwen" = "claude"): string {
-  const contents = `${JSON.stringify({ mcpServers: servers }, null, 2)}\n`;
-  const dir = path.join(resolveMachineAdeLayout().adeDir, "mcp-launch");
-  const file = path.join(dir, `${prefix}-${createHash("sha256").update(contents).digest("hex").slice(0, 24)}.json`);
-  ensurePrivateDirectory(dir);
-  writePrivateFile(file, contents);
-  const cutoff = Date.now() - CLAUDE_MCP_CONFIG_KEEP_MS;
-  let names: string[] = [];
-  try {
-    names = fs.readdirSync(dir);
-  } catch (error) {
-    // Pruning is best-effort; the config this launch needs is written.
-    captureError(error, { fingerprint: ["mcp", "tracked_cli_config_prune"], tags: { provider: prefix } });
-  }
-  for (const name of names) {
-    if (!/^(claude|copilot|qwen)-[0-9a-f]+\.json$/.test(name)) continue;
-    const other = path.join(dir, name);
-    if (other === file) continue;
-    try {
-      if (fs.statSync(other).mtimeMs < cutoff) fs.rmSync(other, { force: true });
-    } catch (error) {
-      captureError(error, { fingerprint: ["mcp", "tracked_cli_config_prune"], tags: { provider: prefix } });
-    }
-  }
-  return file;
+  return writePrivateLaunchFile(prefix, "json", `${JSON.stringify({ mcpServers: servers }, null, 2)}\n`);
 }
 
 /**
@@ -176,8 +148,28 @@ export function trackedCliTakesMcpServers(provider: string): provider is Tracked
  * server (or one whose sign-in ran out) is left out, and so is one with a
  * per-tool filter the CLI's config cannot carry.
  */
+/** Every provider a terminal launch hands registry servers to. */
+type RegistryProvider = TrackedCliMcpProvider | "droid" | "pi" | "antigravity" | "cursor" | "opencode" | LaneMcpFileProvider;
+
+/**
+ * Which per-tool filters each CLI's config carries: Qwen's file both
+ * (`includeTools`, `excludeTools`), and so do Droid's, Antigravity's and
+ * Kimi's (`enabledTools`, `disabledTools`); Copilot's and Cursor's take the
+ * allow list (`tools`, `enabledTools`), Devin's the deny list
+ * (`disabledTools`). A provider not named takes neither.
+ */
+const FILTER_SUPPORT: Partial<Record<RegistryProvider, { allow: boolean; deny: boolean }>> = {
+  qwen: { allow: true, deny: true },
+  droid: { allow: true, deny: true },
+  antigravity: { allow: true, deny: true },
+  kimi: { allow: true, deny: true },
+  copilot: { allow: true, deny: false },
+  cursor: { allow: true, deny: false },
+  devin: { allow: false, deny: true },
+};
+
 function trackedCliRegistryServers(args: {
-  provider: TrackedCliMcpProvider | "droid" | "pi" | "antigravity" | "cursor" | "opencode" | LaneMcpFileProvider;
+  provider: RegistryProvider;
   cwd: string;
   projectRoot: string;
   env: NodeJS.ProcessEnv;
@@ -194,16 +186,10 @@ function trackedCliRegistryServers(args: {
     ...registry.signInExpired,
   ]);
   const complete: CallerMcpServers = {};
+  const filters = FILTER_SUPPORT[args.provider] ?? { allow: false, deny: false };
   for (const [name, server] of Object.entries(registry.servers)) {
     if (incomplete.has(name)) continue;
-    // Qwen's file carries both filters (`includeTools`, `excludeTools`), and
-    // so do Droid's, Antigravity's, Kimi's (`enabledTools`, `disabledTools`)
-    // and Devin's (`disabledTools` only); Copilot's and Cursor's take the
-    // allow list (`tools`, `enabledTools`).
-    const takesBothFilters = args.provider === "qwen" || args.provider === "droid" || args.provider === "antigravity" || args.provider === "kimi";
-    const takesAllowList = takesBothFilters || args.provider === "copilot" || args.provider === "cursor";
-    const takesDenyList = takesBothFilters || args.provider === "devin";
-    if ((server.disallowedTools?.length && !takesDenyList) || (server.allowedTools?.length && !takesAllowList)) continue;
+    if ((server.disallowedTools?.length && !filters.deny) || (server.allowedTools?.length && !filters.allow)) continue;
     complete[name] = server;
   }
   if (!Object.keys(complete).length) return {};
@@ -337,27 +323,46 @@ export async function resolveTrackedCliUserMcp(args: {
 }
 
 /**
- * An Antigravity terminal's web MCP servers: the registry's HTTP servers added
- * to the lane's own `.agents/mcp_config.json`, which agy reads at start (agy
- * has no MCP launch flag). Add-only, no secret written, and kept out of Git
- * (`antigravityWorkspaceMcp.ts`). Stdio registry servers stay with agy's own
- * config: the TUI has no per-launch way to take them.
+ * Runs `fn` with the registry's servers for a terminal of `provider` in
+ * `args.cwd` (with its trimmed cwd). Null for an empty cwd, and null when
+ * resolving or `fn` fails (sync or async): the CLI still starts with the
+ * servers its own config gives it, and the failure is reported.
  */
-export async function syncAntigravityTerminalMcp(args: { cwd: string; projectRoot?: string | null }): Promise<AntigravityWorkspaceMcpResult | null> {
+function withRegistryServers<T>(
+  provider: RegistryProvider,
+  args: { cwd: string; projectRoot?: string | null },
+  fn: (registry: CallerMcpServers, cwd: string) => T,
+): T | null {
   const cwd = args.cwd.trim();
   if (!cwd) return null;
+  const failed = (error: unknown): null => {
+    captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", provider], tags: { provider } });
+    return null;
+  };
   try {
     const registry = trackedCliRegistryServers({
-      provider: "antigravity",
+      provider,
       cwd,
       projectRoot: args.projectRoot ?? mainCheckoutOf(cwd) ?? cwd,
       env: process.env,
     });
-    return await syncAntigravityWorkspaceMcp({ folder: cwd, servers: registry });
+    const result = fn(registry, cwd);
+    return result instanceof Promise ? (result.catch(failed) as T) : result;
   } catch (error) {
-    captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", "antigravity"], tags: { provider: "antigravity" } });
-    return null;
+    return failed(error);
   }
+}
+
+/**
+ * An Antigravity terminal's web MCP servers: the registry's HTTP servers added
+ * to the lane's own `.agents/mcp_config.json`, which agy reads at start (agy
+ * has no MCP launch flag). Add-only, no secret written, and kept out of Git
+ * (`laneMcpConfigFile.ts`). Stdio registry servers stay with agy's own
+ * config: the TUI has no per-launch way to take them.
+ */
+export async function syncAntigravityTerminalMcp(args: { cwd: string; projectRoot?: string | null }): Promise<AntigravityWorkspaceMcpResult | null> {
+  return await withRegistryServers("antigravity", args, (registry, cwd) =>
+    syncLaneMcpFile({ provider: "antigravity", folder: cwd, servers: registry }));
 }
 
 /**
@@ -371,20 +376,8 @@ export async function syncLaneTerminalMcp(args: {
   cwd: string;
   projectRoot?: string | null;
 }): Promise<LaneMcpFileResult | null> {
-  const cwd = args.cwd.trim();
-  if (!cwd) return null;
-  try {
-    const registry = trackedCliRegistryServers({
-      provider: args.provider,
-      cwd,
-      projectRoot: args.projectRoot ?? mainCheckoutOf(cwd) ?? cwd,
-      env: process.env,
-    });
-    return await syncLaneMcpFile({ provider: args.provider, folder: cwd, servers: registry });
-  } catch (error) {
-    captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", args.provider], tags: { provider: args.provider } });
-    return null;
-  }
+  return await withRegistryServers(args.provider, args, (registry, cwd) =>
+    syncLaneMcpFile({ provider: args.provider, folder: cwd, servers: registry }));
 }
 
 /**
@@ -395,20 +388,8 @@ export async function syncLaneTerminalMcp(args: {
  * that server's private config file, as a DAEX OpenCode chat's do.
  */
 export function openCodeTerminalMcpServers(args: { cwd: string; projectRoot?: string | null }): Record<string, OpenCodeMcpServerConfig> | null {
-  const cwd = args.cwd.trim();
-  if (!cwd) return null;
-  try {
-    const registry = trackedCliRegistryServers({
-      provider: "opencode",
-      cwd,
-      projectRoot: args.projectRoot ?? mainCheckoutOf(cwd) ?? cwd,
-      env: process.env,
-    });
-    return Object.keys(registry).length ? callerMcpServersToOpenCodeConfig(registry) : null;
-  } catch (error) {
-    captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", "opencode"], tags: { provider: "opencode" } });
-    return null;
-  }
+  return withRegistryServers("opencode", args, (registry) =>
+    (Object.keys(registry).length ? callerMcpServersToOpenCodeConfig(registry) : null));
 }
 
 /** How long a Cursor terminal's plugin folder is kept; Cursor reads it at startup. */
@@ -464,10 +445,6 @@ function cursorPluginServer(
   };
 }
 
-function isPathEnvKey(key: string): boolean {
-  return process.platform === "win32" ? key.toUpperCase() === "PATH" : key === "PATH";
-}
-
 /**
  * A Cursor terminal's MCP servers: a private per-terminal plugin folder
  * (`cursor-agent --plugin-dir <dir>`), outside the lane, holding the
@@ -485,15 +462,7 @@ export function writeCursorMcpPlugin(args: {
   cwd: string;
   projectRoot?: string | null;
 }): { pluginDir: string; env: Record<string, string>; serverCount: number } | null {
-  const cwd = args.cwd.trim();
-  if (!cwd) return null;
-  try {
-    const registry = trackedCliRegistryServers({
-      provider: "cursor",
-      cwd,
-      projectRoot: args.projectRoot ?? mainCheckoutOf(cwd) ?? cwd,
-      env: process.env,
-    });
+  return withRegistryServers("cursor", args, (registry) => {
     if (!Object.keys(registry).length) return null;
     const env: Record<string, string> = {};
     let counter = 0;
@@ -524,11 +493,7 @@ export function writeCursorMcpPlugin(args: {
       captureError(error, { fingerprint: ["mcp", "tracked_cli_config_prune"], tags: { provider: "cursor" } });
     }
     return { pluginDir, env, serverCount: Object.keys(servers).length };
-  } catch (error) {
-    // The CLI still starts with the servers its own config gives it.
-    captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", "cursor"], tags: { provider: "cursor" } });
-    return null;
-  }
+  });
 }
 
 /** A registry server as Droid's `mcp.mcpServers` names it (droid 1.23 runtime settings). */
@@ -551,7 +516,7 @@ const CLI_SETTINGS_FILE_KEEP_MS = 24 * 60 * 60 * 1000;
  * reuses the file; copies older than a day are removed, so a value the person
  * rotated does not stay on disk.
  */
-function writePrivateLaunchFile(prefix: "droid" | "pi", extension: "json" | "mjs", contents: string): string {
+function writePrivateLaunchFile(prefix: "claude" | "copilot" | "qwen" | "droid" | "pi", extension: "json" | "mjs", contents: string): string {
   const dir = path.join(resolveMachineAdeLayout().adeDir, "mcp-launch");
   const file = path.join(dir, `${prefix}-${createHash("sha256").update(contents).digest("hex").slice(0, 24)}.${extension}`);
   ensurePrivateDirectory(dir);
@@ -563,7 +528,7 @@ function writePrivateLaunchFile(prefix: "droid" | "pi", extension: "json" | "mjs
   } catch (error) {
     captureError(error, { fingerprint: ["mcp", "tracked_cli_config_prune"], tags: { provider: prefix } });
   }
-  const own = new RegExp(`^${prefix}-[0-9a-f]+\.${extension}$`);
+  const own = new RegExp(`^${prefix}-[0-9a-f]+\\.${extension}$`);
   for (const name of names) {
     if (!own.test(name)) continue;
     const other = path.join(dir, name);
@@ -591,15 +556,7 @@ export function writeDroidLaunchSettingsWithMcp(args: {
   cwd: string;
   projectRoot?: string | null;
 }): string | null {
-  const cwd = args.cwd.trim();
-  if (!cwd) return null;
-  try {
-    const registry = trackedCliRegistryServers({
-      provider: "droid",
-      cwd,
-      projectRoot: args.projectRoot ?? mainCheckoutOf(cwd) ?? cwd,
-      env: process.env,
-    });
+  return withRegistryServers("droid", args, (registry) => {
     const servers = Object.fromEntries(Object.entries(registry).map(([name, server]) => [name, droidSettingsServer(server)]));
     if (!Object.keys(servers).length) return null;
     const existing = args.settings.mcp && typeof args.settings.mcp === "object" && !Array.isArray(args.settings.mcp)
@@ -613,11 +570,7 @@ export function writeDroidLaunchSettingsWithMcp(args: {
       mcp: { ...existing, mcpServers: { ...servers, ...existingServers } },
     };
     return writePrivateLaunchFile("droid", "json", `${JSON.stringify(merged, null, 2)}\n`);
-  } catch (error) {
-    // The CLI still starts with the servers its own config gives it.
-    captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", "droid"], tags: { provider: "droid" } });
-    return null;
-  }
+  });
 }
 
 /**
@@ -630,15 +583,7 @@ export function writeDroidLaunchSettingsWithMcp(args: {
  * Pi never reads a registry value as a variable or a command.
  */
 export function writePiMcpExtension(args: { cwd: string; projectRoot?: string | null }): string | null {
-  const cwd = args.cwd.trim();
-  if (!cwd) return null;
-  try {
-    const registry = trackedCliRegistryServers({
-      provider: "pi",
-      cwd,
-      projectRoot: args.projectRoot ?? mainCheckoutOf(cwd) ?? cwd,
-      env: process.env,
-    });
+  return withRegistryServers("pi", args, (registry) => {
     const literal = (value: string): string => {
       const escaped = value.replace(/\$/gu, "$$$$");
       return escaped.startsWith("!") ? `$${escaped}` : escaped;
@@ -671,8 +616,5 @@ export function writePiMcpExtension(args: { cwd: string; projectRoot?: string | 
       "",
     ].join("\n");
     return writePrivateLaunchFile("pi", "mjs", source);
-  } catch (error) {
-    captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", "pi"], tags: { provider: "pi" } });
-    return null;
-  }
+  });
 }

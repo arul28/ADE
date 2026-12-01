@@ -24,13 +24,24 @@ async function excludeFilePath(folder: string): Promise<string | null> {
 }
 
 /**
- * Takes `/<relativePath>` back out of the exclude list `folder`'s repository
- * shares with all its worktrees (`excludeLaneFileFromGit` added it). Every
- * other line stays as it was.
+ * The exclude rule for `relativePath` in `folder`, anchored at the checkout's
+ * top: a folder below the top (a terminal started in a subfolder of the lane)
+ * adds its own path, `/<prefix><relativePath>`, since `info/exclude` rules
+ * are read from the top of the work tree.
  */
-export async function removeLaneFileExclude(folder: string, relativePath: string): Promise<void> {
-  const rule = `/${relativePath}`;
-  const excludePath = await excludeFilePath(folder);
+export async function laneFileExcludeRule(folder: string, relativePath: string): Promise<string> {
+  const result = await runGit(["rev-parse", "--show-prefix"], { cwd: folder, timeoutMs: 10_000 });
+  const prefix = result.exitCode === 0 ? result.stdout.trim() : "";
+  return `/${prefix}${relativePath}`;
+}
+
+/**
+ * Takes `rule` (a `laneFileExcludeRule`) back out of the exclude list
+ * `repoFolder`'s repository shares with all its worktrees. Every other line
+ * stays as it was.
+ */
+export async function removeLaneFileExcludeRule(repoFolder: string, rule: string): Promise<void> {
+  const excludePath = await excludeFilePath(repoFolder);
   if (!excludePath || !fs.existsSync(excludePath)) return;
   const raw = fs.readFileSync(excludePath, "utf8");
   const lines = raw.split(/(?<=\n)/);
@@ -39,11 +50,11 @@ export async function removeLaneFileExclude(folder: string, relativePath: string
   fs.writeFileSync(excludePath, kept.join(""), "utf8");
 }
 
-/** Adds `/<relativePath>` to the checkout's `.git/info/exclude` (a linked worktree shares its repo's). */
+/** Adds `/<prefix><relativePath>` to the checkout's `.git/info/exclude` (a linked worktree shares its repo's). */
 export async function excludeLaneFileFromGit(folder: string, relativePath: string): Promise<void> {
-  const rule = `/${relativePath}`;
   const excludePath = await excludeFilePath(folder);
   if (!excludePath) return;
+  const rule = await laneFileExcludeRule(folder, relativePath);
   const raw = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "";
   if (raw.split(/\r?\n/).some((line) => line.trim() === rule)) return;
   fs.mkdirSync(path.dirname(excludePath), { recursive: true });

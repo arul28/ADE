@@ -10,7 +10,6 @@
  */
 import type { AgentChatCopilotAutoTier, AgentChatCopilotAutoTierOption, AgentChatCopilotFusionTier } from "./types/chat";
 
-export const COPILOT_FUSION_TIERS = ["standard", "high", "max"] as const satisfies readonly AgentChatCopilotFusionTier[];
 /** Picker order. */
 export const COPILOT_AUTO_TIERS = ["standard", "high", "max", "intelligence"] as const satisfies readonly AgentChatCopilotAutoTier[];
 /** What a CLI flag, a phone or an older client may send; every one normalizes. */

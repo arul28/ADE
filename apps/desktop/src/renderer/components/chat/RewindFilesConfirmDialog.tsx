@@ -19,6 +19,7 @@ import type {
 import { AdeDiffViewer } from "../shared/AdeDiffViewer";
 import { cn } from "../ui/cn";
 import { Dialog } from "../ui/dialog";
+import { Banner } from "../ui/notice";
 import type { RewindPreviewFile } from "./rewindFilesPreview";
 import { withChatPin } from "./chatMachinePin";
 import { BRAND } from "../../../shared/brand";
@@ -271,6 +272,16 @@ export function RewindFilesConfirmDialog({
       ? "No file changes to restore were found for this rewind."
       : "No file paths were reported by the checkpoint preview.";
   })();
+  const footerNote = (() => {
+    if (filesOnlyAgent) {
+      return `${filesOnlyAgent} can't forget messages, so it still remembers what came after this one. ${BRAND.NAME} restores the files only.`;
+    }
+    if (leavesFiles) {
+      return `The agent's conversation context will roll back; no files are restored. Saved ${BRAND.NAME} transcript stays visible.`;
+    }
+    if (contextRollback) return `The agent's conversation context will roll back. Saved ${BRAND.NAME} transcript stays visible.`;
+    return "Conversation history is not affected.";
+  })();
   const filesHeading = leavesFiles
     ? "Files that stay as they are"
     : contextRollback ? `Files ${BRAND.NAME} can restore` : "Files that will be restored";
@@ -392,22 +403,18 @@ export function RewindFilesConfirmDialog({
             </div>
           ) : null}
 
-          <div
-            className={cn(
-              "mt-4 rounded-md border px-3 py-2 text-[12px]",
-              filesOnlyAgent
-                ? "border-amber-200/15 bg-amber-300/[0.06] text-amber-100/75"
-                : "border-fg/[0.055] bg-black/14 text-fg/48",
-            )}
-          >
-            {filesOnlyAgent
-              ? `${filesOnlyAgent} can't forget messages, so it still remembers what came after this one. ${BRAND.NAME} restores the files only.`
-              : leavesFiles
-                ? `The agent's conversation context will roll back; no files are restored. Saved ${BRAND.NAME} transcript stays visible.`
-                : contextRollback
-                  ? `The agent's conversation context will roll back. Saved ${BRAND.NAME} transcript stays visible.`
-                  : "Conversation history is not affected."}
-          </div>
+          {filesOnlyAgent ? (
+            <Banner
+              layout="inline"
+              announce={false}
+              style={{ marginTop: 16 }}
+              model={{ id: "rewind-files-only", tone: "warning", title: footerNote }}
+            />
+          ) : (
+            <div className="mt-4 rounded-md border border-fg/[0.055] bg-black/14 px-3 py-2 text-[12px] text-fg/48">
+              {footerNote}
+            </div>
+          )}
     </Dialog>
   );
 }

@@ -791,7 +791,6 @@ import type {
   AgentToolsCacheSnapshot,
   AgentChatApproveArgs,
   AgentChatArchiveArgs,
-  AgentChatCodexClearGoalArgs,
   AgentChatGoalArgs,
   AgentChatCodexRealtimeStartArgs,
   AgentChatCodexRealtimeStartResult,
@@ -806,7 +805,6 @@ import type {
   AgentChatLaunchArgs,
   AgentChatLaunchCliArgs,
   AgentChatLaunchCliResult,
-  AgentChatCodexSetGoalArgs,
   AgentChatCodexSetGoalStatusArgs,
   AgentChatDeleteArgs,
   AgentChatDeleteResult,
@@ -3027,15 +3025,23 @@ async function writeLinearCredentialThenStatus(
 // its lane, so a session on another machine carries an explicit pin and must
 // reach THAT runtime without rebinding this window's project tab. Without a pin
 // the call uses the active bound runtime and the existing local IPC fallback.
+/** The `chat` runtime action for each goal op. */
+const GOAL_RUNTIME_ACTION = {
+  set: "setGoal",
+  edit: "editGoal",
+  pause: "pauseGoal",
+  resume: "resumeGoal",
+  clear: "clearGoal",
+} as const satisfies Record<ChatGoalOp, string>;
+
 /** One goal action on the chat's machine: the pin's, else the tab's runtime, else local IPC. */
 async function controlChatGoal(
   op: ChatGoalOp,
-  action: "setGoal" | "editGoal" | "pauseGoal" | "resumeGoal" | "clearGoal",
   args: AgentChatGoalArgs,
   pin: OpenProjectBinding | null | undefined,
 ): Promise<ChatGoal | null> {
   agentChatSummaryCache.clear();
-  const goal = await callPinnedOrBoundRuntimeActionOr<ChatGoal | null>(pin, "chat", action, { args }, () =>
+  const goal = await callPinnedOrBoundRuntimeActionOr<ChatGoal | null>(pin, "chat", GOAL_RUNTIME_ACTION[op], { args }, () =>
     ipcRenderer.invoke(IPC.agentChatGoalControl, { op, args }),
   );
   agentChatSummaryCache.clear();
@@ -11092,11 +11098,11 @@ const adeBridge = {
      * concept (`chat.setGoal` ... `chat.clearGoal`), sent to the chat's machine.
      */
     goal: {
-      set: (args: AgentChatGoalArgs, pin?: OpenProjectBinding | null) => controlChatGoal("set", "setGoal", args, pin),
-      edit: (args: AgentChatGoalArgs, pin?: OpenProjectBinding | null) => controlChatGoal("edit", "editGoal", args, pin),
-      pause: (args: AgentChatGoalArgs, pin?: OpenProjectBinding | null) => controlChatGoal("pause", "pauseGoal", args, pin),
-      resume: (args: AgentChatGoalArgs, pin?: OpenProjectBinding | null) => controlChatGoal("resume", "resumeGoal", args, pin),
-      clear: (args: AgentChatGoalArgs, pin?: OpenProjectBinding | null) => controlChatGoal("clear", "clearGoal", args, pin),
+      set: (args: AgentChatGoalArgs, pin?: OpenProjectBinding | null) => controlChatGoal("set", args, pin),
+      edit: (args: AgentChatGoalArgs, pin?: OpenProjectBinding | null) => controlChatGoal("edit", args, pin),
+      pause: (args: AgentChatGoalArgs, pin?: OpenProjectBinding | null) => controlChatGoal("pause", args, pin),
+      resume: (args: AgentChatGoalArgs, pin?: OpenProjectBinding | null) => controlChatGoal("resume", args, pin),
+      clear: (args: AgentChatGoalArgs, pin?: OpenProjectBinding | null) => controlChatGoal("clear", args, pin),
     },
     codex: {
       getGoal: (
@@ -11106,17 +11112,6 @@ const adeBridge = {
         callPinnedOrBoundRuntimeActionOr(pin, "chat", "getCodexGoal", { args }, () =>
           ipcRenderer.invoke(IPC.agentChatCodexGetGoal, args),
         ),
-      setGoal: async (
-        args: AgentChatCodexSetGoalArgs,
-        pin?: OpenProjectBinding | null,
-      ): Promise<CodexThreadGoal | null> => {
-        agentChatSummaryCache.clear();
-        const goal = await callPinnedOrBoundRuntimeActionOr(pin, "chat", "setCodexGoal", { args }, () =>
-          ipcRenderer.invoke(IPC.agentChatCodexSetGoal, args),
-        );
-        agentChatSummaryCache.clear();
-        return goal as CodexThreadGoal | null;
-      },
       setGoalStatus: async (
         args: AgentChatCodexSetGoalStatusArgs,
         pin?: OpenProjectBinding | null,
@@ -11124,17 +11119,6 @@ const adeBridge = {
         agentChatSummaryCache.clear();
         const goal = await callPinnedOrBoundRuntimeActionOr(pin, "chat", "setCodexGoalStatus", { args }, () =>
           ipcRenderer.invoke(IPC.agentChatCodexSetGoalStatus, args),
-        );
-        agentChatSummaryCache.clear();
-        return goal as CodexThreadGoal | null;
-      },
-      clearGoal: async (
-        args: AgentChatCodexClearGoalArgs,
-        pin?: OpenProjectBinding | null,
-      ): Promise<CodexThreadGoal | null> => {
-        agentChatSummaryCache.clear();
-        const goal = await callPinnedOrBoundRuntimeActionOr(pin, "chat", "clearCodexGoal", { args }, () =>
-          ipcRenderer.invoke(IPC.agentChatCodexClearGoal, args),
         );
         agentChatSummaryCache.clear();
         return goal as CodexThreadGoal | null;

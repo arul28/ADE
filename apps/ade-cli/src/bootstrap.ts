@@ -3903,7 +3903,7 @@ export async function createAdeRuntime(args: {
         countActiveForLane: (laneId) => agentChatService.countActiveForLane(laneId),
         listArchivedWorkingChats: agentChatService.listArchivedWorkingChats,
         persistChatRecordsForLane: (laneId) => agentChatService.persistChatRecordsForLane(laneId),
-        disposeForLane: (laneId) => agentChatService.disposeForLane(laneId),
+        disposeForLane: (laneId, options) => agentChatService.disposeForLane(laneId, options),
         releaseRemoteWorkForLane: (laneId, ended) => agentChatService.releaseRemoteWorkForLane(laneId, ended),
       };
       lateSettle.bind(createSettleWiring({

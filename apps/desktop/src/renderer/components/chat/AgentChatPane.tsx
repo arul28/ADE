@@ -136,7 +136,7 @@ import {
   isRedirectablePendingRequest,
 } from "../../../shared/pendingInputAnswers";
 import { resolveSubagentCapability } from "../../../shared/subagentCapabilities";
-import { chatProfileFor, isSupported } from "../../../shared/providerCapabilities";
+import { chatProfileFor, isSupported, relaysShellPasswordPrompts } from "../../../shared/providerCapabilities";
 import { chatGoalFromEvents, type ChatGoalOp } from "../../../shared/chatGoals";
 import { formatSubagentModelChip, subagentModelAttribution } from "../../../shared/chatSubagents";
 import {
@@ -22582,9 +22582,10 @@ export function AgentChatPane({
   const claudeModUi = claudeModUiSessionId
     ? <ClaudeModUi sessionId={claudeModUiSessionId} pin={chatRuntimePin} />
     : null;
-  // A Copilot command's password prompt, for the person at this window only.
-  // It is read from and answered on the chat's machine (its pin).
-  const copilotShellAuthSessionId = selectedSession?.provider === "copilot" && !subagentView ? threadCommentsSessionId : null;
+  // A command's password prompt, for the person at this window only, on a
+  // provider that relays one (`PROVIDER_SHELL_PASSWORD_PROMPTS`). It is read
+  // from and answered on the chat's machine (its pin).
+  const copilotShellAuthSessionId = relaysShellPasswordPrompts(selectedSession?.provider) && !subagentView ? threadCommentsSessionId : null;
   const copilotShellAuthCard = copilotShellAuthSessionId
     ? <CopilotShellAuthCard sessionId={copilotShellAuthSessionId} pin={chatRuntimePin} />
     : null;

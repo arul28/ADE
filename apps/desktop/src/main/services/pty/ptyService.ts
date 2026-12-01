@@ -185,15 +185,11 @@ import {
   withCodexNoAltScreen,
   withPowerShellProviderCommand,
   withProviderCommandWord,
-  missingCliFolderTrustArgs,
   missingCliFlagValueArgs,
   droidLaunchLineSettings,
-  withArgsAfterProviderCommandWord,
   quotePowerShellArg,
   resolveWindowsShellLaunchFields,
   resolveWindowsShellKind,
-  CODEX_DEVELOPER_INSTRUCTIONS_KEY,
-  isCodexDeveloperInstructionsArg,
 } from "../../../shared/cliLaunch";
 import { buildAdeRuntimeSocketEnv } from "../../../shared/adeCliGuidance";
 import { resolveTrackedCliPreset } from "../chat/harnessPresetLaunch";
@@ -226,7 +222,6 @@ import {
   type CliHookReport,
 } from "./cliHookHttpServer";
 import { stripAnsi } from "../../../shared/ansiStrip";
-import { parseClaudeGoalCommand } from "../../../shared/chatGoals";
 import {
   buildCliStatusRequest,
   classifyCliStatus,
@@ -242,11 +237,6 @@ import {
   oldestCountedCliSubagentStart,
   pruneCliSubagentsSince,
   type CliSubagentTracker,
-  claudeHookGoalChange,
-  claudeHookTranscriptGoal,
-  sameCliGoalCondition,
-  reduceCliGoal,
-  type CliGoalHookChange,
   type CliGoalState,
   claudeHookTurnSignal,
   copilotHookSubagentChange,
@@ -256,9 +246,7 @@ import {
   cliTurnHooksOverdue,
   CLI_TURN_HOOK_COMMAND,
   CLI_TURN_HOOK_SOCKET_ENV,
-  codexOscTurnSignal,
-  antigravityOscTurnSignal,
-  vendorOscTurnSignal,
+  oscTurnSignalFor,
   VENDOR_OSC_TURN_CLIS,
   OSC_7501_PROBE_REPLY,
   createCliTurnState,
@@ -291,8 +279,6 @@ import {
   type TrackedCliTurnEndedEvent,
   type TrackedCliTurnStartedEvent,
 } from "./cliTurnSignals";
-import { CLAUDE_LANES_NOT_WORKTREES_PROMPT, claudeCliMachineSettings, mergeClaudeLaunchSettings } from "../chat/claudeMachineLaunch";
-import { readProviderMachineSettings } from "../ai/providerMachineSettings";
 import { summarizeTerminalSession } from "../../utils/sessionSummary";
 import { isSelfHostedModelRef, openCodeCliModelRef } from "../chat/selfHostedModel";
 import { derivePreviewFromChunk, type PreviewCursorState } from "../../utils/terminalPreview";
@@ -319,6 +305,15 @@ import {
   readAntigravityLastReply,
 } from "../chat/acpHost/acpDialects/antigravitySessionLog";
 import { ensureCliFolderTrust } from "./cliFolderTrust";
+import { createLaunchDialogAnswerer, LAUNCH_DIALOG_ANSWER_WINDOW_MS } from "./launchDialogAnswerer";
+import { createCliGoalTracker } from "./cliGoalTracker";
+import {
+  isPosixShellCommand,
+  withClaudeMachineLaunchSettings,
+  withCliFolderTrustArgs,
+  withCodexDeveloperInstructions,
+  type ProviderLaunchParts,
+} from "./cliLaunchArgs";
 import { readCliLaunchSignIn, signedOutScreenIn, SIGN_IN_REFUSALS, SIGNED_OUT_SCREENS } from "./cliSignInGate";
 import { reportProviderRuntimeAuthFailure } from "../ai/providerRuntimeHealth";
 import { isDefaultProviderInstanceId } from "../../../shared/types/providerInstances";
@@ -1210,11 +1205,11 @@ type PtyEntry = {
   cliLastTurnInterrupted?: boolean;
   /** A Claude terminal's goal, from its hooks (`claudeHookGoalChange`); shown on its row and header. */
   cliGoal: CliGoalState | null;
-  /** After a Stop with a goal in force: "reached" once the screen goes quiet (`scheduleCliGoalReachedCheck`). */
+  /** After a Stop with a goal in force: "reached" once the screen goes quiet (`cliGoalTracker.ts`). */
   cliGoalCheckTimer: ReturnType<typeof setTimeout> | null;
   /**
    * The line typed into a Claude terminal since its last Enter
-   * (`noteCliGoalTypedLine`): Claude's `/goal clear` runs locally and fires
+   * (`cliGoalTracker.ts` `noteTypedLine`): Claude's `/goal clear` runs locally and fires
    * no hook, so the typed line is the only sign of it.
    */
   cliGoalTypedLine?: string;
@@ -1868,14 +1863,6 @@ export function isPiExecutableCommand(command: string): boolean {
   return basename === "pi" || basename === "pi.exe" || basename === "pi.cmd" || basename === "pi.bat";
 }
 
-function isPosixShellCommand(command: string): boolean {
-  const base = command.trim().replace(/^['"]|['"]$/g, "").split(/[\\/]/).pop()?.toLowerCase() ?? "";
-  return base === "bash" || base === "sh" || base === "zsh" || base === "dash";
-}
-
-/** The parts of a launch that can name a provider CLI, rewritten together. */
-type ProviderLaunchParts = { directCommand: string; directArgs: string[]; startupCommand: string };
-
 /**
  * The provider whose pinned CLI this launch runs: the terminal's own provider,
  * or, for a shell (a sign-in terminal, a quick command), the provider whose
@@ -2413,7 +2400,7 @@ function withBundledClaudePlugin(
  * with the account. Lower case, as the readiness checks compare. The whole
  * wizard is the person's: DAEX never accepts Google's terms for them and
  * types nothing into it. The Work row asks for them, and a waiting first
- * message goes in once agy's prompt opens (`runLaunchDialogStep`).
+ * message goes in once agy's prompt opens (`launchDialogAnswerer.ts`).
  */
 const ANTIGRAVITY_FIRST_RUN_SCREENS = ["choose your color scheme:", "terms of service & data use"] as const;
 
@@ -2435,195 +2422,6 @@ const CLI_DEVICE_SIGN_IN_SCREENS: Partial<Record<TerminalToolType, { needles: re
 const CLI_DEVICE_SIGN_IN_CHECK_MS = 1_000;
 /** How long output stays quiet before the vendor-question look runs once more (`trackVendorFirstRunPrompt`). */
 const VENDOR_PROMPT_TRAILING_LOOK_MS = 400;
-
-/**
- * How DAEX answers a folder-trust dialog in a lane's CLI, so no question
- * waits there (the owner's rule: a lane is trusted for every CLI). Pre-trust
- * (`cliFolderTrust.ts`) normally keeps the dialog from opening; this is the
- * answer when it opens anyway. `when`: every string is on screen (lower
- * case). `keys`: what to type, from each CLI's own source or capture:
- *
- * - Claude 0.3.332: "Quick safety check…", a two-item confirm that lists
- *   "No, exit" first and focuses it (`cancelFirst`, `focus:"cancel"`), so
- *   DAEX moves the pointer onto "Yes, I trust this folder", then Enter.
- * - Cursor 2026.11.22: "Workspace Trust Required" with key options; `w`
- *   ("Trust this workspace, but don't enable all MCP servers", shown only
- *   when the folder has MCP servers) else `a` ("Trust this workspace").
- * - Droid 1.23.0: "1. Trust this folder" is the selected row by default
- *   (`selected: !declineSelected`), Enter.
- * - Pi 1.7.0: "Trust project folder?" lists "Trust" first, selected, Enter.
- * - Muse 1.4.7: "Trust and continue" is 1 ("Use Up/Down or 1/2, then Enter").
- * - Kimi 2.8.1: "Trust and continue" is the first, selected option, Enter.
- * - Qwen 0.28.7: "Trust folder (<name>)" is the first option, Enter.
- * - Grok 1.0.92: "Enter or y to trust", `y`.
- * - Copilot 1.0.117: "Yes" is the first item ("Pressing Enter … on the folder
- *   trust prompt trusts the folder", its changelog), Enter.
- * - Devin 3000.15.14: "❭ 1 Yes, trust" is selected (captured), Enter.
- * - Antigravity 1.5.19: "Yes, I trust this folder" (binary); its position is
- *   not captured, so DAEX moves the pointer onto it, then Enter.
- *
- * Codex's dialog never shows (its `config.toml` entry), and OpenCode has none.
- */
-type LaunchDialogAnswer = {
-  when: readonly string[];
-  /** Keys to type, or "select" to move the pointer onto the trust option and press Enter. */
-  keys: ((screen: string) => string[]) | { select: (label: string) => boolean };
-};
-
-const ENTER_KEY = "\r";
-const ARROW_DOWN = "\x1b[B";
-const ARROW_UP = "\x1b[A";
-
-const LAUNCH_DIALOG_ANSWERS: Partial<Record<TerminalResumeProvider, LaunchDialogAnswer>> = {
-  claude: {
-    when: ["quick safety check", "yes, i trust this folder"],
-    keys: { select: (label) => label.startsWith("yes, i trust this folder") },
-  },
-  cursor: {
-    when: ["workspace trust required"],
-    keys: (screen) => [screen.includes("don't enable all mcp servers") ? "w" : "a"],
-  },
-  droid: { when: ["trust this folder?", "exit without trusting"], keys: () => [ENTER_KEY] },
-  pi: { when: ["trust project folder?"], keys: () => [ENTER_KEY] },
-  muse: { when: ["do you trust this workspace?", "trust and continue"], keys: () => ["1", ENTER_KEY] },
-  kimi: { when: ["trust this folder?", "trust and continue"], keys: () => [ENTER_KEY] },
-  qwen: { when: ["do you trust this folder?", "trust folder"], keys: () => [ENTER_KEY] },
-  grok: { when: ["do you trust the contents of this directory?"], keys: () => ["y"] },
-  copilot: { when: ["confirm folder trust"], keys: () => [ENTER_KEY] },
-  devin: { when: ["do you trust the authors of this directory"], keys: () => [ENTER_KEY] },
-  antigravity: {
-    when: ["yes, i trust this folder"],
-    keys: { select: (label) => label.startsWith("yes, i trust this folder") },
-  },
-};
-
-/** The selection pointers these CLIs draw in front of the highlighted option. */
-const OPTION_POINTERS = [">", "❯", "›", "❭", "→", "⟩", "▶", "▸", "➤"];
-
-/**
- * One screen line read as a menu option: whether the pointer is on it, and
- * its label in lower case, without box borders, a leading number, or anything
- * after a border (a TUI list can share rows with a preview box).
- */
-function readOptionLine(line: string): { pointed: boolean; label: string } {
-  let text = line.replace(/^[\s│┃║|]+/u, "");
-  const pointer = OPTION_POINTERS.find((glyph) => text.startsWith(glyph));
-  if (pointer) text = text.slice(pointer.length);
-  const label = text.split(/[│┃║]/u)[0]!.trim().replace(/^\d+[.)]?\s+/u, "").trim().toLowerCase();
-  return { pointed: Boolean(pointer), label };
-}
-
-/**
- * Keys that move the pointer onto the option `matches` picks and confirm it:
- * Enter once it is there, else one arrow toward it. Null when the screen
- * shows no pointer or no such option: DAEX does not guess.
- */
-function selectOptionKeys(screen: string, matches: (label: string) => boolean): string[] | null {
-  const options = screen.split(/\r?\n/u).map(readOptionLine);
-  const target = options.findIndex((option) => matches(option.label));
-  if (target < 0) return null;
-  if (options[target]!.pointed) return [ENTER_KEY];
-  const pointer = options.findIndex((option) => option.pointed && option.label.length > 0);
-  if (pointer < 0) return null;
-  return [pointer < target ? ARROW_DOWN : ARROW_UP];
-}
-
-/**
- * Add a provider's folder-trust flags (`CLI_FOLDER_TRUST_ARGS`) right after
- * its command word, wherever the launch names it: the spawned command, the
- * `-c` line of a POSIX shell wrapper, and the startup line a shell fallback
- * types. Flags already present are not added twice. The native skill flags
- * (`cliNativeSkills.ts`) take the same path with `missingCliFlagValueArgs`.
- */
-/**
- * A top-level string key of a TOML file (before its first table), in any of
- * TOML's four string forms. Not a TOML parser: enough for one key a person
- * writes by hand. Null when the file or the key is missing.
- */
-function readTopLevelTomlString(file: string, key: string): string | null {
-  let text: string;
-  try {
-    text = fs.readFileSync(file, "utf8");
-  } catch {
-    return null;
-  }
-  const firstTable = text.search(/^\s*\[/m);
-  const head = firstTable >= 0 ? text.slice(0, firstTable) : text;
-  const match = new RegExp(`^[ \\t]*${key}[ \\t]*=[ \\t]*`, "m").exec(head);
-  if (!match) return null;
-  const rest = head.slice(match.index + match[0].length);
-  const multi = /^("""|''')\r?\n?([\s\S]*?)\1/.exec(rest);
-  if (multi) {
-    const body = multi[2]!;
-    if (multi[1] === "'''") return body;
-    try {
-      return JSON.parse(`"${body.replace(/\r?\n/g, "\\n").replace(/(?<!\\)"/g, "\\\"")}"`) as string;
-    } catch {
-      return body;
-    }
-  }
-  const basic = /^"((?:[^"\\\r\n]|\\.)*)"/.exec(rest);
-  if (basic) {
-    try {
-      return JSON.parse(`"${basic[1]}"`) as string;
-    } catch {
-      return null;
-    }
-  }
-  const literal = /^'([^'\r\n]*)'/.exec(rest);
-  return literal ? literal[1]! : null;
-}
-
-/**
- * A Codex launch carries DAEX's guidance as `-c developer_instructions=…`
- * (cliLaunch.ts). A `-c` override replaces the config's value, so the
- * person's own `developer_instructions` from the config this launch reads is
- * put back in front of DAEX's. Unchanged when they have none.
- */
-function withCodexDeveloperInstructions(args: string[], env: NodeJS.ProcessEnv): string[] {
-  const index = args.findIndex((arg, at) => args[at - 1] === "-c" && isCodexDeveloperInstructionsArg(arg));
-  if (index < 0) return args;
-  const own = readTopLevelTomlString(path.join(codexConfigHome({ env }), "config.toml"), CODEX_DEVELOPER_INSTRUCTIONS_KEY)?.trim();
-  if (!own) return args;
-  let daex: unknown;
-  try {
-    daex = JSON.parse(args[index]!.slice(CODEX_DEVELOPER_INSTRUCTIONS_KEY.length + 1));
-  } catch {
-    return args;
-  }
-  if (typeof daex !== "string") return args;
-  const next = args.slice();
-  next[index] = `${CODEX_DEVELOPER_INSTRUCTIONS_KEY}=${JSON.stringify(`${own}\n\n${daex}`)}`;
-  return next;
-}
-
-function withCliFolderTrustArgs(
-  parts: ProviderLaunchParts,
-  binaries: readonly string[],
-  trustArgs: readonly string[],
-  missingArgs: (args: readonly string[], extraArgs: readonly string[]) => string[] = missingCliFolderTrustArgs,
-): ProviderLaunchParts {
-  if (!trustArgs.length) return parts;
-  let { directArgs } = parts;
-  const { directCommand } = parts;
-  if (directCommand && binaries.some((binary) => isProviderBinaryCommand(directCommand, binary))) {
-    const missing = missingArgs(directArgs, trustArgs);
-    if (missing.length) directArgs = [...missing, ...directArgs];
-  } else if (directCommand && isPosixShellCommand(directCommand)) {
-    const index = shellCommandLineArgIndex(directArgs);
-    if (index >= 0) {
-      directArgs = directArgs.slice();
-      directArgs[index] = withArgsAfterProviderCommandWord(directArgs[index]!, binaries, trustArgs, missingArgs);
-    }
-  }
-  return {
-    directCommand,
-    directArgs,
-    startupCommand: parts.startupCommand
-      ? withArgsAfterProviderCommandWord(parts.startupCommand, binaries, trustArgs, missingArgs)
-      : parts.startupCommand,
-  };
-}
 
 /**
  * Add ADE's turn hooks (cliTurnSignals.ts) to a tracked Claude launch, where
@@ -2673,94 +2471,6 @@ function withClaudeTurnHooks(
     : startupCommand;
   if (nextStartup !== startupCommand) applied = true;
   return applied ? { args: nextArgs, startupCommand: nextStartup } : null;
-}
-
-const CLAUDE_FULL_ACCESS_PATTERN = /(?:^|\s)(?:--dangerously-skip-permissions|--permission-mode[\s=]+["']?bypassPermissions)(?=["'\s]|$)/;
-
-/** A Claude terminal launched at Full access (`--dangerously-skip-permissions`, or bypass mode). */
-function claudeLaunchIsFullAccess(command: string | null, args: string[], startupCommand: string): boolean {
-  const direct = isClaudeBinaryCommand(command) ? args : [];
-  if (direct.includes("--dangerously-skip-permissions")) return true;
-  const modeIndex = direct.findIndex((arg) => arg === "--permission-mode");
-  if (modeIndex >= 0 && direct[modeIndex + 1] === "bypassPermissions") return true;
-  if (direct.includes("--permission-mode=bypassPermissions")) return true;
-  const lines = [startupCommand];
-  if (!isClaudeBinaryCommand(command) && command?.trim()) {
-    const index = shellCommandLineArgIndex(args);
-    if (index >= 0) lines.push(args[index]!);
-  }
-  return lines.some((line) => CLAUDE_FULL_ACCESS_PATTERN.test(line));
-}
-
-/**
- * This machine's Claude choices (Settings › Providers › Claude) on a Claude
- * terminal DAEX launches: Claude keeps its history, and its own worktree
- * tools stay off (`claudeMachineLaunch.ts`). Merged into the launch's inline
- * `--settings` where the `claude` token lives, like the turn hooks. Unchanged
- * when the launch names a `--settings` file DAEX does not rewrite.
- */
-function withClaudeMachineLaunchSettings(
-  command: string | null,
-  args: string[],
-  startupCommand: string,
-  cliPath: string | null,
-): { args: string[]; startupCommand: string } {
-  const settings = readProviderMachineSettings();
-  const path0 = cliPath?.trim() ?? "";
-  // The PreToolUse guard runs DAEX's CLI; a `.cmd` shim cannot start from an exec-form hook.
-  const hookCommand = path0 && path.isAbsolute(path0) && !(process.platform === "win32" && /\.(?:cmd|bat)$/i.test(path0))
-    ? { cliPath: path0, hookArg: CLI_TURN_HOOK_COMMAND }
-    : null;
-  const addition = claudeCliMachineSettings(settings, hookCommand);
-  // Full access shows no prompts: Claude's own "Bypass Permissions" warning is
-  // skipped only by a settings key, and a DAEX provider home has none of the
-  // person's own `~/.claude/settings.json`. Flag settings count (Claude 2.x).
-  if (claudeLaunchIsFullAccess(command, args, startupCommand)) {
-    addition.skipDangerousModePermissionPrompt = true;
-  }
-  if (!Object.keys(addition).length) return { args, startupCommand };
-  const mergeInline = (existing: string | null): string | null => {
-    if (existing == null) return JSON.stringify(addition);
-    const parsed = parseInlineClaudeSettings(existing);
-    return parsed ? JSON.stringify(mergeClaudeLaunchSettings(parsed, addition)) : null;
-  };
-  let nextArgs = args;
-  if (isClaudeBinaryCommand(command)) {
-    const index = args.findIndex((arg) => arg === "--settings" || arg.startsWith("--settings="));
-    if (index < 0) {
-      nextArgs = ["--settings", JSON.stringify(addition), ...args];
-    } else {
-      const inline = args[index]!.startsWith("--settings=");
-      const merged = mergeInline(inline ? args[index]!.slice("--settings=".length) : args[index + 1] ?? null);
-      if (merged) {
-        nextArgs = args.slice();
-        if (inline) nextArgs[index] = `--settings=${merged}`;
-        else nextArgs[index + 1] = merged;
-      }
-    }
-    // The lane line rides the system prompt DAEX already appends.
-    if (!settings.claudeAllowOwnWorktrees) {
-      const promptIndex = nextArgs.indexOf("--append-system-prompt");
-      if (promptIndex >= 0 && typeof nextArgs[promptIndex + 1] === "string") {
-        nextArgs = nextArgs === args ? args.slice() : nextArgs;
-        nextArgs[promptIndex + 1] = `${nextArgs[promptIndex + 1]}\n\n${CLAUDE_LANES_NOT_WORKTREES_PROMPT}`;
-      }
-    }
-  } else if (command?.trim()) {
-    const commandLineIndex = shellCommandLineArgIndex(args);
-    if (commandLineIndex >= 0) {
-      const line = args[commandLineIndex]!;
-      const rewritten = withClaudeSettingsInCommandLine(line, mergeInline);
-      if (rewritten !== line) {
-        nextArgs = args.slice();
-        nextArgs[commandLineIndex] = rewritten;
-      }
-    }
-  }
-  const nextStartup = startupCommand.trim()
-    ? withClaudeSettingsInCommandLine(startupCommand, mergeInline)
-    : startupCommand;
-  return { args: nextArgs, startupCommand: nextStartup };
 }
 
 function isPersistedChatToolType(toolType: TerminalToolType | null): boolean {
@@ -4124,8 +3834,7 @@ export function createPtyService({
 
   /** DAEX is still answering this launch dialog itself (never Antigravity's first-run wizard). */
   const answeringLaunchDialog = (entry: PtyEntry, provider: TerminalResumeProvider): boolean => {
-    const answering = launchDialogAnswerStates.get(entry);
-    return Boolean(answering && !answering.done) && !antigravityFirstRunVisible(entry, provider);
+    return launchDialogAnswerer.answering(entry) && !antigravityFirstRunVisible(entry, provider);
   };
 
   /**
@@ -4157,169 +3866,24 @@ export function createPtyService({
   };
 
   /**
-   * DAEX answers a lane CLI's folder-trust dialog (`LAUNCH_DIALOG_ANSWERS`)
-   * itself, so no trust question waits in a lane's terminal. Antigravity's
-   * first-run wizard is the one launch screen it never answers: it holds
-   * Google's terms, which only the person can accept. While it shows, the
-   * Work row asks for them, their keys answer it without ending these answers
-   * (agy's folder-trust dialog can follow it), and the window restarts when
-   * it closes. Armed at the spawn of a tracked
-   * agent CLI for `LAUNCH_DIALOG_ANSWER_WINDOW_MS`; it reads the screen once
-   * output settles, types only what that screen calls for (straight to the
-   * PTY, so it is not the person's input and a waiting first message still
-   * goes in once the prompt opens), and stops for good when the person
-   * presses a key, when a screen stays the same after an answer and one retry,
-   * or when it cannot tell what a screen wants. Then the Work row asks for the
-   * person (`raiseLaunchDialogAttention`).
+   * DAEX's answers to a lane CLI's folder-trust dialog (`launchDialogAnswerer.ts`).
+   * Every dep is a call, not a value: several are defined further down.
    */
-  type LaunchDialogAnswerState = {
-    armedAt: number;
-    userInputGeneration: number;
-    timer: ReturnType<typeof setTimeout> | null;
-    keysSent: number;
-    lastActionScreen: string | null;
-    lastActionAt: number;
-    retried: boolean;
-    done: boolean;
-    /** When Antigravity's first-run wizard was last on screen (0: never). */
-    firstRunSeenAt: number;
-  };
-  const launchDialogAnswerStates = new WeakMap<PtyEntry, LaunchDialogAnswerState>();
-  const LAUNCH_DIALOG_ANSWER_WINDOW_MS = 5 * 60_000;
-  const LAUNCH_DIALOG_SETTLE_MS = 600;
-  const LAUNCH_DIALOG_EFFECT_WAIT_MS = 1_500;
-  const LAUNCH_DIALOG_MAX_KEYS = 24;
-
-  const armLaunchDialogAnswers = (entry: PtyEntry): void => {
-    if (!entry.tracked || !isTrackedAgentCliToolType(entry.toolTypeHint)) return;
-    const provider = providerFromTool(entry.toolTypeHint);
-    if (!provider || (!LAUNCH_DIALOG_ANSWERS[provider] && provider !== "antigravity")) return;
-    launchDialogAnswerStates.set(entry, {
-      armedAt: Date.now(),
-      userInputGeneration: entry.userInputGeneration,
-      timer: null,
-      keysSent: 0,
-      lastActionScreen: null,
-      lastActionAt: 0,
-      retried: false,
-      done: false,
-      firstRunSeenAt: 0,
-    });
-  };
-
-  const scheduleLaunchDialogStep = (entry: PtyEntry, delayMs = LAUNCH_DIALOG_SETTLE_MS): void => {
-    const state = launchDialogAnswerStates.get(entry);
-    if (!state || state.done || entry.disposed) return;
-    if (state.timer) clearTimeout(state.timer);
-    state.timer = setTimeout(() => {
-      state.timer = null;
-      runLaunchDialogStep(entry);
-    }, delayMs);
-    state.timer.unref?.();
-  };
-
-  const stopLaunchDialogAnswers = (
-    entry: PtyEntry,
-    state: LaunchDialogAnswerState,
-    reason: string | null,
-    provider: TerminalResumeProvider,
-  ): void => {
-    state.done = true;
-    if (state.timer) clearTimeout(state.timer);
-    state.timer = null;
-    if (!reason) return;
-    logger.warn("pty.launch_dialog_answer_stopped", { sessionId: entry.sessionId, provider, reason });
-    raiseLaunchDialogAttention(entry);
-  };
-
-  const runLaunchDialogStep = (entry: PtyEntry): void => {
-    const state = launchDialogAnswerStates.get(entry);
-    const provider = providerFromTool(entry.toolTypeHint);
-    if (!state || state.done || entry.disposed || !provider) return;
-    if (antigravityFirstRunVisible(entry, provider)) {
-      // Google's terms are the person's to accept: DAEX types nothing into
-      // the wizard and the Work row asks for them. Their keys answer it, and
-      // the answer window starts again once it closes.
-      state.firstRunSeenAt = Date.now();
-      state.armedAt = state.firstRunSeenAt;
-      state.userInputGeneration = entry.userInputGeneration;
-      state.lastActionScreen = null;
-      state.retried = false;
+  const launchDialogAnswerer = createLaunchDialogAnswerer<PtyEntry>({
+    logger,
+    trackedProvider: (entry) => (entry.tracked && isTrackedAgentCliToolType(entry.toolTypeHint)
+      ? providerFromTool(entry.toolTypeHint)
+      : null),
+    provider: (entry) => providerFromTool(entry.toolTypeHint),
+    firstRunVisible: (entry, provider) => antigravityFirstRunVisible(entry, provider),
+    readScreen: (entry) => agentCliReadinessText(entry),
+    promptReady: (provider, raw) => providerReadyMarkerVisible(provider, raw) || providerLaunchReadyMarkerVisible(provider, raw),
+    raiseAttention: (entry) => {
       raiseLaunchDialogAttention(entry);
-      return;
-    }
-    if (entry.userInputGeneration !== state.userInputGeneration) {
-      if (state.firstRunSeenAt) {
-        // Keys that finished Antigravity's wizard, read after it closed: the
-        // folder-trust dialog that can follow is still DAEX's to answer.
-        state.userInputGeneration = entry.userInputGeneration;
-      } else {
-        // The person is at the keyboard: the dialog is theirs now.
-        stopLaunchDialogAnswers(entry, state, null, provider);
-        return;
-      }
-    }
-    if (Date.now() - state.armedAt > LAUNCH_DIALOG_ANSWER_WINDOW_MS) {
-      stopLaunchDialogAnswers(entry, state, null, provider);
-      return;
-    }
-    const raw = agentCliReadinessText(entry);
-    const screen = raw.toLowerCase();
-    const answer = LAUNCH_DIALOG_ANSWERS[provider];
-    // The dialog's own words, on the visible screen, and no ready prompt
-    // after it (a redrawn prompt below a stale dialog is not a dialog).
-    const trustDialog = Boolean(answer && answer.when.every((needle) => screen.includes(needle)))
-      && !providerReadyMarkerVisible(provider, raw)
-      && !providerLaunchReadyMarkerVisible(provider, raw);
-    if (!answer || !trustDialog) {
-      state.lastActionScreen = null;
-      state.retried = false;
-      return;
-    }
-    if (state.lastActionScreen === screen) {
-      const waited = Date.now() - state.lastActionAt;
-      if (waited < LAUNCH_DIALOG_EFFECT_WAIT_MS) {
-        scheduleLaunchDialogStep(entry, LAUNCH_DIALOG_EFFECT_WAIT_MS - waited);
-        return;
-      }
-      // A dialog can ignore keys for a moment after it opens; one retry.
-      if (state.retried) {
-        stopLaunchDialogAnswers(entry, state, "screen_unchanged_after_answer", provider);
-        return;
-      }
-      state.retried = true;
-    } else {
-      state.retried = false;
-    }
-    const keys = typeof answer.keys === "function"
-      ? answer.keys(screen)
-      : selectOptionKeys(screen, answer.keys.select);
-    if (!keys?.length) {
-      stopLaunchDialogAnswers(entry, state, "trust_option_not_found", provider);
-      return;
-    }
-    if (state.keysSent + keys.length > LAUNCH_DIALOG_MAX_KEYS) {
-      stopLaunchDialogAnswers(entry, state, "too_many_keys", provider);
-      return;
-    }
-    state.keysSent += keys.length;
-    state.lastActionScreen = screen;
-    state.lastActionAt = Date.now();
-    logger.info("pty.launch_dialog_answered", {
-      sessionId: entry.sessionId,
-      provider,
-      dialog: "folder_trust",
-      keys: keys.map((key) => (key === ENTER_KEY ? "enter" : key === ARROW_DOWN ? "down" : key === ARROW_UP ? "up" : key)),
-    });
-    // One key at a time, so a menu redraws between them.
-    keys.forEach((key, index) => {
-      const timer = setTimeout(() => {
-        if (!entry.disposed && !state.done) entry.pty.write(key);
-      }, index * 150);
-      timer.unref?.();
-    });
-    scheduleLaunchDialogStep(entry, keys.length * 150 + LAUNCH_DIALOG_EFFECT_WAIT_MS);
-  };
+    },
+  });
+  const armLaunchDialogAnswers = launchDialogAnswerer.arm;
+  const scheduleLaunchDialogStep = launchDialogAnswerer.schedule;
 
   async function inspectIdleTerminal(entry: PtyEntry): Promise<void> {
     if (entry.disposed || entry.shellPromptVisible) return;
@@ -7732,118 +7296,15 @@ export function createPtyService({
     entry.cliTurnInterruptTimer = setTimeout(check, CLI_TURN_INTERRUPT_QUIET_MS);
   };
 
-  const CLI_GOAL_REACHED_QUIET_MS = 3_000;
-  const CLI_GOAL_REACHED_WATCH_MS = 120_000;
-
-  const setCliGoal = (entry: PtyEntry, goal: CliGoalState | null): void => {
-    const before = entry.cliGoal;
-    entry.cliGoal = goal;
-    if (before?.condition === goal?.condition && before?.status === goal?.status) return;
-    try { sessionService.notifyChanged(entry.sessionId); } catch { /* best effort */ }
-  };
-
-  const cancelCliGoalReachedCheck = (entry: PtyEntry): void => {
-    if (entry.cliGoalCheckTimer) clearTimeout(entry.cliGoalCheckTimer);
-    entry.cliGoalCheckTimer = null;
-  };
-
-  /**
-   * A Stop with a goal in force may be the end or a stop Claude's goal hook
-   * blocked (`claudeHookGoalChange`). Claude's spinner redraws while it works
-   * on, so the screen going quiet after the Stop, with the turn still idle,
-   * says the goal was met. If Claude goes on after all, its next Stop arrives
-   * with `stop_hook_active` and puts the goal back in force (`reduceCliGoal`).
-   * A screen that never goes quiet within the watch leaves the goal in force;
-   * an Esc / Ctrl-C cancels the check (an interrupt does not meet a goal).
-   */
-  const scheduleCliGoalReachedCheck = (entry: PtyEntry): void => {
-    cancelCliGoalReachedCheck(entry);
-    const stoppedAt = Date.now();
-    const check = (): void => {
-      entry.cliGoalCheckTimer = null;
-      const goal = entry.cliGoal;
-      if (entry.disposed || !goal || goal.status !== "active") return;
-      if (entry.cliTurn && entry.cliTurn.phase !== "idle") return;
-      const now = Date.now();
-      const lastOutputAt = Math.max(stoppedAt, runtimeStates.get(entry.sessionId)?.lastActivityAt ?? stoppedAt);
-      const quietMs = now - lastOutputAt;
-      if (quietMs >= CLI_GOAL_REACHED_QUIET_MS) {
-        setCliGoal(entry, { ...goal, status: "reached", updatedAt: now });
-        return;
-      }
-      if (now - stoppedAt >= CLI_GOAL_REACHED_WATCH_MS) return;
-      entry.cliGoalCheckTimer = setTimeout(check, CLI_GOAL_REACHED_QUIET_MS - quietMs + 50);
-    };
-    entry.cliGoalCheckTimer = setTimeout(check, CLI_GOAL_REACHED_QUIET_MS);
-  };
-
-  /** One Claude hook's meaning for the terminal's goal. */
-  const applyClaudeGoalHook = (entry: PtyEntry, payload: Record<string, unknown>): void => {
-    if (entry.disposed) return;
-    // What Claude's transcript says first (`claudeTranscriptGoalSummary`): a
-    // goal the person approved inside the TUI fired no hook of its own. Only
-    // a change counts, so a goal DAEX already shows keeps its state; its
-    // "reached" check runs on the Stop below as before.
-    const recorded = claudeHookTranscriptGoal(payload);
-    if (recorded) {
-      const goal = entry.cliGoal;
-      const same = sameCliGoalCondition(goal?.condition, recorded.condition);
-      if (recorded.state === "active" && !same) {
-        cancelCliGoalReachedCheck(entry);
-        setCliGoal(entry, reduceCliGoal(goal, { kind: "set", condition: recorded.condition }, Date.now()).goal);
-      } else if (recorded.state === "reached" && same && goal?.status === "active") {
-        cancelCliGoalReachedCheck(entry);
-        setCliGoal(entry, { ...goal, status: "reached", updatedAt: Date.now() });
-      } else if (recorded.state === "cleared" && same) {
-        cancelCliGoalReachedCheck(entry);
-        setCliGoal(entry, null);
-      }
-    }
-    const change = claudeHookGoalChange(payload);
-    if (!change) return;
-    // Anything but a Stop says Claude is not resting: a pending check is stale.
-    if (change.kind !== "stop") cancelCliGoalReachedCheck(entry);
-    const next = reduceCliGoal(entry.cliGoal, change, Date.now());
-    setCliGoal(entry, next.goal);
-    if (next.checkReached) scheduleCliGoalReachedCheck(entry);
-  };
-
-  /**
-   * Claude's `/goal` command runs inside the TUI (a local command): `/goal
-   * clear` fires no UserPromptSubmit and no other hook (Claude Code 2.1.325),
-   * so a "Goal reached" or a cleared goal would stay on the row. The line the
-   * person types is followed here, and a submitted `/goal …` line applies as
-   * its hook would. Keys that move the cursor make the line unknowable, so
-   * they drop it; a line with no `/goal` is never kept past its Enter.
-   */
-  const noteCliGoalTypedLine = (entry: PtyEntry, data: string, submitted: boolean): void => {
-    let line = entry.cliGoalTypedLine ?? "";
-    // Bracketed paste markers carry no text of their own.
-    const text = data.replace(/\x1b\[20[01]~/g, "");
-    for (const char of text) {
-      if (char === "\r" || char === "\n") {
-        const command = line.length <= 4_096 && /^\s*\/goal(?:\s|$)/u.test(line) ? parseClaudeGoalCommand(line) : null;
-        line = "";
-        if (!command || command.kind === "show") continue;
-        cancelCliGoalReachedCheck(entry);
-        const change: CliGoalHookChange = command.kind === "clear"
-          ? { kind: "clear" }
-          : { kind: "set", condition: command.condition.slice(0, 500) };
-        setCliGoal(entry, reduceCliGoal(entry.cliGoal, change, Date.now()).goal);
-        continue;
-      }
-      if (char === "\x7f" || char === "\b") {
-        line = line.slice(0, -1);
-      } else if (char === "\x15" || char === "\x03" || char === "\x1b") {
-        // Ctrl-U, Ctrl-C, or the start of an escape sequence (Esc, arrows).
-        line = "";
-        if (char === "\x1b") break;
-      } else if (char >= " ") {
-        line += char;
-      }
-    }
-    entry.cliGoalTypedLine = submitted ? "" : line.slice(-4_096);
-  };
+  /** A Claude terminal's goal (`cliGoalTracker.ts`). */
+  const cliGoalTracker = createCliGoalTracker<PtyEntry>({
+    notifyChanged: (sessionId) => sessionService.notifyChanged(sessionId),
+    lastActivityAt: (sessionId) => runtimeStates.get(sessionId)?.lastActivityAt,
+  });
+  const setCliGoal = cliGoalTracker.set;
+  const cancelCliGoalReachedCheck = cliGoalTracker.cancelReachedCheck;
+  const applyClaudeGoalHook = cliGoalTracker.applyClaudeHook;
+  const noteCliGoalTypedLine = cliGoalTracker.noteTypedLine;
 
   /** Input written to a tracked agent CLI, before it reaches the terminal. */
   const noteCliTurnInput = (entry: PtyEntry, data: string | undefined, submitted: boolean): void => {
@@ -11671,21 +11132,11 @@ export function createPtyService({
           if (reported.queried && vendorOscCli && !entry.disposed) entry.pty.write(OSC_7501_PROBE_REPLY);
           if (reported.state) {
             entry.agentCliState = reported.state;
-            if (entry.cliTurn && (entry.toolTypeHint === "codex" || entry.toolTypeHint === "codex-orchestrated")) {
+            if (entry.cliTurn) {
               // In order: one chunk can carry a whole turn.
-              for (const state of reported.states) {
-                const signal = codexOscTurnSignal(state);
-                if (signal) applyCliTurnSignal(entry, signal, "codex-osc");
-              }
-            } else if (entry.cliTurn && entry.toolTypeHint === "antigravity") {
-              for (const state of reported.states) {
-                const signal = antigravityOscTurnSignal(state);
-                if (signal) applyCliTurnSignal(entry, signal, "antigravity-osc");
-              }
-            } else if (entry.cliTurn && vendorOscCli) {
               for (const report of reported.reports) {
-                const signal = vendorOscTurnSignal(report, vendorOscCli);
-                if (signal) applyCliTurnSignal(entry, signal, "vendor-osc");
+                const mapped = oscTurnSignalFor(entry.toolTypeHint, report);
+                if (mapped) applyCliTurnSignal(entry, mapped.signal, mapped.source);
               }
             }
           }
@@ -12098,7 +11549,7 @@ export function createPtyService({
                 // Antigravity's first-run wizard (Google's terms) waits on the
                 // person for as long as they take; the message waits with it
                 // and goes in once agy's prompt opens.
-                const firstRunSeenAt = launchDialogAnswerStates.get(entry)?.firstRunSeenAt ?? 0;
+                const firstRunSeenAt = launchDialogAnswerer.firstRunSeenAt(entry);
                 if (!args.awaitInitialInput && (antigravityFirstRunVisible(entry, provider)
                   || (firstRunSeenAt > 0 && Date.now() - firstRunSeenAt < LAUNCH_DIALOG_ANSWER_WINDOW_MS))) {
                   logger.info("pty.initial_input_held_for_first_run", { ptyId, sessionId, provider });

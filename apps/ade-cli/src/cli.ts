@@ -5826,9 +5826,6 @@ const COPILOT_CONTEXT_TIER_FLAGS = ["--copilot-context-tier"] as const;
 const COPILOT_AUTO_TIER_FLAGS = ["--copilot-auto-tier"] as const;
 const COPILOT_PERMISSION_MODE_VALUES = ["plan", "ask", "assisted", "auto-edit", "full-auto"] as const;
 const COPILOT_CONTEXT_TIER_VALUES = ["default", "long_context"] as const;
-// Fusion Standard/High/Max or Intelligence; `balance` (Standard) and the
-// retired `efficiency` still parse (shared/copilotAutoTier.ts).
-const COPILOT_AUTO_TIER_VALUES = COPILOT_AUTO_TIER_INPUT_VALUES;
 
 /**
  * The Copilot-only chat flags. They mean something only for a Copilot chat, so
@@ -5861,8 +5858,10 @@ function readCopilotLaunchFlags(args: string[], provider: string): {
     flags.copilotContextTier = context as (typeof COPILOT_CONTEXT_TIER_VALUES)[number];
   }
   if (auto != null) {
-    if (!(COPILOT_AUTO_TIER_VALUES as readonly string[]).includes(auto)) {
-      throw new CliUsageError(`--copilot-auto-tier must be one of ${COPILOT_AUTO_TIER_VALUES.join(", ")}.`);
+    // Fusion Standard/High/Max or Intelligence; `balance` (Standard) and the
+    // retired `efficiency` still parse (shared/copilotAutoTier.ts).
+    if (!(COPILOT_AUTO_TIER_INPUT_VALUES as readonly string[]).includes(auto)) {
+      throw new CliUsageError(`--copilot-auto-tier must be one of ${COPILOT_AUTO_TIER_INPUT_VALUES.join(", ")}.`);
     }
     flags.copilotAutoTier = normalizeCopilotAutoTier(auto) ?? undefined;
   }

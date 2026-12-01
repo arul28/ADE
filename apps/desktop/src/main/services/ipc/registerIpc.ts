@@ -483,7 +483,6 @@ import type {
   ExportHistoryResult,
   AgentChatApproveArgs,
   AgentChatArchiveArgs,
-  AgentChatCodexClearGoalArgs,
   AgentChatGoalArgs,
   AgentChatCodexRealtimeStartArgs,
   AgentChatCodexRealtimeStartResult,
@@ -493,7 +492,6 @@ import type {
   AgentChatCodexResetMemoryArgs,
   AgentChatCodexTerminateBackgroundTerminalArgs,
   AgentChatCodexGetGoalArgs,
-  AgentChatCodexSetGoalArgs,
   AgentChatCodexSetGoalStatusArgs,
   CodexThreadGoal,
   AgentChatClaudeSessionInfo,
@@ -10453,14 +10451,6 @@ export function registerIpc({
     return ctx.agentChatService.getCodexGoal(arg);
   });
 
-  handle(IPC.agentChatCodexSetGoal, async (_event, arg: AgentChatCodexSetGoalArgs): Promise<CodexThreadGoal | null> => {
-    const ctx = ensureAgentChatContext();
-    // The goal RPCs record whether a person or the harness acted, so a renderer
-    // must not be able to claim it was an agent — the same rule as the actor
-    // every other chat action follows.
-    return ctx.agentChatService.setCodexGoal(withoutRendererRuntimeActor(arg));
-  });
-
   handle(IPC.agentChatCodexSetGoalStatus, async (_event, arg: AgentChatCodexSetGoalStatusArgs): Promise<CodexThreadGoal | null> => {
     const ctx = ensureAgentChatContext();
     return ctx.agentChatService.setCodexGoalStatus(withoutRendererRuntimeActor(arg));
@@ -10493,11 +10483,6 @@ export function registerIpc({
       throw new Error("A chat session id and voice token are required.");
     }
     return ctx.agentChatService.getCodexRealtimeState({ sessionId: arg.sessionId, token: arg.token });
-  });
-
-  handle(IPC.agentChatCodexClearGoal, async (_event, arg: AgentChatCodexClearGoalArgs): Promise<CodexThreadGoal | null> => {
-    const ctx = ensureAgentChatContext();
-    return ctx.agentChatService.clearCodexGoal(withoutRendererRuntimeActor(arg));
   });
 
   handle(IPC.agentChatGoalControl, async (_event, arg: { op?: unknown; args?: AgentChatGoalArgs }): Promise<ChatGoal | null> => {

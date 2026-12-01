@@ -44,6 +44,7 @@ import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 
 import { hasTable, openReadOnlyDatabase } from "../../../projects/readOnlySqlite";
 import { antigravityCliDir } from "../../../ai/antigravityAuth";
+import { pathKey } from "../../../shared/pathCompare";
 
 const CONVERSATION_ID = /^[\w-]+$/;
 /** One step's payload is read up to this many bytes. */
@@ -427,10 +428,7 @@ export function findAntigravityTerminalConversation(args: {
   } catch {
     return null;
   }
-  const key = (value: string) => {
-    const resolved = path.resolve(value);
-    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-  };
+  const key = (value: string) => pathKey(path.resolve(value));
   const cwd = key(args.cwd);
   const found: string[] = [];
   for (const name of names) {

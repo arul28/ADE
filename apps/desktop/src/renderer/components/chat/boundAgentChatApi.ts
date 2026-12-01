@@ -58,8 +58,6 @@ export function boundChatRefusals(where: string) {
     },
     codex: {
       getGoal: async () => null,
-      setGoal: refuse("Codex goals"),
-      clearGoal: refuse("Codex goals"),
       setGoalStatus: refuse("Codex goals"),
       resetMemory: refuse("Codex memory reset"),
       terminateBackgroundTerminal: refuse("Stopping a Codex background terminal"),

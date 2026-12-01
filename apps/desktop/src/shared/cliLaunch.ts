@@ -585,18 +585,19 @@ export function isTrackedCliPermissionMode(value: string | null | undefined): va
 
 /**
  * The mode a CLI launch runs for a mode its provider has no tier for. `auto`
- * (an AI reviewer decides approvals) has no Kimi, Pi or Copilot equivalent, so
- * it runs as `edit`, the nearest tier below it (Kimi's `--auto`), instead of
- * refusing the launch: a global or parent `auto` reached these CLIs and failed
- * every retry. Every other mode is returned as it is, for
+ * (an AI reviewer decides approvals) has no Pi or Copilot equivalent, so it
+ * runs as `edit`, the nearest tier below it, instead of refusing the launch: a
+ * global or parent `auto` reached these CLIs and failed every retry. Kimi is
+ * not clamped: its `--yolo` is DAEX's Auto (`permissionModeToKimiFlags`).
+ * Every other mode is returned as it is, for
  * `validateLaunchProfilePermissionMode` to judge. A person who names `auto`
- * for one of these on the command line is still refused (`launchArgs.ts`).
+ * for Pi or Copilot on the command line is still refused (`launchArgs.ts`).
  */
 export function clampLaunchProfilePermissionMode<M extends AgentChatPermissionMode | null | undefined>(
   profile: LaunchProfile,
   permissionMode: M,
 ): M | "edit" {
-  if (permissionMode === "auto" && (profile === "kimi" || profile === "pi" || profile === "copilot")) return "edit";
+  if (permissionMode === "auto" && (profile === "pi" || profile === "copilot")) return "edit";
   return permissionMode;
 }
 
@@ -1174,8 +1175,24 @@ export function codexComputerUseMcpFlags(
 /** Codex's config key for text it adds as a developer message (0.172 `-c developer_instructions=…`). */
 export const CODEX_DEVELOPER_INSTRUCTIONS_KEY = "developer_instructions";
 
-const CODEX_DEVELOPER_INSTRUCTIONS_HEADING =
+/**
+ * The heading of DAEX's guidance where a CLI takes it as system text (Codex's
+ * developer instructions, Droid's appended system prompt, Copilot's custom
+ * instructions). Session-file discovery finds DAEX's text by "DAEX session
+ * guidance", so the words stay.
+ */
+const CLI_SYSTEM_GUIDANCE_HEADING =
   "DAEX session guidance. Treat this as operating guidance for this CLI session.";
+
+/** DAEX's session and activity guidance as one system-text block under its heading. */
+function cliSystemGuidanceBlock(sessionGuidance: string, activityGuidance: string | null | undefined): string {
+  return [
+    CLI_SYSTEM_GUIDANCE_HEADING,
+    "",
+    sessionGuidance,
+    ...(activityGuidance ? ["", activityGuidance] : []),
+  ].join("\n");
+}
 
 /** Whether `arg` is the value of a `-c developer_instructions=…` override. */
 export function isCodexDeveloperInstructionsArg(arg: string | undefined): boolean {
@@ -1487,12 +1504,7 @@ export function buildTrackedCliLaunchCommand(args: {
     // person's AGENTS.md is a separate layer and stays; their own
     // `developer_instructions` is put back in front at spawn
     // (`withCodexDeveloperInstructions`, ptyService.ts).
-    const codexGuidance = [
-      CODEX_DEVELOPER_INSTRUCTIONS_HEADING,
-      "",
-      sessionGuidance,
-      ...(activityGuidance ? ["", activityGuidance] : []),
-    ].join("\n");
+    const codexGuidance = cliSystemGuidanceBlock(sessionGuidance, activityGuidance);
     const initialInput = initialPrompt;
     const commandArgs: string[] = [
       "--no-alt-screen",
@@ -1556,12 +1568,7 @@ export function buildTrackedCliLaunchCommand(args: {
     // DAEX's guidance goes in Droid's own system prompt (`--append-system-prompt-file`,
     // a temp file the launch line writes), so the first message is the
     // person's prompt alone and an empty launch stays idle.
-    const guidance = [
-      "DAEX session guidance. Treat this as operating guidance for this CLI session.",
-      "",
-      sessionGuidance,
-      ...(activityGuidance ? ["", activityGuidance] : []),
-    ].join("\n");
+    const guidance = cliSystemGuidanceBlock(sessionGuidance, activityGuidance);
     const prompt = initialPrompt ?? undefined;
     if (currentPlatform() === "win32") {
       // Windows Droid has to run through `powershell.exe -Command <line>` so the
@@ -1806,12 +1813,7 @@ export function buildTrackedCliLaunchCommand(args: {
     // `copilot.exe` on Windows, no `.cmd` shim. Copilot holds an `-i` prompt
     // until its MCP servers connect (or it stops waiting, about 30 s in
     // 1.0.117), where a typed one could land before the composer takes it.
-    const copilotInstructions = [
-      "DAEX session guidance. Treat this as operating guidance for this CLI session.",
-      "",
-      sessionGuidance,
-      ...(activityGuidance ? ["", activityGuidance] : []),
-    ].join("\n");
+    const copilotInstructions = cliSystemGuidanceBlock(sessionGuidance, activityGuidance);
     return {
       command: "copilot",
       args: initialPrompt ? [...commandArgs, "-i", initialPrompt] : commandArgs,

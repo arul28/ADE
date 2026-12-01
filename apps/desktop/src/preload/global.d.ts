@@ -388,7 +388,6 @@ import type {
   AgentToolsCacheSnapshot,
   AgentChatApproveArgs,
   AgentChatArchiveArgs,
-  AgentChatCodexClearGoalArgs,
   AgentChatGoalArgs,
   AgentChatCodexRealtimeStartArgs,
   AgentChatCodexRealtimeStartResult,
@@ -398,7 +397,6 @@ import type {
   AgentChatCodexResetMemoryArgs,
   AgentChatCodexTerminateBackgroundTerminalArgs,
   AgentChatCodexGetGoalArgs,
-  AgentChatCodexSetGoalArgs,
   AgentChatCodexSetGoalStatusArgs,
   AgentChatCreateArgs,
   AgentChatCreateAndSendArgs,
@@ -3419,16 +3417,8 @@ declare global {
             args: AgentChatCodexGetGoalArgs,
             pin: OpenProjectBinding,
           ) => Promise<CodexThreadGoal | null>;
-          setGoal: (
-            args: AgentChatCodexSetGoalArgs,
-            pin: OpenProjectBinding,
-          ) => Promise<CodexThreadGoal | null>;
           setGoalStatus: (
             args: AgentChatCodexSetGoalStatusArgs,
-            pin: OpenProjectBinding,
-          ) => Promise<CodexThreadGoal | null>;
-          clearGoal: (
-            args: AgentChatCodexClearGoalArgs,
             pin: OpenProjectBinding,
           ) => Promise<CodexThreadGoal | null>;
           /** Experimental: relay a WebRTC offer for Codex voice; returns the SDP answer. */

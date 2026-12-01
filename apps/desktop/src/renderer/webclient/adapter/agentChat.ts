@@ -946,17 +946,9 @@ export function createAgentChatNamespace(infra: AdapterInfra): AdeNamespace<"age
         guardPin("codex.getGoal", pin);
         return await call("chat.codex.getGoal", args, null);
       },
-      setGoal: async (args: unknown, pin?: RuntimePinArg) => {
-        guardPin("codex.setGoal", pin);
-        return await call("chat.codex.setGoal", args, null, false);
-      },
       setGoalStatus: async (args: unknown, pin?: RuntimePinArg) => {
         guardPin("codex.setGoalStatus", pin);
         return await call("chat.codex.setGoalStatus", args, null, false);
-      },
-      clearGoal: async (args: unknown, pin?: RuntimePinArg) => {
-        guardPin("codex.clearGoal", pin);
-        return await call("chat.codex.clearGoal", args, null, false);
       },
       // Experimental Codex voice is desktop-only while it is being evaluated.
       realtimeStart: async (): Promise<never> => {

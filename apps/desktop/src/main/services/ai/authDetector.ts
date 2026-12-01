@@ -1715,16 +1715,27 @@ function droidSavedLoginStamp(env: NodeJS.ProcessEnv = process.env): string {
   }).join("|");
 }
 
-/** What `droid doctor` last said about this machine's saved login, for the login files of `stamp`. */
-let droidSavedLoginAnswer: { stamp: string; state: CliSignInLiveCheck["state"]; reason: string | null } | null = null;
+/** What `droid doctor` last said about this machine's saved login, for the login files of `stamp`, and when. */
+let droidSavedLoginAnswer: {
+  stamp: string;
+  state: CliSignInLiveCheck["state"];
+  reason: string | null;
+  at: number;
+} | null = null;
 /** The stamp whose check is running now. */
 let droidSavedLoginChecking: string | null = null;
+/**
+ * How long a check that could not tell (offline, Factory down, a slow spawn)
+ * stands before the next status read asks again. A signed-in or signed-out
+ * answer stands until the login files change.
+ */
+const DROID_UNKNOWN_ANSWER_TTL_MS = 5 * 60_000;
 
 function noteDroidSavedLoginAnswer(stampBefore: string, answer: CliSignInLiveCheck): void {
   // A live login can be renewed by the check itself, which rewrites its file:
   // the answer holds for the files as the check left them too.
   const stampAfter = droidSavedLoginStamp();
-  droidSavedLoginAnswer = { stamp: stampAfter, state: answer.state, reason: answer.reason };
+  droidSavedLoginAnswer = { stamp: stampAfter, state: answer.state, reason: answer.reason, at: Date.now() };
   if (stampAfter !== stampBefore && answer.state === "signed-out") {
     // A sign-in landed while the check ran: its answer is not this login's.
     droidSavedLoginAnswer = null;
@@ -1733,11 +1744,14 @@ function noteDroidSavedLoginAnswer(stampBefore: string, answer: CliSignInLiveChe
 
 /**
  * What `droid doctor` said about the saved login in this machine's default
- * Factory home as it is on disk now, or null when it has not answered for it.
- * Starts nothing.
+ * Factory home as it is on disk now, or null when it has not answered for it
+ * (or its "unknown" is older than `DROID_UNKNOWN_ANSWER_TTL_MS`). Starts nothing.
  */
 export function peekDroidSavedLoginVerdict(): CliSignInLiveCheck | null {
   if (!droidSavedLoginAnswer || droidSavedLoginAnswer.stamp !== droidSavedLoginStamp()) return null;
+  if (droidSavedLoginAnswer.state === "unknown" && Date.now() - droidSavedLoginAnswer.at >= DROID_UNKNOWN_ANSWER_TTL_MS) {
+    return null;
+  }
   return { state: droidSavedLoginAnswer.state, reason: droidSavedLoginAnswer.reason };
 }
 
@@ -1747,7 +1761,8 @@ export function peekDroidSavedLoginVerdict(): CliSignInLiveCheck | null {
  * say one is there; one copied from another computer through the DAEX account
  * can be long dead. `null` means not known yet: the first call for a login
  * starts the check in the background (about 0.5 s, no model call), once per
- * login, and the answer lands as Droid's runtime health, which moves the
+ * login (again after 5 minutes when it could not tell), one at a time, and
+ * the answer lands as Droid's runtime health, which moves the
  * status cache on. Only a status read that saw an unproven sign-in calls this.
  */
 export function droidSavedLoginVerdict(): CliSignInLiveCheck | null {

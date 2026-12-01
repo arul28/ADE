@@ -70,6 +70,13 @@ import {
   qwenConfigHome,
 } from "../shared/providerConfigHomes";
 import { providerConfigHomeDirs } from "../externalSessions/adeConfigHomes";
+import {
+  maskTomlForLineScan,
+  readTomlKeyPath,
+  tomlBasicString,
+  tomlBasicUnescape,
+  tomlBracketDepthChange,
+} from "../shared/tomlLineScan";
 
 type TrustLogger = {
   info?: (event: string, data?: Record<string, unknown>) => void;
@@ -90,6 +97,8 @@ type WriteOptions = {
   /** Create the file when it is not there (the spawn); lane creation does not. */
   createIfMissing: boolean;
   platform?: NodeJS.Platform;
+  /** Told why a write came back "failed", so the caller's log can say. */
+  onError?: (error: unknown) => void;
 };
 
 type Transform = (text: string | null) =>
@@ -130,7 +139,8 @@ function rewriteVendorFile(file: string, transform: Transform, options: WriteOpt
     try {
       before = statOrNull(file);
       text = before ? readOrNull(file) : null;
-    } catch {
+    } catch (error) {
+      options.onError?.(error);
       return "failed";
     }
     if (text === null && !options.createIfMissing) return "missing";
@@ -146,7 +156,8 @@ function rewriteVendorFile(file: string, transform: Transform, options: WriteOpt
       }
       fs.renameSync(temp, file);
       return "written";
-    } catch {
+    } catch (error) {
+      options.onError?.(error);
       try { fs.rmSync(temp, { force: true }); } catch { /* best effort */ }
       return "failed";
     }
@@ -292,18 +303,6 @@ function claudeConfigFileForLaunch(env: NodeJS.ProcessEnv): string {
 // Codex
 
 const TOML_HEADER = /^\s*\[\s*projects\s*\.\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*\]\s*(?:#.*)?$/u;
-
-function tomlBasicString(value: string): string {
-  return `"${value.replace(/[\\"]/gu, (char) => `\\${char}`).replace(/[\u0000-\u001f\u007f]/gu, (char) =>
-    `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)}"`;
-}
-
-function tomlBasicUnescape(value: string): string {
-  return value.replace(/\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)/gu, (_, code: string) => {
-    if (code.length > 1) return String.fromCodePoint(Number.parseInt(code.slice(1), 16));
-    return ({ b: "\b", t: "\t", n: "\n", f: "\f", r: "\r" } as Record<string, string>)[code] ?? code;
-  });
-}
 
 /** Codex's spelling of a project key: Windows paths are lower case. */
 export function codexProjectKey(folder: string, platform: NodeJS.Platform = process.platform): string {
@@ -476,7 +475,8 @@ export function addKimiFolderTrust(
     }
     fs.renameSync(temp, file);
     return "written";
-  } catch {
+  } catch (error) {
+    options.onError?.(error);
     return "failed";
   }
 }
@@ -537,73 +537,6 @@ function qwenTrustedFoldersFile(env: NodeJS.ProcessEnv): string {
 
 // ---------------------------------------------------------------------------
 // Grok program status (its turn state over OSC 7501, on Windows)
-
-/**
- * The text with comments and multi-line string bodies blanked to spaces
- * (newlines kept, so offsets and lines match the original), or null when a
- * string never closes. Single-line strings stay: quoted keys are read from them.
- */
-export function maskTomlForLineScan(text: string): string | null {
-  const blank = (part: string) => part.replace(/[^\n]/gu, " ");
-  let out = "";
-  let index = 0;
-  while (index < text.length) {
-    const char = text[index]!;
-    if (char === "#") {
-      const end = text.indexOf("\n", index);
-      const stop = end < 0 ? text.length : end;
-      out += blank(text.slice(index, stop));
-      index = stop;
-    } else if (text.startsWith("\"\"\"", index) || text.startsWith("'''", index)) {
-      const quote = text.slice(index, index + 3);
-      let end = index + 3;
-      while (end < text.length && !text.startsWith(quote, end)) end += quote === "\"\"\"" && text[end] === "\\" ? 2 : 1;
-      if (end >= text.length) return null;
-      out += `${quote}${blank(text.slice(index + 3, end))}${quote}`;
-      index = end + 3;
-    } else if (char === "\"" || char === "'") {
-      let end = index + 1;
-      while (end < text.length && text[end] !== char && text[end] !== "\n") end += char === "\"" && text[end] === "\\" ? 2 : 1;
-      if (text[end] !== char) return null;
-      out += text.slice(index, end + 1);
-      index = end + 1;
-    } else {
-      out += char;
-      index += 1;
-    }
-  }
-  return out;
-}
-
-/** A dotted TOML key at the start of `text` (bare, "basic" or 'literal' parts), and what follows it. */
-export function readTomlKeyPath(text: string): { path: string[]; rest: string } | null {
-  const parts: string[] = [];
-  let rest = text.replace(/^\s+/u, "");
-  for (;;) {
-    const part = /^(?:([A-Za-z0-9_-]+)|"((?:[^"\\]|\\.)*)"|'([^']*)')/u.exec(rest);
-    if (!part) return null;
-    parts.push(part[1] ?? part[3] ?? tomlBasicUnescape(part[2]!));
-    rest = rest.slice(part[0].length);
-    const dot = /^\s*\.\s*/u.exec(rest);
-    if (!dot) return { path: parts, rest };
-    rest = rest.slice(dot[0].length);
-  }
-}
-
-/** `[` minus `]` outside strings on one masked line, to skip the lines of a multi-line array. */
-export function tomlBracketDepthChange(line: string): number {
-  let depth = 0;
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index]!;
-    if (char === "\"" || char === "'") {
-      let end = index + 1;
-      while (end < line.length && line[end] !== char) end += char === "\"" && line[end] === "\\" ? 2 : 1;
-      index = end;
-    } else if (char === "[") depth += 1;
-    else if (char === "]") depth -= 1;
-  }
-  return depth;
-}
 
 const GROK_NOTIFICATIONS = ["ui", "notifications"];
 const GROK_PROGRAM_STATUS = [...GROK_NOTIFICATIONS, "program_status"];
@@ -706,25 +639,16 @@ export function ensureGrokProgramStatus(
 ): VendorTrustWrite | "skipped" {
   if (platform !== "win32") return "skipped";
   const home = grokConfigHome({ env });
-  if (!statOrNull(home)?.isDirectory()) return "missing";
   const file = path.join(home, "config.toml");
-  const cacheKey = confirmedKey("grok-program-status", file, home);
-  if (cacheKey && confirmed.has(cacheKey)) return "already";
-  let result: VendorTrustWrite;
-  try {
-    result = addGrokProgramStatus(file, { createIfMissing: true });
-  } catch {
-    result = "failed";
-  }
-  if (result === "written") logger?.info?.("cli_program_status.written", { provider: "grok", file });
-  else if (result === "unparseable" || result === "failed" || result === "contended") {
-    logger?.warn?.("cli_program_status.skipped", { provider: "grok", file, reason: result });
-  }
-  if (result === "written" || result === "already") {
-    const after = confirmedKey("grok-program-status", file, home);
-    if (after) confirmed.add(after);
-  }
-  return result;
+  // The home is the "folder": a missing one means Grok never ran there. The
+  // file sits inside it, so the temp-folder rule never applies.
+  const result = runWrite("cli_program_status", "grok", {
+    file,
+    folder: home,
+    cacheLabel: "grok-program-status",
+    write: (options) => addGrokProgramStatus(file, options),
+  }, logger, { createIfMissing: true });
+  return result === "temp" ? "missing" : result;
 }
 
 // ---------------------------------------------------------------------------
@@ -793,36 +717,94 @@ function confirmedKey(provider: string, file: string, folder: string): string | 
   return stat ? `${provider}|${pathKey(file)}|${pathKey(folder)}|${stat.mtimeMs}|${stat.size}` : null;
 }
 
+/** One vendor file to write for one folder. */
+type TrustTarget = {
+  file: string;
+  folder: string;
+  write: (options: WriteOptions) => VendorTrustWrite;
+  /** The confirmed-cache label, when it is not the provider's. */
+  cacheLabel?: string;
+};
+
 function runWrite(
+  event: "cli_folder_trust" | "cli_program_status",
   provider: CliProvider,
-  file: string,
-  folder: string,
+  target: TrustTarget,
   logger: TrustLogger | undefined,
-  write: () => VendorTrustWrite,
+  options: Omit<WriteOptions, "onError">,
 ): VendorTrustWrite | "temp" {
+  const { file, folder } = target;
   // Only a real folder is trusted. A folder the OS may clear (a test project,
   // a scratch lane) never goes into a config home that outlives it; a home in
   // the temp folder too is fine.
   if (!statOrNull(folder)?.isDirectory()) return "missing";
   if (isInsideTempFolder(folder) && !isInsideTempFolder(file)) return "temp";
-  const cacheKey = confirmedKey(provider, file, folder);
+  const label = target.cacheLabel ?? provider;
+  const cacheKey = confirmedKey(label, file, folder);
   if (cacheKey && confirmed.has(cacheKey)) return "already";
+  let failure: unknown = null;
   let result: VendorTrustWrite;
   try {
-    result = write();
-  } catch {
+    result = target.write({ ...options, onError: (error) => { failure = error; } });
+  } catch (error) {
+    failure = error;
     result = "failed";
   }
-  if (result === "written") logger?.info?.("cli_folder_trust.written", { provider, file });
+  if (result === "written") logger?.info?.(`${event}.written`, { provider, file });
   else if (result === "unparseable" || result === "failed" || result === "contended") {
-    logger?.warn?.("cli_folder_trust.skipped", { provider, file, reason: result });
+    logger?.warn?.(`${event}.skipped`, {
+      provider,
+      file,
+      reason: result,
+      ...(failure != null ? { error: failure instanceof Error ? failure.message : String(failure) } : {}),
+    });
   }
   if (result === "written" || result === "already" || result === "distrusted") {
-    const after = confirmedKey(provider, file, folder);
+    const after = confirmedKey(label, file, folder);
     if (after) confirmed.add(after);
   }
   return result;
 }
+
+/** Which folders and config homes one entry point trusts. */
+type TrustScope = {
+  env: NodeJS.ProcessEnv;
+  laneRoot: string;
+  projectRoot: string;
+  /** The lane root, plus the launch's cwd at a spawn. */
+  folders: string[];
+  /** Every config home DAEX launches with (a new lane), or only the launch's own (a spawn). */
+  everyHome: boolean;
+};
+
+/**
+ * The trust writes per provider, for both entry points: a spawn
+ * (`ensureCliFolderTrust`) and a new lane (`ensureCliFolderTrustForNewLane`).
+ * The key order is the order a new lane writes them in.
+ */
+const TRUST_WRITERS: Partial<Record<CliProvider, (scope: TrustScope) => TrustTarget[]>> = {
+  claude: ({ env, folders, everyHome }) => (everyHome ? claudeConfigFiles(env) : [claudeConfigFileForLaunch(env)])
+    .flatMap((file) => folders.map((folder) => ({ file, folder, write: (options) => addClaudeFolderTrust(file, folder, options) }))),
+  codex: ({ env, projectRoot, everyHome }) => (everyHome ? codexConfigFiles(env) : [path.join(codexConfigHome({ env }), "config.toml")])
+    .map((file) => ({ file, folder: projectRoot, write: (options) => addCodexFolderTrust(file, projectRoot, options) })),
+  copilot: ({ env, projectRoot }) => {
+    const file = path.join(copilotConfigHome({ env }), "config.json");
+    return [{ file, folder: projectRoot, write: (options) => addCopilotFolderTrust(file, projectRoot, options) }];
+  },
+  droid: ({ env, laneRoot }) => {
+    const file = path.join(factoryConfigHome({ env }), "settings.json");
+    return [{ file, folder: laneRoot, write: (options) => addDroidFolderTrust(file, laneRoot, options) }];
+  },
+  kimi: ({ env, folders }) => {
+    const home = kimiCodeConfigHome({ env });
+    return folders.map((folder) => ({ file: home, folder, write: (options) => addKimiFolderTrust(home, folder, options) }));
+  },
+  qwen: ({ env, laneRoot, projectRoot }) => {
+    if (!qwenFolderTrustEnabled(qwenConfigHome({ env }))) return [];
+    const file = qwenTrustedFoldersFile(env);
+    return [{ file, folder: laneRoot, write: (options) => addQwenFolderTrust(file, { projectRoot, laneRoot }, options) }];
+  },
+};
 
 export type CliFolderTrustArgs = {
   provider: CliProvider;
@@ -844,48 +826,12 @@ export type CliFolderTrustArgs = {
  */
 export function ensureCliFolderTrust(args: CliFolderTrustArgs): { launchArgs: string[] } {
   const { provider, laneRoot, projectRoot, env, logger } = args;
-  const options: WriteOptions = { createIfMissing: true };
   const folders = uniqueFiles([laneRoot, ...(args.cwd?.trim() ? [args.cwd] : [])]);
-  switch (provider) {
-    case "claude": {
-      const file = claudeConfigFileForLaunch(env);
-      for (const folder of folders) runWrite(provider, file, folder, logger, () => addClaudeFolderTrust(file, folder, options));
-      break;
-    }
-    case "codex": {
-      const file = path.join(codexConfigHome({ env }), "config.toml");
-      runWrite(provider, file, projectRoot, logger, () => addCodexFolderTrust(file, projectRoot, options));
-      break;
-    }
-    case "copilot": {
-      const file = path.join(copilotConfigHome({ env }), "config.json");
-      runWrite(provider, file, projectRoot, logger, () => addCopilotFolderTrust(file, projectRoot, options));
-      break;
-    }
-    case "droid": {
-      const file = path.join(factoryConfigHome({ env }), "settings.json");
-      runWrite(provider, file, laneRoot, logger, () => addDroidFolderTrust(file, laneRoot, options));
-      break;
-    }
-    case "kimi": {
-      const home = kimiCodeConfigHome({ env });
-      for (const folder of folders) runWrite(provider, home, folder, logger, () => addKimiFolderTrust(home, folder, options));
-      break;
-    }
-    case "qwen": {
-      if (!qwenFolderTrustEnabled(qwenConfigHome({ env }))) break;
-      const file = qwenTrustedFoldersFile(env);
-      runWrite(provider, file, laneRoot, logger, () => addQwenFolderTrust(file, { projectRoot, laneRoot }, options));
-      break;
-    }
-    case "grok":
-      // Not trust, but the same add-only write at the same spawn: Grok's turn
-      // state over OSC 7501 on Windows (`ensureGrokProgramStatus`).
-      ensureGrokProgramStatus(env, logger);
-      break;
-    default:
-      break;
-  }
+  const targets = TRUST_WRITERS[provider]?.({ env, laneRoot, projectRoot, folders, everyHome: false }) ?? [];
+  for (const target of targets) runWrite("cli_folder_trust", provider, target, logger, { createIfMissing: true });
+  // Not trust, but the same add-only write at the same spawn: Grok's turn
+  // state over OSC 7501 on Windows (`ensureGrokProgramStatus`).
+  if (provider === "grok") ensureGrokProgramStatus(env, logger);
   return { launchArgs: cliFolderTrustLaunchArgs(provider, { folder: args.cwd?.trim() || laneRoot, env }) };
 }
 
@@ -918,39 +864,12 @@ export function ensureCliFolderTrustForNewLane(args: {
 }): void {
   const env = args.env ?? process.env;
   const { laneRoot, projectRoot, logger } = args;
-  const options: WriteOptions = { createIfMissing: false };
-  const guarded = (fn: () => void) => {
+  const scope: TrustScope = { env, laneRoot, projectRoot, folders: [laneRoot], everyHome: true };
+  for (const [provider, writers] of Object.entries(TRUST_WRITERS) as Array<[CliProvider, (scope: TrustScope) => TrustTarget[]]>) {
     try {
-      fn();
+      for (const target of writers(scope)) runWrite("cli_folder_trust", provider, target, logger, { createIfMissing: false });
     } catch (error) {
       logger?.warn?.("cli_folder_trust.lane_failed", { error: error instanceof Error ? error.message : String(error) });
     }
-  };
-  guarded(() => {
-    for (const file of claudeConfigFiles(env)) {
-      runWrite("claude", file, laneRoot, logger, () => addClaudeFolderTrust(file, laneRoot, options));
-    }
-  });
-  guarded(() => {
-    for (const file of codexConfigFiles(env)) {
-      runWrite("codex", file, projectRoot, logger, () => addCodexFolderTrust(file, projectRoot, options));
-    }
-  });
-  guarded(() => {
-    const file = path.join(copilotConfigHome({ env }), "config.json");
-    runWrite("copilot", file, projectRoot, logger, () => addCopilotFolderTrust(file, projectRoot, options));
-  });
-  guarded(() => {
-    const file = path.join(factoryConfigHome({ env }), "settings.json");
-    runWrite("droid", file, laneRoot, logger, () => addDroidFolderTrust(file, laneRoot, options));
-  });
-  guarded(() => {
-    const home = kimiCodeConfigHome({ env });
-    runWrite("kimi", home, laneRoot, logger, () => addKimiFolderTrust(home, laneRoot, options));
-  });
-  guarded(() => {
-    if (!qwenFolderTrustEnabled(qwenConfigHome({ env }))) return;
-    const file = qwenTrustedFoldersFile(env);
-    runWrite("qwen", file, laneRoot, logger, () => addQwenFolderTrust(file, { projectRoot, laneRoot }, options));
-  });
+  }
 }

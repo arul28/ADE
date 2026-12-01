@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AgentChatSession } from "../../../shared/types";
+import { BRAND } from "../../../shared/brand";
 import { projectAttachmentsDir } from "../../../shared/chatAttachmentStagingFs";
 import { cursorProjectSlug } from "../../../shared/cursorProjectSlug";
 import { isAdeCliCommandWord } from "../../../shared/cliCommandNames";
@@ -870,7 +871,7 @@ function pathGuardReason(args: {
   }
   for (const candidate of candidates) {
     if (candidate === UNREADABLE_ENCODED_COMMAND) {
-      return "DAEX could not read this encoded PowerShell command, so it cannot check the paths in it.";
+      return `${BRAND.NAME} could not read this encoded PowerShell command, so it cannot check the paths in it.`;
     }
     if (process.platform !== "win32" && isWindowsAbsolutePath(candidate)) {
       return `Path is outside the active lane: ${candidate}`;
@@ -914,7 +915,7 @@ function pathGuardReason(args: {
       || relUnderDataFolder.startsWith(".daex/secrets/")
       || isSecretReal
     ) {
-      return `Path is protected by DAEX: ${candidate}`;
+      return `Path is protected by ${BRAND.NAME}: ${candidate}`;
     }
   }
   return null;
