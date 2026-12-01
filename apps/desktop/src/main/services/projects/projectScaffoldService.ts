@@ -185,6 +185,9 @@ export function cloneArgsFor(args: { url: string; rootPath: string; partialClone
   return ["clone", ...(partial ? ["--filter=blob:none"] : []), "--", args.url, args.rootPath];
 }
 
+/** The wait before a partial clone's second try at recording its sign-in helper. */
+const PARTIAL_CLONE_HELPER_RETRY_MS = 1_000;
+
 /** How long a partial clone's history fill may run before it is stopped. */
 const BACKFILL_LIMIT_MS = 20 * 60_000;
 
@@ -202,12 +205,17 @@ export function startPartialCloneBackfill(rootPath: string, logger: Pick<Logger,
   void (async () => {
     const startedAt = Date.now();
     let child: ChildProcess;
+    // Its own process group off Windows: backfill fetches through a child git
+    // that a kill of backfill alone leaves running, so the time limit (and
+    // this process's exit) stops the whole group. Windows kills the tree.
+    const ownGroup = process.platform !== "win32";
     try {
       child = spawn(await resolveGitExecutable(), ["backfill"], {
         cwd: rootPath,
         env: { ...process.env, ...GIT_HEADLESS_PROMPT_ENV },
         stdio: ["ignore", "ignore", "pipe"],
         windowsHide: true,
+        detached: ownGroup,
       });
     } catch (error) {
       logger.warn("project_scaffold.backfill_failed", { rootPath, error: error instanceof Error ? error.message : String(error) });
@@ -222,18 +230,35 @@ export function startPartialCloneBackfill(rootPath: string, logger: Pick<Logger,
     child.stderr?.on("data", (chunk: Buffer) => {
       if (stderr.length < 4_096) stderr += chunk.toString("utf8");
     });
+    const stop = (): void => {
+      if (ownGroup && typeof child.pid === "number") {
+        try {
+          process.kill(-child.pid, "SIGTERM");
+          return;
+        } catch {
+          // The group is gone already, or never formed: stop the child itself.
+        }
+      }
+      terminateProcessTree(child, "SIGTERM");
+    };
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      terminateProcessTree(child, "SIGTERM");
+      stop();
     }, BACKFILL_LIMIT_MS);
     timer.unref?.();
-    child.on("error", (error) => {
+    // Detached, the group outlives this process; it must not outlive its limit.
+    process.once("exit", stop);
+    const settle = (): void => {
       clearTimeout(timer);
+      process.removeListener("exit", stop);
+    };
+    child.on("error", (error) => {
+      settle();
       logger.warn("project_scaffold.backfill_failed", { rootPath, error: error.message });
     });
     child.on("close", (exitCode) => {
-      clearTimeout(timer);
+      settle();
       const ms = Date.now() - startedAt;
       if (exitCode === 0) {
         logger.info("project_scaffold.backfill_done", { rootPath, ms });
@@ -543,9 +568,28 @@ export function createProjectScaffoldService({
         throw new Error(redactGitOutput(cloneRes.stderr.trim()) || `git clone failed (exit ${cloneRes.exitCode})`);
       }
 
-      const helperRecorded = await recordCloudCredentialHelper(rootPath, credentialLauncher);
-      // File contents this copy lacks then come from GitHub with no sign-in: a private repository's fail.
-      if (partial && !helperRecorded) logger.warn("project_scaffold.partial_clone_without_credential_helper", { rootPath });
+      let helperRecorded = await recordCloudCredentialHelper(rootPath, credentialLauncher);
+      if (partial && !helperRecorded) {
+        // Usually a moment's `.git/config.lock`: one more try.
+        await new Promise((resolve) => setTimeout(resolve, PARTIAL_CLONE_HELPER_RETRY_MS));
+        helperRecorded = await recordCloudCredentialHelper(rootPath, credentialLauncher);
+      }
+      if (partial && !helperRecorded) {
+        // A partial copy fetches the file contents it lacks later, as they are
+        // read, and the clone's sign-in lasted one command: with no helper a
+        // private repository's would fail. Clone it whole instead.
+        logger.warn("project_scaffold.partial_clone_without_credential_helper", { rootPath, fallback: "full_clone" });
+        fs.rmSync(rootPath, { recursive: true, force: true });
+        const fullRes = await runGit(cloneArgsFor({ url, rootPath, partialClone: false, credentialLauncher }), {
+          cwd: parentDir,
+          timeoutMs: 5 * 60_000,
+          env: cloneEnv,
+        });
+        if (fullRes.exitCode !== 0) {
+          throw new Error(redactGitOutput(fullRes.stderr.trim()) || `git clone failed (exit ${fullRes.exitCode})`);
+        }
+        await recordCloudCredentialHelper(rootPath, credentialLauncher);
+      }
 
       initializeOrRepairAdeProject(rootPath, { logger, mode: "shared" });
       await warmLocalDatabase(rootPath, "project_scaffold.clone_local_db_warm_failed");

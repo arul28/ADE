@@ -157,7 +157,9 @@ export async function ensureBundleBase(args: { cwd: string; bundlePath: string; 
   const { cwd, bundlePath } = args;
   const prefix = args.gitPrefix ?? [];
   const envOpt = args.env ? { env: args.env } : {};
-  const verified = () => gitOk(cwd, [...prefix, "bundle", "verify", "--quiet", bundlePath], args.env);
+  // A check, never a download: on a partial clone a missing prerequisite would
+  // otherwise be fetched lazily, with its whole history. The fetches below do it.
+  const verified = () => gitOk(cwd, [...prefix, "bundle", "verify", "--quiet", bundlePath], { ...(args.env ?? {}), ...GIT_NO_LAZY_FETCH_ENV });
   if (await verified()) return true;
   await runGitWithGithubAuthFallback([...prefix, "fetch", "--quiet", "--no-recurse-submodules", "origin"], { cwd, timeoutMs: GIT_TIMEOUT_MS, ...envOpt });
   if (await verified()) return true;
