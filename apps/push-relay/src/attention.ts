@@ -3653,10 +3653,40 @@ function keepDeviceCustomNames(sent: unknown, stored: unknown): Record<string, u
   return next;
 }
 
+/**
+ * A phone with a current registration on the account: a live lease and an
+ * APNs token. Binds the user id, the device id and now (ISO).
+ */
+const REGISTERED_ATTENTION_DEVICE_SQL = `
+  select 1 from attention_devices
+  where user_id = ? and device_id = ? and lease_expires_at > ? and apns_token is not null
+`;
+
+async function attentionDeviceRegistered(
+  env: AttentionRelayEnv,
+  userId: string,
+  deviceId: string,
+): Promise<boolean> {
+  const found = await env.DB
+    .prepare(`${REGISTERED_ATTENTION_DEVICE_SQL} limit 1`)
+    .bind(userId, deviceId, new Date().toISOString())
+    .first();
+  return Boolean(found);
+}
+
+/**
+ * Read, change and store the account's preferences document by
+ * compare-and-swap, retrying when another save got in first.
+ * `registeredDeviceId`: the write stores only while that phone has a current
+ * registration on the account, checked inside the storing statement, and
+ * answers 404 when it no longer has one (a phone's name must not land after
+ * the phone moved away).
+ */
 async function mutateAttentionPreferences(
   env: AttentionRelayEnv,
   userId: string,
   mutate: (current: Record<string, unknown>) => Record<string, unknown>,
+  registeredDeviceId?: string,
 ): Promise<
   | { preferences: Record<string, unknown>; updatedAt: string }
   | { response: Response }
@@ -3718,22 +3748,31 @@ async function mutateAttentionPreferences(
     const updatedAt = new Date(
       Math.max(Date.now(), Number.isFinite(previousTime) ? previousTime + 1 : 0),
     ).toISOString();
+    const registered = registeredDeviceId
+      ? { sql: `exists (${REGISTERED_ATTENTION_DEVICE_SQL})`, binds: [userId, registeredDeviceId, new Date().toISOString()] }
+      : null;
     const committed = row
       ? await env.DB.prepare(`
           update attention_preferences
           set payload_json = ?, updated_at = ?
           where user_id = ? and updated_at = ? and payload_json = ?
+          ${registered ? `and ${registered.sql}` : ""}
           returning payload_json
-        `).bind(serialized, updatedAt, userId, row.updated_at, row.payload_json)
+        `).bind(serialized, updatedAt, userId, row.updated_at, row.payload_json, ...(registered?.binds ?? []))
         .first<{ payload_json: string }>()
       : await env.DB.prepare(`
           insert into attention_preferences(user_id, payload_json, updated_at)
-          values (?, ?, ?)
+          ${registered ? `select ?, ?, ? where ${registered.sql}` : "values (?, ?, ?)"}
           on conflict(user_id) do nothing
           returning payload_json
-        `).bind(userId, serialized, updatedAt)
+        `).bind(userId, serialized, updatedAt, ...(registered?.binds ?? []))
         .first<{ payload_json: string }>();
     if (committed) return { preferences, updatedAt };
+    // Nothing stored. A phone that is no longer registered here is a 404, not
+    // a save that raced this one, which retries.
+    if (registeredDeviceId && !(await attentionDeviceRegistered(env, userId, registeredDeviceId))) {
+      return { response: json({ ok: false, error: "device not found" }, { status: 404 }) };
+    }
   }
   return {
     response: json(
@@ -3820,6 +3859,9 @@ async function handleScopePreferences(
   // it fails exactly when it would against the stored one.
   const check = applyAttentionScopePatch({}, scopePatch);
   if ("error" in check) return json({ ok: false, error: check.error }, { status: 400 });
+  // A name is stored only while the phone is still registered here (the last
+  // argument), so a rename that races the phone's move to another account
+  // cannot put back the name the move removed. Clearing needs no registration.
   const result = await mutateAttentionPreferences(env, userId, (current) => {
     const scopes = isRecord(current[collection]) ? current[collection] as Record<string, unknown> : {};
     const existing = isRecord(scopes[id]) ? scopes[id] as Record<string, unknown> : {};
@@ -3830,7 +3872,7 @@ async function handleScopePreferences(
     if (Object.keys(next).length > 0) nextScopes[id] = next;
     else delete nextScopes[id];
     return { ...current, [collection]: nextScopes };
-  });
+  }, named?.customName ? id : undefined);
   if ("response" in result) return result.response;
   await deliverAccountLiveActivity(env, userId);
   return json({
@@ -3863,15 +3905,8 @@ async function readDeviceCustomNamePatch(
   }
   const customName = asked === null ? null : boundedDisplayText(asked, MAX_DEVICE_CUSTOM_NAME_CHARS);
   if (customName === null) return { customName };
-  const registered = await env.DB
-    .prepare(`
-      select 1 as found from attention_devices
-      where user_id = ? and device_id = ? and lease_expires_at > ? and apns_token is not null
-      limit 1
-    `)
-    .bind(userId, deviceId, new Date().toISOString())
-    .first<{ found: number }>();
-  if (!registered) {
+  // The fast refusal; the write checks it again inside its own statement.
+  if (!(await attentionDeviceRegistered(env, userId, deviceId))) {
     return { response: json({ ok: false, error: "device not found" }, { status: 404 }) };
   }
   return { customName };

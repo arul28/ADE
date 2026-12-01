@@ -6120,6 +6120,31 @@ describe("account Attention contract", () => {
         untouched: ["devices", "phone-2"],
       },
       {
+        name: "a rename that races the phone's move to another account stores nothing",
+        act: async (call, database) => {
+          await rename(call);
+          // The move lands between the rename's read of the document and its
+          // write, so the write misses, reads again, and tries once more.
+          const prepare = database.prepare.bind(database);
+          let moved = false;
+          database.prepare = (sql: string) => {
+            const statement = prepare(sql);
+            if (moved || !/^\s*update attention_preferences/i.test(sql)) return statement;
+            moved = true;
+            const first = statement.first.bind(statement);
+            statement.first = async <T,>() => {
+              await ok(accountRoute(database, "account-b", "PUT", PHONE, { ...registration, ownershipEpoch: 2 }));
+              return first<T>();
+            };
+            return statement;
+          };
+          return call("PATCH", NAME, { customName: "Late name" });
+        },
+        status: 404,
+        scope: overrides,
+        listed: null,
+      },
+      {
         name: "a computer's entry takes no custom name",
         act: (call) => call("PATCH", `/attention/account/preferences/machines/${MACHINE_KEY}`, { customName: "Studio" }),
         status: 400,
