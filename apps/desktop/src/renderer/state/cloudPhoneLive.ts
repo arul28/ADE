@@ -1,6 +1,9 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore, type RefObject } from "react";
 import type { OpenProjectBinding } from "../../shared/types";
-import { CLOUD_PHONE_IDLE_SECONDS, CLOUD_PHONE_MAX_MINUTES, type CloudPhoneStatusView } from "../../shared/cloudPhone";
+import { CLOUD_PHONE_IDLE_MINUTES, CLOUD_PHONE_IDLE_SECONDS, CLOUD_PHONE_MAX_MINUTES, type CloudPhoneStatusView } from "../../shared/cloudPhone";
+import { BRAND } from "../../shared/brand";
+import { registerAccountOwnedCache } from "./accountOwnedCaches";
+import { accountReadStamp, accountScope, isAccountReadCurrent, type AccountReadStamp } from "./accountScopedStorage";
 
 /*
  * The account's ADE Cloud iPhone as this window last read it, shared by every
@@ -38,8 +41,22 @@ function subscribe(listener: () => void): () => void {
 
 const read = (): CloudPhoneLive => live;
 
-/** A read of `cloud_phone.getStatus`, from any surface. A new phone forgets the old one's input. */
-export function publishCloudPhoneStatus(status: CloudPhoneStatusView, readAt = Date.now()) {
+const EMPTY: CloudPhoneLive = { status: null, readAt: 0, inputAt: null };
+
+/*
+ * The phone is the account's: a sign-out or another account drops what this
+ * window read of it, on screen too, and a read that started before the change
+ * never refills it (`publishCloudPhoneStatus`'s stamp).
+ */
+registerAccountOwnedCache("cloud iPhone: the account's live phone", () => emit(EMPTY));
+
+/**
+ * A read of `cloud_phone.getStatus`, from any surface. A new phone forgets the
+ * old one's input. `stamp`: the account the read started under; an answer
+ * for an account that is no longer signed in here is dropped.
+ */
+export function publishCloudPhoneStatus(status: CloudPhoneStatusView, readAt = Date.now(), stamp: AccountReadStamp | null = null) {
+  if (stamp && !isAccountReadCurrent(stamp)) return;
   if (readAt < live.readAt) return;
   const samePhone = live.status?.phone?.id != null && live.status.phone.id === status.phone?.id;
   // Only the brain that drives the phone knows its last call; a read through
@@ -148,6 +165,23 @@ export function useCloudPhoneIdleCountdown(value: CloudPhoneLive, active: boolea
 
 export const CLOUD_PHONE_ALREADY_STOPPED = "The phone already stopped.";
 
+const CLOUD_PHONE_END_REASONS: Readonly<Record<string, string>> = {
+  idle: `It stopped after ${CLOUD_PHONE_IDLE_MINUTES} minutes with nothing to do.`,
+  time_limit: "It reached its time limit.",
+  // No per-phone billing mode reaches the app (a phone started before credits keeps minutes): true for both.
+  spend_cap: "It reached its spend limit.",
+  stopped: "It was stopped.",
+  credit: `${BRAND.CLOUD_NAME} could not keep it running.`,
+  crashed: "It crashed.",
+  no_capacity: "No cloud iPhone was free.",
+};
+
+/** Why an ended phone ended, as one sentence (the pane's strip, the phone's sheet). */
+export function cloudPhoneEndedWords(endReason: string | null | undefined): string {
+  if (!endReason) return "It stopped.";
+  return CLOUD_PHONE_END_REASONS[endReason] ?? `It ended (${endReason}).`;
+}
+
 /** What a Keep on answer means for the person: null when it worked. */
 export async function keepCloudPhoneOn(pin: OpenProjectBinding | null): Promise<string | null> {
   const answer = await window.ade.cloudPhone.keepAlive(pin);
@@ -158,9 +192,64 @@ export async function keepCloudPhoneOn(pin: OpenProjectBinding | null): Promise<
 /** Reads the account's phone through `pin`'s machine and publishes it. Throws what the read throws. */
 export async function readCloudPhoneStatus(pin: OpenProjectBinding | null): Promise<CloudPhoneStatusView> {
   const startedAt = Date.now();
+  const stamp = accountReadStamp();
   const status = await window.ade.cloudPhone.status(pin);
-  publishCloudPhoneStatus(status, startedAt);
+  publishCloudPhoneStatus(status, startedAt, stamp);
   return status;
+}
+
+/*
+ * The cloud iPhone marks on screen: a session whose agent drives the phone
+ * shows it on its row and header (`SessionToolUseMarks`), with the phone's
+ * status and Stop. The top bar shows the phone only while no mark on screen
+ * does, so a phone with no known chat still has one place to stop it.
+ */
+let phoneMarks = 0;
+const phoneMarkListeners = new Set<() => void>();
+
+function subscribePhoneMarks(listener: () => void): () => void {
+  phoneMarkListeners.add(listener);
+  return () => phoneMarkListeners.delete(listener);
+}
+
+const phoneMarkShown = (): boolean => phoneMarks > 0;
+
+/**
+ * Counts the cloud iPhone mark at `ref` while it is on screen: in the
+ * viewport and not hidden with its page (Work stays mounted under another
+ * tab) or scrolled out of a list. Without an IntersectionObserver (tests) a
+ * mounted mark counts.
+ */
+export function useCloudPhoneMarkOnScreen(ref: RefObject<Element | null>): void {
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    let counted = false;
+    const set = (next: boolean) => {
+      if (next === counted) return;
+      counted = next;
+      phoneMarks += next ? 1 : -1;
+      for (const listener of phoneMarkListeners) listener();
+    };
+    if (typeof IntersectionObserver === "undefined") {
+      set(true);
+      return () => set(false);
+    }
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      if (entry) set(entry.isIntersecting);
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      set(false);
+    };
+  }, [ref]);
+}
+
+/** Whether a session on screen shows the cloud iPhone mark. */
+export function useCloudPhoneMarkShown(): boolean {
+  return useSyncExternalStore(subscribePhoneMarks, phoneMarkShown, phoneMarkShown);
 }
 
 /**
@@ -216,9 +305,14 @@ export function useCloudPhoneBackgroundReads(pin: OpenProjectBinding | null, ena
       if (inFlight || document.visibilityState !== "visible") return;
       inFlight = true;
       const startedAt = Date.now();
+      const stamp = accountReadStamp();
       api.status(pin).then(
-        (status) => { if (!cancelled) publishCloudPhoneStatus(status, startedAt); },
-        () => { /* signed out, an older brain, offline: the icon keeps what it had */ },
+        (status) => { if (!cancelled) publishCloudPhoneStatus(status, startedAt, stamp); },
+        () => {
+          // An older brain or offline: the icon keeps what it had. Signed out:
+          // the phone is no longer this window's to show.
+          if (accountScope() === null) emit(EMPTY);
+        },
       ).finally(() => { inFlight = false; });
     };
     const cadence = up ? UP_READ_MS : access === "on" ? DOWN_READ_MS : NO_ACCESS_READ_MS;

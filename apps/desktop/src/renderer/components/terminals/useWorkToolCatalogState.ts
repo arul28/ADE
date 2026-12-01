@@ -144,9 +144,9 @@ export function useWorkToolCatalogState(args: {
   const remoteWork = session?.remoteWork;
   const [cleanedMachines, setCleanedMachines] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => { setCleanedMachines(new Set()); }, [sessionId, chatPinKey]);
-  const activeMachineKeys = session?.remoteWorkActiveMachineKeys;
+  const activeMachineKeys = useMemo(() => activeRemoteUses.map((use) => use.machineKey), [activeRemoteUses]);
   const leftovers = useMemo(
-    () => leftoverMachines(remoteWork, deviceSources.sources, activeMachineKeys ?? [], cleanedMachines),
+    () => leftoverMachines(remoteWork, deviceSources.sources, activeMachineKeys, cleanedMachines),
     [activeMachineKeys, cleanedMachines, deviceSources.sources, remoteWork],
   );
   const resolveLeftoverPin = useRemoteWorkPinResolver(active && leftovers.length > 0);

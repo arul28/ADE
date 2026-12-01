@@ -15,6 +15,9 @@ import {
   type RemoteWorkChatEnded,
   type RemoteWorkTurnRelease,
 } from "../../../shared/chatRemoteWork";
+import { chatToolUseTurn, type SessionToolUse } from "../../../shared/sessionToolUse";
+import type { SessionToolUseRecord } from "../sessions/sessionToolUseRecord";
+import type { AgentChatSessionStatus } from "../../../shared/types/chat";
 import { createWarmIdleCompactionScheduler } from "./warmIdleCompactionScheduler";
 import { formatContinuityConversation, isAdeAuthored } from "./continuityConversation";
 import { droidSessionInPlanMode, museSessionInPlanMode, nativeModeBesideWord, settleDroidPlanMode, syncPermissionWordAfterNativeUpdate } from "./sessionPermissionControls";
@@ -13555,6 +13558,8 @@ export function createAgentChatService(args: {
    * never handed to the next test that happens to share a lane path.
    */
   acpSessionPool?: Parameters<typeof openAcpSession>[0]["pool"];
+  /** Which tools each session uses now (`sessionToolUseRecord.ts`): each summary's `toolUse`, the header's marks. */
+  sessionToolUse?: Pick<SessionToolUseRecord, "forSession"> | null;
 }) {
   const runtimeBudget = args.runtimeBudget ?? createChatRuntimeBudget();
   const museQuota = args.museQuota ?? createMuseQuotaStore();
@@ -78074,6 +78079,63 @@ export function createAgentChatService(args: {
     );
   };
 
+  /**
+   * The chat's live tool marks, by the same rule its Work row uses: a chat
+   * that ended has none and forgets its uses; an archived one shows none but
+   * keeps them; a turn accepted but not started yet counts as running from
+   * its acceptance.
+   */
+  const chatToolUse = (
+    sessionId: string,
+    state: { status: AgentChatSessionStatus; currentTurnStartedAt: string | null; turnAcceptedAt: string | null; archived: boolean },
+  ): SessionToolUse[] | null => args.sessionToolUse?.forSession({
+    id: sessionId,
+    ended: state.status === "ended",
+    hidden: state.archived,
+    ...chatToolUseTurn(state),
+  }) ?? null;
+
+  /**
+   * True when a call stamped with this chat may really come from another chat.
+   * Kimi, Grok, Devin and Antigravity chats of one lane can share one agent
+   * process (`acpSessionPool`), and every command that process runs carries
+   * the id of the chat that started it. While another live chat of the same
+   * provider runs on the lane, a tool call (or a lease) naming this chat cannot
+   * be told apart, so the tool-use record shows nothing for it: no mark rather
+   * than a mark on the wrong chat. A provider with a process per chat (Qwen,
+   * Pi, Codex, Claude, ...) is never ambiguous.
+   */
+  const toolCallerIsAmbiguous = (sessionId: string): boolean => {
+    const own = managedSessions.get(sessionId);
+    if (!own) return false;
+    const ownRuntime = own.runtime?.kind === "acp" ? own.runtime : null;
+    const provider = own.session.provider;
+    const pooled = ownRuntime
+      ? !ownRuntime.session.dialect.oneProcessPerSession
+      : isAcpChatProvider(provider) && !acpDialectFor(provider).oneProcessPerSession;
+    if (!pooled) return false;
+    for (const other of managedSessions.values()) {
+      if (other === own || other.runtime?.kind !== "acp") continue;
+      if (other.runtime.session.dialect.oneProcessPerSession) continue;
+      if (other.session.provider === provider && other.session.laneId === own.session.laneId) return true;
+    }
+    return false;
+  };
+
+  /** The tools a loaded chat uses changed: its open headers update with no list read. Host-wired. */
+  const publishToolUse = (sessionId: string): void => {
+    const managed = managedSessions.get(sessionId);
+    if (!managed) return;
+    const session = managed.session;
+    const toolUse = chatToolUse(sessionId, {
+      status: session.status,
+      currentTurnStartedAt: session.status === "active" ? session.currentTurnStartedAt ?? null : null,
+      turnAcceptedAt: managed.turnAcceptedAt ?? null,
+      archived: Boolean(sessionService.get(sessionId)?.archivedAt),
+    });
+    emitTransientChatEnvelope(sessionId, { type: "session_meta_updated", toolUse: toolUse ?? [] });
+  };
+
   const summarizeSessionRow = async (
     row: ReturnType<ReturnType<typeof createSessionService>["list"]>[number],
     scope: SummaryCallScope = createSummaryCallScope(),
@@ -78290,8 +78352,17 @@ export function createAgentChatService(args: {
     );
     // The live chat's chain when it is loaded, else the saved one.
     const chainSource = liveSession ?? persisted;
+    const toolUse = chatToolUse(row.id, {
+      status: liveSession?.status ?? (row.status === "running" ? "idle" : "ended"),
+      currentTurnStartedAt: liveSession?.status === "active" ? liveSession.currentTurnStartedAt ?? null : null,
+      turnAcceptedAt: liveSession?.status === "idle" ? liveManaged?.turnAcceptedAt ?? null : null,
+      archived: Boolean(row.archivedAt),
+    });
     return {
       ...(remoteWork?.length ? { remoteWork } : {}),
+      // Always sent, even empty: a summary with none is an older brain's, whose
+      // other-machine mark clients read from `remoteWork` (`sessionToolUseOf`).
+      toolUse: toolUse ?? [],
       sessionId: row.id,
       laneId: row.laneId,
       provider,
@@ -93491,6 +93562,8 @@ ${schedule.prompt}`
     noteRemoteWork,
     noteRemoteWorkCleaned,
     releaseRemoteWorkForLane,
+    publishToolUse,
+    toolCallerIsAmbiguous,
     disposeAll,
     forceDisposeAll,
     updateSession: updateSessionAndRememberDefaults,

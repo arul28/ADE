@@ -11,8 +11,8 @@ import { isTrackedAgentCliToolType } from "../../../shared/types/sessions";
 import { chatGoalFromSnapshot } from "../../../shared/chatGoals";
 import { sanitizeResumeTargetId } from "../../utils/terminalSessionSignals";
 import { getErrorMessage } from "../shared/utils";
-import { activeRemoteWork } from "../../../shared/chatRemoteWork";
 import { chatRuntimeStatusFields } from "../../../shared/chatSessionRuntimeProjection";
+import type { SessionToolUseRecord } from "./sessionToolUseRecord";
 
 type ChatProjectionServices = {
   sessionService: {
@@ -36,10 +36,28 @@ type ChatProjectionServices = {
     /** Each tracked agent CLI row's latest move to another machine (a chat's rides its summary). */
     getCliCrossMachineMoves?(sessionIds: readonly string[]): Map<string, AgentChatCrossMachineHandoffRecord>;
   } | null;
+  /** The tools each session uses now (`sessionToolUseRecord.ts`); absent on a host without one. */
+  sessionToolUse?: Pick<SessionToolUseRecord, "withToolUse"> | null;
   logger: {
     warn(event: string, data: Record<string, unknown>): void;
   };
 };
+
+/**
+ * Every row with the tools it uses now (`toolUse`): chat and CLI rows alike,
+ * after their own projection. A row whose marks name other machines (a shell
+ * there, or a device, screen or App Control there) also carries
+ * `remoteWorkActiveMachineKeys`, the field apps older than the record read for
+ * their other-machine badge.
+ */
+function withSessionToolUse<T extends TerminalSessionSummary>(services: ChatProjectionServices, rows: T[]): T[] {
+  if (!services.sessionToolUse) return rows;
+  return services.sessionToolUse.withToolUse(rows).map((row) => {
+    const machineKeys = [...new Set((row.toolUse ?? []).flatMap((use) => (use.machineKey ? [use.machineKey] : [])))];
+    if (!machineKeys.length) return row;
+    return { ...row, remoteWorkActiveMachineKeys: machineKeys };
+  });
+}
 
 function sessionNeedsResumeTargetHydration(session: TerminalSessionSummary): boolean {
   if (!session.tracked || session.status === "running") return false;
@@ -154,7 +172,6 @@ export function projectChatOntoSession(
    */
   parentIdentityKey?: string | null,
 ): TerminalSessionSummary {
-  const activeMachineKeys = activeRemoteWork(chat).map((use) => use.machineKey);
   const base: TerminalSessionSummary = {
     ...session,
     currentTurnStartedAt: chat.currentTurnStartedAt ?? null,
@@ -207,10 +224,9 @@ export function projectChatOntoSession(
       : {}),
     ...(chat.spawnKind ? { spawnKind: chat.spawnKind } : {}),
     ...(chat.sideChatSessionId ? { sideChatSessionId: chat.sideChatSessionId } : {}),
-    // Recent commands on other machines (their shells), and which machines the
-    // current turn uses right now (the card's mark).
+    // Recent commands on other machines (their shells). Which of them the
+    // chat uses now is a `toolUse` mark (`sessionToolUseRecord.ts`).
     ...(chat.remoteWork?.length ? { remoteWork: chat.remoteWork } : {}),
-    ...(activeMachineKeys.length ? { remoteWorkActiveMachineKeys: activeMachineKeys } : {}),
     ...(chat.steeringInput ? { steeringInput: true } : {}),
     ...(chat.asyncQuestion ? { asyncQuestion: true } : {}),
     ...(chat.promptCache ? { chatPromptCache: chat.promptCache } : {}),
@@ -337,7 +353,7 @@ export async function listSessionsWithChatProjection(
     }
   }
   const projected = projectChatSummariesOntoSessions(sessions, allChats, args.openOnly);
-  if (!args.openOnly) return withCliCrossMachineMoves(services, projected);
+  if (!args.openOnly) return withSessionToolUse(services, withCliCrossMachineMoves(services, projected));
   const matches = (row: TerminalSessionSummary) =>
     (!args.status || row.status === args.status)
     && (!args.toolTypes?.length || (row.toolType != null && args.toolTypes.includes(row.toolType)))
@@ -346,13 +362,16 @@ export async function listSessionsWithChatProjection(
     ...(services.ptyService?.listAdditionalLiveSessionsForLane?.(laneId) ?? []),
     ...(services.agentChatService?.listArchivedWorkingChats?.(laneId) ?? []),
   ] : [];
-  if (!live.length && !filterLiveStatus) return projected;
+  if (!live.length && !filterLiveStatus) return withSessionToolUse(services, projected);
   // A chat may be archived or a PTY detached while the roster is being projected.
   const liveIds = new Set(live.map((session) => session.id));
   const combined = [...projected.filter((session) => !liveIds.has(session.id)), ...live].filter(matches);
   const limit = args.limit === null ? -1 : args.limit ?? 200;
-  if (limit < 0) return combined;
-  return combined.sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt)).slice(0, limit);
+  if (limit < 0) return withSessionToolUse(services, combined);
+  return withSessionToolUse(
+    services,
+    combined.sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt)).slice(0, limit),
+  );
 }
 
 /**
@@ -402,10 +421,11 @@ export async function getSessionWithChatProjection(
     }
   }
   const session = services.ptyService?.enrichSessions([persisted])[0] ?? persisted;
-  if (!isChatToolType(session.toolType)) return withCliCrossMachineMoves(services, [session])[0] ?? session;
+  const one = (row: TerminalSessionDetail): TerminalSessionDetail => withSessionToolUse(services, [row])[0] ?? row;
+  if (!isChatToolType(session.toolType)) return one(withCliCrossMachineMoves(services, [session])[0] ?? session);
   try {
     const chat = await services.agentChatService?.getSessionSummary(sessionId);
-    if (!chat) return fallbackUnprojectedChatSession(session);
+    if (!chat) return one(fallbackUnprojectedChatSession(session));
     // Same fact, same source, one row at a time: the detail path has no roster
     // to index, so it asks the host for the parent directly rather than letting
     // the caller supply an answer the list path derived.
@@ -416,12 +436,12 @@ export async function getSessionWithChatProjection(
       );
       parentIdentityKey = parent?.identityKey ?? null;
     }
-    return projectChatOntoSession(session, chat, parentIdentityKey);
+    return one(projectChatOntoSession(session, chat, parentIdentityKey));
   } catch (error) {
     services.logger.warn("sessions.chat_projection_failed", {
       sessionId,
       error: getErrorMessage(error),
     });
-    return fallbackUnprojectedChatSession(session);
+    return one(fallbackUnprojectedChatSession(session));
   }
 }

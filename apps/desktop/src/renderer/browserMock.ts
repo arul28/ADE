@@ -183,6 +183,7 @@ import {
 } from "../shared/types/keepAwake";
 import { createMockExternalSessionsApi } from "./browserMockExternalSessions";
 import { applyBrowserMockToolsPane } from "./browserMockToolsPane";
+import { applyBrowserMockToolUse } from "./browserMockToolUse";
 import { attachBrowserRuntimeBridge } from "./browserRuntimeBridge";
 import { rendererPlatformAttribute } from "./lib/platform";
 import { applyHostedWebZoom } from "./lib/webZoom";
@@ -4034,7 +4035,7 @@ function setBrowserMockDemoChatRunning(sessionId: string, running: boolean): voi
   row.endedAt = null;
   row.currentTurnStartedAt = turnStart;
   row.remoteWork = [];
-  row.remoteWorkActiveMachineKeys = [];
+  row.toolUse = [];
   window.setTimeout(() => {
     row.remoteWork = [{
       machineKey: "mk_studio_mac",
@@ -4048,7 +4049,16 @@ function setBrowserMockDemoChatRunning(sessionId: string, running: boolean): voi
       usesAndroidEmulator: kind === "android",
       lastStartedAt: new Date().toISOString(),
     }];
-    row.remoteWorkActiveMachineKeys = ["mk_studio_mac"];
+    const at = new Date().toISOString();
+    row.toolUse = [{
+      tool: kind === "ios" ? "ios-simulator" : "android-emulator",
+      machineKey: "mk_studio_mac",
+      machineName: "Studio Mac",
+      machinePlatform: "darwin",
+      since: at,
+      lastUsedAt: at,
+      held: false,
+    }];
     notifyBrowserMockSessionsChanged(row.id);
   }, 3_000);
 })();
@@ -12151,6 +12161,8 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
   applyBrowserMockProjectMove((window as any).ade); // `?mockProjectMove=`: Rename folder… and Move project…
   // `?mockToolsPane=`: the Work tools catalogue across machines.
   applyBrowserMockToolsPane((window as any).ade, { sessions: MOCK_SESSIONS, emitChatEvent: emitBrowserMockChatEvent });
+  // `?mockToolUse=`: the tools each session uses now (row, chat and CLI header marks).
+  applyBrowserMockToolUse((window as any).ade, { sessions: MOCK_SESSIONS });
   void attachBrowserRuntimeBridge();
   if (browserMockBrainDownScenario() === "updating") {
     // After the mock project has opened; that open clears transition errors.

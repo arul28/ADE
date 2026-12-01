@@ -401,10 +401,13 @@ import type { AndroidEmulatorServiceApi } from "../../desktop/src/shared/types/a
 import { createAutomationService, dispatchLaneAutomation } from "../../desktop/src/main/services/automations/automationService";
 import { createAutomationPlannerService } from "../../desktop/src/main/services/automations/automationPlannerService";
 import {
+  cloudPhoneHolder,
+  watchCloudPhoneHolder,
   createAutomationAdeActionLookup,
   getAdeActionDomainServices,
   requestSessionAttentionForRuntime,
 } from "../../desktop/src/main/services/adeActions/registry";
+import { createSessionToolUseRecord, hostDesktopKind, type SessionToolUseRecord } from "../../desktop/src/main/services/sessions/sessionToolUseRecord";
 import { createLaneWorktreeLockService, LaneWorktreeLockedError, type LaneWorktreeLockService } from "../../desktop/src/main/services/lanes/laneWorktreeLockService";
 import {
   createDefaultBranchAutoPullService,
@@ -673,6 +676,8 @@ export type AdeRuntime = {
   userBrowserAttachService?: UserBrowserAttachService | null;
   /** Read-only Work tools-pane state for iOS and the hosted web client. */
   workToolsStateService?: WorkToolsStateService | null;
+  /** Which tools each session uses now (`sessionToolUseRecord.ts`): the rows' and headers' marks. */
+  sessionToolUse?: SessionToolUseRecord | null;
   /**
    * The local desktop app said hello: re-check that its bridge answers, so
    * recording, demo videos and scene previews use it straight away.
@@ -1668,6 +1673,27 @@ export async function createAdeRuntime(args: {
         pushPublisherForPtySignals?.handleSessionSettled(projectId, event.sessionId);
       }
     });
+    // Which tools each session uses now (`sessionToolUseRecord.ts`): the marks
+    // on its row (pushed as a session change) and on its chat header (pushed
+    // as the chat's meta update, once the chat service exists).
+    const notifyChatToolUse: { current: ((sessionId: string) => void) | null } = { current: null };
+    const sessionToolUse = createSessionToolUseRecord({
+      logger,
+      onChanged: (sessionIds) => {
+        for (const sessionId of sessionIds) {
+          // A hold names a chat of any project on this brain (the cloud iPhone is the machine's).
+          if (!sessionService.get(sessionId)) continue;
+          sessionService.notifyChanged(sessionId);
+          notifyChatToolUse.current?.(sessionId);
+        }
+      },
+    });
+    sessionToolUse.setHoldSource("cloud-iphone", () => {
+      const holder = cloudPhoneHolder();
+      return holder ? [{ sessionId: holder.chatSessionId, tool: "cloud-iphone" as const, since: holder.since }] : [];
+    });
+    // A phone call from any project's chat may move the holder off one of this project's rows.
+    teardown.push(watchCloudPhoneHolder(() => sessionToolUse.refreshHolds()));
     const processRegistry = createProcessRegistryService({
       db,
       logger,
@@ -3074,6 +3100,25 @@ export async function createAdeRuntime(args: {
     // Read-only view of the Work tools pane for iOS and the hosted web client.
     // Built here because it is the first point where BOTH of its sources exist:
     // the in-process App Control service and the desktop browser bridge.
+    // The tools a session holds past its turn: a device lease, the screen's input lease.
+    if (iosSimulatorService) {
+      sessionToolUse.setHoldSource("ios-simulator", () =>
+        iosSimulatorService.deviceLeaseHoldingChats().map(({ chat, acquiredAt, target }) => ({ sessionId: chat, tool: "ios-simulator" as const, since: acquiredAt, target })));
+    }
+    if (androidEmulatorService) {
+      sessionToolUse.setHoldSource("android-emulator", () =>
+        androidEmulatorService.deviceLeaseHoldingChats().map(({ chat, acquiredAt, target }) => ({ sessionId: chat, tool: "android-emulator" as const, since: acquiredAt, target })));
+    }
+    if (macDesktopService) {
+      const desktopKind = hostDesktopKind();
+      sessionToolUse.setHoldSource("desktop", () =>
+        macDesktopService.agentLeaseHolders().map((sessionId) => ({ sessionId, tool: "desktop" as const, desktopKind })));
+      // A lease the person took back, one that lapsed on a read, or a screen that went away.
+      const unsubscribeToolHolds = macDesktopService.subscribe((event) => {
+        if (event.type === "lease-changed" || event.type === "display-destroyed") sessionToolUse.refreshHolds();
+      });
+      teardown.push(() => unsubscribeToolHolds());
+    }
     const workToolsStateService = createWorkToolsStateService({
       projectRoot,
       // Deliberately `getStatusForRuntime`, not `getStatus`: the aggregator
@@ -3374,6 +3419,7 @@ export async function createAdeRuntime(args: {
     if (resolvedArgs.chatRuntime === "agent") {
       agentChatService = createAgentChatService({
         mcpHubProjectId: mcpProjectId,
+        sessionToolUse,
         listActivePrWatches: () => headlessLinearServices.prService.chatWatchStore.activeBySession(),
         machineAdeHome: resolveMachineAdeLayout().adeDir,
         // One value per machine: this brain decides its own resumes.
@@ -3712,6 +3758,14 @@ export async function createAdeRuntime(args: {
     }
     agentChatServiceHolder.current = agentChatService;
     if (agentChatService) {
+      // The headless chat service (no agent runtime) has neither: it runs no
+      // chat, so nothing shares a process and no header waits on a push.
+      const toolUseChats: Partial<Pick<typeof agentChatService, "publishToolUse" | "toolCallerIsAmbiguous">> = agentChatService;
+      const publishToolUse = typeof toolUseChats.publishToolUse === "function" ? toolUseChats.publishToolUse : null;
+      const toolCallerIsAmbiguous = typeof toolUseChats.toolCallerIsAmbiguous === "function" ? toolUseChats.toolCallerIsAmbiguous : null;
+      notifyChatToolUse.current = publishToolUse;
+      // Chats that share an agent process (Kimi, Grok, Devin, Antigravity on one lane) show no marks.
+      sessionToolUse.setCallerGuard(toolCallerIsAmbiguous);
       // A restored deleted lane takes back the chats its delete kept.
       const restoreChats = agentChatService;
       laneService.setOnDeletedLaneRestored((args) => restoreChats.reopenDeletedChatsWithLane(args));
@@ -4914,6 +4968,7 @@ export async function createAdeRuntime(args: {
       const { createSyncService } = await import("./services/sync/syncService");
       syncService = createSyncService({
         db,
+        sessionToolUse,
         usageTrackingService,
         jevService,
         getProxyService: () => getProxyService(),
@@ -5093,7 +5148,7 @@ export async function createAdeRuntime(args: {
         if (link.machineId) return ctoCrossMachine?.peekRemoteChat?.(link.machineId, link.sessionId) ?? null;
         // The row with its chat's live state: a stored chat row reads "running"
         // between turns, so only the projection can say it came to rest.
-        const row = await getSessionWithChatProjection({ sessionService, ptyService, agentChatService, logger }, link.sessionId);
+        const row = await getSessionWithChatProjection({ sessionService, ptyService, agentChatService, sessionToolUse, logger }, link.sessionId);
         if (!row) return null;
         return { done: isTerminalSessionDone(row), restedAt: sessionRestedAt(row), statusLine: row.statusNote?.trim() || null };
       },
@@ -5211,6 +5266,7 @@ export async function createAdeRuntime(args: {
       builtInBrowserService: builtInBrowserBridge,
       userBrowserAttachService,
       workToolsStateService,
+      sessionToolUse,
       noteDesktopAppConnected: () => {
         // A probe already in flight may have started before this desktop was
         // listening, so ask again once it settles.

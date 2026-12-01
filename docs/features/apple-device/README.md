@@ -38,7 +38,7 @@ simulator: [ade-cloud-iphone.md](./ade-cloud-iphone.md).
 | `apps/desktop/src/main/services/chat/laneAppleDeviceDirective.ts` | Turn-time hint that the lane has a device. |
 | `apps/desktop/src/shared/types/iosSimulator.ts` | Cross-process types, `APPLE_AGENT_ACTIONS`, `APPLE_USER_ONLY_ACTIONS`, limits. |
 | `apps/desktop/src/shared/runtimeClientNames.ts` | `isDesktopClientName`, the gate for user-only verbs. |
-| `apps/desktop/src/renderer/components/apple/` | Pane (`AppleDevicePane.tsx`), picker (`AppleDevicePicker.tsx`, `applePickerInventory.ts`), tools card (`AppleToolCardMenu.tsx`), lane marker, mini player, inspect, 3D view, Duo dock and body, render host (`AppleRenderHost*.tsx`). |
+| `apps/desktop/src/renderer/components/apple/` | Pane (`AppleDevicePane.tsx`), picker (`AppleDevicePicker.tsx`, `applePickerInventory.ts`), tools card (`AppleToolCardMenu.tsx`), mini player, inspect, 3D view, Duo dock and body, render host (`AppleRenderHost*.tsx`). |
 | `apps/desktop/src/renderer/components/device/` | Pieces shared with Android: 3D scene and orbit, procedural fold body, hinge slider, render sheet, tools drawer, inspect state. |
 | `apps/ade-cli/src/cli.ts`, `help/appleHelp.ts`, `cliAppleFormat.ts` | `daex apple` commands, help, `--text` output. |
 | `apps/ade-cli/src/services/sync/appleRemoteCommands.ts` | `apple.*` remote commands for phone and web, including `apple.invoke`. |
@@ -381,8 +381,9 @@ identity). Rules (`guardAgentDeviceActions`):
 - Until the device list answers once, the pane shows "Loading simulators…" or
   an error with Retry, never the "No Apple simulators" card.
 - The tools card shows `{name} · Running | Starting | Shut down` and a menu to
-  boot, open, release or (DAEX device only) delete. The lane marker in the Work
-  list is green while booted, muted while claimed but off.
+  boot, open, release or (DAEX device only) delete. A chat or CLI that holds
+  the device's lease, or used it this turn, shows a simulator mark on its Work
+  row and header ([tool-use marks](../terminals-and-sessions/ui-surfaces.md#tool-use-marks)).
 
 ### Foldable (Duo) mode
 

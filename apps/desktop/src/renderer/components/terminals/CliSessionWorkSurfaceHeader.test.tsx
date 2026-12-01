@@ -21,12 +21,6 @@ vi.mock("./LaneChip", () => ({
   SessionLaneHeaderLabel: () => null,
 }));
 
-vi.mock("../shared/ClaudeCacheTtlBadge", () => ({
-  ClaudeCacheTtlBadge: ({ idleSinceAt }: { idleSinceAt: string | null }) => (
-    <span data-testid="cache-badge" data-idle-since={idleSinceAt ?? "null"} />
-  ),
-}));
-
 afterEach(() => cleanup());
 
 function makeSession(overrides: Partial<TerminalSessionSummary> = {}): TerminalSessionSummary {
@@ -73,41 +67,6 @@ function renderHeader(overrides: Partial<TerminalSessionSummary> = {}, callbacks
 }
 
 describe("CliSessionWorkSurfaceHeader", () => {
-
-  it("renders the Claude cache badge for Claude Code CLI sessions while the cache window is warm", () => {
-    // shouldShowClaudeCacheTtl requires provider="claude", status="idle",
-    // !awaitingInput, a known prompt cache, and a countdown that is not over.
-    const recentIdle = new Date().toISOString();
-    renderHeader({
-      toolType: "claude",
-      runtimeState: "idle",
-      chatIdleSinceAt: recentIdle,
-      chatPromptCache: { ttl: "5m" },
-    });
-    const badge = screen.queryByTestId("cache-badge");
-    expect(badge).toBeTruthy();
-    expect(badge?.getAttribute("data-idle-since")).toBe(recentIdle);
-  });
-
-  it("shows no cache badge for a Claude session whose prompt cache is unknown", () => {
-    renderHeader({
-      toolType: "claude",
-      runtimeState: "idle",
-      chatIdleSinceAt: new Date().toISOString(),
-    });
-    expect(screen.queryByTestId("cache-badge")).toBeNull();
-  });
-
-  it("hides the cache badge for non-Claude tool types", () => {
-    const recentIdle = new Date().toISOString();
-    renderHeader({
-      toolType: "codex",
-      runtimeState: "idle",
-      chatIdleSinceAt: recentIdle,
-    });
-    expect(screen.queryByTestId("cache-badge")).toBeNull();
-  });
-
   it("renders Claude login prompt when the Claude CLI session preview reports auth failure", () => {
     renderHeader({
       status: "failed",

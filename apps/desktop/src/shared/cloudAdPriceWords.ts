@@ -334,6 +334,23 @@ export function cloudHoursBothText(leftMilli: number, pair: CloudRatePair, view:
 }
 
 /**
+ * `cloudFullPriceReasonLine` for the iPhone. The phone has the price with ads
+ * only while a message or a finished reply in the chat that drives it is
+ * recent (the server's proof for the phone), so "not in use" says that, not
+ * "no chat in use": a chat can drive the phone all through a long turn and
+ * still bring no proof.
+ */
+export function cloudPhoneFullPriceReasonLine(
+  price: Pick<CloudPrice, "now" | "reason"> & Partial<Pick<CloudPrice, "rateMilli" | "otherRateMilli">>,
+  view: CloudAdsView | null,
+): string | null {
+  const line = cloudFullPriceReasonLine(price, view);
+  if (!line || price.reason !== "not_in_use" || !view) return line;
+  const span = windowWords(view.windowMinutes);
+  return span ? `Full price: no message or reply in its chat ${span}` : "Full price: no message or reply in its chat lately";
+}
+
+/**
  * The cloud iPhone's price under Pricing v3: while a phone runs, what it costs
  * now (`pricing.phone`) and the full-price reason; otherwise the catalog's two
  * prices a minute. Null without Pricing v3 (today's words stay).
@@ -347,7 +364,7 @@ export function cloudPhonePriceWords(
   if (!pricing) return null;
   const view = cloudAdsViewOf(account);
   const now = live ? pricing.phone : null;
-  if (now) return { text: cloudPriceNowText(now, view, words, "minute"), reason: cloudFullPriceReasonLine(now, view) };
+  if (now) return { text: cloudPriceNowText(now, view, words, "minute"), reason: cloudPhoneFullPriceReasonLine(now, view) };
   const phone = account?.catalog?.phone;
   if (!phone) return null;
   return { text: cloudRateText({ fullMilli: phone.milliPerMinute, adMilli: phone.adMilliPerMinute }, view, words, "minute"), reason: null };

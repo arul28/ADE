@@ -878,6 +878,7 @@ function CliSessionSurface({
           prPaneOpen={workSidebar.tool === "pr"}
           runtimePin={runtimePin}
           prBadgeOnly
+          onOpenTool={(tab) => workSidebar.setTool(tab)}
           leadingTrailingAction={inputBoxAvailable ? (
             <>
               <CliActionsToggle />
