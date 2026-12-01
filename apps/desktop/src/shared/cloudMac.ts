@@ -7,6 +7,7 @@
  */
 
 import {
+  CLOUD_MAC_DRIVE_GB_BYTES,
   CLOUD_MAC_STATE_SENTENCES,
   type CloudAccountState,
   type CloudComputerAction,
@@ -245,9 +246,8 @@ export const CLOUD_MAC_DRIVE_FILLING_NEXT = "The agent is told to keep this driv
 export function cloudMacLiveDriveText(mac: Pick<CloudMacState, "state" | "drive"> | null | undefined): { text: string; filling: boolean } | null {
   const live = mac?.state === "running" ? mac.drive?.live : null;
   if (!live || !(live.totalBytes > 0)) return null;
-  const gib = 1024 ** 3;
   const gb = (bytes: number) => {
-    const value = bytes / gib;
+    const value = bytes / CLOUD_MAC_DRIVE_GB_BYTES;
     return value >= 10 ? Math.round(value) : Math.round(value * 10) / 10;
   };
   return { text: `${gb(Math.min(live.usedBytes, live.totalBytes))} of ${gb(live.totalBytes)} GB used`, filling: live.usedBytes / live.totalBytes >= 0.8 };

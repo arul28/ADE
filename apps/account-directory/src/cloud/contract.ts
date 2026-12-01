@@ -583,6 +583,13 @@ export const CLOUD_MAC_UNSUPPORTED_SENTENCES: Readonly<Record<CloudComputerActio
 export const CLOUD_MAC_SHAPE = { cpu: 6, memoryGb: 8, driveGb: 20 } as const;
 
 /**
+ * The bytes in one "GB" of a Mac's drive, on every surface: binary, as the
+ * volume is 20 GiB and `df -h` and the storage guard count it, so the size
+ * reads exactly 20 and a share of it matches the guard's lines.
+ */
+export const CLOUD_MAC_DRIVE_GB_BYTES = 1024 ** 3;
+
+/**
  * `CloudCatalog.mac`: what a DAEX Cloud Mac is and costs, for the Linux or
  * Mac pick, the composer and `ade cloud status`. Credits are in the
  * server's units (thousandths, as `multiplierMilli`); the catalog's credit
@@ -643,7 +650,7 @@ export type CloudMacState = {
   failure?: CloudMacStartFailure;
   drive: {
     sizeGb: number;
-    /** As the last stop saved it; null before its first save. */
+    /** As the last stop saved it, in `CLOUD_MAC_DRIVE_GB_BYTES` (binary) GB; null before its first save. */
     usedGb: number | null;
     savedAt: number | null;
     /**

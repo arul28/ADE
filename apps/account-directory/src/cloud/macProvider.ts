@@ -39,6 +39,7 @@
 import {
   CLOUD_COMPUTER_UNAVAILABLE_SENTENCE,
   CLOUD_LAUNCH_JOIN_TTL_MS,
+  CLOUD_MAC_DRIVE_GB_BYTES,
   CLOUD_MAC_SHAPE,
   CLOUD_MAC_PERSON_STOPPING_SENTENCE,
   CLOUD_MAC_START_FAILED_SENTENCES,
@@ -238,7 +239,8 @@ export function macStateForClient(row: MacFactsRow, personStopped = false): Clou
     ...(state === "stopped" && failedSentence && failed ? { startFailed: true, failure: failed } : {}),
     drive: {
       sizeGb: CLOUD_MAC_SHAPE.driveGb,
-      usedGb: row.mac_drive_used_bytes == null ? null : Math.round((row.mac_drive_used_bytes / 1e9) * 10) / 10,
+      // To the hundredth: a client rounds again for its line, and 16.46 rounded to 16.5 first would read 17 where `df` reads 16.
+      usedGb: row.mac_drive_used_bytes == null ? null : Math.round((row.mac_drive_used_bytes / CLOUD_MAC_DRIVE_GB_BYTES) * 100) / 100,
       savedAt: row.mac_drive_saved_at ?? null,
       ...(live ? { live } : {}),
     },
