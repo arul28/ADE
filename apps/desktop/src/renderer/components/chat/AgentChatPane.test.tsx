@@ -2374,21 +2374,20 @@ describe("AgentChatPane submit recovery", () => {
   });
 
   it("restores the backend summary and composer after steer dispatch fails", async () => {
-    // Queue-only provider, so the single "Send steer message" affordance is the
-    // one on screen. Codex, Cursor and OpenCode all have an inline channel now
-    // and render the split button instead.
+    // Kimi has no inline channel (queue or interrupt), so its split button
+    // starts on "Send after turn": the staged-steer path this test covers.
     const activeSession = buildSession("session-1", {
       status: "active",
-      provider: "droid",
-      model: "claude-sonnet-4-5",
-      modelId: "droid/claude-sonnet-4-5",
+      provider: "kimi",
+      model: "kimi-k2",
+      modelId: "kimi/kimi-k2",
     });
     const idleSession = buildSession("session-1", {
       status: "idle",
       currentTurnStartedAt: null,
-      provider: "droid",
-      model: "claude-sonnet-4-5",
-      modelId: "droid/claude-sonnet-4-5",
+      provider: "kimi",
+      model: "kimi-k2",
+      modelId: "kimi/kimi-k2",
     });
     const { list, steer } = installAdeMocks({
       sessions: [activeSession],
@@ -2403,7 +2402,7 @@ describe("AgentChatPane submit recovery", () => {
     list.mockClear();
     list.mockResolvedValue([idleSession]);
     fireEvent.change(textbox, { target: { value: "Retry this active turn." } });
-    fireEvent.click(await screen.findByRole("button", { name: "Send steer message" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Send after turn" }));
 
     await waitFor(() => {
       expect(steer).toHaveBeenCalled();
@@ -2966,11 +2965,12 @@ describe("AgentChatPane submit recovery", () => {
   });
 
   it("falls back to a normal send when the active-turn marker is stale", async () => {
-    // Queue-only provider: the plain steer button, not Codex's split send.
+    // Kimi's split button starts on "Send after turn" (no inline channel), the
+    // staged-steer path whose stale marker this covers.
     const session = buildSession("session-1", {
-      provider: "droid",
-      model: "claude-sonnet-4-5",
-      modelId: "droid/claude-sonnet-4-5",
+      provider: "kimi",
+      model: "kimi-k2",
+      modelId: "kimi/kimi-k2",
     });
     const { send, steer } = installAdeMocks({
       sessions: [session],
@@ -2980,9 +2980,9 @@ describe("AgentChatPane submit recovery", () => {
 
     renderPane(session);
 
-    const textbox = await screen.findByPlaceholderText("Steer the active turn...");
+    const textbox = await screen.findByPlaceholderText("Queue a message for the next turn...");
     fireEvent.change(textbox, { target: { value: "Recover by starting a new turn." } });
-    fireEvent.click(screen.getByLabelText("Send steer message"));
+    fireEvent.click(screen.getByLabelText("Send after turn"));
 
     await waitFor(() => {
       expect(steer).toHaveBeenCalledWith({

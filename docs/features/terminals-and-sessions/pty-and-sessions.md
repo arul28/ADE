@@ -175,8 +175,10 @@ MCP registry servers reach two more CLIs through private DAEX files in
 `trackedCliUserMcp.ts`): Pi through a `--extension` file that calls
 `pi.registerMcpServer`, and Droid through its `--settings` overlay
 (`mcp.mcpServers`), which the launch line copies in place of the settings it
-would write itself (`droidLaunchLineSettings`). No server value reaches the
-command line.
+would write itself. A launch carries those settings as data
+(`TrackedCliLaunchCommand.droidSettings`, a resume rebuilds them from its
+metadata); only a session saved with no resume metadata has them read off its
+saved line. No server value reaches the command line.
 
 Cursor's CLI (cursor-agent 2026.11.22 sends no OSC 7501), and any other CLI
 without a row above, use the heuristic row. Cursor's plugin hooks

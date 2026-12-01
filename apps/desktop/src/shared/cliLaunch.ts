@@ -94,6 +94,14 @@ export type TrackedCliLaunchCommand = {
    * (`withCopilotCustomInstructions`), so it never shows on the screen.
    */
   customInstructions?: string;
+  /**
+   * The `--settings` overlay a Droid launch line writes to its temp file
+   * (`droidLaunchSettings`). The PTY host merges DAEX's MCP servers into a
+   * private copy and makes the line copy that file instead
+   * (`withDroidSettingsFile`), so a launch carries its settings as data and
+   * nothing reads them back off the line.
+   */
+  droidSettings?: Record<string, unknown>;
 };
 
 export type CodexComputerUseCliConfig = {
@@ -1570,6 +1578,12 @@ export function buildTrackedCliLaunchCommand(args: {
     // person's prompt alone and an empty launch stays idle.
     const guidance = cliSystemGuidanceBlock(sessionGuidance, activityGuidance);
     const prompt = initialPrompt ?? undefined;
+    const droidSettings = droidLaunchSettings({
+      permissionMode,
+      droidPermissionMode: args.droidPermissionMode,
+      model: modelForLaunch,
+      reasoningEffort: args.reasoningEffort,
+    });
     if (currentPlatform() === "win32") {
       // Windows Droid has to run through `powershell.exe -Command <line>` so the
       // settings JSON can be written to a temp file before droid starts, and
@@ -1595,6 +1609,7 @@ export function buildTrackedCliLaunchCommand(args: {
         command: "powershell.exe",
         args: ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", startupCommand],
         startupCommand,
+        droidSettings,
         ...(prompt ? { initialInput: prompt, initialInputDelayMs: 750 } : {}),
         ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
       };
@@ -1611,6 +1626,7 @@ export function buildTrackedCliLaunchCommand(args: {
       command: "/bin/bash",
       args: ["-lc", startupCommand],
       startupCommand,
+      droidSettings,
       ...(prompt ? { promptInArgs: true } : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
@@ -2764,12 +2780,13 @@ function permissionModeToCursorFlags(permissionMode: AgentChatPermissionMode | n
   return [];
 }
 
-function droidSettingsJson(args: {
+/** The `--settings` overlay of a Droid launch: its mode, model and effort. */
+export function droidLaunchSettings(args: {
   permissionMode: AgentChatPermissionMode | null | undefined;
   droidPermissionMode?: AgentChatDroidPermissionMode | null;
   model?: string | null;
   reasoningEffort?: string | null;
-}): string {
+}): Record<string, unknown> {
   const droidPermissionMode = args.droidPermissionMode
     ?? droidPermissionModeFromLegacyPermissionMode(args.permissionMode);
   const sessionDefaultSettings = (() => {
@@ -2800,7 +2817,42 @@ function droidSettingsJson(args: {
     if (model) specDefaults.specModeModel = model;
     if (reasoningEffort) specDefaults.specModeReasoningEffort = reasoningEffort;
   }
-  return JSON.stringify(settings);
+  return settings;
+}
+
+/**
+ * The step of a Droid launch line that writes its settings to the temp file,
+ * POSIX or PowerShell. The builders and `withDroidSettingsFile` share it, so
+ * the line and its rewrite cannot drift apart.
+ */
+function droidSettingsWriteStep(settings: Record<string, unknown>, shell: "posix" | "powershell"): string {
+  const json = JSON.stringify(settings);
+  return shell === "posix"
+    ? `printf %s ${quoteShellArg(json, { platform: "linux" })} > "$ADE_DROID_SETTINGS"`
+    : `[System.IO.File]::WriteAllText($env:ADE_DROID_SETTINGS, ${quotePowerShellArg(json)}, [System.Text.UTF8Encoding]::new($false))`;
+}
+
+/**
+ * A Droid launch line made to copy `privatePath` (DAEX's settings with its MCP
+ * servers merged in) where it would write `settings`, or null when the line
+ * does not write them. Droid reads one `--settings` overlay, and MCP env and
+ * headers can hold secrets, so the line names only the private file's path.
+ */
+export function withDroidSettingsFile(
+  line: string,
+  settings: Record<string, unknown>,
+  privatePath: string,
+): string | null {
+  for (const shell of ["posix", "powershell"] as const) {
+    const step = droidSettingsWriteStep(settings, shell);
+    const at = line.indexOf(step);
+    if (at < 0) continue;
+    const copy = shell === "posix"
+      ? `cp -- ${quoteShellArg(privatePath, { platform: "linux" })} "$ADE_DROID_SETTINGS"`
+      : `Copy-Item -LiteralPath ${quotePowerShellArg(privatePath)} -Destination $env:ADE_DROID_SETTINGS -Force`;
+    return line.slice(0, at) + copy + line.slice(at + step.length);
+  }
+  return null;
 }
 
 /** PowerShell's literal-string quoting. */
@@ -2818,7 +2870,6 @@ function droidPowerShellCommand(args: {
   /** DAEX's guidance for Droid's system prompt; written to a temp file the line removes after. */
   guidance?: string;
 }): string {
-  const settingsJson = droidSettingsJson(args);
   const droidArgs = ["--settings", "$env:ADE_DROID_SETTINGS"];
   if (args.guidance) droidArgs.push("--append-system-prompt-file", "$env:ADE_DROID_GUIDANCE");
   if (args.resumeTarget !== undefined) {
@@ -2839,7 +2890,7 @@ function droidPowerShellCommand(args: {
     : [];
   return [
     "$env:ADE_DROID_SETTINGS = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), [System.IO.Path]::GetRandomFileName() + '.json')",
-    `[System.IO.File]::WriteAllText($env:ADE_DROID_SETTINGS, ${quotePowerShellArg(settingsJson)}, [System.Text.UTF8Encoding]::new($false))`,
+    droidSettingsWriteStep(droidLaunchSettings(args), "powershell"),
     ...guidanceWrite,
     `& ${argv}`,
     "$ADE_DROID_STATUS = $LASTEXITCODE",
@@ -2866,7 +2917,6 @@ function buildDroidCommandLine(args: {
   /** DAEX's guidance for Droid's system prompt; written to a temp file the line removes after. */
   guidance?: string;
 }): string {
-  const settingsJson = droidSettingsJson(args);
   const droidArgs = ["droid", "--settings", "$ADE_DROID_SETTINGS"];
   if (args.guidance) droidArgs.push("--append-system-prompt-file", "$ADE_DROID_GUIDANCE");
   if (args.resumeTarget !== undefined) {
@@ -2885,7 +2935,7 @@ function buildDroidCommandLine(args: {
     );
   return [
     "ADE_DROID_SETTINGS=\"$(mktemp \"${TMPDIR:-/tmp}/ade-droid-settings.XXXXXX.json\")\"",
-    `printf %s ${quoteShellArg(settingsJson, { platform: "linux" })} > "$ADE_DROID_SETTINGS"`,
+    droidSettingsWriteStep(droidLaunchSettings(args), "posix"),
     ...(args.guidance
       ? [
           "ADE_DROID_GUIDANCE=\"$(mktemp \"${TMPDIR:-/tmp}/ade-droid-guidance.XXXXXX.md\")\"",
@@ -2901,21 +2951,14 @@ const DROID_POWERSHELL_SETTINGS_WRITE =
   /\[System\.IO\.File\]::WriteAllText\(\$env:ADE_DROID_SETTINGS, ('(?:[^']|'')*'), \[System\.Text\.UTF8Encoding\]::new\(\$false\)\)/;
 
 /**
- * The settings a DAEX Droid launch line writes to its temp file before it runs
- * `droid --settings` (`buildDroidCommandLine`, `droidPowerShellCommand`), and
- * the same line made to copy a file instead. Droid reads one `--settings`
- * overlay, so anything DAEX adds to it (MCP servers, whose env and headers can
- * hold secrets) goes into a private file the main process writes with these
- * settings merged in, and the command line only names that file. Null for a
- * line DAEX did not build.
+ * The settings a saved Droid launch line writes, for sessions saved before
+ * launches carried them as data (`TrackedCliLaunchCommand.droidSettings`)
+ * that have no resume metadata to rebuild them from: only the legacy resume
+ * of a bare `resumeCommand` reads them here. Null for a line DAEX did not build.
  */
-export function droidLaunchLineSettings(line: string): {
-  settings: Record<string, unknown>;
-  copyingFrom(privatePath: string): string;
-} | null {
+export function legacyDroidLaunchLineSettings(line: string): Record<string, unknown> | null {
   const posix = DROID_POSIX_SETTINGS_WRITE.exec(line);
-  const powershell = posix ? null : DROID_POWERSHELL_SETTINGS_WRITE.exec(line);
-  const match = posix ?? powershell;
+  const match = posix ?? DROID_POWERSHELL_SETTINGS_WRITE.exec(line);
   if (!match) return null;
   const quoted = match[1]!;
   const json = posix
@@ -2927,16 +2970,9 @@ export function droidLaunchLineSettings(line: string): {
   } catch {
     return null;
   }
-  if (!settings || typeof settings !== "object" || Array.isArray(settings)) return null;
-  return {
-    settings: settings as Record<string, unknown>,
-    copyingFrom: (privatePath) => {
-      const copy = posix
-        ? `cp -- ${quoteShellArg(privatePath, { platform: "linux" })} "$ADE_DROID_SETTINGS"`
-        : `Copy-Item -LiteralPath ${quotePowerShellArg(privatePath)} -Destination $env:ADE_DROID_SETTINGS -Force`;
-      return line.slice(0, match.index) + copy + line.slice(match.index + match[0].length);
-    },
-  };
+  return settings && typeof settings === "object" && !Array.isArray(settings)
+    ? settings as Record<string, unknown>
+    : null;
 }
 
 /**
@@ -3349,6 +3385,7 @@ function buildProviderResumeLaunchCommand(
         command: "powershell.exe",
         args: ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", startupCommand],
         startupCommand,
+        droidSettings: droidLaunchSettings(droidArgs),
         ...(prompt ? { initialInput: prompt } : {}),
       };
     }
@@ -3357,6 +3394,7 @@ function buildProviderResumeLaunchCommand(
       command: "/bin/bash",
       args: ["-lc", startupCommand],
       startupCommand,
+      droidSettings: droidLaunchSettings(droidArgs),
     };
   }
 
@@ -3610,6 +3648,7 @@ export function resolveLaunchFields<P extends LaunchProfile>(args: {
   env?: Record<string, string>;
   initialInput?: string;
   initialInputDelayMs?: number;
+  droidSettings?: Record<string, unknown>;
 } {
   const permissionMode = clampLaunchProfilePermissionMode(args.profile, args.permissionMode ?? "default");
   validateLaunchProfilePermissionMode(args.profile, permissionMode);
@@ -3646,6 +3685,7 @@ export function resolveLaunchFields<P extends LaunchProfile>(args: {
     ...(defaultLaunch.env ? { env: defaultLaunch.env } : {}),
     ...(defaultLaunch.initialInput !== undefined ? { initialInput: defaultLaunch.initialInput } : {}),
     ...(defaultLaunch.initialInputDelayMs !== undefined ? { initialInputDelayMs: defaultLaunch.initialInputDelayMs } : {}),
+    ...(defaultLaunch.droidSettings ? { droidSettings: defaultLaunch.droidSettings } : {}),
   };
 }
 

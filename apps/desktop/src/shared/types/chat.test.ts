@@ -26,8 +26,15 @@ describe("active-turn dispatch modes", () => {
     // with droid-sdk 0.11 `addUserMessage`.
     expect(activeTurnDispatchModes("pi")).toEqual(["inline", "queue", "interrupt"]);
     expect(activeTurnDispatchModes("droid")).toEqual(["inline", "queue", "interrupt"]);
-    // Qwen takes a message at its next tool boundary (`craft/drainMidTurnQueue`).
-    expect(activeTurnDispatchModes("qwen")).toEqual(["inline", "queue"]);
+    // Qwen takes a message at its next tool boundary (`craft/drainMidTurnQueue`),
+    // and interrupts with `session/cancel` then the message as the next turn.
+    expect(activeTurnDispatchModes("qwen")).toEqual(["inline", "queue", "interrupt"]);
+    // Kimi has no mid-turn input; Grok, Devin and Antigravity have no checked
+    // ACP interrupt yet.
+    expect(activeTurnDispatchModes("kimi")).toEqual(["queue", "interrupt"]);
+    for (const provider of ["grok", "devin", "antigravity"]) {
+      expect(activeTurnDispatchModes(provider)).toEqual(["inline", "queue"]);
+    }
     for (const provider of ["unknown-provider", undefined]) {
       expect(activeTurnDispatchModes(provider)).toEqual(["queue"]);
     }
@@ -95,8 +102,8 @@ describe("active-turn dispatch modes", () => {
     // names both modes, so the sentence pluralises.
     expect(unsupportedActiveTurnDispatchModeMessage("cursor", "nonsense"))
       .toBe("Cursor sessions support only the \"inline\" and \"interrupt\" active-turn dispatch modes.");
-    expect(unsupportedActiveTurnDispatchModeMessage("qwen", "interrupt"))
-      .toBe("Qwen sessions support only the \"inline\" active-turn dispatch mode.");
+    expect(unsupportedActiveTurnDispatchModeMessage("grok", "interrupt"))
+      .toBe("Grok sessions support only the \"inline\" active-turn dispatch mode.");
     expect(unsupportedActiveTurnDispatchModeMessage("unknown-provider", "interrupt"))
       .toContain("don't support");
   });

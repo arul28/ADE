@@ -237,6 +237,7 @@ export async function launchAgentChatCli(
       : {}),
     ...(launch.env ? { env: launch.env } : {}),
     ...(launch.customInstructions ? { customInstructions: launch.customInstructions } : {}),
+    ...(launch.droidSettings ? { droidSettings: launch.droidSettings } : {}),
     ...(resumeMetadata ? { resumeMetadata } : {}),
   });
 

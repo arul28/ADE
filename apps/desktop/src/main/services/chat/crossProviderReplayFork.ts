@@ -260,9 +260,25 @@ export function buildTranscriptReplayDocument(
   // is still `queued` never reached any model; one a drain sent as a plain
   // message already has its own plain row, which replays.
   const steerRows = canonicalSteerRows(envelopes);
+  // A reply DAEX took back (`transcript_retraction`: a Claude message another
+  // supersedes, a refusal fallback) is not replayed, as the transcript does not
+  // show it (`chatTranscriptRows`). The retraction can come after the text.
+  const retractedMessageIds = new Set<string>();
+  for (const envelope of envelopes) {
+    const event = envelope?.event;
+    if (event?.type !== "transcript_retraction") continue;
+    for (const messageId of event.messageIds ?? []) {
+      const id = nonEmpty(messageId)?.trim();
+      if (id) retractedMessageIds.add(id);
+    }
+  }
   for (let index = 0; index < envelopes.length; index += 1) {
     let event = envelopes[index]!.event;
     if (!event) continue;
+    if (event.type === "text" && retractedMessageIds.size) {
+      const messageId = nonEmpty(event.messageId)?.trim();
+      if (messageId && retractedMessageIds.has(messageId)) continue;
+    }
     if (event.type === "user_message") {
       const steerRow = steerRows.get(index);
       if (steerRow === null) continue;

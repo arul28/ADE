@@ -828,6 +828,13 @@ export type PtyCreateArgs = {
    */
   customInstructions?: string;
   /**
+   * The `--settings` overlay a Droid launch line writes
+   * (`TrackedCliLaunchCommand.droidSettings`). The PTY host merges DAEX's MCP
+   * servers into a private copy and makes the line copy it instead; a launch
+   * without it starts with no DAEX MCP servers.
+   */
+  droidSettings?: Record<string, unknown> | null;
+  /**
    * Main-process only: the person's first prompt for a CLI launch built
    * outside `runtimeCliLaunch` (DAEX's RPC and sync launches). It names the
    * session when the launch carries it in argv or behind DAEX's guidance.

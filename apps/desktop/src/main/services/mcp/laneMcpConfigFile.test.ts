@@ -21,6 +21,11 @@ describe("mergeGrokConfigMcp", () => {
       { kind: "unchanged", collisions: ["linear"] }],
     ["leaves DAEX's table once the person edited it", "[mcp_servers.\"linear\"]\nurl = \"https://mine\"\n", OWNS_LINEAR, LINEAR,
       { kind: "unchanged", collisions: ["linear"] }],
+    // A key added below DAEX's text would be left behind, in the table before.
+    ["leaves DAEX's table once the person added a key to it", `[ui]\ntheme = "dark"\n\n${TABLE}timeout = 30\n`, OWNS_LINEAR, {},
+      { kind: "unchanged", collisions: [] }],
+    ["does not replace DAEX's table once the person added a key to it", `${TABLE}timeout = 30\n\n[ui]\ntheme = "dark"\n`, OWNS_LINEAR, LINEAR,
+      { kind: "unchanged", collisions: ["linear"] }],
     ["takes out DAEX's own table, not the settings before it", `[ui]\ntheme = "dark"\n\n${TABLE}`, OWNS_LINEAR, {},
       { kind: "write", text: "[ui]\ntheme = \"dark\"\n", collisions: [] }],
     ["deletes a file DAEX made once nothing is left", TABLE, { ...OWNS_LINEAR, created: true }, {},

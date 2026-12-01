@@ -546,7 +546,7 @@ function writePrivateLaunchFile(prefix: "claude" | "copilot" | "qwen" | "droid" 
  * A Droid terminal's `--settings` overlay with the MCP registry's servers
  * added (`mcp.mcpServers`, which droid 1.23's runtime settings take), written
  * to a private DAEX file. `settings` is what the launch line would have
- * written itself (`droidLaunchLineSettings`); the line then copies this file
+ * written itself (`TrackedCliLaunchCommand.droidSettings`); the line then copies this file
  * instead, so no server's env or headers reach the command line. Null when
  * the registry has nothing for Droid here (the line stays as it is). The
  * person's own Droid servers keep loading from Droid's own `mcp.json`.

@@ -5,7 +5,6 @@ import {
   MOBILE_SYNC_REQUIRED_FILE_REQUEST_ACTIONS,
   MOBILE_SYNC_REQUIRED_REMOTE_COMMAND_ACTIONS,
 } from "../../../shared/syncMobileCompatibility";
-import { droidLaunchLineSettings } from "../../../shared/cliLaunch";
 
 function createLogger() {
   return {
@@ -1697,8 +1696,8 @@ describe("createSyncRemoteCommandService", () => {
     // a resumed CLI keeps it. A mode named for another provider is dropped and
     // the start goes on. Devin's Normal beside `plan` starts Normal, with no
     // `/plan` first line.
-    // Droid's settings are read back from the launch line, which is sh or
-    // PowerShell by OS, so its row checks the settings, not the line text.
+    // Droid's launch line is sh or PowerShell by OS, so its row checks the
+    // settings the create carries, not the line text.
     // Claude's and Muse's prompt rides in argv only off Windows
     // (`promptRidesInArgv`), so their rows match the mode, not the prompt.
     it.each([
@@ -1717,10 +1716,8 @@ describe("createSyncRemoteCommandService", () => {
 
       const call = ptyService.create.mock.calls.at(-1)?.[0];
       if (droidSettings) {
-        // The settings the launch line writes, read back from either shell's line (sh or PowerShell).
-        expect(droidLaunchLineSettings(String(call?.startupCommand ?? ""))?.settings).toMatchObject({
-          sessionDefaultSettings: droidSettings,
-        });
+        // The settings ride the create as data, whatever shell the line is for.
+        expect(call?.droidSettings).toMatchObject({ sessionDefaultSettings: droidSettings });
       }
       if (command) expect(call?.startupCommand).toMatch(command);
       const launch = call?.resumeMetadata?.launch ?? {};

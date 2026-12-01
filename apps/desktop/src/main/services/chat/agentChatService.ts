@@ -64953,7 +64953,7 @@ export function createAgentChatService(args: {
     // let it win over the plan→spec mapping.
     const chosenMode = resolveSessionDroidPermissionModeOrNull(managed.session);
     const planRequested = resolveDroidSdkInteractionMode(managed.session) === "spec";
-    // Mirrors the terminal path: droidSettingsJson omits sessionDefaultSettings
+    // Mirrors the terminal path: droidLaunchSettings omits sessionDefaultSettings
     // when permissionMode is null, letting the user's settings.json decide.
     const stated: Pick<DroidSdkSessionSettings, "autonomyLevel" | "interactionMode"> | null =
       chosenMode !== null || planRequested
@@ -64964,7 +64964,7 @@ export function createAgentChatService(args: {
             return {
               // Spec collapses Droid's compound autonomyMode to "spec" and reads
               // back as level "off", so pairing it with anything else is a claim
-              // Droid discards. droidSettingsJson already sends "off" for plan on
+              // Droid discards. droidLaunchSettings already sends "off" for plan on
               // the terminal path; state the same thing here.
               autonomyLevel: interactionMode === "spec"
                 ? "off"
@@ -84511,13 +84511,16 @@ export function createAgentChatService(args: {
 
     const persistedMetadataPath = metadataPathFor(trimmedSessionId);
     const recoverable = rememberDeletedChat(current, deletedManaged ?? null, persistedMetadataPath, deleteOptions.remember === true);
+    let keepFailed = false;
     if (recoverable) {
       // Recently deleted lists it: DAEX's record and transcript, the chat's
       // only full history, move to the kept folder so a reopen shows it as it
-      // was. What a failed move leaves behind goes below, as before.
+      // was. A failed move (a full disk) leaves them where they are, as a
+      // lane delete does: removing them below would lose that history.
       try {
         keepDeletedChatFiles(layout, trimmedSessionId);
       } catch (error) {
+        keepFailed = true;
         logger.warn("agent_chat.deleted_chat_files_keep_failed", { sessionId: trimmedSessionId, error: getErrorMessage(error) });
       }
     }
@@ -84530,8 +84533,10 @@ export function createAgentChatService(args: {
     ]);
     persistedStateFiles.forget(persistedMetadataPath);
     chatLogStateFacts.forget(persistedMetadataPath);
-    for (const filePath of transcriptPaths) {
-      deletePersistedChatFile(filePath);
+    if (!keepFailed) {
+      for (const filePath of transcriptPaths) {
+        deletePersistedChatFile(filePath);
+      }
     }
     mcpApps.deleteSession(trimmedSessionId);
     generatedMedia.deleteSession(trimmedSessionId);

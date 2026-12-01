@@ -186,7 +186,8 @@ import {
   withPowerShellProviderCommand,
   withProviderCommandWord,
   missingCliFlagValueArgs,
-  droidLaunchLineSettings,
+  legacyDroidLaunchLineSettings,
+  withDroidSettingsFile,
   quotePowerShellArg,
   resolveWindowsShellLaunchFields,
   resolveWindowsShellKind,
@@ -8688,11 +8689,25 @@ export function createPtyService({
       : undefined,
   });
 
-  const legacyResumeLaunch = (command: string): TrackedCliLaunchCommand => ({
-    startupCommand: command,
-    args: [],
-    ...directShellLaunchForCommandLine(command),
-  });
+  /**
+   * A resume that is a command line only. `droidSettings` are those of the
+   * launch rebuilt from the session's resume metadata (null: none).
+   * `undefined` means the session has no metadata, only a saved line.
+   */
+  const legacyResumeLaunch = (
+    command: string,
+    droidSettings?: Record<string, unknown> | null,
+  ): TrackedCliLaunchCommand => {
+    // Only for sessions saved before launches carried Droid's settings as
+    // data, with no resume metadata to rebuild them from: read the saved line.
+    const settings = droidSettings === undefined ? legacyDroidLaunchLineSettings(command) : droidSettings;
+    return {
+      startupCommand: command,
+      args: [],
+      ...directShellLaunchForCommandLine(command),
+      ...(settings ? { droidSettings: settings } : {}),
+    };
+  };
 
   /** Idempotent: the Windows builder already emitted the same entry. */
   const withProviderInstanceEnv = <T extends TrackedCliLaunchCommand | null>(
@@ -8954,13 +8969,15 @@ export function createPtyService({
     const launch = (() => {
       if (!metadata || process.platform !== "win32") {
         if (!command) return null;
-        const legacy = legacyResumeLaunch(command);
         // The POSIX rendering is a command line only. A resumed Grok TUI still
         // needs the builder's env: the Claude-import kill switch and the config
-        // overlay that keeps `-m` out of `~/.grok/config.toml`.
-        const grokEnv = metadata?.provider === "grok"
-          ? buildTrackedCliResumeLaunchCommand(metadata, metadataOverrides, { platform: process.platform }).env
-          : undefined;
+        // overlay that keeps `-m` out of `~/.grok/config.toml`. A resumed Droid
+        // needs the settings its line writes, for DAEX's MCP servers.
+        const rebuilt = metadata?.provider === "grok" || metadata?.provider === "droid"
+          ? buildTrackedCliResumeLaunchCommand(metadata, metadataOverrides, { platform: process.platform })
+          : null;
+        const legacy = legacyResumeLaunch(command, metadata ? rebuilt?.droidSettings ?? null : undefined);
+        const grokEnv = metadata?.provider === "grok" ? rebuilt?.env : undefined;
         return grokEnv ? { ...legacy, env: { ...(legacy.env ?? {}), ...grokEnv } } : legacy;
       }
 
@@ -9034,6 +9051,7 @@ export function createPtyService({
       ...(resumeLaunch.command ? { command: resumeLaunch.command } : {}),
       args: resumeLaunch.args,
       ...(resumeLaunch.env ? { env: resumeLaunch.env } : {}),
+      ...(resumeLaunch.droidSettings ? { droidSettings: resumeLaunch.droidSettings } : {}),
       ...(promptAtLaunch ? { promptSubmittedAtLaunch: true } : {}),
       ...(neverPrompted ? { reopenNeverPrompted: true } : {}),
       // `resumeLaunch.initialInput` is deliberately NOT forwarded. On a fresh
@@ -9380,6 +9398,7 @@ export function createPtyService({
               : {}),
             ...(materializedRuntimeLaunch.promptInArgs ? { promptInArgs: true } : {}),
             ...(materializedRuntimeLaunch.customInstructions ? { customInstructions: materializedRuntimeLaunch.customInstructions } : {}),
+            ...(materializedRuntimeLaunch.droidSettings ? { droidSettings: materializedRuntimeLaunch.droidSettings } : {}),
             env: {
               ...(args.env ?? {}),
               ...(materializedRuntimeLaunch.env ?? {}),
@@ -10503,19 +10522,24 @@ export function createPtyService({
                 ));
               }
             } else {
-              const lineIndex = shellCommandLineArgIndex(directArgs);
-              const fromArgs = lineIndex >= 0 ? droidLaunchLineSettings(directArgs[lineIndex]!) : null;
-              const fromStartup = droidLaunchLineSettings(startupCommand);
-              const launchSettings = fromArgs ?? fromStartup;
-              const file = launchSettings
-                ? writeDroidLaunchSettingsWithMcp({ settings: launchSettings.settings, cwd, projectRoot })
+              // The settings come with the launch as data; the line that
+              // writes them is made to copy DAEX's private file instead.
+              const settings = effectiveArgs.droidSettings ?? null;
+              const file = settings
+                ? writeDroidLaunchSettingsWithMcp({ settings, cwd, projectRoot })
                 : null;
-              if (file) {
-                if (fromArgs) {
+              if (settings && file) {
+                const lineIndex = shellCommandLineArgIndex(directArgs);
+                const argsLine = lineIndex >= 0 ? withDroidSettingsFile(directArgs[lineIndex]!, settings, file) : null;
+                if (argsLine !== null) {
                   directArgs = directArgs.slice();
-                  directArgs[lineIndex] = fromArgs.copyingFrom(file);
+                  directArgs[lineIndex] = argsLine;
                 }
-                if (fromStartup) startupCommand = fromStartup.copyingFrom(file);
+                const typedLine = withDroidSettingsFile(startupCommand, settings, file);
+                if (typedLine !== null) startupCommand = typedLine;
+                if (argsLine === null && typedLine === null) {
+                  logger.warn("pty.droid_settings_line_unmatched", { sessionId });
+                }
               }
             }
           } catch (error) {
@@ -12764,10 +12788,12 @@ export function createPtyService({
                 { platform: "win32" },
               )
             : (() => {
-                const command = metadata
-                  ? buildTrackedCliResumeCommand(metadata, resumeOverrides)
-                  : normalizeResumeCommand(session.resumeCommand, session.toolType);
-                return command ? legacyResumeLaunch(command) : null;
+                if (!metadata) {
+                  const command = normalizeResumeCommand(session.resumeCommand, session.toolType);
+                  return command ? legacyResumeLaunch(command) : null;
+                }
+                const rebuilt = buildTrackedCliResumeLaunchCommand(metadata, resumeOverrides, { platform: "linux" });
+                return rebuilt.startupCommand ? legacyResumeLaunch(rebuilt.startupCommand, rebuilt.droidSettings ?? null) : null;
               })(),
           reattachInstance,
         ), reattachPreset);
@@ -12793,6 +12819,7 @@ export function createPtyService({
           ...(resumeLaunch.command ? { command: resumeLaunch.command } : {}),
           args: resumeLaunch.args,
           ...(resumeLaunch.env ? { env: resumeLaunch.env } : {}),
+          ...(resumeLaunch.droidSettings ? { droidSettings: resumeLaunch.droidSettings } : {}),
         });
 
         logger.info("pty.reattach_chat_cli", {

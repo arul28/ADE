@@ -183,9 +183,28 @@ function grokConfigServerNames(text: string): Set<string> | null {
 }
 
 /**
+ * Where DAEX's recorded `table` sits in `content` as the WHOLE table: from its
+ * header at a line start to the next table header (or the end), with nothing
+ * but blank lines after the recorded text. Null when it is not there as a
+ * whole: a key or comment the person added inside it makes the table theirs.
+ */
+function findWholeGrokTable(content: string, table: string): number | null {
+  const masked = maskTomlForLineScan(content);
+  if (masked === null) return null;
+  for (let at = content.indexOf(table); at >= 0; at = content.indexOf(table, at + 1)) {
+    if (at > 0 && content[at - 1] !== "\n") continue;
+    const after = at + table.length;
+    const nextHeader = /^[ \t]*\[/mu.exec(masked.slice(after));
+    const end = nextHeader ? after + nextHeader.index : content.length;
+    if (!content.slice(after, end).trim()) return at;
+  }
+  return null;
+}
+
+/**
  * The add-only merge for Grok's `config.toml`: DAEX's tables are appended
- * whole, and one is taken out again only while its text is still exactly what
- * DAEX wrote (`owned.servers[name].table`). Pure.
+ * whole, and one is taken out again only while the whole table is still
+ * exactly what DAEX wrote (`owned.servers[name].table`). Pure.
  */
 export function mergeGrokConfigMcp(text: string | null, owned: Owned, desired: Readonly<Record<string, Entry>>): Merge {
   const wanted = Object.entries(desired);
@@ -204,8 +223,8 @@ export function mergeGrokConfigMcp(text: string | null, owned: Owned, desired: R
     const table = typeof server.table === "string" ? server.table : null;
     if (!table) continue;
     for (const variant of [table, table.replace(/\n/gu, "\r\n")]) {
-      const at = content.indexOf(variant);
-      if (at < 0) continue;
+      const at = findWholeGrokTable(content, variant);
+      if (at === null) continue;
       // The blank line DAEX put before its table goes with it.
       const before = content.slice(0, at).replace(/(\r?\n)\r?\n$/u, "$1");
       content = `${before}${content.slice(at + variant.length)}`;
