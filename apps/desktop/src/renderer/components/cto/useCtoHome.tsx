@@ -111,7 +111,14 @@ function useRepoOrigin(binding: OpenProjectBinding | null): { loaded: boolean; o
   return { loaded: true, origin: state.origin };
 }
 
-export function useCtoHome(active: boolean): CtoHomeState {
+/**
+ * `pullFirst` (the quick prompt's send only): the first account read pulls
+ * from the account before it answers, and a pull that failed counts as a
+ * failed read, so a send never goes on this machine's possibly stale copy.
+ * The CTO page and the capture gesture leave it off: they read as before.
+ */
+export function useCtoHome(active: boolean, options?: { pullFirst?: boolean }): CtoHomeState {
+  const pullFirst = options?.pullFirst === true;
   const binding = useAppStore((state) => state.projectBinding);
   const scopeKey = useAppStore(selectActiveProjectStateKey);
   const { machines, thisMachineDeviceName, settled } = useProjectMachines(active);
@@ -148,33 +155,35 @@ export function useCtoHome(active: boolean): CtoHomeState {
       return { key: storeKey, loaded: Boolean(local), record: local, localOnly: false, accountRead: "pending" };
     });
     void (async () => {
-      let account = await readAccountCtoHome(keys.accountScope, pin);
+      let account = await readAccountCtoHome(keys.accountScope, pin, pullFirst ? { syncFirst: true } : undefined);
       // A machine that has not synced yet reads an empty cache. Ask the account
       // once before concluding that there is no choice at all.
-      if (account.available && !account.value) {
+      if (!pullFirst && account.available && !account.value) {
         account = await readAccountCtoHome(keys.accountScope, pin, { syncFirst: true });
       }
       if (generation !== readGeneration.current) return;
+      // Asked to pull first, and the pull failed: only this machine's copy answered.
+      const pullFailed = pullFirst && account.synced === false;
       if (account.available && account.value) {
         const record = account.value;
         if (!local || local.chosenAt !== record.chosenAt) {
           // Keep the offline copy in step with the account.
           await persistCtoHome({ accountScope: null, pin: null, localKey: keys.localKey, record });
         }
-        setStored({ key: storeKey, loaded: true, record, localOnly: false, accountRead: "confirmed" });
+        setStored({ key: storeKey, loaded: true, record, localOnly: false, accountRead: pullFailed ? "failed" : "confirmed" });
         return;
       }
-      if (account.available && local) {
+      if (account.available && local && !pullFailed) {
         // The account has no choice but this machine does (made while signed
         // out). Share it, so other machines agree.
         void persistCtoHome({ accountScope: keys.accountScope, pin: pin, localKey: keys.localKey, record: local });
       }
-      const accountRead: CtoHomeAccountRead = account.available ? "confirmed" : account.failed ? "failed" : "none";
+      const accountRead: CtoHomeAccountRead = pullFailed ? "failed" : account.available ? "confirmed" : account.failed ? "failed" : "none";
       setStored({ key: storeKey, loaded: true, record: local, localOnly: !account.available, accountRead });
     })();
     // `pin` follows the binding's key (`keys`); its object can be rebuilt with the same key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, keys.accountScope, keys.localKey, originLoaded, storeKey, binding?.key]);
+  }, [active, keys.accountScope, keys.localKey, originLoaded, pullFirst, storeKey, binding?.key]);
 
   const home = useMemo(
     () => (stored.record ? resolveCtoHomeMachine(stored.record, machines) : null),

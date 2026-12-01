@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IPC } from "../../../shared/ipc";
-import type { QuickPromptStatus } from "../../../shared/quickPrompt";
+import type { QuickPromptResult, QuickPromptStatus } from "../../../shared/quickPrompt";
 
 /**
  * The quick prompt's main half through its real IPC handlers. Electron is
@@ -101,6 +101,7 @@ function start(saved: { enabled: boolean; accelerator: string | null }) {
     rendererUrl: () => RENDERER_URL,
     projectWindows: () => [projectWindow as never],
     lastFocusedProjectWindowId: () => null,
+    windowShowsProject: () => true,
     bringForward: () => {},
   });
   const setSettings = (patch: unknown) =>
@@ -156,6 +157,39 @@ describe("registerQuickPrompt", () => {
 
   // The box's channels answer its current page only: never a project window,
   // never a page of a box that was closed and made again.
+  // What reaches a full-auto CTO: never the text without a file the person
+  // added, and never a "sent" the host did not fully report.
+  it("refuses a message that would lose a file, and settles a send only on a complete answer", async () => {
+    const { projectWindow } = start({ enabled: true, accelerator: KEY });
+    electron.shortcuts.get(KEY)!();
+    const box = electron.FakeBrowserWindow.made.at(-1)!;
+    const submit = (input: unknown) => electron.handlers.get(IPC.quickPromptBoxSubmit)!({ sender: { id: box.webContents.id } }, input);
+    const results = () => box.webContents.sent
+      .filter(([channel]) => channel === IPC.quickPromptBoxResult)
+      .map(([, payload]) => (payload as { result: QuickPromptResult }).result);
+    const hostRequests = () => projectWindow.webContents.sent.filter(([channel]) => channel === IPC.quickPromptHostRequest);
+    const message = { target: { kind: "cto" }, text: "Why is CI red?", clientSendId: "send-1", projectKey: "/repo" };
+
+    submit({ ...message, files: [{ name: "shot.png" }] });
+    expect(results()).toMatchObject([{ ok: false, error: { kind: "attachment-failed" } }]);
+    expect(hostRequests()).toEqual([]);
+
+    submit({ ...message, files: [] });
+    const request = hostRequests()[0]![1] as { requestId: string };
+    const hostEvent = {
+      sender: { id: projectWindow.webContents.id, isDestroyed: () => false, getURL: () => RENDERER_URL },
+      senderFrame: { url: RENDERER_URL },
+    };
+    const answer = (payload: unknown) =>
+      electron.handlers.get(IPC.quickPromptHostAnswer)!(hostEvent, { requestId: request.requestId, answer: payload });
+    expect(answer({ kind: "submit", result: { ok: true } })).toEqual({ accepted: false });
+    expect(answer({ kind: "submit", result: { ok: false } })).toEqual({ accepted: false });
+    const sent = { target: { kind: "cto" }, sessionId: "cto-session", projectName: "ADE", machineName: null };
+    expect(answer({ kind: "submit", result: { ok: true, sent } })).toEqual({ accepted: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(results()).toEqual([expect.objectContaining({ ok: false }), { ok: true, sent }]);
+  });
+
   it("answers the box's channels from the box's current page only", async () => {
     const { projectWindow, submitFrom } = start({ enabled: true, accelerator: KEY });
     expect(() => submitFrom(projectWindow.webContents.id)).toThrow();

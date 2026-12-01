@@ -116,16 +116,17 @@ export function QuickPromptHost() {
     switch (request.kind) {
       case "context": {
         // Only a name to show above the text; the send confirms the home itself.
-        const cached = cachedCtoHomeResolution(selectActiveProjectStateKey(state));
-        const context: QuickPromptContext = binding
-          ? { ok: true, projectName: projectName ?? "this project", ctoMachineName: cached?.machineName || null }
+        const projectKey = selectActiveProjectStateKey(state);
+        const cached = cachedCtoHomeResolution(projectKey);
+        const context: QuickPromptContext = binding && projectKey
+          ? { ok: true, projectName: projectName ?? "this project", projectKey, ctoMachineName: cached?.machineName || null }
           : { ok: false, error: { kind: "no-project", message: QUICK_PROMPT_COPY.noProject, action: "open-daex" } };
         return { kind: "context", context };
       }
       case "submit": {
         const projectKey = selectActiveProjectStateKey(state);
         const result = await sendQuickPromptToCto(request.submit, {
-          project: binding ? { name: projectName ?? "this project", binding } : null,
+          project: binding && projectKey ? { name: projectName ?? "this project", key: projectKey, binding } : null,
           projectOpening: state.projectTransition != null,
           resolveCtoHome: () => resolveCtoHome(projectKey),
           api: {
@@ -169,7 +170,8 @@ export function QuickPromptHost() {
 
 /** Reads where the CTO lives the way the CTO page does, waits for the account's own read, then reports once. */
 function CtoHomeProbe({ onSettled }: { onSettled: (answer: CtoHomeAnswer, projectKey: string | null) => void }) {
-  const home = useCtoHome(true);
+  // Pulls from the account first: a send never goes on this machine's stale copy.
+  const home = useCtoHome(true, { pullFirst: true });
   // The project this answer is for: `useCtoHome` reads the same store.
   const projectKey = useAppStore(selectActiveProjectStateKey);
   const pinKey = home.pin?.key ?? null;

@@ -9,6 +9,7 @@ import {
   QUICK_PROMPT_BOX_WIDTH,
   QUICK_PROMPT_CHECK_MS,
   QUICK_PROMPT_COPY,
+  QUICK_PROMPT_ERROR_KINDS,
   QUICK_PROMPT_MAX_FILES,
   QUICK_PROMPT_MAX_TEXT_CHARS,
   QUICK_PROMPT_SUGGESTED_ACCELERATOR,
@@ -64,6 +65,12 @@ export function registerQuickPrompt(args: {
   /** DAEX's project windows, live, never the box (`projectWindows.ts`). */
   projectWindows: () => BrowserWindow[];
   lastFocusedProjectWindowId: () => number | null;
+  /**
+   * Whether this window's project in front is the one with this key
+   * (`QuickPromptContext.projectKey`). Only a preference for where a send
+   * goes: the host itself refuses a message for another project.
+   */
+  windowShowsProject: (win: BrowserWindow, projectKey: string) => boolean;
   /** Bring one project window to the front, DAEX with it. */
   bringForward: (win: BrowserWindow) => void;
 }): { dispose: () => void } {
@@ -215,8 +222,12 @@ export function registerQuickPrompt(args: {
   };
 
   /** The project window that sends: the one in front, else the one used last. */
-  const hostWindow = (): BrowserWindow | null => {
-    const live = args.projectWindows().filter((win) => !win.webContents.isDestroyed());
+  const hostWindow = (projectKey?: string): BrowserWindow | null => {
+    const all = args.projectWindows().filter((win) => !win.webContents.isDestroyed());
+    // A send goes through a window showing its project when one does (else the
+    // window used last, which refuses it as another project's).
+    const showing = projectKey ? all.filter((win) => args.windowShowsProject(win, projectKey)) : [];
+    const live = showing.length ? showing : all;
     const focused = BrowserWindow.getFocusedWindow();
     return pickCaptureGestureWindow({
       liveWindows: live,
@@ -319,7 +330,7 @@ export function registerQuickPrompt(args: {
       reply({ ok: false, error: read.error });
       return { requestId };
     }
-    const host = hostWindow();
+    const host = hostWindow(read.submit.projectKey);
     if (!host) {
       reply({ ok: false, error: noWindow });
       return { requestId };
@@ -382,23 +393,49 @@ export function registerQuickPrompt(args: {
   return { dispose };
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object";
+const ERROR_KINDS: ReadonlySet<string> = new Set(QUICK_PROMPT_ERROR_KINDS);
+
+/** A failure the box can show: a known kind and a sentence. */
+function isHostError(value: unknown): boolean {
+  return isObject(value) && typeof value.kind === "string" && ERROR_KINDS.has(value.kind) && typeof value.message === "string";
+}
+
+/** `QuickPromptResult`: a "sent" with its session, or a failure the box can show. */
+function isHostResult(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  if (value.ok === true) {
+    const sent = value.sent;
+    return isObject(sent) && typeof sent.sessionId === "string" && typeof sent.projectName === "string";
+  }
+  return value.ok === false && isHostError(value.error);
+}
+
+/** `QuickPromptContext`: a project with its name and key, or a failure the box can show. */
+function isHostContext(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  if (value.ok === true) {
+    return typeof value.projectName === "string" && typeof value.projectKey === "string" && value.projectKey !== ""
+      && (value.ctoMachineName === null || typeof value.ctoMachineName === "string");
+  }
+  return value.ok === false && isHostError(value.error);
+}
+
 /**
- * A host's answer, only when it has the fields its kind needs. A malformed
- * answer settles nothing: the request ends by its timeout or its window, never
- * as a "sent" or a context with nothing in it.
+ * A host's answer, only when it carries the payload its kind and `ok` need. A
+ * malformed answer settles nothing: its request ends by its window or its
+ * timeout, and a submit that ends that way is "couldn't confirm" and locked
+ * (never "sent", never sent again as it is).
  */
 function readHostAnswer(value: unknown): QuickPromptHostAnswer | null {
-  if (!value || typeof value !== "object") return null;
-  const answer = value as { kind?: unknown; result?: unknown; context?: unknown; ok?: unknown };
-  const okObject = (inner: unknown): boolean =>
-    Boolean(inner) && typeof inner === "object" && typeof (inner as { ok?: unknown }).ok === "boolean";
-  switch (answer.kind) {
+  if (!isObject(value)) return null;
+  switch (value.kind) {
     case "submit":
-      return okObject(answer.result) ? value as QuickPromptHostAnswer : null;
+      return isHostResult(value.result) ? value as QuickPromptHostAnswer : null;
     case "context":
-      return okObject(answer.context) ? value as QuickPromptHostAnswer : null;
+      return isHostContext(value.context) ? value as QuickPromptHostAnswer : null;
     case "open":
-      return typeof answer.ok === "boolean" ? value as QuickPromptHostAnswer : null;
+      return typeof value.ok === "boolean" ? value as QuickPromptHostAnswer : null;
     default:
       return null;
   }
@@ -413,34 +450,42 @@ type ReadSubmit = { ok: true; submit: QuickPromptSubmit } | { ok: false; error: 
 function readSubmit(input: unknown): ReadSubmit {
   const empty: ReadSubmit = { ok: false, error: { kind: "send-failed", message: QUICK_PROMPT_COPY.writeFirst } };
   if (!input || typeof input !== "object") return empty;
-  const record = input as { target?: unknown; text?: unknown; files?: unknown; clientSendId?: unknown };
+  const record = input as { target?: unknown; text?: unknown; files?: unknown; clientSendId?: unknown; projectKey?: unknown };
   const target = record.target && typeof record.target === "object" && (record.target as { kind?: unknown }).kind === "cto"
     ? { kind: "cto" as const }
     : null;
-  if (!target) return empty;
+  // The project the box showed; without it there is nothing to bind the send to.
+  const projectKey = typeof record.projectKey === "string" ? record.projectKey : "";
+  if (!target || !projectKey) return empty;
   const text = typeof record.text === "string" ? record.text : "";
   // Refused, never cut: a cut message would be reported as sent.
   if (text.length > QUICK_PROMPT_MAX_TEXT_CHARS) return { ok: false, error: { kind: "too-long", message: QUICK_PROMPT_COPY.tooLong } };
+  // Every file the person added goes, or nothing does: never the text without them.
   const files: QuickPromptFile[] = [];
-  if (Array.isArray(record.files)) {
-    for (const raw of record.files.slice(0, QUICK_PROMPT_MAX_FILES)) {
-      if (!raw || typeof raw !== "object") continue;
-      const file = raw as Partial<QuickPromptFile>;
-      if (typeof file.name !== "string" || typeof file.dataBase64 !== "string") continue;
-      // Base64 is four characters for every three bytes.
-      if (file.dataBase64.length > Math.ceil(LEGACY_MAX_CHAT_ATTACHMENT_BYTES / 3) * 4 + 8) continue;
-      files.push({
-        name: file.name.slice(0, 200),
-        mimeType: typeof file.mimeType === "string" ? file.mimeType.slice(0, 120) : "",
-        dataBase64: file.dataBase64,
-        size: typeof file.size === "number" && Number.isFinite(file.size) ? file.size : 0,
-      });
+  const rawFiles: unknown[] = Array.isArray(record.files) ? record.files : [];
+  if (rawFiles.length > QUICK_PROMPT_MAX_FILES) {
+    return { ok: false, error: { kind: "attachment-failed", message: QUICK_PROMPT_COPY.tooManyFiles } };
+  }
+  for (const raw of rawFiles) {
+    const file = raw && typeof raw === "object" ? raw as Partial<QuickPromptFile> : null;
+    if (!file || typeof file.name !== "string" || typeof file.dataBase64 !== "string") {
+      return { ok: false, error: { kind: "attachment-failed", message: QUICK_PROMPT_COPY.filesUnreadable } };
     }
+    // Base64 is four characters for every three bytes.
+    if (file.dataBase64.length > Math.ceil(LEGACY_MAX_CHAT_ATTACHMENT_BYTES / 3) * 4 + 8) {
+      return { ok: false, error: { kind: "attachment-failed", message: QUICK_PROMPT_COPY.fileTooLarge(file.name, LEGACY_MAX_CHAT_ATTACHMENT_BYTES) } };
+    }
+    files.push({
+      name: file.name.slice(0, 200),
+      mimeType: typeof file.mimeType === "string" ? file.mimeType.slice(0, 120) : "",
+      dataBase64: file.dataBase64,
+      size: typeof file.size === "number" && Number.isFinite(file.size) ? file.size : 0,
+    });
   }
   if (!text.trim() && files.length === 0) return empty;
   // The box makes one id per message; a box that sent none gets a fresh one (no retry can match it).
   const sentId = typeof record.clientSendId === "string" ? record.clientSendId.trim().slice(0, MAX_SEND_ID_CHARS) : "";
-  return { ok: true, submit: { target, text, files, clientSendId: sentId || randomUUID() } };
+  return { ok: true, submit: { target, text, files, clientSendId: sentId || randomUUID(), projectKey } };
 }
 
 function readOpenRef(input: unknown): QuickPromptOpenRef {

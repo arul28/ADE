@@ -1864,15 +1864,18 @@ function buildCtoStateDomainService(runtime: AdeRuntime): OpaqueService | null {
      * the checkout: across the addresses of its repository this machine
      * proved (`ctoHomeAcrossAddresses.ts`; a rename keeps the choice, an old
      * address another repository took never answers). `available: false`
-     * when this machine can't ask the account.
+     * when this machine can't ask the account. With `syncFirst` the store
+     * pulls from the account first, and `synced` says whether that pull
+     * worked (false: the answer is this machine's copy from its last sync).
      */
-    getHomeMachine: async (args?: { syncFirst?: boolean }): Promise<{ available: boolean; value: CtoHomeMachineRecord | null }> => {
+    getHomeMachine: async (args?: { syncFirst?: boolean }): Promise<{ available: boolean; value: CtoHomeMachineRecord | null; synced?: boolean }> => {
       const store = runtime.accountSettingsStore ?? null;
       const status = runtime.accountAuthService?.getStatus() ?? null;
       const keys = ctoHomeKeys(runtime.projectRoot ? readGitOriginUrl(runtime.projectRoot) : null, status?.signedIn ? status.userId ?? null : null);
       if (!store || !keys) return { available: false, value: null };
-      if (args?.syncFirst) await store.sync().catch(() => null);
-      return { available: true, value: readCtoHomeAcross((scope, key) => store.get(scope, key), keys) };
+      const synced = args?.syncFirst ? (await store.sync().catch(() => "failed" as const)) === "ready" : undefined;
+      const value = readCtoHomeAcross((scope, key) => store.get(scope, key), keys);
+      return synced === undefined ? { available: true, value } : { available: true, value, synced };
     },
     /** Where the CTO lives: written to this repository's current address, as this machine proved it. Person-only. */
     setHomeMachine: async (args?: { record?: unknown }): Promise<{ synced: boolean }> => {

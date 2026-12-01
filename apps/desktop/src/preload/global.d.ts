@@ -5899,7 +5899,8 @@ declare global {
         /** The new home machine takes the CTO from its account copy (`ctoAccountCopyService.ts`). */
         adoptAccountCopy?: (args: CtoAdoptAccountCopyArgs, pin: OpenProjectBinding | null) => Promise<CtoAdoptAccountCopyResult>;
         getAccountCopyStatus?: (pin: OpenProjectBinding | null) => Promise<CtoAccountCopyStatus>;
-        getHomeMachine?: (args: { syncFirst?: boolean }, pin: OpenProjectBinding | null) => Promise<{ available: boolean; value: CtoHomeMachineRecord | null }>;
+        /** `synced` (with `syncFirst`, newer brains): whether the pull from the account worked before the read. */
+        getHomeMachine?: (args: { syncFirst?: boolean }, pin: OpenProjectBinding | null) => Promise<{ available: boolean; value: CtoHomeMachineRecord | null; synced?: boolean }>;
         setHomeMachine?: (args: { record: CtoHomeMachineRecord }, pin: OpenProjectBinding | null) => Promise<{ synced: boolean }>;
         updateIdentity: (args: CtoUpdateIdentityArgs, pin: OpenProjectBinding) => Promise<CtoSnapshot>;
         getMemory: (pin: OpenProjectBinding) => Promise<CtoMemorySnapshot>;

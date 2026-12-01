@@ -126,7 +126,7 @@ export async function readAccountCtoHome(
   accountScope: string | null,
   pin: OpenProjectBinding | null,
   options?: { syncFirst?: boolean },
-): Promise<{ available: boolean; value: CtoHomeMachineRecord | null; failed?: true }> {
+): Promise<{ available: boolean; value: CtoHomeMachineRecord | null; failed?: true; synced?: boolean }> {
   if (!accountScope) return { available: false, value: null };
   const cto = typeof window === "undefined" ? null : window.ade?.cto;
   // The machine that holds the checkout reads it: it proves the repository's
@@ -146,10 +146,11 @@ export async function readAccountCtoHome(
   const api = typeof window === "undefined" ? null : window.ade?.accountSettings;
   if (!api?.get) return { available: false, value: null };
   try {
-    if (options?.syncFirst && api.sync) await api.sync().catch(() => null);
+    const pulled = options?.syncFirst && api.sync ? await api.sync().catch(() => null) : undefined;
     const result = await api.get({ scope: accountScope, key: CTO_HOME_SETTING_KEY });
     if (!result.ok) return { available: false, value: null, failed: true };
-    return { available: true, value: isCtoHomeMachineRecord(result.value) ? result.value : null };
+    const value = isCtoHomeMachineRecord(result.value) ? result.value : null;
+    return pulled === undefined ? { available: true, value } : { available: true, value, synced: pulled?.ok === true };
   } catch {
     return { available: false, value: null, failed: true };
   }

@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OpenProjectBinding } from "../../../shared/types";
 import {
+  createQuickPromptContextRequests,
+  quickPromptBindingAfterResult,
+  quickPromptBindingForSend,
   quickPromptMaySendAgain,
   quickPromptSendUnconfirmed,
   type QuickPromptError,
+  type QuickPromptResult,
+  type QuickPromptSendBinding,
   type QuickPromptSubmit,
 } from "../../../shared/quickPrompt";
 import {
@@ -31,6 +36,7 @@ const SUBMIT: QuickPromptSubmit = {
   text: "Why is CI red?",
   files: [{ name: "shot.png", mimeType: "image/png", dataBase64: "iVBORw0KGgo=", size: 8 }],
   clientSendId: "send-1",
+  projectKey: "/repo",
 };
 
 const TURN_ACTIVE = new Error("A turn is already active for this session.");
@@ -62,7 +68,7 @@ function harness(options: {
   let releaseSteer = (): void => {};
   const pinOf = (pin: OpenProjectBinding) => pin.key;
   const deps: QuickPromptCtoDeps = {
-    project: options.project === undefined ? { name: "ADE", binding: TAB_PIN } : options.project,
+    project: options.project === undefined ? { name: "ADE", key: "/repo", binding: TAB_PIN } : options.project,
     projectOpening: false,
     resolveCtoHome: async () => {
       calls.push({ call: "resolveCtoHome", pin: "-" });
@@ -144,6 +150,26 @@ describe("sendQuickPromptToCto", () => {
     const result = await sendQuickPromptToCto(SUBMIT, deps);
     expect(kindOf(result)).toBe(kind);
     expect(calls.map((entry) => entry.call)).toEqual(["resolveCtoHome"]);
+  });
+
+  // The message is for the project the box showed: a window now showing
+  // another project refuses it before anything reaches a machine.
+  it("refuses a message for another project before any machine call", async () => {
+    const { deps, calls } = harness();
+    const result = await sendQuickPromptToCto({ ...SUBMIT, projectKey: "remote:studio:website" }, deps);
+    expect(kindOf(result)).toBe("project-changed");
+    expect(calls).toEqual([]);
+  });
+
+  // "Send again" after a send that may have landed in this project: the
+  // person has since switched projects, and the retry never reaches the new
+  // project's CTO (the brain's dedupe is per chat, so it would not catch it).
+  it("refuses a retry once the window is on another project", async () => {
+    const { deps, delivered } = harness({ sends: ["landed-then-timeout"] });
+    expect(kindOf(await sendQuickPromptToCto(SUBMIT, deps))).toBe("send-unconfirmed");
+    const switched = { ...deps, project: { name: "Website", key: "remote:studio:website", binding: HOME_PIN } };
+    expect(kindOf(await sendQuickPromptToCto(SUBMIT, switched))).toBe("project-changed");
+    expect(delivered).toEqual(["send:Why is CI red?"]);
   });
 
   it("refuses with no project open, before asking where the CTO is", async () => {
@@ -237,6 +263,42 @@ describe("ctoHomeAnswerForSend", () => {
     ["another project", "project:ade", "project:website", { status: "project-changed" }],
   ])("an answer for %s", (_name, sentFrom, answeredFor, expected) => {
     expect(ctoHomeAnswerForSend(ready, sentFrom, answeredFor)).toEqual(expected);
+  });
+});
+
+describe("the box's context and send binding", () => {
+  // An older context request answered late never replaces a newer answer, so
+  // the box never shows one project while a send would carry another.
+  it("shows only the latest context request's answer", () => {
+    const requests = createQuickPromptContextRequests();
+    const shownBeforeHide = requests.begin();
+    const shownAgain = requests.begin();
+    expect(requests.isCurrent(shownBeforeHide)).toBe(false);
+    expect(requests.isCurrent(shownAgain)).toBe(true);
+  });
+
+  const failure = (kind: QuickPromptError["kind"]): QuickPromptResult => ({ ok: false, error: { kind, message: "x" } });
+  const newId = () => "send-2";
+
+  // A retry keeps the id and the project of its first attempt, whatever the
+  // box shows now; a new message takes the project shown.
+  it.each<[string, QuickPromptSendBinding | null, string | null, QuickPromptSendBinding | null]>([
+    ["a new message takes the project shown", null, "/website", { clientSendId: "send-2", projectKey: "/website", mayHaveGone: false }],
+    ["a retry keeps its first project", { clientSendId: "send-1", projectKey: "/repo", mayHaveGone: true }, "/website", { clientSendId: "send-1", projectKey: "/repo", mayHaveGone: true }],
+    ["nothing shown, nothing sent", null, null, null],
+  ])("%s", (_name, binding, shown, expected) => {
+    expect(quickPromptBindingForSend(binding, shown, newId)).toEqual(expected);
+  });
+
+  // After a failure the binding stays (marked) wherever the message may have
+  // gone, so it stays with that project until an edit; a message that surely
+  // went nowhere is free to take the project shown next.
+  it.each<[string, QuickPromptSendBinding, QuickPromptResult, QuickPromptSendBinding | null]>([
+    ["unconfirmed: kept and marked", { clientSendId: "send-1", projectKey: "/repo", mayHaveGone: false }, failure("send-unconfirmed"), { clientSendId: "send-1", projectKey: "/repo", mayHaveGone: true }],
+    ["refused for another project after it may have gone: kept", { clientSendId: "send-1", projectKey: "/repo", mayHaveGone: true }, failure("project-changed"), { clientSendId: "send-1", projectKey: "/repo", mayHaveGone: true }],
+    ["refused for another project, never sent: dropped", { clientSendId: "send-1", projectKey: "/repo", mayHaveGone: false }, failure("project-changed"), null],
+  ])("%s", (_name, binding, result, expected) => {
+    expect(quickPromptBindingAfterResult(binding, result)).toEqual(expected);
   });
 });
 

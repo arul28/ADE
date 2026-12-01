@@ -81,8 +81,11 @@ export function ctoHomeAnswerForSend(answer: CtoHomeAnswer, sentFrom: string | n
 }
 
 export type QuickPromptCtoDeps = {
-  /** The project open in this window, or null. Only checked, never used as a pin. */
-  project: { name: string; binding: OpenProjectBinding } | null;
+  /**
+   * The project open in this window, or null, with its key
+   * (`QuickPromptContext.projectKey`). Only checked, never used as a pin.
+   */
+  project: { name: string; key: string; binding: OpenProjectBinding } | null;
   /** True while the window is switching projects. */
   projectOpening: boolean;
   /** Where the CTO lives, as the account confirms it now: never a cached answer. */
@@ -137,6 +140,11 @@ async function sendOnce(submit: QuickPromptSubmit, deps: QuickPromptCtoDeps): Pr
   if (!project) return failed({ kind: "no-project", message: QUICK_PROMPT_COPY.noProject, action: "open-daex" });
   if (deps.projectOpening) {
     return failed({ kind: "project-opening", message: QUICK_PROMPT_COPY.projectOpening, action: "retry" });
+  }
+  // The message is for the project the box showed (and, on a retry, the one
+  // its first attempt went to). Another project's CTO never gets it.
+  if (submit.projectKey !== project.key) {
+    return failed({ kind: "project-changed", message: QUICK_PROMPT_COPY.projectChanged, action: "retry" });
   }
 
   const home = await deps.resolveCtoHome();

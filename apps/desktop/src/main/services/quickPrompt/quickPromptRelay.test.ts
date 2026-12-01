@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QuickPromptHostRequest } from "../../../shared/quickPrompt";
 import { createQuickPromptRelay } from "./quickPromptRelay";
 
-const SUBMIT = { kind: "submit" as const, submit: { target: { kind: "cto" as const }, text: "hello", files: [], clientSendId: "send-1" } };
+const SUBMIT = { kind: "submit" as const, submit: { target: { kind: "cto" as const }, text: "hello", files: [], clientSendId: "send-1", projectKey: "/repo" } };
 const SENT = {
   kind: "submit" as const,
   result: { ok: true as const, sent: { target: { kind: "cto" as const }, sessionId: "s1", projectName: "ADE", machineName: null } },

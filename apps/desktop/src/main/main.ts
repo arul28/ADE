@@ -11654,6 +11654,14 @@ app.whenReady().then(async () => {
     rendererUrl: getRendererUrl,
     projectWindows: liveProjectWindows,
     lastFocusedProjectWindowId: () => lastFocusedAdeWindowId,
+    // The renderer's project key (`selectActiveProjectStateKey`): a remote
+    // copy's binding key, else the checkout's root.
+    windowShowsProject: (win, projectKey) => {
+      const remote = windowProjectBindings.get(win.id);
+      if (remote) return remote.key === projectKey;
+      const root = windowProjectRoots.get(win.id);
+      return Boolean(root) && pathsEqual(root!, normalizeProjectRoot(projectKey));
+    },
     bringForward: (win) => {
       activateAdeApp();
       foregroundAttentionWindow(win);

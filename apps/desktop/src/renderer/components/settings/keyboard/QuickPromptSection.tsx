@@ -37,7 +37,8 @@ function keyHint(input: {
   }
   if (!shownKey) return QUICK_PROMPT_COPY.noKeyHint;
   if (!key) return QUICK_PROMPT_COPY.suggestedHint;
-  return QUICK_PROMPT_COPY.readyHint;
+  // "Works in every app" only while the OS holds the key; a saved key that is off says so.
+  return status?.keyState === "ready" ? QUICK_PROMPT_COPY.readyHint : QUICK_PROMPT_COPY.offHint(acceleratorLabel(key, platform));
 }
 
 /** The "Check it" row's hint. */

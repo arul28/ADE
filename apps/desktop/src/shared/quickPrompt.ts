@@ -176,28 +176,38 @@ export type QuickPromptSubmit = {
    * as `clientSendId`, so a retry of a send that already landed is a no-op.
    */
   clientSendId: string;
+  /**
+   * The project this message is for (`QuickPromptContext.projectKey`, the one
+   * the box showed when the message was first sent). Main sends it through a
+   * window showing that project, and the host refuses it before any machine
+   * call when the project it would send for is another one.
+   */
+  projectKey: string;
 };
 
-export type QuickPromptErrorKind =
-  | "no-project"
-  | "project-opening"
-  | "project-changed"
-  | "no-window"
-  | "context-failed"
-  | "cto-not-set-up"
-  | "cto-offline"
-  | "cto-home-unconfirmed"
-  | "cto-waking"
-  | "cto-free-models"
-  | "attachment-failed"
-  | "queue-full"
-  | "too-long"
-  | "send-failed"
-  | "send-unconfirmed"
-  | "steer-unconfirmed"
-  | "send-in-flight"
-  | "window-closed"
-  | "timed-out";
+export const QUICK_PROMPT_ERROR_KINDS = [
+  "no-project",
+  "project-opening",
+  "project-changed",
+  "no-window",
+  "context-failed",
+  "cto-not-set-up",
+  "cto-offline",
+  "cto-home-unconfirmed",
+  "cto-waking",
+  "cto-free-models",
+  "attachment-failed",
+  "queue-full",
+  "too-long",
+  "send-failed",
+  "send-unconfirmed",
+  "steer-unconfirmed",
+  "send-in-flight",
+  "window-closed",
+  "timed-out",
+] as const;
+
+export type QuickPromptErrorKind = (typeof QUICK_PROMPT_ERROR_KINDS)[number];
 
 /**
  * Failures after the message may have reached the CTO (the send call was
@@ -257,8 +267,76 @@ export type QuickPromptResult = { ok: true; sent: QuickPromptSent } | { ok: fals
 
 /** What the box shows above the text: where the message will go. */
 export type QuickPromptContext =
-  | { ok: true; projectName: string; ctoMachineName: string | null }
+  | {
+      ok: true;
+      projectName: string;
+      /**
+       * Which project, as the host scopes the CTO's home: a remote copy's
+       * binding key (its machine and project), else the checkout's root. Two
+       * projects, and two copies of one project on different machines, differ.
+       */
+      projectKey: string;
+      ctoMachineName: string | null;
+    }
   | { ok: false; error: QuickPromptError };
+
+/**
+ * Which context reply the box may show: only the one for its latest request.
+ * An older request answered late (or one from before the box was hidden and
+ * shown again) never replaces a newer answer, so the box never shows one
+ * project while a send would carry another.
+ */
+export function createQuickPromptContextRequests() {
+  let latest = 0;
+  return {
+    /** A new request; its number is the only one whose answer counts. */
+    begin(): number {
+      latest += 1;
+      return latest;
+    },
+    isCurrent(request: number): boolean {
+      return request === latest;
+    },
+  };
+}
+
+/** The send id a message carries and the project it is bound to. */
+export type QuickPromptSendBinding = {
+  clientSendId: string;
+  projectKey: string;
+  /** An attempt with this id may have reached a CTO: it stays bound to its project until an edit. */
+  mayHaveGone: boolean;
+};
+
+/**
+ * The id and project a send carries. A message already bound keeps both, so
+ * "Send again" (and Enter on the same message) goes to the project of its
+ * first attempt, never to the one shown now. A new message takes a new id and
+ * the project the box shows; with none shown, nothing is sent.
+ */
+export function quickPromptBindingForSend(
+  binding: QuickPromptSendBinding | null,
+  shownProjectKey: string | null,
+  newId: () => string,
+): QuickPromptSendBinding | null {
+  if (binding) return binding;
+  return shownProjectKey ? { clientSendId: newId(), projectKey: shownProjectKey, mayHaveGone: false } : null;
+}
+
+/**
+ * The binding after a result. Sent: none (the next message is new). A failure
+ * after which it may have gone keeps the binding, now marked. A failure where
+ * nothing could have gone keeps it only when an earlier attempt may have gone;
+ * otherwise it is dropped, so the next send takes the project shown then.
+ */
+export function quickPromptBindingAfterResult(
+  binding: QuickPromptSendBinding | null,
+  result: QuickPromptResult,
+): QuickPromptSendBinding | null {
+  if (!binding || result.ok) return null;
+  if (quickPromptSendUnconfirmed(result.error.kind)) return { ...binding, mayHaveGone: true };
+  return binding.mayHaveGone ? binding : null;
+}
 
 /** "Open in DAEX" after a send (`sessionId` null: just bring the project forward). */
 export type QuickPromptOpenRef = { target: QuickPromptTarget; sessionId: string | null };
@@ -301,7 +379,8 @@ export const QUICK_PROMPT_BOX_MAX_HEIGHT = 420;
 export const QUICK_PROMPT_COPY = {
   noProject: `Open a project in ${BRAND.NAME} first.`,
   projectOpening: `${BRAND.NAME} is still opening this project. Try again in a moment.`,
-  projectChanged: "The project in front changed before the message went out, so it wasn't sent. Check where it goes, then send it again.",
+  projectChanged: `${BRAND.NAME} is now on another project, so this wasn't sent. Check where it goes, then send it again.`,
+  filesWhileSending: "Wait for this message to go out before adding files.",
   contextFailed: `${BRAND.NAME} couldn't tell where this message would go. Try again in a moment.`,
   ctoNotSetUp: (projectName: string) => `The CTO isn't set up for ${projectName} yet.`,
   ctoOffline: (machineName: string | null) =>
@@ -333,6 +412,7 @@ export const QUICK_PROMPT_COPY = {
   noKeyHint: "No key yet. Pick one, or use the suggested key.",
   suggestedHint: "Suggested for this Mac. Turn the quick prompt on to use it.",
   readyHint: `Works in every app, ${BRAND.NAME} too.`,
+  offHint: (label: string) => `The quick prompt is off. Turn it on to use ${label}.`,
   checkIdle: (label: string) => `Some apps take keys without the system saying so. Press ${label} to be sure it reaches ${BRAND.NAME}.`,
   checkListening: (label: string) => `Press ${label} now.`,
   checkHeard: (label: string) => `It works: ${label} reached ${BRAND.NAME}.`,

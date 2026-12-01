@@ -5,12 +5,16 @@ import {
   QUICK_PROMPT_COPY,
   QUICK_PROMPT_MAX_FILES,
   QUICK_PROMPT_MAX_TEXT_CHARS,
+  createQuickPromptContextRequests,
+  quickPromptBindingAfterResult,
+  quickPromptBindingForSend,
   quickPromptErrorTone,
   quickPromptMaySendAgain,
   quickPromptSendUnconfirmed,
   type QuickPromptContext,
   type QuickPromptError,
   type QuickPromptFile,
+  type QuickPromptSendBinding,
   type QuickPromptSent,
   type QuickPromptTarget,
 } from "../../shared/quickPrompt";
@@ -75,11 +79,14 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
   /**
-   * One send id per message: every retry of the same text and files carries
-   * it, so a send that did land is not repeated. A new one after "Sent" and
-   * after any edit.
+   * One send id per message, bound to the project shown when it was first
+   * sent: every retry of the same text and files carries both, so a send
+   * that did land is not repeated and a retry never reaches another project.
+   * A new one after "Sent" and after any edit (`quickPromptBindingAfterResult`).
    */
-  const sendIdRef = useRef<string | null>(null);
+  const bindingRef = useRef<QuickPromptSendBinding | null>(null);
+  /** Only the latest context request's answer is shown (`createQuickPromptContextRequests`). */
+  const contextRequestsRef = useRef(createQuickPromptContextRequests());
   /**
    * A message that may already have reached the CTO as a steer (or nobody can
    * tell) is never submitted again, by any route, from any window: its error
@@ -87,15 +94,19 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
    */
   const lockedRef = useRef<{ clientSendId: string; error: QuickPromptError } | null>(null);
   const forgetSendId = useCallback(() => {
-    sendIdRef.current = null;
+    bindingRef.current = null;
     lockedRef.current = null;
   }, []);
 
   const refreshContext = useCallback(() => {
     if (!bridge) return;
+    const request = contextRequestsRef.current.begin();
     // The last project's name never shows while the new answer is on its way.
     setContext(null);
-    void bridge.getContext().then(setContext, () => setContext({
+    const show = (next: QuickPromptContext) => {
+      if (contextRequestsRef.current.isCurrent(request)) setContext(next);
+    };
+    void bridge.getContext().then(show, () => show({
       ok: false,
       error: { kind: "context-failed", message: QUICK_PROMPT_COPY.contextFailed },
     }));
@@ -136,6 +147,9 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
     return bridge.onResult(({ requestId, result }) => {
       const current = phaseRef.current;
       if (current.kind !== "sending" || (current.requestId && current.requestId !== requestId)) return;
+      if (bindingRef.current?.clientSendId === current.clientSendId) {
+        bindingRef.current = quickPromptBindingAfterResult(bindingRef.current, result);
+      }
       if (result.ok) {
         setText("");
         setFiles([]);
@@ -145,10 +159,12 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
       } else {
         if (!quickPromptMaySendAgain(result.error)) lockedRef.current = { clientSendId: current.clientSendId, error: result.error };
         setPhase({ kind: "failed", error: result.error });
+        // The project in front changed: show where a send would go now.
+        if (result.error.kind === "project-changed") refreshContext();
         askFocus();
       }
     });
-  }, [askFocus, bridge, forgetSendId]);
+  }, [askFocus, bridge, forgetSendId, refreshContext]);
 
   // The "Sent" row: up to four seconds, then out of the way.
   useEffect(() => {
@@ -167,6 +183,11 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
   }, [bridge]);
 
   const addFiles = useCallback(async (incoming: File[]) => {
+    // A file added while a message goes out would be cleared with it, unsent.
+    if (phaseRef.current.kind === "sending") {
+      setFileNote(QUICK_PROMPT_COPY.filesWhileSending);
+      return;
+    }
     const room = QUICK_PROMPT_MAX_FILES - files.length;
     const accepted: QuickPromptFile[] = [];
     let note: string | null = null;
@@ -198,7 +219,7 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
   }, [files.length, forgetSendId]);
 
   const pickFiles = useCallback(async () => {
-    if (!bridge) return;
+    if (!bridge || phaseRef.current.kind === "sending") return;
     const picked = await bridge.pickFiles().catch(() => ({ files: [], refused: QUICK_PROMPT_COPY.filesUnreadable }));
     if (picked.files.length) {
       forgetSendId();
@@ -216,22 +237,28 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
       setPhase({ kind: "failed", error: { kind: "too-long", message: QUICK_PROMPT_COPY.tooLong } });
       return;
     }
-    sendIdRef.current ??= newSendId();
-    const clientSendId = sendIdRef.current;
+    // A new message goes to the project shown; a retry keeps its first project.
+    const binding = quickPromptBindingForSend(bindingRef.current, context.ok ? context.projectKey : null, newSendId);
+    if (!binding) return;
+    bindingRef.current = binding;
+    const { clientSendId, projectKey } = binding;
     const locked = lockedRef.current;
     if (locked && locked.clientSendId === clientSendId) {
       setPhase({ kind: "failed", error: locked.error });
+      askFocus();
       return;
     }
     setPhase({ kind: "sending", requestId: null, clientSendId });
     try {
-      const { requestId } = await bridge.submit({ target: TARGET, text, files, clientSendId });
+      const { requestId } = await bridge.submit({ target: TARGET, text, files, clientSendId, projectKey });
       setPhase((current) => (current.kind === "sending" ? { ...current, requestId } : current));
     } catch {
       // Main refused the request itself, before any project window heard it.
       setPhase({ kind: "failed", error: { kind: "send-failed", message: QUICK_PROMPT_COPY.sendFailed, action: "retry" } });
+      // Focus once the text box is enabled again, as after a failed result.
+      askFocus();
     }
-  }, [bridge, context, files, reading, text]);
+  }, [askFocus, bridge, context, files, reading, text]);
 
   const open = useCallback((sessionId: string | null) => {
     if (!bridge) return;
