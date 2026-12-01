@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import type { Logger } from "../logging/logger";
 import type { AdeCliAutoInstall, GlobalState } from "../state/globalState";
 import { runningAppImagePath } from "../native/runningAppImage";
@@ -28,10 +29,10 @@ import type { createAdeCliService } from "./adeCliService";
  *
  * `daex` is the command's name now and `ade` its permanent alias. A fresh
  * install writes both. A machine settled before `daex` existed gets its
- * `daex` once (`addDaexAliasOnce`), and only when the `ade` on PATH is the
- * one ADE installed: the installer is re-run, which rewrites `ade` as it was
- * and adds `daex` beside it, in a folder already on PATH, so no profile
- * changes. Homebrew and install.sh add `daex` themselves.
+ * `daex` once (`addDaexAliasOnce`), and only when the `ade` in the install
+ * folder is one this app wrote and no `daex` sits beside it: the installer is
+ * re-run, which rewrites `ade` as it was and adds `daex` beside it, so no
+ * profile changes. Homebrew and install.sh add `daex` themselves.
  */
 
 export type AdeCliAutoInstallOutcome =
@@ -156,8 +157,17 @@ async function attemptAdeCliAutoInstall(
     });
     return "failed";
   }
-  // A fresh install writes `daex` beside `ade`, so there is nothing left to add.
-  settle({ completedAt, outcome: "installed", command: result.status.command, daexAliasCheckedAt: completedAt });
+  // A fresh install writes `daex` beside `ade`; when it did, there is nothing
+  // left to add. When it did not, the next launch checks again.
+  const twinWritten = result.status.aliasCommand != null
+    && pathEntryExists(daexTwinPath(result.status.installTargetPath, result.status.aliasCommand));
+  const marker: AdeCliAutoInstall = {
+    completedAt,
+    outcome: "installed",
+    command: result.status.command,
+    ...(twinWritten || result.status.aliasCommand == null ? { daexAliasCheckedV2At: completedAt } : {}),
+  };
+  settle(marker);
   args.logger.info("ade_cli.auto_install", {
     ok: true,
     command: result.status.command,
@@ -167,43 +177,90 @@ async function attemptAdeCliAutoInstall(
   return "installed";
 }
 
+/** Where the `daex` twin of the installed `ade` goes: the same folder. */
+function daexTwinPath(installTargetPath: string, aliasCommand: string): string {
+  return path.join(path.dirname(installTargetPath), process.platform === "win32" ? `${aliasCommand}.cmd` : aliasCommand);
+}
+
+function pathEntryExists(filePath: string): boolean {
+  try {
+    fs.lstatSync(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Add `daex` beside an `ade` that a launch before `daex` existed installed.
- * Runs once per machine (the marker's `daexAliasCheckedAt`), whatever the
- * outcome, except when this build cannot install at all: an update retries.
+ * True when the command at `filePath` is one this app's installer wrote (the
+ * same test `ade-cli-install-path.sh|.cmd` makes before replacing a `daex`): a
+ * link into an `ade-cli/bin` folder, an AppImage shim, or a Windows shim that
+ * runs `ade-cli\bin\ade.cmd`. Homebrew's and install.sh's are neither.
+ */
+function isDaexOwnCommand(filePath: string): boolean {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(filePath);
+  } catch {
+    return false;
+  }
+  if (stat.isSymbolicLink()) {
+    try {
+      return fs.readlinkSync(filePath).replace(/\\/g, "/").includes("/ade-cli/bin/");
+    } catch {
+      return false;
+    }
+  }
+  if (!stat.isFile() || stat.size > 64 * 1024) return false;
+  try {
+    const text = fs.readFileSync(filePath, "utf8");
+    return text.includes("ADE_APPIMAGE_CLI") || /ade-cli[\\/]bin[\\/]ade/i.test(text);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Add `daex` beside an `ade` this app installed before `daex` existed. Decided
+ * from the files in the install folder, not from PATH. Marked done once the
+ * `daex` file is there, or when there is nothing of ours to add it beside. It
+ * never writes over an `ade` or a `daex` another install owns.
  */
 async function addDaexAliasOnce(args: AdeCliAutoInstallArgs, marker: AdeCliAutoInstall): Promise<void> {
-  if (marker.daexAliasCheckedAt) return;
+  if (marker.daexAliasCheckedV2At) return;
   const checkedAt = (args.now ?? (() => new Date()))().toISOString();
   const markChecked = (): void => {
     const current = args.readState();
     if (!current.adeCliAutoInstall) return;
-    args.writeState({ ...current, adeCliAutoInstall: { ...current.adeCliAutoInstall, daexAliasCheckedAt: checkedAt } });
+    args.writeState({ ...current, adeCliAutoInstall: { ...current.adeCliAutoInstall, daexAliasCheckedV2At: checkedAt } });
   };
   const status = await args.adeCli.getStatus();
-  if (!status.aliasCommand || status.terminalAliasCommandPath) {
+  if (!status.aliasCommand) {
     markChecked();
     return;
   }
-  // `ade` gone from PATH, or another install owns it (Homebrew, install.sh adds
-  // `daex` itself). This holds for "already-available" too: that `ade` may be
-  // one this app installed on an earlier launch.
-  if (!status.terminalCommandPath || !isSameFile(status.terminalCommandPath, status.installTargetPath)) {
+  const twinPath = daexTwinPath(status.installTargetPath, status.aliasCommand);
+  // A `daex` is there already (ours, or another install's that stays as it is),
+  // or the `ade` there is not ours (Homebrew and install.sh add `daex` themselves).
+  if (pathEntryExists(twinPath) || !isDaexOwnCommand(status.installTargetPath)) {
     markChecked();
     return;
   }
+  // This build cannot install: an update retries.
   if (!status.installAvailable) return;
   const result = await args.adeCli.installForUser();
-  markChecked();
-  if (result.ok) {
+  if (result.ok && pathEntryExists(twinPath)) {
+    markChecked();
     args.logger.info("ade_cli.daex_alias_installed", {
-      command: result.status.aliasCommand ?? null,
-      installTargetPath: result.status.installTargetPath,
+      command: status.aliasCommand,
+      installTargetPath: twinPath,
     });
-  } else {
-    args.logger.warn("ade_cli.daex_alias_failed", {
-      command: status.aliasCommand ?? null,
-      message: result.message,
-    });
+    return;
   }
+  // Not marked: the next launch tries again.
+  args.logger.warn("ade_cli.daex_alias_failed", {
+    command: status.aliasCommand,
+    installTargetPath: twinPath,
+    message: result.ok ? "the installer ran but did not write the daex command" : result.message,
+  });
 }

@@ -48,6 +48,12 @@ export type CtoStallJudgeHostDeps = {
   /** Another live brain runs this chat. */
   ownedByAnotherBrain: (sessionId: string) => boolean;
   prForLane: (laneId: string) => PrSummary | null;
+  /**
+   * The child's last finished turn ended cleanly and its report for that turn
+   * reached this CTO no earlier than `movedAt`. Memory only and cheap; false
+   * when that cannot be shown here.
+   */
+  childReportDelivered: (ctoSessionId: string, childSessionId: string, movedAt: string) => boolean;
   defaultTitle: (provider: AgentChatProvider) => string;
   wakeCto: (ctoSessionId: string, text: string) => Promise<void>;
 };
@@ -177,7 +183,7 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
     };
   };
 
-  const readChildFacts = async (childSessionId: string, nowMs: number): Promise<CtoChildFacts | null> => {
+  const readChildFacts = async (ctoSessionId: string, childSessionId: string, nowMs: number): Promise<CtoChildFacts | null> => {
     const row = deps.sessionRow(childSessionId);
     if (!row || row.archivedAt) return null;
     // Cheap skip before a summary: a chat that has not moved in a day is history.
@@ -195,6 +201,7 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
     const snoozedUntilMs = row.snoozedUntil ? Date.parse(row.snoozedUntil) : Number.NaN;
     const pr = deps.prForLane(summary.laneId);
     const prIsThisChats = Boolean(pr && (!pr.chatSessionIds?.length || pr.chatSessionIds.includes(childSessionId)));
+    const turnActive = summary.status === "active" || Boolean(summary.currentTurnStartedAt) || Boolean(summary.turnAcceptedAt);
     return {
       sessionId: childSessionId,
       title: basics.title,
@@ -202,7 +209,7 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
       turnStartedAt: basics.turnStartedAt,
       lastTurnFailedAt: basics.lastTurnFailedAt,
       ended: Boolean(summary.archivedAt),
-      turnActive: summary.status === "active" || Boolean(summary.currentTurnStartedAt) || Boolean(summary.turnAcceptedAt),
+      turnActive,
       awaitingInput: basics.awaitingInput,
       pendingKind: basics.card?.kind ?? null,
       pendingText: basics.card?.text ?? null,
@@ -215,6 +222,9 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
         || Boolean(summary.nextWakeAt)
         || Boolean(summary.activePrWatch)
         || (summary.activeBackgroundTaskCount ?? 0) > 0,
+      // Only an idle child can be told by its report; a running or waiting one is not asked.
+      lastTurnReported: !turnActive && !basics.awaitingInput
+        && deps.childReportDelivered(ctoSessionId, childSessionId, ctoChildMovedAt(basics)),
       pr: pr && prIsThisChats && (pr.state === "open" || pr.state === "draft")
         ? {
             number: pr.githubPrNumber,
@@ -254,7 +264,7 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
       const nowMs = Date.now();
       const facts: CtoChildFacts[] = [];
       for (const childSessionId of await ctoChildIds(ctoSessionId)) {
-        const child = await readChildFacts(childSessionId, nowMs);
+        const child = await readChildFacts(ctoSessionId, childSessionId, nowMs);
         if (child) facts.push(child);
       }
       return facts;

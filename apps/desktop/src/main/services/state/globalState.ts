@@ -113,8 +113,11 @@ export type AdeCliAutoInstall = {
   /**
    * When the one-time check that an `ade` ADE installed also has its `daex`
    * twin ran (adeCliAutoInstall.ts). Unset on machines settled before `daex`.
+   * No longer read: it read PATH and could mark a machine done without its `daex`.
    */
   daexAliasCheckedAt?: string;
+  /** When the second check, made from the install folder's files, found `daex` there or nothing of ours to add it beside. */
+  daexAliasCheckedV2At?: string;
 };
 
 export type GlobalState = {

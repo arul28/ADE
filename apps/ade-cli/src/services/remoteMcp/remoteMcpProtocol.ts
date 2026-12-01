@@ -85,14 +85,36 @@ export type JsonRpcMessage = { jsonrpc?: unknown; id?: unknown; method?: unknown
 
 type ActivityBase = Pick<RemoteMcpActivityEntry, "connectionId" | "label" | "scope" | "tool">;
 
+/** Which run cap kept a call out: this machine's, or the app's own share. */
+type FullCap = "machine" | "connection";
+
 const MAX_CONCURRENT_REMOTE_RUNS = 4;
 /** One connection's share, so a long `chat_wait` cannot shut every other app out. */
 const MAX_CONCURRENT_RUNS_PER_CONNECTION = 3;
+/**
+ * A call over either cap waits this long in line for a slot, then is refused.
+ * The run's own timeout starts once it has a slot; a forwarded call's budget
+ * (`FORWARD_EXTRA_MS`) and a read on every machine (`FAN_OUT_READ_TIMEOUT_MS`) leave room for it.
+ */
+const RUN_SLOT_WAIT_MS = 10_000;
+/**
+ * At most this many calls wait at once; past it a call is refused at once. The
+ * relay lets 16 calls into one machine at a time (mcpMachineForwarding.ts), 4 of them running.
+ */
+const MAX_RUN_SLOT_WAITERS = 12;
 const MIN_TIMEOUT_SECONDS = 5;
 /** List-shaped tools that take `machine: "all"`. */
 const FAN_OUT_TOOL_NAMES = TYPED_TOOLS.filter((tool) => tool.fanOut).map((tool) => tool.name);
 const MAX_FAN_OUT = 6;
 const FAN_OUT_TIMEOUT_MS = 60_000;
+/**
+ * Each machine's budget when a read runs on every machine. A forwarded list
+ * answers in a few seconds even on Windows with a cold CLI start, and a run
+ * past `SLOW_RUN_MS` (the same 20 s) is already logged as slow. A machine that
+ * looks online but sleeps holds the whole call no longer than this, well under
+ * the 60 s many MCP clients give one request.
+ */
+const FAN_OUT_READ_TIMEOUT_MS = 20_000;
 const FORWARD_EXTRA_MS = 30_000;
 const MAX_FORWARD_MS = 10 * 60_000;
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -161,6 +183,8 @@ export function createRemoteMcpProtocol(deps: {
 }) {
   let activeRuns = 0;
   const runsByConnection = new Map<string, number>();
+  /** Calls waiting for a run slot, oldest first. */
+  const slotWaiters: Array<{ connectionId: string; grant: () => void }> = [];
   /** Links in a result name this computer and the project it ran in, so they open there from anywhere. */
   const shapeContext = (projectId: string | null | undefined): TypedShapeContext => {
     const accountMachineKey = deps.machines.thisMachine().key;
@@ -301,6 +325,62 @@ export function createRemoteMcpProtocol(deps: {
     return Math.min(MAX_TIMEOUT_MS / 1000, Math.max(MIN_TIMEOUT_SECONDS, Math.round(value)));
   };
 
+  const slotFreeFor = (connectionId: string): boolean =>
+    activeRuns < MAX_CONCURRENT_REMOTE_RUNS && (runsByConnection.get(connectionId) ?? 0) < MAX_CONCURRENT_RUNS_PER_CONNECTION;
+
+  const holdSlot = (connectionId: string): void => {
+    activeRuns += 1;
+    runsByConnection.set(connectionId, (runsByConnection.get(connectionId) ?? 0) + 1);
+  };
+
+  /** Frees a slot and hands free slots to the oldest waiters that fit; one whose app is still at its cap keeps waiting. */
+  const releaseSlot = (connectionId: string): void => {
+    activeRuns -= 1;
+    const left = (runsByConnection.get(connectionId) ?? 1) - 1;
+    if (left > 0) runsByConnection.set(connectionId, left);
+    else runsByConnection.delete(connectionId);
+    for (let index = 0; index < slotWaiters.length && activeRuns < MAX_CONCURRENT_REMOTE_RUNS;) {
+      const waiter = slotWaiters[index]!;
+      if (!slotFreeFor(waiter.connectionId)) {
+        index += 1;
+        continue;
+      }
+      slotWaiters.splice(index, 1);
+      holdSlot(waiter.connectionId);
+      waiter.grant();
+    }
+  };
+
+  /**
+   * A run slot for one call: at once when one is free, else after waiting in
+   * line (oldest first) up to `RUN_SLOT_WAIT_MS`. Null once the call holds a
+   * slot; otherwise the cap that kept it out. A waiter is woken by a release,
+   * never by a poll, and its one timer is cleared when it is.
+   */
+  const takeRunSlot = async (connectionId: string): Promise<FullCap | null> => {
+    const fullCap = (): FullCap => (activeRuns >= MAX_CONCURRENT_REMOTE_RUNS ? "machine" : "connection");
+    if (slotFreeFor(connectionId)) {
+      holdSlot(connectionId);
+      return null;
+    }
+    if (slotWaiters.length >= MAX_RUN_SLOT_WAITERS) return fullCap();
+    return await new Promise<FullCap | null>((resolve) => {
+      const timer = setTimeout(() => {
+        const index = slotWaiters.indexOf(waiter);
+        if (index >= 0) slotWaiters.splice(index, 1);
+        resolve(fullCap());
+      }, RUN_SLOT_WAIT_MS);
+      const waiter = {
+        connectionId,
+        grant: () => {
+          clearTimeout(timer);
+          resolve(null);
+        },
+      };
+      slotWaiters.push(waiter);
+    });
+  };
+
   /** Runs one call on this computer. */
   const callTool = async (connection: RemoteMcpConnectionSummary, params: Record<string, unknown>): Promise<RemoteMcpToolResult> => {
     const typed = params.name === TOOL_NAME ? null : findTypedTool(params.name);
@@ -348,14 +428,12 @@ export function createRemoteMcpProtocol(deps: {
     const loggedCommand = Array.isArray(words) ? redactedCommandForLog(words.filter((w): w is string => typeof w === "string")) : "";
     if (!verdict.ok) return refuseHere(loggedCommand, verdict.reason);
     const logged = { ...logBase, ...(projectName ? { project: projectName } : {}), command: loggedCommand };
-    const connectionRuns = runsByConnection.get(connection.id) ?? 0;
-    if (activeRuns >= MAX_CONCURRENT_REMOTE_RUNS) {
+    const busy = await takeRunSlot(connection.id);
+    if (busy) {
       deps.record({ ...logged, outcome: "busy", exitCode: null, durationMs: 0 });
-      return toolError(`This machine is already running ${MAX_CONCURRENT_REMOTE_RUNS} remote commands. Wait for one to finish, then retry.`);
-    }
-    if (connectionRuns >= MAX_CONCURRENT_RUNS_PER_CONNECTION) {
-      deps.record({ ...logged, outcome: "busy", exitCode: null, durationMs: 0 });
-      return toolError(`This app already has ${MAX_CONCURRENT_RUNS_PER_CONNECTION} commands running. Wait for one to finish, then retry.`);
+      return toolError(busy === "machine"
+        ? `This machine is already running ${MAX_CONCURRENT_REMOTE_RUNS} remote commands. Wait for one to finish, then retry.`
+        : `This app already has ${MAX_CONCURRENT_RUNS_PER_CONNECTION} commands running. Wait for one to finish, then retry.`);
     }
     const timeoutMs = typed?.timeoutMs ? typed.timeoutMs(input) : clampTimeoutSeconds(input.timeout_seconds) * 1000;
     const runIn = (cwd: string, project: RemoteMcpProject | null) => runAdeForRemote({
@@ -369,11 +447,9 @@ export function createRemoteMcpProtocol(deps: {
       stdin,
       ...(typed?.maxOutputBytes ? { maxOutputBytes: typed.maxOutputBytes } : {}),
     });
-    const everyProject = typed?.everyProject && !nonEmptyString(input.project) ? await recentProjects() : null;
-    activeRuns += 1;
-    runsByConnection.set(connection.id, connectionRuns + 1);
     let result: RemoteRunResult;
     try {
+      const everyProject = typed?.everyProject && !nonEmptyString(input.project) ? await recentProjects() : null;
       if (typed && everyProject && everyProject.length > 1) {
         // One slot for the whole sweep, so a sweep cannot take every run this computer has.
         return await sweepProjects(typed, input, everyProject, runIn, logBase, loggedCommand);
@@ -384,10 +460,7 @@ export function createRemoteMcpProtocol(deps: {
       deps.record({ ...logged, outcome: "failed", exitCode: null, durationMs: 0, detail: message });
       return toolError(message);
     } finally {
-      activeRuns -= 1;
-      const left = (runsByConnection.get(connection.id) ?? 1) - 1;
-      if (left > 0) runsByConnection.set(connection.id, left);
-      else runsByConnection.delete(connection.id);
+      releaseSlot(connection.id);
     }
     const answered = (typed?.okExitCodes ?? [0]).includes(result.exitCode ?? -1);
     const outcome: RemoteMcpActivityOutcome = result.timedOut ? "timeout" : answered ? "ok" : "failed";
@@ -707,16 +780,22 @@ export function createRemoteMcpProtocol(deps: {
     const targets = (await router.roster()).filter((machine) =>
       (machine.isThisMachine || machine.included) && (!onlyMachineKey || machine.machineKey === onlyMachineKey));
     const self = router.thisMachine();
-    const timeoutMs = Math.min(forwardTimeoutMs(name, input), FAN_OUT_TIMEOUT_MS);
+    // A read gives each machine less time: one asleep must not cost the others' answers.
+    const timeoutMs = Math.min(forwardTimeoutMs(name, input), findTypedTool(name)?.write ? FAN_OUT_TIMEOUT_MS : FAN_OUT_READ_TIMEOUT_MS);
     const rows = await mapWithLimit(targets, MAX_FAN_OUT, async (machine) => {
       const ref = machine.isThisMachine ? self : { key: machine.machineKey, name: machine.name };
       const reason = machine.isThisMachine ? null : router.unavailableReason(machine);
+      const started = Date.now();
       const result = reason
         ? toolError(reason)
         : machine.isThisMachine
           ? hereResult ?? await callTool(connection, localParams)
           : await forwardTo(connection, name, input, machine, context, timeoutMs);
-      const text = firstText(result).replace(/^\[machine: [^\]\n]*\]\n?/, "");
+      // A failure that took the whole budget is a machine that never answered.
+      const silent = result.isError && !machine.isThisMachine && !reason && Date.now() - started >= timeoutMs;
+      const text = silent
+        ? `${machine.name}: no answer in ${Math.round(timeoutMs / 1000)} s (it may be asleep).`
+        : firstText(result).replace(/^\[machine: [^\]\n]*\]\n?/, "");
       return result.isError
         ? { machine: ref, ok: false, error: text, text }
         : { machine: ref, ok: true, result: result.structuredContent ?? { text }, text };

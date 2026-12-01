@@ -1065,8 +1065,10 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
       return { argv: [...argv, "--json"] };
     },
   },
-  // result: { sessionId, laneId, lane, title, phase: "running"|"setting_up"|"failed"|"cancelled", error?, link,
+  // result: { sessionId, laneId, lane, branch?, startedFrom?: { ref, sha, notes? }, title,
+  //           phase: "running"|"setting_up"|"failed"|"cancelled", error?, link,
   //           model?, modelId?, reasoningEffort?, permissionMode?, claudePermissionMode?, fastMode?, instanceId?, notify? }
+  //   `branch` and `startedFrom` are a new lane's: absent with `lane`; `sha` is null for an imported branch.
   //   `phase` is the chat's, not the launch's: "running" means the agent started and works on the prompt.
   {
     name: "chat_start",
@@ -1141,10 +1143,19 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
       const phase = isRecord(record.launch) || nonEmptyString(record.phase)
         ? chatPhaseOfLaunch(nonEmptyString(record.phase) ?? nonEmptyString(launch.phase))
         : sessionId ? "running" : null;
+      // A new lane: its branch and what it started from, so the caller knows what the work is on.
+      const branch = nonEmptyString(launch.branchRef);
+      const startRef = nonEmptyString(launch.baseRef);
+      const startSha = nonEmptyString(launch.startSha);
+      const startNotes = Array.isArray(launch.startNotes) ? launch.startNotes.filter((note) => typeof note === "string" && note.trim()) : [];
       return {
         sessionId,
         laneId,
         lane: nonEmptyString(launch.laneName),
+        ...(branch ? { branch } : {}),
+        ...(startRef || startSha
+          ? { startedFrom: { ref: startRef, sha: startSha, ...(startNotes.length ? { notes: startNotes } : {}) } }
+          : {}),
         title: nonEmptyString(launch.title) ?? nonEmptyString(session.title),
         phase,
         ...(error ? { error } : {}),

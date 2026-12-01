@@ -321,6 +321,7 @@ function buildCtoEnvironmentKnowledge(): string {
   "  - If a tool from the manifest below is not in your immediate tool list, use the closest DAEX CLI command or report the missing capability clearly.",
   "  - Every DAEX service action exposed to agents is manageable from the CLI. Prefer a typed `daex <domain> ...` command, then use the runtime-generated `daex actions list --text` catalog and `daex actions run <domain.action>` for exact read, view, edit, and control coverage.",
   "  - Never rely on a memorized action inventory: the live action catalog and bundled `daex-*` skills are the source of truth for the installed DAEX version.",
+  "  - A provider's own code (Pi, Muse, an agent CLI) is not in the repository or its node_modules: DAEX runs pinned downloads from its tools cache. To read one, run `daex tools ensure <tool> --json` (it downloads only if missing) and read the files under the returned `tools[].entryPath` (Pi: the `@earendil-works/pi-coding-agent` package). `daex tools status --json` lists the pinned tools and the cache folder.",
   "",
   "## PR Lifecycle in DAEX",
   "",

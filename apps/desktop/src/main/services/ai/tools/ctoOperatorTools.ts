@@ -15,6 +15,8 @@ import {
   readOrReport,
   REMOTE_LANE_CREATE_TIMEOUT_MS,
   SPAWN_REMOTE_CHAT_BUDGET_MS,
+  spawnedChatAccess,
+  spawnedChatAccountChoice,
   spawnWarnings,
   summarizeLane,
   withSpawnWarnings,
@@ -44,6 +46,7 @@ import type {
   AutomationRun,
   AutomationRunListArgs,
   GitPullArgs,
+  NormalizedLinearIssue,
   OperatorNavigationSuggestion,
   PtyCreateArgs,
   SessionSettleOverride,
@@ -386,6 +389,7 @@ function buildIssueBrief(issue: Awaited<ReturnType<IssueTracker["fetchIssueById"
     `Priority: ${issue.priorityLabel || "unknown"}`,
     `Labels: ${issue.labels.join(", ") || "none"}`,
     `Assignee: ${issue.assigneeName || "unassigned"}`,
+    issue.archivedAt ? `Archived: ${issue.archivedAt}` : "",
     issue.url ? `URL: ${issue.url}` : "",
   ].filter((line) => line.length > 0).join("\n");
 }
@@ -744,6 +748,20 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
   });
   const { remoteMachine, onMachine, runRemote } = crossMachine;
 
+  /** A new chat's account name from the cached usage snapshot; null when it has none or the read fails. */
+  const accountLabelFor = async (session: { provider?: string | null; instanceId?: string | null }): Promise<string | null> => {
+    const instanceId = session.instanceId?.trim();
+    if (!instanceId || !deps.usageService) return null;
+    try {
+      const snapshot = await deps.usageService.getUsageSnapshot() as UsageSnapshot | null;
+      const account = (snapshot?.accounts ?? []).find((entry) =>
+        entry.instanceId === instanceId && entry.provider === session.provider);
+      return account?.label?.trim() || null;
+    } catch {
+      return null;
+    }
+  };
+
   /**
    * `machine: "cloud"`: one new ADE Cloud computer for one new lane, through
    * the home brain's `cloud.lane_launch` under this CTO chat's identity, so
@@ -963,9 +981,11 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       "(e.g. 'anthropic/claude-opus-5' for Opus, 'anthropic/claude-sonnet-5' for Sonnet, " +
       "'anthropic/claude-haiku-5-5' for Haiku, 'openai/gpt-5.6-sol' for Sol): DAEX never picks a model for an agent. " +
       "Set initialPrompt to seed the chat with a task description — the agent will begin working immediately. " +
-      "Pass permissionMode only when the user asks for a specific access level; omitting it keeps the provider's " +
-      "own default, which is the safe choice. It accepts DAEX's full permission contract, including auto and " +
-      "config-toml; for Droid's finer-grained levels, pass droidPermissionMode. " +
+      "Omitting permissionMode is NOT read-only: a chat that reports to you starts at your own level (full access), and a peer " +
+      "or a chat on another machine starts at that machine's default, which is full access unless the project sets otherwise. " +
+      "Pass 'plan' for read-only work, or a lower mode when the user asks for one. It accepts DAEX's full permission contract, " +
+      "including auto and config-toml; for Droid's finer-grained levels, pass droidPermissionMode. " +
+      "The result's access field is the level the chat really runs at (plan, ask, auto-edit, full-auto or unknown). " +
       "This creates a full DAEX chat with UI, streaming, tool approval, and service integration. " +
       "Use this when the user asks for 'a chat' or 'an agent'. If they explicitly want a terminal or CLI tool, use createTerminal instead. " +
       "It is for real work (code changes, long investigations), or a read-only background helper (permissionMode 'plan' on your own lane) " +
@@ -986,7 +1006,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
           "Access level for the spawned agent, translated to each provider's native controls: "
           + "'default' uses the provider default, 'auto' delegates approvals where supported, "
           + "'plan' is read-only, 'edit' accepts file edits, 'full-auto' skips every approval, "
-          + "and 'config-toml' uses provider config. Omit to inherit the provider default.",
+          + "and 'config-toml' uses provider config. Omit for the default described above (full access unless configured).",
         ),
       droidPermissionMode: z
         .enum(AGENT_CHAT_DROID_PERMISSION_MODE_VALUES)
@@ -1153,8 +1173,11 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
           modelId: session.modelId ?? null,
           permissionMode: session.permissionMode ?? null,
           droidPermissionMode: session.droidPermissionMode ?? null,
+          access: spawnedChatAccess(session),
           spawnKind: session.spawnKind ?? null,
           instanceId: session.instanceId ?? null,
+          accountLabel: await accountLabelFor(session),
+          accountChosenBy: spawnedChatAccountChoice(instanceId, session.instanceId),
           ...withSpawnWarnings(spawnWarnings({
             requestedPermissionMode: permissionMode,
             session,
@@ -2242,24 +2265,45 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
   // ---------------------------------------------------------------------------
 
   defineLazyTool(tools, "listLinearIssues", () => linear({
-    description: "Search Linear issues by project slug and state.",
+    description: "List or search Linear issues. With no filters it lists every team's open issues (started and unstarted). Narrow with projectSlugs, teamKey, query (title, description or an identifier like ABC-12) and stateTypes (triage, backlog, unstarted, started, completed, canceled). Archived issues are left out.",
     inputSchema: z.object({
       projectSlugs: z.array(z.string()).optional(),
+      teamKey: z.string().trim().min(1).optional().describe("Team key, e.g. ENG."),
+      query: z.string().trim().min(1).optional().describe("Words or an issue identifier to search for."),
       stateTypes: z.array(z.string()).optional(),
       limit: z.number().int().positive().max(100).optional().default(25),
     }),
-    execute: async ({ projectSlugs, stateTypes, limit }) => {
-      if (!deps.issueTracker) return { success: false, error: "Linear issue tracker is not available." };
+    execute: async ({ projectSlugs, teamKey, query, stateTypes, limit }) => {
+      const tracker = deps.issueTracker;
+      if (!tracker) return { success: false, error: "Linear issue tracker is not available." };
       try {
-        const issues = await deps.issueTracker.fetchCandidateIssues({
-          projectSlugs: projectSlugs ?? [],
-          stateTypes: stateTypes ?? ["started", "unstarted"],
-        });
+        const slugs = (projectSlugs ?? []).map((slug) => slug.trim()).filter(Boolean);
+        const states = stateTypes ?? ["started", "unstarted"];
+        let issues: NormalizedLinearIssue[];
+        let totalAvailable: number | null;
+        if (slugs.length > 0 && !teamKey && !query) {
+          issues = await tracker.fetchCandidateIssues({ projectSlugs: slugs, stateTypes: states });
+          totalAvailable = issues.length;
+        } else {
+          // One search per project (or one across all teams), each bounded by the limit.
+          const results = await Promise.all((slugs.length > 0 ? slugs : [null]).map((projectSlug) => tracker.searchIssues({
+            projectSlug,
+            teamKey: teamKey ?? null,
+            query: query ?? null,
+            stateTypes: states,
+            first: limit,
+            includeArchived: false,
+          })));
+          issues = results.flatMap((result) => result.issues);
+          totalAvailable = results.every((result) => typeof result.totalCount === "number")
+            ? results.reduce((sum, result) => sum + (result.totalCount ?? 0), 0)
+            : results.some((result) => result.pageInfo.hasNextPage) ? null : issues.length;
+        }
         const limited = issues.slice(0, limit);
         return {
           success: true,
           count: limited.length,
-          totalAvailable: issues.length,
+          totalAvailable,
           issues: limited.map((issue) => ({
             id: issue.id,
             identifier: issue.identifier,
@@ -2279,7 +2323,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
   }));
 
   defineLazyTool(tools, "getLinearIssue", () => linear({
-    description: "Fetch a single Linear issue by ID or identifier.",
+    description: "Fetch a single Linear issue by ID or identifier. Archived issues are returned too, with an Archived line.",
     inputSchema: z.object({
       issueId: z.string().trim().min(1),
     }),

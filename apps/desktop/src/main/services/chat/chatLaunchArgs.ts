@@ -225,6 +225,9 @@ function parseChatLaunchChat(value: unknown): ChatLaunchChatArgs {
   const create: ChatLaunchChatArgs["create"] = {
     ...parseAgentChatCreateFields(rawCreate),
     ...(asTrimmedString(rawCreate.credentialId) ? { credentialId: asTrimmedString(rawCreate.credentialId)! } : {}),
+    // A title the caller chose for the chat (`daex chat launch --title`); the
+    // chat keeps it instead of an AI title. The launch's own `title` is only its label.
+    ...(asTrimmedString(rawCreate.title) ? { title: asTrimmedString(rawCreate.title)! } : {}),
   };
   const runtime = rawMessage.runtime === "local" || rawMessage.runtime === "cloud" ? rawMessage.runtime : null;
   const remoteMcp = parseRemoteMcpTurnLabel(rawMessage.metadata);

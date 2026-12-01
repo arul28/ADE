@@ -257,6 +257,13 @@ export type ChatLaunchSnapshot = {
   branchRef: string | null;
   /** The ref the lane branches from, e.g. `origin/main`. */
   baseRef: string | null;
+  /**
+   * The commit the new lane started at, once its checkout made it. Absent for
+   * an imported branch, after a restart mid-checkout, and from an older brain.
+   */
+  startSha?: string | null;
+  /** How the lane's start went another way than asked (a failed fetch, a missing branch), in plain words; absent when it did not. */
+  startNotes?: string[];
   worktreePath: string | null;
   /** Default lane template applied to this lane, if any. */
   templateName: string | null;

@@ -1,5 +1,4 @@
 /** `ade jira …`: issue operations routed through the brain's Jira connection. */
-import fs from "node:fs";
 import {
   CliUsageError,
   HELP_BY_COMMAND,
@@ -11,6 +10,7 @@ import {
   readFlag,
   readIntOption,
   readRepeatedValues,
+  readSecretStdin,
   readTextOrFileOption,
   readValue,
   renderTable,
@@ -286,7 +286,7 @@ export function buildJiraPlan(args: string[]): CliPlan {
     const email = requireValue(readValue(args, ["--email"]), "--email");
     const tokenFromStdin = readFlag(args, ["--token-stdin", "--api-token-stdin"]);
     if (!tokenFromStdin) throw new CliUsageError("Connect requires --token-stdin; pipe the API token on stdin.");
-    const apiToken = fs.readFileSync(0, "utf8").trim();
+    const apiToken = readSecretStdin("Jira API token").trim();
     if (!apiToken) throw new CliUsageError("No Jira API token was read from stdin.");
     return {
       kind: "execute", label: "jira connect", connectRole: "cto",

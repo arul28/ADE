@@ -299,8 +299,17 @@ home ([Proof in the CTO's answer](../proof.md#proof-in-the-ctos-answer)).
 `spawnChat` without a `laneId` creates a fresh lane (`createCtoExecutionLaneResolver`,
 shared by the in-process CTO and the MCP bridge); an explicit `laneId` is honoured.
 A local spawn onto the main checkout is refused unless `permissionMode` is `plan`.
-`machine` names another machine, with a one-time check-in to wake the CTO. A
-finished child reports as one line (title, provider, outcome, PR).
+With no `permissionMode` a `subagent` child starts at the CTO's own level (full
+access), and a peer or a remote chat at its machine's default (full access unless
+the project sets otherwise). The result's `access` is the level the chat really
+runs at, read from its native fields by the permission ladder
+(`sessionPermissionLevel`; `unknown` when it rests on a config file);
+`accountChosenBy` is `requested` or `machine_pick`, and a local spawn also names
+the account (`accountLabel`, from the cached usage snapshot).
+`machine` names another machine, with a one-time check-in to wake the CTO; the
+check-in tells the person only a result they have not heard or what they must
+do, and otherwise ends with `noReply`. Nothing cancels it when the chat finishes
+early. A finished child reports as one line (title, provider, outcome, PR).
 
 ### Stuck children and "Waiting on you"
 
@@ -308,7 +317,13 @@ The stall judge (`ctoStallJudge.ts`) calls a child stuck after: 2 minutes on a
 question or permission card; 3 minutes idle (with a PR needing work, ready, or no
 PR); 20 minutes mid-turn with no output. Children quiet on purpose (settled,
 snoozed, archived, at a usage limit, waiting on background work, a schedule or a
-PR watch) and stalls older than a day are left alone. The CTO gets one
+PR watch) and stalls older than a day are left alone. A child idle with no PR
+work, whose last turn ended cleanly and whose report for that turn already
+reached the CTO (its `spawn_completed` notice is in the CTO's in-memory events,
+newer than the child's last move), is not nudged: the report was the news. That
+stall is recorded as told, so it stays quiet when the proof is gone later. When
+delivery cannot be shown (a restart, a report still in the outbox, a failed or
+stopped turn) the idle nudge still goes. The CTO gets one
 `Stall nudge:` wake (`hostContinuation.reason: "cto_stall_nudge"`) per stall, at
 least 5 minutes apart, at most 5 stalls each; state in kv `cto:stall-nudges:v1`
 and `cto:stall-last-nudge:v1`. The first run after an upgrade records a baseline
