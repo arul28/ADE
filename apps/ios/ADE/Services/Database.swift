@@ -68,6 +68,8 @@ final class DatabaseService {
     let behind: Int
     let remoteBehind: Int
     let rebaseInProgress: Bool
+    /// `lanes.created_by_json`; nil for unknown.
+    let createdBy: LaneCreator?
   }
 
   private struct SessionRow {
@@ -730,7 +732,8 @@ final class DatabaseService {
              coalesce(s.behind, 0) as behind,
              coalesce(s.remote_behind, -1) as remote_behind,
              coalesce(s.rebase_in_progress, 0) as rebase_in_progress,
-             l.project_id
+             l.project_id,
+             l.created_by_json
         from lanes l
         left join lane_state_snapshots s on s.lane_id = l.id
        where \(projectPredicate) (? = 1 or l.archived_at is null)
@@ -766,7 +769,8 @@ final class DatabaseService {
         ahead: Int(sqlite3_column_int64(statement, 16)),
         behind: Int(sqlite3_column_int64(statement, 17)),
         remoteBehind: Int(sqlite3_column_int64(statement, 18)),
-        rebaseInProgress: sqlite3_column_int(statement, 19) == 1
+        rebaseInProgress: sqlite3_column_int(statement, 19) == 1,
+        createdBy: decodeJson(stringValue(statement, index: 21), as: LaneCreator.self).flatMap { $0.isKnown ? $0 : nil }
       )
     }
 
@@ -808,7 +812,8 @@ final class DatabaseService {
           tags: row.tags,
           folder: row.folder,
           createdAt: row.createdAt,
-          archivedAt: row.archivedAt
+          archivedAt: row.archivedAt,
+          createdBy: row.createdBy
         )
       }
   }
@@ -907,9 +912,11 @@ final class DatabaseService {
           insert into lanes (
             id, project_id, name, description, lane_type, base_ref, branch_ref, worktree_path,
             attached_root_path, is_edit_protected, color, icon, tags_json, folder,
-            status, created_at, archived_at
-          ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            status, created_at, archived_at, created_by_json
+          ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           on conflict(id) do update set
+            -- A list from an older brain carries no creator; keep the one stored.
+            created_by_json = coalesce(excluded.created_by_json, lanes.created_by_json),
             project_id = excluded.project_id,
             name = excluded.name,
             description = excluded.description,
@@ -972,6 +979,7 @@ final class DatabaseService {
           } else {
             sqlite3_bind_null(statement, 17)
           }
+          try bindOptionalJson(lane.createdBy, to: statement, index: 18)
         }
 
         _ = try execute("""
@@ -2913,6 +2921,13 @@ final class DatabaseService {
     try ensureColumn(
       tableName: "lanes",
       columnName: "folder",
+      definition: "text"
+    )
+    // Who made the lane (`LaneCreator` JSON; null is unknown). The brain writes
+    // it at creation; a changeset that carries it fails to apply without it.
+    try ensureColumn(
+      tableName: "lanes",
+      columnName: "created_by_json",
       definition: "text"
     )
     try ensureColumn(

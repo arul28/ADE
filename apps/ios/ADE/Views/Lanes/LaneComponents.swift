@@ -664,8 +664,11 @@ struct LaneDuoDetailLayout<Dashboard: View, Git: View>: View {
           .foregroundStyle(ADEColor.textPrimary)
           .lineLimit(2)
           .accessibilityAddTraits(.isHeader)
+        // Who made the lane, as the desktop overview says it ("by you",
+        // "by Codex", "with daex"); nothing when unknown.
         (Text(verbatim: lane.branchRef).font(.subheadline.monospaced())
-          + Text(verbatim: machineName.map { $0.isEmpty ? "" : "  ·  \($0)" } ?? "").font(.subheadline))
+          + Text(verbatim: machineName.map { $0.isEmpty ? "" : "  ·  \($0)" } ?? "").font(.subheadline)
+          + Text(verbatim: laneCreatorPhrase(lane.createdBy).map { "  ·  \($0)" } ?? "").font(.subheadline))
           .foregroundStyle(ADEColor.textSecondary)
           .lineLimit(1)
           .truncationMode(.middle)

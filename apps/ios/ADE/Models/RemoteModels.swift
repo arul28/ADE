@@ -763,6 +763,77 @@ struct LaneSummary: Codable, Identifiable, Equatable {
   var createdAt: String
   var archivedAt: String?
   var devicesOpen: [DeviceMarker]?
+  /// Who made the lane; nil when unknown (and from older brains).
+  var createdBy: LaneCreator? = nil
+}
+
+/// Who made a lane (desktop `LaneCreator`, stored in `lanes.created_by_json`):
+/// the person (`person`), an agent's chat (`agent`, with its title and
+/// provider), an automation (`automation`, with its name), or the `daex` CLI
+/// run by hand (`cli`). Decodes from anything: a shape this build does not
+/// know reads as unknown (`isKnown` false) and never fails the lane list.
+struct LaneCreator: Codable, Equatable, Hashable {
+  var kind: String
+  var label: String? = nil
+  var chatSessionId: String? = nil
+  var provider: String? = nil
+
+  private enum CodingKeys: String, CodingKey { case kind, label, chatSessionId, provider }
+
+  init(kind: String, label: String? = nil, chatSessionId: String? = nil, provider: String? = nil) {
+    self.kind = kind
+    self.label = label
+    self.chatSessionId = chatSessionId
+    self.provider = provider
+  }
+
+  init(from decoder: Decoder) throws {
+    guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
+      kind = ""
+      return
+    }
+    func text(_ key: CodingKeys) -> String? {
+      let value = ((try? c.decodeIfPresent(String.self, forKey: key)) ?? nil)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      return value?.isEmpty == false ? value : nil
+    }
+    kind = text(.kind) ?? ""
+    label = text(.label)
+    chatSessionId = text(.chatSessionId)
+    provider = text(.provider)
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(kind, forKey: .kind)
+    try c.encodeIfPresent(label, forKey: .label)
+    try c.encodeIfPresent(chatSessionId, forKey: .chatSessionId)
+    try c.encodeIfPresent(provider, forKey: .provider)
+  }
+
+  var isKnown: Bool { ["person", "agent", "automation", "cli"].contains(kind) }
+}
+
+/// The lane's "made by" words, as the desktop Lanes overview says them: "by
+/// you", "by Codex" (the agent's provider; its chat title when no provider is
+/// known), "by <automation name>", "with daex". Nil for unknown.
+func laneCreatorPhrase(_ creator: LaneCreator?) -> String? {
+  guard let creator, creator.isKnown else { return nil }
+  switch creator.kind {
+  case "person":
+    return "by you"
+  case "agent":
+    if let name = ADESharedTheme.providerDisplayName(for: creator.provider) {
+      return "by \(name)"
+    }
+    return creator.label.map { "by \($0)" } ?? "by an agent"
+  case "automation":
+    return creator.label.map { "by \($0)" } ?? "by an automation"
+  case "cli":
+    return "with \(Brand.cliName)"
+  default:
+    return nil
+  }
 }
 
 /// Where a new lane's branch starts, and on which copy of that branch
