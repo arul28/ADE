@@ -1174,6 +1174,12 @@ ingestion remain supported and independently tested. Clean-host Stable/Beta
 coexistence, second-account pipe denial, reboot/restart recovery,
 signed/installed update proof, and real GUI captures are external host evidence;
 list missing artifacts as blockers rather than claiming them from mocks.
+"External" names the host, not who captures it: before listing one as missing,
+run `daex machines list --projects --text` and `daex devices --text`, and when
+a suitable machine is online, capture it there with `--machine` after one
+`daex chat ask` for that machine. Only steps that need a person's hands (a
+keypress no DAEX surface can make, a permission or password prompt, a
+clean-host install) stay with the owner, as a short concrete list.
 Cumulative full-system scenarios are assigned to the top proof PR, and a lower
 layer records that assignment in `deferredProofScenarios` rather than dropping
 the scenario. A scenario required at the current stack position and still
