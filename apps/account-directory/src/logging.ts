@@ -12,7 +12,7 @@ const SERVICE = "ade-account-directory";
 
 export function logActivityRelayFailure(args: {
   correlationId: string;
-  operation: "purge" | "restore";
+  operation: "purge" | "remove" | "forget" | "restore";
   machineKey: string;
   reason: string;
   attempts: number;

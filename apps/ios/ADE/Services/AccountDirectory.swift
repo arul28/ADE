@@ -298,8 +298,145 @@ struct AccountMachine: Codable, Equatable, Identifiable, Hashable {
   }
 }
 
-private struct AccountMachinesResponse: Codable {
+private struct AccountMachinesResponse: Decodable {
   let machines: [AccountMachine]
+  /// Machines someone chose Forget for, newest first. A server that has none
+  /// (or sends something unreadable) leaves this empty, never the list.
+  let forgotten: [AccountForgottenMachine]
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    machines = try container.decode([AccountMachine].self, forKey: .machines)
+    let rawForgotten = (try? container.decodeIfPresent([AccountForgottenMachineWire].self, forKey: .forgotten)) ?? nil
+    var seen = Set<String>()
+    forgotten = (rawForgotten ?? []).prefix(accountForgottenMachinesMax).compactMap { wire -> AccountForgottenMachine? in
+      guard let machine = wire.machine, seen.insert(machine.machineKey).inserted else { return nil }
+      return machine
+    }
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case machines, forgotten
+  }
+}
+
+/// Most forgotten machines a list answer may carry (the server sends up to 100).
+let accountForgottenMachinesMax = 100
+
+/// A machine someone chose Forget for (`GET /account/machines` `forgotten`).
+/// It left the machine list on every device but is still signed in; "Show
+/// again" lists it once more. Tracks `AdeAccountForgottenMachine` on desktop.
+struct AccountForgottenMachine: Equatable, Identifiable, Hashable {
+  let machineKey: String
+  let name: String?
+  /// Epoch milliseconds.
+  let forgottenAt: Double
+
+  var id: String { machineKey }
+
+  /// The name its row shows; a missing name reads "this computer".
+  var displayName: String { name ?? "this computer" }
+
+  var forgottenDate: Date { Date(timeIntervalSince1970: forgottenAt / 1000) }
+}
+
+/// One `forgotten` entry as sent. Every field is optional so one malformed
+/// entry is skipped instead of failing the whole machine list.
+private struct AccountForgottenMachineWire: Decodable {
+  let machine: AccountForgottenMachine?
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    let key = ((try? container.decodeIfPresent(String.self, forKey: .machineKey)) ?? nil)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let name = ((try? container.decodeIfPresent(String.self, forKey: .name)) ?? nil)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let forgottenAt = (try? container.decodeIfPresent(Double.self, forKey: .forgottenAt)) ?? nil
+    guard let key, !key.isEmpty, key.count <= 200, let forgottenAt, forgottenAt.isFinite else {
+      machine = nil
+      return
+    }
+    machine = AccountForgottenMachine(
+      machineKey: key,
+      name: name.flatMap { !$0.isEmpty && $0.count <= 120 ? $0 : nil },
+      forgottenAt: forgottenAt
+    )
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case machineKey, name, forgottenAt
+  }
+}
+
+/// The machine list's two halves: the listed machines and the forgotten ones.
+struct AccountMachineList: Equatable {
+  let machines: [AccountMachine]
+  let forgotten: [AccountForgottenMachine]
+}
+
+/// "Remove from account" signs a computer out of DAEX; "Forget" only hides it
+/// from the machine list. The copy for both, mirroring the desktop's helpers in
+/// apps/desktop/src/shared/accountDirectory.ts (change both together). Names
+/// come from the row; a missing name reads "this computer".
+enum AccountMachineActionCopy {
+  static let removeMenuLabel = "Remove from account…"
+  static let forgetMenuLabel = "Forget…"
+
+  static func removeConfirmTitle(_ name: String?) -> String {
+    "Remove \(subject(name)) from your \(Brand.name) account?"
+  }
+
+  /// What a Remove does, then whether the machine is online right now.
+  static func removeConfirmBody(_ name: String?, online: Bool) -> String {
+    [
+      "\(capitalized(subject(name))) will be signed out of \(Brand.name) and disappear from your machine list on every device. Chats, terminals and files on it stay on that computer. To use it with \(Brand.name) again, someone has to sign in on it.",
+      online
+        ? "It's online now and will be signed out within a minute."
+        : "It's offline. It will be signed out as soon as it connects.",
+    ].joined(separator: "\n\n")
+  }
+
+  static let removeConfirmLabel = "Remove and sign out"
+
+  static func forgetConfirmTitle(_ name: String?) -> String {
+    "Forget \(subject(name))?"
+  }
+
+  static func forgetConfirmBody(_ name: String?) -> String {
+    "\(capitalized(subject(name))) leaves your machine list on every device. It stays signed in to \(Brand.name). To see it again, choose Show again under Forgotten computers, or reconnect it from that computer."
+  }
+
+  static let forgetConfirmLabel = "Forget"
+
+  static func removedToast(_ name: String?) -> String {
+    "Removed \(subject(name)) and signed it out"
+  }
+
+  static func forgottenToast(_ name: String?) -> String {
+    "Forgot \(subject(name)). It's still signed in."
+  }
+
+  static func shownAgainToast(_ name: String?) -> String {
+    "\(capitalized(subject(name))) is back in your list"
+  }
+
+  static func forgottenHeading(_ count: Int) -> String {
+    "Forgotten computers (\(count))"
+  }
+
+  static let showAgainLabel = "Show again"
+
+  /// 409 `cloud_computer` from Remove or Forget.
+  static let cloudComputerError = "This is a \(Brand.cloudName) computer. Delete it to remove it from your account."
+
+  private static func subject(_ name: String?) -> String {
+    let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return trimmed.isEmpty ? "this computer" : trimmed
+  }
+
+  private static func capitalized(_ text: String) -> String {
+    text.prefix(1).uppercased() + text.dropFirst()
+  }
 }
 
 /// The power half of a machine row's second line, or nil when the machine said
@@ -447,6 +584,15 @@ struct AccountDirectoryClient {
     token: String,
     refreshToken: (() async -> String?)? = nil
   ) async throws -> [AccountMachine] {
+    try await fetchMachineList(baseURL: baseURL, token: token, refreshToken: refreshToken).machines
+  }
+
+  /// The machine list with its forgotten machines (`GET /account/machines`).
+  func fetchMachineList(
+    baseURL: URL,
+    token: String,
+    refreshToken: (() async -> String?)? = nil
+  ) async throws -> AccountMachineList {
     let correlationID = UUID().uuidString.lowercased()
     func request(using accessToken: String) async throws -> (Data, HTTPURLResponse) {
       var request = URLRequest(url: baseURL.appendingPathComponent("account/machines"))
@@ -482,7 +628,8 @@ struct AccountDirectoryClient {
     switch http.statusCode {
     case 200:
       do {
-        return try JSONDecoder().decode(AccountMachinesResponse.self, from: data).machines
+        let decoded = try JSONDecoder().decode(AccountMachinesResponse.self, from: data)
+        return AccountMachineList(machines: decoded.machines, forgotten: decoded.forgotten)
       } catch {
         throw DirectoryError.transport("The directory returned unreadable data.")
       }
@@ -536,8 +683,10 @@ struct AccountDirectoryClient {
 
 extension AccountDirectoryClient {
   /// Removes a machine from the account (`DELETE /account/machines/<key>`), as
-  /// the desktop's "Remove from account" does. The machine can only rejoin when
-  /// someone confirms it on that computer.
+  /// the desktop's "Remove from account" does: the server signs that computer
+  /// out of DAEX and takes it off every device's list. It comes back only when
+  /// someone signs in on it. A DAEX Cloud computer is refused (delete it
+  /// instead).
   func deleteMachine(
     baseURL: URL,
     token: String,
@@ -549,6 +698,83 @@ extension AccountDirectoryClient {
     let url = baseURL
       .appendingPathComponent("account/machines")
       .appendingPathComponent(key)
+    let (data, response) = try await sendMachineRequest(
+      method: "DELETE",
+      url: url,
+      body: nil,
+      token: token,
+      refreshToken: refreshToken
+    )
+    switch response.statusCode {
+    case 200...299:
+      return
+    case 401, 403:
+      throw DirectoryError.unauthorized
+    case 409:
+      throw DirectoryError.transport(AccountMachineActionCopy.cloudComputerError)
+    case 502 where ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["machineRemoved"] as? Bool == true:
+      // Removed and signed out; only clearing its Activity failed, which the
+      // server reports and does not undo.
+      return
+    default:
+      throw DirectoryError.server(response.statusCode)
+    }
+  }
+
+  /// Forgets a machine for the whole account
+  /// (`POST /account/machines/<key>/forget`): it leaves the machine list on
+  /// every device and stays signed in. Answers when it was forgotten (epoch
+  /// ms); a second call answers the first time.
+  @discardableResult
+  func forgetMachine(
+    baseURL: URL,
+    token: String,
+    machineKey: String,
+    refreshToken: (() async -> String?)? = nil
+  ) async throws -> Double? {
+    let key = machineKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !key.isEmpty else { throw DirectoryError.transport("No machine to forget.") }
+    let url = baseURL
+      .appendingPathComponent("account/machines")
+      .appendingPathComponent(key)
+      .appendingPathComponent("forget")
+    let (data, response) = try await sendMachineRequest(
+      method: "POST",
+      url: url,
+      body: nil,
+      token: token,
+      refreshToken: refreshToken
+    )
+    switch response.statusCode {
+    case 200...299:
+      let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+      return (payload?["forgottenAt"] as? NSNumber)?.doubleValue
+    case 401, 403:
+      throw DirectoryError.unauthorized
+    case 404:
+      throw DirectoryError.transport("This computer is no longer on your account.")
+    case 409:
+      throw DirectoryError.transport(AccountMachineActionCopy.cloudComputerError)
+    default:
+      throw DirectoryError.server(response.statusCode)
+    }
+  }
+
+  /// "Show again" for a forgotten machine
+  /// (`DELETE /account/machines/<key>/forget`). Idempotent; the machine is
+  /// listed again from its next heartbeat.
+  func unforgetMachine(
+    baseURL: URL,
+    token: String,
+    machineKey: String,
+    refreshToken: (() async -> String?)? = nil
+  ) async throws {
+    let key = machineKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !key.isEmpty else { throw DirectoryError.transport("No machine to show.") }
+    let url = baseURL
+      .appendingPathComponent("account/machines")
+      .appendingPathComponent(key)
+      .appendingPathComponent("forget")
     let (_, response) = try await sendMachineRequest(
       method: "DELETE",
       url: url,

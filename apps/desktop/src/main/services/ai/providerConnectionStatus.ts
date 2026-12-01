@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { AiProviderConnectionStatus, AiProviderConnections, AiProviderSignInState } from "../../../shared/types";
 import type { CliAuthStatus } from "./authDetector";
-import type { CopilotSdkRuntimeResolution } from "./acpExecutables";
+import { checkKimiWindowsPrerequisites, type CopilotSdkRuntimeResolution } from "./acpExecutables";
 import {
   isCodexTokenStale,
   probeClaudeKeychainLogin,
@@ -682,6 +682,8 @@ export async function buildProviderConnections(
   applyRuntimeHealth(muse, getProviderRuntimeHealth("muse"));
 
   const acpConnections: Partial<Record<AcpProviderId, AiProviderConnectionStatus>> = {};
+  /** Providers this machine cannot run at all, so ADE's copy downloading changes nothing. */
+  const machinePrerequisiteMissing = new Set<string>();
   for (const provider of ACP_PROVIDER_IDS) {
     const metadata = ACP_PROVIDER_METADATA[provider];
     const cli = cliStatuses.find((status) => status.cli === provider) ?? null;
@@ -724,6 +726,18 @@ export async function buildProviderConnections(
         : authAvailable ? "signed-in" : "signed-out",
     };
     applyRuntimeHealth(status, health);
+    // Kimi's Windows binary runs every command through Git Bash, and its chat
+    // and terminal refuse to start without it (the same check). Said here, the
+    // picker leaves Kimi out and Settings names the fix before a first send
+    // fails on it. Read only on Windows; elsewhere the check is a no-op.
+    if (provider === "kimi") {
+      const prerequisite = checkKimiWindowsPrerequisites();
+      if (!prerequisite.ok) {
+        status.runtimeAvailable = false;
+        status.blocker = prerequisite.message;
+        machinePrerequisiteMissing.add(provider);
+      }
+    }
     acpConnections[provider] = status;
   }
 
@@ -747,7 +761,13 @@ export async function buildProviderConnections(
     copilot,
   };
   for (const status of Object.values(connections)) {
-    if (status && !status.runtimeDetected && !status.runtimeAvailable && runtimeDownloadPending(status.provider)) {
+    if (
+      status
+      && !status.runtimeDetected
+      && !status.runtimeAvailable
+      && !machinePrerequisiteMissing.has(status.provider)
+      && runtimeDownloadPending(status.provider)
+    ) {
       status.runtimeDownloadPending = true;
     }
   }

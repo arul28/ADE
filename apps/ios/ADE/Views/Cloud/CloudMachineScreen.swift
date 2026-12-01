@@ -1160,19 +1160,13 @@ enum CloudLaneComputerDelete {
     } catch {
       return Outcome(failure: cloudServerFailureMessage(error), chatsLeft: true)
     }
-    // Off the account's machines too, as the desktop's delete does: else the
-    // lane stays in Lanes and Work from the machine list.
+    // The account server takes a deleted computer off the account's machines
+    // itself (else the lane stays in Lanes and Work from the machine list).
+    // Drop this phone's copy of the row and read the list again.
     let account = AccountService.shared
-    if let key = accountMachineKey,
-       let row = account.machines.first(where: { $0.machineKey.caseInsensitiveCompare(key) == .orderedSame }) {
-      do {
-        try await account.removeMachineFromAccount(row)
-      } catch {
-        cloudLaneDeleteLog.notice("cloud_lane delete account_row=left error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
-      }
+    if let key = accountMachineKey {
+      account.dropMachineLocally(machineKey: key)
     }
-    // The server may have taken the row off already: read the list again so
-    // this phone's copy drops it either way.
     await account.loadMachines()
     // The chats go after the computer, so a last saved part can't bring one back.
     // No machine key: its saved chats can't be named, so none were deleted.

@@ -124,6 +124,12 @@ export type GlobalState = {
   };
   recentProjects?: RecentProject[];
   pendingInstallUpdate?: PendingInstallUpdate;
+  /**
+   * An ADE account sign-in this app started and has not ended. Cleared when it
+   * ends; one still here at launch was abandoned (the app quit while the
+   * browser was open) and is reported once as such (`accountSignInAnalytics`).
+   */
+  pendingAccountSignIn?: { source: "browser" | "device_code"; startedAt: string };
   recentlyInstalledUpdate?: RecentlyInstalledUpdate;
   /**
    * Open local project tabs, written as they change. Read only on the launch

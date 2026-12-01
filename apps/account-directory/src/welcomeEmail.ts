@@ -57,6 +57,7 @@ import {
 import { logCloud, reportCloudFailure, warnCloud } from "./cloud/store";
 import { accountDistinctId, uuidFromSeed } from "./sinkUtils";
 import { trustedHttpsOrigin } from "./trustedOrigin";
+import { CATEGORY_LABELS, lifecycleCategoryOf, type LifecycleCategory } from "./lifecycleEmail/categories";
 
 export type WelcomeEmailEnv = {
   DB?: D1Database;
@@ -110,15 +111,17 @@ export async function scheduleWelcomeEmail(
   ).bind(account.userId, account.signedUpAtMs, account.signedUpAtMs + WELCOME_EMAIL_DELAY_MS).run();
 }
 
-/** `user.deleted`: the account's row and opt-out go with it. */
+/** `user.deleted`: the account's rows and opt-outs go with it, the lifecycle emails' too (`lifecycleEmail/`). */
 export async function deleteWelcomeEmailRows(db: D1Database, userId: string): Promise<void> {
   await db.batch([
     db.prepare("delete from welcome_emails where user_id = ?").bind(userId),
     db.prepare("delete from email_opt_outs where user_id = ?").bind(userId),
+    db.prepare("delete from lifecycle_email_log where user_id = ?").bind(userId),
+    db.prepare("delete from email_category_opt_outs where user_id = ?").bind(userId),
   ]);
 }
 
-function publicOrigin(env: WelcomeEmailEnv): string | null {
+export function publicOrigin(env: WelcomeEmailEnv): string | null {
   return trustedHttpsOrigin(env.BILLING_RETURN_ORIGIN, { requireExactOrigin: true });
 }
 
@@ -126,8 +129,14 @@ function unsubscribeToken(env: WelcomeEmailEnv, userId: string): Promise<string>
   return workerKeyedHash(env, UNSUBSCRIBE_KEY_LABEL, userId);
 }
 
-async function unsubscribeUrl(env: WelcomeEmailEnv, origin: string, userId: string): Promise<string> {
+/**
+ * The signed unsubscribe link. A lifecycle email names its `category`, so the
+ * page can offer "stop these" beside "stop all"; the token covers the account
+ * only (a changed category still opts out only that account).
+ */
+export async function unsubscribeUrl(env: WelcomeEmailEnv, origin: string, userId: string, category?: LifecycleCategory): Promise<string> {
   const query = new URLSearchParams({ u: userId, t: await unsubscribeToken(env, userId) });
+  if (category) query.set("c", category);
   return `${origin}${UNSUBSCRIBE_PATH}?${query.toString()}`;
 }
 
@@ -186,7 +195,7 @@ async function finish(db: D1Database, userId: string, outcome: Outcome, variant?
 }
 
 /** Resend answers that a later try can change: a rate limit, a server error, a key or domain problem. */
-const retryableResendStatus = (status: number): boolean => status === 401 || status === 403 || status === 429 || status >= 500;
+export const retryableResendStatus = (status: number): boolean => status === 401 || status === 403 || status === 429 || status >= 500;
 
 async function sendOne(env: WelcomeEmailEnv, db: D1Database, row: DueRow, sender: Sender): Promise<void> {
   // The claim: one tick sends a row, even when two ticks overlap.
@@ -296,7 +305,7 @@ type Choice = { title: string; body: string; label: string; url: string; primary
 
 type RenderedWelcomeEmail = { subject: string; text: string; html: string };
 
-const COLORS = {
+export const COLORS = {
   page: "#0a0a0f",
   card: "#16161e",
   border: "#27273a",
@@ -377,7 +386,7 @@ function renderWelcomeEmail(input: {
   return { subject, text, html: renderHtml({ subject, heading, intro, body: body.html, footer, unsubscribeUrl: input.unsubscribeUrl }) };
 }
 
-function rowsTable(rows: string[]): string {
+export function rowsTable(rows: string[]): string {
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
 ${rows.join("\n")}
 </table>`;
@@ -397,7 +406,7 @@ function stepRow(step: Step, index: number, last: boolean): string {
 }
 
 /** A filled (primary) or outlined button. */
-function button(label: string, url: string, primary: boolean): string {
+export function button(label: string, url: string, primary: boolean): string {
   const cell = primary
     ? `bgcolor="${COLORS.accent}" style="background:${COLORS.accent};border-radius:10px;"`
     : `style="border:1px solid ${COLORS.accentBright};border-radius:10px;"`;
@@ -417,7 +426,8 @@ ${button(choice.label, choice.url, choice.primary)}
 </td></tr>`;
 }
 
-function renderHtml(email: { subject: string; heading: string; intro: string; body: string; footer: string; unsubscribeUrl: string }): string {
+/** The welcome email's page; a lifecycle email passes its own `homeUrl` (the logo's link, with its UTM). */
+export function renderHtml(email: { subject: string; heading: string; intro: string; body: string; footer: string; unsubscribeUrl: string; homeUrl?: string }): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark"><meta name="supported-color-schemes" content="dark"><title>${escapeHtml(email.subject)}</title></head>
@@ -425,7 +435,7 @@ function renderHtml(email: { subject: string; heading: string; intro: string; bo
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;">${escapeHtml(email.intro)}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${COLORS.page}" style="background:${COLORS.page};"><tr><td align="center" style="padding:40px 16px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:480px;">
-<tr><td style="padding:0 4px 20px;"><a href="${SITE_URL}/?${UTM}" style="text-decoration:none;"><img src="${LOGO_URL}" width="72" height="35" alt="DAEX" style="display:block;border:0;font:700 24px ${FONT};color:${COLORS.heading};"></a></td></tr>
+<tr><td style="padding:0 4px 20px;"><a href="${escapeHtml(email.homeUrl ?? `${SITE_URL}/?${UTM}`)}" style="text-decoration:none;"><img src="${LOGO_URL}" width="72" height="35" alt="DAEX" style="display:block;border:0;font:700 24px ${FONT};color:${COLORS.heading};"></a></td></tr>
 <tr><td bgcolor="${COLORS.card}" style="background:${COLORS.card};border:1px solid ${COLORS.border};border-radius:14px;padding:32px;">
 <h1 style="margin:0 0 8px;font:700 24px/31px ${FONT};color:${COLORS.heading};">${escapeHtml(email.heading)}</h1>
 <p style="margin:0 0 24px;font:16px/24px ${FONT};color:${COLORS.muted};">${escapeHtml(email.intro)}</p>
@@ -444,10 +454,12 @@ export function isUnsubscribeRequest(url: URL): boolean {
   return url.pathname === UNSUBSCRIBE_PATH;
 }
 
-function page(status: number, title: string, body: string, form?: { action: string }): Response {
-  const button = form
-    ? `<form method="post" action="${escapeHtml(form.action)}" style="margin:24px 0 0;"><button type="submit" style="cursor:pointer;border:0;background:${COLORS.accent};color:#fff;border-radius:10px;padding:12px 20px;font:600 15px/20px ${FONT};">Unsubscribe</button></form>`
-    : "";
+/** A page with up to two buttons; the first is filled, the second outlined. */
+function page(status: number, title: string, body: string, forms: Array<{ action: string; label: string }> = []): Response {
+  const button = forms.map((form, index) => {
+    const look = index === 0 ? `border:0;background:${COLORS.accent};` : `border:1px solid ${COLORS.accentBright};background:transparent;`;
+    return `<form method="post" action="${escapeHtml(form.action)}" style="margin:${index === 0 ? 24 : 12}px 0 0;"><button type="submit" style="cursor:pointer;${look}color:#fff;border-radius:10px;padding:12px 20px;font:600 15px/20px ${FONT};">${escapeHtml(form.label)}</button></form>`;
+  }).join("");
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(title)}</title></head>
 <body style="margin:0;background:${COLORS.page};"><div style="max-width:480px;margin:80px auto;padding:0 16px;">
 <img src="${LOGO_URL}" width="72" height="35" alt="DAEX" style="display:block;margin:0 0 20px;">
@@ -466,6 +478,11 @@ function page(status: number, title: string, body: string, form?: { action: stri
  * or a mail client's one-click unsubscribe) records the opt-out and ends a
  * waiting email. A bad or missing signature is refused the same way for an
  * unknown account and a known one.
+ *
+ * A lifecycle email's link adds `c=<category>`: the page then offers "Stop
+ * <these>" (`scope=category`, one `email_category_opt_outs` row) and "Stop
+ * all DAEX tips" (`scope=all`). A POST without `scope=category` (a mail
+ * client's one-click unsubscribe, every older link) stops all tips.
  */
 export async function handleUnsubscribeRequest(request: Request, env: WelcomeEmailEnv): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "GET, POST" } });
@@ -477,18 +494,41 @@ export async function handleUnsubscribeRequest(request: Request, env: WelcomeEma
   const valid = userId.length > 0 && userId.length <= 512 && token.length > 0
     && constantTimeEqual(token, await unsubscribeToken(env, userId));
   if (!valid) return page(400, "This link doesn’t work", "It’s incomplete or was changed. Open the unsubscribe link from the email again.");
+  const category = lifecycleCategoryOf(url.searchParams.get("c"));
+  const scoped = (scope: "category" | "all") => {
+    const query = new URLSearchParams(url.search);
+    query.set("scope", scope);
+    return `${UNSUBSCRIBE_PATH}?${query.toString()}`;
+  };
   if (request.method === "GET") {
-    return page(200, "Unsubscribe from DAEX tips?", "Billing and account notices still come.", { action: `${UNSUBSCRIBE_PATH}${url.search}` });
+    if (category) {
+      return page(200, "Unsubscribe from DAEX emails?", "Billing and account notices still come.", [
+        { action: scoped("category"), label: `Stop ${CATEGORY_LABELS[category]}` },
+        { action: scoped("all"), label: "Stop all DAEX tips" },
+      ]);
+    }
+    return page(200, "Unsubscribe from DAEX tips?", "Billing and account notices still come.", [{ action: `${UNSUBSCRIBE_PATH}${url.search}`, label: "Unsubscribe" }]);
   }
   const now = Date.now();
-  // Only an account that still has its email row: a deleted account's rows
-  // are gone, and an old link must not write its id back.
+  // Only an account that still has an email row (the welcome email's or a
+  // lifecycle email's): a deleted account's rows are gone, and an old link
+  // must not write its id back.
+  const hasEmailRow = "(exists (select 1 from welcome_emails where user_id = ?) or exists (select 1 from lifecycle_email_log where user_id = ?))";
+  if (category && url.searchParams.get("scope") === "category") {
+    await env.DB.prepare(`
+      insert into email_category_opt_outs (user_id, category, opted_out_at)
+      select ?, ?, ? where ${hasEmailRow}
+      on conflict(user_id, category) do nothing
+    `).bind(userId, category, now, userId, userId).run();
+    logCloud("lifecycle_email.unsubscribed", { category });
+    return page(200, "You’re unsubscribed", `DAEX won’t send you ${CATEGORY_LABELS[category]} again. Billing and account notices still come.`);
+  }
   await env.DB.batch([
     env.DB.prepare(`
       insert into email_opt_outs (user_id, opted_out_at)
-      select ?, ? where exists (select 1 from welcome_emails where user_id = ?)
+      select ?, ? where ${hasEmailRow}
       on conflict(user_id) do nothing
-    `).bind(userId, now, userId),
+    `).bind(userId, now, userId, userId),
     env.DB.prepare("update welcome_emails set finished_at = ?, outcome = 'skipped_opted_out' where user_id = ? and finished_at is null").bind(now, userId),
   ]);
   logCloud("welcome_email.unsubscribed");

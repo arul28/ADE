@@ -143,7 +143,8 @@ import {
 import { isExpectedFailure, isExpectedOutcome, isOfflineFetchError, isProgrammingError } from "../../desktop/src/shared/sentry/expectedFailure";
 import { describeFetchTransportFailure } from "../../desktop/src/shared/fetchTransportFailure";
 import { forwardLogToSentry } from "../../desktop/src/shared/sentry/logBridge";
-import { expectedErrorKind } from "../../desktop/src/shared/expectedError";
+import { expectedErrorKind, markExpected } from "../../desktop/src/shared/expectedError";
+import { BRAND } from "../../desktop/src/shared/brand";
 import { brainStackFrames } from "../../desktop/src/shared/runtimeActionReplyError";
 import {
   ADE_AGENT_SKILLS_DIRS_ENV,
@@ -178,6 +179,7 @@ import {
   LAUNCH_PROFILE_TITLE,
   LAUNCH_PROFILE_TOOL_TYPE,
   resolveCleanShellLaunchFields,
+  clampLaunchProfilePermissionMode,
   validateLaunchProfilePermissionMode,
   type CliProvider,
   type LaunchProfile,
@@ -6891,6 +6893,14 @@ async function runTool(args: {
     }
     const services = getAdeActionDomainServices(runtime);
     const service = services[domain];
+    // A brain with no sync service holds no lane shares: a coded answer the
+    // Lanes screen reads (`laneShareModel.ts`), not an unavailable domain.
+    if (!service && domain === "lane_share") {
+      throw markExpected(new JsonRpcError(
+        JsonRpcErrorCode.invalidParams,
+        encodeCodedErrorMessage("lane_share_no_runtime", `Lane sharing needs the project's ${BRAND.NAME} brain with sync on. Open the project in ${BRAND.NAME} and try again.`),
+      ), "environment");
+    }
     // No ADE Cloud for this account: the domain answers as if it weren't here.
     if (!service || (domain === "cloud" && !(await cloudActionsEnabled(runtime, services)))) {
       throw new JsonRpcError(JsonRpcErrorCode.invalidParams, `Domain '${domain}' is unavailable in this runtime.`);
@@ -8072,9 +8082,10 @@ async function runTool(args: {
       : spawnKind === "subagent" && parentLevel === "full-auto"
         ? "full-auto"
         : configuredCliLaunchPermissionMode(runtime, provider) ?? requestedPermissionMode;
-    const permissionMode = cliCeiling
+    // A mode the provider has no tier for (`auto` on Kimi, Pi, Copilot) runs as its nearest one.
+    const permissionMode = clampLaunchProfilePermissionMode(provider, cliCeiling
       ? clampGenericPermissionMode(defaultPermissionMode, cliCeiling) as AgentChatPermissionMode
-      : defaultPermissionMode;
+      : defaultPermissionMode);
     const droidPermissionMode = cliCeiling && requestedDroidPermissionMode
       && permissionLevelRank(permissionLevelForDroid(requestedDroidPermissionMode)) > permissionLevelRank(cliCeiling)
       ? permissionFieldsForLevel("droid", cliCeiling).droidPermissionMode

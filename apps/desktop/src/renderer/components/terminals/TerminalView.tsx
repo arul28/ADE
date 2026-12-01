@@ -1334,11 +1334,36 @@ function clearPtyInputFlushTimer(runtime: CachedRuntime): void {
   }
 }
 
+/** When each terminal last said its typing did not arrive; one notice a minute at most. */
+const ptyInputFailureNoticeAt = new WeakMap<CachedRuntime, number>();
+const PTY_INPUT_FAILURE_NOTICE_INTERVAL_MS = 60_000;
+
+/**
+ * A write the terminal's machine refused or never got (it is unreachable).
+ * The keys are gone, so say so once instead of letting them vanish; a burst
+ * of typing raises one toast, not one per key.
+ */
+function notePtyInputFailed(runtime: CachedRuntime): void {
+  if (runtime.disposed) return;
+  const now = Date.now();
+  const last = ptyInputFailureNoticeAt.get(runtime);
+  if (last != null && now - last < PTY_INPUT_FAILURE_NOTICE_INTERVAL_MS) return;
+  ptyInputFailureNoticeAt.set(runtime, now);
+  showToast({
+    id: `terminal-input-failed:${runtime.ptyId}`,
+    tone: "warning",
+    title: "What you typed didn't reach the terminal",
+    message: "Its machine isn't answering. Check the connection, then type again.",
+  });
+}
+
 function writePtyInputNow(runtime: CachedRuntime, data: string) {
   if (!data || runtime.disposed) return;
   // A terminal with no known machine has no PTY to write to.
   if (!runtime.runtimePin) return;
-  window.ade.pty.write({ ptyId: runtime.ptyId, data }, runtime.runtimePin).catch(() => {});
+  window.ade.pty.write({ ptyId: runtime.ptyId, data }, runtime.runtimePin).catch(() => {
+    notePtyInputFailed(runtime);
+  });
 }
 
 function consumePendingPtyInput(runtime: CachedRuntime): string {

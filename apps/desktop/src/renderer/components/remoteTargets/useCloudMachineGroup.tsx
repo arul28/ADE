@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
-import { UserMinus } from "@phosphor-icons/react";
+import { EyeSlash, UserMinus } from "@phosphor-icons/react";
+import { ACCOUNT_MACHINE_MENU_LABELS } from "../../../shared/accountDirectory";
 import { cloudCatalogOf, cloudMachineSelfUpdating, type CloudMachine } from "../../../shared/adeCloud";
 import { cloudUnitWords } from "../../../shared/cloudUnitWords";
 import { accountMachineDisplayName } from "../../../shared/accountDirectory";
@@ -153,7 +154,7 @@ export function useCloudMachineGroup(args: {
 
   /**
    * The extras every row gets: a cloud box its strip and box actions, any
-   * other account machine Remove from ADE.
+   * other account machine Remove from account and Forget.
    */
   function rowExtrasFor(row: MachineRow): RowExtras {
     const accountMachine = rowAccountMachine(row);
@@ -166,7 +167,7 @@ export function useCloudMachineGroup(args: {
       return {
         footer: boxStrip(ctx, false),
         extraActions: cloudActions.actionsFor(ctx, onAccountError),
-        // Remove from ADE takes the saved connection with it; without an
+        // Delete computer takes the saved connection with it; without an
         // account row, the row keeps its own Remove from this computer.
         hideLocalRemove: ctx.accountMachine != null,
         selfUpdating: cloudMachineSelfUpdating(box),
@@ -177,24 +178,53 @@ export function useCloudMachineGroup(args: {
     const name = row.kind === "saved" ? row.target.name : accountMachineDisplayName(accountMachine) ?? "this computer";
     // A box deleted on the provider site leaves its row on the account, offline for good.
     const deletedBox = cloudResult?.state === "ok" && isDeletedCloudRow(accountMachine, cloudResult.deletedInstanceIds ?? []);
+    const targetId = row.kind === "saved" ? row.target.id : row.kind === "account" ? row.matchedTargetId : null;
     const removeFromAde = () => void cloudActions.removeFromAde({
       machine: accountMachine,
       name,
-      targetId: row.kind === "saved" ? row.target.id : row.kind === "account" ? row.matchedTargetId : null,
-      box: null,
+      targetId,
+      onError: onAccountError,
+    });
+    const forgetFromAccount = () => void cloudActions.forgetFromAccount({
+      machine: accountMachine,
+      name,
+      targetId,
       deletedOnCloud: deletedBox,
       onError: onAccountError,
     });
+    // A row whose cloud computer was deleted on the provider's side only
+    // needs its entry gone: Forget is the cleanup, nothing is left to sign out.
+    if (deletedBox) {
+      return {
+        extraActions: [{
+          key: "forget-ade",
+          label: ACCOUNT_MACHINE_MENU_LABELS.forget,
+          ariaLabel: `Forget ${name}`,
+          icon: <EyeSlash size={14} />,
+          onSelect: forgetFromAccount,
+        }],
+        parked: cloudDeletedRow(name, forgetFromAccount),
+      };
+    }
     return {
-      extraActions: [{
-        key: "remove-ade",
-        label: `Remove from ${BRAND.NAME}`,
-        ariaLabel: `Remove ${name} from ${BRAND.NAME}`,
-        icon: <UserMinus size={14} />,
-        danger: true,
-        onSelect: removeFromAde,
-      }],
-      parked: deletedBox ? cloudDeletedRow(name, removeFromAde) : null,
+      extraActions: [
+        {
+          key: "remove-ade",
+          label: ACCOUNT_MACHINE_MENU_LABELS.remove,
+          ariaLabel: `Remove ${name} from your ${BRAND.NAME} account`,
+          icon: <UserMinus size={14} />,
+          danger: true,
+          onSelect: removeFromAde,
+        },
+        {
+          key: "forget-ade",
+          label: ACCOUNT_MACHINE_MENU_LABELS.forget,
+          ariaLabel: `Forget ${name}`,
+          icon: <EyeSlash size={14} />,
+          onSelect: forgetFromAccount,
+        },
+      ],
+      parked: null,
     };
   }
 

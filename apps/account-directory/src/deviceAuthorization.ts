@@ -58,6 +58,19 @@ export type DeviceAuthorizationRequestOptions = {
     accessToken: string;
     machineKey: string;
   }) => Promise<string | null>;
+  /**
+   * Called at most once per device authorization, right after the one-time
+   * consume was won, for a sign-in started by a machine (a machine key was
+   * bound) whose token exchange returned a refresh token: the server keeps
+   * that grant so a later "Remove from account" can end it
+   * (`machineGrants.ts`). Injected for the same reason as `mintPairingGrant`.
+   * A failure never fails the sign-in.
+   */
+  escrowGrant?: (args: {
+    accessToken: string;
+    refreshToken: string;
+    machineKey: string;
+  }) => Promise<void>;
 };
 
 export type DeviceAuthorizationRow = {
@@ -703,7 +716,7 @@ async function handleDeviceToken(
   request: Request,
   env: DeviceAuthorizationEnv,
   options: Required<Pick<DeviceAuthorizationRequestOptions, "now">>
-    & Pick<DeviceAuthorizationRequestOptions, "mintPairingGrant">,
+    & Pick<DeviceAuthorizationRequestOptions, "mintPairingGrant" | "escrowGrant">,
 ): Promise<Response> {
   if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
   const body = await parseJsonBody(request);
@@ -785,6 +798,15 @@ async function handleDeviceToken(
       machineKey: row.machine_key,
     }).catch(() => null)
     : null;
+  // Kept on the same terms: only once the consume is won, so a racing second
+  // redemption stores nothing, and never at the cost of the sign-in.
+  if (row.machine_key && approvedToken.refresh_token && options.escrowGrant) {
+    await options.escrowGrant({
+      accessToken: approvedToken.access_token,
+      refreshToken: approvedToken.refresh_token,
+      machineKey: row.machine_key,
+    }).catch(() => {});
+  }
   return json(pairingGrant ? { ...approvedToken, pairing_grant: pairingGrant } : approvedToken);
 }
 
@@ -800,6 +822,7 @@ export function resolveDeviceRequestOptions(options: DeviceAuthorizationRequestO
     now: options.now ?? Date.now,
     randomBytes: options.randomBytes ?? defaultRandomBytes,
     mintPairingGrant: options.mintPairingGrant,
+    escrowGrant: options.escrowGrant,
   };
 }
 

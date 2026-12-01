@@ -9851,8 +9851,18 @@ export function createLaneService({
      * Refuses the project root, a symlink, and a path Git has registered again.
      */
     async deleteLeftoverWorktree(laneId: string): Promise<{ removed: boolean }> {
+      if (!leftoverWorktreeByLaneId.has(laneId)) {
+        // The map is read once per process; another DAEX process on this
+        // project (the brain, the desktop) may have written the entry since.
+        loadLeftoverWorktrees();
+      }
       const leftover = leftoverWorktreeByLaneId.get(laneId);
-      if (!leftover) throw new Error("That folder is no longer waiting to be deleted.");
+      if (!leftover) {
+        // Nothing is waiting to be deleted any more (handled elsewhere, or
+        // already gone): the dialog has nothing left to do, so it closes.
+        logger.info("lane.leftover_worktree_not_waiting", { laneId });
+        return { removed: false };
+      }
       if (!leftover.canDelete) {
         throw new Error(`${BRAND.NAME} will not remove a lane folder through a symbolic link.`);
       }

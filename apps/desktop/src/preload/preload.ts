@@ -683,6 +683,9 @@ import type {
   AdeAccountLocalMachineIdentity,
   AdeAccountMachine,
   AdeAccountMachineRemovalResult,
+  AdeAccountMachineForgetResult,
+  AdeAccountMachineUnforgetResult,
+  AdeAccountThisComputerRemovalResult,
   AdeAccountMachinePairingRepairResult,
   AdeAccountSyncHostStartResult,
   AdeAccountSessionRepairResult,
@@ -14911,6 +14914,13 @@ const adeBridge = {
     },
     removeMachine: (machineKey: string): Promise<AdeAccountMachineRemovalResult> =>
       ipcRenderer.invoke(IPC.accountRemoveMachine, { machineKey }),
+    // Account calls: one account-wide answer, so no pin.
+    forgetMachine: (machineKey: string): Promise<AdeAccountMachineForgetResult> =>
+      ipcRenderer.invoke(IPC.accountForgetMachine, { machineKey }),
+    unforgetMachine: (machineKey: string): Promise<AdeAccountMachineUnforgetResult> =>
+      ipcRenderer.invoke(IPC.accountUnforgetMachine, { machineKey }),
+    removeThisComputer: (): Promise<AdeAccountThisComputerRemovalResult> =>
+      ipcRenderer.invoke(IPC.accountRemoveThisComputer),
     repairMachinePairing: (): Promise<AdeAccountMachinePairingRepairResult> =>
       ipcRenderer.invoke(IPC.accountRepairMachinePairing),
     startSyncHost: (): Promise<AdeAccountSyncHostStartResult> =>

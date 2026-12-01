@@ -142,7 +142,7 @@ struct SettingsMachinesPreviewHost: View {
         SettingsMachinePageContent(
           machine: failing,
           error: Self.failingError,
-          actions: SettingsMachinePageActions(rename: {}, removeFromAccount: {})
+          actions: SettingsMachinePageActions(rename: {}, removeFromAccount: {}, forgetOnAccount: {})
         )
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
@@ -150,7 +150,7 @@ struct SettingsMachinesPreviewHost: View {
         SettingsMachinePageContent(
           machine: showsUpdates ? machines[0] : machines[1],
           updateOrigin: showsUpdates ? Self.updateOrigin : nil,
-          actions: SettingsMachinePageActions(rename: {}, removeFromAccount: {})
+          actions: SettingsMachinePageActions(rename: {}, removeFromAccount: {}, forgetOnAccount: {})
         )
           .navigationTitle("")
           .navigationBarTitleDisplayMode(.inline)

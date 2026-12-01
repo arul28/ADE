@@ -237,7 +237,7 @@ function startTrackedDownload(name: string, context: ToolsContext): Promise<Tool
     if (error) {
       lastFailureAt.set(name, Date.now());
       // The typed kind is the diagnosis; the message can carry local paths.
-      fetchLogger?.warn("tools.on_demand_fetch_failed", { tool: name, kind: error.kind });
+      fetchLogger?.warn("tools.on_demand_fetch_failed", { tool: name, kind: error.kind, httpStatus: error.httpStatus ?? null });
     } else {
       lastFailureAt.delete(name);
       fetchLogger?.info("tools.on_demand_fetch_complete", { tool: name });

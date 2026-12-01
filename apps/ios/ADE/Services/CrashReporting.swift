@@ -291,12 +291,16 @@ enum CrashReporting {
   /// nearly every hang. The kind is the exception type (`App Hang Fully
   /// Blocked`, `Fatal App Hang Fully Blocked` for a watchdog kill) plus where
   /// the main thread was: the innermost ADE function when the phone named
-  /// one, else the library it was blocked in (SQLite, SwiftUI, …), so hangs
-  /// with different causes stay apart.
+  /// one, else the ADE screen shown (`screen` tag), else `no_app_frame`.
+  /// Keying a stack with no ADE frame on its innermost system library split
+  /// one freeze into many issues (SwiftUI, CoreFoundation, QuartzCore, … by
+  /// where the sampler caught it); the screen is what tells which view hung.
   ///
   /// The OS's own hang reports (MetricKit's `MXHangDiagnostic`) get the same
   /// treatment: their title carries the duration ("hangDuration:2.4 sec"), so
-  /// each one opened its own issue. They group as `mx_hang` plus the same site.
+  /// each one opened its own issue. They group as `mx_hang` plus the ADE
+  /// function, else `no_app_frame`: a MetricKit report arrives a day later,
+  /// so the screen shown then says nothing about it.
   private static func groupAppHang(_ event: Sentry.Event) {
     guard let exception = event.exceptions?.last, let type = exception.type else { return }
     let isMetricKitHang = type == "MXHangDiagnostic"
@@ -307,9 +311,13 @@ enum CrashReporting {
       ?? event.threads?.first(where: { $0.current?.boolValue == true })?.stacktrace
       ?? (isMetricKitHang ? event.threads?.first(where: { $0.stacktrace?.frames.isEmpty == false })?.stacktrace : nil)
     let frames = stacktrace?.frames ?? []
-    let site = innermostAppFunction(frames) ?? innermostBlockingLibrary(frames)
+    let screenTag: String? = event.tags?["screen"]
+    // Only one of ADE's own screen names reaches a fingerprint.
+    let shownScreen: String? = screenTag.flatMap { ADEAnalyticsScreen(rawValue: $0)?.rawValue }
+    let screenSite: String? = isMetricKitHang ? nil : shownScreen.map { "screen:\($0)" }
+    let site: String = innermostAppFunction(frames) ?? screenSite ?? "no_app_frame"
     let kind = isMetricKitHang ? ["ios", "mx_hang"] : ["ios", "app_hang", type]
-    event.fingerprint = kind + (site.map { [$0] } ?? [])
+    event.fingerprint = kind + [site]
     // A MetricKit report arrives a day later, so this launch's publish counts
     // say nothing about it.
     if isMetricKitHang { return }
@@ -360,18 +368,6 @@ enum CrashReporting {
     })?.function
   }
 
-  /// The library of the innermost frame that is not the kernel's or the
-  /// thread library's wait, which every blocked stack ends in.
-  private static func innermostBlockingLibrary(_ frames: [Sentry.Frame]) -> String? {
-    frames.reversed().lazy
-      .compactMap { $0.package?.split(separator: "/").last.map(String.init) }
-      .first { !waitLibraries.contains($0) }
-  }
-
-  private static let waitLibraries: Set<String> = [
-    "libsystem_kernel.dylib", "libsystem_pthread.dylib", "libsystem_platform.dylib",
-  ]
-
   /// Reads a scrubbed Sentry error event into the report PostHog's
   /// `$exception` is built from. Transactions and info/debug messages are
   /// not errors and are not mirrored.
@@ -421,7 +417,28 @@ enum CrashReporting {
       level: level,
       fingerprint: fingerprint,
       replaySessionId: SessionReplay.currentSessionId(),
-      screen: event.tags?["screen"]
+      screen: event.tags?["screen"],
+      hang: event.context?["ade_hang"].map(hangReport(from:))
+    )
+  }
+
+  /// The numbers and closed words of an app hang's `ade_hang` context
+  /// (`groupAppHang`), for PostHog. `sanitizedExceptionProperties` keeps only
+  /// the allowlisted ones.
+  private static func hangReport(from context: [String: Any]) -> ADEAnalyticsExceptionReport.Hang {
+    var publishes: [String: ADEAnalyticsExceptionReport.Hang.Publishes] = [:]
+    for (source, value) in context["publishes"] as? [String: Any] ?? [:] {
+      guard let counts = value as? [String: Any] else { continue }
+      publishes[source] = ADEAnalyticsExceptionReport.Hang.Publishes(
+        last10s: counts["last_10s"] as? Int,
+        peakPerSecond: counts["peak_per_second"] as? Int
+      )
+    }
+    return ADEAnalyticsExceptionReport.Hang(
+      secondsSinceLaunch: context["seconds_since_launch"] as? Int,
+      lowPowerMode: context["low_power_mode"] as? Bool,
+      thermalState: context["thermal_state"] as? String,
+      publishes: publishes
     )
   }
 

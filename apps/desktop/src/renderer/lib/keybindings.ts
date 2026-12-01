@@ -13,6 +13,8 @@ type ParsedCombo = {
 };
 
 function normalizeKey(key: string): string {
+  // Some keydowns carry no key at all (autofill, an IME, synthetic events).
+  if (typeof key !== "string") return "";
   const k = key.trim();
   if (!k) return "";
   if (k.length === 1) return k.toLowerCase();

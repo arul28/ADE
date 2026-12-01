@@ -160,6 +160,49 @@ describe("device authorization bridge", () => {
     expect(env.DB.deviceRows[0]?.status).toBe("consumed");
   });
 
+  it("keeps a machine's new grant only after its one-time redemption is won", async () => {
+    const env = makeEnv();
+    const now = Date.parse("2026-07-14T12:00:00.000Z");
+    const deviceSecret = "daemon-device-secret-with-at-least-32-bytes";
+    const escrowGrant = vi.fn(async (_args: { accessToken: string; refreshToken: string; machineKey: string }) => {});
+    const created = await handleRequest(
+      request("POST", "/device/code", undefined, { device_secret: deviceSecret, machine_key: "machine-a" }),
+      env,
+      { now: () => now },
+    );
+    const device = await created.json() as Record<string, unknown>;
+    const approval = await handleRequest(deviceConfirmationRequest(String(device.user_code)), env, { now: () => now });
+    const state = (await signInUrlFrom(approval)).searchParams.get("state")!;
+    const tokenExchange = (async () => new Response(JSON.stringify({
+      access_token: "approved-access-token",
+      refresh_token: "approved-refresh-token",
+      token_type: "Bearer",
+      expires_in: 3600,
+    }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+    await handleRequest(
+      new Request(`https://directory.test/device/callback?code=one-time-code&state=${encodeURIComponent(state)}`),
+      env,
+      { now: () => now, fetchImpl: tokenExchange },
+    );
+
+    // Two redemptions of the same code race; only the one that wins the consume keeps the grant.
+    const redeem = () => handleRequest(
+      request("POST", "/device/token", undefined, { device_code: device.device_code, device_secret: deviceSecret }),
+      env,
+      { now: () => now + 6_000, escrowGrant },
+    );
+    const raced = await Promise.all([redeem(), redeem()]);
+    expect(raced.map((response) => response.status).sort()).toEqual([200, 401]);
+    expect(escrowGrant).toHaveBeenCalledTimes(1);
+    expect(escrowGrant).toHaveBeenCalledWith({
+      accessToken: "approved-access-token",
+      refreshToken: "approved-refresh-token",
+      machineKey: "machine-a",
+    });
+    expect((await redeem()).status).toBe(401);
+    expect(escrowGrant).toHaveBeenCalledTimes(1);
+  });
+
   it("uses the global fetch receiver for OAuth token exchange", async () => {
     // Production, 2026-09-22: every "Confirm it's you" ended as "Sign-in
     // failed", with "OAuth token exchange failed." in the row. The default

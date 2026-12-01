@@ -9783,7 +9783,9 @@ final class SyncService: ObservableObject {
           let expectedHostIdentity else {
       lastError = "Sign in again, then try connecting."
       connectionState = .error
-      ProductAnalytics.shared.captureMachineAdoptionOutcome(.failed)
+      // The rest of the guard is a machine record with no stable identity.
+      let signInRefused = owner.isEmpty || !AccountService.shared.isPairingCommitAuthorized(authorization)
+      ProductAnalytics.shared.captureMachineAdoptionOutcome(.failed, reason: signInRefused ? .notAuthorized : .other)
       return false
     }
 
@@ -9803,7 +9805,7 @@ final class SyncService: ObservableObject {
         guard existing.accountOwnerId == nil || existing.accountOwnerId == owner else {
           lastError = "This saved computer belongs to a different signed-in account."
           connectionState = .error
-          ProductAnalytics.shared.captureMachineAdoptionOutcome(.failed)
+          ProductAnalytics.shared.captureMachineAdoptionOutcome(.failed, reason: .otherAccount)
           return false
         }
         mergeAccountMachineRoutes(accountMachineRoutes(machine), into: &existing, owner: owner)
@@ -9821,7 +9823,7 @@ final class SyncService: ObservableObject {
       guard existing.accountOwnerId == nil || existing.accountOwnerId == owner else {
         lastError = "This saved computer belongs to a different signed-in account."
         connectionState = .error
-        ProductAnalytics.shared.captureMachineAdoptionOutcome(.failed)
+        ProductAnalytics.shared.captureMachineAdoptionOutcome(.failed, reason: .otherAccount)
         return false
       }
       mergeAccountMachineRoutes(machineRoutes, into: &existing, owner: owner)
@@ -9840,7 +9842,10 @@ final class SyncService: ObservableObject {
         attachedStorageKey: activeHostProfile.flatMap(profileStorageKey),
         targetStorageKey: profileStorageKey(existing)
       ) && focusedSocketMachineKey == profileStorageKey(existing)
-      ProductAnalytics.shared.captureMachineAdoptionOutcome(reconnected ? .reconnected : .failed)
+      ProductAnalytics.shared.captureMachineAdoptionOutcome(
+        reconnected ? .reconnected : .failed,
+        reason: connectAttemptIsWakingMachine ? .waking : .unreachable
+      )
       if !reconnected {
         lastConnectAttemptFailure = SyncConnectAttemptFailure(
           message: syncConnectFailureMessage(
@@ -9873,7 +9878,7 @@ final class SyncService: ObservableObject {
       let identityError = AccountAdoptionIdentityVerificationError(machineName: machine.displayName)
       lastError = identityError.localizedDescription
       connectionState = .error
-      ProductAnalytics.shared.captureMachineAdoptionOutcome(.failed)
+      ProductAnalytics.shared.captureMachineAdoptionOutcome(.failed, reason: .other)
       CrashReporting.capture(error, context: ["area": "pairing", "step": "identity_verify"])
       ProductAnalytics.shared.captureError(.pairing)
       return false
@@ -9890,7 +9895,7 @@ final class SyncService: ObservableObject {
         lastError = "That computer did not advertise a secure account connection route. Open \(Brand.name) on the computer and try again."
       }
       connectionState = .error
-      ProductAnalytics.shared.captureMachineAdoptionOutcome(.failed)
+      ProductAnalytics.shared.captureMachineAdoptionOutcome(.failed, reason: .other)
       return false
     }
 
@@ -10066,7 +10071,9 @@ final class SyncService: ObservableObject {
         machineIdentity: expectedHostIdentity,
         machineWasAsleep: blamesSleep
       )
-      ProductAnalytics.shared.captureMachineAdoptionOutcome(.failed)
+      let adoptionFailureReason: ADEAnalyticsMachineAdoptionFailureReason =
+        syncConnectFailureIsUnreachableMachine(error) ? (blamesSleep ? .waking : .unreachable) : .other
+      ProductAnalytics.shared.captureMachineAdoptionOutcome(.failed, reason: adoptionFailureReason)
       if !syncConnectFailureIsUnreachableMachine(error) && !syncConnectFailureIsExplainedRefusal(error) {
         CrashReporting.capture(error, context: ["area": "pairing", "step": "connect"])
       }
@@ -31266,11 +31273,14 @@ extension SyncService {
     connectionState == .disconnected && autoReconnectPausedByUser
   }
 
-  /// Settings "Forget on this phone": the machine leaves the connected set,
+  /// Settings "Unpair from this phone": the machine leaves the connected set,
   /// its saved pairing (profile and token) is dropped, and it is hidden from
   /// this phone's lists while it is offline (`HiddenMachineStore`). An online
   /// account machine stays listed as Available, ready to connect again.
-  func forgetMachineOnThisPhone(machineKey: String?, hiddenIdentity: String) {
+  /// `hide: false` drops only the pairing: an account-wide Forget already
+  /// takes the machine off every list, and a local hide would keep it off
+  /// this phone after someone chose Show again.
+  func forgetMachineOnThisPhone(machineKey: String?, hiddenIdentity: String, hide: Bool = true) {
     remoteLaneDetails.removeAll()
     if let machineKey {
       machineFleet?.stopKeepingLive(machineKey: machineKey)
@@ -31279,7 +31289,9 @@ extension SyncService {
         removeSavedHost(host)
       }
     }
-    HiddenMachineStore.shared.hide(identity: hiddenIdentity)
+    if hide {
+      HiddenMachineStore.shared.hide(identity: hiddenIdentity)
+    }
   }
 
   /// The account and cloud state `forgetDeletedCloudComputerPairings` last
@@ -31380,8 +31392,11 @@ extension SyncService {
     authorization: AccountPairingAuthorization,
     keepConnected: Bool
   ) async -> Result<String, SyncPairAlongsideFailure> {
-    func fail(_ message: String) -> Result<String, SyncPairAlongsideFailure> {
-      ProductAnalytics.shared.captureMachineAdoptionOutcome(.failed)
+    func fail(
+      _ message: String,
+      reason: ADEAnalyticsMachineAdoptionFailureReason = .other
+    ) -> Result<String, SyncPairAlongsideFailure> {
+      ProductAnalytics.shared.captureMachineAdoptionOutcome(.failed, reason: reason)
       return .failure(SyncPairAlongsideFailure(message: message))
     }
     // A pairing binds to the device id: never make one with a provisional id.
@@ -31391,7 +31406,10 @@ extension SyncService {
           AccountService.shared.isPairingCommitAuthorized(authorization),
           let expectedHostIdentity = syncNonEmpty(machine.deviceId),
           syncKnownSecureMachineIsAttemptable(directoryOnline: machine.online, hasStableIdentity: true)
-    else { return fail("Sign in again, then try connecting.") }
+    else {
+      let signInRefused = owner.isEmpty || !AccountService.shared.isPairingCommitAuthorized(authorization)
+      return fail("Sign in again, then try connecting.", reason: signInRefused ? .notAuthorized : .other)
+    }
     ProductAnalytics.shared.captureQuickConnect(.accountMachine)
 
     let machineRoutes = accountMachineRoutes(machine)
@@ -31403,7 +31421,7 @@ extension SyncService {
     // any other saved profile adopts afresh below.
     if let (key, existing) = savedAccountMachineProfile(identity: expectedHostIdentity, requiringDeviceBoundSecret: true) {
       guard existing.accountOwnerId == nil || existing.accountOwnerId == owner else {
-        return fail("This saved computer belongs to a different signed-in account.")
+        return fail("This saved computer belongs to a different signed-in account.", reason: .otherAccount)
       }
       var updated = existing
       mergeAccountMachineRoutes(machineRoutes, into: &updated, owner: owner)
@@ -31486,10 +31504,13 @@ extension SyncService {
       if error is AccountPairingConnectionSupersededError || error is CancellationError {
         return fail("The connection to your primary machine changed while \(machine.displayName) was pairing. Try again.")
       }
-      return fail(syncConnectFailureMessage(
-        wasWakingMachine: false,
-        transportMessage: SyncUserFacingError.message(for: error)
-      ))
+      return fail(
+        syncConnectFailureMessage(
+          wasWakingMachine: false,
+          transportMessage: SyncUserFacingError.message(for: error)
+        ),
+        reason: syncConnectFailureIsUnreachableMachine(error) ? .unreachable : .other
+      )
     }
   }
 

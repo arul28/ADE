@@ -11,6 +11,8 @@ import type { AccountProjectChangeResult, AccountProjectListResult } from "../..
 import { createCloudApiClient, type CloudApiClient } from "../../../shared/cloudApiClient";
 import { cloudClientHeaders } from "../../../shared/cloudClientHeaders";
 import {
+  ACCOUNT_MACHINE_CLOUD_COMPUTER_CODE,
+  ACCOUNT_MACHINE_CLOUD_COMPUTER_ERROR,
   DEFAULT_ADE_CLERK_ISSUER,
   DEFAULT_ADE_CLERK_OAUTH_CLIENT_ID,
   DEVELOPMENT_ADE_ACCOUNT_DIRECTORY_URL,
@@ -25,9 +27,12 @@ import {
   trustedAccountRelayBaseUrls,
 } from "../../../shared/accountDirectory";
 import type {
+  AdeAccountForgottenMachine,
   AdeAccountMachine,
+  AdeAccountMachineForgetResult,
   AdeAccountMachineRemovalResult,
   AdeAccountMachinesResult,
+  AdeAccountMachineUnforgetResult,
 } from "../../../shared/types/account";
 import {
   BrowserAccountSessionStore,
@@ -75,6 +80,19 @@ const REMOVAL_TIMEOUT_MESSAGE =
   "Removal timed out. Refresh Your computers — if it's still listed, try again.";
 const ACTIVITY_PURGE_FAILED_MESSAGE =
   "Removed from your account, but its Activity could not be cleared. Try removing it again to finish.";
+
+/** The cloud-computer sentence for a 409 `cloud_computer`, or `fallback`. */
+async function cloudComputerRefusalOr(response: Response, fallback: string): Promise<string> {
+  try {
+    const payload = await readBoundedAccountDirectoryJson(response);
+    return payload && typeof payload === "object"
+      && (payload as Record<string, unknown>).code === ACCOUNT_MACHINE_CLOUD_COMPUTER_CODE
+      ? ACCOUNT_MACHINE_CLOUD_COMPUTER_ERROR
+      : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 function isAbortError(cause: unknown): boolean {
   return cause instanceof Error && (cause.name === "AbortError" || cause.name === "TimeoutError");
@@ -143,6 +161,11 @@ export type BrowserAccountSnapshot = {
   imageUrl: string | null;
   expiresAt: string | null;
   machines: AdeAccountMachine[];
+  /**
+   * Machines hidden with "Forget" (still signed in), newest first, from the
+   * last directory read. Absent before a read or from an older server.
+   */
+  forgotten?: AdeAccountForgottenMachine[];
   relayBaseUrls: string[];
   message: string | null;
 };
@@ -984,6 +1007,7 @@ export class BrowserAccountClient {
         ? new Date(identity.expiresAtMs).toISOString()
         : null,
       machines: result.state === "ok" ? result.machines : [],
+      forgotten: result.state === "ok" ? result.forgotten ?? [] : this.snapshot.forgotten ?? [],
       relayBaseUrls: this.snapshot.relayBaseUrls,
       message: result.message,
     };
@@ -1461,6 +1485,9 @@ export class BrowserAccountClient {
         await this.expireSession();
         throw new Error(`${BRAND.NAME} account session expired.`);
       }
+      if (response.status === 409) {
+        throw new Error(await cloudComputerRefusalOr(response, `Couldn't remove that machine (409).`));
+      }
       if (!response.ok) {
         let payload: unknown = null;
         try {
@@ -1489,6 +1516,98 @@ export class BrowserAccountClient {
     } catch (cause) {
       if (isAbortError(cause) || controller.signal.aborted) {
         throw new Error(REMOVAL_TIMEOUT_MESSAGE);
+      }
+      throw cause;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * "Forget" (`POST …/forget`) and "Show again" (`DELETE …/forget`): one
+   * account call each. Forget hides the machine on every device; it stays
+   * signed in.
+   */
+  async forgetMachine(machineKeyValue: string): Promise<AdeAccountMachineForgetResult> {
+    const machineKey = machineKeyValue.trim();
+    const response = await this.sendForgetRequest(machineKey, "POST");
+    let payload: unknown = null;
+    try {
+      payload = await readBoundedAccountDirectoryJson(response);
+    } catch {
+      payload = null;
+    }
+    const forgottenAt = payload && typeof payload === "object"
+      && typeof (payload as Record<string, unknown>).forgottenAt === "number"
+      ? (payload as Record<string, number>).forgottenAt
+      : Date.now();
+    const removed = this.snapshot.machines.find((machine) => machine.machineKey === machineKey) ?? null;
+    this.snapshot = {
+      ...this.snapshot,
+      machines: this.snapshot.machines.filter((machine) => machine.machineKey !== machineKey),
+      forgotten: [
+        { machineKey, name: removed ? removed.customName ?? removed.name ?? null : null, forgottenAt },
+        ...(this.snapshot.forgotten ?? []).filter((entry) => entry.machineKey !== machineKey),
+      ],
+    };
+    return { ok: true, machineKey, forgottenAt };
+  }
+
+  async unforgetMachine(machineKeyValue: string): Promise<AdeAccountMachineUnforgetResult> {
+    const machineKey = machineKeyValue.trim();
+    const response = await this.sendForgetRequest(machineKey, "DELETE");
+    await response.body?.cancel().catch(() => undefined);
+    this.snapshot = {
+      ...this.snapshot,
+      forgotten: (this.snapshot.forgotten ?? []).filter((entry) => entry.machineKey !== machineKey),
+    };
+    return { ok: true, machineKey };
+  }
+
+  private async sendForgetRequest(machineKey: string, method: "POST" | "DELETE"): Promise<Response> {
+    const config = this.config;
+    if (!config || !machineKey) throw new Error("A machine is required.");
+    const accessToken = await this.getAccessToken();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DIRECTORY_MUTATION_TIMEOUT_MS);
+    try {
+      const response = await (this.options.fetchImpl ?? fetch)(
+        `${config.directoryBaseUrl}/account/machines/${encodeURIComponent(machineKey)}/forget`,
+        {
+          method,
+          headers: {
+            accept: "application/json",
+            authorization: `Bearer ${accessToken}`,
+            "x-ade-correlation-id": createAccountDirectoryCorrelationId(),
+          },
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+          cache: "no-store",
+          redirect: "error",
+          signal: controller.signal,
+        },
+      );
+      if (response.status === 401 || response.status === 403) {
+        await this.expireSession();
+        throw new Error(`${BRAND.NAME} account session expired.`);
+      }
+      if (response.status === 409) {
+        throw new Error(await cloudComputerRefusalOr(response, `Couldn't forget that machine (409).`));
+      }
+      if (response.status === 404 && method === "POST") {
+        await response.body?.cancel().catch(() => undefined);
+        throw new Error(`That computer is no longer in your ${BRAND.NAME} account.`);
+      }
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new Error(method === "POST"
+          ? `Couldn't forget that machine (${response.status}).`
+          : `Couldn't show that machine again (${response.status}).`);
+      }
+      return response;
+    } catch (cause) {
+      if (isAbortError(cause) || controller.signal.aborted) {
+        throw new Error("The account directory didn't answer in time. Refresh Your computers and try again.");
       }
       throw cause;
     } finally {

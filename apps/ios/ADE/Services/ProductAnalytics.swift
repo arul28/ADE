@@ -22,16 +22,25 @@ enum ADEAnalyticsAppEntryPoint: String, CaseIterable {
 }
 
 /// How this build reached the phone, read from the App Store receipt name.
+/// `unknown` is a phone with no receipt file at all: Apple's review farm
+/// installs look like that, so a missing receipt is not counted as the App
+/// Store. (StoreKit 2's `AppTransaction` is async and calls its review
+/// installs `sandbox` like TestFlight, so it is not read here.)
 enum ADEAnalyticsDistribution: String, CaseIterable {
   case testFlight = "testflight"
   case appStore = "app_store"
   case development
+  case unknown
 
   static var current: ADEAnalyticsDistribution {
     #if DEBUG
     return .development
     #else
-    return Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt" ? .testFlight : .appStore
+    guard let receiptURL = Bundle.main.appStoreReceiptURL,
+          FileManager.default.fileExists(atPath: receiptURL.path) else {
+      return .unknown
+    }
+    return receiptURL.lastPathComponent == "sandboxReceipt" ? .testFlight : .appStore
     #endif
   }
 
@@ -90,6 +99,18 @@ enum ADEAnalyticsFeature: String, CaseIterable {
   case threadComment = "thread_comment"
   /// A lane's dev server opened in a desktop browser from the phone: `completed` only.
   case devServerOpen = "dev_server_open"
+  /// A machine in Settings › Machines was removed from the account (signed
+  /// out), forgotten (hidden, still signed in) or shown again. Carries an
+  /// `ADEAnalyticsMachineAction`; outcome `completed` or `failure`.
+  case machines
+}
+
+/// What the person did to an account machine (`feature: machines`). Never a
+/// machine key, a name or an account id.
+enum ADEAnalyticsMachineAction: String, CaseIterable {
+  case removedFromAccount = "removed_from_account"
+  case forgotten
+  case shownAgain = "shown_again"
 }
 
 /// What the person did in the invite funnel, in the desktop's action names.
@@ -149,7 +170,7 @@ enum ADEAnalyticsSignInFailureReason: String, CaseIterable {
 ///
 /// Some farm devices report a real model. The ADE Beta app is never on the
 /// App Store (TestFlight only), so an ADE Beta install with no sandbox
-/// receipt is one of them too.
+/// receipt (`app_store` or `unknown`) is one of them too.
 enum ADEAnalyticsReviewContext: String {
   case appReview = "app_review"
 
@@ -165,7 +186,7 @@ enum ADEAnalyticsReviewContext: String {
     if hardwareMachine.range(of: #"^(iPhone|iPad|iPod)99,"#, options: .regularExpression) != nil {
       return .appReview
     }
-    return isBetaApp && distribution == .appStore ? .appReview : nil
+    return isBetaApp && (distribution == .appStore || distribution == .unknown) ? .appReview : nil
   }
 
   private static var isBetaApp: Bool {
@@ -189,6 +210,20 @@ enum ADEAnalyticsMachineAdoptionOutcome: String, CaseIterable {
   case adopted
   case reconnected
   case failed = "failure"
+}
+
+/// Why adopting a machine failed, when the phone knows. Closed, never the
+/// message shown or the machine's name.
+enum ADEAnalyticsMachineAdoptionFailureReason: String, CaseIterable {
+  /// No signed-in account, or the sign-in changed under the tap.
+  case notAuthorized = "not_authorized"
+  /// The saved computer belongs to a different signed-in account.
+  case otherAccount = "other_account"
+  /// No route answered.
+  case unreachable
+  /// No route answered while the machine was asleep and being woken.
+  case waking
+  case other
 }
 
 enum ADEAnalyticsPairingOutcome: String, CaseIterable {
@@ -623,6 +658,15 @@ final class DirectPostHogProductAnalyticsSink: ProductAnalyticsSink {
         }
         return ["feature": ADEAnalyticsFeature.cloudInvite.rawValue, "action": action, "outcome": outcome]
       }
+      // A machine action: its closed action, and only completed or failure.
+      if properties["feature"] as? String == ADEAnalyticsFeature.machines.rawValue {
+        guard let action = enumString("action", as: ADEAnalyticsMachineAction.self),
+              let outcome = properties["outcome"] as? String,
+              outcome == ADEAnalyticsOutcome.completed.rawValue || outcome == ADEAnalyticsOutcome.failed.rawValue else {
+          return nil
+        }
+        return ["feature": ADEAnalyticsFeature.machines.rawValue, "action": action, "outcome": outcome]
+      }
       guard let feature = enumString("feature", as: ADEAnalyticsFeature.self),
             let outcome = enumString("outcome", as: ADEAnalyticsOutcome.self) else {
         return nil
@@ -661,13 +705,24 @@ final class DirectPostHogProductAnalyticsSink: ProductAnalyticsSink {
          code.range(of: #"^[a-z0-9_]{1,64}$"#, options: .regularExpression) != nil {
         sanitized["error_code"] = code
       }
+      // The underlying error's domain and code (`akauthenticationerror_7026`),
+      // built by `errorDetail(for:)`: a slug, never a message or an id.
+      if let detail = properties["error_detail"] as? String,
+         detail.range(of: #"^[a-z0-9_]{1,64}$"#, options: .regularExpression) != nil {
+        sanitized["error_detail"] = detail
+      }
       return sanitized
 
     case .machineAdoptionOutcome:
       guard let outcome = enumString("outcome", as: ADEAnalyticsMachineAdoptionOutcome.self) else {
         return nil
       }
-      return ["outcome": outcome]
+      var sanitized: [String: Any] = ["outcome": outcome]
+      if outcome == ADEAnalyticsMachineAdoptionOutcome.failed.rawValue,
+         let reason = enumString("reason", as: ADEAnalyticsMachineAdoptionFailureReason.self) {
+        sanitized["reason"] = reason
+      }
+      return sanitized
 
     case .pairingOutcome:
       guard let outcome = enumString("outcome", as: ADEAnalyticsPairingOutcome.self) else {
@@ -970,6 +1025,25 @@ final class ProductAnalytics {
     return code
   }
 
+  /// A sign-in failure's `error_detail`: the underlying error's domain and
+  /// integer code (`NSUnderlyingErrorKey`), as `akauthenticationerror_7026`.
+  /// Apple's sheet wraps the real cause (AuthKit, the network) under its
+  /// generic 1000, so this tells a phone with no Apple Account from a broken
+  /// request. Only the domain name and the number are read: never the
+  /// message, the user info's other keys, or an id. Nil when there is no
+  /// underlying error.
+  static func errorDetail(for error: Error) -> String? {
+    guard let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError else {
+      return nil
+    }
+    let slug = underlying.domain.lowercased()
+      .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "_", options: .regularExpression)
+      .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+    let code = underlying.code < 0 ? "minus\(underlying.code.magnitude)" : String(underlying.code)
+    let domain = slug.isEmpty ? "unknown" : String(slug.prefix(32))
+    return sanitizedErrorCode("\(domain)_\(code)")
+  }
+
   /// `1`, `true` or `yes`, in any case: the same reading as desktop's `doNotTrack.ts`.
   static func isTruthyFlag(_ value: String?) -> Bool {
     guard let normalized = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
@@ -1096,6 +1170,16 @@ final class ProductAnalytics {
     )
   }
 
+  /// A machine action in Settings › Machines (`feature: machines`), once per
+  /// action and outcome a session. `outcome` is `.completed` or `.failed`.
+  func captureMachineAction(_ action: ADEAnalyticsMachineAction, outcome: ADEAnalyticsOutcome) {
+    capture(
+      .featureUsed,
+      properties: ["feature": ADEAnalyticsFeature.machines.rawValue, "action": action.rawValue, "outcome": outcome.rawValue],
+      foregroundDeduplicationKey: "machines:\(action.rawValue):\(outcome.rawValue)"
+    )
+  }
+
   /// One step of the invite funnel (`feature: cloud_invite`). An outcome
   /// outside the closed list is dropped by the sanitizer.
   func captureInvite(_ action: ADEAnalyticsInviteAction, outcome: String) {
@@ -1111,12 +1195,14 @@ final class ProductAnalytics {
     _ outcome: ADEAnalyticsSignInOutcome,
     provider: String? = nil,
     reason: String? = nil,
-    errorCode: String? = nil
+    errorCode: String? = nil,
+    errorDetail: String? = nil
   ) {
     var properties: [String: Any] = ["outcome": outcome.rawValue]
     if let provider { properties["provider"] = provider }
     if let reason { properties["reason"] = reason }
     if let errorCode { properties["error_code"] = errorCode }
+    if let errorDetail { properties["error_detail"] = errorDetail }
     capture(
       .signInOutcome,
       properties: properties,
@@ -1124,10 +1210,16 @@ final class ProductAnalytics {
     )
   }
 
-  func captureMachineAdoptionOutcome(_ outcome: ADEAnalyticsMachineAdoptionOutcome) {
+  /// `reason` rides on a failure only.
+  func captureMachineAdoptionOutcome(
+    _ outcome: ADEAnalyticsMachineAdoptionOutcome,
+    reason: ADEAnalyticsMachineAdoptionFailureReason? = nil
+  ) {
+    var properties: [String: Any] = ["outcome": outcome.rawValue]
+    if outcome == .failed, let reason { properties["reason"] = reason.rawValue }
     capture(
       .machineAdoptionOutcome,
-      properties: ["outcome": outcome.rawValue],
+      properties: properties,
       foregroundDeduplicationKey: "machine_adoption:\(outcome.rawValue)"
     )
   }

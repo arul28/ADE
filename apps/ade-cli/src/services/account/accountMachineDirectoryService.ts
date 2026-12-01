@@ -8,11 +8,16 @@ import type { RemoteRuntimeTarget } from "../../../../desktop/src/shared/types/r
 import type { DesktopPairedMachineCredentials } from "../../../../desktop/src/shared/types/pairedRuntime";
 import type {
   AdeAccountMachine,
+  AdeAccountMachineForgetResult,
   AdeAccountMachinePairResult,
   AdeAccountMachineRemovalResult,
   AdeAccountMachinesResult,
+  AdeAccountMachineUnforgetResult,
 } from "../../../../desktop/src/shared/types/account";
 import {
+  ACCOUNT_MACHINE_CLOUD_COMPUTER_CODE,
+  ACCOUNT_MACHINE_CLOUD_COMPUTER_ERROR,
+  ACCOUNT_MACHINE_KEY_HEADER,
   accountMachineDisplayName,
   accountMachineSecureSyncEndpoints,
   createAccountDirectoryCorrelationId,
@@ -30,6 +35,11 @@ import type {
   AccountSessionState,
 } from "./accountAuthService";
 import { defaultRelayUrl } from "../sync/syncCloudRelayStore";
+import {
+  readLocalAccountMachineKey,
+  readMachineSignOutResponse,
+  reportMachineSignedOut,
+} from "./accountMachineSignOut";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 
 type AccountMachinePairer = {
@@ -144,6 +154,23 @@ export class AccountMachineActivityPurgeError extends Error {
 }
 
 /**
+ * A machine action the account server answered with a named refusal. The
+ * message is the sentence to show; `code` is what a caller branches on.
+ * `machine_signed_out`: THIS computer was removed from the account (it signs
+ * itself out). `cloud_computer`: a live DAEX Cloud computer, which only
+ * "Delete computer" removes. `not_found`: the row is already gone.
+ */
+export class AccountMachineDirectoryAnswerError extends Error {
+  constructor(
+    readonly code: "machine_signed_out" | "cloud_computer" | "not_found",
+    message: string,
+  ) {
+    super(message);
+    this.name = "AccountMachineDirectoryAnswerError";
+  }
+}
+
+/**
  * Read a directory failure body without letting a malformed or oversized
  * response mask the removal outcome; anything unreadable falls back to the
  * generic status error.
@@ -188,7 +215,7 @@ function packagedSafeAccountDirectoryOverride(
  */
 function notSignedInMessage(
   readState: AccountSessionReadState | undefined,
-  action: "remove a machine from your DAEX account" | "rename a machine",
+  action: "remove a machine from your DAEX account" | "rename a machine" | "forget a machine",
   sessionState?: AccountSessionState,
 ): string {
   if (readState === "unreadable" || sessionState === "unreadable") {
@@ -212,6 +239,11 @@ export class AccountMachineDirectoryService {
       appVersion?: string;
       fetchImpl?: typeof fetch;
       relayBaseUrls?: readonly string[];
+      /**
+       * This computer's account machine key, sent as `X-ADE-Machine-Key`.
+       * Defaults to the key in this computer's shared identity file.
+       */
+      localMachineKey?: () => string | null;
     } = {},
   ) {}
 
@@ -260,21 +292,37 @@ export class AccountMachineDirectoryService {
       fetchImpl: this.options.fetchImpl,
       signal: options.signal,
       timeoutMs: options.timeoutMs,
+      machineKey: this.readLocalMachineKey(),
+      onMachineSignedOut: ({ revokedAt }) => {
+        reportMachineSignedOut({ revokedAt, source: "account_directory" });
+      },
     });
   }
 
-  async deleteMachine(
-    machineKeyValue: string,
-    options: AccountMachineDeleteOptions = {},
-  ): Promise<AdeAccountMachineRemovalResult> {
-    const machineKey = machineKeyValue.trim();
-    if (!machineKey) throw new Error("Machine key is required.");
-
+  /**
+   * One account-directory call about a machine row, with the account bearer
+   * and this computer's machine key. Retries once with a refreshed token on
+   * 401. Maps the answers every machine action shares: 401 (the sign-in
+   * expired), 403 `machine_signed_out` (THIS computer was removed from the
+   * account; reported so the brain signs it out), 409 `cloud_computer`, and an
+   * unreachable or slow directory.
+   */
+  private async sendMachineRequest(
+    machineKey: string,
+    request: {
+      method: "DELETE" | "POST" | "PATCH";
+      suffix?: string;
+      body?: unknown;
+      action: "remove a machine from your DAEX account" | "rename a machine" | "forget a machine";
+      cancelledMessage: string;
+    },
+    options: AccountMachineListOptions = {},
+  ): Promise<Response> {
     const status = this.account.getStatus();
     if (!status.signedIn && status.source !== "env-token") {
       throw new Error(notSignedInMessage(
         this.account.getSessionReadState?.(),
-        "remove a machine from your DAEX account",
+        request.action,
         status.sessionState ?? this.account.getSessionState?.(),
       ));
     }
@@ -309,17 +357,21 @@ export class AccountMachineDirectoryService {
     }, timeoutMs);
     timer.unref?.();
     const correlationId = createAccountDirectoryCorrelationId();
+    const localMachineKey = this.readLocalMachineKey();
     try {
-      const sendDelete = (accessToken: string): Promise<Response> =>
+      const send = (accessToken: string): Promise<Response> =>
         (this.options.fetchImpl ?? fetch)(
-          `${baseUrl}/account/machines/${encodeURIComponent(machineKey)}`,
+          `${baseUrl}/account/machines/${encodeURIComponent(machineKey)}${request.suffix ?? ""}`,
           {
-            method: "DELETE",
+            method: request.method,
             headers: {
               accept: "application/json",
               authorization: `Bearer ${accessToken}`,
+              ...(request.body === undefined ? {} : { "content-type": "application/json" }),
               "x-ade-correlation-id": correlationId,
+              ...(localMachineKey ? { [ACCOUNT_MACHINE_KEY_HEADER]: localMachineKey } : {}),
             },
+            ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
             credentials: "omit",
             referrerPolicy: "no-referrer",
             cache: "no-store",
@@ -327,7 +379,7 @@ export class AccountMachineDirectoryService {
             signal: controller.signal,
           },
         );
-      let response = await sendDelete(token);
+      let response = await send(token);
       if (response.status === 401) {
         await response.body?.cancel().catch(() => {});
         let refreshedToken: string | null = null;
@@ -336,35 +388,151 @@ export class AccountMachineDirectoryService {
         } catch {
           // Preserve the original auth-expired classification below.
         }
-        if (refreshedToken) response = await sendDelete(refreshedToken);
+        if (refreshedToken) response = await send(refreshedToken);
+      }
+      if (response.status === 403) {
+        const signedOut = await readMachineSignOutResponse(response);
+        if (signedOut) {
+          reportMachineSignedOut({ revokedAt: signedOut.revokedAt, source: "account_directory" });
+          throw new AccountMachineDirectoryAnswerError(
+            "machine_signed_out",
+            `This computer was removed from your ${BRAND.NAME} account and signed out. Sign in to use it again.`,
+          );
+        }
+      }
+      if (response.status === 409) {
+        const body = await readBoundedAccountDirectoryJson(response).catch(() => null);
+        if (
+          body
+          && typeof body === "object"
+          && (body as Record<string, unknown>).code === ACCOUNT_MACHINE_CLOUD_COMPUTER_CODE
+        ) {
+          throw new AccountMachineDirectoryAnswerError("cloud_computer", ACCOUNT_MACHINE_CLOUD_COMPUTER_ERROR);
+        }
+        throw new Error("Machine directory returned 409.");
       }
       if (response.status === 401 || response.status === 403) {
         throw new Error(`Your ${BRAND.NAME} account session expired. Sign in again.`);
       }
-      if (!response.ok) {
-        // A partial removal (roster row gone, Activity left behind) has to read
-        // as a failure, or the UI reports success over a feed that still shows
-        // the machine's agents.
-        const purgeFailure = await readActivityPurgeFailure(response);
-        if (purgeFailure) {
-          throw new AccountMachineActivityPurgeError(machineKey, purgeFailure.detail);
-        }
-        throw new Error(`Machine directory returned ${response.status}.`);
-      }
-      return { ok: true, machineKey };
+      return response;
     } catch (error) {
-      if (error instanceof AccountMachineActivityPurgeError) throw error;
+      if (error instanceof AccountMachineDirectoryAnswerError) throw error;
       if (error instanceof Error && /account session expired|directory returned/i.test(error.message)) {
         throw error;
       }
       if (options.signal?.aborted) {
-        throw new Error("Machine removal was cancelled.");
+        throw new Error(request.cancelledMessage);
       }
       throw new Error(timedOut ? "Machine directory timed out." : "Couldn't reach the machine directory.");
     } finally {
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", onAbort);
     }
+  }
+
+  private readLocalMachineKey(): string | null {
+    try {
+      const key = this.options.localMachineKey
+        ? this.options.localMachineKey()
+        : readLocalAccountMachineKey();
+      return key?.trim() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * "Remove from account": the machine leaves the list on every device and is
+   * signed out (the server ends the sign-in grants it kept for it, and the
+   * computer signs itself out on its next call).
+   */
+  async deleteMachine(
+    machineKeyValue: string,
+    options: AccountMachineDeleteOptions = {},
+  ): Promise<AdeAccountMachineRemovalResult> {
+    const machineKey = machineKeyValue.trim();
+    if (!machineKey) throw new Error("Machine key is required.");
+    const response = await this.sendMachineRequest(machineKey, {
+      method: "DELETE",
+      action: "remove a machine from your DAEX account",
+      cancelledMessage: "Machine removal was cancelled.",
+    }, options);
+    if (!response.ok) {
+      // A partial removal (roster row gone, Activity left behind) has to read
+      // as a failure, or the UI reports success over a feed that still shows
+      // the machine's agents.
+      const purgeFailure = await readActivityPurgeFailure(response);
+      if (purgeFailure) {
+        throw new AccountMachineActivityPurgeError(machineKey, purgeFailure.detail);
+      }
+      throw new Error(`Machine directory returned ${response.status}.`);
+    }
+    const body = response.status === 204
+      ? null
+      : await readBoundedAccountDirectoryJson(response).catch(() => null);
+    const record = body && typeof body === "object" ? body as Record<string, unknown> : {};
+    return {
+      ok: true,
+      machineKey,
+      ...(typeof record.grantsRevoked === "number" && Number.isFinite(record.grantsRevoked)
+        ? { grantsRevoked: record.grantsRevoked }
+        : {}),
+      ...(typeof record.grantsUnknown === "boolean" ? { grantsUnknown: record.grantsUnknown } : {}),
+    };
+  }
+
+  /**
+   * "Forget": hide a machine from the account's list on every device. It
+   * stays signed in; "Show again" or a reconnect from that computer lists it
+   * again. No revocation.
+   */
+  async forgetMachine(
+    machineKeyValue: string,
+    options: AccountMachineListOptions = {},
+  ): Promise<AdeAccountMachineForgetResult> {
+    const machineKey = machineKeyValue.trim();
+    if (!machineKey) throw new Error("Machine key is required.");
+    const response = await this.sendMachineRequest(machineKey, {
+      method: "POST",
+      suffix: "/forget",
+      action: "forget a machine",
+      cancelledMessage: "Forgetting the machine was cancelled.",
+    }, options);
+    if (response.status === 404) {
+      await response.body?.cancel().catch(() => {});
+      throw new AccountMachineDirectoryAnswerError(
+        "not_found",
+        `That computer is no longer in your ${BRAND.NAME} account.`,
+      );
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`Machine directory returned ${response.status}.`);
+    }
+    const body = await readBoundedAccountDirectoryJson(response).catch(() => null);
+    const record = body && typeof body === "object" ? body as Record<string, unknown> : {};
+    const forgottenAt = typeof record.forgottenAt === "number" && Number.isFinite(record.forgottenAt)
+      ? record.forgottenAt
+      : Date.now();
+    return { ok: true, machineKey, forgottenAt };
+  }
+
+  /** "Show again": list a forgotten machine again. Idempotent. */
+  async unforgetMachine(
+    machineKeyValue: string,
+    options: AccountMachineListOptions = {},
+  ): Promise<AdeAccountMachineUnforgetResult> {
+    const machineKey = machineKeyValue.trim();
+    if (!machineKey) throw new Error("Machine key is required.");
+    const response = await this.sendMachineRequest(machineKey, {
+      method: "DELETE",
+      suffix: "/forget",
+      action: "forget a machine",
+      cancelledMessage: "Showing the machine again was cancelled.",
+    }, options);
+    await response.body?.cancel().catch(() => {});
+    if (!response.ok) throw new Error(`Machine directory returned ${response.status}.`);
+    return { ok: true, machineKey };
   }
 
   async renameMachine(
@@ -378,100 +546,24 @@ export class AccountMachineDirectoryService {
     if (customName && customName.length > 80) {
       throw new Error("Machine name must be 80 characters or fewer.");
     }
-
-    const status = this.account.getStatus();
-    if (!status.signedIn && status.source !== "env-token") {
-      throw new Error(notSignedInMessage(
-        this.account.getSessionReadState?.(),
-        "rename a machine",
-        status.sessionState ?? this.account.getSessionState?.(),
-      ));
+    const response = await this.sendMachineRequest(machineKey, {
+      method: "PATCH",
+      body: { customName },
+      action: "rename a machine",
+      cancelledMessage: "Machine rename was cancelled.",
+    }, options);
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`Machine directory returned ${response.status}.`);
     }
-    let token: string;
+    let machine: AdeAccountMachine | null = null;
     try {
-      token = (await this.account.getAccessToken()).trim();
+      machine = parseAccountMachine(await readBoundedAccountDirectoryJson(response));
     } catch {
-      throw new Error(`Your ${BRAND.NAME} account session expired. Sign in again.`);
+      machine = null;
     }
-    if (!token) throw new Error(`Your ${BRAND.NAME} account session expired. Sign in again.`);
-
-    const baseUrl = resolveTrustedAccountDirectoryBaseUrl(
-      packagedSafeAccountDirectoryOverride(
-        this.options.directoryBaseUrl?.() ?? process.env.ADE_ACCOUNT_DIRECTORY_URL,
-      ),
-    );
-    if (!baseUrl) {
-      throw new Error(
-        "Machine directory isn't configured — set a trusted https directory URL on this machine.",
-      );
-    }
-
-    const controller = new AbortController();
-    const onAbort = () => controller.abort(options.signal?.reason);
-    if (options.signal?.aborted) onAbort();
-    else options.signal?.addEventListener("abort", onAbort, { once: true });
-    const timeoutMs = Math.max(250, Math.floor(options.timeoutMs ?? 8_000));
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-    timer.unref?.();
-    const correlationId = createAccountDirectoryCorrelationId();
-    try {
-      const sendRename = (accessToken: string): Promise<Response> =>
-        (this.options.fetchImpl ?? fetch)(
-          `${baseUrl}/account/machines/${encodeURIComponent(machineKey)}`,
-          {
-            method: "PATCH",
-            headers: {
-              accept: "application/json",
-              authorization: `Bearer ${accessToken}`,
-              "content-type": "application/json",
-              "x-ade-correlation-id": correlationId,
-            },
-            body: JSON.stringify({ customName }),
-            credentials: "omit",
-            referrerPolicy: "no-referrer",
-            cache: "no-store",
-            redirect: "error",
-            signal: controller.signal,
-          },
-        );
-      let response = await sendRename(token);
-      if (response.status === 401) {
-        await response.body?.cancel().catch(() => {});
-        let refreshedToken: string | null = null;
-        try {
-          refreshedToken = (await this.account.getAccessToken({ forceRefresh: true })).trim() || null;
-        } catch {
-          // Preserve the original auth-expired classification below.
-        }
-        if (refreshedToken) response = await sendRename(refreshedToken);
-      }
-      if (response.status === 401 || response.status === 403) {
-        throw new Error(`Your ${BRAND.NAME} account session expired. Sign in again.`);
-      }
-      if (!response.ok) {
-        throw new Error(`Machine directory returned ${response.status}.`);
-      }
-      const machine = parseAccountMachine(
-        await readBoundedAccountDirectoryJson(response),
-      );
-      if (!machine) throw new Error("Machine directory returned unreadable data.");
-      return machine;
-    } catch (error) {
-      if (error instanceof Error && /account session expired|directory returned/i.test(error.message)) {
-        throw error;
-      }
-      if (options.signal?.aborted) {
-        throw new Error("Machine rename was cancelled.");
-      }
-      throw new Error(timedOut ? "Machine directory timed out." : "Couldn't reach the machine directory.");
-    } finally {
-      clearTimeout(timer);
-      options.signal?.removeEventListener("abort", onAbort);
-    }
+    if (!machine) throw new Error("Machine directory returned unreadable data.");
+    return machine;
   }
 
   async pairMachine(

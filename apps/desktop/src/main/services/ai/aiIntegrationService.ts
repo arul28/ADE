@@ -1304,7 +1304,8 @@ export function createAiIntegrationService(args: {
       // A runtime failure (a timeout, a slow cold start) is not a sign-out:
       // the provider's last own list stays listed. A sign-in failure, or no
       // list yet, still removes the rows.
-      const keepLastList = !hasAuth && health?.state === "runtime-failed" && hasLiveAcpModelCatalog(provider);
+      // A plan refusal is not a timeout: the rows go until the plan changes.
+      const keepLastList = !hasAuth && health?.state === "runtime-failed" && !health.planRefused && hasLiveAcpModelCatalog(provider);
       if (!hasAuth && !keepLastList) continue;
       // The provider's own list (persisted from the last chat or probe) is the
       // picker; curated rows are only the fallback before one exists. Refresh
@@ -2536,10 +2537,13 @@ export function createAiIntegrationService(args: {
           // sign-out: an ACP provider's last own list stays listed (the
           // listing above kept it), while its availability says it is not
           // ready. A sign-in failure still removes it.
-          const keepsLastAcpList = (provider: AcpModelProviderGroup): boolean =>
-            enabled(provider)
-            && getProviderRuntimeHealth(provider)?.state === "runtime-failed"
-            && hasLiveAcpModelCatalog(provider);
+          const keepsLastAcpList = (provider: AcpModelProviderGroup): boolean => {
+            const health = getProviderRuntimeHealth(provider);
+            return enabled(provider)
+              && health?.state === "runtime-failed"
+              && !health.planRefused
+              && hasLiveAcpModelCatalog(provider);
+          };
           const runtimeFilteredAvailable = timeSyncPhase("filter_available_models", () => available.filter((descriptor) => {
             // API/local rows are not owned by any one provider tile (they reach
             // ADE through OpenCode, Pi, or a local runtime), so the tile toggle

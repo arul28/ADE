@@ -57,6 +57,7 @@ import { clearWebAppNavigation } from "../adapter/appNavigation";
 import { showToast } from "../../components/app/toast/toastStore";
 import { claimWindowStripForAccount } from "../../components/app/windowStripStorage";
 import { BRAND } from "../../../shared/brand";
+import { captureWebClientOpened, captureWebPreConnectStep, webSignupEntry, webSignupSource } from "../preConnectAnalytics";
 
 async function loadFederatedAdapter(
   manager: WebMachineSessionManager,
@@ -162,10 +163,17 @@ function webClerkSignInSetup(accountClient: BrowserAccountClient, resumeOAuth: b
     oauthReturnUrl: `${window.location.origin}${WEB_CLIENT_SIGN_IN_RETURN_PATH}`,
     resumeOAuth,
     landingUrl,
+    signupOrigin: { surface: "web_client", source: webSignupSource(), entry: webSignupEntry() },
     finish: async (decorate) => {
       await accountClient.startSignIn({ clerkSessionReady: true, decorateAuthorizeUrl: decorate });
     },
   };
+}
+
+/** The computer a `/sign-in?continue=` page finishes a sign-in for (`withWebSignInSurface`); a suggestion the account server checks. */
+function handoffSignupSurface(search: string): "desktop" | "cli" | null {
+  const surface = new URLSearchParams(search).get("surface");
+  return surface === "desktop" || surface === "cli" ? surface : null;
 }
 
 /** Retired routes that must not survive a reload. */
@@ -682,11 +690,14 @@ export function WebClientRoot({
             },
           },
         });
+        // `?surface=` goes along to Google, GitHub or Apple and back, where a new account is made.
+        const handoffSurface = handoffSignupSurface(window.location.search);
         const setup: ClerkSignInSetup = {
           fapiBase: handoffFapiBase,
           fresh: handoff.fresh,
-          oauthReturnUrl: `${window.location.origin}${WEB_CLIENT_SIGN_IN_RETURN_PATH}?continue=${encodeURIComponent(handoff.continueUrl)}`,
+          oauthReturnUrl: `${window.location.origin}${WEB_CLIENT_SIGN_IN_RETURN_PATH}?continue=${encodeURIComponent(handoff.continueUrl)}${handoffSurface ? `&surface=${handoffSurface}` : ""}`,
           resumeOAuth: path === WEB_CLIENT_SIGN_IN_RETURN_PATH,
+          ...(handoffSurface ? { signupOrigin: { surface: handoffSurface, source: webSignupSource(), entry: webSignupEntry() } } : {}),
           finish: (decorate) => {
             window.location.assign(decorate(handoff.continueUrl));
           },
@@ -723,6 +734,10 @@ export function WebClientRoot({
       const snapshot = await accountClient.bootstrap();
       if (disposed) return;
       setAccount(snapshot);
+      const signedInUserId = browserAccountIsSignedIn(snapshot.state) ? snapshot.userId : null;
+      // Sent from this page itself: no computer may be connected yet (`preConnectAnalytics.ts`).
+      captureWebClientOpened(signedInUserId);
+      if (wasCallback && signedInUserId) captureWebPreConnectStep("signed_in", signedInUserId);
       // A callback that lands signed-out means the sign-in genuinely failed.
       // Without this the user is dropped on the gate with no explanation.
       if (wasCallback && !browserAccountIsSignedIn(snapshot.state) && snapshot.message) {
@@ -733,6 +748,9 @@ export function WebClientRoot({
       const environments = await applyAccountPrivacy(snapshot);
       if (disposed) return;
       sessionManager.replaceEnvironments(environments);
+      if (signedInUserId && snapshot.state === "signed_in" && snapshot.machines.length === 0 && environments.length === 0) {
+        captureWebPreConnectStep("no_machine", signedInUserId);
+      }
       sessionManager.setRelayAccess(
         relayAccessFromAccount(snapshot, () => accountClient.getAccessToken()),
       );
@@ -751,6 +769,7 @@ export function WebClientRoot({
         // A link waits for the sign-in; the card says so.
         const linkWaiting = (pendingTargetRef.current ?? readPendingTarget()) != null || peekCloudLink() != null;
         const clerk = webClerkSignInSetup(accountClient, resumeOAuth, landingUrl);
+        captureWebPreConnectStep("gate_viewed", null);
         setPhase({
           kind: "signed-out",
           SignIn: function SignIn() {
@@ -1003,6 +1022,7 @@ export function WebClientRoot({
         try {
           const session = await sessionManager.connectAccountMachine(machine);
           await refreshVisibleEnvironments();
+          captureWebPreConnectStep("machine_picked", accountRef.current.userId);
           return session.targetId;
         } finally {
           setConnectingMachineKey(null);
@@ -1010,8 +1030,14 @@ export function WebClientRoot({
       },
       async connectEnvironment(targetId) {
         await sessionManager.connectEnvironment(targetId);
+        captureWebPreConnectStep("machine_picked", accountRef.current.userId);
       },
-      connectMachineEntry,
+      // A person's pick from the workspace; the boot's own reconnect calls `connectMachineEntry` directly and is not counted.
+      async connectMachineEntry(machine) {
+        const targetId = await connectMachineEntry(machine);
+        captureWebPreConnectStep("machine_picked", accountRef.current.userId);
+        return targetId;
+      },
       forgetMachineCatalog(machineKeys) {
         for (const machineKey of machineKeys) sessionManager.forgetCatalog(machineKey);
       },
@@ -1048,6 +1074,34 @@ export function WebClientRoot({
         sessionManager.replaceEnvironments(visible);
         if (removalError) throw removalError;
       },
+      // "Forget": the account hides it on every device (it stays signed in);
+      // this browser drops its saved environment and catalogs for it, as
+      // Remove does. One account call, no pin.
+      async forgetAccountMachine(machineKey) {
+        const entry = mergeWebMachines({
+          accountMachines: accountRef.current.machines,
+          snapshot: sessionManager.getSnapshot(),
+          relayBaseUrls: accountClient.getRelayBaseUrls(),
+        }).find((machine) => machine.accountMachine?.machineKey === machineKey) ?? null;
+        await accountClient.forgetMachine(machineKey);
+        const snapshot = accountClient.getSnapshot();
+        setAccount(snapshot);
+        if (entry?.environment) {
+          await adapter.forgetEnvironment(entry.environment.envId);
+        }
+        if (entry) {
+          for (const catalogKey of webMachineCatalogKeys(entry)) {
+            sessionManager.forgetCatalog(catalogKey);
+          }
+        }
+        const visible = await applyAccountPrivacy(snapshot);
+        sessionManager.replaceEnvironments(visible);
+      },
+      async showForgottenMachine(machineKey) {
+        await accountClient.unforgetMachine(machineKey);
+        setAccount(accountClient.getSnapshot());
+      },
+      forgottenMachines: account.forgotten ?? [],
       async forgetEnvironment(targetId) {
         await adapter.forgetEnvironment(targetId);
         await refreshVisibleEnvironments();

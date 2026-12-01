@@ -29,6 +29,7 @@ import { isAccountAnsweredPin } from "../../../shared/adeCloud/binding";
 import { markExpected } from "../../../shared/expectedError";
 import type { OpenProjectBinding } from "../../../shared/types";
 import { BRAND } from "../../../shared/brand";
+import { captureWebPreConnectStep } from "../preConnectAnalytics";
 
 /**
  * `window.ade.cloud` for the web app: enough for Settings › ADE Cloud (the
@@ -672,7 +673,7 @@ export function createWebCloudNamespace(
  * so the tab may close. Account-level: no pin, and never the tab's machine.
  */
 export function createWebCloudLaunchesNamespace(
-  accountClient: Pick<BrowserAccountClient, "cloudApi">,
+  accountClient: Pick<BrowserAccountClient, "cloudApi"> & Partial<Pick<BrowserAccountClient, "getSnapshot">>,
 ): AccountCloudLaunchesBridge {
   const api = () => {
     const client = accountClient.cloudApi();
@@ -680,7 +681,12 @@ export function createWebCloudLaunchesNamespace(
     return client;
   };
   return {
-    start: (launch) => api().startLaunch(launch),
+    // The account server took the launch: a DAEX Cloud chat started with no computer of the person's own.
+    start: async (launch) => {
+      const started = await api().startLaunch(launch);
+      captureWebPreConnectStep("cloud_started", accountClient.getSnapshot?.().userId ?? null);
+      return started;
+    },
     uploadFile: (launchId, fileId, bytes, contentType) => api().uploadLaunchFile(launchId, fileId, bytes, contentType),
     status: (launchId) => api().launchStatus(launchId),
     active: () => api().activeLaunches(),

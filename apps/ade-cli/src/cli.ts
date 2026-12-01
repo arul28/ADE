@@ -217,7 +217,7 @@ import {
 import { USER_BROWSER_TARGET_PREFIX } from "../../desktop/src/shared/userBrowserLabels";
 import { customNotificationProblem, describeCustomNotificationResult } from "../../desktop/src/shared/types/attention";
 import { buildPairingQrPayload } from "../../desktop/src/shared/pairingQr";
-import { buildWebClientPairUrl } from "../../desktop/src/shared/webClientUrl";
+import { buildWebClientPairUrl, withWebSignInSurface } from "../../desktop/src/shared/webClientUrl";
 import { abbreviatePathTail } from "../../desktop/src/shared/pathDisplay";
 import { isUuid } from "../../desktop/src/shared/uuid";
 import { proofCitationMarkdown } from "../../desktop/src/shared/proofCitation";
@@ -236,8 +236,11 @@ import { stripInheritedProviderHomeEnv, stripParentClaudeSessionEnv } from "../.
 import {
   accountMachineDisplayName,
   accountMachineConnectionState,
+  accountMachineForgottenToast,
   accountMachineRowLabel,
+  accountMachineShownAgainToast,
   parseAccountMachine,
+  removedFromAccountCliNotice,
 } from "../../desktop/src/shared/accountDirectory";
 import {
   formatAccountMachineSnapshotText,
@@ -345,7 +348,9 @@ import { deriveGithubAccountAuthState } from "../../desktop/src/renderer/lib/git
 import type { GitHubAppUserAuthStatus } from "../../desktop/src/shared/types";
 import { ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION } from "../../desktop/src/shared/types/account";
 import {
+  describeForgottenThisComputer,
   describeThisMachineRefusal,
+  isoDay,
   parseThisMachineRefusal,
   readThisMachineRefusalFromWire,
   thisMachineRefusalState,
@@ -1009,6 +1014,8 @@ export type FormatterId =
   | "machines-roster"
   | "account-machine-rename"
   | "account-machine-remove"
+  | "account-machine-forget"
+  | "account-machine-unforget"
   | "account-machine-reconnect"
   | "projects-list"
   | "account-projects"
@@ -2189,6 +2196,8 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
     $ daex machines rename <machine-key> --clear
     $ daex machines remove <machine-key> --confirm REMOVE
     $ daex machines remove <name|machine-key|device-id>  From a chat: asks the person (Remove / Keep card)
+    $ daex machines forget <machine-key>          Hide it from your machine list; it stays signed in
+    $ daex machines unforget <machine-key>        List a forgotten machine again
     $ daex machines reconnect
     $ daex machines connect <machine-key|device-id|unambiguous-name>
 
@@ -2202,6 +2211,12 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
   the projects, lanes and up to five recent chats (with their latest activity
   lines) that the machine published to ${BRAND.NAME} Activity. It is recent work, not a
   full listing, and it never reads a whole transcript or changes the machine.
+
+  \`remove\` signs that computer out of ${BRAND.NAME} and takes it off your machine
+  list on every device; someone has to sign in on it to use it again.
+  \`forget\` only hides it from the list (it stays signed in); \`unforget\`, or
+  \`daex machines reconnect\` on that computer, lists it again. A ${BRAND.CLOUD_NAME}
+  computer is neither removed nor forgotten: delete it with \`daex cloud\`.
 
   Sign in with \`daex login\`. \`connect\` securely saves the selected machine
   for that account, so ${BRAND.NAME} desktop and the web client can open it. Signing out removes
@@ -27429,6 +27444,28 @@ function buildMachinesPlan(args: string[]): CliPlan {
         : {}),
     };
   }
+  if (sub === "forget" || sub === "unforget" || sub === "unhide") {
+    const unforget = sub !== "forget";
+    const machine = readValue(args, ["--machine", "--target"])
+      ?? firstStandalonePositional(args);
+    if (!machine?.trim()) {
+      throw new CliUsageError(`machines ${sub} requires a stable machine key.`);
+    }
+    if (firstStandalonePositional(args)) {
+      throw new CliUsageError(`machines ${sub} accepts one machine key.`);
+    }
+    return {
+      kind: "execute",
+      label: unforget ? "account machine unforget" : "account machine forget",
+      formatter: unforget ? "account-machine-unforget" : "account-machine-forget",
+      machineOnly: true,
+      machineAutoStart: true,
+      connectRole: "cto",
+      steps: [accountActionStep("result", unforget ? "unforgetMachine" : "forgetMachine", {
+        machine: machine.trim(),
+      })],
+    };
+  }
   if (sub === "reconnect" || sub === "repair") {
     // Deliberately takes no machine selector: this re-pairs THIS machine, the
     // only one whose local revocation this brain can lift.
@@ -27461,7 +27498,7 @@ function buildMachinesPlan(args: string[]): CliPlan {
       machine: machine.trim(),
     };
   }
-  throw new CliUsageError("machines supports list, show, rename, remove, reconnect, or connect.");
+  throw new CliUsageError("machines supports list, show, rename, remove, forget, unforget, reconnect, or connect.");
 }
 
 /**
@@ -30998,6 +31035,38 @@ async function runServe(
     brainAccountAuthService.getStatus(),
     brainProductAnalytics,
   );
+  // Any account or relay request that hears "this computer was removed from
+  // the account" (`machine_signed_out`) signs this computer out here, the one
+  // process that owns that decision. The heartbeat's own refusal takes the
+  // same path from the publisher.
+  void Promise.all([
+    import("./services/account/accountMachineSignOut"),
+    import("../../desktop/src/shared/cloudApiClient"),
+  ]).then(([{ readLocalAccountMachineKey, reportMachineSignedOut, setMachineSignedOutHandler, signOutRemovedComputer }, { setCloudApiMachineIdentity }]) => {
+    // Every DAEX Cloud call from this brain names this computer too.
+    setCloudApiMachineIdentity({
+      machineKey: () => readLocalAccountMachineKey(layout.secretsDir),
+      onMachineSignedOut: ({ revokedAt }) => reportMachineSignedOut({ revokedAt, source: "cloud" }),
+    });
+    setMachineSignedOutHandler((input) => {
+      signOutRemovedComputer(
+        {
+          account: brainAccountAuthService,
+          captureAnalytics: (capture) => brainProductAnalytics.captureInternal(capture),
+          logger: headlessProjectLogger,
+          // Signed in here after the removal: re-pair instead. The publisher
+          // asks once per removal; a re-pair already latched is a no-op.
+          onSignedInSinceRemoval: () => {
+            const publisher = accountMachinePublisher;
+            if (publisher && !publisher.getMachineRevocation().revoked) {
+              void publisher.publishPairing().catch(() => undefined);
+            }
+          },
+        },
+        input,
+      );
+    });
+  }).catch(() => undefined);
   const personalChatScope = createPersonalChatScope(
     runtimeProfile ? { runtimeProfile } : undefined,
   );
@@ -36860,6 +36929,7 @@ function formatSyncStatus(value: unknown): string {
     ["directory attempt", lastAttempt],
     ["directory success", lastSuccess],
     ["this computer", refusal ? thisMachineRefusalState(refusal) : null],
+    ["hidden from list", describeForgottenThisComputer(accountDirectory)],
     ["auto repair stopped", recoveryGaveUpAt],
     ["reconnect with", refusal ? "daex machines reconnect" : null],
     ["transfer readiness", transferState],
@@ -41480,6 +41550,11 @@ function formatTextOutput(
         // different words. Telling someone to sign in over a session that is
         // merely unreadable makes them destroy a still-valid session.
         const sessionState = isRecord(value) ? asString(value.sessionState) : null;
+        // Signed out because the account removed this computer: say so.
+        const notice = isRecord(value) && isRecord(value.signedOutNotice) ? value.signedOutNotice : null;
+        if (notice && notice.reason === "removed_from_account") {
+          return removedFromAccountCliNotice(isoDay(asString(notice.removedAt)));
+        }
         if (sessionState === "unreadable") {
           return `${BRAND.NAME} couldn't read this computer's saved sign-in — nothing changed. Try again in a moment; if it keeps failing, run \`daex login\`.`;
         }
@@ -41495,7 +41570,8 @@ function formatTextOutput(
       const source = asString(value.source);
       const signedIn = `Signed in as ${identity}${source ? ` (${source})` : ""}`;
       const refusal = parseThisMachineRefusal(value.thisComputerRefusal);
-      return refusal ? `${signedIn}\n${describeThisMachineRefusal(refusal)}` : signedIn;
+      const hidden = asString(value.thisComputerHidden);
+      return [signedIn, refusal ? describeThisMachineRefusal(refusal) : null, hidden].filter(Boolean).join("\n");
     }
     case "account-token": {
       const token = isRecord(value) ? asString(value.token) : null;
@@ -41548,8 +41624,18 @@ function formatTextOutput(
       // The directory purges the removed machine's Activity as part of the same
       // request, so a plain success here means both landed; a partial removal
       // arrives as an error, not as this line.
-      return `Removed ${removed ?? "the machine"} from your ${BRAND.NAME} account and cleared its Activity. ` +
-        "It rejoins only when someone runs `daex machines reconnect` (or Reconnect this computer) on that computer.";
+      return `Removed ${removed ?? "the machine"} from your ${BRAND.NAME} account, signed it out and cleared its Activity. ` +
+        `It comes back only when someone signs in to ${BRAND.NAME} on that computer.`;
+    }
+    case "account-machine-forget": {
+      const answer = unwrapActionEnvelope(value);
+      const forgotten = isRecord(answer) ? asString(answer.machineKey) : null;
+      return `${accountMachineForgottenToast(forgotten)} `
+        + `Run \`${BRAND.CLI} machines unforget ${forgotten ?? "<machine-key>"}\` to list it again.`;
+    }
+    case "account-machine-unforget": {
+      const answer = unwrapActionEnvelope(value);
+      return `${accountMachineShownAgainToast(isRecord(answer) ? asString(answer.machineKey) : null)}.`;
     }
     case "projects-list":
       return formatProjectsList(value);
@@ -42662,6 +42748,7 @@ function summarizeExecution(args: {
       // Null when the directory accepts this computer, or when the sync read
       // failed; the refusal is { code, revokedAt, recoveryGaveUpAt }.
       thisComputerRefusal: readThisMachineRefusalFromWire(routeHealth?.accountDirectory),
+      thisComputerHidden: describeForgottenThisComputer(routeHealth?.accountDirectory),
     };
   }
 
@@ -42986,7 +43073,9 @@ async function runAccountLogin(
 
     const start = await runAccountAction("startLogin", { projectRoot });
     const sessionId = asString(start.sessionId);
-    const authorizeUrl = asString(start.authorizeUrl);
+    // A sign-up on DAEX Web's sign-in page records the CLI as where it came from.
+    const startedUrl = asString(start.authorizeUrl);
+    const authorizeUrl = startedUrl ? withWebSignInSurface(startedUrl, "cli") : startedUrl;
     const expiresAt = asString(start.expiresAt);
     if (!sessionId || !authorizeUrl) {
       throw new CliExecutionError(`${BRAND.NAME} account login did not start.`, { start });

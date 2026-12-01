@@ -639,7 +639,7 @@ export function CreateLaneDialog({
                       onChange={(event) => setCreateStart({ ...createStart, on: event.target.checked ? "uncommitted" : "local" })}
                     />
                     <span>
-                      Bring my uncommitted changes from {startHolder.laneType === "primary" ? "the primary lane" : <b>{startHolder.name}</b>}
+                      Bring my uncommitted changes from {startHolder.laneType === "primary" ? "the main checkout" : <b>{startHolder.name}</b>}
                     </span>
                   </label>
                 ) : null}

@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo } from "react";
 import { publishWebAccountMachineKeys } from "../../state/webAccountMachineKeys";
-import type { AdeAccountMachine } from "../../../shared/types/account";
+import type { AdeAccountForgottenMachine, AdeAccountMachine } from "../../../shared/types/account";
 import type { BrowserAccountSnapshot } from "../account/client";
 import type { FederatedWebAdapter } from "../adapter/federated";
 import type {
@@ -54,6 +54,16 @@ export type WebWorkspaceContextValue = {
   forgetMachineCatalog(machineKeys: readonly string[]): void;
   renameMachine(machineKey: string, customName: string | null): Promise<void>;
   removeAccountMachine(machineKey: string): Promise<void>;
+  /**
+   * "Forget": hide an account machine from the list on every device (it stays
+   * signed in), then drop this browser's environment and catalogs for it.
+   * Optional until the hosted shell implements it.
+   */
+  forgetAccountMachine?(machineKey: string): Promise<void>;
+  /** "Show again" for a forgotten machine. Optional until the hosted shell implements it. */
+  showForgottenMachine?(machineKey: string): Promise<void>;
+  /** Machines hidden with "Forget", newest first, from the last directory read. */
+  forgottenMachines?: AdeAccountForgottenMachine[];
   forgetEnvironment(targetId: string): Promise<void>;
 };
 

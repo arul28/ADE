@@ -1,10 +1,11 @@
 import { MODEL_REGISTRY } from "../../../shared/modelRegistry";
 import type { ProductAnalyticsAiGeneration } from "../../../shared/types/productAnalytics";
 import { PROVIDER_VALUES } from "./productAnalyticsPolicy";
-import { TURN_FAILURE_KINDS } from "./agentTurnProductAnalytics";
+import { TURN_FAILURE_KINDS, TURN_TRIGGERS } from "./agentTurnProductAnalytics";
 
 let catalogModelIds: ReadonlySet<string> | null = null;
 const TURN_FAILURE_KIND_SET: ReadonlySet<string> = new Set(TURN_FAILURE_KINDS);
+const TURN_TRIGGER_SET: ReadonlySet<string> = new Set(TURN_TRIGGERS);
 
 /**
  * A model id leaves the machine only when it names a model in ADE's built-in
@@ -65,6 +66,10 @@ export function sanitizeAiGenerationProperties(
   // A failed turn's closed kind, so failures can be cut by provider and kind.
   if (payload.status === "failed" && typeof payload.errorKind === "string" && TURN_FAILURE_KIND_SET.has(payload.errorKind)) {
     properties.error_kind = payload.errorKind;
+  }
+  // Who started the turn: a restart resume or a wake failing is not a person's failed message.
+  if (typeof payload.trigger === "string" && TURN_TRIGGER_SET.has(payload.trigger)) {
+    properties.trigger = payload.trigger;
   }
   return properties;
 }

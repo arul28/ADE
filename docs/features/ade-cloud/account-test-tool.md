@@ -193,6 +193,23 @@ variable's hard off, or what a flip's 20 seconds didn't reach).
 While it is on, the hours emails and the out-of-hours message stop saying
 Small keeps working to an account whose Small uses hours.
 
+## Lifecycle emails
+
+Route `POST /cloud/owner/lifecycle`
+(`apps/account-directory/src/lifecycleEmail/`, migration 0089). Every campaign
+starts off; `LIFECYCLE_EMAILS=0` (a Worker var) stops every send.
+
+| Command | What it does |
+|---|---|
+| `lifecycle-status` | Each campaign, on or off, and its send log by outcome |
+| `lifecycle-set <campaign> on\|off` | Turns a campaign on or off. The cron (minute 7 of every ten) runs the `cron` campaigns that are on |
+| `winback <recipients.csv> [--confirm]` | The win-back email for the CSV's `user_id` column, 50 accounts a request. Without `--confirm` it is a dry run: what each account would get, nothing written or sent. `--confirm` needs `lifecycle-set winback on` |
+
+Every send re-checks the account (deleted, internal, opted out of all tips or
+of the campaign's category, already sent, the cap of 1 email in 3 days and 2
+in 7 days, the day-2 welcome email included) and holds out a fixed ~10% per
+campaign (logged `held_out`, no email). The CSV stays outside the repo.
+
 ## Testing ads end to end
 
 1. `tester <you> on`, then `act-as <you> free` (a paid account sees no cards).
