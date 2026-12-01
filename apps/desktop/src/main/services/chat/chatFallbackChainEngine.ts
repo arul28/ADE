@@ -181,6 +181,12 @@ export type ChatFallbackChainDeps<M extends ChatFallbackChainSession> = {
   usageLimitMovedFrom: Map<string, Set<string>>;
   /** Limited turns whose chat already moved; a late arm for one is not a new limit. */
   usageLimitMovedTurnIds: Set<string>;
+  /** Content-free product analytics hook: a chain saved or cleared, a move made or failed. */
+  onFallbackChainOutcome?: (event: {
+    action: "set" | "moved";
+    outcome: "enabled" | "disabled" | "completed" | "failed";
+    provider: AgentChatProvider;
+  }) => void;
 };
 
 /** Model, effort and account a fallback move lands on (a step, or the model the chain returns to). */
@@ -365,6 +371,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
         return;
       }
       logger.warn("agent_chat.fallback_chain_move_failed", { sessionId, error: getErrorMessage(error), switched: progress.switched });
+      deps.onFallbackChainOutcome?.({ action: "moved", outcome: "failed", provider: managed.session.provider });
       setPendingMove(managed, null);
       // The chat already runs on the next model: the limit no longer holds
       // it, so the queue is let go rather than armed to resume the old one.
@@ -699,6 +706,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
         step: index + 1,
         skipped: skipped.length,
       });
+      deps.onFallbackChainOutcome?.({ action: "moved", outcome: "completed", provider: target.provider });
       emitChatEvent(managed, {
         type: "system_notice",
         noticeKind: "rate_limit",
@@ -1040,6 +1048,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
       delete managed.session.fallbackChain;
       setState(managed, fallbackStateForNewChain(previousState));
       emitTransientChatEnvelope(normalizedSessionId, { type: "session_meta_updated", fallbackChain: null });
+      deps.onFallbackChainOutcome?.({ action: "set", outcome: "disabled", provider: managed.session.provider });
       return view(managed);
     }
     if (unsupported) throw new AdeExpectedError(unsupported, "user");
@@ -1075,6 +1084,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     setState(managed, nextState);
     emitTransientChatEnvelope(normalizedSessionId, { type: "session_meta_updated", fallbackChain: next });
     logger.info("agent_chat.fallback_chain_set", { sessionId: normalizedSessionId, steps: next.steps.length, end: next.end });
+    deps.onFallbackChainOutcome?.({ action: "set", outcome: "enabled", provider: managed.session.provider });
     // A chat already paused at a limit does not wait for the next one.
     startMoveForLiveLimit(managed);
     return view(managed, normalized.notes);

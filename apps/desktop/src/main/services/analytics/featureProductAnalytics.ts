@@ -49,6 +49,8 @@ export type FeatureAnalyticsAction =
   | "model_mapping_changed"
   | "pending_input_dismissed"
   | "account_switched"
+  | "fallback_chain_set"
+  | "fallback_chain_moved"
   | "new_lane_launch"
   | "voice_conversation_started"
   | "session_continue_chat"
@@ -437,6 +439,25 @@ export function captureChatAccountSwitchedAnalytics(args: {
     feature: "chat",
     action: "account_switched",
     outcome: "completed",
+  });
+}
+
+/**
+ * A chat's fallback chain was saved (`enabled`) or cleared (`disabled`), or a
+ * usage limit moved a chat down its chain (`completed`) or the move failed
+ * (`failed`); a move is automatic. Never the models, accounts, steps or chat.
+ */
+export function captureFallbackChainAnalytics(args: {
+  analytics: FeatureAnalytics | null | undefined;
+  surface: ProductAnalyticsSurface;
+  action: Extract<FeatureAnalyticsAction, "fallback_chain_set" | "fallback_chain_moved">;
+  outcome: Extract<FeatureAnalyticsOutcome, "enabled" | "disabled" | "completed" | "failed">;
+  provider: unknown;
+}): void {
+  captureFeatureUsedAnalytics({
+    ...args,
+    feature: "chat",
+    ...(args.action === "fallback_chain_moved" ? { automatic: true } : {}),
   });
 }
 

@@ -491,6 +491,10 @@ const ANALYTICS_ONLY_ACTIONS = new Set([
   "pending_input_dismissed",
   // A user moved a chat to another Claude/Codex account. Never the accounts.
   "account_switched",
+  // A chat's fallback chain saved or cleared, and a usage limit moving a chat
+  // down it (automatic). Never the models, accounts or steps.
+  "fallback_chain_set",
+  "fallback_chain_moved",
   "new_lane_launch",
   // One event after Codex realtime answers a chat's voice offer. It is scoped
   // to a chat session locally; no audio, transcript, or voice preferences.

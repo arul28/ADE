@@ -143,6 +143,15 @@ describe("createAgentChatService", () => {
       });
       expect(raised.codexSandbox).toBe("danger-full-access");
       expect(raised.codexApprovalPolicy).toBe("never");
+
+      // Nor can the agent queue, as a fallback step, a model switch it could
+      // not make itself on that chat now.
+      expect(() => service.setFallbackChain({
+        sessionId: child.id,
+        chain: { steps: [{ modelId: "openai/gpt-5.4" }], end: "wait" },
+        runtimeActor: actor,
+      })).toThrow(/more access/i);
+      expect(service.getFallbackChain({ sessionId: child.id }).fallbackChain).toBeNull();
     });
 
     it("never raises a chat past its current level on a provider switch that names no level", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fallbackRunSkip, parseFallbackStepSpec, sameFallbackStep, withLimitedRun } from "./chatFallbackChain";
+import { fallbackRunSkip, normalizeFallbackChainInput, parseFallbackStepSpec, sameFallbackStep, withLimitedRun } from "./chatFallbackChain";
 
 describe("parseFallbackStepSpec", () => {
   it.each([
@@ -76,5 +76,38 @@ describe("withLimitedRun", () => {
       { provider: "cursor", instanceId: null, until: "2026-11-30T14:00:00Z", resetKnown: true },
       { provider: "codex", instanceId: "work", until: "2026-11-30T15:00:00Z", resetKnown: true },
     ]);
+  });
+});
+
+describe("normalizeFallbackChainInput", () => {
+  // A step on the chat's own model is refused only when it would run on the
+  // chat's own account: a step with no account runs on the default login.
+  const sonnet = "anthropic/claude-sonnet-5-5";
+  it.each([
+    { chatOn: "home", account: undefined, accepted: false },
+    { chatOn: "work", account: undefined, accepted: true },
+    { chatOn: "home", account: "work", accepted: true },
+    { chatOn: "home", account: "home", accepted: false },
+    { chatOn: "home", account: "auto", accepted: true },
+  ])("chat on $chatOn, same model on account $account -> accepted $accepted", ({ chatOn, account, accepted }) => {
+    const normalize = () => normalizeFallbackChainInput(
+      { steps: [{ modelId: sonnet, ...(account ? { account } : {}) }], end: "wait" },
+      {
+        provider: "claude",
+        topModelId: sonnet,
+        topInstanceId: chatOn,
+        defaultInstanceId: () => "home",
+        validateEffort: (_provider, effort) => effort,
+        resolveAccount: (_provider, value) => ({ instanceId: value, label: value }),
+      },
+    );
+    if (!accepted) {
+      expect(normalize).toThrow(/the chat's own model/);
+      return;
+    }
+    const { steps, end } = normalize();
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toMatchObject({ modelId: sonnet, provider: "claude" });
+    expect(end).toBe("wait");
   });
 });

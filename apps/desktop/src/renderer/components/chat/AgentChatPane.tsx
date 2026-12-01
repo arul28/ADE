@@ -22782,8 +22782,16 @@ export function AgentChatPane({
   // hand is the person's answer to "a newer version is out" (ADE-300), so
   // that suggestion is not shown for it. Not the tour's pick or a draft
   // request, which ADE or a caller made.
-  const handlePickerModelChange = (nextModelId: string, options?: ModelPickerSelection): boolean | "pending" => {
-    if (holdPickForFallbackChain(nextModelId, options, () => { latestPickHandlersRef.current.picker?.(nextModelId, options); })) return "pending";
+  // `onApplied` runs once a held pick is applied after Continue (a Quick slot
+  // profile then sets its own thinking level); never on Cancel.
+  const handlePickerModelChange = (
+    nextModelId: string,
+    options?: ModelPickerSelection,
+    onApplied?: () => void,
+  ): boolean | "pending" => {
+    if (holdPickForFallbackChain(nextModelId, options, () => {
+      if (latestPickHandlersRef.current.picker?.(nextModelId, options) === true) onApplied?.();
+    })) return "pending";
     const applied = handlePersonModelChange(nextModelId, options);
     if (applied && !options?.presetId) noteModelPicked(nextModelId);
     return applied;

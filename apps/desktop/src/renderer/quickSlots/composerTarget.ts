@@ -40,9 +40,10 @@ export type QuickSlotComposerTarget = {
   getSnapshot: () => QuickSlotComposerSnapshot;
   /**
    * Apply a model id; returns false when the picker would refuse it, and
-   * `"pending"` while the composer asks the person about it first.
+   * `"pending"` while the composer asks the person about it first;
+   * `onApplied` runs if their answer then applies it.
    */
-  setModel: (modelId: string) => boolean | "pending";
+  setModel: (modelId: string, onApplied?: () => void) => boolean | "pending";
   setReasoningEffort: (effort: string | null) => void;
   /** One notch along the model's own tier list, clamped at either end. */
   cycleReasoningEffort: (direction?: 1 | -1) => { from: string | null; to: string | null } | null;

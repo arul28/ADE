@@ -13196,6 +13196,12 @@ export function createAgentChatService(args: {
   onPendingInputDismissed?: (event: { provider: AgentChatProvider }) => void;
   /** Content-free hook fired after a user moves a chat to another account. */
   onAccountSwitched?: (event: { provider: AgentChatProvider }) => void;
+  /** Content-free hook: a fallback chain saved or cleared, or a usage limit moved a chat down it. */
+  onFallbackChainOutcome?: (event: {
+    action: "set" | "moved";
+    outcome: "enabled" | "disabled" | "completed" | "failed";
+    provider: AgentChatProvider;
+  }) => void;
   onUsageLimitAutoResumed?: (args: { sessionId: string; title?: string | null }) => void;
   /** A chat's goal finished (`reached`) or got stuck (`blocked`); the host may alert the user. */
   onGoalEnded?: (args: {
@@ -13314,6 +13320,7 @@ export function createAgentChatService(args: {
     onAutoResumeOutcome,
     onPendingInputDismissed,
     onAccountSwitched,
+    onFallbackChainOutcome,
     onUsageLimitAutoResumed,
     onGoalEnded,
     onSessionEnded,
@@ -32119,9 +32126,13 @@ export function createAgentChatService(args: {
               apiKey: cloudApiKey,
               agentId: cloudAgentId,
               runId: rt.activeCloudRunId,
-            }).catch(() => undefined);
+            }).catch((error: unknown) => {
+              logger.warn("agent_chat.cursor_switch_cancel_failed", { sessionId: managed.session.id, cloud: true, error: getErrorMessage(error) });
+            });
           } else {
-            void rt.sdk.cancel().catch(() => undefined);
+            void rt.sdk.cancel().catch((error: unknown) => {
+              logger.warn("agent_chat.cursor_switch_cancel_failed", { sessionId: managed.session.id, cloud: false, error: getErrorMessage(error) });
+            });
           }
         }
         cancelQueuedSteers(managed, rt, "interrupted");
@@ -78479,6 +78490,7 @@ export function createAgentChatService(args: {
   /** A chat's own backup models at a usage limit (`chatFallbackChainEngine.ts`). */
   const chatFallbackChains = createChatFallbackChain<ManagedChatSession>({
     logger,
+    onFallbackChainOutcome,
     persistChatState,
     emitChatEvent,
     emitTransientChatEnvelope,
