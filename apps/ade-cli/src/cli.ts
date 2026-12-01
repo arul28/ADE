@@ -2249,9 +2249,8 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
   link per result. Prefer this over grepping .ade/ internals.
 
   It searches this machine only; for other machines' chats use
-  daex chat list --all-machines --text. Run from inside a chat, hits from that
-  chat itself are left out (--text says how many); prefix the command with
-  DAEX_CHAT_SESSION_ID= to keep them.
+  daex chat list --all-machines --text. Run from inside a chat, --text marks
+  that chat's own hits [this chat].
 
     $ daex search "login redirect" --text
     $ daex search "flaky test" --kind chat,terminal --text
@@ -11641,29 +11640,6 @@ function searchResultCount(result: unknown): number {
   return Array.isArray(results) ? results.length : 0;
 }
 
-/**
- * The calling chat's own hits (its prompt matches its own query) left out of a
- * search's results, with how many were left out (`callerChatHitsOmitted`, only
- * when there were some). Anything that is not a result list stays as it is.
- */
-function withoutCallerChatHits(value: unknown, callerSessionId: string): unknown {
-  if (!isRecord(value) || !Array.isArray(value.results)) return value;
-  const kept = value.results.filter((item) => !(isRecord(item) && item.sessionId === callerSessionId));
-  const omitted = value.results.length - kept.length;
-  if (omitted === 0) return value;
-  // The per-kind counts stop counting what was left out, so the summary agrees.
-  const totalByKind = isRecord(value.totalByKind) ? { ...value.totalByKind } : null;
-  if (totalByKind) {
-    for (const item of value.results) {
-      if (!isRecord(item) || item.sessionId !== callerSessionId) continue;
-      const kind = asString(item.kind);
-      const count = kind ? totalByKind[kind] : undefined;
-      if (kind && typeof count === "number") totalByKind[kind] = Math.max(0, count - 1);
-    }
-  }
-  return { ...value, results: kept, ...(totalByKind ? { totalByKind } : {}), callerChatHitsOmitted: omitted };
-}
-
 function buildSearchPlan(args: string[]): CliPlan {
   if (readFlag(args, ["--actions"])) {
     return {
@@ -11740,15 +11716,12 @@ function buildSearchPlan(args: string[]): CliPlan {
   if (laneId) queryArgs.laneId = laneId;
   if (limit != null) queryArgs.limit = limit;
   if (cursor) queryArgs.cursor = cursor;
-  // Run from a chat, its own prompt is the best match for its own query: left out.
-  const callerSessionId = process.env.ADE_CHAT_SESSION_ID?.trim() || null;
 
   return {
     kind: "execute",
     label: "search query",
     formatter: "search-results",
     steps: [actionStep("result", "search", "query", queryArgs)],
-    ...(callerSessionId ? { shapeResult: (values: JsonObject) => withoutCallerChatHits(unwrapActionEnvelope(values.result), callerSessionId) } : {}),
     // Script-friendly: a query that matches nothing exits nonzero so callers
     // can branch on `ade search ... && ...` without parsing the payload.
     exitCodeFromResult: (result) => (searchResultCount(result) > 0 ? 0 : 1),
@@ -24108,7 +24081,10 @@ function formatLinearIssueText(result: unknown, fallbackId: string): string {
   const issue = isRecord(value.issue) ? value.issue : value;
   const labels = Array.isArray(issue.labels) ? issue.labels.map((label) => asString(label)).filter(Boolean).join(", ") : null;
   const children = Array.isArray(issue.childIssues) ? issue.childIssues.map(linearIssueRefLine).filter((line): line is string => Boolean(line)) : [];
-  // The detail read asks for the first 50 comments' ids (`ISSUE_DETAIL_FIELDS_FRAGMENT`); the issue keeps them in `raw`.
+  // The detail read asks for the first 50 sub-issues and comment ids
+  // (`ISSUE_DETAIL_FIELDS_FRAGMENT`); the issue keeps whether more exist in `raw`.
+  const rawChildren = isRecord(issue.raw) && isRecord(issue.raw.children) ? issue.raw.children : null;
+  const moreChildren = rawChildren !== null && isRecord(rawChildren.pageInfo) && rawChildren.pageInfo.hasNextPage === true;
   const comments = isRecord(issue.raw) && isRecord(issue.raw.comments) ? issue.raw.comments : null;
   const commentNodes = comments && Array.isArray(comments.nodes) ? comments.nodes.length : null;
   const moreComments = comments && isRecord(comments.pageInfo) && comments.pageInfo.hasNextPage === true;
@@ -24120,7 +24096,7 @@ function formatLinearIssueText(result: unknown, fallbackId: string): string {
       ["labels", labels],
       ["project", asString(issue.projectName)],
       ["parent", linearIssueRefLine(issue.parentIssue)],
-      ["sub-issues", children.length ? children.length : null],
+      ["sub-issues", children.length ? `${children.length}${moreChildren ? "+" : ""}` : null],
       ["comments", commentNodes == null ? null : moreComments ? `${commentNodes}+` : commentNodes],
       ["archived", asString(issue.archivedAt)],
       ["url", asString(issue.url)],
@@ -24132,7 +24108,9 @@ function formatLinearIssueText(result: unknown, fallbackId: string): string {
   const cut = description.length > LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS;
   return [
     facts,
-    ...(childLines.length ? ["", "Sub-issues:", ...childLines] : []),
+    ...(childLines.length
+      ? ["", moreChildren ? `Sub-issues (the first ${children.length}; a partial list, see the issue in Linear for the rest):` : "Sub-issues:", ...childLines]
+      : []),
     "",
     cut ? description.slice(0, LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS) : description || "(no description)",
     ...(cut
@@ -38211,10 +38189,16 @@ function formatDiffSummary(value: unknown): string {
 function formatSearchResults(value: unknown): string {
   const record = isRecord(value) ? value : {};
   const results = firstArray(value, ["results", "items"]);
+  // Run from a chat, that chat's own prompt is often the best match for its own
+  // query. Its hits stay in place (paging and counts are the server's) and are
+  // marked, so they are not read as another chat's.
+  const callerSessionId = process.env.ADE_CHAT_SESSION_ID?.trim() || null;
+  const isCallerHit = (item: JsonObject) => callerSessionId !== null && item.sessionId === callerSessionId;
+  const callerHits = results.filter(isCallerHit).length;
   const rows = results.map((item) => ({
     kind: truncateCell(asString(item.kind) ?? "", 10),
     project: truncateCell(asString(item.projectName) ?? "", 24),
-    title: truncateCell(asString(item.title) ?? "", 40),
+    title: truncateCell(`${isCallerHit(item) ? "[this chat] " : ""}${asString(item.title) ?? ""}`, 40),
     snippet: truncateCell(asString(item.snippet) ?? "", 60),
     id: truncateCell(asString(item.id) ?? "", 60),
   }));
@@ -38261,9 +38245,8 @@ function formatSearchResults(value: unknown): string {
   if (projectsSearched != null) {
     lines.push(`coverage: ${projectsSearched} project${projectsSearched === 1 ? "" : "s"} searched, on this machine only (other machines' chats: daex chat list --all-machines --text)`);
   }
-  const callerHitsOmitted = typeof record.callerChatHitsOmitted === "number" ? record.callerChatHitsOmitted : 0;
-  if (callerHitsOmitted > 0) {
-    lines.push(`left out: ${callerHitsOmitted} hit${callerHitsOmitted === 1 ? "" : "s"} from this chat (DAEX_CHAT_SESSION_ID= daex search … includes them)`);
+  if (callerHits > 0) {
+    lines.push(`this chat: ${callerHits} hit${callerHits === 1 ? " is" : "s are"} from the chat running this search, marked [this chat]`);
   }
   if (projectsUnavailable.length) lines.push(`unavailable projects: ${projectsUnavailable.join(", ")}`);
   const nextCursor = asString(record.nextCursor);
@@ -38875,9 +38858,14 @@ function formatChatRead(value: unknown): string {
   if (record.truncated === true) {
     // The read is bounded by --limit messages and a --max-chars budget, and a
     // message that did not fit ends in "...". Say which knob gets the rest.
-    const total = typeof record.totalEntries === "number" ? record.totalEntries : null;
-    const shown = total !== null ? `${entries.length} of ${total} messages shown` : "more content exists";
-    lines.push("", `(Cut to fit: ${shown}; a cut message ends in "...". The budget is --max-chars, default 8000, up to 120000. For more: --max-chars 120000, --limit <n>, or --page for older messages.)`);
+    // A `--page` read counts only its own page, so its total is not the chat's.
+    if (record.cursorKind === "byte") {
+      lines.push("", `(This page: ${entries.length} message${entries.length === 1 ? "" : "s"}, cut to fit; older content exists. A cut message ends in "...". --max-chars (default 8000, up to 120000) fits more on a page; the more: line reads the next one.)`);
+    } else {
+      const total = typeof record.totalEntries === "number" ? record.totalEntries : null;
+      const shown = total !== null ? `${entries.length} of ${total} messages shown` : "more content exists";
+      lines.push("", `(Cut to fit: ${shown}; a cut message ends in "...". The budget is --max-chars, default 8000, up to 120000. For more: --max-chars 120000, --limit <n>, or --page for older messages.)`);
+    }
   }
   if (typeof record.nextCursor === "number") {
     lines.push(`more: --page --cursor ${record.nextCursor}`);

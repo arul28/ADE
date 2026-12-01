@@ -120,7 +120,7 @@ export const ISSUE_FIELDS_FRAGMENT = `
 
 export const ISSUE_DETAIL_FIELDS_FRAGMENT = `
     ${ISSUE_BASE_FIELDS}
-    children(first: 50) { nodes { ${ISSUE_REF_FIELDS} } }
+    children(first: 50) { nodes { ${ISSUE_REF_FIELDS} } pageInfo { hasNextPage } }
     comments(first: 50) { nodes { id } pageInfo { hasNextPage } }
     relations(first: 25) { nodes { type relatedIssue { ${ISSUE_REF_FIELDS} } } }
     inverseRelations(first: 25) { nodes { type issue { ${ISSUE_REF_FIELDS} } } }

@@ -17,8 +17,8 @@ active project. Personal/no-project chats are intentionally excluded and stay
 on the separate personal-chat surface.
 
 It searches this machine only (other machines' chats: `daex chat list
---all-machines --text`). Run from inside a chat, it leaves out that chat's own
-hits and `--text` says how many; prefix `DAEX_CHAT_SESSION_ID=` to keep them. It is
+--all-machines --text`). Run from inside a chat, `--text` marks that chat's own
+hits `[this chat]`; they are not another chat's. It is
 not a grep over `.ade/`: the runtime keeps each project index fresh and the
 machine router combines bounded chat result pages. Each project contributes at
 most its first 200 matches to one aggregate query; `resultsTruncated: true` (and
