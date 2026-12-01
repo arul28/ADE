@@ -1,4 +1,5 @@
 import type { ProviderInstanceProvider } from "./providerInstances";
+import type { SpendCapSettings } from "../spendCap";
 
 // ---------------------------------------------------------------------------
 // Usage dashboard types
@@ -1222,7 +1223,7 @@ export type BudgetCapConfig = {
    * folder with no GitHub repository or while signed out. The fields above
    * are the old cap, kept as written for older versions.
    */
-  spendCap?: import("../spendCap").SpendCapSettings;
+  spendCap?: SpendCapSettings;
 };
 
 // ---------------------------------------------------------------------------

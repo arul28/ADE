@@ -214,7 +214,9 @@ async function handleReport(request: Request, env: AccountSpendEnv, userId: stri
     if (unused > 0) {
       // A lost refund only makes the day's count too high.
       await env.DB.prepare("update account_spend_days set count = max(0, count - ?) where user_id = ? and day = ?")
-        .bind(unused, userId, day).run().catch(() => undefined);
+        .bind(unused, userId, day).run().catch((error: unknown) => {
+          logCloud("spend_cap.refund_failed", { unused, error: error instanceof Error ? error.message : String(error) });
+        });
     }
   }
 
@@ -229,7 +231,8 @@ function addTo(sums: AccountSpendSums, provider: string, usd: number, estimated:
   if (usd <= 0 && !estimated) return;
   sums.usd += usd;
   sums.estimated ||= estimated;
-  const held = sums.byProvider[provider] ?? { usd: 0, estimated: false };
+  // Own keys only: the provider pattern allows "constructor", which must not reach Object.prototype.
+  const held = Object.hasOwn(sums.byProvider, provider) ? sums.byProvider[provider] : { usd: 0, estimated: false };
   held.usd += usd;
   held.estimated ||= estimated;
   sums.byProvider[provider] = held;

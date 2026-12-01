@@ -293,6 +293,7 @@ import type {
   StorageCleanupTarget,
   StorageCompressionResult,
   StorageCopySize,
+  RemoteProjectCopySize,
   StorageSnapshot,
 } from "../shared/types/storage";
 import type {
@@ -6197,10 +6198,6 @@ const adeBridge = {
       callPinnedOrBoundRuntimeActionOr(pin, "storage", "getSnapshot", { args }, () =>
         ipcRenderer.invoke(IPC.storageGetSnapshot, args),
       ),
-    // One copy's size on its own machine (Settings › Projects). Always pinned:
-    // with no pin there is no copy to name.
-    getCopySize: async (pin: OpenProjectBinding): Promise<StorageCopySize> =>
-      callPinnedRuntimeAction<StorageCopySize>(pin, "storage", "getCopySize", { args: {} }),
     compressNow: async (pin?: OpenProjectBinding | null): Promise<StorageCompressionResult> =>
       callPinnedOrBoundRuntimeActionOr(pin, "storage", "compressNow", { args: {} }, () =>
         ipcRenderer.invoke(IPC.storageCompressNow),
@@ -6451,6 +6448,9 @@ const adeBridge = {
     },
     inspectRemoval: async (rootPath: string): Promise<ProjectRemovalReport> =>
       ipcRenderer.invoke(IPC.projectInspectRemoval, { rootPath }),
+    // This computer's copy of a project, measured with no project open (Settings › Projects).
+    getCopySize: async (rootPath: string): Promise<StorageCopySize> =>
+      ipcRenderer.invoke(IPC.projectGetCopySize, { rootPath }),
     removeCopy: async (rootPath: string, request: ProjectRemovalRequest): Promise<ProjectRemovalOutcome> =>
       ipcRenderer.invoke(IPC.projectRemoveCopy, { rootPath, request }),
     retryOpen: async (rootPath: string): Promise<boolean> =>
@@ -6713,6 +6713,8 @@ const adeBridge = {
       projectId: string,
     ): Promise<RemoteProjectRemovalInspection> =>
       ipcRenderer.invoke(IPC.remoteRuntimeInspectProjectRemoval, { id, projectId }),
+    getProjectCopySize: async (id: string, projectId: string): Promise<RemoteProjectCopySize> =>
+      ipcRenderer.invoke(IPC.remoteRuntimeGetProjectCopySize, { id, projectId }),
     removeProjectCopy: async (
       id: string,
       projectId: string,

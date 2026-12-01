@@ -234,7 +234,14 @@ struct SpendCapAccountClient {
       ])
       _ = try await send(url: settingsURL(base), method: "PUT", body: body)
     } else {
-      let url = settingsURL(base).appendingPathComponent(scope).appendingPathComponent(Self.settingKey)
+      // A repository scope holds slashes (`repo:github.com/owner/name`); the
+      // relay takes it as one path segment, so they are percent-encoded.
+      var segment = CharacterSet.urlPathAllowed
+      segment.remove("/")
+      guard let scopeSegment = scope.addingPercentEncoding(withAllowedCharacters: segment),
+            let keySegment = Self.settingKey.addingPercentEncoding(withAllowedCharacters: segment),
+            let url = URL(string: "\(settingsURL(base).absoluteString)/\(scopeSegment)/\(keySegment)")
+      else { throw ClientError.transport }
       _ = try await send(url: url, method: "DELETE", body: nil)
     }
   }

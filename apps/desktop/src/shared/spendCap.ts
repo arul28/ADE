@@ -15,6 +15,8 @@
  */
 import type { AgentChatUsageAccount } from "./types/chat";
 import type { BudgetCapConfig } from "./types/usage";
+import { isKnownTimeZone, zonedWallParts, zoneFormatter } from "./timeZones";
+
 
 /** The account settings row (repo scope, and `all` for every project). */
 export const SPEND_CAP_SETTING_KEY = "usage.spendCap";
@@ -230,6 +232,18 @@ export function canCap(kind: SpendCapKind, provider: string): boolean {
 // Which turns count
 // ---------------------------------------------------------------------------
 
+/** How a turn bills: per use (a key, or routed away from the plan), on a plan, free (a local model), or not known. */
+export type SpendCapBilling = "pay_per_use" | "plan" | "unknown";
+
+/** How a turn on `account` bills. */
+export function billingOfAccount(account: Pick<AgentChatUsageAccount, "kind" | "routedAway"> | null | undefined): SpendCapBilling | "free" {
+  if (!account) return "unknown";
+  if (account.kind === "local") return "free";
+  if (account.kind === "api_key" || account.routedAway) return "pay_per_use";
+  if (account.kind === "subscription") return "plan";
+  return "unknown";
+}
+
 /**
  * The counted dollars of one finished chat turn, or null when it counts
  * none: a subscription turn (its plan window is the measure), a local model
@@ -244,10 +258,7 @@ export function turnSpendUsd(turn: {
   apiEquivalentUsd: number | null;
 }): { usd: number; estimated: boolean } | null {
   if (!providerReportsDollars(turn.provider)) return null;
-  const account = turn.account;
-  if (!account || account.kind === "local") return null;
-  const payPerUse = account.kind === "api_key" || Boolean(account.routedAway);
-  if (!payPerUse) return null;
+  if (billingOfAccount(turn.account) !== "pay_per_use") return null;
   if (typeof turn.costUsd === "number" && Number.isFinite(turn.costUsd) && turn.costUsd >= 0) {
     return { usd: roundUsd(turn.costUsd), estimated: turn.costSource !== "provider" };
   }
@@ -261,20 +272,52 @@ export function roundUsd(value: number): number {
   return Math.round(value * 1_000_000) / 1_000_000;
 }
 
+/** A rule as a check or the editor holds it: the rule and what it counts. */
+export type CountedSpendCapRule = SpendCapRule & { counts: SpendCapCounts };
+
+/** Dollars spent in one period: the total and each provider's part. */
+export type SpendSums = { usd: number; estimated: boolean; byProvider: Record<string, { usd: number; estimated: boolean }> };
+
+/** Day and week sums for the project and for every project on the account. */
+export type SpendPeriods = {
+  project: { day: SpendSums; week: SpendSums } | null;
+  allProjects: { day: SpendSums; week: SpendSums };
+};
+
+export function emptySpendSums(): SpendSums {
+  return { usd: 0, estimated: false, byProvider: {} };
+}
+
+/** Adds one turn's dollars to `sums` (in place). A zero figure changes nothing. */
+export function addSpend(sums: SpendSums, provider: string, usd: number, estimated: boolean): void {
+  if (usd === 0) return;
+  sums.usd = roundUsd(sums.usd + usd);
+  sums.estimated ||= estimated;
+  // Own keys only: a provider id such as "constructor" must not reach Object.prototype.
+  const held = Object.hasOwn(sums.byProvider, provider) ? sums.byProvider[provider] : { usd: 0, estimated: false };
+  held.usd = roundUsd(held.usd + usd);
+  held.estimated ||= estimated;
+  sums.byProvider[provider] = held;
+}
+
+/**
+ * What a day or week dollar rule has spent so far: its scope (this project
+ * or every project), its period, and its provider (or all of them). Null for
+ * a rule that counts no such dollars, or a scope with no sums.
+ */
+export function ruleSpent(rule: Pick<CountedSpendCapRule, "kind" | "provider" | "counts">, periods: SpendPeriods): { usd: number; estimated: boolean } | null {
+  if (rule.kind !== "usd-per-day" && rule.kind !== "usd-per-week") return null;
+  const scope = rule.counts === "all-projects" ? periods.allProjects : periods.project;
+  if (!scope) return null;
+  const sums = rule.kind === "usd-per-day" ? scope.day : scope.week;
+  if (rule.provider === "any") return { usd: sums.usd, estimated: sums.estimated };
+  const part = Object.hasOwn(sums.byProvider, rule.provider) ? sums.byProvider[rule.provider] : undefined;
+  return { usd: part?.usd ?? 0, estimated: part?.estimated ?? false };
+}
+
 // ---------------------------------------------------------------------------
 // Periods
 // ---------------------------------------------------------------------------
-
-/** True for an IANA zone this runtime knows. */
-export function isKnownTimeZone(value: unknown): value is string {
-  if (typeof value !== "string" || !value.trim() || value.length > 64) return false;
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: value });
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /** This device's zone, or UTC. */
 export function deviceTimeZone(): string {
@@ -287,21 +330,9 @@ export function deviceTimeZone(): string {
 }
 
 function zonedParts(ms: number, timeZone: string): { year: number; month: number; day: number; hour: number; minute: number; second: number; weekday: number } {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    weekday: "short",
-  }).formatToParts(new Date(ms));
-  const read = (type: string) => Number(parts.find((part) => part.type === type)?.value ?? 0);
-  const weekdayName = parts.find((part) => part.type === "weekday")?.value ?? "Mon";
-  const weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(weekdayName);
-  return { year: read("year"), month: read("month"), day: read("day"), hour: read("hour") % 24, minute: read("minute"), second: read("second"), weekday: weekday < 0 ? 1 : weekday };
+  const formatter = zoneFormatter(timeZone) ?? zoneFormatter("UTC")!;
+  const wall = zonedWallParts(formatter, ms);
+  return { ...wall, weekday: new Date(Date.UTC(wall.year, wall.month - 1, wall.day)).getUTCDay() };
 }
 
 /** The UTC ms of a wall-clock midnight in `timeZone` (DST-safe: two passes). */

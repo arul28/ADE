@@ -21,6 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { browseProjectDirectories } from "../../desktop/src/main/services/projects/projectBrowserService";
+import { measureProjectCopySize } from "../../desktop/src/main/services/storage/projectCopySize";
 import { forgetCliSessionsToReopen } from "../../desktop/src/main/services/pty/cliReopenAfterRestart";
 import {
   getProjectDetail,
@@ -794,6 +795,7 @@ const RUNTIME_METHODS = new Set([
   "projects.remove",
   "projects.inspectRemoval",
   "projects.removeCopy",
+  "projects.copySize",
   "projects.setMainCheckout",
   "projects.pruneMissing",
   "projects.touch",
@@ -3295,6 +3297,8 @@ export function createMultiProjectRpcRequestHandler(
             setIcon: true,
             // `projects.inspectRemoval` + `projects.removeCopy`.
             removeCopy: true,
+            // `projects.copySize`: Settings › Projects sizes, with the project closed.
+            copySize: true,
             // `projects.accountList`, and `accountProjectId` / `githubRepoId` on `projects.list` rows.
             accountList: true,
             // `projects.setMainCheckout` ("Use for new lanes").
@@ -4644,6 +4648,18 @@ export function createMultiProjectRpcRequestHandler(
         throw new JsonRpcError(JsonRpcErrorCode.invalidParams, "projects.inspectRemoval requires a registered projectId.");
       }
       return await projectCopyRemoval.inspect(projectId);
+    }
+
+    // One copy's size on this machine (Settings › Projects). Read-only, and
+    // measured with the project closed: opening it would start its services
+    // (PR polling, auto-pull) and mark it used.
+    if (method === "projects.copySize") {
+      const projectId = readProjectId(params);
+      const rootPath = projectId ? projectRegistry.get(projectId)?.rootPath : null;
+      if (!rootPath) {
+        throw new JsonRpcError(JsonRpcErrorCode.invalidParams, "projects.copySize requires a registered projectId.");
+      }
+      return await measureProjectCopySize(rootPath);
     }
 
     // Removes this machine's entry for a project and, when asked, its folder.

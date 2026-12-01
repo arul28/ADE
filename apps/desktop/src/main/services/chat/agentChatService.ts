@@ -1038,7 +1038,7 @@ import {
   ORPHAN_SUBAGENT_NO_REPORT_SUMMARY,
 } from "../../../shared/chatOrphanRunReconcile";
 import { turnAlignedSnapshotStart } from "../../../shared/chatSnapshotBoundary";
-import { defaultProviderInstanceId, providerInstanceHasAccount } from "../../../shared/types/providerInstances";
+import { defaultProviderInstanceId } from "../../../shared/types/providerInstances";
 import {
   accountBalanceModelWeight,
   pickAlternateInstanceForLimitedChat,
@@ -1473,9 +1473,9 @@ import {
   subagentAgentKey,
   subagentSnapshotsFromEvents,
 } from "../../../shared/chatSubagents";
+import { isKnownTimeZone } from "../../../shared/timeZones";
 import {
   deriveBackgroundItems,
-  isKnownTimeZone,
   resolveScheduledWorkTiming,
   mergeScheduledWorkEvent,
   SCHEDULED_WAKE_FIRE_TOLERANCE_MS,
@@ -1789,7 +1789,7 @@ import type { TurnUsageLedger } from "../usage/turnUsageLedger";
 import type { ModelRouterService } from "../router/modelRouterService";
 import { scheduleTurnUsageFollowUps } from "../usage/turnUsageReconcilers";
 import { noteSpendCapAmendment, noteSpendCapTurn } from "../usage/spendCapAccount";
-import type { SpendCapBilling, SpendCapDecision } from "../usage/budgetCapService";
+import { createChatSpendCapGate, type ChatSpendCapCheck } from "./chatSpendCapGate";
 import { usageAccountId } from "../usage/usageAccountId";
 import {
   codexFiveHourUsedPercent,
@@ -12801,11 +12801,7 @@ export function createAgentChatService(args: {
    * starts a turn on an idle chat. A steer into a running turn is never
    * asked: a turn already running always finishes. Absent: no spend cap.
    */
-  spendCapGate?: ((args: {
-    surface: "chat" | "automation";
-    provider: string;
-    billing: SpendCapBilling;
-  }) => Promise<SpendCapDecision>) | null;
+  spendCapGate?: ChatSpendCapCheck | null;
   /**
    * Makes sure this host has applied the account's sign-in for `provider`
    * before a scheduled turn starts. An ADE Cloud computer that just started
@@ -26571,110 +26567,16 @@ export function createAgentChatService(args: {
     }
   };
 
-  /**
-   * How each chat's last turn billed, for the spend cap's check before the
-   * next one: a key or a routed-away turn pays per use, a plan login does
-   * not, and a local model is free. A chat with no turn yet is unknown.
-   */
-  const turnBillingBySession = new Map<string, SpendCapBilling | "free">();
-  const rememberTurnBilling = (sessionId: string, account: AgentChatUsageAccount | null | undefined): void => {
-    const billing: SpendCapBilling | "free" = !account ? "unknown"
-      : account.kind === "local" ? "free"
-      : account.kind === "api_key" || account.routedAway ? "pay_per_use"
-      : account.kind === "subscription" ? "plan"
-      : "unknown";
-    turnBillingBySession.delete(sessionId);
-    turnBillingBySession.set(sessionId, billing);
-    while (turnBillingBySession.size > 2_000) {
-      const oldest = turnBillingBySession.keys().next().value;
-      if (oldest === undefined) break;
-      turnBillingBySession.delete(oldest);
-    }
-  };
-  /**
-   * How a chat with no finished turn yet will bill, when its setup already
-   * says: a harness preset on a key (no login) pays per use; a Claude or
-   * Codex chat on a signed-in login with no redirected endpoint runs on the
-   * plan. Anything else is unknown, which dollar caps count.
-   */
-  const billingBeforeFirstTurn = (managed: ManagedChatSession): SpendCapBilling => {
-    try {
-      const plan = resolveSessionLaunchPlan(managed);
-      if (plan && !plan.instanceId) return "pay_per_use";
-      const sessionProvider = managed.session.provider;
-      if (sessionProvider !== "claude" && sessionProvider !== "codex") return "unknown";
-      const provider = sessionProvider as "claude" | "codex";
-      if (provider === "claude" && (process.env.ANTHROPIC_BASE_URL?.trim() || process.env.ANTHROPIC_AUTH_TOKEN?.trim() || process.env.ANTHROPIC_API_KEY?.trim())) return "unknown";
-      if (provider === "codex" && process.env.OPENAI_API_KEY?.trim()) return "unknown";
-      const instance = turnUsageAccounts.lookupInstance(provider, plan?.instanceId ?? managed.session.instanceId ?? null);
-      return instance && providerInstanceHasAccount(instance) ? "plan" : "unknown";
-    } catch {
-      return "unknown";
-    }
-  };
-  /** Spend cap warnings already shown, by cap and period: each shows once. */
-  const shownSpendCapWarnings = new Set<string>();
-
-  /**
-   * The spend cap's answer for a send that starts a turn. Block: the message
-   * is refused in the chat and the call ends (true). Warn: a notice once per
-   * cap and period, and the turn runs. Never throws: a cap that can't be read
-   * never stops work.
-   */
-  const refusedBySpendCap = async (
-    managed: ManagedChatSession,
-    sent: Pick<AgentChatSendArgs, "text" | "displayText" | "attachments" | "contextAttachments" | "metadata"> | null,
-  ): Promise<string | null> => {
-    if (!spendCapGate) return null;
-    const billing = turnBillingBySession.get(managed.session.id) ?? billingBeforeFirstTurn(managed);
-    // A local model is free and never capped.
-    if (billing === "free") return null;
-    let decision: SpendCapDecision;
-    try {
-      decision = await spendCapGate({
-        surface: managed.session.surface === "automation" ? "automation" : "chat",
-        provider: managed.session.provider ?? "any",
-        billing,
-      });
-    } catch (error) {
-      logger.warn("agent_chat.spend_cap_check_failed", { sessionId: managed.session.id, error: getErrorMessage(error) });
-      return null;
-    }
-    if (decision.action === "warn" && decision.message && decision.noticeKey && !shownSpendCapWarnings.has(decision.noticeKey)) {
-      rememberBoundedId(shownSpendCapWarnings, decision.noticeKey, 256);
-      emitChatEvent(managed, { type: "system_notice", noticeKind: "warning", severity: "warning", message: decision.message });
-    }
-    if (decision.action !== "block" || !decision.message) return null;
-    const turnId = randomUUID();
-    if (sent) emitRefusedUserMessage(managed, sent, turnId);
-    logger.info("agent_chat.spend_cap_refused_turn", { sessionId: managed.session.id, turnId, capSource: decision.capSource });
-    const presentation: ChatErrorPresentation = {
-      title: "Spend cap reached",
-      body: decision.message,
-      nextAction: "Change the spend cap in Settings › Project › Agents, then send again.",
-    };
-    emitChatEvent(managed, {
-      type: "error",
-      message: decision.message,
-      errorInfo: {
-        category: "budget",
-        provider: managed.session.provider,
-        model: managed.session.model,
-        presentation,
-      },
-      turnId,
-    });
-    emitChatEvent(managed, { type: "status", turnStatus: "failed", message: decision.message, turnId });
-    emitChatEvent(managed, {
-      type: "done",
-      turnId,
-      status: "failed",
-      model: managed.session.model,
-      ...(managed.session.modelId ? { modelId: managed.session.modelId } : {}),
-    });
-    persistChatState(managed);
-    return decision.message;
-  };
+  /** The spend cap's check before a turn starts (`chatSpendCapGate.ts`). */
+  const spendCap = createChatSpendCapGate<ManagedChatSession>({
+    check: spendCapGate,
+    logger,
+    resolveLaunchPlan: (managed) => resolveSessionLaunchPlan(managed),
+    lookupInstance: (provider, instanceId) => turnUsageAccounts.lookupInstance(provider, instanceId),
+    emitEvent: (managed, event) => emitChatEvent(managed, event),
+    emitRefusedUserMessage: (managed, sent, turnId) => emitRefusedUserMessage(managed, sent, turnId),
+    persist: (managed) => persistChatState(managed),
+  });
 
   /**
    * Writes the finished turn to the usage ledger, then starts the provider
@@ -26687,7 +26589,7 @@ export function createAgentChatService(args: {
     if (!turnUsageLedger) return;
     const record = turnUsageLedger.settle({ session: managed.session, event, projectRoot });
     if (!record) return;
-    rememberTurnBilling(managed.session.id, record.account);
+    spendCap.noteSettledTurn(managed, record.account);
     noteSpendCapTurn(record);
     const runtime = managed.runtime;
     // A cloud run's usage is filed under the cloud agent, not the local
@@ -26703,17 +26605,16 @@ export function createAgentChatService(args: {
       : cloudTurn
         ? managed.session.cursorCloudAgentId ?? null
         : runtime.sdkAgentId;
-    const ledger = turnUsageLedger;
+    // A correction that changes what the turn cost goes to the spend cap too,
+    // on top of the corrections before it.
+    let amended = record;
     scheduleTurnUsageFollowUps({
-      // A correction that changes what the turn cost goes to the spend cap too.
-      ledger: {
-        ...ledger,
-        amend: (key, source, patch) => {
-          ledger.amend(key, source, patch);
-          noteSpendCapAmendment(record, patch);
-        },
-      },
+      ledger: turnUsageLedger,
       record,
+      onAmended: (patch) => {
+        amended = { ...amended, ...patch };
+        noteSpendCapAmendment(amended, patch);
+      },
       cursorAgentId,
       droidSessionId: runtime?.kind === "droid" ? runtime.sdkSessionId : null,
       logger,
@@ -69657,7 +69558,7 @@ export function createAgentChatService(args: {
           return;
         }
         // The spend cap, before a new turn starts (never for a steer).
-        const capRefusal = await refusedBySpendCap(managed, args);
+        const capRefusal = await spendCap.refuse(managed, args);
         if (capRefusal) {
           throwForScheduledWakeRefusal(capRefusal);
           return;
@@ -85623,7 +85524,7 @@ export function createAgentChatService(args: {
     const refusedTurn = turnStartRefusal?.() ?? null;
     if (refusedTurn) throw new Error(refusedTurn);
     // A rerun is a new turn: the spend cap is asked as for a send.
-    const capRefusal = await refusedBySpendCap(managed, null);
+    const capRefusal = await spendCap.refuse(managed, null);
     if (capRefusal) throw new Error(capRefusal);
     assertContinuityDispatchAllowed(managed);
 

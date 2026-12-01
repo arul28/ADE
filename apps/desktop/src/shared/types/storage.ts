@@ -217,22 +217,26 @@ export type StorageSnapshot = {
 
 /**
  * One copy's size on its machine (Settings › Projects): the checkout folder
- * itself, its DAEX folder left out, and what DAEX keeps for the project (the
- * Disk space total). Read-only; both parts come from caches of a few minutes.
+ * itself, its DAEX folder left out, and the project's DAEX folder (lanes,
+ * chats, caches). Measured by the machine with no project open
+ * (`projectCopySize.ts`); kept there a few minutes.
  */
 export type StorageCopySize = {
   /** The checkout folder's own files (node_modules included, the DAEX folder not). */
   repoBytes: number;
   /** The walk stopped at its budget: `repoBytes` is a lower bound. */
   repoPartial: boolean;
-  /** `totalAdeBytes` of the Disk space snapshot. */
+  /** The project's DAEX folder (`.daex`, or `.ade` until it moves). */
   adeBytes: number;
   adePartial: boolean;
   /** `process.platform` of the machine measured. */
   platform: string;
-  /** When the checkout folder was measured (ISO). */
+  /** When the copy was measured (ISO). */
   measuredAt: string;
 };
+
+/** Another machine's answer: `supported: false` from a host too old to measure a copy. */
+export type RemoteProjectCopySize = { supported: false } | { supported: true; size: StorageCopySize };
 
 export type StorageLifecycleSnapshot = {
   lastScanAt: string | null;

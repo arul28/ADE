@@ -19,6 +19,7 @@ import type {
   ProjectRemovalRequest,
   RemoteProjectRemovalInspection,
 } from "../../../shared/projectRemoval";
+import type { RemoteProjectCopySize } from "../../../shared/types/storage";
 import { describeReportForMachine, type HostReachabilityReport } from "../../../shared/connectionDiagnosis";
 import { remoteProjectBindingKey } from "../../../shared/projectIdentity";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
@@ -144,12 +145,6 @@ type RuntimeBridgeArgs = {
     session: WindowRuntimeSession | null | undefined,
     requestedRootPath: string,
   ) => string | null;
-  /**
-   * A project folder registered on this computer, for the one read-only call
-   * a window may make on a project it has not opened (`storage.getCopySize`,
-   * see `isCopySizeRead`). Null refuses.
-   */
-  authorizeLocalCopySizeRoot?: (requestedRootPath: string) => string | null;
   bindRemoteProject?: (
     windowId: number | null,
     binding: OpenProjectBinding & { kind: "remote" },
@@ -474,13 +469,6 @@ function collectAuthorizedLocalRuntimeRoots(
   return roots;
 }
 
-/** `storage.getCopySize` with no arguments: the read a window may make on a project it has not opened. */
-function isCopySizeRead(domain: string, action: string, request: RemoteRuntimeActionRequest): boolean {
-  if (domain !== "storage" || action !== "getCopySize") return false;
-  if (request.arg !== undefined || (request.argsList?.length ?? 0) > 0) return false;
-  return request.args == null || Object.keys(request.args).length === 0;
-}
-
 function resolveAuthorizedLocalRuntimeRootPath(
   session: WindowRuntimeSession | null | undefined,
   requestedRootPath: string | null | undefined,
@@ -685,7 +673,6 @@ export function registerRuntimeBridge({
   productAnalyticsService,
   appVersion,
   authorizeLocalRuntimeRoot,
-  authorizeLocalCopySizeRoot,
   bindRemoteProject,
   getGitHubTokenForRemoteClone,
   getLocalMachineIdentity,
@@ -1744,6 +1731,16 @@ export function registerRuntimeBridge({
   );
 
   handle(
+    IPC.remoteRuntimeGetProjectCopySize,
+    async (_event, arg: { id: string; projectId: string }): Promise<RemoteProjectCopySize> => {
+      const id = typeof arg?.id === "string" ? arg.id.trim() : "";
+      const projectId = typeof arg?.projectId === "string" ? arg.projectId.trim() : "";
+      if (!projectId) throw new Error("Remote project id is required.");
+      return await remoteConnectionService.getProjectCopySize(id, projectId);
+    },
+  );
+
+  handle(
     IPC.remoteRuntimeRemoveProjectCopy,
     async (
       _event,
@@ -2277,27 +2274,18 @@ export function registerRuntimeBridge({
 
       const windowId = BrowserWindow.fromWebContents(event.sender)?.id ?? null;
       const session = getWindowSession ? getWindowSession(windowId) : null;
-      const windowRoot = resolveAuthorizedLocalRuntimeRootPath(
+      const rootPath = resolveAuthorizedLocalRuntimeRootPath(
         session,
         arg?.rootPath,
         authorizeLocalRuntimeRoot,
       );
-      // The one exception to "a window reaches only the projects it opened":
-      // Settings › Projects reads the size of this computer's other copies.
-      // Only `storage.getCopySize` with no arguments, only for a folder this
-      // computer has registered as a project; the call reads sizes and
-      // changes nothing.
-      const sizeOnly = !windowRoot && isCopySizeRead(domain, action, request!)
-        ? normalizeLocalRuntimeRootPath(arg?.rootPath ? authorizeLocalCopySizeRoot?.(arg.rootPath) : null)
-        : null;
-      const rootPath = windowRoot ?? sizeOnly;
       if (!rootPath) {
         throw new Error(
           "Local runtime project is not available for this window.",
         );
       }
       const actionRequest = withRuntimeActionClientMetadata(
-        sizeOnly ? { domain, action, args: {} } : { ...request!, domain, action },
+        { ...request!, domain, action },
         event.sender.id,
       );
       const result = await localRuntimeConnectionPool.callActionForRoot(

@@ -6,6 +6,7 @@ import type { ProviderCompactionSettings } from "../compactionSettings";
 import type { ProviderMode, ModelId } from "./core";
 import type { AgentChatModelInfo, AgentChatPermissionMode, AgentChatSession } from "./chat";
 import type { LaneType } from "./lanes";
+import type { BudgetCapConfig } from "./usage";
 import type { ModelConfig, ThinkingLevel } from "./models";
 import type { LinearSyncConfig } from "./linearSync";
 import type { LocalProviderFamily } from "../modelRegistry";
@@ -2552,7 +2553,7 @@ export type ProjectConfigFile = {
   ui?: ProjectUiConfig;
   browser?: ProjectBrowserConfig;
   /** This computer's spend cap (`shared/spendCap.ts`); read in `local.yaml` only. */
-  usage?: import("./usage").BudgetCapConfig;
+  usage?: BudgetCapConfig;
 };
 
 export type ProjectConfigCandidate = {

@@ -96,7 +96,9 @@ Renderer components are under `renderer/components/`.
   project follow, one folded line per computer ("12 folders only on
   windows") that opens on a press. Its "Hide all" hides every folder of the
   group from this computer's list (`homeHiddenProjects.ts`, by location key,
-  with Undo); opening one lists it again. A loose folder in a system temp location
+  with Undo). The hidden folders join the hidden account projects under the
+  header's "N hidden", where "Show again" lists each one again; opening one
+  lists it again too. A loose folder in a system temp location
   (`isSystemTempPath` in `renderer/lib/pathUtils.ts`: macOS `/tmp`,
   `/var/folders`; Linux `/tmp`, `/var/tmp`; Windows `%TEMP%`) never shows; the
   iPhone Hub uses the same rule (`hubIsSystemTempPath`). The card's "N more"
@@ -106,16 +108,21 @@ Renderer components are under `renderer/components/`.
   and `owner/name` (never paths) and folds its "Only on" sections the same way.
 - `settings/projects/ProjectsSettingsPage.tsx`: **Settings › Projects** (You).
   Every account project opens to its copies: computer, folder, main mark,
-  last used (what that machine reports), its size as "Repo X · DAEX Y"
-  (`storage.getCopySize` through the copy's own pin, read only while the row
-  is open and the machine is online: the checkout folder without its DAEX
-  folder, walked with `measureTree` at most every 5 minutes and bounded, plus
-  the Disk space total), and Remove (the top bar's remove window, on that
-  copy). A DAEX Cloud copy is listed and never read, so the page wakes no
-  cloud computer; an offline copy says when the account last saw it.
-  `storage.getCopySize` is the one call a window may make on a local project
-  it has not opened (`isCopySizeRead` in `runtimeBridge.ts`), only for a
-  folder this computer registered as a project, with no arguments.
+  last used (what that machine reports), its size as "Repo X · DAEX Y",
+  and Remove (the top bar's remove window, on that copy). The size comes
+  from the copy's own machine, read only while the row is open and the
+  machine is online: `project.getCopySize` (this computer's main process) or
+  `remoteRuntime.getProjectCopySize` (the brain's `projects.copySize`, behind
+  the `machineProjects.copySize` capability). Both run
+  `main/services/storage/projectCopySize.ts` with the project closed, so a
+  size read never starts a project's services (PR polling, auto-pull) or
+  marks it used. It walks the checkout without its DAEX folder, and the DAEX
+  folder, each bounded (400k entries, 15 s); the machine keeps the answer 5
+  minutes. The local call takes only a folder this computer knows as a
+  project. A machine too old for `projects.copySize` shows "Update DAEX on
+  <machine> to see its size". A DAEX Cloud copy is listed and never read, so
+  the page wakes no cloud computer; an offline copy says when the account
+  last saw it.
 - `components/home/`: the widget home. `homeGridPack.ts` fits widgets without
   scroll; `homeLayout.ts` keeps named layouts per computer. Main side
   `main/services/home/` behind `ade.home.*`.

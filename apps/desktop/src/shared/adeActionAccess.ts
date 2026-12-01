@@ -501,7 +501,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
   },
   storage: {
     read: [
-      "cleanupPreview", "deletedLaneChatsSummary", "getCopySize", "getSnapshot", "laneBuildOutputRemoved",
+      "cleanupPreview", "deletedLaneChatsSummary", "getSnapshot", "laneBuildOutputRemoved",
     ],
     write: [
       "cleanup", "compressNow", "runMaintenanceNow",
@@ -528,7 +528,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "checkBudget", "getConfig", "getCumulativeUsage",
     ],
     write: [
-      "recordUsage", "updateConfig",
+      "updateConfig",
     ],
   },
   update: {

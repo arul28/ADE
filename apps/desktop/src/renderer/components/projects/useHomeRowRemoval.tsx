@@ -3,13 +3,18 @@ import { ArrowCounterClockwise, Trash } from "@phosphor-icons/react";
 import type { RecentProjectSummary } from "../../../shared/types";
 import { dismissToast, showToast } from "../app/toast/toastStore";
 import { recentProjectLocationKey, type RecentProjectGroup } from "../app/projectTabGrouping";
-import { hideFromHome, hideManyFromHome, showManyOnHome, showOnHome } from "./homeHiddenProjects";
+import { hideFromHome, hideManyFromHome, showManyOnHome } from "./homeHiddenProjects";
 import { removeTargetForRow, type HomeLocalGroup, type HomeProjectRow } from "./homeProjectRows";
 import { requestRemoveProject } from "./removeProjectRequest";
 
 const UNDO_WINDOW_MS = 5_000;
 const FORGET_TOAST_ID = "welcome-forget-recent";
 const HIDE_TOAST_ID = "welcome-hide-account-project";
+
+/** A folder row's ids on the hidden list: one per location (this computer's and connected computers'). */
+function locationKeysOf(row: HomeProjectRow): string[] {
+  return row.group.locations.map((location) => recentProjectLocationKey(location.summary));
+}
 
 /**
  * The X of a Home row.
@@ -183,14 +188,16 @@ export function useHomeRowRemoval(args: {
   }, [handleForget]);
 
   const handleShowAgain = useCallback((row: HomeProjectRow) => {
-    showOnHome(row.key);
-    setHiddenToast((current) => (current?.ids.includes(row.key) ? null : current));
+    // An account project is hidden by its id; a folder by its location keys.
+    const ids = row.kind === "account" ? [row.key] : locationKeysOf(row);
+    showManyOnHome(ids);
+    setHiddenToast((current) => (current?.ids.some((id) => ids.includes(id)) ? null : current));
   }, []);
 
   const handleHideGroup = useCallback((group: HomeLocalGroup) => {
     // Each folder by its location key: this computer's folders and the
     // connected computers' alike. Opening one again lists it again.
-    const ids = [...new Set(group.rows.flatMap((row) => row.group.locations.map((location) => recentProjectLocationKey(location.summary))))];
+    const ids = [...new Set(group.rows.flatMap(locationKeysOf))];
     if (ids.length === 0) return;
     hideManyFromHome(ids);
     const count = group.rows.length;

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { CaretRight, CircleNotch, MagnifyingGlass } from "@phosphor-icons/react";
-import type { AccountProjectView } from "../../../../shared/accountProject";
+import { accountProjectOriginUrl, type AccountProjectView } from "../../../../shared/accountProject";
 import { BRAND } from "../../../../shared/brand";
 import {
   buildRepositoryCopies,
@@ -14,15 +14,17 @@ import {
 import { useProjectRecords } from "../../../lib/useProjectRecords";
 import { isWebClientMode } from "../../../lib/webClientMode";
 import { ipcErrorMessage } from "../../../lib/format";
+import { matchesAllWords, searchWords } from "../../../lib/searchWords";
 import { withMachineTimeout } from "../../../state/projectMachines";
 import {
   useAccountProjectList,
   useRepositoryCopySources,
   type RepositoryCopySources,
 } from "../../../state/useRepositoryCopies";
-import { MiddleTruncatedPath, welcomeDisplayPath, welcomeRelativeTime } from "../../projects/ProjectWelcomeWebRows";
+import { MiddleTruncatedPath, welcomeDisplayPath, welcomeRelativeTime } from "../../projects/projectPathText";
 import { removeTargetForCopies } from "../../projects/homeProjectRows";
 import { requestRemoveProject } from "../../projects/removeProjectRequest";
+import type { StorageCopySize } from "../../../../shared/types/storage";
 import { formatMeasuredBytes } from "../storage/storageView";
 import { ModernRow, ModernRows, ModernSection } from "../primitives";
 import "./projectsSettings.css";
@@ -32,13 +34,14 @@ import "./projectsSettings.css";
  * copies on every computer: where its folder is, which copy is main, when it
  * was last used, the space DAEX keeps for it there, and Remove.
  *
- * The list is the account's (no machine is asked to draw it). A copy's size is
- * (its checkout folder, and what DAEX keeps for it) is read from that copy's
- * own machine through its pin, only while its row is open and its machine is
- * online; a DAEX Cloud lane computer is never read,
- * so this page never wakes one. "Last used" is what the machine itself
- * reported (this computer's recents, a connected machine's project list);
- * an offline machine shows when the account last saw the copy.
+ * The list is the account's (no machine is asked to draw it). A copy's size
+ * (its checkout folder, and what DAEX keeps for it) comes from that copy's
+ * own machine, which measures it with the project closed. It is read only
+ * while its row is open and its machine is online. A DAEX Cloud lane
+ * computer is never read, so this page never wakes one. "Last used" is
+ * what the machine itself reported (this computer's recents, a connected
+ * machine's project list); an offline machine shows when the account last
+ * saw the copy.
  */
 
 type ProjectEntry = {
@@ -83,39 +86,44 @@ function machineLabel(copy: RepositoryCopy, machineNames: Readonly<Record<string
 type SizeState =
   | { kind: "reading" }
   | { kind: "ready"; text: string; title: string }
+  | { kind: "outdated" }
   | { kind: "failed"; message: string };
 
 /** How long a size read may take on another machine: a cold walk takes seconds. */
 const SIZE_READ_TIMEOUT_MS = 30_000;
 
-/** "Repo 1.2 GB · DAEX 3.3 GB", read on the copy's machine; an older machine gives DAEX's part only. */
-async function readCopySize(pin: MachineAddress): Promise<{ text: string; title: string }> {
-  const getCopySize = window.ade.storage.getCopySize;
-  if (typeof getCopySize === "function") {
-    try {
-      const size = await getCopySize(pin);
-      const repo = formatMeasuredBytes(size.repoBytes, size.repoPartial, size.platform);
-      const ade = formatMeasuredBytes(size.adeBytes, size.adePartial, size.platform);
-      return {
-        text: `Repo ${repo} · ${BRAND.NAME} ${ade}`,
-        title: `The checkout folder takes ${repo} (without its ${BRAND.NAME} folder). ${BRAND.NAME} keeps ${ade} for this project there: lanes, chats and caches.`,
-      };
-    } catch (error) {
-      // A machine on an older DAEX has no such action: its Disk space total still answers.
-      if (!/unknown action|not (?:supported|available)|getCopySize/i.test(ipcErrorMessage(error))) throw error;
-    }
+/**
+ * "Repo 1.2 GB · DAEX 3.3 GB", measured by the copy's own machine with the
+ * project closed: this computer's main process, or another machine's brain.
+ * Null from a machine whose DAEX is too old to measure a copy.
+ */
+async function readCopySize(pin: MachineAddress): Promise<{ text: string; title: string } | null> {
+  let size: StorageCopySize;
+  if (pin.kind === "local") {
+    const getCopySize = window.ade.project.getCopySize;
+    if (typeof getCopySize !== "function") return null;
+    size = await getCopySize(pin.rootPath);
+  } else {
+    const getProjectCopySize = window.ade.remoteRuntime.getProjectCopySize;
+    if (typeof getProjectCopySize !== "function") return null;
+    const answer = await getProjectCopySize(pin.targetId, pin.projectId);
+    if (!answer.supported) return null;
+    size = answer.size;
   }
-  const snapshot = await window.ade.storage.getSnapshot({}, pin);
-  const ade = formatMeasuredBytes(snapshot.totalAdeBytes, snapshot.truncated, snapshot.platform);
-  return { text: `${BRAND.NAME} ${ade}`, title: `${BRAND.NAME} keeps ${ade} for this project there. Update ${BRAND.NAME} on that computer to see the folder's own size.` };
+  const repo = formatMeasuredBytes(size.repoBytes, size.repoPartial, size.platform);
+  const ade = formatMeasuredBytes(size.adeBytes, size.adePartial, size.platform);
+  return {
+    text: `Repo ${repo} · ${BRAND.NAME} ${ade}`,
+    title: `The checkout folder takes ${repo} (without its ${BRAND.NAME} folder). ${BRAND.NAME} keeps ${ade} for this project there: lanes, chats and caches.`,
+  };
 }
 
 /**
  * The copy's size on its own machine (the checkout folder, and what DAEX
  * keeps for it), read once through the copy's pin when the row opens. That
- * machine keeps both parts for a few minutes, so opening the row again does
- * not walk the folder again. Keyed on the pin's key, so a rebuilt pin does
- * not read again.
+ * machine keeps the answer a few minutes, so opening the row again does not
+ * walk the folder again. Keyed on the pin's key, so a rebuilt pin does not
+ * read again.
  */
 function CopySize({ copy }: { copy: RepositoryCopy }) {
   const pin = copy.address;
@@ -129,7 +137,7 @@ function CopySize({ copy }: { copy: RepositoryCopy }) {
     const timed = copy.isThisMachine ? call : withMachineTimeout(call, copy.machineName, SIZE_READ_TIMEOUT_MS);
     timed.then(
       (size) => {
-        if (!cancelled) setState({ kind: "ready", ...size });
+        if (!cancelled) setState(size ? { kind: "ready", ...size } : { kind: "outdated" });
       },
       (error: unknown) => {
         if (!cancelled) setState({ kind: "failed", message: ipcErrorMessage(error) || "No answer." });
@@ -150,6 +158,7 @@ function CopySize({ copy }: { copy: RepositoryCopy }) {
       </span>
     );
   }
+  if (state.kind === "outdated") return <span className="ade-projects-size">Update {BRAND.NAME} on {copy.machineName} to see its size</span>;
   if (state.kind === "failed") return <span className="ade-projects-size" title={state.message}>Size not available</span>;
   return <span className="ade-projects-size" title={state.title}>{state.text}</span>;
 }
@@ -204,7 +213,7 @@ function CopyRow({
             ...removeTargetForCopies({
               key: entry.project.id,
               displayName: entry.name,
-              gitOriginUrl: `https://${entry.project.repoKey.replace(/^repo:/, "")}`,
+              gitOriginUrl: entry.copies.find((candidate) => candidate.gitOriginUrl)?.gitOriginUrl ?? accountProjectOriginUrl(entry.project),
               copies: entry.copies.filter((candidate) => !candidate.isAdeCloud),
               accountProjectId: entry.project.id,
               current: copy,
@@ -231,10 +240,14 @@ function ProjectRow({
   sources: RepositoryCopySources;
   webMode: boolean;
 }) {
-  const { computers } = entry;
+  const { computers, copies } = entry;
+  // A computer can hold more than one copy (and DAEX Cloud lane computers are listed but not counted), so say both.
+  const where = copies.length > computers.count
+    ? `${copies.length} copies on ${computerCountLabel(computers.count)}`
+    : `On ${computerCountLabel(computers.count)}`;
   const summary = computers.count === 0
     ? "No copy on any computer"
-    : `On ${computerCountLabel(computers.count)}${computers.reachableCount < computers.count ? `, ${computers.reachableCount} online` : ""}`;
+    : `${where}${computers.reachableCount < computers.count ? `, ${computers.reachableCount} online` : ""}`;
   return (
     <div className="ade-projects-row" data-open={open ? "true" : undefined}>
       <button type="button" className="ade-projects-row-head" aria-expanded={open} onClick={onToggle}>
@@ -282,8 +295,8 @@ export function ProjectsSettingsPage() {
     return { project, name, repository, copies, computers: copyComputers(copies), text };
   }).sort((left, right) => left.name.localeCompare(right.name, undefined, { sensitivity: "base" })), [names, projects, sources]);
 
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = words.length === 0 ? entries : entries.filter((entry) => words.every((word) => entry.text.includes(word)));
+  const words = searchWords(query);
+  const shown = words.length === 0 ? entries : entries.filter((entry) => matchesAllWords(entry.text, words));
 
   const toggle = (id: string) => setOpenIds((current) => {
     const next = new Set(current);

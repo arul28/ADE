@@ -3740,10 +3740,12 @@ state (`useDeferredValue`), builds one lowercase text per row when the lists
 change, and its rows are memoized, so a key press re-renders only the
 dialog's list. Settings › Projects reads nothing per project on open: the
 list is the account's, "last used" comes from data the page already holds,
-and the one machine call (`storage.getSnapshot` through the copy's pin)
-runs only when a row is opened, once per open, for an online copy that is
-not a DAEX Cloud computer. That call is the Disk space page's snapshot (its
-5-minute cache, else a scan of seconds on that machine).
+and the one machine call (`project.getCopySize` here, `projects.copySize`
+on another machine) runs only when a row is opened, once per open, for an
+online copy that is not a DAEX Cloud computer. The machine measures with the
+project closed (no project runtime starts, so no PR poll and no GitHub
+call), each walk bounded at 400k entries and 15 s, and keeps the answer 5
+minutes per folder (64 folders at most), with one walk per folder at a time.
 
 ### One tab, every machine (one-tab-all-machines, 2026-11-13)
 

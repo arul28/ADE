@@ -10,14 +10,15 @@ import {
   isDollarKind,
   normalizeSpendCapSettings,
   percentWindowOf,
+  ruleSpent,
   spendCapFromLegacy,
   spendCapKindLabel,
   spendCapProviderLabel,
   spendPeriodStart,
+  type CountedSpendCapRule,
   type SpendCapChoice,
   type SpendCapCounts,
   type SpendCapKind,
-  type SpendCapRule,
   type SpendCapSettings,
 } from "../../../shared/spendCap";
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
@@ -31,6 +32,7 @@ import { useActiveRepositoryTab } from "../../state/repositoryScope";
 import { useAccountStatus } from "../../lib/account";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
+import { captureError } from "../../../shared/sentry/capture";
 
 /**
  * The spend cap (ADE-233), Settings › Project › Agents.
@@ -46,7 +48,7 @@ import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
  * work on every computer.
  */
 
-type CapDraft = SpendCapRule & { counts: SpendCapCounts; rowId: string };
+type CapDraft = CountedSpendCapRule & { rowId: string };
 
 const KIND_OPTIONS: SpendCapKind[] = ["usd-per-week", "usd-per-day", "weekly-percent", "five-hour-percent", "monthly-percent"];
 const CHOICE_OPTIONS: Array<{ value: SpendCapChoice; label: string }> = [
@@ -67,8 +69,15 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 let draftSeq = 0;
-function toDrafts(rules: Array<SpendCapRule & { counts: SpendCapCounts }>): CapDraft[] {
+function toDrafts(rules: CountedSpendCapRule[]): CapDraft[] {
   return rules.map((rule) => ({ ...rule, rowId: `cap-${draftSeq++}` }));
+}
+
+/** The same caps in any order, ignoring row and rule ids: the draft a save just stored. */
+function sameCaps(rules: readonly CountedSpendCapRule[], caps: readonly CapDraft[]): boolean {
+  const shapes = (list: readonly CountedSpendCapRule[]) =>
+    list.map((cap) => [cap.kind, cap.provider, Number(cap.limit), cap.chats, cap.automations, cap.counts].join("\u0000")).sort().join("\n");
+  return rules.length === caps.length && shapes(rules) === shapes(caps);
 }
 
 /** Providers a rule of `kind` can count, for its picker. */
@@ -90,16 +99,16 @@ function notCountedLine(kind: SpendCapKind): string | null {
     : `Can't be capped in dollars: ${names}. ${missing.length === 1 ? "It runs" : "They run"} on a plan or ${missing.length === 1 ? "doesn't" : "don't"} report what a turn costs.`;
 }
 
-type SpendView = { project: AccountSpendTotals["project"]; allProjects: AccountSpendTotals["allProjects"] } | null;
+/** Spend so far: the totals each row's rules count in (one zone per row, usually the same). */
+type SpendView = { project: AccountSpendTotals["project"]; allProjects: AccountSpendTotals["allProjects"] | null } | null;
 
 function spentLine(cap: CapDraft, spend: SpendView): string | null {
   if (!spend || !isDollarKind(cap.kind) || cap.kind === "usd-per-run") return null;
   const scope = cap.counts === "all-projects" ? spend.allProjects : spend.project;
   if (!scope) return null;
-  const sums = cap.kind === "usd-per-day" ? scope.day : scope.week;
-  const usd = cap.provider === "any" ? sums.usd : sums.byProvider[cap.provider]?.usd ?? 0;
-  const estimated = cap.provider === "any" ? sums.estimated : sums.byProvider[cap.provider]?.estimated ?? false;
-  return `${formatUsd(usd)} of ${formatUsd(Number(cap.limit) || 0)} spent ${cap.kind === "usd-per-day" ? "today" : "this week"}${estimated ? " (estimated)" : ""}`;
+  const spent = ruleSpent(cap, { project: scope, allProjects: scope });
+  if (!spent) return null;
+  return `${formatUsd(spent.usd)} of ${formatUsd(Number(cap.limit) || 0)} spent ${cap.kind === "usd-per-day" ? "today" : "this week"}${spent.estimated ? " (estimated)" : ""}`;
 }
 
 export function BudgetCapEditor({
@@ -114,7 +123,7 @@ export function BudgetCapEditor({
   saveError = null,
   onSave,
 }: {
-  rules: Array<SpendCapRule & { counts: SpendCapCounts }>;
+  rules: CountedSpendCapRule[];
   note?: string | null;
   timeZone: string | null;
   /** False for this computer's cap: an all-projects cap belongs to the account. */
@@ -125,14 +134,20 @@ export function BudgetCapEditor({
   className?: string;
   saving?: boolean;
   saveError?: string | null;
-  onSave?: ((rules: Array<SpendCapRule & { counts: SpendCapCounts }>) => Promise<void> | void) | null;
+  onSave?: ((rules: CountedSpendCapRule[]) => Promise<void> | void) | null;
 }) {
   const [caps, setCaps] = useState<CapDraft[]>(() => toDrafts(rules));
   const [dirty, setDirty] = useState(false);
 
+  // The stored caps changed (a save here, or another computer, the phone or
+  // the web): show them, unless this draft has edits the person has not saved.
+  // A draft equal to the new caps is the save that just landed.
   useEffect(() => {
+    if (dirty && !sameCaps(rules, caps)) return;
     setCaps(toDrafts(rules));
     setDirty(false);
+    // Only a new `rules` resets the draft; an edit must not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rules]);
 
   const updateCap = (rowId: string, patch: Partial<CapDraft>) => {
@@ -152,7 +167,7 @@ export function BudgetCapEditor({
     : `Days start at midnight and weeks on Monday, in each computer's own time zone until the cap is saved (then ${deviceTimeZone()}).`;
 
   const summary = rules.length === 0
-    ? "No spend cap yet."
+    ? "No spend cap yet: agents run without one."
     : `${rules.length} cap${rules.length === 1 ? "" : "s"}.`;
 
   return (
@@ -171,9 +186,7 @@ export function BudgetCapEditor({
           >
             <div style={{ display: "grid", gap: 12, marginTop: 12 }}>
               {note ? <div style={noteStyle} data-testid="spend-cap-note">{note}</div> : null}
-              {caps.length === 0 ? (
-                <div style={noteStyle}>No caps set. Agents run without a spend cap.</div>
-              ) : caps.map((cap) => {
+              {caps.map((cap) => {
                 const spent = spentLine(cap, spend);
                 const notCounted = notCountedLine(cap.kind);
                 const kindOptions = [...KIND_OPTIONS, ...(KIND_OPTIONS.includes(cap.kind) ? [] : [cap.kind])];
@@ -325,16 +338,20 @@ export function BudgetCapEditor({
 // ---------------------------------------------------------------------------
 
 type Loaded = {
-  rules: Array<SpendCapRule & { counts: SpendCapCounts }>;
+  rules: CountedSpendCapRule[];
   note: string | null;
+  /** The zone shown under the editor: the project row's, else the all-projects row's. */
   timeZone: string | null;
+  /** Each row's own zone: its rules count days and weeks there. */
+  projectZone: string | null;
+  allZone: string | null;
 };
 
-function withCounts(settings: SpendCapSettings | null, counts: SpendCapCounts): Array<SpendCapRule & { counts: SpendCapCounts }> {
+function withCounts(settings: SpendCapSettings | null, counts: SpendCapCounts): CountedSpendCapRule[] {
   return (settings?.caps ?? []).map((rule) => ({ ...rule, counts }));
 }
 
-function settingsOf(rules: Array<SpendCapRule & { counts: SpendCapCounts }>, counts: SpendCapCounts): SpendCapSettings | null {
+function settingsOf(rules: CountedSpendCapRule[], counts: SpendCapCounts): SpendCapSettings | null {
   const caps = rules.filter((rule) => rule.counts === counts).map(({ counts: _counts, ...rule }) => rule);
   if (!caps.length) return null;
   return normalizeSpendCapSettings({ v: 1, caps, timeZone: deviceTimeZone() });
@@ -354,8 +371,67 @@ export function BudgetCapSettings() {
   if (repoKeys?.length && signedIn) return <AccountSpendCap repoKeys={repoKeys} />;
   // The web keeps no cap of its own: it edits the account's, for a GitHub project.
   if (web) return <BudgetSection hint={tab ? "This project has no GitHub repository, so its spend cap lives on the computer that has it. Set it there." : "Open a project to set its spend cap."} />;
-  if (!web && loading && repoKeys?.length) return <BudgetSection hint="Loading the spend cap…" />;
+  if (loading && repoKeys?.length) return <BudgetSection hint="Loading the spend cap…" />;
   return <ComputerSpendCap reason={repoKeys?.length ? "signed_out" : "no_repository"} />;
+}
+
+/**
+ * The account's spend so far for the rules' periods (Today, This week), read
+ * from the account server in each row's own zone, and the line under the
+ * editor that says where it comes from. Reads only when a dollar rule needs it.
+ */
+function useSpendSoFar(loaded: Loaded | null, writeKey: string, reloadNonce: number): { spend: SpendView; spendHint: string | null } {
+  // "Today" and "this week" move on while the page stays open: read the clock
+  // again whenever the window comes back, so a page left open past midnight
+  // does not show yesterday.
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState !== "hidden") setNowMs(Date.now());
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
+  useEffect(() => setNowMs(Date.now()), [reloadNonce]);
+  // Each row's rules count in that row's zone, as the check does (`budgetCapService.ts`).
+  const device = deviceTimeZone();
+  const projectZone = loaded?.projectZone ?? loaded?.allZone ?? device;
+  const allZone = loaded?.allZone ?? loaded?.projectZone ?? device;
+  const wantsDollars = (counts: SpendCapCounts) => Boolean(loaded?.rules.some((rule) => rule.counts === counts && (rule.kind === "usd-per-day" || rule.kind === "usd-per-week")));
+  const projectPeriod = useMemo(() => ({ dayStart: spendPeriodStart("day", nowMs, projectZone), weekStart: spendPeriodStart("week", nowMs, projectZone) }), [nowMs, projectZone]);
+  const allPeriod = useMemo(() => ({ dayStart: spendPeriodStart("day", nowMs, allZone), weekStart: spendPeriodStart("week", nowMs, allZone) }), [nowMs, allZone]);
+  const sameZone = projectZone === allZone;
+  const wantsProject = wantsDollars("project") || (sameZone && wantsDollars("all-projects"));
+  const wantsAll = !sameZone && wantsDollars("all-projects");
+  const { state: projectTotals } = useAdeCloudAccountRead(
+    wantsProject ? { call: "spendTotals" as const, repoKey: writeKey, ...projectPeriod } : null,
+  );
+  const { state: allTotals } = useAdeCloudAccountRead(
+    wantsAll ? { call: "spendTotals" as const, repoKey: writeKey, ...allPeriod } : null,
+  );
+  const allSource = sameZone ? projectTotals : allTotals;
+  const spend: SpendView = projectTotals.status === "ready" || allSource.status === "ready"
+    ? {
+        project: projectTotals.status === "ready" ? projectTotals.data.project : null,
+        allProjects: allSource.status === "ready" ? allSource.data.allProjects : null,
+      }
+    : null;
+  const totals = wantsProject ? projectTotals : allTotals;
+  const machines = totals.status === "ready" ? Math.max(1, totals.data.project?.week.machines ?? totals.data.allProjects.week.machines) : 0;
+  const spendHint = !wantsProject && !wantsAll
+    ? null
+    : totals.status === "ready"
+      ? `Spent so far across ${machines} computer${machines === 1 ? "" : "s"}.`
+      : totals.status === "failed"
+        ? `Couldn't read spend so far: ${totals.message}`
+        : totals.status === "unsupported"
+          ? "Spend so far shows once your account server counts it."
+          : "Reading spend so far…";
+  return { spend, spendHint };
 }
 
 function AccountSpendCap({ repoKeys }: { repoKeys: readonly string[] }) {
@@ -401,6 +477,8 @@ function AccountSpendCap({ repoKeys }: { repoKeys: readonly string[] }) {
           rules: [...withCounts(project, "project"), ...withCounts(everywhere, "all-projects")],
           note: project?.note ?? everywhere?.note ?? null,
           timeZone: project?.timeZone ?? everywhere?.timeZone ?? null,
+          projectZone: project?.timeZone ?? null,
+          allZone: everywhere?.timeZone ?? null,
         });
         setStatus("ready");
       } catch (caught) {
@@ -418,26 +496,9 @@ function AccountSpendCap({ repoKeys }: { repoKeys: readonly string[] }) {
     return () => off?.();
   }, []);
 
-  const zone = loaded?.timeZone ?? deviceTimeZone();
-  const [nowMs] = useState(() => Date.now());
-  const dayStart = useMemo(() => spendPeriodStart("day", nowMs, zone), [nowMs, zone]);
-  const weekStart = useMemo(() => spendPeriodStart("week", nowMs, zone), [nowMs, zone]);
-  const wantsTotals = Boolean(loaded?.rules.some((rule) => rule.kind === "usd-per-day" || rule.kind === "usd-per-week"));
-  const { state: totals } = useAdeCloudAccountRead(
-    wantsTotals ? { call: "spendTotals" as const, repoKey: writeKey, dayStart, weekStart } : null,
-  );
-  const spend: SpendView = totals.status === "ready" ? { project: totals.data.project, allProjects: totals.data.allProjects } : null;
-  const spendHint = !wantsTotals
-    ? null
-    : totals.status === "ready"
-      ? `Spent so far across ${Math.max(1, totals.data.project?.week.machines ?? totals.data.allProjects.week.machines)} computer${(totals.data.project?.week.machines ?? 0) === 1 ? "" : "s"}.`
-      : totals.status === "failed"
-        ? `Couldn't read spend so far: ${totals.message}`
-        : totals.status === "unsupported"
-          ? "Spend so far shows once your account server counts it."
-          : "Reading spend so far…";
+  const { spend, spendHint } = useSpendSoFar(loaded, writeKey, reloadNonce);
 
-  const onSave = useCallback(async (rules: Array<SpendCapRule & { counts: SpendCapCounts }>) => {
+  const onSave = useCallback(async (rules: CountedSpendCapRule[]) => {
     const store = window.ade?.accountSettings;
     if (!store || status !== "ready") return;
     setSaving(true);
@@ -454,7 +515,10 @@ function AccountSpendCap({ repoKeys }: { repoKeys: readonly string[] }) {
       }
       // Older addresses of a renamed repository hold no cap of their own any more.
       for (const scope of keysId.split("\n").slice(1)) {
-        await store.remove?.({ scope, key: SPEND_CAP_SETTING_KEY }).catch(() => undefined);
+        await store.remove?.({ scope, key: SPEND_CAP_SETTING_KEY }).catch((caught: unknown) => {
+          // The new address already holds the cap; an old one left behind is read only when the new one is empty.
+          captureError(caught, { fingerprint: ["spend-cap", "old-address-remove"], level: "warning", handled: true });
+        });
       }
       void store.sync?.();
       setReloadNonce((value) => value + 1);
@@ -467,14 +531,7 @@ function AccountSpendCap({ repoKeys }: { repoKeys: readonly string[] }) {
 
   if (status === "unavailable") return <ComputerSpendCap reason="account_unavailable" />;
   if (status === "loading" && !loaded) return <BudgetSection hint="Loading the spend cap…" />;
-  if (status === "failed" && !loaded) {
-    return (
-      <BudgetSection hint="Couldn't load the spend cap.">
-        <InlineErrorNotice id="settings-budget-cap-load" message={error ?? `${BRAND.NAME} could not load the spend cap.`} />
-        <button type="button" className="ade-modern-btn" onClick={() => setReloadNonce((value) => value + 1)}>Try again</button>
-      </BudgetSection>
-    );
-  }
+  if (status === "failed" && !loaded) return <BudgetLoadFailed message={error} onRetry={() => setReloadNonce((value) => value + 1)} />;
   return (
     <BudgetCapEditor
       rules={loaded?.rules ?? []}
@@ -530,7 +587,7 @@ function ComputerSpendCap({ reason }: { reason: "signed_out" | "no_repository" |
   const local = useMemo(() => spendCapFromLegacy(config), [config]);
   const rules = useMemo(() => withCounts(local, "project"), [local]);
 
-  const onSave = useCallback(async (next: Array<SpendCapRule & { counts: SpendCapCounts }>) => {
+  const onSave = useCallback(async (next: CountedSpendCapRule[]) => {
     // Never write after a failed load: an empty form must not replace a cap this page could not read.
     if (!projectPin || status !== "ready") return;
     setSaving(true);
@@ -559,14 +616,7 @@ function ComputerSpendCap({ reason }: { reason: "signed_out" | "no_repository" |
     return <BudgetSection hint={`${why} ${scope.online ? "Open this project on a computer to set it." : `${scope.machineName} is offline.`}`} />;
   }
   if (status === "loading") return <BudgetSection hint="Loading the spend cap…" />;
-  if (status === "failed") {
-    return (
-      <BudgetSection hint="Couldn't load the spend cap.">
-        <InlineErrorNotice id="settings-budget-cap-load" message={saveError ?? `${BRAND.NAME} could not load the spend cap.`} />
-        <button type="button" className="ade-modern-btn" onClick={() => setReloadNonce((value) => value + 1)}>Try again</button>
-      </BudgetSection>
-    );
-  }
+  if (status === "failed") return <BudgetLoadFailed message={saveError} onRetry={() => setReloadNonce((value) => value + 1)} />;
   return (
     <BudgetCapEditor
       rules={rules}
@@ -588,5 +638,15 @@ function BudgetSection({ hint, children }: { hint: string; children?: React.Reac
     <ModernSection group="Budget" anchor="budget-cap" title="Spend cap" hint={hint}>
       {children ?? null}
     </ModernSection>
+  );
+}
+
+/** The spend cap's settings row when its cap could not be read. */
+function BudgetLoadFailed({ message, onRetry }: { message: string | null; onRetry: () => void }) {
+  return (
+    <BudgetSection hint="Couldn't load the spend cap.">
+      <InlineErrorNotice id="settings-budget-cap-load" message={message ?? `${BRAND.NAME} could not load the spend cap.`} />
+      <button type="button" className="ade-modern-btn" onClick={onRetry}>Try again</button>
+    </BudgetSection>
   );
 }

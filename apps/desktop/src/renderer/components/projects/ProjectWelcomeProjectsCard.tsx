@@ -14,11 +14,13 @@ import type { RecentProjectGroup } from "../app/projectTabGrouping";
 import { ACCOUNT_MACHINE_TARGET_PREFIX, recentProjectLocationKey } from "../app/projectTabGrouping";
 import type { AppState } from "../../state/appStore";
 import type { useWebMachines } from "../../webclient/workspace/WebWorkspaceContext";
+import { matchesAllWords, searchWords } from "../../lib/searchWords";
 import { FitList } from "../home/HomeFitList";
 import { Dialog } from "../ui/dialog";
 import { LaneShareHomeRows } from "../laneShare/guest/LaneShareHomeRows";
 import { WelcomeCardHead } from "./ProjectWelcomeSidePanels";
-import { RecentProjectRow, welcomeDisplayPath, type WebRowChrome } from "./ProjectWelcomeWebRows";
+import { RecentProjectRow, type WebRowChrome } from "./ProjectWelcomeWebRows";
+import { welcomeDisplayPath } from "./projectPathText";
 import type { HomeLocalGroup, HomeProjectRow } from "./homeProjectRows";
 import { requestCopiesMenu } from "./removeProjectRequest";
 import type { RecentProjectSummary, RemoteRuntimeConnectionState } from "../../../shared/types";
@@ -179,7 +181,7 @@ function folderCountLabel(count: number, computerName: string): string {
 }
 
 /** Which "Only on <computer>" groups show their folders. */
-type GroupFold = { open: ReadonlySet<string>; toggle: (key: string) => void; /** Every group open (a search). */ all?: boolean };
+type GroupFold = { open: ReadonlySet<string>; toggle: (key: string) => void };
 
 /**
  * The list's lines: hidden rows on request, the account's projects, then each
@@ -193,6 +195,7 @@ function buildRowItems({
   localGroups,
   revealHidden,
   fold,
+  searching = false,
   ctx,
   closeDialog,
 }: {
@@ -201,6 +204,8 @@ function buildRowItems({
   localGroups: readonly HomeLocalGroup[];
   revealHidden: boolean;
   fold: GroupFold;
+  /** A search shows every group open, with no fold or Hide all. */
+  searching?: boolean;
   ctx: RowContext;
   closeDialog?: () => void;
 }): RowItem[] {
@@ -233,9 +238,9 @@ function buildRowItems({
       for (const row of group.rows) rowItem(row);
       continue;
     }
-    const open = fold.all === true || fold.open.has(group.key);
+    const open = searching || fold.open.has(group.key);
     const label = folderCountLabel(group.rows.length, group.computerName);
-    const onHideGroup = ctx.webMode || fold.all === true ? undefined : ctx.onHideGroup;
+    const onHideGroup = ctx.webMode || searching ? undefined : ctx.onHideGroup;
     // The fold line is a line of the list: the card counts it as a row.
     items.push({
       key: group.key,
@@ -246,8 +251,8 @@ function buildRowItems({
             type="button"
             className="ade-welcome-fold"
             aria-expanded={open}
-            disabled={fold.all === true}
-            title={fold.all === true ? undefined : open ? `Hide the ${label}` : `Show the ${label}`}
+            disabled={searching}
+            title={searching ? undefined : open ? `Hide the ${label}` : `Show the ${label}`}
             onClick={() => fold.toggle(group.key)}
           >
             <CaretRight size={11} weight="bold" className="ade-welcome-fold-caret" aria-hidden />
@@ -326,13 +331,10 @@ function ProjectsDialog({
     for (const row of [...rows, ...hiddenRows, ...localGroups.flatMap((group) => group.rows)]) map.set(row, searchText(row));
     return map;
   }, [hiddenRows, localGroups, rows]);
-  const words = useMemo(() => deferredQuery.trim().toLowerCase().split(/\s+/).filter(Boolean), [deferredQuery]);
+  const words = useMemo(() => searchWords(deferredQuery), [deferredQuery]);
   const filtered = useMemo(() => {
     if (words.length === 0) return null;
-    const matches = (row: HomeProjectRow) => {
-      const text = texts.get(row) ?? "";
-      return words.every((word) => text.includes(word));
-    };
+    const matches = (row: HomeProjectRow) => matchesAllWords(texts.get(row) ?? "", words);
     return {
       rows: rows.filter(matches),
       hiddenRows: hiddenRows.filter(matches),
@@ -347,7 +349,8 @@ function ProjectsDialog({
     localGroups: filtered?.localGroups ?? localGroups,
     // A search finds hidden projects too; they keep their "show again" button.
     revealHidden: filtered ? true : revealHidden,
-    fold: filtered ? { ...fold, all: true } : fold,
+    fold,
+    searching: filtered != null,
     ctx,
     closeDialog: onClose,
   }), [ctx, filtered, fold, hiddenRows, localGroups, onClose, revealHidden, rows]);

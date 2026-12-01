@@ -35,7 +35,7 @@ import { isProviderInstanceProvider } from "../../../shared/types/providerInstan
 import type { AdeDb } from "../state/kvDb";
 import { nowIso, parseIsoToEpoch, safeJsonParse, uniqueStrings, writeTextAtomic } from "../shared/utils";
 import { buildCtoCapabilityManifest } from "./ctoPromptContent";
-import { isKnownTimeZone } from "../../../shared/chatScheduledWork";
+import { isKnownTimeZone } from "../../../shared/timeZones";
 import type { CtoMemoryService } from "./ctoMemoryService";
 import type { CtoOperatorToolDeps } from "../ai/tools/ctoOperatorTools";
 import type { CtoRemoteMachineWork } from "../ai/tools/ctoCrossMachine";

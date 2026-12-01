@@ -79,9 +79,9 @@ export type HomeLocalGroup = {
 export type HomeProjectList = {
   accountRows: HomeProjectRow[];
   /**
-   * Account projects this computer's Home does not list ("From this list"),
-   * in the same order. They still count: the header shows "N hidden" and can
-   * show them again.
+   * What this computer's Home does not list: account projects ("From this
+   * list"), in the same order, then folders hidden by "Hide all" or a
+   * remove. The header shows "N hidden" and can show them again.
    */
   hiddenRows: HomeProjectRow[];
   localGroups: HomeLocalGroup[];
@@ -315,6 +315,8 @@ export function buildHomeProjectList(input: HomeProjectListInput): HomeProjectLi
   }
   const factsById = new Map<string, RecentFacts>();
   const localCandidates: RecentProjectSummary[] = [];
+  /** Folders hidden from this list: listed under "N hidden", where they can show again. */
+  const hiddenLocal: RecentProjectSummary[] = [];
   for (const recent of usable) {
     const origin = originOfRecent(recent);
     const project = recent.worktreeOf
@@ -332,8 +334,7 @@ export function buildHomeProjectList(input: HomeProjectListInput): HomeProjectLi
       // Hidden from this list here ("Hide all" on its group, or a removed
       // folder of another computer), and not opened since.
       const hiddenAt = input.hidden.get(recentProjectLocationKey(recent));
-      if (hiddenAt != null && ms(recent.lastOpenedAt) <= hiddenAt) continue;
-      localCandidates.push(recent);
+      (hiddenAt != null && ms(recent.lastOpenedAt) <= hiddenAt ? hiddenLocal : localCandidates).push(recent);
       continue;
     }
     const facts = factsById.get(project.id) ?? { recents: [], lastOpenedAt: 0, pinned: false, iconDataUrl: null };
@@ -349,7 +350,7 @@ export function buildHomeProjectList(input: HomeProjectListInput): HomeProjectLi
   // project joins that project's row through its copies instead.
   if (!webMode) {
     const projectIds = new Set(projects.map((project) => project.id));
-    const listed = new Set(localCandidates.map(recentProjectLocationKey));
+    const listed = new Set([...localCandidates, ...hiddenLocal].map(recentProjectLocationKey));
     for (const connection of input.remoteSnapshot?.connections ?? []) {
       if (connection.state !== "connected") continue;
       for (const record of connection.projects ?? []) {
@@ -378,9 +379,8 @@ export function buildHomeProjectList(input: HomeProjectListInput): HomeProjectLi
         if (listed.has(key)) continue;
         // Removed from this list here, and not opened since.
         const hiddenAt = input.hidden.get(key);
-        if (hiddenAt != null && ms(summary.lastOpenedAt) <= hiddenAt) continue;
         listed.add(key);
-        localCandidates.push(summary);
+        (hiddenAt != null && ms(summary.lastOpenedAt) <= hiddenAt ? hiddenLocal : localCandidates).push(summary);
       }
     }
   }
@@ -458,6 +458,10 @@ export function buildHomeProjectList(input: HomeProjectListInput): HomeProjectLi
   const shown: HomeProjectRow[] = [];
   const hiddenRows: HomeProjectRow[] = [];
   for (const { sortSeen: _sortSeen, hidden, ...row } of accountRows) (hidden ? hiddenRows : shown).push(row);
+  if (hiddenLocal.length > 0) {
+    const hiddenGroups = groupRecentProjects({ recentProjects: hiddenLocal, remoteSnapshot: webMode ? null : input.remoteSnapshot });
+    for (const group of hiddenGroups) hiddenRows.push(localRow(group));
+  }
   return {
     accountRows: shown,
     hiddenRows,
@@ -528,7 +532,10 @@ export function removeTargetForCopies(args: {
   onRemoveFromList?: (() => void) | null;
 }): { groupId: string; recordScope: string | null; target: RemoveProjectTarget } {
   const copies = args.copies.map(removalCopyOf);
-  const picked = args.current ? copies[args.copies.indexOf(args.current)] ?? null : null;
+  const wanted = args.current;
+  const picked = wanted
+    ? copies.find((copy, index) => args.copies[index]!.machineId === wanted.machineId && copy.rootPath === wanted.rootPath) ?? null
+    : null;
   const current = (picked?.machine.online ? picked : null)
     ?? copies.find((copy) => copy.machine.isLocal && copy.machine.online)
     ?? copies.find((copy) => copy.machine.online)

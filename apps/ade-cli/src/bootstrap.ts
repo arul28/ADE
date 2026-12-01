@@ -3433,6 +3433,8 @@ export async function createAdeRuntime(args: {
         spendCapGate: async (gate) => spendCapServiceRef
           ? await spendCapServiceRef.checkSpendCap(gate)
           : { action: "allow", message: null, noticeKey: null, capSource: "none" },
+        // The CTO's getBudgetStatus tool reads the same caps and spend.
+        getBudgetService: () => spendCapServiceRef,
         // An ADE Cloud computer that the server deletes now takes no new turn (`cloudDeleteFreeze.ts`).
         ...(isAdeCloudComputer() ? { turnStartRefusal: () => cloudDeleteFreezeRefusal() } : {}),
         // A scheduled wake on an ADE Cloud computer that just started: when the chat's provider isn't
@@ -4825,6 +4827,14 @@ export async function createAdeRuntime(args: {
             repositoryKeys: ctoRepoKeys,
             spend: installedSpendCapAccount,
             computerName: () => os.hostname().replace(/\.local$/i, ""),
+            machineKey: () => {
+              try {
+                return cloudRelayStore.getMachineIdentity().machineKey;
+              } catch (error) {
+                logger.warn("budgetCap.machine_key_failed", { error: error instanceof Error ? error.message : String(error) });
+                return null;
+              }
+            },
           }
         : null,
       ledger: getSharedTurnUsageLedger(resolveMachineAdeLayout().adeDir, logger).store,

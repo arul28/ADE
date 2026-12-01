@@ -31,7 +31,7 @@ import type {
   AccountSpendTotals,
 } from "../../../../../account-directory/src/cloud/contract";
 import { ACCOUNT_SPEND_MAX_AGE_MS, ACCOUNT_SPEND_MAX_TURNS_PER_REPORT } from "../../../../../account-directory/src/cloud/contract";
-import { roundUsd, turnSpendUsd } from "../../../shared/spendCap";
+import { addSpend, emptySpendSums, roundUsd, turnSpendUsd, type SpendSums } from "../../../shared/spendCap";
 import type { AdeTurnUsageAmendment, AdeTurnUsageRecord } from "../../../shared/types/turnUsage";
 
 type Logger = {
@@ -57,11 +57,9 @@ export type SpendCapAccountDeps = {
   now?: () => number;
 };
 
-export type SpendSumsView = { usd: number; estimated: boolean; byProvider: Record<string, { usd: number; estimated: boolean }> };
-
 export type SpendTotalsView = {
-  project: { day: SpendSumsView; week: SpendSumsView } | null;
-  allProjects: { day: SpendSumsView; week: SpendSumsView };
+  project: { day: SpendSums; week: SpendSums } | null;
+  allProjects: { day: SpendSums; week: SpendSums };
   /** `server`: an answer from the last minute; `stale`: an older answer plus own turns; `own`: own turns only. */
   source: "server" | "stale" | "own";
   /** When the server's part was read; null with no answer. */
@@ -95,7 +93,12 @@ type KeptTurn = {
   ackedUsd: number | null;
 };
 
-type KeptTotals = { answer: AccountSpendTotals; readStartedAt: number };
+/**
+ * A totals answer. `readAt` is when it came back: a turn the server accepted
+ * before then is in it. `recheck`: a report was in flight while it was read,
+ * so a turn of that report may or may not be in it; read again before use.
+ */
+type KeptTotals = { answer: AccountSpendTotals; readAt: number; recheck?: boolean };
 
 type StateFile = {
   v: 1;
@@ -115,6 +118,13 @@ const RETRY_MAX_MS = 15 * 60_000;
 const DAILY_LIMIT_RETRY_MS = 60 * 60_000;
 
 let installed: SpendCapAccount | null = null;
+/** Counts the chat turns this brain settled or corrected, so a cache of its own ledger knows when it is out of date. */
+let noteGeneration = 0;
+
+/** Changes each time a turn settles or is corrected on this brain. */
+export function spendCapTurnGeneration(): number {
+  return noteGeneration;
+}
 
 /** The brain's one instance; turns go nowhere until it is installed. */
 export function installSpendCapAccount(account: SpendCapAccount | null): void {
@@ -128,37 +138,27 @@ export function installedSpendCapAccount(): SpendCapAccount | null {
 
 /** A finished chat turn (or a corrected one). A no-op with nothing installed. */
 export function noteSpendCapTurn(record: AdeTurnUsageRecord): void {
+  noteGeneration += 1;
   installed?.noteTurn(record);
 }
 
-/** A ledger amendment for `record`: the corrected turn goes again when its cost changed. */
-export function noteSpendCapAmendment(record: AdeTurnUsageRecord, patch: AdeTurnUsageAmendment["patch"]): void {
-  if (!installed) return;
+/**
+ * A ledger amendment: `amended` is the turn with every amendment so far
+ * applied, this `patch` included. It goes again when its cost changed.
+ */
+export function noteSpendCapAmendment(amended: AdeTurnUsageRecord, patch: AdeTurnUsageAmendment["patch"]): void {
   if (patch.costUsd === undefined && patch.costSource === undefined && patch.apiEquivalentUsd === undefined && patch.account === undefined) return;
-  installed.noteTurn({ ...record, ...patch });
+  noteGeneration += 1;
+  installed?.noteTurn(amended);
 }
 
-function emptySums(): SpendSumsView {
-  return { usd: 0, estimated: false, byProvider: {} };
-}
-
-function cloneSums(sums: AccountSpendSums | SpendSumsView | null | undefined): SpendSumsView {
-  if (!sums) return emptySums();
+function cloneSums(sums: AccountSpendSums | SpendSums | null | undefined): SpendSums {
+  if (!sums) return emptySpendSums();
   return {
     usd: sums.usd,
     estimated: sums.estimated,
     byProvider: Object.fromEntries(Object.entries(sums.byProvider).map(([provider, entry]) => [provider, { ...entry }])),
   };
-}
-
-function addTo(sums: SpendSumsView, provider: string, usd: number, estimated: boolean): void {
-  if (usd === 0) return;
-  sums.usd = roundUsd(sums.usd + usd);
-  sums.estimated ||= estimated;
-  const held = sums.byProvider[provider] ?? { usd: 0, estimated: false };
-  held.usd = roundUsd(held.usd + usd);
-  held.estimated ||= estimated;
-  sums.byProvider[provider] = held;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -227,7 +227,7 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
     const entries = Object.entries(state.turns).filter(([, turn]) => turn.finishedAt >= oldest);
     entries.sort((a, b) => b[1].finishedAt - a[1].finishedAt);
     state.turns = Object.fromEntries(entries.slice(0, MAX_KEPT_TURNS));
-    const totals = Object.entries(state.totals).sort((a, b) => b[1].readStartedAt - a[1].readStartedAt);
+    const totals = Object.entries(state.totals).sort((a, b) => (b[1].readAt || 0) - (a[1].readAt || 0));
     state.totals = Object.fromEntries(totals.slice(0, MAX_KEPT_TOTALS));
   };
 
@@ -243,17 +243,27 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
     retryTimer.unref?.();
   };
 
+  /** When the report now in flight was sent, or null. */
+  let reportSentAt: number | null = null;
+  /** When the server last accepted a report. */
+  let lastAckAt = 0;
+
   const sendOnce = async (): Promise<void> => {
     if (!ownedByCurrentAccount()) return;
     const pending = waiting();
     if (!pending.length) return;
+    const owner = state.account;
     const api = await deps.api().catch(() => null);
     if (!api) return;
+    // Another account signed in while the client was made: these rows are not theirs to send.
+    if (deps.accountUserId() !== owner) return;
     let backoff: number | null = null;
     for (let start = 0; start < pending.length; start += ACCOUNT_SPEND_MAX_TURNS_PER_REPORT) {
       const batch = pending.slice(start, start + ACCOUNT_SPEND_MAX_TURNS_PER_REPORT);
       const account = state.account;
       let answer: AccountSpendReportResult | null;
+      const sentAt = now();
+      reportSentAt = sentAt;
       try {
         answer = await api.reportSpendTurns({
           machineKey: deps.machineKey(),
@@ -271,6 +281,8 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
         backoff = retryDelay;
         retryDelay = Math.min(RETRY_MAX_MS, retryDelay * 2);
         break;
+      } finally {
+        reportSentAt = null;
       }
       // An older server with no route: keep the turns, try again later.
       if (!answer) {
@@ -280,6 +292,12 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
       // The account changed while the call ran: these answers are not ours to keep.
       if (deps.accountUserId() !== account) return;
       const ackedAt = now();
+      lastAckAt = ackedAt;
+      // An answer read back after this report was sent may hold its turns or
+      // not: drop it, so the next check reads again.
+      for (const [key, kept] of Object.entries(state.totals)) {
+        if (kept.readAt >= sentAt) delete state.totals[key];
+      }
       for (const result of answer.results ?? []) {
         const turn = state.turns[result.turnKey];
         if (!turn) continue;
@@ -301,14 +319,22 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
     if (backoff != null) scheduleRetry(backoff);
   };
 
+  /** A turn was noted while a report was in flight: that report left it out, so send once more after it. */
+  let sendAgain = false;
+
   const flush = (): Promise<void> => {
-    if (sending) return sending;
+    if (sending) {
+      sendAgain = true;
+      return sending;
+    }
+    sendAgain = false;
     sending = sendOnce()
       .catch((error: unknown) => {
         deps.logger?.warn("spend_cap.report_crashed", { error: error instanceof Error ? error.message : String(error) });
       })
       .finally(() => {
         sending = null;
+        if (sendAgain && !disposed && !retryTimer) void flush();
       });
     return sending;
   };
@@ -330,7 +356,9 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
         return null;
       });
       if (!answer || deps.accountUserId() !== account) return;
-      state.totals[key] = { answer, readStartedAt };
+      // A report sent or accepted during the read may or may not be in the answer.
+      const recheck = reportSentAt != null || lastAckAt >= readStartedAt;
+      state.totals[key] = { answer, readAt: now(), ...(recheck ? { recheck: true } : {}) };
       prune();
       save();
     })().finally(() => reads.delete(key));
@@ -338,34 +366,57 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
     return run;
   };
 
+  /**
+   * The newest answer for this week, when today's has not been read yet (the
+   * day changed while the server was out of reach): its week sums still hold.
+   */
+  const keptForWeek = (repoKey: string | null, weekStart: number): KeptTotals | null => {
+    const prefix = `${repoKey ?? ""}|`;
+    const suffix = `|${weekStart}`;
+    let newest: KeptTotals | null = null;
+    for (const [key, kept] of Object.entries(state.totals)) {
+      if (key.startsWith(prefix) && key.endsWith(suffix) && (!newest || kept.readAt > newest.readAt)) newest = kept;
+    }
+    return newest;
+  };
+
   const view = (repoKey: string | null, dayStart: number, weekStart: number, maxAgeMs: number): SpendTotalsView => {
     // Signed out there is no account total: own turns of no account count nothing here.
     const owned = ownedByCurrentAccount();
     const kept = owned ? state.totals[totalsKey(repoKey, dayStart, weekStart)] ?? null : null;
-    const answer = kept?.answer ?? null;
-    const project = repoKey ? { day: cloneSums(answer?.project?.day), week: cloneSums(answer?.project?.week) } : null;
-    const allProjects = { day: cloneSums(answer?.allProjects.day), week: cloneSums(answer?.allProjects.week) };
+    const weekKept = kept ?? (owned ? keptForWeek(repoKey, weekStart) : null);
+    const dayAnswer = kept?.answer ?? null;
+    const weekAnswer = weekKept?.answer ?? null;
+    const project = repoKey ? { day: cloneSums(dayAnswer?.project?.day), week: cloneSums(weekAnswer?.project?.week) } : null;
+    const allProjects = { day: cloneSums(dayAnswer?.allProjects.day), week: cloneSums(weekAnswer?.allProjects.week) };
+    // What an answer could not include: a turn the server had not accepted
+    // when the answer came back, or the part a later correction added.
+    const extraOver = (turn: KeptTurn, answer: KeptTotals | null): number => {
+      const included = answer && turn.ackedAt != null && turn.ackedAt <= answer.readAt ? (turn.ackedUsd ?? 0) : 0;
+      return roundUsd(turn.usd - included);
+    };
     for (const turn of owned ? Object.values(state.turns) : []) {
       if (turn.finishedAt < weekStart) continue;
-      // What the server's answer could not include: a turn it had not accepted
-      // when the read began, or the part a later correction added.
-      const included = kept && turn.ackedAt != null && turn.ackedAt < kept.readStartedAt ? (turn.ackedUsd ?? 0) : 0;
-      const extra = roundUsd(turn.usd - included);
-      if (extra === 0) continue;
-      const inDay = turn.finishedAt >= dayStart;
-      addTo(allProjects.week, turn.provider, extra, turn.estimated);
-      if (inDay) addTo(allProjects.day, turn.provider, extra, turn.estimated);
-      if (project && turn.repoKey === repoKey) {
-        addTo(project.week, turn.provider, extra, turn.estimated);
-        if (inDay) addTo(project.day, turn.provider, extra, turn.estimated);
+      const projectSums = project && turn.repoKey === repoKey ? project : null;
+      const weekExtra = extraOver(turn, weekKept);
+      if (weekExtra !== 0) {
+        addSpend(allProjects.week, turn.provider, weekExtra, turn.estimated);
+        if (projectSums) addSpend(projectSums.week, turn.provider, weekExtra, turn.estimated);
+      }
+      if (turn.finishedAt < dayStart) continue;
+      const dayExtra = extraOver(turn, kept);
+      if (dayExtra !== 0) {
+        addSpend(allProjects.day, turn.provider, dayExtra, turn.estimated);
+        if (projectSums) addSpend(projectSums.day, turn.provider, dayExtra, turn.estimated);
       }
     }
+    const fresh = kept != null && !kept.recheck && now() - kept.readAt <= maxAgeMs;
     return {
       project,
       allProjects,
-      source: !kept ? "own" : now() - kept.readStartedAt <= maxAgeMs ? "server" : "stale",
-      asOf: kept?.answer.asOf ?? null,
-      machines: (repoKey ? answer?.project?.week.machines : answer?.allProjects.week.machines) ?? 0,
+      source: !weekKept ? "own" : fresh ? "server" : "stale",
+      asOf: weekKept?.answer.asOf ?? null,
+      machines: (repoKey ? weekAnswer?.project?.week.machines : weekAnswer?.allProjects.week.machines) ?? 0,
     };
   };
 
@@ -402,7 +453,7 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
     async totals(args) {
       const maxAgeMs = args.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
       const kept = state.totals[totalsKey(args.repoKey, args.dayStart, args.weekStart)];
-      if (!kept || now() - kept.readStartedAt > maxAgeMs) {
+      if (!kept || kept.recheck || !(now() - kept.readAt <= maxAgeMs)) {
         const read = readTotals(args.repoKey, args.dayStart, args.weekStart);
         const waitMs = args.waitMs ?? DEFAULT_WAIT_MS;
         if (waitMs > 0) {

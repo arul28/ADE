@@ -78,6 +78,7 @@ import type {
   ProjectRemovalRequest,
   RemoteProjectRemovalInspection,
 } from "../../../shared/projectRemoval";
+import type { RemoteProjectCopySize, StorageCopySize } from "../../../shared/types/storage";
 
 /** A permanent delete of a large folder runs in a separate process with retries; it can take minutes. */
 const PROJECT_REMOVAL_TIMEOUT_MS = 10 * 60_000;
@@ -1770,6 +1771,25 @@ export class RemoteConnectionService {
       retryOnConnectionError: false,
     });
     return { supported: true, report: value as ProjectRemovalReport };
+  }
+
+  /**
+   * One copy's size on a host (Settings › Projects). Asked only of a machine
+   * that is connected now; this never dials or wakes one. The host measures
+   * with the project closed. A host without `projects.copySize` answers
+   * `supported: false`.
+   */
+  async getProjectCopySize(targetId: string, projectId: string): Promise<RemoteProjectCopySize> {
+    const target = this.requireTarget(targetId);
+    const status = this.statusById.get(target.id);
+    if (status?.state !== "connected") {
+      throw new AdeExpectedError(`${target.name || target.hostname} is offline.`, "user");
+    }
+    if (status.capabilities?.machineProjects?.copySize !== true) return { supported: false };
+    const value = await this.callMachine(target, "projects.copySize", { projectId }, {
+      retryOnConnectionError: false,
+    });
+    return { supported: true, size: value as StorageCopySize };
   }
 
   /**
