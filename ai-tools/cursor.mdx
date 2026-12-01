@@ -1,54 +1,80 @@
 ---
 title: "Cursor"
-description: "Run Cursor as an agent provider in DAEX through the Cursor SDK — one of DAEX's five agents, scoped to a lane."
+description: "Run Cursor's agent in DAEX as a chat (Cursor SDK) or as the Cursor Agent CLI, and launch Cursor Cloud agents, scoped to a lane."
 icon: "arrow-pointer"
 ---
 
-[Cursor](https://cursor.com) runs inside DAEX as one of its thirteen provider runtimes, alongside Claude Code, Codex, Factory Droid, OpenCode, Pi, and others. DAEX drives Cursor's agent through the official **Cursor SDK** — DAEX owns the lane scope, permissions, and system prompt; the SDK owns the model and tool execution.
+Cursor is Cursor's coding agent. DAEX drives it through the official Cursor SDK for chats, and runs its own pinned copy of the Cursor Agent CLI for terminals.
 
-## Connect Cursor
+<Frame caption="Cursor in Settings › Providers: its sign-in, status and models on this machine.">
+  <img src="/media/current/provider-cursor.jpg" alt="The Cursor page in DAEX Settings › Providers" />
+</Frame>
 
-Cursor chat authenticates with an API key. Add a Cursor API key in **Settings → AI**, or set `CURSOR_API_KEY` in the environment DAEX launches from — DAEX accepts either.
+## Connect
 
-Once connected, DAEX discovers Cursor's available models and they appear in the model picker alongside every other provider. Pick one in any chat header to route that session through Cursor.
+<Steps>
+  <Step title="Open Settings › Providers › Cursor">
+    Pick the machine at the top.
+  </Step>
+  <Step title="Sign in or add a key">
+    Sign in with Cursor in the browser, or add a Cursor API key (`CURSOR_API_KEY`) in the **API keys** panel. DAEX checks it with the Cursor SDK and lists your models.
+  </Step>
+</Steps>
+
+- **DAEX Cloud.** DAEX copies the key the Cursor sign-in made (it ends after 90 days), or you can save a Cursor User API key for DAEX Cloud. Make one in your Cursor dashboard.
+
+## Chat and CLI
+
+| Surface | How DAEX runs it | What DAEX sees |
+|---|---|---|
+| **Chat** | The Cursor SDK in a worker. DAEX owns lane scope, permissions and the system prompt. | Typed events: turns, tool calls, approvals, usage. You can steer a running turn. |
+| **CLI** | The Cursor Agent CLI in a DAEX terminal. | The screen only. Turn status is read from output and quiet time. |
+
+## Permission modes
+
+| Chat mode | CLI mode | What it does |
+|---|---|---|
+| **Agent** | **Agent** | Cursor's normal approval flow. |
+| **Ask** | **Ask** | Read-only questions and answers. |
+| **Plan** | **Plan** | Read-only planning. |
+| **Full auto** | **Force** | Highest access; runs without asking. |
+
+In chats, DAEX also refuses file access outside the lane. See [Permissions](/configuration/permissions).
+
+## Models
+
+Chat models come from the Cursor SDK for your account. The CLI can list extra CLI-only models; those show only when you start a Cursor CLI session.
+
+## Cursor Cloud agents
+
+Start Cursor's hosted cloud agents from DAEX and follow them in a lane. This needs a Cursor plan that includes Cloud Agents.
+
+```bash
+daex cursor cloud agents list --text
+daex cursor cloud agents create --repo https://github.com/owner/repo --prompt "fix flaky test" --auto-pr
+```
+
+The chat panel can open a cloud agent as a DAEX chat (replies still run in Cursor's cloud) or jump to it on cursor.com.
+
+## Troubleshooting
 
 <AccordionGroup>
-  <Accordion title="How the SDK provider works" icon="gear">
-    When a Cursor key is configured, DAEX runs the official `@cursor/sdk` in a Node worker pool. The worker creates or resumes a Cursor SDK agent with the selected model in the active lane's worktree, and routes chat turns through SDK runs. Sessions are pooled and reused, SDK events map to DAEX's chat event model, and interrupts cancel the run. Because the `daex` CLI is on `PATH`, Cursor agents can call DAEX's lane, git, PR, and action tools.
+  <Accordion title="Authentication failed">
+    Sign in again on the provider page, or add a Cursor API key. If you set `CURSOR_API_KEY` in your environment, check it is still valid.
   </Accordion>
-  <Accordion title="Connection status" icon="signal">
-    DAEX shows Cursor's status in **Settings → AI**:
-
-    | Status | Meaning |
-    |--------|---------|
-    | **Connected** (green) | Cursor API key found and ready. |
-    | **Not authenticated** (amber) | Cursor API key is missing or invalid. |
+  <Accordion title="Models are missing">
+    DAEX shows the last model list it read and refreshes in the background. Choose **Refresh** on the provider page after connecting.
   </Accordion>
-  <Accordion title="Cursor Agent CLI in the Work tab" icon="terminal">
-    You can also launch the `cursor-agent` CLI as a tracked terminal session in the Work tab. DAEX probes `cursor-agent` for CLI-only models and merges them into the picker, so the chat-vs-CLI distinction stays clear. DAEX downloads its own copy of the Cursor CLI for the machine the first time it is needed; you do not install `cursor-agent` yourself, and one on your `PATH` is not used.
-  </Accordion>
-  <Accordion title="Cursor Cloud agents" icon="cloud">
-    Kick off Cursor's hosted cloud agents from DAEX and follow them in a lane:
-
-    ```bash
-    daex cursor cloud agents list --text
-    daex cursor cloud agents create --repo https://github.com/owner/repo --prompt "fix flaky test" --auto-pr
-    ```
-
-    The chat panel can open a cloud agent as a DAEX chat (replies still run in the cloud) or jump to it on cursor.com.
-  </Accordion>
-  <Accordion title="Troubleshooting" icon="circle-question">
-    - **Authentication failed** — add a Cursor API key in **Settings → AI**, or set `CURSOR_API_KEY` in DAEX's launch environment.
-    - **Models not appearing** — discovery serves last-known-good rows and revalidates in the background. If Cursor was just connected, restart DAEX or refresh in **Settings → AI**.
-    - **Session errors** — confirm the key is valid and the selected model is available; check developer logs at **Settings → Developer → Log file**.
+  <Accordion title="A cloud agent is refused">
+    Cursor refuses cloud agents for an account whose plan does not include them, even when you are signed in. Check your Cursor plan.
   </Accordion>
 </AccordionGroup>
 
 <CardGroup cols={2}>
   <Card title="AI providers" icon="brain" href="/configuration/ai-providers">
-    Connect each agent and set defaults.
+    Sign-ins, API keys, custom providers and free models.
   </Card>
-  <Card title="Agent chat" icon="comments" href="/chat/overview">
-    Run Cursor in a lane and compare it with other providers.
+  <Card title="Agents and models" icon="robot" href="/concepts/agents-and-models">
+    All 13 agents, chats vs CLI sessions, and the model picker.
   </Card>
 </CardGroup>

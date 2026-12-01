@@ -1,4 +1,4 @@
-# /open is the "Open in ADE" link on PRs and Linear issues. Each hit is a
+# /open is the "Open in DAEX" link on PRs and Linear issues. Each hit is a
 # Vercel function call, so crawlers stay out; link-preview bots keep the
 # rich card.
 User-agent: Twitterbot
@@ -13,3 +13,8 @@ Allow: /
 
 User-agent: *
 Disallow: /open
+
+# The marketing site and the docs (served under /docs by Mintlify) each
+# publish their own sitemap.
+Sitemap: https://ade-app.dev/sitemap.xml
+Sitemap: https://ade-app.dev/docs/sitemap.xml

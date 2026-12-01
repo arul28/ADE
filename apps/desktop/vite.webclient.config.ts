@@ -220,6 +220,13 @@ const desktopPackageVersion = process.env.ADE_WEB_VERSION?.trim()
   || (JSON.parse(fs.readFileSync(path.resolve(__dirname, "package.json"), "utf8")) as { version?: string }).version
   || "";
 
+// The pre-connect analytics token (src/renderer/webclient/preConnectAnalytics.ts)
+// ships in the bundle, so only a public project token may be set.
+const posthogProjectToken = process.env.VITE_POSTHOG_PROJECT_TOKEN?.trim() ?? "";
+if (posthogProjectToken && !/^phc_[A-Za-z0-9_-]{8,}$/.test(posthogProjectToken)) {
+  throw new Error("VITE_POSTHOG_PROJECT_TOKEN must be a public PostHog project token (phc_…).");
+}
+
 export default defineConfig({
   root: "src/renderer",
   base: "/",

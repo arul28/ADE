@@ -418,11 +418,13 @@ export function createBrowserMediaSessions(args: {
     }, delayMs);
   };
 
-  const drop = (wc: WebContents) => {
-    const entry = entries.get(wc.id);
+  // By id, read when the tab was watched: on "destroyed" the WebContents is
+  // gone, and reading `wc.id` there throws "Object has been destroyed".
+  const drop = (id: number) => {
+    const entry = entries.get(id);
     if (!entry) return;
     if (entry.timer) clearTimeout(entry.timer);
-    entries.delete(wc.id);
+    entries.delete(id);
     if (entry.session) args.onChange();
   };
 
@@ -449,8 +451,8 @@ export function createBrowserMediaSessions(args: {
         if (isMainFrame && entries.get(id)?.session) schedule(wc, 600);
       });
       // A new document: whatever played is gone.
-      wc.on("did-navigate", () => drop(wc));
-      wc.once("destroyed", () => drop(wc));
+      wc.on("did-navigate", () => drop(id));
+      wc.once("destroyed", () => drop(id));
     },
     /** Every tab with something loaded, freshest first. */
     sessions(): Array<HomeNowPlayingSession & { lastPlayingAt: number }> {

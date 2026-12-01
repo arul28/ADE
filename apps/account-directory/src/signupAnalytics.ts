@@ -22,6 +22,10 @@
  * private or public metadata; the sign-up then carries `is_internal: true`
  * (event property and person property) so dashboards can leave them out.
  *
+ * `signup_surface`, `signup_source` and `signup_entry` come from the client's suggestion in
+ * Clerk's `unsafe_metadata` and pass only as values of closed lists
+ * (`signupOrigin`); everything else is `unknown`.
+ *
  * `CLERK_WEBHOOK_SIGNING_SECRET` must be set, and `POSTHOG_PROJECT_TOKEN` for
  * sign-ups. Without them the route answers 503 and Clerk keeps retrying for a
  * while; a `user.deleted` still deletes the account's ADE Cloud data with no token.
@@ -64,6 +68,29 @@ const ROUTE = "/webhooks/clerk";
 /** Room for `email.created`, which carries a whole rendered email. */
 const MAX_BODY_BYTES = 512 * 1024;
 const SIGNUP_METHODS = new Set(["google", "github", "apple", "microsoft", "gitlab", "discord", "linear"]);
+/**
+ * Where the sign-up happened, as the client suggests it in Clerk's
+ * `unsafe_metadata.daex_signup_surface` (desktop and CLI sign-ups run on the
+ * web client's `/sign-in` page with `?surface=`, the web client's own page says
+ * `web_client`, the iPhone app `ios`). The person can write that metadata, so
+ * only these values pass; anything else is `unknown`.
+ */
+export const SIGNUP_SURFACES = new Set(["desktop", "ios", "web_client", "site", "cli", "unknown"]);
+/**
+ * The first-touch source the web client carries from the marketing site
+ * (`unsafe_metadata.daex_signup_source`, a slug the site derives from the
+ * visitor's first referrer or utm_source). Same rule: these slugs or `unknown`.
+ */
+export const SIGNUP_SOURCES = new Set([
+  "google", "bing", "chatgpt", "perplexity", "claude", "producthunt", "github", "x", "reddit", "hn",
+  "youtube", "linkedin", "direct", "other", "unknown",
+]);
+/**
+ * The marketing-site button that opened the web app the sign-up happened in
+ * (`unsafe_metadata.daex_signup_entry`, from `?daex_entry=` on the site's link):
+ * `site_cloud_cta` is the home page's "Get a free cloud computer" button.
+ */
+export const SIGNUP_ENTRIES = new Set(["site_cloud_cta", "unknown"]);
 
 export function isSignupAnalyticsRequest(url: URL): boolean {
   return url.pathname === ROUTE;
@@ -93,6 +120,7 @@ type ClerkUserData = {
   password_enabled?: unknown;
   private_metadata?: unknown;
   public_metadata?: unknown;
+  unsafe_metadata?: unknown;
 };
 
 type ClerkUserEvent = {
@@ -110,6 +138,24 @@ export function signupMethod(data: ClerkUserData | undefined): string {
     return SIGNUP_METHODS.has(name) ? name : "other_oauth";
   }
   return "email";
+}
+
+/**
+ * `signup_surface`, `signup_source` and `signup_entry` from the sign-up's `unsafe_metadata`.
+ * The client only suggests them: a value outside the closed lists, free text
+ * included, never reaches PostHog and reads as `unknown`.
+ */
+export function signupOrigin(data: ClerkUserData | undefined): { surface: string; source: string; entry: string } {
+  const metadata = typeof data?.unsafe_metadata === "object" && data.unsafe_metadata !== null
+    ? data.unsafe_metadata as Record<string, unknown>
+    : {};
+  const pick = (value: unknown, allowed: ReadonlySet<string>): string =>
+    typeof value === "string" && allowed.has(value) ? value : "unknown";
+  return {
+    surface: pick(metadata.daex_signup_surface, SIGNUP_SURFACES),
+    source: pick(metadata.daex_signup_source, SIGNUP_SOURCES),
+    entry: pick(metadata.daex_signup_entry, SIGNUP_ENTRIES),
+  };
 }
 
 /** The body as text, or null past `MAX_BODY_BYTES`; stops reading once it is over. */
@@ -227,6 +273,7 @@ export async function handleSignupAnalyticsRequest(
     const createdAtMs = typeof payload.data?.created_at === "number" ? payload.data.created_at : null;
     const signedUpAt = createdAtMs ? new Date(createdAtMs).toISOString() : null;
     const isInternal = hasInternalFlag(payload.data);
+    const origin = signupOrigin(payload.data);
     capture = {
       api_key: analyticsToken,
       distinct_id: distinctId,
@@ -235,11 +282,20 @@ export async function handleSignupAnalyticsRequest(
       ...(signedUpAt ? { timestamp: signedUpAt } : {}),
       properties: {
         signup_method: signupMethod(payload.data),
+        signup_surface: origin.surface,
+        signup_source: origin.source,
+        signup_entry: origin.entry,
         client: "account",
         interactive: true,
         is_internal: isInternal,
         $set: { is_internal: isInternal },
-        $set_once: { clerk_user_id: userId, signed_up_at: signedUpAt },
+        $set_once: {
+          clerk_user_id: userId,
+          signed_up_at: signedUpAt,
+          signup_surface: origin.surface,
+          signup_source: origin.source,
+          signup_entry: origin.entry,
+        },
         $geoip_disable: true,
       },
     };

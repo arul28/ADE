@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { ArrowClockwise, CircleNotch, GitBranch, Sun, UserCirclePlus, UserMinus } from "@phosphor-icons/react";
+import { ArrowClockwise, CircleNotch, EyeSlash, GitBranch, Sun, UserCirclePlus } from "@phosphor-icons/react";
 import {
   cloudAccountBanner,
   cloudHoursLeftMilli,
@@ -423,13 +423,14 @@ export function cloudParkedRow(
 }
 
 /** The row of a box deleted on the provider site: what happened, and Remove in place of Connect. */
-export function cloudDeletedRow(name: string, onRemove: () => void): { label: string; action: ReactNode } {
+/** A row whose cloud computer was deleted on the provider's side: Forget takes its entry off the list. */
+export function cloudDeletedRow(name: string, onForget: () => void): { label: string; action: ReactNode } {
   return {
     label: `Deleted on ${ADE_CLOUD_NAME}. It no longer exists.`,
     action: (
-      <button type="button" aria-label={`Remove ${name} from ${BRAND.NAME}`} onClick={onRemove} style={{ ...connectButtonStyle, marginRight: 4 }}>
-        <UserMinus size={13} />
-        Remove
+      <button type="button" aria-label={`Forget ${name}`} onClick={onForget} style={{ ...connectButtonStyle, marginRight: 4 }}>
+        <EyeSlash size={13} />
+        Forget
       </button>
     ),
   };

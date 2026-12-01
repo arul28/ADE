@@ -149,6 +149,18 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       input: `object { machine: string (machine key), confirmation: "${ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION}" }`,
       example: `daex machines remove <machine-key> --confirm ${ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION} --text`,
     },
+    forgetMachine: {
+      description:
+        "Hide a machine from the DAEX account's list on every device. It stays signed in; unforgetMachine, or reconnecting from that computer, lists it again. "
+        + "People only: agents are refused. A DAEX Cloud computer is refused (delete it instead).",
+      input: "object { machine: string (machine key) }",
+      example: "daex machines forget <machine-key> --text",
+    },
+    unforgetMachine: {
+      description: "List a forgotten machine in the DAEX account again (\"Show again\"). Idempotent.",
+      input: "object { machine: string (machine key) }",
+      example: "daex machines unforget <machine-key> --text",
+    },
   },
   proxy: {
     status: {

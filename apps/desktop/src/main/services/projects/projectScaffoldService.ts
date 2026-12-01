@@ -19,9 +19,9 @@ import type {
   MyGitHubRepoSummary,
 } from "../../../shared/types/core";
 import { codedError } from "../../../shared/codedError";
-import { AdeExpectedError } from "../../../shared/expectedError";
+import { AdeExpectedError, expectedErrorKind, markExpected } from "../../../shared/expectedError";
 import { isFsAccessRefusal } from "../../../shared/fsAccessRefusal";
-import { gitCommandError, resolveGitExecutable, runGit } from "../git/git";
+import { GitTimeoutError, gitCommandError, isGitRemoteSignInFailure, resolveGitExecutable, runGit } from "../git/git";
 import { GIT_HEADLESS_PROMPT_ENV } from "../git/gitReadEnv";
 import { terminateProcessTree } from "../shared/processExecution";
 import { githubAuthHeaderGitEnv, githubHttpsRemoteOwner } from "../git/gitTransportAuth";
@@ -52,6 +52,22 @@ const GITIGNORE_CONTENT = [
 ].join("\n");
 
 const REPO_LIST_CACHE_TTL_MS = 60_000;
+
+const CLONE_TIMEOUT_MESSAGE =
+  "The clone took longer than 5 minutes and was stopped. Try again on a faster connection, or clone it in a terminal and open the folder.";
+
+/** Why a clone failed, in the closed set its analytics carry. */
+export type ProjectCloneFailureKind = "timeout" | "auth" | "network" | "exists" | "other";
+
+/** The kind of each failed `git clone`, set where git's own output is still at hand. */
+const cloneFailureKinds = new WeakMap<Error, ProjectCloneFailureKind>();
+
+/** The closed kind of a clone failure thrown by {@link createProjectScaffoldService}'s `cloneRepository`. */
+export function projectCloneFailureKind(error: unknown): ProjectCloneFailureKind {
+  if (!(error instanceof Error)) return "other";
+  if ((error as Error & { code?: unknown }).code === "target_exists") return "exists";
+  return cloneFailureKinds.get(error) ?? "other";
+}
 
 function validateProjectName(name: string): string {
   const trimmed = (name ?? "").trim();
@@ -557,16 +573,33 @@ export function createProjectScaffoldService({
     const partial = cloneArgs.includes("--filter=blob:none");
     if (partialClone) logger.info("project_scaffold.clone_mode", { partial, ...(partial ? {} : { reason: "no_credential_helper" }) });
 
-    try {
-      const cloneRes = await runGit(cloneArgs, {
+    /** Runs one `git clone`; a failure throws with its closed kind recorded. */
+    const runClone = async (args: string[]): Promise<void> => {
+      const cloneRes = await runGit(args, {
         cwd: parentDir,
         timeoutMs: 5 * 60_000,
         env: cloneEnv,
       });
-      if (cloneRes.exitCode !== 0) {
-        // Git repeats the clone URL, query and all, so a token in it would reach the banner.
-        throw new Error(redactGitOutput(cloneRes.stderr.trim()) || `git clone failed (exit ${cloneRes.exitCode})`);
+      if (cloneRes.timedOut) {
+        // Git's output then is only "Cloning into '…'…", which says nothing.
+        const error = markExpected(new GitTimeoutError(CLONE_TIMEOUT_MESSAGE, cloneRes.stalled === true), "network");
+        cloneFailureKinds.set(error, "timeout");
+        throw error;
       }
+      if (cloneRes.exitCode !== 0) {
+        // `gitCommandError` scrubs git's text (it repeats the clone URL, query
+        // and all), adds the sign-in hint, and marks an unreachable remote expected.
+        const raw = cloneRes.stderr.trim() || `git clone failed (exit ${cloneRes.exitCode})`;
+        const error = gitCommandError(raw);
+        const signIn = isGitRemoteSignInFailure(raw);
+        if (signIn && !expectedErrorKind(error)) markExpected(error, "user");
+        cloneFailureKinds.set(error, signIn ? "auth" : expectedErrorKind(error) === "network" ? "network" : "other");
+        throw error;
+      }
+    };
+
+    try {
+      await runClone(cloneArgs);
 
       let helperRecorded = await recordCloudCredentialHelper(rootPath, credentialLauncher);
       if (partial && !helperRecorded) {
@@ -580,14 +613,7 @@ export function createProjectScaffoldService({
         // private repository's would fail. Clone it whole instead.
         logger.warn("project_scaffold.partial_clone_without_credential_helper", { rootPath, fallback: "full_clone" });
         fs.rmSync(rootPath, { recursive: true, force: true });
-        const fullRes = await runGit(cloneArgsFor({ url, rootPath, partialClone: false, credentialLauncher }), {
-          cwd: parentDir,
-          timeoutMs: 5 * 60_000,
-          env: cloneEnv,
-        });
-        if (fullRes.exitCode !== 0) {
-          throw new Error(redactGitOutput(fullRes.stderr.trim()) || `git clone failed (exit ${fullRes.exitCode})`);
-        }
+        await runClone(cloneArgsFor({ url, rootPath, partialClone: false, credentialLauncher }));
         await recordCloudCredentialHelper(rootPath, credentialLauncher);
       }
 

@@ -207,7 +207,6 @@ import type {
   LaneGitHubIssue,
   LinearConnectionStatus,
   PersonalChatScopeContract,
-  PrGithubCoords,
   PublishProjectInput,
   PublishProjectResult,
   ProjectConfigCandidate,
@@ -294,6 +293,7 @@ import type {
 } from "../../../../desktop/src/shared/types";
 import { isAdeUsageCostBreakdownBy, isAdeUsageRangePreset, isAdeUsageScope, normalizeCtoArchiveQuery, normalizeCtoRecallArgs, type AdeUsageCostBreakdownBy } from "../../../../desktop/src/shared/types";
 import { SHELL_BLOCK_RUN_ENV } from "../../../../desktop/src/shared/types/sync";
+import { requirePrGithubCoords } from "../../../../desktop/src/shared/types/prs";
 import { isLinearIssueOrdering, isLinearIssueViewType } from "../../../../desktop/src/shared/types";
 import {
   defaultLinearDisplayPreferences,
@@ -319,6 +319,7 @@ import {
   LAUNCH_PROFILE_TITLE,
   LAUNCH_PROFILE_TOOL_TYPE,
   resolveCleanShellLaunchFields,
+  clampLaunchProfilePermissionMode,
   validateLaunchProfilePermissionMode,
   type TrackedCliLaunchCommand,
 } from "../../../../desktop/src/shared/cliLaunch";
@@ -3648,16 +3649,6 @@ function requirePrId(value: Record<string, unknown>, action: string): string {
   return requireString(value.prId, `${action} requires prId.`);
 }
 
-function requirePrGithubCoords(value: Record<string, unknown>, action: string): PrGithubCoords {
-  const repoOwner = requireString(value.repoOwner, `${action} requires repoOwner.`);
-  const repoName = requireString(value.repoName, `${action} requires repoName.`);
-  const githubPrNumber = asOptionalNumber(value.githubPrNumber);
-  if (githubPrNumber == null || !Number.isInteger(githubPrNumber) || githubPrNumber <= 0) {
-    throw new Error(`${action} requires a positive integer githubPrNumber.`);
-  }
-  return { repoOwner, repoName, githubPrNumber };
-}
-
 function parseGithubStackRepo(
   value: Record<string, unknown>,
   action: string,
@@ -4932,7 +4923,7 @@ function registerWorkRemoteCommands({ args, register }: RemoteCommandRegistratio
     const cols = clampCliDimension(parsed.cols, DEFAULT_CLI_COLS, 20, MAX_CLI_COLS);
     const rows = clampCliDimension(parsed.rows, DEFAULT_CLI_ROWS, 4, MAX_CLI_ROWS);
     const { provider } = parsed;
-    const permissionMode = parsed.permissionMode ?? "default";
+    const permissionMode = clampLaunchProfilePermissionMode(provider, parsed.permissionMode ?? "default");
     validateLaunchProfilePermissionMode(provider, permissionMode);
     const toolType = LAUNCH_PROFILE_TOOL_TYPE[provider] as TerminalToolType;
     // On a cloud computer, the account's sign-in for this CLI is written before

@@ -256,7 +256,10 @@ the tab back to another checkout; only a repo that lives nowhere else closes.
 
 1. **Connections › Machines** lists same-account machines, plus Bonjour and
    Tailscale discovery (this machine's own advertisement removed, routes for one
-   machine merged). Discovery also runs at launch and on wake.
+   machine merged). Discovery also runs at launch and on wake. Its **Remove
+   from account…** signs a machine out and **Forget…** only hides it; see
+   `docs/features/sync-and-multi-device/README.md` › Remove from account and
+   Forget.
 2. **Same-account connect** dials the directory-verified Relay; when the row
    carries the host's Ed25519 `pubkey`, adoption may also use Tailscale and LAN
    with sealed `ade-adopt-v1`

@@ -233,6 +233,8 @@ class SqliteD1Database {
         "../migrations/0011_live_activity_token_retention.sql",
         "../migrations/0012_attention_device_key.sql",
         "../migrations/0013_passwords.sql",
+        "../migrations/0014_retention_prune_indexes.sql",
+        "../migrations/0015_machine_sign_out.sql",
       ]) {
         this.native.exec(readFileSync(new URL(migration, import.meta.url), "utf8"));
       }
@@ -6704,6 +6706,62 @@ describe("account machine lifecycle", () => {
       expect(fromDirectory.status).toBe(200);
       expect(await fromDirectory.json()).toMatchObject({ ok: true, restored: true });
       expect(revoked()).toEqual([]);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("purges a forgotten machine without blocking it, marks a removed one signed out, and takes either only from the directory", async () => {
+    const database = new SqliteD1Database();
+    try {
+      const revoked = () => rows(database, "select machine_key, sign_out from attention_revoked_machines where user_id = 'account-a'");
+      for (const query of ["?revoke=0", "?signOut=1"]) {
+        await seedMachineActivity(database, { userId: "account-a", sessionId: `session${query.length}` });
+        const bare = await accountRoute(database, "account-a", "DELETE", `/attention/account/machines/${MACHINE_KEY}${query}`);
+        expect(bare.status).toBe(403);
+        expect(await bare.json()).toMatchObject({ code: "directory_auth_required" });
+      }
+      expect(revoked()).toEqual([]);
+
+      // Forget: Activity out, nothing blocked.
+      const forgot = await directoryRoute(database, "account-a", "DELETE", `/attention/account/machines/${MACHINE_KEY}?revoke=0`);
+      expect(forgot.status).toBe(200);
+      expect(await forgot.json()).toMatchObject({ ok: true, revokedAt: null });
+      expect(rows(database, "select item_id from attention_items where user_id = 'account-a'")).toEqual([]);
+      expect(revoked()).toEqual([]);
+
+      // Remove: blocked and signed out; a plain purge after it never clears the mark.
+      expect((await directoryRoute(database, "account-a", "DELETE", `/attention/account/machines/${MACHINE_KEY}?signOut=1`)).status).toBe(200);
+      expect(revoked()).toEqual([{ machine_key: MACHINE_KEY, sign_out: 1 }]);
+      await seedMachineActivity(database, { userId: "account-a", sessionId: "after-removal" });
+      expect((await accountRoute(database, "account-a", "DELETE", `/attention/account/machines/${MACHINE_KEY}`)).status).toBe(200);
+      expect(revoked()).toEqual([{ machine_key: MACHINE_KEY, sign_out: 1 }]);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("refuses a signed-out machine key on the vault, settings and passwords, and never a request without it", async () => {
+    const database = new SqliteD1Database();
+    try {
+      database.native.prepare(`
+        insert into attention_revoked_machines (user_id, machine_key, revoked_at, sign_out)
+        values ('account-a', 'removed-key', '2026-11-30T10:00:00.000Z', 1), ('account-a', 'old-key', '2026-01-01T00:00:00.000Z', 0)
+      `).run();
+      for (const path of ["/attention/account/vault", "/attention/account/settings", "/attention/account/passwords/items"]) {
+        const refused = await accountRoute(database, "account-a", "GET", path, undefined, { headers: { "x-ade-machine-key": "removed-key" } });
+        expect(refused.status).toBe(403);
+        expect(await refused.json()).toMatchObject({ code: "machine_signed_out", revokedAt: Date.parse("2026-11-30T10:00:00.000Z") });
+        // No header, a revocation from before removals signed out, or another account's view of the key: never refused.
+        for (const [userId, headers] of [
+          ["account-a", {}],
+          ["account-a", { "x-ade-machine-key": "old-key" }],
+          ["account-b", { "x-ade-machine-key": "removed-key" }],
+        ] as const) {
+          const allowed = await accountRoute(database, userId, "GET", path, undefined, { headers });
+          expect(await allowed.text()).not.toContain("machine_signed_out");
+        }
+      }
     } finally {
       database.close();
     }

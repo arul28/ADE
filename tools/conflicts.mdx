@@ -4,13 +4,13 @@ description: "Predict, simulate, and resolve merge conflicts between lanes befor
 icon: "code-merge"
 ---
 
-DAEX surfaces integration risk before it becomes a merge-time emergency. A single engine predicts conflicts, computes pairwise risk, runs pre-flight merge simulations, and drives AI-assisted resolution — so you can reorder, rebase, or fix a collision while work is still in progress.
+DAEX surfaces integration risk before it becomes a merge-time emergency. A single engine predicts conflicts, computes pairwise risk, runs pre-flight merge simulations, and drives AI-assisted resolution, so you can reorder, rebase, or fix a collision while work is still in progress.
 
 There's no standalone "Conflicts" tab; the signal is projected into the surfaces where it matters: lane status badges, the lane's catch-up menu, and PR merge readiness.
 
 ## Pre-flight detection
 
-DAEX compares your active lanes — against each other and against their base — by running `git merge-tree` on the host that owns the worktrees. It predicts whether a merge or rebase *would* conflict without actually performing one, then caches the result and surfaces it as a status.
+DAEX compares your active lanes against each other and against their base by running `git merge-tree` on the host that owns the worktrees. It predicts whether a merge or rebase *would* conflict without actually performing one, then caches the result and surfaces it as a status.
 
 | Status | Meaning |
 |--------|---------|
@@ -20,7 +20,7 @@ DAEX compares your active lanes — against each other and against their base �
 | **Conflict active** | A real merge or rebase is in progress and has produced actual conflicts. |
 
 <Note>
-Predictions older than five minutes are marked **stale** and shown with a clock indicator rather than silently refetched — the UI annotates them, and clicking re-runs the prediction for that pair.
+Predictions older than five minutes are marked **stale** and shown with a clock indicator rather than silently refetched: the UI annotates them, and clicking re-runs the prediction for that pair.
 </Note>
 
 ## Risk levels
@@ -30,9 +30,9 @@ For each lane pair, DAEX derives a risk level from how many files overlap and wh
 | Level | Meaning |
 |-------|---------|
 | **None** | No overlapping files. |
-| **Low** | A small overlap — likely an easy merge. |
+| **Low** | A small overlap: likely an easy merge. |
 | **Medium** | Several shared files; review before merging. |
-| **High** | Marker-level conflicts predicted, or heavy overlap — expect manual resolution. |
+| **High** | Marker-level conflicts predicted, or heavy overlap: expect manual resolution. |
 
 DAEX also keeps a project-wide **risk matrix** that scores every lane pair at once. There is no matrix view in the app. Agents and scripts read it through the conflicts tools and actions: the CTO `getConflictRiskMatrix` tool, and the `conflicts.getRiskMatrix` and `conflicts.getBatchAssessment` actions.
 
@@ -40,15 +40,19 @@ DAEX also keeps a project-wide **risk matrix** that scores every lane pair at on
 
 Agents can run a one-shot **merge simulation** (the CTO `simulateMerge` tool or the `conflicts.simulateMerge` action) between two lanes (or a lane and its base). DAEX computes the merge base, runs `git merge-tree`, and returns one of:
 
-- **Clean** — no conflicts; the merged file list and diff stat.
-- **Conflict** — the conflicting files, each with rendered conflict-marker previews.
-- **Error** — a bad ref or corrupt index, surfaced rather than assumed clean.
+- **Clean**: no conflicts; the merged file list and diff stat.
+- **Conflict**: the conflicting files, each with rendered conflict-marker previews.
+- **Error**: a bad ref or corrupt index, surfaced rather than assumed clean.
 
 This is the same primitive that backs the PR merge-readiness check, so a simulation matches what the PRs tab predicts.
 
+<Frame caption="The PR's merge-readiness card when a lane conflicts with its base.">
+  <img src="/media/current/pull-requests.jpg" alt="A pull request in DAEX with the merge-readiness card showing Conflicts with main, 12 behind, a failing check and changes requested" />
+</Frame>
+
 ## Rebase when a lane drifts
 
-When a lane falls behind its base, a rebase pulls it forward and is usually the cleanest way to clear a predicted conflict before it reaches a PR. DAEX resolves the right comparison ref for you — the open PR's base branch, or the project default branch when there is no open PR.
+When a lane falls behind its base, a rebase pulls it forward and is usually the cleanest way to clear a predicted conflict before it reaches a PR. DAEX resolves the right comparison ref for you: the open PR's base branch, or the project default branch when there is no open PR.
 
 ## AI-assisted resolution
 
@@ -56,7 +60,7 @@ When a conflict needs more than a reorder, DAEX can resolve it for you in two wa
 
 <CardGroup cols={2}>
   <Card title="Proposal flow" icon="wand-magic-sparkles">
-    DAEX builds a bounded context for the specific conflict, asks a model for a patch, and lets you apply it unstaged, staged, or as a commit — with one-click undo. If required file context is incomplete, it refuses to guess and tells you why.
+    DAEX builds a bounded context for the specific conflict, asks a model for a patch, and lets you apply it unstaged, staged, or as a commit, with one-click undo. If required file context is incomplete, it refuses to guess and tells you why.
   </Card>
   <Card title="External CLI resolver" icon="terminal">
     For bigger merges, DAEX spawns a Codex or Claude CLI session in the lane's worktree (or a dedicated merge lane), captures the changes, and commits them as an explicit, reviewable step.

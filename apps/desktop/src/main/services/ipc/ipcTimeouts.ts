@@ -248,6 +248,17 @@ export function ipcInvokeTimeoutMs(channel: string, args: readonly unknown[] = [
   // accountBridge.ts), which sits under this ceiling. On the 30s default the
   // renderer showed the opaque IPC timeout instead.
   if (channel === IPC.accountStartSyncHost) return LOCAL_RUNTIME_IPC_SYNC_TIMEOUT_MS;
+  // A personal-chat action and the device-code sign-in's start and poll also
+  // forward to the brain on the 30s sync budget (callSync), after connecting to
+  // a brain that may still be starting (a new install right after setup). On
+  // the 30s default the IPC timer fired first and hid the brain's own reason.
+  // The personal-chat event poll needs no case: it answers an empty page at
+  // its own 20s bound (runtimeBridge.ts).
+  if (
+    channel === IPC.personalChatsCall
+    || channel === IPC.accountStartDeviceLogin
+    || channel === IPC.accountPollDeviceLogin
+  ) return LOCAL_RUNTIME_IPC_SYNC_TIMEOUT_MS;
   if (channel === IPC.localRuntimeListActionRegistry) return LOCAL_RUNTIME_IPC_ACTION_REGISTRY_TIMEOUT_MS;
   if (channel === IPC.localRuntimeStreamEvents) return LOCAL_RUNTIME_IPC_EVENT_POLL_TIMEOUT_MS;
   // A command from an agent on another machine: a `wait` or a sign-in handoff
@@ -524,6 +535,11 @@ export function ipcInvokeTimeoutMs(channel: string, args: readonly unknown[] = [
     // clone reports its own outcome instead of an IPC timeout mid-clone.
     case IPC.projectClone:
       return 6 * 60_000;
+    // A new project's `git init` (15 s), its fallback (15 s) and `symbolic-ref`
+    // (5 s), then the project's files and database. On a slow Windows disk the
+    // 30s default reported a timeout while the project was still being made.
+    case IPC.projectCreateLocal:
+      return 2 * 60_000;
     // Runs the CLI installer, which can wait on a permission prompt.
     case IPC.adeCliInstallForUser:
       return 5 * 60_000;

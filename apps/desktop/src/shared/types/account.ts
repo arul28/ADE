@@ -48,6 +48,12 @@ export type AdeAccountStatus = {
    * unreadable read that offers one is how a good session gets clobbered.
    */
   sessionState?: AdeAccountSessionState;
+  /**
+   * Present only while signed out because the account removed this computer
+   * (another device's "Remove from account", or "Sign out and remove" here).
+   * Cleared by the next sign-in.
+   */
+  signedOutNotice?: AdeAccountSignedOutNotice | null;
 };
 
 /** Mirrors the daemon's `AccountSessionReadState`. */
@@ -157,8 +163,29 @@ export type AdeAccountMachine = {
 export type AdeAccountMachinesResult = {
   state: "ok" | "signed_out" | "auth_expired" | "not_configured" | "unavailable" | "cancelled";
   machines: AdeAccountMachine[];
+  /**
+   * Machines the person hid from the list with "Forget", newest first (the
+   * account server's `forgotten`, up to 100). Absent from a server or a
+   * caller that does not return them.
+   */
+  forgotten?: AdeAccountForgottenMachine[];
   /** Human-readable detail for non-success states that need explanation. */
   message: string | null;
+};
+
+/**
+ * A machine hidden from the account's list ("Forget"). It stays signed in;
+ * "Show again" (`unforgetMachine`) or a reconnect from that computer lists it
+ * again. Every client drops its own saved pairing and catalog for the key.
+ */
+export type AdeAccountForgottenMachine = {
+  machineKey: string;
+  /** The computer's device id, so a client can match a pairing it saved by device. Absent from older servers. */
+  deviceId?: string | null;
+  /** The name the list showed when it was forgotten (the person's own name first). */
+  name: string | null;
+  /** Epoch ms. */
+  forgottenAt: number;
 };
 
 /** Stable identities used to recognize this computer in the account directory. */
@@ -167,10 +194,63 @@ export type AdeAccountLocalMachineIdentity = {
   deviceId: string;
 };
 
-/** Successful removal of a machine from the signed-in account directory. */
+/**
+ * Successful removal of a machine from the signed-in account directory.
+ * Removal signs the machine out: the server ends the sign-in grants it kept
+ * for that computer, and the computer signs itself out on its next call.
+ */
 export type AdeAccountMachineRemovalResult = {
   ok: true;
   machineKey: string;
+  /** Sign-in grants the server ended at Clerk now. Absent from older servers. */
+  grantsRevoked?: number;
+  /**
+   * The server kept no grant for this computer (an install from before grants
+   * were kept). No extra copy: the computer still signs itself out on its
+   * next call. Absent from older servers.
+   */
+  grantsUnknown?: boolean;
+};
+
+/** Successful "Forget" of a machine: hidden from the list on every device, still signed in. */
+export type AdeAccountMachineForgetResult = {
+  ok: true;
+  machineKey: string;
+  /** Epoch ms. */
+  forgottenAt: number;
+};
+
+/** Successful "Show again" of a forgotten machine (idempotent). */
+export type AdeAccountMachineUnforgetResult = {
+  ok: true;
+  machineKey: string;
+};
+
+/**
+ * Outcome of "Sign out and remove" on THIS computer: it leaves the account
+ * (the same server removal as for another machine), then signs out here. The
+ * local sign-out happens even when the server call failed (offline).
+ */
+export type AdeAccountThisComputerRemovalResult = {
+  ok: true;
+  machineKey: string;
+  /** The account server confirmed the removal. False when it could not be reached. */
+  serverRemoved: boolean;
+};
+
+/**
+ * Why this computer's brain signed itself out, stored with the time so the
+ * desktop, the CLI and the This computer card can say why.
+ * `removed_from_account`: another device removed it (a `signOut: true`
+ * refusal or `machine_signed_out`). `removed_here`: "Sign out and remove" on
+ * this computer.
+ */
+export type AdeAccountSignedOutReason = "removed_from_account" | "removed_here";
+
+export type AdeAccountSignedOutNotice = {
+  reason: AdeAccountSignedOutReason;
+  /** ISO time of the removal, when known. */
+  removedAt: string | null;
 };
 
 /**

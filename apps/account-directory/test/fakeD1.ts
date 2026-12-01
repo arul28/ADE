@@ -763,7 +763,8 @@ export class FakeD1Database {
       const [capUserId, capMachineKey, countUserId, cap] = values.slice(18, 22);
       const known = this.rows.some((entry) => entry.user_id === capUserId && entry.machine_key === capMachineKey);
       if (!known && this.rows.filter((entry) => entry.user_id === countUserId).length >= Number(cap)) return 0;
-      const retainRelayEndpoints = values[22] === 1;
+      // The last value is the Relay-retention flag (a plain beat also binds the forgotten check before it).
+      const retainRelayEndpoints = values[values.length - 1] === 1;
       const row: StoredMachine = {
         user_id: String(values[0]),
         machine_key: String(values[1]),

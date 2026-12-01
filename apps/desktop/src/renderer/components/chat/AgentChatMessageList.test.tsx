@@ -2111,7 +2111,8 @@ describe("AgentChatMessageList transcript rendering", () => {
           recoveryOptions: ["restart_resume_thread"],
         },
       },
-    ], { sessionId: "session-1", onQuietTurnRecovery });
+      // The card acts only while its turn is still running.
+    ], { sessionId: "session-1", onQuietTurnRecovery, showStreamingIndicator: true });
 
     fireEvent.click(screen.getByRole("button", { name: "Restart Codex" }));
     expect((await screen.findByRole("alert")).textContent).toContain("no longer active");

@@ -1,10 +1,10 @@
 ---
 title: "Files"
-description: "DAEX's review workbench — a lane-scoped file tree, Monaco editor, diffs, conflict resolution, and a Git panel for staging, committing, and pushing."
+description: "DAEX's review workbench: a lane-scoped file tree, Monaco editor, diffs, conflict resolution, and a Git panel for staging, committing, and pushing."
 icon: "file-code"
 ---
 
-**Files** is DAEX's review workbench: the place you read exactly what an agent changed, fix anything that's off, and turn a reviewed diff into a commit. It pairs a lane-scoped file tree and a full Monaco editor with diff and conflict views and a Git panel for staging, committing, stashing, and pushing — all without leaving the tab.
+**Files** is DAEX's review workbench: the place you read exactly what an agent changed, fix anything that's off, and turn a reviewed diff into a commit. It pairs a lane-scoped file tree and a full Monaco editor with diff and conflict views and a Git panel for staging, committing, stashing, and pushing: all without leaving the tab.
 
 ## What Files is for
 
@@ -26,11 +26,11 @@ The file tree is scoped to one **workspace** at a time. A workspace is a directo
 
 | Workspace | Where it comes from |
 |---|---|
-| **Main checkout** | Your repository root — always present. |
+| **Main checkout** | Your repository root: always present. |
 | **Lane worktree** | The isolated worktree behind a lane, under `.ade/worktrees/`. |
 | **Attached** | An external worktree path you linked in. |
 
-DAEX shows the active workspace name prominently so you never edit the main checkout when you meant to edit a lane. Switching workspaces changes the tree, diffs, and Git panel together — confirm the selector before you save.
+DAEX shows the active workspace name prominently so you never edit the main checkout when you meant to edit a lane. Switching workspaces changes the tree, diffs, and Git panel together: confirm the selector before you save.
 
 <Frame caption="Files: the active workspace, its file tree, and the open file with Preview or Source.">
   <img src="/media/current/files.jpg" alt="The Files tab with a workspace tree and an open README" />
@@ -38,7 +38,7 @@ DAEX shows the active workspace name prominently so you never edit the main chec
 
 ## Read the diff
 
-Open a changed file to inspect its hunks. Diffs come from a few sources — staged vs. working tree, `HEAD` vs. working tree, or commit-to-commit — and you can switch how they render:
+Open a changed file to inspect its hunks. Diffs come from a few sources (staged vs. working tree, `HEAD` vs. working tree, or commit-to-commit) and you can switch how they render:
 
 - **Preview** for prose and markup, where you want the rendered result.
 - **Raw** for the unified diff, where you want to read code line by line.
@@ -47,7 +47,7 @@ The file tree itself carries Git status decorations, so changed, added, and dele
 
 ## Edit in Monaco
 
-Files opens in a real Monaco editor with syntax highlighting and read/write semantics. Saves are **atomic** — DAEX writes to a temp file and renames it into place — so a dev server watching the file never catches a half-written save. Markdown files add a per-tab preview toggle that swaps the editor for a rendered view.
+Files opens in a real Monaco editor with syntax highlighting and read/write semantics. Saves are **atomic**: DAEX writes to a temp file and renames it into place, so a dev server watching the file never catches a half-written save. Markdown files add a per-tab preview toggle that swaps the editor for a rendered view.
 
 <Note>
 Read-only workspaces are enforced end to end: the editor opens read-only and the create, rename, and delete controls are disabled, so you can browse a protected worktree without risking an accidental write.
@@ -55,7 +55,7 @@ Read-only workspaces are enforced end to end: the editor opens read-only and the
 
 ## Stage, commit, and push
 
-The Git panel turns a reviewed diff into a commit. Stage related files together, write a message, stash or amend when you need to, and push the lane's branch — all from the same surface.
+The Git panel turns a reviewed diff into a commit. Stage related files together, write a message, stash or amend when you need to, and push the lane's branch: all from the same surface.
 
 ## The review flow
 

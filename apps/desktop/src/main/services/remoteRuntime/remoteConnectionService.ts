@@ -92,7 +92,13 @@ import {
   type RemoteConnectionPool,
 } from "./remoteConnectionPool";
 import type { Logger } from "../logging/logger";
-import { RemoteDialTelemetry, type RemoteDialOutcome } from "./remoteDialTelemetry";
+import { RemoteDialTelemetry, type RemoteDialOutcome, type RemoteDialOutcomeDetail } from "./remoteDialTelemetry";
+
+/** What a dial outcome tells analytics: the failure's dominant cause, and whether the machine is a cloud computer. */
+export type RemoteDialAnalyticsDetail = {
+  failure: RemoteDialOutcomeDetail["failure"];
+  mode: "cloud" | "own_machine";
+};
 import {
   REMOTE_RUNTIME_EVENT_SETUP_SLOW_MS,
   runWithEventSetupDeadline,
@@ -162,7 +168,7 @@ type LinkSummaryPeriod = {
 type RemoteConnectionServiceOptions = {
   /** Receives one line per outage saying which routes were tried and how each ended. */
   logger?: Pick<Logger, "info">;
-  onDialOutcome?: (outcome: RemoteDialOutcome) => void;
+  onDialOutcome?: (outcome: RemoteDialOutcome, detail: RemoteDialAnalyticsDetail) => void;
   autoconnectIntervalMs?: number;
   pingTimeoutMs?: number;
   appVersion?: string;
@@ -592,7 +598,7 @@ export class RemoteConnectionService {
     this.dialTelemetry = new RemoteDialTelemetry({
       describeTarget: (targetId) => this.describeDialTarget(targetId),
       logger: this.options.logger,
-      onOutcome: this.options.onDialOutcome,
+      onOutcome: this.options.onDialOutcome ? (outcome, detail) => this.reportDialOutcome(outcome, detail) : undefined,
     });
     this.pool.onDialFailed((targetId, error) => this.dialTelemetry.noteFailed(targetId, error));
     this.pool.setLinkRoundTripReader?.((targetId) => this.linkRoundTripMs(targetId));
@@ -3210,6 +3216,29 @@ export class RemoteConnectionService {
       });
     }
     return errorMessage(error);
+  }
+
+  /**
+   * One dial outcome for analytics, with whether the machine is a cloud
+   * computer. A failed dial starts the asleep question (`asleepAfterFailure`)
+   * just after it is noted, and that question is what learns a machine is a
+   * cloud computer, so a failure waits for it (bounded by the question's own
+   * limit). A cloud computer whose failure raised no question and that no
+   * question has found yet reads as `own_machine`.
+   */
+  private reportDialOutcome(outcome: RemoteDialOutcome, detail: RemoteDialOutcomeDetail): void {
+    const report = () => this.options.onDialOutcome?.(outcome, {
+      failure: detail.failure,
+      mode: this.asleepChecks.isCloud(detail.targetId) ? "cloud" : "own_machine",
+    });
+    if (outcome !== "failed") {
+      report();
+      return;
+    }
+    const timer = setTimeout(() => {
+      void (this.asleepChecks.pendingCheck(detail.targetId) ?? Promise.resolve(false)).catch(() => false).then(report);
+    }, 0);
+    timer.unref?.();
   }
 
   private describeDialTarget(targetId: string) {

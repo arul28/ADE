@@ -308,16 +308,16 @@ function ProviderGrid({
   return <div className="ade-pvl-grid">{children}</div>;
 }
 
-/** "12 coding agents — 3 ready, 2 need you", or "Checking…" before the first answer. */
+/** "12 coding agents · 3 ready, 2 need you", or "Checking…" before the first answer. */
 function providerSummary(descriptors: ProviderDescriptor[], ctx: ProvidersViewContext): string {
-  if (ctx.status == null) return `${descriptors.length} coding agents — checking…`;
+  if (ctx.status == null) return `${descriptors.length} coding agents · checking…`;
   const states = descriptors.map((descriptor) => providerStatusFor(descriptor, ctx).state);
   const ready = states.filter((state) => state === "connected").length;
   const asking = states.filter((state) => state === "sign-in" || state === "unknown" || state === "attention").length;
   return [
     `${descriptors.length} coding agents`,
     [`${ready} ready`, asking > 0 ? `${asking} need${asking === 1 ? "s" : ""} you` : null].filter(Boolean).join(", "),
-  ].join(" — ");
+  ].join(" · ");
 }
 
 function buildLocalProviderDrafts(

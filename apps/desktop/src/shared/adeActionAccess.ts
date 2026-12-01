@@ -929,6 +929,10 @@ const BACKGROUND_WRITES = new Set<string>([
   // Opening a provider's page in Settings loads its CLI facts on its own.
   // "Run doctor" is the person's (`ai.runAcpProviderDoctor`, a normal write).
   "ai.acpProviderDiagnostics",
+  // Answers to a browser request the other machine sent: the window replies on
+  // its own, and a machine that asked is awake already.
+  "built_in_browser.acknowledgeRemoteRequest",
+  "built_in_browser.replyRemoteCall",
   // Warm-ups a composer sends while a person types: the send loads what it needs.
   "chat.prewarmDraft",
   "chat.warmupModel",

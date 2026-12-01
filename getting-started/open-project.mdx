@@ -1,17 +1,35 @@
 ---
 title: "Open your first project"
-description: "Point DAEX at a Git repository — open a local folder or clone from GitHub — and let it create local project state."
+description: "Add a GitHub repository to your DAEX account for DAEX Cloud, or open a local Git folder on your own computer, and see what DAEX keeps where."
 icon: "folder-open"
 ---
 
-Use **Open Repository** on the welcome screen or press `Cmd+O` (`Ctrl+O` on Windows). Choose the root of a Git repository, or clone one straight from GitHub. If you pick a subfolder, DAEX finds the repository root automatically.
+A DAEX project is a Git repository. You can add one two ways, and the same project can have copies on several machines.
 
-## What DAEX creates
+## From GitHub, for DAEX Cloud
 
-On first open, DAEX creates a local `.ade/` directory:
+With no computer of your own, at [app.ade-app.dev](https://app.ade-app.dev) or on the iPhone, with GitHub connected:
+
+1. On Home, pick **Add a project** in the **Get started with DAEX** card, or one of the recent repositories under it.
+2. It stays on GitHub; DAEX works on a copy.
+3. Start a chat with **Run on** set to **DAEX Cloud**. The first message starts a cloud computer that clones the repository.
+
+The project now belongs to your account, so it shows on every client you sign in to. See [DAEX Cloud](/cloud/overview).
+
+## A folder on your own computer
+
+In the desktop app, use **Open Repository** on the welcome screen or press `Cmd+O` (`Ctrl+O` on Windows and Linux). Choose the root of a Git repository, or clone one straight from GitHub. If you pick a subfolder, DAEX finds the repository root.
+
+On a new computer, the first-run setup also finds the Git projects your coding agents (Claude Code, Codex, Cursor, OpenCode and others) already worked in, and offers to add them, with their recent chats if you want them.
+
+From a terminal, `daex init` adds the current directory as a project on that machine.
+
+### What DAEX creates
+
+On first open, DAEX creates a local `.daex/` folder in the repository (a project that already had an `.ade/` folder may keep using it):
 
 ```text
-.ade/
+.daex/
   ade.db
   worktrees/
   artifacts/
@@ -19,34 +37,24 @@ On first open, DAEX creates a local `.ade/` directory:
   secrets/
 ```
 
-This holds local runtime state, lane worktrees, transcripts, proof, and credentials. It should normally be gitignored.
+It holds local runtime state, lane worktrees, transcripts, proof and credentials, and is normally gitignored.
 
-Your repository root becomes the **main checkout** — it always exists and is edit-protected. Every other lane you add is a separate worktree under `.ade/worktrees/`, so agent work never touches your main checkout until you choose to merge it.
+Your repository folder becomes the **main checkout**: it always exists, and agent work stays out of it. Every other lane you add is a separate worktree under `.daex/worktrees/`, so agent work never touches your main checkout until you choose to merge it.
 
 If the folder you pick is itself a Git worktree of another repository, DAEX recognizes that and offers to open it as a lane in the owning project instead of creating a duplicate project. See [Repos and worktrees](/lanes/overview#repos-projects-and-worktrees).
 
 <Warning>
-Do not commit `.ade/` wholesale. It contains machine-local paths and state. If your project needs shared DAEX defaults later, use the project configuration flow rather than committing local secrets or runtime files.
+Do not commit the `.daex/` folder wholesale. It contains machine-local paths, state and secrets. If your project needs shared DAEX defaults later, use the project configuration flow rather than committing local secrets or runtime files.
 </Warning>
-
-## First setup
-
-The setup flow checks the basics:
-
-- Git is installed.
-- At least one AI provider is ready.
-- GitHub is available if you want PR management.
-- Linear is available if your team uses it.
-- Optional mobile pairing can be configured later in Settings.
-
-You can skip any step and return to it from **Settings**.
 
 ## After opening
 
-Create a lane before running your first agent. That keeps your main checkout clean and gives the task its own branch and worktree.
+Start your first chat in a new lane. That keeps your main checkout clean and gives the task its own branch.
+
+You can connect more later from **Settings**: GitHub for pull requests, Linear or Jira for issues, and the iPhone app.
 
 <CardGroup cols={2}>
-  <Card title="Your first task" icon="code-branch" href="/getting-started/first-task">
+  <Card title="Your first task" icon="list-check" href="/getting-started/first-task">
     Start isolated work for a small task.
   </Card>
   <Card title="Connect a provider" icon="plug" href="/getting-started/connect-provider">

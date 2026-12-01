@@ -538,6 +538,23 @@ export function isTrackedCliPermissionMode(value: string | null | undefined): va
   return typeof value === "string" && (TRACKED_CLI_PERMISSION_MODES as readonly string[]).includes(value);
 }
 
+/**
+ * The mode a CLI launch runs for a mode its provider has no tier for. `auto`
+ * (an AI reviewer decides approvals) has no Kimi, Pi or Copilot equivalent, so
+ * it runs as `edit`, the nearest tier below it (Kimi's `--auto`), instead of
+ * refusing the launch: a global or parent `auto` reached these CLIs and failed
+ * every retry. Every other mode is returned as it is, for
+ * `validateLaunchProfilePermissionMode` to judge. A person who names `auto`
+ * for one of these on the command line is still refused (`launchArgs.ts`).
+ */
+export function clampLaunchProfilePermissionMode<M extends AgentChatPermissionMode | null | undefined>(
+  profile: LaunchProfile,
+  permissionMode: M,
+): M | "edit" {
+  if (permissionMode === "auto" && (profile === "kimi" || profile === "pi" || profile === "copilot")) return "edit";
+  return permissionMode;
+}
+
 export function validateLaunchProfilePermissionMode(
   profile: LaunchProfile,
   permissionMode: AgentChatPermissionMode | null | undefined,
@@ -1298,7 +1315,7 @@ export function buildTrackedCliLaunchCommand(args: {
   /** The chat that started this CLI, so the CLI knows to report back to it. */
   spawnLineage?: AgentSpawnLineage | null;
 }): TrackedCliLaunchCommand {
-  const permissionMode = args.permissionMode ?? "default";
+  const permissionMode = clampLaunchProfilePermissionMode(args.provider, args.permissionMode ?? "default");
   validateLaunchProfilePermissionMode(args.provider, permissionMode);
   const initialPrompt = normalizeInitialPrompt(args.initialPrompt);
   const skillRoots = args.laneWorktreePath
@@ -2894,7 +2911,10 @@ function buildProviderResumeLaunchCommand(
   overrides: TrackedCliResumeOverrides,
   options: { platform?: NodeJS.Platform },
 ): TrackedCliLaunchCommand {
-  const permissionMode = overrides.permissionMode ?? metadata.launch.permissionMode;
+  const permissionMode = clampLaunchProfilePermissionMode(
+    metadata.provider,
+    overrides.permissionMode ?? metadata.launch.permissionMode,
+  );
   const hasPermissionModeOverride = overrides.permissionMode !== undefined;
   const codexApprovalPolicy = overrides.codexApprovalPolicy !== undefined
     ? overrides.codexApprovalPolicy
@@ -3299,7 +3319,7 @@ export function resolveLaunchFields<P extends LaunchProfile>(args: {
   initialInput?: string;
   initialInputDelayMs?: number;
 } {
-  const permissionMode = args.permissionMode ?? "default";
+  const permissionMode = clampLaunchProfilePermissionMode(args.profile, args.permissionMode ?? "default");
   validateLaunchProfilePermissionMode(args.profile, permissionMode);
 
   const callerHasOverride =

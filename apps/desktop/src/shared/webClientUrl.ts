@@ -37,3 +37,21 @@ export function buildWebClientSignInUrl(authorizeUrl: string): string {
   url.searchParams.set("continue", authorizeUrl);
   return url.toString();
 }
+
+/**
+ * Names the client a sign-in page is opened for (`?surface=desktop|cli`), so a
+ * sign-up made there records where it came from. Only DAEX Web's own
+ * `/sign-in` page is changed; any other URL (Clerk's own page) comes back as
+ * it was.
+ */
+export function withWebSignInSurface(signInUrl: string, surface: "desktop" | "cli"): string {
+  try {
+    const url = new URL(signInUrl);
+    const base = new URL(WEB_CLIENT_BASE_URL);
+    if (url.origin !== base.origin || url.pathname !== WEB_CLIENT_SIGN_IN_PATH) return signInUrl;
+    url.searchParams.set("surface", surface);
+    return url.toString();
+  } catch {
+    return signInUrl;
+  }
+}

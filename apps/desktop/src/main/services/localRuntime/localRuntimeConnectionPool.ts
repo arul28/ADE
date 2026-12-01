@@ -2567,9 +2567,16 @@ export class LocalRuntimeConnectionPool {
     return record;
   }
 
-  async projects(): Promise<RemoteRuntimeProjectRecord[]> {
+  /**
+   * The brain's registered projects. `timeoutMs` bounds the read for a caller
+   * behind an IPC timer, so its own catch runs instead of that timer; without
+   * it the read keeps the client's default.
+   */
+  async projects(options: { timeoutMs?: number } = {}): Promise<RemoteRuntimeProjectRecord[]> {
     const entry = await this.connect();
-    return coerceProjects(await entry.client.call("projects.list", {}));
+    return coerceProjects(options.timeoutMs !== undefined
+      ? await entry.client.call("projects.list", {}, { timeoutMs: options.timeoutMs })
+      : await entry.client.call("projects.list", {}));
   }
 
   async activitySummary(): Promise<RuntimeActivitySummary> {
