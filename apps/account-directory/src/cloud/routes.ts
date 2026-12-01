@@ -2053,7 +2053,7 @@ const instanceRoutes: Record<string, (request: Request, env: CloudEnv, computer:
     if (!report) return badRequest(UNREADABLE_REQUEST_MESSAGE);
     // Pricing v3: CLI sessions, automations and an outside agent's turn give it the full price
     // (`adPrice.ts`). Only from the newest report: one sent late never undoes a newer one.
-    if (await recordActivity(env, computer.instance_id, report, waitUntil)) {
+    if (await recordActivity(env, computer, report, now, waitUntil)) {
       await noteActivityReport(env as GravityEnv, computer, report, now);
       if (reportNamesWork(report)) {
         // Work during a launch's free sign-in wait: the meter runs from here (`signInWait.ts`).

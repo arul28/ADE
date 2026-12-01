@@ -1163,6 +1163,9 @@ enum CloudMacWords {
     return "\(cloudGbText(shown)) of \(cloudGbText(drive.sizeGb)) GB"
   }
 
+  /// `CLOUD_MAC_DRIVE_FILLING_NEXT`: what happens as a running Mac's drive fills, shown from 80% used.
+  static let driveFillingNext = "The agent is told to keep this drive small. New agent work pauses when only 5% of it is free."
+
   /// "6 CPU · 8 GB · 20 GB drive".
   static func shapeText(_ offer: CloudMacOffer) -> String {
     "\(offer.cpu) CPU · \(cloudGbText(offer.memoryGb)) GB · \(cloudGbText(offer.driveGb)) GB drive"

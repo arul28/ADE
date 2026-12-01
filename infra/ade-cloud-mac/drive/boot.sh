@@ -1,7 +1,8 @@
 #!/bin/bash
 # The boot job: what the account server runs once on each new session of a
 # DAEX Cloud Mac (`bootMac`, apps/account-directory/src/cloud/macProvider.ts),
-# with the brain's env (ADE_HOST_INSTANCE_ID, ADE_CLOUD_INSTANCE_ID, and for a
+# with the brain's env (ADE_HOST_INSTANCE_ID, ADE_CLOUD_INSTANCE_ID,
+# ADE_CLOUD_MAC_SESSION (the NoMac session it runs in), and for a
 # first boot ADE_LAUNCH_ID and its ADE_LAUNCH_JOIN code; ADE_MIN_VERSION and
 # ADE_ACCOUNT_DIRECTORY_URL when set).
 #

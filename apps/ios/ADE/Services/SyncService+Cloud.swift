@@ -261,9 +261,15 @@ struct CloudMacOffer: Decodable, Equatable {
 /// `running`, `stopping`, `stopped`, with why a start failed and its drive.
 struct CloudMacState: Codable, Equatable {
   struct Drive: Codable, Equatable {
+    /// While it runs: the drive as this run's brain last reported it (bytes). The server sends it only from this run.
+    struct Live: Codable, Equatable {
+      let usedBytes: Double
+      let totalBytes: Double
+    }
     let sizeGb: Double
     let usedGb: Double?
     let savedAt: Double?
+    var live: Live? = nil
   }
   let state: String
   let since: Double?

@@ -1990,7 +1990,18 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   still works). The agent's prompt names the drive, `df -h ~/drive` and what is
   safe to delete, in chats and in CLI sessions (`cloudMacCliGuidance`). A Mac
   lane's partial clone gets no background history fill: it would download the
-  history the partial clone saved.
+  history the partial clone saved. While it runs, its brain adds the drive's
+  use (a statfs of `~/drive`) to its activity report, sent again only when the
+  use moves a whole percent of the drive, with the NoMac session its boot job
+  named (`ADE_CLOUD_MAC_SESSION`). The server keeps it only when that is the
+  Mac's session now (migration 0091), so a past run's late report keeps
+  nothing, and a drive with no session keeps nothing. It returns it only for
+  that run: as the status
+  read's `disk` and the list's `mac.drive.live`; a stopped Mac or a new run
+  before its first report shows the saved number. The lane menu (desktop, web,
+  iPhone) and `daex cloud status` show "Drive 17 of 20 GB used"; from 80% used
+  it is a warning with one line on what happens next (the agent keeps the drive
+  small; new agent work pauses at 5% free).
 - **Setup that fills the disk**: `ENOSPC` with a real shortfall grows the disk (at
   most four times per launch) and resumes setup after the restart; the disk a
   repository needed is remembered 90 days (`cloud_repo_disks`).

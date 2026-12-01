@@ -39,6 +39,7 @@
 import {
   CLOUD_COMPUTER_UNAVAILABLE_SENTENCE,
   CLOUD_LAUNCH_JOIN_TTL_MS,
+  CLOUD_MAC_DRIVE_GB_BYTES,
   CLOUD_MAC_SHAPE,
   CLOUD_MAC_PERSON_STOPPING_SENTENCE,
   CLOUD_MAC_START_FAILED_SENTENCES,
@@ -48,6 +49,7 @@ import {
   type CloudComputerAction,
   type CloudExecResult,
   type CloudInstance,
+  type CloudMacDriveReport,
   type CloudMacStartFailure,
   type CloudMacState,
   type CloudMacStateName,
@@ -184,8 +186,40 @@ export function macMetadataOf(row: Pick<ComputerRow, "mac_metadata_json">): Reco
   }
 }
 
+/** What `macLiveDrive` reads of a row. */
+export type MacLiveDriveRow = Pick<ComputerRow, "mac_state" | "mac_session_id" | "mac_drive_live_used_bytes" | "mac_drive_live_total_bytes" | "mac_drive_live_at" | "mac_drive_live_session">;
+
+/**
+ * The drive as this run's brain last reported it, or null: only while the
+ * Mac runs, and only from the session it runs now. A number from an earlier
+ * run (the session changed, or none runs) is never shown as live; the saved
+ * number (`drive.usedGb`) stands for a stopped Mac.
+ */
+export function macLiveDrive(row: Partial<MacLiveDriveRow>): (CloudMacDriveReport & { at: number }) | null {
+  if (row.mac_state !== "running" || !row.mac_session_id || row.mac_drive_live_session !== row.mac_session_id) return null;
+  const used = row.mac_drive_live_used_bytes;
+  const total = row.mac_drive_live_total_bytes;
+  const at = row.mac_drive_live_at;
+  if (used == null || total == null || at == null || !(total > 0)) return null;
+  return { usedBytes: used, totalBytes: total, at };
+}
+
+/**
+ * Keeps a Mac's drive from its brain's report, only when the session the
+ * brain runs in (`ADE_CLOUD_MAC_SESSION`) is the Mac's session now: a past
+ * run's report that comes late keeps nothing. `macLiveDrive` reads it only
+ * from that session, and only once it runs; a brain's first report can come
+ * before the tick marks the Mac running, so a starting Mac's report counts.
+ */
+export async function recordMacLiveDrive(env: Pick<CloudEnv, "DB">, instanceId: string, drive: CloudMacDriveReport & { session: string }, now: number): Promise<void> {
+  await env.DB.prepare(`
+    update cloud_computers set mac_drive_live_used_bytes = ?, mac_drive_live_total_bytes = ?, mac_drive_live_at = ?, mac_drive_live_session = mac_session_id
+    where instance_id = ? and provider = 'nomac' and mac_session_id = ? and deleted_at is null
+  `).bind(drive.usedBytes, drive.totalBytes, now, instanceId, drive.session).run();
+}
+
 /** What `macStateForClient` reads of a row. */
-export type MacFactsRow = Pick<ComputerRow, "provider" | "mac_state" | "mac_state_at" | "mac_start_failed" | "mac_drive_used_bytes" | "mac_drive_saved_at" | "status_changed_at">;
+export type MacFactsRow = Pick<ComputerRow, "provider" | "mac_state" | "mac_state_at" | "mac_start_failed" | "mac_drive_used_bytes" | "mac_drive_saved_at" | "status_changed_at"> & Partial<MacLiveDriveRow>;
 
 /**
  * The Mac's state for clients (`CloudInstance.mac`). `personStopped`: its stop
@@ -195,6 +229,7 @@ export function macStateForClient(row: MacFactsRow, personStopped = false): Clou
   const state = (row.mac_state as CloudMacStateName | null) ?? "stopped";
   const failed = row.mac_start_failed as CloudMacStartFailure | null;
   const failedSentence = failed && Object.hasOwn(CLOUD_MAC_START_FAILED_SENTENCES, failed) ? CLOUD_MAC_START_FAILED_SENTENCES[failed] : null;
+  const live = macLiveDrive(row);
   return {
     state,
     since: row.mac_state_at ?? row.status_changed_at,
@@ -204,8 +239,10 @@ export function macStateForClient(row: MacFactsRow, personStopped = false): Clou
     ...(state === "stopped" && failedSentence && failed ? { startFailed: true, failure: failed } : {}),
     drive: {
       sizeGb: CLOUD_MAC_SHAPE.driveGb,
-      usedGb: row.mac_drive_used_bytes == null ? null : Math.round((row.mac_drive_used_bytes / 1e9) * 10) / 10,
+      // To the hundredth: a client rounds again for its line, and 16.46 rounded to 16.5 first would read 17 where `df` reads 16.
+      usedGb: row.mac_drive_used_bytes == null ? null : Math.round((row.mac_drive_used_bytes / CLOUD_MAC_DRIVE_GB_BYTES) * 100) / 100,
       savedAt: row.mac_drive_saved_at ?? null,
+      ...(live ? { live } : {}),
     },
   };
 }
@@ -662,6 +699,8 @@ export async function bootMac(env: CloudEnv, row: ComputerRow, sessionId: string
     ...bootEnvOf(row),
     ADE_HOST_INSTANCE_ID: `cloud:${row.instance_id}`,
     ADE_CLOUD_INSTANCE_ID: row.instance_id,
+    // The run the brain reports from (its drive's use is kept only for this session: `recordMacLiveDrive`).
+    ADE_CLOUD_MAC_SESSION: sessionId,
     ...testWorkerAccountEnv(env),
   };
   const minVersion = (await readSetting(env, `mac_min_version_${row.channel === "beta" ? "beta" : "stable"}`))?.trim();
