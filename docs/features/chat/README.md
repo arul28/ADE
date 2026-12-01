@@ -612,6 +612,38 @@ limit the same chat moves down to the next step that can run, keeping the
 conversation, and continues the interrupted task. It never asks and only goes
 down. A chat with no chain behaves exactly as before.
 
+**Triggers** (`fallbackChain.triggers`, `AgentChatFallbackTrigger`): which
+failures move it. `usage_limit` is always on; the person turns on
+`overloaded`, `model_unavailable`, `budget`, `access` (signed out, or the
+plan or account does not allow the model) and `cli_missing` per chain, in the
+editor's "Move on when…" section, `daex chat fallback set --on …`, or
+`chat.setFallbackChain`'s `triggers`. Absent means usage limits only, so a
+stored chain without the field behaves as before; a save without `triggers`
+keeps the chain's own (an older client can't turn them off). Unknown values
+are dropped. The view carries `supportedTriggers` (the host understands
+triggers) and `detectableTriggers` (what a provider in this chain can report).
+The CTO's old backup list migrates with every trigger on, since that is what
+it moved on.
+
+- **Failure hook:** the turn's error is read once, as every failed turn
+  already is (`turnFailureKind`: the runtime's category, then the error's
+  words), into `fallbackTriggerOfFailure` (`chatFallbackChainEngine.ts`;
+  Codex's typed `codexErrorInfo` first), the same classes the CTO's old
+  backup list moved on. The turn's `done` with `status: "failed"`
+  (`maybeMoveChainOnFailedTurn`) asks `onTurnFailed`, which queues the same
+  `kind: "chain"` move a limit does (same continue prompt, supersede, account
+  and permission guards) only when the chain has that trigger on and nothing
+  else owns the chat (a limit, an account move, a return, a cross-machine
+  move). A Stop is `interrupted`, a tool error does not fail the turn, and a
+  context overflow, a lost thread, a network blip or a busy thread is no
+  trigger. A non-limit failure has no reset: the model it left counts as
+  failed for 30 minutes (`limited[].failure`), so a step that fails the same
+  way is skipped and the chain cannot loop; a return is planned for then;
+  `end: "wait"` retries the chat's model in 30 minutes through the same
+  resume arm (`retryAtMs`); `end: "stop"` lets the chat go as a failed turn
+  does with no chain. Notice: `Codex GPT-6.2 failed (provider overloaded).
+  Continued on Claude Opus 5.`
+
 - **Hook:** `armUsageLimitAutoResume`, the one point every provider's
   structured limit reaches. Rescue order: Smart balance's same-provider account
   move first (keeps the model; a failed thread move falls to the chain instead
@@ -702,6 +734,30 @@ down. A chat with no chain behaves exactly as before.
 | Antigravity | yes (ACP turn outcome) | yes | no |
 | Pi, Muse | no structured signal | yes | no |
 | Qwen, Kimi, Grok, Devin | no usage-limit signal | yes | no |
+
+Other triggers by provider. Every provider's failed turn reaches
+`commitChatEvent` as an error event, and one classifier reads it:
+the runtime's category (`classifyProviderHostError`, agentChatService.ts
+~8523; auth at ~8612), the CLI decoration (`agent_cli_missing` /
+`agent_cli_auth`, ~25173, from `classifyAgentCliError`,
+`ade-cli/src/services/agentRegistry.ts:324`), then the error's words
+(`TEXT_KINDS`, `agentTurnProductAnalytics.ts`: permission/plan 504–509,
+budget 518, model 521, overloaded 524; plan refusals in
+`shared/providerAccountRefusal.ts`). So the text-read triggers work for any
+provider whose error says so; "words" below means only that.
+
+| Provider | overloaded | model_unavailable | budget | access | cli_missing |
+|---|---|---|---|---|---|
+| Claude | words (API 529 "Overloaded", 5xx in the result error) | words | words | sign-in category + words | yes (Claude Code executable not found) |
+| Codex | typed `serverOverloaded` / `internalServerError` / `policyCapacityUnavailable` (~47765, `CODEX_ERROR_TRIGGERS`) | typed `modelNotFound` | typed API spend limits | typed `unauthorized` + words | yes (app-server spawn) |
+| Cursor | SDK `network` kind refined by words (`cursorSdkEventMapper.ts:762`) | words | words | SDK `auth` kind | no (runs in DAEX's SDK worker) |
+| OpenCode | words | words | words | auth category (~33962) | yes (its server binary) |
+| Copilot | 5xx as `network`, refined by words (`copilotSdkEventMapper.ts:80`) | words | typed `quota` → budget | typed `authentication` / `authorization`; `policy` → plan | yes |
+| Droid | words (`droidSdkEventMapper.ts:592`) | words | words | words | yes |
+| Pi | words (`piSdkEventMapper.ts:194`) | words | words | `agent_cli_auth` (piSdkEventMapper.ts:387) | no (SDK worker) |
+| Muse | words | words | words | words | yes |
+| Qwen, Grok, Devin | words (ACP error, `emitAcpTurnFailure` ~39994) | words | words (Grok's 402 "run out of credits") | ACP auth match + words | yes |
+| Kimi, Antigravity | words (ACP) | words | words | plan refusal (`PLAN_WIDE_REFUSAL_LABELS`) + auth | yes |
 
 ### Goals
 

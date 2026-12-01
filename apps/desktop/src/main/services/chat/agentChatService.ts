@@ -1369,6 +1369,7 @@ import {
 import {
   emptyFallbackChainState,
   FALLBACK_CHAIN_REMOVED_MESSAGE,
+  fallbackChainTriggers,
   FALLBACK_CHAIN_RETRY_MS,
   fallbackModelLabel,
   isEmptyFallbackChainState,
@@ -1385,6 +1386,8 @@ import {
 import {
   createChatFallbackChain,
   FallbackChainMoveSupersededError,
+  fallbackTriggerOfFailure,
+  type FallbackFailure,
   type PendingUsageLimitMove,
   type SessionUpdatePolicy,
 } from "./chatFallbackChainEngine";
@@ -5935,6 +5938,11 @@ type ManagedChatSession = {
   turnErrorKind?: TurnFailureKind | null;
   /** A `busy` failure's closed `busy_reason` (`turnBusyReason`); null for any other kind. */
   turnErrorBusyReason?: TurnBusyReason | null;
+  /**
+   * The same failure as a fallback-chain trigger (`fallbackTriggerOfFailure`),
+   * or null when it is none. Spent by the turn's `done`. In memory only.
+   */
+  turnFallbackFailure?: FallbackFailure | null;
   /**
    * What started the chat's latest turn (`turnTriggerOf`), from the newest
    * `user_message` that opened one. Read by the settle for the turn events'
@@ -24332,6 +24340,7 @@ export function createAgentChatService(args: {
       managed.turnErrorCategory = null;
       managed.turnErrorKind = null;
       managed.turnErrorBusyReason = null;
+      managed.turnFallbackFailure = null;
       // The rules, skills and notes as this turn found them: its "Learned" row
       // is the difference at its end.
       if (managed.session.identityKey === "cto") ctoMemoryService?.beginLearningTurn();
@@ -26073,12 +26082,14 @@ export function createAgentChatService(args: {
     managed: ManagedChatSession,
     turnId: string | null | undefined,
     alternateAccount: AgentChatUsageLimitAlternateAccount | null,
-    options?: { stop?: boolean },
+    options?: { stop?: boolean; retryAtMs?: number },
   ): void => {
     // The limit is live from here: the failed turn's cancel and the turn
     // boundary's delivery both hold the queue (ADE-289).
     managed.usageLimitQueueHold = true;
-    const resetAtMs = usageLimitResetAtMs(managed);
+    // A fallback chain's end after a failure that is not a limit tries again
+    // at its own time (`FALLBACK_CHAIN_RETRY_MS`): no reset was published.
+    const resetAtMs = options?.retryAtMs ?? usageLimitResetAtMs(managed);
     const providerDetail = usageLimitProviderDetail(managed);
     // A fallback chain that ends in `stop` records the live limit the way
     // Don't continue does: nothing armed, the person decides.
@@ -26525,6 +26536,27 @@ export function createAgentChatService(args: {
       instanceId: managed.session.instanceId?.trim() || defaultProviderInstanceId("codex"),
     });
 
+  /**
+   * A failed turn whose error is a fallback-chain trigger (overloaded, model
+   * unavailable, out of credits, no access, CLI missing) moves the chat down
+   * its chain when the chain has that trigger on. A usage limit already took
+   * its own path (`armUsageLimitAutoResume`); a Stop is `interrupted`, never
+   * `failed`; any other failure is no trigger.
+   */
+  const maybeMoveChainOnFailedTurn = (
+    managed: ManagedChatSession,
+    done: Extract<AgentChatEvent, { type: "done" }>,
+  ): void => {
+    const failure = done.status === "failed" ? managed.turnFallbackFailure ?? null : null;
+    managed.turnFallbackFailure = null;
+    if (!failure || isUsageLimitTurn(done, managed.usageLimitResume?.turnId)) return;
+    try {
+      chatFallbackChains.onTurnFailed(managed, done.turnId ?? null, failure);
+    } catch (error) {
+      logger.warn("agent_chat.fallback_chain_failure_move_failed", { sessionId: managed.session.id, error: getErrorMessage(error) });
+    }
+  };
+
   const commitChatEvent = (
     managed: ManagedChatSession,
     event: AgentChatEvent,
@@ -26575,6 +26607,11 @@ export function createAgentChatService(args: {
         const turnErrorText = [decoratedEvent.message, decoratedEvent.detail].filter(Boolean).join("\n");
         managed.turnErrorKind = turnFailureKind(turnErrorCategory, turnErrorText);
         managed.turnErrorBusyReason = turnBusyReason(managed.turnErrorKind, turnErrorText);
+        managed.turnFallbackFailure = fallbackTriggerOfFailure({
+          kind: managed.turnErrorKind,
+          provider: managed.session.provider,
+          errorInfo: decoratedEvent.errorInfo,
+        });
         // A provider whose plan refusal covers all of it (Kimi Code outside
         // the subscription): its status says so until a turn works, the
         // sign-in changes or a refresh, so the picker stops offering it. Only
@@ -26656,6 +26693,7 @@ export function createAgentChatService(args: {
       managed.liveTurnErrorText = storedEvent.message;
     } else if (storedEvent.type === "done") {
       recordSettledTurnHealth(managed, storedEvent);
+      maybeMoveChainOnFailedTurn(managed, storedEvent);
       if (managed.session.identityKey === "cto") {
         onCtoTurnSettled(managed, storedEvent, {
           occupancyPct: readTurnOccupancyPct(managed, storedEvent),
@@ -76241,6 +76279,7 @@ export function createAgentChatService(args: {
       }),
       end: chain.end,
       returnWhenReset: chain.returnWhenReset,
+      triggers: fallbackChainTriggers(chain),
     };
   };
 

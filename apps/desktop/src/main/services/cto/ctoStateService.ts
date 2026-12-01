@@ -19,7 +19,12 @@ import type {
   CtoSystemPromptPreview,
 } from "../../../shared/types";
 import { ADE_CLI_INLINE_GUIDANCE } from "../../../shared/adeCliGuidance";
-import type { AgentChatFallbackChainInput, AgentChatFallbackStepInput } from "../../../shared/chatFallbackChain";
+import {
+  FALLBACK_CHAIN_TRIGGERS,
+  parseFallbackTriggers,
+  type AgentChatFallbackChainInput,
+  type AgentChatFallbackStepInput,
+} from "../../../shared/chatFallbackChain";
 import { normalizeCtoAvatarLook } from "../../../shared/ctoAvatarLook";
 import {
   getDefaultModelDescriptor,
@@ -580,7 +585,9 @@ export function ctoLegacyFallbackChainInput(value: unknown): { chain: AgentChatF
     const account = typeof raw.instanceId === "string" ? raw.instanceId.trim() : "";
     steps.push({ modelId, ...(effort ? { reasoningEffort: effort } : {}), ...(account ? { account } : {}) });
   }
-  return { chain: { steps, end: "wait", returnWhenReset: true }, dropped };
+  // The backup list moved on every failure another model would not hit, so
+  // the chain it becomes keeps every trigger on.
+  return { chain: { steps, end: "wait", returnWhenReset: true, triggers: [...FALLBACK_CHAIN_TRIGGERS] }, dropped };
 }
 
 /** A chain waiting in the sidecar, read back defensively (no steps: the CTO had no chain). */
@@ -597,7 +604,12 @@ function parsePendingFallbackChain(value: unknown): AgentChatFallbackChainInput 
     const account = typeof step.account === "string" ? step.account.trim() : "";
     return [{ modelId, ...(effort ? { reasoningEffort: effort } : {}), ...(account ? { account } : {}) }];
   });
-  return { steps, end: source.end === "stop" ? "stop" : "wait", returnWhenReset: source.returnWhenReset === true };
+  return {
+    steps,
+    end: source.end === "stop" ? "stop" : "wait",
+    returnWhenReset: source.returnWhenReset === true,
+    ...(Array.isArray(source.triggers) ? { triggers: parseFallbackTriggers(source.triggers) } : {}),
+  };
 }
 
 /** Every `CtoIdentity` key this build normalizes itself. */

@@ -1034,7 +1034,12 @@ describe("createAgentChatService", () => {
       const session = await service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1" });
 
       const chain = service.getFallbackChain({ sessionId: session.id }).fallbackChain;
-      expect(chain).toMatchObject({ end: "wait", returnWhenReset: true });
+      // The old list moved on every failure another model would not hit, so every trigger stays on.
+      expect(chain).toMatchObject({
+        end: "wait",
+        returnWhenReset: true,
+        triggers: ["usage_limit", "overloaded", "model_unavailable", "budget", "access", "cli_missing"],
+      });
       expect(chain?.steps).toEqual([{ modelId: "openai/gpt-5.5", provider: "codex", reasoningEffort: "high" }]);
       expect(JSON.parse(fs.readFileSync(preferencesPath, "utf8")).fallbackModels).toBeUndefined();
 

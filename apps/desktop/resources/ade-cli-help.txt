@@ -676,8 +676,9 @@ Work chats
     $ daex chat switch-account <session> --account <email>  Move a Claude or Codex chat to another account; same thread
                                                     Accounts: daex providers accounts list. Exit 1 when refused.
     $ daex chat fallback show|set|clear [session]   The chat's fallback chain: backup models it moves down at a
-                                                    usage limit, same chat. set: --step "<model>[:effort][@account|@auto]"
-                                                    (repeat, in order), --end wait|stop, --return-when-reset.
+                                                    usage limit (or other failures you turn on), same chat. set:
+                                                    --step "<model>[:effort][@account|@auto]" (repeat, in order),
+                                                    --end wait|stop, --return-when-reset, --on <triggers>.
                                                     Session defaults to your own chat. See: daex chat fallback --help
     $ daex chat note "testing desktop auth fallback" # Update the Work status line (aim for 6 words or fewer; truncated past 72 characters)
     $ daex chat activity debugging                   Name what this turn is doing when DAEX's own detection (from tool calls) cannot tell; use clear to remove it

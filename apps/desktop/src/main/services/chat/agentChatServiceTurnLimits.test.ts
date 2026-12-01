@@ -876,6 +876,59 @@ describe("createAgentChatService", () => {
           }
         });
 
+        // A failure other than a limit moves the chat only when its chain has
+        // that trigger on. Codex's typed error names the cause; its words do not.
+        it.each([true, false])("moves on an overloaded failure only when the chain has it on (%s)", async (overloadedOn) => {
+          const previousCursorKey = process.env.CURSOR_API_KEY;
+          process.env.CURSOR_API_KEY = "cursor-test-key";
+          cursorModelsListMock.mockResolvedValue([{ id: "composer-2" }]);
+          try {
+            const scheduledWork = createScheduledWorkDb();
+            const { service, session } = await codexChat(scheduledWork);
+            service.setFallbackChain({
+              sessionId: session.id,
+              chain: {
+                steps: [{ modelId: "cursor/composer-2" }],
+                end: "stop",
+                ...(overloadedOn ? { triggers: ["overloaded"] } : {}),
+              },
+            });
+            const turnStartsBefore = codexTurnStarts();
+            const turn = service.runSessionTurn({ sessionId: session.id, text: "Ship the fix." });
+            await waitForNextCodexTurnStart(turnStartsBefore);
+            const error = { message: "The request could not be completed.", codexErrorInfo: "serverOverloaded" };
+            mockState.emitCodexPayload({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-overloaded", status: "inProgress" } } });
+            mockState.emitCodexPayload({ jsonrpc: "2.0", method: "error", params: { turnId: "turn-overloaded", error, willRetry: false } });
+            mockState.emitCodexPayload({ jsonrpc: "2.0", method: "turn/completed", params: { turn: { id: "turn-overloaded", status: "failed", error } } });
+            await turn;
+
+            if (!overloadedOn) {
+              // The failed turn's done has committed: no move was queued, and none ran.
+              const summary = await service.getSessionSummary(session.id);
+              expect(summary).toMatchObject({ provider: "codex", modelId: "openai/gpt-5.4" });
+              expect(summary?.fallbackChainState?.pendingMove ?? null).toBeNull();
+              expect(summary?.fallbackChainState?.lastMove ?? null).toBeNull();
+              expect(mockState.cursorSdkSendCalls).toHaveLength(0);
+              return;
+            }
+            await vi.waitFor(() => {
+              expect(mockState.cursorSdkSendCalls.some((call) => String(call.promptText ?? "")
+                .includes("The last turn failed on Codex GPT-5.4 (provider overloaded)"))).toBe(true);
+            }, { timeout: 10_000, interval: 25 });
+            const summary = await service.getSessionSummary(session.id);
+            expect(summary).toMatchObject({ provider: "cursor", modelId: "cursor/composer-2" });
+            expect(summary?.fallbackChainState).toMatchObject({
+              stepIndex: 0,
+              lastMove: expect.objectContaining({ outcome: "moved" }),
+              // No reset for a failure: the left model counts as failed for 30 minutes.
+              limited: [expect.objectContaining({ provider: "codex", resetKnown: false, failure: "overloaded" })],
+            });
+          } finally {
+            if (previousCursorKey === undefined) delete process.env.CURSOR_API_KEY;
+            else process.env.CURSOR_API_KEY = previousCursorKey;
+          }
+        });
+
         it("is removed by a model change, and kept by an effort-only change", async () => {
           const scheduledWork = createScheduledWorkDb();
           const { service, session } = await codexChat(scheduledWork);

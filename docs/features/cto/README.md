@@ -260,8 +260,9 @@ Continue on <account>). The CTO is never handed off as a new chat
   CTO send): a chain waiting in the sidecar becomes the CTO chat's chain once,
   then leaves the sidecar (`clearPendingFallbackChain`), so a second load does
   nothing. Sources: `fallbackModels` (an older build's list: same order, effort
-  and account, `end: "wait"`, `returnWhenReset: true`, which is what the
-  backups did) and `pendingFallbackChain` (a home move's). Unknown models, a
+  and account, `end: "wait"`, `returnWhenReset: true` and every trigger on,
+  which is what the backups did) and `pendingFallbackChain` (a home move's,
+  with its own `triggers`). Unknown models, a
   provider the CTO can't run on, and repeats are dropped with a
   `agent_chat.cto_fallback_step_dropped` log line; a named account this machine
   lacks is dropped from its step (`cto_fallback_account_dropped`), which then
@@ -273,11 +274,14 @@ Continue on <account>). The CTO is never handed off as a new chat
   The new home stores it as `pendingFallbackChain` and the CTO chat adopts it.
   A copy from an older build carries `identity.fallbackModels`, which goes the
   same way.
-- **What changed from the old backups:** a chain falls only at a structured usage
-  limit (as on every chat), not on budget, permission, plan, unavailable,
-  overloaded or missing-CLI failures; it sends the chain's continue prompt
-  rather than re-sending the person's message; the main model and the chain's
-  end and return are set in the chain editor (up to six steps).
+- **What changed from the old backups:** the failures it moves on are the
+  chain's `triggers`, chosen in the editor's "Move on when…" (usage limit
+  always; overloaded, model unavailable, out of credits, no access and CLI
+  missing are options, all on for a migrated list), read by the same
+  classifier the old list used (`fallbackTriggerOfFailure`); it sends the
+  chain's continue prompt rather than re-sending the person's message; the
+  main model and the chain's end and return are set in the chain editor (up
+  to six steps).
 
 ### Providers that can be the CTO
 
