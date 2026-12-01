@@ -458,20 +458,19 @@ extension SyncService {
 }
 
 extension SyncService {
-  /// Whether a lane has any session (a chat, a CLI, a shell, an archived
-  /// one too) on its machine, read now. Throws when the list can't be read.
-  func laneHasSessions(laneId: String, targetProjectId: String?, targetProjectRootPath: String?) async throws -> Bool {
+  /// Deletes a lane only when no session (a chat, a CLI, a shell, an
+  /// archived one too) ever ran in it. The machine checks and deletes in one
+  /// step, now or never: this is never queued, and an older machine refuses
+  /// the action and keeps the lane. True when the lane went.
+  func deleteLaneIfUnused(laneId: String, targetProjectId: String?, targetProjectRootPath: String?) async throws -> Bool {
     let raw = try await sendCommand(
-      action: "work.listSessions",
-      args: ["laneId": laneId, "limit": 1],
-      timeoutNanoseconds: LaneRemoteMachinesModel.readTimeoutNanoseconds,
+      action: "lanes.deleteIfUnused",
+      args: ["laneId": laneId],
       targetProjectId: targetProjectId,
       targetProjectRootPath: targetProjectRootPath,
-      fallbackToActiveProjectScope: false
+      fallbackToActiveProjectScope: false,
+      queueWhenOffline: false
     )
-    // A bare array, or `{ sessions }` from a host that answers that shape.
-    if let rows = raw as? [Any] { return !rows.isEmpty }
-    if let rows = (raw as? [String: Any])?["sessions"] as? [Any] { return !rows.isEmpty }
-    throw NSError(domain: "ADE", code: 28, userInfo: [NSLocalizedDescriptionKey: "Could not read the lane's sessions."])
+    return (raw as? [String: Any])?["deleted"] as? Bool == true
   }
 }

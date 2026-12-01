@@ -105,8 +105,10 @@ struct WorkPhoneLaunchMachine {
   /// The lane create again under its id, never queued: names a lane whose
   /// answer was lost from the machine's ledger (a Discard's cleanup).
   var findLateLane: @MainActor (WorkPhoneLaunchRun) async throws -> LaneSummary
-  /// Whether any session (chat, CLI, shell) is in the lane now.
-  var laneHasSessions: @MainActor (WorkPhoneLaunchRun, _ laneId: String) async throws -> Bool
+  /// Deletes the lane only when no session (chat, CLI, shell) ever ran in
+  /// it; the machine checks and deletes in one step, never queued. True
+  /// when the lane went.
+  var deleteLaneIfUnused: @MainActor (WorkPhoneLaunchRun, _ laneId: String) async throws -> Bool
   var saveFiles: @MainActor (WorkPhoneLaunchRun) async throws -> [AgentChatFileRef]
   var createChat: @MainActor (WorkPhoneLaunchRun) async throws -> AgentChatSessionSummary
   /// True when every issue linked.
@@ -155,8 +157,10 @@ extension WorkPhoneLaunchMachine {
       findLateLane: { run in
         try await calls.createLane(name: run.plan.newLaneName, target: at(run), commandId: run.laneCommandId, queueWhenOffline: false)
       },
-      laneHasSessions: { run, laneId in
-        try await calls.laneHasSessions(laneId, target: at(run))
+      deleteLaneIfUnused: { run, laneId in
+        let deleted = try await calls.deleteLaneIfUnused(laneId, target: at(run))
+        if deleted { await refreshLanes() }
+        return deleted
       },
       saveFiles: { run in
         try await calls.saveFiles(run.plan.files, target: at(run))
@@ -713,8 +717,9 @@ final class WorkPhoneLaunchRun {
 
   /// Deletes a kept lane that has no session in it. A lane whose create
   /// answer never came is named by the same create again (never queued),
-  /// which the machine's ledger answers. A lane with a session in it, or one
-  /// the machine can't be asked about now, stays.
+  /// which the machine's ledger answers. The machine checks for sessions and
+  /// deletes in one step, so a session started first keeps the lane, and so
+  /// does a machine that can't be asked now.
   private func dropKeptLane() async {
     do {
       let lane: LaneSummary
@@ -723,9 +728,7 @@ final class WorkPhoneLaunchRun {
       } else {
         lane = try await machine.findLateLane(self)
       }
-      guard try await !machine.laneHasSessions(self, lane.id) else { return }
-      try await machine.deleteLane(self, lane.id)
-      createdLane = nil
+      if try await machine.deleteLaneIfUnused(self, lane.id) { createdLane = nil }
     } catch {
       CrashReporting.breadcrumb("work.start", message: "kept lane not deleted", data: [
         "launch": launchId,

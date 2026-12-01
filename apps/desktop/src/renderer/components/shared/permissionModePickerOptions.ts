@@ -105,6 +105,12 @@ export const PI_PERMISSION_OPTIONS: Array<PermissionModePickerOption<PiPermissio
   { value: "full-auto", label: PI_PERMISSION_MODE_LABELS["full-auto"], detail: "Allows every action.", tone: "red", icon: "full" },
 ];
 
+/**
+ * A Pi CLI has no approval prompt: its "default" tier runs read-only
+ * (`piToolsForPermissionMode`), so a terminal offers no "Ask first".
+ */
+export const PI_CLI_PERMISSION_OPTIONS = PI_PERMISSION_OPTIONS.filter((option) => option.value !== "default");
+
 const DROID_PERMISSION_OPTION_PRESENTATION: Record<AgentChatDroidPermissionMode, Pick<PermissionModePickerOption<AgentChatDroidPermissionMode>, "triggerLabel" | "tone" | "icon">> = {
   "read-only": { tone: "green", icon: "manual" },
   "auto-low": { tone: "green", icon: "edit" },

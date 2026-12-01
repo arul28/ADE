@@ -3841,7 +3841,7 @@ final class WorkPhoneLaunchPreviewMachine {
         lane.name = run.plan.newLaneName
         return lane
       },
-      laneHasSessions: { _, _ in false },
+      deleteLaneIfUnused: { _, _ in true },
       saveFiles: { [self] run in
         try await step(.files)
         return workCloudLaunchShownFiles(run.plan.files)

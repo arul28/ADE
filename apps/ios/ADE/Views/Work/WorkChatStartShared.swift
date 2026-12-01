@@ -91,9 +91,9 @@ struct WorkChatStartCalls {
     try await sync.deleteLane(laneId, targetProjectId: scope.projectId, targetProjectRootPath: scope.projectRootPath)
   }
 
-  func laneHasSessions(_ laneId: String, target: WorkChatStartTarget) async throws -> Bool {
+  func deleteLaneIfUnused(_ laneId: String, target: WorkChatStartTarget) async throws -> Bool {
     let scope = target.commandScope
-    return try await sync.laneHasSessions(laneId: laneId, targetProjectId: scope.projectId, targetProjectRootPath: scope.projectRootPath)
+    return try await sync.deleteLaneIfUnused(laneId: laneId, targetProjectId: scope.projectId, targetProjectRootPath: scope.projectRootPath)
   }
 
   func saveFiles(_ files: [WorkChatInputAttachment], target: WorkChatStartTarget) async throws -> [AgentChatFileRef] {

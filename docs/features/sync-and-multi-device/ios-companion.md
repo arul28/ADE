@@ -544,11 +544,13 @@ host and the brain's own ingress both), so a restart in between loses none. A
 machine older than that can make a second lane or chat there. An answered
 error renews the id, and a lane the start made and dropped renews both. A
 failure keeps a lane whose create answer was lost once (someone may work in it
-by the time of the Retry), and a Retry runs in it. Discard deletes a lane the
-start kept only when the machine says no session is in it; a lane whose answer
-never came is named first by the same create again, never queued. A lane with
-a session in it, or one the machine can't be asked about, stays. A CLI start
-whose answer was lost
+by the time of the Retry), and a Retry runs in it. Discard removes a lane the
+start kept with `lanes.deleteIfUnused`: the machine deletes it only when no
+session (open, ended or archived) ever ran in it, and checks and deletes in
+one step. That call is never queued. A lane whose answer never came is named
+first by the same create again, also never queued. A lane with a session in
+it, or one the machine can't be asked about now, stays; an older machine
+refuses the action and keeps the lane. A CLI start whose answer was lost
 blocks Retry: on a machine that lost the answer, a repeat would start a second
 CLI and run the prompt twice.
 

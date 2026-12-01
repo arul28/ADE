@@ -3445,6 +3445,39 @@ describe("lanes.unarchive", () => {
   });
 });
 
+describe("lanes.deleteIfUnused", () => {
+  // A discarded phone start removes the lane it made with this. The check and
+  // the delete are one step on the machine, and it is never queued: a delete
+  // sent later must not remove a lane someone started a session in.
+  const lane = { baseRef: "main", branchRef: "ade/fix", worktreePath: "/repo/.ade/worktrees/fix", laneType: "worktree", linearIssue: null };
+  it.each([
+    { name: "an empty lane goes", found: lane, sessions: [], deleted: true },
+    { name: "a lane with a session (open, ended or archived) stays", found: lane, sessions: [{ id: "s1", laneId: "lane-1" }], deleted: false },
+    { name: "a lane already gone is not an error", found: null, sessions: [], deleted: false },
+    { name: "the main checkout stays", found: { ...lane, laneType: "primary" }, sessions: [], deleted: false },
+  ])("$name", async ({ found, sessions, deleted }) => {
+    const remove = vi.fn().mockResolvedValue({ savedWork: null });
+    const getLaneBaseAndBranch = vi.fn(() => {
+      if (!found) throw new Error("Lane not found: lane-1");
+      return found;
+    });
+    const list = vi.fn().mockReturnValue(sessions);
+    const { service } = createService({
+      laneService: { delete: remove, getLaneBaseAndBranch, list: vi.fn().mockResolvedValue([]) },
+      sessionService: { list },
+    });
+
+    expect(service.getDescriptor("lanes.deleteIfUnused")?.policy.queueable).toBeFalsy();
+    await expect(service.execute(makePayload("lanes.deleteIfUnused", { laneId: "lane-1" }))).resolves.toEqual({ deleted });
+    if (deleted) {
+      expect(remove).toHaveBeenCalledWith({ laneId: "lane-1" }, expect.anything());
+      expect(list.mock.invocationCallOrder.at(-1)!).toBeLessThan(remove.mock.invocationCallOrder[0]!);
+    } else {
+      expect(remove).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe("lanes.refreshSnapshots conditional responses", () => {
   function createLaneListService(options?: {
     sessions?: Record<string, unknown>[];
