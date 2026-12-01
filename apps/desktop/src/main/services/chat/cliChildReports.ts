@@ -204,7 +204,12 @@ export function createCliChildReports(deps: {
     if (!deps.parentSessionReachableHere(lineage.parentSessionId)) return;
     await deps.waitForResumeTargetBackfill(row.id);
     const latestRow = deps.readTrackedCliRow(row.id)?.row ?? row;
-    const providerMessage = await deps.readProviderMessage(latestRow, lineage.provider);
+    const readMessage = await deps.readProviderMessage(latestRow, lineage.provider);
+    // A stopped turn wrote no closing message: the file's last one is the
+    // previous turn's, already reported, and would read as this turn's.
+    const providerMessage = resultStatus === "stopped" && readMessage === cliChildTurnReports.get(row.id)?.providerMessage
+      ? null
+      : readMessage;
     const terminalTail = await deps.readTerminalTail(row.id);
     if (deps.isClosed()) return;
     const summary = composeCliChildReport({ status: resultStatus, exitCode: null, providerMessage, terminalTail, scope: "turn" });
@@ -231,7 +236,7 @@ export function createCliChildReports(deps: {
       status: resultStatus,
       summary,
     };
-    cliChildTurnReports.set(row.id, { providerMessage, at: Date.now() });
+    cliChildTurnReports.set(row.id, { providerMessage: readMessage, at: Date.now() });
     cliChildCardsClosedByTurn.add(row.id);
     deps.deliverChildCompletionToParent({
       parentSessionId: lineage.parentSessionId,

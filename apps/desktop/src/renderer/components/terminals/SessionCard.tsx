@@ -259,6 +259,17 @@ type SessionPreviewLine = {
   source: "ask" | "note" | "output" | "summary" | "goal" | "status";
 };
 
+/**
+ * Whether a preview says what the title already says. A title made from the
+ * first prompt is sentence-cased with its end punctuation cut ("ok" names the
+ * row "Ok"), so the prompt under it repeated the title in other letters.
+ */
+function sameLineText(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const normalize = (text: string) => text.replace(/\s+/gu, " ").replace(/[\s.?!,:;]+$/u, "").trim().toLowerCase();
+  return normalize(a) === normalize(b);
+}
+
 function getPreviewLine(
   session: TerminalSessionSummary,
   primaryText: string,
@@ -283,18 +294,18 @@ function getPreviewLine(
     if (goalLine) return { text: goalLine, linkify: false, source: "goal" };
   }
   const output = sanitizeTerminalInlineText(session.lastOutputPreview, 120);
-  if (output && output !== primaryText) {
+  if (output && !sameLineText(output, primaryText)) {
     return { text: output, linkify: false, source: "output" };
   }
   const summary = agentCli ? null : preferredSessionLabel(session.summary);
-  if (summary && summary !== primaryText) {
+  if (summary && !sameLineText(summary, primaryText)) {
     return { text: summary, linkify: false, source: "summary" };
   }
   const goal = preferredSessionLabel(session.goal);
-  if (goal && goal !== primaryText) {
+  if (goal && !sameLineText(goal, primaryText)) {
     return { text: goal, linkify: false, source: "goal" };
   }
-  const titleOnly = output === primaryText || goal === primaryText;
+  const titleOnly = sameLineText(output, primaryText) || sameLineText(goal, primaryText);
   if (agentCli && titleOnly && statusWord) {
     return { text: statusWord, linkify: false, source: "status" };
   }

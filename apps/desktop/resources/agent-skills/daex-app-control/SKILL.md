@@ -264,7 +264,7 @@ implemented; it reports `unavailable`.
 
 ```bash
 daex app-control logs --text --max-bytes 8388608
-daex app-control terminal write --data "y\n" --text
+daex app-control terminal write --data "y" --submit --text
 daex app-control terminal signal --signal SIGINT --text
 ```
 

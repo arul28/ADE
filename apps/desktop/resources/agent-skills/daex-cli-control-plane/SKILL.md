@@ -185,7 +185,9 @@ What differs for a CLI session:
   what DAEX last launched.
 - **Its own permission prompts stay in the terminal.** `daex chat respond
   --approve|--deny` presses the CLI's key for Claude Code, Codex and Cursor;
-  for other CLIs answer with `daex terminal write`.
+  for other CLIs answer with `daex terminal write <id> --data "1" --submit`
+  (`--submit` presses Enter; `--data` reads `\r`, `\n`, `\t`, `\\` and
+  `\xNN`, and `--raw` sends it as typed).
 - **No DAEX transcript.** `daex chat read` gives its last message;
   `daex terminal read` the full output. `daex chat subagents` lists the CLI's
   own built-in agents; the DAEX sessions it started are the ones whose parent

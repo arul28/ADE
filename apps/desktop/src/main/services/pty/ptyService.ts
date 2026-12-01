@@ -78,7 +78,7 @@ import type { TerminalShellPreferenceStore } from "./terminalShells";
 import type { TerminalShellSettings } from "../../../shared/types/terminalShells";
 import { detectDevServersInChunk, devServerRegistry } from "../devServers/devServerRegistry";
 import { noteSessionInputOrigin } from "../chat/sessionInputOrigins";
-import { hasModelControlMarkup, isNamingMetaReply } from "../chat/sessionNaming";
+import { buildCliHelperModelCandidates, hasModelControlMarkup, isNamingMetaReply } from "../chat/sessionNaming";
 import { tidyGeneratedTitle } from "../../../shared/titleDelimiters";
 import type { ResourceAttributionRoot, ResourceAttributionRootKind } from "./resourceUsageSampling";
 import { isPtyOutputHeld, onPtyOutputHoldChange } from "./ptyOutputFlowControl";
@@ -138,10 +138,6 @@ import {
   isTrackedAgentCliToolType,
   PTY_SEND_PRE_DELIVERY_ERROR_CODE,
 } from "../../../shared/types";
-import {
-  adeBackgroundUtilityProviderFromToolType,
-  backgroundUtilityModelId,
-} from "../../../shared/backgroundUtilityModel";
 import { isProviderSlashCommandInput } from "../../../shared/chatSlashCommands";
 import type { JevAnswer } from "../../../shared/types/jev";
 import {
@@ -4565,20 +4561,34 @@ export function createPtyService({
   const isTitleGenerationEnabled = (): boolean => true;
 
   const resolveCliTitleModelIds = (
-    session: { toolType?: string | null; resumeMetadata?: TerminalResumeMetadata | null } | null | undefined,
+    session: {
+      id?: string | null;
+      toolType?: TerminalToolType | null;
+      resumeMetadata?: TerminalResumeMetadata | null;
+      model?: string | null;
+      modelId?: string | null;
+    } | null | undefined,
   ): string[] => {
     // One model, as for chats (sessionNaming.ts): the cheap helper for a
-    // Claude, Codex, or Cursor CLI, else the model the CLI launched with.
-    const provider = adeBackgroundUtilityProviderFromToolType(session?.toolType);
-    const cheap = provider ? backgroundUtilityModelId(provider) : undefined;
-    return uniqueCliModelIds(cheap ?? resolveSessionLaunchModelId(session));
-  };
-
-  const resolveSessionLaunchModelId = (
-    session: { resumeMetadata?: TerminalResumeMetadata | null } | null | undefined,
-  ): string | undefined => {
-    const raw = session?.resumeMetadata?.launch?.model;
-    return typeof raw === "string" && raw.trim().length ? raw.trim() : undefined;
+    // Claude, Codex, or Cursor CLI, else the model the CLI launched with
+    // (its launch config holds it in the CLI's own words), else the
+    // provider's default. A Devin CLI launched without `--model` had none,
+    // and its title was skipped without a word (live pass 19).
+    const provider = providerFromTool(session?.toolType ?? null);
+    // A terminal with no agent CLI type runs the model its launch named.
+    if (!provider) return uniqueCliModelIds(session?.resumeMetadata?.launch?.model?.trim() || undefined);
+    const modelIds = uniqueCliModelIds(...buildCliHelperModelCandidates({
+      provider,
+      launchModels: [session?.resumeMetadata?.launch?.model, session?.modelId, session?.model],
+    }));
+    if (!modelIds.length && provider) {
+      logger.info("pty.cli_title_no_model", {
+        sessionId: session?.id ?? null,
+        toolType: session?.toolType ?? null,
+        launchModel: session?.resumeMetadata?.launch?.model ?? null,
+      });
+    }
+    return modelIds;
   };
 
   const uniqueCliModelIds = (...ids: Array<string | undefined>): string[] => {
@@ -4663,7 +4673,14 @@ export function createPtyService({
     sessionService.updateMeta({ sessionId: entry.sessionId, title, manuallyNamed: false });
   };
 
-  const tryCliUserTitleFromWrite = (entry: PtyEntry, data: string): void => {
+  /**
+   * `launchPrompt`: the line is the prompt the launch carried (argv or DAEX's
+   * first input), which the person chose whole, so even a short one ("ok")
+   * names the row. The minimum length only filters keystrokes typed into a
+   * running CLI ("y" to a question). A Devin CLI launched with `--prompt "ok"`
+   * kept "Devin CLI" as its title, with "ok" under it (live pass 19).
+   */
+  const tryCliUserTitleFromWrite = (entry: PtyEntry, data: string, launchPrompt = false): void => {
     if (!CLI_USER_TITLE_TOOL_TYPES.has(entry.toolTypeHint ?? "shell")) return;
     if (entry.cliUserTitleCommitted || entry.disposed) return;
 
@@ -4679,7 +4696,7 @@ export function createPtyService({
         continue;
       }
       const seed = sanitizeTrackedCliPromptSeed(segment);
-      if (seed.length < CLI_USER_TITLE_SEED_MIN_LEN) continue;
+      if (seed.length < (launchPrompt ? 1 : CLI_USER_TITLE_SEED_MIN_LEN)) continue;
       if (isProviderSlashCommandInput(seed)) continue;
       // A launch line typed into the shell (a reopen on Windows) is no prompt:
       // the lock waits for the person's own first line.
@@ -10991,7 +11008,7 @@ export function createPtyService({
       const argvFirstPrompt = !effectiveArgs.initialInput?.trim() ? launchFirstPrompt : "";
       if (argvFirstPrompt && !entry.cliUserTitleCommitted) {
         try {
-          tryCliUserTitleFromWrite(entry, `${argvFirstPrompt.replace(/[\r\n]+/g, " ")}\r`);
+          tryCliUserTitleFromWrite(entry, `${argvFirstPrompt.replace(/[\r\n]+/g, " ")}\r`, true);
         } catch (error) {
           logger.warn("pty.cli_launch_prompt_title_failed", { sessionId, error: String(error) });
         }
@@ -11692,7 +11709,7 @@ export function createPtyService({
                 // that rides in front of it (Kimi, Muse, Cursor).
                 const titlePrompt = (runtimeCliLaunch?.initialPrompt ?? effectiveArgs.firstPrompt)?.trim().replace(/[\r\n]+/g, " ")
                   || submittedInitialInput;
-                tryCliUserTitleFromWrite(entry, `${titlePrompt}\r`);
+                tryCliUserTitleFromWrite(entry, `${titlePrompt}\r`, true);
                 // The person's first prompt is the row's line; DAEX's own
                 // message (a reopen) is not theirs and stays off it.
                 const personPrompt = (runtimeCliLaunch?.initialPrompt ?? effectiveArgs.firstPrompt)?.trim();

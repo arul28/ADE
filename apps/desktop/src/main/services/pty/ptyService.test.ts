@@ -6604,13 +6604,15 @@ describe("ptyService", () => {
       );
     });
 
+    // The launch model is in each CLI's own words (Droid's settings id,
+    // OpenCode's `provider/model`); the helper runs its registry row.
     it.each([
-      ["claude", "Claude Code", BACKGROUND_UTILITY_CLAUDE_MODEL_ID],
-      ["codex", "Codex session", BACKGROUND_UTILITY_CODEX_MODEL_ID],
-      ["cursor-cli", "Cursor Agent CLI", BACKGROUND_UTILITY_CURSOR_MODEL_ID],
-      ["droid", "Factory Droid CLI", "openai/gpt-5.4"],
-      ["opencode", "OpenCode CLI", "openai/gpt-5.4"],
-    ] as const)("generates %s titles from the first submitted PTY write using the bound cwd", async (toolType, title, expectedModel) => {
+      ["claude", "Claude Code", "openai/gpt-5.4", BACKGROUND_UTILITY_CLAUDE_MODEL_ID],
+      ["codex", "Codex session", "openai/gpt-5.4", BACKGROUND_UTILITY_CODEX_MODEL_ID],
+      ["cursor-cli", "Cursor Agent CLI", "openai/gpt-5.4", BACKGROUND_UTILITY_CURSOR_MODEL_ID],
+      ["droid", "Factory Droid CLI", "deepseek-v4.1-flash", "droid/deepseek-v4.1-flash"],
+      ["opencode", "OpenCode CLI", "opencode-go/beam-free", "opencode/opencode-go/beam-free"],
+    ] as const)("generates %s titles from the first submitted PTY write using the bound cwd", async (toolType, title, launchModel, expectedModel) => {
       vi.useFakeTimers();
       try {
         mocks.existsSyncResults.set("/tmp/test-worktree/subdir", true);
@@ -6630,7 +6632,7 @@ describe("ptyService", () => {
             provider: "claude",
             targetKind: "session",
             targetId: null,
-            launch: { model: "openai/gpt-5.4" },
+            launch: { model: launchModel },
           },
         });
         // Mark the metadata file as non-existent so readPersistedChatManuallyNamed returns false

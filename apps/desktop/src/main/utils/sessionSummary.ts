@@ -122,6 +122,11 @@ export function isTerminalChromeLine(raw: string): boolean {
   if (/^[✢✳✶✻✽✺*·]\s*\S+…/u.test(line)) return true;
   if (/^[✢✳✶✻✽✺*·]\s*\S+ for (?:\d+[hm] )*\d+s\b/u.test(line)) return true;
   if (/\besc to interrupt\b|\(shift\+tab\b|\/goal active\b|·\s*\/effort\b|\b(?:accept edits|plan mode) on\b/i.test(line)) return true;
+  // Any CLI's busy line and exit hint ("Typing · 8s (esc twice to interrupt)",
+  // "Press Ctrl+C again to exit"): a CLI child's stop report quoted both as
+  // the child's words (live pass 19).
+  if (/\besc(?: twice| again)? to (?:interrupt|cancel|stop)\b/i.test(line)) return true;
+  if (/^(?:press\s+)?ctrl\s*\+\s*[cd]\s+(?:again\s+)?to\s+(?:exit|quit)\b/i.test(line)) return true;
   if (/^(?:⎿\s*)?Tip:/u.test(line)) return true;
   if (/^Resume this session with:/i.test(line)) return true;
   if (/^(?:claude\s+--resume|codex\s+resume|cursor-agent\s+--resume|droid\s+--resume|opencode\s+--(?:continue|session)|pi\s+--(?:continue|session))\b/i.test(line)) return true;

@@ -87815,16 +87815,20 @@ export function createAgentChatService(args: {
    * to the working tree now. The turns' own diff summaries cannot give this:
    * each counts against HEAD as its turn saw it, so a new file counted whole
    * in every turn that touched it, and the header summed them. One stat per
-   * file restored, in its order; a file with no net change reads +0 -0.
+   * file restored, in its order. A file with no net change (already back as
+   * it was, or created and deleted again) is left out and named in
+   * `unchanged`: the Codex dialog listed one as "modified +0 -0, No text diff
+   * available" (live pass 19). A file Git could not measure keeps a +0 -0 row.
    */
   const measureRewindRestores = async (
     managed: ManagedChatSession,
     files: GitFileRewindRestore[],
-  ): Promise<{ fileStats: AgentChatRewindFileStat[]; insertions: number; deletions: number }> => {
+  ): Promise<{ fileStats: AgentChatRewindFileStat[]; insertions: number; deletions: number; unchanged: Set<string> }> => {
     const cwd = managed.laneWorktreePath;
     const safe = files.filter((file) => isSafeRelativeGitPath(file.path));
     const statByPath = new Map<string, AgentChatRewindFileStat>();
     const tracked = new Set<string>();
+    const measuredPaths = new Set<string>();
     const pathsBySha = new Map<string, string[]>();
     for (const file of safe) pathsBySha.set(file.beforeSha, [...(pathsBySha.get(file.beforeSha) ?? []), file.path]);
     const nulPaths = (stdout: string): string[] => stdout.split("\0").filter(Boolean);
@@ -87835,7 +87839,8 @@ export function createAgentChatService(args: {
         runGit(["ls-tree", "-z", "--name-only", beforeSha, "--", ...paths], { cwd, timeoutMs: 10_000 }),
       ]);
       if (listedNow.exitCode === 0) for (const listedPath of nulPaths(listedNow.stdout)) tracked.add(listedPath);
-      if (numstat.exitCode !== 0) continue;
+      if (numstat.exitCode !== 0 || listedNow.exitCode !== 0) continue;
+      for (const measuredPath of paths) measuredPaths.add(measuredPath);
       const atBefore = new Set(listedBefore.exitCode === 0 ? nulPaths(listedBefore.stdout) : []);
       for (const file of parseNumstatZ(numstat.stdout)) {
         const onDisk = fs.existsSync(path.resolve(cwd, file.path));
@@ -87857,14 +87862,24 @@ export function createAgentChatService(args: {
         // Gone, and not at `beforeSha` either: nothing to undo.
       }
     }
-    const fileStats = files.map((file) => statByPath.get(file.path)
-      ?? { path: file.path, additions: 0, deletions: 0, status: "M", beforeSha: file.beforeSha });
+    const unchanged = new Set(files
+      .filter((file) => !statByPath.has(file.path) && measuredPaths.has(file.path))
+      .map((file) => file.path));
+    const fileStats = files
+      .filter((file) => !unchanged.has(file.path))
+      .map((file) => statByPath.get(file.path)
+        ?? { path: file.path, additions: 0, deletions: 0, status: "M", beforeSha: file.beforeSha });
     return {
       fileStats,
       insertions: fileStats.reduce((sum, stat) => sum + stat.additions, 0),
       deletions: fileStats.reduce((sum, stat) => sum + stat.deletions, 0),
+      unchanged,
     };
   };
+
+  /** A preview's file list without the files whose restore changes nothing (`measureRewindRestores`). */
+  const withoutUnchangedRewindFiles = (filesChanged: readonly string[], measured: { unchanged: Set<string> } | null): string[] =>
+    measured ? filesChanged.filter((file) => !measured.unchanged.has(file)) : [...filesChanged];
 
   /** The files a DAEX file rewind left alone (`GitFileRewindPlan.skippedFiles`), once, after it ran. */
   const emitRewindSkippedFilesNotice = (managed: ManagedChatSession, skippedFiles: GitFileRewindPlan["skippedFiles"]): void => {
@@ -87935,7 +87950,7 @@ export function createAgentChatService(args: {
       vendorFiles,
       restoreFiles,
       skippedFiles,
-      filesChanged,
+      filesChanged: withoutUnchangedRewindFiles(filesChanged, measured),
       fileStats: allKnown && measured ? measured.fileStats : null,
       measuredTotals: allKnown && measured ? { insertions: measured.insertions, deletions: measured.deletions } : null,
       gapTotals: {
@@ -88481,7 +88496,7 @@ export function createAgentChatService(args: {
     if (dryRun) {
       return {
         canRewind: true,
-        filesChanged: daexFiles?.filesChanged ?? previewFiles ?? [],
+        filesChanged: daexFiles ? withoutUnchangedRewindFiles(daexFiles.filesChanged, measured) : previewFiles ?? [],
         insertions,
         deletions,
         dryRun,
@@ -88646,7 +88661,7 @@ export function createAgentChatService(args: {
     if (dryRun) {
       return {
         canRewind: true,
-        filesChanged: daexPlan.filesChanged,
+        filesChanged: withoutUnchangedRewindFiles(daexPlan.filesChanged, measured),
         insertions: measured.insertions,
         deletions: measured.deletions,
         dryRun,
@@ -88824,7 +88839,7 @@ export function createAgentChatService(args: {
     if (dryRun) {
       return {
         canRewind: true,
-        filesChanged: plan.filesChanged,
+        filesChanged: withoutUnchangedRewindFiles(plan.filesChanged, measured),
         insertions: measured.insertions,
         deletions: measured.deletions,
         dryRun,
@@ -88903,7 +88918,7 @@ export function createAgentChatService(args: {
     if (dryRun) {
       return {
         canRewind: true,
-        filesChanged: plan.filesChanged,
+        filesChanged: withoutUnchangedRewindFiles(plan.filesChanged, measured),
         insertions: measured.insertions,
         deletions: measured.deletions,
         dryRun,
@@ -89038,7 +89053,7 @@ export function createAgentChatService(args: {
       if (dryRun) {
         return {
           canRewind: true,
-          filesChanged: plan.filesChanged,
+          filesChanged: withoutUnchangedRewindFiles(plan.filesChanged, measured),
           insertions: measured.insertions,
           deletions: measured.deletions,
           dryRun,

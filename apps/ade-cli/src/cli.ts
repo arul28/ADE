@@ -90,6 +90,7 @@ import {
 } from "./issueCliFields";
 import { buildGithubIssuePlan } from "./cliGithubIssue";
 import { buildJiraPlan } from "./cliJira";
+import { decodeTerminalInputEscapes } from "./terminalInputEscapes";
 import { buildIssuePlan } from "./cliIssue";
 import { buildCodePlan, buildMessagesPlan, buildPasswordsPlan, formatPasswords, formatPasswordsCode, formatSecretsExec } from "./cliPasswords";
 import fs from "node:fs";
@@ -3006,8 +3007,14 @@ ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
     $ daex terminal read --terminal <session-id> --text Read terminal scrollback
     $ daex terminal read --pty <pty-id> --text      Read by PTY id
     $ daex app-control logs --text                  Read the active App Control launch terminal
-    $ daex terminal write --terminal <session-id> --data "y\\n"
+    $ daex terminal write --terminal <session-id> --data "y" --submit
+                                                    Type y and press Enter
+    $ daex terminal write --terminal <session-id> --submit  Press Enter
     $ daex terminal signal --terminal <session-id> --signal SIGINT
+
+  terminal write types --data as keys. It reads \\n, \\r (Enter in a TUI), \\t,
+  \\\\ and \\xNN (\\x03 is Ctrl+C); --submit presses Enter after the text, and
+  --raw sends the text exactly as given (a Windows path such as C:\\new).
 
   Watch a terminal instead of polling it. ${BRAND.NAME} wakes your chat when the
   terminal prints something new (after it goes quiet for a few seconds), with
@@ -4390,7 +4397,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
 
   Terminal:
     $ daex app-control logs --text                 Read the launch terminal
-    $ daex app-control terminal write --data "y\\n" Answer a prompt in that terminal
+    $ daex app-control terminal write --data "y" --submit  Answer a prompt in that terminal
     $ daex app-control terminal signal --signal SIGINT
     $ daex terminal read --terminal <session-id> --text Read a specific attached terminal
 
@@ -5972,6 +5979,21 @@ export function readRepeatedValues(args: string[], names: readonly string[]): st
     values.push(value);
   }
   return values;
+}
+
+/**
+ * What `terminal write` types: `--data` with its escapes decoded (`\n`, `\r`,
+ * `\t`, `\\`, `\xNN`), as typed with `--raw`, and Enter after it with
+ * `--submit`. `--submit` alone presses Enter.
+ */
+function readTerminalWriteData(args: string[]): string {
+  const value = readValue(args, ["--data", "--value", "--text"]);
+  const raw = readFlag(args, ["--raw"]);
+  const submit = readFlag(args, ["--submit"]);
+  const text = value ?? args.join(" ");
+  if (!text.length && !submit) throw new CliUsageError("data is required (--data <text>, or --submit to press Enter).");
+  const decoded = raw ? text : decodeTerminalInputEscapes(text);
+  return submit ? `${decoded}\r` : decoded;
 }
 
 export function readFlag(args: string[], names: readonly string[]): boolean {
@@ -11859,9 +11881,7 @@ function buildTerminalPlan(args: string[]): CliPlan {
     const terminal = readValue(args, ["--terminal", "--terminal-id"]);
     const ptyId = readValue(args, ["--pty", "--pty-id"]);
     const chat = chatSessionId();
-    const data =
-      readValue(args, ["--data", "--value", "--text"]) ?? args.join(" ");
-    if (!data.length) throw new CliUsageError("data is required.");
+    const data = readTerminalWriteData(args);
     return {
       kind: "execute",
       label: "terminal write",
@@ -18794,9 +18814,7 @@ function buildAppControlSubcommandPlan(args: string[]): CliPlan {
       };
     }
     if (mode === "write" || mode === "send" || mode === "input") {
-      const data =
-        readValue(args, ["--data", "--value", "--text"]) ?? args.join(" ");
-      if (!data.length) throw new CliUsageError("data is required.");
+      const data = readTerminalWriteData(args);
       return {
         kind: "execute",
         label: "terminal write",

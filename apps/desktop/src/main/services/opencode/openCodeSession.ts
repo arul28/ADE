@@ -335,6 +335,34 @@ async function readLastAssistantText(client: OpenCodeClient, sessionId: string):
   return { text: "", inputTokens: null, outputTokens: null };
 }
 
+/**
+ * Why a helper session failed, as OpenCode recorded it on the reply (`: 429
+ * RateLimitError: …`), or "" when it recorded nothing. Helper failures on
+ * OpenCode's free models came back as a bare "OpenCode prompt failed." within
+ * 100 ms of the chat's own turn (live pass 19), which named no cause. The
+ * status code also lets naming treat a quota or sign-in failure as the
+ * provider's (`isProviderLevelNamingFailure`).
+ */
+async function readLastAssistantFailure(client: OpenCodeClient, sessionId: string): Promise<string> {
+  try {
+    const page = await client.message.list({ sessionID: sessionId, limit: 5, order: "desc", type: "assistant" });
+    for (const message of page.data) {
+      const error = (message as { error?: { type?: string; message?: string; status?: number } }).error;
+      if (!error) continue;
+      const detail = [
+        typeof error.status === "number" ? String(error.status) : null,
+        error.type?.trim() || null,
+      ].filter(Boolean).join(" ");
+      const text = error.message?.replace(/\s+/gu, " ").trim().slice(0, 300) ?? "";
+      const reason = [detail, text].filter(Boolean).join(": ");
+      if (reason) return `: ${reason}`;
+    }
+  } catch {
+    // The reason is a courtesy; the failure stands without it.
+  }
+  return "";
+}
+
 function helperModelRef(descriptor: ModelDescriptor, reasoningEffort: string | null | undefined): OpenCodeModelRef {
   const base = resolveOpenCodeModelRef(descriptor);
   const { variant } = resolveOpenCodeFastEffortSelection(descriptor, { fastMode: false, reasoningEffort });
@@ -399,7 +427,9 @@ export async function runOpenCodeTextPrompt(args: {
     await client.experimental.session.wait({ sessionID: sessionId }, args.signal ? { signal: args.signal } : undefined);
     if (args.signal?.aborted) throw new Error("OpenCode prompt aborted.");
     const info = await client.session.get({ sessionID: sessionId });
-    if (info.outcome === "failed") throw new Error("OpenCode prompt failed.");
+    if (info.outcome === "failed") {
+      throw new Error(`OpenCode prompt failed${await readLastAssistantFailure(client, sessionId)}.`);
+    }
     return await readLastAssistantText(client, sessionId);
   } finally {
     args.signal?.removeEventListener("abort", onAbort);

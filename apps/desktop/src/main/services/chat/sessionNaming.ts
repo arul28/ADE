@@ -16,7 +16,16 @@ import {
   backgroundUtilityModelId,
 } from "../../../shared/backgroundUtilityModel";
 import {
+  acpRegistryIdFor,
+  decodeOpenCodeRegistryId,
+  decodePiRegistryId,
+  encodePiRegistryId,
+  getDefaultModelDescriptor,
+  getModelById,
+  isLiveModelProviderGroup,
+  openCodeRegistryIdFor,
   resolveModelDescriptor,
+  resolveModelDescriptorForProvider,
   resolveProviderGroupForModel,
   type ModelDescriptor,
   type ModelProviderGroup,
@@ -609,6 +618,96 @@ export function buildSessionIntelligenceModelCandidates(args: {
   const cheaper = cheaperSameRouteModelId(args.availableModels, args.provider, own[0] ?? args.sessionModelId ?? args.sessionModel);
   // An ADE Free Models chat has no helper model: it keeps its deterministic title.
   return (cheaper ? [cheaper, ...own] : own).filter(backgroundUtilityModelAllowed);
+}
+
+/** Split `provider/model` at its first slash; null when either side is empty. */
+function splitProviderModel(raw: string): { provider: string; model: string } | null {
+  const slash = raw.indexOf("/");
+  if (slash <= 0 || slash >= raw.length - 1) return null;
+  const provider = raw.slice(0, slash).trim();
+  const model = raw.slice(slash + 1).trim();
+  return provider && model ? { provider, model } : null;
+}
+
+/**
+ * The registry id of the model a provider CLI launched with. A CLI's launch
+ * config holds the model in the CLI's own words: OpenCode's `provider/model`
+ * (`opencode/deepseek-v4.1-flash-free`, `opencode-go/beam-free`), Pi's
+ * `provider/model`, Grok's `grok-4.5`, or DAEX's provider name in front
+ * (`grok/grok-4.5`, `copilot/auto`). Those are not registry ids, and a helper
+ * call on one failed with "Unknown model" (live pass 19) or ran a different
+ * descriptor than the CLI. Null when the model is not this provider's: a
+ * helper never runs a CLI's text on another vendor.
+ */
+export function cliLaunchModelRegistryId(
+  provider: ModelProviderGroup,
+  launchModel: string | null | undefined,
+): string | null {
+  const raw = launchModel?.trim();
+  if (!raw) return null;
+  const ownedBy = (id: string | null | undefined): string | null => {
+    if (!id) return null;
+    const descriptor = resolveModelDescriptor(id);
+    return descriptor && resolveProviderGroupForModel(descriptor) === provider ? descriptor.id : null;
+  };
+  if (provider === "opencode") {
+    // `opencode/<provider>/<model>` is already a registry id; anything else is
+    // OpenCode's own `<provider>/<model>`.
+    if (decodeOpenCodeRegistryId(raw)) return ownedBy(raw);
+    const split = splitProviderModel(raw);
+    return split ? ownedBy(openCodeRegistryIdFor(split.provider, split.model)) : null;
+  }
+  if (provider === "pi") {
+    if (decodePiRegistryId(raw)) return ownedBy(raw);
+    const split = splitProviderModel(raw);
+    if (!split || split.provider.includes("/")) return null;
+    try {
+      return ownedBy(encodePiRegistryId("default", split.provider, split.model));
+    } catch {
+      return null;
+    }
+  }
+  // DAEX's provider name in front (`grok/`, `copilot/`, `devin/`) is no part
+  // of the CLI's id; a registry family prefix (`xai/`) is the row's own id.
+  const split = splitProviderModel(raw);
+  const bare = split?.provider.toLowerCase() === provider ? split.model : null;
+  for (const ref of [raw, bare]) {
+    const owned = ref ? ownedBy(resolveModelDescriptorForProvider(ref, provider)?.id) : null;
+    if (owned) return owned;
+  }
+  // An ACP or SDK model no live list has named yet: `<family>/<id>` is the
+  // row the provider's catalog would give it.
+  if (isLiveModelProviderGroup(provider)) {
+    return ownedBy(getModelById(acpRegistryIdFor(provider, bare ?? raw))?.id);
+  }
+  return null;
+}
+
+/** Providers that route several vendors: with no model named, DAEX cannot know which one the CLI runs. */
+const MULTI_VENDOR_CLI_PROVIDERS: ReadonlySet<ModelProviderGroup> = new Set<ModelProviderGroup>(["opencode", "pi"]);
+
+/**
+ * The helper model for a provider CLI's title, as for that provider's chats
+ * (`buildSessionIntelligenceModelCandidates`): the cheap helper for Claude,
+ * Codex and Cursor; otherwise the model the CLI launched with, or the
+ * provider's default model (what the CLI runs when no `--model` was given, on
+ * the same account). Empty only for an OpenCode or Pi CLI with no model named.
+ */
+export function buildCliHelperModelCandidates(args: {
+  provider: ModelProviderGroup | null | undefined;
+  launchModels: Array<string | null | undefined>;
+}): string[] {
+  const provider = args.provider;
+  if (!provider) return [];
+  let sessionModelId: string | null = null;
+  for (const launchModel of args.launchModels) {
+    sessionModelId = cliLaunchModelRegistryId(provider, launchModel);
+    if (sessionModelId) break;
+  }
+  if (!sessionModelId && !MULTI_VENDOR_CLI_PROVIDERS.has(provider)) {
+    sessionModelId = getDefaultModelDescriptor(provider)?.id ?? null;
+  }
+  return buildSessionIntelligenceModelCandidates({ availableModels: [], provider, sessionModelId });
 }
 
 export type NamingAttemptFailure = {
