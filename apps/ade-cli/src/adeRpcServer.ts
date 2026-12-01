@@ -4374,6 +4374,10 @@ const CHAT_ACTION_SCOPE = new Map<string, "mesh" | "self">([
   ["continueUsageLimitOnAlternate", "self"],
   // Changes which login pays for a chat's next turn.
   ["switchAccount", "self"],
+  // A chat's fallback chain. An agent sets its own (the default target) or,
+  // when the user asks, another chat's, as it may change any chat's model.
+  ["getFallbackChain", "mesh"],
+  ["setFallbackChain", "mesh"],
   ["requestSessionAttention", "self"],
   ["clearAsk", "self"],
   // `ade devices use|current`: a chat picks and reads its own device sources.

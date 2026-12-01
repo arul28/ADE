@@ -2,6 +2,11 @@ import type { SlowLinkPreference } from "../shared/slowLinkMode";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
 import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
+import type {
+  AgentChatFallbackChainView,
+  AgentChatGetFallbackChainArgs,
+  AgentChatSetFallbackChainArgs,
+} from "../shared/chatFallbackChain";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import type { MessagesIntegrationSettings, MessagesIntegrationStatus } from "../shared/types/messagesIntegration";
 import type { BuiltInBrowserSaveLoginOffer } from "../shared/types/builtInBrowserLoginCapture";
@@ -10414,6 +10419,32 @@ const adeBridge = {
         "switchAccount",
         { args },
         () => ipcRenderer.invoke(IPC.agentChatSwitchAccount, args),
+      );
+      agentChatSummaryCache.clear();
+      return result;
+    },
+    getFallbackChain: async (
+      args: AgentChatGetFallbackChainArgs,
+      pin?: OpenProjectBinding | null,
+    ): Promise<AgentChatFallbackChainView> =>
+      await callPinnedOrBoundRuntimeActionOr(
+        pin,
+        "chat",
+        "getFallbackChain",
+        { args },
+        () => ipcRenderer.invoke(IPC.agentChatGetFallbackChain, args),
+      ),
+    setFallbackChain: async (
+      args: AgentChatSetFallbackChainArgs,
+      pin?: OpenProjectBinding | null,
+    ): Promise<AgentChatFallbackChainView> => {
+      agentChatSummaryCache.clear();
+      const result = await callPinnedOrBoundRuntimeActionOr(
+        pin,
+        "chat",
+        "setFallbackChain",
+        { args },
+        () => ipcRenderer.invoke(IPC.agentChatSetFallbackChain, args),
       );
       agentChatSummaryCache.clear();
       return result;

@@ -1745,6 +1745,26 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
       });
     };
   }
+  if (typeof base.getFallbackChain === "function") {
+    service.getFallbackChain = (args?: unknown) => {
+      const record = readObjectActionArg(args, "chat.getFallbackChain");
+      return agentChatService.getFallbackChain({
+        sessionId: requireNonEmptyString(record.sessionId, "sessionId"),
+      });
+    };
+  }
+  if (typeof base.setFallbackChain === "function") {
+    service.setFallbackChain = (args?: unknown) => {
+      const record = readObjectActionArg(args, "chat.setFallbackChain");
+      if (!("chain" in record)) {
+        throw new Error("chat.setFallbackChain needs { sessionId, chain } (chain: null clears it).");
+      }
+      return agentChatService.setFallbackChain({
+        sessionId: requireNonEmptyString(record.sessionId, "sessionId"),
+        chain: (record.chain ?? null) as never,
+      });
+    };
+  }
   if (typeof base.getChatEventHistory === "function") {
     service.getChatEventHistory = (args?: unknown, positionalOptions?: unknown) => {
       const actionArgs = positionalOptions === undefined ? args : [args, positionalOptions];

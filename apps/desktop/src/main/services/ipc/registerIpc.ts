@@ -67,6 +67,11 @@ import { createDiskPressureMonitor, type DiskPressureMonitor, type DiskPressureS
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripHostOnlyChatMetadata } from "../../../shared/chatAutoResume";
+import type {
+  AgentChatFallbackChainView,
+  AgentChatGetFallbackChainArgs,
+  AgentChatSetFallbackChainArgs,
+} from "../../../shared/chatFallbackChain";
 import { IPC } from "../../../shared/ipc";
 import {
   editorTargetDefinition,
@@ -10303,6 +10308,22 @@ export function registerIpc({
     async (_event, arg: AgentChatSwitchAccountArgs): Promise<AgentChatSwitchAccountResult> => {
       const ctx = ensureAgentChatContext();
       return ctx.agentChatService.switchAccount(arg);
+    },
+  );
+
+  handle(
+    IPC.agentChatGetFallbackChain,
+    async (_event, arg: AgentChatGetFallbackChainArgs): Promise<AgentChatFallbackChainView> => {
+      const ctx = ensureAgentChatContext();
+      return ctx.agentChatService.getFallbackChain(arg);
+    },
+  );
+
+  handle(
+    IPC.agentChatSetFallbackChain,
+    async (_event, arg: AgentChatSetFallbackChainArgs): Promise<AgentChatFallbackChainView> => {
+      const ctx = ensureAgentChatContext();
+      return ctx.agentChatService.setFallbackChain(arg);
     },
   );
 

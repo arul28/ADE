@@ -109,6 +109,8 @@ const READ_ONLY_COMMANDS: ReadonlyMap<string, ReadonlySet<string> | true> = new 
   ])],
   // `ade chat deleted list` reads Recently deleted; `reopen` creates a chat.
   ["chat deleted", new Set(["list", "ls"])],
+  // `ade chat fallback show` reads a chat's fallback chain; `set` and `clear` change it.
+  ["chat fallback", new Set(["show", "get"])],
   ["terminal", new Set(["list", "read", "active"])],
   ["history", new Set(["list", "show", "commits"])],
   ["drafts", new Set(["list", "show"])],
@@ -148,7 +150,7 @@ const READ_ONLY_COMMANDS: ReadonlyMap<string, ReadonlySet<string> | true> = new 
 /** Commands whose `<command> <word>` names a nested group, not a subcommand. */
 const NESTED_GROUPS: ReadonlySet<string> = new Set([
   "prs stacks", "github issue", "github app-auth", "automations webhook", "usage budget", "providers accounts",
-  "chat deleted", "lanes deleted", "lane deleted",
+  "chat deleted", "chat fallback", "lanes deleted", "lane deleted",
 ]);
 
 type RemoteCommandVerdict =

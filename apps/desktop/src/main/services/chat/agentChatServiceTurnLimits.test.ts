@@ -769,6 +769,71 @@ describe("createAgentChatService", () => {
           && /^Paused: (?:limit resets|resumes) at /.test(event.event.message))).toBe(false);
       });
 
+      describe("fallback chain", () => {
+        const codexChat = async (scheduledWork: ReturnType<typeof createScheduledWorkDb>) => {
+          const events: AgentChatEventEnvelope[] = [];
+          const { service } = createService({
+            db: scheduledWork.db,
+            onEvent: (event: AgentChatEventEnvelope) => events.push(event),
+          });
+          const session = await service.createSession({
+            laneId: "lane-1",
+            provider: "codex",
+            model: "gpt-5.4",
+            modelId: "openai/gpt-5.4",
+          });
+          return { service, session, events };
+        };
+
+        // Don't continue does not stop a chain (as it does not stop Smart balance).
+        it.each([true, false])("skips a step whose provider is not on this machine and, at a stop end, arms nothing (auto-continue %s)", async (autoContinue) => {
+          const scheduledWork = createScheduledWorkDb();
+          const { service, session, events } = await codexChat(scheduledWork);
+          if (!autoContinue) await service.updateSession({ sessionId: session.id, autoContinueAtUsageLimit: false });
+          // The harness detects no CLI at all, so Qwen's CLI is not here.
+          service.setFallbackChain({
+            sessionId: session.id,
+            chain: { steps: [{ modelId: "qwen/qwen3-coder-plus" }], end: "stop" },
+          });
+
+          await failTurnAtUsageLimit(service, session.id, "turn-chain-stop", new Date(Date.now() + 30 * 60_000).toISOString());
+
+          await vi.waitFor(async () => {
+            const summary = await service.getSessionSummary(session.id);
+            expect(summary?.fallbackChainState?.lastMove).toMatchObject({
+              outcome: "stop",
+              skipped: [expect.objectContaining({ stepIndex: 0, reason: "unavailable" })],
+            });
+            expect(summary?.usageLimitResume?.state).toBe("opted_out");
+          });
+          // Stop records the limit for the person; nothing is armed, and the
+          // chat's own auto-continue setting is left as it was.
+          expect(await service.listScheduledWork({ sessionId: session.id })).toEqual([]);
+          expect((await service.getSessionSummary(session.id))?.autoContinueAtUsageLimit).toBe(autoContinue);
+          expect((await service.getSessionSummary(session.id))?.modelId).toBe("openai/gpt-5.4");
+          expect(events.some((event) => event.event.type === "system_notice"
+            && /no fallback model is left\. Stopped at the limit\./.test(event.event.message))).toBe(true);
+        });
+
+        it("is removed by a model change, and kept by an effort-only change", async () => {
+          const scheduledWork = createScheduledWorkDb();
+          const { service, session } = await codexChat(scheduledWork);
+          service.setFallbackChain({
+            sessionId: session.id,
+            chain: { steps: [{ modelId: "openai/gpt-5.5" }], end: "wait", returnWhenReset: true },
+          });
+
+          const effortOnly = await service.updateSession({ sessionId: session.id, reasoningEffort: "high" });
+          expect(effortOnly.fallbackChainRemoved).toBeUndefined();
+          expect((await service.getSessionSummary(session.id))?.fallbackChain?.steps).toHaveLength(1);
+
+          const switched = await service.updateSession({ sessionId: session.id, modelId: "openai/gpt-5.5" });
+          expect(switched.fallbackChainRemoved).toMatchObject({ steps: [expect.objectContaining({ modelId: "openai/gpt-5.5" })] });
+          expect((await service.getSessionSummary(session.id))?.fallbackChain).toBeUndefined();
+          expect(service.getFallbackChain({ sessionId: session.id }).fallbackChain).toBeNull();
+        });
+      });
+
       it("replaces the pending auto-resume instead of stacking on a repeat usage limit", async () => {
         const scheduledWork = createScheduledWorkDb();
         const { service } = createService({ db: scheduledWork.db });

@@ -1,5 +1,10 @@
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
 import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
+import type {
+  AgentChatFallbackChainView,
+  AgentChatGetFallbackChainArgs,
+  AgentChatSetFallbackChainArgs,
+} from "../shared/chatFallbackChain";
 import type { RendererMemorySnapshot } from "../shared/types/rendererMemory";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { ChatDeviceSourcesResult, ChatSetDeviceSourceArgs } from "../shared/types/deviceSources";
@@ -3136,6 +3141,16 @@ declare global {
           args: AgentChatSwitchAccountArgs,
           pin: OpenProjectBinding,
         ) => Promise<AgentChatSwitchAccountResult>;
+        /** The chat's fallback chain and live state. `pin` is the chat's machine copy. */
+        getFallbackChain: (
+          args: AgentChatGetFallbackChainArgs,
+          pin: OpenProjectBinding,
+        ) => Promise<AgentChatFallbackChainView>;
+        /** Sets or (`chain: null`) clears the chat's fallback chain on its own machine. */
+        setFallbackChain: (
+          args: AgentChatSetFallbackChainArgs,
+          pin: OpenProjectBinding,
+        ) => Promise<AgentChatFallbackChainView>;
         setScheduledWorkPaused: (
           args: AgentChatSetScheduledWorkPausedArgs,
           pin: OpenProjectBinding,

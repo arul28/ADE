@@ -21,6 +21,7 @@ import {
   Hash,
   Lightning,
   Link,
+  LinkSimple,
   PencilSimple,
   Prohibit,
   PushPin,
@@ -95,6 +96,7 @@ import {
 } from "./AutoHandoffModal";
 import type { ChatHandoffIntent } from "../../lib/chatHandoffIntent";
 import { CrossMachineMoveSubmenu } from "./CrossMachineMoveSubmenu";
+import { FallbackChainEditor } from "../chat/fallbackChain/FallbackChainEditor";
 import { isImeComposing } from "../../lib/imeComposition";
 
 const SESSION_METADATA_GENERATION_ACTIONS: ReadonlyArray<{
@@ -271,6 +273,11 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
     binding?: OpenProjectBinding | null;
     existingRules: AutomationRuleSummary[];
   } | null>(null);
+  // Same reason again: "Fallback chain…" closes the menu as it opens the editor.
+  const [fallbackChain, setFallbackChain] = useState<{
+    session: TerminalSessionSummary;
+    binding: OpenProjectBinding;
+  } | null>(null);
 
   return (
     <>
@@ -280,6 +287,17 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
           menu={props.menu}
           onManageLane={(laneId, extras) => setManagedLane({ laneId, ...extras })}
           onOpenAutoHandoff={(args) => setAutoHandoff(args)}
+          onOpenFallbackChain={(args) => setFallbackChain(args)}
+        />
+      ) : null}
+      {fallbackChain && window.ade?.agentChat ? (
+        <FallbackChainEditor
+          key={`${fallbackChain.binding.key}:${fallbackChain.session.id}`}
+          sessionId={fallbackChain.session.id}
+          pin={fallbackChain.binding}
+          api={window.ade.agentChat}
+          chatTitle={fallbackChain.session.title}
+          onClose={() => setFallbackChain(null)}
         />
       ) : null}
       {autoHandoff ? (
@@ -326,6 +344,7 @@ function SessionContextMenuPanel({
   onRemoveFromGrid,
   onManageLane,
   onOpenAutoHandoff,
+  onOpenFallbackChain,
   parentSessionTitle = null,
 }: Omit<SessionContextMenuProps, "menu"> & {
   menu: NonNullable<SessionContextMenuState>;
@@ -338,6 +357,7 @@ function SessionContextMenuPanel({
     binding?: OpenProjectBinding | null;
     existingRules: AutomationRuleSummary[];
   }) => void;
+  onOpenFallbackChain: (args: { session: TerminalSessionSummary; binding: OpenProjectBinding }) => void;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [tagging, setTagging] = useState(false);
@@ -956,6 +976,22 @@ function SessionContextMenuPanel({
               </button>
             ) : null}
           </MenuSubmenu>
+        ) : null}
+        {/* Chats only: a provider CLI or a shell has no chain. The editor
+            reads and writes on the row's own machine (`binding`). */}
+        {isChat && !launchPending && session.spawnKind !== "subagent" && binding ? (
+          <button
+            type="button"
+            data-testid="session-menu-fallback-chain"
+            className={MENU_ITEM_CLASS}
+            onClick={() => {
+              onOpenFallbackChain({ session, binding });
+              onClose();
+            }}
+          >
+            <MenuRowIcon icon={LinkSimple} />
+            Fallback chain…
+          </button>
         ) : null}
 
         {/* An agent CLI hands off into a new chat on its own model, or moves

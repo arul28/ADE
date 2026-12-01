@@ -26,6 +26,7 @@ import type { ChatThreadComment, ChatThreadCommentSelection } from "../threadCom
 import type { ClaudePromptCache } from "../claudePromptCache";
 import type { ClaudePluginUiSnapshot } from "../claudePluginUi";
 import type { SessionActivePrWatch } from "../prWatch";
+import type { AgentChatFallbackChain, AgentChatFallbackChainState } from "../chatFallbackChain";
 import type { ModelId, UpdateChatContinueHold } from "./core";
 import type { CtoCapabilityMode } from "./cto";
 import type { FileDiff } from "./git";
@@ -2833,6 +2834,10 @@ export type AgentChatEvent =
        * See `AgentChatUsageLimitResume`.
        */
       usageLimitResume?: AgentChatUsageLimitResume | null;
+      /** The chat's fallback chain changed (set, cleared, or removed by a model change); null means none. */
+      fallbackChain?: AgentChatFallbackChain | null;
+      /** The chain's live state changed (a move, a return, a pending move). */
+      fallbackChainState?: AgentChatFallbackChainState | null;
       /** The chat moved to this provider account (a user switch or a usage-limit move). */
       instanceId?: string;
       spawnKind?: AgentChatSpawnKind;
@@ -3521,6 +3526,14 @@ export type AgentChatSession = PersonalAttachmentRootsField & {
    * `false` is the per-chat opt-out. Subscription limits only, not API billing.
    */
   autoContinueAtUsageLimit?: boolean;
+  /**
+   * Backup models this chat moves down at a usage limit (`shared/chatFallbackChain.ts`).
+   * Absent or null: no chain, today's behaviour. Set with `chat.setFallbackChain`;
+   * a model change by a person or an agent removes it.
+   */
+  fallbackChain?: AgentChatFallbackChain | null;
+  /** The chain's live state: the step the chat is on, the model it returns to and when. */
+  fallbackChainState?: AgentChatFallbackChainState | null;
   /** Durable Cursor Cloud agent id once this session has been promoted to cloud. */
   cursorCloudAgentId?: string;
   /** Default runtime for new turns in this session (set on promotion). */
@@ -3765,6 +3778,10 @@ export type AgentChatSessionSummary = PersonalAttachmentRootsField & {
   acpPermissionMode?: AgentChatAcpPermissionMode;
   acpConfigSnapshot?: AgentChatAcpConfigSnapshot | null;
   autoContinueAtUsageLimit?: boolean;
+  /** See AgentChatSession.fallbackChain. */
+  fallbackChain?: AgentChatFallbackChain | null;
+  /** See AgentChatSession.fallbackChainState. */
+  fallbackChainState?: AgentChatFallbackChainState | null;
   /**
    * ISO instant this chat is parked waiting for a usage-limit reset. Distinct
    * from `nextWakeAt` (any scheduled wake) so the session list can read Parked
@@ -5268,6 +5285,12 @@ export type AgentChatCrossMachineHandoffCapsule = {
     url: string | null;
   }>;
   continuationPrompt: string;
+  /**
+   * The chat's fallback chain, when the move keeps its model. The destination
+   * checks it again there (an account travels by its email in `accountLabel`)
+   * and starts its live state fresh. Absent from older sources.
+   */
+  fallbackChain?: AgentChatFallbackChain;
   /**
    * Absent = brief (v1 capsules). Fork capsules carry the provider-native
    * session history in `forkTransport` and the ADE transcript in
@@ -6852,6 +6875,15 @@ export type AgentChatContinueUsageLimitOnAlternateResult =
       /** Ready-to-render sentence; clients show it as-is. */
       message: string;
     };
+
+/**
+ * What `chat.updateSession` answers: the updated chat, plus
+ * `fallbackChainRemoved` when the update changed the chat's model and so
+ * removed its fallback chain (the chain as it was). Absent otherwise.
+ */
+export type AgentChatUpdateSessionResult = AgentChatSession & {
+  fallbackChainRemoved?: AgentChatFallbackChain;
+};
 
 /** Move a chat to another account of its provider, keeping its thread. */
 export type AgentChatSwitchAccountArgs = {
