@@ -7,7 +7,7 @@ icon: "mobile"
 The **iOS Simulator** drawer drives the system iOS Simulator from inside DAEX's Work tab. It discovers your launchable iOS targets, builds and launches the app, mirrors the running Simulator window into the drawer, and turns drawer gestures into either simulator input or context for the active chat. When you tap a SwiftUI view in inspect mode, the agent gets the element's **source file and line**, not a guess from stale code.
 
 <Note>
-The drawer is **macOS-only**; from Windows, Linux or a Mac without Xcode, use the simulator on [another of your Macs](#a-simulator-on-another-mac). `xcrun`, `xcodebuild`, and Simulator.app must be available on the runtime host. `idb` and `idb_companion` are optional but unlock direct tap, drag, text, and accessibility-backed inspection.
+The drawer is **macOS-only**; from Windows, Linux or a Mac without Xcode, use [the DAEX Cloud iPhone](#the-daex-cloud-iphone) or the simulator on [another of your Macs](#a-simulator-on-another-mac). `xcrun`, `xcodebuild`, and Simulator.app must be available on the runtime host. `idb` and `idb_companion` are optional but unlock direct tap, drag, text, and accessibility-backed inspection.
 </Note>
 
 ## What the drawer does
@@ -73,7 +73,19 @@ A chat can use the simulator on another of your Macs without moving there. `daex
 
 ## No Mac?
 
-The drawer needs a Mac with Xcode. From Windows, Linux or a Mac without Xcode, a chat can use the simulator on [another of your Macs](#a-simulator-on-another-mac). A cloud iPhone simulator on DAEX Cloud is in limited preview and not generally available.
+The drawer needs a Mac with Xcode. From Windows, Linux or a Mac without Xcode, a chat can use the simulator on [another of your Macs](#a-simulator-on-another-mac). Or use [the DAEX Cloud iPhone](#the-daex-cloud-iphone), which needs no Mac at all.
+
+## The DAEX Cloud iPhone
+
+The **DAEX Cloud iPhone** is an iPhone simulator that runs on DAEX Cloud, so a chat on any machine (Windows, Linux, the web, a Mac without Xcode) can build and drive an iOS app. Pick **DAEX Cloud** in the drawer's **Runs on** row, or have the agent run `daex devices use ios@cloud`; every `daex apple` command then goes to it.
+
+- One phone per account: every chat that uses `ios@cloud` drives the same one.
+- It stops after 5 minutes with no command or input, and after 2 hours at most. The drawer shows the credits left and the idle stop while it runs, with **Keep on** in the last 90 seconds.
+- The chat whose agent started it gets a line when it starts and when it stops.
+- It uses your DAEX Cloud credits: 5 a minute, charged by the second, and less with ads on. The free plan's monthly credits cover it too. See [Plans and pricing](/cloud/pricing).
+- A machine with a DAEX older than 1.2.131 can't reach it; the drawer and `daex devices` say to update DAEX there.
+
+For full macOS and Xcode in the cloud, start a lane on a [cloud Mac](/cloud/overview#cloud-macs-and-the-cloud-iphone).
 
 ## Drive it from the CLI
 
