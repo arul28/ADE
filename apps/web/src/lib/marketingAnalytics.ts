@@ -531,7 +531,10 @@ export class MarketingAnalytics {
       const eventKey = `${item.event}:${item.key}`;
       const at = item.at.getTime();
       const previous = accepted.get(eventKey);
-      if (previous !== undefined && Math.abs(at - previous) < MARKETING_ANALYTICS_LIMITS.dedupeMs[item.event]) continue;
+      if (previous !== undefined && Math.abs(at - previous) < MARKETING_ANALYTICS_LIMITS.dedupeMs[item.event]) {
+        if (this.storageHealthy) this.recordDrop(this.readState(this.now()), "duplicate");
+        continue;
+      }
       if (this.capture(item.event, item.properties, item.key, item) === "sent") accepted.set(eventKey, at);
     }
   }
