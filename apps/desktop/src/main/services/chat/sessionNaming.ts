@@ -9,6 +9,7 @@
  * buildSessionIntelligenceModelCandidates). Settings pickers are not part of it.
  */
 import { tailTextAtCodePoint } from "../../../shared/codePointText";
+import { isFreeModelId } from "../../../shared/freeModels";
 import {
   adeBackgroundUtilityProvider,
   adeBackgroundUtilityProviderFromToolType,
@@ -23,6 +24,7 @@ import {
   getDefaultModelDescriptor,
   getModelById,
   isLiveModelProviderGroup,
+  liveCatalogModelIds,
   openCodeRegistryIdFor,
   resolveModelDescriptor,
   resolveModelDescriptorForProvider,
@@ -586,6 +588,48 @@ export function cheaperSameRouteModelId(
 }
 
 /**
+ * An OpenCode chat or CLI on one of OpenCode's free models. The free tier
+ * allows few extra calls: its helper calls (title, summary, suggestion) were
+ * refused with 429 while the turns on the same model ran (live pass 20).
+ */
+export function isFreeOpenCodeHelperModel(
+  provider: string | null | undefined,
+  modelRef: string | null | undefined,
+): boolean {
+  if (provider?.trim() !== "opencode") return false;
+  const ref = modelRef?.trim();
+  if (!ref) return false;
+  return isFreeModelId(resolveModelDescriptor(ref)?.id ?? ref);
+}
+
+/**
+ * The helper model for an OpenCode chat or CLI on a free model: the cheapest
+ * priced, non-free model a provider the person connected to OpenCode serves
+ * (the same upstream first), never a costly one. Null when none is connected:
+ * the helpers are skipped and the chat keeps its deterministic title.
+ */
+function cheapestPaidOpenCodeModelId(
+  availableModels: ModelDescriptor[],
+  sessionModelRef: string | null | undefined,
+): string | null {
+  const current = sessionModelRef?.trim() ? resolveModelDescriptor(sessionModelRef.trim()) : null;
+  let best: ModelDescriptor | null = null;
+  let bestSameUpstream = false;
+  for (const candidate of availableModels) {
+    if (candidate.deprecated || !hasCostSignal(candidate)) continue;
+    if (candidate.inputPricePer1M === 0 || candidate.costTier === "high" || candidate.costTier === "very_high") continue;
+    if (resolveProviderGroupForModel(candidate) !== "opencode" || isFreeModelId(candidate.id)) continue;
+    if (!backgroundUtilityModelAllowed(candidate.id)) continue;
+    const sameUpstream = (candidate.openCodeProviderId ?? null) === (current?.openCodeProviderId ?? null);
+    if (!best || (sameUpstream && !bestSameUpstream) || (sameUpstream === bestSameUpstream && isCheaperModel(candidate, best))) {
+      best = candidate;
+      bestSameUpstream = sameUpstream;
+    }
+  }
+  return best?.id ?? null;
+}
+
+/**
  * Session intelligence runs on a model from the vendor the chat already talks
  * to: the cheap helper for a Claude, Codex, or Cursor chat (Haiku, Luna,
  * Composer). For every other provider it is the cheapest model the same
@@ -593,7 +637,9 @@ export function cheaperSameRouteModelId(
  * own model behind it, or the chat's own model alone when nothing cheaper is
  * known. A chat's content never goes to another vendor; when the calls fail
  * the caller keeps its deterministic title, and the agent renames the chat or
- * lane itself.
+ * lane itself. An OpenCode chat on a free model runs its helpers on a cheap
+ * paid model of a provider connected to the same OpenCode, or none at all
+ * (`isFreeOpenCodeHelperModel`): the free tier refused them with 429.
  */
 export function buildSessionIntelligenceModelCandidates(args: {
   availableModels: ModelDescriptor[];
@@ -615,6 +661,12 @@ export function buildSessionIntelligenceModelCandidates(args: {
   const preferred = [args.sessionModelId, args.sessionModel];
   const pool = withSessionModelDescriptors(args.availableModels, preferred);
   const own = buildNamingModelCandidates({ availableModels: pool, preferred }).slice(0, 1);
+  const ownRef = own[0] ?? args.sessionModelId ?? args.sessionModel;
+  // An ADE Free Models chat keeps its own rule below (no helper at all).
+  if (backgroundUtilityModelAllowed(ownRef) && isFreeOpenCodeHelperModel(args.provider, ownRef)) {
+    const paid = cheapestPaidOpenCodeModelId(args.availableModels, ownRef);
+    return paid ? [paid] : [];
+  }
   const cheaper = cheaperSameRouteModelId(args.availableModels, args.provider, own[0] ?? args.sessionModelId ?? args.sessionModel);
   // An ADE Free Models chat has no helper model: it keeps its deterministic title.
   return (cheaper ? [cheaper, ...own] : own).filter(backgroundUtilityModelAllowed);
@@ -687,11 +739,55 @@ export function cliLaunchModelRegistryId(
 const MULTI_VENDOR_CLI_PROVIDERS: ReadonlySet<ModelProviderGroup> = new Set<ModelProviderGroup>(["opencode", "pi"]);
 
 /**
+ * A provider's cheap model that its helper calls are known to run on, in the
+ * CLI's own words. Devin's chat helpers ran on SWE-2 Flash Medium on an
+ * account whose default (Adaptive) needs Pro (live pass 20).
+ */
+const CLI_HELPER_CHEAP_MODEL: Partial<Record<ModelProviderGroup, string>> = {
+  devin: "swe-2-flash-medium",
+};
+
+/** Providers whose default model a plan can lock, so a helper never falls back to it. */
+const PLAN_GATED_DEFAULT_PROVIDERS: ReadonlySet<ModelProviderGroup> = new Set<ModelProviderGroup>(["devin"]);
+
+function hasCostSignal(descriptor: ModelDescriptor): boolean {
+  return descriptor.inputPricePer1M != null || descriptor.billingMultiplier != null || descriptor.costTier != null;
+}
+
+/**
+ * The model a CLI's helper runs on when the CLI named none: the provider's
+ * known cheap model or its cheapest priced model, when the account's live
+ * list names it, else its default (what the CLI runs with no `--model`, on
+ * the same account) unless a live list leaves it out or a plan can lock it
+ * (Devin). A provider with no live list (Droid) keeps its default. Null when
+ * nothing is known to be available; the caller skips the helper with a log
+ * line.
+ */
+function availableCliHelperFallbackModelId(provider: ModelProviderGroup): string | null {
+  if (!isLiveModelProviderGroup(provider)) return getDefaultModelDescriptor(provider)?.id ?? null;
+  const listed = liveCatalogModelIds(provider);
+  const known = cliLaunchModelRegistryId(provider, CLI_HELPER_CHEAP_MODEL[provider]);
+  if (known && listed.has(known)) return known;
+  let cheapest: ModelDescriptor | null = null;
+  for (const id of listed) {
+    const descriptor = resolveModelDescriptor(id);
+    if (!descriptor || descriptor.deprecated || !hasCostSignal(descriptor)) continue;
+    if (resolveProviderGroupForModel(descriptor) !== provider) continue;
+    if (!cheapest || isCheaperModel(descriptor, cheapest)) cheapest = descriptor;
+  }
+  if (cheapest) return cheapest.id;
+  if (PLAN_GATED_DEFAULT_PROVIDERS.has(provider)) return null;
+  const fallback = getDefaultModelDescriptor(provider)?.id ?? null;
+  return fallback && (!listed.size || listed.has(fallback)) ? fallback : null;
+}
+
+/**
  * The helper model for a provider CLI's title, as for that provider's chats
  * (`buildSessionIntelligenceModelCandidates`): the cheap helper for Claude,
- * Codex and Cursor; otherwise the model the CLI launched with, or the
- * provider's default model (what the CLI runs when no `--model` was given, on
- * the same account). Empty only for an OpenCode or Pi CLI with no model named.
+ * Codex and Cursor; otherwise the model the CLI launched with, or a model the
+ * account is known to have (`availableCliHelperFallbackModelId`). Never a
+ * default the account may lack. Empty for an OpenCode or Pi CLI with no model
+ * named, or when no model is known to be available.
  */
 export function buildCliHelperModelCandidates(args: {
   provider: ModelProviderGroup | null | undefined;
@@ -704,8 +800,8 @@ export function buildCliHelperModelCandidates(args: {
     sessionModelId = cliLaunchModelRegistryId(provider, launchModel);
     if (sessionModelId) break;
   }
-  if (!sessionModelId && !MULTI_VENDOR_CLI_PROVIDERS.has(provider)) {
-    sessionModelId = getDefaultModelDescriptor(provider)?.id ?? null;
+  if (!sessionModelId && !MULTI_VENDOR_CLI_PROVIDERS.has(provider) && !adeBackgroundUtilityProvider(provider)) {
+    sessionModelId = availableCliHelperFallbackModelId(provider);
   }
   return buildSessionIntelligenceModelCandidates({ availableModels: [], provider, sessionModelId });
 }

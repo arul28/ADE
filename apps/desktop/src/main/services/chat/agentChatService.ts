@@ -1807,6 +1807,7 @@ import {
   buildSessionIntelligenceModelCandidates,
   extractLatestAssistantParagraphs,
   formatConversationTranscript,
+  isFreeOpenCodeHelperModel,
   isNamingMetaReply,
   hasModelControlMarkup,
   LANE_NAME_FROM_PROMPT_SYSTEM_PROMPT,
@@ -2125,6 +2126,7 @@ import {
   cliChildResultStatus,
   cliChildRunKey,
   composeCliChildReport,
+  cliChildGuidanceText,
   lastMeaningfulTerminalLines,
   readCliProviderFinalMessage,
   type CliChildLineage,
@@ -5629,6 +5631,10 @@ type ClaudeDaemonResponse = {
 };
 
 const MAX_CLAUDE_DAEMON_RESPONSE_BYTES = 1024 * 1024;
+
+/** A live CLI's screen is read for a report once two reads this far apart match, at most this many more times. */
+const CLI_TAIL_SETTLE_INTERVAL_MS = 300;
+const CLI_TAIL_SETTLE_READS = 5;
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -13095,6 +13101,8 @@ export function createAgentChatService(args: {
     // A person's text for a CLI (`agentCliTyping.ts`): `typeLineIntoAgentCli` for an older
     // desktop's `when: "now"`; `getTrackedCliTurn`, whether the CLI reported its turn running.
     & Partial<Pick<ReturnType<typeof createPtyService>, "typeLineIntoAgentCli" | "getTrackedCliTurn">>
+    // The reply text a CLI's own events carried (OpenCode), for a child's report.
+    & Partial<Pick<ReturnType<typeof createPtyService>, "readCliReplyText">>
     // A tracked CLI's turn boundaries: its finished turns report to its parent
     // and settle a waiting automation step.
     & TrackedCliTurnSignals
@@ -20451,6 +20459,19 @@ export function createAgentChatService(args: {
       sessionModelId: managed.session.modelId,
       sessionModel: managed.session.model,
     });
+    // An OpenCode chat on a free model with no paid model connected: its
+    // helpers are skipped (the free tier refused them with 429). Said once,
+    // at the first title.
+    if (
+      !candidateModelIds.length
+      && stage === "initial"
+      && isFreeOpenCodeHelperModel(managed.session.provider, managed.session.modelId ?? managed.session.model)
+    ) {
+      logger.info("agent_chat.free_model_helpers_skipped", {
+        sessionId: managed.session.id,
+        modelId: managed.session.modelId ?? managed.session.model ?? null,
+      });
+    }
     // A provider with no cheaper model than the chat's own names the chat
     // once: a refine would run the chat's model a second time.
     // A title written from a short prompt still gets its one refine.
@@ -55726,18 +55747,46 @@ export function createAgentChatService(args: {
   // gets, the PTY exit (or, after a brain restart, the stale-run sweep) closes
   // the card with the CLI's own report, and status/read answer for the child.
 
+  /**
+   * A CLI's last screen lines, for a CLI with no structured reply. A live TUI
+   * is read once its redraw settles (two equal reads), or a report caught the
+   * answer mid-redraw ("FIRST-ANSWER-ALP", live pass 20); DAEX's own guidance
+   * and the prompt's echo are dropped with the chrome.
+   */
   const readCliTerminalTail = async (terminalId: string): Promise<string | null> => {
     const preview = ptyService?.previewTerminal;
     if (!preview) return null;
     try {
-      const result = await preview.call(ptyService, { terminalId });
-      const screen = result.snapshot?.visibleRows?.map((row) => row.text).join("\n") ?? "";
-      return lastMeaningfulTerminalLines(screen) ?? lastMeaningfulTerminalLines(result.transcript);
+      const screenOf = (result: Awaited<ReturnType<typeof preview>>): string =>
+        result.snapshot?.visibleRows?.map((row) => row.text).join("\n") ?? "";
+      let result = await preview.call(ptyService, { terminalId });
+      if (result.session?.status === "running") {
+        for (let read = 0; read < CLI_TAIL_SETTLE_READS; read += 1) {
+          await sleepMs(CLI_TAIL_SETTLE_INTERVAL_MS);
+          const next = await preview.call(ptyService, { terminalId });
+          const settled = screenOf(next) === screenOf(result);
+          result = next;
+          if (settled) break;
+        }
+      }
+      const tracked = readTrackedCliRow(terminalId);
+      const options = {
+        guidance: cliChildGuidanceText(tracked?.lineage ?? null),
+        prompt: tracked?.row.goal ?? null,
+      };
+      return lastMeaningfulTerminalLines(screenOf(result), undefined, options)
+        ?? lastMeaningfulTerminalLines(result.transcript, undefined, options);
     } catch {
       return null;
     }
   };
 
+  /**
+   * A CLI child's last reply as the CLI handed it over, never its screen:
+   * Claude's and Codex's session files, Devin's `sessions.db`, and the reply
+   * text OpenCode's server events carried (`readCliReplyText`). Null for a CLI
+   * with none; the report then reads its settled screen (live pass 20).
+   */
   const readCliProviderMessage = async (row: TrackedCliRow, provider: string): Promise<string | null> => {
     let cwd: string | null = null;
     try {
@@ -55745,12 +55794,15 @@ export function createAgentChatService(args: {
     } catch {
       cwd = null;
     }
-    return await readCliProviderFinalMessage({
+    const fromFile = await readCliProviderFinalMessage({
       provider,
       targetId: row.resumeMetadata?.targetId ?? null,
       cwd,
       configHome: trackedCliConfigHome(row),
+      startedAt: row.startedAt,
     });
+    if (fromFile) return fromFile;
+    return ptyService?.readCliReplyText?.(row.id)?.trim() || null;
   };
 
   const {

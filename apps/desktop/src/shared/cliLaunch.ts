@@ -374,7 +374,11 @@ export const LAUNCH_PROFILE_TITLE: Record<LaunchProfile, string> = {
   shell: "Shell",
 };
 
-const TRACKED_CLI_PROMPT_SEED_MIN_LEN = 3;
+/**
+ * A launch prompt the person chose whole names the row even when short ("ok",
+ * live pass 20); the minimum only drops an empty or symbol-only prompt.
+ */
+const TRACKED_CLI_PROMPT_SEED_MIN_LEN = 1;
 const TRACKED_CLI_PROMPT_SEED_MAX_LEN = 180;
 const TRACKED_CLI_PROMPT_TITLE_MAX_LEN = 72;
 
@@ -472,8 +476,14 @@ function stripAdeLaneDirectiveForTitle(raw: string): string {
   return remainder;
 }
 
+/**
+ * The prompt without a filler word in front ("ok, fix the build" is "fix the
+ * build"). A prompt that is only filler ("ok", "hi!") keeps its words: the
+ * strip left an empty title and the row kept "Devin CLI" (live pass 20).
+ */
 function trimPromptLeadIn(raw: string): string {
-  let text = raw.trim();
+  const original = raw.trim();
+  let text = original;
   for (let i = 0; i < 4; i += 1) {
     const next = text
       .replace(/^(?:ok(?:ay)?|so|hey|hi|hello|please|pls|vv)\b[\s,.:;-]*/iu, "")
@@ -481,7 +491,7 @@ function trimPromptLeadIn(raw: string): string {
     if (next === text) break;
     text = next;
   }
-  return text;
+  return /[\p{L}\p{N}]/u.test(text) ? text : original;
 }
 
 function sentenceCase(raw: string): string {
@@ -495,7 +505,9 @@ export function trackedCliTitleFromPromptSeed(seed: string): string {
   const cleaned = balanceTitleDelimiters(trimPromptLeadIn(naturalLanguageSlashTitle).replace(/\s+/g, " "));
   if (!cleaned) return "";
 
-  const clauseMatch = cleaned.match(/^(.{18,}?[,.!?;:])\s/u);
+  // A colon introduces the real content ("Reply with exactly: ALPHA"), so the
+  // title runs on past it; a cut there named the row "Reply with exactly".
+  const clauseMatch = cleaned.match(/^(.{18,}?[,.!?;])\s/u);
   const clause = clauseMatch?.[1]?.replace(/[,.!?;:]+$/u, "").trim();
   const base = clause && clause.length >= 12 ? clause : cleaned;
   const clipped = base.length > TRACKED_CLI_PROMPT_TITLE_MAX_LEN
@@ -1152,7 +1164,8 @@ export function isCodexDeveloperInstructionsArg(arg: string | undefined): boolea
   return typeof arg === "string" && arg.startsWith(`${CODEX_DEVELOPER_INSTRUCTIONS_KEY}=`);
 }
 
-function workTabCliPreamblePrompt(
+/** DAEX's guidance block as a Work-tab launch prompt carries it; a CLI child's report strips it from the screen. */
+export function workTabCliPreamblePrompt(
   sessionGuidance: string,
   hasInitialPrompt = false,
 ): string {

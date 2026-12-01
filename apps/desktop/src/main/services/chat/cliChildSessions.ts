@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import { stripAnsiWithOptions } from "../../../shared/ansiStrip";
+import { buildAdeCliSessionGuidance } from "../../../shared/adeCliGuidance";
+import { workTabCliPreamblePrompt } from "../../../shared/cliLaunch";
 import { isTerminalChromeLine } from "../../utils/sessionSummary";
 import { claudeSessionPath } from "../externalSessions/discoverClaude";
 import { findCodexRolloutPathBySessionIdAsync } from "../externalSessions/discoverCodex";
+import { listDevinSessionCandidates, readDevinLastAssistantMessage } from "../pty/devinSessionCapture";
 import type { AgentChatSpawnKind, AgentChatTranscriptEntry } from "../../../shared/types/chat";
 import { providerFromTool } from "../../utils/terminalSessionSignals";
 import type { ChatTurnStatusSnapshot, DeriveChatTurnStatusInput } from "../../../shared/chatTurnStatus";
@@ -385,9 +388,12 @@ export function createCliChildSessionReader(options: CliChildSessionReaderOption
     cwd: string | null | undefined;
     /** The account's `CODEX_HOME` / `CLAUDE_CONFIG_DIR` the CLI ran under; null for the default. */
     configHome?: string | null;
+    /** When the terminal started: finds a running Devin CLI's session before it names one. */
+    startedAt?: string | null;
   }): Promise<string | null> => {
     const configHome = args.configHome?.trim() || null;
     const targetId = args.targetId?.trim();
+    if (args.provider === "devin") return readDevinFinalMessage(targetId ?? null, args.cwd, args.startedAt);
     if (!targetId) return null;
     try {
       if (args.provider === "codex") {
@@ -410,6 +416,31 @@ export function createCliChildSessionReader(options: CliChildSessionReaderOption
   return { readProviderFinalMessage };
 }
 
+/**
+ * A Devin CLI's last reply, from Devin's own `sessions.db`: the session the
+ * terminal named (`devin -r <id>`, known at exit or from its lock), else the
+ * one Devin session opened in the terminal's folder since it started. Two or
+ * more there (another Devin chat or terminal in the lane) is no proof, so
+ * nothing is read and the report falls back to the screen.
+ */
+function readDevinFinalMessage(
+  targetId: string | null,
+  cwd: string | null | undefined,
+  startedAt: string | null | undefined,
+): string | null {
+  let sessionId = targetId?.trim() || null;
+  if (!sessionId) {
+    const folder = cwd?.trim();
+    const sinceMs = Date.parse(startedAt ?? "");
+    if (!folder || !Number.isFinite(sinceMs)) return null;
+    const candidates = listDevinSessionCandidates({ cwd: folder, sinceMs });
+    if (candidates.length !== 1) return null;
+    sessionId = candidates[0]!.id;
+  }
+  const text = readDevinLastAssistantMessage({ sessionId });
+  return text ? clipReport(text) : null;
+}
+
 const defaultCliChildSessionReader = createCliChildSessionReader();
 
 /**
@@ -425,28 +456,84 @@ export function readCliProviderFinalMessage(args: {
   targetId: string | null | undefined;
   cwd: string | null | undefined;
   configHome?: string | null;
+  startedAt?: string | null;
 }): Promise<string | null> {
   return defaultCliChildSessionReader.readProviderFinalMessage(args);
 }
 
-/** Exit banners agent CLIs print after the work is over (usage totals, resume hints). */
-const CLI_EXIT_CHROME: readonly RegExp[] = [
+/**
+ * Lines agent CLIs draw around the work, which a report must not quote: exit
+ * banners (usage totals, resume hints), and Devin 3000.15's composer chrome
+ * (its hint line, key hints, the cancel line, the `❭` input row and the cwd
+ * line), which a Devin child's report quoted as its answer (live pass 20).
+ */
+const CLI_REPORT_CHROME: readonly RegExp[] = [
   /^To continue this session, run\b/i,
   /^Token usage:/i,
+  /^Guide Devin while it works\b/i,
+  /^Press\s+(?:alt|ctrl|shift|cmd|option|meta)\s*\+/i,
+  /\bWhat should Devin do\?$/i,
+  /^[❭❯›](?:\s|$)/u,
+  // A bare path line, with a branch or a model after it: a TUI's cwd footer.
+  /^(?:~|[A-Za-z]:)?[\\/]\S*(?:\s+[([·•|].*)?$/u,
+  // The rule DAEX puts between a launch prompt and its guidance.
+  /^-{3,}$/,
 ];
+
+const GUIDANCE_HEADING = /\b(?:DAEX|ADE) session guidance\b/i;
+/** A screen line this short can be a reply's own words; only longer ones are matched against the guidance. */
+const GUIDANCE_LINE_MIN_CHARS = 16;
+
+function normalizeReportLine(text: string): string {
+  return text
+    .replace(/^[\s│┃▏▎|>]+/u, "")
+    .replace(/[`*_]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * The guidance DAEX puts in a tracked CLI's launch prompt, for a report to
+ * strip from the screen where the CLI echoes the prompt. Built the way the
+ * launch builds it, with the child's own parent, so its lines match.
+ */
+export function cliChildGuidanceText(lineage: Pick<CliChildLineage, "parentSessionId" | "spawnKind"> | null | undefined): string {
+  const guidance = buildAdeCliSessionGuidance(
+    undefined,
+    lineage ? { parentChatSessionId: lineage.parentSessionId, spawnKind: lineage.spawnKind } : null,
+  );
+  return [workTabCliPreamblePrompt(guidance, true), workTabCliPreamblePrompt(guidance, false)].join("\n");
+}
 
 /**
  * The last lines a person would read on the terminal: ANSI stripped, TUI
  * chrome (box drawing, shortcut hints, resume hints) dropped, repeated redraws
- * collapsed. Null when nothing meaningful is left.
+ * collapsed. With `guidance`, lines of DAEX's injected guidance go too, and
+ * with `prompt`, the CLI's echo of the person's prompt. Null when nothing
+ * meaningful is left.
  */
-export function lastMeaningfulTerminalLines(text: string | null | undefined, maxLines = TAIL_MAX_LINES): string | null {
+export function lastMeaningfulTerminalLines(
+  text: string | null | undefined,
+  maxLines = TAIL_MAX_LINES,
+  options: { guidance?: string | null; prompt?: string | null } = {},
+): string | null {
   if (!text) return null;
+  const guidance = options.guidance ? normalizeReportLine(options.guidance) : "";
+  const prompt = options.prompt ? normalizeReportLine(options.prompt) : "";
+  const isInjected = (line: string): boolean => {
+    if (GUIDANCE_HEADING.test(line)) return true;
+    const normalized = normalizeReportLine(line);
+    if (!normalized) return false;
+    if (prompt && (normalized === prompt || (normalized.length >= GUIDANCE_LINE_MIN_CHARS && prompt.startsWith(normalized)))) return true;
+    return Boolean(guidance) && normalized.length >= GUIDANCE_LINE_MIN_CHARS && guidance.includes(normalized);
+  };
   const stripped = stripAnsiWithOptions(text, { preserveCarriageReturns: true });
   const lines: string[] = [];
   for (const raw of stripped.split(/\r\n|\n|\r/)) {
     const line = raw.replace(/\s+$/u, "");
-    if (!line.trim() || isTerminalChromeLine(line) || CLI_EXIT_CHROME.some((re) => re.test(line.trim()))) continue;
+    if (!line.trim() || isTerminalChromeLine(line) || CLI_REPORT_CHROME.some((re) => re.test(line.trim()))) continue;
+    if (isInjected(line)) continue;
     if (lines[lines.length - 1]?.trim() === line.trim()) continue;
     lines.push(line);
   }

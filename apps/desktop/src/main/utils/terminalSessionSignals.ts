@@ -400,7 +400,9 @@ export function parseTrackedCliLaunchConfig(
     ?? droidSpecStringSetting(droidSettings, "specModeModel")
     ?? openCodeIntent?.model
     ?? extractCliFlagValue(normalized, "--model")
-    ?? (provider === "qwen" || provider === "kimi" || provider === "grok"
+    // `-m` is the short `--model` for these CLIs (Codex and OpenCode too), so
+    // a launch that used it records its model as well.
+    ?? (provider === "qwen" || provider === "kimi" || provider === "grok" || provider === "codex" || provider === "opencode"
       ? extractCliFlagValue(normalized, "-m")
       : null);
   const reasoningEffort = droidStringSetting(droidSettings, "reasoningEffort")

@@ -1014,6 +1014,12 @@ type PtyEntry = {
   latestPreviewLine: string | null;
   lastPreviewWritten: string | null;
   toolTypeHint: TerminalToolType | null;
+  /**
+   * The newest finished reply text the CLI's own events carried since the
+   * last submitted line (OpenCode's `session.text.ended`): a CLI child's
+   * report, never read back from the screen. Cleared on each submit.
+   */
+  cliReplyText?: string | null;
   resumeCommand: string | null;
   resumeCommandIsFallback: boolean;
   resumeScanBuffer: string;
@@ -4565,21 +4571,27 @@ export function createPtyService({
       id?: string | null;
       toolType?: TerminalToolType | null;
       resumeMetadata?: TerminalResumeMetadata | null;
+      resumeCommand?: string | null;
       model?: string | null;
       modelId?: string | null;
     } | null | undefined,
   ): string[] => {
     // One model, as for chats (sessionNaming.ts): the cheap helper for a
     // Claude, Codex, or Cursor CLI, else the model the CLI launched with
-    // (its launch config holds it in the CLI's own words), else the
-    // provider's default. A Devin CLI launched without `--model` had none,
-    // and its title was skipped without a word (live pass 19).
+    // (its launch config holds it in the CLI's own words; a row from before
+    // that was recorded names it only in its resume line), else a model the
+    // account is known to have (`buildCliHelperModelCandidates`). Never a
+    // default a plan can lock: Devin's Adaptive answered "Upgrade to Pro"
+    // (live pass 20).
     const provider = providerFromTool(session?.toolType ?? null);
     // A terminal with no agent CLI type runs the model its launch named.
     if (!provider) return uniqueCliModelIds(session?.resumeMetadata?.launch?.model?.trim() || undefined);
+    const resumeLineModel = session?.resumeCommand?.trim()
+      ? parseTrackedCliLaunchConfig(session.resumeCommand, session.toolType ?? null)?.model ?? null
+      : null;
     const modelIds = uniqueCliModelIds(...buildCliHelperModelCandidates({
       provider,
-      launchModels: [session?.resumeMetadata?.launch?.model, session?.modelId, session?.model],
+      launchModels: [session?.resumeMetadata?.launch?.model, resumeLineModel, session?.modelId, session?.model],
     }));
     if (!modelIds.length && provider) {
       logger.info("pty.cli_title_no_model", {
@@ -9239,7 +9251,11 @@ export function createPtyService({
     entry.lastUserInputAt = Date.now();
     entry.userInputGeneration += 1;
     entry.initialInputUserKey?.(entry.userInputGeneration - 1);
-    if (submitted) entry.submittedInputGeneration = entry.userInputGeneration;
+    if (submitted) {
+      entry.submittedInputGeneration = entry.userInputGeneration;
+      // The reply text held so far answered the line before this one.
+      entry.cliReplyText = null;
+    }
     if (entry.cliTurn) noteCliTurnInput(entry, data, submitted);
     if (entry.tracked && isTrackedAgentCliToolType(entry.toolTypeHint)) {
       // A submitted line starts a turn, which is what un-settles a chat too.
@@ -9672,9 +9688,22 @@ export function createPtyService({
       if (launchedBySessionId && initialResumeMetadata && !existingSession && !initialResumeMetadata.launchedBySessionId) {
         initialResumeMetadata = { ...initialResumeMetadata, launchedBySessionId };
       }
-      const runtimeLaunchModel = typeof runtimeCliLaunch?.model === "string" && runtimeCliLaunch.model.trim().length
-        ? runtimeCliLaunch.model.trim()
-        : "";
+      // The model the CLI runs, recorded at create for every CLI: the runtime
+      // launch's, else the `--model` its command line names. A caller's
+      // metadata or an argv launch (no startup line) left it out, and a Devin
+      // row's helper calls fell back to a model the account could not use
+      // (live pass 20).
+      const launchArgvLine = [
+        typeof effectiveArgs.command === "string" ? effectiveArgs.command : "",
+        ...(Array.isArray(effectiveArgs.args) ? effectiveArgs.args : []),
+      ]
+        .filter((part): part is string => typeof part === "string" && part.length > 0)
+        .map((part) => (/[\s"]/.test(part) ? `'${part.replace(/'/g, "")}'` : part))
+        .join(" ");
+      const runtimeLaunchModel = (typeof runtimeCliLaunch?.model === "string" && runtimeCliLaunch.model.trim())
+        || parseTrackedCliLaunchConfig(requestedStartupCommand, toolTypeHint)?.model?.trim()
+        || parseTrackedCliLaunchConfig(launchArgvLine, toolTypeHint)?.model?.trim()
+        || "";
       if (runtimeLaunchModel && initialResumeMetadata && !String(initialResumeMetadata.launch?.model ?? "").trim()) {
         initialResumeMetadata = {
           ...initialResumeMetadata,
@@ -11039,7 +11068,11 @@ export function createPtyService({
             if (entry.disposed || !entry.cliTurn) return;
             // A finished text part of the reply (never a delta): the row's line.
             const replyText = openCodeEventReplyText(event, turnSessionId);
-            if (replyText) setAgentCliSubtitle(entry, agentCliSubtitleLine(replyText));
+            if (replyText) {
+              setAgentCliSubtitle(entry, agentCliSubtitleLine(replyText));
+              // The whole part, for a CLI child's report (`readCliReplyText`).
+              if (replyText.trim()) entry.cliReplyText = replyText;
+            }
             const goalChange = openCodeEventGoal(event, turnSessionId, Date.now());
             if (goalChange) setCliGoal(entry, goalChange.goal);
             const signal = openCodeEventTurnSignal(event, turnSessionId, entry.cliTurn.phase);
@@ -12654,6 +12687,16 @@ export function createPtyService({
 
     typeLineIntoAgentCli,
 
+    /**
+     * The newest reply text a live CLI's own events carried for its current
+     * turn (OpenCode's `session.text.ended`), or null: no live terminal, no
+     * such events for this CLI, or no reply since the last submitted line.
+     */
+    readCliReplyText(sessionId: string): string | null {
+      const live = liveEntryBySessionId(sessionId);
+      return live?.[1].cliReplyText ?? null;
+    },
+
     markSessionAttentionRequested(sessionId: string): void {
       const live = liveEntryBySessionId(sessionId);
       if (live) live[1].attentionRequested = true;
@@ -13027,21 +13070,59 @@ export function createPtyService({
         }
         entry = live[1];
       }
-      try {
-        if (writeIsTerminalReport(args.data)) {
-          entry.pty.write(args.data);
-          return { ok: true };
+      const target = entry;
+      const writeOnce = (data: string): boolean => {
+        try {
+          if (writeIsTerminalReport(data)) {
+            target.pty.write(data);
+            return true;
+          }
+          markPtyUserInput(target, data);
+          if (args.fromUser === true) claimAgentShellForUser(target, data);
+          target.pty.write(data);
+          clearCommittedCliActivity(target, data);
+          tryCliUserTitleFromWrite(target, data);
+          setRuntimeState(target.sessionId, "running");
+          scheduleIdleTransition(target.sessionId);
+          return true;
+        } catch (err) {
+          logger.warn("pty.terminal_write_failed", { sessionId: target.sessionId, err: String(err) });
+          throw err;
         }
-        markPtyUserInput(entry, args.data);
-        if (args.fromUser === true) claimAgentShellForUser(entry, args.data);
-        entry.pty.write(args.data);
-        clearCommittedCliActivity(entry, args.data);
-        tryCliUserTitleFromWrite(entry, args.data);
-        setRuntimeState(entry.sessionId, "running");
-        scheduleIdleTransition(entry.sessionId);
-      } catch (err) {
-        logger.warn("pty.terminal_write_failed", { sessionId: entry.sessionId, err: String(err) });
-        throw err;
+      };
+      // `--submit` to an agent CLI: the text, then Enter as its own write after
+      // the CLI's settle delay, as `typeLineIntoAgentCli` types a message. In
+      // one write Devin took the Enter as a line break (live pass 20).
+      const submitText = args.submit === true && args.data.endsWith("\r") ? args.data.slice(0, -1) : null;
+      const toolType = sessionService.get(target.sessionId)?.toolType ?? target.toolTypeHint;
+      const provider = toolType && toolType !== "shell"
+        ? sessionService.get(target.sessionId)?.resumeMetadata?.provider ?? providerFromTool(toolType)
+        : null;
+      if (submitText == null || !submitText.length || !provider) {
+        writeOnce(args.data);
+        return { ok: true };
+      }
+      const line = submitText.replace(/\r\n?/g, "\n");
+      const needsPaste = line.includes("\n") || line.includes("\t");
+      const previous = submitInputFlights.get(target.sessionId) ?? Promise.resolve(true);
+      const flight = previous
+        .catch(() => true)
+        .then(async () => {
+          if (target.disposed) return false;
+          const written = await writeAgentCliText(writeOnce, needsPaste ? line.replace(/\n/g, "\r") : line, provider, needsPaste);
+          if (!written || target.disposed) return false;
+          if (provider === "codex") {
+            return await submitCodexPaste(target, line, () => !target.disposed && writeOnce(AGENT_CLI_LINE_SUBMIT_KEY));
+          }
+          await delay(needsPaste ? AGENT_CLI_PASTE_SUBMIT_DELAY_MS : AGENT_CLI_SUBMIT_DELAY_MS);
+          if (target.disposed) return false;
+          return writeOnce(AGENT_CLI_LINE_SUBMIT_KEY);
+        });
+      submitInputFlights.set(target.sessionId, flight);
+      try {
+        if (!(await flight)) throw new Error(`Terminal session '${target.sessionId}' did not take the Enter.`);
+      } finally {
+        if (submitInputFlights.get(target.sessionId) === flight) submitInputFlights.delete(target.sessionId);
       }
       return { ok: true };
     },

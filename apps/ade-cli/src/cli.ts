@@ -5985,15 +5985,20 @@ export function readRepeatedValues(args: string[], names: readonly string[]): st
  * What `terminal write` types: `--data` with its escapes decoded (`\n`, `\r`,
  * `\t`, `\\`, `\xNN`), as typed with `--raw`, and Enter after it with
  * `--submit`. `--submit` alone presses Enter.
+ *
+ * `submit` asks the brain to send that Enter as its own keystroke after the
+ * CLI's settle delay, as DAEX's own typed messages do: in one write Devin's
+ * input took the Enter as a line break (live pass 20). The data still ends in
+ * the Enter, so a brain that predates `submit` presses it as before.
  */
-function readTerminalWriteData(args: string[]): string {
+function readTerminalWriteData(args: string[]): { data: string; submit: boolean } {
   const value = readValue(args, ["--data", "--value", "--text"]);
   const raw = readFlag(args, ["--raw"]);
   const submit = readFlag(args, ["--submit"]);
   const text = value ?? args.join(" ");
   if (!text.length && !submit) throw new CliUsageError("data is required (--data <text>, or --submit to press Enter).");
   const decoded = raw ? text : decodeTerminalInputEscapes(text);
-  return submit ? `${decoded}\r` : decoded;
+  return { data: submit ? `${decoded}\r` : decoded, submit };
 }
 
 export function readFlag(args: string[], names: readonly string[]): boolean {
@@ -11881,7 +11886,7 @@ function buildTerminalPlan(args: string[]): CliPlan {
     const terminal = readValue(args, ["--terminal", "--terminal-id"]);
     const ptyId = readValue(args, ["--pty", "--pty-id"]);
     const chat = chatSessionId();
-    const data = readTerminalWriteData(args);
+    const { data, submit } = readTerminalWriteData(args);
     return {
       kind: "execute",
       label: "terminal write",
@@ -11895,6 +11900,7 @@ function buildTerminalPlan(args: string[]): CliPlan {
             ptyId,
             chatSessionId: chat,
             data,
+            ...(submit ? { submit: true } : {}),
           }),
         ),
       ],
@@ -18814,7 +18820,7 @@ function buildAppControlSubcommandPlan(args: string[]): CliPlan {
       };
     }
     if (mode === "write" || mode === "send" || mode === "input") {
-      const data = readTerminalWriteData(args);
+      const { data } = readTerminalWriteData(args);
       return {
         kind: "execute",
         label: "terminal write",

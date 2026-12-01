@@ -285,11 +285,12 @@ export function RewindFilesConfirmDialog({
         if (!next) onCancel();
       }}
       title={contextRollback ? "Rewind chat context" : "Undo file changes"}
-      description={
+      // No files listed: no counts either ("+0 / -0" over an empty list said nothing).
+      description={preview.filesChanged.length > 0 ? (
         <span className="rounded-md border border-amber-200/10 bg-amber-300/[0.06] px-2 py-0.5 font-mono text-[10px] text-amber-100/58">
           +{preview.insertions} / -{preview.deletions}
         </span>
-      }
+      ) : undefined}
       tone="error"
       icon={<GitDiff size={16} weight="regular" />}
       width={860}

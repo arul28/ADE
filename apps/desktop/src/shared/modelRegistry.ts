@@ -2719,6 +2719,20 @@ export function curatedReasoningHintForModelName(name: string): boolean | undefi
   return row?.capabilities.reasoning;
 }
 
+/**
+ * The registry ids a provider's live list named for this account: curated rows
+ * it reported (by either id) and its own rows. Empty before any live list.
+ */
+export function liveCatalogModelIds(provider: LiveModelProviderGroup): Set<string> {
+  const ids = new Set<string>();
+  for (const [curatedId, live] of liveAcpReportsByProvider.get(provider) ?? []) {
+    ids.add(curatedId);
+    ids.add(live.id);
+  }
+  for (const id of dynamicAcpByProvider.get(provider)?.keys() ?? []) ids.add(id);
+  return ids;
+}
+
 /** Live ACP models the registry does not curate. Reports of curated models ride their curated row. */
 export function getDynamicAcpModelDescriptors(provider: LiveModelProviderGroup): ModelDescriptor[] {
   return [...(dynamicAcpByProvider.get(provider)?.values() ?? [])];

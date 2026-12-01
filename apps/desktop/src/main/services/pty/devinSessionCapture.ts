@@ -88,6 +88,74 @@ export function listDevinSessionCandidates(args: {
   return [];
 }
 
+/** The text of one Devin `message_nodes.chat_message`: a string, or its text blocks. */
+function devinMessageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((block) => {
+      if (typeof block === "string") return block;
+      const record = block && typeof block === "object" ? block as Record<string, unknown> : null;
+      return record && (record.type === "text" || record.type === undefined) && typeof record.text === "string" ? record.text : "";
+    })
+    .filter((text) => text.trim().length > 0)
+    .join("\n");
+}
+
+/**
+ * The reply Devin wrote last in one session (`message_nodes`, newest first),
+ * as Devin stored it: the structured answer a CLI child reports, not its
+ * screen. Null when the newest message is the person's (the reply is not
+ * written yet), when nothing is found, or on any read failure.
+ */
+export function readDevinLastAssistantMessage(args: {
+  sessionId: string;
+  env?: NodeJS.ProcessEnv;
+}): string | null {
+  for (const storeDir of devinSessionStoreDirs(args.env)) {
+    const dbPath = path.join(storeDir, "sessions.db");
+    if (!fs.existsSync(dbPath)) continue;
+    let db: ReturnType<typeof openReadOnlyDatabase> | null = null;
+    try {
+      db = openReadOnlyDatabase(dbPath);
+      db.exec("PRAGMA busy_timeout = 50");
+      if (!hasTable(db, "message_nodes")) return null;
+      const rows = db.prepare(
+        "select chat_message from message_nodes where session_id = ? order by node_id desc limit 40",
+      ).all<{ chat_message?: unknown }>(args.sessionId);
+      for (const row of rows) {
+        if (typeof row.chat_message !== "string") continue;
+        let message: Record<string, unknown> | null = null;
+        try {
+          const parsed = JSON.parse(row.chat_message) as unknown;
+          message = parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : null;
+        } catch {
+          message = null;
+        }
+        if (!message) continue;
+        // The person's message is newer than any reply: this turn's answer is
+        // not written yet, and the one before it belongs to the last turn.
+        if (message.role === "user") return null;
+        if (message.role !== "assistant") continue;
+        // A step that calls tools is mid-turn: the closing answer comes after.
+        if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) return null;
+        const text = devinMessageText(message.content).trim();
+        if (text) return text;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * The session this terminal's process holds. Without the terminal's pid there
  * is no proof, and a guess could resume a chat's or another terminal's

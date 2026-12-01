@@ -1069,6 +1069,13 @@ export type ChatTerminalWriteArgs = {
    * shell for the user so the dead-shell cleanup leaves it alone.
    */
   fromUser?: boolean;
+  /**
+   * `data` ends in the Enter that submits it (`daex terminal write --submit`).
+   * An agent CLI gets the text first and the Enter as its own keystroke after
+   * its settle delay, the way DAEX types a message into a CLI; in one write a
+   * TUI can take the Enter as a line break. A shell gets it as one write.
+   */
+  submit?: boolean;
 };
 
 export type ChatTerminalResizeArgs = {
