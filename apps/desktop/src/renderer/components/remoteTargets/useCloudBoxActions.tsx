@@ -17,6 +17,7 @@ import {
   cloudShapeById,
   cloudShapeFor,
   cloudShapeRunsAndroid,
+  cloudFullComputerSizeLabel,
 } from "../../../shared/adeCloud";
 import {
   ACCOUNT_MACHINE_FORGET_CONFIRM_LABEL,
@@ -452,7 +453,8 @@ export function useCloudBoxActions(args: {
 
   /**
    * Move to the other kind. `shape` picks the new computer's size (the
-   * Android notice asks for Medium); without it the new one keeps this size.
+   * Android notice asks for the smallest full computer that runs it, Large);
+   * without it the new one keeps this size.
    */
   const moveBox = useCallback(async (ctx: CloudBoxContext, shape?: CloudShapeId | null) => {
     const moveMachine = window.ade.cloud?.moveMachine;
@@ -464,14 +466,14 @@ export function useCloudBoxActions(args: {
       ?? cloudShape(ctx.box.shapeId)
       ?? cloudShapeFor(ctx.box.resources)
       ?? cloudShapeById("2x4");
-    // A full computer smaller than Medium runs Docker but not Android: say so.
+    // A full computer smaller than Large runs Docker but not Android: say so.
     const runs = cloudShapeRunsAndroid(target.id)
       ? "Android and Docker; it uses credits faster"
-      : "Docker; it uses credits faster. Android needs Medium or bigger: resize it after the move, or use Move in the Android pane";
+      : "Docker; it uses credits faster. Android needs a Large or X-Large full computer: resize it after the move, or use Move in the Android pane";
     const ok = await confirmDialog({
       title: to === "vm" ? `Move ${ctx.name} to a full computer?` : `Move ${ctx.name} to a standard computer?`,
       message: to === "vm"
-        ? `${BRAND.NAME} makes a ${target.label} full computer (${runs}), copies every repo, lane and chat on ${ctx.name} into it, then deletes ${ctx.name}. Running processes stop.`
+        ? `${BRAND.NAME} makes a ${cloudFullComputerSizeLabel(target)} full computer (${runs}), copies every repo, lane and chat on ${ctx.name} into it, then deletes ${ctx.name}. Running processes stop.`
         : `${BRAND.NAME} makes a standard computer, copies every repo, lane and chat on ${ctx.name} into it, then deletes ${ctx.name}. Docker images and volumes stay behind, and running processes stop.`,
       confirmLabel: "Move",
       destructive: true,

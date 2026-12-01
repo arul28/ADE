@@ -53,6 +53,8 @@ import { WorkToolReadOnlyView } from "./WorkToolReadOnlyView";
 import { isWebCodecsAvailable } from "../device/h264StreamPlayer";
 import { macDesktopWebApi } from "../chat/macDesktopWebStream";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
+import { useCloudComputer } from "../remoteTargets/useCloudComputer";
+import { AndroidCloudComputerNotice, cloudComputerWithoutAndroid } from "../android/AndroidCloudComputerNotice";
 
 /** App Control loads when its tool is first opened; the chat pane shares the chunk. */
 const ChatAppControlPanel = lazy(() => import("../chat/ChatAppControlPanel")
@@ -251,17 +253,35 @@ function chosenRemoteTarget(
   return { machine, use: workCopyUseOn(props.activeSession?.remoteWork, machine.key) };
 }
 
-/** Whether the chat runs on DAEX Cloud (`useToolMachines` marks its machine `adeCloud`). */
-function chatOnAdeCloud(machines: readonly ToolMachine[]): boolean {
-  return machines.some((machine) => machine.isChat && machine.adeCloud === true);
+/**
+ * The chat runs on a DAEX Cloud computer that can't run the Android emulator:
+ * a cloud Mac, or a standard Linux computer (`machineRunsKind`). A full
+ * computer, or one whose size isn't read yet, opens the Android pane.
+ */
+function chatCloudWithoutAndroid(machines: readonly ToolMachine[]): boolean {
+  const chat = machines.find((machine) => machine.isChat && machine.adeCloud === true);
+  return chat != null && !machineRunsKind("android", chat);
+}
+
+/**
+ * The Android pane's own notice for the chat's DAEX Cloud computer that can't
+ * run the emulator, with its one way forward ("Move to a full computer…" or
+ * "Resize…"). Found by the chat's pin, as the Android pane finds it.
+ */
+function CloudAndroidMoveOffer({ pin, name }: { pin: OpenProjectBinding | null; name: string | null }) {
+  const { box, account, refresh } = useCloudComputer(pin);
+  const without = cloudComputerWithoutAndroid(box);
+  if (!without) return null;
+  return <AndroidCloudComputerNotice box={without} account={account} need={{ kind: "full-computer" }} name={name} refresh={refresh} />;
 }
 
 /** The machines other than the chat's that can run `kind`, offline ones too, one press each. */
-function PickMachine({ kind, deviceChoice }: WorkToolPanelProps & { kind: DeviceKind }) {
+function PickMachine({ kind, deviceChoice, runtimePin }: WorkToolPanelProps & { kind: DeviceKind }) {
   const { choose } = deviceChoice;
   const able = deviceChoice.machines.filter((machine) => !machine.isChat && machineRunsKind(kind, machine));
   const onAdeCloud = chatCloudKind(deviceChoice.machines);
   const note = kind === "ios" && deviceChoice.cloudIphone === "update" ? cloudIphoneUpdateLine(deviceChoice.machines) : null;
+  const chat = deviceChoice.machines.find((machine) => machine.isChat) ?? null;
   return (
     <WorkToolPickMachineState
       kind={kind}
@@ -271,6 +291,7 @@ function PickMachine({ kind, deviceChoice }: WorkToolPanelProps & { kind: Device
       viewOnly={deviceChoice.viewOnly}
       onChoose={choose ? (machine) => choose(kind, machine) : null}
       note={note}
+      notice={kind === "android" && onAdeCloud === "linux" ? <CloudAndroidMoveOffer pin={runtimePin} name={chat?.name ?? null} /> : null}
     />
   );
 }
@@ -709,8 +730,10 @@ function WorkAndroidTool(props: WorkToolPanelProps) {
   useAndroidStatusWatch();
   const target = chosenRemoteTarget(props, "android");
   if (target && !target.use) return <StartOn {...props} kind="android" machine={target.machine} />;
-  // ADE Cloud runs no Android emulator yet: the pane says so and offers the person's own machines.
-  if (!target && (toolContext.supportsAndroidEmulator === false || chatOnAdeCloud(props.deviceChoice.machines))) {
+  // A cloud Mac or a standard cloud computer runs no Android emulator: the
+  // pane says why, offers the move to a full computer and the person's own
+  // machines. A full computer runs it here.
+  if (!target && (toolContext.supportsAndroidEmulator === false || chatCloudWithoutAndroid(props.deviceChoice.machines))) {
     return <PickMachine kind="android" {...props} />;
   }
   // Not padded, for the Apple pane's reason: the device fills its host.
