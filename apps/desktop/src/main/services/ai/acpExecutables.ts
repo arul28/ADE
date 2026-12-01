@@ -22,6 +22,7 @@ import { cachedToolEntryPath, previousCachedToolEntryPath } from "../../../../..
 import { resolveCurrentPinnedTool, resolvePreviousPinnedTool } from "../../../../../ade-cli/src/services/tools/pinnedTool";
 import type { ToolResolution } from "../../../../../ade-cli/src/services/tools/install";
 import { isExecutableFile, resolveExecutableCandidatesFromKnownLocations } from "./cliExecutableResolver";
+import { findWindowsGitBash } from "./windowsGitBash";
 import type { AcpChatProvider } from "../../../shared/types/chat";
 type ResolvableCliProvider = AcpChatProvider | "copilot";
 
@@ -247,33 +248,7 @@ export function checkKimiWindowsPrerequisites(args?: {
   const platform = args?.platform ?? process.platform;
   if (platform !== "win32") return { ok: true };
   const env = args?.env ?? process.env;
-  const exists = args?.exists ?? ((candidate: string) => {
-    try {
-      return fs.existsSync(candidate);
-    } catch {
-      return false;
-    }
-  });
-
-  // Windows variable names are case-insensitive, but only on `process.env`
-  // itself: a spread copy (a chat's runtime env) keeps the real spelling,
-  // `ProgramFiles`, and `env.PROGRAMFILES` reads undefined there.
-  const windowsVar = (name: string): string | undefined => {
-    const direct = env[name];
-    if (direct !== undefined) return direct;
-    const upper = name.toUpperCase();
-    const key = Object.keys(env).find((candidate) => candidate.toUpperCase() === upper);
-    return key === undefined ? undefined : env[key];
-  };
-  const localAppData = windowsVar("LOCALAPPDATA");
-  const roots = [
-    windowsVar("PROGRAMFILES"),
-    windowsVar("PROGRAMFILES(X86)"),
-    localAppData ? `${localAppData}\\Programs` : undefined,
-  ].filter((root): root is string => Boolean(root?.trim().length));
-
-  const candidates = roots.map((root) => `${root}\\Git\\bin\\bash.exe`);
-  if (candidates.some(exists)) return { ok: true };
+  if (findWindowsGitBash({ env, platform, ...(args?.exists ? { exists: args.exists } : {}) })) return { ok: true };
 
   // A Git Bash already on PATH is just as good, and it is how a scoop or
   // chocolatey install usually presents itself.

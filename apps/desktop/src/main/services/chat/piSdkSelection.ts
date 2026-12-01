@@ -57,8 +57,12 @@ function record(value: unknown): Record<string, unknown> | null {
  *
  * Project scope reads nothing: ADE opens the checkout untrusted, so Pi never
  * asks for it, and an empty answer keeps the checkout's `.pi/` out regardless.
+ *
+ * `defaultShellPath` (Git Bash on Windows) is read as the user's `shellPath`
+ * when their settings name none (`withPiDefaultShellPath`). It is part of every
+ * read, so a settings reload keeps it.
  */
-export function createPiReadOnlySettingsStorage(agentDir: string): PiSettingsStorageLike {
+export function createPiReadOnlySettingsStorage(agentDir: string, defaultShellPath: string | null = null): PiSettingsStorageLike {
   const globalPath = path.join(agentDir, "settings.json");
   return {
     withLock(scope, fn) {
@@ -69,6 +73,7 @@ export function createPiReadOnlySettingsStorage(agentDir: string): PiSettingsSto
         } catch {
           current = undefined;
         }
+        current = withPiDefaultShellPath(current, defaultShellPath);
       }
       // What `fn` returns is the file Pi wants written. It is dropped.
       fn(current);
@@ -77,21 +82,49 @@ export function createPiReadOnlySettingsStorage(agentDir: string): PiSettingsSto
 }
 
 /**
+ * The user's Pi `settings.json` text as a DAEX chat reads it: their own
+ * `shellPath` wins; with none, `defaultShellPath` (Git Bash) is filled in;
+ * with no Git Bash either, the text is unchanged and Pi picks its shell
+ * itself. Pi's own pick can be WSL's `bash.exe` (System32), which runs
+ * commands in Linux rather than in the Windows checkout.
+ *
+ * Text Pi cannot parse is left as it is, so Pi reports its own error.
+ */
+export function withPiDefaultShellPath(content: string | undefined, defaultShellPath: string | null): string | undefined {
+  if (!defaultShellPath) return content;
+  if (content === undefined || !content.trim()) return JSON.stringify({ shellPath: defaultShellPath });
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content.replace(/^﻿/u, ""));
+  } catch {
+    return content;
+  }
+  const settings = record(parsed);
+  if (!settings) return content;
+  if (typeof settings.shellPath === "string" && settings.shellPath.trim()) return content;
+  return JSON.stringify({ ...settings, shellPath: defaultShellPath });
+}
+
+/**
  * The worker's one settings manager: the user's settings read from disk, no
  * writes, and the project untrusted (so Pi never auto-loads the checkout's
  * extensions). Null when the Pi build exposes no way to build one.
+ *
+ * `defaultShellPath` applies only on a Pi build that takes a storage backend;
+ * an older build reads the user's file itself and picks its own shell.
  */
 export function createPiSettingsManager(
   SettingsManager: unknown,
   cwd: string,
   agentDir: string,
+  defaultShellPath: string | null = null,
 ): Record<string, unknown> | null {
   const ctor = typeof SettingsManager === "function" ? SettingsManager as unknown as Record<string, unknown> : null;
   if (!ctor) return null;
   if (typeof ctor.fromStorage === "function") {
     return record((ctor.fromStorage as Callable).call(
       ctor,
-      createPiReadOnlySettingsStorage(agentDir),
+      createPiReadOnlySettingsStorage(agentDir, defaultShellPath),
       { projectTrusted: false },
     ));
   }

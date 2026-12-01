@@ -38,6 +38,10 @@ export function piProviderHasEnvKey(providerId: string, env: NodeJS.ProcessEnv):
 const PI_STANDARD_ENVIRONMENT_KEYS: readonly string[] = [
   "PATH", "Path", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
   "TEMP", "TMP", "TMPDIR", "SystemRoot", "ComSpec", "COMSPEC", "OS", "PATHEXT",
+  // Windows install folders. Pi looks for Git Bash under ProgramFiles before
+  // it takes the first `bash.exe` on PATH, which is System32's WSL launcher;
+  // the commands Pi runs need them too, as they have in any other shell.
+  "SystemDrive", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
   "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM",
   "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "PI_OFFLINE",
   "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",

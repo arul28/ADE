@@ -60,6 +60,7 @@ import { errorMessage, nonEmpty, record, type Callable, type PiModule } from "./
 import { BRAND } from "../../../shared/brand";
 import { shellCommandIsReadOnly } from "./readOnlyShellCommand";
 import { withDaexEnvAliases } from "../../../shared/envAliases";
+import { findWindowsGitBash } from "../ai/windowsGitBash";
 
 // The SDK starts the agent from this process's env: it carries every ADE_X
 // also as DAEX_X (envAliases.ts).
@@ -113,6 +114,7 @@ const PI_GRANTABLE_TOOLS = new Set([...PI_GATEABLE_TOOLS, ...PI_READ_ONLY_TOOLS]
 const PI_ALL_BUILTIN_TOOLS = [...PI_GRANTABLE_TOOLS];
 let unsubscribe: (() => void) | null = null;
 let disposed = false;
+let windowsGitBashMissingLogged = false;
 let loadedExtensions: Array<{ id: string; name?: string | null }> = [];
 let ungateableTools: string[] = [];
 let extensionsError: string | null = null;
@@ -714,7 +716,21 @@ async function initWorker(init: PiSdkWorkerInit): Promise<PiSdkReady> {
   // It also never writes: Pi saves a session's model and thinking picks as the
   // user's global defaults, and an ADE chat must not change what the Pi CLI
   // starts on.
-  const settingsManager = createPiSettingsManager(pi.SettingsManager, init.cwd, init.agentDir);
+  //
+  // On Windows its shell is Git Bash unless the user's Pi settings name one
+  // (`withPiDefaultShellPath`): Pi's own fallback is the first `bash.exe` on
+  // PATH, which is usually WSL's launcher in System32.
+  const gitBash = findWindowsGitBash();
+  if (process.platform === "win32" && !gitBash && !windowsGitBashMissingLogged) {
+    windowsGitBashMissingLogged = true;
+    post({
+      protocolVersion: PI_SDK_PROTOCOL_VERSION,
+      type: "log",
+      level: "warn",
+      message: "Git Bash was not found. Without a shellPath in Pi's settings.json, Pi picks its own shell for bash commands, which can be WSL's bash.",
+    });
+  }
+  const settingsManager = createPiSettingsManager(pi.SettingsManager, init.cwd, init.agentDir, gitBash);
   if (init.compaction && settingsManager) {
     const manager = record(settingsManager);
     const compact = init.compaction;
