@@ -2,7 +2,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { defaultHomeSpellings, linkLeadsTo } from "../../../../desktop/src/shared/adeDirNames";
+import { defaultHomeSpellings, LEGACY_ADE_DIR_NAME, linkLeadsTo } from "../../../../desktop/src/shared/adeDirNames";
 import { pathsEqual } from "../../../../desktop/src/main/services/shared/pathCompare";
 import {
   ensureLegacyAdeDirLink,
@@ -11,7 +11,7 @@ import {
 } from "../../../../desktop/src/main/services/projects/adeDirMigration";
 import { normalizeProjectRootPath } from "./projectRoots";
 import { findListeningWindowsPipe, resolveMachineEndpointNames } from "./machineLayout";
-import { carryClaudeKeychainLogins } from "./claudeKeychainCarry";
+import { carryClaudeKeychainLoginsOnce } from "./claudeKeychainCarry";
 import { repointMovedHome } from "./dataFolderRepoint";
 import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 
@@ -185,15 +185,17 @@ export async function migrateMachineHomeAtStart(args: {
       return false;
     },
   });
-  if (outcome.action === "moved") {
+  if (outcome.action === "moved" || (outcome.action === "current" && outcome.linked)) {
     // macOS keeps each DAEX Claude account's login under a name hashed from
-    // its folder path, which just changed (`claudeKeychainCarry.ts`).
+    // its folder path, which the move changed (`claudeKeychainCarry.ts`).
+    // Also at a later start: a home that moved without the carry gets it
+    // once. After that, one file check.
     try {
-      const carry = carryClaudeKeychainLogins(legacyHome, currentHome);
-      if (carry.carried) args.logger?.info?.("daex_dir.claude_keychain_carried", { carried: carry.carried });
-      if (carry.problems.length) args.logger?.error?.("daex_dir.claude_keychain_carry_failed", { problems: carry.problems });
+      const carry = carryClaudeKeychainLoginsOnce(legacyHome, currentHome);
+      if (carry?.carried) args.logger?.info?.("daex_dir.claude_keychain_carried", { carried: carry.carried });
+      if (carry?.problems.length) args.logger?.warn?.("daex_dir.claude_keychain_carry_failed", { problems: carry.problems.length });
     } catch (error) {
-      args.logger?.error?.("daex_dir.claude_keychain_carry_failed", { error: error instanceof Error ? error.message : String(error) });
+      args.logger?.warn?.("daex_dir.claude_keychain_carry_failed", { error: error instanceof Error ? error.message : String(error) });
     }
   }
   if (outcome.action === "moved" || outcome.action === "current") {
@@ -217,9 +219,21 @@ export async function migrateMachineHomeAtStart(args: {
 }
 
 /**
+ * Whether `projectRoot`'s `.ade` is a machine home, not a project's folder:
+ * the home folder itself (a CLI run from a folder under it that is in no
+ * project resolves the project there), or any folder whose `.ade` holds a
+ * machine's project list.
+ */
+function holdsMachineHome(projectRoot: string): boolean {
+  if (pathsEqual(path.resolve(projectRoot), path.resolve(os.homedir()))) return true;
+  return fs.existsSync(path.join(projectRoot, LEGACY_ADE_DIR_NAME, "projects.json"));
+}
+
+/**
  * DAEX-WINDOW: moves a project's `.ade` to `.daex` as its runtime starts,
  * before anything opens files in it, unless a brain on another home has it
- * open.
+ * open. Never a machine home: only `migrateMachineHomeAtStart` moves that,
+ * with the steps a home needs (the Claude Keychain carry, the home repoint).
  */
 export async function migrateProjectAdeDirAtOpen(args: {
   projectRoot: string;
@@ -228,6 +242,7 @@ export async function migrateProjectAdeDirAtOpen(args: {
   logger?: GuardLogger | null;
 }): Promise<AdeDirMigrationOutcome | null> {
   if (isAdeCloudComputer(args.env ?? process.env)) return null;
+  if (holdsMachineHome(args.projectRoot)) return null;
   return migrateAdeDir({
     parentDir: args.projectRoot,
     kind: "project",
