@@ -22,7 +22,7 @@ import { codedError } from "../../../shared/codedError";
 import { AdeExpectedError, expectedErrorKind, markExpected } from "../../../shared/expectedError";
 import { isFsAccessRefusal } from "../../../shared/fsAccessRefusal";
 import { GitTimeoutError, gitCommandError, isGitRemoteSignInFailure, resolveGitExecutable, runGit } from "../git/git";
-import { GIT_HEADLESS_PROMPT_ENV } from "../git/gitReadEnv";
+import { GIT_HEADLESS_PROMPT_ENV, GIT_NO_LAZY_FETCH_ENV } from "../git/gitReadEnv";
 import { terminateProcessTree } from "../shared/processExecution";
 import { githubAuthHeaderGitEnv, githubHttpsRemoteOwner } from "../git/gitTransportAuth";
 import { isAdeCloudComputer } from "../adeCloud/cloudComputerRules";
@@ -204,37 +204,40 @@ export function cloneArgsFor(args: { url: string; rootPath: string; partialClone
 /** The wait before a partial clone's second try at recording its sign-in helper. */
 const PARTIAL_CLONE_HELPER_RETRY_MS = 1_000;
 
-/** How long a partial clone's history fill may run before it is stopped. */
-const BACKFILL_LIMIT_MS = 20 * 60_000;
+/** How long a partial clone's history fill may run, all its steps together, before it is stopped. */
+const HISTORY_FILL_LIMIT_MS = 20 * 60_000;
 
 /**
- * Fills a partial clone's history in the background with `git backfill`
- * (git 2.49 and newer), so `log -p`, blame and diffs of old commits stop
- * fetching one file at a time. Called once per DAEX Cloud lane setup, after
- * its launch is set up and its chat started: lowest CPU priority, stopped at
- * its time limit, never retried, and not on the computer's busy list, so it
- * keeps nothing awake. A git without the command (Debian 12 has 2.39) leaves
- * the clone fetching file contents as they are read, with one log line. On
- * a full clone it finds nothing to fetch.
+ * The filter of the fill's fetch on a git without `backfill`: one no file
+ * reaches, so it takes every file. A filtered fetch's pack is marked as the
+ * partial clone's own; an unfiltered one's is not, and git 2.39's gc then
+ * drops every file in it again. The copy's saved filter stays blob:none.
  */
-export function startPartialCloneBackfill(rootPath: string, logger: Pick<Logger, "info" | "warn">): void {
-  void (async () => {
-    const startedAt = Date.now();
-    let child: ChildProcess;
-    // Its own process group off Windows: backfill fetches through a child git
-    // that a kill of backfill alone leaves running, so the time limit (and
-    // this process's exit) stops the whole group. Windows kills the tree.
+const HISTORY_FILL_FILTER = "blob:limit=4g";
+
+type BackgroundGitRun = { exitCode: number | null; stderr: string; timedOut: boolean; missing: number };
+
+/**
+ * One git command for the history fill: lowest CPU priority, its own process
+ * group off Windows (backfill and a lazy fetch run child gits that a kill of
+ * the parent alone leaves running), stopped at `deadline` or when this process
+ * exits. `missing` counts the stdout lines that start with "?" (rev-list's
+ * `--missing=print`).
+ */
+function runBackgroundGit(git: string, args: string[], cwd: string, deadline: number, env: NodeJS.ProcessEnv = {}): Promise<BackgroundGitRun> {
+  return new Promise((resolve) => {
     const ownGroup = process.platform !== "win32";
+    let child: ChildProcess;
     try {
-      child = spawn(await resolveGitExecutable(), ["backfill"], {
-        cwd: rootPath,
-        env: { ...process.env, ...GIT_HEADLESS_PROMPT_ENV },
-        stdio: ["ignore", "ignore", "pipe"],
+      child = spawn(git, args, {
+        cwd,
+        env: { ...process.env, ...GIT_HEADLESS_PROMPT_ENV, ...env },
+        stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
         detached: ownGroup,
       });
     } catch (error) {
-      logger.warn("project_scaffold.backfill_failed", { rootPath, error: error instanceof Error ? error.message : String(error) });
+      resolve({ exitCode: null, stderr: error instanceof Error ? error.message : String(error), timedOut: false, missing: 0 });
       return;
     }
     try {
@@ -245,6 +248,14 @@ export function startPartialCloneBackfill(rootPath: string, logger: Pick<Logger,
     let stderr = "";
     child.stderr?.on("data", (chunk: Buffer) => {
       if (stderr.length < 4_096) stderr += chunk.toString("utf8");
+    });
+    let missing = 0;
+    let atLineStart = true;
+    child.stdout?.on("data", (chunk: Buffer) => {
+      for (const byte of chunk) {
+        if (atLineStart && byte === 0x3f) missing += 1;
+        atLineStart = byte === 0x0a;
+      }
     });
     const stop = (): void => {
       if (ownGroup && typeof child.pid === "number") {
@@ -261,35 +272,90 @@ export function startPartialCloneBackfill(rootPath: string, logger: Pick<Logger,
     const timer = setTimeout(() => {
       timedOut = true;
       stop();
-    }, BACKFILL_LIMIT_MS);
+    }, Math.max(0, deadline - Date.now()));
     timer.unref?.();
     // Detached, the group outlives this process; it must not outlive its limit.
     process.once("exit", stop);
-    const settle = (): void => {
+    const settle = (exitCode: number | null, error?: string): void => {
       clearTimeout(timer);
       process.removeListener("exit", stop);
+      resolve({ exitCode, stderr: error ?? stderr, timedOut, missing });
     };
-    child.on("error", (error) => {
-      settle();
-      logger.warn("project_scaffold.backfill_failed", { rootPath, error: error.message });
-    });
-    child.on("close", (exitCode) => {
-      settle();
-      const ms = Date.now() - startedAt;
-      if (exitCode === 0) {
-        logger.info("project_scaffold.backfill_done", { rootPath, ms });
-      } else if (/is not a git command/i.test(stderr)) {
-        logger.info("project_scaffold.backfill_unavailable", { rootPath, reason: "git_older_than_2_49" });
-      } else {
-        logger.warn("project_scaffold.backfill_failed", {
+    child.on("error", (error) => settle(null, error.message));
+    child.on("close", (exitCode) => settle(exitCode));
+  });
+}
+
+/**
+ * Fills a partial clone's history in the background, so `log -p`, blame and
+ * diffs of old commits stop fetching one file at a time (on git 2.39 a blame
+ * of a file with 221 revisions took 76 s that way). Called once per DAEX Cloud
+ * lane setup, after its launch is set up and its chat started.
+ *
+ * `git backfill` (git 2.49 and newer) where git has it; otherwise one fetch
+ * of the default branch's whole history with every file (`--refetch`). Either
+ * way the history of HEAD is then checked for missing objects. Lowest CPU
+ * priority, its own process group, stopped at its time limit or when this
+ * process exits, never retried, not on the computer's busy list (it keeps
+ * nothing awake), and one log line with the outcome. The copy stays a partial
+ * clone: other branches' files still come as they are read.
+ *
+ * While it runs, git's automatic maintenance is off in the copy: each lazy
+ * fetch an agent's command makes would otherwise start a background repack.
+ * The default comes back when the fill ends, whatever its outcome.
+ */
+export function startPartialCloneBackfill(rootPath: string, logger: Pick<Logger, "info" | "warn">): void {
+  void (async () => {
+    const startedAt = Date.now();
+    const deadline = startedAt + HISTORY_FILL_LIMIT_MS;
+    const configure = (args: string[]) => runGit(["config", "--local", ...args], { cwd: rootPath, timeoutMs: 10_000 })
+      .catch(() => ({ exitCode: 1, stdout: "" }));
+    // A full clone (the fallback when its sign-in helper could not be recorded) has nothing to fill.
+    if ((await configure(["--get", "remote.origin.partialclonefilter"])).exitCode !== 0) return;
+    let git: string;
+    try {
+      git = await resolveGitExecutable();
+    } catch (error) {
+      logger.warn("project_scaffold.history_fill", { rootPath, outcome: "failed", error: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    // Only a value this fill set is taken back; a person's own stays.
+    const pausedMaintenance = (await configure(["--get", "maintenance.auto"])).exitCode === 1
+      && (await configure(["maintenance.auto", "false"])).exitCode === 0;
+    let method: "backfill" | "refetch" = "backfill";
+    let missing: number | null = null;
+    let run: BackgroundGitRun;
+    try {
+      run = await runBackgroundGit(git, ["backfill"], rootPath, deadline);
+      if (run.exitCode !== 0 && !run.timedOut && /is not a git command/i.test(run.stderr)) {
+        method = "refetch";
+        run = await runBackgroundGit(
+          git,
+          ["fetch", "--quiet", "--refetch", "--no-tags", "--no-write-fetch-head", `--filter=${HISTORY_FILL_FILTER}`, "origin", "HEAD"],
           rootPath,
-          ms,
-          exitCode,
-          timedOut,
-          error: redactGitOutput(stderr.trim()).slice(-300),
-        });
+          deadline,
+        );
       }
-    });
+      if (run.exitCode === 0) {
+        // A check of what is here, never a download of what is not.
+        const check = await runBackgroundGit(git, ["rev-list", "--objects", "--missing=print", "HEAD"], rootPath, deadline, GIT_NO_LAZY_FETCH_ENV);
+        if (check.exitCode === 0) missing = check.missing;
+        else run = check;
+      }
+    } finally {
+      if (pausedMaintenance) await configure(["--unset", "maintenance.auto"]);
+    }
+    const outcome = run.timedOut ? "timed_out" : run.exitCode !== 0 ? "failed" : missing === 0 ? "done" : "incomplete";
+    const fields = {
+      rootPath,
+      method,
+      outcome,
+      ms: Date.now() - startedAt,
+      ...(missing !== null ? { missing } : {}),
+      ...(outcome === "failed" || outcome === "timed_out" ? { exitCode: run.exitCode, error: redactGitOutput(run.stderr.trim()).slice(-300) } : {}),
+    };
+    if (outcome === "done") logger.info("project_scaffold.history_fill", fields);
+    else logger.warn("project_scaffold.history_fill", fields);
   })();
 }
 
