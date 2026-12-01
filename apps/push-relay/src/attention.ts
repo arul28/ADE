@@ -2128,10 +2128,12 @@ const NO_CUSTOM_NAME_TO_FORGET = new Error("no custom name to forget");
  * that took the phone from that entry has committed: `customName` goes, and
  * the entry too when the name was all it held; the phone's other overrides
  * stay, as a sign-out leaves them. A document without that name (or without
- * a row at all) is not written. It never fails the registration: a refused
- * or failed write is logged and the name stays, hidden (the phone is no
- * longer on that entry) and clearable with a `null` PATCH. No Live Activity
- * or other push follows.
+ * a row at all) is not written. The write stores only while the phone has no
+ * current registration on that entry, checked inside the storing statement:
+ * a phone that came back and was named again keeps its name, quietly. It
+ * never fails the registration: a refused or failed write is logged and the
+ * name stays, hidden (the phone is no longer on that entry) and clearable
+ * with a `null` PATCH. No Live Activity or other push follows.
  */
 async function forgetDeviceCustomName(
   env: AttentionRelayEnv,
@@ -2141,6 +2143,8 @@ async function forgetDeviceCustomName(
   // The scope PATCH refuses this id, so it never holds a name.
   if (deviceId === "__proto__") return;
   try {
+    // Fast path; the storing statement checks it again.
+    if (await attentionDeviceRegistered(env, userId, deviceId)) return;
     const result = await mutateAttentionPreferences(env, userId, (current) => {
       const devices = isRecord(current.devices) ? current.devices : {};
       const entry = Object.prototype.hasOwnProperty.call(devices, deviceId) ? devices[deviceId] : null;
@@ -2152,8 +2156,11 @@ async function forgetDeviceCustomName(
       if (Object.keys(rest).length > 0) nextDevices[deviceId] = rest;
       else delete nextDevices[deviceId];
       return { ...current, devices: nextDevices };
-    });
-    if ("response" in result) logDeviceNamePruneFailure(deviceId, `status ${result.response.status}`);
+    }, { id: deviceId, registered: false });
+    // `deviceMismatch`: the phone is registered there again; its name stays.
+    if ("response" in result && !result.deviceMismatch) {
+      logDeviceNamePruneFailure(deviceId, `status ${result.response.status}`);
+    }
   } catch (error) {
     if (error === NO_CUSTOM_NAME_TO_FORGET) return;
     logDeviceNamePruneFailure(deviceId, error instanceof Error ? error.message : String(error));
@@ -3703,19 +3710,22 @@ async function attentionDeviceRegistered(
 /**
  * Read, change and store the account's preferences document by
  * compare-and-swap, retrying when another save got in first.
- * `registeredDeviceId`: the write stores only while that phone has a current
- * registration on the account, checked inside the storing statement, and
- * answers 404 when it no longer has one (a phone's name must not land after
- * the phone moved away).
+ *
+ * `device`: the write stores only while that phone has (`registered: true`)
+ * or has not (`registered: false`) a current registration on the account,
+ * checked inside the storing statement. When that no longer holds it stops
+ * with `deviceMismatch`: a 404 for a rename (a phone's name must not land
+ * after the phone moved away), and for a prune a sign that the phone is back
+ * and its name must stay.
  */
 async function mutateAttentionPreferences(
   env: AttentionRelayEnv,
   userId: string,
   mutate: (current: Record<string, unknown>) => Record<string, unknown>,
-  registeredDeviceId?: string,
+  device?: { id: string; registered: boolean },
 ): Promise<
   | { preferences: Record<string, unknown>; updatedAt: string }
-  | { response: Response }
+  | { response: Response; deviceMismatch?: true }
 > {
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const row = await env.DB
@@ -3774,8 +3784,11 @@ async function mutateAttentionPreferences(
     const updatedAt = new Date(
       Math.max(Date.now(), Number.isFinite(previousTime) ? previousTime + 1 : 0),
     ).toISOString();
-    const registered = registeredDeviceId
-      ? { sql: `exists (${REGISTERED_ATTENTION_DEVICE_SQL})`, binds: [userId, registeredDeviceId, new Date().toISOString()] }
+    const registered = device
+      ? {
+          sql: `${device.registered ? "" : "not "}exists (${REGISTERED_ATTENTION_DEVICE_SQL})`,
+          binds: [userId, device.id, new Date().toISOString()],
+        }
       : null;
     const committed = row
       ? await env.DB.prepare(`
@@ -3794,10 +3807,15 @@ async function mutateAttentionPreferences(
         `).bind(userId, serialized, updatedAt, ...(registered?.binds ?? []))
         .first<{ payload_json: string }>();
     if (committed) return { preferences, updatedAt };
-    // Nothing stored. A phone that is no longer registered here is a 404, not
-    // a save that raced this one, which retries.
-    if (registeredDeviceId && !(await attentionDeviceRegistered(env, userId, registeredDeviceId))) {
-      return { response: json({ ok: false, error: "device not found" }, { status: 404 }) };
+    // Nothing stored. A phone whose registration no longer matches `device`
+    // stops here; with it still matching, a save raced this one: retry.
+    if (device && (await attentionDeviceRegistered(env, userId, device.id)) !== device.registered) {
+      return {
+        response: device.registered
+          ? json({ ok: false, error: "device not found" }, { status: 404 })
+          : json({ ok: false, error: "device registered" }, { status: 409 }),
+        deviceMismatch: true,
+      };
     }
   }
   return {
@@ -3898,7 +3916,7 @@ async function handleScopePreferences(
     if (Object.keys(next).length > 0) nextScopes[id] = next;
     else delete nextScopes[id];
     return { ...current, [collection]: nextScopes };
-  }, named?.customName ? id : undefined);
+  }, named?.customName ? { id, registered: true } : undefined);
   if ("response" in result) return result.response;
   await deliverAccountLiveActivity(env, userId);
   return json({
@@ -4895,8 +4913,9 @@ async function handleDeviceRegistration(
   }
   // The move has committed, so none of these entries has a registration any
   // more, and a name can be stored only with one (`mutateAttentionPreferences`'
-  // `registeredDeviceId`): no rename can put a name back after this. Awaited
-  // here, as this handler has no `waitUntil`; it never throws.
+  // `device`): no rename can put a name back unless the phone registers there
+  // again, and then the prune leaves it. Awaited here, as this handler has no
+  // `waitUntil`; it never throws.
   for (const former of formerOwners.values()) {
     await forgetDeviceCustomName(env, former.userId, former.deviceId);
   }

@@ -6179,6 +6179,32 @@ describe("account Attention contract", () => {
         listed: null,
       },
       {
+        name: "a phone that comes back and is named again before the move's prune writes keeps the new name",
+        act: async (call, database) => {
+          await rename(call);
+          // The move's prune reads account A's document only after the phone
+          // registered there again and got a new name, then tries to write.
+          const prepare = database.prepare.bind(database);
+          let returned = false;
+          database.prepare = (sql: string) => {
+            const statement = prepare(sql);
+            if (returned || !/^select payload_json, updated_at from attention_preferences/i.test(sql.trim())) return statement;
+            returned = true;
+            const first = statement.first.bind(statement);
+            statement.first = async <T,>() => {
+              await ok(call("PUT", PHONE, { ...registration, ownershipEpoch: 3 }));
+              await ok(call("PATCH", NAME, { customName: "Back home" }));
+              return first<T>();
+            };
+            return statement;
+          };
+          return accountRoute(database, "account-b", "PUT", PHONE, { ...registration, ownershipEpoch: 2 });
+        },
+        status: 200,
+        scope: { ...overrides, customName: "Back home" },
+        listed: { name: "Back home", reportedName: "iPhone", customName: "Back home" },
+      },
+      {
         name: "a computer's entry takes no custom name",
         act: (call) => call("PATCH", `/attention/account/preferences/machines/${MACHINE_KEY}`, { customName: "Studio" }),
         status: 400,

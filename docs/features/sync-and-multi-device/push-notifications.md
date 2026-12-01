@@ -206,10 +206,12 @@ client show the same rows.
   the ones the registration already acts on (the ownership rows it read by
   id or push token, and the device rows it deletes). Each is a
   compare-and-swap save of that account's document, written only when it
-  holds the name. A prune never changes the registration's answer: a failed
-  one is logged (`attention_device_name_prune_failed`) and leaves the name
-  hidden but clearable. No rename can put the name back, because a name is
-  stored only while the phone is registered on that entry.
+  holds the name and, checked in the same statement, only while the phone
+  has no current registration on that entry. A phone that comes back and is
+  named again keeps the new name. A prune never changes the registration's
+  answer: a failed one is logged (`attention_device_name_prune_failed`) and
+  leaves the name hidden but clearable. No rename can put the old name back,
+  because a name is stored only while the phone is registered on that entry.
 - **Settings UI.** `ActivitySettingsControls.tsx` (`PhoneTargetRow`, the
   hook's `renameDevice`) and `PhoneNameField.tsx` (the field). An empty field
   means the reported name; a field that cleans to the stored name closes
