@@ -445,11 +445,11 @@ import {
 } from "./externalChats";
 import { messageSourceNote, withoutAgentRelaySenderNote } from "./agentRelayNote";
 import {
+  capPermissionsForProviderSwitch,
   lowerPermissionCeiling,
   permissionCeilingClamp,
   permissionFieldsForLevel,
   permissionLevelLabel,
-  permissionLevelRank,
   sessionPermissionLevel,
   type PermissionLevel,
   type SessionPermissionFields,
@@ -964,6 +964,7 @@ import {
   queuedSteersCanReorder,
   defaultActiveTurnDispatchMode,
   providerSupportsLiveRedirect,
+  CTO_LIVE_REDIRECT_PROVIDERS,
   CTO_CONTEXT_REFRESHED_STATUS,
   CLAUDE_ROOT_FULL_ACCESS_NOTICE_STATUS,
   CTO_INTERIM_REPLY_ID_PREFIX,
@@ -11535,25 +11536,13 @@ function applyCodexCloudFullAccess(
 }
 
 /**
- * A move onto another provider that names no permission fields (the fallback
- * chain, an agent, the CLI) runs at most at the level the chat has now. Each
- * provider keeps its own fields across a switch, so without this a chain that
- * moved back to Codex ran with the full access set there before, after the
- * person had lowered the chat on Claude. Fields at or below the level are kept,
- * so a return restores the person's own pick there. Kimi has no auto-edit
- * mode (its dialect refuses one): an auto-edit carried from another ACP agent
- * runs as Kimi's ask mode, the same fail-closed mapping as the generic word.
- * `session.provider` is the provider the chat moves to.
+ * The refusal when the CTO is asked onto a provider that cannot steer a live
+ * turn, naming the providers that can (`CTO_LIVE_REDIRECT_PROVIDERS`).
  */
-function capPermissionsForProviderSwitch(session: AgentChatSession, previousProvider: AgentChatProvider): void {
-  const current = sessionPermissionLevel({ ...session, provider: previousProvider }, "ask");
-  const carried = sessionPermissionLevel(session, "full-auto");
-  if (permissionLevelRank(carried) > permissionLevelRank(current)) {
-    Object.assign(session, permissionFieldsForLevel(session.provider, current));
-  }
-  if (session.provider === "kimi" && session.acpPermissionMode === "auto-edit") {
-    session.acpPermissionMode = "default";
-  }
+function ctoLiveRedirectRefusal(nextStep: string): string {
+  const names = CTO_LIVE_REDIRECT_PROVIDERS.map((provider) => providerDisplayLabel(provider, provider));
+  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}` : names.join("");
+  return `The CTO needs a model that can steer a live turn: ${list}. ${nextStep}`;
 }
 
 function isSessionCodexFullAuto(
@@ -19514,10 +19503,20 @@ export function createAgentChatService(args: {
     headerSection: string,
   ): void => {
     const existing = target.pendingReconstructionContext?.trim() ?? "";
-    const nextContext = [headerSection.trim(), existing]
+    const header = headerSection.trim();
+    const nextContext = [header, existing]
       .filter((section) => section.length > 0)
       .join("\n\n");
     target.pendingReconstructionContext = nextContext.length ? nextContext : null;
+    // The header goes in front, so every section the send path finds by offset
+    // (the tail the replay stands down, a section a budget cut) moves with it.
+    if (header && existing && target.pendingReconstructionSections) {
+      const shift = header.length + 2;
+      target.pendingReconstructionSections = target.pendingReconstructionSections.map((span) => ({
+        ...span,
+        start: span.start + shift,
+      }));
+    }
     clearDeliveredDirectiveEpoch(target);
   };
 
@@ -19626,6 +19625,14 @@ export function createAgentChatService(args: {
     if (!replay && !reconstruction && !restartNote) return null;
     const hadReplay = replay.length > 0;
     const hadReconstruction = reconstruction.length > 0;
+    // A replay carries the whole conversation, so the tail (always the last
+    // section) on top of it hands the model the same turns twice. A switch
+    // stages both: the new thread arms the tail, and the replay follows.
+    const tailSpan = hadReplay
+      ? managed.pendingReconstructionSections?.find((span) => span.id === "tail") ?? null
+      : null;
+    if (tailSpan) reconstruction = reconstruction.slice(0, tailSpan.start).trim();
+    const fullReconstructionChars = reconstruction.length;
 
     if (maxComposedChars !== undefined) {
       // The restart note is a few short lines and is never cut; the replay and
@@ -19656,13 +19663,15 @@ export function createAgentChatService(args: {
     // END of the prefix, so a section survives whole exactly when it begins at
     // or after the cut, and the static block (first in the prefix) is the first
     // thing a tight budget drops.
-    const droppedChars = (managed.pendingReconstructionContext?.trim().length ?? 0) - reconstruction.length;
+    const droppedChars = fullReconstructionChars - reconstruction.length;
     const delivered = new Set<ReconstructionSectionId>();
     if (hadReconstruction && reconstruction.length) {
       for (const span of managed.pendingReconstructionSections ?? []) {
-        if (span.start >= droppedChars) delivered.add(span.id);
+        if (span !== tailSpan && span.start >= droppedChars) delivered.add(span.id);
       }
     }
+    // The replay said those turns, so the tail stands down with it.
+    if (tailSpan && replay) delivered.add("tail");
     if (hadReplay) managed.pendingTranscriptReplay = null;
     if (restartNote) managed.pendingRestartNote = null;
     if (hadReconstruction) {
@@ -32085,6 +32094,31 @@ export function createAgentChatService(args: {
       clearCursorSdkSilenceWatch(rt);
       // Released here: a run still settling must not release it again.
       rt.pendingModelSwitchReset = false;
+      // A run cut off here no longer owns the chat (its catch and finally
+      // check `managed.runtime`), so its turn ends now, once, and the run is
+      // stopped rather than left editing the worktree.
+      if (rt.busy && rt.activeTurnId) {
+        const turnId = rt.activeTurnId;
+        rt.interrupted = true;
+        const cloudAgentId = managed.session.cursorCloudAgentId;
+        const cloudApiKey = rt.activeCloudRunId && cloudAgentId ? getCursorSdkApiKey() : null;
+        if (rt.activeCloudRunId && cloudAgentId && cloudApiKey) {
+          void rt.sdk.request("cloud.run.cancel", {
+            apiKey: cloudApiKey,
+            agentId: cloudAgentId,
+            runId: rt.activeCloudRunId,
+          }).catch(() => undefined);
+        } else {
+          void rt.sdk.cancel().catch(() => undefined);
+        }
+        cancelQueuedSteers(managed, rt, "interrupted");
+        emitCursorTurnInterrupted(managed, {
+          turnId,
+          turnModel: managed.session.model,
+          turnModelId: managed.session.modelId,
+        });
+        markSessionIdleWithFreshCache(managed);
+      }
       settleCursorPermissionWaiters(
         managed,
         rt,
@@ -38992,9 +39026,10 @@ export function createAgentChatService(args: {
       resolvedAttachments: ResolvedAgentChatFileRef[];
       providerSlashCommand?: boolean;
     },
-  ): Promise<string> => {
+  ): Promise<{ promptText: string; consumedTurnContext: ConsumedTurnContextPrefix | null }> => {
     const providerSlashCommand = args.providerSlashCommand === true;
-    const reconstructionContext = consumePendingTurnContextPrefix(managed, providerSlashCommand)?.composed ?? "";
+    const consumedTurnContext = consumePendingTurnContextPrefix(managed, providerSlashCommand);
+    const reconstructionContext = consumedTurnContext?.composed ?? "";
     if (reconstructionContext.length) {
       persistChatState(managed);
     }
@@ -39008,11 +39043,12 @@ export function createAgentChatService(args: {
           }),
         ].join("\n")
       : null;
-    return [
+    const promptText = [
       reconstructionContext.length ? reconstructionContext : null,
       attachmentText,
       args.promptText,
     ].filter((section): section is string => Boolean(section)).join("\n\n");
+    return { promptText, consumedTurnContext };
   };
 
   const monitorClaudeBackgroundJob = async (
@@ -39139,15 +39175,20 @@ export function createAgentChatService(args: {
     });
 
     const doneModel = resolveClaudeTurnModelPayload(managed.session, [resolveClaudeCliModel(managed.session.model)]);
+    // What this turn took from the staged context until the job has it: a
+    // failed dispatch gives it back, as the foreground Claude send does.
+    let undispatchedTurnContext: ConsumedTurnContextPrefix | null = null;
     try {
-      const promptText = await buildClaudeBackgroundPromptText(managed, {
+      const built = await buildClaudeBackgroundPromptText(managed, {
         promptText: args.promptText,
         userText,
         attachments,
         resolvedAttachments,
         providerSlashCommand: args.providerSlashCommand,
       });
-      const dispatched = await dispatchClaudeBackgroundPrompt(managed, promptText);
+      undispatchedTurnContext = built.consumedTurnContext;
+      const dispatched = await dispatchClaudeBackgroundPrompt(managed, built.promptText);
+      undispatchedTurnContext = null;
       persistDeliveredLaneDirectiveKey(managed, args.laneDirectiveKey);
       emitChatEvent(managed, {
         type: "system_notice",
@@ -39178,6 +39219,7 @@ export function createAgentChatService(args: {
       });
       persistChatState(managed);
     } catch (error) {
+      if (undispatchedTurnContext) restoreConsumedTurnContext(managed, undispatchedTurnContext);
       markSessionIdleWithFreshCache(managed);
       const errorMessage = error instanceof Error ? error.message : String(error);
       reportProviderRuntimeFailure("claude", errorMessage);
@@ -40407,6 +40449,9 @@ export function createAgentChatService(args: {
       });
       persistChatState(managed);
     } catch (error) {
+      // ACP gives no "prompt received" signal, so this guesses from output: an
+      // agent that took the prompt and failed before any output gets the
+      // replay a second time on the next send.
       restoreTurnContextIfUnanswered(managed, consumedTurnContext, turnId);
       markSessionIdleWithFreshCache(managed);
       if (backgroundTurnStarted) runtime.backgroundWork?.turnEnded();
@@ -42131,6 +42176,9 @@ export function createAgentChatService(args: {
       emitChatEvent(managed, doneEvent);
       persistChatState(managed);
     } catch (error) {
+      // Pi gives no "prompt received" signal, so this guesses from output: an
+      // agent that took the prompt and failed before any output gets the
+      // replay a second time on the next send.
       restoreTurnContextIfUnanswered(managed, consumedTurnContext, turnId);
       markSessionIdleWithFreshCache(managed);
       const message = error instanceof Error ? error.message : String(error);
@@ -64791,6 +64839,27 @@ export function createAgentChatService(args: {
     });
   };
 
+  /**
+   * The end of a Cursor run (local or cloud) a same-provider model switch
+   * waited for (`updateSession` defers it while Cursor is busy): the runtime
+   * goes now, and the next send opens one on the new model. A runtime the
+   * chat no longer has releases its own worker, or that worker outlives the
+   * switch; a teardown that did reach it cleared the flag, so this never
+   * releases twice. Called after the run cleared `busy`.
+   */
+  const settleDeferredCursorSwitch = (managed: ManagedChatSession, runtime: CursorRuntime): void => {
+    if (runtime.pendingModelSwitchReset !== true) return;
+    runtime.pendingModelSwitchReset = false;
+    if (managed.runtime === runtime) {
+      if (managed.closed) return;
+      teardownRuntime(managed, "model_switch");
+      refreshReconstructionContext(managed);
+      return;
+    }
+    clearCursorSdkSilenceWatch(runtime);
+    releaseCursorSdkConnection(runtime.poolKey, runtime.poolGeneration);
+  };
+
   const runCursorSdkTurnOnce = async (
     managed: ManagedChatSession,
     args: CursorSdkTurnArgs & {
@@ -64852,6 +64921,8 @@ export function createAgentChatService(args: {
     // Kept so a thread recycle can restage each consumed bucket on the rotated
     // agent instead of flattening replay + continuity into one string.
     let consumedTurnContext: ConsumedTurnContextPrefix | null = null;
+    /** Set just before the prompt goes to Cursor: a failure before it never reached Cursor. */
+    let promptSent = false;
     let cursorLaneGuidance: string | null = null;
     const compactOnly = args.compactOnly === true;
     try {
@@ -64976,6 +65047,7 @@ export function createAgentChatService(args: {
       }
 
       const silenceWatch = armCursorSdkSilenceWatch(runtime, turnId);
+      promptSent = true;
       const sendPromise = runtime.sdk.sendPrompt({
         promptText,
         ...(images.length ? { images } : {}),
@@ -65044,6 +65116,9 @@ export function createAgentChatService(args: {
         runtime.pendingDispatchAck = undefined;
         pendingDispatchAck.resolve();
       }
+      // A teardown (a move to another provider) ended this turn and gave the
+      // chat away: the run's result settles nothing.
+      if (managed.runtime !== runtime) return { kind: "settled" };
 
       persistDeliveredLaneDirectiveKey(managed, args.laneDirectiveKey);
       // Here, not when the send resolves: a stale-token or transport recovery
@@ -65108,23 +65183,35 @@ export function createAgentChatService(args: {
       const failedBeforeDispatch =
         runtime.pendingDispatchAck?.turnId === turnId || args.onBackendDispatched != null;
       if (failedBeforeDispatch) runtime.pendingDispatchAck = undefined;
-      markSessionIdleWithFreshCache(managed);
+      // A turn that never reached Cursor (it failed before the send, or Cursor
+      // never acked it) gives back what it took from the staged context (the
+      // replay of a switch, the continuity sections), so the next send
+      // carries them again.
+      if ((failedBeforeDispatch || !promptSent) && consumedTurnContext) {
+        restoreConsumedTurnContext(managed, consumedTurnContext);
+      }
+      // A teardown (a move to another provider) already ended this turn and
+      // gave the chat away: nothing here may settle the chat's new turn.
+      const ownsChat = managed.runtime === runtime;
+      if (ownsChat) markSessionIdleWithFreshCache(managed);
       settleCursorPermissionWaiters(
         managed,
         runtime,
         "Cursor tool approval was cancelled because the turn failed.",
       );
-      const classified = runtime.interrupted ? null : classifyCursorTurnFailure(managed, error);
-      if (classified) holdQueueIfUsageLimitFailure(managed, classified);
-      cancelQueuedSteers(managed, runtime, runtime.interrupted ? "interrupted" : "failed");
-      void emitTurnDiffSummaryIfChanged(managed, turnId);
+      if (ownsChat) {
+        const classified = runtime.interrupted ? null : classifyCursorTurnFailure(managed, error);
+        if (classified) holdQueueIfUsageLimitFailure(managed, classified);
+        cancelQueuedSteers(managed, runtime, runtime.interrupted ? "interrupted" : "failed");
+        void emitTurnDiffSummaryIfChanged(managed, turnId);
 
-      if (!classified) {
-        emitCursorTurnInterrupted(managed, { turnId, turnModel, turnModelId });
-      } else {
-        emitCursorTurnFailed(managed, { turnId, turnModel, turnModelId }, classified);
+        if (!classified) {
+          emitCursorTurnInterrupted(managed, { turnId, turnModel, turnModelId });
+        } else {
+          emitCursorTurnFailed(managed, { turnId, turnModel, turnModelId }, classified);
+        }
+        persistChatState(managed);
       }
-      persistChatState(managed);
       // The terminal set for this turn has now been emitted; the tag stops the
       // dispatch-failure path from reporting the same turn a second time.
       if (failedBeforeDispatch) {
@@ -65133,24 +65220,12 @@ export function createAgentChatService(args: {
       }
     } finally {
       clearCursorSdkSilenceWatch(runtime, turnId);
-      const pendingModelSwitchReset = runtime.pendingModelSwitchReset === true;
-      runtime.pendingModelSwitchReset = false;
       runtime.busy = false;
       runtime.activeTurnId = null;
-      if (managed.session.status === "active") {
+      if (managed.runtime === runtime && managed.session.status === "active") {
         setSessionIdle(managed);
       }
-      if (pendingModelSwitchReset && managed.runtime === runtime && !managed.closed) {
-        refreshReconstructionContext(managed);
-        teardownRuntime(managed, "model_switch");
-      } else if (pendingModelSwitchReset && managed.runtime !== runtime) {
-        // A switch to another provider made mid-run gave the chat that
-        // provider's runtime, so no teardown reaches this one: release its
-        // worker here, or it outlives the switch. (A teardown that did reach
-        // it cleared the flag, so this never releases twice.)
-        clearCursorSdkSilenceWatch(runtime);
-        releaseCursorSdkConnection(runtime.poolKey, runtime.poolGeneration);
-      }
+      settleDeferredCursorSwitch(managed, runtime);
     }
 
     if (!managed.closed && shouldDeliverQueuedSteer) {
@@ -65851,6 +65926,12 @@ export function createAgentChatService(args: {
         runtime.pendingDispatchAck = undefined;
         pendingDispatchAck.resolve();
       }
+      // A teardown (a move to another provider) ended this turn and gave the
+      // chat away: the run's result settles nothing.
+      if (managed.runtime !== runtime) {
+        turnStatus = "interrupted";
+        return { runId: completedRunId ?? "", status: turnStatus };
+      }
 
       const startedRecord = (result && typeof result === "object" ? result as Record<string, unknown> : {});
       runStartedAgentId = typeof startedRecord.agentId === "string"
@@ -65923,6 +66004,12 @@ export function createAgentChatService(args: {
       turnStatus = runtime.interrupted ? "interrupted" : "failed";
       const failedBeforeDispatch = runtime.pendingDispatchAck?.turnId === turnId;
       if (failedBeforeDispatch) runtime.pendingDispatchAck = undefined;
+      // A teardown (a move to another provider) already ended this turn and
+      // gave the chat away: nothing here may settle the chat's new turn.
+      if (managed.runtime !== runtime) {
+        if (failedBeforeDispatch) throw error;
+        return { runId: completedRunId ?? "", status: turnStatus };
+      }
       markSessionIdleWithFreshCache(managed);
       if (!runtime.interrupted) {
         holdQueueIfUsageLimitFailure(managed, classifyCursorSdkChatError(error, { cloud: true }));
@@ -65963,28 +66050,13 @@ export function createAgentChatService(args: {
       persistChatState(managed);
       if (failedBeforeDispatch) throw error;
     } finally {
-      // A switch made during this run was deferred (`updateSession`). Consume
-      // it the way the local turn does, or the flag outlives this run and
-      // tears down a later turn's runtime instead.
-      const pendingModelSwitchReset = runtime.pendingModelSwitchReset === true;
-      runtime.pendingModelSwitchReset = false;
       runtime.busy = false;
       runtime.activeTurnId = null;
       runtime.activeCloudRunId = null;
-      if (managed.session.status === "active") {
+      if (managed.runtime === runtime && managed.session.status === "active") {
         setSessionIdle(managed);
       }
-      if (pendingModelSwitchReset && managed.runtime === runtime && !managed.closed) {
-        refreshReconstructionContext(managed);
-        teardownRuntime(managed, "model_switch");
-      } else if (pendingModelSwitchReset && managed.runtime !== runtime) {
-        // A switch to another provider made mid-run gave the chat that
-        // provider's runtime, so no teardown reaches this one: release its
-        // worker here, or it outlives the switch. (A teardown that did reach
-        // it cleared the flag, so this never releases twice.)
-        clearCursorSdkSilenceWatch(runtime);
-        releaseCursorSdkConnection(runtime.poolKey, runtime.poolGeneration);
-      }
+      settleDeferredCursorSwitch(managed, runtime);
     }
     return { runId: completedRunId ?? "", status: turnStatus };
   };
@@ -68201,6 +68273,7 @@ export function createAgentChatService(args: {
     const turnStartedAt = Date.now();
     let shouldDeliverQueuedSteer = false;
     let consumedTurnContext: ConsumedTurnContextPrefix | null = null;
+    let dispatchAckRegistered = false;
     try {
       let composed = args.promptText;
       consumedTurnContext = consumePendingTurnContextPrefix(managed, false);
@@ -68258,6 +68331,7 @@ export function createAgentChatService(args: {
       if (args.onBackendDispatched) {
         runtime.pendingDispatchAck = { turnId, resolve: args.onBackendDispatched };
         args.onBackendDispatched = undefined;
+        dispatchAckRegistered = true;
       }
 
       runtime.eventMapperState = createDroidSdkEventMapperState();
@@ -68327,7 +68401,16 @@ export function createAgentChatService(args: {
     } catch (error) {
       const failedBeforeDispatch = runtime.pendingDispatchAck?.turnId === turnId;
       if (failedBeforeDispatch) runtime.pendingDispatchAck = undefined;
-      restoreTurnContextIfUnanswered(managed, consumedTurnContext, turnId);
+      // Droid acks a turn on its first event (`wireDroidSdkBridgeHandlers`), so
+      // the ack says exactly whether it got the prompt: one still pending (or
+      // not registered yet) means it never did, and an answered one means a
+      // second copy of the replay would double its history. Only a send with
+      // no ack to read falls back to looking for the turn's output.
+      if (failedBeforeDispatch || args.onBackendDispatched != null) {
+        if (consumedTurnContext) restoreConsumedTurnContext(managed, consumedTurnContext);
+      } else if (!dispatchAckRegistered) {
+        restoreTurnContextIfUnanswered(managed, consumedTurnContext, turnId);
+      }
       markSessionIdleWithFreshCache(managed);
       const descriptor = resolveSessionModelDescriptor(managed.session);
       const classified = classifyProviderHostError(
@@ -78133,9 +78216,7 @@ export function createAgentChatService(args: {
     // missing preference, so it fails loudly here instead of quietly seating
     // the CTO on a thread it can never steer.
     if (args.identityKey === "cto" && !providerSupportsLiveRedirect(provider)) {
-      throw new Error(
-        "The CTO needs a model that can steer a live turn: Claude, Codex, Cursor, OpenCode or Copilot. Pick one in CTO settings.",
-      );
+      throw new Error(ctoLiveRedirectRefusal("Pick one in CTO settings."));
     }
 
     const preferredModel = typeof pref?.model === "string" && pref.model.trim().length
@@ -82731,9 +82812,7 @@ export function createAgentChatService(args: {
       && managed.session.identityKey === "cto"
       && !providerSupportsLiveRedirect(requestedModel.nextProvider)
     ) {
-      throw new Error(
-        "The CTO needs a model that can steer a live turn: Claude, Codex, Cursor, OpenCode or Copilot. Pick one of those.",
-      );
+      throw new Error(ctoLiveRedirectRefusal("Pick one of those."));
     }
     // New servers are judged against the provider the chat lands on, so a
     // request that changes both is checked as one move.
@@ -82834,11 +82913,7 @@ export function createAgentChatService(args: {
       if (modelChanged && !policy.keepsChain && managed.session.fallbackChain) {
         removedFallbackChain = managed.session.fallbackChain;
         delete managed.session.fallbackChain;
-        const pendingChainMove = pendingUsageLimitMoves.get(sessionId);
-        if (pendingChainMove?.kind === "chain") {
-          if (pendingChainMove.fallbackTimer) clearTimeout(pendingChainMove.fallbackTimer);
-          pendingUsageLimitMoves.delete(sessionId);
-        }
+        chatFallbackChains.dropPendingMove(managed);
         const chainState = managed.session.fallbackChainState;
         managed.session.fallbackChainState = chainState?.limited.length
           ? { ...emptyFallbackChainState(), limited: chainState.limited }
@@ -82916,12 +82991,21 @@ export function createAgentChatService(args: {
         // one that came with the switch.
         for (const steer of managed.usageLimitHeldSteers ?? []) delete steer.reasoningEffort;
       }
+      // The turn context is rebuilt once the chat is on its new provider and
+      // thread (below): built here, it recorded the old provider's thread, and
+      // the next rebuild re-armed the conversation tail on a thread that
+      // already had it.
+      let rebuildTurnContext = false;
       if (managed.runtime && modelChanged && !liveCodexSettings && !liveMuseSettings) {
-        if (managed.runtime.kind === "cursor" && managed.runtime.busy) {
+        // A busy Cursor run on the same provider finishes its turn and resets
+        // after. A move to another provider stops it now, as every other
+        // provider is stopped: left running, it went on editing the worktree
+        // and settling a chat that was no longer Cursor's.
+        if (managed.runtime.kind === "cursor" && managed.runtime.busy && !providerChanged) {
           managed.runtime.pendingModelSwitchReset = true;
         } else {
           teardownRuntime(managed, "model_switch");
-          refreshReconstructionContext(managed);
+          rebuildTurnContext = true;
         }
       }
       if (modelChanged) {
@@ -82952,12 +83036,20 @@ export function createAgentChatService(args: {
       // Code) cannot resume the thread another model wrote: its endpoint
       // refuses that history. It starts a new thread with the transcript
       // replayed, as a move to another provider does.
-      const freshThreadForRoute = previousProvider === nextProvider && joinsPreset && descriptor === null;
-      if (freshThreadForRoute) {
-        forgetProviderThreadPointer(managed);
-        if (nextProvider === "claude") managed.claudeFreshThreadPending = true;
-      }
-      if (previousProvider !== nextProvider || freshThreadForRoute) {
+      // A new provider thread starts and the transcript is replayed into it:
+      // - a move to another provider;
+      // - a preset whose model ADE files under another family (DeepSeek in
+      //   Claude Code), whose endpoint refuses the history another model wrote;
+      // - a Codex preset joined or left with no live thread to update: its
+      //   endpoint cannot resume the thread the old route wrote. Any other
+      //   Codex-to-Codex switch keeps its thread: the next `thread/resume` and
+      //   every `turn/start` name the chat's model, so the new model continues
+      //   the same conversation (dropping it used to start an empty thread with
+      //   no replay).
+      const freshThread = providerChanged
+        || (joinsPreset && descriptor === null)
+        || (previousProvider === "codex" && !liveCodexSettings && launchRouteChanged);
+      if (freshThread) {
         // Every provider's thread pointer goes, in memory and on disk: the
         // replay staged below carries the conversation. A pointer kept from
         // an earlier stint on the target (Claude's SDK session, a Cursor
@@ -82965,12 +83057,11 @@ export function createAgentChatService(args: {
         // replay, so the model saw the history twice. An ACP session id
         // carried onto the next provider looked like a session the agent no
         // longer has, warning about a lost conversation.
-        // The old provider's ACP config options go too: they describe a
-        // session that is gone, and the new one reports its own when it opens.
-        if (!freshThreadForRoute) {
-          forgetProviderThreadPointer(managed, { dropAcpConfigSnapshot: true });
-          if (nextProvider === "claude") managed.claudeFreshThreadPending = true;
-        }
+        // On a move to another provider the old provider's ACP config options
+        // go too: they describe a session that is gone, and the new one
+        // reports its own when it opens.
+        forgetProviderThreadPointer(managed, { dropAcpConfigSnapshot: providerChanged });
+        if (nextProvider === "claude") managed.claudeFreshThreadPending = true;
         managed.runtimeInvalidated = true;
         managed.acpReasoningEffortInvalidated = false;
         clearDeliveredDirectiveEpoch(managed);
@@ -82984,26 +83075,11 @@ export function createAgentChatService(args: {
             nextProvider,
           );
         }
-      } else if (previousProvider === "codex" && !liveCodexSettings && launchRouteChanged) {
-        // A preset brings its own endpoint, which cannot resume the thread the
-        // old route wrote: a new thread starts with the transcript replayed.
-        // Any other Codex-to-Codex switch with no live thread to update keeps
-        // its thread: the next `thread/resume` and every `turn/start` name the
-        // chat's model, so the new model continues the same conversation
-        // (dropping it used to start an empty thread with no replay).
-        delete managed.session.threadId;
-        managed.runtimeInvalidated = true;
-        managed.acpReasoningEffortInvalidated = false;
-        clearDeliveredDirectiveEpoch(managed);
-        if (managed.session.identityKey !== "cto") {
-          stageTranscriptReplayOnSession(
-            managed,
-            readTranscriptEnvelopes(managed, { includeBuffered: true }),
-            descriptor?.contextWindow,
-            nextProvider,
-          );
-        }
       }
+      // A thread the switch kept already holds the conversation, and a new
+      // one gets the replay (the send stands the tail down) or, for the CTO,
+      // the tail this rebuild arms.
+      if (rebuildTurnContext || freshThread) refreshReconstructionContext(managed);
       if (previousProvider !== nextProvider && !touchesPermissions) {
         capPermissionsForProviderSwitch(managed.session, previousProvider);
       }
@@ -83152,6 +83228,9 @@ export function createAgentChatService(args: {
           managed.runtimeInvalidated = true;
           clearDeliveredDirectiveEpoch(managed);
           teardownRuntime(managed, "model_switch");
+          // The next send opens an empty thread with no replay: the tail is
+          // what carries the conversation onto it.
+          restageSectionsForNewProviderThread(managed);
           refreshReconstructionContext(managed);
         }
       } else if (reasoningEffort !== undefined && managed.runtime?.kind === "codex") {

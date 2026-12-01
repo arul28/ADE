@@ -235,7 +235,7 @@ export function buildTranscriptReplayDocument(
   // A command or file change writes a row per state (running output chunks,
   // then the completed row with the whole output). Only the last settled row
   // of an item replays, or the last row when none settled.
-  const lastRowByItem = new Map<string, number>();
+  const lastRowByItem = new Map<string, { index: number; settled: boolean }>();
   for (let index = 0; index < envelopes.length; index += 1) {
     const event = envelopes[index]?.event;
     if (!event || (event.type !== "command" && event.type !== "file_change")) continue;
@@ -244,9 +244,7 @@ export function buildTranscriptReplayDocument(
     const key = `${event.type}:${itemId}`;
     const previous = lastRowByItem.get(key);
     const settled = event.status !== "running";
-    const previousSettled = previous !== undefined
-      && (envelopes[previous]!.event as { status?: string }).status !== "running";
-    if (previous === undefined || settled || !previousSettled) lastRowByItem.set(key, index);
+    if (!previous || settled || !previous.settled) lastRowByItem.set(key, { index, settled });
   }
 
   // A steer writes one row per lifecycle state (`queued`, `accepted`, then
@@ -272,7 +270,7 @@ export function buildTranscriptReplayDocument(
     }
     if (event.type === "command" || event.type === "file_change") {
       const itemId = nonEmpty(event.itemId);
-      if (itemId && lastRowByItem.get(`${event.type}:${itemId}`) !== index) continue;
+      if (itemId && lastRowByItem.get(`${event.type}:${itemId}`)?.index !== index) continue;
     }
     if (event.type === "text") {
       const key = nonEmpty(event.messageId) ?? nonEmpty(event.itemId) ?? nonEmpty(event.turnId) ?? "";

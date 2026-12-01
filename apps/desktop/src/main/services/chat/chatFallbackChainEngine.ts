@@ -301,6 +301,17 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     if (!turnActive) deps.runPendingUsageLimitMove(managed);
   };
 
+  /**
+   * The chain is gone (a model a person or an agent picked), so a move queued
+   * down it goes too. An account move waiting in the same queue is left alone.
+   */
+  const dropPendingMove = (managed: M): void => {
+    const pending = pendingUsageLimitMoves.get(managed.session.id);
+    if (pending?.kind !== "chain") return;
+    if (pending.fallbackTimer) clearTimeout(pending.fallbackTimer);
+    pendingUsageLimitMoves.delete(managed.session.id);
+  };
+
   /** A move a restart interrupted: the limited turn is over, so it runs now. */
   const resumePersistedMove = (managed: M): void => {
     const pending = managed.session.fallbackChainState?.pendingMove;
@@ -1076,6 +1087,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     pendingMoveOwnsRestart,
     setPendingMove,
     queueMove,
+    dropPendingMove,
     resumePersistedMove,
     runMove,
     moveDown,

@@ -1638,6 +1638,9 @@ describe("createAgentChatService", () => {
         .map((call) => JSON.stringify(call[0]))
         .find((sent) => sent.includes("Still there?"));
       expect(firstPrompt).toContain("Remember the round trip.");
+      // Once: the replay carries the conversation, so no tail repeats it.
+      expect(firstPrompt).not.toContain("Recent Conversation Tail");
+      expect(firstPrompt?.split("Remember the round trip.").length).toBe(2);
     });
 
     it("keeps the replay for the next send when the first turn after a switch fails before Claude gets it", async () => {
