@@ -22,7 +22,9 @@ import type {
   SessionAttentionSource,
   TerminalRuntimeState,
   TerminalSessionStatus,
+  TerminalSessionSummary,
 } from "../../../../desktop/src/shared/types";
+import type { SessionToolUseRecord } from "../../../../desktop/src/main/services/sessions/sessionToolUseRecord";
 import { parsePrWatchMode, type GetPrChatWatchArgs, type SetPrChatWatchArgs } from "../../../../desktop/src/shared/prWatch";
 import { normalizeThreadCommentAnchor } from "../../../../desktop/src/shared/threadComments";
 import {
@@ -688,6 +690,8 @@ type SyncRemoteCommandServiceArgs = {
   /** Jev decisions for the hosted web client; absent answers null, the caller's fallback. */
   jevService?: Pick<JevService, "decide" | "status"> | null;
   agentChatService?: ReturnType<typeof createAgentChatService>;
+  /** The tools each session uses now: the rows' `toolUse` marks. */
+  sessionToolUse?: Pick<SessionToolUseRecord, "withToolUse"> | null;
   chatLaunchService?: ChatLaunchService | null;
   cursorCloudFleetService?: ReturnType<typeof createCursorCloudFleetService> | null;
   /** The `cloud` action domain (the phone's ADE Cloud page); null with no project runtime yet. */
@@ -2768,7 +2772,7 @@ async function getRemoteWorkSession(
   if (!projected && isChatToolType(enriched.toolType) && enriched.lastTurnFailedAt) {
     enriched = fallbackUnprojectedChatSession(enriched);
   }
-  return enriched;
+  return args.sessionToolUse?.withToolUse([enriched])[0] ?? enriched;
 }
 
 function resolveControllerSuppliedPath(rawPath: string, projectRoot: string): string {
@@ -2895,15 +2899,16 @@ async function listRemoteWorkSessions(
   const chatSummaryBySessionId = new Map(
     allChats.filter((chat) => !chat.identityKey).map((chat) => [chat.sessionId, chat] as const),
   );
+  const withToolUse = (rows: TerminalSessionSummary[]) => args.sessionToolUse?.withToolUse(rows) ?? rows;
   if (chatSummaryBySessionId.size === 0) {
-    return visibleSessions.map((session) =>
+    return withToolUse(visibleSessions.map((session) =>
       isChatToolType(session.toolType) && session.lastTurnFailedAt
         ? fallbackUnprojectedChatSession(session)
         : session,
-    );
+    ));
   }
 
-  return visibleSessions.map((session) => {
+  return withToolUse(visibleSessions.map((session) => {
     if (!isChatToolType(session.toolType)) return session;
     const chat = chatSummaryBySessionId.get(session.id);
     if (!chat) {
@@ -2912,7 +2917,7 @@ async function listRemoteWorkSessions(
     // Runtime fields are projected for running rows only; lineage for all chat rows.
     if (session.status !== "running") return projectChatLineage(session, chat);
     return projectChatOntoSession(session, chat);
-  });
+  }));
 }
 
 function parseSendToSessionArgs(value: Record<string, unknown>): SyncSendToSessionArgs {

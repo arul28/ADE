@@ -1,4 +1,5 @@
 import type { LaneShareEvent } from "../../../../desktop/src/shared/types/laneShare";
+import type { SessionToolUseRecord } from "../../../../desktop/src/main/services/sessions/sessionToolUseRecord";
 import { cloudFreezeRefusal } from "../power/cloudDeleteFreeze";
 import { REMOTE_PROJECT_ICON_UPLOAD_MAX_BYTES } from "../../../../desktop/src/shared/projectIcons";
 import { readRecentHostStall } from "../runtime/hostStallRecord";
@@ -1198,6 +1199,8 @@ type SyncHostServiceArgs = {
   /** False when this runtime has no RPC endpoint that accepts activity reports. */
   sessionActivityReportingEnabled?: boolean;
   agentChatService?: ReturnType<typeof createAgentChatService>;
+  /** The tools each session uses now: the phone's and the web client's row marks. */
+  sessionToolUse?: Pick<SessionToolUseRecord, "withToolUse"> | null;
   chatLaunchService?: ChatLaunchService | null;
   cursorCloudFleetService?: ReturnType<typeof createCursorCloudFleetService> | null;
   /** The `cloud` action domain (the phone's ADE Cloud page); null with no project runtime yet. */
@@ -2541,6 +2544,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     conflictService: args.conflictService,
     operationService: args.operationService,
     agentChatService: args.agentChatService,
+    sessionToolUse: args.sessionToolUse ?? null,
     chatLaunchService: args.chatLaunchService,
     cursorCloudFleetService: args.cursorCloudFleetService,
     cloudActions: args.cloudActions,

@@ -4719,12 +4719,54 @@ function cloudPhoneServiceFor(runtime: AccountDomainRuntime): CloudPhoneService 
 }
 
 /**
+ * The chat that holds this brain's live cloud iPhone, or null (no phone call
+ * made the service yet, no live run, or no known chat). Read by every
+ * project's tool-use record (`sessionToolUseRecord.ts`): the chat id names a
+ * session of one of them.
+ */
+export function cloudPhoneHolder(): { chatSessionId: string; phoneId: string; since: string } | null {
+  return cloudPhoneServiceSingleton?.holder() ?? null;
+}
+
+/**
+ * The tool-use records of every open project, told when the cloud iPhone's
+ * holder may have moved. The phone is the machine's, so a call from one
+ * project's chat can take it from, or stop it under, another project's chat.
+ */
+const cloudPhoneHolderWatchers = new Set<() => void>();
+
+/** Calls `onChange` each time the cloud iPhone's holder may have moved. Answers the unwatch. */
+export function watchCloudPhoneHolder(onChange: () => void): () => void {
+  cloudPhoneHolderWatchers.add(onChange);
+  return () => cloudPhoneHolderWatchers.delete(onChange);
+}
+
+/** A cloud iPhone call ran: every open project checks which rows the holder moved off or onto. */
+export function noteCloudPhoneHolderMayHaveMoved(): void {
+  for (const onChange of cloudPhoneHolderWatchers) {
+    try {
+      onChange();
+    } catch (error) {
+      captureError(error, { level: "warning", tags: { area: "session_tool_use", step: "cloud_phone_holder_moved" }, fingerprint: ["session_tool_use", "cloud_phone_holder_moved"] });
+    }
+  }
+}
+
+/**
  * Whether this brain's live cloud iPhone keeps its cloud computer awake
  * (`CloudPhoneService.keepsComputerAwake`): the computer's keep-awake asks
  * once a minute. False with no read at all until a phone call made the service.
  */
-export function cloudPhoneKeepsComputerAwake(): Promise<boolean> {
-  return cloudPhoneServiceSingleton ? cloudPhoneServiceSingleton.keepsComputerAwake() : Promise.resolve(false);
+export async function cloudPhoneKeepsComputerAwake(): Promise<boolean> {
+  const service = cloudPhoneServiceSingleton;
+  if (!service) return false;
+  const holderBefore = service.holder()?.chatSessionId ?? null;
+  try {
+    return await service.keepsComputerAwake();
+  } finally {
+    // Its read can find the phone ended and drop the run: the holder's mark goes with it.
+    if ((service.holder()?.chatSessionId ?? null) !== holderBefore) noteCloudPhoneHolderMayHaveMoved();
+  }
 }
 
 /**

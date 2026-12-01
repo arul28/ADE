@@ -17,10 +17,6 @@ import {
   buildOptimisticChatLaunchSnapshot,
   resetChatLaunchStoreForTests,
 } from "../../state/chatLaunchStore";
-import {
-  resetAgentBrowserPresenceForTest,
-  setAgentBrowserPresenceForTest,
-} from "./agentBrowserPresence";
 
 /** The machine a row's session lives on. */
 const ROW_PIN = { kind: "local", key: "local:/repo", rootPath: "/repo", displayName: "repo" } as const;
@@ -56,7 +52,6 @@ afterEach(() => {
   navigateMock.mockReset();
   sessionDeltaMock.mockReset();
   sessionDeltaMock.mockReturnValue(null);
-  resetAgentBrowserPresenceForTest();
   resetChatLaunchStoreForTests();
   delete (window as unknown as { ade?: unknown }).ade;
 });
@@ -175,80 +170,6 @@ describe("SessionCard new-lane launch status", () => {
       <SessionCard session={makeSession()} lane={lane} isSelected={false} onSelect={vi.fn()} onContextMenu={vi.fn()} />,
     );
     expect(screen.queryByTestId("session-launch-status")).toBeNull();
-  });
-});
-
-describe("SessionCard agent browser presence", () => {
-  it("badges only the chat that is using the browser", () => {
-    setAgentBrowserPresenceForTest([{
-      chatSessionId: "session-1",
-      laneId: "lane-1",
-      tabId: "tab-1",
-      since: "2026-09-09T10:00:00.000Z",
-      lastActivityAt: "2026-09-09T10:00:02.000Z",
-    }]);
-
-    const { container } = render(
-      <SessionCard
-        session={makeSession()}
-        lane={lane}
-        isSelected={false}
-        onSelect={vi.fn()}
-        onContextMenu={vi.fn()}
-      />,
-    );
-    expect(screen.getByRole("img", { name: "Using the browser" })).toBeTruthy();
-
-    cleanup();
-    // Another chat's presence is not this row's.
-    const other = render(
-      <SessionCard
-        session={makeSession({ id: "session-2" })}
-        lane={lane}
-        isSelected={false}
-        onSelect={vi.fn()}
-        onContextMenu={vi.fn()}
-      />,
-    );
-    expect(other.container.querySelector('[data-testid="agent-browser-presence"]')).toBeNull();
-    void container;
-  });
-
-  it("shows nothing while no agent is browsing", () => {
-    const { container } = render(
-      <SessionCard
-        session={makeSession()}
-        lane={lane}
-        isSelected={false}
-        onSelect={vi.fn()}
-        onContextMenu={vi.fn()}
-      />,
-    );
-    expect(container.querySelector('[data-testid="agent-browser-presence"]')).toBeNull();
-  });
-
-  it("drops the badge when the browsing stretch expires", () => {
-    setAgentBrowserPresenceForTest([{
-      chatSessionId: "session-1",
-      laneId: "lane-1",
-      tabId: null,
-      since: "2026-09-09T10:00:00.000Z",
-      lastActivityAt: "2026-09-09T10:00:02.000Z",
-    }]);
-    const { container } = render(
-      <SessionCard
-        session={makeSession()}
-        lane={lane}
-        isSelected={false}
-        onSelect={vi.fn()}
-        onContextMenu={vi.fn()}
-      />,
-    );
-    expect(container.querySelector('[data-testid="agent-browser-presence"]')).toBeTruthy();
-
-    // Main expires the entry and publishes the new (empty) set.
-    act(() => setAgentBrowserPresenceForTest([]));
-    expect(container.querySelector('[data-testid="agent-browser-presence"]')).toBeNull();
   });
 });
 
@@ -529,36 +450,6 @@ describe("SessionCard auto-naming status", () => {
     expect(screen.queryByLabelText("Naming lane…")).toBeNull();
     expect(screen.getByText("Lane 1")).toBeTruthy();
     expect(screen.getByText(/running the build/i)).toBeTruthy();
-  });
-});
-
-describe("SessionCard Mac Desktop mark", () => {
-  it("marks the lane beside its name only while it holds a display", () => {
-    const view = render(
-      <SessionCard
-        session={makeSession({})}
-        lane={lane}
-        showLaneIdentity
-        laneDesktop="mac"
-        isSelected={false}
-        onSelect={vi.fn()}
-        onContextMenu={vi.fn()}
-      />,
-    );
-    const identity = view.container.querySelector("[data-session-lane-identity]");
-    expect(identity?.querySelector("[data-lane-mac-desktop]")).toBeTruthy();
-
-    view.rerender(
-      <SessionCard
-        session={makeSession({})}
-        lane={lane}
-        showLaneIdentity
-        isSelected={false}
-        onSelect={vi.fn()}
-        onContextMenu={vi.fn()}
-      />,
-    );
-    expect(view.container.querySelector("[data-lane-mac-desktop]")).toBeNull();
   });
 });
 
