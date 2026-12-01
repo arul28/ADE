@@ -20,6 +20,7 @@ import {
   buildPairingQrPayload,
   encodePairingQrUrl,
 } from "../../../shared/pairingQr";
+import type { WokeForUse } from "../../../shared/wokenMachine";
 import type { RemoteConnectionPool } from "./remoteConnectionPool";
 import {
   automaticReconnectBackoffMs,
@@ -33,6 +34,7 @@ import {
   PairedRuntimeSshTrustRequiredError,
   PairedRuntimeTransportUnavailableError,
   PairedRuntimeSupersededError,
+  RemoteActionOutcomeUnknownError,
   RemoteConnectBackoffError,
 } from "./pairedRuntimeErrors";
 
@@ -2132,8 +2134,14 @@ describe("RemoteConnectionService", () => {
     // Up per the provider, but ADE there does not answer yet: one dial fails.
     let starting = false;
     const notUpYet = () => new PairedRuntimeTransportUnavailableError("Can't reach cloud-computer — it may be asleep or ADE may be stopped there.");
+    // The next write goes out but its answer is lost; the wake after it
+    // answers `retryWake`, and the computer then never comes back (`down`).
+    let loseNextReply: WokeForUse | null = null;
+    let retryWake: WokeForUse | null = null;
+    let down = false;
     const pool = {
       connect: vi.fn(async (target: RemoteRuntimeTarget) => {
+        if (down) throw notUpYet();
         if (starting) {
           starting = false;
           throw notUpYet();
@@ -2144,6 +2152,12 @@ describe("RemoteConnectionService", () => {
       callActionForTarget: vi.fn(async (_target: RemoteRuntimeTarget, _projectId: string, request: { domain: string; action: string }) => {
         if (frozen) throw new Error("Remote ADE service timed out waiting for method ade/actions/call (25000ms).");
         if (starting) throw notUpYet();
+        if (loseNextReply !== null) {
+          retryWake = loseNextReply;
+          loseNextReply = null;
+          down = true;
+          throw new RemoteActionOutcomeUnknownError(false);
+        }
         return { domain: request.domain, action: request.action, result: { ok: true }, statusHints: {} };
       }),
       onHostStorageWait: vi.fn(() => () => {}),
@@ -2155,7 +2169,12 @@ describe("RemoteConnectionService", () => {
     let asleep = false;
     const asleepForUse = vi.fn(() => Promise.resolve(asleep));
     let wokenElsewhere = false;
-    const wakeForUse = vi.fn(async () => {
+    const wakeForUse = vi.fn(async (): Promise<WokeForUse> => {
+      if (retryWake !== null) {
+        const woke = retryWake;
+        retryWake = null;
+        return woke;
+      }
       if (wokenElsewhere) return false;
       frozen = false;
       return true;
@@ -2249,6 +2268,29 @@ describe("RemoteConnectionService", () => {
       vi.useRealTimers();
     }
     expect(service.snapshot().connections[0]?.state).toBe("connected");
+
+    // A write goes out and its answer is lost, so it may have run. The wake
+    // after it works, but the reconnect runs out of time (a Linux computer's
+    // wait, then a Mac's): the answer stays "outcome unknown", never "nothing
+    // was run", and the write is not sent a second time.
+    vi.useFakeTimers();
+    try {
+      for (const woke of [true, { mac: true }] as const) {
+        loseNextReply = woke;
+        const sent = vi.mocked(pool.callActionForTarget).mock.calls.length;
+        const write = service.callAction(computer.id, "project-1", { domain: "lane", action: "create" }, { wakeCause: "user" });
+        const settled = expect(write).rejects.toMatchObject({ code: "REMOTE_ACTION_OUTCOME_UNKNOWN", reconnected: false });
+        await vi.advanceTimersByTimeAsync(7 * 60_000);
+        await settled;
+        expect(retryWake).toBeNull();
+        expect(vi.mocked(pool.callActionForTarget).mock.calls.length).toBe(sent + 1);
+        // Back up, and past the reconnect backoff that failure set.
+        down = false;
+        await vi.advanceTimersByTimeAsync(2 * 60_000);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
