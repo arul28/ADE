@@ -391,11 +391,13 @@ export type PostHogCapturePayload = {
   distinct_id: string;
   event: MarketingAnalyticsEvent;
   properties: Record<string, string | number | boolean>;
+  /** When the event happened, for one that waited (see `heldUntil`). */
+  timestamp?: string;
 };
 
 export type MarketingAnalyticsTransport = (payload: PostHogCapturePayload) => Promise<void> | void;
 
-export type CaptureDisposition = "sent" | "disabled" | "dropped";
+export type CaptureDisposition = "sent" | "held" | "disabled" | "dropped";
 
 type MarketingAnalyticsOptions = {
   projectToken: string;
@@ -404,9 +406,25 @@ type MarketingAnalyticsOptions = {
   isEnabled: () => boolean;
   /** Attribution for each event: the current page and the visit's landing. */
   context?: () => Record<string, string>;
+  /**
+   * While this answers false, events wait in memory, before any quota, dedupe
+   * or storage write, with the page and time they happened on;
+   * `releaseHeld()` sends them. Events that never get released cost nothing.
+   */
+  heldUntil?: () => boolean;
   now?: () => Date;
   idFactory?: () => string;
 };
+
+type HeldEvent = {
+  event: MarketingAnalyticsEvent;
+  properties: Record<string, string | number | boolean>;
+  key: string;
+  context: Record<string, string>;
+  at: Date;
+};
+
+const HELD_EVENT_LIMIT = 50;
 
 const STATE_STORAGE_KEY = "ade.analytics.marketing.budget.v1";
 const DISTINCT_ID_STORAGE_KEY = "ade.analytics.marketing.id.v1";
@@ -489,6 +507,8 @@ export class MarketingAnalytics {
   private readonly now: () => Date;
   private readonly idFactory: () => string;
   private readonly context: () => Record<string, string>;
+  private readonly heldUntil: (() => boolean) | null;
+  private held: HeldEvent[] = [];
   private storageHealthy = true;
 
   constructor(options: MarketingAnalyticsOptions) {
@@ -499,6 +519,24 @@ export class MarketingAnalytics {
     this.now = options.now ?? (() => new Date());
     this.idFactory = options.idFactory ?? (() => crypto.randomUUID());
     this.context = options.context ?? (() => ({}));
+    this.heldUntil = options.heldUntil ?? null;
+  }
+
+  /** Sends the events that waited for `heldUntil`, each as it would have gone then. */
+  releaseHeld(): void {
+    // Duplicates inside the held batch are judged against each other too: the
+    // stored last time can be a newer one from another tab.
+    const accepted = new Map<string, number>();
+    for (const item of this.held.splice(0)) {
+      const eventKey = `${item.event}:${item.key}`;
+      const at = item.at.getTime();
+      const previous = accepted.get(eventKey);
+      if (previous !== undefined && Math.abs(at - previous) < MARKETING_ANALYTICS_LIMITS.dedupeMs[item.event]) {
+        if (this.storageHealthy) this.recordDrop(this.readState(this.now()), "duplicate");
+        continue;
+      }
+      if (this.capture(item.event, item.properties, item.key, item) === "sent") accepted.set(eventKey, at);
+    }
   }
 
   /** `screen` is the page the visit landed on; link pages never count as a visit. */
@@ -557,6 +595,7 @@ export class MarketingAnalytics {
   }
 
   reset(): void {
+    this.held = [];
     // Opting out rotates the anonymous identity without resetting quota state;
     // repeated off/on cycles therefore cannot bypass the daily event ceiling.
     this.safeRemove(DISTINCT_ID_STORAGE_KEY);
@@ -567,14 +606,20 @@ export class MarketingAnalytics {
     event: MarketingAnalyticsEvent,
     properties: Record<string, string | number | boolean>,
     key: string,
+    heldEvent?: HeldEvent,
   ): CaptureDisposition {
     if (!this.projectToken || !this.isEnabled() || !this.storageHealthy) return "disabled";
+    if (!heldEvent && this.heldUntil && !this.heldUntil()) {
+      if (this.held.length >= HELD_EVENT_LIMIT) return "dropped";
+      this.held.push({ event, properties, key, context: this.safeContext(), at: this.now() });
+      return "held";
+    }
     const now = this.now();
     const state = this.readState(now);
     if (!this.storageHealthy) return "disabled";
     this.emitPendingBudget(state, now);
     if (!this.storageHealthy) return "disabled";
-    return this.reserveAndSend(state, event, properties, key, now);
+    return this.reserveAndSend(state, event, properties, key, now, heldEvent);
   }
 
   private readState(now: Date): PersistedState {
@@ -615,12 +660,16 @@ export class MarketingAnalytics {
     properties: Record<string, string | number | boolean>,
     key: string,
     now: Date,
+    heldEvent?: HeldEvent,
   ): CaptureDisposition {
     const current = state.current;
     const eventKey = `${event}:${key}`;
-    const nowMs = now.getTime();
+    // Duplicates are judged by when the event happened; a held event can be
+    // released long after, and after a newer one from another tab, so the gap
+    // counts either way. The day's quota still counts at send time.
+    const nowMs = (heldEvent?.at ?? now).getTime();
     const lastCapturedAt = current.lastCapturedAt[eventKey] ?? 0;
-    if (nowMs - lastCapturedAt < MARKETING_ANALYTICS_LIMITS.dedupeMs[event]) {
+    if (Math.abs(nowMs - lastCapturedAt) < MARKETING_ANALYTICS_LIMITS.dedupeMs[event]) {
       return this.recordDrop(state, "duplicate");
     }
     if (current.sent >= MARKETING_ANALYTICS_LIMITS.daily) {
@@ -638,7 +687,7 @@ export class MarketingAnalytics {
     current.sent += 1;
     current.eventCounts[event] = eventCount + 1;
     current.keyCounts[eventKey] = keyCount + 1;
-    current.lastCapturedAt[eventKey] = nowMs;
+    current.lastCapturedAt[eventKey] = Math.max(lastCapturedAt, nowMs);
     this.writeState(state);
     if (!this.storageHealthy) return "disabled";
 
@@ -649,8 +698,9 @@ export class MarketingAnalytics {
       api_key: this.projectToken,
       distinct_id: distinctId,
       event,
+      ...(heldEvent ? { timestamp: heldEvent.at.toISOString() } : {}),
       properties: {
-        ...this.safeContext(),
+        ...(heldEvent?.context ?? this.safeContext()),
         surface: "web",
         route_kind: "marketing",
         $process_person_profile: false,

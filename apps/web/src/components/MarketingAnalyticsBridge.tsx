@@ -16,6 +16,7 @@ import {
   installMarketingAnalyticsPreferenceApi,
   isMarketingAnalyticsEnabled,
   onMarketingAnalyticsPreferenceChange,
+  onMarketingVisitorVerified,
 } from "../lib/marketingAnalyticsBrowser";
 import { markMarketingReplayRoute, syncMarketingReplay } from "../lib/marketingReplay";
 import { LINKS } from "../lib/links";
@@ -41,6 +42,8 @@ export function MarketingAnalyticsBridge() {
     const offPreference = onMarketingAnalyticsPreferenceChange(() => {
       syncMarketingReplay();
     });
+    // Replay waits for a person (link scanners load pages too), then starts.
+    const offVerified = onMarketingVisitorVerified(syncMarketingReplay);
 
     const onClick = (event: MouseEvent) => {
       if (!(event.target instanceof Element)) return;
@@ -60,6 +63,7 @@ export function MarketingAnalyticsBridge() {
     return () => {
       cancelReplayStart();
       offPreference();
+      offVerified();
       document.removeEventListener("click", onClick, { capture: true });
       window.removeEventListener("error", onError);
       window.removeEventListener("unhandledrejection", onUnhandledRejection);
