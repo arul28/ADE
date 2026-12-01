@@ -142,6 +142,13 @@ struct RemoteRosterChat: Codable, Equatable, Identifiable {
   /// Client-only: the setup rail of a chat launch that still owns this row
   /// (`hubRosterOverlayingChatLaunches`). Hosts never send it.
   var launchRail: [ChatLaunchRailSegment]? = nil
+  /// Booted chats: the tools the chat uses now (possibly none) and its running
+  /// turn's start (`SyncRosterChat.toolUse`), so its row's marks follow the
+  /// roster between Work refreshes. Nil when the host does not say (an
+  /// unbooted project, an older host). A malformed list decodes as nil and
+  /// never drops the row.
+  var toolUse: RosterSessionToolUse? = nil
+  var currentTurnStartedAt: String? = nil
   /// Client-only: the composer settings an ADE Cloud chat's saved copy
   /// carries (`CloudSavedChatRow.settings`), for its stand-in summary while
   /// its computer rests. Hosts never send it.
@@ -1073,5 +1080,22 @@ extension RemoteRosterLane {
   /// The name every screen shows; the primary lane reads "Main checkout".
   var displayName: String {
     laneType == "primary" ? "Main checkout" : name
+  }
+}
+
+/// `RemoteRosterChat.toolUse`, decoded leniently: a list this build cannot
+/// read is nil, never a failed roster row.
+struct RosterSessionToolUse: Codable, Equatable {
+  var uses: [SessionToolUse]?
+
+  init(uses: [SessionToolUse]?) { self.uses = uses }
+
+  init(from decoder: Decoder) throws {
+    uses = try? decoder.singleValueContainer().decode([SessionToolUse].self)
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(uses ?? [])
   }
 }

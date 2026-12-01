@@ -29666,6 +29666,7 @@ extension SyncService {
     markRosterProjectsChanged(changedProjectIds)
     schedulePersistRoster()
     applyChatThreadRosterFreshness(nextProjects)
+    applyRosterToolUse(nextProjects)
   }
 
   func applyRosterDelta(_ delta: RemoteRosterDeltaPayload) {
@@ -29693,8 +29694,32 @@ extension SyncService {
         markRosterProjectsChanged(changedProjectIds)
       }
       schedulePersistRoster()
-      applyChatThreadRosterFreshness(delta.deliveredChatRows(in: nextProjects))
+      let delivered = delta.deliveredChatRows(in: nextProjects)
+      applyChatThreadRosterFreshness(delivered)
+      applyRosterToolUse(delivered)
     }
+  }
+
+  /// The open project's chats' tool marks, from the roster rows it delivered:
+  /// the Work list's rows follow them between `work.listSessions` refreshes.
+  /// A row the host says nothing about keeps what it had.
+  private func applyRosterToolUse(_ projects: [RemoteRosterProject]) {
+    guard let active = activeProject else { return }
+    let activeRoot = normalizedProjectRoot(active.rootPath)
+    var changed = false
+    for project in projects {
+      guard project.projectId == active.id
+        || (activeRoot != nil && normalizedProjectRoot(project.rootPath) == activeRoot)
+      else { continue }
+      for chat in project.chats {
+        guard let listed = chat.toolUse, let uses = listed.uses else { continue }
+        let overlay = SessionToolUseOverlay(toolUse: uses, currentTurnStartedAt: chat.currentTurnStartedAt)
+        guard sessionToolUseOverlay[chat.id] != overlay else { continue }
+        sessionToolUseOverlay[chat.id] = overlay
+        changed = true
+      }
+    }
+    if changed { localStateRevision += 1 }
   }
 
   private func rosterDeltaChangesContent(

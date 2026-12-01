@@ -34,6 +34,11 @@ struct SessionToolUseOverlay: Equatable {
     toolUse = session.toolUse
     currentTurnStartedAt = session.currentTurnStartedAt
   }
+
+  init(toolUse: [SessionToolUse]?, currentTurnStartedAt: String?) {
+    self.toolUse = toolUse
+    self.currentTurnStartedAt = currentTurnStartedAt
+  }
 }
 
 /// The desktop's fixed order (`SESSION_TOOL_USE_TOOLS`), so a mark never moves

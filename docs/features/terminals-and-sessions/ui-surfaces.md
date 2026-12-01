@@ -211,7 +211,8 @@ session's summary.
   desktop's Android, Windows and Tux paths as the `AndroidLogo`, `WindowsLogo`
   and `LinuxLogo` assets. The marks and turn start
   have no database column, so `SyncService.sessionToolUseOverlay` keeps them
-  from the last Work list, as it keeps `parentIdentityKey`. The phone's price sheet
+  from the last Work list, as it keeps `parentIdentityKey`, and each roster
+  delta updates its chats' entries (`applyRosterToolUse`). The phone's price sheet
   uses the same "no message or reply in its chat" reason as desktop.
 
 ## Work view: `WorkViewArea.tsx`
