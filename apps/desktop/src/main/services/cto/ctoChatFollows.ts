@@ -229,7 +229,8 @@ export function createCtoChatFollows(deps: CtoChatFollowsDeps): CtoChatFollows {
           deps.logger.warn("cto.follow_reply_read_failed", { sessionId: entry.sessionId, error: getErrorMessage(error) });
           return null;
         });
-      reply = found?.text?.trim() || null;
+      // Not read: the line says only that the turn ended, never "nothing to report".
+      reply = readFailed ? undefined : found?.text?.trim() || null;
       if (entry.quietIfNoReply && !reply && !readFailed && !includeQuiet) return null;
     }
     const summary = eventSummary(entry.name, { title: identity?.title ?? null, ...entry.data }, reply);

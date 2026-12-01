@@ -630,8 +630,11 @@ export function createMcpWebhooks(deps: McpWebhooksDeps) {
    * only removed; its next poll no longer reads it.
    */
   const endFollow = async (subscription: StoredSubscription, reason: "chat_deleted" | "connection_removed" | "delivery_failed"): Promise<void> => {
-    if (subscription.url) {
-      await sendControl(subscription, { type: "ended", reason, follow: { id: subscription.id, ...subscription.arguments } });
+    // A follow is read again for the address the app has now: a POST that was in flight when
+    // the app changed its address holds the old one, and a follow the app stopped gets no message.
+    const current = subscription.follow ? store.list().find((entry) => entry.id === subscription.id) : subscription;
+    if (current?.url) {
+      await sendControl(current, { type: "ended", reason, follow: { id: subscription.id, ...subscription.arguments } });
     }
     store.remove(subscription.id);
     states.delete(subscription.id);
