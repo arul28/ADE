@@ -862,8 +862,14 @@ func ctoThreadHidesCard(_ card: WorkEventCardModel) -> Bool {
   case "ctoFresh", "reasoning", "taskList", "todo":
     return true
   case "turnDiagnostics":
+    // Keep it when it folded in a notice the standalone rule shows: a
+    // warning, or a rate limit that is not just "Approaching" the limit.
     let warningTitle = noticeTitle(for: "warning")
-    return !card.diagnosticWarnings.contains { $0.title == warningTitle }
+    let rateLimitTitle = noticeTitle(for: "rate_limit")
+    return !card.diagnosticWarnings.contains { warning in
+      warning.title == warningTitle
+        || (warning.title == rateLimitTitle && !warning.message.hasPrefix("Approaching"))
+    }
   case "codexRecoveryReceipt":
     return card.tint != .danger
   case "notice":

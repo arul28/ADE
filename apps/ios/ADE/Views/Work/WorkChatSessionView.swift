@@ -869,9 +869,12 @@ struct WorkChatSessionView: View {
   @State var isNearBottom = true
   @State var unreadBelowCount = 0
   @State var lastTimelineTailId: String?
-  /// The CTO thread's drawn row count at the last timeline change: its
-  /// "new messages below" counts only rows it draws, not the hidden work.
-  @State var lastCtoDrawnRowCount = 0
+  /// The CTO thread's drawn row ids at the last timeline change: its "new
+  /// messages below" counts only rows it newly draws, not the hidden work
+  /// (and not a page shift that drops an old row as a new one arrives).
+  @State var lastCtoDrawnRowIds: Set<String> = []
+  /// The digest line's height, grown with Dynamic Type like its caption.
+  @ScaledMetric(relativeTo: .caption) var ctoDigestHeight: CGFloat = ctoDigestLineHeight
   @State var scrollViewportHeight: CGFloat = 0
   @State var scrollViewportWidth: CGFloat = 0
   /// The transcript's frame in the chat column's space. It extends under the
@@ -3370,7 +3373,7 @@ struct WorkChatSessionView: View {
   /// Band the header covers at the top of the transcript: the status bar and
   /// header the transcript grew under.
   var transcriptTopInset: CGFloat {
-    transcriptHeaderInset + (ctoLive != nil && ctoDigestShown ? ctoDigestLineHeight : 0)
+    transcriptHeaderInset + (ctoLive != nil && ctoDigestShown ? ctoDigestHeight : 0)
   }
 
   /// Where the top fade turns from clear: under the CTO digest line the
@@ -3480,9 +3483,9 @@ struct WorkChatSessionView: View {
           lastTimelineTailId = nextTailId
           var delta = newCount - oldCount
           if ctoLive != nil {
-            let drawn = visibleTimelineRenderEntries.count
-            delta = min(delta, drawn - lastCtoDrawnRowCount)
-            lastCtoDrawnRowCount = drawn
+            let drawn = Set(visibleTimelineRenderEntries.map(\.id))
+            delta = min(delta, drawn.subtracting(lastCtoDrawnRowIds).count)
+            lastCtoDrawnRowIds = drawn
           }
           guard delta > 0 else { return }
           // Older-page prepends grow the timeline above the viewport — the

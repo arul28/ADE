@@ -4019,11 +4019,22 @@ const createAppState: StateCreator<AppState> = (set, get) => {
 
     laneRefreshInFlight = (async () => {
       let nextRequest: LaneRefreshRequest | null = request;
+      // A failed read whose status or snapshots no later read in this run
+      // supplied: the run still fails for its callers.
+      let unansweredFailure: { error: unknown; request: LaneRefreshRequest } | null = null;
       while (nextRequest) {
         activeLaneRefreshRequest = nextRequest;
         pendingLaneRefreshRequest = null;
         try {
           await runRefresh(nextRequest);
+          if (
+            unansweredFailure
+            && (nextRequest.includeStatus || !unansweredFailure.request.includeStatus)
+            && (nextRequest.includeSnapshots || !unansweredFailure.request.includeSnapshots)
+            && (nextRequest.includeConflictStatus || !unansweredFailure.request.includeConflictStatus)
+          ) {
+            unansweredFailure = null;
+          }
         } catch (error) {
           // Shown where the empty list would read "No lanes yet". Only this
           // project's newest read may say so: the same rule as a success.
@@ -4061,6 +4072,7 @@ const createAppState: StateCreator<AppState> = (set, get) => {
           // read) still runs: its lanes may be what this one could not see.
           // The run ends with the last read's outcome.
           if (pendingLaneRefreshRequest) {
+            unansweredFailure = { error, request: nextRequest };
             nextRequest = pendingLaneRefreshRequest;
             continue;
           }
@@ -4068,6 +4080,7 @@ const createAppState: StateCreator<AppState> = (set, get) => {
         }
         nextRequest = pendingLaneRefreshRequest;
       }
+      if (unansweredFailure) throw unansweredFailure.error;
     })().finally(() => {
       laneRefreshInFlight = null;
       activeLaneRefreshProjectKey = null;

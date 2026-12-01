@@ -319,6 +319,8 @@ private struct CtoDigestLine: View {
   let open: Bool
   let onToggle: () -> Void
   @Binding var shown: Bool
+  /// Grows with Dynamic Type; the transcript reserves the same band.
+  @ScaledMetric(relativeTo: .caption) private var height: CGFloat = ctoDigestLineHeight
 
   private var needs: Int { live.asleep ? 0 : store.needs.count }
   private var working: Int { live.asleep ? 0 : live.runningChildren }
@@ -346,7 +348,7 @@ private struct CtoDigestLine: View {
         .font(.caption.weight(.medium))
         .monospacedDigit()
         .lineLimit(1)
-        .frame(height: ctoDigestLineHeight)
+        .frame(height: height)
         .contentShape(Rectangle())
         let label = [
           needs > 0 ? "\(needs) \(needs == 1 ? "chat needs" : "chats need") you" : nil,
@@ -374,5 +376,6 @@ private struct CtoDigestLine: View {
   }
 }
 
-/// The digest line's height: the thread's top inset grows by it.
+/// The digest line's height at the default text size; the line and the
+/// thread's top inset both scale it with Dynamic Type (`@ScaledMetric`).
 let ctoDigestLineHeight: CGFloat = 22

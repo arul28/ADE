@@ -164,6 +164,9 @@ export function ProviderToolGate({
         }}
         {...(variant === "banner" ? { style: { margin: "0 2px" } } : {})}
       />
+      {/* A card whose notice offers nothing to press (not available there)
+          keeps its fallback below it, so the page is never a dead end. */}
+      {variant === "card" && !notice.action && children ? <div className="mt-2">{children}</div> : null}
     </div>
   );
 }
