@@ -38911,7 +38911,7 @@ export function formatChatContinueOnAccount(value: unknown): string {
   return reason.replace(/\s+/g, " ").trim();
 }
 
-const CHAT_FALLBACK_VERBS: ReadonlySet<string> = new Set(["show", "get", "set", "clear", "remove", "off"]);
+export const CHAT_FALLBACK_VERBS: ReadonlySet<string> = new Set(["show", "get", "set", "clear", "remove", "off"]);
 
 /**
  * `daex chat fallback show|set|clear [session]`. The session is the
@@ -38938,14 +38938,19 @@ function buildChatFallbackPlan(args: string[], explicitSessionId: string | null)
   }
   if (verb === "get") verb = "show";
   if (verb === "remove" || verb === "off") verb = "clear";
+  // A `sessionId` given in --input-json must name a chat; only an absent one falls back to the caller's chat.
+  const jsonSessionId = asString(input.sessionId);
+  if (input.sessionId !== undefined && !jsonSessionId?.trim()) {
+    throw new CliUsageError("sessionId in --input-json must be a non-empty string.");
+  }
   const sessionId = requireValue(
     explicitSessionId
       ?? positionalSession
-      ?? asString(input.sessionId)
+      ?? jsonSessionId
       ?? asString(process.env.ADE_CHAT_SESSION_ID),
     "sessionId",
   );
-  if (verb !== "set" && (stepSpecs.length || endText || returnWhenReset || noReturn)) {
+  if (verb !== "set" && (stepSpecs.length || endText !== null || returnWhenReset || noReturn)) {
     throw new CliUsageError("--step, --end and --return-when-reset go with `daex chat fallback set`.");
   }
   if (verb === "show") {
@@ -38978,7 +38983,7 @@ function buildChatFallbackPlan(args: string[], explicitSessionId: string | null)
       throw new CliUsageError(error instanceof Error ? error.message : String(error));
     }
   }
-  if (endText) {
+  if (endText !== null) {
     const end = endText.trim().toLowerCase();
     if (end !== "wait" && end !== "stop") throw new CliUsageError("--end must be wait or stop.");
     chain.end = end;

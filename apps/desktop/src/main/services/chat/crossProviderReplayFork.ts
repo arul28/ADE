@@ -234,14 +234,17 @@ export function buildTranscriptReplayDocument(
 
   // A command or file change writes a row per state (running output chunks,
   // then the completed row with the whole output). Only the last settled row
-  // of an item replays, or the last row when none settled.
+  // of an item replays, or the last row when none settled. A patch writes one
+  // file-change row per file under one item id, so those key by path too.
+  const itemRowKey = (event: Extract<AgentChatEvent, { type: "command" | "file_change" }>, itemId: string): string =>
+    event.type === "file_change" ? `file_change:${itemId}:${event.path}` : `command:${itemId}`;
   const lastRowByItem = new Map<string, { index: number; settled: boolean }>();
   for (let index = 0; index < envelopes.length; index += 1) {
     const event = envelopes[index]?.event;
     if (!event || (event.type !== "command" && event.type !== "file_change")) continue;
     const itemId = nonEmpty(event.itemId);
     if (!itemId) continue;
-    const key = `${event.type}:${itemId}`;
+    const key = itemRowKey(event, itemId);
     const previous = lastRowByItem.get(key);
     const settled = event.status !== "running";
     if (!previous || settled || !previous.settled) lastRowByItem.set(key, { index, settled });
@@ -270,7 +273,7 @@ export function buildTranscriptReplayDocument(
     }
     if (event.type === "command" || event.type === "file_change") {
       const itemId = nonEmpty(event.itemId);
-      if (itemId && lastRowByItem.get(`${event.type}:${itemId}`)?.index !== index) continue;
+      if (itemId && lastRowByItem.get(itemRowKey(event, itemId))?.index !== index) continue;
     }
     if (event.type === "text") {
       const key = nonEmpty(event.messageId) ?? nonEmpty(event.itemId) ?? nonEmpty(event.turnId) ?? "";
@@ -348,20 +351,31 @@ export function fitTranscriptReplayToBudget(
   const pinnedText = document.firstUserEntry
     ? `${document.firstUserEntry}\n\n${REPLAY_OMITTED_TURNS_MARKER}`
     : null;
-  const pin: TranscriptReplayTurn | null = pinnedText && pinnedText.length <= Math.floor(budget / 4)
+  let pin: TranscriptReplayTurn | null = pinnedText && pinnedText.length <= Math.floor(budget / 4)
     ? { text: pinnedText }
     : null;
-  const lead = pin ? [pin] : [];
 
   // Newest-first, and a turn is retained only when the rendered replay actually
   // fits: the newest turn can be larger than the whole budget on its own, and
   // sending it anyway would overflow the target context window. With a pin the
   // first turn is left to it.
-  const kept: TranscriptReplayTurn[] = [];
-  for (let index = document.turns.length - 1; index >= (pin ? 1 : 0); index -= 1) {
-    const turn = document.turns[index]!;
-    if (renderReplayDocument(document.header, [...lead, turn, ...kept]).length > budget) break;
-    kept.unshift(turn);
+  const fitNewest = (lead: TranscriptReplayTurn[]): TranscriptReplayTurn[] => {
+    const fitted: TranscriptReplayTurn[] = [];
+    for (let index = document.turns.length - 1; index >= (lead.length ? 1 : 0); index -= 1) {
+      const turn = document.turns[index]!;
+      if (renderReplayDocument(document.header, [...lead, turn, ...fitted]).length > budget) break;
+      fitted.unshift(turn);
+    }
+    return fitted;
+  };
+  let kept = fitNewest(pin ? [pin] : []);
+  // The newest turn outranks the pin: when only it fits, the pin goes.
+  if (pin && !kept.length) {
+    const unpinned = fitNewest([]);
+    if (unpinned.length) {
+      kept = unpinned;
+      pin = null;
+    }
   }
   // The pin is part of a turn, not one: the counts are of whole turns.
   const keptTurnCount = kept.length;

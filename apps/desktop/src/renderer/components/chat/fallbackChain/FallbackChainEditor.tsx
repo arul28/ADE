@@ -544,6 +544,8 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
                         <ReasoningEffortPicker
                           modelId={step.modelId}
                           reasoningEffort={step.reasoningEffort}
+                          // An unset step runs on the model's default, not the family's remembered pick.
+                          showFamilyDefault={false}
                           onChange={(effort) => updateStep(step.key, { reasoningEffort: effort })}
                           catalogScopeKey={pinKey}
                           compact

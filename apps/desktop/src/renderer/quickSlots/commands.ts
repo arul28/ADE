@@ -285,8 +285,9 @@ async function runApplyProfile(context: QuickSlotContext, args?: QuickSlotArgs):
             onClick: () => {
               const target = context.composer;
               if (!target) return;
-              target.setModel(before.modelId!);
-              target.setReasoningEffort(before.reasoningEffort);
+              const restoreEffort = () => target.setReasoningEffort(before.reasoningEffort);
+              // A held pick (it would remove a fallback chain) restores the effort only after Continue.
+              if (target.setModel(before.modelId!, restoreEffort) !== "pending") restoreEffort();
             },
           }]
         : undefined,

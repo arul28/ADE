@@ -366,6 +366,7 @@ describe("createAgentChatService", () => {
       // A first turn that fails before Cursor acks it keeps the replay for
       // the next send.
       mockState.cursorSendPromptError = new Error("Cursor SDK send failed: something broke");
+      const thrownBefore = mockState.cursorSendPromptErrorThrows;
       await service.sendMessage({
         sessionId: session.id,
         text: "This send never reaches Cursor.",
@@ -373,6 +374,8 @@ describe("createAgentChatService", () => {
       await vi.waitFor(() => {
         expect(session.status).toBe("idle");
       });
+      // The replay is kept because the injected Cursor failure happened.
+      expect(mockState.cursorSendPromptErrorThrows).toBeGreaterThan(thrownBefore);
       expect(readPersistedChatState(session.id).pendingTranscriptReplay)
         .toContain("Keep the banner aligned with the composer.");
       mockState.cursorSendPromptError = null;

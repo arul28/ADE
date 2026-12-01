@@ -9,6 +9,7 @@ import { parseGitHubIssueCreateInput, parseGitHubIssueUpdate } from "../../../..
 import { parseLaneLinearIssueValue } from "../../../../desktop/src/shared/laneLinearIssue";
 import { pickKeptLaneRestoreArgs } from "../../../../desktop/src/shared/cloudKeptLaneRestore";
 import { cloudDomainEnabled } from "../../../../desktop/src/shared/adeCloud";
+import type { AgentChatSetFallbackChainArgs } from "../../../../desktop/src/shared/chatFallbackChain";
 import { isCtoNotesFile } from "../../../../desktop/src/shared/types/cto";
 import { parseGitHubIssueListState } from "../../../../desktop/src/shared/githubIssueList";
 import { normalizeGitHubPrListFilters } from "../../../../desktop/src/shared/githubPrSearch";
@@ -5660,6 +5661,22 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
       sessionId: requireString(payload.sessionId, "chat.switchAccount requires sessionId."),
       instanceId: requireString(payload.instanceId, "chat.switchAccount requires instanceId."),
     }));
+  // The chat's fallback chain (the web client's editor). Owner devices only,
+  // like the account switch: it decides which model and login a limit moves to.
+  register("chat.getFallbackChain", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").getFallbackChain({
+      sessionId: requireString(payload.sessionId, "chat.getFallbackChain requires sessionId."),
+    }));
+  register("chat.setFallbackChain", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) => {
+    // `chain: null` clears it; a person's call, so no runtime actor.
+    if (payload.chain !== null && !isRecord(payload.chain)) {
+      throw new Error("chat.setFallbackChain requires chain (an object, or null to clear it).");
+    }
+    return requireService(args.agentChatService, "Agent chat service not available.").setFallbackChain({
+      sessionId: requireString(payload.sessionId, "chat.setFallbackChain requires sessionId."),
+      chain: payload.chain as AgentChatSetFallbackChainArgs["chain"],
+    });
+  });
   register("chat.setScheduledWorkPaused", { viewerAllowed: true, queueable: false }, async (payload) => {
     const paused = asOptionalBoolean(payload.paused);
     if (paused === undefined) throw new Error("chat.setScheduledWorkPaused requires paused.");

@@ -59725,7 +59725,11 @@ export function createAgentChatService(args: {
       const arrivedChain = capsule.fallbackChain ? chatFallbackChains.arrivedChain(capsule.fallbackChain) : null;
       if (arrivedChain && !destinationManaged.session.fallbackChain && !chatFallbackChains.unsupportedReason(destinationManaged)) {
         destinationManaged.session.fallbackChain = arrivedChain;
-        destinationManaged.session.fallbackChainState = chatFallbackChains.arrivedState(capsule.fallbackPlace, arrivedChain);
+        const arrivedState = chatFallbackChains.arrivedState(capsule.fallbackPlace, arrivedChain);
+        // Moved onto the model the chain left: it is back on its own model here, so no step position.
+        const backOnOrigin = arrivedState?.origin?.provider === targetProvider
+          && arrivedState.origin.modelId === targetDescriptor.id;
+        destinationManaged.session.fallbackChainState = backOnOrigin ? null : arrivedState;
       }
       persistChatState(destinationManaged);
       await crossMachineDestination.recreateScheduledWork(capsule, session.id);

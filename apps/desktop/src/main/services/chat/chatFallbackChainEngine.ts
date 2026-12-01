@@ -18,6 +18,7 @@ import {
   fallbackStateForNewChain,
   fallbackStepLabel,
   isEmptyFallbackChainState,
+  missingFallbackAccountEmail,
   missingFallbackAccountId,
   normalizeFallbackChainInput,
   parseFallbackChain,
@@ -34,7 +35,7 @@ import {
   type AgentChatPortableFallbackPlace,
   type AgentChatSetFallbackChainArgs,
 } from "../../../shared/chatFallbackChain";
-import { resolveUsageLimitResumeState } from "../../../shared/chatAutoResume";
+import { resolveUsageLimitResumeState, sessionAutoContinueAtUsageLimit } from "../../../shared/chatAutoResume";
 import { isMovedAwayChatError } from "../../../shared/crossMachineMoveLock";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import { getModelById, resolveModelAlias, resolveProviderGroupForModel, type ModelDescriptor } from "../../../shared/modelRegistry";
@@ -425,7 +426,6 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     limitedKey: string,
     limitedModelKey: string,
     state: AgentChatFallbackChainState,
-    nowMs: number,
   ): Promise<{ ok: true; target: FallbackTarget } | { ok: false; skip: AgentChatFallbackSkip }> => {
     const label = fallbackStepLabel(step, (id) => accountLabel(step.provider, id));
     const skip = (reason: AgentChatFallbackSkip["reason"], detail: string) =>
@@ -436,6 +436,8 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     const modelKey = fallbackModelKey(provider, descriptor.id, null);
     const unavailable = await providerUnavailable(provider);
     if (unavailable) return skip("unavailable", unavailable);
+    // Read after the wait: a backup whose limit reset meanwhile can run.
+    const nowMs = Date.now();
     let instanceId: string | null = null;
     if (isProviderInstanceProvider(provider)) {
       const store = getMachineProviderInstanceStore();
@@ -650,7 +652,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     for (let index = state.stepIndex == null ? 0 : state.stepIndex + 1; index < chain.steps.length; index += 1) {
       if (managed.closed || managed.deleted) return;
       const step = chain.steps[index]!;
-      const resolved = await resolveStep(step, index, limitedKey, fromModelKey, working, nowMs);
+      const resolved = await resolveStep(step, index, limitedKey, fromModelKey, working);
       if (!chainStillOwnsMove()) return superseded();
       if (!resolved.ok) {
         skipped.push(resolved.skip);
@@ -725,6 +727,12 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
         return;
       }
       await deps.clearUsageLimitHold(managed, "fallback_chain");
+      // A save while the hold cleared overtook the move: the chat stays where
+      // it landed, and the newer chain did not ask for a continue.
+      if (managed.session.fallbackChain !== chain) {
+        logger.info("agent_chat.fallback_chain_move_superseded", { sessionId, switched: true });
+        return;
+      }
       // A compaction-only turn carries no task: on the same provider it runs
       // again; a new provider starts from the replayed transcript anyway.
       if (compactOnly && from.provider !== target.provider) return;
@@ -769,7 +777,10 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
       severity: "info",
       message: end === "stop"
         ? `${from.label} ran out and no fallback model is left. Stopped at the limit.`
-        : `${from.label} ran out and no fallback model is left. Waiting for the limit to reset.`,
+        : sessionAutoContinueAtUsageLimit(managed.session)
+          ? `${from.label} ran out and no fallback model is left. Waiting for the limit to reset.`
+          // Auto-continue is off, so nothing resumes at the reset (`publishUsageLimitResumeArm`).
+          : `${from.label} ran out and no fallback model is left. Paused at the limit until you send a message.`,
       ...(skipped.length ? { detail: skipLines(skipped).join("\n") } : {}),
     });
     if (compactOnly) return;
@@ -906,7 +917,9 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     ...chain,
     steps: chain.steps.map((step) => {
       if (step.account?.kind !== "account") return step;
-      const email = deps.providerAccountEmail(step.provider, step.account.instanceId);
+      // A `missing:` account (it arrived here without a match) keeps the email it came with.
+      const email = deps.providerAccountEmail(step.provider, step.account.instanceId)
+        ?? (missingFallbackAccountEmail(step.account)?.includes("@") ? missingFallbackAccountEmail(step.account) : null);
       const { accountLabel: _label, ...rest } = step;
       return email ? { ...rest, accountLabel: email } : rest;
     }),

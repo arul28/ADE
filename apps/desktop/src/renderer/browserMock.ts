@@ -4286,9 +4286,12 @@ function setMockFallbackChain(args: any = {}): any {
   return mockFallbackChainView(sessionId, notes);
 }
 
+/** Fixed on the first read, so the pause chip counts down to one reset. */
+let mockUsageLimitResetAt: string | null = null;
+
 function mockUsageLimitResume(sessionId: string): any | null {
   if (!browserMockFlag("mockUsageLimit") || sessionId !== "mock-session-claude-1") return null;
-  const resetAt = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+  const resetAt = (mockUsageLimitResetAt ??= new Date(Date.now() + 2 * 60 * 60_000).toISOString());
   return {
     state: "armed",
     provider: "claude",

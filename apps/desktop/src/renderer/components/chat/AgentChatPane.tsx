@@ -13807,6 +13807,9 @@ export function AgentChatPane({
   const applyModelSelectionSnapshot = useCallback((snapshot: {
     nextModelId: string;
   }) => {
+    // Ahead of the render: an effort set right after the pick (a Quick slot
+    // profile) must see the pick as deferred, not reach the chat's old model.
+    composerModelIdRef.current = snapshot.nextModelId;
     setModelId(snapshot.nextModelId);
   }, []);
   const notifySessionCreated = useCallback((session: AgentChatSession, options?: AgentChatSessionCreatedOptions) => {
@@ -20845,7 +20848,7 @@ export function AgentChatPane({
       <FallbackChainMark chain={renderedFallbackChain} state={renderedFallbackChainState} onOpen={openFallbackEditor} />
     ) : null
   ), [fallbackChainAvailable, openFallbackEditor, renderedFallbackChain, renderedFallbackChainState]);
-  /** The chat whose person already said Continue to losing its chain on a model change. */
+  /** The chat and chain (`sessionId` + the chain's `updatedAt`) whose person already said Continue to losing that chain on a model change. */
   const fallbackChainPickConfirmedRef = useRef<string | null>(null);
   /** The latest pick handlers, so a pick re-run after that answer reads this render's state. */
   const latestPickHandlersRef = useRef<{
@@ -22747,14 +22750,16 @@ export function AgentChatPane({
     const sessionId = selectedSessionId;
     const chain = sessionId && selectedSession?.sessionId === sessionId ? selectedSession.fallbackChain : null;
     if (!sessionId || !chain?.steps.length || isPersistentIdentitySurface) return false;
+    // A chain saved after the Continue (a new one, or the same chat's next) asks again.
+    const confirmKey = `${sessionId}|${chain.updatedAt}`;
     const changesModel = nextModelId !== selectedSessionModelRef.current.modelId
       || (options?.presetId ?? null) !== (selectedSession?.presetId ?? null);
     if (!changesModel) {
       // Back on the chat's own model: a later change asks again.
-      if (fallbackChainPickConfirmedRef.current === sessionId) fallbackChainPickConfirmedRef.current = null;
+      if (fallbackChainPickConfirmedRef.current === confirmKey) fallbackChainPickConfirmedRef.current = null;
       return false;
     }
-    if (fallbackChainPickConfirmedRef.current === sessionId) return false;
+    if (fallbackChainPickConfirmedRef.current === confirmKey) return false;
     const count = chain.steps.length;
     void confirmDialog({
       title: "Change this chat's model?",
@@ -22764,7 +22769,7 @@ export function AgentChatPane({
       tone: "warning",
     }).then((ok) => {
       if (!ok || selectedSessionIdRef.current !== sessionId) return;
-      fallbackChainPickConfirmedRef.current = sessionId;
+      fallbackChainPickConfirmedRef.current = confirmKey;
       retry();
     });
     return true;
