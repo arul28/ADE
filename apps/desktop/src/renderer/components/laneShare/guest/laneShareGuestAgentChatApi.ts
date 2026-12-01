@@ -217,8 +217,11 @@ export function createLaneShareGuestAgentChatApi(
     throw lastError;
   };
 
-  /** Sessions whose last `send` saved a draft instead of starting a turn. */
+  /** Sessions whose last `send` or `steer` saved a draft instead of starting a turn. */
   const savedAsDraftSessions = new Set<string>();
+  const clearSavedAsDraft = (sessionId: unknown) => {
+    if (typeof sessionId === "string" && sessionId) savedAsDraftSessions.delete(sessionId);
+  };
   const markSavedAsDraft = (sessionId: unknown) => {
     if (typeof sessionId === "string" && sessionId) savedAsDraftSessions.add(sessionId);
   };
@@ -287,6 +290,7 @@ export function createLaneShareGuestAgentChatApi(
       return sessionFromSummary(summary ?? ({ ...(result as object), sessionId } as AgentChatSessionSummary));
     },
     send: async (args: Record<string, unknown>) => {
+      clearSavedAsDraft(args.sessionId);
       if (await sentAsDraft(args)) return;
       const sendArgs = guestSendArgs(args, readGuestState()?.rights ?? null);
       // The owner's computer drops a repeated send by this id (a retry after a lost answer).
@@ -300,6 +304,7 @@ export function createLaneShareGuestAgentChatApi(
     // "Send now" and "interrupt" ride on the dispatch mode; the owner's gate reads it.
     // During a turn the pane steers; a draft-only guest still gets a draft.
     steer: async (args: Record<string, unknown>): Promise<AgentChatSteerResult> => {
+      clearSavedAsDraft(args.sessionId);
       const asDraft = { steerId: `draft-${Date.now().toString(36)}`, queued: false };
       if (await sentAsDraft(args)) return asDraft;
       try {

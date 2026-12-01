@@ -25,7 +25,7 @@ struct SettingsSharingPage: View {
 
   private var machines: [ProjectCopyMachine] {
     fixtureMachines ?? ProjectCopyMachine.everyLiveCopy(sync: syncService).filter {
-      !isCloudFleetKey($0.isFocused ? syncService.focusedMachineKey : $0.id)
+      !syncService.isCloudFleetKey($0.isFocused ? syncService.focusedMachineKey : $0.id)
     }
   }
 

@@ -18421,6 +18421,12 @@ export function AgentChatPane({
       } else {
         await sendMessageOrSteerIfBusy();
       }
+      // Consume any draft-saved mark left by a steer (direct or stale-turn
+      // fallback) so an optimistic bubble is cleared and a later send never
+      // sees a stale mark.
+      if (agentChatApiRef.current.consumeSavedAsDraft?.(sessionId)) {
+        setOptimisticOutgoingMessageSynced(null);
+      }
       listPatch.flush();
       // The person sent a message: Pricing v3's proof for this chat's computer or iPhone.
       // A new chat's first message counts too: the pane drew the draft (no chat yet), and this send made the chat.
