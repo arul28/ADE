@@ -8,7 +8,6 @@ import { workToolDefinition } from "./workTools";
 import type { ToolMachine } from "./useToolMachines";
 import { MachineOsMark, WorkToolTileMark } from "./workToolTileMarks";
 import { BRAND } from "../../../shared/brand";
-import { CLOUD_MAC_NAME } from "../../../shared/cloudMac";
 
 type StartAsk = { id: string; label: string; detail: string; icon: ReactNode; prompt: (machine: string) => string };
 
@@ -277,14 +276,17 @@ export function WorkToolPickMachineState({
   onChoose,
   onAdeCloud = null,
   note = null,
+  notice = null,
 }: {
   /** One quiet line under the choices, e.g. why the ADE Cloud iPhone isn't one of them. */
   note?: string | null;
+  /** A notice under the title with its own way forward (the Android pane's move to a full computer). */
+  notice?: ReactNode;
   kind: DeviceKind;
   /**
-   * The chat runs on a DAEX Cloud computer. Linux: Android comes there later,
-   * and Apple simulators stream from a Mac. Mac: it has no hypervisor, so no
-   * Android emulator.
+   * The chat runs on a DAEX Cloud computer that can't run this device. Linux:
+   * a standard computer has no KVM, so Android needs a full computer, and
+   * Apple simulators stream from a Mac. Mac: no Android emulator.
    */
   onAdeCloud?: "mac" | "linux" | null;
   /** The machines that can run it, offline ones too. */
@@ -299,10 +301,15 @@ export function WorkToolPickMachineState({
   const title = kind === "ios"
     ? (onAdeCloud === "linux" ? "Apple simulators stream here from a Mac" : "Apple simulators run on a Mac")
     : onAdeCloud === "mac" && kind === "android"
-      ? `A ${CLOUD_MAC_NAME} can't run the ${noun}`
+      ? `The ${noun} does not run on a cloud Mac`
       : onAdeCloud === "linux" && kind === "android"
-        ? `Android comes to ${BRAND.CLOUD_NAME} later`
+        ? "Android needs a full computer"
         : `This machine can't run the ${noun}`;
+  // What runs it on DAEX Cloud, ahead of the pick line.
+  const cloudLead = kind !== "android" ? ""
+    : onAdeCloud === "mac" ? `Use a Large ${BRAND.CLOUD_NAME} computer. `
+      : onAdeCloud === "linux" ? `It runs on a Large or X-Large ${BRAND.CLOUD_NAME} computer. `
+        : "";
   const somewhere = kind === "ios" ? "a Mac" : "a machine that can run it";
   let line: string;
   if (!machines.length && read === "pending") line = "Looking for your machines…";
@@ -314,7 +321,8 @@ export function WorkToolPickMachineState({
   return (
     <StartFrame kind={kind} testId="work-tool-pick-machine">
       <StartHero kind={kind} machine={null} glowing={false} />
-      <StartText title={title} line={line} />
+      <StartText title={title} line={`${cloudLead}${line}`} />
+      {notice}
       {onChoose && machines.length ? (
         <div className="flex w-full max-w-[320px] flex-col gap-2">
           {machines.map((machine) => (

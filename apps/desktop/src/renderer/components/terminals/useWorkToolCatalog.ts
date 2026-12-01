@@ -182,9 +182,12 @@ export function useWorkToolCatalog(inputs: WorkToolCatalogInputs): CatalogCardVi
       // A device this machine cannot run: the tool opens on a machine that can.
       if (cannotRunHere && kind === "android") {
         line = "Not on this computer";
-        detail = machines.some((other) => !other.isChat && other.online && machineRunsKind("android", other))
-          ? "Open it to pick one"
-          : "No other computer is online";
+        // A standard DAEX Cloud computer: its tool offers the move to a full one.
+        detail = onMachine?.adeCloud && onMachine.platform !== "darwin"
+          ? "Needs a full computer"
+          : machines.some((other) => !other.isChat && other.online && machineRunsKind("android", other))
+            ? "Open it to pick one"
+            : "No other computer is online";
       } else if (cannotRunHere || (!remote && availability.reason === IOS_RUNTIME_UNSUPPORTED_REASON)) {
         line = "Runs on a Mac";
         detail = onlineMacElsewhere(machines)
