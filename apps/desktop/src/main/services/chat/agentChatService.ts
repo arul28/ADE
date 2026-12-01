@@ -59726,9 +59726,15 @@ export function createAgentChatService(args: {
       if (arrivedChain && !destinationManaged.session.fallbackChain && !chatFallbackChains.unsupportedReason(destinationManaged)) {
         destinationManaged.session.fallbackChain = arrivedChain;
         const arrivedState = chatFallbackChains.arrivedState(capsule.fallbackPlace, arrivedChain);
-        // Moved onto the model the chain left: it is back on its own model here, so no step position.
+        // Moved onto the model and account the chain left: it is back on its own model here, so no
+        // step position. A step can be the same model on another account, so the account counts too
+        // (the origin's account is already mapped to this machine's by email).
+        const arrivedAccount = isProviderInstanceProvider(targetProvider)
+          ? resolveSessionInstance(destinationManaged)?.id ?? null
+          : null;
         const backOnOrigin = arrivedState?.origin?.provider === targetProvider
-          && arrivedState.origin.modelId === targetDescriptor.id;
+          && arrivedState.origin.modelId === targetDescriptor.id
+          && (arrivedState.origin.instanceId ?? null) === arrivedAccount;
         destinationManaged.session.fallbackChainState = backOnOrigin ? null : arrivedState;
       }
       persistChatState(destinationManaged);

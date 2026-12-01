@@ -19213,7 +19213,9 @@ export function AgentChatPane({
     if (!selectedSessionId) {
       draftLaunchConfigTouchedKeyRef.current = draftLaunchConfigScopeKey;
     }
-    rememberPersonalPick(modelId, nextReasoningEffort);
+    // The ref, not `modelId`: a pick made in this same tick (a Quick slot
+    // profile) is already in the ref but not yet rendered.
+    rememberPersonalPick(composerModelIdRef.current ?? modelId, nextReasoningEffort);
     setReasoningEffort(nextReasoningEffort);
     if (!selectedSessionId) return;
     if (isPersistentIdentitySurface && sessionMutationKind) return;

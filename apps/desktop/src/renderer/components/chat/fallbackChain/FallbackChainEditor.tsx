@@ -13,7 +13,7 @@ import {
   type AgentChatFallbackChainState,
   type AgentChatFallbackChainView,
 } from "../../../../shared/chatFallbackChain";
-import { resolveProviderGroupForModel } from "../../../../shared/modelRegistry";
+import { resolveProviderGroupForModel, type ModelDescriptor } from "../../../../shared/modelRegistry";
 import type { OpenProjectBinding } from "../../../../shared/types";
 import {
   PROVIDER_INSTANCE_PROVIDERS,
@@ -76,6 +76,8 @@ const UNNAMED_ACCOUNT = "a named account";
 
 let draftKeySeq = 0;
 const nextDraftKey = () => `step-${++draftKeySeq}`;
+/** A step names a model only, so rows served through a stored key are not offered. */
+const stepCanRunModel = (model: ModelDescriptor): boolean => !model.credentialId?.trim();
 const emptyStep = (): DraftStep => ({ key: nextDraftKey(), modelId: "", reasoningEffort: null, account: null, accountLabel: null });
 
 /**
@@ -537,6 +539,10 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
                         }}
                         availableModelIds={availableModelIds}
                         constrainToAvailableModelIds={availableModelIds.length > 0}
+                        // A step carries a model, not a preset or a stored key,
+                        // so Custom picks and key-bound rows would be dropped.
+                        listsHarnessPresets={false}
+                        filter={stepCanRunModel}
                         runtimePin={pin}
                         compact
                       />
