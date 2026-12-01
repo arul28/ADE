@@ -280,8 +280,9 @@ export function registerQuickPrompt(args: {
   });
   trustedHandle(IPC.quickPromptHostAnswer, (event, input: unknown) => {
     const record = input && typeof input === "object" ? input as { requestId?: unknown; answer?: unknown } : {};
-    if (typeof record.requestId !== "string" || !record.answer || typeof record.answer !== "object") return { accepted: false };
-    return { accepted: relay.answer(event.sender.id, record.requestId, record.answer as QuickPromptHostAnswer) };
+    const answer = readHostAnswer(record.answer);
+    if (typeof record.requestId !== "string" || !answer) return { accepted: false };
+    return { accepted: relay.answer(event.sender.id, record.requestId, answer) };
   });
 
   // ── IPC: the box's own page, and nothing else.
@@ -345,7 +346,7 @@ export function registerQuickPrompt(args: {
     const box = BrowserWindow.fromWebContents(event.sender);
     if (!box) return { files: [], refused: null };
     // The file dialog takes the keyboard; that is not the person leaving the box.
-    controller.holdOpen(true);
+    controller.holdOpen(event.sender.id, true);
     try {
       const picked = await dialog.showOpenDialog(box, {
         title: "Attach files",
@@ -354,7 +355,7 @@ export function registerQuickPrompt(args: {
       if (picked.canceled) return { files: [], refused: null };
       return await readPickedFiles(picked.filePaths);
     } finally {
-      controller.holdOpen(false);
+      controller.holdOpen(event.sender.id, false);
       if (!box.isDestroyed()) box.focus();
     }
   });
@@ -379,6 +380,28 @@ export function registerQuickPrompt(args: {
   };
   app.once("will-quit", dispose);
   return { dispose };
+}
+
+/**
+ * A host's answer, only when it has the fields its kind needs. A malformed
+ * answer settles nothing: the request ends by its timeout or its window, never
+ * as a "sent" or a context with nothing in it.
+ */
+function readHostAnswer(value: unknown): QuickPromptHostAnswer | null {
+  if (!value || typeof value !== "object") return null;
+  const answer = value as { kind?: unknown; result?: unknown; context?: unknown; ok?: unknown };
+  const okObject = (inner: unknown): boolean =>
+    Boolean(inner) && typeof inner === "object" && typeof (inner as { ok?: unknown }).ok === "boolean";
+  switch (answer.kind) {
+    case "submit":
+      return okObject(answer.result) ? value as QuickPromptHostAnswer : null;
+    case "context":
+      return okObject(answer.context) ? value as QuickPromptHostAnswer : null;
+    case "open":
+      return typeof answer.ok === "boolean" ? value as QuickPromptHostAnswer : null;
+    default:
+      return null;
+  }
 }
 
 function readHideReason(value: unknown): QuickPromptBoxHideReason {

@@ -79,7 +79,11 @@ export function QuickPromptSection({
   const [busy, setBusy] = useState(false);
   const [recording, setRecording] = useState<Recording>(null);
   const [rowError, setRowError] = useState<string | null>(null);
-  const [check, setCheck] = useState<Check>("idle");
+  // "Check it" belongs to the key it checked: a new key starts unchecked.
+  const savedKey = status?.settings.accelerator ?? null;
+  const [checkRun, setCheckRun] = useState<{ state: Check; key: string | null }>({ state: "idle", key: null });
+  const check: Check = checkRun.key === savedKey ? checkRun.state : "idle";
+  const setCheck = useCallback((state: Check) => setCheckRun({ state, key: savedKey }), [savedKey]);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -172,7 +176,7 @@ export function QuickPromptSection({
       window.clearTimeout(timer);
       void bridge.setCheckMode(false).catch(() => undefined);
     };
-  }, [bridge, check]);
+  }, [bridge, check, setCheck]);
 
   // Until main answers, the card waits with its switch off; it never claims
   // "not available" for a computer that has not said so.

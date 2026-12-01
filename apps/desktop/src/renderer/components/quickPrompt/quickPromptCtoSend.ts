@@ -37,7 +37,9 @@ export type CtoHomeAnswer =
   | { status: "choose" }
   | { status: "offline"; machineName: string | null; reason: string | null }
   /** The account's answer about where the CTO lives didn't arrive (failed, or not in time). */
-  | { status: "unconfirmed" };
+  | { status: "unconfirmed" }
+  /** The person switched projects while the send waited: the answer is another project's. */
+  | { status: "project-changed" };
 
 /**
  * The answer a send may use, from `useCtoHome`'s state, or null while it must
@@ -66,6 +68,16 @@ export function ctoHomeAnswerFromState(home: {
     case "offline":
       return { status: "offline", machineName: home.homeName, reason: home.offlineReason };
   }
+}
+
+/**
+ * The answer one waiting send may take. The probe answers for the project in
+ * front when it answers; a send made in another project (the person switched
+ * tabs while it waited) never takes it, or the message would reach the other
+ * project's CTO.
+ */
+export function ctoHomeAnswerForSend(answer: CtoHomeAnswer, sentFrom: string | null, answeredFor: string | null): CtoHomeAnswer {
+  return sentFrom === answeredFor ? answer : { status: "project-changed" };
 }
 
 export type QuickPromptCtoDeps = {
@@ -104,6 +116,8 @@ function ctoHomeError(home: Exclude<CtoHomeAnswer, { status: "ready" }>, project
       return { kind: "cto-offline", message: QUICK_PROMPT_COPY.ctoOffline(home.machineName), action: "open-cto" };
     case "unconfirmed":
       return { kind: "cto-home-unconfirmed", message: QUICK_PROMPT_COPY.ctoHomeUnconfirmed, action: "retry" };
+    case "project-changed":
+      return { kind: "project-changed", message: QUICK_PROMPT_COPY.projectChanged, action: "retry" };
   }
 }
 

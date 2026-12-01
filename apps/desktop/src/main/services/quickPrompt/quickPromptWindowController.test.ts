@@ -133,12 +133,30 @@ describe("quick prompt window controller", () => {
     const { controller, boxes } = harness();
     controller.press();
     boxes.made[0]!.events.onReady();
-    controller.holdOpen(true);
+    controller.holdOpen(100, true);
     boxes.made[0]!.events.onBlur();
     expect(boxes.made[0]!.visible).toBe(true);
-    controller.holdOpen(false);
+    controller.holdOpen(100, false);
     boxes.made[0]!.events.onBlur();
     expect(boxes.made[0]!.visible).toBe(false);
+  });
+
+  // A box that went away with its file dialog up must not leave the next box
+  // unable to hide when the person clicks away.
+  it("hides the next box on a blur after a box died with its file dialog up", () => {
+    const { controller, boxes } = harness();
+    controller.press();
+    boxes.made[0]!.events.onReady();
+    controller.holdOpen(100, true);
+    boxes.made[0]!.events.onGone();
+
+    controller.press();
+    boxes.made[1]!.events.onReady();
+    boxes.made[1]!.events.onBlur();
+    expect(boxes.made[1]!.visible).toBe(false);
+    // The dead box's dialog closing later changes nothing for the new one.
+    controller.holdOpen(100, false);
+    expect(controller.ownsWebContents(101)).toBe(true);
   });
 
   // On a Mac, a hide may hand the keyboard back to the app in use by hiding

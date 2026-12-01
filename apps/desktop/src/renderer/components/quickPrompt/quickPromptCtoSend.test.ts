@@ -6,7 +6,13 @@ import {
   type QuickPromptError,
   type QuickPromptSubmit,
 } from "../../../shared/quickPrompt";
-import { ctoHomeAnswerFromState, sendQuickPromptToCto, type CtoHomeAnswer, type QuickPromptCtoDeps } from "./quickPromptCtoSend";
+import {
+  ctoHomeAnswerForSend,
+  ctoHomeAnswerFromState,
+  sendQuickPromptToCto,
+  type CtoHomeAnswer,
+  type QuickPromptCtoDeps,
+} from "./quickPromptCtoSend";
 
 /** The tab is bound to this computer's checkout; the CTO lives on the Mac Studio. */
 const TAB_PIN = { kind: "local", key: "local:/repo", rootPath: "/repo" } as unknown as OpenProjectBinding;
@@ -132,6 +138,7 @@ describe("sendQuickPromptToCto", () => {
     ["no home chosen yet", { status: "choose" }, "cto-not-set-up"],
     ["the home is offline", { status: "offline", machineName: "Mac Studio", reason: "Mac Studio is offline." }, "cto-offline"],
     ["the account could not confirm the home", { status: "unconfirmed" }, "cto-home-unconfirmed"],
+    ["the person switched projects while the send waited", { status: "project-changed" }, "project-changed"],
   ])("refuses when %s, and calls no machine", async (_name, home, kind) => {
     const { deps, calls } = harness({ home });
     const result = await sendQuickPromptToCto(SUBMIT, deps);
@@ -217,6 +224,19 @@ describe("sendQuickPromptToCto", () => {
     expect(kindOf(await first)).toBe("sent");
     expect(kindOf(await sendQuickPromptToCto(SUBMIT, deps))).toBe("steer-unconfirmed");
     expect(delivered).toEqual(["steer:Why is CI red?"]);
+  });
+});
+
+describe("ctoHomeAnswerForSend", () => {
+  const ready: CtoHomeAnswer = { status: "ready", pin: HOME_PIN, machineName: "Mac Studio" };
+
+  // The person switched project tabs while a send waited for the CTO's home:
+  // the probe now answers for the other project, whose CTO must not get it.
+  it.each<[string, string | null, string | null, CtoHomeAnswer]>([
+    ["the project the send was made in", "project:ade", "project:ade", ready],
+    ["another project", "project:ade", "project:website", { status: "project-changed" }],
+  ])("an answer for %s", (_name, sentFrom, answeredFor, expected) => {
+    expect(ctoHomeAnswerForSend(ready, sentFrom, answeredFor)).toEqual(expected);
   });
 });
 

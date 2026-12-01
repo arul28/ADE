@@ -107,6 +107,15 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
     element.focus();
     element.setSelectionRange(element.value.length, element.value.length);
   }, []);
+  // Focus once the change that asked for it has rendered: the text box may not
+  // exist yet (after "Sent") or may still be disabled (after a failed send).
+  const [focusAsks, setFocusAsks] = useState(0);
+  const askFocus = useCallback(() => setFocusAsks((count) => count + 1), []);
+  useEffect(() => {
+    if (focusAsks) focusText();
+  }, [focusAsks, focusText]);
+  /** Pasted or dropped files still being read: nothing is sent until they are in. */
+  const [reading, setReading] = useState(0);
 
   // Each time the box comes on screen: the theme may have changed, the
   // project in front may be another one, and a finished send is done.
@@ -116,11 +125,11 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
       onShown();
       refreshContext();
       setPhase((current) => (current.kind === "sent" ? { kind: "editing" } : current));
-      focusText();
+      askFocus();
     };
     shown();
     return bridge.onShown(shown);
-  }, [bridge, focusText, onShown, refreshContext]);
+  }, [askFocus, bridge, onShown, refreshContext]);
 
   useEffect(() => {
     if (!bridge) return;
@@ -136,10 +145,10 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
       } else {
         if (!quickPromptMaySendAgain(result.error)) lockedRef.current = { clientSendId: current.clientSendId, error: result.error };
         setPhase({ kind: "failed", error: result.error });
-        focusText();
+        askFocus();
       }
     });
-  }, [bridge, focusText, forgetSendId]);
+  }, [askFocus, bridge, forgetSendId]);
 
   // The "Sent" row: up to four seconds, then out of the way.
   useEffect(() => {
@@ -161,26 +170,31 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
     const room = QUICK_PROMPT_MAX_FILES - files.length;
     const accepted: QuickPromptFile[] = [];
     let note: string | null = null;
-    for (const file of incoming) {
-      if (accepted.length >= room) {
-        note = QUICK_PROMPT_COPY.tooManyFiles;
-        break;
+    setReading((count) => count + 1);
+    try {
+      for (const file of incoming) {
+        if (accepted.length >= room) {
+          note = QUICK_PROMPT_COPY.tooManyFiles;
+          break;
+        }
+        if (file.size > LEGACY_MAX_CHAT_ATTACHMENT_BYTES) {
+          note = QUICK_PROMPT_COPY.fileTooLarge(file.name, LEGACY_MAX_CHAT_ATTACHMENT_BYTES);
+          continue;
+        }
+        try {
+          accepted.push({ name: file.name || "pasted-image.png", mimeType: file.type, dataBase64: await readAsBase64(file), size: file.size });
+        } catch {
+          note = QUICK_PROMPT_COPY.fileUnreadable(file.name);
+        }
       }
-      if (file.size > LEGACY_MAX_CHAT_ATTACHMENT_BYTES) {
-        note = QUICK_PROMPT_COPY.fileTooLarge(file.name, LEGACY_MAX_CHAT_ATTACHMENT_BYTES);
-        continue;
+      if (accepted.length) {
+        forgetSendId();
+        setFiles((current) => [...current, ...accepted].slice(0, QUICK_PROMPT_MAX_FILES));
       }
-      try {
-        accepted.push({ name: file.name || "pasted-image.png", mimeType: file.type, dataBase64: await readAsBase64(file), size: file.size });
-      } catch {
-        note = QUICK_PROMPT_COPY.fileUnreadable(file.name);
-      }
+      setFileNote(note);
+    } finally {
+      setReading((count) => count - 1);
     }
-    if (accepted.length) {
-      forgetSendId();
-      setFiles((current) => [...current, ...accepted].slice(0, QUICK_PROMPT_MAX_FILES));
-    }
-    setFileNote(note);
   }, [files.length, forgetSendId]);
 
   const pickFiles = useCallback(async () => {
@@ -195,8 +209,8 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
   }, [bridge, focusText, forgetSendId]);
 
   const send = useCallback(async () => {
-    // Nothing goes before the box knows where it would go.
-    if (!bridge || !context || phaseRef.current.kind === "sending") return;
+    // Nothing goes before the box knows where it would go, or while a file is still being read.
+    if (!bridge || !context || reading > 0 || phaseRef.current.kind === "sending") return;
     if (!text.trim() && files.length === 0) return;
     if (text.length > QUICK_PROMPT_MAX_TEXT_CHARS) {
       setPhase({ kind: "failed", error: { kind: "too-long", message: QUICK_PROMPT_COPY.tooLong } });
@@ -217,7 +231,7 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
       // Main refused the request itself, before any project window heard it.
       setPhase({ kind: "failed", error: { kind: "send-failed", message: QUICK_PROMPT_COPY.sendFailed, action: "retry" } });
     }
-  }, [bridge, context, files, text]);
+  }, [bridge, context, files, reading, text]);
 
   const open = useCallback((sessionId: string | null) => {
     if (!bridge) return;
@@ -294,7 +308,7 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
     errorActions.push({ label: "Send again", onClick: () => void send() });
   }
   const where = whereLine(context);
-  const canSend = !sending && context != null && (text.trim().length > 0 || files.length > 0);
+  const canSend = !sending && context != null && reading === 0 && (text.trim().length > 0 || files.length > 0);
 
   return (
     <div

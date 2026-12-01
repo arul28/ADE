@@ -181,6 +181,7 @@ export type QuickPromptSubmit = {
 export type QuickPromptErrorKind =
   | "no-project"
   | "project-opening"
+  | "project-changed"
   | "no-window"
   | "context-failed"
   | "cto-not-set-up"
@@ -228,7 +229,7 @@ export function quickPromptMaySendAgain(error: Pick<QuickPromptError, "kind" | "
 
 /** The chip's tone for an error: a wait-and-retry state is a warning, the rest are errors. */
 export function quickPromptErrorTone(kind: QuickPromptErrorKind): "warning" | "error" {
-  return kind === "project-opening" || kind === "cto-waking" || kind === "cto-home-unconfirmed"
+  return kind === "project-opening" || kind === "project-changed" || kind === "cto-waking" || kind === "cto-home-unconfirmed"
     || quickPromptSendUnconfirmed(kind)
     ? "warning"
     : "error";
@@ -300,6 +301,7 @@ export const QUICK_PROMPT_BOX_MAX_HEIGHT = 420;
 export const QUICK_PROMPT_COPY = {
   noProject: `Open a project in ${BRAND.NAME} first.`,
   projectOpening: `${BRAND.NAME} is still opening this project. Try again in a moment.`,
+  projectChanged: "The project in front changed before the message went out, so it wasn't sent. Check where it goes, then send it again.",
   contextFailed: `${BRAND.NAME} couldn't tell where this message would go. Try again in a moment.`,
   ctoNotSetUp: (projectName: string) => `The CTO isn't set up for ${projectName} yet.`,
   ctoOffline: (machineName: string | null) =>

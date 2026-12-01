@@ -57,7 +57,10 @@ which may wake the CTO's computer). The box is never left waiting.
 
 `sendQuickPromptToCto` (`components/quickPrompt/quickPromptCtoSend.ts`):
 
-1. A project must be open in that window, and not switching.
+1. A project must be open in that window, and not switching. A send that
+   waits for the CTO's home (step 2) takes only an answer for the project it
+   was made in: if the person switches project tabs meanwhile, it is refused
+   ("not sent") instead of reaching the other project's CTO.
 2. The CTO's home, as the account's record says for this send. The host
    mounts `useCtoHome` afresh and waits, up to 8 s, for its account read
    (`accountRead`); it never uses the CTO page's cached answer, and never this
@@ -137,8 +140,15 @@ shown when its page has painted, hidden on a second press, Escape, a click
 elsewhere or four seconds after "Sent". After 10 minutes hidden it is destroyed
 with its renderer process; the next press makes a new one. While hidden it runs
 one timer and nothing else. A blur while its own file dialog is up does not hide
-it. A box shown by anything else is taken as shown, so Escape and a click away
-still hide it.
+it (only that box: one that went away with its dialog up leaves the next box
+hiding on a click away as usual). A box shown by anything else is taken as
+shown, so Escape and a click away still hide it.
+
+A dismissed draft (Escape, a click away, the key again) stays in the box while
+it is warm, so a click away loses nothing. Each time the box comes back it
+reads the project in front again and shows where the message would go now,
+and Send waits for that answer; after 10 minutes hidden the box and its draft
+are gone. Send also waits for pasted or dropped files still being read.
 
 It is never a project window (`projectWindows.ts`):
 
@@ -206,6 +216,7 @@ The text stays in the box for every one of them.
 | No project window | Can't send yet | Open a project in DAEX first. [Open DAEX] |
 | The window didn't say where it goes | Can't send yet | DAEX couldn't tell where this message would go. Try again in a moment. |
 | Project switching | Not sent | DAEX is still opening this project. Try again in a moment. [Try again] |
+| Projects switched while the send waited for the CTO's home | Not sent | The project in front changed before the message went out, so it wasn't sent. Check where it goes, then send it again. [Try again] |
 | No CTO home chosen | Not sent | The CTO isn't set up for {project} yet. [Open the CTO] |
 | Home offline | Not sent | The CTO runs on {machine}, which can't be reached right now. [Open the CTO] |
 | Home not confirmed by the account in 8 s | Not sent | DAEX couldn't confirm which computer the CTO runs on. Try again. [Try again] |

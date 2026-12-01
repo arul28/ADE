@@ -86,8 +86,12 @@ export function createQuickPromptWindowController(deps: QuickPromptWindowControl
   const idleDestroyMs = deps.idleDestroyMs ?? QUICK_PROMPT_IDLE_DESTROY_MS;
   let phase: Phase = { kind: "none" };
   let height = deps.initialHeight ?? 160;
-  /** A dialog the box opened (attach files) has the keyboard: a blur is not the person leaving. */
-  let held = false;
+  /**
+   * The page whose own dialog (attach files) has the keyboard: a blur of that
+   * box is not the person leaving. Kept per page, so a box that went away
+   * with its dialog up never leaves the next box unable to hide on a blur.
+   */
+  let heldBy: number | null = null;
 
   const handleOf = (): QuickPromptBoxHandle | null => (phase.kind === "none" ? null : phase.handle);
 
@@ -107,6 +111,7 @@ export function createQuickPromptWindowController(deps: QuickPromptWindowControl
     const handle = handleOf();
     clearIdle();
     phase = { kind: "none" };
+    heldBy = null;
     if (handle && !handle.isDestroyed()) handle.destroy();
     if (handle) deps.log?.("quick_prompt.box_destroyed", { reason });
   };
@@ -135,6 +140,7 @@ export function createQuickPromptWindowController(deps: QuickPromptWindowControl
     if (handleOf() !== handle) return;
     clearIdle();
     phase = { kind: "none" };
+    heldBy = null;
     deps.log?.("quick_prompt.box_destroyed", { reason: "gone" });
   };
 
@@ -181,7 +187,7 @@ export function createQuickPromptWindowController(deps: QuickPromptWindowControl
           else showNow(phase.handle, phase.pressedAt, true);
         },
         onBlur: () => {
-          if (!held && phase.kind === "shown" && phase.handle === created) hide("blur");
+          if (created && heldBy !== created.webContentsId && phase.kind === "shown" && phase.handle === created) hide("blur");
         },
         onShown: () => {
           if (created) onShownBehindBack(created);
@@ -194,9 +200,10 @@ export function createQuickPromptWindowController(deps: QuickPromptWindowControl
       return "opening";
     },
     hide,
-    /** While true, losing the keyboard does not hide the box (its own file dialog is up). */
-    holdOpen(on: boolean): void {
-      held = on;
+    /** While on, that box's page losing the keyboard does not hide it (its own file dialog is up). */
+    holdOpen(webContentsId: number, on: boolean): void {
+      if (on) heldBy = webContentsId;
+      else if (heldBy === webContentsId) heldBy = null;
     },
     /** The page's content height changed. */
     setHeight(next: number): void {

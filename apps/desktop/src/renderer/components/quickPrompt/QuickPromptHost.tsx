@@ -14,7 +14,7 @@ import { isWebClientMode } from "../../lib/webClientMode";
 import { acceleratorLabel } from "../../lib/keybindings";
 import { useCtoHome } from "../cto/useCtoHome";
 import { APP_BANNER_PRIORITY, useAppBanner } from "../ui/notice";
-import { ctoHomeAnswerFromState, sendQuickPromptToCto, type CtoHomeAnswer } from "./quickPromptCtoSend";
+import { ctoHomeAnswerForSend, ctoHomeAnswerFromState, sendQuickPromptToCto, type CtoHomeAnswer } from "./quickPromptCtoSend";
 import { useQuickPromptStatus } from "./useQuickPromptStatus";
 
 /** How long a send waits for the account's answer about where the CTO lives. */
@@ -67,13 +67,19 @@ export function QuickPromptHost() {
   const web = isWebClientMode();
   const navigate = useNavigate();
   const [probing, setProbing] = useState(false);
-  const waitersRef = useRef<Array<(answer: CtoHomeAnswer) => void>>([]);
+  /** Each send waiting for the CTO's home, with the project it was made in. */
+  const waitersRef = useRef<Array<{ projectKey: string | null; finish: (answer: CtoHomeAnswer) => void }>>([]);
   const unconfirmedSteersRef = useRef(boundedSet(UNCONFIRMED_STEERS_KEPT));
   const inFlightRef = useRef(new Set<string>());
 
-  const settleWaiters = useCallback((answer: CtoHomeAnswer) => {
+  /**
+   * The probe answers for the project in front when it answers. A send made
+   * in another project (the person switched tabs while it waited) never takes
+   * that answer: it would reach the other project's CTO.
+   */
+  const settleWaiters = useCallback((answer: CtoHomeAnswer, answeredProjectKey: string | null) => {
     const waiters = waitersRef.current.splice(0);
-    for (const waiter of waiters) waiter(answer);
+    for (const waiter of waiters) waiter.finish(ctoHomeAnswerForSend(answer, waiter.projectKey, answeredProjectKey));
     setProbing(false);
   }, []);
 
@@ -86,7 +92,7 @@ export function QuickPromptHost() {
    * `useCtoHome` afresh (`CtoHomeProbe`) and waits, up to 8 s, for the
    * account's own read.
    */
-  const resolveCtoHome = useCallback((): Promise<CtoHomeAnswer> => new Promise<CtoHomeAnswer>((resolve) => {
+  const resolveCtoHome = useCallback((projectKey: string | null): Promise<CtoHomeAnswer> => new Promise<CtoHomeAnswer>((resolve) => {
     let done = false;
     const finish = (answer: CtoHomeAnswer) => {
       if (done) return;
@@ -95,11 +101,11 @@ export function QuickPromptHost() {
       resolve(answer);
     };
     const timer = window.setTimeout(() => {
-      waitersRef.current = waitersRef.current.filter((waiter) => waiter !== finish);
+      waitersRef.current = waitersRef.current.filter((waiter) => waiter.finish !== finish);
       if (!waitersRef.current.length) setProbing(false);
       finish({ status: "unconfirmed" });
     }, CTO_HOME_WAIT_MS);
-    waitersRef.current.push(finish);
+    waitersRef.current.push({ projectKey, finish });
     setProbing(true);
   }), []);
 
@@ -117,10 +123,11 @@ export function QuickPromptHost() {
         return { kind: "context", context };
       }
       case "submit": {
+        const projectKey = selectActiveProjectStateKey(state);
         const result = await sendQuickPromptToCto(request.submit, {
           project: binding ? { name: projectName ?? "this project", binding } : null,
           projectOpening: state.projectTransition != null,
-          resolveCtoHome,
+          resolveCtoHome: () => resolveCtoHome(projectKey),
           api: {
             ensureSession: async (pin) => (await window.ade.cto?.ensureSession({}, pin)) ?? null,
             saveTempAttachment: (args, pin) => window.ade.agentChat.saveTempAttachment(args, pin),
@@ -161,16 +168,18 @@ export function QuickPromptHost() {
 }
 
 /** Reads where the CTO lives the way the CTO page does, waits for the account's own read, then reports once. */
-function CtoHomeProbe({ onSettled }: { onSettled: (answer: CtoHomeAnswer) => void }) {
+function CtoHomeProbe({ onSettled }: { onSettled: (answer: CtoHomeAnswer, projectKey: string | null) => void }) {
   const home = useCtoHome(true);
+  // The project this answer is for: `useCtoHome` reads the same store.
+  const projectKey = useAppStore(selectActiveProjectStateKey);
   const pinKey = home.pin?.key ?? null;
   useEffect(() => {
     // This computer's own record shows first; only the account's answer counts.
     const answer = ctoHomeAnswerFromState(home);
-    if (answer) onSettled(answer);
+    if (answer) onSettled(answer, projectKey);
     // `pinKey` is the pin's identity; the object can be rebuilt with the same key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [home.accountRead, home.status, pinKey, home.homeName, home.offlineReason, onSettled]);
+  }, [home.accountRead, home.status, pinKey, home.homeName, home.offlineReason, onSettled, projectKey]);
   return null;
 }
 
