@@ -776,7 +776,7 @@ struct CtoFallbackChainEditor: View {
     let takesAccount = ProviderAccountProvider(rawValue: step.provider) != nil
     return ADEMenu {
       if !tiers.isEmpty {
-        Menu {
+        ADEMenu {
           effortButton(row: row, effort: nil, title: "Model default", checked: step.reasoningEffort == nil)
           ForEach(tiers, id: \.self) { tier in
             effortButton(row: row, effort: tier, title: workReasoningEffortDisplayName(tier), checked: step.reasoningEffort == tier)
@@ -786,7 +786,7 @@ struct CtoFallbackChainEditor: View {
         }
       }
       if takesAccount && (usable.count >= 2 || step.account != nil) {
-        Menu {
+        ADEMenu {
           accountButton(row: row, rule: nil, title: "Default account", checked: step.account == nil)
           accountButton(row: row, rule: .mostRoom, title: "Most room left", checked: step.account == .mostRoom)
           ForEach(usable) { account in
