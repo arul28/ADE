@@ -387,6 +387,77 @@ export function readAntigravityConversationMeta(file: string): AntigravityConver
   });
 }
 
+/**
+ * The agent's last reply text in a conversation: the newest reply step with
+ * text after the newest user message, null when that message has none yet
+ * (or the log cannot be read). A reply step with only tool calls is skipped.
+ */
+export function readAntigravityLastReply(file: string): string | null {
+  return withLog(file, (db) => {
+    for (const raw of db
+      .prepare(
+        "SELECT idx, step_type AS type, substr(step_payload, 1, ?) AS payload FROM steps WHERE step_type IN (14, 15) ORDER BY idx DESC LIMIT 40",
+      )
+      .iterate(WINDOW_PAYLOAD_BYTES)) {
+      const row = raw as { idx?: unknown; type?: unknown; payload?: unknown };
+      if (typeof row.idx !== "number" || typeof row.type !== "number") continue;
+      const step = parseAntigravityStep(row.idx, row.type, row.payload instanceof Uint8Array ? row.payload : null);
+      if (step.kind === "user") return null;
+      if (step.kind === "reply" && step.text.trim()) return step.text;
+    }
+    return null;
+  }) ?? null;
+}
+
+/**
+ * The conversation an agy TUI started in `cwd` since `sinceMs`: the one log
+ * written since then whose workspace is that folder, with no ACP system
+ * prompt (a DAEX chat's) and not a subagent's. Null when there is none or
+ * more than one: two TUIs in one folder are no proof of either.
+ */
+export function findAntigravityTerminalConversation(args: {
+  cwd: string;
+  sinceMs: number;
+  cliDir?: string;
+}): string | null {
+  const dir = antigravityConversationsDir(args.cliDir);
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return null;
+  }
+  const key = (value: string) => {
+    const resolved = path.resolve(value);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  const cwd = key(args.cwd);
+  const found: string[] = [];
+  for (const name of names) {
+    const match = /^([\w-]+)\.db$/u.exec(name);
+    if (!match) continue;
+    const file = path.join(dir, name);
+    let mtimeMs = 0;
+    try {
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile()) continue;
+      mtimeMs = stat.mtimeMs;
+      // While agy has the log open, its newest steps are in the WAL.
+      mtimeMs = Math.max(mtimeMs, fs.statSync(`${file}-wal`).mtimeMs);
+    } catch {
+      // No WAL: the file's own time stands.
+    }
+    if (mtimeMs < args.sinceMs) continue;
+    const meta = readAntigravityConversationMeta(file);
+    if (!meta || meta.isSubagent || meta.systemPrompt || !meta.workspace) continue;
+    if (meta.createdAtMs != null && meta.createdAtMs < args.sinceMs - 5_000) continue;
+    if (key(meta.workspace) !== cwd) continue;
+    found.push(match[1]!);
+    if (found.length > 1) return null;
+  }
+  return found[0] ?? null;
+}
+
 export type AntigravityMessageWindow = {
   /** The user's messages in the whole conversation. */
   userMessageCount: number;

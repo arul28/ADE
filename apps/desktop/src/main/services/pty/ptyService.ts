@@ -311,6 +311,11 @@ import { listDevinSessionCandidates, readDevinLastAssistantMessage, selectDevinL
 import { copilotLastReplyFromEvents, copilotPermissionStateFromEvents, readCopilotEventsTail } from "./copilotSessionState";
 import { providerDisplayLabel } from "../../../shared/pendingInputLabels";
 import { antigravityCredentialEnv, readAntigravitySettings } from "../ai/antigravityAuth";
+import {
+  antigravityConversationFile,
+  findAntigravityTerminalConversation,
+  readAntigravityLastReply,
+} from "../chat/acpHost/acpDialects/antigravitySessionLog";
 import { ensureCliFolderTrust } from "./cliFolderTrust";
 import { readCliLaunchSignIn, signedOutScreenIn, SIGN_IN_REFUSALS, SIGNED_OUT_SCREENS } from "./cliSignInGate";
 import { reportProviderRuntimeAuthFailure } from "../ai/providerRuntimeHealth";
@@ -1035,6 +1040,8 @@ type PtyEntry = {
   cliCopilotHome?: string | null;
   /** The Devin session this terminal's replies were read from (`readCliReplyAtTurnEnd`). */
   cliDevinSessionId?: string | null;
+  /** The agy conversation this terminal's replies were read from (`readCliReplyAtTurnEnd`). */
+  cliAntigravityConversationId?: string | null;
   /**
    * The line the person last sent to this CLI (typed, DAEX's typed message,
    * or the launch's first prompt): a report's screen fallback reads only what
@@ -1216,6 +1223,11 @@ type PtyEntry = {
   cliPromptLine?: string | null;
   /** Inside a bracketed paste: its line breaks are part of the prompt, not Enter. */
   cliPromptInPaste?: boolean;
+  /**
+   * The write a menu just took as its answer (`cliKeyAnswersMenu`), so the
+   * first-prompt capture of the same write skips it (`tryCliUserTitleFromWrite`).
+   */
+  cliMenuKeyWrite?: string | null;
   /**
    * The next line sent is DAEX's own restart message (`isCliRestartMessage`):
    * it names nothing and sets no goal (`tryCliUserTitleFromWrite`).
@@ -1984,6 +1996,21 @@ function clearResumeScanTimer(entry: Pick<PtyEntry, "resumeScanTimer">): void {
   if (!entry.resumeScanTimer) return;
   clearTimeout(entry.resumeScanTimer);
   entry.resumeScanTimer = null;
+}
+
+/**
+ * Whether the bottom of a CLI's screen shows a selection menu: a pointer on a
+ * numbered option ("❯ 1. Yes") or a menu's key hints ("↑↓ to navigate",
+ * "Enter to select", "Esc to cancel"). Only the last lines count; a menu
+ * closed earlier can still be in an output tail above them.
+ */
+function cliScreenShowsSelectionMenu(screen: string): boolean {
+  const bottom = screen.split("\n").filter((line) => line.trim()).slice(-14).join("\n").toLowerCase();
+  if (!bottom) return false;
+  return /^[ \t│|]*[❯›▶►●→][ \t]*\d{1,2}[.)][ \t]/mu.test(bottom)
+    || /(?:↑\s*\/?\s*↓|up\s*\/\s*down|arrow keys)[^\n]{0,24}\b(?:navigate|move|select|choose)\b/u.test(bottom)
+    || /\b(?:enter|return|⏎)\s+to\s+(?:select|confirm|choose|apply)\b/u.test(bottom)
+    || /\besc(?:ape)?\s+to\s+(?:cancel|close|go back|dismiss)\b/u.test(bottom);
 }
 
 /** The live output tail, cut back to its cap (appends let it overshoot). */
@@ -4720,6 +4747,10 @@ export function createPtyService({
    * kept "Devin CLI" as its title, with "ok" under it (live pass 19).
    */
   const tryCliUserTitleFromWrite = (entry: PtyEntry, data: string, launchPrompt = false): void => {
+    // A key a menu took (`cliKeyAnswersMenu`) is no part of the first prompt.
+    const menuKey = !launchPrompt && entry.cliMenuKeyWrite === data;
+    entry.cliMenuKeyWrite = null;
+    if (menuKey) return;
     if (!CLI_USER_TITLE_TOOL_TYPES.has(entry.toolTypeHint ?? "shell")) return;
     if (entry.cliUserTitleCommitted || entry.disposed) return;
 
@@ -7153,6 +7184,25 @@ export function createPtyService({
   };
 
   /**
+   * Whether one key written to a tracked CLI is a menu's answer, not the first
+   * letter of a prompt: a lone number or letter while the CLI waits on the
+   * person, or typed into an empty line while its screen shows a selection
+   * menu (a slash command's, which raises no signal). Such a menu takes the
+   * key with no Enter, so the typed line must not keep it. During a turn the
+   * CLI reports itself, no menu is open but its asks, which are the first case.
+   */
+  const cliKeyAnswersMenu = (entry: PtyEntry, data: string, phase: CliTurnPhase): boolean => {
+    if (!/^[0-9A-Za-z]$/.test(data)) return false;
+    if (phase === "needs-input") return true;
+    if (entry.cliPromptLine || entry.cliPromptInPaste) return false;
+    if (phase === "working" && entry.cliTurn && isExactCliTurnSource(entry.cliTurn.source)) return false;
+    const screen = entry.terminalSnapshot
+      ? visibleRowsFromTerminal(entry.terminalSnapshot.terminal).map((row) => stripAnsi(row.text)).join("\n")
+      : cliStatusScreenTextFromOutputTail(readRecentOutputTail(entry));
+    return cliScreenShowsSelectionMenu(screen);
+  };
+
+  /**
    * The prompt the person just sent is the row's subtitle until the agent's
    * reply arrives through a structured source. A slash command, a menu answer
    * or a line with no words stays off the row.
@@ -7181,6 +7231,18 @@ export function createPtyService({
     }
     entry.cliPendingSubtitlePrompt = null;
     showSentPromptAsPreview(entry, sentLine);
+  };
+
+  /**
+   * The CLI's own hook named the prompt it took (Claude's UserPromptSubmit,
+   * Copilot's userPromptSubmitted): that text, not DAEX's typed line, is the
+   * row's line, so the held typed line is dropped. `fullPrompt`, when the hook
+   * carries the whole prompt, also becomes the last sent prompt.
+   */
+  const adoptHookPrompt = (entry: PtyEntry, fullPrompt: string | null): void => {
+    entry.cliPendingSubtitlePrompt = null;
+    const prompt = fullPrompt ? sanitizeTrackedCliPromptSeed(fullPrompt) : "";
+    if (prompt) entry.cliLastSentPrompt = prompt;
   };
 
   const updatePreviewThrottled = (entry: PtyEntry, chunk: string) => {
@@ -7425,16 +7487,34 @@ export function createPtyService({
   const CLI_REPLY_STORE_RETRY_MS = 1_000;
 
   /**
-   * Copilot's hooks and Devin's OSC 7501 carry no reply, but each CLI keeps
-   * it: Copilot in its event log (`copilotSessionState.ts`), Devin in its
-   * `sessions.db` (`devinSessionCapture.ts`). At the turn's end the reply's
+   * The agy conversation a terminal holds: the one it resumed by id, the one
+   * it was read from before, else the one agy started in its folder since the
+   * terminal did (`findAntigravityTerminalConversation`). Read from agy's own
+   * local log only; no Google API is called.
+   */
+  const antigravityConversationIdFor = (entry: PtyEntry): string | null => {
+    const metadata = sessionService.get(entry.sessionId)?.resumeMetadata ?? null;
+    const named = metadata?.provider === "antigravity" ? metadata.targetId?.trim() || null : null;
+    if (named) return named;
+    if (entry.cliAntigravityConversationId) return entry.cliAntigravityConversationId;
+    if (!entry.boundCwd) return null;
+    const found = findAntigravityTerminalConversation({ cwd: entry.boundCwd, sinceMs: entry.createdAt });
+    if (found) entry.cliAntigravityConversationId = found;
+    return found;
+  };
+
+  /**
+   * Copilot's hooks and Devin's and Antigravity's OSC 7501 carry no reply,
+   * but each CLI keeps it: Copilot in its event log (`copilotSessionState.ts`),
+   * Devin in its `sessions.db` (`devinSessionCapture.ts`), Antigravity in its
+   * conversation's SQLite log (`antigravitySessionLog.ts`). At the turn's end the reply's
    * first line becomes the row's line, as Claude's and Codex's Stop hooks
    * give it. One read of the store's tail, and one more a second later when
    * the reply was not written yet; nothing when a new line was sent meanwhile.
    */
   const readCliReplyAtTurnEnd = (entry: PtyEntry, attempt = 0): void => {
     const provider = providerFromTool(entry.toolTypeHint);
-    if (provider !== "copilot" && provider !== "devin") return;
+    if (provider !== "copilot" && provider !== "devin" && provider !== "antigravity") return;
     const sentGeneration = entry.submittedInputGeneration;
     const stillThisTurn = (): boolean =>
       !entry.disposed && entry.cliTurn?.phase === "idle" && entry.submittedInputGeneration === sentGeneration;
@@ -7461,14 +7541,21 @@ export function createPtyService({
         .catch(() => {});
       return;
     }
-    // Devin's store is SQLite, read synchronously: off this call's stack.
+    // Devin's and Antigravity's stores are SQLite, read synchronously: off
+    // this call's stack.
     setImmediate(() => {
       if (!stillThisTurn()) return;
       try {
+        if (provider === "antigravity") {
+          const conversationId = antigravityConversationIdFor(entry);
+          const file = conversationId ? antigravityConversationFile(conversationId) : null;
+          apply(file ? readAntigravityLastReply(file) : null);
+          return;
+        }
         const devinSessionId = devinSessionIdFor(entry);
         apply(devinSessionId ? readDevinLastAssistantMessage({ sessionId: devinSessionId }) : null);
       } catch (error) {
-        logger.warn("pty.devin_reply_read_failed", { sessionId: entry.sessionId, error: String(error) });
+        logger.warn("pty.cli_store_reply_read_failed", { sessionId: entry.sessionId, provider, error: String(error) });
       }
     });
   };
@@ -7575,7 +7662,7 @@ export function createPtyService({
       try { sessionService.notifyChanged(entry.sessionId); } catch { /* best effort */ }
     }
     announceCliTurnTransition(entry, transition, now);
-    // Copilot and Devin keep the reply only in their own stores.
+    // Copilot, Devin and Antigravity keep the reply only in their own stores.
     if (transition.to === "idle" && transition.announce && (transition.endReason === "stop" || transition.endReason === "quiet")) {
       readCliReplyAtTurnEnd(entry);
     }
@@ -7740,7 +7827,15 @@ export function createPtyService({
       noteCliGoalTypedLine(entry, data, submitted);
     }
     const before: CliTurnPhase = turn.phase;
-    const sentLine = typeof data === "string" && data.length > 0 ? noteCliPromptTyping(entry, data) : null;
+    // A key a menu took on its own is no part of the next prompt: a "1" that
+    // answered Copilot's /permissions menu read "1Use the shell…" on the row
+    // and as the lane's chat name (live pass 23).
+    const menuKey = typeof data === "string" && cliKeyAnswersMenu(entry, data, before);
+    if (menuKey) {
+      entry.cliPromptLine = "";
+      entry.cliMenuKeyWrite = data;
+    }
+    const sentLine = !menuKey && typeof data === "string" && data.length > 0 ? noteCliPromptTyping(entry, data) : null;
     // An Enter while the CLI waits answers its menu; that is no prompt.
     if (sentLine != null && before !== "needs-input") noteSentPromptForSubtitle(entry, sentLine, before);
     // Copilot, Grok and Cursor go on working after Esc; Ctrl-C stops their turn.
@@ -8056,7 +8151,12 @@ export function createPtyService({
     // (`readCliReplyAtTurnEnd`).
     if (report.event === "userPromptSubmitted" && typeof report.payload.prompt === "string") {
       const prompt = report.payload.prompt.trim();
-      if (prompt && !isProviderSlashCommandInput(prompt)) setAgentCliSubtitle(entry, agentCliSubtitleLine(prompt));
+      if (prompt && !isProviderSlashCommandInput(prompt)) {
+        // Copilot's own text outranks the typed line, which the turn start
+        // below would otherwise show over it.
+        adoptHookPrompt(entry, prompt);
+        setAgentCliSubtitle(entry, agentCliSubtitleLine(prompt));
+      }
     }
     // Any other hook means the held call went ahead (`holdCopilotPermissionAsk`).
     cancelCopilotPermissionHold(entry.sessionId);
@@ -14405,6 +14505,11 @@ export function createPtyService({
         subtitle
         && !(subtitle.kind === "prompt" && (isProviderSlashCommandInput(subtitle.line) || (promptId && entry.cliTurn.endedPromptIds.includes(promptId))))
       ) {
+        // Claude's own prompt text outranks the typed line, which the turn
+        // start below would otherwise show over it.
+        // Only its first line comes (`prompt_line`), so the typed whole line
+        // stays the one a report's screen read looks for.
+        if (subtitle.kind === "prompt") adoptHookPrompt(entry, null);
         setAgentCliSubtitle(entry, subtitle.line);
       }
       const signal = claudeHookTurnSignal(args.payload);

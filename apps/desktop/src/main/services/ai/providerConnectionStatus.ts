@@ -24,6 +24,7 @@ import {
   isCursorProviderSupported,
 } from "../../../shared/providerPlatformSupport";
 import type { PiInstallation, PiProfileInventory } from "./piInstallation";
+import { decodePiRegistryId } from "../../../shared/modelRegistry";
 import { nowIso } from "../shared/utils";
 import {
   ACP_PROVIDER_IDS,
@@ -591,7 +592,10 @@ export async function buildProviderConnections(
   const droidFlags = {
     runtimeDetected: droidRuntimeDetected,
     cliAuthenticated: droidCliOk,
-    cliExplicitlyUnauthenticated: droidExplicitlyBad,
+    // FACTORY_API_KEY outranks the CLI's own login, as it does for the
+    // runtime above, so the sign-in word cannot say "signed out" while
+    // chats run on the key.
+    cliExplicitlyUnauthenticated: droidExplicitlyBad && !factoryEnvAuth,
     localCredsDetected: factoryEnvAuth,
     authAvailable: droidAuthAvailable,
     runtimeAvailable: droidRuntimeAvailable,
@@ -646,7 +650,15 @@ export async function buildProviderConnections(
   const piInstallation = options?.piInstallation ?? null;
   const piInventory = options?.piInventory ?? null;
   const piConfiguredProviderCount = piInventory?.providers.filter((provider) => provider.configured).length ?? 0;
-  const piAvailableModelCount = piInventory?.availableModelIds.length ?? 0;
+  // Only a model whose provider inside Pi has a usable login counts. A dead
+  // one (refused, or expired with nothing to renew it) is marked not
+  // configured, and its models are no reason to call Pi ready: Settings said
+  // "Signed in" over a signed-out sign-in state while the CLI said otherwise.
+  const piProviderUsable = new Map(piInventory?.providers.map((provider) => [provider.id, provider.configured]) ?? []);
+  const piAvailableModelCount = piInventory?.availableModelIds.filter((id) => {
+    const providerId = decodePiRegistryId(id)?.providerId;
+    return !providerId || piProviderUsable.get(providerId) !== false;
+  }).length ?? 0;
   const piAuthAvailable = piConfiguredProviderCount > 0;
   const piRuntimeDetected = Boolean(piInstallation?.sdkAvailable || piInstallation?.cliAvailable);
   // Pi's worker is still listing the models: a configured provider is usable,
@@ -654,7 +666,9 @@ export async function buildProviderConnections(
   // as "none", the Providers list said "no Pi models" while the page, read a
   // moment later, listed four.
   const piModelsPending = piInventory?.modelsPending === true && piAuthAvailable;
-  const piRuntimeAvailable = Boolean(piInstallation?.sdkAvailable && (piAvailableModelCount > 0 || piModelsPending));
+  const piRuntimeAvailable = Boolean(
+    piInstallation?.sdkAvailable && piAuthAvailable && (piAvailableModelCount > 0 || piModelsPending),
+  );
   let piBlocker = piInstallation?.blocker ?? null;
   if (!piBlocker) {
     if (!piRuntimeDetected) {

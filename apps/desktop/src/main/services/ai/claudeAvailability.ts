@@ -36,9 +36,11 @@ export function withReportedClaudeVersion(binary: AiClaudeAvailability["binary"]
  * `runtimeAvailable` stays false in the second case, for health and banners.
  * Claude's row (below) is stricter: a ready runtime also needs its binary.
  * Kept here, beside that row, rather than in `providerConnectionStatus`,
- * which status tests replace whole.
+ * which status tests replace whole. A "signed-out" sign-in word wins: the
+ * picker offers nothing the Settings tile and the CLI call signed out.
  */
 export function connectionListable(connection: AiProviderConnectionStatus | null | undefined): boolean {
+  if (connection?.signInState === "signed-out") return false;
   return Boolean(connection?.runtimeAvailable || (connection?.runtimeDownloadPending && connection.authAvailable));
 }
 
@@ -61,6 +63,7 @@ export function buildClaudeAvailabilityFromConnection(
   // downloads it (`runtimeAvailable` stays false for health and banners).
   const ready = options?.disabled !== true
     && connection.authAvailable
+    && connection.signInState !== "signed-out"
     && (
       (binary.present && (connection.runtimeAvailable || !connection.blocker))
       || connection.runtimeDownloadPending === true

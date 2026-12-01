@@ -1499,7 +1499,9 @@ const TOOL_SPECS: ToolSpec[] = [
         limit: { type: "number", minimum: 1, maximum: 1000 },
         category: { type: "string", enum: [...REMOTE_RUNTIME_EVENT_CATEGORIES] },
         // Only these terminals' `pty_data`; other events all come.
-        ptyDataIds: { type: "array", items: { type: "string" } }
+        ptyDataIds: { type: "array", items: { type: "string" } },
+        // No events, only the buffer's end as `nextCursor`.
+        fromLatest: { type: "boolean" }
       }
     }
   },
@@ -10254,6 +10256,18 @@ async function runTool(args: {
   }
 
   if (name === "stream_events") {
+    // The buffer's end, no events: a reader that only wants what comes next
+    // (`daex lanes create`'s setup progress) starts there.
+    if (toolArgs.fromLatest === true) {
+      return {
+        events: [],
+        nextCursor: runtime.eventBuffer.latestCursor(),
+        hasMore: false,
+        eventEpoch: runtime.eventBuffer.epoch(),
+        gap: false,
+        oldestCursor: null
+      };
+    }
     const cursor = asNumber(toolArgs.cursor, 0);
     const limit = asNumber(toolArgs.limit, 100);
     const category = asOptionalTrimmedString(toolArgs.category);

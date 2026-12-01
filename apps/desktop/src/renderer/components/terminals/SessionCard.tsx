@@ -251,7 +251,8 @@ export function shouldShowCursorCloudRowBadge(connected: boolean, agentHref: str
  *      transcript),
  *   6. the session goal.
  * An agent CLI whose only line is its title (a short prompt such as "ok"
- * names the row and is its preview too) shows its status word instead.
+ * names the row and is its preview too) shows its status word instead, but
+ * not during a turn: the status slot already says so, and the prompt shows.
  */
 type SessionPreviewLine = {
   text: string;
@@ -275,6 +276,7 @@ function getPreviewLine(
   primaryText: string,
   settled: boolean,
   statusWord: string | null,
+  running = false,
 ): SessionPreviewLine | null {
   if (session.attentionRequestedAt) {
     const ask = sanitizeTerminalInlineText(session.attentionMessage, 120);
@@ -293,8 +295,12 @@ function getPreviewLine(
     const goalLine = sanitizeTerminalInlineText(sessionGoalTitle(session.activeGoal), 120);
     if (goalLine) return { text: goalLine, linkify: false, source: "goal" };
   }
+  // During an agent CLI's turn the status slot already says "Working", so
+  // the line under the title is the prompt even when the title repeats it
+  // (a CLI that sets its window title to the prompt, as Antigravity does).
+  const turnRunning = agentCli && running;
   const output = sanitizeTerminalInlineText(session.lastOutputPreview, 120);
-  if (output && !sameLineText(output, primaryText)) {
+  if (output && (turnRunning || !sameLineText(output, primaryText))) {
     return { text: output, linkify: false, source: "output" };
   }
   const summary = agentCli ? null : preferredSessionLabel(session.summary);
@@ -302,11 +308,11 @@ function getPreviewLine(
     return { text: summary, linkify: false, source: "summary" };
   }
   const goal = preferredSessionLabel(session.goal);
-  if (goal && !sameLineText(goal, primaryText)) {
+  if (goal && (turnRunning || !sameLineText(goal, primaryText))) {
     return { text: goal, linkify: false, source: "goal" };
   }
   const titleOnly = sameLineText(output, primaryText) || sameLineText(goal, primaryText);
-  if (agentCli && titleOnly && statusWord) {
+  if (agentCli && !turnRunning && titleOnly && statusWord) {
     return { text: statusWord, linkify: false, source: "status" };
   }
   return null;
@@ -790,7 +796,7 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
     woke: !snoozed && Boolean(wokeMarker),
     snoozeWakeLabel: snoozed ? snoozeWakeLabel(session.snoozedUntil) : null,
   }, { subagentBusy });
-  const previewLine = getPreviewLine(session, primaryText, settled, presentation?.label ?? null);
+  const previewLine = getPreviewLine(session, primaryText, settled, presentation?.label ?? null, canonicalPhase === "running");
 
   // Pulse once when an already-mounted row transitions into the loud Needs-you
   // state. First render stays calm, and motion-safe suppresses it for users who

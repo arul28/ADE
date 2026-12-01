@@ -3054,6 +3054,33 @@ function SpawnCompletionGroupLine({ count, inline, items }: { count: number; inl
   );
 }
 
+/**
+ * Auto-review ids whose "Approve anyway" this window already sent. Codex takes
+ * one approval per blocked action (one retry), and the list remounts rows as
+ * it scrolls, so a row's own state alone would offer it again.
+ */
+const sentCodexAutoReviewApprovals = new Set<string>();
+
+function CodexApproveAnywayButton({ reviewId, onApprove }: { reviewId: string; onApprove: () => void }) {
+  const [sent, setSent] = React.useState(() => sentCodexAutoReviewApprovals.has(reviewId));
+  return (
+    <button
+      type="button"
+      disabled={sent}
+      className="shrink-0 rounded-md border border-amber-500/30 px-2 py-0.5 font-sans text-[length:calc(var(--chat-font-size)*10/14)] text-amber-200/85 transition-colors hover:bg-amber-500/15 disabled:cursor-default disabled:border-amber-500/15 disabled:text-amber-200/45 disabled:hover:bg-transparent"
+      title={sent ? "Approval sent for one retry." : "Approves one retry. Codex reads it in the running turn, or on its next one."}
+      onClick={() => {
+        if (sentCodexAutoReviewApprovals.has(reviewId)) return;
+        sentCodexAutoReviewApprovals.add(reviewId);
+        setSent(true);
+        onApprove();
+      }}
+    >
+      {sent ? "Approval sent" : "Approve anyway"}
+    </button>
+  );
+}
+
 function renderEvent(
   envelope: RenderEnvelope,
   options?: SpawnedChatProviderProps & {
@@ -3766,14 +3793,10 @@ function renderEvent(
             <span className="min-w-0 flex-1 truncate font-mono text-[length:calc(var(--chat-font-size)*9/14)] text-fg/40" title={event.action}>{event.action}</span>
           ) : <span className="flex-1" />}
           {canApprove ? (
-            <button
-              type="button"
-              className="shrink-0 rounded-md border border-amber-500/30 px-2 py-0.5 font-sans text-[length:calc(var(--chat-font-size)*10/14)] text-amber-200/85 transition-colors hover:bg-amber-500/15"
-              title="Approves one retry. Codex reads it in the running turn, or on its next one."
-              onClick={() => options?.onApproval?.(codexAutoReviewItemId(reviewId), "accept")}
-            >
-              Approve anyway
-            </button>
+            <CodexApproveAnywayButton
+              reviewId={reviewId}
+              onApprove={() => options?.onApproval?.(codexAutoReviewItemId(reviewId), "accept")}
+            />
           ) : null}
         </div>
         {event.review ? (

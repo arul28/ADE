@@ -1768,7 +1768,12 @@ import { piSdkMcpServersFromCaller, piSdkSignInRefusalFromDetail, type PiSdkMcpI
 import { acquirePiSessionLease, PiSessionLeaseConflictError, type PiSessionLease } from "./piSessionLease";
 import { recordPiSessionOwner } from "./piSessionOwnership";
 import { classifyPiSessionFile, piSessionStoreForEnvironment, resolvePiSessionFile } from "./piSessionStore";
-import { piModelDescriptorsFromInventory, probePiProfileInventory, resolvePiInstallation } from "../ai/piInstallation";
+import {
+  piDeadSignInProviderIds,
+  piModelDescriptorsFromInventory,
+  probePiProfileInventory,
+  resolvePiInstallation,
+} from "../ai/piInstallation";
 import {
   discoverCursorCliModelDescriptors,
   discoverCursorSdkModelDescriptors,
@@ -82701,11 +82706,18 @@ export function createAgentChatService(args: {
 
     if (provider === "pi") {
       try {
+        const installation = resolvePiInstallation();
         if (args.activateRuntime) {
-          const inventory = await probePiProfileInventory(resolvePiInstallation());
+          const inventory = await probePiProfileInventory(installation);
           replaceDynamicPiModelDescriptors(piModelDescriptorsFromInventory(inventory));
         }
-        const models = getDynamicPiModelDescriptors();
+        // A provider inside Pi whose sign-in is dead (refused, or expired with
+        // nothing to renew it) offers no model: the picker read "Signed in"
+        // rows for Pi's xAI after its login expired. Its descriptors stay
+        // registered, so a chat already on one still resolves its model.
+        const deadSignIns = piDeadSignInProviderIds(installation.authPath);
+        const models = getDynamicPiModelDescriptors()
+          .filter((descriptor) => !descriptor.piProviderId || !deadSignIns.has(descriptor.piProviderId));
         const preferred = models[0]?.id;
         return models.map((descriptor) => ({
           id: descriptor.id,

@@ -996,6 +996,8 @@ export type InvocationStep = {
   /** Not run when this says so, given the earlier steps' values (a fallback for an older host). */
   skipWhen?: (values: JsonObject) => boolean;
   injectProjectRootIntoArgs?: boolean;
+  /** The step makes a lane: its template's steps print to stderr as they run (`watchLaneSetupProgress`). */
+  reportLaneSetupProgress?: boolean;
 };
 
 export type FormatterId =
@@ -7744,6 +7746,91 @@ function newLaneSetupTimeoutMs(): number | null {
   return longRunningLocalRuntimeActionTimeoutMs("lane.applyTemplate");
 }
 
+const LANE_SETUP_PROGRESS_POLL_MS = 1_500;
+
+/**
+ * While a lane is made, its template's steps as lines on stderr: the lane's
+ * setup (an npm install, say) can run for minutes with nothing else on
+ * screen. Reads the `lane-env-init` progress the lane's brain puts in its
+ * event buffer, through the same connection, so a lane made on another
+ * machine reports from that machine. Follows the first lane whose setup
+ * starts after this call. Best effort: a brain that cannot answer, or an
+ * older one, prints nothing. Returns the stop.
+ */
+function watchLaneSetupProgress(
+  connection: Pick<CliConnection, "request">,
+  write: (line: string) => void = (line) => { process.stderr.write(`${line}\n`); },
+): () => void {
+  const sinceMs = Date.now() - 1_000;
+  let cursor: number | null = null;
+  let laneId: string | null = null;
+  const shown = new Map<string, string>();
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const read = async (args: JsonObject): Promise<Record<string, unknown> | null> => {
+    const raw = unwrapToolResult(await connection.request("ade/actions/call", { name: "stream_events", arguments: args }));
+    return isRecord(raw) ? raw : null;
+  };
+  const showProgress = (progress: Record<string, unknown>): void => {
+    const id = asString(progress.laneId);
+    if (!id) return;
+    if (laneId == null) {
+      const startedAt = Date.parse(asString(progress.startedAt) ?? "");
+      if (!Number.isFinite(startedAt) || startedAt < sinceMs) return;
+      laneId = id;
+    }
+    if (id !== laneId || !Array.isArray(progress.steps)) return;
+    for (const step of progress.steps) {
+      if (!isRecord(step)) continue;
+      const label = asString(step.label) ?? asString(step.kind);
+      const status = asString(step.status);
+      if (!label || !status || shown.get(label) === status) continue;
+      shown.set(label, status);
+      if (status === "running") write(`Lane setup: ${label}…`);
+      else if (status === "completed") write(`Lane setup: ${label} done.`);
+      else if (status === "failed") write(`Lane setup: ${label} failed${asString(step.error) ? `: ${asString(step.error)}` : "."}`);
+    }
+  };
+  const poll = async (): Promise<void> => {
+    try {
+      if (cursor == null) {
+        // Start at the buffer's end; a brain that ignores `fromLatest`
+        // answers from its start, and the start-time check above skips those.
+        const head = await read({ fromLatest: true, cursor: 0, limit: 100, category: "runtime" });
+        cursor = typeof head?.nextCursor === "number" ? head.nextCursor : 0;
+        if (Array.isArray(head?.events) && head.events.length > 0) handleEvents(head.events);
+      }
+      for (let page = 0; page < 10 && !stopped; page += 1) {
+        const result = await read({ cursor, limit: 100, category: "runtime" });
+        if (!result) break;
+        if (Array.isArray(result.events)) handleEvents(result.events);
+        if (typeof result.nextCursor === "number") cursor = result.nextCursor;
+        if (result.hasMore !== true) break;
+      }
+    } catch {
+      // Progress is a courtesy; the create call reports its own result.
+    }
+    if (!stopped) {
+      timer = setTimeout(() => { void poll(); }, LANE_SETUP_PROGRESS_POLL_MS);
+      timer.unref?.();
+    }
+  };
+  const handleEvents = (events: unknown[]): void => {
+    for (const event of events) {
+      if (stopped || !isRecord(event) || !isRecord(event.payload)) continue;
+      const payload = event.payload;
+      if (payload.type !== "lane_env_event" || !isRecord(payload.event) || payload.event.type !== "lane-env-init") continue;
+      if (isRecord(payload.event.progress)) showProgress(payload.event.progress);
+    }
+  };
+  // At once: the setup's first step can start within the first poll's wait.
+  void poll();
+  return () => {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+  };
+}
+
 function newLaneSetupFailed(result: unknown): boolean {
   if (!isRecord(result) || !isRecord(result.setup)) return false;
   const setup = result.setup;
@@ -8383,7 +8470,7 @@ function buildLanePlan(args: string[]): CliPlan {
     const start = laneStartFromFlags(existing ? null : changes, "defaults");
     const steps: InvocationStep[] = [
       ...start.steps,
-      { key: "result", method: "ade/actions/call", unwrapToolResult: true, params: values => ({ name: existing ? "import_lane" : "create_lane", arguments: { ...input, ...(existing ? { branchRef: existing } : start.args(values)) } }) },
+      { key: "result", method: "ade/actions/call", unwrapToolResult: true, reportLaneSetupProgress: true, params: values => ({ name: existing ? "import_lane" : "create_lane", arguments: { ...input, ...(existing ? { branchRef: existing } : start.args(values)) } }) },
     ];
     // The new lane's template setup runs inside the create call; wait for it.
     const setupTimeoutMs = newLaneSetupTimeoutMs();
@@ -9302,7 +9389,7 @@ function buildNewChatPlan(args: string[], defaultMode: "chat" | "cli"): CliPlan 
     const start = laneStartFromFlags(isRecord(create._startFlags) ? create._startFlags as LaneStartFlags : null);
     delete create._startFlags;
     steps.push(...start.steps);
-    steps.push({ key: "lane", method: "ade/actions/call", unwrapToolResult: true, params: values => ({ name: create.branchRef ? "import_lane" : "create_lane", arguments: { ...create, ...start.args(values) } }) });
+    steps.push({ key: "lane", method: "ade/actions/call", unwrapToolResult: true, reportLaneSetupProgress: true, params: values => ({ name: create.branchRef ? "import_lane" : "create_lane", arguments: { ...create, ...start.args(values) } }) });
   }
   // The new lane's template setup runs inside `create_lane`.
   const laneSetupTimeoutMs = lane.autoCreateLane ? newLaneSetupTimeoutMs() : null;
@@ -9674,7 +9761,7 @@ function buildCreateLaneFromLinearPlan(args: string[], issue: JsonObject): CliPl
   const start = laneStartFromFlags(startFlags, "defaults");
   steps.push(...start.steps);
   const laneInput = collectGenericObjectArgs(args, createInput);
-  steps.push({ key: "lane", method: "ade/actions/call", unwrapToolResult: true, params: values => ({ name: "create_lane", arguments: { ...laneInput, ...start.args(values) } }) });
+  steps.push({ key: "lane", method: "ade/actions/call", unwrapToolResult: true, reportLaneSetupProgress: true, params: values => ({ name: "create_lane", arguments: { ...laneInput, ...start.args(values) } }) });
 
   if (startChat) {
     steps.push({
@@ -9785,7 +9872,7 @@ function buildBatchCreateLanesFromLinearPlan(args: string[], issues: JsonObject[
       ...(skipSetup ? { skipSetup: true } : {}),
     };
     return {
-      key, method: "ade/actions/call", unwrapToolResult: true,
+      key, method: "ade/actions/call", unwrapToolResult: true, reportLaneSetupProgress: true,
       params: values => ({ name: "create_lane", arguments: { ...createInput, ...start.args(values) } }),
       optional: true,
     };
@@ -43858,18 +43945,23 @@ async function executePlan(
               },
             }
           : resolvedParams;
-        const answer = waitThroughBrowserApproval(async () => {
-          const raw = await connection.request(step.method, params);
-          return step.unwrapToolResult ? unwrapToolResult(raw) : raw;
-        });
-        values[step.key] = step.optional && step.timeoutMs != null
-          ? await Promise.race([
-            answer,
-            new Promise<never>((_, reject) => {
-              setTimeout(() => reject(new Error(`${step.method} did not answer in ${step.timeoutMs} ms.`)), step.timeoutMs).unref?.();
-            }),
-          ])
-          : await answer;
+        const stopLaneSetupProgress = step.reportLaneSetupProgress ? watchLaneSetupProgress(connection) : null;
+        try {
+          const answer = waitThroughBrowserApproval(async () => {
+            const raw = await connection.request(step.method, params);
+            return step.unwrapToolResult ? unwrapToolResult(raw) : raw;
+          });
+          values[step.key] = step.optional && step.timeoutMs != null
+            ? await Promise.race([
+              answer,
+              new Promise<never>((_, reject) => {
+                setTimeout(() => reject(new Error(`${step.method} did not answer in ${step.timeoutMs} ms.`)), step.timeoutMs).unref?.();
+              }),
+            ])
+            : await answer;
+        } finally {
+          stopLaneSetupProgress?.();
+        }
       } catch (error) {
         if (!step.optional) {
           // A move holds the chat's ADE Cloud computer (`cloudMoveMark.ts`):

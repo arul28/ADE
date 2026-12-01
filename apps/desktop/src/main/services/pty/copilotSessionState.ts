@@ -16,8 +16,11 @@ import path from "node:path";
  *   assistedApprovalAssessment.recommendation` "approve" or
  *   "requireApproval") in Assisted mode, which took about 3 s live. Its
  *   `permission.completed` (same `data.requestId`) follows the decision: at
- *   once for the judge's yes (no `decisionSource`), on the person's answer
- *   otherwise (`decisionSource: "human_response"`). The `permissionRequest`
+ *   once for the judge's yes (`decisionSource: "assisted_approval"` on
+ *   1.0.117, none before), on the person's answer otherwise
+ *   (`decisionSource: "human_response"`). Either way the request is decided,
+ *   so the state below reads only whether a `completed` row exists; who
+ *   decided does not change it. The `permissionRequest`
  *   hook fires before the judge runs, so it alone cannot tell an ask from a
  *   call the judge lets through. `tool.execution_start` comes before the
  *   permission rows, so a tool's start says nothing about its approval.
