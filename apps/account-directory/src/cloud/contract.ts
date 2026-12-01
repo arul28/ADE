@@ -240,6 +240,11 @@ export const CLOUD_PATHS = {
   /** The model picker's favorites, one list per account (`accountModelFavorites/`): not under `/cloud`, as `accountLanes`. */
   accountModelFavorites: "/account/model-favorites",
   /**
+   * The spend cap's counted dollars (`spendCap/`): `POST` a machine's finished
+   * pay-per-use turns, `GET` the totals of a project and of the account.
+   */
+  accountSpend: "/account/spend",
+  /**
    * The ADE Cloud iPhone (`phones.ts`): `GET` its `CloudPhoneState`; `POST`
    * `{ device?, attach?, providers?, needs? }` starts the account's phone or
    * answers its live one (`CloudPhoneStart`, a fresh token each time; with
@@ -2718,6 +2723,81 @@ export type AccountModelFavoritesChange = {
    * before an account switch never lands on the new account's list.
    */
   account?: string;
+};
+
+/* ---- The spend cap's counted dollars (`spendCap/`, migration 0088) ---- */
+
+/** Turns one `POST /account/spend` may carry. */
+export const ACCOUNT_SPEND_MAX_TURNS_PER_REPORT = 100;
+/**
+ * Turn rows one account may add or change in a UTC day, all machines
+ * together. A heavy pay-per-use day is a few hundred turns; this stops a
+ * loop, never a real day of work. A refused turn answers `daily_limit`.
+ */
+export const ACCOUNT_SPEND_MAX_WRITES_PER_DAY = 5_000;
+/** The oldest finished turn the server takes: a week and a day, so a weekly cap in any zone sees it. */
+export const ACCOUNT_SPEND_MAX_AGE_MS = 8 * 24 * 60 * 60_000;
+/** How long the server keeps a turn row. */
+export const ACCOUNT_SPEND_RETENTION_MS = 15 * 24 * 60 * 60_000;
+/** The most one turn may cost, in dollars; a larger figure is a bad reading. */
+export const ACCOUNT_SPEND_MAX_TURN_USD = 10_000;
+export const ACCOUNT_SPEND_TURN_KEY_MAX = 200;
+
+/**
+ * One finished pay-per-use chat turn, as a machine reports it. `turnKey` is
+ * the turn ledger's `<sessionId>:<turnId>`: a re-sent turn never counts twice,
+ * and a later correction (`costUsd` changed) replaces the stored figure.
+ */
+export type AccountSpendTurn = {
+  turnKey: string;
+  /** The project's repository address (`repo:<host>/<owner>/<name>`, `accountRepoScopeKey`). */
+  repoKey: string;
+  /** The DAEX provider id (`claude`, `opencode`, ...). */
+  provider: string;
+  costUsd: number;
+  /** True when DAEX priced the turn at list price rather than the provider's bill. */
+  estimated: boolean;
+  /** When the turn finished (epoch ms, the machine's clock). The server clamps it to its own now. */
+  finishedAt: number;
+};
+
+/** `POST /account/spend`. */
+export type AccountSpendReport = {
+  turns: AccountSpendTurn[];
+  /** The reporting machine's account machine key, for "across N computers". */
+  machineKey?: string | null;
+};
+
+export type AccountSpendTurnResult =
+  | { turnKey: string; ok: true; stored: "inserted" | "replaced" | "unchanged" }
+  /** `too_old`: finished before the window; `daily_limit`: the account's day is full; `invalid`: unreadable. */
+  | { turnKey: string; ok: false; code: "too_old" | "daily_limit" | "invalid" };
+
+export type AccountSpendReportResult = { results: AccountSpendTurnResult[] };
+
+/** Dollars of one window, with the providers that make them up. */
+export type AccountSpendSums = {
+  usd: number;
+  /** Some of `usd` is a list-price estimate. */
+  estimated: boolean;
+  byProvider: Record<string, { usd: number; estimated: boolean }>;
+  /** Computers that reported turns in the window (a machine that sent none is not counted). */
+  machines: number;
+};
+
+/**
+ * `GET /account/spend?repo=<repoKey>&day=<ms>&week=<ms>`: the counted dollars
+ * since the start of the caller's day and week (the caller computes both in
+ * the cap's time zone). `project` sums every address of the repository the
+ * account knows (a renamed repository keeps its turns). `project` is null
+ * with no `repo`.
+ */
+export type AccountSpendTotals = {
+  asOf: number;
+  dayStart: number;
+  weekStart: number;
+  project: { day: AccountSpendSums; week: AccountSpendSums } | null;
+  allProjects: { day: AccountSpendSums; week: AccountSpendSums };
 };
 
 /* ---- The server launcher (C6): a lane on a new computer for a caller with no computer ---- */
