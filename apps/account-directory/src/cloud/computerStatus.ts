@@ -34,6 +34,8 @@ export const INSTANCE_EVENT_KEEP_MS = 14 * 24 * 60 * 60_000;
 const STATUS_CACHE_TTL_S = 15;
 /** The longest run of agents a report may claim; anything past it is not a real count. */
 const MAX_RUNNING_AGENTS = 500;
+/** A NoMac session id as a report names it. */
+const MAC_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 /** The largest drive a report may name (1 PB); anything past it is not a real drive. */
 const MAX_DRIVE_BYTES = 2 ** 50;
 /** A report's clock may run this far ahead of the server's. */
@@ -186,12 +188,14 @@ export function parseActivityReport(body: Record<string, unknown> | null, now: n
     : { busy: false, idleSince, sleepsAt, runningAgents, reportedAt, ...extra };
 }
 
-function driveReportOf(value: unknown): CloudMacDriveReport | null {
+/** A drive with no session it came from is left out: the server can't tell it from a past run's. */
+function driveReportOf(value: unknown): (CloudMacDriveReport & { session: string }) | null {
   if (!value || typeof value !== "object") return null;
-  const { usedBytes, totalBytes } = value as Record<string, unknown>;
+  const { usedBytes, totalBytes, session } = value as Record<string, unknown>;
   const whole = (bytes: unknown): bytes is number => typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0;
   if (!whole(usedBytes) || !whole(totalBytes) || totalBytes === 0 || totalBytes > MAX_DRIVE_BYTES || usedBytes > totalBytes) return null;
-  return { usedBytes, totalBytes };
+  if (typeof session !== "string" || !MAC_SESSION_ID.test(session)) return null;
+  return { usedBytes, totalBytes, session };
 }
 
 /**

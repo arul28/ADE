@@ -13454,20 +13454,25 @@ describe("a DAEX Cloud Mac's reads", () => {
       return [status.disk, instance.mac?.drive.live ?? null];
     };
 
-    // An older brain sends no drive.
+    // An older brain sends no drive, and a drive with no session it came from keeps nothing.
     expect((await report()).status).toBe(200);
+    expect((await report({ drive: { usedBytes: 3 * GIB, totalBytes: 20 * GIB } })).status).toBe(200);
     expect(await reads()).toEqual([null, null]);
     // The next run: its brain's first report comes before the tick marks it running, and still counts once it runs.
     clock += MINUTE;
     harness.exec("update cloud_computers set status = 'starting', mac_state = 'starting', mac_session_id = 'ses_two', mac_booted_session = 'ses_two' where instance_id = ?", MAC);
-    expect((await report({ drive: { usedBytes: 17 * GIB, totalBytes: 20 * GIB } })).status).toBe(200);
+    expect((await report({ drive: { usedBytes: 17 * GIB, totalBytes: 20 * GIB, session: "ses_two" } })).status).toBe(200);
     harness.exec("update cloud_computers set status = 'running', mac_state = 'running' where instance_id = ?", MAC);
     expect(await reads()).toEqual([
       { usedBytes: 17 * GIB, limitBytes: 20 * GIB, at: clock },
       { usedBytes: 17 * GIB, totalBytes: 20 * GIB, at: clock },
     ]);
-    // A new run of the same Mac, before its brain reports: the last run's number isn't live.
+    // A new run of the same Mac, before its brain reports: the last run's number isn't live, nor is
+    // the last run's own report that comes late (newer than any kept, so the activity check takes it).
     harness.exec("update cloud_computers set mac_session_id = 'ses_next', mac_booted_session = 'ses_next' where instance_id = ?", MAC);
+    expect(await reads()).toEqual([null, null]);
+    clock += MINUTE;
+    expect((await report({ drive: { usedBytes: 18 * GIB, totalBytes: 20 * GIB, session: "ses_two" } })).status).toBe(200);
     expect(await reads()).toEqual([null, null]);
     // Stopped: no live number, even from the session it had.
     harness.exec("update cloud_computers set mac_session_id = 'ses_two', mac_state = 'stopped', status = 'stopped' where instance_id = ?", MAC);

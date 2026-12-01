@@ -204,16 +204,17 @@ export function macLiveDrive(row: Partial<MacLiveDriveRow>): (CloudMacDriveRepor
 }
 
 /**
- * Keeps a Mac's drive from its brain's report, with the session it has now
- * (`macLiveDrive` reads it only from that session, and only once it runs). A
- * brain's first report can come before the tick marks the Mac running, so a
- * starting Mac's report counts too; a Mac with no session keeps nothing.
+ * Keeps a Mac's drive from its brain's report, only when the session the
+ * brain runs in (`ADE_CLOUD_MAC_SESSION`) is the Mac's session now: a past
+ * run's report that comes late keeps nothing. `macLiveDrive` reads it only
+ * from that session, and only once it runs; a brain's first report can come
+ * before the tick marks the Mac running, so a starting Mac's report counts.
  */
-export async function recordMacLiveDrive(env: Pick<CloudEnv, "DB">, instanceId: string, drive: CloudMacDriveReport, now: number): Promise<void> {
+export async function recordMacLiveDrive(env: Pick<CloudEnv, "DB">, instanceId: string, drive: CloudMacDriveReport & { session: string }, now: number): Promise<void> {
   await env.DB.prepare(`
     update cloud_computers set mac_drive_live_used_bytes = ?, mac_drive_live_total_bytes = ?, mac_drive_live_at = ?, mac_drive_live_session = mac_session_id
-    where instance_id = ? and provider = 'nomac' and mac_session_id is not null and deleted_at is null
-  `).bind(drive.usedBytes, drive.totalBytes, now, instanceId).run();
+    where instance_id = ? and provider = 'nomac' and mac_session_id = ? and deleted_at is null
+  `).bind(drive.usedBytes, drive.totalBytes, now, instanceId, drive.session).run();
 }
 
 /** What `macStateForClient` reads of a row. */
@@ -639,6 +640,8 @@ export async function bootMac(env: CloudEnv, row: ComputerRow, sessionId: string
     ...bootEnvOf(row),
     ADE_HOST_INSTANCE_ID: `cloud:${row.instance_id}`,
     ADE_CLOUD_INSTANCE_ID: row.instance_id,
+    // The run the brain reports from (its drive's use is kept only for this session: `recordMacLiveDrive`).
+    ADE_CLOUD_MAC_SESSION: sessionId,
     ...testWorkerAccountEnv(env),
   };
   const minVersion = (await readSetting(env, `mac_min_version_${row.channel === "beta" ? "beta" : "stable"}`))?.trim();

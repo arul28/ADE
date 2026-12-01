@@ -95,8 +95,8 @@ export function createCloudActivityReporter(deps: {
   send: (instanceId: string, report: CloudComputerActivityReport) => Promise<unknown>;
   logger?: { warn(event: string, data?: unknown): void };
   now?: () => number;
-  /** A DAEX Cloud Mac's drive, read at each check; absent on a Linux computer. */
-  readDrive?: () => CloudMacDriveReport | null;
+  /** A DAEX Cloud Mac's drive with the session the brain runs in, read at each check; absent on a Linux computer. */
+  readDrive?: () => (CloudMacDriveReport & { session: string }) | null;
 }): CloudActivityReporter {
   const now = deps.now ?? Date.now;
   let runningAgents = 0;

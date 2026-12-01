@@ -741,12 +741,14 @@ export type CloudComputerActivityReport = {
    */
   openTerminals?: number;
   /**
-   * A DAEX Cloud Mac's drive (`~/drive`) now, in bytes, read with a statfs.
-   * Sent with the report it rides; a Mac's brain sends a new report when its
-   * use moves by a whole percent of the drive. A Linux computer and an older
-   * brain leave it out.
+   * A DAEX Cloud Mac's drive (`~/drive`) now, in bytes, read with a statfs,
+   * and the NoMac session the brain runs in (`ADE_CLOUD_MAC_SESSION`, from
+   * its boot job): the server keeps it only for that session, so a report a
+   * past run sent late never reads as live. A Mac's brain sends a new report
+   * when its use moves by a whole percent of the drive. A Linux computer and
+   * an older brain leave it out; one with no session keeps nothing.
    */
-  drive?: CloudMacDriveReport;
+  drive?: CloudMacDriveReport & { session: string };
 };
 
 export type CloudMacDriveReport = { usedBytes: number; totalBytes: number };
