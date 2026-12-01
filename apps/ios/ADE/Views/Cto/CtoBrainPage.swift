@@ -357,6 +357,30 @@ struct CtoBrainPage: View {
   /// return, since moving the thread now would be a model change.
   @MainActor
   private func setMain(_ pick: CtoMainModelPick, confirmed: Bool = false) async {
+    // The chain may have moved the CTO since this page read it: read the
+    // session and the chain again before deciding (as desktop does), so a
+    // thinking-level change never goes to a thread now on a backup.
+    if !store.isFixture, store.fallbackChainAvailability == .available {
+      do {
+        guard try await store.ensureCurrentCtoSession() != nil else {
+          store.errorText = "The CTO moved to another home. Try again."
+          ADEHaptics.error()
+          return
+        }
+      } catch {
+        store.errorText = ctoShortError(error, fallback: "Couldn't read the CTO's chat, so the main model stays as it is.")
+        ADEHaptics.error()
+        return
+      }
+      store.fallbackChainError = nil
+      await store.loadFallbackChain()
+      // A failed read leaves the old chain on screen: it can't decide this.
+      if store.fallbackChainError != nil {
+        store.errorText = "Couldn't read the fallback chain, so the main model stays as it is. Try again in a moment."
+        ADEHaptics.error()
+        return
+      }
+    }
     // Whether the chain stays turns on the chain's place and size: until the
     // home answers for them, nothing changes (as a chain save waits).
     if !store.isFixture, store.fallbackChainAvailability == .available, store.fallbackChainView == nil {
