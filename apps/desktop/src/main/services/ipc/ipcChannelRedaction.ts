@@ -54,9 +54,6 @@ export const ipcChannelRedactionMap: Record<string, ReadonlySet<string>> = {
   // An answer can be a secret: the private secret card and every `isSecret`
   // question send their value here, under a generic word.
   [IPC.agentChatRespondToInput]: new Set(["answers", "responseText"]),
-  // The quick prompt's message and its files, on their way from the box to
-  // the project window that sends them. The answer carries no typed text.
-  [IPC.quickPromptBoxSubmit]: new Set(["text", "files"]),
 };
 
 /**

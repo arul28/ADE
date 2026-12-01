@@ -2480,13 +2480,15 @@ declare global {
        */
       quickPrompt?: {
         getStatus: () => Promise<import("../shared/quickPrompt").QuickPromptStatus>;
-        setSettings: (patch: { enabled?: boolean; accelerator?: string | null }) => Promise<import("../shared/quickPrompt").QuickPromptStatus>;
+        setSettings: (patch: import("../shared/quickPrompt").QuickPromptSettingsPatch) => Promise<import("../shared/quickPrompt").QuickPromptStatus>;
+        /**
+         * Main pushes the status only while the quick prompt is on, or when it
+         * changes; a new listener gets the last push at once, if there was one.
+         */
         onStatus: (cb: (status: import("../shared/quickPrompt").QuickPromptStatus) => void) => () => void;
-        /** While on (up to 20 s), a press of the key reaches this window instead of opening the box. */
+        /** While on (`QUICK_PROMPT_CHECK_MS`), a press of the key reaches this window instead of opening the box. */
         setCheckMode: (on: boolean) => Promise<{ listening: boolean }>;
         onCheckPressed: (cb: () => void) => () => void;
-        /** Show the box now, as the key would. */
-        openBox: () => Promise<{ outcome: string }>;
         /** The project window's half: main asks it to read or send for the box. */
         onHostRequest: (cb: (request: import("../shared/quickPrompt").QuickPromptHostRequest) => void) => () => void;
         answerHost: (requestId: string, answer: import("../shared/quickPrompt").QuickPromptHostAnswer) => Promise<{ accepted: boolean }>;

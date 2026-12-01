@@ -1,13 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 import { IPC } from "../shared/ipc";
-import type {
-  QuickPromptBoxResult,
-  QuickPromptContext,
-  QuickPromptFile,
-  QuickPromptOpenRef,
-  QuickPromptSubmit,
-} from "../shared/quickPrompt";
+import type { QuickPromptBridge } from "../shared/quickPrompt";
 
 /**
  * The quick prompt box's preload, and nothing else. The box gets these few
@@ -21,14 +15,15 @@ const subscribe = <T>(channel: string, cb: (payload: T) => void): (() => void) =
   return () => ipcRenderer.removeListener(channel, listener);
 };
 
-contextBridge.exposeInMainWorld("adeQuickPrompt", {
-  platform: process.platform,
-  getContext: (): Promise<QuickPromptContext> => ipcRenderer.invoke(IPC.quickPromptBoxGetContext),
-  submit: (submit: QuickPromptSubmit): Promise<{ requestId: string }> => ipcRenderer.invoke(IPC.quickPromptBoxSubmit, submit),
-  onResult: (cb: (result: QuickPromptBoxResult) => void): (() => void) => subscribe(IPC.quickPromptBoxResult, cb),
-  open: (ref: QuickPromptOpenRef): Promise<{ ok: boolean }> => ipcRenderer.invoke(IPC.quickPromptBoxOpen, ref),
-  pickFiles: (): Promise<{ files: QuickPromptFile[]; refused: string | null }> => ipcRenderer.invoke(IPC.quickPromptBoxPickFiles),
-  hide: (): void => ipcRenderer.send(IPC.quickPromptBoxHide),
-  fit: (height: number): void => ipcRenderer.send(IPC.quickPromptBoxFit, height),
-  onShown: (cb: () => void): (() => void) => subscribe(IPC.quickPromptBoxShown, () => cb()),
-});
+const bridge = {
+  getContext: () => ipcRenderer.invoke(IPC.quickPromptBoxGetContext),
+  submit: (submit) => ipcRenderer.invoke(IPC.quickPromptBoxSubmit, submit),
+  onResult: (cb) => subscribe(IPC.quickPromptBoxResult, cb),
+  open: (ref) => ipcRenderer.invoke(IPC.quickPromptBoxOpen, ref),
+  pickFiles: () => ipcRenderer.invoke(IPC.quickPromptBoxPickFiles),
+  hide: (reason) => ipcRenderer.send(IPC.quickPromptBoxHide, reason),
+  fit: (height) => ipcRenderer.send(IPC.quickPromptBoxFit, height),
+  onShown: (cb) => subscribe(IPC.quickPromptBoxShown, () => cb()),
+} satisfies QuickPromptBridge;
+
+contextBridge.exposeInMainWorld("adeQuickPrompt", bridge);

@@ -116,7 +116,6 @@ export const IPC = {
   quickPromptStatusChanged: "ade.quickPrompt.statusChanged",
   quickPromptSetCheckMode: "ade.quickPrompt.setCheckMode",
   quickPromptCheckPressed: "ade.quickPrompt.checkPressed",
-  quickPromptOpenBox: "ade.quickPrompt.openBox",
   // The project window that sends for the box:
   quickPromptHostRequest: "ade.quickPrompt.hostRequest",
   quickPromptHostAnswer: "ade.quickPrompt.hostAnswer",

@@ -6,20 +6,53 @@ import {
   type QuickPromptContext,
   type QuickPromptHostAnswer,
   type QuickPromptHostRequest,
-  type QuickPromptStatus,
 } from "../../../shared/quickPrompt";
-import { BRAND } from "../../../shared/brand";
-import { acceleratorLabel } from "../../../shared/globalAccelerator";
 import { settingsRouteFor } from "../../../shared/settingsManifest";
 import { selectActiveProjectStateKey, useAppStore } from "../../state/appStore";
 import { cachedCtoHomeResolution } from "../../state/ctoHome";
 import { isWebClientMode } from "../../lib/webClientMode";
+import { acceleratorLabel } from "../../lib/keybindings";
 import { useCtoHome } from "../cto/useCtoHome";
 import { APP_BANNER_PRIORITY, useAppBanner } from "../ui/notice";
-import { sendQuickPromptToCto, type CtoHomeAnswer } from "./quickPromptCtoSend";
+import { ctoHomeAnswerFromState, sendQuickPromptToCto, type CtoHomeAnswer } from "./quickPromptCtoSend";
+import { useQuickPromptStatus } from "./useQuickPromptStatus";
 
-/** How long a send waits for the CTO page's answer about where the CTO lives. */
+/** How long a send waits for the account's answer about where the CTO lives. */
 const CTO_HOME_WAIT_MS = 8_000;
+/** How many unconfirmed steers this window remembers (a few minutes of retries). */
+const UNCONFIRMED_STEERS_KEPT = 32;
+
+/** What the host answers when handling a request threw: never a "sent". */
+function failedAnswer(request: QuickPromptHostRequest): QuickPromptHostAnswer {
+  switch (request.kind) {
+    case "context":
+      return { kind: "context", context: { ok: false, error: { kind: "context-failed", message: QUICK_PROMPT_COPY.contextFailed } } };
+    case "open":
+      return { kind: "open", ok: false };
+    case "submit":
+      // It may have thrown after the send or a steer: the box can't say it didn't go, and won't send it again.
+      return {
+        kind: "submit",
+        result: { ok: false, error: { kind: "send-unconfirmed", message: QUICK_PROMPT_COPY.unconfirmedLocked, action: "open-cto", steerAttempted: true } },
+      };
+  }
+}
+
+/** A small set that forgets its oldest entry past `limit`. */
+function boundedSet(limit: number) {
+  const ids = new Set<string>();
+  return {
+    has: (id: string) => ids.has(id),
+    add: (id: string) => {
+      ids.delete(id);
+      ids.add(id);
+      while (ids.size > limit) ids.delete(ids.values().next().value as string);
+    },
+    delete: (id: string) => {
+      ids.delete(id);
+    },
+  };
+}
 
 /**
  * The project window's half of the quick prompt, mounted once in the app
@@ -35,6 +68,8 @@ export function QuickPromptHost() {
   const navigate = useNavigate();
   const [probing, setProbing] = useState(false);
   const waitersRef = useRef<Array<(answer: CtoHomeAnswer) => void>>([]);
+  const unconfirmedSteersRef = useRef(boundedSet(UNCONFIRMED_STEERS_KEPT));
+  const inFlightRef = useRef(new Set<string>());
 
   const settleWaiters = useCallback((answer: CtoHomeAnswer) => {
     const waiters = waitersRef.current.splice(0);
@@ -42,29 +77,31 @@ export function QuickPromptHost() {
     setProbing(false);
   }, []);
 
-  /** Where the CTO lives: the CTO page's answer, else a short read of the same answer here. */
-  const resolveCtoHome = useCallback((): Promise<CtoHomeAnswer> => {
-    const cached = cachedCtoHomeResolution(selectActiveProjectStateKey(useAppStore.getState()));
-    if (cached?.status === "resolved" && cached.pin) {
-      return Promise.resolve({ status: "ready", pin: cached.pin, machineName: cached.machineName || null });
-    }
-    return new Promise<CtoHomeAnswer>((resolve) => {
-      let done = false;
-      const finish = (answer: CtoHomeAnswer) => {
-        if (done) return;
-        done = true;
-        window.clearTimeout(timer);
-        resolve(answer);
-      };
-      const timer = window.setTimeout(() => {
-        waitersRef.current = waitersRef.current.filter((waiter) => waiter !== finish);
-        if (!waitersRef.current.length) setProbing(false);
-        finish({ status: "timeout" });
-      }, CTO_HOME_WAIT_MS);
-      waitersRef.current.push(finish);
-      setProbing(true);
-    });
-  }, []);
+  /**
+   * Where the CTO lives, as the account confirms it for this send. Not
+   * `waitForCtoHomeResolution` and never the cached answer: that cache holds
+   * whatever the CTO page last showed, which can be this computer's own
+   * record from before the account answered (the home may have moved on
+   * another device since), and it never says "no home chosen". So this mounts
+   * `useCtoHome` afresh (`CtoHomeProbe`) and waits, up to 8 s, for the
+   * account's own read.
+   */
+  const resolveCtoHome = useCallback((): Promise<CtoHomeAnswer> => new Promise<CtoHomeAnswer>((resolve) => {
+    let done = false;
+    const finish = (answer: CtoHomeAnswer) => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      resolve(answer);
+    };
+    const timer = window.setTimeout(() => {
+      waitersRef.current = waitersRef.current.filter((waiter) => waiter !== finish);
+      if (!waitersRef.current.length) setProbing(false);
+      finish({ status: "unconfirmed" });
+    }, CTO_HOME_WAIT_MS);
+    waitersRef.current.push(finish);
+    setProbing(true);
+  }), []);
 
   const handle = useCallback(async (request: QuickPromptHostRequest): Promise<QuickPromptHostAnswer> => {
     const state = useAppStore.getState();
@@ -72,10 +109,11 @@ export function QuickPromptHost() {
     const projectName = state.project?.displayName ?? null;
     switch (request.kind) {
       case "context": {
+        // Only a name to show above the text; the send confirms the home itself.
         const cached = cachedCtoHomeResolution(selectActiveProjectStateKey(state));
         const context: QuickPromptContext = binding
           ? { ok: true, projectName: projectName ?? "this project", ctoMachineName: cached?.machineName || null }
-          : { ok: false, error: { kind: "no-project", message: QUICK_PROMPT_COPY.noWindow, action: "open-daex" } };
+          : { ok: false, error: { kind: "no-project", message: QUICK_PROMPT_COPY.noProject, action: "open-daex" } };
         return { kind: "context", context };
       }
       case "submit": {
@@ -89,7 +127,8 @@ export function QuickPromptHost() {
             send: (args, pin) => window.ade.agentChat.send(args, pin),
             steer: (args, pin) => window.ade.agentChat.steer(args, pin),
           },
-          newClientSendId: () => globalThis.crypto?.randomUUID?.() ?? `quick-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,
+          unconfirmedSteers: unconfirmedSteersRef.current,
+          inFlight: inFlightRef.current,
         });
         return { kind: "submit", result };
       }
@@ -108,11 +147,7 @@ export function QuickPromptHost() {
     return bridge.onHostRequest((request) => {
       void handle(request).then(
         (answer) => bridge.answerHost(request.requestId, answer),
-        () => bridge.answerHost(request.requestId, request.kind === "context"
-          ? { kind: "context", context: { ok: false, error: { kind: "send-failed", message: `${BRAND.NAME} couldn't read this project.` } } }
-          : request.kind === "open"
-            ? { kind: "open", ok: false }
-            : { kind: "submit", result: { ok: false, error: { kind: "send-failed", message: "The message didn't go out. Try again.", action: "retry" } } }),
+        () => bridge.answerHost(request.requestId, failedAnswer(request)),
       ).catch(() => undefined);
     });
   }, [handle, web]);
@@ -125,59 +160,41 @@ export function QuickPromptHost() {
   );
 }
 
-/** Reads where the CTO lives the way the CTO page does, then reports once. */
+/** Reads where the CTO lives the way the CTO page does, waits for the account's own read, then reports once. */
 function CtoHomeProbe({ onSettled }: { onSettled: (answer: CtoHomeAnswer) => void }) {
   const home = useCtoHome(true);
   const pinKey = home.pin?.key ?? null;
   useEffect(() => {
-    if (home.status === "loading") return;
-    if (home.status === "ready" && home.pin) {
-      onSettled({ status: "ready", pin: home.pin, machineName: home.homeName });
-    } else if (home.status === "choose") {
-      onSettled({ status: "choose" });
-    } else {
-      onSettled({ status: "offline", machineName: home.homeName, reason: home.offlineReason });
-    }
+    // This computer's own record shows first; only the account's answer counts.
+    const answer = ctoHomeAnswerFromState(home);
+    if (answer) onSettled(answer);
     // `pinKey` is the pin's identity; the object can be rebuilt with the same key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [home.status, pinKey, home.homeName, home.offlineReason, onSettled]);
+  }, [home.accountRead, home.status, pinKey, home.homeName, home.offlineReason, onSettled]);
   return null;
 }
 
-/** "⌥ Space is taken by another app": a state, so a banner, while the OS refuses the key. */
+/** "⌥ Space is taken by another app": a state, so a docked banner, while the OS refuses the key. */
 function QuickPromptKeyBanner() {
   const navigate = useNavigate();
-  const [status, setStatus] = useState<QuickPromptStatus | null>(null);
-
-  useEffect(() => {
-    const bridge = window.ade?.quickPrompt;
-    if (typeof bridge?.getStatus !== "function" || typeof bridge.onStatus !== "function") return;
-    let alive = true;
-    void bridge.getStatus().then((next) => { if (alive) setStatus(next); }).catch(() => undefined);
-    const off = bridge.onStatus((next) => setStatus(next));
-    return () => {
-      alive = false;
-      off();
-    };
-  }, []);
-
-  const taken = status?.keyState === "taken" ? status.refusedAccelerator : null;
+  // Asks nothing: main pushes the status only while the quick prompt is on.
+  const [status] = useQuickPromptStatus({ ask: false });
+  const taken = status?.keyState === "taken" && status.settings.enabled ? status.refusedAccelerator : null;
   const label = taken && status ? acceleratorLabel(taken, status.platform) : null;
+  const active = status?.activeAccelerator ? acceleratorLabel(status.activeAccelerator, status.platform) : null;
   useAppBanner(
     taken && label
       ? {
           id: "quick-prompt-key-taken",
           tone: "warning",
           icon: <Keyboard size={16} weight="duotone" />,
-          title: `${label} is taken by another app`,
-          detail: status?.activeAccelerator
-            ? `The quick prompt still opens with ${acceleratorLabel(status.activeAccelerator, status.platform)}. Pick another key in Settings › Keyboard.`
-            : "The quick prompt can't open with it. Pick another key in Settings › Keyboard.",
+          title: QUICK_PROMPT_COPY.bannerTitle(label),
+          detail: active ? QUICK_PROMPT_COPY.bannerStillOpensWith(active) : QUICK_PROMPT_COPY.bannerCantOpen,
           actions: [{ label: "Choose a key", onClick: () => navigate(settingsRouteFor("keyboard.quick-prompt")) }],
           dismiss: { key: "quick-prompt-key-taken", fingerprint: taken },
         }
       : null,
-    { placement: "floating", priority: APP_BANNER_PRIORITY.prompt },
+    { priority: APP_BANNER_PRIORITY.app },
   );
   return null;
 }

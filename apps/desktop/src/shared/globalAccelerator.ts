@@ -150,26 +150,6 @@ export function acceleratorChord(accelerator: string, platform: KeyboardPlatform
   return chord.key ? chord : null;
 }
 
-/** An accelerator as keycaps, in the order the OS prints modifiers. */
-export function acceleratorKeyCaps(accelerator: string, platform: KeyboardPlatform): string[] {
-  const chord = acceleratorChord(accelerator, platform);
-  if (!chord) return [];
-  const key = accelerator.split("+").map((part) => part.trim()).filter(Boolean).at(-1) ?? "";
-  const keyLabel = key.length === 1 ? key.toUpperCase() : key;
-  if (platform === "mac") {
-    return [chord.ctrl && "⌃", chord.alt && "⌥", chord.shift && "⇧", chord.meta && "⌘", keyLabel]
-      .filter((part): part is string => Boolean(part));
-  }
-  return [chord.ctrl && "Ctrl", chord.alt && "Alt", chord.shift && "Shift", keyLabel]
-    .filter((part): part is string => Boolean(part));
-}
-
-/** One line for an accelerator ("⌥ Space", "Ctrl+Shift+Space"). */
-export function acceleratorLabel(accelerator: string, platform: KeyboardPlatform): string {
-  const caps = acceleratorKeyCaps(accelerator, platform);
-  return platform === "mac" ? caps.join(" ") : caps.join("+");
-}
-
 /** Chords the OS keeps that the in-app reserved list does not name (it is about keys inside DAEX). */
 const EXTRA_SYSTEM_CHORDS: Readonly<Record<KeyboardPlatform, ReadonlyArray<{ chord: string; what: string }>>> = {
   mac: [
@@ -184,9 +164,75 @@ const EXTRA_SYSTEM_CHORDS: Readonly<Record<KeyboardPlatform, ReadonlyArray<{ cho
 };
 
 /**
- * Why a recorded key cannot be the quick prompt's, or null. Checks the OS's
- * own chords, AltGr, every DAEX shortcut (all of them: a global key reaches
- * DAEX's windows too), and the Quick slots leader.
+ * Chords most apps use for their own commands (save, open, print, a new tab,
+ * the address bar, word and line moves, tab switching, Windows menu keys). A
+ * key for the whole computer would take them from every app.
+ */
+const COMMON_APP_CHORDS: Readonly<Record<KeyboardPlatform, readonly string[]>> = (() => {
+  const shared = (mod: string) => [
+    ...["S", "O", "P", "T", "L", "Up", "Down", "Left", "Right", "Backspace"].map((key) => `${mod}+${key}`),
+    "Control+Tab",
+    "Alt+`",
+  ];
+  const altLetters = Array.from({ length: 26 }, (_, at) => `Alt+${String.fromCharCode(65 + at)}`);
+  return { mac: shared("Command"), windows: [...shared("Control"), ...altLetters], linux: shared("Control") };
+})();
+
+const COMMON_APP_CHORD_REASON = "Most apps use this key. Pick another.";
+
+function systemName(platform: KeyboardPlatform): string {
+  if (platform === "mac") return "macOS";
+  return platform === "windows" ? "Windows" : "Your desktop";
+}
+
+/**
+ * Why an accelerator's shape cannot be a key for the whole computer, or null.
+ * Needs no keybinding list, so main checks it too (a saved or sent value, a
+ * hand-edited state file): a modifier, no AltGr or Super, none of the OS's own
+ * chords, and none of the chords most apps use. A bare Escape is refused here,
+ * which keeps the Mac desktop takeover's own Escape hotkey safe.
+ */
+export function acceleratorShapeRefusal(accelerator: string, platform: KeyboardPlatform): string | null {
+  const chord = acceleratorChord(accelerator, platform);
+  if (!chord) return "That key can't be used for the quick prompt.";
+  if (accelerator.split("+").some((part) => part.trim().toLowerCase() === "altgr")) {
+    return "AltGr types characters on this keyboard layout. Pick a chord without it.";
+  }
+  if (platform !== "mac" && chord.meta) {
+    return platform === "windows"
+      ? "The Windows key belongs to Windows. Use Ctrl, Alt or Shift."
+      : "The Super key belongs to the desktop. Use Ctrl, Alt or Shift.";
+  }
+  if (!chord.ctrl && !chord.alt && !(platform === "mac" && chord.meta)) return needsModifierReason(platform);
+  // Ctrl+Alt is AltGr on many layouts: AltGr+Space and AltGr+a letter type a character.
+  if (platform === "windows" && chord.ctrl && chord.alt && !chord.meta && (chord.key.length === 1 || chord.key === "space")) {
+    return "Ctrl+Alt is AltGr on many keyboard layouts, so this would take a character from every app.";
+  }
+  const id = chordId(chord);
+  for (const row of EXTRA_SYSTEM_CHORDS[platform]) {
+    const reserved = acceleratorChord(row.chord, platform);
+    if (reserved && chordId(reserved) === id) return `${systemName(platform)} uses this for ${row.what}.`;
+  }
+  const reserved = reservedChord(chord, platform);
+  if (reserved) return reserved.reason;
+  // On a Mac, Option with a letter or digit (and no ⌘ or ⌃) types a character
+  // in every app (⌥K is ˚). Option+Space, the suggested key, is not one.
+  if (platform === "mac" && chord.alt && !chord.meta && !chord.ctrl && /^[a-z0-9]$/.test(chord.key)) {
+    return COMMON_APP_CHORD_REASON;
+  }
+  for (const common of COMMON_APP_CHORDS[platform]) {
+    const taken = acceleratorChord(common, platform);
+    if (taken && chordId(taken) === id) return COMMON_APP_CHORD_REASON;
+  }
+  return null;
+}
+
+/**
+ * Why a key cannot be the quick prompt's, or null: its shape
+ * (`acceleratorShapeRefusal`), then every DAEX shortcut as the person bound
+ * it (all of them: a global key reaches DAEX's windows too) and the Quick
+ * slots leader. The recorder, the suggested key and the Mac switch all ask
+ * this one function.
  */
 export function globalAcceleratorRefusal(input: {
   accelerator: string;
@@ -196,21 +242,11 @@ export function globalAcceleratorRefusal(input: {
   leader: QuickSlotsPreferences["leader"];
 }): string | null {
   const { platform } = input;
+  const shape = acceleratorShapeRefusal(input.accelerator, platform);
+  if (shape) return shape;
   const chord = acceleratorChord(input.accelerator, platform);
   if (!chord) return "That key can't be used for the quick prompt.";
-  if (!chord.ctrl && !chord.alt && !(platform === "mac" && chord.meta)) return needsModifierReason(platform);
-  // Ctrl+Alt is AltGr on many layouts: AltGr+Space and AltGr+a letter type a character.
-  if (platform === "windows" && chord.ctrl && chord.alt && !chord.meta && (chord.key.length === 1 || chord.key === "space")) {
-    return "Ctrl+Alt is AltGr on many keyboard layouts, so this would take a character from every app.";
-  }
-  const system = platform === "mac" ? "macOS" : platform === "windows" ? "Windows" : "Your desktop";
   const id = chordId(chord);
-  for (const row of EXTRA_SYSTEM_CHORDS[platform]) {
-    const reserved = acceleratorChord(row.chord, platform);
-    if (reserved && chordId(reserved) === id) return `${system} uses this for ${row.what}.`;
-  }
-  const reserved = reservedChord(chord, platform);
-  if (reserved) return reserved.reason;
   const slot = quickSlotChordConflict(chord, input.leader, platform);
   if (slot != null) {
     return `Quick slot ${slot} uses ${quickSlotLeaderLabel(input.leader, platform === "mac")} ${slot}. Pick another key.`;

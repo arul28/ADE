@@ -45,6 +45,15 @@ export type CtoHomeState = {
   machines: ProjectMachine[];
   /** True when the account store could not be reached: the choice is only local. */
   localOnly: boolean;
+  /**
+   * Where the account's own read stands for this repository, in this hook:
+   * `pending` until it answers; `confirmed` when the account answered (the
+   * record is the account's, or the account has none); `none` when there is
+   * no account to ask (no origin, signed out), so the local copy is all
+   * there is; `failed` when the read broke. The quick prompt sends only on a
+   * `confirmed` or `none` answer; the CTO page shows the record either way.
+   */
+  accountRead: CtoHomeAccountRead;
   /** The repository's git origin, or null when it has none (no ADE Cloud then). */
   origin: string | null;
   /** The ADE Cloud computer the home is, when it is one. */
@@ -56,12 +65,15 @@ export type CtoHomeState = {
   choose: (machine: ProjectMachine, options?: { cloudInstanceId?: string | null }) => Promise<CtoAdoptAccountCopyResult | null>;
 };
 
+export type CtoHomeAccountRead = "pending" | "confirmed" | "none" | "failed";
+
 type StoredState = {
   /** Which repository this answer is for; a mismatch means "not loaded". */
   key: string;
   loaded: boolean;
   record: CtoHomeMachineRecord | null;
   localOnly: boolean;
+  accountRead: CtoHomeAccountRead;
 };
 
 /** The repo origin for the tab, found from the binding stamp or the recents list. */
@@ -113,11 +125,11 @@ export function useCtoHome(active: boolean): CtoHomeState {
   // the repository's addresses): the tab's own binding, never null.
   const pin = binding ?? null;
   const storeKey = `${keys.accountScope ?? ""}|${keys.localKey ?? ""}`;
-  const [storedRaw, setStored] = useState<StoredState>({ key: "", loaded: false, record: null, localOnly: false });
+  const [storedRaw, setStored] = useState<StoredState>({ key: "", loaded: false, record: null, localOnly: false, accountRead: "pending" });
   const stored = useMemo<StoredState>(
     () => (storedRaw.key === storeKey
       ? storedRaw
-      : { key: storeKey, loaded: false, record: null, localOnly: false }),
+      : { key: storeKey, loaded: false, record: null, localOnly: false, accountRead: "pending" }),
     [storeKey, storedRaw],
   );
   const readGeneration = useRef(0);
@@ -133,7 +145,7 @@ export function useCtoHome(active: boolean): CtoHomeState {
     // differs. A repeat read for the same repository keeps what is on screen.
     setStored((current) => {
       if (current.key === storeKey && current.loaded) return current;
-      return { key: storeKey, loaded: Boolean(local), record: local, localOnly: false };
+      return { key: storeKey, loaded: Boolean(local), record: local, localOnly: false, accountRead: "pending" };
     });
     void (async () => {
       let account = await readAccountCtoHome(keys.accountScope, pin);
@@ -149,7 +161,7 @@ export function useCtoHome(active: boolean): CtoHomeState {
           // Keep the offline copy in step with the account.
           await persistCtoHome({ accountScope: null, pin: null, localKey: keys.localKey, record });
         }
-        setStored({ key: storeKey, loaded: true, record, localOnly: false });
+        setStored({ key: storeKey, loaded: true, record, localOnly: false, accountRead: "confirmed" });
         return;
       }
       if (account.available && local) {
@@ -157,7 +169,8 @@ export function useCtoHome(active: boolean): CtoHomeState {
         // out). Share it, so other machines agree.
         void persistCtoHome({ accountScope: keys.accountScope, pin: pin, localKey: keys.localKey, record: local });
       }
-      setStored({ key: storeKey, loaded: true, record: local, localOnly: !account.available });
+      const accountRead: CtoHomeAccountRead = account.available ? "confirmed" : account.failed ? "failed" : "none";
+      setStored({ key: storeKey, loaded: true, record: local, localOnly: !account.available, accountRead });
     })();
     // `pin` follows the binding's key (`keys`); its object can be rebuilt with the same key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -192,7 +205,7 @@ export function useCtoHome(active: boolean): CtoHomeState {
     if (adopt) {
       adopted = await adopt({ home: record }, machine.pin).catch(() => null);
     }
-    setStored({ key: storeKey, loaded: true, record, localOnly: !synced });
+    setStored({ key: storeKey, loaded: true, record, localOnly: !synced, accountRead: synced ? "confirmed" : "none" });
     return adopted;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keys.accountScope, keys.localKey, storeKey, thisMachineDeviceName, binding?.key]);
@@ -201,6 +214,7 @@ export function useCtoHome(active: boolean): CtoHomeState {
     const base = {
       machines,
       localOnly: stored.localOnly,
+      accountRead: stored.accountRead,
       origin,
       cloudInstanceId: ctoHomeCloudInstanceId(stored.record),
     };

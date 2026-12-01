@@ -1,3 +1,5 @@
+import { QUICK_PROMPT_ROUTE_HASH } from "../shared/quickPromptRoute";
+
 // Launch timing (`ade:boot:*`, see `markBoot`): the entry chunk runs.
 try { performance.mark("ade:boot:entry"); } catch { /* diagnostics only */ }
 
@@ -12,7 +14,7 @@ const hasElectronPreload = Boolean(w.ade && !w.__adeBrowserMock && typeof w.ade.
 void (async () => {
   // The quick prompt box (its own small preload, no `window.ade`): it loads
   // the box and none of the app.
-  if (window.location.hash.startsWith("#/quick-prompt") && w.adeQuickPrompt) {
+  if (window.location.hash.startsWith(QUICK_PROMPT_ROUTE_HASH) && w.adeQuickPrompt) {
     await import("./quickPrompt/quickPromptBoot");
     return;
   }

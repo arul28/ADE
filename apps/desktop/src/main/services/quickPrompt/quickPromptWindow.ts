@@ -3,11 +3,13 @@ import { BRAND } from "../../../shared/brand";
 import { setPtyDataSubscriptionsForSender } from "../pty/ptyDataSubscriptions";
 import type { QuickPromptBoxEvents, QuickPromptBoxHandle, QuickPromptBounds } from "./quickPromptWindowController";
 import { QUICK_PROMPT_BOX_WIDTH } from "../../../shared/quickPrompt";
+import { ADE_WINDOW_BACKGROUND_COLOR } from "../../windowAppearance";
 
 /**
- * The quick prompt's floating window. Never a project window: `main.ts`
- * leaves it out wherever it counts or picks DAEX's windows (`adeWindows()`,
- * the last-focused window, broadcasts), and it gets no terminal output.
+ * The quick prompt's floating window. Never a project window
+ * (`projectWindows.ts`): main never picks it to show, focus or target, and
+ * leaves it out of `adeWindows()`, the last-focused window and broadcasts. It
+ * gets no terminal output.
  */
 const quickPromptWindows = new WeakSet<BrowserWindow>();
 
@@ -24,15 +26,18 @@ type Logger = {
  * Everything that differs by platform, in one place.
  *
  * - macOS: a non-activating panel over every Space, full-screen ones too, so
- *   the app in use stays the active app. Not yet checked on a Mac; if the
- *   panel turns out to activate DAEX (another DAEX window takes the keyboard
- *   when the box hides), DAEX hides itself again so focus returns to the app
- *   the person was in. `skipTransformProcessType` keeps the Dock icon steady.
+ *   the app in use stays the active app. If the panel activates DAEX anyway
+ *   (another DAEX window has the keyboard after the box hides), DAEX hides
+ *   itself so focus returns to the app the person was in, but only for a hide
+ *   that may return focus (`returnFocus`: Escape, the key again, the "Sent"
+ *   row's timeout) and only when DAEX was not in front at the press. A click
+ *   into a DAEX window, "Open in DAEX" and a closing box never hide DAEX.
+ *   `skipTransformProcessType` keeps the Dock icon steady.
  * - Windows: a tool window (no taskbar button, not in Alt+Tab). Windows lets
  *   the app that received a registered hotkey take the foreground.
  * - Linux (X11): a plain always-on-top window.
  */
-export function quickPromptWindowPlatform(platform: NodeJS.Platform) {
+function quickPromptWindowPlatform(platform: NodeJS.Platform) {
   if (platform === "darwin") {
     return {
       options: { type: "panel", hiddenInMissionControl: true } satisfies Partial<BrowserWindowConstructorOptions>,
@@ -40,8 +45,8 @@ export function quickPromptWindowPlatform(platform: NodeJS.Platform) {
         win.setAlwaysOnTop(true, "floating");
         win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
       },
-      afterHide(context: { daexWasActive: boolean }): void {
-        if (context.daexWasActive) return;
+      afterHide(context: { daexWasActive: boolean; returnFocus: boolean }): void {
+        if (!context.returnFocus || context.daexWasActive) return;
         setTimeout(() => {
           const focused = BrowserWindow.getFocusedWindow();
           if (focused && !isQuickPromptWindow(focused)) app.hide();
@@ -90,7 +95,7 @@ export function createQuickPromptBoxWindow(args: {
     alwaysOnTop: true,
     hasShadow: true,
     title: `${BRAND.NAME} quick prompt`,
-    backgroundColor: "#16141B",
+    backgroundColor: ADE_WINDOW_BACKGROUND_COLOR,
     ...platform.options,
     webPreferences: {
       preload: args.preloadPath,
@@ -114,6 +119,7 @@ export function createQuickPromptBoxWindow(args: {
   win.webContents.on("will-attach-webview", (event) => event.preventDefault());
   win.once("ready-to-show", () => args.events.onReady());
   win.on("blur", () => args.events.onBlur());
+  win.on("show", () => args.events.onShown());
   win.on("closed", () => args.events.onGone());
   win.webContents.on("render-process-gone", (_event, details) => {
     args.logger.warn("quick_prompt.box_renderer_gone", { reason: details.reason, exitCode: details.exitCode });
@@ -144,10 +150,10 @@ export function createQuickPromptBoxWindow(args: {
       win.focus();
       win.webContents.focus();
     },
-    hide(): void {
+    hide(options): void {
       if (win.isDestroyed()) return;
       win.hide();
-      platform.afterHide({ daexWasActive });
+      platform.afterHide({ daexWasActive, returnFocus: options.returnFocus });
     },
     resize(height: number): void {
       if (win.isDestroyed()) return;

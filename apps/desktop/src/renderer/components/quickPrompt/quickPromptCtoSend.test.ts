@@ -1,7 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { OpenProjectBinding } from "../../../shared/types";
-import type { QuickPromptSubmit } from "../../../shared/quickPrompt";
-import { sendQuickPromptToCto, type CtoHomeAnswer, type QuickPromptCtoDeps } from "./quickPromptCtoSend";
+import {
+  quickPromptMaySendAgain,
+  quickPromptSendUnconfirmed,
+  type QuickPromptError,
+  type QuickPromptSubmit,
+} from "../../../shared/quickPrompt";
+import { ctoHomeAnswerFromState, sendQuickPromptToCto, type CtoHomeAnswer, type QuickPromptCtoDeps } from "./quickPromptCtoSend";
 
 /** The tab is bound to this computer's checkout; the CTO lives on the Mac Studio. */
 const TAB_PIN = { kind: "local", key: "local:/repo", rootPath: "/repo" } as unknown as OpenProjectBinding;
@@ -12,22 +17,43 @@ const HOME_PIN = {
   projectId: "proj-1",
   rootPath: "/Users/me/repo",
 } as unknown as OpenProjectBinding;
+/** Where this computer last saw the CTO, before it moved to the Mac Studio on another device. */
+const OLD_HOME_PIN = { kind: "remote", key: "remote:laptop:proj-1", targetId: "laptop", projectId: "proj-1", rootPath: "/repo" } as unknown as OpenProjectBinding;
 
 const SUBMIT: QuickPromptSubmit = {
   target: { kind: "cto" },
   text: "Why is CI red?",
   files: [{ name: "shot.png", mimeType: "image/png", dataBase64: "iVBORw0KGgo=", size: 8 }],
+  clientSendId: "send-1",
 };
+
+const TURN_ACTIVE = new Error("A turn is already active for this session.");
+const NO_TURN_TO_STEER = new Error("No active turn to steer.");
 
 type Call = { call: string; pin: string; args?: unknown };
 
+/**
+ * A CTO's computer. `send` and `steer` answer from a script, one entry per
+ * call (an Error throws it; "landed-then-timeout" writes the message, then
+ * throws as a pinned call that timed out would). Sends with a send id that
+ * already landed are no-ops, as the brain's ledger makes them.
+ */
 function harness(options: {
   home?: CtoHomeAnswer;
   project?: QuickPromptCtoDeps["project"];
-  sendError?: Error;
+  sends?: Array<Error | "ok" | "landed-then-timeout">;
+  /** "hang": the steer stays out until `releaseSteer()`. */
+  steers?: Array<Error | "ok" | "queue_full" | "hang">;
   modelId?: string | null;
+  saveError?: Error;
 } = {}) {
   const calls: Call[] = [];
+  const delivered: string[] = [];
+  const landedIds = new Set<string>();
+  const sends = [...(options.sends ?? ["ok"])];
+  const steers = [...(options.steers ?? ["ok"])];
+  const unconfirmedSteers = new Set<string>();
+  let releaseSteer = (): void => {};
   const pinOf = (pin: OpenProjectBinding) => pin.key;
   const deps: QuickPromptCtoDeps = {
     project: options.project === undefined ? { name: "ADE", binding: TAB_PIN } : options.project,
@@ -43,30 +69,45 @@ function harness(options: {
       },
       saveTempAttachment: async (args, pin) => {
         calls.push({ call: "saveTempAttachment", pin: pinOf(pin), args });
+        if (options.saveError) throw options.saveError;
         return { path: "/Users/me/.ade/tmp/shot.png" };
       },
       send: async (args, pin) => {
         calls.push({ call: "send", pin: pinOf(pin), args });
-        if (options.sendError) throw options.sendError;
+        const id = args.clientSendId ?? "";
+        if (landedIds.has(id)) return;
+        const next = sends.shift() ?? "ok";
+        if (next instanceof Error) throw next;
+        delivered.push(`send:${args.text}`);
+        landedIds.add(id);
+        if (next === "landed-then-timeout") throw new Error("Error invoking remote method: timed out");
       },
       steer: async (args, pin) => {
         calls.push({ call: "steer", pin: pinOf(pin), args });
+        const next = steers.shift() ?? "ok";
+        if (next instanceof Error) throw next;
+        if (next === "queue_full") return { steerId: "", queued: false, reason: "queue_full" };
+        if (next === "hang") await new Promise<void>((resolve) => { releaseSteer = resolve; });
+        delivered.push(`steer:${args.text}`);
         return { steerId: "steer-1", queued: false };
       },
     },
-    newClientSendId: () => "send-1",
+    unconfirmedSteers,
+    inFlight: new Set<string>(),
   };
-  return { deps, calls };
+  return { deps, calls, delivered, unconfirmedSteers, releaseSteer: () => releaseSteer() };
 }
+
+const kindOf = (result: Awaited<ReturnType<typeof sendQuickPromptToCto>>) => (result.ok ? "sent" : result.error.kind);
 
 describe("sendQuickPromptToCto", () => {
   // The routing contract: every machine call goes to the CTO's home, never to
   // the machine the tab happens to be bound to.
-  it.each<[string, Error | undefined, string]>([
-    ["an idle CTO gets a send", undefined, "send"],
-    ["a CTO mid-turn gets the message as a steer from the person", new Error("A turn is already active for this session."), "steer"],
-  ])("%s, on the CTO home's pin only", async (_name, sendError, delivered) => {
-    const { deps, calls } = harness({ sendError });
+  it.each<[string, Array<Error | "ok">, string]>([
+    ["an idle CTO gets a send", ["ok"], "send"],
+    ["a CTO mid-turn gets the message as a steer from the person", [TURN_ACTIVE], "steer"],
+  ])("%s, on the CTO home's pin only", async (_name, sends, deliveredBy) => {
+    const { deps, calls } = harness({ sends });
     const result = await sendQuickPromptToCto(SUBMIT, deps);
 
     expect(result).toEqual({
@@ -76,38 +117,147 @@ describe("sendQuickPromptToCto", () => {
     const machineCalls = calls.filter((entry) => entry.call !== "resolveCtoHome");
     expect(machineCalls.map((entry) => entry.pin)).not.toContain(TAB_PIN.key);
     expect(new Set(machineCalls.map((entry) => entry.pin))).toEqual(new Set([HOME_PIN.key]));
-    const message = calls.find((entry) => entry.call === delivered)!.args as Record<string, unknown>;
+    const message = calls.find((entry) => entry.call === deliveredBy)!.args as Record<string, unknown>;
     expect(message).toMatchObject({
       sessionId: "cto-session",
       text: "Why is CI red?",
       attachments: [{ path: "/Users/me/.ade/tmp/shot.png", type: "image" }],
     });
-    if (delivered === "steer") expect(message.sentByUser).toBe(true);
+    if (deliveredBy === "steer") expect(message.sentByUser).toBe(true);
+    else expect(message.clientSendId).toBe("send-1");
   });
 
   // Not ready means nothing reaches any machine: no guess at where the CTO is.
   it.each<[string, CtoHomeAnswer, string]>([
     ["no home chosen yet", { status: "choose" }, "cto-not-set-up"],
     ["the home is offline", { status: "offline", machineName: "Mac Studio", reason: "Mac Studio is offline." }, "cto-offline"],
-    ["the home did not resolve in time", { status: "timeout" }, "cto-not-ready"],
+    ["the account could not confirm the home", { status: "unconfirmed" }, "cto-home-unconfirmed"],
   ])("refuses when %s, and calls no machine", async (_name, home, kind) => {
     const { deps, calls } = harness({ home });
     const result = await sendQuickPromptToCto(SUBMIT, deps);
-    expect(result.ok ? null : result.error.kind).toBe(kind);
+    expect(kindOf(result)).toBe(kind);
     expect(calls.map((entry) => entry.call)).toEqual(["resolveCtoHome"]);
   });
 
   it("refuses with no project open, before asking where the CTO is", async () => {
     const { deps, calls } = harness({ project: null });
     const result = await sendQuickPromptToCto(SUBMIT, deps);
-    expect(result.ok ? null : result.error.kind).toBe("no-project");
+    expect(kindOf(result)).toBe("no-project");
     expect(calls).toEqual([]);
   });
 
   it("does not send to a CTO on DAEX Free Models, which answer only while the chat is open", async () => {
     const { deps, calls } = harness({ modelId: "opencode/ade-free/deepseek-v4.1-flash" });
     const result = await sendQuickPromptToCto(SUBMIT, deps);
-    expect(result.ok ? null : result.error.kind).toBe("cto-free-models");
+    expect(kindOf(result)).toBe("cto-free-models");
     expect(calls.map((entry) => entry.call)).toEqual(["resolveCtoHome", "ensureSession"]);
+  });
+
+  // "Not sent" only when nothing could have reached the CTO; anything after
+  // the send call is "couldn't confirm" (the box then offers the CTO first).
+  it.each<[string, Parameters<typeof harness>[0], string, boolean]>([
+    ["a file the CTO's computer refused", { saveError: new Error("disk full") }, "attachment-failed", false],
+    ["a send that timed out after it landed", { sends: ["landed-then-timeout"] }, "send-unconfirmed", true],
+    ["a send that failed for another reason", { sends: [new Error("socket closed")] }, "send-unconfirmed", true],
+    ["a full steer queue", { sends: [TURN_ACTIVE], steers: ["queue_full"] }, "queue-full", false],
+    ["a steer with no answer", { sends: [TURN_ACTIVE], steers: [new Error("socket closed")] }, "steer-unconfirmed", true],
+  ])("%s: %s", async (_name, options, kind, unconfirmed) => {
+    const { deps } = harness(options);
+    const result = await sendQuickPromptToCto(SUBMIT, deps);
+    expect(kindOf(result)).toBe(kind);
+    expect(!result.ok && quickPromptSendUnconfirmed(result.error.kind)).toBe(unconfirmed);
+  });
+
+  // A retry after an unclear failure must not put the message in front of a
+  // full-auto agent twice.
+  it("sends a retry with the same send id, so a send that landed is not repeated", async () => {
+    const { deps, calls, delivered } = harness({ sends: ["landed-then-timeout"] });
+    expect(kindOf(await sendQuickPromptToCto(SUBMIT, deps))).toBe("send-unconfirmed");
+    expect(kindOf(await sendQuickPromptToCto(SUBMIT, deps))).toBe("sent");
+    const ids = calls.filter((entry) => entry.call === "send").map((entry) => (entry.args as { clientSendId?: string }).clientSendId);
+    expect(ids).toEqual(["send-1", "send-1"]);
+    expect(delivered).toEqual(["send:Why is CI red?"]);
+  });
+
+  it("never steers the same message again after a steer with no answer", async () => {
+    const { deps, delivered } = harness({ sends: [TURN_ACTIVE, TURN_ACTIVE], steers: [new Error("socket closed"), "ok"] });
+    expect(kindOf(await sendQuickPromptToCto(SUBMIT, deps))).toBe("steer-unconfirmed");
+    expect(kindOf(await sendQuickPromptToCto(SUBMIT, deps))).toBe("steer-unconfirmed");
+    expect(delivered).toEqual([]);
+    // An edited message has a new id, and goes.
+    expect(kindOf(await sendQuickPromptToCto({ ...SUBMIT, text: "Why is CI red now?", clientSendId: "send-2" }, deps))).toBe("sent");
+  });
+
+  // As the Work composer does: the turn ended between the send and the steer.
+  // Nothing was steered, so a later retry is a plain send the brain dedupes.
+  it("sends once more, with the same id, when the turn ended before the steer", async () => {
+    const { deps, calls, delivered } = harness({ sends: [TURN_ACTIVE, "ok"], steers: [NO_TURN_TO_STEER] });
+    expect(kindOf(await sendQuickPromptToCto(SUBMIT, deps))).toBe("sent");
+    expect(calls.map((entry) => entry.call).filter((call) => call === "send" || call === "steer")).toEqual(["send", "steer", "send"]);
+    expect(kindOf(await sendQuickPromptToCto(SUBMIT, deps))).toBe("sent");
+    expect(delivered).toEqual(["send:Why is CI red?"]);
+  });
+
+  // A steer the CTO's queue dropped was not delivered: the same message may go again.
+  it("lets a message go again after a full steer queue dropped it", async () => {
+    const { deps, delivered } = harness({ sends: [TURN_ACTIVE, TURN_ACTIVE], steers: ["queue_full", "ok"] });
+    expect(kindOf(await sendQuickPromptToCto(SUBMIT, deps))).toBe("queue-full");
+    expect(kindOf(await sendQuickPromptToCto(SUBMIT, deps))).toBe("sent");
+    expect(delivered).toEqual(["steer:Why is CI red?"]);
+  });
+
+  // Main gave up waiting (90 s) while the steer was still out, and the box
+  // asked again: the second ask never reaches the CTO.
+  it("marks a message before it steers it, and refuses the same message while it is on its way", async () => {
+    const { deps, delivered, unconfirmedSteers, releaseSteer } = harness({ sends: [TURN_ACTIVE, TURN_ACTIVE], steers: ["hang", "ok"] });
+    const first = sendQuickPromptToCto(SUBMIT, deps);
+    await vi.waitFor(() => expect(unconfirmedSteers.has("send-1")).toBe(true));
+    expect(kindOf(await sendQuickPromptToCto(SUBMIT, deps))).toBe("send-in-flight");
+    releaseSteer();
+    expect(kindOf(await first)).toBe("sent");
+    expect(kindOf(await sendQuickPromptToCto(SUBMIT, deps))).toBe("steer-unconfirmed");
+    expect(delivered).toEqual(["steer:Why is CI red?"]);
+  });
+});
+
+describe("quickPromptMaySendAgain", () => {
+  // The box's own rule, so it holds whichever window sends next: a plain send
+  // may repeat with the same id (the brain dedupes it); anything that may have
+  // gone out as a steer never goes again as it is.
+  it.each<[string, Pick<QuickPromptError, "kind" | "steerAttempted">, boolean]>([
+    ["not sent: the CTO is waking", { kind: "cto-waking" }, true],
+    ["a plain send with no answer", { kind: "send-unconfirmed" }, true],
+    ["a send whose host may have steered", { kind: "send-unconfirmed", steerAttempted: true }, false],
+    ["an unanswered steer", { kind: "steer-unconfirmed", steerAttempted: true }, false],
+    ["a message still on its way", { kind: "send-in-flight", steerAttempted: true }, false],
+    ["no answer in 90 s", { kind: "timed-out", steerAttempted: true }, false],
+    ["the window closed mid-send", { kind: "window-closed", steerAttempted: true }, false],
+  ])("%s: %s", (_name, error, may) => {
+    expect(quickPromptMaySendAgain(error)).toBe(may);
+  });
+});
+
+describe("ctoHomeAnswerFromState", () => {
+  const state = (over: Partial<Parameters<typeof ctoHomeAnswerFromState>[0]>): Parameters<typeof ctoHomeAnswerFromState>[0] => ({
+    status: "ready",
+    accountRead: "confirmed",
+    pin: HOME_PIN,
+    homeName: "Mac Studio",
+    offlineReason: null,
+    ...over,
+  });
+
+  // This computer's record shows first and can be stale (the home moved on
+  // another device): a send waits for the account's own read, and a read
+  // that broke never falls back to the local record.
+  it.each<[string, Parameters<typeof ctoHomeAnswerFromState>[0], CtoHomeAnswer | null]>([
+    ["this computer's stale record, before the account answered", state({ accountRead: "pending", pin: OLD_HOME_PIN, homeName: "Laptop" }), null],
+    ["the account's answer", state({}), { status: "ready", pin: HOME_PIN, machineName: "Mac Studio" }],
+    ["a failed account read over a local record", state({ accountRead: "failed", pin: OLD_HOME_PIN }), { status: "unconfirmed" }],
+    ["no account to ask (signed out): the local record, as on the CTO page", state({ accountRead: "none" }), { status: "ready", pin: HOME_PIN, machineName: "Mac Studio" }],
+    ["the machine list still arriving", state({ status: "loading", pin: null }), null],
+    ["no home chosen", state({ status: "choose", pin: null }), { status: "choose" }],
+  ])("%s", (_name, home, answer) => {
+    expect(ctoHomeAnswerFromState(home)).toEqual(answer);
   });
 });

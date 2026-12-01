@@ -42,7 +42,7 @@ const fakes = vi.hoisted(() => {
   ) => void;
 
   const handlers: Record<string, WebAuthnHandler[]> = {};
-  const parentWindow = { id: 1 };
+  const parentWindow = { id: 1, isDestroyed: () => false };
   const fakeSession = {
     on: vi.fn((event: string, handler: WebAuthnHandler) => {
       (handlers[event] ??= []).push(handler);
@@ -97,6 +97,9 @@ afterEach(() => {
 
 async function loadWebAuthnModule() {
   vi.resetModules();
+  // The passkey chooser sits on a project window (`projectWindows.ts`).
+  const { markProjectWindow } = await import("../../projectWindows");
+  markProjectWindow(fakes.parentWindow as never);
   return import("./builtInBrowserWebAuthn");
 }
 
@@ -233,6 +236,27 @@ describe("built-in browser WebAuthn", () => {
       }),
     );
     expect(callback).toHaveBeenCalledWith("cred-2");
+  });
+
+  // The cloud sign-in window opens with this chooser and shares the profile:
+  // the chooser sits on that window, not on a project window behind it.
+  it("puts the passkey chooser on the focused sign-in window", async () => {
+    const { configureBuiltInBrowserWebAuthn, openBuiltInBrowserSession } = await loadWebAuthnModule();
+    configureBuiltInBrowserWebAuthn();
+    openBuiltInBrowserSession();
+    const signInWindow = { id: 2, isDestroyed: () => false };
+    fakes.BrowserWindow.getFocusedWindow.mockReturnValue(signInWindow as never);
+
+    fakes.handlers["select-webauthn-account"][0]({}, {
+      relyingPartyId: "example.com",
+      accounts: [
+        { credentialId: "cred-1", displayName: "Alice", name: "alice@example.com" },
+        { credentialId: "cred-2", displayName: "Bob", name: "bob@example.com" },
+      ],
+    }, vi.fn());
+    await flushPromises();
+
+    expect(fakes.dialog.showMessageBox).toHaveBeenCalledWith(signInWindow, expect.anything());
   });
 
   it("cancels the WebAuthn request when the chooser is cancelled", async () => {

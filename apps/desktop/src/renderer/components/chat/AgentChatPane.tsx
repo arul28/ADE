@@ -563,7 +563,7 @@ import { WorkActivityModule } from "../usage/ActivityModule";
 import { SceneFrost } from "../../scene/SceneFrost";
 import { branchNameFromRef } from "../prs/shared/laneBranchTargets";
 import { cursorCloudAgentWebUrl, cursorCloudErrorMessage, resolveCursorCloudPrCreateFields, pushAutoCreatedLaneOriginForCursorCloud, ensureExistingLaneOriginReadyForCursorCloud } from "../../lib/cursorCloudUtils";
-import { stripElectronErrorWrapper } from "../../../shared/codedError";
+import { isNoActiveTurnToSteerError, isTurnAlreadyActiveError, stripElectronErrorWrapper } from "../../../shared/codedError";
 import {
   crossMachineSendsElsewhere,
   normalizeGitRemoteIdentity,
@@ -4330,14 +4330,6 @@ const ADE_CLOUD_REPEAT_SEND_MS = 5_000;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function isTurnAlreadyActiveError(error: unknown): boolean {
-  return /turn is already active|already active/i.test(errorMessage(error));
-}
-
-function isNoActiveTurnToSteerError(error: unknown): boolean {
-  return /no active turn to steer/i.test(errorMessage(error));
 }
 
 function isCodexGoalSlashInput(value: string): boolean {

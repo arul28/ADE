@@ -6,6 +6,7 @@ import { closeAllCloudPhoneViews } from "./services/adeCloud/registerCloudPhoneV
 import { isCloudPhoneViewWindow } from "./services/adeCloud/cloudPhoneViewHost";
 import { isQuickPromptWindow } from "./services/quickPrompt/quickPromptWindow";
 import { registerQuickPrompt } from "./services/quickPrompt/registerQuickPrompt";
+import { focusedProjectWindow, focusedWindowExceptBox, isProjectWindow, liveProjectWindows, markProjectWindow } from "./projectWindows";
 import { stripInheritedProviderHomeEnv, stripParentClaudeSessionEnv } from "../shared/parentAgentEnv";
 import { createLocalPasswordsAccess, registerBrowserTabPasswordsIpc } from "./services/passwords/localPasswordsBridge";
 import { createMessagesIntegrationService } from "./services/messagesIntegration/messagesIntegrationService";
@@ -162,6 +163,7 @@ import { initPerfRunFromEnv } from "./services/perf/perfLog";
 import { startMetricsSampler } from "./services/perf/metricsSampler";
 import { registerPerfIpcHandlers } from "./services/perf/perfIpc";
 import {
+  ADE_WINDOW_BACKGROUND_COLOR,
   ADE_WINDOWS_APP_USER_MODEL_ID,
   macTrafficLightPosition,
   windowChromeOptions,
@@ -1310,7 +1312,7 @@ async function createWindow(args: {
     icon,
     ...windowChromeOptions(process.platform),
     // Match renderer dark theme to avoid a flash on load.
-    backgroundColor: "#0F0D14",
+    backgroundColor: ADE_WINDOW_BACKGROUND_COLOR,
     webPreferences: {
       preload: path.join(__dirname, "../preload/preload.cjs"),
       contextIsolation: true,
@@ -1332,6 +1334,7 @@ async function createWindow(args: {
     },
   });
 
+  markProjectWindow(win);
   markMainBoot("firstBrowserWindowMs");
   if (restoredBounds && restoreState?.maximized && !restoreState.fullScreen && !args.hidden) win.maximize();
   if (args.onWindowStateChange) trackMainWindowState(win, args.onWindowStateChange);
@@ -5557,7 +5560,8 @@ app.whenReady().then(async () => {
       failureEvent: string;
     }): void => {
       if (!Notification.isSupported()) return;
-      if (BrowserWindow.getFocusedWindow()) return;
+      // The quick prompt box having the keyboard is not DAEX in front.
+      if (focusedProjectWindow()) return;
       try {
         const notification = new Notification({ title: args.title, body: args.body });
         // Clicking it opens the chat, through the same protocol dispatcher
@@ -7857,7 +7861,8 @@ app.whenReady().then(async () => {
   };
   const desktopAlertPresenter = createDesktopAlertPresenter({
     isSupported: () => Notification.isSupported(),
-    isAppFocused: () => Boolean(BrowserWindow.getFocusedWindow()),
+    // A project window, never the quick prompt box: the box shows no toasts.
+    isAppFocused: () => Boolean(focusedProjectWindow()),
     getDeviceId: () => ipcBridge?.getLocalMachineIdentity().deviceId ?? null,
     getAccountOwnerId: () => readAccountOwnerId(),
     getPreferences: () => {
@@ -7895,8 +7900,8 @@ app.whenReady().then(async () => {
       }
     },
     toastInFocusedWindow: (alert) => {
-      const focused = BrowserWindow.getFocusedWindow();
-      if (!focused || focused.isDestroyed()) return;
+      const focused = focusedProjectWindow();
+      if (!focused) return;
       rememberToastedDesktopAlert(alert);
       focused.webContents.send(IPC.attentionAlert, alert);
     },
@@ -9339,17 +9344,17 @@ app.whenReady().then(async () => {
   };
   let captureHelper: CaptureHelper | null = null;
   /**
-   * The ADE window the user was last in.
+   * The project window the user was last in.
    *
    * Recorded here rather than derived on demand because the capture gesture
    * fires while ADE is in the background — `BrowserWindow.getFocusedWindow()`
    * is null at exactly the moment the answer is needed.
    */
-  let lastFocusedAdeWindowId: number | null = BrowserWindow.getFocusedWindow()?.id ?? null;
+  let lastFocusedAdeWindowId: number | null = focusedProjectWindow()?.id ?? null;
   app.on("browser-window-focus", (_event, window) => {
-    // The quick prompt box takes the keyboard over other apps; it is never
-    // the window a capture, a link or the box's own send goes to.
-    if (!window.isDestroyed() && !isQuickPromptWindow(window)) lastFocusedAdeWindowId = window.id;
+    // Project windows only: every reader wants the app shell the person used
+    // last. Never the quick prompt box, a sign-in window or the recovery screen.
+    if (isProjectWindow(window)) lastFocusedAdeWindowId = window.id;
   });
 
   const shutdownOpenCodeServersBestEffort = (): void => {
@@ -10153,7 +10158,7 @@ app.whenReady().then(async () => {
     const parentWindow =
       ownerWindow && !ownerWindow.isDestroyed()
         ? ownerWindow
-        : BrowserWindow.getFocusedWindow() ?? adeWindows()[0];
+        : focusedWindowExceptBox() ?? liveProjectWindows()[0];
     const choice = parentWindow
       ? dialog.showMessageBoxSync(parentWindow, dialogOptions)
       : dialog.showMessageBoxSync(dialogOptions);
@@ -10845,9 +10850,11 @@ app.whenReady().then(async () => {
       });
       if (handledByOwner) return;
 
-      let targetWindow =
-        BrowserWindow.getFocusedWindow() ??
-        adeWindows().find((win) => !win.isDestroyed()) ??
+      // A project window: its app shell takes the link (never the quick
+      // prompt box, the recovery screen or a sign-in window).
+      let targetWindow: BrowserWindow | null =
+        focusedProjectWindow() ??
+        liveProjectWindows()[0] ??
         null;
       if (!targetWindow) {
         if (!initialWindowNavigationReady) {
@@ -11195,7 +11202,7 @@ app.whenReady().then(async () => {
     nativeUpdateLabel = label;
     if (process.platform === "darwin" && applicationMenuInstalled) installApplicationMenu();
   });
-  requestNativeUpdateInstall = () => runUpdateFromNativeUi(BrowserWindow.getFocusedWindow());
+  requestNativeUpdateInstall = () => runUpdateFromNativeUi(focusedWindowExceptBox());
   if (nativeUpdateInstallPending) {
     nativeUpdateInstallPending = false;
     requestNativeUpdateInstall();
@@ -11563,14 +11570,13 @@ app.whenReady().then(async () => {
    * `lastFocusedAdeWindowId` remembers the window the user was last in.
    */
   const captureGestureWindow = (): BrowserWindow | null => {
-    const liveWindows = adeWindows().filter(
-      (win) => !win.isDestroyed() && !win.webContents.isDestroyed(),
-    );
-    const focused = BrowserWindow.getFocusedWindow();
+    const liveWindows = liveProjectWindows().filter((win) => !win.webContents.isDestroyed());
+    // Never the quick prompt box, even while it has the keyboard.
+    const focused = focusedProjectWindow();
     const candidate = pickCaptureGestureWindow({
       liveWindows,
       // A focused window that is mid-teardown is not a target.
-      focused: focused && !focused.isDestroyed() && !focused.webContents.isDestroyed() ? focused : null,
+      focused: focused && !focused.webContents.isDestroyed() ? focused : null,
       lastFocusedId: lastFocusedAdeWindowId,
     });
     if (!candidate || candidate.isDestroyed() || candidate.webContents.isDestroyed()) return null;
@@ -11637,12 +11643,16 @@ app.whenReady().then(async () => {
     },
   });
   // The quick prompt: off until the person turns it on in Settings › Keyboard.
-  // Its box sends through a project window, picked the way a capture is.
+  // Its box sends through a project window, picked the way a capture is. Its
+  // setting comes from the state read above, so it adds no read at launch.
+  // Registered before `registerIpc` installs the IPC trace wrapper on purpose,
+  // so the typed prompt is never traced; moving it after needs redaction entries.
   registerQuickPrompt({
     logger: getMachineMainLogger(),
     globalStatePath,
+    savedSettings: saved.quickPrompt,
     rendererUrl: getRendererUrl,
-    projectWindows: () => adeWindows().filter((win) => !win.isDestroyed()),
+    projectWindows: liveProjectWindows,
     lastFocusedProjectWindowId: () => lastFocusedAdeWindowId,
     bringForward: (win) => {
       activateAdeApp();

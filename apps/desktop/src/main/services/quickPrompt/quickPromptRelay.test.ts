@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QuickPromptHostRequest } from "../../../shared/quickPrompt";
 import { createQuickPromptRelay } from "./quickPromptRelay";
 
-const SUBMIT = { kind: "submit" as const, submit: { target: { kind: "cto" as const }, text: "hello", files: [] } };
+const SUBMIT = { kind: "submit" as const, submit: { target: { kind: "cto" as const }, text: "hello", files: [], clientSendId: "send-1" } };
 const SENT = {
   kind: "submit" as const,
   result: { ok: true as const, sent: { target: { kind: "cto" as const }, sessionId: "s1", projectName: "ADE", machineName: null } },
@@ -36,13 +36,12 @@ describe("quick prompt relay", () => {
 
     relay.hostGone(7);
     await expect(pending).resolves.toEqual({ ok: false, reason: "window-closed" });
-    expect(relay.pendingCount()).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("answers window-closed at once when the window is already gone", async () => {
+  it("answers not-delivered at once when the window is already gone", async () => {
     const { relay } = harness({ liveHosts: [] });
-    await expect(relay.request(7, SUBMIT, 90_000)).resolves.toEqual({ ok: false, reason: "window-closed" });
+    await expect(relay.request(7, SUBMIT, 90_000)).resolves.toEqual({ ok: false, reason: "not-delivered" });
   });
 
   it("times out a window that never answers", async () => {

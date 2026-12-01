@@ -20,7 +20,7 @@ export type QuickPromptHotkeyDeps = {
   log?: (event: string, fields: Record<string, unknown>) => void;
 };
 
-export type QuickPromptHotkeyState = {
+type QuickPromptHotkeyState = {
   /** The key the OS holds for DAEX now. */
   registered: string | null;
   /** The key the last change asked for that the OS refused (null once a later change settles). */
@@ -97,5 +97,3 @@ export function createQuickPromptHotkey(deps: QuickPromptHotkeyDeps) {
     },
   };
 }
-
-export type QuickPromptHotkey = ReturnType<typeof createQuickPromptHotkey>;

@@ -118,13 +118,15 @@ export function writeLocalCtoHome(localKey: string | null, record: CtoHomeMachin
 /**
  * Read the account's choice. `null` value means "the account has none";
  * `available: false` means the store could not be asked (signed out, no brain,
- * no origin), and the caller should fall back to the local copy.
+ * no origin), and the caller should fall back to the local copy. `failed`
+ * marks a read that was tried and broke (the call threw, or the store
+ * refused), as opposed to one with no account to ask.
  */
 export async function readAccountCtoHome(
   accountScope: string | null,
   pin: OpenProjectBinding | null,
   options?: { syncFirst?: boolean },
-): Promise<{ available: boolean; value: CtoHomeMachineRecord | null }> {
+): Promise<{ available: boolean; value: CtoHomeMachineRecord | null; failed?: true }> {
   if (!accountScope) return { available: false, value: null };
   const cto = typeof window === "undefined" ? null : window.ade?.cto;
   // The machine that holds the checkout reads it: it proves the repository's
@@ -136,7 +138,7 @@ export async function readAccountCtoHome(
     try {
       return await cto.getHomeMachine({ syncFirst: options?.syncFirst === true }, pin);
     } catch {
-      return { available: false, value: null };
+      return { available: false, value: null, failed: true };
     }
   }
   // A client without that call (the hosted web client), or a pin the account
@@ -146,10 +148,10 @@ export async function readAccountCtoHome(
   try {
     if (options?.syncFirst && api.sync) await api.sync().catch(() => null);
     const result = await api.get({ scope: accountScope, key: CTO_HOME_SETTING_KEY });
-    if (!result.ok) return { available: false, value: null };
+    if (!result.ok) return { available: false, value: null, failed: true };
     return { available: true, value: isCtoHomeMachineRecord(result.value) ? result.value : null };
   } catch {
-    return { available: false, value: null };
+    return { available: false, value: null, failed: true };
   }
 }
 

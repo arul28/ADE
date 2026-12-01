@@ -14,12 +14,33 @@
 
 export type QuickPromptBounds = { x: number; y: number; width: number; height: number };
 
+/**
+ * Why the box is hiding.
+ * - `escape`: Escape in the box.
+ * - `toggle`: the key pressed again while the box is on screen.
+ * - `sent-timeout`: the "Sent" row's few seconds ran out.
+ * - `blur`: another window or app took the keyboard (it already has focus).
+ * - `open`: "Open in DAEX" (DAEX comes forward right after).
+ */
+export type QuickPromptHideReason = "escape" | "toggle" | "sent-timeout" | "blur" | "open";
+
+/**
+ * Whether a hide may hand the keyboard back to the app the person was in
+ * (the macOS `app.hide()` fallback). Only a hide the person asked for while
+ * the box was on screen, never a click into another window (it has focus
+ * already) or "Open in DAEX" (DAEX is coming forward).
+ */
+function hideReturnsFocus(reason: QuickPromptHideReason): boolean {
+  return reason === "escape" || reason === "toggle" || reason === "sent-timeout";
+}
+
 export type QuickPromptBoxHandle = {
   readonly webContentsId: number;
   isDestroyed(): boolean;
   /** Place it, show it in front of the app in use, and give it the keyboard. */
   show(bounds: QuickPromptBounds): void;
-  hide(): void;
+  /** `returnFocus`: the hide may hand the keyboard back to the app in use before the press. */
+  hide(options: { returnFocus: boolean }): void;
   resize(height: number): void;
   destroy(): void;
 };
@@ -29,6 +50,8 @@ export type QuickPromptBoxEvents = {
   onReady: () => void;
   /** Another window or app took the keyboard. */
   onBlur: () => void;
+  /** The window came on screen, by this controller or not. */
+  onShown: () => void;
   /** The window closed or its renderer died. */
   onGone: () => void;
 };
@@ -57,7 +80,7 @@ type Phase =
   | { kind: "shown"; handle: QuickPromptBoxHandle }
   | { kind: "hidden"; handle: QuickPromptBoxHandle; idleTimer: unknown };
 
-export type QuickPromptPressOutcome = "opening" | "shown" | "hidden" | "no-window";
+type QuickPromptPressOutcome = "opening" | "shown" | "hidden" | "no-window";
 
 export function createQuickPromptWindowController(deps: QuickPromptWindowControllerDeps) {
   const idleDestroyMs = deps.idleDestroyMs ?? QUICK_PROMPT_IDLE_DESTROY_MS;
@@ -73,8 +96,9 @@ export function createQuickPromptWindowController(deps: QuickPromptWindowControl
   };
 
   const showNow = (handle: QuickPromptBoxHandle, pressedAt: number, cold: boolean): void => {
-    handle.show(deps.placement(height));
+    // The phase first: the window's own "show" event (`onShown`) then finds it shown.
     phase = { kind: "shown", handle };
+    handle.show(deps.placement(height));
     deps.notifyShown(handle.webContentsId);
     deps.log?.("quick_prompt.box_shown", { cold, ms: Math.max(0, Math.round(deps.now() - pressedAt)) });
   };
@@ -87,7 +111,15 @@ export function createQuickPromptWindowController(deps: QuickPromptWindowControl
     if (handle) deps.log?.("quick_prompt.box_destroyed", { reason });
   };
 
-  const hide = (): void => {
+  /** Off screen, on the idle clock. */
+  const park = (handle: QuickPromptBoxHandle): void => {
+    const idleTimer = deps.setTimer(() => {
+      if (phase.kind === "hidden" && phase.handle === handle) destroy("idle");
+    }, idleDestroyMs);
+    phase = { kind: "hidden", handle, idleTimer };
+  };
+
+  const hide = (reason: QuickPromptHideReason): void => {
     if (phase.kind === "loading") {
       // Pressed again before the page painted: it is not wanted after all.
       phase = { ...phase, showWhenReady: false };
@@ -95,11 +127,8 @@ export function createQuickPromptWindowController(deps: QuickPromptWindowControl
     }
     if (phase.kind !== "shown") return;
     const handle = phase.handle;
-    handle.hide();
-    const idleTimer = deps.setTimer(() => {
-      if (phase.kind === "hidden" && phase.handle === handle) destroy("idle");
-    }, idleDestroyMs);
-    phase = { kind: "hidden", handle, idleTimer };
+    handle.hide({ returnFocus: hideReturnsFocus(reason) });
+    park(handle);
   };
 
   const onGone = (handle: QuickPromptBoxHandle): void => {
@@ -109,17 +138,29 @@ export function createQuickPromptWindowController(deps: QuickPromptWindowControl
     deps.log?.("quick_prompt.box_destroyed", { reason: "gone" });
   };
 
+  /**
+   * The window came on screen while this thought it was hidden or loading
+   * (something else showed it). Take it as shown, so Escape, a click
+   * elsewhere and the key hide it again.
+   */
+  const onShownBehindBack = (handle: QuickPromptBoxHandle): void => {
+    if (handleOf() !== handle || phase.kind === "shown") return;
+    clearIdle();
+    phase = { kind: "shown", handle };
+    deps.notifyShown(handle.webContentsId);
+  };
+
   return {
-    /** The key was pressed (or Settings asked to show it). */
+    /** The key was pressed. */
     press(): QuickPromptPressOutcome {
       const pressedAt = deps.now();
       if (phase.kind === "shown") {
-        hide();
+        hide("toggle");
         return "hidden";
       }
       if (phase.kind === "loading") {
         if (phase.showWhenReady) {
-          hide();
+          hide("toggle");
           return "hidden";
         }
         phase = { ...phase, showWhenReady: true, pressedAt };
@@ -135,17 +176,15 @@ export function createQuickPromptWindowController(deps: QuickPromptWindowControl
       created = deps.create({
         onReady: () => {
           if (phase.kind !== "loading" || phase.handle !== created) return;
-          if (!phase.showWhenReady) {
-            // Made, then not wanted: keep it hidden on the idle clock.
-            const handle = phase.handle;
-            phase = { kind: "shown", handle };
-            hide();
-            return;
-          }
-          showNow(phase.handle, phase.pressedAt, true);
+          // Made, then not wanted: it never showed, so it only waits on the idle clock.
+          if (!phase.showWhenReady) park(phase.handle);
+          else showNow(phase.handle, phase.pressedAt, true);
         },
         onBlur: () => {
-          if (!held && phase.kind === "shown" && phase.handle === created) hide();
+          if (!held && phase.kind === "shown" && phase.handle === created) hide("blur");
+        },
+        onShown: () => {
+          if (created) onShownBehindBack(created);
         },
         onGone: () => {
           if (created) onGone(created);
@@ -168,28 +207,16 @@ export function createQuickPromptWindowController(deps: QuickPromptWindowControl
     projectWindowsChanged(): void {
       if (deps.projectWindowCount() === 0) destroy("no-project-window");
     },
-    isVisible(): boolean {
-      return phase.kind === "shown";
-    },
     /** True for the box's own page: only it may use the box's channels. */
     ownsWebContents(webContentsId: number): boolean {
       const handle = handleOf();
       return handle != null && !handle.isDestroyed() && handle.webContentsId === webContentsId;
-    },
-    webContentsId(): number | null {
-      const handle = handleOf();
-      return handle && !handle.isDestroyed() ? handle.webContentsId : null;
-    },
-    phase(): Phase["kind"] {
-      return phase.kind;
     },
     dispose(): void {
       destroy("quit");
     },
   };
 }
-
-export type QuickPromptWindowController = ReturnType<typeof createQuickPromptWindowController>;
 
 /** The box's place on one display's work area: centred, a fifth of the way down. */
 export function quickPromptBoxBounds(

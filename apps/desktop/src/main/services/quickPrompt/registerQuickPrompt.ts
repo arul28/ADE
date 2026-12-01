@@ -7,12 +7,16 @@ import {
   QUICK_PROMPT_BOX_MAX_HEIGHT,
   QUICK_PROMPT_BOX_MIN_HEIGHT,
   QUICK_PROMPT_BOX_WIDTH,
+  QUICK_PROMPT_CHECK_MS,
   QUICK_PROMPT_COPY,
   QUICK_PROMPT_MAX_FILES,
+  QUICK_PROMPT_MAX_TEXT_CHARS,
   QUICK_PROMPT_SUGGESTED_ACCELERATOR,
   keyboardPlatformOf,
+  quickPromptKeyState,
   quickPromptSupport,
   sanitizeQuickPromptSettings,
+  type QuickPromptBoxHideReason,
   type QuickPromptContext,
   type QuickPromptError,
   type QuickPromptFile,
@@ -24,10 +28,11 @@ import {
   type QuickPromptStatus,
   type QuickPromptSubmit,
 } from "../../../shared/quickPrompt";
-import { acceleratorChord } from "../../../shared/globalAccelerator";
+import { acceleratorShapeRefusal } from "../../../shared/globalAccelerator";
+import { QUICK_PROMPT_ROUTE_HASH } from "../../../shared/quickPromptRoute";
 import { LEGACY_MAX_CHAT_ATTACHMENT_BYTES } from "../../../shared/chatAttachmentLimits";
 import type { Logger } from "../logging/logger";
-import { readGlobalState, readGlobalStateForUpdate, writeGlobalState } from "../state/globalState";
+import { readGlobalStateForUpdate, writeGlobalState } from "../state/globalState";
 import { createTrustedIpcHandle } from "../ipc/trustedRendererSender";
 import { pickCaptureGestureWindow } from "../capture/captureGestureTarget";
 import { createQuickPromptHotkey } from "./quickPromptHotkey";
@@ -40,20 +45,23 @@ const CONTEXT_TIMEOUT_MS = 5_000;
 const OPEN_TIMEOUT_MS = 5_000;
 /** A send can wake the CTO's computer first. */
 const SUBMIT_TIMEOUT_MS = 90_000;
-/** "Check it" listens this long for a press, then stops on its own. */
-const CHECK_MODE_MS = 20_000;
-const MAX_TEXT_CHARS = 100_000;
+/** The longest send id kept (the chat send ledger's own cap). */
+const MAX_SEND_ID_CHARS = 128;
 
 /**
  * The quick prompt in main: the person's setting, the key, the box window, and
  * the relay to the project window that sends. Off until the person turns it
- * on: no key is registered and no window exists before then.
+ * on: no key is registered, no window exists, nothing is pushed to any window
+ * and no file is read for it (the setting comes from main's launch read and is
+ * kept in memory; a change writes through).
  */
 export function registerQuickPrompt(args: {
   logger: Logger;
   globalStatePath: string;
+  /** `quickPrompt` from the state file main read at launch. */
+  savedSettings: unknown;
   rendererUrl: () => string;
-  /** DAEX's project windows, live, never the box. */
+  /** DAEX's project windows, live, never the box (`projectWindows.ts`). */
   projectWindows: () => BrowserWindow[];
   lastFocusedProjectWindowId: () => number | null;
   /** Bring one project window to the front, DAEX with it. */
@@ -67,8 +75,7 @@ export function registerQuickPrompt(args: {
     waylandDisplay: process.env.WAYLAND_DISPLAY ?? null,
   });
 
-  const readSettings = (): QuickPromptSettings =>
-    sanitizeQuickPromptSettings(readGlobalState(args.globalStatePath).quickPrompt, platform);
+  let settings: QuickPromptSettings = sanitizeQuickPromptSettings(args.savedSettings, platform);
   const writeSettings = (next: QuickPromptSettings): void => {
     const current = readGlobalStateForUpdate(args.globalStatePath);
     writeGlobalState(args.globalStatePath, { ...current, quickPrompt: next });
@@ -82,7 +89,7 @@ export function registerQuickPrompt(args: {
   const controller = createQuickPromptWindowController({
     create: (events) => createQuickPromptBoxWindow({
       preloadPath,
-      url: `${args.rendererUrl()}#/quick-prompt`,
+      url: `${args.rendererUrl()}${QUICK_PROMPT_ROUTE_HASH}`,
       height: QUICK_PROMPT_BOX_MIN_HEIGHT + 48,
       logger,
       events,
@@ -123,45 +130,59 @@ export function registerQuickPrompt(args: {
     log: (event, fields) => logger.warn(event, fields),
   });
 
-  const status = (settings: QuickPromptSettings = readSettings()): QuickPromptStatus => {
+  const status = (): QuickPromptStatus => {
     const held = hotkey.state();
-    const keyState: QuickPromptStatus["keyState"] = !support.supported
-      ? "unsupported"
-      : !settings.enabled || !settings.accelerator
-        ? "off"
-        : held.refused === settings.accelerator
-          ? "taken"
-          : held.registered === settings.accelerator ? "ready" : "off";
     return {
       platform,
       support,
       settings,
       suggestedAccelerator: QUICK_PROMPT_SUGGESTED_ACCELERATOR[platform],
-      keyState,
+      keyState: quickPromptKeyState({ supported: support.supported, settings, registered: held.registered, refused: held.refused }),
       activeAccelerator: held.registered,
       refusedAccelerator: held.refused,
     };
   };
 
-  const broadcastStatus = (next: QuickPromptStatus): void => {
-    for (const win of args.projectWindows()) {
-      try {
-        win.webContents.send(IPC.quickPromptStatusChanged, next);
-      } catch {
-        // A closing window has nothing to show it in.
-      }
+  const sendStatus = (win: BrowserWindow, next: QuickPromptStatus): void => {
+    try {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(IPC.quickPromptStatusChanged, next);
+    } catch {
+      // A closing window has nothing to show it in.
     }
   };
-
-  const applySettings = (settings: QuickPromptSettings): QuickPromptStatus => {
-    if (support.supported) hotkey.apply(settings);
-    if (!settings.enabled) controller.dispose();
-    return status(settings);
+  const broadcastStatus = (next: QuickPromptStatus): void => {
+    for (const win of args.projectWindows()) sendStatus(win, next);
   };
 
+  // ── Project windows, watched only while the quick prompt is on: the box
+  // goes with the last one, and each page learns the key's state when it
+  // loads (the preload keeps the last push, so the banner asks nothing).
+  const watchedWindows = new WeakSet<BrowserWindow>();
+  const watchProjectWindow = (win: BrowserWindow): void => {
+    if (watchedWindows.has(win) || win.isDestroyed()) return;
+    watchedWindows.add(win);
+    win.once("closed", () => setImmediate(() => controller.projectWindowsChanged()));
+    win.webContents.on("did-finish-load", () => {
+      if (settings.enabled) sendStatus(win, status());
+    });
+  };
+  const onWindowCreated = (_event: Electron.Event, win: BrowserWindow): void => {
+    if (!settings.enabled) return;
+    // Main marks a project window right after it is made, so look once the
+    // current task is done.
+    setImmediate(() => {
+      if (args.projectWindows().includes(win)) watchProjectWindow(win);
+    });
+  };
+  app.on("browser-window-created", onWindowCreated);
+
   // Register at launch only when the person turned it on.
-  const initial = readSettings();
-  if (initial.enabled && support.supported) applySettings(initial);
+  if (settings.enabled && support.supported) {
+    hotkey.apply(settings);
+    for (const win of args.projectWindows()) watchProjectWindow(win);
+    // Windows already loaded hear it now; one still loading hears it on load.
+    broadcastStatus(status());
+  }
 
   // ── The relay to the project window that sends.
   const relay = createQuickPromptRelay({
@@ -195,7 +216,7 @@ export function registerQuickPrompt(args: {
 
   /** The project window that sends: the one in front, else the one used last. */
   const hostWindow = (): BrowserWindow | null => {
-    const live = args.projectWindows().filter((win) => !win.isDestroyed() && !win.webContents.isDestroyed());
+    const live = args.projectWindows().filter((win) => !win.webContents.isDestroyed());
     const focused = BrowserWindow.getFocusedWindow();
     return pickCaptureGestureWindow({
       liveWindows: live,
@@ -204,36 +225,57 @@ export function registerQuickPrompt(args: {
     });
   };
 
-  const relayFailure = (outcome: Extract<QuickPromptRelayOutcome, { ok: false }>): QuickPromptError =>
-    outcome.reason === "window-closed"
-      ? { kind: "window-closed", message: QUICK_PROMPT_COPY.windowClosed, action: "retry" }
-      : { kind: "timed-out", message: QUICK_PROMPT_COPY.timedOut, action: "open-cto" };
-  const noWindow: QuickPromptError = { kind: "no-window", message: QUICK_PROMPT_COPY.noWindow, action: "open-daex" };
+  const noWindow: QuickPromptError = { kind: "no-window", message: QUICK_PROMPT_COPY.noProject, action: "open-daex" };
+  /**
+   * A request that never reached a window did nothing: not sent. One whose
+   * window went away or stopped answering may have gone out, even as a steer
+   * (main can't know), so the box can't say it didn't, and won't send it again.
+   */
+  const submitFailure = (outcome: Extract<QuickPromptRelayOutcome, { ok: false }>): QuickPromptError =>
+    outcome.reason === "not-delivered"
+      ? noWindow
+      : { kind: outcome.reason, message: QUICK_PROMPT_COPY.unconfirmedLocked, action: "open-cto", steerAttempted: true };
 
   // ── IPC: Settings and the banner (DAEX's own windows).
   const trustedHandle = createTrustedIpcHandle(logger);
   trustedHandle(IPC.quickPromptGetStatus, () => status());
   trustedHandle(IPC.quickPromptSetSettings, (_event, input: unknown) => {
     const patch = input && typeof input === "object" ? input as { enabled?: unknown; accelerator?: unknown } : {};
-    const current = readSettings();
-    let accelerator = current.accelerator;
+    let accelerator = settings.accelerator;
     if (typeof patch.accelerator === "string") {
       const trimmed = patch.accelerator.trim();
-      if (!acceleratorChord(trimmed, platform)) throw new Error("That key can't be used for the quick prompt.");
+      // Main holds the key to the same shape rules the recorder does.
+      const refusal = acceleratorShapeRefusal(trimmed, platform);
+      if (refusal) throw new Error(refusal);
       accelerator = trimmed;
     } else if (patch.accelerator === null) {
       accelerator = null;
     }
-    const enabled = typeof patch.enabled === "boolean" ? patch.enabled : current.enabled;
+    const enabled = typeof patch.enabled === "boolean" ? patch.enabled : settings.enabled;
     const next: QuickPromptSettings = { enabled: enabled && accelerator != null, accelerator };
-    writeSettings(next);
-    const result = applySettings(next);
+    const previous = settings;
+    const held = support.supported ? hotkey.apply(next) : hotkey.state();
+    // Saved only once the OS took the key: after a refusal the old key stays
+    // the saved one, so it still works after a restart.
+    const taken = !support.supported || !next.enabled || held.registered === next.accelerator;
+    if (taken) {
+      try {
+        writeSettings(next);
+      } catch (error) {
+        if (support.supported) hotkey.apply(previous);
+        throw error;
+      }
+      settings = next;
+    }
+    if (!settings.enabled) controller.dispose();
+    else for (const win of args.projectWindows()) watchProjectWindow(win);
+    const result = status();
     broadcastStatus(result);
     return result;
   });
   trustedHandle(IPC.quickPromptSetCheckMode, (event, input: unknown) => {
     const on = Boolean(input && typeof input === "object" && (input as { on?: unknown }).on === true);
-    checkMode = on ? { webContentsId: event.sender.id, until: Date.now() + CHECK_MODE_MS } : null;
+    checkMode = on ? { webContentsId: event.sender.id, until: Date.now() + QUICK_PROMPT_CHECK_MS } : null;
     return { listening: on };
   });
   trustedHandle(IPC.quickPromptHostAnswer, (event, input: unknown) => {
@@ -259,20 +301,21 @@ export function registerQuickPrompt(args: {
     const host = hostWindow();
     if (!host) return { ok: false, error: noWindow };
     const outcome = await relay.request(host.webContents.id, { kind: "context" }, CONTEXT_TIMEOUT_MS);
-    if (!outcome.ok) return { ok: false, error: relayFailure(outcome) };
-    return outcome.answer.kind === "context" ? outcome.answer.context : { ok: false, error: noWindow };
+    if (outcome.ok && outcome.answer.kind === "context") return outcome.answer.context;
+    if (!outcome.ok && outcome.reason === "not-delivered") return { ok: false, error: noWindow };
+    return { ok: false, error: { kind: "context-failed", message: QUICK_PROMPT_COPY.contextFailed } };
   });
 
   boxOnly(IPC.quickPromptBoxSubmit, (event, input: unknown) => {
-    const submit = readSubmit(input);
+    const read = readSubmit(input);
     const requestId = randomUUID();
     const boxId = event.sender.id;
     const reply = (result: QuickPromptResult) => {
       const contents = webContents.fromId(boxId);
       if (contents && !contents.isDestroyed()) contents.send(IPC.quickPromptBoxResult, { requestId, result });
     };
-    if (!submit) {
-      reply({ ok: false, error: { kind: "send-failed", message: "Write a message first." } });
+    if (!read.ok) {
+      reply({ ok: false, error: read.error });
       return { requestId };
     }
     const host = hostWindow();
@@ -280,10 +323,10 @@ export function registerQuickPrompt(args: {
       reply({ ok: false, error: noWindow });
       return { requestId };
     }
-    void relay.request(host.webContents.id, { kind: "submit", submit }, SUBMIT_TIMEOUT_MS).then((outcome) => {
-      if (!outcome.ok) reply({ ok: false, error: relayFailure(outcome) });
+    void relay.request(host.webContents.id, { kind: "submit", submit: read.submit }, SUBMIT_TIMEOUT_MS).then((outcome) => {
+      if (!outcome.ok) reply({ ok: false, error: submitFailure(outcome) });
       else if (outcome.answer.kind === "submit") reply(outcome.answer.result);
-      else reply({ ok: false, error: { kind: "send-failed", message: "The message didn't go out. Try again." } });
+      else reply({ ok: false, error: { kind: "send-unconfirmed", message: QUICK_PROMPT_COPY.unconfirmedLocked, action: "open-cto", steerAttempted: true } });
     });
     return { requestId };
   });
@@ -291,7 +334,7 @@ export function registerQuickPrompt(args: {
   boxOnly(IPC.quickPromptBoxOpen, async (_event, input: unknown) => {
     const ref = readOpenRef(input);
     const host = hostWindow();
-    controller.hide();
+    controller.hide("open");
     if (!host) return { ok: false };
     args.bringForward(host);
     const outcome = await relay.request(host.webContents.id, { kind: "open", open: ref }, OPEN_TIMEOUT_MS);
@@ -309,33 +352,21 @@ export function registerQuickPrompt(args: {
         properties: ["openFile", "multiSelections"],
       });
       if (picked.canceled) return { files: [], refused: null };
-      return readPickedFiles(picked.filePaths);
+      return await readPickedFiles(picked.filePaths);
     } finally {
       controller.holdOpen(false);
       if (!box.isDestroyed()) box.focus();
     }
   });
 
-  ipcMain.on(IPC.quickPromptBoxHide, (event) => {
+  ipcMain.on(IPC.quickPromptBoxHide, (event, reason: unknown) => {
     if (!fromBox(event, IPC.quickPromptBoxHide)) return;
-    controller.hide();
+    controller.hide(readHideReason(reason));
   });
   ipcMain.on(IPC.quickPromptBoxFit, (event, height: unknown) => {
     if (!fromBox(event, IPC.quickPromptBoxFit) || typeof height !== "number" || !Number.isFinite(height)) return;
     controller.setHeight(Math.round(Math.min(QUICK_PROMPT_BOX_MAX_HEIGHT, Math.max(QUICK_PROMPT_BOX_MIN_HEIGHT, height))));
   });
-
-  // Settings "Open it now": the same box the key opens, for a person who wants
-  // to see it first (and for checking the box without a keyboard).
-  trustedHandle(IPC.quickPromptOpenBox, () => ({
-    outcome: support.supported && readSettings().enabled ? controller.press() : "no-window",
-  }));
-
-  // With no project window left the box goes too, so it never keeps DAEX open.
-  const onWindowCreated = (_event: Electron.Event, win: BrowserWindow): void => {
-    win.once("closed", () => setImmediate(() => controller.projectWindowsChanged()));
-  };
-  app.on("browser-window-created", onWindowCreated);
 
   let disposed = false;
   const dispose = (): void => {
@@ -350,14 +381,23 @@ export function registerQuickPrompt(args: {
   return { dispose };
 }
 
-function readSubmit(input: unknown): QuickPromptSubmit | null {
-  if (!input || typeof input !== "object") return null;
-  const record = input as { target?: unknown; text?: unknown; files?: unknown };
+function readHideReason(value: unknown): QuickPromptBoxHideReason {
+  return value === "sent-timeout" ? "sent-timeout" : "escape";
+}
+
+type ReadSubmit = { ok: true; submit: QuickPromptSubmit } | { ok: false; error: QuickPromptError };
+
+function readSubmit(input: unknown): ReadSubmit {
+  const empty: ReadSubmit = { ok: false, error: { kind: "send-failed", message: QUICK_PROMPT_COPY.writeFirst } };
+  if (!input || typeof input !== "object") return empty;
+  const record = input as { target?: unknown; text?: unknown; files?: unknown; clientSendId?: unknown };
   const target = record.target && typeof record.target === "object" && (record.target as { kind?: unknown }).kind === "cto"
     ? { kind: "cto" as const }
     : null;
-  if (!target) return null;
-  const text = typeof record.text === "string" ? record.text.slice(0, MAX_TEXT_CHARS) : "";
+  if (!target) return empty;
+  const text = typeof record.text === "string" ? record.text : "";
+  // Refused, never cut: a cut message would be reported as sent.
+  if (text.length > QUICK_PROMPT_MAX_TEXT_CHARS) return { ok: false, error: { kind: "too-long", message: QUICK_PROMPT_COPY.tooLong } };
   const files: QuickPromptFile[] = [];
   if (Array.isArray(record.files)) {
     for (const raw of record.files.slice(0, QUICK_PROMPT_MAX_FILES)) {
@@ -374,8 +414,10 @@ function readSubmit(input: unknown): QuickPromptSubmit | null {
       });
     }
   }
-  if (!text.trim() && files.length === 0) return null;
-  return { target, text, files };
+  if (!text.trim() && files.length === 0) return empty;
+  // The box makes one id per message; a box that sent none gets a fresh one (no retry can match it).
+  const sentId = typeof record.clientSendId === "string" ? record.clientSendId.trim().slice(0, MAX_SEND_ID_CHARS) : "";
+  return { ok: true, submit: { target, text, files, clientSendId: sentId || randomUUID() } };
 }
 
 function readOpenRef(input: unknown): QuickPromptOpenRef {
@@ -394,32 +436,62 @@ const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
   ".webp": "image/webp",
 };
 
+/** Opening a FIFO waits for a writer; non-blocking, it opens at once (and is then refused). Windows has no such flag. */
+const OPEN_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
+
+/**
+ * One picked file, read off main's thread and never past the limit. Anything
+ * but a regular file is refused before it is opened (and again once open, in
+ * case the path changed between). At most its size plus one byte is read, so
+ * a file that grew after the size check is refused, never cut.
+ */
+async function readPickedFile(filePath: string, limit: number): Promise<{ file: QuickPromptFile } | { refused: string }> {
+  const name = path.basename(filePath);
+  let handle: fs.promises.FileHandle | null = null;
+  try {
+    const before = await fs.promises.stat(filePath);
+    if (!before.isFile()) return { refused: QUICK_PROMPT_COPY.notAFile(name) };
+    if (before.size > limit) return { refused: QUICK_PROMPT_COPY.fileTooLarge(name, limit) };
+    handle = await fs.promises.open(filePath, OPEN_READ_FLAGS);
+    const stat = await handle.stat();
+    if (!stat.isFile()) return { refused: QUICK_PROMPT_COPY.notAFile(name) };
+    if (stat.size > limit) return { refused: QUICK_PROMPT_COPY.fileTooLarge(name, limit) };
+    const buffer = Buffer.alloc(stat.size + 1);
+    let read = 0;
+    while (read < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, read, buffer.length - read, read);
+      if (bytesRead === 0) break;
+      read += bytesRead;
+    }
+    // More than its size said: it grew while being read.
+    if (read > stat.size) return { refused: QUICK_PROMPT_COPY.fileUnreadable(name) };
+    return {
+      file: {
+        name,
+        mimeType: MIME_BY_EXTENSION[path.extname(name).toLowerCase()] ?? "",
+        dataBase64: buffer.subarray(0, read).toString("base64"),
+        size: read,
+      },
+    };
+  } catch {
+    return { refused: QUICK_PROMPT_COPY.fileUnreadable(name) };
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
 /** The picked files, read here so the box never gets a path; too many or too large are named, not read. */
-function readPickedFiles(filePaths: readonly string[]): { files: QuickPromptFile[]; refused: string | null } {
+async function readPickedFiles(filePaths: readonly string[]): Promise<{ files: QuickPromptFile[]; refused: string | null }> {
   const files: QuickPromptFile[] = [];
   let refused: string | null = null;
   for (const filePath of filePaths) {
     if (files.length >= QUICK_PROMPT_MAX_FILES) {
-      refused = `Only ${QUICK_PROMPT_MAX_FILES} files can go with one message.`;
+      refused = QUICK_PROMPT_COPY.tooManyFiles;
       break;
     }
-    const name = path.basename(filePath);
-    try {
-      const size = fs.statSync(filePath).size;
-      if (size > LEGACY_MAX_CHAT_ATTACHMENT_BYTES) {
-        refused = `${name} is larger than 10 MB.`;
-        continue;
-      }
-      const data = fs.readFileSync(filePath);
-      files.push({
-        name,
-        mimeType: MIME_BY_EXTENSION[path.extname(name).toLowerCase()] ?? "",
-        dataBase64: data.toString("base64"),
-        size,
-      });
-    } catch {
-      refused = `${name} couldn't be read.`;
-    }
+    const outcome = await readPickedFile(filePath, LEGACY_MAX_CHAT_ATTACHMENT_BYTES);
+    if ("file" in outcome) files.push(outcome.file);
+    else refused = outcome.refused;
   }
   return { files, refused };
 }

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { sanitizeQuickPromptSettings, type QuickPromptSettings } from "../../../shared/quickPrompt";
+import type { KeyboardPlatform } from "../../../shared/keybindingEditor";
 import { createQuickPromptHotkey } from "./quickPromptHotkey";
 
 /** The OS's side: what DAEX holds, and keys another app already has. */
@@ -77,5 +79,24 @@ describe("createQuickPromptHotkey", () => {
     expect(os.calls).toEqual(["register Alt+K", "register Alt+J", "unregister Alt+K"]);
     os.held.get("Alt+J")!();
     expect(presses).toBe(1);
+  });
+});
+
+describe("sanitizeQuickPromptSettings", () => {
+  // What main registers at launch comes from the state file, which a person
+  // can edit by hand. A key of the wrong shape never reaches the OS: a bare
+  // Escape would take the Mac desktop takeover's panic key, and unregistering
+  // it later would release that hotkey.
+  it.each<[string, KeyboardPlatform, unknown, QuickPromptSettings]>([
+    ["a usable key stays", "mac", { enabled: true, accelerator: "Alt+Space" }, { enabled: true, accelerator: "Alt+Space" }],
+    ["a bare Escape is dropped", "mac", { enabled: true, accelerator: "Escape" }, { enabled: false, accelerator: null }],
+    ["a bare letter is dropped", "windows", { enabled: true, accelerator: "K" }, { enabled: false, accelerator: null }],
+    ["an AltGr chord is dropped", "linux", { enabled: true, accelerator: "AltGr+Space" }, { enabled: false, accelerator: null }],
+    ["a chord every app uses is dropped", "windows", { enabled: true, accelerator: "Control+S" }, { enabled: false, accelerator: null }],
+    ["Option with a letter types a character on a Mac", "mac", { enabled: true, accelerator: "Alt+Shift+K" }, { enabled: false, accelerator: null }],
+    ["Option with a digit types a character on a Mac", "mac", { enabled: true, accelerator: "Alt+7" }, { enabled: false, accelerator: null }],
+    ["an unreadable value is the default", "windows", "nonsense", { enabled: false, accelerator: null }],
+  ])("%s", (_name, platform, raw, expected) => {
+    expect(sanitizeQuickPromptSettings(raw, platform)).toEqual(expected);
   });
 });

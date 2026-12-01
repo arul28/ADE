@@ -1,35 +1,79 @@
 import type { AgentChatFileRef, AgentChatSendArgs, AgentChatSteerArgs, AgentChatSteerResult, OpenProjectBinding } from "../../../shared/types";
 import { DEFAULT_ATTACHMENT_ONLY_PROMPT } from "../../../shared/types/chat";
 import { isAdeFreeModelId } from "../../../shared/adeFreeModels";
-import { BRAND } from "../../../shared/brand";
-import type { QuickPromptError, QuickPromptResult, QuickPromptSubmit } from "../../../shared/quickPrompt";
+import { isNoActiveTurnToSteerError, isTurnAlreadyActiveError } from "../../../shared/codedError";
+import { QUICK_PROMPT_COPY, type QuickPromptError, type QuickPromptResult, type QuickPromptSubmit } from "../../../shared/quickPrompt";
+import { plainErrorText } from "../../lib/plainError";
 
 /**
  * Sending a quick prompt to the CTO, from the project window the box went
  * through.
  *
  * The CTO lives on its home machine, which is often not the machine the
- * project tab is bound to. Every call here goes to the home's own pin (the
- * same answer the CTO page uses, `useCtoHome`). The tab's binding only says
- * whether a project is open; it is never used to reach a machine, because a
- * call on it would wake or create a CTO on the wrong computer.
+ * project tab is bound to. Every call here goes to the home's own pin, as the
+ * account confirmed it for this send (`QuickPromptHost.tsx`). The tab's
+ * binding only says whether a project is open; it is never used to reach a
+ * machine, because a call on it would wake or create a CTO on the wrong
+ * computer.
  *
- * The send matches the CTO page's composer: `agentChat.send` with a send id,
- * and, when a turn is already running, `agentChat.steer` with `sentByUser`
- * (the CTO answers that as a quick reply while it keeps working).
+ * The send matches the Work composer: `agentChat.send` with the box's send id
+ * (a retry of a send that landed is a no-op), and, when a turn is already
+ * running, `agentChat.steer` with `sentByUser` (the CTO answers that as a
+ * quick reply while it keeps working). A steer has no send id, so the id is
+ * remembered (`unconfirmedSteers`) before the steer is made, and a retry is
+ * refused instead of steering the same words again; it is forgotten only when
+ * the steer was certainly not delivered (queue full, no turn to steer). A
+ * message still being sent from this window is refused too (`inFlight`). The
+ * box keeps its own rule on top (`quickPromptMaySendAgain`), which holds
+ * whichever window sends next.
+ *
+ * Whether a failure is "not sent" or "couldn't confirm" follows one line:
+ * anything before `agentChat.send` was called is not sent; anything after it
+ * may have reached the CTO (`quickPromptSendUnconfirmed`).
  */
 
 export type CtoHomeAnswer =
   | { status: "ready"; pin: OpenProjectBinding; machineName: string | null }
   | { status: "choose" }
   | { status: "offline"; machineName: string | null; reason: string | null }
-  | { status: "timeout" };
+  /** The account's answer about where the CTO lives didn't arrive (failed, or not in time). */
+  | { status: "unconfirmed" };
+
+/**
+ * The answer a send may use, from `useCtoHome`'s state, or null while it must
+ * keep waiting. This computer's own record shows first (`accountRead:
+ * "pending"`) and can be stale: the home may have moved on another device. So
+ * nothing counts until the account's read is done; a read that broke is
+ * "unconfirmed", never the local record. With no account to ask (no origin,
+ * signed out) the local record is all there is, as on the CTO page.
+ */
+export function ctoHomeAnswerFromState(home: {
+  status: "loading" | "choose" | "ready" | "offline";
+  accountRead: "pending" | "confirmed" | "none" | "failed";
+  pin: OpenProjectBinding | null;
+  homeName: string | null;
+  offlineReason: string | null;
+}): CtoHomeAnswer | null {
+  if (home.accountRead === "pending") return null;
+  if (home.accountRead === "failed") return { status: "unconfirmed" };
+  switch (home.status) {
+    case "loading":
+      return null;
+    case "ready":
+      return home.pin ? { status: "ready", pin: home.pin, machineName: home.homeName } : null;
+    case "choose":
+      return { status: "choose" };
+    case "offline":
+      return { status: "offline", machineName: home.homeName, reason: home.offlineReason };
+  }
+}
 
 export type QuickPromptCtoDeps = {
   /** The project open in this window, or null. Only checked, never used as a pin. */
   project: { name: string; binding: OpenProjectBinding } | null;
   /** True while the window is switching projects. */
   projectOpening: boolean;
+  /** Where the CTO lives, as the account confirms it now: never a cached answer. */
   resolveCtoHome: () => Promise<CtoHomeAnswer>;
   api: {
     ensureSession: (pin: OpenProjectBinding) => Promise<{ id: string; modelId?: string | null } | null>;
@@ -37,50 +81,55 @@ export type QuickPromptCtoDeps = {
     send: (args: AgentChatSendArgs, pin: OpenProjectBinding) => Promise<void>;
     steer: (args: AgentChatSteerArgs, pin: OpenProjectBinding) => Promise<AgentChatSteerResult>;
   };
-  newClientSendId: () => string;
+  /** Send ids that went, or may have gone, to the CTO as a steer (this window's memory). */
+  unconfirmedSteers: { has: (clientSendId: string) => boolean; add: (clientSendId: string) => void; delete: (clientSendId: string) => void };
+  /** Send ids this window is sending right now. */
+  inFlight: Set<string>;
 };
-
-function plain(error: unknown, fallback: string): string {
-  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  // A pinned call's failure arrives inside Electron's "Error invoking remote method '…': Error:" wrapper.
-  const stripped = raw.replace(/^Error invoking remote method '[^']*':\s*(?:\w*Error:\s*)?/i, "").trim();
-  return stripped || fallback;
-}
-
-function isTurnAlreadyActive(error: unknown): boolean {
-  return /turn is already active|already active/i.test(error instanceof Error ? error.message : String(error));
-}
 
 function failed(error: QuickPromptError): QuickPromptResult {
   return { ok: false, error };
 }
 
+const UNCONFIRMED: QuickPromptError = { kind: "send-unconfirmed", message: QUICK_PROMPT_COPY.unconfirmed, action: "open-cto" };
+const STEER_UNCONFIRMED: QuickPromptError = { kind: "steer-unconfirmed", message: QUICK_PROMPT_COPY.steerUnconfirmed, action: "open-cto", steerAttempted: true };
+const IN_FLIGHT: QuickPromptError = { kind: "send-in-flight", message: QUICK_PROMPT_COPY.inFlight, action: "open-cto", steerAttempted: true };
+
 /** The errors the box shows before anything reaches a machine. */
-export function ctoHomeError(home: Exclude<CtoHomeAnswer, { status: "ready" }>, projectName: string): QuickPromptError {
+function ctoHomeError(home: Exclude<CtoHomeAnswer, { status: "ready" }>, projectName: string): QuickPromptError {
   switch (home.status) {
     case "choose":
-      return { kind: "cto-not-set-up", message: `The CTO isn't set up for ${projectName} yet.`, action: "open-cto" };
+      return { kind: "cto-not-set-up", message: QUICK_PROMPT_COPY.ctoNotSetUp(projectName), action: "open-cto" };
     case "offline":
-      return {
-        kind: "cto-offline",
-        message: `The CTO runs on ${home.machineName || "another computer"}, which can't be reached right now.`,
-        action: "open-cto",
-      };
-    case "timeout":
-      return { kind: "cto-not-ready", message: "The CTO is still opening. Try again in a moment.", action: "retry" };
+      return { kind: "cto-offline", message: QUICK_PROMPT_COPY.ctoOffline(home.machineName), action: "open-cto" };
+    case "unconfirmed":
+      return { kind: "cto-home-unconfirmed", message: QUICK_PROMPT_COPY.ctoHomeUnconfirmed, action: "retry" };
   }
 }
 
 export async function sendQuickPromptToCto(submit: QuickPromptSubmit, deps: QuickPromptCtoDeps): Promise<QuickPromptResult> {
+  // The same message is still on its way from this window (main gave up waiting, the box asked again).
+  if (deps.inFlight.has(submit.clientSendId)) return failed(IN_FLIGHT);
+  deps.inFlight.add(submit.clientSendId);
+  try {
+    return await sendOnce(submit, deps);
+  } finally {
+    deps.inFlight.delete(submit.clientSendId);
+  }
+}
+
+async function sendOnce(submit: QuickPromptSubmit, deps: QuickPromptCtoDeps): Promise<QuickPromptResult> {
   const project = deps.project;
-  if (!project) return failed({ kind: "no-project", message: `Open a project in ${BRAND.NAME} first.`, action: "open-daex" });
+  if (!project) return failed({ kind: "no-project", message: QUICK_PROMPT_COPY.noProject, action: "open-daex" });
   if (deps.projectOpening) {
-    return failed({ kind: "project-opening", message: `${BRAND.NAME} is still opening this project. Try again in a moment.`, action: "retry" });
+    return failed({ kind: "project-opening", message: QUICK_PROMPT_COPY.projectOpening, action: "retry" });
   }
 
   const home = await deps.resolveCtoHome();
   if (home.status !== "ready") return failed(ctoHomeError(home, project.name));
   const pin = home.pin;
+  // This message already went to a working CTO and nobody knows if it landed.
+  if (deps.unconfirmedSteers.has(submit.clientSendId)) return failed(STEER_UNCONFIRMED);
 
   let session: { id: string; modelId?: string | null } | null = null;
   try {
@@ -89,16 +138,12 @@ export async function sendQuickPromptToCto(submit: QuickPromptSubmit, deps: Quic
     session = null;
   }
   if (!session?.id) {
-    return failed({ kind: "cto-waking", message: "The CTO chat is still waking up. Try again in a moment.", action: "retry" });
+    return failed({ kind: "cto-waking", message: QUICK_PROMPT_COPY.ctoWaking, action: "retry" });
   }
   // DAEX Free Models answer only while someone has the chat open; the box is
   // not the chat, so it does not say it is.
   if (isAdeFreeModelId(session.modelId ?? null)) {
-    return failed({
-      kind: "cto-free-models",
-      message: `The CTO runs on ${BRAND.NAME} Free Models, which answer only while the chat is open. Open the CTO to send this.`,
-      action: "open-cto",
-    });
+    return failed({ kind: "cto-free-models", message: QUICK_PROMPT_COPY.ctoFreeModels, action: "open-cto" });
   }
 
   const attachments: AgentChatFileRef[] = [];
@@ -107,44 +152,47 @@ export async function sendQuickPromptToCto(submit: QuickPromptSubmit, deps: Quic
       const saved = await deps.api.saveTempAttachment({ data: file.dataBase64, filename: file.name }, pin);
       attachments.push({ path: saved.path, type: file.mimeType.startsWith("image/") ? "image" : "file" });
     } catch (error) {
-      return failed({ kind: "attachment-failed", message: `${file.name} couldn't be attached: ${plain(error, "the CTO's computer refused it")}.`, action: "retry" });
+      const reason = plainErrorText(error, QUICK_PROMPT_COPY.attachmentRefusedFallback, home.machineName);
+      return failed({ kind: "attachment-failed", message: QUICK_PROMPT_COPY.attachmentFailed(file.name, reason), action: "retry" });
     }
   }
 
   const text = submit.text.trim() ? submit.text : DEFAULT_ATTACHMENT_ONLY_PROMPT;
-  const clientSendId = deps.newClientSendId();
-  try {
-    try {
-      await deps.api.send({
-        sessionId: session.id,
-        clientSendId,
-        text,
-        displayText: text,
-        ...(attachments.length ? { attachments } : {}),
-      }, pin);
-    } catch (error) {
-      if (!isTurnAlreadyActive(error)) throw error;
-      const steered = await deps.api.steer({
-        sessionId: session.id,
-        text,
-        displayText: text,
-        ...(attachments.length ? { attachments } : {}),
-        sentByUser: true,
-      }, pin);
-      if (steered.reason === "queue_full") {
-        return failed({
-          kind: "queue-full",
-          message: "The CTO has too many messages waiting. Wait for its current turn to finish, then send again.",
-          action: "retry",
-        });
-      }
-    }
-  } catch (error) {
-    return failed({ kind: "send-failed", message: `The message didn't go out: ${plain(error, "the CTO's computer didn't answer")}.`, action: "retry" });
-  }
-
-  return {
+  const message = { sessionId: session.id, text, displayText: text, ...(attachments.length ? { attachments } : {}) };
+  const sent: QuickPromptResult = {
     ok: true,
     sent: { target: { kind: "cto" }, sessionId: session.id, projectName: project.name, machineName: home.machineName },
   };
+  const send = () => deps.api.send({ ...message, clientSendId: submit.clientSendId }, pin);
+
+  try {
+    await send();
+    return sent;
+  } catch (error) {
+    if (!isTurnAlreadyActiveError(error)) return failed(UNCONFIRMED);
+  }
+  // A turn is running: the send was refused, so the message goes as a steer.
+  // Marked first: from here on, a retry of this id never steers again.
+  deps.unconfirmedSteers.add(submit.clientSendId);
+  let steered: AgentChatSteerResult;
+  try {
+    steered = await deps.api.steer({ ...message, sentByUser: true }, pin);
+  } catch (steerError) {
+    if (!isNoActiveTurnToSteerError(steerError)) return failed(STEER_UNCONFIRMED);
+    // The turn ended between the send and the steer, so nothing was steered:
+    // send once more, same id (the brain dedupes a plain send).
+    deps.unconfirmedSteers.delete(submit.clientSendId);
+    try {
+      await send();
+      return sent;
+    } catch {
+      return failed(UNCONFIRMED);
+    }
+  }
+  if (steered.reason === "queue_full") {
+    // Dropped, not delivered: this message may go again.
+    deps.unconfirmedSteers.delete(submit.clientSendId);
+    return failed({ kind: "queue-full", message: QUICK_PROMPT_COPY.queueFull, action: "retry" });
+  }
+  return sent;
 }

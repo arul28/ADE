@@ -15,6 +15,7 @@ import type { Logger } from "../logging/logger";
 import { readGlobalState, readGlobalStateForUpdate, writeGlobalState } from "../state/globalState";
 import { isTrustedAdeRendererSenderOrWarn } from "../ipc/trustedRendererSender";
 import { BRAND } from "../../../shared/brand";
+import { focusedProjectWindow, liveProjectWindows } from "../../projectWindows";
 
 /** The window has this long to show the prompt before main asks natively. */
 const QUIT_PROMPT_SHOWN_TIMEOUT_MS = 1_500;
@@ -249,7 +250,8 @@ export function createQuitPrompt(deps: QuitPromptDeps): QuitPrompt {
     const parentWindow =
       ownerWindow && !ownerWindow.isDestroyed()
         ? ownerWindow
-        : BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((win) => !win.isDestroyed()) ?? null;
+        // A project window shows the prompt; the quick prompt box cannot.
+        : focusedProjectWindow() ?? liveProjectWindows()[0] ?? null;
     if (parentWindow) {
       if (parentWindow.isMinimized()) parentWindow.restore();
       parentWindow.show();

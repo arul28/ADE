@@ -44,19 +44,6 @@ html[data-quick-prompt] body {
   flex: 1 1 auto;
 }
 
-.ade-qp-target {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 9px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--color-accent) 18%, transparent);
-  color: var(--color-fg);
-  font-size: 11.5px;
-  font-weight: 600;
-}
-
 .ade-qp-where,
 .ade-qp-hint,
 .ade-qp-sent-where {
@@ -140,21 +127,12 @@ html[data-quick-prompt] body {
   padding: 0;
 }
 
+/* `.kit-btn-primary`, round and icon-sized. */
 .ade-qp-send {
-  display: grid;
-  place-items: center;
   width: 28px;
   height: 28px;
-  border: 0;
+  padding: 0;
   border-radius: 999px;
-  background: var(--color-fg);
-  color: var(--color-surface);
-  cursor: pointer;
-}
-
-.ade-qp-send:disabled {
-  opacity: 0.3;
-  cursor: default;
 }
 
 .ade-qp-sent-icon {

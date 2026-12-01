@@ -2,7 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Clipboa
 import { ArrowUp, CheckCircle, Paperclip, ShieldWarning, Sparkle, WarningCircle, X } from "@phosphor-icons/react";
 import { LEGACY_MAX_CHAT_ATTACHMENT_BYTES } from "../../shared/chatAttachmentLimits";
 import {
+  QUICK_PROMPT_COPY,
   QUICK_PROMPT_MAX_FILES,
+  QUICK_PROMPT_MAX_TEXT_CHARS,
+  quickPromptErrorTone,
+  quickPromptMaySendAgain,
+  quickPromptSendUnconfirmed,
   type QuickPromptContext,
   type QuickPromptError,
   type QuickPromptFile,
@@ -18,12 +23,28 @@ const SENT_ROW_MS = 4_000;
 
 type Phase =
   | { kind: "editing" }
-  | { kind: "sending"; requestId: string | null }
+  | { kind: "sending"; requestId: string | null; clientSendId: string }
   | { kind: "sent"; sent: QuickPromptSent }
   | { kind: "failed"; error: QuickPromptError };
 
 /** Stage 1 writes to the CTO only (`QuickPromptTarget`). */
 const TARGET: QuickPromptTarget = { kind: "cto" };
+
+function newSendId(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `quick-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+/** Where the message goes, for the line above the text. */
+function whereLine(context: QuickPromptContext | null): string | null {
+  if (!context?.ok) return null;
+  return context.ctoMachineName ? `${context.projectName} · runs on ${context.ctoMachineName}` : context.projectName;
+}
+
+/** The chip's label: what happened to this message, or why it can't go yet. */
+function errorLabel(error: QuickPromptError, failedSend: boolean): string {
+  if (!failedSend) return "Can't send yet";
+  return quickPromptSendUnconfirmed(error.kind) ? "Couldn't confirm" : "Not sent";
+}
 
 function readAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -53,10 +74,31 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
   const [phase, setPhase] = useState<Phase>({ kind: "editing" });
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
+  /**
+   * One send id per message: every retry of the same text and files carries
+   * it, so a send that did land is not repeated. A new one after "Sent" and
+   * after any edit.
+   */
+  const sendIdRef = useRef<string | null>(null);
+  /**
+   * A message that may already have reached the CTO as a steer (or nobody can
+   * tell) is never submitted again, by any route, from any window: its error
+   * comes back instead, until an edit makes it a new message.
+   */
+  const lockedRef = useRef<{ clientSendId: string; error: QuickPromptError } | null>(null);
+  const forgetSendId = useCallback(() => {
+    sendIdRef.current = null;
+    lockedRef.current = null;
+  }, []);
 
   const refreshContext = useCallback(() => {
     if (!bridge) return;
-    void bridge.getContext().then(setContext, () => setContext(null));
+    // The last project's name never shows while the new answer is on its way.
+    setContext(null);
+    void bridge.getContext().then(setContext, () => setContext({
+      ok: false,
+      error: { kind: "context-failed", message: QUICK_PROMPT_COPY.contextFailed },
+    }));
   }, [bridge]);
 
   const focusText = useCallback(() => {
@@ -89,18 +131,20 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
         setText("");
         setFiles([]);
         setFileNote(null);
+        forgetSendId();
         setPhase({ kind: "sent", sent: result.sent });
       } else {
+        if (!quickPromptMaySendAgain(result.error)) lockedRef.current = { clientSendId: current.clientSendId, error: result.error };
         setPhase({ kind: "failed", error: result.error });
         focusText();
       }
     });
-  }, [bridge, focusText]);
+  }, [bridge, focusText, forgetSendId]);
 
   // The "Sent" row: up to four seconds, then out of the way.
   useEffect(() => {
     if (phase.kind !== "sent" || !bridge) return;
-    const timer = window.setTimeout(() => bridge.hide(), SENT_ROW_MS);
+    const timer = window.setTimeout(() => bridge.hide("sent-timeout"), SENT_ROW_MS);
     return () => window.clearTimeout(timer);
   }, [bridge, phase]);
 
@@ -119,42 +163,61 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
     let note: string | null = null;
     for (const file of incoming) {
       if (accepted.length >= room) {
-        note = `Only ${QUICK_PROMPT_MAX_FILES} files can go with one message.`;
+        note = QUICK_PROMPT_COPY.tooManyFiles;
         break;
       }
       if (file.size > LEGACY_MAX_CHAT_ATTACHMENT_BYTES) {
-        note = `${file.name || "That file"} is larger than 10 MB.`;
+        note = QUICK_PROMPT_COPY.fileTooLarge(file.name, LEGACY_MAX_CHAT_ATTACHMENT_BYTES);
         continue;
       }
       try {
         accepted.push({ name: file.name || "pasted-image.png", mimeType: file.type, dataBase64: await readAsBase64(file), size: file.size });
       } catch {
-        note = `${file.name || "That file"} couldn't be read.`;
+        note = QUICK_PROMPT_COPY.fileUnreadable(file.name);
       }
     }
-    if (accepted.length) setFiles((current) => [...current, ...accepted].slice(0, QUICK_PROMPT_MAX_FILES));
+    if (accepted.length) {
+      forgetSendId();
+      setFiles((current) => [...current, ...accepted].slice(0, QUICK_PROMPT_MAX_FILES));
+    }
     setFileNote(note);
-  }, [files.length]);
+  }, [files.length, forgetSendId]);
 
   const pickFiles = useCallback(async () => {
     if (!bridge) return;
-    const picked = await bridge.pickFiles().catch(() => ({ files: [], refused: "Those files couldn't be read." }));
-    if (picked.files.length) setFiles((current) => [...current, ...picked.files].slice(0, QUICK_PROMPT_MAX_FILES));
+    const picked = await bridge.pickFiles().catch(() => ({ files: [], refused: QUICK_PROMPT_COPY.filesUnreadable }));
+    if (picked.files.length) {
+      forgetSendId();
+      setFiles((current) => [...current, ...picked.files].slice(0, QUICK_PROMPT_MAX_FILES));
+    }
     setFileNote(picked.refused);
     focusText();
-  }, [bridge, focusText]);
+  }, [bridge, focusText, forgetSendId]);
 
   const send = useCallback(async () => {
-    if (!bridge || phaseRef.current.kind === "sending") return;
+    // Nothing goes before the box knows where it would go.
+    if (!bridge || !context || phaseRef.current.kind === "sending") return;
     if (!text.trim() && files.length === 0) return;
-    setPhase({ kind: "sending", requestId: null });
-    try {
-      const { requestId } = await bridge.submit({ target: TARGET, text, files });
-      setPhase((current) => (current.kind === "sending" ? { kind: "sending", requestId } : current));
-    } catch {
-      setPhase({ kind: "failed", error: { kind: "send-failed", message: "The message didn't go out. Try again.", action: "retry" } });
+    if (text.length > QUICK_PROMPT_MAX_TEXT_CHARS) {
+      setPhase({ kind: "failed", error: { kind: "too-long", message: QUICK_PROMPT_COPY.tooLong } });
+      return;
     }
-  }, [bridge, files, text]);
+    sendIdRef.current ??= newSendId();
+    const clientSendId = sendIdRef.current;
+    const locked = lockedRef.current;
+    if (locked && locked.clientSendId === clientSendId) {
+      setPhase({ kind: "failed", error: locked.error });
+      return;
+    }
+    setPhase({ kind: "sending", requestId: null, clientSendId });
+    try {
+      const { requestId } = await bridge.submit({ target: TARGET, text, files, clientSendId });
+      setPhase((current) => (current.kind === "sending" ? { ...current, requestId } : current));
+    } catch {
+      // Main refused the request itself, before any project window heard it.
+      setPhase({ kind: "failed", error: { kind: "send-failed", message: QUICK_PROMPT_COPY.sendFailed, action: "retry" } });
+    }
+  }, [bridge, context, files, text]);
 
   const open = useCallback((sessionId: string | null) => {
     if (!bridge) return;
@@ -165,7 +228,7 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault();
-      bridge?.hide();
+      bridge?.hide("escape");
       return;
     }
     if (event.key === "Enter" && !event.shiftKey) {
@@ -193,7 +256,7 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
     if (phase.kind !== "sent") return;
     const sent = phase.sent;
     const onWindowKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") bridge?.hide();
+      if (event.key === "Escape") bridge?.hide("escape");
       if (event.key === "Enter") open(sent.sessionId);
     };
     window.addEventListener("keydown", onWindowKey);
@@ -220,15 +283,18 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
   }
 
   const sending = phase.kind === "sending";
-  const error = phase.kind === "failed" ? phase.error : !context ? null : context.ok ? null : context.error;
+  const failedSend = phase.kind === "failed";
+  const error = failedSend ? phase.error : context && !context.ok ? context.error : null;
   const errorActions: StatusChipAction[] = [];
-  if (error?.action === "retry" && phase.kind === "failed") errorActions.push({ label: "Try again", onClick: () => void send() });
+  if (failedSend && error?.action === "retry") errorActions.push({ label: "Try again", onClick: () => void send() });
   if (error?.action === "open-cto") errorActions.push({ label: "Open the CTO", onClick: () => open(null) });
   if (error?.action === "open-daex") errorActions.push({ label: `Open ${BRAND.NAME}`, onClick: () => open(null) });
-  const where = context?.ok
-    ? context.ctoMachineName ? `${context.projectName} · runs on ${context.ctoMachineName}` : context.projectName
-    : null;
-  const canSend = !sending && (text.trim().length > 0 || files.length > 0);
+  // Second to the CTO: it reuses this message's send id, so a plain send that did land is not repeated.
+  if (failedSend && error && quickPromptSendUnconfirmed(error.kind) && quickPromptMaySendAgain(error)) {
+    errorActions.push({ label: "Send again", onClick: () => void send() });
+  }
+  const where = whereLine(context);
+  const canSend = !sending && context != null && (text.trim().length > 0 || files.length > 0);
 
   return (
     <div
@@ -241,7 +307,7 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
       onDrop={onDrop}
     >
       <div className="ade-qp-head">
-        <span className="ade-qp-target" title="The message goes to this project's CTO.">
+        <span className="kit-tag" data-tone="accent" title="The message goes to this project's CTO.">
           <Sparkle size={12} weight="fill" aria-hidden />
           CTO
         </span>
@@ -266,6 +332,7 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
         disabled={sending}
         onChange={(event) => {
           setText(event.target.value);
+          forgetSendId();
           if (phase.kind === "failed") setPhase({ kind: "editing" });
         }}
         onKeyDown={onKeyDown}
@@ -281,7 +348,10 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
                 type="button"
                 className="ade-qp-file-remove"
                 aria-label={`Remove ${file.name}`}
-                onClick={() => setFiles((current) => current.filter((_, at) => at !== index))}
+                onClick={() => {
+                  forgetSendId();
+                  setFiles((current) => current.filter((_, at) => at !== index));
+                }}
               >
                 <X size={9} weight="bold" aria-hidden />
               </button>
@@ -293,9 +363,9 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
         <StatusStrip className="ade-qp-status">
           {error ? (
             <StatusChip
-              tone={error.kind === "cto-not-ready" || error.kind === "project-opening" || error.kind === "cto-waking" ? "warning" : "error"}
+              tone={quickPromptErrorTone(error.kind)}
               icon={<WarningCircle size={12} weight="fill" />}
-              label={phase.kind === "failed" ? "Not sent" : "Can't send yet"}
+              label={errorLabel(error, failedSend)}
               detail={error.message}
               tooltip={error.message}
               actions={errorActions}
@@ -308,7 +378,7 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
       ) : null}
       <div className="ade-qp-foot">
         <span className="ade-qp-hint">
-          {sending ? "Sending…" : "Enter to send · Shift+Enter for a new line · Esc to close"}
+          {sending ? "Sending…" : QUICK_PROMPT_COPY.hint}
         </span>
         <span className="ade-qp-spacer" />
         <button
@@ -323,7 +393,7 @@ export function QuickPromptBox({ onShown }: { onShown: () => void }) {
         </button>
         <button
           type="button"
-          className="ade-qp-send"
+          className="kit-btn kit-btn-primary ade-qp-send"
           title="Send to the CTO"
           aria-label="Send to the CTO"
           disabled={!canSend}

@@ -5874,6 +5874,16 @@ function normalizeProviderInstanceLoginCommandResult(
     : result as ProviderInstanceLoginCommand;
 }
 
+// The quick prompt's key state. Main pushes it only while the quick prompt is
+// on (when a page loads) or when it changes, so a window asks nothing for it
+// at mount. The last push is kept for a listener that mounts after it.
+let lastQuickPromptStatus: import("../shared/quickPrompt").QuickPromptStatus | null = null;
+const quickPromptStatusListeners = new Set<(status: import("../shared/quickPrompt").QuickPromptStatus) => void>();
+ipcRenderer.on(IPC.quickPromptStatusChanged, (_event, status: import("../shared/quickPrompt").QuickPromptStatus) => {
+  lastQuickPromptStatus = status;
+  for (const listener of quickPromptStatusListeners) listener(status);
+});
+
 // The bridge object is checked against the declared `Window["ade"]` contract so
 // a preload signature that drifts from global.d.ts — a missing `pin` parameter,
 // most of all — is a compile error instead of a renderer that silently talks to
@@ -8164,13 +8174,15 @@ const adeBridge = {
     getStatus: async (): Promise<import("../shared/quickPrompt").QuickPromptStatus> =>
       ipcRenderer.invoke(IPC.quickPromptGetStatus),
     setSettings: async (
-      patch: { enabled?: boolean; accelerator?: string | null },
+      patch: import("../shared/quickPrompt").QuickPromptSettingsPatch,
     ): Promise<import("../shared/quickPrompt").QuickPromptStatus> =>
       ipcRenderer.invoke(IPC.quickPromptSetSettings, patch),
     onStatus: (cb: (status: import("../shared/quickPrompt").QuickPromptStatus) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, status: import("../shared/quickPrompt").QuickPromptStatus) => cb(status);
-      ipcRenderer.on(IPC.quickPromptStatusChanged, listener);
-      return () => ipcRenderer.removeListener(IPC.quickPromptStatusChanged, listener);
+      quickPromptStatusListeners.add(cb);
+      if (lastQuickPromptStatus) cb(lastQuickPromptStatus);
+      return () => {
+        quickPromptStatusListeners.delete(cb);
+      };
     },
     setCheckMode: async (on: boolean): Promise<{ listening: boolean }> =>
       ipcRenderer.invoke(IPC.quickPromptSetCheckMode, { on }),
@@ -8179,7 +8191,6 @@ const adeBridge = {
       ipcRenderer.on(IPC.quickPromptCheckPressed, listener);
       return () => ipcRenderer.removeListener(IPC.quickPromptCheckPressed, listener);
     },
-    openBox: async (): Promise<{ outcome: string }> => ipcRenderer.invoke(IPC.quickPromptOpenBox),
     onHostRequest: (cb: (request: import("../shared/quickPrompt").QuickPromptHostRequest) => void) => {
       const listener = (_event: Electron.IpcRendererEvent, request: import("../shared/quickPrompt").QuickPromptHostRequest) => cb(request);
       ipcRenderer.on(IPC.quickPromptHostRequest, listener);

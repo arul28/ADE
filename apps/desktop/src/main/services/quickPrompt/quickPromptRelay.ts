@@ -17,9 +17,14 @@ type HostRequestBody =
   | Omit<Extract<QuickPromptHostRequest, { kind: "submit" }>, "requestId">
   | Omit<Extract<QuickPromptHostRequest, { kind: "open" }>, "requestId">;
 
+/**
+ * `not-delivered`: the request never reached a page (the window was already
+ * gone), so nothing was done for it. `window-closed` and `timed-out` come
+ * after the page had it.
+ */
 export type QuickPromptRelayOutcome =
   | { ok: true; answer: QuickPromptHostAnswer }
-  | { ok: false; reason: "window-closed" | "timed-out" };
+  | { ok: false; reason: "not-delivered" | "window-closed" | "timed-out" };
 
 export type QuickPromptRelayDeps = {
   /** Send to one window's page. False when that page is gone. */
@@ -60,7 +65,7 @@ export function createQuickPromptRelay(deps: QuickPromptRelayDeps) {
         } catch {
           delivered = false;
         }
-        if (!delivered) finish(requestId, { ok: false, reason: "window-closed" });
+        if (!delivered) finish(requestId, { ok: false, reason: "not-delivered" });
       });
     },
     /** A host's answer. Ignored unless it is from the window the request went to. */
@@ -75,13 +80,8 @@ export function createQuickPromptRelay(deps: QuickPromptRelayDeps) {
         if (entry.hostId === hostId) finish(requestId, { ok: false, reason: "window-closed" });
       }
     },
-    pendingCount(): number {
-      return pending.size;
-    },
     dispose(): void {
       for (const requestId of [...pending.keys()]) finish(requestId, { ok: false, reason: "window-closed" });
     },
   };
 }
-
-export type QuickPromptRelay = ReturnType<typeof createQuickPromptRelay>;

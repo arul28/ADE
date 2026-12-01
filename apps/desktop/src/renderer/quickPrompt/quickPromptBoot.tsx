@@ -20,7 +20,7 @@ import { rendererPlatformAttribute } from "../lib/platform";
 import { QuickPromptBox } from "./QuickPromptBox";
 
 /** The theme the person picked, read from this computer's saved preferences. */
-export function applyStoredTheme(): void {
+function applyStoredTheme(): void {
   try {
     const raw = window.localStorage.getItem(USER_PREFERENCES_STORAGE_KEY);
     const stored = parseStoredAppearance(raw ? JSON.parse(raw) as Record<string, unknown> : {});

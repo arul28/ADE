@@ -1,19 +1,58 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowCounterClockwise, Lightning } from "@phosphor-icons/react";
 import type { KeybindingsSnapshot } from "../../../../shared/types";
 import type { KeyboardPlatform } from "../../../../shared/keybindingEditor";
 import type { QuickSlotsPreferences } from "../../../../shared/quickSlots";
-import { acceleratorKeyCaps, acceleratorLabel, captureGlobalAccelerator, globalAcceleratorRefusal } from "../../../../shared/globalAccelerator";
-import { quickPromptSupport, type QuickPromptStatus } from "../../../../shared/quickPrompt";
-import { BRAND } from "../../../../shared/brand";
-import { getEffectiveBinding } from "../../../lib/keybindings";
+import { captureGlobalAccelerator, globalAcceleratorRefusal } from "../../../../shared/globalAccelerator";
+import {
+  QUICK_PROMPT_CHECK_MS,
+  QUICK_PROMPT_COPY,
+  quickPromptSupport,
+  type QuickPromptSettingsPatch,
+  type QuickPromptStatus,
+} from "../../../../shared/quickPrompt";
+import { acceleratorKeyCaps, acceleratorLabel, getEffectiveBinding } from "../../../lib/keybindings";
 import { beginKeyCapture } from "../../../lib/keyboardClaims";
 import { plainErrorText } from "../../../lib/plainError";
+import { useQuickPromptStatus } from "../../quickPrompt/useQuickPromptStatus";
 import { IntegrationCard } from "../integrations/IntegrationChrome";
 import { SettingsToggle } from "../primitives";
 import { KeyCaps } from "./keyboardParts";
 
 type Check = "idle" | "listening" | "heard" | "silent";
+
+/** What the recorder is for: a new key, or the key the switch needs before it can turn on. */
+type Recording = null | "key" | "switch";
+
+/** The Key row's hint, when the recorder is not running. */
+function keyHint(input: {
+  status: QuickPromptStatus | null;
+  key: string | null;
+  shownKey: string | null;
+  platform: KeyboardPlatform;
+}): string {
+  const { status, key, shownKey, platform } = input;
+  if (status?.keyState === "taken" && status.refusedAccelerator) {
+    return QUICK_PROMPT_COPY.keyTakenHint(acceleratorLabel(status.refusedAccelerator, platform));
+  }
+  if (!shownKey) return QUICK_PROMPT_COPY.noKeyHint;
+  if (!key) return QUICK_PROMPT_COPY.suggestedHint;
+  return QUICK_PROMPT_COPY.readyHint;
+}
+
+/** The "Check it" row's hint. */
+function checkHint(check: Check, keyLabel: string): string {
+  switch (check) {
+    case "listening":
+      return QUICK_PROMPT_COPY.checkListening(keyLabel);
+    case "heard":
+      return QUICK_PROMPT_COPY.checkHeard(keyLabel);
+    case "silent":
+      return QUICK_PROMPT_COPY.checkSilent(keyLabel);
+    case "idle":
+      return QUICK_PROMPT_COPY.checkIdle(keyLabel);
+  }
+}
 
 /**
  * Settings › Keyboard › Quick prompt: a key for the whole computer that opens
@@ -36,9 +75,9 @@ export function QuickPromptSection({
   leader: QuickSlotsPreferences["leader"];
 }) {
   const bridge = web ? null : window.ade?.quickPrompt ?? null;
-  const [status, setStatus] = useState<QuickPromptStatus | null>(null);
+  const [status, setStatus] = useQuickPromptStatus({ ask: true, skip: !bridge });
   const [busy, setBusy] = useState(false);
-  const [recording, setRecording] = useState(false);
+  const [recording, setRecording] = useState<Recording>(null);
   const [rowError, setRowError] = useState<string | null>(null);
   const [check, setCheck] = useState<Check>("idle");
   const mounted = useRef(true);
@@ -48,13 +87,7 @@ export function QuickPromptSection({
     return () => { mounted.current = false; };
   }, []);
 
-  useEffect(() => {
-    if (typeof bridge?.getStatus !== "function") return;
-    void bridge.getStatus().then((next) => { if (mounted.current) setStatus(next); }).catch(() => undefined);
-    return bridge.onStatus((next) => setStatus(next));
-  }, [bridge]);
-
-  const save = useCallback(async (patch: { enabled?: boolean; accelerator?: string | null }) => {
+  const save = useCallback(async (patch: QuickPromptSettingsPatch) => {
     if (!bridge) return;
     setBusy(true);
     setRowError(null);
@@ -62,11 +95,35 @@ export function QuickPromptSection({
       const next = await bridge.setSettings(patch);
       if (mounted.current) setStatus(next);
     } catch (error) {
-      if (mounted.current) setRowError(plainErrorText(error, `${BRAND.NAME} couldn't save the key.`));
+      if (mounted.current) setRowError(plainErrorText(error, QUICK_PROMPT_COPY.saveFailed));
     } finally {
       if (mounted.current) setBusy(false);
     }
-  }, [bridge]);
+  }, [bridge, setStatus]);
+
+  /** Every way a key gets here (the recorder, the suggested key, the Mac switch) asks this. */
+  const refusal = useCallback((accelerator: string): string | null => globalAcceleratorRefusal({
+    accelerator,
+    platform,
+    definitions: snapshot.definitions,
+    effectiveBinding: (definition) => getEffectiveBinding(snapshot, definition.id, definition.defaultBinding),
+    leader,
+  }), [leader, platform, snapshot]);
+
+  const suggested = status?.suggestedAccelerator ?? null;
+  const suggestedLabel = suggested ? acceleratorLabel(suggested, platform) : null;
+  const suggestedRefusal = useMemo(() => (suggested ? refusal(suggested) : null), [refusal, suggested]);
+
+  /** Save a key the person picked, unless it is refused; the recorder's key turns the switch on with it. */
+  const saveKey = useCallback((accelerator: string, patch: QuickPromptSettingsPatch = {}): boolean => {
+    const refused = refusal(accelerator);
+    if (refused) {
+      setRowError(refused);
+      return false;
+    }
+    void save({ ...patch, accelerator });
+    return true;
+  }, [refusal, save]);
 
   // ── The recorder: a real key for the whole computer.
   useEffect(() => {
@@ -74,12 +131,13 @@ export function QuickPromptSection({
     const endCapture = beginKeyCapture();
     const menu = window.ade?.app?.setIgnoreMenuShortcuts;
     void menu?.(true)?.catch?.(() => {});
+    const stop = () => setRecording(null);
     const onKeyDown = (event: KeyboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();
       if (event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
-        setRecording(false);
+        stop();
         setRowError(null);
         return;
       }
@@ -89,37 +147,26 @@ export function QuickPromptSection({
         setRowError(captured.reason);
         return;
       }
-      const refusal = globalAcceleratorRefusal({
-        accelerator: captured.accelerator,
-        platform,
-        definitions: snapshot.definitions,
-        effectiveBinding: (definition) => getEffectiveBinding(snapshot, definition.id, definition.defaultBinding),
-        leader,
-      });
-      if (refusal) {
-        setRowError(refusal);
-        return;
-      }
-      setRecording(false);
-      void save({ accelerator: captured.accelerator });
+      // Started from the switch: the key and "on" are saved in one call. A
+      // refused key keeps recording; Esc or a click away leaves the switch off.
+      if (saveKey(captured.accelerator, recording === "switch" ? { enabled: true } : {})) stop();
     };
-    const onBlur = () => setRecording(false);
     window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("blur", onBlur);
+    window.addEventListener("blur", stop);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("blur", stop);
       endCapture();
       void menu?.(false)?.catch?.(() => {});
     };
-  }, [leader, platform, recording, save, snapshot]);
+  }, [platform, recording, saveKey]);
 
   // ── "Check it": the next press comes here instead of opening the box.
   useEffect(() => {
     if (check !== "listening" || !bridge) return undefined;
     const off = bridge.onCheckPressed(() => setCheck("heard"));
     void bridge.setCheckMode(true).catch(() => undefined);
-    const timer = window.setTimeout(() => setCheck("silent"), 15_000);
+    const timer = window.setTimeout(() => setCheck("silent"), QUICK_PROMPT_CHECK_MS);
     return () => {
       off();
       window.clearTimeout(timer);
@@ -129,12 +176,11 @@ export function QuickPromptSection({
 
   // Until main answers, the card waits with its switch off; it never claims
   // "not available" for a computer that has not said so.
-  const support = web || !bridge
+  const support = !bridge
     ? quickPromptSupport({ platform: "", web: true })
     : status?.support ?? { supported: true as const };
   const unavailable = !support.supported;
   const settings = status?.settings ?? null;
-  const suggested = status?.suggestedAccelerator ?? null;
   const key = settings?.accelerator ?? null;
   // A Mac shows its suggested key filled in; elsewhere no key is chosen until the person picks one.
   const shownKey = key ?? (platform === "mac" ? suggested : null);
@@ -154,13 +200,18 @@ export function QuickPromptSection({
   })();
 
   const turnOn = (next: boolean) => {
-    if (!next) return void save({ enabled: false });
-    const accelerator = key ?? (platform === "mac" ? suggested : null);
-    if (!accelerator) {
-      setRecording(true);
+    if (!next) {
+      if (recording === "switch") setRecording(null);
+      else void save({ enabled: false });
       return;
     }
-    void save({ enabled: true, accelerator });
+    const accelerator = key ?? (platform === "mac" ? suggested : null);
+    setRowError(null);
+    if (!accelerator) {
+      setRecording("switch");
+      return;
+    }
+    saveKey(accelerator, { enabled: true });
   };
 
   return (
@@ -176,7 +227,7 @@ export function QuickPromptSection({
         <SettingsToggle
           id="quick-prompt-toggle"
           label="Quick prompt"
-          checked={enabled}
+          checked={enabled || recording === "switch"}
           disabled={busy || !status}
           onChange={turnOn}
         />
@@ -184,42 +235,40 @@ export function QuickPromptSection({
     >
       {unavailable ? null : (
         <div className="ade-kbp-grid">
-          <div className="ade-kbp-row" data-wide="true" data-active={recording || undefined}>
+          <div className="ade-kbp-row" data-wide="true" data-active={recording ? true : undefined}>
             <div className="ade-kbp-row-main">
               <span className="ade-kbp-row-title">Key</span>
               <span className="ade-kbp-row-hint">
-                {recording
-                  ? rowError ?? "Press the new keys. Esc cancels."
-                  : rowError
-                    ?? (status?.keyState === "taken" && status.refusedAccelerator
-                      ? `Another app has ${acceleratorLabel(status.refusedAccelerator, platform)}. Pick another key.`
-                      : !shownKey
-                        ? "No key yet. Pick one, or use the suggested key."
-                        : !key
-                          ? "Suggested for this Mac. Turn the quick prompt on to use it."
-                          : `Works in every app, ${BRAND.NAME} too.`)}
+                {rowError ?? (recording ? QUICK_PROMPT_COPY.recording : keyHint({ status, key, shownKey, platform }))}
               </span>
             </div>
             <div className="ade-kbp-row-keys">
               {recording ? (
-                <button type="button" className="kit-btn kit-btn-ghost" data-size="sm" onClick={() => { setRecording(false); setRowError(null); }}>
+                <button type="button" className="kit-btn kit-btn-ghost" data-size="sm" onClick={() => { setRecording(null); setRowError(null); }}>
                   Cancel
                 </button>
               ) : (
                 <>
-                  {platform !== "mac" && suggested && key !== suggested ? (
-                    <button type="button" className="ade-modern-btn" data-size="sm" disabled={busy} onClick={() => void save({ enabled: true, accelerator: suggested })}>
-                      Use {acceleratorLabel(suggested, platform)}
+                  {platform !== "mac" && suggested && suggestedLabel && key !== suggested ? (
+                    <button
+                      type="button"
+                      className="ade-modern-btn"
+                      data-size="sm"
+                      disabled={busy || suggestedRefusal != null}
+                      title={suggestedRefusal ?? undefined}
+                      onClick={() => saveKey(suggested, { enabled: true })}
+                    >
+                      Use {suggestedLabel}
                     </button>
                   ) : null}
-                  {platform === "mac" && key && suggested && key !== suggested ? (
+                  {platform === "mac" && key && suggested && suggestedLabel && key !== suggested ? (
                     <button
                       type="button"
                       className="kit-icon-btn ade-kbp-icon"
-                      title={`Back to ${acceleratorLabel(suggested, platform)}`}
-                      aria-label={`Set the quick prompt key back to ${acceleratorLabel(suggested, platform)}`}
-                      disabled={busy}
-                      onClick={() => void save({ accelerator: suggested })}
+                      title={suggestedRefusal ?? `Back to ${suggestedLabel}`}
+                      aria-label={`Set the quick prompt key back to ${suggestedLabel}`}
+                      disabled={busy || suggestedRefusal != null}
+                      onClick={() => saveKey(suggested)}
                     >
                       <ArrowCounterClockwise size={12} />
                     </button>
@@ -229,7 +278,7 @@ export function QuickPromptSection({
                     className="ade-kbp-keys"
                     aria-label={keyLabel ? `Change the quick prompt key, now ${keyLabel}` : "Choose a key for the quick prompt"}
                     disabled={busy}
-                    onClick={() => { setRowError(null); setRecording(true); }}
+                    onClick={() => { setRowError(null); setRecording("key"); }}
                   >
                     {shownKey ? <KeyCaps keys={acceleratorKeyCaps(shownKey, platform)} /> : <span className="ade-kbp-unassigned">Choose a key</span>}
                   </button>
@@ -241,22 +290,11 @@ export function QuickPromptSection({
             <div className="ade-kbp-row" data-wide="true">
               <div className="ade-kbp-row-main">
                 <span className="ade-kbp-row-title">Check it</span>
-                <span className="ade-kbp-row-hint">
-                  {check === "listening"
-                    ? `Press ${keyLabel} now.`
-                    : check === "heard"
-                      ? `It works: ${keyLabel} reached ${BRAND.NAME}.`
-                      : check === "silent"
-                        ? `Nothing arrived. Another app may take ${keyLabel} first. Pick another key.`
-                        : `Some apps take keys without the system saying so. Press ${keyLabel} to be sure it reaches ${BRAND.NAME}.`}
-                </span>
+                <span className="ade-kbp-row-hint">{checkHint(check, keyLabel)}</span>
               </div>
               <div className="ade-kbp-row-keys">
                 <button type="button" className="ade-modern-btn" data-size="sm" onClick={() => setCheck(check === "listening" ? "idle" : "listening")}>
                   {check === "listening" ? "Stop" : "Check it"}
-                </button>
-                <button type="button" className="ade-modern-btn" data-size="sm" onClick={() => void bridge?.openBox()}>
-                  Open the box
                 </button>
               </div>
             </div>
