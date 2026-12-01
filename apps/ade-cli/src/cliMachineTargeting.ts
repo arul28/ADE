@@ -25,7 +25,7 @@ import { ADE_CLOUD_NAME } from "../../desktop/src/shared/adeCloudMachine";
 import { BRAND } from "../../desktop/src/shared/brand";
 import { displayLegacyDefaultName } from "../../desktop/src/shared/legacyDefaultNames";
 import { pickLiveCheckout } from "../../desktop/src/shared/crossMachineHandoff";
-import { gitRemoteIdentity } from "../../desktop/src/main/services/github/githubSshAlias";
+import { gitRemoteIdentity, peerGitRemoteIdentity } from "../../desktop/src/main/services/github/githubSshAlias";
 import { samePathOnPlatform } from "../../desktop/src/shared/pathContainment";
 import { PROOF_DUPLICATE_CODE } from "../../desktop/src/shared/proofProvenance";
 import { MAC_DESKTOP_PROOF_BACKEND_NAME } from "../../desktop/src/shared/types/macDesktop";
@@ -1397,7 +1397,11 @@ async function executePlanOnAllMachines(
     process.stderr.write(`daex: ${String(roster.message ?? "Other machines are unavailable.")} Showing this machine only.\n`);
   }
   const roots = resolveRoots(options);
-  const localIdentity = gitRemoteIdentity(getGitRemote(roots.projectRoot));
+  const localOrigin = getGitRemote(roots.projectRoot);
+  // A call there is routed by the origin as written (`peerGitRemoteIdentity`);
+  // this machine's canonical form (an ssh alias resolved) names it as well.
+  const localIdentities = new Set([gitRemoteIdentity(localOrigin), peerGitRemoteIdentity(localOrigin)]
+    .filter((identity): identity is string => identity !== null));
   // The project a row came from, as that machine names it. A projects list is
   // its own project column.
   const projectNameOn = (machine: JsonObject | null): string | null => {
@@ -1416,7 +1420,7 @@ async function executePlanOnAllMachines(
     // The checkout the call itself is routed to (see `pickLiveCheckout`), not
     // the first registry entry with this origin.
     const match = pickLiveCheckout(projects
-      .filter((project) => localIdentity !== null && asString(project.origin) === localIdentity)
+      .filter((project) => localIdentities.has(asString(project.origin) ?? ""))
       .map((project) => ({
         name: asString(project.name),
         lastOpenedAt: typeof project.lastOpenedAt === "number" ? project.lastOpenedAt : 0,

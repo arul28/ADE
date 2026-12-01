@@ -2263,6 +2263,10 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
   Personal/no-project chats are excluded. Returns ranked matches with a deep
   link per result. Prefer this over grepping .ade/ internals.
 
+  It searches this machine only; for other machines' chats use
+  daex chat list --all-machines --text. Run from inside a chat, --text marks
+  that chat's own hits [this chat].
+
     $ daex search "login redirect" --text
     $ daex search "flaky test" --kind chat,terminal --text
     $ daex search "auth" --lane fix-login --limit 10 --json
@@ -24069,15 +24073,36 @@ function hasLinearFieldInput(input: LinearFieldInput): boolean {
   return Object.values(input).some((value) => (Array.isArray(value) ? value.length > 0 : value !== undefined));
 }
 
+/** Past this many characters `daex linear issue --text` cuts the description and says so. */
+const LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS = 20_000;
+
+/** `ABC-12  Title  (In Progress)` for a parent or a sub-issue. */
+function linearIssueRefLine(ref: unknown): string | null {
+  if (!isRecord(ref)) return null;
+  const identifier = asString(ref.identifier);
+  if (!identifier) return null;
+  const state = asString(ref.stateName);
+  return `${identifier}  ${asString(ref.title) ?? ""}${state ? `  (${state})` : ""}`.trimEnd();
+}
+
 /**
- * `daex linear issue <id> --text`: the facts, then the whole description (the
- * generic key-value view cut it at 96 characters).
+ * `daex linear issue <id> --text`: the facts (parent, sub-issues and comment
+ * count included), then the description, whole up to a generous cap that says
+ * where it was cut (the generic key-value view cut it at 96 characters).
  */
 function formatLinearIssueText(result: unknown, fallbackId: string): string {
   const value = unwrapActionEnvelope(result);
   if (!isRecord(value)) return `Linear issue ${fallbackId} was not found.`;
   const issue = isRecord(value.issue) ? value.issue : value;
   const labels = Array.isArray(issue.labels) ? issue.labels.map((label) => asString(label)).filter(Boolean).join(", ") : null;
+  const children = Array.isArray(issue.childIssues) ? issue.childIssues.map(linearIssueRefLine).filter((line): line is string => Boolean(line)) : [];
+  // The detail read asks for the first 50 sub-issues and comment ids
+  // (`ISSUE_DETAIL_FIELDS_FRAGMENT`); the issue keeps whether more exist in `raw`.
+  const rawChildren = isRecord(issue.raw) && isRecord(issue.raw.children) ? issue.raw.children : null;
+  const moreChildren = rawChildren !== null && isRecord(rawChildren.pageInfo) && rawChildren.pageInfo.hasNextPage === true;
+  const comments = isRecord(issue.raw) && isRecord(issue.raw.comments) ? issue.raw.comments : null;
+  const commentNodes = comments && Array.isArray(comments.nodes) ? comments.nodes.length : null;
+  const moreComments = comments && isRecord(comments.pageInfo) && comments.pageInfo.hasNextPage === true;
   const facts = renderKeyValues(
     `${asString(issue.identifier) ?? fallbackId}  ${asString(issue.title) ?? ""}`.trimEnd(),
     [
@@ -24085,13 +24110,28 @@ function formatLinearIssueText(result: unknown, fallbackId: string): string {
       ["assignee", asString(issue.assigneeName) ?? "unassigned"],
       ["labels", labels],
       ["project", asString(issue.projectName)],
+      ["parent", linearIssueRefLine(issue.parentIssue)],
+      ["sub-issues", children.length ? `${children.length}${moreChildren ? "+" : ""}` : null],
+      ["comments", commentNodes == null ? null : moreComments ? `${commentNodes}+` : commentNodes],
       ["archived", asString(issue.archivedAt)],
       ["url", asString(issue.url)],
     ],
-    ["labels", "url"],
+    ["labels", "parent", "url"],
   );
-  const description = asString(issue.description)?.trim();
-  return [facts, "", description || "(no description)"].join("\n");
+  const childLines = children.map((line) => `  ${line}`);
+  const description = asString(issue.description)?.trim() ?? "";
+  const cut = description.length > LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS;
+  return [
+    facts,
+    ...(childLines.length
+      ? ["", moreChildren ? `Sub-issues (the first ${children.length}; a partial list, see the issue in Linear for the rest):` : "Sub-issues:", ...childLines]
+      : []),
+    "",
+    cut ? description.slice(0, LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS) : description || "(no description)",
+    ...(cut
+      ? ["", `(Description cut at ${LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS.toLocaleString("en-US")} of ${description.length.toLocaleString("en-US")} characters. \`daex linear issue ${asString(issue.identifier) ?? fallbackId} --json\` prints all of it.)`]
+      : []),
+  ].join("\n");
 }
 
 /** `Updated ADE-12: Title` plus the state line and URL; `fallbackId` when the action returns nothing. */
@@ -35815,6 +35855,18 @@ function runIdFromWatchValues(values: JsonObject): string {
   return requireValue(null, "run id");
 }
 
+/**
+ * A DAEX Cloud lane computer holds only its own lane, so its lane list reads
+ * as if no other lane existed. Name where the others are. A merged
+ * `--all-machines` list already shows them.
+ */
+function withOtherMachinesLanesHint(text: string, value: unknown): string {
+  if (!isAdeCloudComputer()) return text;
+  const lanes = isRecord(value) && Array.isArray(value.lanes) ? value.lanes : [];
+  if (lanes.some((lane) => isRecord(lane) && MACHINE_ROW_KEY in lane)) return text;
+  return `${text}\n\nOther machines' lanes: daex cloud lanes · daex lanes list --machine <name>`;
+}
+
 function renderLaneGraph(result: unknown): string {
   const lanesRaw =
     isRecord(result) && Array.isArray(result.lanes) ? result.lanes : [];
@@ -37745,6 +37797,11 @@ export function renderTable(
      * it is a wrong one ("Browser tab not found").
      */
     fullColumns?: readonly string[];
+    /**
+     * A line printed under the table when any cell was shortened, naming the
+     * form that prints them whole. Nothing is printed when every cell fits.
+     */
+    cutNote?: string;
   } = {},
 ): string {
   if (rows.length === 0) return emptyMessage;
@@ -37774,10 +37831,16 @@ export function renderTable(
       )
       .join("  ")
       .trimEnd();
+  const cut = options.cutNote
+    ? rows.some((row) => row.some((entry, index) =>
+      cellWidth(index) !== Number.POSITIVE_INFINITY
+        && cell(entry, cellWidth(index)) !== cell(entry, Number.POSITIVE_INFINITY)))
+    : false;
   return [
     renderRow(headers),
     widths.map((width) => "-".repeat(width)).join("  "),
     ...rows.map(renderRow),
+    ...(cut ? ["", options.cutNote] : []),
   ].join("\n");
 }
 
@@ -38196,10 +38259,16 @@ function formatDiffSummary(value: unknown): string {
 function formatSearchResults(value: unknown): string {
   const record = isRecord(value) ? value : {};
   const results = firstArray(value, ["results", "items"]);
+  // Run from a chat, that chat's own prompt is often the best match for its own
+  // query. Its hits stay in place (paging and counts are the server's) and are
+  // marked, so they are not read as another chat's.
+  const callerSessionId = process.env.ADE_CHAT_SESSION_ID?.trim() || null;
+  const isCallerHit = (item: JsonObject) => callerSessionId !== null && item.sessionId === callerSessionId;
+  const callerHits = results.filter(isCallerHit).length;
   const rows = results.map((item) => ({
     kind: truncateCell(asString(item.kind) ?? "", 10),
     project: truncateCell(asString(item.projectName) ?? "", 24),
-    title: truncateCell(asString(item.title) ?? "", 40),
+    title: truncateCell(`${isCallerHit(item) ? "[this chat] " : ""}${asString(item.title) ?? ""}`, 40),
     snippet: truncateCell(asString(item.snippet) ?? "", 60),
     id: truncateCell(asString(item.id) ?? "", 60),
   }));
@@ -38242,7 +38311,13 @@ function formatSearchResults(value: unknown): string {
   const projectsUnavailable = Array.isArray(record.projectsUnavailable)
     ? record.projectsUnavailable.filter((project): project is string => typeof project === "string" && project.trim().length > 0)
     : [];
-  if (projectsSearched != null) lines.push(`coverage: ${projectsSearched} project${projectsSearched === 1 ? "" : "s"} searched`);
+  // The search reads this machine's index only; other machines' chats are one command away.
+  if (projectsSearched != null) {
+    lines.push(`coverage: ${projectsSearched} project${projectsSearched === 1 ? "" : "s"} searched, on this machine only (other machines' chats: daex chat list --all-machines --text)`);
+  }
+  if (callerHits > 0) {
+    lines.push(`this chat: ${callerHits} hit${callerHits === 1 ? " is" : "s are"} from the chat running this search, marked [this chat]`);
+  }
   if (projectsUnavailable.length) lines.push(`unavailable projects: ${projectsUnavailable.join(", ")}`);
   const nextCursor = asString(record.nextCursor);
   if (nextCursor) lines.push(`more: --cursor ${nextCursor}`);
@@ -38505,6 +38580,9 @@ function chatListLastActivity(session: JsonObject): string {
   return at ? relativeTime(at) : "";
 }
 
+/** Under a chat list whose titles (or other cells) were shortened to fit. */
+const CHAT_LIST_CUT_NOTE = "Some cells are shortened to fit. Run the same command with --json to print them whole.";
+
 function formatChatList(value: unknown): string {
   const sessions = firstArray(value, ["sessions", "chats", "items"]);
   const hasCliRows = sessions.some((session) => session.kind === "cli");
@@ -38518,7 +38596,7 @@ function formatChatList(value: unknown): string {
       session.laneId,
       session.title,
     ]);
-    return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "lane"] });
+    return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "lane"], cutNote: CHAT_LIST_CUT_NOTE });
   }
   // A tracked CLI child reads its terminal status (and exit code) in place of
   // a chat's; its parent column is what an agent polling its children needs.
@@ -38541,7 +38619,7 @@ function formatChatList(value: unknown): string {
       ];
     },
   );
-  return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "lane", "parent"] });
+  return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "lane", "parent"], cutNote: CHAT_LIST_CUT_NOTE });
 }
 
 function formatChatSummary(value: unknown): string {
@@ -38847,7 +38925,18 @@ function formatChatRead(value: unknown): string {
     lines.push(row.timestamp ? `${row.role} ${row.timestamp}` : row.role);
     lines.push(row.text.length ? row.text : "(empty)");
   }
-  if (record.truncated === true) lines.push("", "(bounded transcript window; more content exists)");
+  if (record.truncated === true) {
+    // The read is bounded by --limit messages and a --max-chars budget, and a
+    // message that did not fit ends in "...". Say which knob gets the rest.
+    // A `--page` read counts only its own page, so its total is not the chat's.
+    if (record.cursorKind === "byte") {
+      lines.push("", `(This page: ${entries.length} message${entries.length === 1 ? "" : "s"}, cut to fit; older content exists. A cut message ends in "...". --max-chars (default 8000, up to 120000) fits more on a page; the more: line reads the next one.)`);
+    } else {
+      const total = typeof record.totalEntries === "number" ? record.totalEntries : null;
+      const shown = total !== null ? `${entries.length} of ${total} messages shown` : "more content exists";
+      lines.push("", `(Cut to fit: ${shown}; a cut message ends in "...". The budget is --max-chars, default 8000, up to 120000. For more: --max-chars 120000, --limit <n>, or --page for older messages.)`);
+    }
+  }
   if (typeof record.nextCursor === "number") {
     lines.push(`more: --page --cursor ${record.nextCursor}`);
   }
@@ -41564,7 +41653,7 @@ function formatTextOutput(
     typeof value.visual === "string" &&
     (!formatter || formatter === "lanes")
   )
-    return value.visual;
+    return formatter === "lanes" ? withOtherMachinesLanesHint(value.visual, value) : value.visual;
   switch (formatter) {
     case "settings-find":
       return formatSettingsFind(value);
@@ -41784,7 +41873,7 @@ function formatTextOutput(
     case "linear-quick-view":
       return formatLinearQuickView(value);
     case "lanes":
-      return renderLaneGraph(value);
+      return withOtherMachinesLanesHint(renderLaneGraph(value), value);
     case "lane-detail":
       return formatLaneDetail(value);
     case "git-status":
