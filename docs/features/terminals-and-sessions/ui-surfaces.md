@@ -166,7 +166,9 @@ session's summary.
 - **Pushes.** A use that adds a mark, or a hold taken or let go, pushes the row
   (`sessionService.notifyChanged`) and the chat header (`session_meta_updated`
   with `toolUse`). The cloud iPhone is the machine's, so its calls tell every
-  open project (`noteCloudPhoneHolderMayHaveMoved`).
+  open project (`noteCloudPhoneHolderMayHaveMoved`). The sync roster carries
+  each booted chat's `toolUse` and `currentTurnStartedAt` (`rosterBuilder.ts`),
+  so a phone's rows follow the marks between Work refreshes.
 - **Other machines and sleep.** A foreign row carries `toolUse` from its own
   brain. A sleeping DAEX Cloud lane's saved summary has none, so it shows no
   marks and the read never wakes it. A brain restart loses uses; holds come
