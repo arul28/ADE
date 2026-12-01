@@ -1590,6 +1590,9 @@ enum ADEPreviewScreen: String, CaseIterable {
   case settingsMachineUpdates = "settings-machine-updates"
   /// The Mac Studio's page with its ADE card and Update & restart.
   case settingsMachineUpdatePage = "settings-machine-update-page"
+  /// Settings › Agents with three spend caps and spend so far. See
+  /// `SpendCapPreviewHost` (`SettingsSpendCapPage.swift`).
+  case settingsSpendCap = "settings-spend-cap"
   /// The Work list's slim "Couldn't load your chats" notice. See
   /// `WorkLoadNoticePreviewHost`.
   case workLoadNotice = "work-load-notice"
@@ -1792,6 +1795,8 @@ struct ADEPreviewScreenHost: View {
       LanesRecentlyDeletedPreviewHost()
     case .settingsMachines:
       SettingsMachinesPreviewHost()
+    case .settingsSpendCap:
+      SpendCapPreviewHost()
     case .settingsMachinePage:
       SettingsMachinesPreviewHost(showsPage: true)
     case .settingsMachinePageFailing:

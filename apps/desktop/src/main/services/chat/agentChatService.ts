@@ -26513,8 +26513,9 @@ export function createAgentChatService(args: {
     try {
       const plan = resolveSessionLaunchPlan(managed);
       if (plan && !plan.instanceId) return "pay_per_use";
-      const provider = managed.session.provider;
-      if (provider !== "claude" && provider !== "codex") return "unknown";
+      const sessionProvider = managed.session.provider;
+      if (sessionProvider !== "claude" && sessionProvider !== "codex") return "unknown";
+      const provider = sessionProvider as "claude" | "codex";
       if (provider === "claude" && (process.env.ANTHROPIC_BASE_URL?.trim() || process.env.ANTHROPIC_AUTH_TOKEN?.trim() || process.env.ANTHROPIC_API_KEY?.trim())) return "unknown";
       if (provider === "codex" && process.env.OPENAI_API_KEY?.trim()) return "unknown";
       const instance = turnUsageAccounts.lookupInstance(provider, plan?.instanceId ?? managed.session.instanceId ?? null);
