@@ -29,6 +29,7 @@ import { AppleDeviceNoticeStrip, AppleDeviceStatusStrip } from "./AppleDeviceSta
 import { readAppleViewMode, writeAppleViewMode, type AppleViewMode } from "./appleDeviceState";
 import { useCloudPhoneFrames } from "./useCloudPhoneFrames";
 import {
+  cloudPhoneEndedWords,
   cloudPhoneMinutesLeft,
   formatPhoneSpan,
   noteCloudPhoneInput,
@@ -64,17 +65,6 @@ const STARTING_READ_MS = 3_000;
 const LIVE_READ_MS = 30_000;
 /** A view link that could not be fetched is asked for again after this. */
 const LINK_RETRY_MS = 10_000;
-
-const END_REASONS: Readonly<Record<string, string>> = {
-  idle: `It stopped after ${CLOUD_PHONE_IDLE_MINUTES} minutes with nothing to do.`,
-  time_limit: "It reached its time limit.",
-  // No per-phone billing mode reaches the app (a phone started before credits keeps minutes): true for both.
-  spend_cap: "It reached its spend limit.",
-  stopped: "It was stopped.",
-  credit: `${BRAND.CLOUD_NAME} could not keep it running.`,
-  crashed: "It crashed.",
-  no_capacity: "No cloud iPhone was free.",
-};
 
 /**
  * How often the pane reads the phone: again, slowly, when it hasn't been read
@@ -328,8 +318,7 @@ function CloudPhoneStrip({ control, failure = control.failure }: { control: Clou
   }
   if (failure) return <AppleDeviceStatusStrip error={failure} onDismiss={dismiss} />;
   if (status?.access === "on" && off) {
-    const reason = phone?.endReason ? END_REASONS[phone.endReason] : null;
-    const why = phone?.endReason ? ` ${reason ?? `It ended (${phone.endReason}).`}` : "";
+    const why = phone?.endReason ? ` ${cloudPhoneEndedWords(phone.endReason)}` : "";
     // Start stays even with the credits used up: extra credits may allow it,
     // and when they don't the server's refusal shows here. The iPhone draws
     // from the account's credits, one balance.

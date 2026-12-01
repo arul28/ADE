@@ -135,17 +135,27 @@ type ToolUseSource = {
   remoteWorkActiveMachineKeys?: string[] | null;
 };
 
-/** An older brain's remote-work entry as a `machine` use, for the same liveness rule. */
-function legacyMachineUse(entry: AgentChatRemoteWorkUse): SessionToolUse {
-  return {
-    tool: "machine",
-    machineKey: entry.machineKey,
-    machineName: entry.machineName,
-    machinePlatform: entry.machinePlatform,
-    since: entry.lastStartedAt,
-    lastUsedAt: entry.lastStartedAt,
-    held: false,
-  };
+/**
+ * An older brain's remote-work entries as `machine` uses, for the same
+ * liveness rule: one per machine, as the record keeps them (an older brain
+ * sends one entry per project there), at the latest start among its entries.
+ */
+function legacyMachineUses(entries: readonly AgentChatRemoteWorkUse[]): SessionToolUse[] {
+  const byMachine = new Map<string, SessionToolUse>();
+  for (const entry of entries) {
+    const known = byMachine.get(entry.machineKey);
+    if (known && known.lastUsedAt >= entry.lastStartedAt) continue;
+    byMachine.set(entry.machineKey, {
+      tool: "machine",
+      machineKey: entry.machineKey,
+      machineName: entry.machineName,
+      machinePlatform: entry.machinePlatform,
+      since: entry.lastStartedAt,
+      lastUsedAt: entry.lastStartedAt,
+      held: false,
+    });
+  }
+  return [...byMachine.values()];
 }
 
 /**
@@ -168,10 +178,10 @@ export function sessionToolUseOf(
   if (from === "row") {
     const active = source.remoteWorkActiveMachineKeys;
     if (!active?.length) return undefined;
-    const legacy = entries.filter((entry) => active.includes(entry.machineKey)).map(legacyMachineUse);
+    const legacy = legacyMachineUses(entries.filter((entry) => active.includes(entry.machineKey)));
     return legacy.length ? legacy : undefined;
   }
-  return entries.length ? entries.map(legacyMachineUse) : undefined;
+  return entries.length ? legacyMachineUses(entries) : undefined;
 }
 
 /**

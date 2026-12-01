@@ -135,6 +135,12 @@ export type MachineCallRequest = {
   wake?: boolean;
   /** Told while a start this call made waits for the computer (`MachineWakeProgress`). */
   onWakeProgress?: (progress: MachineWakeProgress) => void;
+  /**
+   * Told the machine as the request is sent to it (again for a replay): the
+   * caller's mark shows while the call runs there. A throw is logged, never
+   * the call's failure.
+   */
+  onSend?: (machine: MachineCallResult["machine"]) => void;
 };
 
 export type MachineCallResult = {
@@ -732,6 +738,11 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     // A long verb (an iOS build, a Gradle install, a test run) gets the
     // budget it has on that machine itself, not the three-minute cap.
     const timeoutMs = clampMachineCallTimeout(input.timeoutMs, label);
+    try {
+      input.onSend?.({ machineKey: machine.machineKey, name: machineName(machine), platform: machine.platform ?? null });
+    } catch (error) {
+      options.logger?.warn("agent_cross_machine.on_send_failed", { method, error: errorMessage(error) });
+    }
     const raw = await pool.request(machine, entry, label, method, params, timeoutMs);
     // An action answer is checked (refusal and size) by the pool; any other
     // answer gets the same size cap here.

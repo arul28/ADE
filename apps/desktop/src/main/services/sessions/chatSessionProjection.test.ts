@@ -91,14 +91,18 @@ describe("chatSessionProjection", () => {
     expect(await listSessionsWithChatProjection(services, { ...args, status: "detached", limit: 1 })).toEqual([]);
   });
 
+  const studio = { key: "mk-studio", name: "Studio", platform: "darwin" };
   it.each([
     { name: "a turn's use while the chat's turn runs", chatStatus: "active" as const, marks: ["browser"] },
     { name: "no turn's use once the chat is idle", chatStatus: "idle" as const, marks: [] },
-  ])("lists the session's tool marks judged on the chat's own turn: $name", async ({ chatStatus, marks }) => {
+    // Apps older than the record badge the other machines from `remoteWorkActiveMachineKeys`.
+    { name: "a device on another machine, named for older apps", chatStatus: "active" as const, tool: "android-emulator" as const, machine: studio, marks: ["android-emulator"], olderAppsMachines: ["mk-studio"] },
+    { name: "a shell on another machine, named for older apps", chatStatus: "active" as const, tool: "machine" as const, machine: studio, marks: ["machine"], olderAppsMachines: ["mk-studio"] },
+  ])("lists the session's tool marks judged on the chat's own turn: $name", async ({ chatStatus, tool, machine, marks, olderAppsMachines }) => {
     // The stored row reads idle; only the chat says whether a turn runs.
     const row = session();
     const sessionToolUse = createSessionToolUseRecord({ now: () => Date.parse("2026-08-01T10:02:00.000Z") });
-    sessionToolUse.noteUse({ sessionId: row.id, tool: "browser" });
+    sessionToolUse.noteUse({ sessionId: row.id, tool: tool ?? "browser", ...(machine ? { machine } : {}) });
     const services = {
       sessionService: { list: () => [row], get: () => null },
       agentChatService: {
@@ -112,6 +116,7 @@ describe("chatSessionProjection", () => {
     };
     const [listed] = await listSessionsWithChatProjection(services, { laneId: "lane-1" });
     expect((listed?.toolUse ?? []).map((use) => use.tool)).toEqual(marks);
+    expect(listed?.remoteWorkActiveMachineKeys).toEqual(olderAppsMachines);
   });
 
   it("carries the chat's provider account onto the terminal row", () => {

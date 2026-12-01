@@ -747,12 +747,14 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
 
   return {
     /**
-     * The chat that holds this brain's live phone (it started it or made its
-     * latest call), or null: no live run here, or nobody known. Memory only,
-     * as `liveRun` is. Not an action.
+     * The chat that holds this brain's live phone (its latest call, or the
+     * chat that started it while no call has reached it yet, as when the
+     * start's wait for a free phone ran out), or null: no live run here, or
+     * nobody known (a phone this brain reused). Memory only, as `liveRun` is.
+     * Not an action.
      */
     holder(): { chatSessionId: string; phoneId: string; since: string } | null {
-      const chatSessionId = liveRun?.holderChatSessionId?.trim();
+      const chatSessionId = (liveRun?.holderChatSessionId?.trim() || liveRun?.chatSessionId?.trim()) ?? null;
       if (!liveRun || !chatSessionId) return null;
       return { chatSessionId, phoneId: liveRun.phoneId, since: new Date(liveRun.heldAt).toISOString() };
     },

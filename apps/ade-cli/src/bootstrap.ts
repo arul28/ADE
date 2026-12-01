@@ -3757,10 +3757,14 @@ export async function createAdeRuntime(args: {
     }
     agentChatServiceHolder.current = agentChatService;
     if (agentChatService) {
-      const toolUseChats = agentChatService;
-      notifyChatToolUse.current = (sessionId) => toolUseChats.publishToolUse(sessionId);
+      // The headless chat service (no agent runtime) has neither: it runs no
+      // chat, so nothing shares a process and no header waits on a push.
+      const toolUseChats: Partial<Pick<typeof agentChatService, "publishToolUse" | "toolCallerIsAmbiguous">> = agentChatService;
+      const publishToolUse = typeof toolUseChats.publishToolUse === "function" ? toolUseChats.publishToolUse : null;
+      const toolCallerIsAmbiguous = typeof toolUseChats.toolCallerIsAmbiguous === "function" ? toolUseChats.toolCallerIsAmbiguous : null;
+      notifyChatToolUse.current = publishToolUse;
       // Chats that share an agent process (Kimi, Grok, Devin, Antigravity on one lane) show no marks.
-      sessionToolUse.setCallerGuard((sessionId) => toolUseChats.toolCallerIsAmbiguous(sessionId));
+      sessionToolUse.setCallerGuard(toolCallerIsAmbiguous);
       // A restored deleted lane takes back the chats its delete kept.
       const restoreChats = agentChatService;
       laneService.setOnDeletedLaneRestored((args) => restoreChats.reopenDeletedChatsWithLane(args));

@@ -50,14 +50,26 @@ export type SessionToolUseNote = {
   /** Another machine the tool ran on (`--machine`). */
   machine?: { key: string; name: string | null; platform: string | null } | null;
   desktopKind?: SessionToolUseDesktopKind | null;
+  /**
+   * When the call began (ms), when that was before it reached the record (a
+   * call to another machine that waited on a wake or a clone). The use counts
+   * for the turn it began in, never a later one. Default: now.
+   */
+  usedAt?: number | null;
 };
 
 /** What a read needs of the session: whether it still runs, and its turn. */
 export type SessionToolUseRow = SessionToolUseTurn & {
   id: string;
-  /** Ended or archived: a session that no longer runs shows no marks. */
+  /** Ended: the session no longer runs, so its uses go. */
   ended?: boolean;
+  /** Archived: shows no marks, but its uses stay (unarchived mid-turn, they show again). */
+  hidden?: boolean;
 };
+
+/** No turn of the session runs: its runtime is not running or waiting on the person mid-turn. */
+const turnRuns = (runtimeState: string | null | undefined): boolean =>
+  runtimeState === "running" || runtimeState === "waiting-input";
 
 export type SessionToolUseRecord = ReturnType<typeof createSessionToolUseRecord>;
 
@@ -84,15 +96,25 @@ export function createSessionToolUseRecord(args: {
   const failedUses = new WeakSet<SessionToolUse>();
   /** True for a session whose stamped calls may come from another session (`setCallerGuard`). */
   let callerGuard: ((sessionId: string) => boolean) | null = null;
+  /** The guard threw once: said once, not on every read. */
+  let guardFailureLogged = false;
 
-  /** A session the record cannot tell apart from another shows nothing: no mark beats a wrong one. */
+  /**
+   * A session the record cannot tell apart from another shows nothing: no
+   * mark beats a wrong one. A guard that throws answers nothing about the
+   * session, so it does not hide the marks of every session (most never share
+   * a process): the session counts as its own, and the failure is logged once.
+   */
   const callerIsAmbiguous = (sessionId: string): boolean => {
     if (!callerGuard) return false;
     try {
-      return callerGuard(sessionId);
+      return callerGuard(sessionId) === true;
     } catch (error) {
-      args.logger?.warn("session_tool_use.caller_guard_failed", { error: error instanceof Error ? error.message : String(error) });
-      return true;
+      if (!guardFailureLogged) {
+        guardFailureLogged = true;
+        args.logger?.warn("session_tool_use.caller_guard_failed", { sessionId, error: error instanceof Error ? error.message : String(error) });
+      }
+      return false;
     }
   };
 
@@ -137,6 +159,10 @@ export function createSessionToolUseRecord(args: {
       shownKeys.delete(row.id);
       return [];
     }
+    if (row.hidden) {
+      shownKeys.set(row.id, "");
+      return [];
+    }
     // Skipped, not deleted: the next read decides again once the doubt is gone.
     if (callerIsAmbiguous(row.id)) {
       shownKeys.set(row.id, "");
@@ -179,7 +205,8 @@ export function createSessionToolUseRecord(args: {
     const machineKey = note.machine?.key?.trim() || null;
     if (note.tool === "machine" && !machineKey) return noSettle;
     if (callerIsAmbiguous(sessionId)) return noSettle;
-    const at = new Date(now()).toISOString();
+    const nowMs = now();
+    const at = new Date(typeof note.usedAt === "number" && Number.isFinite(note.usedAt) ? Math.min(note.usedAt, nowMs) : nowMs).toISOString();
     let sessionUses = uses.get(sessionId);
     if (!sessionUses) {
       sessionUses = new Map();
@@ -196,8 +223,9 @@ export function createSessionToolUseRecord(args: {
       tool: note.tool,
       ...(machineKey ? { machineKey, machineName: note.machine?.name ?? null, machinePlatform: note.machine?.platform ?? null } : {}),
       ...(note.desktopKind ?? existing?.desktopKind ? { desktopKind: note.desktopKind ?? existing?.desktopKind ?? null } : {}),
-      since: existing?.since ?? at,
-      lastUsedAt: at,
+      since: existing?.since && existing.since < at ? existing.since : at,
+      // A call that began before the last use keeps the later time.
+      lastUsedAt: existing && existing.lastUsedAt > at ? existing.lastUsedAt : at,
       held: false,
     };
     sessionUses.set(key, written);
@@ -294,7 +322,10 @@ export function createSessionToolUseRecord(args: {
         if (!uses.has(row.id) && !holds.has(row.id)) return row.toolUse ? withoutToolUse(row) : row;
         const marks = marksOf({
           id: row.id,
-          ended: Boolean(row.archivedAt) || (row.status != null && row.status !== "running"),
+          // A row whose status left `running` (a dispose by id) while its turn
+          // still runs has not ended: the chat's runtime says so, not the row.
+          ended: row.status != null && row.status !== "running" && !turnRuns(row.runtimeState),
+          hidden: Boolean(row.archivedAt),
           runtimeState: row.runtimeState ?? null,
           currentTurnStartedAt: row.currentTurnStartedAt ?? null,
         }, holds.get(row.id));
