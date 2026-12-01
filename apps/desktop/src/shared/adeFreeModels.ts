@@ -106,6 +106,8 @@ export const ADE_FREE_MODELS_REPORTING_CREATE_MESSAGE =
   `A ${BRAND.NAME} Free Model runs only in a chat of its own. Start this chat with no parent chat (--no-parent in the CLI), or pick another model.`;
 /** Making a chat on one report to a parent (Report back, `daex chat promote`, `daex chat set-parent`). */
 export const ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE = `${OWN_CHAT_RULE} Pick another model for this chat first.`;
+/** The short reason beside a greyed "Report back" on a chat that runs one. */
+export const ADE_FREE_MODELS_REPORTING_CHANGE_SHORT = "Not with a free model";
 /** The model picker's line on a Free Models row in a chat that reports to its parent. */
 export const ADE_FREE_MODELS_REPORTING_ROW_LINE = "Only in a chat of its own";
 

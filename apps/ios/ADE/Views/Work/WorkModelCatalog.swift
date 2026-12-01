@@ -1614,6 +1614,17 @@ private func workProviderDisplayName(
     return curated.displayName
   }
 
+  // OpenCode's own services read as desktop names them, and the DAEX Free
+  // Models by their Free page name (`subProviderLabel` in modelFacts.ts).
+  if groupKey == "opencode" {
+    switch providerKey {
+    case workAdeFreeOpenCodeProviderId: return workFreeModelSourceLabel(workAdeFreeModelsSource)
+    case "opencode": return "OpenCode Zen"
+    case "opencode-go": return "OpenCode Go"
+    default: break
+    }
+  }
+
   switch providerKey {
   case "anthropic": return "Anthropic"
   case "openai": return "OpenAI"

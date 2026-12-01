@@ -1307,7 +1307,9 @@ the only caller of `inference.trygravity.ai`.
   with a parent, `chatReportsToParent` in `shared/adeFreeModels.ts`) shows no
   card, so no client sends its look (`/cloud/free-models/seen`) and its brain
   refuses its turns, a switch to one of these models, and making such a chat
-  report; the model pickers list them greyed with the reason. A new chat on
+  report; the model pickers list them greyed with the reason, and "Report
+  back" on a chat that runs one is greyed with "Not with a free model"
+  (desktop, web and iPhone). A new chat on
   one is refused, on the model the chat would store, when it would report or
   an agent starts it under itself (`--no-parent` makes a chat of its own). A
   chat that stopped reports to its parent (`peer`) is its own: it runs them
