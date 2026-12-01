@@ -376,6 +376,10 @@ final class WorkPhoneLaunchRun {
   /// The first message's answer was lost: its Retry checks the chat by send
   /// id before it sends again.
   private var sendAnswerLost = false
+  /// The lane's create answer was lost once: the lane stood on its machine
+  /// until the Retry, so someone may work in it by now. The start keeps
+  /// such a lane and never deletes it.
+  private var laneCameLate = false
 
   init(launchId: String, plan: WorkPhoneLaunchPlan, machine: WorkPhoneLaunchMachine, store: ChatLaunchStore, pendingFileRefs: [AgentChatFileRef]) {
     self.launchId = launchId
@@ -555,12 +559,15 @@ final class WorkPhoneLaunchRun {
     let answerLost = !queued && !lookupFailed && workPhoneLaunchAnswerLost(error)
     if answerLost {
       // A lost create keeps its id: the Retry's repeat gets its answer.
+      if stage == .lane { laneCameLate = true }
       if stage == .send { sendAnswerLost = true }
     } else if !queued, !lookupFailed, !unchecked {
       // The machine answered the create with an error, which its ledger
       // keeps under the id: a Retry is a new create, under a new id.
       switch stage {
-      case .lane: laneCommandId = UUID().uuidString.lowercased()
+      case .lane:
+        laneCommandId = UUID().uuidString.lowercased()
+        laneCameLate = false
       case .agent: agentCommandId = UUID().uuidString.lowercased()
       default: break
       }
@@ -598,10 +605,10 @@ final class WorkPhoneLaunchRun {
 
   /// Deletes the lane this start made, and with it every value and stage
   /// that lived in it (saved files, a lost send answer's flag): a Retry then
-  /// makes the lane and everything after it again. Its create's answer
-  /// (first or replayed) named it as this start's.
+  /// makes the lane and everything after it again. A lane that came late
+  /// (`laneCameLate`) stays: the start keeps it, and a Retry runs in it.
   private func dropCreatedLane() async {
-    guard let created = createdLane else { return }
+    guard let created = createdLane, !laneCameLate else { return }
     do {
       try await machine.deleteLane(self, created.id)
     } catch {

@@ -541,7 +541,9 @@ under the same id and uses its answer; it never looks for a lane or chat that
 might be this start's. A machine that restarted in between has lost the answer,
 so that Retry can make a second empty lane or chat: the accepted cost. An
 answered error renews the id, and a lane the start made and dropped renews
-both; a dropped lane is always deleted. A CLI start whose answer was lost
+both. A lane whose create answer was lost once is never deleted (someone may
+work in it by the time of the Retry): the start keeps it and a Retry runs in
+it. A CLI start whose answer was lost
 blocks Retry: on a machine that lost the answer, a repeat would start a second
 CLI and run the prompt twice.
 
