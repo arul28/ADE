@@ -13,6 +13,8 @@
  * iOS mirrors it in `WorkFreeModels.swift`; keep the two together.
  */
 
+import { BRAND } from "./brand";
+
 /** The OpenCode provider id every ADE Free Model runs under: `opencode/ade-free/<alias>`. */
 export const ADE_FREE_OPENCODE_PROVIDER_ID = "ade-free";
 
@@ -79,6 +81,33 @@ export function adeFreeModelById(modelId: string | null | undefined): AdeFreeMod
 export function isAdeFreeModelId(modelId: string | null | undefined): boolean {
   return adeFreeModelById(modelId) !== null;
 }
+
+/**
+ * Whether a chat reports to a parent chat: stored `spawnKind: "subagent"`
+ * with a parent. Such a chat never runs an ADE Free Model, and no client
+ * reports it as watched or shows it a sponsored card. A chat of its own (no
+ * parent, or a parent it does not report to, `peer`) runs them with cards.
+ */
+export function chatReportsToParent(session: {
+  orchestrationParentSessionId?: string | null;
+  spawnKind?: string | null;
+} | null | undefined): boolean {
+  return session?.spawnKind === "subagent" && Boolean(session.orchestrationParentSessionId?.trim());
+}
+
+const OWN_CHAT_RULE = `A ${BRAND.NAME} Free Model runs only in a chat of its own, not in a chat that reports to another chat.`;
+/** A turn of a chat that reports to a parent, or a model switch to one there. */
+export const ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE = `${OWN_CHAT_RULE} Take this chat over (Stop reports), or start a new chat.`;
+/** A parent's message to its chat on one that does not report: told to the parent's agent. */
+export const ADE_FREE_MODELS_PARENT_MESSAGE_REFUSED =
+  `A ${BRAND.NAME} Free Model runs only in a chat of its own, so this chat takes no messages from its parent chat. Use another model for a chat that works for you.`;
+/** A new chat on one with a parent that it reports to, or that an agent starts under itself (`daex chat create`). */
+export const ADE_FREE_MODELS_REPORTING_CREATE_MESSAGE =
+  `A ${BRAND.NAME} Free Model runs only in a chat of its own. Start this chat with no parent chat (--no-parent in the CLI), or pick another model.`;
+/** Making a chat on one report to a parent (Report back, `daex chat promote`, `daex chat set-parent`). */
+export const ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE = `${OWN_CHAT_RULE} Pick another model for this chat first.`;
+/** The model picker's line on a Free Models row in a chat that reports to its parent. */
+export const ADE_FREE_MODELS_REPORTING_ROW_LINE = "Only in a chat of its own";
 
 /** A refusal from the account server for an ADE Free Model: its `CloudFreeModelsErrorCode` and its own sentence. */
 export type AdeFreeModelsServerRefusal = { code: string; message: string };

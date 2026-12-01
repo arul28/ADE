@@ -122,6 +122,10 @@ enum CloudNoComputerPreviews {
       return CloudSignInFixture.view(String(name.dropFirst("duo-cloud-sign-in-".count)))
     case "duo-cloud-models":
       return AnyView(CloudModelsFixture())
+    case "duo-cloud-models-reporting":
+      // The picker of a chat that reports to a parent chat: the DAEX Free
+      // Models rows are grey, with a lock and the reason.
+      return AnyView(CloudModelsFixture(catalog: CloudNoComputerFixtureData.freeCatalog, currentModelId: "opencode/opencode/big-pickle", currentProvider: "opencode", reportsToParent: true))
     case "duo-cloud-lanes":
       return AnyView(CloudLanesFixture())
     case "duo-cloud-new-chat-free":
@@ -564,18 +568,29 @@ private struct CloudFreeNewChatFixture: View {
 
 /// The models ADE Cloud runs, with a provider that signs in on the desktop.
 private struct CloudModelsFixture: View {
+  var catalog = CloudNoComputerFixtureData.catalog
+  var currentModelId = "anthropic/claude-sonnet-4-5"
+  var currentProvider = "claude"
+  var reportsToParent = false
+
   var body: some View {
     ADEColor.pageBackground.ignoresSafeArea()
       .sheet(isPresented: .constant(true)) {
         WorkModelPickerSheet(
-          currentModelId: "anthropic/claude-sonnet-4-5",
-          currentProvider: "claude",
+          currentModelId: currentModelId,
+          currentProvider: currentProvider,
           isBusy: false,
-          cloudCatalog: CloudNoComputerFixtureData.catalog
+          cloudCatalog: catalog,
+          adeFreeModelsBlockedInChat: reportsToParent
         ) { _, _, _, _ in }
       }
       .task {
-        AccountCloudLaunchStore.shared.seedPreview(catalog: CloudNoComputerFixtureData.catalog, catalogError: nil, entries: [])
+        AccountCloudLaunchStore.shared.seedPreview(catalog: catalog, catalogError: nil, entries: [])
+        guard reportsToParent else { return }
+        // The account offers the DAEX Free Models and the person said yes, so
+        // only the reporting rule keeps the rows off.
+        let account: CloudPhoneAccount? = try? JSONDecoder().decode(CloudPhoneAccount.self, from: Data(#"{"plan":"free","hours":{"includedMilli":600000,"usedMilli":0,"leftMilli":600000,"percentUsed":0,"state":"none"},"freeModels":{"modelIds":["opencode/ade-free/deepseek-v4.1-flash","opencode/ade-free/glm-5.3-flash"],"available":true,"consent":"granted","format":"below_reply"}}"#.utf8))
+        AccountCloudStore.shared.seedPreview(access: nil, account: account)
       }
   }
 }

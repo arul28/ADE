@@ -57,7 +57,98 @@ export type CloudLaneWorkState = {
    * no wake). Unset when the check couldn't run.
    */
   checkedBy?: "computer" | "backups";
+  /**
+   * With `backups`: the rest those backups are from (`backups.restedAt`). The
+   * delete sends it back (`onlyIfRestedAt`), so a start since, from any
+   * device, which may have made work this check never saw, refuses it.
+   */
+  restedAt?: number;
+  /**
+   * A DAEX Cloud Mac that isn't on: nothing was read on it, and nothing on it
+   * can be pushed without starting it, so no push is offered. What the
+   * account saved of its lanes still shows.
+   */
+  macAtRest?: true;
 };
+
+/** Why the work isn't checked when the account's read of the computer failed: the check could start it. */
+export const CLOUD_WORK_UNREAD_MESSAGE = `${BRAND.NAME} couldn't read this computer from your account, so it didn't check its work.`;
+
+/** Why a stopped Mac's work isn't checked: the check would start it (`cloudRestingWorkState`). */
+export const CLOUD_MAC_AT_REST_WORK_MESSAGE = `${BRAND.NAME} can't check a stopped Mac for work that isn't on GitHub without starting it.`;
+
+/** One lane's backup, as the work check reads it (`CloudLaneBackup`). */
+type CloudLaneBackupFacts = {
+  laneId: string;
+  laneName?: string | null;
+  branchRef?: string | null;
+  commits: number;
+  files: number;
+  savedAt: number;
+};
+
+/**
+ * The lanes a computer's backups say have work off GitHub: the newest backup
+ * of each lane, with commits or changed files. A backup the computer restored
+ * from another one is its lane's too (the list includes those).
+ */
+export function cloudWorkLanesFromBackups(backups: readonly CloudLaneBackupFacts[]): CloudLaneWorkLane[] {
+  const newest = new Map<string, CloudLaneBackupFacts>();
+  for (const backup of backups) {
+    const seen = newest.get(backup.laneId);
+    if (!seen || backup.savedAt > seen.savedAt) newest.set(backup.laneId, backup);
+  }
+  return Array.from(newest.values())
+    .filter((backup) => backup.commits > 0 || backup.files > 0)
+    .map((backup) => ({
+      laneId: backup.laneId,
+      laneName: backup.laneName ?? "",
+      branchRef: backup.branchRef ?? "",
+      primary: false,
+      dirty: backup.files > 0,
+      ahead: backup.commits,
+      files: backup.files,
+      state: "unpushed" as const,
+    }));
+}
+
+/**
+ * The work check of a computer at rest, with no wake, or null when only the
+ * computer itself can say (the caller asks it, which wakes it):
+ * - rested with every lane saved (`backups.saved`; any start clears it): its
+ *   lane backups say what isn't on GitHub, exactly;
+ * - a DAEX Cloud Mac that isn't on: unknown (`CLOUD_MAC_AT_REST_WORK_MESSAGE`).
+ *   A start for the check would make a Mac session that can't run the check
+ *   until it is ready, minutes later, so it never starts for it.
+ * `readBackups` reads the account's backups of the computer's machine key;
+ * a read that fails leaves the saved case to the computer (a Mac: unknown).
+ */
+export async function cloudRestingWorkState(
+  instance: { status: string; os?: string | null; backups?: { saved: boolean; restedAt?: number | null } | null } | null,
+  machineKey: string | null,
+  readBackups: ((machineKey: string) => Promise<readonly CloudLaneBackupFacts[]>) | null,
+  onReadFailed?: (error: unknown) => void,
+): Promise<CloudLaneWorkState | null> {
+  if (!instance || instance.status === "running") return null;
+  if (instance.backups?.saved === true && machineKey && readBackups) {
+    try {
+      const unpushedLanes = cloudWorkLanesFromBackups(await readBackups(machineKey));
+      const restedAt = instance.backups.restedAt;
+      return {
+        unpushed: unpushedLanes.length > 0,
+        unpushedLanes,
+        message: null,
+        checkedBy: "backups",
+        ...(typeof restedAt === "number" ? { restedAt } : {}),
+        ...(instance.os === "mac" ? { macAtRest: true as const } : {}),
+      };
+    } catch (error) {
+      onReadFailed?.(error);
+    }
+  }
+  if (instance.os === "mac") return { unpushed: null, unpushedLanes: [], message: CLOUD_MAC_AT_REST_WORK_MESSAGE, macAtRest: true };
+  return null;
+}
 
 /** What a person picked when they deleted a cloud lane. */
 export type CloudLaneDeleteOptions = {
@@ -74,6 +165,12 @@ export type CloudLaneDeleteOptions = {
    * Nothing is checked, saved or pushed first.
    */
   keepLane?: boolean;
+  /**
+   * The rest the work check read the lane's work from (`CloudLaneWorkState.restedAt`):
+   * the computer goes only while it still rests from it, else nothing is deleted
+   * and the answer says to check again.
+   */
+  onlyIfRestedAt?: number;
 };
 
 export type CloudLaneDeleteResult = {

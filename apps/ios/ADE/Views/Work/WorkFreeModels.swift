@@ -85,6 +85,21 @@ func workIsAdeFreeModel(_ modelId: String?) -> Bool {
   workAdeFreeModel(modelId: modelId) != nil
 }
 
+/// A chat that reports to a parent chat (`chatReportsToParent`): stored
+/// `subagent` with a parent. It never runs an ADE Free Model (the brain
+/// refuses its turns), so it sends no "seen" report and shows no card. A chat
+/// of its own (no parent, or a parent it stopped reporting to) does both.
+func workChatReportsToParent(spawnKind: AgentChatSpawnKind?, parentSessionId: String?) -> Bool {
+  guard spawnKind == .subagent else { return false }
+  return !(parentSessionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+}
+
+/// `ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE`, in fewer words for a phone alert.
+let workAdeFreeModelsReportingChatMessage =
+  "A \(Brand.name) Free Model runs only in a chat of its own. Take this chat over, or start a new chat."
+/// `ADE_FREE_MODELS_REPORTING_ROW_LINE`: the picker's line on their rows in such a chat.
+let workAdeFreeModelsReportingRowLine = "Only in a chat of its own"
+
 /// A free model that shows sponsored cards in its chats: never picked for a
 /// person who did not choose it (`isAdSupportedFreeModelId`).
 func workIsAdSupportedFreeModel(_ modelId: String) -> Bool {
