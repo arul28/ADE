@@ -23,36 +23,44 @@ export const tokenCount = (value: unknown): number => (typeof value === "number"
  * `skipped`.
  */
 function streamLines(read: (line: string) => void, skipped: (bytes: number) => void) {
+  const NEWLINE = 10;
   const decoder = new TextDecoder();
-  const encoder = new TextEncoder();
   let pending = "";
+  /** The bytes of `pending` as they came, with a character a chunk cut in two. */
+  let pendingBytes = 0;
   let skipping = false;
   return {
     push(chunk: Uint8Array) {
-      let text = decoder.decode(chunk, { stream: true });
+      let rest = chunk;
       if (skipping) {
-        // The rest of the long line: its bytes up to the line's end, each counted once.
-        const end = text.indexOf("\n");
+        // The rest of the long line, in bytes as they come: each counted once, up to the line's end.
+        const end = chunk.indexOf(NEWLINE);
         if (end < 0) {
           skipped(chunk.byteLength);
           return;
         }
-        skipped(encoder.encode(text.slice(0, end + 1)).byteLength);
-        text = text.slice(end + 1);
+        skipped(end + 1);
+        rest = chunk.subarray(end + 1);
         skipping = false;
       }
-      const lines = (pending + text).split("\n");
+      const lines = (pending + decoder.decode(rest, { stream: true })).split("\n");
       pending = lines.pop() ?? "";
       for (const line of lines) read(line);
+      const lastEnd = rest.lastIndexOf(NEWLINE);
+      pendingBytes = lastEnd < 0 ? pendingBytes + rest.byteLength : rest.byteLength - lastEnd - 1;
       if (pending.length > MAX_WATCHED_LINE_CHARS) {
-        skipped(encoder.encode(pending).byteLength);
+        skipped(pendingBytes);
+        // A character this chunk cut in two is part of the long line: it is counted, and never decoded.
+        decoder.decode();
         pending = "";
+        pendingBytes = 0;
         skipping = true;
       }
     },
     end() {
       if (!skipping) read(pending + decoder.decode());
       pending = "";
+      pendingBytes = 0;
       skipping = true;
     },
   };
@@ -225,8 +233,9 @@ async function refusalText(upstream: Response): Promise<string> {
     for (let bytes = 0; bytes < MAX_REFUSAL_BYTES;) {
       const { done, value } = await reader.read();
       if (done) break;
+      // One chunk can be larger than what is left: only that much is decoded.
+      text += decoder.decode(value.subarray(0, MAX_REFUSAL_BYTES - bytes), { stream: true });
       bytes += value.byteLength;
-      text += decoder.decode(value, { stream: true });
     }
   } catch {
     // The status decides.
