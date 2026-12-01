@@ -101,6 +101,7 @@ extension WorkSessionDestinationView {
       if heldModelPick == pick { heldModelPick = nil }
       return true
     } catch {
+      CrashReporting.breadcrumb("work.held_pick", message: "apply_failed", data: ["error": CrashReporting.redactedErrorDescription(error)])
       ADEHaptics.error()
       errorMessage = error.localizedDescription
       return false

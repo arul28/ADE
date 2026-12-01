@@ -115,9 +115,10 @@ extension WorkSessionDestinationView {
     sending = true
 
     // A model picked during a turn goes to the chat now, before the message
-    // that starts the next turn, as the desktop's Send does. A message sent
-    // into a running turn leaves it held.
-    if !useSteer, !(await writeHeldModelPickBeforeSend()) {
+    // that starts the next turn, as the desktop's Send does. While a turn runs
+    // by either signal (the live hint can be ahead of the row), the pick stays
+    // held: writing it restarts the chat's runtime and stops that turn.
+    if !useSteer, liveTurnActiveHint != true, !(await writeHeldModelPickBeforeSend()) {
       sending = false
       WorkPendingUploadPreviewStore.shared.release(pendingUploadRefs)
       localEchoMessages.removeAll { $0.id == echoId }

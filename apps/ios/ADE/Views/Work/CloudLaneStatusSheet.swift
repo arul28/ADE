@@ -110,6 +110,7 @@ final class CloudLaneSleepRequests: ObservableObject {
       ADEHaptics.success()
       actions.toast = ADEToastMessage(text: mac ? "\(name)'s Mac is stopping. Its drive is saved." : "\(name)'s computer is going to sleep.", kind: .info)
     } catch {
+      CrashReporting.breadcrumb("cloud.lane_status", message: "sleep_failed", data: ["error": CrashReporting.redactedErrorDescription(error)])
       ADEHaptics.error()
       actions.toast = ADEToastMessage(text: failed, kind: .failure, detail: cloudPhoneWords(cloudServerFailureMessage(error)) ?? "\(Brand.cloudName) couldn't do that.")
     }
@@ -356,10 +357,13 @@ struct CloudLaneStatusSheet: View {
       liveRead = .unsupported
     } catch {
       if Task.isCancelled { return }
+      CrashReporting.breadcrumb("cloud.lane_status", message: "status_read_failed", data: ["error": CrashReporting.redactedErrorDescription(error)])
       liveRead = .failed
     }
-    if let moves = try? await calls.moves() {
-      move = moves.first { $0.involves(instanceId) && !$0.isFinished }
+    do {
+      move = try await calls.moves().first { $0.involves(instanceId) && !$0.isFinished }
+    } catch {
+      CrashReporting.breadcrumb("cloud.lane_status", message: "moves_read_failed", data: ["error": CrashReporting.redactedErrorDescription(error)])
     }
   }
 

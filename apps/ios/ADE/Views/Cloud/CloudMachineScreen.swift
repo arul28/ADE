@@ -720,7 +720,11 @@ struct CloudMachineControls: View {
     defer { checkingSleep = false }
     var running: Int?
     if let client = await store.syncService.cloudServerClient() {
-      running = cloudRunningCount(try? await client.computerStatus(instanceId: machine.instanceId))
+      do {
+        running = cloudRunningCount(try await client.computerStatus(instanceId: machine.instanceId))
+      } catch {
+        CrashReporting.breadcrumb("cloud.machine", message: "status_read_failed", data: ["error": CrashReporting.redactedErrorDescription(error)])
+      }
     }
     if let question = cloudSleepQuestion(running: running, mac: machine.isMac) {
       sleepAsk = question

@@ -82,34 +82,6 @@ struct WorkChatStartTarget: Equatable {
   }
 }
 
-/// How far the phone's clock and a machine's may differ when a start looks
-/// for what its lost call made.
-private let workChatStartClockSlack: TimeInterval = 120
-
-/// When a lost create could have run on its machine: from Send to the time
-/// its step failed, each end widened by the clock slack.
-struct WorkChatStartWindow: Equatable {
-  let from: Date
-  let to: Date
-
-  func contains(_ stamp: String?) -> Bool {
-    guard let date = workParsedDate(stamp) else { return false }
-    return date >= from.addingTimeInterval(-workChatStartClockSlack)
-      && date <= to.addingTimeInterval(workChatStartClockSlack)
-  }
-}
-
-/// What a lookup for a lost create's result found.
-enum WorkChatStartFound<Value> {
-  /// Nothing in the window: the create never ran, so it runs now.
-  case none
-  /// Exactly one, with nothing in it yet: this start's.
-  case one(Value)
-  /// More than one, or one already in use: it can't be told from one
-  /// someone else made. Why, for the breadcrumb.
-  case unclear(String)
-}
-
 /// Whether a first message whose send answer was lost reached its chat.
 enum WorkOpenerCheck: Equatable {
   case delivered
@@ -128,14 +100,10 @@ struct WorkPhoneLaunchMachine {
   /// nothing needs waking.
   var wake: (@MainActor () async -> CloudLaneChatRoute)?
   var createLane: @MainActor (WorkPhoneLaunchRun) async throws -> LaneSummary
-  /// The lane a lost `lanes.create` answer made inside the window.
-  var findLane: @MainActor (WorkPhoneLaunchRun, WorkChatStartWindow) async throws -> WorkChatStartFound<LaneSummary>
-  /// Removes a lane this start made (its create answered) before anything ran in it.
+  /// Removes a lane this start made before anything ran in it.
   var deleteLane: @MainActor (WorkPhoneLaunchRun, _ laneId: String) async throws -> Void
   var saveFiles: @MainActor (WorkPhoneLaunchRun) async throws -> [AgentChatFileRef]
   var createChat: @MainActor (WorkPhoneLaunchRun) async throws -> AgentChatSessionSummary
-  /// The chat a lost `chat.create` answer made inside the window.
-  var findChat: @MainActor (WorkPhoneLaunchRun, WorkChatStartWindow) async throws -> WorkChatStartFound<AgentChatSessionSummary>
   /// True when every issue linked.
   var linkIssues: @MainActor (WorkPhoneLaunchRun, _ sessionId: String) async -> Bool
   /// The first message; answers the delivery state its echo shows.
@@ -175,9 +143,6 @@ extension WorkPhoneLaunchMachine {
         await refreshLanes()
         return lane
       },
-      findLane: { run, window in
-        try await calls.findLane(name: run.plan.newLaneName, window: window, target: at(run))
-      },
       deleteLane: { run, laneId in
         try await calls.deleteLane(laneId, target: at(run))
         await refreshLanes()
@@ -187,9 +152,6 @@ extension WorkPhoneLaunchMachine {
       },
       createChat: { run in
         try await calls.createChat(laneId: try run.requireLaneId(), target: at(run), commandId: run.agentCommandId)
-      },
-      findChat: { run, window in
-        try await calls.findChat(laneId: try run.requireLaneId(), window: window, target: at(run))
       },
       linkIssues: { run, sessionId in
         await calls.linkIssues(sessionId: sessionId, target: at(run))
@@ -382,16 +344,12 @@ final class WorkPhoneLaunchRun {
   let plan: WorkPhoneLaunchPlan
   private let machine: WorkPhoneLaunchMachine
   private weak var store: ChatLaunchStore?
-  let startedAt = Date()
 
   /// The checkout the start runs in (set by the wake for a cloud lane).
   private(set) var remoteRepo: WorkRemoteMachineRepo?
   private(set) var laneId: String?
   /// The lane this start made, while it still exists.
   private(set) var createdLane: LaneSummary?
-  /// The lane was found after a lost create answer, not answered to this
-  /// phone: it may be someone else's, so the start never deletes it.
-  private var laneAdopted = false
   private(set) var refs: [AgentChatFileRef] = []
   private(set) var chat: AgentChatSessionSummary?
   private(set) var terminal: TerminalSessionSummary?
@@ -402,10 +360,12 @@ final class WorkPhoneLaunchRun {
   /// The command ids of this start's creates: `lanes.create`, and
   /// `chat.create` or the CLI start. A machine keeps each id's answer (30
   /// minutes), and a repeat with the same args waits for or replays it, so a
-  /// Retry after a lost answer sends the same id and gets the first create's
-  /// lane or chat, never a second. Renewed when the machine answered the
-  /// create with an error (it would replay that error), and both when the
-  /// lane is dropped (the next lane is new, and the chat names it).
+  /// Retry after a lost answer sends the same create under the same id and
+  /// uses its answer: no lookup, no guess. Renewed when the machine answered
+  /// the create with an error (it would replay that error), and both when the
+  /// lane is dropped (the next lane is new, and the chat names it). A machine
+  /// that restarted between the create and the Retry lost the answer, so that
+  /// Retry can make a second empty lane or chat: the accepted cost.
   private(set) var laneCommandId = UUID().uuidString.lowercased()
   private(set) var agentCommandId = UUID().uuidString.lowercased()
   /// The files as the bubble shows them now: the phone's own copies until
@@ -413,10 +373,8 @@ final class WorkPhoneLaunchRun {
   private var shownFileRefs: [AgentChatFileRef]
   private var running = false
   private var deliveryState: String?
-  /// A step's answer was lost: the step may have happened. Its Retry looks
-  /// for what it made, between Send and this time, before doing it again.
-  private var laneAnswerLostAt: Date?
-  private var chatAnswerLostAt: Date?
+  /// The first message's answer was lost: its Retry checks the chat by send
+  /// id before it sends again.
   private var sendAnswerLost = false
 
   init(launchId: String, plan: WorkPhoneLaunchPlan, machine: WorkPhoneLaunchMachine, store: ChatLaunchStore, pendingFileRefs: [AgentChatFileRef]) {
@@ -511,9 +469,8 @@ final class WorkPhoneLaunchRun {
         throw workPhoneLaunchError(sentence)
       }
     case .lane:
-      let (lane, adopted) = try await laneOfThisStart()
+      let lane = try await machine.createLane(self)
       createdLane = lane
-      laneAdopted = adopted
       laneId = lane.id
       store?.update(launchId: launchId) { snapshot in
         snapshot.laneId = lane.id
@@ -538,7 +495,7 @@ final class WorkPhoneLaunchRun {
           snapshot.sessionCreated = true
         }
       } else {
-        let summary = try await chatOfThisStart()
+        let summary = try await machine.createChat(self)
         chat = summary
         store?.update(launchId: launchId) { snapshot in
           snapshot.sessionId = summary.sessionId
@@ -573,52 +530,6 @@ final class WorkPhoneLaunchRun {
     return false
   }
 
-  /// A new lane, or the one a lost create answer made (adopted: true).
-  private func laneOfThisStart() async throws -> (LaneSummary, adopted: Bool) {
-    if let lostAt = laneAnswerLostAt {
-      let message = "Couldn't check whether the lane was made."
-      let found: WorkChatStartFound<LaneSummary>
-      do {
-        found = try await machine.findLane(self, WorkChatStartWindow(from: startedAt, to: lostAt))
-      } catch {
-        throw WorkPhoneLaunchLookupError(message: message, underlying: error)
-      }
-      switch found {
-      case .none:
-        laneAnswerLostAt = nil
-      case .one(let lane):
-        laneAnswerLostAt = nil
-        return (lane, true)
-      case .unclear(let cause):
-        throw WorkPhoneLaunchUncheckedError(message: message, cause: cause)
-      }
-    }
-    return (try await machine.createLane(self), false)
-  }
-
-  /// A new chat, or the one a lost create answer made.
-  private func chatOfThisStart() async throws -> AgentChatSessionSummary {
-    if let lostAt = chatAnswerLostAt {
-      let message = "Couldn't check whether the chat was made."
-      let found: WorkChatStartFound<AgentChatSessionSummary>
-      do {
-        found = try await machine.findChat(self, WorkChatStartWindow(from: startedAt, to: lostAt))
-      } catch {
-        throw WorkPhoneLaunchLookupError(message: message, underlying: error)
-      }
-      switch found {
-      case .none:
-        chatAnswerLostAt = nil
-      case .one(let chat):
-        chatAnswerLostAt = nil
-        return chat
-      case .unclear(let cause):
-        throw WorkPhoneLaunchUncheckedError(message: message, cause: cause)
-      }
-    }
-    return try await machine.createChat(self)
-  }
-
   private func openerReachedChat(_ sessionId: String) async throws -> Bool {
     let message = "Couldn't check whether the message was sent."
     let check: WorkOpenerCheck
@@ -638,18 +549,13 @@ final class WorkPhoneLaunchRun {
     let queued = error is QueuedRemoteCommandError
     let uncheckedError = error as? WorkPhoneLaunchUncheckedError
     let unchecked = uncheckedError != nil
-    // A lookup's read failed: the lost answer it checks stays lost.
+    // The opener check's read failed: the lost send answer stays lost.
     let lookupError = error as? WorkPhoneLaunchLookupError
     let lookupFailed = lookupError != nil
     let answerLost = !queued && !lookupFailed && workPhoneLaunchAnswerLost(error)
     if answerLost {
-      // The latest lost answer ends the window its Retry looks in.
-      switch stage {
-      case .lane: laneAnswerLostAt = Date()
-      case .agent: chatAnswerLostAt = plan.kind == .chat ? Date() : nil
-      case .send: sendAnswerLost = true
-      default: break
-      }
+      // A lost create keeps its id: the Retry's repeat gets its answer.
+      if stage == .send { sendAnswerLost = true }
     } else if !queued, !lookupFailed, !unchecked {
       // The machine answered the create with an error, which its ledger
       // keeps under the id: a Retry is a new create, under a new id.
@@ -659,17 +565,18 @@ final class WorkPhoneLaunchRun {
       default: break
       }
     }
-    // A CLI whose start answer was lost may run already: a second start
-    // would make a second one, and its lane stays. A chat whose create
-    // answer is still lost (its check failed or was unclear) keeps it too.
-    let agentMayExist = stage == .agent && (answerLost || unchecked || lookupFailed)
+    // A chat or CLI whose create answer was lost may exist: its lane stays,
+    // and a chat's Retry repeats the create under the same id. A CLI's
+    // Retry is blocked: on a machine that lost the answer, a repeat would
+    // start a second CLI and run the prompt twice.
+    let agentMayExist = stage == .agent && answerLost
     let blocked = queued || unchecked || (answerLost && stage == .agent && plan.kind == .cli)
     let message = queued || unchecked || lookupFailed ? error.localizedDescription : workPhoneLaunchFailureMessage(error)
     CrashReporting.breadcrumb("work.start", message: "start failed", data: [
       "launch": launchId,
       "stage": stage.rawValue,
       "kind": plan.kind == .cli ? "cli" : "chat",
-      "error": String(describing: lookupError?.underlying ?? error),
+      "error": CrashReporting.redactedErrorDescription(lookupError?.underlying ?? error),
       "cause": uncheckedError?.cause ?? "",
     ])
     // Nothing runs in the lane this start made: it goes. A Retry makes it again.
@@ -690,27 +597,22 @@ final class WorkPhoneLaunchRun {
   }
 
   /// Deletes the lane this start made, and with it every value and stage
-  /// that lived in it (saved files, a lost answer's flags): a Retry then
-  /// makes the lane and everything after it again. A lane found after a
-  /// lost create answer is only forgotten: the phone deletes only a lane
-  /// whose create answer it got.
+  /// that lived in it (saved files, a lost send answer's flag): a Retry then
+  /// makes the lane and everything after it again. Its create's answer
+  /// (first or replayed) named it as this start's.
   private func dropCreatedLane() async {
     guard let created = createdLane else { return }
-    if !laneAdopted {
-      do {
-        try await machine.deleteLane(self, created.id)
-      } catch {
-        CrashReporting.capture(error, context: ["area": "work.start.lane_cleanup", "launch": launchId])
-      }
+    do {
+      try await machine.deleteLane(self, created.id)
+    } catch {
+      CrashReporting.capture(error, context: ["area": "work.start.lane_cleanup", "launch": launchId])
     }
     createdLane = nil
-    laneAdopted = false
     // The next lane is a new one, and the chat or CLI names it.
     laneCommandId = UUID().uuidString.lowercased()
     agentCommandId = UUID().uuidString.lowercased()
     laneId = plan.existingLane?.id
     refs = []
-    chatAnswerLostAt = nil
     sendAnswerLost = false
     store?.update(launchId: launchId) { snapshot in
       snapshot.laneId = workPhoneLaunchPlaceholderLaneId(launchId)
@@ -909,11 +811,10 @@ func workPhoneLaunchPlaceholderLaneId(_ launchId: String) -> String {
   "phone-launch-lane:\(launchId)"
 }
 
+/// A lost answer reads the same for every step: its Retry repeats the step
+/// under the same id, so the card asks for nothing else.
 func workPhoneLaunchFailureMessage(_ error: Error) -> String {
-  if isSyncRequestTimeoutError(error) || isSyncConnectionRetiredError(error) {
-    return "The machine didn't answer."
-  }
-  return SyncUserFacingError.message(for: error)
+  workPhoneLaunchAnswerLost(error) ? "The machine didn't answer." : SyncUserFacingError.message(for: error)
 }
 
 /// The call may have happened on the machine: its answer never came.

@@ -50,6 +50,7 @@ import { getMachineProviderInstanceStore } from "../../../../../ade-cli/src/serv
 import { resolveMachineAdeDir } from "../../../../../ade-cli/src/services/projects/machineLayout";
 import { createAccountSettingsStore } from "../../../../../ade-cli/src/services/account/accountSettingsStore";
 import { openFreshKvDb } from "../../../test/freshKvDb";
+import { parseAgentChatCreateFields } from "./chatLaunchArgs";
 import { createSessionService } from "../sessions/sessionService";
 import { createPrChatLinkStore } from "../prs/prChatLinkStore";
 import type { HarnessPreset } from "../../../shared/harnessPresets";
@@ -3186,18 +3187,30 @@ describe("createAgentChatService", () => {
       expect(append).toContain("…");
     });
 
-    it("migrates legacy Claude plan mode into interaction mode", async () => {
+    // Plan wins at create. Claude's legacy `plan` access mode becomes plan
+    // interaction. Beside the word `plan`, a looser Copilot, ACP or Devin mode
+    // is dropped (null: the field is gone); Devin's read-only Ask is kept. The
+    // launch-parser rows go through the parser first, as a phone or cloud
+    // start does.
+    it.each([
+      { name: "Claude's legacy plan mode", via: "create", args: { provider: "claude", model: "sonnet", claudePermissionMode: "plan" }, fields: { interactionMode: "plan", claudePermissionMode: "default" } },
+      { name: "Copilot full-auto beside plan", via: "create", args: { provider: "copilot", model: "auto", modelId: "github-copilot/auto", permissionMode: "plan", copilotPermissionMode: "full-auto" }, fields: { copilotPermissionMode: "plan" } },
+      { name: "an ACP provider's yolo beside plan", via: "create", args: { provider: "qwen", model: "qwen3-coder-plus", modelId: "qwen/qwen3-coder-plus", permissionMode: "plan", acpPermissionMode: "yolo" }, fields: { acpPermissionMode: null } },
+      { name: "Devin bypass beside plan", via: "create", args: { provider: "devin", model: "adaptive", modelId: "devin/adaptive", permissionMode: "plan", devinPermissionMode: "bypass" }, fields: { devinPermissionMode: null } },
+      { name: "Devin Ask beside plan", via: "create", args: { provider: "devin", model: "adaptive", modelId: "devin/adaptive", permissionMode: "plan", devinPermissionMode: "ask" }, fields: { devinPermissionMode: "ask" } },
+      { name: "Copilot full-auto beside plan", via: "the launch parser", args: { provider: "copilot", model: "auto", modelId: "github-copilot/auto", permissionMode: "plan", copilotPermissionMode: "full-auto" }, fields: { copilotPermissionMode: "plan" } },
+      { name: "Devin bypass beside plan", via: "the launch parser", args: { provider: "devin", model: "adaptive", modelId: "devin/adaptive", permissionMode: "plan", devinPermissionMode: "bypass" }, fields: { devinPermissionMode: null } },
+    ] as const)("starts in plan: $name, through $via", async ({ via, args, fields }) => {
       const { service } = createService();
-      const session = await service.createSession({
-        laneId: "lane-1",
-        provider: "claude",
-        model: "sonnet",
-        claudePermissionMode: "plan",
-      });
+      const raw = { laneId: "lane-1", ...args };
+      const session = await service.createSession((via === "create" ? raw : { ...parseAgentChatCreateFields(raw), laneId: "lane-1" }) as never);
 
-      expect(session.interactionMode).toBe("plan");
-      expect(session.claudePermissionMode).toBe("default");
       expect(session.permissionMode).toBe("plan");
+      expect(service.permissionLevelOf(session.id)).toBe("plan");
+      for (const [field, value] of Object.entries(fields)) {
+        if (value === null) expect(session).not.toHaveProperty(field);
+        else expect(session[field as keyof typeof session]).toBe(value);
+      }
     });
 
 

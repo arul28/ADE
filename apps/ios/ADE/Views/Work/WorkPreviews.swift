@@ -1558,14 +1558,15 @@ enum ADEPreviewScreen: String, CaseIterable {
   /// (`WorkPhoneLaunchPreviewMachine`): Send opens the start's page at once,
   /// its steps move about once a second, then the chat shows in place.
   /// `-fail` fails the agent step once (Retry then works); `-cli` starts a
-  /// CLI on this phone's own machine. `-lost-unclear` loses the chat
-  /// create's answer and its Retry can't tell which chat is this start's;
-  /// `-lost-adopt` finds one empty chat and adopts it.
+  /// CLI on this phone's own machine. `-lost-retry` loses the chat create's
+  /// answer once, and its Retry's repeat answers the chat; `-lost-unclear`
+  /// loses the first message's answer, and its Retry's check can't tell
+  /// whether it arrived (no Retry after that).
   case newChatLaunch = "new-chat-launch"
   case newChatLaunchFail = "new-chat-launch-fail"
   case newChatLaunchCli = "new-chat-launch-cli"
   case newChatLaunchLostUnclear = "new-chat-launch-lost-unclear"
-  case newChatLaunchLostAdopt = "new-chat-launch-lost-adopt"
+  case newChatLaunchLostRetry = "new-chat-launch-lost-retry"
   /// The real chat on Sonnet 5 on a machine that lists Sonnet 5.5: the
   /// composer offers the switch (ADE-300).
   case chatModelUpgrade = "chat-model-upgrade"
@@ -1969,9 +1970,9 @@ struct ADEPreviewScreenHost: View {
     case .newChatLaunchCli:
       WorkPhoneLaunchPreviewHost(onAnotherMachine: false, failsAt: nil)
     case .newChatLaunchLostUnclear:
-      WorkPhoneLaunchPreviewHost(onAnotherMachine: true, failsAt: nil, chatAnswer: .unclear)
-    case .newChatLaunchLostAdopt:
-      WorkPhoneLaunchPreviewHost(onAnotherMachine: true, failsAt: nil, chatAnswer: .oneEmptyChat)
+      WorkPhoneLaunchPreviewHost(onAnotherMachine: true, failsAt: nil, lostAnswer: .openerUnclear)
+    case .newChatLaunchLostRetry:
+      WorkPhoneLaunchPreviewHost(onAnotherMachine: true, failsAt: nil, lostAnswer: .chatCreate)
     case .chatModelUpgrade:
       NavigationStack {
         workPreviewChatSessionView(
@@ -3772,28 +3773,27 @@ struct WorkThreadCommentsPreviewHost: View {
 
 /// A slow machine that answers each step of a start after about a second,
 /// with made-up lanes, chats and terminals. `failsAt` fails that step once;
-/// a Retry then goes through. `chatAnswer` loses the chat create's answer
-/// once instead, and answers the Retry's lookup as asked.
+/// a Retry then goes through. `lostAnswer` loses one answer once instead.
 @MainActor
 final class WorkPhoneLaunchPreviewMachine {
-  /// What a Retry after a lost chat create finds.
-  enum LostChatAnswer {
-    /// Two chats match: the lookup can't tell which is this start's.
-    case unclear
-    /// One empty chat matches: the Retry adopts it.
-    case oneEmptyChat
+  /// Which answer the machine loses once.
+  enum LostAnswer {
+    /// The chat create's: the Retry's repeat answers the chat.
+    case chatCreate
+    /// The first message's: the Retry's check can't tell whether it arrived.
+    case openerUnclear
   }
 
   let remoteRepo: WorkRemoteMachineRepo?
   let failsAt: ChatLaunchStageId?
-  let chatAnswer: LostChatAnswer?
+  let lostAnswer: LostAnswer?
   private var failed = false
-  private var chatAnswerLost = false
+  private var answerLost = false
 
-  init(remoteRepo: WorkRemoteMachineRepo?, failsAt: ChatLaunchStageId?, chatAnswer: LostChatAnswer? = nil) {
+  init(remoteRepo: WorkRemoteMachineRepo?, failsAt: ChatLaunchStageId?, lostAnswer: LostAnswer? = nil) {
     self.remoteRepo = remoteRepo
     self.failsAt = failsAt
-    self.chatAnswer = chatAnswer
+    self.lostAnswer = lostAnswer
   }
 
   /// The fixture's `workPhoneLaunchSource`: every start runs on this machine.
@@ -3834,7 +3834,6 @@ final class WorkPhoneLaunchPreviewMachine {
         lane.branchRef = "ade/\(run.plan.newLaneName.lowercased().replacingOccurrences(of: " ", with: "-"))"
         return lane
       },
-      findLane: { _, _ in .none },
       deleteLane: { _, _ in },
       saveFiles: { [self] run in
         try await step(.files)
@@ -3842,26 +3841,25 @@ final class WorkPhoneLaunchPreviewMachine {
       },
       createChat: { [self] run in
         try await step(.agent)
-        if chatAnswer != nil, !chatAnswerLost {
-          chatAnswerLost = true
+        if lostAnswer == .chatCreate, !answerLost {
+          answerLost = true
           throw AmbiguousChatCreationError(underlyingError: URLError(.timedOut))
         }
         return chat(run)
       },
-      findChat: { [self] run, _ in
-        try await Task.sleep(nanoseconds: 1_100_000_000)
-        switch chatAnswer {
-        case .unclear: return .unclear("2 chats match")
-        case .oneEmptyChat: return .one(chat(run))
-        case nil: return .none
-        }
-      },
       linkIssues: { _, _ in true },
       send: { [self] _, _ in
         try await step(.send)
+        if lostAnswer == .openerUnclear, !answerLost {
+          answerLost = true
+          throw NSError(domain: "ADE", code: 23, userInfo: [NSLocalizedDescriptionKey: "The machine didn't answer in time."])
+        }
         return nil
       },
-      openerCheck: { _, _ in .notDelivered },
+      openerCheck: { [self] _, _ in
+        try await Task.sleep(nanoseconds: 1_100_000_000)
+        return lostAnswer == .openerUnclear ? .unclear("a message has no send id") : .notDelivered
+      },
       openerArrived: { _, _ in },
       startCli: { [self] run in
         try await step(.agent)
@@ -3923,7 +3921,7 @@ struct WorkPhoneLaunchPreviewHost: View {
   @State private var seeded = false
   @State private var machine: WorkPhoneLaunchPreviewMachine
 
-  init(onAnotherMachine: Bool, failsAt: ChatLaunchStageId?, chatAnswer: WorkPhoneLaunchPreviewMachine.LostChatAnswer? = nil) {
+  init(onAnotherMachine: Bool, failsAt: ChatLaunchStageId?, lostAnswer: WorkPhoneLaunchPreviewMachine.LostAnswer? = nil) {
     let repo = onAnotherMachine
       ? WorkRemoteMachineRepo(
           machineKey: "studio-preview",
@@ -3934,7 +3932,7 @@ struct WorkPhoneLaunchPreviewHost: View {
           chats: []
         )
       : nil
-    _machine = State(initialValue: WorkPhoneLaunchPreviewMachine(remoteRepo: repo, failsAt: failsAt, chatAnswer: chatAnswer))
+    _machine = State(initialValue: WorkPhoneLaunchPreviewMachine(remoteRepo: repo, failsAt: failsAt, lostAnswer: lostAnswer))
   }
 
   var body: some View {

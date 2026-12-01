@@ -172,6 +172,8 @@ struct WorkChatLaunchPendingScreen: View {
 
   private func composerHint(_ snapshot: ChatLaunchSnapshot) -> String {
     if snapshot.runByPhone {
+      // The chat exists; only its first message is in doubt.
+      if snapshot.phase == .failed, snapshot.kind != .cli, snapshot.sessionCreated { return "Open the chat to type." }
       return snapshot.kind == .cli ? "You can type once the CLI starts." : "You can type once the chat starts."
     }
     switch snapshot.phase {

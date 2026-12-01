@@ -250,17 +250,26 @@ extension CloudAccountRequestTests {
 extension CloudAccountRequestTests {
   /// The setup card of a launch that ended: a cancel is the person's choice,
   /// never a failed step, and nothing still runs. A failure shows on its step.
+  /// The computer's boot reports `sign_in`; an `agent` stage comes from its
+  /// brain, which has the launch, so the sign-in is behind it (as desktop).
   func testSetupStepsOfAnEndedLaunch() throws {
+    let booted = #"{"id":"computer","status":"done"},{"id":"join","status":"done"},{"id":"clone","status":"done"}"#
     let cases: [(name: String, state: String, stages: String, expected: CloudSetupStepStates)] = [
       ("cancelled in the sign-in step: no failed step, no running step", "cancelled",
-       #"[{"id":"computer","status":"done"},{"id":"join","status":"done"},{"id":"clone","status":"done"},{"id":"agent","status":"pending"}]"#,
+       #"[\#(booted),{"id":"sign_in","status":"running"}]"#,
        CloudSetupStepStates(computer: .done, repo: .done, signIn: .todo, send: .todo)),
+      ("cancelled once the computer's brain had it: the sign-in is done, nothing failed", "cancelled",
+       #"[\#(booted),{"id":"agent","status":"pending"}]"#,
+       CloudSetupStepStates(computer: .done, repo: .done, signIn: .done, send: .todo)),
       ("cancelled while cloning: the clone reads as not done", "cancelled",
        #"[{"id":"computer","status":"done"},{"id":"join","status":"done"},{"id":"clone","status":"running"}]"#,
        CloudSetupStepStates(computer: .done, repo: .todo, signIn: .todo, send: .todo)),
       ("failed in the sign-in step: the sign-in failed", "failed",
-       #"[{"id":"computer","status":"done"},{"id":"join","status":"done"},{"id":"clone","status":"done"},{"id":"agent","status":"pending"}]"#,
+       #"[\#(booted),{"id":"sign_in","status":"failed"}]"#,
        CloudSetupStepStates(computer: .done, repo: .done, signIn: .failed, send: .todo)),
+      ("failed once the computer's brain had it: the send failed, never the sign-in", "failed",
+       #"[\#(booted),{"id":"agent","status":"pending"}]"#,
+       CloudSetupStepStates(computer: .done, repo: .done, signIn: .done, send: .failed)),
     ]
     for c in cases {
       let json = #"{"launchId":"launch-1","state":"\#(c.state)","stages":\#(c.stages)}"#

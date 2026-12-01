@@ -152,51 +152,15 @@ struct WorkChatStartCalls {
     )
   }
 
-  /// The chat a lost `chat.create` answer made: the one chat in the lane on
-  /// the same provider and model made inside `window`, while no message is
-  /// in it yet. Two such chats, or one already in use, can't be told apart
-  /// from a chat someone else made: unclear. Throws when a read fails.
-  func findChat(laneId: String, window: WorkChatStartWindow, target: WorkChatStartTarget) async throws -> WorkChatStartFound<AgentChatSessionSummary> {
-    let scope = target.commandScope
-    let chats = try await sync.listChatSessions(
-      laneId: laneId,
-      targetProjectId: scope.projectId,
-      targetProjectRootPath: scope.projectRootPath
-    )
-    let matches = chats.filter { chat in
-      providerFamilyKey(chat.provider) == providerFamilyKey(request.provider)
-        && workModelIdsEquivalent(chat.modelId ?? chat.model, request.modelId)
-        && window.contains(chat.startedAt)
+  /// Whether the start's machine lists `action` (`ctoHomeSupportsAction`'s
+  /// rule): another machine's own commands, else the focused one's. Nil while
+  /// that machine is not live: unknown, not "no", so the read still runs.
+  func machineSupports(_ action: String, target: WorkChatStartTarget) -> Bool? {
+    guard let machineKey = target.machineKey, machineKey != sync.focusedMachineKey else {
+      return sync.supportsRemoteAction(action)
     }
-    guard let only = matches.first else { return .none }
-    guard matches.count == 1 else { return .unclear("\(matches.count) chats match") }
-    guard only.currentTurnStartedAt == nil, (only.lastOutputPreview ?? "").isEmpty else { return .unclear("the chat has run") }
-    let sendIds = try await sync.fetchUserMessageSendIds(
-      sessionId: only.sessionId,
-      targetProjectId: scope.projectId,
-      targetProjectRootPath: scope.projectRootPath
-    )
-    guard sendIds.isEmpty else { return .unclear("the chat has messages") }
-    noteChat(only.sessionId, target: target)
-    return .one(only)
-  }
-
-  /// The lane a lost `lanes.create` answer made: the one lane named as the
-  /// start names it, made inside `window`, while nothing runs in it yet.
-  /// Throws when a read fails.
-  func findLane(name: String, window: WorkChatStartWindow, target: WorkChatStartTarget) async throws -> WorkChatStartFound<LaneSummary> {
-    let scope = target.commandScope
-    let lanes = try await sync.fetchLaneSummaries(targetProjectId: scope.projectId, targetProjectRootPath: scope.projectRootPath)
-    let matches = lanes.filter { $0.name == name && window.contains($0.createdAt) }
-    guard let only = matches.first else { return .none }
-    guard matches.count == 1 else { return .unclear("\(matches.count) lanes match") }
-    let sessions = try await sync.laneSessionCount(
-      laneId: only.id,
-      targetProjectId: scope.projectId,
-      targetProjectRootPath: scope.projectRootPath
-    )
-    guard sessions == 0 else { return .unclear("the lane has sessions") }
-    return .one(only)
+    guard let connection = sync.machineFleet?.connection(for: machineKey), connection.phase == .live else { return nil }
+    return connection.supportsAction(action)
   }
 
   /// Records the picked issues on the chat (and its lane). A failed link
@@ -247,6 +211,7 @@ struct WorkChatStartCalls {
   /// someone else's: unclear, never delivered. Throws when the chat can't be
   /// read.
   func openerCheck(sessionId: String, clientSendId: String, target: WorkChatStartTarget) async throws -> WorkOpenerCheck {
+    guard machineSupports(workChatHistoryReadAction, target: target) != false else { return .unclear(workChatHistoryReadMissing) }
     let scope = target.commandScope
     let sendIds = try await sync.fetchUserMessageSendIds(
       sessionId: sessionId,
@@ -336,6 +301,12 @@ struct WorkChatStartCalls {
   }
 }
 
+/// The read behind the opener check (`fetchUserMessageSendIds`). A
+/// host older than it can never answer the check, so the start reads as
+/// unclear (Retry off), never as a read that fails on every Retry.
+let workChatHistoryReadAction = "chat.getChatEventHistoryPage"
+let workChatHistoryReadMissing = "the machine can't list a chat's messages"
+
 // MARK: - In one go
 
 /// What a start that ran in one go ended with.
@@ -413,7 +384,7 @@ extension WorkChatStartCalls {
     } catch let error as AmbiguousChatCreationError {
       return .maybeCreated(error)
     } catch {
-      CrashReporting.breadcrumb(area, message: "start failed", data: ["error": String(describing: error)])
+      CrashReporting.breadcrumb(area, message: "start failed", data: ["error": CrashReporting.redactedErrorDescription(error)])
       if let started {
         nameCreatedLane()
         return .chatSendFailed(started.chat, lane: started.lane, refs: refs, error: error)

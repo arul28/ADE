@@ -17180,11 +17180,7 @@ final class SyncService: ObservableObject {
     return payload.recents
   }
 
-  func listChatSessions(
-    laneId: String,
-    targetProjectId: String? = nil,
-    targetProjectRootPath: String? = nil
-  ) async throws -> [AgentChatSessionSummary] {
+  func listChatSessions(laneId: String) async throws -> [AgentChatSessionSummary] {
     try await sendDecodableCommand(
       action: "chat.listSessions",
       // Work must see the identity marker even though identity rows are never
@@ -17196,8 +17192,6 @@ final class SyncService: ObservableObject {
         "includeArchived": true,
         "includeIdentity": true,
       ],
-      targetProjectId: targetProjectId,
-      targetProjectRootPath: targetProjectRootPath,
       as: [AgentChatSessionSummary].self
     )
   }

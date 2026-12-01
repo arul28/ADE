@@ -334,41 +334,6 @@ extension SyncService {
   }
 }
 
-extension SyncService {
-  /// The lanes of one project on one machine, read now (a machine-marked
-  /// project id routes it there). Not cached: a start reads them once.
-  func fetchLaneSummaries(targetProjectId: String?, targetProjectRootPath: String?) async throws -> [LaneSummary] {
-    let raw = try await sendCommand(
-      action: "lanes.refreshSnapshots",
-      args: ["includeArchived": false],
-      timeoutNanoseconds: LaneRemoteMachinesModel.readTimeoutNanoseconds,
-      targetProjectId: targetProjectId,
-      targetProjectRootPath: targetProjectRootPath,
-      fallbackToActiveProjectScope: false
-    )
-    let payload = try decodeHydrationPayload(raw, as: LaneRefreshPayload.self, domainLabel: "lane", decoder: decoder)
-    return payload.snapshots?.map(\.lane) ?? payload.lanes
-  }
-
-  /// How many sessions (chats, CLIs, shells, archived ones too) a lane has
-  /// on its machine, read now; at most 1, which says whether it has any.
-  /// Throws when the list can't be read.
-  func laneSessionCount(laneId: String, targetProjectId: String?, targetProjectRootPath: String?) async throws -> Int {
-    let raw = try await sendCommand(
-      action: "work.listSessions",
-      args: ["laneId": laneId, "limit": 1],
-      timeoutNanoseconds: LaneRemoteMachinesModel.readTimeoutNanoseconds,
-      targetProjectId: targetProjectId,
-      targetProjectRootPath: targetProjectRootPath,
-      fallbackToActiveProjectScope: false
-    )
-    // A bare array, or `{ sessions }` from a host that answers that shape.
-    if let rows = raw as? [Any] { return rows.count }
-    if let rows = (raw as? [String: Any])?["sessions"] as? [Any] { return rows.count }
-    throw NSError(domain: "ADE", code: 28, userInfo: [NSLocalizedDescriptionKey: "Could not read the lane's sessions."])
-  }
-}
-
 // MARK: - A chat's work copies on other machines
 
 /// The project each work copy lane the phone has named lives in on its

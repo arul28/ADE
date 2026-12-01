@@ -14,6 +14,7 @@ Paths are under `apps/desktop/src/`.
 | `shared/chatModelSwitching.ts` | Mid-session model list rules. |
 | `shared/permissionLadder.ts` | The four autonomy levels mapped onto every family. |
 | `main/services/chat/permissionMapping.ts` | Abstract `AgentChatPermissionMode` → native fields (one way only). |
+| `main/services/chat/sessionPermissionControls.ts` | When a provider's own mode and the word disagree: plan wins at create, Droid and Muse plan reads, the word rebuilt after a native-only update. |
 | `shared/codexApprovalPolicy.ts` | Which approval policies each Codex interface accepts. |
 | `main/services/chat/identitySessionPolicy.ts` | CTO permission pin and lane resolution. |
 | `main/services/chat/crossProviderReplayFork.ts`, `claudeReplayOverflowRecovery.ts` | Replay budget for cross-provider forks; Claude overflow retry. |
