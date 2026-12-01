@@ -94,9 +94,9 @@ func workChatReportsToParent(spawnKind: AgentChatSpawnKind?, parentSessionId: St
   return !(parentSessionId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 }
 
-/// `ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE`: the brain's own words for it.
+/// `ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE`, in fewer words for a phone alert.
 let workAdeFreeModelsReportingChatMessage =
-  "\(Brand.name) Free Models run only in a chat of its own, not in a chat that reports to another chat. Take this chat over (Stop reports), or start a new chat."
+  "\(Brand.name) Free Models run only in a chat of its own. Take this chat over, or start a new chat."
 /// `ADE_FREE_MODELS_REPORTING_ROW_LINE`: the picker's line on their rows in such a chat.
 let workAdeFreeModelsReportingRowLine = "Only in a chat of its own"
 
