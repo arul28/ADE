@@ -145,6 +145,21 @@ function isAgentCliTerminal(chat: string): boolean {
 export const CLOUD_MAC_RUNS_ITS_OWN_SIMULATOR =
   `This chat's ${CLOUD_MAC_NAME} runs the simulator itself; the ${BRAND.CLOUD_NAME} iPhone would charge on top. Use \`daex apple\` as it is.`;
 
+/** Cloud iPhone verbs that start and use no phone: a read, or a stop of one already running. */
+const CLOUD_IPHONE_READ_OR_STOP = new Set(["status", "stop", "build-log"]);
+
+/**
+ * Why `daex apple … --machine cloud` can't run here, or null. On a DAEX Cloud
+ * Mac only a read or a stop goes to the cloud iPhone: a phone left running
+ * from before (or another chat's) must still stop. `command` is the verb and
+ * its words, the flag taken out; no verb is a status read.
+ */
+export function cloudIphoneCommandRefusal(command: readonly string[]): string | null {
+  if (!isAdeCloudMac()) return null;
+  const verb = (command[0] ?? "status").toLowerCase();
+  return CLOUD_IPHONE_READ_OR_STOP.has(verb) ? null : CLOUD_MAC_RUNS_ITS_OWN_SIMULATOR;
+}
+
 const AGENT_CLI_KEEPS_NO_CHOICE =
   `A device choice is kept for ${BRAND.NAME} chats; this session is an agent CLI in a terminal. Pass --machine <name> on each device command instead.`;
 

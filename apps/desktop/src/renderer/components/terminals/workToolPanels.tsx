@@ -53,7 +53,6 @@ import { WorkToolReadOnlyView } from "./WorkToolReadOnlyView";
 import { isWebCodecsAvailable } from "../device/h264StreamPlayer";
 import { macDesktopWebApi } from "../chat/macDesktopWebStream";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
-import { BRAND } from "../../../shared/brand";
 
 /** App Control loads when its tool is first opened; the chat pane shares the chunk. */
 const ChatAppControlPanel = lazy(() => import("../chat/ChatAppControlPanel")
@@ -262,9 +261,7 @@ function PickMachine({ kind, deviceChoice }: WorkToolPanelProps & { kind: Device
   const { choose } = deviceChoice;
   const able = deviceChoice.machines.filter((machine) => !machine.isChat && machineRunsKind(kind, machine));
   const onAdeCloud = chatCloudKind(deviceChoice.machines);
-  let note: string | null = null;
-  if (kind === "ios" && deviceChoice.cloudIphone === "update") note = cloudIphoneUpdateLine(deviceChoice.machines);
-  else if (kind === "android" && onAdeCloud === "mac") note = `Use your own computer here, or start a lane on a Large ${BRAND.CLOUD_NAME} computer.`;
+  const note = kind === "ios" && deviceChoice.cloudIphone === "update" ? cloudIphoneUpdateLine(deviceChoice.machines) : null;
   return (
     <WorkToolPickMachineState
       kind={kind}

@@ -5,25 +5,36 @@ import { useAppStore } from "../../state/appStore";
 import { adeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
 import { effectiveRuntimeBinding } from "../../lib/chatMachineRouting";
 import { BRAND } from "../../../shared/brand";
-import { CLOUD_MAC_NAME } from "../../../shared/cloudMac";
+
+/**
+ * Whether the machine behind `pin` is a DAEX Cloud Mac. No pin is the tab's
+ * bound project (`bound`, read now when not given), which may itself be one.
+ */
+export function isCloudMacBinding(
+  pin: OpenProjectBinding | null | undefined,
+  bound: OpenProjectBinding | null = useAppStore.getState().projectBinding ?? null,
+): boolean {
+  return adeCloudLaneForBinding(effectiveRuntimeBinding(pin, bound))?.os === "mac";
+}
 
 /**
  * Why a host can't show its screen, in words for the tools pane. A driver
  * missing from the install says so plainly: the host's own message lists
  * every folder it searched, with that machine's home folder in each path,
  * which belongs in its log and health card, not on a tile. A DAEX Cloud Mac
- * has no screen driver yet (its runtime ships without one), so it says that.
+ * gets its driver with a DAEX update, installed when that Mac next starts, so
+ * it says that instead of asking a person to update it. `bound`: the tab's
+ * bound project when the request was made (a null pin's machine).
  */
 export function macDesktopUnsupportedText(
   status: Pick<MacDesktopStatus, "supported" | "unsupportedReason"> & { driver?: Pick<MacDesktopStatus["driver"], "state"> | null },
   pin: OpenProjectBinding | null,
+  bound?: OpenProjectBinding | null,
 ): string | null {
   if (status.supported) return null;
   if (status.driver?.state === "missing") {
-    // No pin is the tab's bound project, which may itself be on a cloud Mac.
-    const machine = effectiveRuntimeBinding(pin, useAppStore.getState().projectBinding);
-    return adeCloudLaneForBinding(machine)?.os === "mac"
-      ? `Not on ${CLOUD_MAC_NAME}s yet`
+    return isCloudMacBinding(pin, bound)
+      ? "This Mac gets its screen at its next start after an update"
       : `${BRAND.NAME} on this lane's machine is missing its screen driver. Update ${BRAND.NAME} there, then restart it.`;
   }
   return status.unsupportedReason ?? null;
@@ -115,6 +126,9 @@ export function useMacDesktopSupport(args: {
   const [supported, setSupported] = useState<MacDesktopSupport | null>(() => cache.get(key) ?? null);
   const pinRef = useRef(args.runtimePin);
   pinRef.current = args.runtimePin;
+  const bound = useAppStore((state) => state.projectBinding ?? null);
+  const boundRef = useRef(bound);
+  boundRef.current = bound;
 
   useEffect(() => {
     const cached = cache.get(key);
@@ -133,13 +147,17 @@ export function useMacDesktopSupport(args: {
     if (!api) return;
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    // The machine this key names, kept for every read and its words: a tab
+    // switch during a read must not word (and cache) this answer as another's.
+    const pin = pinRef.current;
+    const machineBound = boundRef.current;
     const read = (attempt: number): void => {
       void api
-        .getStatus({}, pinRef.current)
+        .getStatus({}, pin)
         .then((status) => {
           const answer: MacDesktopSupport = {
             supported: status.supported,
-            reason: macDesktopUnsupportedText(status, pinRef.current),
+            reason: macDesktopUnsupportedText(status, pin, machineBound),
             platform: status.platform,
           };
           cache.set(key, answer);

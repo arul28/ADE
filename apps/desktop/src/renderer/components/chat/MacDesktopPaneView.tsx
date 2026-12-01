@@ -17,7 +17,7 @@ import {
 import { macDesktopNotParkedSentence } from "./macDesktopActivityText";
 import type { MacDesktopWindow } from "../../../shared/types/macDesktop";
 import { desktopToolProductName } from "../terminals/workTools";
-import { macDesktopUnsupportedText } from "../terminals/useMacDesktopSupport";
+import { isCloudMacBinding, macDesktopUnsupportedText } from "../terminals/useMacDesktopSupport";
 import { STOP_CONFIRM_COPY } from "./MacDesktopStopConfirm";
 import { cn } from "../ui/cn";
 import { MakingDemoPill, RecordingPill, RecordingSavedRow } from "../shared/RecordingReceipt";
@@ -181,6 +181,8 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
   const linuxSeat = seatKind === "linux";
   const windowsMovable = seatKind !== "windows-private" && !linuxSeat;
   const { action: stopLabel, consequence: stopConsequence } = STOP_CONFIRM_COPY[seatKind];
+  // A DAEX Cloud Mac sets its own permissions up at its next start, so it never shows the Allow card.
+  const cloudMac = isCloudMacBinding(runtimePin);
   // Hidden entirely when the host cannot host a display. The tab is hidden too
   // (`workToolAvailability`); this is the case where the tab was already open
   // when the answer arrived.
@@ -297,6 +299,17 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
               {resetButton}
             </>
           )}
+        />
+      );
+    }
+    // A DAEX Cloud Mac grants its own screen permissions when it starts: nobody there can click Allow.
+    if (missingPermissions.length > 0 && cloudMac) {
+      return idle(
+        <MacDesktopStateCard
+          testId="mac-desktop-cloud-mac-setup"
+          tone="idle"
+          title="This Mac's screen isn't set up yet"
+          detail="It sets itself up at its next start. Nothing to allow here."
         />
       );
     }
@@ -849,7 +862,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
   };
 
   /** Missing grants while a display is live: the card, not a strip line. */
-  const renderPermissionNotice = () => (missingPermissions.length > 0 && status ? (
+  const renderPermissionNotice = () => (missingPermissions.length > 0 && status && !cloudMac ? (
     <MacDesktopPermissionCard
       variant="inline"
       permissions={status.permissions}

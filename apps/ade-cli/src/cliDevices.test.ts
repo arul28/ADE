@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseCliArgs } from "./cli";
-import { CLOUD_MAC_RUNS_ITS_OWN_SIMULATOR, runDevicesCommand } from "./cliDevices";
+import { CLOUD_MAC_RUNS_ITS_OWN_SIMULATOR, cloudIphoneCommandRefusal, runDevicesCommand } from "./cliDevices";
 import { localTestSocketPath } from "./test/localSocket";
 
 /**
@@ -100,5 +100,18 @@ describe("daex devices use on a DAEX Cloud computer", () => {
       await expect(run).resolves.toMatchObject({ exitCode: 0 });
       expect(brain.kept).toEqual([expect.objectContaining(expected)]);
     }
+  });
+});
+
+describe("daex apple --machine cloud on a DAEX Cloud computer", () => {
+  it.each([
+    ["a cloud Mac refuses a start", CLOUD_MAC_ID, ["start"], CLOUD_MAC_RUNS_ITS_OWN_SIMULATOR],
+    ["a cloud Mac refuses a verb that uses the phone", CLOUD_MAC_ID, ["tap", "10", "20"], CLOUD_MAC_RUNS_ITS_OWN_SIMULATOR],
+    ["a cloud Mac still stops a running phone", CLOUD_MAC_ID, ["stop"], null],
+    ["a cloud Mac still reads the status", CLOUD_MAC_ID, [], null],
+    ["a cloud Linux computer starts it", CLOUD_LINUX_ID, ["start"], null],
+  ])("%s", (_name, instanceId, command, expected) => {
+    process.env.ADE_CLOUD_INSTANCE_ID = instanceId;
+    expect(cloudIphoneCommandRefusal(command)).toBe(expected);
   });
 });

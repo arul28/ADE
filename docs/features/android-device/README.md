@@ -219,9 +219,7 @@ A DAEX Cloud computer runs no emulator yet (`machineRunsKind`). A DAEX Cloud
 Mac never will: it is a virtual Mac with no hypervisor. For a cloud chat the
 tile says "Not on this computer", and the tool says "Android comes to DAEX Cloud
 later" (Linux) or "A DAEX Cloud Mac can't run the Android emulator" (Mac) and
-offers the person's own machines (`workToolStartState.tsx`). On a cloud Mac it
-adds: "Use your own computer here, or start a lane on a Large DAEX Cloud
-computer." The chat's cloud
+offers the person's own machines (`workToolStartState.tsx`). The chat's cloud
 computer shows as "DAEX Cloud" or "DAEX Cloud Mac". The **Runs on** row lists
 the chat's machine, this computer, then the rest by name.
 

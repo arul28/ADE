@@ -12,7 +12,7 @@ import type { CatalogCardView } from "./useWorkToolCatalog";
 import type { ToolMachine, ToolMachines } from "./useToolMachines";
 import { MachineOsMark } from "./workToolTileMarks";
 import { BRAND } from "../../../shared/brand";
-import { cloudAdsViewOf, cloudPricingOf, cloudRateCompactCounted, cloudRateText, type CloudRatePair } from "../../../shared/cloudAdPriceWords";
+import { cloudAdsViewOf, cloudPriceNowPair, cloudPricingOf, cloudRateCompactCounted, cloudRateText, type CloudRatePair } from "../../../shared/cloudAdPriceWords";
 import { cloudUnitWords } from "../../../shared/cloudUnitWords";
 import { useCloudAccount } from "../../state/cloudAccountStore";
 
@@ -189,15 +189,26 @@ function rowNote(args: { enabled: boolean; asking: boolean; viewOnly: boolean; c
   return null;
 }
 
-/** The DAEX Cloud iPhone's price, from the server's numbers: short for its chip, whole for its tooltip. Null until the account is read. */
+/**
+ * The DAEX Cloud iPhone's price, from the server's numbers: short for its
+ * chip, whole for its tooltip. A running phone's own price now
+ * (`pricing.phone`), else the catalog's. Null until the account is read.
+ */
 function useCloudIphonePrice(listed: boolean): { short: string; full: string } | null {
   const account = useCloudAccount(listed);
   if (!listed || !account) return null;
+  const words = cloudUnitWords(account);
+  const view = cloudPricingOf(account) ? cloudAdsViewOf(account) : null;
+  // A running phone: what it costs now (its ad time may have ended while ads stay on).
+  const live = cloudPricingOf(account)?.phone ?? null;
+  if (live) {
+    const now = cloudPriceNowPair(live);
+    const leadAd = live.now === "ad";
+    return { short: cloudRateCompactCounted(now, view, words, "minute", leadAd), full: cloudRateText(now, view, words, "minute", leadAd) };
+  }
   const phone = account.catalog?.phone ?? null;
   const fullMilli = phone?.milliPerMinute ?? account.credits?.phoneMilliPerMinute ?? null;
   if (fullMilli == null || !Number.isFinite(fullMilli) || fullMilli < 0) return null;
-  const words = cloudUnitWords(account);
-  const view = cloudPricingOf(account) ? cloudAdsViewOf(account) : null;
   const pair: CloudRatePair = { fullMilli, adMilli: view ? phone?.adMilliPerMinute ?? null : null };
   return { short: cloudRateCompactCounted(pair, view, words, "minute"), full: cloudRateText(pair, view, words, "minute") };
 }

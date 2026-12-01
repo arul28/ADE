@@ -731,7 +731,12 @@ export function WorkSidebar({
     <div className="flex h-full min-h-0 flex-col">
       {panelBar}
       <div className="min-h-0 flex-1">
-        <CloudToolGate tool={effectiveTool} pin={runtimePin} opened={personOpenedToolRef.current}>
+        <CloudToolGate
+          tool={effectiveTool}
+          pin={runtimePin}
+          opened={personOpenedToolRef.current}
+          runsElsewhere={Boolean(openTile?.kind && chosenRemote[openTile.kind])}
+        >
           <ToolPanel {...toolProps} />
         </CloudToolGate>
       </div>
