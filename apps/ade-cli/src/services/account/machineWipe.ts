@@ -409,9 +409,13 @@ function isRecognisedHomeName(adeHome: string, userHome: string, platform: NodeJ
   const real = realPathOr(adeHome);
   if (isProtectedFolder(real, userHome, platform) || isProtectedFolder(adeHome, userHome, platform)) return false;
   if (!/^\.(daex|ade)(-[a-z0-9._-]+)?$/i.test(path.basename(real))) return false;
-  // Never inside a repository, and never a repository itself: `ADE_HOME=<repo>/.daex`
-  // would otherwise sweep a project's data folder with no git checks.
-  if (fs.existsSync(path.join(real, ".git")) || fs.existsSync(path.join(path.dirname(real), ".git"))) return false;
+  // Never inside a repository, at any depth, and never a repository itself:
+  // `ADE_HOME=<repo>/.daex` (or a link to `<repo>/nested/.daex`) would
+  // otherwise sweep a project's files with no git checks.
+  for (let dir = real; ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, ".git"))) return false;
+    if (path.dirname(dir) === dir) break;
+  }
   return true;
 }
 
@@ -789,6 +793,56 @@ async function resumeMachineWipe(deps: FinishMachineWipeDeps): Promise<MachineWi
     return "finished";
   }
   return "pending";
+}
+
+/**
+ * After a resume answered "pending" (the receipt waits for the desktop app's
+ * cleanup, which can come long after this brain started): watch the marker
+ * and retry when it changes, until the wipe is finished. Event driven (one
+ * `fs.watch` on the home, no timer); the retry deletes nothing, since the
+ * first sweep is already done. Returns a stop function.
+ */
+export function watchMachineWipeReceipt(
+  adeHome: string,
+  retry: () => Promise<MachineWipeResume>,
+  logger: MachineWipeDeps["logger"],
+): () => void {
+  let watcher: fs.FSWatcher | null = null;
+  let running = false;
+  let again = false;
+  const stop = () => {
+    watcher?.close();
+    watcher = null;
+  };
+  const attempt = async (): Promise<void> => {
+    if (running) {
+      again = true;
+      return;
+    }
+    running = true;
+    try {
+      do {
+        again = false;
+        const result = await retry().catch(() => "pending" as const);
+        if (result !== "pending") {
+          stop();
+          return;
+        }
+      } while (again);
+    } finally {
+      running = false;
+    }
+  };
+  try {
+    watcher = fs.watch(adeHome, { persistent: false }, (_event, filename) => {
+      // The marker is written through a temp file and a rename: either name counts.
+      if (filename == null || String(filename).includes(MACHINE_WIPE_MARKER_FILE.replace(/\.json$/, ""))) void attempt();
+    });
+    watcher.on("error", () => stop());
+  } catch (error) {
+    logger.warn("account.machine_wipe_watch_failed", { error: error instanceof Error ? error.message : String(error) });
+  }
+  return stop;
 }
 
 /**

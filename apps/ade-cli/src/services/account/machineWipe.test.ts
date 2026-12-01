@@ -11,6 +11,7 @@ import {
   machineWipeReceiptMessage,
   otherDaexHomesOnThisComputer,
   runMachineWipe,
+  watchMachineWipeReceipt,
 } from "./machineWipe";
 
 /**
@@ -383,6 +384,14 @@ describe("runMachineWipe and the first start after it", () => {
       fs.symlinkSync(repoHome, link, "dir");
       return link;
     }],
+    ["a ~/.daex link to <repo>/nested/deeper/.daex", (repoHome: string, userHome: string) => {
+      const deep = path.join(path.dirname(repoHome), "nested", "deeper", ".daex");
+      fs.mkdirSync(path.dirname(deep), { recursive: true });
+      fs.renameSync(repoHome, deep);
+      fs.symlinkSync(deep, path.join(userHome, ".daex-deep"), "dir");
+      fs.symlinkSync(deep, repoHome, "dir");
+      return path.join(userHome, ".daex-deep");
+    }],
   ] as Array<[string, (repoHome: string, userHome: string) => string]>)("refuses a home inside a repository: %s", async (_label, homeFor) => {
     const { userHome, privateKey } = fixture();
     const repo = path.join(userHome, "work", "app");
@@ -405,6 +414,30 @@ describe("runMachineWipe and the first start after it", () => {
     await finishMachineWipe(deps);
     expect(fs.existsSync(path.join(home, "transcripts/chat/1.jsonl"))).toBe(true);
     expect(receipts[0]!.gaps).toContain("home_not_recognised");
+  });
+
+  it("sends the receipt once the desktop app records its attempt, without a restart", async () => {
+    const { userHome, home, project, privateKey } = fixture();
+    write(path.join(home, "runtime/desktop-app.json"), "{}");
+    let received!: () => void;
+    const sent = new Promise<void>((resolve) => { received = resolve; });
+    const { deps, receipts } = wipeDeps({ home, userHome, projects: [project], privateKey });
+    const watched = { ...deps, sendReceipt: async (...args: Parameters<typeof deps.sendReceipt>) => { const ok = await deps.sendReceipt(...args); received(); return ok; } };
+    await runMachineWipe(watched, WIPE);
+    expect(await finishMachineWipe(watched)).toBe("pending");
+    const stop = watchMachineWipeReceipt(home, () => finishMachineWipe(watched), quiet);
+    try {
+      // The desktop app records its one attempt the way it does: a temp file, then a rename.
+      const markerPath = path.join(home, "machine-wiped.json");
+      fs.writeFileSync(`${markerPath}.tmp`, JSON.stringify({ ...JSON.parse(read(markerPath)), desktopAttempted: true, desktopCleared: true }));
+      fs.renameSync(`${markerPath}.tmp`, markerPath);
+      // A ceiling, not a sleep: the receipt resolves the wait as soon as it is sent.
+      await Promise.race([sent, new Promise((_, reject) => setTimeout(() => reject(new Error("no receipt")), 10_000))]);
+    } finally {
+      stop();
+    }
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]!.gaps).toEqual([]);
   });
 
   // Re-audit E: custom homes are found; a home outside the user's home is unsure.

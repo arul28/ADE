@@ -918,6 +918,9 @@ export function YourMacsCard({
       await load();
       setPendingWipe(null);
     } catch (err) {
+      // Close the dialog first: its own body has no error line, and the
+      // banner behind it is where the reason (or the Activity retry) shows.
+      setPendingWipe(null);
       setRemoveError(ipcErrorMessage(err) || "Couldn't sign that computer out.");
     } finally {
       setRemoving(false);

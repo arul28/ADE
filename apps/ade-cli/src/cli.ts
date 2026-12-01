@@ -747,6 +747,7 @@ import {
   postMachineWipeReceipt,
   runMachineWipe,
   systemCommandRunner,
+  watchMachineWipeReceipt,
   wipeUserHome,
 } from "./services/account/machineWipe";
 import { createRemoteProviderSignIn, type ClaudePassRunner } from "./services/account/remoteProviderSignIn";
@@ -30984,7 +30985,7 @@ async function runServe(
   // project opens, and send a receipt the last brain could not. One failed
   // read when this computer was never wiped.
   if (!embedded) {
-    const wipeResume = await finishMachineWipe({
+    const wipeResumeDeps: Parameters<typeof finishMachineWipe>[0] = {
       adeHome: layout.adeDir,
       platform: process.platform,
       projectRoots: () => new ProjectRegistry(layout).list().map((project) => project.rootPath),
@@ -31000,7 +31001,8 @@ async function runServe(
       otherDaexHomes: () => otherDaexHomesOnThisComputer(layout.adeDir, wipeUserHome(), [...defaultHomeSpellings(null), ...defaultHomeSpellings("alpha")]),
       run: systemCommandRunner,
       logger: headlessProjectLogger,
-    }).catch((error: unknown) => {
+    };
+    const wipeResume = await finishMachineWipe(wipeResumeDeps).catch((error: unknown) => {
       headlessProjectLogger.warn("account.machine_wipe_resume_failed", {
         error: error instanceof Error ? error.message : String(error),
       });
@@ -31017,6 +31019,11 @@ async function runServe(
     if (wipeResume === "blocked") {
       headlessProjectLogger.error("account.machine_wipe_resume_blocked", {});
       throw new Error(`${BRAND.NAME} is still wiping this computer and could not read part of ${layout.adeDir} (the folder itself, projects.json or provider-logins). Make it readable, or remove the file it cannot read, then start ${BRAND.NAME} again.`);
+    }
+    // The receipt waits for the desktop app's cleanup, which may come long
+    // after this start: send it when the marker changes (no timer).
+    if (wipeResume === "pending") {
+      watchMachineWipeReceipt(layout.adeDir, () => finishMachineWipe(wipeResumeDeps), headlessProjectLogger);
     }
   }
   // `--profile` was read at the top of the function, before the identity notes.
