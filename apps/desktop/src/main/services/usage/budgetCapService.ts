@@ -34,6 +34,7 @@ import {
 } from "../../../shared/spendCap";
 import { spendCapTurnGeneration, type SpendCapAccount, type SpendTotalsView } from "./spendCapAccount";
 import { BRAND } from "../../../shared/brand";
+import { pathKey } from "../shared/pathCompare";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -278,7 +279,9 @@ export function createBudgetCapService({
       logger.warn("budgetCap.ledger_read_failed", { error: error instanceof Error ? error.message : String(error) });
       return [];
     }
-    const rows = read.filter((row) => row.projectRoot === projectRoot);
+    // One folder can be spelled two ways (case and separators on Windows and macOS).
+    const rootKey = pathKey(projectRoot);
+    const rows = read.filter((row) => row.projectRoot != null && pathKey(row.projectRoot) === rootKey);
     ledgerCache = { at: now(), weekStart, generation, rows };
     return rows;
   }
@@ -496,6 +499,7 @@ export function createBudgetCapService({
       };
     } else if (heldRow.moved) {
       const joined = stricterSpendCaps(heldRow, local);
+      if (joined.dropped) logger.warn("budgetCap.move_rules_dropped", { dropped: joined.dropped });
       if (joined.changed) {
         merged = true;
         next = {

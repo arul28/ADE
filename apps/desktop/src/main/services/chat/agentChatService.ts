@@ -69562,12 +69562,14 @@ export function createAgentChatService(args: {
           return;
         }
         // The spend cap, before a new turn starts (never for a steer).
+        // The route as it was when checked: one that changes during the check is checked again below.
+        const checkedRoute = capRoute();
         const capRefusal = await spendCap.refuse(managed, args);
         if (capRefusal) {
           throwForScheduledWakeRefusal(capRefusal);
           return;
         }
-        capCheckedRoute = capRoute();
+        capCheckedRoute = checkedRoute;
       }
     }
     // A user-originated message clears the lifecycle markers (settled /

@@ -62,6 +62,8 @@ struct SpendCapRule: Identifiable, Equatable {
   /// Kept as saved: the old per-rule and per-login parts the phone does not edit.
   var automationRuleId: String?
   var loginId: String?
+  /// A row's key on this page: ids are unique only within one scope's list.
+  var rowKey: String { "\(counts)|\(id)" }
 
   init(id: String, kind: SpendCapKind, provider: String, limit: Double, chats: String, automations: String,
        counts: SpendCapCounts, automationRuleId: String? = nil, loginId: String? = nil) {
@@ -408,7 +410,7 @@ struct SettingsSpendCapEditor: View {
         if rules.isEmpty {
           ADESettingsNotice(message: "No caps set. Agents run without a spend cap.", tone: .neutral)
         }
-        ForEach($rules) { $rule in
+        ForEach($rules, id: \.rowKey) { $rule in
           ruleCard($rule)
         }
         HStack {
@@ -447,7 +449,15 @@ struct SettingsSpendCapEditor: View {
     return VStack(alignment: .leading, spacing: 0) {
       ADESettingsRows {
         ADESettingsRow(title: "Counts") {
-          Picker("Counts", selection: rule.counts) {
+          Picker("Counts", selection: Binding(
+            get: { value.counts },
+            set: { next in
+              // Ids are unique per scope: a row moving onto a taken id gets a new one.
+              let taken = rules.contains { $0.counts == next && $0.id == rule.wrappedValue.id }
+              rule.wrappedValue.counts = next
+              if taken { rule.wrappedValue.id = "cap-\(Int(Date().timeIntervalSince1970 * 1000))" }
+            }
+          )) {
             ForEach(SpendCapCounts.allCases, id: \.self) { Text($0.label).tag($0) }
           }
           .labelsHidden()
@@ -510,7 +520,7 @@ struct SettingsSpendCapEditor: View {
           Text(notCounted).font(.system(size: 12)).foregroundStyle(ADEColor.textMuted).fixedSize(horizontal: false, vertical: true)
         }
         Button(role: .destructive) {
-          rules.removeAll { $0.id == value.id }
+          rules.removeAll { $0.rowKey == value.rowKey }
         } label: {
           Text("Remove")
         }

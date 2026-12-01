@@ -524,7 +524,7 @@ function ruleSlot(rule: SpendCapRule): string {
  * Two computers' old caps as one: for each kind of rule, the lower limit and
  * the stronger choices win. `changed` is true when the two disagreed.
  */
-export function stricterSpendCaps(a: SpendCapSettings, b: SpendCapSettings): { settings: SpendCapSettings; changed: boolean } {
+export function stricterSpendCaps(a: SpendCapSettings, b: SpendCapSettings): { settings: SpendCapSettings; changed: boolean; dropped: number } {
   // Two rules for one slot, in either input, join the same way: the lower
   // limit and the stronger answer. Distinct slots stay separate.
   const join = (rules: readonly SpendCapRule[]): Map<string, SpendCapRule> => {
@@ -546,8 +546,13 @@ export function stricterSpendCaps(a: SpendCapSettings, b: SpendCapSettings): { s
   const shape = (bySlot: Map<string, SpendCapRule>) =>
     [...bySlot].map(([slot, rule]) => [slot, rule.limit, rule.chats, rule.automations].join("\u0000")).sort().join("\n");
   const joined = join([...a.caps, ...b.caps]);
+  // More slots than a row holds: rules for every chat and automation go
+  // first, so a general cap is never the one left out.
+  const ordered = [...joined.values()];
+  if (ordered.length > SPEND_CAP_MAX_RULES) ordered.sort((x, y) => Number(Boolean(x.automationRuleId)) - Number(Boolean(y.automationRuleId)));
   return {
-    settings: { ...a, caps: [...joined.values()].slice(0, SPEND_CAP_MAX_RULES) },
+    settings: { ...a, caps: ordered.slice(0, SPEND_CAP_MAX_RULES) },
+    dropped: Math.max(0, ordered.length - SPEND_CAP_MAX_RULES),
     // Changed: the join differs from `a`, or `a` has a rule `b` lacks (the two disagreed).
     changed: a.caps.length !== joined.size
       || shape(join(a.caps)) !== shape(joined)
