@@ -13,15 +13,6 @@ export const ADE_FREE_MODELS_CHAT_ONLY_MESSAGE = `${BRAND.NAME} Free Models are 
 /** An automation, a scheduled wake or a helper task asked for one: they run only while someone has the chat open. */
 export const ADE_FREE_MODELS_UNWATCHED_MESSAGE =
   `${BRAND.NAME} Free Models run only while you have the chat open in ${BRAND.NAME}, so automations and scheduled wake-ups can't use them. Pick another model for this one.`;
-/**
- * A chat that reports to a parent chat: no client shows it a sponsored card,
- * so it never runs one (`chatReportsToParent`). Shared with the renderer.
- */
-export {
-  ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE,
-  ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE,
-  ADE_FREE_MODELS_REPORTING_CREATE_MESSAGE,
-} from "../../../shared/adeFreeModels";
 
 /** The relay registration a provider block is built from. */
 export type AdeFreeProviderEndpoint = { baseURL: string; apiKey: string };

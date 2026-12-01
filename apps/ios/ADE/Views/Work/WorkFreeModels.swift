@@ -97,6 +97,8 @@ func workChatReportsToParent(spawnKind: AgentChatSpawnKind?, parentSessionId: St
 /// `ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE`: the brain's own words for it.
 let workAdeFreeModelsReportingChatMessage =
   "\(Brand.name) Free Models run only in a chat of its own, not in a chat that reports to another chat. Take this chat over (Stop reports), or start a new chat."
+/// `ADE_FREE_MODELS_REPORTING_ROW_LINE`: the picker's line on their rows in such a chat.
+let workAdeFreeModelsReportingRowLine = "Only in a chat of its own"
 
 /// A free model that shows sponsored cards in its chats: never picked for a
 /// person who did not choose it (`isAdSupportedFreeModelId`).

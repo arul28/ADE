@@ -888,7 +888,7 @@ extension WorkSessionDestinationView {
     // A chat that reports to its parent never runs an ADE Free Model (the
     // brain refuses the switch too): say why instead of holding a dead pick.
     if workIsAdeFreeModel(modelId),
-       let summary = chatSummary,
+       let summary = composerChatSummary,
        workChatReportsToParent(spawnKind: summary.spawnKind, parentSessionId: summary.orchestrationParentSessionId) {
       ADEHaptics.error()
       errorMessage = workAdeFreeModelsReportingChatMessage

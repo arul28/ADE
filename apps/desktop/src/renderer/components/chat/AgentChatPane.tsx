@@ -7628,15 +7628,14 @@ export function AgentChatPane({
   // An ADE Free Models chat (`shared/adeFreeModels.ts`), on any machine: it
   // runs only while someone has it open, so the open pane tells the account
   // server (account level, by chat id), and its replies get sponsored cards.
-  // One condition for the look, the look before a send and the card: a chat
-  // of its own (no parent, or one it stopped reporting to). A chat that
-  // reports to its parent never runs one (the brain refuses its turns), and
-  // a subagent's transcript is not the chat. The summary carries the lineage
-  // for a chat on any machine.
+  // A chat of its own (no parent, or one it stopped reporting to) reports
+  // its look, also while the person reads one of its subagents' transcripts.
+  // A chat that reports to its parent never runs one (the brain refuses its
+  // turns), so it reports nothing. The summary carries the lineage for a chat
+  // on any machine.
   const reportsToParent = chatReportsToParent(selectedSession);
   const freeModelChatId = selectedSessionId
     && renderedSessionId === selectedSessionId
-    && subagentView == null
     && !reportsToParent
     && isAdeFreeModelId(selectedSessionModelId)
     ? selectedSessionId
@@ -7644,13 +7643,14 @@ export function AgentChatPane({
   useFreeModelViewer(freeModelChatId, isTileVisible);
   const freeModelChat = freeModelChatId != null;
   const freeModelSendSeenRef = useRef(false);
-  freeModelSendSeenRef.current = subagentView == null && !reportsToParent;
+  freeModelSendSeenRef.current = !reportsToParent;
   // The dock above the prompt box and the reply ends a sponsored card may draw into (`sponsoredOutlets.tsx`).
   const sponsoredOutlets = useNewSponsoredOutlets();
-  // A Free Models chat of its own gets the card even under a parent; any
-  // other chat keeps the subagent rule above.
-  const sponsoredSlotHidden = freeModelChat ? false : isSubagentView;
-  // A send's proof and timed-card presence follow the slot.
+  // The card, its dock and its outlets: never in a subagent's transcript; a
+  // Free Models chat of its own gets them even under a parent; any other chat
+  // keeps the subagent rule above. A send's proof and timed-card presence
+  // follow the slot.
+  const sponsoredSlotHidden = subagentView != null || (isSubagentView && !freeModelChat);
   const cloudAdsProofRef = useRef<CloudAdsProofTarget>({ sessionId: null, instanceId: null, phoneId: null });
   cloudAdsProofRef.current = sponsoredSlotHidden
     ? { sessionId: null, instanceId: null, phoneId: null }
@@ -22922,6 +22922,7 @@ export function AgentChatPane({
               })}
             allowCliOnlyModels={workDraftKind === "cli" && !cursorCloudSessionActive}
             offersAdeFreeModels={offersAdeFreeModels}
+            adeFreeModelsBlockedInChat={reportsToParent}
             openCodeAssumed={composerOpenCodeAssumed}
             reasoningEffort={subagentComposerModel ? subagentComposerModel.effort : reasoningEffort}
             effectiveReasoningEffort={subagentComposerModel ? subagentComposerModel.effort : effectiveReasoningEffort}
@@ -23430,7 +23431,7 @@ export function AgentChatPane({
     ? { width: "100%", marginBottom: 6 }
     : { width: "100%", maxWidth: "var(--chat-column,52rem)", margin: "0 auto 6px" };
   // A sponsored card docked above the prompt box (ADE Cloud chats whose format is `above_prompt`); empty otherwise.
-  const sponsoredDock = isSubagentView ? null : <SponsoredDockOutlet outlets={sponsoredOutlets} style={composerBannerStyle} />;
+  const sponsoredDock = sponsoredSlotHidden ? null : <SponsoredDockOutlet outlets={sponsoredOutlets} style={composerBannerStyle} />;
   const crossMachineMoveBanner = selectedSessionId && renderedSessionId === selectedSessionId && !chatScope ? (
     <CrossMachineHandoffBanner
       key={`move:${selectedSessionId}`}
@@ -23981,7 +23982,7 @@ export function AgentChatPane({
                     <ThreadEntityProvider skillNames={threadEntitySkillNames}>
                       <SceneReplyContext.Provider value={subagentView ? null : handleSceneReply}>
                       <ChatTerminalRevealContext.Provider value={subagentView ? false : chatTerminalVisible ? revealCodeBlockTerminal : null}>
-                      <SponsoredOutletsContext.Provider value={isSubagentView ? null : sponsoredOutlets}>
+                      <SponsoredOutletsContext.Provider value={sponsoredSlotHidden ? null : sponsoredOutlets}>
                       <CloudQueuedBubbleContext.Provider value={subagentView ? null : cloudQueue.cancel}>
                       <LiveChatMessageList
                         liveTranscript={subagentView ? null : liveTranscript}

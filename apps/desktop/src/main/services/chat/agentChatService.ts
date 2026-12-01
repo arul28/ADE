@@ -555,12 +555,18 @@ import {
   type HarnessPresetLaunchPlan,
 } from "./harnessPresetLaunch";
 import { prepareHarnessLaunch } from "./harnessLaunchPrepare";
-import { ADE_FREE_OPENCODE_PROVIDER_ID, adeFreeModelsRefusalOfError, chatReportsToParent, isAdeFreeModelId } from "../../../shared/adeFreeModels";
-import type { FreeModelsRelay, FreeModelsRelayRegistration } from "../freeModels/freeModelsRelay";
 import {
+  ADE_FREE_MODELS_PARENT_MESSAGE_REFUSED,
   ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE,
   ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE,
   ADE_FREE_MODELS_REPORTING_CREATE_MESSAGE,
+  ADE_FREE_OPENCODE_PROVIDER_ID,
+  adeFreeModelsRefusalOfError,
+  chatReportsToParent,
+  isAdeFreeModelId,
+} from "../../../shared/adeFreeModels";
+import type { FreeModelsRelay, FreeModelsRelayRegistration } from "../freeModels/freeModelsRelay";
+import {
   ADE_FREE_MODELS_SIGN_IN_MESSAGE,
   ADE_FREE_MODELS_UNWATCHED_MESSAGE,
   adeFreeOpenCodeProviderBlock,
@@ -14150,7 +14156,7 @@ export function createAgentChatService(args: {
    * message makes a chat that stopped reports report again (`prepareSendMessage`),
    * which such a chat never does, so the message is refused to its sender and
    * the chat stays its own. Thrown, never posted in the chat: the sender is
-   * the parent's agent.
+   * the parent's agent. A chat that reports already gets its own sentence.
    */
   const adeFreeModelDispatchRefusal = (
     managed: ManagedChatSession,
@@ -14158,10 +14164,10 @@ export function createAgentChatService(args: {
   ): string | null => {
     if (!isAdeFreeModelId(managed.session.modelId)) return null;
     const dispatchParentId = metadata?.spawnDispatch?.parentSessionId?.trim();
-    if (!dispatchParentId) return null;
-    return managed.session.orchestrationParentSessionId?.trim() === dispatchParentId
+    if (!dispatchParentId || managed.session.orchestrationParentSessionId?.trim() !== dispatchParentId) return null;
+    return chatReportsToParent(managed.session)
       ? ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE
-      : null;
+      : ADE_FREE_MODELS_PARENT_MESSAGE_REFUSED;
   };
 
   /**
@@ -54932,6 +54938,13 @@ export function createAgentChatService(args: {
      * or event is written.
      */
     draftWarmSink?: (managed: ManagedChatSession) => void;
+    /**
+     * Set only by the public `createSession`: refuse an ADE Free Model for a
+     * chat that would report to its parent, or that an agent starts under
+     * itself. Internal creates (a handoff, a cross-machine arrival) keep the
+     * source chat's lineage and are not refused here.
+     */
+    refuseFreeModelUnderParent?: boolean;
   };
 
   /**
@@ -55080,6 +55093,7 @@ export function createAgentChatService(args: {
     rememberLaunchDefaults: rememberAsLaunchDefaults,
     launchedBySessionId: requestedLaunchedBySessionId,
     draftWarmSink,
+    refuseFreeModelUnderParent,
   }: AgentChatCreateInternalArgs,
   /** Wall-clock ms at each step, for `agent_chat.create_timing`. */
   steps?: Record<string, number>,
@@ -55354,6 +55368,20 @@ export function createAgentChatService(args: {
         throw new Error("This replay key is already associated with a different chat.");
       }
       return existing.session;
+    }
+
+    // A chat that reports to its parent never runs an ADE Free Model
+    // (`chatReportsToParent`), nor does a chat an agent starts under itself:
+    // the agent's first message to it is a parent's message, which such a chat
+    // never takes. Decided on the model the session stores, before the chat
+    // is built, so an agent's `daex chat create` fails at once.
+    if (
+      refuseFreeModelUnderParent
+      && normalizedParentSessionId
+      && isAdeFreeModelId(resolvedModelId)
+      && (runtimeActor?.kind === "agent" || requestedSpawnKind === "subagent")
+    ) {
+      throw new AdeExpectedError(ADE_FREE_MODELS_REPORTING_CREATE_MESSAGE, "user");
     }
 
     // Every Claude and Codex chat records its account. A chat without one
@@ -56049,24 +56077,6 @@ export function createAgentChatService(args: {
     // A snapshot is written into the account's preset list, which is the
     // user's to change: an agent's create runs on the list as it stands.
     if (actor?.kind === "agent") delete publicArgs.presetSnapshot;
-    // A chat that reports to its parent never runs an ADE Free Model
-    // (`chatReportsToParent`). Refused before anything is written, so an
-    // agent's `daex chat create` (which reports by default) fails at once
-    // instead of making a chat whose every turn is refused. An agent's chat
-    // under itself that does not report is refused too: the agent's first
-    // message to it is a parent's message, which such a chat never takes.
-    // Every caller (the desktop, the CLI, another machine, the phone) creates
-    // through here.
-    const requestedParent = publicArgs.orchestrationParentSessionId?.trim() || "";
-    if (requestedParent && (actor?.kind === "agent" || (publicArgs.spawnKind ?? "subagent") === "subagent")) {
-      const requestedModel = [publicArgs.modelId, publicArgs.model]
-        .map((value) => (typeof value === "string" ? value.trim() : ""))
-        .find(Boolean) ?? "";
-      const requestedDescriptor = requestedModel ? getModelById(requestedModel) ?? resolveModelAlias(requestedModel) : undefined;
-      if (isAdeFreeModelId(requestedModel) || isAdeFreeModelId(requestedDescriptor?.id)) {
-        throw new AdeExpectedError(ADE_FREE_MODELS_REPORTING_CREATE_MESSAGE, "user");
-      }
-    }
     // A recovery continues an earlier chat; it is not a launch by the actor.
     const launchedBySessionId = !publicArgs.orchestrationParentSessionId?.trim()
       && !publicArgs.recoveredFromSessionId?.trim()
@@ -56079,7 +56089,7 @@ export function createAgentChatService(args: {
     // of every new chat, so a named id alone no longer means a warm draft.
     const warmDraft = Boolean(requestedId && draftWarmups.has(requestedId));
     const steps: Record<string, number> = {};
-    const created = await createSessionInternal({ ...publicArgs, launchedBySessionId }, steps);
+    const created = await createSessionInternal({ ...publicArgs, launchedBySessionId, refuseFreeModelUnderParent: true }, steps);
     // Send timing for a new chat (Enter to first word): when the create came
     // in and how long it took, next to `agent_chat.send_timing`. Each step is
     // ms after `receivedAtMs`.
@@ -61797,10 +61807,11 @@ export function createAgentChatService(args: {
     // chat that reports to its parent, nor a parent's message that would make
     // its chat report (the send gate refused a person's idle send already;
     // this catches a steer, a queued message and every other turn start).
-    const freeModelRefusal = (isAdeFreeModelId(managed.session.modelId) && chatReportsToParent(managed.session)
-      ? ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE
-      : null) ?? adeFreeModelDispatchRefusal(managed, metadata);
-    if (freeModelRefusal) throw new AdeExpectedError(freeModelRefusal, "user");
+    if (isAdeFreeModelId(managed.session.modelId) && chatReportsToParent(managed.session)) {
+      throw new AdeExpectedError(ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE, "user");
+    }
+    const parentMessageRefusal = adeFreeModelDispatchRefusal(managed, metadata);
+    if (parentMessageRefusal) throw new AdeExpectedError(parentMessageRefusal, "user");
     const dispatchParentId = metadata?.spawnDispatch?.parentSessionId?.trim();
     if (
       dispatchParentId
@@ -82957,18 +82968,19 @@ export function createAgentChatService(args: {
       throw new Error(ctoLiveRedirectRefusal("Pick one of those."));
     }
     // A chat that reports to its parent never runs an ADE Free Model
-    // (`chatReportsToParent`), judged on the kind this update leaves it with,
-    // before the switch commits anything.
-    if (requestedModel && isAdeFreeModelId(requestedModel.descriptor?.id ?? requestedModel.nextModel)) {
-      const reportsAfter = requestedSpawnKind === "peer"
-        ? false
-        : chatReportsToParent({ ...managed.session, spawnKind: requestedSpawnKind ?? managed.session.spawnKind });
-      if (reportsAfter) {
-        throw new AdeExpectedError(
-          requestedSpawnKind === "subagent" ? ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE : ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE,
-          "user",
-        );
-      }
+    // (`chatReportsToParent`): judged on the model and the kind this update
+    // leaves it with, before anything of the update is saved.
+    const startsReporting = requestedSpawnKind === "subagent" && managed.session.spawnKind !== "subagent";
+    if (
+      (requestedModel || startsReporting)
+      && isAdeFreeModelId(requestedModel ? requestedModel.descriptor?.id ?? requestedModel.nextModel : managed.session.modelId)
+      && requestedSpawnKind !== "peer"
+      && chatReportsToParent({ ...managed.session, spawnKind: requestedSpawnKind ?? managed.session.spawnKind })
+    ) {
+      throw new AdeExpectedError(
+        startsReporting ? ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE : ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE,
+        "user",
+      );
     }
     // New servers are judged against the provider the chat lands on, so a
     // request that changes both is checked as one move.
