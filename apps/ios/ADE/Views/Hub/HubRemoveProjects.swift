@@ -880,23 +880,40 @@ struct HubLocalFolderSection: View {
   let onHide: (HubProjectPresentation) -> Void
   let onRemove: (HubProjectPresentation) -> Void
 
+  /// The folders start folded into one line ("12 folders only on windows"):
+  /// they are often a test's or an agent's leftovers. Selecting opens them.
+  @State private var expanded = false
+
+  private var showsFolders: Bool { expanded || selectedIds != nil }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      HStack(alignment: .firstTextBaseline, spacing: 6) {
-        Text("Only on \(computerName)")
-          .font(.system(size: 13, weight: .semibold))
-          .foregroundStyle(ADEColor.textSecondary)
-          .lineLimit(1)
-        Text("\(presentations.count)")
-          .font(.system(size: 13, weight: .medium))
-          .monospacedDigit()
-          .foregroundStyle(ADEColor.textMuted)
+      Button {
+        withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() }
+      } label: {
+        HStack(spacing: 6) {
+          Image(systemName: "chevron.right")
+            .font(.system(size: 11, weight: .semibold))
+            .rotationEffect(.degrees(showsFolders ? 90 : 0))
+          Text(hubLocalFolderCountLabel(count: presentations.count, computerName: computerName))
+            .font(.system(size: 13, weight: .semibold))
+            .lineLimit(1)
+          Spacer(minLength: 0)
+        }
+        .foregroundStyle(ADEColor.textSecondary)
+        .padding(.horizontal, 2)
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
       }
-      .padding(.horizontal, 2)
-      .accessibilityElement(children: .combine)
-      ADESettingsRows {
-        ForEach(presentations) { presentation in
-          row(presentation)
+      .buttonStyle(.plain)
+      .disabled(selectedIds != nil)
+      .accessibilityValue(showsFolders ? "Shown" : "Hidden")
+      .accessibilityHint(showsFolders ? "Hides these folders" : "Shows these folders")
+      if showsFolders {
+        ADESettingsRows {
+          ForEach(presentations) { presentation in
+            row(presentation)
+          }
         }
       }
     }
@@ -952,6 +969,31 @@ struct HubLocalFolderSection: View {
       }
     }
   }
+}
+
+/// "1 folder only on Mac Studio", "12 folders only on windows".
+func hubLocalFolderCountLabel(count: Int, computerName: String) -> String {
+  "\(count) \(count == 1 ? "folder" : "folders") only on \(computerName)"
+}
+
+/// A folder inside a system temp location, by the path's own shape, so a
+/// path from another computer is judged by that computer's rules (the
+/// desktop's `isSystemTempPath`): macOS `/tmp`, `/private/tmp` and
+/// `/var/folders`; Linux `/tmp` and `/var/tmp`; Windows `%TEMP%`
+/// (`<home>\AppData\Local\Temp`) and `C:\Windows\Temp`, without case. Such a
+/// folder that is no account project never shows on the Hub.
+func hubIsSystemTempPath(_ path: String?) -> Bool {
+  guard var value = path?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return false }
+  value = value.replacingOccurrences(of: "\\", with: "/")
+  while value.count > 1, value.hasSuffix("/") { value.removeLast() }
+  let windows = value.range(of: #"^/?[A-Za-z]:(/|$)"#, options: .regularExpression) != nil || value.hasPrefix("//")
+  if windows {
+    let lower = value.lowercased()
+    return lower.range(of: #"^(//\?/)?[a-z]:/windows/temp(/|$)"#, options: .regularExpression) != nil
+      || lower.range(of: #"/appdata/local/temp(/|$)"#, options: .regularExpression) != nil
+  }
+  return ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/var/folders", "/private/var/folders"]
+    .contains { value == $0 || value.hasPrefix($0 + "/") }
 }
 
 /// A folder that is not an account project: its GitHub address

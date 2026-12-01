@@ -1349,6 +1349,8 @@ struct HubScreen: View {
         hiddenMatched.append(HubHiddenEntry(key: hubHiddenAccountKey(project.id), name: project.name, computerKey: nil))
       }
       for presentation in pass.localPresentations {
+        // A throwaway folder in a temp location is no project anyone returns to.
+        if hubIsSystemTempPath(presentation.project.rootPath) { continue }
         let keys = folderHiddenKeys(presentation.project.id)
         if let key = keys.sorted().first {
           // Listed while any computer that holds it is reachable, as the
