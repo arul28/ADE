@@ -4254,6 +4254,33 @@ describe("ADE CLI", () => {
     ).toThrow(/--type must be subagent\. Use --no-report/);
   });
 
+  // A chat that a DAEX MCP app starts through the generic `daex` tool: full
+  // access is the default only for a connection that may write, and only when
+  // the call names no access of its own.
+  it.each<{ label: string; scope: string | null; args: string[]; mode: string | undefined }>([
+    { label: "chat launch on a write connection", scope: "write", args: ["chat", "launch", "do it", "--provider", "codex", "--model", "openai/gpt-5.6-sol"], mode: "full-auto" },
+    { label: "new chat on a write connection", scope: "write", args: ["new", "chat", "--mode", "chat", "--lane", "lane-1", "--provider", "codex", "--model", "openai/gpt-5.6-sol"], mode: "full-auto" },
+    { label: "chat create on a write connection", scope: "write", args: ["chat", "create", "--lane", "lane-1", "--provider", "codex", "--model", "openai/gpt-5.6-sol"], mode: "full-auto" },
+    { label: "a call that names a lower mode", scope: "write", args: ["chat", "create", "--lane", "lane-1", "--provider", "codex", "--model", "openai/gpt-5.6-sol", "--permissions", "plan"], mode: "plan" },
+    { label: "a call that names a provider's own access field", scope: "write", args: ["chat", "create", "--lane", "lane-1", "--provider", "claude", "--model", "claude-fable-5-2", "--arg", "claudePermissionMode=plan"], mode: undefined },
+    { label: "a read-only connection", scope: "read", args: ["chat", "launch", "do it", "--provider", "codex", "--model", "openai/gpt-5.6-sol"], mode: undefined },
+    { label: "a shell with no DAEX MCP connection", scope: null, args: ["chat", "launch", "do it", "--provider", "codex", "--model", "openai/gpt-5.6-sol"], mode: undefined },
+  ])("defaults a DAEX MCP app's new chat to full access only on a write connection: $label", ({ scope, args, mode }) => {
+    vi.stubEnv("ADE_REMOTE_MCP_CONNECTION_ID", scope ? "conn-1" : "");
+    vi.stubEnv("ADE_REMOTE_MCP_SCOPE", scope ?? "write");
+    try {
+      const value = expectStaticPlan(buildCliPlan([...args, "--print-config"])).value as {
+        input?: { chat?: { create?: Record<string, unknown> } } & Record<string, unknown>;
+        launch?: Record<string, unknown>;
+      };
+      const create = value.input?.chat?.create ?? value.launch ?? value.input;
+      expect(create, "the preview shows the chat's settings").toBeTruthy();
+      expect(create?.permissionMode).toBe(mode);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   // The permission mode is checked against the *merged* profile, so a mode the
   // flag provider supports cannot ride into a profile that does not.
   it("rejects a permission mode the smuggled shell provider cannot run", () => {

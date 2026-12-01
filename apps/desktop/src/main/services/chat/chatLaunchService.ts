@@ -715,7 +715,11 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
     const status = await runGit(
       ["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "-z"],
       { cwd: deps.projectRoot, timeoutMs: MAIN_CHECKOUT_STATUS_TIMEOUT_MS },
-    ).catch(() => null);
+    ).catch((error: unknown) => {
+      // The notes are a help, never a reason to stop the launch.
+      logger.warn("chat_launch.main_checkout_status_failed", { error: getErrorMessage(error) });
+      return null;
+    });
     if (!status || status.exitCode !== 0) return [];
     const parsed = parseWorktreeStatusPorcelainV2(status.stdout);
     // A detached HEAD (null) or another branch: nothing to say about this one.

@@ -60,6 +60,7 @@ export async function addProjectToAccount(args: {
   access: LaneShareDirectoryAccess;
   /** The registry as it is after a publish, to read the copy's link. */
   reread: (projectId: string) => ProjectRecord | null;
+  warn: (event: string, data?: Record<string, unknown>) => void;
 }): Promise<AccountProjectAddAnswer> {
   const { record } = args;
   const request = accountProjectAddRequestForOrigin(record.gitOriginUrl);
@@ -110,8 +111,9 @@ export async function addProjectToAccount(args: {
   if (copy === "pending" && publishNow) {
     try {
       await publishNow();
-    } catch {
+    } catch (error) {
       // The next regular heartbeat links it.
+      args.warn("account.project_add_publish_failed", { error: error instanceof Error ? error.message : String(error) });
     }
     if (linked()) copy = "linked";
   }

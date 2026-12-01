@@ -1963,6 +1963,7 @@ export function createMultiProjectRpcRequestHandler(
       record,
       access: accountProjectDirectoryAccess,
       reread: (projectId) => projectRegistry.get(projectId),
+      warn: (event, data) => machineProjectLogger.warn(event, data),
     });
   /** This computer's account machine key, or null when it has none or it cannot be read. */
   const localAccountMachineKey = (): string | null => {

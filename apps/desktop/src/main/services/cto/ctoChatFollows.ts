@@ -220,11 +220,17 @@ export function createCtoChatFollows(deps: CtoChatFollowsDeps): CtoChatFollows {
   const lineFor = async (entry: McpHubEntry, identity: McpChatIdentity | null, includeQuiet: boolean): Promise<string | null> => {
     let reply: string | null | undefined;
     if (entry.name === "chat.turn_ended" && entry.sessionId) {
+      // A read that failed is not "no reply": the turn is told, without its reply.
+      let readFailed = false;
       const found = await mcpChatSource(entry.projectId)
         ?.finalReply(entry.sessionId, entry.turnId, entry.turnStartedAt, entry.at, entry.nextTurnStartedAt)
-        .catch(() => null);
+        .catch((error: unknown) => {
+          readFailed = true;
+          deps.logger.warn("cto.follow_reply_read_failed", { sessionId: entry.sessionId, error: getErrorMessage(error) });
+          return null;
+        });
       reply = found?.text?.trim() || null;
-      if (entry.quietIfNoReply && !reply && !includeQuiet) return null;
+      if (entry.quietIfNoReply && !reply && !readFailed && !includeQuiet) return null;
     }
     const summary = eventSummary(entry.name, { title: identity?.title ?? null, ...entry.data }, reply);
     const proofId = entry.name === "chat.proof" && typeof entry.data.artifactId === "string" ? ` (proof ${entry.data.artifactId})` : "";
@@ -256,7 +262,10 @@ export function createCtoChatFollows(deps: CtoChatFollowsDeps): CtoChatFollows {
       const ended: string[] = [];
       for (const entry of entries) {
         const identity = entry.sessionId
-          ? (await mcpChatSource(entry.projectId)?.identity(entry.sessionId).catch(() => null)) ?? mcpDeletedChat(entry.sessionId)
+          ? (await mcpChatSource(entry.projectId)?.identity(entry.sessionId).catch((error: unknown) => {
+            deps.logger.warn("cto.follow_identity_read_failed", { sessionId: entry.sessionId, error: getErrorMessage(error) });
+            return null;
+          })) ?? mcpDeletedChat(entry.sessionId)
           : null;
         const told = follows.filter((follow) => follow.ctoSessionId === ctoSessionId && matches(follow, entry, identity));
         if (!told.length) continue;

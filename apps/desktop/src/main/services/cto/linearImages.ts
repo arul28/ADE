@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { sniffWebPictureType, WEB_PICTURE_EXTENSIONS } from "../../../shared/imageSniff";
@@ -268,7 +268,8 @@ export async function saveLinearImages(args: {
   let authorization: string;
   try {
     authorization = await args.getAuthorization();
-  } catch {
+  } catch (error) {
+    args.logger?.warn("linear.image_credential_failed", { error: getErrorMessage(error) });
     result.notes.push("Pictures not downloaded: Linear is not connected on this machine.");
     return result;
   }
@@ -299,9 +300,16 @@ export async function saveLinearImages(args: {
     try {
       const { bytes, contentType } = await download({ url: new URL(ref.url), authorization, fetchImpl });
       const file = path.join(dir, `${hash}.${WEB_PICTURE_EXTENSIONS[contentType]}`);
-      const temp = `${file}.${process.pid}.tmp`;
-      await fs.promises.writeFile(temp, bytes);
-      await fs.promises.rename(temp, file);
+      // Its own name: two reads of one picture, in this process or another, never share a file.
+      const temp = `${file}.${randomUUID()}.tmp`;
+      try {
+        await fs.promises.writeFile(temp, bytes);
+        await fs.promises.rename(temp, file);
+      } catch (error) {
+        // The save failed and is reported below; a part-written file must not stay.
+        await fs.promises.rm(temp, { force: true }).catch(() => {});
+        throw error;
+      }
       result.images.push({ path: file, source: ref.source, alt: ref.alt, contentType, bytes: bytes.byteLength });
     } catch (error) {
       const reason = error instanceof ImageDownloadError ? error.message : "could not be saved";

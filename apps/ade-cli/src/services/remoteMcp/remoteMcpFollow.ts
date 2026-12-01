@@ -170,8 +170,9 @@ export function createMcpFollows(deps: {
       if (follow.refreshBefore - now() > POLL_FOLLOW_LIFETIME_MS - RENEW_AFTER_MS) continue;
       try {
         webhooks.save({ ...follow, refreshBefore: now() + POLL_FOLLOW_LIFETIME_MS, servedBy: deps.selfKey() });
-      } catch {
+      } catch (error) {
         // The next call renews it.
+        deps.warn("remote_mcp.follow_renew_failed", { connectionId, error: getErrorMessage(error) });
       }
     }
   };
@@ -352,8 +353,9 @@ export function createMcpFollows(deps: {
       try {
         webhooks.remove(follow.id);
         ended.push(describeScope(follow.arguments as Scope));
-      } catch {
+      } catch (error) {
         // Still followed; the next poll ends it.
+        deps.warn("remote_mcp.follow_end_failed", { connectionId: connection.id, error: getErrorMessage(error) });
       }
     }
     renewPollFollows(connection.id);
