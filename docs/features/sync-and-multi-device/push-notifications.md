@@ -46,6 +46,9 @@ project and session.
   `activityPresentation.ts`, `useActivitySync.ts`, `useDeletedCloudComputers.ts`
   (which offline machines are deleted DAEX Cloud computers); state in
   `renderer/state/activityStore.ts`.
+- `apps/desktop/src/renderer/components/settings/ActivitySettingsControls.tsx`
+  (every Activity setting and the Machines list), `PhoneNameField.tsx` (a
+  phone's rename field).
 - `apps/desktop/src/renderer/webclient/adapter/attention.ts` — the web reader.
 - `apps/push-relay/src/attention.ts`, `attentionAuth.ts`, `liveActivity.ts`,
   `attentionShared.ts`, `relay.ts` — merge, auth, APNs, Live Activity, routes.
@@ -172,8 +175,11 @@ client show the same rows.
   `customName` in `preferences.devices[deviceId]`, written only by
   `PATCH /attention/account/preferences/devices/:deviceId`. The relay refuses
   more than 80 characters, cleans the rest the way the account directory
-  cleans a computer's name, and answers `404` for a phone without a current
-  registration. `null`, or a name that cleans to nothing, clears it.
+  cleans a computer's name, and answers `404` when it would name a phone
+  without a current registration on the account (another account's phone
+  gets the same `404` as an unknown id). `null`, or a name that cleans to
+  nothing, clears it, and clearing always works, also for a phone that has
+  signed out; clearing the last field of an entry removes the entry.
 - **One answer.** The list returns `name` (the custom name, else the reported
   one), `reportedName` and `customName`, and takes `kind` from the reported
   name. Clients show `name` through `attentionDeviceDisplayName`
@@ -182,9 +188,27 @@ client show the same rows.
   `device-names` feature.
 - **What keeps it.** The name sits beside the phone's notification overrides,
   keyed by `deviceId`, never in the registration row: a renewal, which
-  rewrites `device_name`, a lease expiry, a sign-out and a new registration
-  all leave it as it was, and a rename leaves the overrides as they were. A
-  whole-document PUT keeps the stored names and ignores any name it carries.
+  rewrites `device_name`, a lease expiry, and a sign-out and a new
+  registration on the same account under the same `deviceId` all leave it
+  as it was, and a rename leaves the overrides as they were. A
+  whole-document PUT keeps the stored names and ignores any name it carries;
+  a `devices` value that is not an object counts as no overrides, so the
+  names stay and `devices` stays an object.
+- **What drops it.** When the install registers on another account (signed
+  out of the first or not), the registration's batch removes the first
+  account's `customName` for it, and the entry too if the name was all it
+  held; its other overrides stay. The same goes for an older `deviceId` of
+  the phone on the same account: when the install registers there under a
+  new id with the same push token, the old id's row goes and so does its
+  name (it does not move to the new id). The phone is no longer known by
+  that entry, and the name can't pile up in a document capped at 32,000
+  characters. A
+  `deviceId` holding `"`, `\` or a control character is skipped (no JSON path
+  can quote it), so its name stays until a `null` PATCH clears it.
+- **Settings UI.** `ActivitySettingsControls.tsx` (`PhoneTargetRow`, the
+  hook's `renameDevice`) and `PhoneNameField.tsx` (the field). An empty field
+  means the reported name; a field that cleans to the stored name closes
+  without a write.
 
 ## Machine removal and re-pairing
 

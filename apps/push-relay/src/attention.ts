@@ -98,11 +98,8 @@ const ATTENTION_PUBLISH_FEATURES = ["message"] as const;
  * `scope-event-policies`: project, machine and phone event policies merge per
  * event over the account's, and the projects route exists. Settings offers
  * per-scope events only when it sees this; an older relay let one scoped event
- * replace the account's whole map.
- */
-/**
- * `scope-event-policies`: scoped events merge per event. `device-names`: a
- * phone's entry takes a `customName` and the device list returns it.
+ * replace the account's whole map. `device-names`: a phone's entry takes a
+ * `customName` (device PATCH only) and the device list returns it.
  */
 const ATTENTION_PREFERENCE_FEATURES = ["scope-event-policies", "device-names"] as const;
 /** A phone's custom name, as long as a computer's (`MAX_CUSTOM_NAME_CHARS` in the account directory). */
@@ -2124,6 +2121,35 @@ function attentionDeviceOwnershipDeleteStatements(
 }
 
 /**
+ * Removes the name an account gave a phone that now belongs to another
+ * account: `devices[deviceId].customName` goes, and the entry too when the
+ * name was all it held; the phone's other overrides stay, as a sign-out
+ * leaves them. One statement in the registration's batch, so it commits or
+ * rolls back with the move, and a concurrent preferences save, which compares
+ * the stored text, retries against the result. `null` for an id a JSON path
+ * cannot quote; that name stays until the account clears it.
+ */
+function forgetDeviceCustomNameStatement(
+  env: AttentionRelayEnv,
+  userId: string,
+  deviceId: string,
+): D1PreparedStatement | null {
+  if (!/^[^"\\\p{Cc}]+$/u.test(deviceId)) return null;
+  const scopePath = `$.devices."${deviceId}"`;
+  const namePath = `${scopePath}.customName`;
+  return env.DB.prepare(`
+    update attention_preferences
+    set payload_json = case
+        when json_extract(json_remove(payload_json, ?), ?) = '{}' then json_remove(payload_json, ?)
+        else json_remove(payload_json, ?)
+      end,
+      updated_at = max(updated_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    where user_id = ?
+      and case when json_valid(payload_json) then json_type(payload_json, ?) is not null else 0 end
+  `).bind(namePath, scopePath, scopePath, namePath, userId, namePath);
+}
+
+/**
  * The sweep's guarded cleanup: every delete runs only while the device's lease
  * is still expired, so a registration that renewed after the candidate read is
  * left alone. The whole batch is one transaction.
@@ -3603,13 +3629,14 @@ async function handlePreferences(
 
 /**
  * The device map a whole-document save sends, with each phone's stored
- * `customName` put back and any name the payload carried dropped.
+ * `customName` put back and any name the payload carried dropped. A map that
+ * is not an object (`null`, a list, text) counts as no overrides, so it still
+ * keeps the names and the stored map stays an object.
  */
-function keepDeviceCustomNames(sent: unknown, stored: unknown): unknown {
-  if (!isRecord(sent)) return sent;
+function keepDeviceCustomNames(sent: unknown, stored: unknown): Record<string, unknown> {
   const storedDevices = isRecord(stored) ? stored : {};
   const next: Record<string, unknown> = {};
-  for (const [deviceId, scope] of Object.entries(sent)) {
+  for (const [deviceId, scope] of Object.entries(isRecord(sent) ? sent : {})) {
     if (deviceId === "__proto__") continue;
     if (!isRecord(scope)) {
       next[deviceId] = scope;
@@ -3780,15 +3807,15 @@ async function handleScopePreferences(
   if (!isRecord(payload)) {
     return json({ ok: false, error: `invalid ${noun} preferences` }, { status: 400 });
   }
-  let patch: Record<string, unknown> = payload;
-  if (Object.prototype.hasOwnProperty.call(patch, "customName")) {
-    const named = await readDeviceCustomNamePatch(env, userId, collection, id, patch.customName);
-    if ("response" in named) return named.response;
-    // `null` removes the key (`applyAttentionScopePatch`); the scope's other
-    // fields stay.
-    patch = { ...patch, customName: named.customName };
+  const renames = Object.prototype.hasOwnProperty.call(payload, "customName");
+  if (renames && collection !== "devices") {
+    return json({ ok: false, error: "only a device has a custom name" }, { status: 400 });
   }
-  const scopePatch = patch;
+  const named = renames ? await readDeviceCustomNamePatch(env, userId, id, payload.customName) : null;
+  if (named && "response" in named) return named.response;
+  // `null` removes the key (`applyAttentionScopePatch`); the scope's other
+  // fields stay.
+  const scopePatch = named ? { ...payload, customName: named.customName } : payload;
   // Refuse a bad patch before touching the document; against an empty scope
   // it fails exactly when it would against the stored one.
   const check = applyAttentionScopePatch({}, scopePatch);
@@ -3817,25 +3844,25 @@ async function handleScopePreferences(
  * A phone's custom name from a device PATCH, the way a computer's rename takes
  * one (`handleRename` in the account directory): a string or `null`, refused
  * when it is longer than the limit, then cleaned (`boundedDisplayText`).
- * Cleaning to nothing clears the name. Only a phone's entry has a name, and
- * only a phone registered on this account can get one.
+ * Cleaning to nothing clears the name. Only a phone registered on this
+ * account can get a name; clearing one (`null`, or a name that cleans to
+ * nothing) is always allowed, so a phone that signed out never leaves a name
+ * its account cannot remove.
  */
 async function readDeviceCustomNamePatch(
   env: AttentionRelayEnv,
   userId: string,
-  collection: "devices" | "machines" | "projects",
   deviceId: string,
   asked: unknown,
 ): Promise<{ customName: string | null } | { response: Response }> {
-  if (collection !== "devices") {
-    return { response: json({ ok: false, error: "only a device has a custom name" }, { status: 400 }) };
-  }
   if (asked !== null && typeof asked !== "string") {
     return { response: json({ ok: false, error: "invalid custom name" }, { status: 400 }) };
   }
   if (typeof asked === "string" && asked.trim().length > MAX_DEVICE_CUSTOM_NAME_CHARS) {
     return { response: json({ ok: false, error: "custom name too long" }, { status: 400 }) };
   }
+  const customName = asked === null ? null : boundedDisplayText(asked, MAX_DEVICE_CUSTOM_NAME_CHARS);
+  if (customName === null) return { customName };
   const registered = await env.DB
     .prepare(`
       select 1 as found from attention_devices
@@ -3847,7 +3874,7 @@ async function readDeviceCustomNamePatch(
   if (!registered) {
     return { response: json({ ok: false, error: "device not found" }, { status: 404 }) };
   }
-  return { customName: asked === null ? null : boundedDisplayText(asked, MAX_DEVICE_CUSTOM_NAME_CHARS) };
+  return { customName };
 }
 
 /**
@@ -4684,6 +4711,23 @@ async function handleDeviceRegistration(
   transferStatements.push(...conflicts.results.flatMap((conflict) =>
     attentionDeviceOwnershipDeleteStatements(env, conflict.user_id, conflict.device_id)
   ));
+  // The install now belongs to this account under this id, so an account it
+  // leaves, with or without signing out there first, loses the name it gave
+  // the phone, and so does an older id of it on this account whose row just
+  // went (same push token). This id's own name on this account stays.
+  const formerOwners = new Map<string, { userId: string; deviceId: string }>();
+  for (const former of [
+    ...(observedOwnership ? [{ userId: observedOwnership.user_id, deviceId }] : []),
+    ...conflicts.results.map((conflict) => ({ userId: conflict.user_id, deviceId: conflict.device_id })),
+  ]) {
+    if (former.userId !== userId || former.deviceId !== deviceId) {
+      formerOwners.set(`${former.userId}\n${former.deviceId}`, former);
+    }
+  }
+  for (const former of formerOwners.values()) {
+    const forget = forgetDeviceCustomNameStatement(env, former.userId, former.deviceId);
+    if (forget) transferStatements.push(forget);
+  }
   transferStatements.push(
     env.DB.prepare(`
       insert into attention_devices(

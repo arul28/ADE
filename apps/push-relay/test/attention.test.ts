@@ -5931,9 +5931,9 @@ describe("account Attention contract", () => {
     }
   });
 
-  {
-    // A phone's custom name lives in the account's preferences, beside the
-    // phone's notification overrides, and the device list shows it.
+  describe("a phone's custom name", () => {
+    // It lives in the account's preferences, beside the phone's notification
+    // overrides, and the device list shows it.
     const PHONE = "/attention/account/devices/phone-1";
     const NAME = "/attention/account/preferences/devices/phone-1";
     const registration = {
@@ -5948,13 +5948,36 @@ describe("account Attention contract", () => {
     type Call = (method: string, path: string, body?: unknown) => Promise<Response>;
     const ok = async (pending: Promise<Response>) => expect((await pending).status).toBe(200);
     const rename = (call: Call) => ok(call("PATCH", NAME, { customName: "Work phone" }));
+    const signOut = (call: Call) => ok(call("DELETE", PHONE, { ownershipEpoch: 1, apnsToken: registration.apnsToken }));
+    /** The phone signs in to account B, after signing out of A or not. */
+    const moveToAccountB = async (call: Call, database: SqliteD1Database, signOutFirst: boolean) => {
+      await rename(call);
+      if (signOutFirst) await signOut(call);
+      const moved = await accountRoute(database, "account-b", "PUT", PHONE, { ...registration, ownershipEpoch: 2 });
+      const list = await accountRoute(database, "account-b", "GET", "/attention/account/devices");
+      expect((await list.json() as { devices: unknown }).devices).toEqual([{
+        deviceId: "phone-1",
+        kind: "phone",
+        lastSeenAt: expect.any(String),
+        name: "iPhone",
+        reportedName: "iPhone",
+        customName: null,
+      }]);
+      return moved;
+    };
 
     it.each<{
       name: string;
       act: (call: Call, database: SqliteD1Database) => Promise<Response>;
       status: number;
-      scope: Record<string, unknown>;
-      listed: { name: string; reportedName: string; customName: string | null };
+      /** Account A's stored entry for phone-1; `undefined` when it has none. */
+      scope: Record<string, unknown> | undefined;
+      /** phone-1 in account A's device list; `null` when it is not listed. */
+      listed: { name: string; reportedName: string; customName: string | null } | null;
+      /** Other devices account A's list shows after phone-1. */
+      alsoListed?: Array<Record<string, unknown>>;
+      /** An entry the act must not create in account A's document. */
+      untouched?: ["devices" | "machines", string];
     }>([
       {
         name: "a rename keeps the phone's overrides and delivery switch",
@@ -5982,7 +6005,7 @@ describe("account Attention contract", () => {
           ).run();
           await runAttentionMaintenance(makeAttentionEnv(database));
           await ok(call("PUT", PHONE, registration));
-          await ok(call("DELETE", PHONE, { ownershipEpoch: 1, apnsToken: registration.apnsToken }));
+          await signOut(call);
           return call("PUT", PHONE, registration);
         },
         status: 200,
@@ -6000,10 +6023,21 @@ describe("account Attention contract", () => {
         listed: { name: "iPhone", reportedName: "iPhone", customName: null },
       },
       {
+        name: "a phone that signed out can still have its name cleared, leaving no entry",
+        act: async (call) => {
+          await ok(call("PATCH", NAME, { customName: "Work phone", deviceDeliveryEnabled: null, eventPolicies: null }));
+          await signOut(call);
+          return call("PATCH", NAME, { customName: null });
+        },
+        status: 200,
+        scope: undefined,
+        listed: null,
+      },
+      {
         name: "a name that cleans to nothing clears it, never storing an empty one",
         act: async (call) => {
           await rename(call);
-          return call("PATCH", NAME, { customName: " ​\u0007  " });
+          return call("PATCH", NAME, { customName: " \u200B\u0007  " });
         },
         status: 200,
         scope: overrides,
@@ -6011,7 +6045,7 @@ describe("account Attention contract", () => {
       },
       {
         name: "control and bidi characters are cleaned out",
-        act: (call) => call("PATCH", NAME, { customName: "  Work‮\u0007   phone‏ " }),
+        act: (call) => call("PATCH", NAME, { customName: "  Work\u202E\u0007   phone\u200F " }),
         status: 200,
         scope: { ...overrides, customName: "Work phone" },
         listed: { name: "Work phone", reportedName: "iPhone", customName: "Work phone" },
@@ -6036,6 +6070,54 @@ describe("account Attention contract", () => {
         status: 404,
         scope: overrides,
         listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+        untouched: ["devices", "ghost-phone"],
+      },
+      {
+        name: "another account cannot name this account's phone, and learns no more than for an unknown id",
+        act: async (call, database) => {
+          await rename(call);
+          const asB = (path: string) => accountRoute(database, "account-b", "PATCH", path, { customName: "Mine" });
+          const unknown = await asB("/attention/account/preferences/devices/ghost-phone");
+          const theirs = await asB(NAME);
+          expect(await theirs.clone().json()).toEqual(await unknown.json());
+          return theirs;
+        },
+        status: 404,
+        scope: { ...overrides, customName: "Work phone" },
+        listed: { name: "Work phone", reportedName: "iPhone", customName: "Work phone" },
+      },
+      {
+        name: "a phone that moves to another account loses this account's name for it",
+        act: (call, database) => moveToAccountB(call, database, false),
+        status: 200,
+        scope: overrides,
+        listed: null,
+      },
+      {
+        name: "a phone that signs out and then moves to another account loses it too",
+        act: (call, database) => moveToAccountB(call, database, true),
+        status: 200,
+        scope: overrides,
+        listed: null,
+      },
+      {
+        name: "a phone that registers again here under a new id loses the old id's name",
+        act: async (call) => {
+          await rename(call);
+          return call("PUT", "/attention/account/devices/phone-2", { ...registration, ownershipEpoch: 2 });
+        },
+        status: 200,
+        scope: overrides,
+        listed: null,
+        alsoListed: [{
+          deviceId: "phone-2",
+          kind: "phone",
+          lastSeenAt: expect.any(String),
+          name: "iPhone",
+          reportedName: "iPhone",
+          customName: null,
+        }],
+        untouched: ["devices", "phone-2"],
       },
       {
         name: "a computer's entry takes no custom name",
@@ -6043,6 +6125,7 @@ describe("account Attention contract", () => {
         status: 400,
         scope: overrides,
         listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+        untouched: ["machines", MACHINE_KEY],
       },
       {
         name: "a whole-document save neither drops nor sets the name",
@@ -6057,7 +6140,20 @@ describe("account Attention contract", () => {
         scope: { ...overrides, customName: "Work phone" },
         listed: { name: "Work phone", reportedName: "iPhone", customName: "Work phone" },
       },
-    ])("a phone's custom name: $name", async ({ act, status, scope, listed }) => {
+      {
+        name: "a whole-document save whose device map is not an object keeps the names",
+        act: async (call) => {
+          await rename(call);
+          for (const devices of [null, [], "x"]) {
+            await ok(call("PUT", "/attention/account/preferences", { account: { notificationsEnabled: true }, devices }));
+          }
+          return call("GET", "/attention/account/preferences");
+        },
+        status: 200,
+        scope: { customName: "Work phone" },
+        listed: { name: "Work phone", reportedName: "iPhone", customName: "Work phone" },
+      },
+    ])("$name", async ({ act, status, scope, listed, alsoListed = [], untouched }) => {
       const database = new SqliteD1Database();
       try {
         const call: Call = (method, path, body) => accountRoute(database, "account-a", method, path, body);
@@ -6074,16 +6170,18 @@ describe("account Attention contract", () => {
           "select payload_json from attention_preferences where user_id = 'account-a'",
         )?.payload_json ?? "{}") as { devices?: Record<string, unknown>; machines?: Record<string, unknown> };
         expect(stored.devices?.["phone-1"]).toEqual(scope);
-        expect(stored.devices?.["ghost-phone"]).toBeUndefined();
-        expect(stored.machines?.[MACHINE_KEY]).toBeUndefined();
+        if (untouched) expect(stored[untouched[0]]?.[untouched[1]]).toBeUndefined();
         const list = await call("GET", "/attention/account/devices");
         const { devices } = await list.json() as { devices: Array<Record<string, unknown>> };
-        expect(devices).toEqual([{ deviceId: "phone-1", kind: "phone", lastSeenAt: expect.any(String), ...listed }]);
+        expect(devices).toEqual([
+          ...(listed ? [{ deviceId: "phone-1", kind: "phone", lastSeenAt: expect.any(String), ...listed }] : []),
+          ...alsoListed,
+        ]);
       } finally {
         database.close();
       }
     });
-  }
+  });
 });
 
 describe("account machine lifecycle", () => {

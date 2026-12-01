@@ -429,9 +429,6 @@ export type AttentionAccountDevice = {
   lastSeenAt: string;
 };
 
-/** The account service lists and takes a phone's custom name (`devices[deviceId].customName`). */
-export const ATTENTION_DEVICE_NAMES_FEATURE = "device-names";
-
 /** A phone's custom name, as long as a computer's. */
 export const ATTENTION_DEVICE_CUSTOM_NAME_MAX = 80;
 
@@ -507,6 +504,9 @@ export type AttentionPreferences = {
 
 /** The account service merges scoped event policies per event and has the projects route. */
 export const ATTENTION_SCOPE_EVENT_POLICIES_FEATURE = "scope-event-policies";
+
+/** The account service lists and takes a phone's custom name (`devices[deviceId].customName`). */
+export const ATTENTION_DEVICE_NAMES_FEATURE = "device-names";
 
 /**
  * The most item ids ONE acknowledgment request may carry.

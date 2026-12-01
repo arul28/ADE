@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  Check,
   DesktopTower,
   DeviceMobile,
   DeviceTablet,
@@ -8,16 +7,13 @@ import {
   LockKey,
   PencilSimple,
   SpeakerHigh,
-  X,
 } from "@phosphor-icons/react";
 
 import {
-  ATTENTION_DEVICE_CUSTOM_NAME_MAX,
   ATTENTION_DEVICE_NAMES_FEATURE,
   ATTENTION_SCOPE_EVENT_POLICIES_FEATURE,
   DEFAULT_ATTENTION_PREFERENCES,
   attentionDeviceDisplayName,
-  attentionDeviceKindName,
   upgradeAttentionEventPolicies,
   type AttentionAccountDevice,
   type AttentionPreferences,
@@ -29,7 +25,8 @@ import { captureError } from "../../../shared/sentry/capture";
 import { isMac } from "../../lib/platform";
 import { useAccountStatus } from "../../lib/account";
 import { useActivityStore } from "../../state/activityStore";
-import { ModernRow, ModernRows, ModernSection, SettingsTextField, SettingsToggle } from "./primitives";
+import { ModernRow, ModernRows, ModernSection, SettingsToggle } from "./primitives";
+import { PhoneNameField, attentionDeviceKindNoun } from "./PhoneNameField";
 import { BRAND } from "../../../shared/brand";
 
 /**
@@ -241,6 +238,44 @@ export function useActivitySettings({ includeDevices = false }: { includeDevices
     });
   }, []);
 
+  /**
+   * One write under `key`, after the caller's own checks: it counts as
+   * pending until it settles, and its answer is dropped if the account
+   * changed or the page closed meanwhile. A success clears the key's error
+   * and flashes Saved; a failure stores the caller's message. Resolves true
+   * only when the write saved and its answer was applied.
+   */
+  const runPendingWrite = useCallback(async <T,>(
+    scope: typeof accountScope.current,
+    key: string,
+    write: () => Promise<T>,
+    handlers: {
+      saved?: (result: T) => void;
+      /** Runs before the error is stored, e.g. to restore a value shown early. */
+      rollback?: () => void;
+      failed: (error: unknown) => string;
+    },
+  ): Promise<boolean> => {
+    scope.pending.add(key);
+    setSavingTargets(new Set(scope.pending));
+    try {
+      const result = await write();
+      if (!mounted.current || accountScope.current !== scope) return false;
+      handlers.saved?.(result);
+      setSaveError(key, null);
+      flashSaved();
+      return true;
+    } catch (saveError) {
+      if (!mounted.current || accountScope.current !== scope) return false;
+      handlers.rollback?.();
+      setSaveError(key, handlers.failed(saveError));
+      return false;
+    } finally {
+      scope.pending.delete(key);
+      if (mounted.current && accountScope.current === scope) setSavingTargets(new Set(scope.pending));
+    }
+  }, [flashSaved, setSaveError]);
+
   const updateAccount = useCallback(async (patch: Partial<AttentionPreferences["account"]>) => {
     const scope = accountScope.current;
     if (!accountOwnerId || loadFailed || loadedOwnerId !== accountOwnerId || scope.ownerId !== accountOwnerId || scope.pending.has("account")) return;
@@ -253,24 +288,13 @@ export function useActivitySettings({ includeDevices = false }: { includeDevices
     // in flight so a failed request can restore its last confirmed value.
     const previous = preferences.account;
     const account = { ...previous, ...patch };
-    scope.pending.add("account");
-    setSavingTargets(new Set(scope.pending));
     setPreferences((current) => ({ ...current, account }));
-    try {
-      await api.putPreferences(accountOwnerId, { ...preferences, account });
-      if (!mounted.current || accountScope.current !== scope) return;
-      setSaveError("account", null);
-      flashSaved();
-    } catch (saveError) {
-      if (!mounted.current || accountScope.current !== scope) return;
-      setPreferences((current) => ({ ...current, account: previous }));
-      setSaveError("account", ipcErrorMessage(saveError)
-        || `${BRAND.NAME} couldn’t save your Activity settings.`);
-    } finally {
-      scope.pending.delete("account");
-      if (mounted.current && accountScope.current === scope) setSavingTargets(new Set(scope.pending));
-    }
-  }, [accountOwnerId, flashSaved, loadFailed, loadedOwnerId, preferences, setSaveError]);
+    await runPendingWrite(scope, "account", () => api.putPreferences(accountOwnerId, { ...preferences, account }), {
+      rollback: () => setPreferences((current) => ({ ...current, account: previous })),
+      failed: (saveError) => ipcErrorMessage(saveError)
+        || `${BRAND.NAME} couldn’t save your Activity settings.`,
+    });
+  }, [accountOwnerId, loadFailed, loadedOwnerId, preferences, runPendingWrite, setSaveError]);
 
   /** Change one project, machine or phone scope through its own relay route. */
   const updateScope = useCallback(async (
@@ -293,29 +317,18 @@ export function useActivitySettings({ includeDevices = false }: { includeDevices
       return;
     }
     if (account.pending.has(key)) return;
-    account.pending.add(key);
-    setSavingTargets(new Set(account.pending));
-    try {
-      await put(accountOwnerId, id, patch);
-      if (!mounted.current || accountScope.current !== account) return;
-      setPreferences((current) => {
+    await runPendingWrite(account, key, () => put(accountOwnerId, id, patch), {
+      saved: () => setPreferences((current) => {
         const next = applyAttentionScopePatchLocally(current[collection][id], patch);
         const scopes = { ...current[collection] };
         if (Object.keys(next).length > 0) scopes[id] = next;
         else delete scopes[id];
         return { ...current, [collection]: scopes };
-      });
-      setSaveError(key, null);
-      flashSaved();
-    } catch (saveError) {
-      if (!mounted.current || accountScope.current !== account) return;
-      setSaveError(key, ipcErrorMessage(saveError)
-        || `${BRAND.NAME} couldn’t change notifications for that ${noun}.`);
-    } finally {
-      account.pending.delete(key);
-      if (mounted.current && accountScope.current === account) setSavingTargets(new Set(account.pending));
-    }
-  }, [accountOwnerId, flashSaved, loadFailed, loadedOwnerId, setSaveError]);
+      }),
+      failed: (saveError) => ipcErrorMessage(saveError)
+        || `${BRAND.NAME} couldn’t change notifications for that ${noun}.`,
+    });
+  }, [accountOwnerId, loadFailed, loadedOwnerId, runPendingWrite, setSaveError]);
 
   const setMachineMuted = useCallback(
     (machineKey: string, muted: boolean) => updateScope("machines", machineKey, { notificationsEnabled: !muted }),
@@ -341,36 +354,25 @@ export function useActivitySettings({ includeDevices = false }: { includeDevices
     const key = `devices:${phone.deviceId}:name`;
     const failed = `Couldn’t rename this ${attentionDeviceKindNoun(phone)}.`;
     const rename = window.ade?.attention?.renameDevice;
+    // The model hands `renameDevice` to any caller; only the row checks
+    // `deviceNamesAvailable` first.
     if (!rename) {
       setSaveError(key, failed);
       return false;
     }
     if (account.pending.has(key)) return false;
-    account.pending.add(key);
-    setSavingTargets(new Set(account.pending));
-    try {
-      const stored = await rename(accountOwnerId, phone.deviceId, customName);
-      if (!mounted.current || accountScope.current !== account) return false;
-      setPhoneRoster((current) => current && current.ownerId === accountOwnerId && current.phones
+    return runPendingWrite(account, key, () => rename(accountOwnerId, phone.deviceId, customName), {
+      saved: (stored) => setPhoneRoster((current) => current && current.ownerId === accountOwnerId && current.phones
         ? {
             ...current,
             phones: current.phones.map((entry) => entry.deviceId === phone.deviceId
               ? { ...entry, customName: stored.customName, name: stored.customName ?? entry.reportedName }
               : entry),
           }
-        : current);
-      setSaveError(key, null);
-      flashSaved();
-      return true;
-    } catch {
-      if (!mounted.current || accountScope.current !== account) return false;
-      setSaveError(key, failed);
-      return false;
-    } finally {
-      account.pending.delete(key);
-      if (mounted.current && accountScope.current === account) setSavingTargets(new Set(account.pending));
-    }
-  }, [accountOwnerId, flashSaved, loadFailed, loadedOwnerId, setSaveError]);
+        : current),
+      failed: () => failed,
+    });
+  }, [accountOwnerId, loadFailed, loadedOwnerId, runPendingWrite, setSaveError]);
 
   // The roster comes from the snapshot on screen, so it can only ever offer
   // machines the account actually has.
@@ -743,11 +745,6 @@ export function ActivityPrivacySection({ model }: { model: ActivitySettingsModel
   );
 }
 
-/** "phone" or "iPad", for copy about one device. */
-function attentionDeviceKindNoun(phone: Pick<AttentionAccountDevice, "kind">): string {
-  return phone.kind === "tablet" ? "iPad" : "phone";
-}
-
 /** One computer or phone in the Machines list: its icon and name, a status line, and its switch. */
 function NotificationTargetRow({
   icon: Icon,
@@ -781,11 +778,19 @@ function NotificationTargetRow({
   return (
     <ModernRow
       title={(
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-          <Icon size={14} style={{ color: "var(--kit-text-3)" }} />
+        // Kept to the row's width, so a long name or the rename field
+        // shrinks instead of running under the controls on the right.
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 8, maxWidth: "100%", minWidth: 0 }}>
+          <Icon size={14} style={{ color: "var(--kit-text-3)", flex: "none" }} />
           {editor ?? (
             <>
-              {name}
+              {/* A name with a rename button beside it keeps to one line, so
+                  the button stays next to it; any other name wraps as before. */}
+              {nameAction ? (
+                <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={name}>
+                  {name}
+                </span>
+              ) : name}
               {nameAction}
             </>
           )}
@@ -813,89 +818,6 @@ function NotificationTargetRow({
         </>
       )}
     />
-  );
-}
-
-/**
- * A phone's name as a field, the way a computer is renamed on the account
- * page (`AccountMachineRow`): Enter or the check saves, Escape or the cross
- * cancels. A phone with a custom name also offers its own name back.
- */
-function PhoneNameField({
-  phone,
-  busy,
-  onSave,
-  onCancel,
-}: {
-  phone: AttentionAccountDevice;
-  busy: boolean;
-  onSave: (customName: string | null) => void;
-  onCancel: () => void;
-}) {
-  const noun = attentionDeviceKindNoun(phone);
-  const [value, setValue] = useState(phone.name ?? "");
-  const next = value.trim();
-  return (
-    <form
-      style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (next && !busy) onSave(next);
-      }}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
-        event.preventDefault();
-        event.stopPropagation();
-        onCancel();
-      }}
-    >
-      <SettingsTextField
-        ariaLabel={`${noun === "iPad" ? "iPad" : "Phone"} name`}
-        autoFocus
-        maxLength={ATTENTION_DEVICE_CUSTOM_NAME_MAX}
-        value={value}
-        onChange={setValue}
-        placeholder={phone.reportedName ?? attentionDeviceKindName(phone)}
-        disabled={busy}
-        fullWidth={false}
-        style={{ height: 26, width: 200 }}
-      />
-      <button
-        type="submit"
-        className="ade-modern-btn"
-        data-size="sm"
-        data-icon="true"
-        aria-label={`Save ${noun} name`}
-        title={`Save ${noun} name`}
-        disabled={busy || !next}
-      >
-        <Check size={13} weight="bold" />
-      </button>
-      <button
-        type="button"
-        className="ade-modern-btn"
-        data-size="sm"
-        data-icon="true"
-        aria-label="Cancel rename"
-        title="Cancel rename"
-        disabled={busy}
-        onClick={onCancel}
-      >
-        <X size={13} weight="bold" />
-      </button>
-      {phone.customName ? (
-        <button
-          type="button"
-          className="ade-modern-btn"
-          data-size="sm"
-          data-variant="ghost"
-          disabled={busy}
-          onClick={() => onSave(null)}
-        >
-          Use device name
-        </button>
-      ) : null}
-    </form>
   );
 }
 
@@ -950,8 +872,12 @@ function PhoneTargetRow({
           title={`Rename ${name}`}
           disabled={renameBusy}
           onClick={() => setRenaming(true)}
+          // 22px square like the computer's pencil (`MachineNameRow`); the
+          // negative margin keeps it from making the title line, and so the
+          // row, taller than the rows around it.
+          style={{ width: 22, height: 22, marginBlock: -3, flex: "none" }}
         >
-          <PencilSimple size={13} />
+          <PencilSimple size={13} weight="bold" />
         </button>
       ) : undefined}
       editor={canRename && renaming ? (

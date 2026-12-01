@@ -5,6 +5,8 @@ import { browserMockProviderContextInventory } from "./browserMockProviderContex
 import type { GetProviderContextInventoryArgs } from "../shared/types/providerContext";
 import type { TerminalShellSettings } from "../shared/types/terminalShells";
 import type { ProjectHealthIssue } from "../shared/types/projectHealth";
+import type { AttentionScopePatch } from "../shared/types/attention";
+import { applyAttentionScopePatchLocally } from "../shared/attention/attentionScope";
 import { playDemoReply, startManualDemoClock, type DemoChildChat } from "./browserMockDemoReplies";
 import { getAppearanceState } from "./state/appearanceStore";
 import { ADE_NAVIGATE_TARGET_EVENT } from "./lib/openExternal";
@@ -2242,19 +2244,10 @@ function browserMockPhoneAttention(): Record<string, unknown> {
     mutedSessionIds: [],
     relayFeatures: ["scope-event-policies", "device-names"],
   };
+  // A phone's `customName` rides the same patch; the helper treats every
+  // field but `eventPolicies` alike (`null` removes it).
   const patchScope = (collection: "devices" | "machines" | "projects", id: string, patch: Record<string, unknown>) => {
-    const next: Record<string, unknown> = { ...(preferences[collection][id] ?? {}) };
-    for (const [key, value] of Object.entries(patch)) {
-      if (key === "eventPolicies" && value && typeof value === "object") {
-        const policies: Record<string, unknown> = { ...((next.eventPolicies as Record<string, unknown> | undefined) ?? {}) };
-        for (const [kind, policy] of Object.entries(value)) {
-          if (policy === null) delete policies[kind];
-          else policies[kind] = policy;
-        }
-        next.eventPolicies = policies;
-      } else if (value === null) delete next[key];
-      else next[key] = value;
-    }
+    const next = applyAttentionScopePatchLocally(preferences[collection][id], patch as AttentionScopePatch);
     preferences[collection] = { ...preferences[collection], [id]: next };
   };
   return {
