@@ -1224,16 +1224,57 @@ extension CloudServerClient {
     }
   }
 
+  /// How long a command waits for a DAEX Cloud Mac it just started, and how
+  /// often it reads it (the desktop's `waitForStartedMac`).
+  static let macStartWait: TimeInterval = 6 * 60
+  static let macStartReadNanoseconds: UInt64 = 5_000_000_000
+
+  /// Why a command didn't run on a Mac it started: the sentence to show.
+  struct MacStartRefusal: Error { let message: String }
+
+  /// After a start for a command: a Mac runs one only once it reads
+  /// `running`, and the server never starts one for it, so the command waits
+  /// here, up to `macStartWait`. Any other computer (told by its id, with no
+  /// read) answers at once. A read that fails, or a state from before this
+  /// start, is read again; only a failed start ends the wait early. When no
+  /// read answered at all, it says the state couldn't be read, never that
+  /// the Mac is still starting.
+  func waitForStartedMac(instanceId: String) async throws {
+    guard instanceId.range(of: "^mac[0-9a-f]{32}$", options: .regularExpression) != nil else { return }
+    let deadline = Date().addingTimeInterval(Self.macStartWait)
+    let minutes = Int(Self.macStartWait / 60)
+    var everRead = false
+    while true {
+      try Task.checkCancellation()
+      let read = try? await instance(instanceId)
+      if read != nil { everRead = true }
+      if read?.status == "running" { return }
+      if let mac = read?.mac, mac.startFailed == true {
+        throw MacStartRefusal(message: "The Mac didn't start, so nothing was run." + (mac.message.map { " \($0)" } ?? ""))
+      }
+      if Date() >= deadline {
+        throw MacStartRefusal(message: everRead
+          ? "\(Brand.name) started the Mac, but it didn't finish starting within \(minutes) minutes, so nothing was run. It is still starting: try again in a minute."
+          : "\(Brand.name) started the Mac, but couldn't read its state for \(minutes) minutes, so nothing was run. Check the Mac in \(Brand.cloudName), then try again.")
+      }
+      try await Task.sleep(nanoseconds: Self.macStartReadNanoseconds)
+    }
+  }
+
   /// Runs push-work on the computer (`runPushWork`): it wakes a resting
-  /// computer, which uses hours. Its tally, or nil with why.
+  /// computer, which uses hours, and waits for a Mac it started to run.
+  /// Its tally, or nil with why.
   func runPushWork(instanceId: String, check: Bool) async -> (tally: CloudPushWorkTally?, error: String?) {
     do {
       try await wakeThroughTransition(instanceId: instanceId)
+      try await waitForStartedMac(instanceId: instanceId)
       let ran = try await exec(instanceId: instanceId, command: cloudPushWorkCommand(check: check), timeoutMs: Self.pushWorkTimeoutMs)
       if ran.exitCode == 0, let tally = CloudPushWorkTally(stdout: ran.stdout) { return (tally, nil) }
       let unknown = "\(ran.stderr)\n\(ran.stdout)".range(of: #"unknown (cloud )?command|method not found|can't read this computer's work"#, options: [.regularExpression, .caseInsensitive]) != nil
       if check, ran.exitCode != 0, unknown { return (nil, "This computer's \(Brand.name) is too old to say what isn't pushed.") }
       return (nil, "\(Brand.name) couldn't read this computer's work.")
+    } catch let refusal as MacStartRefusal {
+      return (nil, refusal.message)
     } catch {
       return (nil, cloudServerFailureMessage(error))
     }

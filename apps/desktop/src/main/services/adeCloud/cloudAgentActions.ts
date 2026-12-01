@@ -760,10 +760,12 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
       const account = await newComputerCheck(cloudTierOfShape({ type: cloudInstanceType(kind), cpu: shape.cpu, memoryGb: shape.memoryGb }, cloudTiers(cloudCatalogOf(null)))?.id ?? null);
       await outsideAgentCheck(approval, account);
       if (cannotMake()) throw new Error(NO_DESKTOP);
+      // The size's name for this kind ("an X-Large full computer"), else a plain new one.
+      const sizeName = cloudSizeName(kind, shape, cloudCatalogOf(account)) ?? "new";
       const yes = await approve(approval, {
         action: "spend",
         title: `Make "${name}" on ${BRAND.CLOUD_NAME}`,
-        body: `A ${cloudSizeName(kind, shape, cloudCatalogOf(account)) ?? "new"}${kind === "vm" ? " full computer" : " computer"} (${shape.cpu} CPU, ${shape.memoryGb} GB). ${describeCloudHoursUse(kind, shape.id, cloudCatalogOf(account), cloudUnitWords(account))}`,
+        body: `${/^(?:[aeiou]|x-)/i.test(sizeName) ? "An" : "A"} ${sizeName}${kind === "vm" ? " full computer" : " computer"} (${shape.cpu} CPU, ${shape.memoryGb} GB). ${describeCloudHoursUse(kind, shape.id, cloudCatalogOf(account), cloudUnitWords(account))}`,
         confirm: "Make it",
         newMachine: true,
         makesComputer: true,

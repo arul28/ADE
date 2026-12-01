@@ -26,7 +26,7 @@ const CLOUD_ROW_CATCH_UP_REFRESH_MS = 15_000;
  * re-reading. A DAEX Cloud Mac's brain starts minutes after the Mac reads
  * running, so a Mac's row gets its whole start (`wokenMachineConnectWaitMs`).
  */
-const cloudRowCatchUpMs = (mac: boolean) => Math.max(3 * 60_000, wokenMachineConnectWaitMs(mac));
+const cloudRowCatchUpMs = (mac: boolean) => (mac ? wokenMachineConnectWaitMs(true) : 3 * 60_000);
 
 /** What a row in the ADE Cloud group carries beyond the ordinary row. */
 export type RowExtras = {

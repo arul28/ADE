@@ -3061,9 +3061,9 @@ export class RemoteConnectionService {
     if (!this.options.wakeForUse) return false;
     // A person's Connect, a person's message, or a call a window made: the
     // person's start. Anything else here is a call DAEX or an agent made.
-    const startCause = cause.via === "connect" || adProof != null || cause.wakeCause === "user" ? "user" : "machine_call";
-    const use = { ...(adProof ? { adProof } : {}), ...(startCause === "machine_call" ? { cause: startCause } : {}) };
-    const woke = await this.options.wakeForUse(target, Object.keys(use).length > 0 ? use : undefined);
+    const startCause: "user" | "machine_call" = cause.via === "connect" || adProof != null || cause.wakeCause === "user" ? "user" : "machine_call";
+    const use = adProof ? { adProof } : startCause === "machine_call" ? { cause: "machine_call" as const } : undefined;
+    const woke = await this.options.wakeForUse(target, use);
     if (woke) this.options.logger?.info("remote.cloud_woken_for_use", { targetId: target.id, via: cause.via, action: cause.action ?? null, cause: startCause, mac: woke !== true });
     return woke;
   }
@@ -3430,6 +3430,9 @@ export class RemoteConnectionService {
   }
 }
 
+/** What asked for a wake for use, and (`wakeCause`) whether a window asked for it. */
+type WakeForUseCause = { via: "connect" | "action" | "action_retry"; action?: string; wakeCause?: "user" };
+
 /**
  * A person's chat message sent from this app's own window, stamped with the
  * window's `inputOrigin` and its `clientSendId`: `chat.sendMessage`, or a new
@@ -3438,9 +3441,6 @@ export class RemoteConnectionService {
  * the same the window sends to `/sent`. Null for anything else, an agent's or
  * a CLI's call included, so only a person's message counts.
  */
-/** What asked for a wake for use, and (`wakeCause`) whether a window asked for it. */
-type WakeForUseCause = { via: "connect" | "action" | "action_retry"; action?: string; wakeCause?: "user" };
-
 function personMessageOf(request: RemoteRuntimeActionRequest): { chatId: string; messageId: string } | null {
   if (request.domain !== "chat" || (request.action !== "sendMessage" && request.action !== "createSessionAndSend")) return null;
   const record = (value: unknown) => (value && typeof value === "object" ? value as Record<string, unknown> : null);

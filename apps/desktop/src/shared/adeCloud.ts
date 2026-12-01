@@ -1256,7 +1256,7 @@ export function cloudSizeName(
 ): string | null {
   const type = cloudInstanceType(kind);
   const sized = catalog.sizes.find((entry) => entry.type === type && entry.cpu === shape.cpu && entry.memoryGb === shape.memoryGb);
-  if (sized) return sized.tier ? sized.label : null;
+  if (sized) return sized.tier ? sized.label ?? null : null;
   const known = cloudShapeFor(shape);
   if (!known) return null;
   return kind === "vm" ? cloudFullComputerSizeLabel(known) : known.label;
