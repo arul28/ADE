@@ -681,8 +681,9 @@ export function laneShareSessionWithinLocks(
   rights: LaneShareRights,
   session: LaneShareSessionModes,
 ): LaneShareGuestRefusal | null {
+  const orOwnChat = rights.run.startChats ? ", or start a chat of your own" : "";
   if (rights.run.models.length > 0 && !rights.run.models.includes(String(session.modelId ?? ""))) {
-    return { code: "lane_share_model_locked", message: "This chat uses a model the owner did not allow on this shared lane." };
+    return { code: "lane_share_model_locked", message: `This chat uses a model the owner did not allow on this shared lane. Ask the owner to change the chat's model${orOwnChat}.` };
   }
   if (rights.run.permissionModes.length > 0) {
     const allowed = rights.run.permissionModes as readonly string[];
@@ -690,7 +691,7 @@ export function laneShareSessionWithinLocks(
     if (!modes || !modes.every((mode) => allowed.includes(mode))) {
       return {
         code: "lane_share_permission_locked",
-        message: "This chat runs in a permission mode the owner did not allow on this shared lane.",
+        message: `This chat runs in a permission mode the owner did not allow on this shared lane. Ask the owner to change the chat's mode${orOwnChat}.`,
       };
     }
   }
