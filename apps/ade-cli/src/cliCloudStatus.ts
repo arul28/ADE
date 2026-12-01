@@ -220,10 +220,15 @@ export function formatCloudStatus(value: unknown): string {
     return cells.map((row) => `  ${row.map((cell, column) => cell.padEnd(widths[column]!)).join("  ").trimEnd()}`);
   };
   lines.push(...table(laneRows));
-  // A Mac's sentence (where it is, why a start failed) and its drive; a computer DAEX can't wake now says why.
+  // A Mac's sentence (where it is, why a start failed) and its drive (a running one's as its brain reported it,
+  // with what happens next once it fills); a computer DAEX can't wake now says why.
   for (const box of lanes) {
     if (typeof box.unavailable === "string") lines.push(`  ${boxName(box)}: ${box.unavailable}`);
     const boxMac = isRecord(box.mac) ? box.mac : null;
+    const driveNow = boxMac && isRecord(boxMac.driveNow) && typeof boxMac.driveNow.text === "string" ? boxMac.driveNow : null;
+    if (boxMac?.phase === "running" && driveNow) {
+      lines.push(`  ${boxName(box)}: Drive ${String(driveNow.text)}.${typeof driveNow.next === "string" ? ` ${driveNow.next}` : ""}`);
+    }
     if (!boxMac || boxMac.phase === "running") continue;
     const drive = typeof boxMac.drive === "string" && boxMac.phase === "stopped" ? ` Drive ${boxMac.drive}.` : "";
     if (typeof boxMac.sentence === "string" || drive) lines.push(`  ${boxName(box)}: ${typeof boxMac.sentence === "string" ? boxMac.sentence : ""}${drive}`.trimEnd());

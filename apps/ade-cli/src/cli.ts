@@ -32153,9 +32153,17 @@ async function runServe(
     });
   };
   if (readCloudBusy && cloudInstanceId) {
-    const { createCloudActivityReporter } = await import("./services/account/cloudActivityReporter");
+    const { createCloudActivityReporter, readDriveSpace } = await import("./services/account/cloudActivityReporter");
+    // A DAEX Cloud Mac's fixed drive is its own volume at `~/drive`; a Linux computer's disk has its own measure.
+    // Sent with the session its boot job named, so the server keeps it only for this run; with none, it is not sent.
+    const macSession = isAdeCloudMac() ? process.env.ADE_CLOUD_MAC_SESSION?.trim() || null : null;
+    const macDrive = macSession ? path.join(os.homedir(), "drive") : null;
     cloudActivityReporter = createCloudActivityReporter({
       instanceId: cloudInstanceId,
+      ...(macDrive && macSession ? { readDrive: () => {
+        const space = readDriveSpace(macDrive);
+        return space ? { ...space, session: macSession } : null;
+      } } : {}),
       send: async (instanceId, report) => {
         const api = await accountCloudApi();
         if (!api) throw new Error(`not signed in to a ${BRAND.NAME} account`);

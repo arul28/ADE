@@ -13442,6 +13442,43 @@ describe("a DAEX Cloud Mac's reads", () => {
     expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: NOW + MINUTE, mac_state: "running" });
   });
 
+  // Cross-machine contract: every app shows the drive the server returns, so a number from an earlier
+  // run (another session, or a stopped Mac) must never read as live; an older brain's report keeps nothing.
+  it("a running Mac's drive is live only from this run's own report", async () => {
+    const GIB = 1024 ** 3;
+    harness.exec("update cloud_computers set status = 'running', status_changed_at = ?, mac_state = 'running', mac_state_at = ? where instance_id = ?", NOW, NOW, MAC);
+    const report = (extra: Row = {}) => harness.send(OWNER, "POST", `/cloud/instances/${MAC}/activity`, { busy: true, idleSince: null, sleepsAt: null, runningAgents: 1, reportedAt: clock, ...extra });
+    const reads = async () => {
+      const status = (await (await harness.send(OWNER, "GET", `/cloud/instances/${MAC}/status`)).json()) as { disk: unknown };
+      const instance = (await (await harness.send(OWNER, "GET", `/cloud/instances/${MAC}`)).json()) as { mac?: { drive: { live?: unknown } } };
+      return [status.disk, instance.mac?.drive.live ?? null];
+    };
+
+    // An older brain sends no drive, and a drive with no session it came from keeps nothing.
+    expect((await report()).status).toBe(200);
+    expect((await report({ drive: { usedBytes: 3 * GIB, totalBytes: 20 * GIB } })).status).toBe(200);
+    expect(await reads()).toEqual([null, null]);
+    // The next run: its brain's first report comes before the tick marks it running, and still counts once it runs.
+    clock += MINUTE;
+    harness.exec("update cloud_computers set status = 'starting', mac_state = 'starting', mac_session_id = 'ses_two', mac_booted_session = 'ses_two' where instance_id = ?", MAC);
+    expect((await report({ drive: { usedBytes: 17 * GIB, totalBytes: 20 * GIB, session: "ses_two" } })).status).toBe(200);
+    harness.exec("update cloud_computers set status = 'running', mac_state = 'running' where instance_id = ?", MAC);
+    expect(await reads()).toEqual([
+      { usedBytes: 17 * GIB, limitBytes: 20 * GIB, at: clock },
+      { usedBytes: 17 * GIB, totalBytes: 20 * GIB, at: clock },
+    ]);
+    // A new run of the same Mac, before its brain reports: the last run's number isn't live, nor is
+    // the last run's own report that comes late (newer than any kept, so the activity check takes it).
+    harness.exec("update cloud_computers set mac_session_id = 'ses_next', mac_booted_session = 'ses_next' where instance_id = ?", MAC);
+    expect(await reads()).toEqual([null, null]);
+    clock += MINUTE;
+    expect((await report({ drive: { usedBytes: 18 * GIB, totalBytes: 20 * GIB, session: "ses_two" } })).status).toBe(200);
+    expect(await reads()).toEqual([null, null]);
+    // Stopped: no live number, even from the session it had.
+    harness.exec("update cloud_computers set mac_session_id = 'ses_two', mac_state = 'stopped', status = 'stopped' where instance_id = ?", MAC);
+    expect((await harness.send(OWNER, "GET", `/cloud/instances/${MAC}/status`).then((answer) => answer.json()) as { disk: unknown }).disk).toBeNull();
+  });
+
   // Macs are clones of one image, so two of them can send one hardware anchor. A fresh sign-in on a
   // cloud computer (every launch join is one) folds nothing by the anchor, and a fresh sign-in elsewhere
   // never folds a live cloud computer's row by it; a reinstall still folds, and the same device id still does.
