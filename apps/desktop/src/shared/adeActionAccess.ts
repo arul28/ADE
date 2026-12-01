@@ -205,7 +205,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "previewCrossMachineHandoff", "resolveSmartLinkPreview", "resolveSmartLinkImage", "resolveSourceFavicons",
       "readTranscript", "readTranscriptPage", "suggestLaneNameFromPrompt",
       "generateAutoLaneIdentity", "listDeletedChats", "getDeletedChatDetail", "getDeviceSources",
-      "getRootFullAccess",
+      "getRootFullAccess", "getFallbackChain",
     ],
     write: [
       "archiveSession", "cancelDispatchedSteer", "cancelSteer", "createSession", "deleteSession",
@@ -232,7 +232,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "dismissPendingInput", "reloadClaudePlugins", "rewindFiles", "saveTempAttachment",
       "saveTempAttachmentPart", "copyTempAttachment", "createAttachmentUpload", "sendMessage", "createSessionAndSend", "setClaudeOutputStyle",
       "setParallelLaunchState", "cancelScheduledWork", "resumeUsageLimitNow",
-      "continueUsageLimitOnAlternate", "switchAccount", "setScheduledWorkPaused",
+      "continueUsageLimitOnAlternate", "switchAccount", "setFallbackChain", "setScheduledWorkPaused",
       "setScheduledWorkItemPaused", "runScheduledWorkNow", "steer",
       "unarchiveSession", "updateSession", "regenerateSessionMetadata", "setSpawnKind", "setParent",
       "dismissSubagentTakeoverPrompt", "warmupModel", "prewarmDraft", "mcpAppRequest", "revokeMcpAppGrant",

@@ -269,6 +269,9 @@ import { useEarlyComposerHandoff } from "./useEarlyComposerHandoff";
 import { SceneReplyContext } from "./SceneFrame";
 import { ChatTerminalRevealContext } from "./ChatCodeBlockRun";
 import { UsageLimitChip } from "./UsageLimitChip";
+import { fallbackChainUnsupportedReason } from "../../../shared/chatFallbackChain";
+import { FallbackChainEditor } from "./fallbackChain/FallbackChainEditor";
+import { FallbackChainMark, FallbackChainRow } from "./fallbackChain/FallbackChainMark";
 import { ChatWorkspacePathProvider, useWorkspacePathOpener } from "./chatWorkspacePaths";
 import { ChatRuntimeScopeProvider, useChatScopeDerivation } from "./ChatRuntimeScope";
 import { ChatActionsToggleBadge } from "./ChatActionsToggleBadge";
@@ -12192,6 +12195,10 @@ export function AgentChatPane({
         if (meta.usageLimitResume !== undefined) {
           summaryPatch.usageLimitResume = meta.usageLimitResume;
         }
+        // The fallback chain and its live state, republished on every set,
+        // clear, model-change removal and move: the chain mark follows them.
+        if (meta.fallbackChain !== undefined) summaryPatch.fallbackChain = meta.fallbackChain;
+        if (meta.fallbackChainState !== undefined) summaryPatch.fallbackChainState = meta.fallbackChainState;
         if (meta.subagentTakeoverPromptShownAt !== undefined) {
           summaryPatch.subagentTakeoverPromptShownAt = meta.subagentTakeoverPromptShownAt;
         }
@@ -12215,6 +12222,8 @@ export function AgentChatPane({
           && key !== "orchestrationParentSessionId"
           && key !== "subagentTakeoverPromptShownAt"
           && key !== "usageLimitResume"
+          && key !== "fallbackChain"
+          && key !== "fallbackChainState"
           && key !== "remoteWork"
         );
         if (
@@ -13798,6 +13807,9 @@ export function AgentChatPane({
   const applyModelSelectionSnapshot = useCallback((snapshot: {
     nextModelId: string;
   }) => {
+    // Ahead of the render: an effort set right after the pick (a Quick slot
+    // profile) must see the pick as deferred, not reach the chat's old model.
+    composerModelIdRef.current = snapshot.nextModelId;
     setModelId(snapshot.nextModelId);
   }, []);
   const notifySessionCreated = useCallback((session: AgentChatSession, options?: AgentChatSessionCreatedOptions) => {
@@ -19201,7 +19213,9 @@ export function AgentChatPane({
     if (!selectedSessionId) {
       draftLaunchConfigTouchedKeyRef.current = draftLaunchConfigScopeKey;
     }
-    rememberPersonalPick(modelId, nextReasoningEffort);
+    // The ref, not `modelId`: a pick made in this same tick (a Quick slot
+    // profile) is already in the ref but not yet rendered.
+    rememberPersonalPick(composerModelIdRef.current ?? modelId, nextReasoningEffort);
     setReasoningEffort(nextReasoningEffort);
     if (!selectedSessionId) return;
     if (isPersistentIdentitySurface && sessionMutationKind) return;
@@ -20805,6 +20819,44 @@ export function AgentChatPane({
       catalogScopeKey={composerModelCatalogScopeKey}
     />
   ) : null), [composerModelCatalogScopeKey, modelUpgrade]);
+  // The chat's fallback chain (`shared/chatFallbackChain.ts`). Read from the
+  // session summary (kept live by `session_meta_updated`); the editor reads the
+  // host's view only when it opens. Every call goes to the rendered chat's own
+  // machine. A personal or shared-lane pane's adapter has no chain calls, and
+  // the CTO, a subagent and a side chat carry no chain (the host's own rule).
+  const fallbackChainAvailable = !isBoundScopePane
+    && !isPersistentIdentitySurface
+    && !subagentView
+    && Boolean(renderedSessionId && renderedSession && renderedChatRuntimePin)
+    && Boolean(renderedSession && !fallbackChainUnsupportedReason(renderedSession))
+    && typeof agentChatApiRef.current?.getFallbackChain === "function";
+  const [fallbackEditor, setFallbackEditor] = useState<{
+    sessionId: string;
+    pin: OpenProjectBinding;
+    title: string | null;
+  } | null>(null);
+  const openFallbackEditor = useLatestCallback(() => {
+    if (!fallbackChainAvailable || !renderedSessionId || !renderedSession || !renderedChatRuntimePin) return;
+    setFallbackEditor({
+      sessionId: renderedSessionId,
+      pin: renderedChatRuntimePin,
+      title: chatSessionTitle(renderedSession),
+    });
+  });
+  const renderedFallbackChain = renderedSession?.fallbackChain ?? null;
+  const renderedFallbackChainState = renderedSession?.fallbackChainState ?? null;
+  const fallbackChainMark = useMemo(() => (
+    fallbackChainAvailable && renderedFallbackChain?.steps.length ? (
+      <FallbackChainMark chain={renderedFallbackChain} state={renderedFallbackChainState} onOpen={openFallbackEditor} />
+    ) : null
+  ), [fallbackChainAvailable, openFallbackEditor, renderedFallbackChain, renderedFallbackChainState]);
+  /** The chat and chain (`sessionId` + the chain's `updatedAt`) whose person already said Continue to losing that chain on a model change. */
+  const fallbackChainPickConfirmedRef = useRef<string | null>(null);
+  /** The latest pick handlers, so a pick re-run after that answer reads this render's state. */
+  const latestPickHandlersRef = useRef<{
+    person?: (modelId: string, options?: ModelPickerSelection) => boolean;
+    picker?: (modelId: string, options?: ModelPickerSelection) => boolean | "pending";
+  }>({});
   // Sits above the prompt box, which stays mounted: typed text never hides.
   const providerSignInSlot = useMemo(() => {
     if (!providerSignInShown && accountSwitchShown) {
@@ -21785,9 +21837,12 @@ export function AgentChatPane({
       />
     </div>
   ) : null;
+  const fallbackChainRow = fallbackChainAvailable && selectedSession && selectedSession.sessionId === renderedSessionId ? (
+    <FallbackChainRow chain={renderedFallbackChain} state={renderedFallbackChainState} onOpen={openFallbackEditor} />
+  ) : null;
   const chatActionsPanelContent = (
     <ChatActionsDrawerPanel
-      footer={chatAccountNote}
+      footer={fallbackChainRow || chatAccountNote ? <>{fallbackChainRow}{chatAccountNote}</> : null}
       sections={[
         spawnParentRosterContent && { key: "parent", content: spawnParentRosterContent },
         { key: "agents", content: agentsTabContent },
@@ -22380,6 +22435,7 @@ export function AgentChatPane({
       sessionId={composerSessionId}
       resume={usageLimitResume}
       runtimePin={renderedChatRuntimePin}
+      {...(fallbackChainAvailable && !renderedFallbackChain?.steps.length ? { onAddBackup: openFallbackEditor } : {})}
     />
   ) : null;
   // A fast-mode change the host holds until the chat's background work ends
@@ -22681,9 +22737,49 @@ export function AgentChatPane({
     applyModelSelectionSnapshot(snapshot);
     return true;
   };
+  /**
+   * A chat with a fallback chain loses it when its model changes (the host
+   * removes it, `fallbackChainRemoved`). Before a pick that changes the model
+   * or its route (not effort alone), ask once per chat; `retry` re-runs the
+   * pick after Continue. True when the pick waits on that answer: the
+   * composer's picker then answers `"pending"`, not a refusal.
+   */
+  const holdPickForFallbackChain = (
+    nextModelId: string,
+    options: ModelPickerSelection | undefined,
+    retry: () => void,
+  ): boolean => {
+    const sessionId = selectedSessionId;
+    const chain = sessionId && selectedSession?.sessionId === sessionId ? selectedSession.fallbackChain : null;
+    if (!sessionId || !chain?.steps.length || isPersistentIdentitySurface) return false;
+    // A chain saved after the Continue (a new one, or the same chat's next) asks again.
+    const confirmKey = `${sessionId}|${chain.updatedAt}`;
+    const changesModel = nextModelId !== selectedSessionModelRef.current.modelId
+      || (options?.presetId ?? null) !== (selectedSession?.presetId ?? null);
+    if (!changesModel) {
+      // Back on the chat's own model: a later change asks again.
+      if (fallbackChainPickConfirmedRef.current === confirmKey) fallbackChainPickConfirmedRef.current = null;
+      return false;
+    }
+    if (fallbackChainPickConfirmedRef.current === confirmKey) return false;
+    const count = chain.steps.length;
+    void confirmDialog({
+      title: "Change this chat's model?",
+      message: `Changing the model removes this chat's fallback chain (${count} backup${count === 1 ? "" : "s"}). Changing only the thinking level keeps it.`,
+      confirmLabel: "Continue",
+      cancelLabel: "Cancel",
+      tone: "warning",
+    }).then((ok) => {
+      if (!ok || selectedSessionIdRef.current !== sessionId) return;
+      fallbackChainPickConfirmedRef.current = confirmKey;
+      retry();
+    });
+    return true;
+  };
   // The composer's own model controls and every outside caller: a choice,
   // which ADE's free default never overrides.
-  const handlePersonModelChange = (nextModelId: string, options?: ModelPickerSelection) => {
+  const handlePersonModelChange = (nextModelId: string, options?: ModelPickerSelection): boolean => {
+    if (holdPickForFallbackChain(nextModelId, options, () => { latestPickHandlersRef.current.person?.(nextModelId, options); })) return false;
     const applied = handleComposerModelChange(nextModelId, options);
     // A refused pick (models still loading) is not a choice.
     if (applied) draftModelChosenRef.current = true;
@@ -22693,12 +22789,22 @@ export function AgentChatPane({
   // hand is the person's answer to "a newer version is out" (ADE-300), so
   // that suggestion is not shown for it. Not the tour's pick or a draft
   // request, which ADE or a caller made.
-  const handlePickerModelChange = (nextModelId: string, options?: ModelPickerSelection) => {
+  // `onApplied` runs once a held pick is applied after Continue (a Quick slot
+  // profile then sets its own thinking level); never on Cancel.
+  const handlePickerModelChange = (
+    nextModelId: string,
+    options?: ModelPickerSelection,
+    onApplied?: () => void,
+  ): boolean | "pending" => {
+    if (holdPickForFallbackChain(nextModelId, options, () => {
+      if (latestPickHandlersRef.current.picker?.(nextModelId, options) === true) onApplied?.();
+    })) return "pending";
     const applied = handlePersonModelChange(nextModelId, options);
     if (applied && !options?.presetId) noteModelPicked(nextModelId);
     return applied;
   };
   personModelChangeRef.current = handlePersonModelChange;
+  latestPickHandlersRef.current = { person: handlePersonModelChange, picker: handlePickerModelChange };
   adeModelChangeRef.current = handleComposerModelChange;
   applyWorkDraftModelRequestRef.current = (request) => {
     // Both catalogs follow the chat's composer machine. A model missing there
@@ -22747,6 +22853,7 @@ export function AgentChatPane({
             onJumpToThreadComment={requestThreadCommentFocus}
             surfaceMode={surfaceMode}
             fixedModelLabel={selectedSession?.devinCloud ? devinCloudVersionLabel(selectedSession.devinCloud.version) : null}
+            modelAccessory={composerSessionId && composerSessionId === renderedSessionId ? fallbackChainMark : null}
             // The CTO identity surface is steer-only: the composer reads this
             // to drop "queue" from the active-turn send options.
             surfaceProfile={surfaceProfile}
@@ -24402,6 +24509,20 @@ export function AgentChatPane({
           onOpenExisting={onOpenExistingImportedSession}
         />
         </Suspense>
+      ) : null}
+      {fallbackEditor ? (
+        <FallbackChainEditor
+          key={`${fallbackEditor.pin.key}:${fallbackEditor.sessionId}`}
+          sessionId={fallbackEditor.sessionId}
+          pin={fallbackEditor.pin}
+          api={agentChatApiRef.current}
+          chatTitle={fallbackEditor.title}
+          onClose={() => setFallbackEditor(null)}
+          onSaved={(view) => patchSessionSummary(view.sessionId, {
+            fallbackChain: view.fallbackChain,
+            fallbackChainState: view.fallbackChainState,
+          })}
+        />
       ) : null}
     </>
     </ChatWorkspacePathProvider>

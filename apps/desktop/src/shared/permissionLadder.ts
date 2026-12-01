@@ -529,6 +529,28 @@ export function permissionFieldsForLevel(
   }
 }
 
+/**
+ * A move onto another provider that names no permission fields (the fallback
+ * chain, an agent, the CLI) runs at most at the level the chat has now. Each
+ * provider keeps its own fields across a switch, so without this a chain that
+ * moved back to Codex ran with the full access set there before, after the
+ * person had lowered the chat on Claude. Fields at or below the level are kept,
+ * so a return restores the person's own pick there. Kimi has no auto-edit
+ * mode (its dialect refuses one): an auto-edit carried from another ACP agent
+ * runs as Kimi's ask mode, the same fail-closed mapping as the generic word.
+ * `session.provider` is the provider the chat moves to.
+ */
+export function capPermissionsForProviderSwitch(session: SessionPermissionFields, previousProvider: string): void {
+  const current = sessionPermissionLevel({ ...session, provider: previousProvider }, "ask");
+  const carried = sessionPermissionLevel(session, "full-auto");
+  if (permissionLevelRank(carried) > permissionLevelRank(current)) {
+    Object.assign(session, permissionFieldsForLevel(session.provider, current));
+  }
+  if (session.provider === "kimi" && session.acpPermissionMode === "auto-edit") {
+    session.acpPermissionMode = "default";
+  }
+}
+
 /** Human label for a ladder level, for notices and errors. */
 export function permissionLevelLabel(level: PermissionLevel): string {
   switch (level) {

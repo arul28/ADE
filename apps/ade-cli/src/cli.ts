@@ -18,6 +18,13 @@ import type { AccountRollupFetcher } from "../../desktop/src/main/services/usage
 import type { AccountResetCreditSpender } from "../../desktop/src/main/services/usage/accountUsageLiveRefresh";
 import { DELETED_LANE_KEEP_DAYS } from "../../desktop/src/shared/laneCleanup";
 import { stripAnsiWithOptions } from "../../desktop/src/shared/ansiStrip";
+import {
+  describeFallbackChain,
+  FALLBACK_CHAIN_REMOVED_MESSAGE,
+  parseFallbackChain,
+  parseFallbackChainState,
+  parseFallbackStepSpec,
+} from "../../desktop/src/shared/chatFallbackChain";
 import { githubSlugUrl, isGitRemoteAddress } from "../../desktop/src/shared/accountSettingsScope";
 import type { RemoteWorkChatEnded, RemoteWorkMachineRef, RemoteWorkTurnRelease } from "../../desktop/src/shared/chatRemoteWork";
 import type { CloudSignInStatus } from "../../desktop/src/shared/cloudSignIns";
@@ -3195,6 +3202,10 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
                                                     Exit 1 when no other account can take it.
     $ daex chat switch-account <session> --account <email>  Move a Claude or Codex chat to another account; same thread
                                                     Accounts: daex providers accounts list. Exit 1 when refused.
+    $ daex chat fallback show|set|clear [session]   The chat's fallback chain: backup models it moves down at a
+                                                    usage limit, same chat. set: --step "<model>[:effort][@account|@auto]"
+                                                    (repeat, in order), --end wait|stop, --return-when-reset.
+                                                    Session defaults to your own chat. See: daex chat fallback --help
     $ daex chat note "testing desktop auth fallback" # Update the Work status line (aim for ${STATUS_NOTE_GUIDELINE_WORDS} words or fewer; truncated past ${MAX_STATUS_NOTE_CHARACTERS} characters)
     $ daex chat activity debugging                   Name what this turn is doing when ${BRAND.NAME}'s own detection (from tool calls) cannot tell; use clear to remove it
                                                     Values: ${SESSION_ACTIVITY_VALUES.join(" | ")}. Agent callers need a bound ${BRAND.NAME} Work chat; --session may target that chat or a tracked terminal it owns. CTO callers may target sessions explicitly.
@@ -3553,6 +3564,45 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     nudge   Ask the current provider turn for a short status update.
     retry   Interrupt, then retry on the same provider runtime.
     resume  Restart the provider runtime, resume its thread, then retry.
+`,
+  "chat fallback": `${ADE_BANNER}
+  Chat fallback chain
+
+  Backup models a chat moves down when its own model stops at a usage limit.
+  The chat's current model is the top; the chain holds what comes after it.
+  At a limit ${BRAND.NAME} waits for the turn to end, moves the SAME chat to the
+  next step that can run (whole conversation kept) and continues the task.
+  It only goes down. A model change by a person or an agent removes the chain.
+
+    $ daex chat fallback show [session] --text
+    $ daex chat fallback set [session] --step openai/gpt-6.2-sol:high --step anthropic/claude-sonnet-5-5@auto --end wait --text
+    $ daex chat fallback set [session] --input-json '{"chain":{"steps":[{"modelId":"openai/gpt-6.2-sol"}],"end":"stop","returnWhenReset":true}}'
+    $ daex chat fallback clear [session]
+
+  The session defaults to your own chat ($DAEX_CHAT_SESSION_ID); name another
+  chat only when the user asks.
+
+  --step "<model>[:effort][@account|@auto]"   One step, repeat in order (at most 6).
+        <model>   a model id from \`daex chat models --text\`
+        :effort   optional reasoning effort (low, medium, high, xhigh, max ...)
+        @account  Claude and Codex only: an account email or id, or @auto for
+                  the account with the most room left. No @: the default account.
+  --end wait|stop          With no step left: wait for the reset and continue
+                           (default), or stop and wait for the person.
+  --return-when-reset      Go back to the model the chain left once its limit
+                           resets (between turns; 30 minutes when no reset is known).
+
+  A step is skipped (the notice says why) when its provider is not signed in
+  here, the switch is refused (the chat's MCP servers), it is the same model
+  on the account that just hit the limit, or this chat left it at a limit that
+  has not reset. Another model on the same account may run.
+  Smart balance, when on, moves accounts first and keeps the model.
+  Setting a chain on a chat already paused at a limit moves it now. The chain
+  moves with the chat to another machine. "Don't continue" does not stop it.
+  Can fall FROM: Claude, Codex, Cursor, OpenCode, Copilot, Droid, Antigravity.
+  Pi, Muse, Qwen, Kimi, Grok and Devin report no usage limit: a chain can fall
+  TO them, not past them. Not for the CTO (its own fallback models), subagents,
+  side chats, or provider CLIs in a terminal.
 `,
   "chat resolve-unprocessed": `${ADE_BANNER}
   Resolve an unprocessed chat message
@@ -12882,11 +12932,13 @@ function buildChatPlan(args: string[]): CliPlan {
   // `launch-cancel`), never a session positional; they read their own.
   const launchSub = sub === "launch" || sub === "launches"
     || sub === "launch-status" || sub === "launch-cancel";
+  // `fallback show|set|clear [session]`: the verb comes first, then the session.
+  const fallbackSub = sub === "fallback" || sub === "fallback-chain";
   const explicitSessionId = readValue(args, ["--session", "--session-id"]);
   const sessionId =
     explicitSessionId ??
     (sub === "activity" ? process.env[SESSION_ACTIVITY_SESSION_ID_ENV]?.trim() || null : null) ??
-    (sub !== "create" && sub !== "list" && !linearSessionSub && !selfLifecycleSub && !launchSub
+    (sub !== "create" && sub !== "list" && !linearSessionSub && !selfLifecycleSub && !launchSub && !fallbackSub
       ? firstStandalonePositional(args)
       : null);
   const withSession = (base: JsonObject = {}) =>
@@ -13137,6 +13189,9 @@ function buildChatPlan(args: string[]): CliPlan {
         return record.ok === true ? 0 : 1;
       },
     };
+  // A chat's fallback chain: the backup models it moves down at a usage limit.
+  // `show` / `set` / `clear`; the session defaults to the caller's own chat.
+  if (fallbackSub) return buildChatFallbackPlan(args, explicitSessionId);
   if (sub === "read" || sub === "messages" || sub === "transcript") {
     const targetSession = requireValue(sessionId, "sessionId");
     const limit = readIntOption(args, ["--limit"], 50);
@@ -14473,7 +14528,10 @@ function buildChatPlan(args: string[]): CliPlan {
     return {
       kind: "execute",
       label: "chat update",
-      ...(steps.some((step) => step.key === "result") ? {} : { shapeResult: () => ({ ok: true, sessionId: update.sessionId, pinned }) }),
+      ...(steps.some((step) => step.key === "result")
+        // A model change that removed the chat's fallback chain says so (JSON carries `fallbackChainRemoved`).
+        ? { formatText: formatChatUpdateText }
+        : { shapeResult: () => ({ ok: true, sessionId: update.sessionId, pinned }) }),
       steps,
     };
   }
@@ -38853,6 +38911,147 @@ export function formatChatContinueOnAccount(value: unknown): string {
   return reason.replace(/\s+/g, " ").trim();
 }
 
+export const CHAT_FALLBACK_VERBS: ReadonlySet<string> = new Set(["show", "get", "set", "clear", "remove", "off"]);
+
+/**
+ * `daex chat fallback show|set|clear [session]`. The session is the
+ * positional after the verb, `--session`, `sessionId` in `--input-json`, or
+ * the caller's own chat ($DAEX_CHAT_SESSION_ID). `set` takes repeatable
+ * `--step "<model>[:effort][@account|@auto]"`, `--end wait|stop`,
+ * `--return-when-reset`, or the whole chain in `--input-json`.
+ */
+function buildChatFallbackPlan(args: string[], explicitSessionId: string | null): CliPlan {
+  const stepSpecs = readRepeatedValues(args, ["--step"]);
+  const endText = readValue(args, ["--end", "--at-end"]);
+  const returnWhenReset = readFlag(args, ["--return-when-reset", "--return"]);
+  const noReturn = readFlag(args, ["--no-return-when-reset", "--no-return"]);
+  const input = collectGenericObjectArgs(args);
+  let verb = "show";
+  let positionalSession: string | null = null;
+  const first = firstStandalonePositional(args);
+  if (first && CHAT_FALLBACK_VERBS.has(first.toLowerCase())) {
+    verb = first.toLowerCase();
+    positionalSession = firstStandalonePositional(args);
+  } else if (first) {
+    // `daex chat fallback <session>` reads it.
+    positionalSession = first;
+  }
+  if (verb === "get") verb = "show";
+  if (verb === "remove" || verb === "off") verb = "clear";
+  // A `sessionId` given in --input-json must name a chat; only an absent one falls back to the caller's chat.
+  const jsonSessionId = asString(input.sessionId);
+  if (input.sessionId !== undefined && !jsonSessionId?.trim()) {
+    throw new CliUsageError("sessionId in --input-json must be a non-empty string.");
+  }
+  const sessionId = requireValue(
+    explicitSessionId
+      ?? positionalSession
+      ?? jsonSessionId
+      ?? asString(process.env.ADE_CHAT_SESSION_ID),
+    "sessionId",
+  );
+  if (verb !== "set" && (stepSpecs.length || endText !== null || returnWhenReset || noReturn)) {
+    throw new CliUsageError("--step, --end and --return-when-reset go with `daex chat fallback set`.");
+  }
+  if (verb === "show") {
+    return {
+      kind: "execute",
+      label: "chat fallback show",
+      steps: [actionStep("result", "chat", "getFallbackChain", { sessionId })],
+      formatText: (result) => formatChatFallback(result, "show"),
+    };
+  }
+  if (verb === "clear") {
+    return {
+      kind: "execute",
+      label: "chat fallback clear",
+      steps: [actionStep("result", "chat", "setFallbackChain", { sessionId, chain: null })],
+      formatText: (result) => formatChatFallback(result, "clear"),
+    };
+  }
+  const chain: JsonObject = isRecord(input.chain)
+    ? { ...input.chain }
+    : {
+      ...(Array.isArray(input.steps) ? { steps: input.steps } : {}),
+      ...(input.end !== undefined ? { end: input.end } : {}),
+      ...(input.returnWhenReset !== undefined ? { returnWhenReset: input.returnWhenReset } : {}),
+    };
+  if (stepSpecs.length) {
+    try {
+      chain.steps = stepSpecs.map((spec) => parseFallbackStepSpec(spec));
+    } catch (error) {
+      throw new CliUsageError(error instanceof Error ? error.message : String(error));
+    }
+  }
+  if (endText !== null) {
+    const end = endText.trim().toLowerCase();
+    if (end !== "wait" && end !== "stop") throw new CliUsageError("--end must be wait or stop.");
+    chain.end = end;
+  }
+  if (returnWhenReset && noReturn) throw new CliUsageError("Use only one of --return-when-reset or --no-return-when-reset.");
+  if (returnWhenReset) chain.returnWhenReset = true;
+  if (noReturn) chain.returnWhenReset = false;
+  if (!Array.isArray(chain.steps) || !chain.steps.length) {
+    throw new CliUsageError(
+      "Pass at least one --step \"<model>[:effort][@account|@auto]\" (in order), or the chain in --input-json. "
+      + "`daex chat models --text` lists model ids.",
+    );
+  }
+  return {
+    kind: "execute",
+    label: "chat fallback set",
+    steps: [actionStep("result", "chat", "setFallbackChain", { sessionId, chain })],
+    formatText: (result) => formatChatFallback(result, "set"),
+  };
+}
+
+/** `--text` for `daex chat fallback`: the chain as numbered steps, where the chat is now, and any notes. */
+export function formatChatFallback(value: unknown, verb: "show" | "set" | "clear"): string {
+  const record = unwrapActionEnvelope(firstRecord(value, ["result"]) ?? value);
+  if (!isRecord(record)) return String(record ?? "");
+  const sessionId = asString(record.sessionId) ?? "<session>";
+  if (record.supported === false && asString(record.unsupportedReason)) {
+    return asString(record.unsupportedReason)!;
+  }
+  const chain = parseFallbackChain(record.fallbackChain);
+  const state = parseFallbackChainState(record.fallbackChainState);
+  const lines: string[] = [];
+  if (verb === "clear") lines.push(`Fallback chain cleared for chat ${sessionId}.`);
+  else if (verb === "set") lines.push(`Fallback chain set for chat ${sessionId}:`);
+  else lines.push(chain ? `Fallback chain for chat ${sessionId}:` : `Chat ${sessionId}:`);
+  if (verb !== "clear") lines.push(...describeFallbackChain(chain, state));
+  const last = state?.lastMove;
+  if (last && verb === "show") {
+    const what = last.outcome === "moved"
+      ? `moved from ${last.from} to ${last.to ?? "the next step"}`
+      : last.outcome === "returned"
+        ? `returned from ${last.from} to ${last.to ?? "its own model"}`
+        : last.outcome === "stop"
+          ? `${last.from} hit its limit with no step left; stopped`
+          : `${last.from} hit its limit with no step left; waiting for the reset`;
+    lines.push(`Last: ${what} (${last.at}).`);
+    for (const skipped of last.skipped ?? []) lines.push(`  skipped step ${skipped.stepIndex + 1}, ${skipped.label}: ${skipped.detail}`);
+  }
+  const notes = Array.isArray(record.notes) ? record.notes.filter((note): note is string => typeof note === "string") : [];
+  if (record.canFallFromCurrent === false && verb === "show" && chain) {
+    lines.push("Note: this chat's current provider reports no usage limit, so it cannot fall from it.");
+  }
+  for (const note of notes) lines.push(`Note: ${note}`);
+  return lines.join("\n");
+}
+
+/**
+ * `daex chat update` reads as it always has, plus one plain line when the
+ * update changed the model and so removed the chat's fallback chain.
+ */
+function formatChatUpdateText(value: unknown): string {
+  const body = formatTextOutput(value, undefined);
+  const record = unwrapActionEnvelope(firstRecord(value, ["result"]) ?? value);
+  return isRecord(record) && record.fallbackChainRemoved
+    ? `${body}\n${FALLBACK_CHAIN_REMOVED_MESSAGE}`
+    : body;
+}
+
 export function formatChatSwitchAccount(value: unknown): string {
   const record = firstRecord(value, ["result"])
     ?? (isRecord(value) ? value : null);
@@ -38941,6 +39140,9 @@ function formatChatSummary(value: unknown): string {
   const activityLabel = rawActivity
     ? `${rawActivity.slice(0, 1).toUpperCase()}${rawActivity.slice(1)}`
     : null;
+  const fallbackChain = parseFallbackChain(record.fallbackChain);
+  const fallbackState = parseFallbackChainState(record.fallbackChainState);
+  const fallbackLines = fallbackChain ? describeFallbackChain(fallbackChain, fallbackState) : [];
   return renderKeyValues(`${BRAND.NAME} chat session`, [
     ["session", record.sessionId],
     ["title", record.title],
@@ -38949,7 +39151,9 @@ function formatChatSummary(value: unknown): string {
     ["collaboration mode", record.codexEffectiveCollaborationMode],
     ["activity", activityLabel],
     ["reported at", activity?.updatedAt],
-  ]);
+    // `daex chat fallback show` has the whole chain; this is its short form.
+    ["fallback chain", fallbackLines.length ? fallbackLines.join(" | ") : null],
+  ], ["fallback chain"]);
 }
 
 /**

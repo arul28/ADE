@@ -4,6 +4,7 @@ import { writeFileAtomic } from "../../desktop/src/main/services/state/durableFi
 import { resolveMachineAdeDir } from "./services/projects/machineLayout";
 import { FREE_TEXT_VALUE_FLAGS } from "./cliMachineTargeting";
 import {
+  CHAT_FALLBACK_VERBS,
   CLI_COMMAND_ALIASES,
   VALUE_CARRIER_FLAGS,
   asString,
@@ -101,8 +102,16 @@ export function chatIdForLookup(parsed: ParsedCli): string | null {
   const args = parsed.command.slice(1);
   // Read the way `buildChatPlan` reads it, so both agree on the subcommand and the id.
   const sub = firstPositional(args)?.toLowerCase() ?? "";
-  if (!CHAT_ID_SUBCOMMANDS.has(sub)) return null;
-  const id = readValue(args, ["--session", "--session-id"]) ?? firstStandalonePositional(args);
+  let id: string | null;
+  if (sub === "fallback" || sub === "fallback-chain") {
+    // `fallback show|set|clear [session]`: the verb, then the session (as `buildChatFallbackPlan` reads it).
+    id = readValue(args, ["--session", "--session-id"]);
+    const first = id ? null : firstStandalonePositional(args);
+    id ??= first && CHAT_FALLBACK_VERBS.has(first.toLowerCase()) ? firstStandalonePositional(args) : first;
+  } else {
+    if (!CHAT_ID_SUBCOMMANDS.has(sub)) return null;
+    id = readValue(args, ["--session", "--session-id"]) ?? firstStandalonePositional(args);
+  }
   return id && /^[A-Za-z0-9_-]{8,128}$/.test(id) ? id : null;
 }
 

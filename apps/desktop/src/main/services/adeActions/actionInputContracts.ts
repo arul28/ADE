@@ -863,6 +863,16 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       input: "object { sessionId: string, instanceId: string }",
       example: "daex actions run chat.switchAccount --input-json '{\"sessionId\":\"chat-123\",\"instanceId\":\"claude-2\"}' --text",
     },
+    getFallbackChain: {
+      description: "Read a chat's fallback chain (the backup models it moves down at a usage limit) and its live state: the step it is on, the model it returns to and when. Same as `daex chat fallback show`.",
+      input: "object { sessionId: string }",
+      example: "daex actions run chat.getFallbackChain --input-json '{\"sessionId\":\"chat-123\"}' --json",
+    },
+    setFallbackChain: {
+      description: "Set or clear a chat's fallback chain. At a usage limit the chat moves to the next step that can run, keeps the conversation and continues. Up to 6 steps; account rules only on Claude and Codex steps. Refused on the CTO (it has its own fallback models) and on subagents. A later model change by a person or an agent removes the chain.",
+      input: "object { sessionId: string, chain: { steps: [{ modelId: string, reasoningEffort?: string, account?: \"auto\" | <account id or email> }], end?: \"wait\" | \"stop\", returnWhenReset?: boolean } | null }",
+      example: "daex actions run chat.setFallbackChain --input-json '{\"sessionId\":\"chat-123\",\"chain\":{\"steps\":[{\"modelId\":\"openai/gpt-6.2-sol\",\"reasoningEffort\":\"high\"}],\"end\":\"wait\",\"returnWhenReset\":true}}' --json",
+    },
     listCliChildSessions: {
       description: "List tracked CLI sessions spawned with a parent chat (`daex new chat --mode cli --parent …`), with status, exit code, lane, and parent. `chat.getTurnStatus` and `chat.readTranscript` also answer for these ids.",
       input: "object { laneId?: string, parentSessionId?: string, includeArchived?: boolean }  (archived hidden by default)",

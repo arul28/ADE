@@ -253,6 +253,7 @@ import { addFeatureFoundSink, createFeatureFoundRecorder } from "../../desktop/s
 import {
   captureAutomationRunOnChangedAnalytics,
   captureChatAccountSwitchedAnalytics,
+  captureFallbackChainAnalytics,
   captureNewLaneLaunchAnalytics,
   capturePendingInputDismissedAnalytics,
   captureSessionImportAnalytics,
@@ -3670,6 +3671,13 @@ export async function createAdeRuntime(args: {
         onAccountSwitched: ({ provider }) => captureChatAccountSwitchedAnalytics({
           analytics: productAnalyticsService,
           surface: "api",
+          provider,
+        }),
+        onFallbackChainOutcome: ({ action, outcome, provider }) => captureFallbackChainAnalytics({
+          analytics: productAnalyticsService,
+          surface: "api",
+          action: action === "set" ? "fallback_chain_set" : "fallback_chain_moved",
+          outcome,
           provider,
         }),
         onSessionEnded: (event) => {

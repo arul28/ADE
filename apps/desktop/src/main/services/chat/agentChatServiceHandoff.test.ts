@@ -3830,6 +3830,72 @@ describe("createAgentChatService", () => {
       expect(JSON.stringify(Array.from(values.values()))).not.toContain(destinationToken);
     });
 
+    it("carries the chat's fallback chain to the destination, without its live state or a foreign account id", async () => {
+      const branchRef = "feature/handoff-chain";
+      installCleanCrossMachineGitFixture(branchRef);
+      vi.mocked(detectAllAuth).mockResolvedValue([
+        { type: "cli-subscription", cli: "codex", path: "/usr/local/bin/codex", authenticated: true, verified: true },
+      ] as any);
+      vi.mocked(streamText).mockReturnValue({
+        fullStream: (async function* () {
+          yield { type: "finish", totalUsage: { inputTokens: 1, outputTokens: 1 } };
+        })(),
+      } as any);
+      const values = new Map<string, unknown>();
+      const db = {
+        getJson: vi.fn((key: string) => values.get(key) ?? null),
+        setJson: vi.fn((key: string, value: unknown) => values.set(key, structuredClone(value))),
+      };
+      const { service } = createService({ db, getLocalGitHubToken: () => ["ghp", "destination-token"].join("_") });
+      const capsule: AgentChatCrossMachineHandoffCapsule = {
+        version: 1,
+        handoffId: "handoff-chain-1",
+        createdAt: "2026-07-10T12:00:00.000Z",
+        source: {
+          machineName: "MacBook",
+          sessionId: "source-session-chain",
+          provider: "codex",
+          model: "openai/gpt-5.5",
+          title: "Chain move",
+          laneName: "Chain lane",
+          branchRef,
+          headSha: HANDOFF_TEST_SHA,
+          originUrl: "https://github.com/example/ade.git",
+        },
+        target: { targetModelId: "openai/gpt-5.5" },
+        brief: "## Current goal\n- Keep going.",
+        artifacts: { fileChanges: [], commands: [], errors: [] },
+        linearIssues: [],
+        continuationPrompt: "Continue.",
+        fallbackChain: {
+          steps: [
+            { modelId: "anthropic/claude-sonnet-5-5", provider: "claude", account: { kind: "account", instanceId: "claude-2" }, accountLabel: "nobody@example.com" },
+            { modelId: "openai/gpt-5.4", provider: "codex", account: { kind: "most_room" } },
+          ],
+          end: "stop",
+          returnWhenReset: true,
+          updatedAt: "2026-07-10T11:00:00.000Z",
+        },
+      };
+      const fingerprint = createHash("sha256").update(stableStringify(capsule), "utf8").digest("hex");
+
+      const accepted = await service.acceptCrossMachineHandoff({ capsule, capsuleFingerprint: fingerprint });
+
+      const summary = await service.getSessionSummary(accepted.session.id);
+      expect(summary?.fallbackChain).toMatchObject({ end: "stop", returnWhenReset: true });
+      // No account with that email here: the step stays named (and skips at a
+      // limit) instead of pointing at whichever login is "claude-2" here.
+      expect(summary?.fallbackChain?.steps).toEqual([
+        expect.objectContaining({
+          modelId: "anthropic/claude-sonnet-5-5",
+          account: { kind: "account", instanceId: "missing:nobody@example.com" },
+          accountLabel: "nobody@example.com",
+        }),
+        expect.objectContaining({ modelId: "openai/gpt-5.4", account: { kind: "most_room" } }),
+      ]);
+      expect(summary?.fallbackChainState).toBeUndefined();
+    });
+
     it("returns to the original chat once and unlocks it across receipt retries", async () => {
       installCleanCrossMachineGitFixture();
       vi.mocked(detectAllAuth).mockResolvedValue([
