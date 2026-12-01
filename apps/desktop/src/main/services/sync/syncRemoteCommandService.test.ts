@@ -604,6 +604,8 @@ describe("createSyncRemoteCommandService", () => {
         name: "Mobile import",
         description: "Imported from mobile",
         baseBranch: "main",
+        // A paired device's lane is the person's.
+        createdBy: { kind: "person" },
       });
       expect(result).toEqual({ id: "imported-1", childCount: 0, stackDepth: 0 });
     });

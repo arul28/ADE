@@ -145,6 +145,7 @@ import type {
   CancelLaneGitWriteResult,
   LaneBranchSwitchPreview,
   LaneBranchSwitchResult,
+  LaneCreator,
   LaneGitHubIssue,
   LaneGitHubIssueLink,
   LaneJiraIssueLink,
@@ -177,6 +178,7 @@ import type {
   SessionLinearIssueLink,
   UpdateLaneAppearanceArgs
 } from "../../../shared/types";
+import { normalizeLaneCreator, parseLaneCreatorJson } from "../../../shared/laneCreator";
 import { legacyLaneEmojiIcon, legacyLaneIconEmoji, normalizeLaneEmoji } from "../../../shared/laneEmoji";
 import { resolveAdeLayout } from "../../../shared/adeLayout";
 import { pruneKeptDeletedChatFiles, readLaneChatRecords, recordChatsDeletedWithLane } from "../chat/deletedChats";
@@ -231,6 +233,8 @@ type LaneRow = {
   created_at: string;
   archived_at: string | null;
   status: string;
+  /** `LaneCreator` JSON; absent on a database opened before the column existed. */
+  created_by_json?: string | null;
 };
 
 type LaneStateSnapshotRow = {
@@ -857,6 +861,12 @@ function mergePrimaryLinearIssueLink(
   return [makePrimaryLinearIssueLink(laneId, primaryIssue, timestamp), ...cloned];
 }
 
+/** A caller's creator as the row stores it: checked JSON, or null for unknown. */
+function laneCreatorJson(value: unknown): string | null {
+  const creator = normalizeLaneCreator(value);
+  return creator ? JSON.stringify(creator) : null;
+}
+
 function toLaneSummary(args: {
   row: LaneRow;
   status: LaneStatus;
@@ -892,6 +902,7 @@ function toLaneSummary(args: {
     tags: parseLaneTags(row.tags_json),
     folder: row.folder,
     createdAt: row.created_at,
+    createdBy: parseLaneCreatorJson(row.created_by_json),
     archivedAt: row.archived_at,
     lastCommitAt: status.lastCommitAt ?? null,
     trackedFileCount: status.trackedFileCount ?? null,
@@ -4422,8 +4433,10 @@ export function createLaneService({
     linearIssue?: LaneLinearIssue | null;
     githubIssue?: LaneGitHubIssue | null;
     jiraIssue?: LaneJiraIssue | null;
+    createdBy?: LaneCreator | null;
   }, runtimeOptions: LaneCreateRuntimeOptions = {}): Promise<LaneSummary> => {
     const laneId = resolvePresetLaneId(runtimeOptions.laneId);
+    const createdByJson = laneCreatorJson(args.createdBy);
     const now = new Date().toISOString();
     const { branchRef, temporary: temporaryBranch } = await resolveCreateBranchRef({
       name: args.name,
@@ -4523,9 +4536,10 @@ export function createLaneService({
             `
               insert into lanes(
                 id, project_id, name, description, lane_type, base_ref, branch_ref, worktree_path,
-                attached_root_path, is_edit_protected, color, icon, tags_json, folder, status, created_at, archived_at
+                attached_root_path, is_edit_protected, color, icon, tags_json, folder, status, created_at, archived_at,
+                created_by_json
               )
-              values(?, ?, ?, ?, 'worktree', ?, ?, ?, null, 0, ?, null, null, ?, 'active', ?, null)
+              values(?, ?, ?, ?, 'worktree', ?, ?, ?, null, 0, ?, null, null, ?, 'active', ?, null, ?)
             `,
             [
               laneId,
@@ -4537,7 +4551,8 @@ export function createLaneService({
               worktreePath,
               laneColor,
               args.folder ?? null,
-              now
+              now,
+              createdByJson,
             ]
           );
 
@@ -7549,6 +7564,7 @@ export function createLaneService({
         githubIssue,
         jiraIssue,
         operationId,
+        createdBy,
       }: CreateLaneArgs,
       runtimeOptions: LaneCreateRuntimeOptions = {},
     ): Promise<LaneSummary> {
@@ -7557,7 +7573,7 @@ export function createLaneService({
       const gitWrite = beginLaneGitWrite(operationId, runtimeOptions.signal);
       runtimeOptions = { ...runtimeOptions, signal: gitWrite.signal };
       try {
-        const issues = { linearIssue, githubIssue, jiraIssue };
+        const issuesAndCreator = { linearIssue, githubIssue, jiraIssue, createdBy };
         const requestedStartPoint = startPoint?.trim() ?? "";
         if (requestedStartPoint) {
           // An exact commit (History's "create a lane here"): no start resolution.
@@ -7571,7 +7587,7 @@ export function createLaneService({
             startPoint: resolvedHead,
             branchName,
             autoNamedBranch,
-            ...issues,
+            ...issuesAndCreator,
           }, runtimeOptions);
           return {
             ...lane,
@@ -7635,7 +7651,7 @@ export function createLaneService({
           startPoint: resolved.startSha,
           branchName,
           autoNamedBranch,
-          ...issues,
+          ...issuesAndCreator,
         }, runtimeOptions);
 
         const notes = [...fallbackNotes, ...resolved.notes];
@@ -7696,6 +7712,8 @@ export function createLaneService({
          * `.husky/_`) runs, and no submodule is checked out.
          */
         disableGitHooks?: boolean;
+        /** Who is making the lane; omitted is unknown. */
+        createdBy?: LaneCreator | null;
       },
       runtimeOptions: { laneId?: string } = {},
     ): Promise<LaneSummary> {
@@ -7821,11 +7839,23 @@ export function createLaneService({
             `
               insert into lanes(
                 id, project_id, name, description, lane_type, base_ref, branch_ref, worktree_path,
-                attached_root_path, is_edit_protected, color, icon, tags_json, status, created_at, archived_at
+                attached_root_path, is_edit_protected, color, icon, tags_json, status, created_at, archived_at,
+                created_by_json
               )
-              values(?, ?, ?, ?, 'worktree', ?, ?, ?, null, 0, ?, null, null, 'active', ?, null)
+              values(?, ?, ?, ?, 'worktree', ?, ?, ?, null, 0, ?, null, null, 'active', ?, null, ?)
             `,
-            [laneId, projectId, displayName, args.description ?? null, baseRef, branchRef, worktreePath, laneColor, now]
+            [
+              laneId,
+              projectId,
+              displayName,
+              args.description ?? null,
+              baseRef,
+              branchRef,
+              worktreePath,
+              laneColor,
+              now,
+              laneCreatorJson(args.createdBy),
+            ]
           );
 
           const racedAdoptionRows = db.all<{ id: string }>(

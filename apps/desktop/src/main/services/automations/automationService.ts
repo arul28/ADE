@@ -3663,7 +3663,7 @@ export function createAutomationService({
           trigger.summary ?? null,
         ].filter(Boolean).join("\n");
       // Starts the way the project's new-lane defaults say.
-      const lane = await laneService.create({ name: laneName, description });
+      const lane = await laneService.create({ name: laneName, description, createdBy: { kind: "automation", label: rule.name } });
       trigger.laneId = lane.id;
       trigger.laneName = lane.name;
       trigger.branch = lane.branchRef;
@@ -4189,6 +4189,7 @@ export function createAutomationService({
     const lane = await laneService.create({
       name: candidate,
       description,
+      createdBy: { kind: "automation", label: rule.name },
     });
     trigger.laneId = lane.id;
     trigger.laneName = lane.name;

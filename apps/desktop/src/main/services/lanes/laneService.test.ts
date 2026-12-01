@@ -4405,13 +4405,20 @@ describe("laneService delete teardown + cancellation + streaming", () => {
     const fake = makeFakeServices();
     const { service, db, childPath } = await setupWithLane({ teardown: fake, events });
     fs.writeFileSync(path.join(childPath, "residual.log"), "left behind by git\n", "utf8");
+    // The git subcommand, past the `-c core.longpaths=true` Windows puts first (`gitLongPathArgs`).
+    const subcommand = (args: string[]): string[] => {
+      let start = 0;
+      while (args[start] === "-c") start += 2;
+      return args.slice(start);
+    };
 
     vi.mocked(runGit).mockImplementation(async (args: string[]) => {
       const laneBranchGitStub = defaultLaneBranchGitStub(args);
       if (laneBranchGitStub) return laneBranchGitStub;
-      if (args[0] === "status") return { exitCode: 0, stdout: "", stderr: "" } as any;
-      if (args[0] === "show-ref") return { exitCode: 1, stdout: "", stderr: "" } as any;
-      if (args[0] === "worktree" && args[1] === "remove") {
+      const [command, sub] = subcommand(args);
+      if (command === "status") return { exitCode: 0, stdout: "", stderr: "" } as any;
+      if (command === "show-ref") return { exitCode: 1, stdout: "", stderr: "" } as any;
+      if (command === "worktree" && sub === "remove") {
         fake.calls.push("git_worktree_remove");
         return { exitCode: 0, stdout: "", stderr: "" } as any;
       }
@@ -4423,7 +4430,10 @@ describe("laneService delete teardown + cancellation + streaming", () => {
 
     expect(fs.existsSync(childPath)).toBe(false);
     expect(db.get<{ id: string }>("select id from lanes where id = ?", ["lane-child"])).toBeNull();
-    expect(vi.mocked(runGit).mock.calls.some(([args]) => args[0] === "worktree" && args[1] === "prune")).toBe(true);
+    expect(vi.mocked(runGit).mock.calls.some(([args]) => {
+      const [command, sub] = subcommand(args);
+      return command === "worktree" && sub === "prune";
+    })).toBe(true);
     const last = events[events.length - 1];
     expect(last.progress.steps.find((s: any) => s.name === "git_worktree_remove")?.detail).toContain("removed residual files");
   });

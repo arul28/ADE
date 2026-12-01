@@ -1,7 +1,7 @@
 import type { AgentChatContextAttachment, AgentChatCreateArgs, AgentChatSendArgs, AgentChatFileRef } from "./chat";
 import type { LaneEnvInitStep } from "./config";
 import type { LaneJiraIssue } from "./jira";
-import type { LaneGitHubIssue, LaneLinearIssue } from "./lanes";
+import type { LaneCreator, LaneGitHubIssue, LaneLinearIssue } from "./lanes";
 import type { LaneStart } from "../laneStart";
 import type { OpenProjectBinding } from "./core";
 import type { CLOUD_COMPUTER_LIMIT_CODE, CLOUD_OUTSIDE_AGENT_FREE_CODE, CloudComputerLimitDetail } from "../../../../account-directory/src/cloud/contract";
@@ -431,6 +431,11 @@ export type ChatLaunchArgs = {
   provider?: string | null;
   title?: string | null;
   originClientId?: string | null;
+  /**
+   * Who starts the launch, recorded on the lane it makes (`LaneCreator`).
+   * Set by the runtime that takes the call, never by the caller.
+   */
+  createdBy?: LaneCreator | null;
   /** Required for kind "chat"; ignored for kinds "cli" and "lane". */
   chat?: ChatLaunchChatArgs;
   /**

@@ -737,10 +737,9 @@ export type CliGoalHookChange =
  *   SessionEnd (`/clear`, exit) clear it. Claude runs `/goal` locally, so a
  *   typed `/goal clear` fires no hook at all (2.1.325); ptyService reads the
  *   typed line for it (`noteCliGoalTypedLine`). A SetGoal with `ask_user` only
- *   proposes one, and the person's yes inside the TUI fires no hook, so such
- *   a goal shows only once Claude sets it again, or not at all. Claude Code
- *   2.1.332 reports the live goal (`active_goal`) only on its stream-json
- *   output and in its transcript, which a terminal does not read.
+ *   proposes one, and the person's yes inside the TUI fires no hook; Claude
+ *   writes that goal into its transcript, which the hook process reads at the
+ *   next Stop (`claudeTranscriptGoalSummary`).
  * - A Stop may be the end: Claude's `/goal` is a Stop hook that keeps the turn
  *   going until the condition holds, and DAEX's own Stop hook fires on every
  *   stop attempt, the blocked ones too. So a Stop only starts the check for
@@ -795,6 +794,70 @@ export function reduceCliGoal(
       }
       return { goal, checkReached: true };
   }
+}
+
+/** Two goal conditions name the same goal: one may be clipped, or have its spaces collapsed. */
+export function sameCliGoalCondition(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const norm = (text: string) => text.replace(/\s+/g, " ").trim().replace(/…$/u, "").slice(0, CLI_GOAL_CONDITION_LIMIT - 1);
+  const left = norm(a);
+  const right = norm(b);
+  return left.length > 0 && (left === right || left.startsWith(right) || right.startsWith(left));
+}
+
+/** The hook events whose summary carries the transcript's goal (`claudeTranscriptGoalSummary`). */
+export function claudeHookReadsTranscriptGoal(payload: Record<string, unknown>): boolean {
+  const event = stringField(payload, "hook_event_name");
+  return event === "Stop" || (event === "PostToolUse" && stringField(payload, "tool_name") === CLAUDE_SET_GOAL_TOOL);
+}
+
+/**
+ * The goal Claude's own transcript last recorded, as summary fields. Claude
+ * Code 2.1.332 writes its goal into the session transcript as an attachment
+ * row, `{"type":"attachment","attachment":{"type":"goal_status",…}}` (read
+ * from a live transcript and the binary): `met: false` with `sentinel: true`
+ * while a goal is in force (written at the next request after `/goal`, after
+ * a SetGoal the person approved inside the TUI, and again each turn), `met:
+ * false` with a `reason` for a check that was not met, `met: true` for a goal
+ * reached, `met: true` with `sentinel: true` once a goal was cleared, and
+ * `failed: true` for one Claude gave up on. The newest row is the goal's
+ * state, which is how Claude restores it on `--resume`. That approval fires
+ * no hook, so the hook process reads the transcript's tail at a Stop (and a
+ * SetGoal's PostToolUse) and hands only these fields on.
+ */
+export function claudeTranscriptGoalSummary(lines: readonly string[]): Record<string, string> {
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index]!;
+    if (!line.includes("\"goal_status\"")) continue;
+    let row: Record<string, unknown> | null = null;
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      row = parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : null;
+    } catch {
+      row = null;
+    }
+    const attachment = row?.type === "attachment" && row.attachment && typeof row.attachment === "object"
+      ? row.attachment as Record<string, unknown>
+      : null;
+    if (!attachment || attachment.type !== "goal_status") continue;
+    const condition = typeof attachment.condition === "string" ? attachment.condition.trim() : "";
+    if (!condition) return {};
+    const state = attachment.failed === true || (attachment.met === true && attachment.sentinel === true)
+      ? "cleared"
+      : attachment.met === true ? "reached" : "active";
+    return { transcript_goal_state: state, transcript_goal_condition: clip(condition, CLI_GOAL_CONDITION_LIMIT) };
+  }
+  return {};
+}
+
+/** The transcript's goal a hook summary carries (`claudeTranscriptGoalSummary`), or null. */
+export function claudeHookTranscriptGoal(
+  payload: Record<string, unknown>,
+): { state: "active" | "reached" | "cleared"; condition: string } | null {
+  const state = stringField(payload, "transcript_goal_state");
+  const condition = stringField(payload, "transcript_goal_condition");
+  if (!condition || (state !== "active" && state !== "reached" && state !== "cleared")) return null;
+  return { state, condition };
 }
 
 // ---------------------------------------------------------------------------

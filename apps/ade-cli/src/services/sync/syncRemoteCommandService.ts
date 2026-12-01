@@ -2182,6 +2182,8 @@ function parseCreateLaneArgs(value: Record<string, unknown>): CreateLaneArgs {
     ...(isRecord(value.linearIssue) ? { linearIssue: value.linearIssue as CreateLaneArgs["linearIssue"] } : {}),
     ...(isRecord(value.githubIssue) ? { githubIssue: value.githubIssue as CreateLaneArgs["githubIssue"] } : {}),
     ...(isRecord(value.jiraIssue) ? { jiraIssue: value.jiraIssue as CreateLaneArgs["jiraIssue"] } : {}),
+    // A paired device's command (the phone, the web client) is the person's.
+    createdBy: { kind: "person" },
   };
 }
 
@@ -4505,7 +4507,7 @@ function registerLaneRemoteCommands({ args, register }: RemoteCommandRegistratio
     }
   });
   register("lanes.importBranch", { viewerAllowed: true, queueable: true }, async (payload) =>
-    phoneLaneSummary(await args.laneService.importBranch(parseImportBranchArgs(payload))));
+    phoneLaneSummary(await args.laneService.importBranch({ ...parseImportBranchArgs(payload), createdBy: { kind: "person" } })));
   register("lanes.previewBranchSwitch", { viewerAllowed: true }, async (payload) =>
     args.laneService.previewBranchSwitch(parseGitCheckoutBranchArgs(payload)));
   // Every git worktree is now a lane the moment it exists, so there is nothing
@@ -5829,8 +5831,9 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
   // shows the launch optimistically and offers Retry, and a lane appearing
   // minutes later from an offline outbox would surprise everyone.
   const requireChatLaunchService = () => requireService(args.chatLaunchService, "New-lane launches are not available on this host.");
+  // The lane it makes is the person's, as for `lanes.create`.
   register("chat.startLaunch", { viewerAllowed: true }, async (payload) =>
-    requireChatLaunchService().start(parseChatLaunchArgs(withoutClientRuntimeActor(payload))));
+    requireChatLaunchService().start(parseChatLaunchArgs({ ...withoutClientRuntimeActor(payload), createdBy: { kind: "person" } })));
   register("chat.getLaunch", { viewerAllowed: true }, async (payload) =>
     requireChatLaunchService().get(parseChatLaunchIdArgs(payload, "chat.getLaunch")));
   register("chat.listLaunches", { viewerAllowed: true }, async () => args.chatLaunchService?.list() ?? []);

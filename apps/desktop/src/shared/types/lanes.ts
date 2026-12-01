@@ -134,6 +134,26 @@ export type DeviceMarker = {
   platform: string;
 };
 
+/**
+ * Who made a lane: the person (the app, the phone, the web client), an agent
+ * (a chat or CLI that ran `daex lanes create` or `daex new chat`, or an
+ * agent tool), an automation, or the `daex` CLI run by hand. Recorded once,
+ * at creation, in the lane's row (`lanes.created_by_json`); a lane adopted
+ * from a worktree made outside DAEX, and every lane made before this was
+ * recorded, has none.
+ */
+export type LaneCreatorKind = "person" | "agent" | "automation" | "cli";
+
+export type LaneCreator = {
+  kind: LaneCreatorKind;
+  /** The agent chat's title or the automation's name; null when there is none. */
+  label?: string | null;
+  /** An agent's chat session. */
+  chatSessionId?: string | null;
+  /** An agent's provider (`claude`, `codex`, …), when known. */
+  provider?: string | null;
+};
+
 export type LaneSummary = {
   id: string;
   name: string;
@@ -146,6 +166,8 @@ export type LaneSummary = {
   attachedRootPath?: string | null;
   /** Set only on the summary `create` returns: how the lane started. */
   createdFrom?: LaneCreatedFrom | null;
+  /** Who made the lane; null or absent when unknown (and from older hosts). */
+  createdBy?: LaneCreator | null;
   isEditProtected: boolean;
   status: LaneStatus;
   /** Non-null when the worktree HEAD has drifted off `branchRef`. */
@@ -460,6 +482,8 @@ export type CreateLaneArgs = {
    * stops the git checkout while it runs.
    */
   operationId?: string;
+  /** Who is making the lane (`LaneCreator`); omitted is unknown. */
+  createdBy?: LaneCreator | null;
 };
 
 export type ImportBranchLaneArgs = {
@@ -467,6 +491,8 @@ export type ImportBranchLaneArgs = {
   name?: string;
   description?: string;
   baseBranch?: string;
+  /** Who is making the lane (`LaneCreator`); omitted is unknown. */
+  createdBy?: LaneCreator | null;
   /**
    * A caller-chosen id (a UUID) for this run. Passing it to `cancelGitWrite`
    * stops the git checkout while it runs.

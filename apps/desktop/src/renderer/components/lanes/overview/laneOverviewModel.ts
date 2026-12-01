@@ -32,7 +32,7 @@ import {
   sessionStatusDisplay,
   type SessionCanonicalUiInput,
 } from "../../../lib/terminalAttention";
-import type { LaneHistoryPr, LaneHistorySession } from "./laneHistoryModel";
+import type { LaneHistoryPr } from "./laneHistoryModel";
 
 /*
   Pure logic behind the Lanes overview column: which chats to list and in what
@@ -200,32 +200,6 @@ export function buildLaneChatRows(args: {
 export function capRows<T>(rows: T[], expanded: boolean, cap = LANE_CHATS_CAP): { visible: T[]; hidden: number } {
   if (expanded || rows.length <= cap) return { visible: rows, hidden: 0 };
   return { visible: rows.slice(0, cap), hidden: rows.length - cap };
-}
-
-/* ───────────────────────── Lane identity ───────────────────────── */
-
-/** How close to the lane's creation a chat must start to count as the one that made it. */
-const CREATED_BY_WINDOW_MS = 10 * 60_000;
-
-/** The chat that started with the lane, when one started within minutes of it. */
-export function laneCreatedBy(
-  lane: Pick<LaneSummary, "createdAt" | "laneType">,
-  sessions: Pick<LaneHistorySession, "sessionId" | "provider" | "startedAt" | "title">[],
-): Pick<LaneHistorySession, "sessionId" | "provider" | "title"> | null {
-  if (lane.laneType === "primary") return null;
-  const createdTs = Date.parse(lane.createdAt);
-  if (!Number.isFinite(createdTs)) return null;
-  let first: (typeof sessions)[number] | null = null;
-  let firstTs = Infinity;
-  for (const session of sessions) {
-    const ts = Date.parse(session.startedAt);
-    if (!Number.isFinite(ts) || ts < createdTs - 60_000 || ts > createdTs + CREATED_BY_WINDOW_MS) continue;
-    if (ts < firstTs) {
-      first = session;
-      firstTs = ts;
-    }
-  }
-  return first;
 }
 
 /* ───────────────────────── Status line ───────────────────────── */

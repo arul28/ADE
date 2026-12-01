@@ -2995,6 +2995,13 @@ function migrate(db: MigrationDb, rawDb: DatabaseSyncType) {
       foreign key(parent_lane_id) references lanes(id)
     )
   `);
+  // Who made the lane (`LaneCreator` JSON: person / agent / automation / cli),
+  // written once at creation; null for unknown. `lanes` is a phone-critical
+  // CRR, so the column is only ever added (cr-sqlite's begin/commit alter in
+  // `safeAddColumn`), never in the create above, and iOS adds the same
+  // nullable column (DatabaseBootstrap.sql + Database.swift `ensureColumn`):
+  // a phone without it fails to apply the lane changes that carry it.
+  safeAddColumn(db, "alter table lanes add column created_by_json text");
   db.run("create index if not exists idx_lanes_project_id on lanes(project_id)");
   db.run("create index if not exists idx_lanes_project_type on lanes(project_id, lane_type)");
   db.run("create index if not exists idx_lanes_project_parent on lanes(project_id, parent_lane_id)");

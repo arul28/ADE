@@ -1,7 +1,10 @@
+import fs from "node:fs";
 import {
   CLI_TURN_HOOK_SOCKET_ENV,
   CLI_TURN_HOOK_TOKEN_ENV,
   claudeHookPayloadSummary,
+  claudeHookReadsTranscriptGoal,
+  claudeTranscriptGoalSummary,
 } from "../../desktop/src/main/services/pty/cliTurnSignals";
 import {
   CLAUDE_WORKTREE_CREATE_GUARD_HOOK_MODE,
@@ -77,11 +80,52 @@ function parsePayload(raw: string): Record<string, unknown> | null {
     const event = pick("hook_event_name");
     if (!event) return null;
     const payload: Record<string, unknown> = { hook_event_name: event };
-    for (const key of ["prompt_id", "turn_id", "notification_type", "tool_name", "agent_id", "agent_type"]) {
+    for (const key of ["prompt_id", "turn_id", "notification_type", "tool_name", "agent_id", "agent_type", "transcript_path"]) {
       const value = pick(key);
-      if (value) payload[key] = value;
+      if (!value) continue;
+      // A path's backslashes are JSON escapes here.
+      try {
+        payload[key] = JSON.parse(`"${value}"`) as string;
+      } catch {
+        payload[key] = value;
+      }
     }
     return payload;
+  }
+}
+
+/** The transcript's last part; a goal row is small and Claude writes one each turn. */
+const TRANSCRIPT_TAIL_BYTES = 256 * 1024;
+
+/**
+ * The goal Claude's transcript last recorded (`claudeTranscriptGoalSummary`),
+ * read from its tail only, once per hook event. Empty on any failure: the
+ * summary then goes without it, as before.
+ */
+function readTranscriptGoal(payload: Record<string, unknown>): Record<string, string> {
+  const transcriptPath = typeof payload.transcript_path === "string" ? payload.transcript_path.trim() : "";
+  if (!transcriptPath || !transcriptPath.endsWith(".jsonl")) return {};
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(transcriptPath, "r");
+    const size = fs.fstatSync(fd).size;
+    const length = Math.min(size, TRANSCRIPT_TAIL_BYTES);
+    if (length <= 0) return {};
+    const buffer = Buffer.alloc(length);
+    const read = fs.readSync(fd, buffer, 0, length, size - length);
+    const lines = buffer.subarray(0, read).toString("utf8").split(/\r?\n/u);
+    if (size > length) lines.shift();
+    return claudeTranscriptGoalSummary(lines);
+  } catch {
+    return {};
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Already closed.
+      }
+    }
   }
 }
 
@@ -138,6 +182,9 @@ export async function runCliTurnHook(argv: string[], runCli: RunCli): Promise<nu
     if (!payload) return 0;
     const summary = claudeHookPayloadSummary(payload);
     if (!summary.hook_event_name) return 0;
+    // A goal the person approved inside Claude's TUI fires no hook; its
+    // transcript has it (`claudeTranscriptGoalSummary`).
+    if (provider === "claude" && claudeHookReadsTranscriptGoal(summary)) Object.assign(summary, readTranscriptGoal(payload));
     let timer: ReturnType<typeof setTimeout> | null = null;
     await Promise.race([
       runCli([

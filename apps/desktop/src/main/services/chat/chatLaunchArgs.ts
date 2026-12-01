@@ -13,6 +13,7 @@ import type {
 import { chatLaunchKindOf, normalizeChatLaunchPriorStages } from "../../../shared/chatLaunch";
 import { normalizeChatContextAttachments } from "../../../shared/chatContextAttachments";
 import { normalizeHarnessPreset } from "../../../shared/harnessPresets";
+import { normalizeLaneCreator } from "../../../shared/laneCreator";
 import { parseLaneGitHubIssueValue } from "../../../shared/laneGitHubIssue";
 import { parseLaneJiraIssueValue } from "../../../shared/laneJiraIssue";
 import { parseLaneLinearIssueValue } from "../../../shared/laneLinearIssue";
@@ -315,10 +316,14 @@ export function parseChatLaunchArgs(value: unknown): ChatLaunchArgs {
   // the desktop's to act on, so a brain never parses one.
   const priorStages = normalizeChatLaunchPriorStages(record.priorStages);
   const setupStartedAt = asTrimmedString(record.setupStartedAt);
+  // Set by the runtime that took the call (`callerLaneCreator`), or the sync
+  // host for a paired device; checked again as untrusted input.
+  const createdBy = normalizeLaneCreator(record.createdBy);
   return {
     kind,
     mode: record.mode === "background" ? "background" : "foreground",
     launchId,
+    ...(createdBy ? { createdBy } : {}),
     ...(asTrimmedString(record.laneId) ? { laneId: asTrimmedString(record.laneId) } : {}),
     ...(asTrimmedString(record.laneName) ? { laneName: asTrimmedString(record.laneName) } : {}),
     prompt: typeof record.prompt === "string" ? record.prompt : "",

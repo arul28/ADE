@@ -1,7 +1,9 @@
 import {
   AgentChatEventEnvelope,
   SCHEDULE_TEST_START,
+  codexAppServerSpawns,
   createAgentChatService,
+  expectProcessTreeSignalled,
   createScheduledWorkDb,
   createService,
   fs,
@@ -13,7 +15,6 @@ import {
   path,
   query,
   readPersistedChatState,
-  spawn,
   storedWakeup,
   streamText,
   tmpHomeRoot,
@@ -432,15 +433,13 @@ describe("createAgentChatService", () => {
 
         await service.dispose({ sessionId: session.id });
 
-        expect(spawn).toHaveBeenCalledWith(
-          "codex",
-          expect.arrayContaining(["app-server"]),
-          expect.objectContaining({ detached: process.platform !== "win32" }),
-        );
-        expect(processKillSpy).toHaveBeenCalledWith(-99999, "SIGTERM");
+        // Its own process group on POSIX, so the group signal reaches the tree.
+        const appServer = codexAppServerSpawns()[0]!;
+        expect(appServer.options).toEqual(expect.objectContaining({ detached: process.platform !== "win32" }));
+        await expectProcessTreeSignalled({ callIndex: appServer.callIndex, signal: "SIGTERM", processKill: processKillSpy });
 
         await vi.advanceTimersByTimeAsync(1500);
-        expect(processKillSpy).toHaveBeenCalledWith(-99999, "SIGKILL");
+        await expectProcessTreeSignalled({ callIndex: appServer.callIndex, signal: "SIGKILL", processKill: processKillSpy });
       } finally {
         vi.useRealTimers();
       }
@@ -1051,7 +1050,8 @@ describe("createAgentChatService", () => {
 
         await service.deleteSession({ sessionId: session.id });
 
-        expect(processKillSpy).toHaveBeenCalledWith(-99999, "SIGTERM");
+        const appServer = codexAppServerSpawns()[0]!;
+        await expectProcessTreeSignalled({ callIndex: appServer.callIndex, signal: "SIGTERM", processKill: processKillSpy });
         expect(sessionService.get(session.id)).toBeNull();
         expect(cancelRunForDeletedChat).toHaveBeenCalledWith({
           sessionId: session.id,
@@ -1059,7 +1059,7 @@ describe("createAgentChatService", () => {
         });
 
         await vi.advanceTimersByTimeAsync(1_500);
-        expect(processKillSpy).toHaveBeenCalledWith(-99999, "SIGKILL");
+        await expectProcessTreeSignalled({ callIndex: appServer.callIndex, signal: "SIGKILL", processKill: processKillSpy });
       } finally {
         vi.useRealTimers();
       }

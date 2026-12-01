@@ -242,6 +242,8 @@ import {
   pruneCliSubagentsSince,
   type CliSubagentTracker,
   claudeHookGoalChange,
+  claudeHookTranscriptGoal,
+  sameCliGoalCondition,
   reduceCliGoal,
   type CliGoalHookChange,
   type CliGoalState,
@@ -305,7 +307,8 @@ import {
   type PinnedCliProvider,
   type PinnedProviderCli,
 } from "./pinnedProviderCli";
-import { listDevinSessionCandidates, selectDevinLaunchSession, selectDevinSoleSession } from "./devinSessionCapture";
+import { listDevinSessionCandidates, readDevinLastAssistantMessage, selectDevinLaunchSession, selectDevinSoleSession } from "./devinSessionCapture";
+import { copilotLastReplyFromEvents, copilotPermissionStateFromEvents, readCopilotEventsTail } from "./copilotSessionState";
 import { providerDisplayLabel } from "../../../shared/pendingInputLabels";
 import { antigravityCredentialEnv, readAntigravitySettings } from "../ai/antigravityAuth";
 import { ensureCliFolderTrust } from "./cliFolderTrust";
@@ -1028,6 +1031,10 @@ type PtyEntry = {
    * report, never read back from the screen. Cleared on each submit.
    */
   cliReplyText?: string | null;
+  /** A Copilot terminal's `COPILOT_HOME`, whose `session-state` holds its event log (`copilotSessionState.ts`). */
+  cliCopilotHome?: string | null;
+  /** The Devin session this terminal's replies were read from (`readCliReplyAtTurnEnd`). */
+  cliDevinSessionId?: string | null;
   /**
    * The line the person last sent to this CLI (typed, DAEX's typed message,
    * or the launch's first prompt): a report's screen fallback reads only what
@@ -7087,7 +7094,8 @@ export function createPtyService({
   /**
    * A tracked agent CLI's row line, from a structured source only: the reply's
    * line a hook or server event handed over (Claude's and Codex's Stop,
-   * OpenCode's text parts), or the prompt the person sent (typed here, a launch's first
+   * OpenCode's text parts) or the CLI's own store kept (Copilot's event log,
+   * Devin's `sessions.db`, `readCliReplyAtTurnEnd`), or the prompt the person sent (typed here, a launch's first
    * prompt, Claude's UserPromptSubmit, Copilot's userPromptSubmitted). Never
    * its screen: a TUI draws in pieces, so a line read back from it is a
    * fragment. A goal or a needs-you reason outranks it on the row.
@@ -7369,6 +7377,102 @@ export function createPtyService({
     emitRuntimeSignalThrottled(entry, computeRuntimeState(entry.sessionId, "running"));
   };
 
+  /**
+   * A reply's line that arrives after its turn ended (Codex's Stop hook,
+   * Copilot's event log, Devin's `sessions.db`). The turn's end was announced
+   * before it, and the line's write alone tells no one: the row showed it
+   * only at its next refresh, 10–20 s later. One change per turn, so the row
+   * reads it now; the runtime signal's preview would wait for more output.
+   */
+  const showLateCliReplyLine = (entry: PtyEntry, line: string): void => {
+    const before = entry.lastPreviewWritten;
+    setAgentCliSubtitle(entry, line);
+    if (entry.lastPreviewWritten === before) return;
+    try {
+      sessionService.notifyChanged(entry.sessionId);
+    } catch (error) {
+      logger.warn("pty.cli_reply_notify_failed", { sessionId: entry.sessionId, error: String(error) });
+    }
+    entry.lastRuntimeSignalAt = 0;
+    emitRuntimeSignalThrottled(entry, computeRuntimeState(entry.sessionId, "running"));
+  };
+
+  /** Copilot's own session id for a terminal (pre-assigned at launch), or null. */
+  const copilotSessionIdFor = (entry: PtyEntry): string | null => {
+    const metadata = sessionService.get(entry.sessionId)?.resumeMetadata ?? null;
+    return metadata?.provider === "copilot" ? metadata.targetId?.trim() || null : null;
+  };
+
+  /**
+   * The Devin session a terminal holds: the one it named (`devin -r <id>`),
+   * the one it read from before, the one whose lock names its process, else
+   * the one Devin opened in its folder since it started (as a CLI child's
+   * report reads it, `readDevinFinalMessage`). Two or more is no proof.
+   */
+  const devinSessionIdFor = (entry: PtyEntry): string | null => {
+    const metadata = sessionService.get(entry.sessionId)?.resumeMetadata ?? null;
+    const named = metadata?.provider === "devin" ? metadata.targetId?.trim() || null : null;
+    if (named) return named;
+    if (entry.cliDevinSessionId) return entry.cliDevinSessionId;
+    const candidates = listDevinSessionCandidates({ cwd: entry.boundCwd, sinceMs: entry.createdAt });
+    const owned = selectDevinLaunchSession({ candidates, ptyPid: entry.pty.pid ?? null, excludedIds: new Set() });
+    const picked = owned ?? (candidates.length === 1 ? candidates[0]! : null);
+    if (picked) entry.cliDevinSessionId = picked.id;
+    return picked?.id ?? null;
+  };
+
+  /** How long after a turn's end a reply not yet in the CLI's store is looked for again, once. */
+  const CLI_REPLY_STORE_RETRY_MS = 1_000;
+
+  /**
+   * Copilot's hooks and Devin's OSC 7501 carry no reply, but each CLI keeps
+   * it: Copilot in its event log (`copilotSessionState.ts`), Devin in its
+   * `sessions.db` (`devinSessionCapture.ts`). At the turn's end the reply's
+   * first line becomes the row's line, as Claude's and Codex's Stop hooks
+   * give it. One read of the store's tail, and one more a second later when
+   * the reply was not written yet; nothing when a new line was sent meanwhile.
+   */
+  const readCliReplyAtTurnEnd = (entry: PtyEntry, attempt = 0): void => {
+    const provider = providerFromTool(entry.toolTypeHint);
+    if (provider !== "copilot" && provider !== "devin") return;
+    const sentGeneration = entry.submittedInputGeneration;
+    const stillThisTurn = (): boolean =>
+      !entry.disposed && entry.cliTurn?.phase === "idle" && entry.submittedInputGeneration === sentGeneration;
+    const apply = (text: string | null): void => {
+      if (!stillThisTurn()) return;
+      if (!text) {
+        if (attempt === 0) {
+          const timer = setTimeout(() => readCliReplyAtTurnEnd(entry, 1), CLI_REPLY_STORE_RETRY_MS);
+          timer.unref?.();
+        }
+        return;
+      }
+      const line = agentCliSubtitleLine(text);
+      if (!line) return;
+      // The whole reply, for a CLI child's report (`readCliReplyText`).
+      entry.cliReplyText = text;
+      showLateCliReplyLine(entry, line);
+    };
+    if (provider === "copilot") {
+      const copilotSessionId = copilotSessionIdFor(entry);
+      if (!copilotSessionId) return;
+      void readCopilotEventsTail(entry.cliCopilotHome ?? copilotConfigHome(), copilotSessionId)
+        .then((lines) => apply(lines ? copilotLastReplyFromEvents(lines) : null))
+        .catch(() => {});
+      return;
+    }
+    // Devin's store is SQLite, read synchronously: off this call's stack.
+    setImmediate(() => {
+      if (!stillThisTurn()) return;
+      try {
+        const devinSessionId = devinSessionIdFor(entry);
+        apply(devinSessionId ? readDevinLastAssistantMessage({ sessionId: devinSessionId }) : null);
+      } catch (error) {
+        logger.warn("pty.devin_reply_read_failed", { sessionId: entry.sessionId, error: String(error) });
+      }
+    });
+  };
+
   const applyCliTurnSignal = (entry: PtyEntry, signal: CliTurnSignal, origin: CliTurnSource): void => {
     const turn = entry.cliTurn;
     if (!turn || entry.disposed) return;
@@ -7471,6 +7575,10 @@ export function createPtyService({
       try { sessionService.notifyChanged(entry.sessionId); } catch { /* best effort */ }
     }
     announceCliTurnTransition(entry, transition, now);
+    // Copilot and Devin keep the reply only in their own stores.
+    if (transition.to === "idle" && transition.announce && (transition.endReason === "stop" || transition.endReason === "quiet")) {
+      readCliReplyAtTurnEnd(entry);
+    }
   };
 
   /** The heuristic runtime state moved: tell the tracker, which ignores it once the CLI reports. */
@@ -7559,6 +7667,25 @@ export function createPtyService({
   /** One Claude hook's meaning for the terminal's goal. */
   const applyClaudeGoalHook = (entry: PtyEntry, payload: Record<string, unknown>): void => {
     if (entry.disposed) return;
+    // What Claude's transcript says first (`claudeTranscriptGoalSummary`): a
+    // goal the person approved inside the TUI fired no hook of its own. Only
+    // a change counts, so a goal DAEX already shows keeps its state; its
+    // "reached" check runs on the Stop below as before.
+    const recorded = claudeHookTranscriptGoal(payload);
+    if (recorded) {
+      const goal = entry.cliGoal;
+      const same = sameCliGoalCondition(goal?.condition, recorded.condition);
+      if (recorded.state === "active" && !same) {
+        cancelCliGoalReachedCheck(entry);
+        setCliGoal(entry, reduceCliGoal(goal, { kind: "set", condition: recorded.condition }, Date.now()).goal);
+      } else if (recorded.state === "reached" && same && goal?.status === "active") {
+        cancelCliGoalReachedCheck(entry);
+        setCliGoal(entry, { ...goal, status: "reached", updatedAt: Date.now() });
+      } else if (recorded.state === "cleared" && same) {
+        cancelCliGoalReachedCheck(entry);
+        setCliGoal(entry, null);
+      }
+    }
     const change = claudeHookGoalChange(payload);
     if (!change) return;
     // Anything but a Stop says Claude is not resting: a pending check is stale.
@@ -7830,9 +7957,94 @@ export function createPtyService({
    * from that launch's own Copilot (its secret), and only for a live tracked
    * Copilot terminal; anything else is dropped quietly.
    */
+  /** When a held Copilot ask is first checked: a call Copilot runs on its own posts its next hook within this. */
   const COPILOT_PERMISSION_ASK_HOLD_MS = 1_500;
+  /** Between checks of the event log while the Assisted judge decides. */
+  const COPILOT_PERMISSION_RECHECK_MS = 1_000;
+  /** How long a held ask waits for Copilot to write its request before it is dropped. */
+  const COPILOT_PERMISSION_WATCH_MS = 30_000;
+  /** A request row written just before its hook landed still belongs to that hook. */
+  const COPILOT_PERMISSION_EVENT_SLACK_MS = 3_000;
   /** A Copilot `permissionRequest` not yet shown as an ask, by session (`applyCopilotHookReport`). */
-  const copilotPermissionHolds = new Map<string, ReturnType<typeof setTimeout>>();
+  const copilotPermissionHolds = new Map<string, { timer: ReturnType<typeof setTimeout> | null }>();
+
+  /** Where this Copilot terminal's permission requests since `sinceMs` stand; null when its event log cannot be read. */
+  const readCopilotPermissionState = async (entry: PtyEntry, sinceMs: number): Promise<"asking" | "decided" | "none" | null> => {
+    const copilotSessionId = copilotSessionIdFor(entry);
+    if (!copilotSessionId) return null;
+    const lines = await readCopilotEventsTail(entry.cliCopilotHome ?? copilotConfigHome(), copilotSessionId);
+    return lines ? copilotPermissionStateFromEvents(lines, sinceMs) : null;
+  };
+
+  /**
+   * Copilot posts `permissionRequest` before it decides, also for a call it
+   * then runs on its own (a read-only call, an Assisted judge's yes), and the
+   * payload does not say which. Its event log does (`copilotSessionState.ts`):
+   * a `permission.requested` row with no `permission.completed` is an ask on
+   * screen. So the ask is held, then checked there: raised while Copilot
+   * asks, dropped once the request was decided, and checked again while
+   * nothing is written (the Assisted judge took ~3 s live, and the old 1.5 s
+   * hold raised Needs you for a call it then approved). With no readable log
+   * the ask counts as before: when no other hook follows it within a moment.
+   */
+  const holdCopilotPermissionAsk = (entry: PtyEntry, pending: CliTurnSignal): void => {
+    const sessionId = entry.sessionId;
+    const hold: { timer: ReturnType<typeof setTimeout> | null } = { timer: null };
+    const heldSince = Date.now();
+    const settle = (raise: boolean): void => {
+      if (copilotPermissionHolds.get(sessionId) !== hold) return;
+      copilotPermissionHolds.delete(sessionId);
+      if (raise && !entry.disposed && entry.cliTurn?.phase === "working") applyCliTurnSignal(entry, pending, "copilot-hooks");
+    };
+    const check = async (): Promise<void> => {
+      hold.timer = null;
+      if (copilotPermissionHolds.get(sessionId) !== hold) return;
+      if (entry.disposed || entry.cliTurn?.phase !== "working") {
+        settle(false);
+        return;
+      }
+      const state = await readCopilotPermissionState(entry, heldSince - COPILOT_PERMISSION_EVENT_SLACK_MS).catch(() => null);
+      // Another hook came meanwhile, which cancels the hold.
+      if (copilotPermissionHolds.get(sessionId) !== hold) return;
+      if (state === null || state === "asking") {
+        settle(true);
+        return;
+      }
+      if (state === "decided" || Date.now() - heldSince >= COPILOT_PERMISSION_WATCH_MS) {
+        settle(false);
+        return;
+      }
+      hold.timer = setTimeout(() => void check(), COPILOT_PERMISSION_RECHECK_MS);
+      hold.timer.unref?.();
+    };
+    copilotPermissionHolds.set(sessionId, hold);
+    hold.timer = setTimeout(() => void check(), COPILOT_PERMISSION_ASK_HOLD_MS);
+    hold.timer.unref?.();
+  };
+
+  const cancelCopilotPermissionHold = (sessionId: string): void => {
+    const hold = copilotPermissionHolds.get(sessionId);
+    if (!hold) return;
+    if (hold.timer) clearTimeout(hold.timer);
+    copilotPermissionHolds.delete(sessionId);
+  };
+
+  /**
+   * A tool finished while the row waits on a Copilot ask: the call ran, so
+   * Copilot is not asking any more (an Assisted judge's yes after the ask was
+   * raised, or a raise with no readable event log). Unless its log still shows
+   * an open request (a parallel call's tool finished meanwhile), the turn
+   * works again.
+   */
+  const clearCopilotAskAfterTool = (entry: PtyEntry): void => {
+    const since = entry.cliTurn?.phase === "needs-input" ? Date.now() - COPILOT_PERMISSION_WATCH_MS : null;
+    if (since == null) return;
+    void readCopilotPermissionState(entry, since).catch(() => null).then((state) => {
+      if (state === "asking" || entry.disposed || entry.cliTurn?.phase !== "needs-input") return;
+      applyCliTurnSignal(entry, { kind: "working" }, "copilot-hooks");
+    });
+  };
+
   const applyCopilotHookReport = (report: CliHookReport): void => {
     const entry = liveEntryBySessionId(report.sessionId)?.[1];
     if (!entry?.cliTurn || entry.disposed) return;
@@ -7840,34 +8052,24 @@ export function createPtyService({
     if (providerFromTool(entry.toolTypeHint) !== "copilot") return;
     // The prompt as Copilot took it (also one recalled from history, which the
     // typed line cannot follow). Its agentStop carries no reply text
-    // (Copilot CLI 1.0.117), so the prompt stays the row's line.
+    // (Copilot CLI 1.0.117); the turn's end reads it from Copilot's event log
+    // (`readCliReplyAtTurnEnd`).
     if (report.event === "userPromptSubmitted" && typeof report.payload.prompt === "string") {
       const prompt = report.payload.prompt.trim();
       if (prompt && !isProviderSlashCommandInput(prompt)) setAgentCliSubtitle(entry, agentCliSubtitleLine(prompt));
     }
-    // Copilot posts `permissionRequest` before it decides, also for a call it
-    // then runs on its own (Allow All, a read-only call, an Assisted judge's
-    // yes), and its payload does not say which. Allow All never asks; any
-    // other ask counts only when no other hook follows it within a moment.
-    const heldAsk = copilotPermissionHolds.get(entry.sessionId);
-    if (heldAsk) {
-      clearTimeout(heldAsk);
-      copilotPermissionHolds.delete(entry.sessionId);
-    }
+    // Any other hook means the held call went ahead (`holdCopilotPermissionAsk`).
+    cancelCopilotPermissionHold(entry.sessionId);
     if (report.event === "permissionRequest") {
+      // Allow All never asks.
       const launchMode = sessionService.get(entry.sessionId)?.resumeMetadata?.launch?.permissionMode ?? null;
       if (launchMode === "full-auto") return;
       const pending = copilotHookTurnSignalFor(entry.cliTurn, report.event, report.payload, Date.now());
       if (!pending) return;
-      const timer = setTimeout(() => {
-        copilotPermissionHolds.delete(entry.sessionId);
-        if (entry.disposed || !entry.cliTurn || entry.cliTurn.phase !== "working") return;
-        applyCliTurnSignal(entry, pending, "copilot-hooks");
-      }, COPILOT_PERMISSION_ASK_HOLD_MS);
-      timer.unref?.();
-      copilotPermissionHolds.set(entry.sessionId, timer);
+      holdCopilotPermissionAsk(entry, pending);
       return;
     }
+    if (report.event === "postToolUse" && entry.cliTurn.phase === "needs-input") clearCopilotAskAfterTool(entry);
     const signal = copilotHookTurnSignalFor(entry.cliTurn, report.event, report.payload, Date.now());
     if (signal) applyCliTurnSignal(entry, signal, "copilot-hooks");
     // A held stop, or an approved tool that finished: the quiet fallback may
@@ -11079,6 +11281,7 @@ export function createPtyService({
         cliGoalCheckTimer: null,
         cliSubagentRecheckTimer: null,
         cliTurnHookToken: launchEnv[CLI_TURN_HOOK_TOKEN_ENV] ?? copilotHookToken,
+        cliCopilotHome: toolTypeHint === "copilot" ? copilotConfigHome({ env: launchEnv }) : null,
         cliTurnEnd: null,
         cliSubagents: null,
         priorEndState,
@@ -14186,23 +14389,9 @@ export function createPtyService({
       if (args.provider === "codex") {
         if (providerFromTool(entry.toolTypeHint) !== "codex") return true;
         const subtitle = claudeHookSubtitle(args.payload);
+        // OSC 7501 announced Done before this hook ran.
         if (subtitle?.kind === "reply" && !codexHookReplyIsStale(args.payload, entry.cliTurn)) {
-          const before = entry.lastPreviewWritten;
-          setAgentCliSubtitle(entry, subtitle.line);
-          // OSC 7501 announced Done before this hook ran, and the line's write
-          // alone tells no one: the row showed it only at its next refresh,
-          // 10–20 s later. One change per turn, so the row reads it now.
-          // The runtime signal's preview waits 1.2 s after the Done signal it
-          // follows, and then for the next output; this one goes at once.
-          if (entry.lastPreviewWritten !== before) {
-            try {
-              sessionService.notifyChanged(entry.sessionId);
-            } catch (error) {
-              logger.warn("pty.codex_reply_notify_failed", { sessionId: entry.sessionId, error: String(error) });
-            }
-            entry.lastRuntimeSignalAt = 0;
-            emitRuntimeSignalThrottled(entry, computeRuntimeState(entry.sessionId, "running"));
-          }
+          showLateCliReplyLine(entry, subtitle.line);
         }
         return true;
       }

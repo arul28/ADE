@@ -8168,6 +8168,8 @@ export function registerIpc({
       githubIssue: arg.githubIssue ?? null,
       jiraIssue: arg.jiraIssue ?? null,
       ...(arg.operationId ? { operationId: arg.operationId } : {}),
+      // The app's own window: the person.
+      createdBy: { kind: "person" },
     });
     await ensureActiveLanePortLease(ctx, lane.id);
     notifyLaneCreated(ctx, lane);
@@ -8176,7 +8178,7 @@ export function registerIpc({
 
   handle(IPC.lanesImportBranch, async (_event, arg: ImportBranchLaneArgs): Promise<LaneSummary> => {
     const ctx = ensureLaneContext();
-    const lane = await ctx.laneService.importBranch(arg);
+    const lane = await ctx.laneService.importBranch({ ...arg, createdBy: { kind: "person" } });
     await ensureActiveLanePortLease(ctx, lane.id);
     notifyLaneCreated(ctx, lane);
     return lane;

@@ -22,6 +22,7 @@ import type {
   LaneEnvInitEvent,
   LaneEnvInitProgress,
   LaneGitHubIssue,
+  LaneCreator,
   LaneLinearIssue,
   LaneSummary,
   NewLaneDefaultsSnapshot,
@@ -82,6 +83,8 @@ type LaneServiceLike = {
       /** Linked to the new lane, so its pull request names the issue. */
       githubIssue?: LaneGitHubIssue | null;
       jiraIssue?: LaneJiraIssue | null;
+      /** Who started the launch (`ChatLaunchArgs.createdBy`). */
+      createdBy?: LaneCreator | null;
     },
     options?: LaneCreateRuntimeOptions,
   ) => Promise<LaneSummary>;
@@ -89,7 +92,7 @@ type LaneServiceLike = {
   getNewLaneDefaults?: () => NewLaneDefaultsSnapshot;
   /** existing-branch launches work on that branch instead of cutting a new one. */
   importBranch?: (
-    args: { branchRef: string; name: string; publishUpstream?: boolean },
+    args: { branchRef: string; name: string; publishUpstream?: boolean; createdBy?: LaneCreator | null },
     options?: { laneId?: string },
   ) => Promise<LaneSummary>;
   /** Accent color applied once the lane row exists. */
@@ -755,6 +758,7 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
           branchRef: madeFromBackup?.branch ?? config.branchRef,
           name: record.snapshot.laneName,
           ...(madeFromBackup ? { publishUpstream: false } : {}),
+          ...(record.createdBy ? { createdBy: record.createdBy } : {}),
         },
         // Keep the launch's reserved lane id so the chat the client already
         // opened, restart recovery, and cleanup all address the same lane.
@@ -776,6 +780,7 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
           ...(config?.linearIssue ? { linearIssue: config.linearIssue } : {}),
           ...(config?.githubIssue ? { githubIssue: config.githubIssue } : {}),
           ...(config?.jiraIssue ? { jiraIssue: config.jiraIssue } : {}),
+          ...(record.createdBy ? { createdBy: record.createdBy } : {}),
         },
         // The fetch stage already fetched the start branch.
         startFetched ? { ...runtimeOptions, skipStartFetch: true } : runtimeOptions,
@@ -1304,6 +1309,7 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
       start,
       laneConfig,
       provider: args.provider ?? chat?.create.provider ?? null,
+      createdBy: args.createdBy ?? null,
       templateId: environment.templateId,
       messageSent: false,
       startNowRequested: false,

@@ -106,10 +106,22 @@ function extractFastMode(command: string): boolean | undefined {
   return undefined;
 }
 
+/**
+ * A launch line as stored is ADE's canonical POSIX rendering on every OS
+ * (`resolveCanonicalCommandLineLaunch`), so its `--settings '{…}'` is read
+ * with POSIX quoting first; a line in this OS's own quoting is read after.
+ */
 function extractClaudeFastMode(command: string): boolean | undefined {
+  const line = stripLeadingEnvAssignments(command);
+  const posix = extractClaudeFastModeFromLine(line, "linux");
+  if (posix !== undefined || process.platform !== "win32") return posix;
+  return extractClaudeFastModeFromLine(line, "win32");
+}
+
+function extractClaudeFastModeFromLine(line: string, platform: "linux" | "win32"): boolean | undefined {
   let parts: string[];
   try {
-    parts = parseCommandLine(stripLeadingEnvAssignments(command));
+    parts = parseCommandLine(line, { platform });
   } catch {
     return undefined;
   }

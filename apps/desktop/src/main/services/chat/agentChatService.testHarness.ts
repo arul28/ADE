@@ -519,6 +519,14 @@ vi.mock("node:child_process", () => ({
     };
     return proc;
   }),
+  // A Windows tree kill (`taskkill /PID <pid> /T`, `killWindowsProcessTreeAsync`)
+  // succeeds here and never runs against a mock pid; any other command fails.
+  execFile: vi.fn((command: string, _args: string[] = [], ...rest: unknown[]) => {
+    const callback = rest.find((arg): arg is (error: Error | null, stdout: string, stderr: string) => void => typeof arg === "function");
+    const answered = /taskkill(?:\.exe)?$/i.test(String(command));
+    queueMicrotask(() => callback?.(answered ? null : new Error("execFile unavailable in test"), "", ""));
+    return new EventEmitter();
+  }),
 }));
 
 // Agent-chat tests exercise ADE's OpenCode 2.0 client contract without
@@ -1243,7 +1251,7 @@ import {
   enforceCrossMachineForkEncodedBudget,
   gunzipFromBase64,
 } from "./crossMachineForkTransport";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { detectAllAuth, detectCliAuthStatuses } from "../ai/authDetector";
 import { buildCodingAgentSystemPrompt } from "../ai/tools/systemPrompt";
 import { runGit } from "../git/git";
@@ -2554,6 +2562,57 @@ const flushCursorSdkSilenceRecycle = async (): Promise<void> => {
   await Promise.resolve();
 };
 
+type SpawnedProgram = { command: string; args: string[]; options: { env?: NodeJS.ProcessEnv } | undefined; callIndex: number };
+
+/**
+ * One mocked `spawn` call as the program and argv it starts, the same on every
+ * OS. On Windows an extensionless CLI (the harness's `codex`) is started as
+ * `cmd.exe /d /s /c ""codex" "app-server" …"` (`resolveWindowsCmdInvocation`,
+ * each argument in `quoteWindowsCmdArg`); that line is unfolded here.
+ */
+function spawnedProgram(call: readonly unknown[], callIndex: number): SpawnedProgram {
+  const [command, rawArgs, options] = call as [unknown, unknown, SpawnedProgram["options"]];
+  const args = Array.isArray(rawArgs) ? rawArgs.map(String) : [];
+  const folded = /(?:^|[\\/])cmd(?:\.exe)?$/i.test(String(command))
+    && args.length === 4 && args[0] === "/d" && args[1] === "/s" && args[2] === "/c";
+  if (!folded) return { command: String(command), args, options, callIndex };
+  const line = args[3]!.replace(/^"|"$/g, "");
+  const argv = [...line.matchAll(/"((?:[^"]|"")*)"/g)].map((match) =>
+    match[1]!.replace(/(\\+)(?=""|$)/g, (slashes) => slashes.slice(slashes.length / 2)).replace(/""/g, "\""));
+  return { command: argv[0] ?? "", args: argv.slice(1), options, callIndex };
+}
+
+/**
+ * The service signalled a spawned process's whole tree with `signal`: its
+ * process group on POSIX (`process.kill(-pid)`, which the caller spies), and on
+ * Windows, which has no groups, `taskkill /PID <pid> /T` and then the child's
+ * own `kill` once that answered (`signalChildProcessTree`).
+ */
+async function expectProcessTreeSignalled(args: {
+  callIndex: number;
+  signal: NodeJS.Signals;
+  processKill: unknown;
+}): Promise<void> {
+  const proc = vi.mocked(spawn).mock.results[args.callIndex]?.value as { pid: number; kill: ReturnType<typeof vi.fn> };
+  if (process.platform !== "win32") {
+    expect(args.processKill).toHaveBeenCalledWith(-proc.pid, args.signal);
+    return;
+  }
+  await vi.waitFor(() => expect(proc.kill).toHaveBeenCalledWith(args.signal));
+  expect(vi.mocked(execFile).mock.calls.some(([command, taskArgs]) =>
+    /taskkill(?:\.exe)?$/i.test(String(command))
+    && Array.isArray(taskArgs)
+    && taskArgs.includes(String(proc.pid))
+    && taskArgs.includes("/T"))).toBe(true);
+}
+
+/** Every Codex app-server the service started, oldest first, as `spawnedProgram` reads it. */
+function codexAppServerSpawns(): SpawnedProgram[] {
+  return vi.mocked(spawn).mock.calls
+    .map((call, index) => spawnedProgram(call, index))
+    .filter((program) => path.basename(program.command).replace(/\.(?:exe|cmd|bat)$/i, "") === "codex" && program.args.includes("app-server"));
+}
+
 
 
 export {
@@ -2584,6 +2643,7 @@ export {
   claudeSdkSession,
   clearCursorCliModelsCache,
   clearOpenCodeInventoryCache,
+  codexAppServerSpawns,
   codexComputerUseClientCandidates,
   codexServerSupportsForkBeforeTurn,
   computerUseDirectiveFingerprint,
@@ -2612,6 +2672,7 @@ export {
   detectAllAuth,
   detectCliAuthStatuses,
   enforceCrossMachineForkEncodedBudget,
+  expectProcessTreeSignalled,
   flushAllQueuedTranscriptWrites,
   flushCursorSdkSilenceRecycle,
   fs,

@@ -159,6 +159,7 @@ import {
   type ExternalSessionProvider,
   type ExternalSessionSummary,
   type ComputerUseArtifactOwner,
+  type LaneCreator,
   type LaneLinearIssue,
   type LaneLinearIssueLink,
   type MergeMethod,
@@ -223,7 +224,7 @@ import {
 } from "./services/proof/adeCaptureRegistry";
 import { resolveCodexComputerUseMcpConfig } from "../../desktop/src/main/utils/codexComputerUse";
 import { resolveTrackedCliUserMcp } from "../../desktop/src/main/services/mcp/trackedCliUserMcp";
-import { parseTrackedCliLaunchConfig } from "../../desktop/src/main/utils/terminalSessionSignals";
+import { parseTrackedCliLaunchConfig, providerFromTool } from "../../desktop/src/main/utils/terminalSessionSignals";
 import { RUNTIME_COMPAT_LEVEL } from "../../desktop/src/shared/adeRuntimeProtocol";
 import {
   ANDROID_CODE_SYNC_ACTIONS,
@@ -6135,6 +6136,42 @@ async function callerRuntimeActor(
 }
 
 /**
+ * Who makes a lane through this call (`LaneCreator`), told by the runtime
+ * from the caller's identity, never taken from the caller's args: a caller
+ * bound to a chat (an agent's `daex`, DAEX MCP, an agent tool) is that agent,
+ * named by its chat's provider and title; the `daex` command with no chat
+ * (`isUnboundAdeCliCaller`) is the CLI; one of the person's clients (the
+ * desktop, also one driving this machine from another) is the person; a run
+ * or another machine's brain with no chat named is an agent.
+ */
+async function callerLaneCreator(runtime: AdeRuntime, session: SessionState): Promise<LaneCreator> {
+  const chatSessionId = asOptionalTrimmedString(session.identity.chatSessionId) ?? null;
+  if (!chatSessionId) {
+    if (isUnboundAdeCliCaller(session)) return { kind: "cli" };
+    return isUserClientSession(session) ? { kind: "person" } : { kind: "agent" };
+  }
+  let provider: string | null = null;
+  let label: string | null = null;
+  try {
+    const row = runtime.sessionService.get(chatSessionId);
+    provider = providerFromTool(row?.toolType ?? null);
+    label = row?.title?.trim() || null;
+  } catch {
+    // A chat on another machine has no row here.
+  }
+  if (!provider) {
+    try {
+      const summary = await runtime.agentChatService?.getSessionSummary?.(chatSessionId);
+      provider = summary?.provider ?? null;
+      label ??= summary?.title?.trim() || null;
+    } catch {
+      // Named by its id alone.
+    }
+  }
+  return { kind: "agent", chatSessionId, provider, label };
+}
+
+/**
  * The permission ceiling for a CLI child an agent starts: the agent's own chat
  * level and, for a parented child, its parent's. Null for the user's clients
  * and the CTO, who may start a child at any level.
@@ -7899,6 +7936,15 @@ async function runTool(args: {
       const { connectionSignal: _callerSupplied, ...leaseArgs } = scopedObjectArgs;
       scopedObjectArgs = session.connectionSignal ? { ...leaseArgs, connectionSignal: session.connectionSignal } : leaseArgs;
     }
+    // Who makes a lane is the runtime's to say (`callerLaneCreator`); a value
+    // the caller sent is replaced. A positional call names no one: unknown.
+    if (
+      ((domain === "lane" && (action === "create" || action === "importBranch")) || (domain === "chat" && action === "startLaunch"))
+      && !argsList
+      && !hasScalarArg
+    ) {
+      scopedObjectArgs = { ...scopedObjectArgs, createdBy: await callerLaneCreator(runtime, session) };
+    }
     // Last, on the very object dispatched (positional args were refused above).
     if (personMarkedDraftAction) scopedObjectArgs = withDraftPersonMark(session, scopedObjectArgs);
     if (prepareBeforeCall) await prepareBeforeCall();
@@ -8501,7 +8547,8 @@ async function runTool(args: {
       ...(description ? { description } : {}),
       ...(start ? { start } : {}),
       ...(branchName ? { branchName } : {}),
-      ...(linearIssue ? { linearIssue } : {})
+      ...(linearIssue ? { linearIssue } : {}),
+      createdBy: await callerLaneCreator(runtime, session),
     });
 
     const setup = await runNewLaneSetup(runtime, lane.id, toolArgs);
@@ -8519,6 +8566,7 @@ async function runTool(args: {
       ...(asOptionalTrimmedString(toolArgs.name) ? { name: asOptionalTrimmedString(toolArgs.name)! } : {}),
       ...(asOptionalTrimmedString(toolArgs.description) ? { description: asOptionalTrimmedString(toolArgs.description)! } : {}),
       ...(asOptionalTrimmedString(toolArgs.baseBranch) ? { baseBranch: asOptionalTrimmedString(toolArgs.baseBranch)! } : {}),
+      createdBy: await callerLaneCreator(runtime, session),
     });
     const setup = await runNewLaneSetup(runtime, imported.id, toolArgs);
     return {
