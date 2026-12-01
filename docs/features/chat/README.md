@@ -618,11 +618,16 @@ down. A chat with no chain behaves exactly as before.
   turn's `done` (2-minute guard), honours the cross-machine move lock, and runs
   once per limit. A restart mid-wait keeps `fallbackChainState.pendingMove`
   and runs it after hydration.
-- **The move** goes through `updateSession` (MCP refusal, transcript replay on
-  a provider change, runtime teardown) with the internal `fallbackChain`
-  option, which keeps the chain and lands a cross-provider step on the step's
-  account. A same-provider step on another account moves the thread first
-  (`moveChatToAccount`). The held queue goes to the new model, else a continue
+- **The move** (`chatFallbackChainEngine.ts`) goes through the service's one
+  session update (MCP refusal, transcript replay on a provider change, runtime
+  teardown) with the chain's policy, which keeps the chain, lands a
+  cross-provider step on the step's account, and refuses once a newer save or
+  a model change overtook the move. A same-provider step on another account
+  runs the switch's own checks, then moves the thread (`moveChatToAccount`),
+  then switches the model, moving the thread back if that is refused. A move
+  overtaken after the switch leaves the new chain's state alone and sends no
+  continue; a failure after the switch never arms a resume of the model it
+  left. The held queue goes to the new model, else a continue
   prompt; a compaction-only turn sends `/compact` on the same provider and
   nothing on a new one. Notice: `Claude ran out. Continued on Codex GPT-6.2.`
   with the step number and skipped steps in `detail`.
@@ -652,21 +657,30 @@ down. A chat with no chain behaves exactly as before.
   quiet notice, and `daex chat update --model … --text` prints the same line.
   Effort-only updates, account switches, and the chain's own moves keep it.
 - Not on the CTO (it has `identity.fallbackModels`, `ctoThreadFallback.ts`),
-  subagents, side chats, or provider CLIs in a terminal. Don't continue does
+  subagents, side chats (`fallbackChainUnsupportedReason`, the one rule the
+  host, the chat view and the session menu use), or provider CLIs in a
+  terminal. Don't continue does
   not stop the chain (as with Smart balance); a `wait` end then records the
   limit as `opted_out`, as the ordinary arm does.
 - **Other machines:** a cross-machine move that keeps the model carries the
   chain in the capsule (`fallbackChain`). A named account travels by its email
   (`accountLabel`) and maps to the account with that email on the destination;
-  with none it points at `missing:<email>`, so the step skips there. The live
-  state starts fresh on arrival.
-- Named-account steps carry `accountLabel` (email, else the account's label,
-  never its id), filled by the host, so clients need no lookup.
+  with none it points at a missing account (`missingFallbackAccountId`), so
+  the step skips there. A chat on a backup also carries its place
+  (`fallbackPlace`: the step, the model it left with that account's email,
+  the planned return), so it keeps going down and still goes back; the limits
+  it saw stay behind.
+- Named-account steps carry `accountLabel` (`providerAccountDisplayName`,
+  never the raw id), filled by the host when the chain is saved or arrives,
+  so clients need no lookup and keep no cache of account names.
 - Actions: `chat.getFallbackChain`, `chat.setFallbackChain` (mesh scope: an
-  agent's own chat by default). Preload `agentChat.getFallbackChain` /
+  agent's own chat by default; actor-stamped, so an agent's chain may not
+  name a step the agent could not switch the chat to itself under its
+  permission ceiling). Preload `agentChat.getFallbackChain` /
   `setFallbackChain` take the chat's `pin`. CLI: `daex chat fallback
-  show|set|clear`. DAEX MCP: through the command tool (`chat fallback show` is
-  read-only; `set` / `clear` need full access).
+  show|set|clear`. DAEX MCP: through the command tool (`chat fallback show`,
+  and `chat fallback [session]` with no verb, are read-only; `set` / `clear`
+  need full access).
 
 | Provider | Can fall from | Can fall to | Account rule |
 |---|---|---|---|

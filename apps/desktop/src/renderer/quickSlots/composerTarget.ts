@@ -38,8 +38,11 @@ export type QuickSlotComposerTarget = {
   focus: () => void;
   insertText: (text: string) => void;
   getSnapshot: () => QuickSlotComposerSnapshot;
-  /** Apply a model id; returns false when the picker would refuse it. */
-  setModel: (modelId: string) => boolean;
+  /**
+   * Apply a model id; returns false when the picker would refuse it, and
+   * `"pending"` while the composer asks the person about it first.
+   */
+  setModel: (modelId: string) => boolean | "pending";
   setReasoningEffort: (effort: string | null) => void;
   /** One notch along the model's own tier list, clamped at either end. */
   cycleReasoningEffort: (direction?: 1 | -1) => { from: string | null; to: string | null } | null;

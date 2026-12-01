@@ -10323,7 +10323,7 @@ export function registerIpc({
     IPC.agentChatSetFallbackChain,
     async (_event, arg: AgentChatSetFallbackChainArgs): Promise<AgentChatFallbackChainView> => {
       const ctx = ensureAgentChatContext();
-      return ctx.agentChatService.setFallbackChain(arg);
+      return ctx.agentChatService.setFallbackChain(withoutRendererRuntimeActor(arg));
     },
   );
 

@@ -19,6 +19,7 @@ import { parseGitHubIssueCreateInput, parseGitHubIssueUpdate } from "../../../sh
 import { parseGitHubIssueListState } from "../../../shared/githubIssueList";
 import type { IntegrationConnectRequestResult } from "../../../shared/integrationConnect";
 import type { AdeCardPayload } from "../../../shared/adeCard";
+import type { AgentChatSetFallbackChainArgs } from "../../../shared/chatFallbackChain";
 import { readImageFileAsDataUrl } from "../chat/imageAttachmentConverter";
 import { createAttachmentPartStore, type AttachmentPartArgs, type AttachmentPartStore } from "../chat/chatAttachmentParts";
 import { createHash } from "node:crypto";
@@ -1759,9 +1760,12 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
       if (!("chain" in record)) {
         throw new Error("chat.setFallbackChain needs { sessionId, chain } (chain: null clears it).");
       }
+      // The runtime stamps `runtimeActor` (an agent's chain is checked
+      // against its permission ceiling); a caller-sent one never reaches here.
       return agentChatService.setFallbackChain({
         sessionId: requireNonEmptyString(record.sessionId, "sessionId"),
-        chain: (record.chain ?? null) as never,
+        chain: (record.chain ?? null) as AgentChatSetFallbackChainArgs["chain"],
+        ...(record.runtimeActor ? { runtimeActor: record.runtimeActor as AgentChatSetFallbackChainArgs["runtimeActor"] } : {}),
       });
     };
   }

@@ -97,6 +97,7 @@ import {
 import type { ChatHandoffIntent } from "../../lib/chatHandoffIntent";
 import { CrossMachineMoveSubmenu } from "./CrossMachineMoveSubmenu";
 import { FallbackChainEditor } from "../chat/fallbackChain/FallbackChainEditor";
+import { fallbackChainUnsupportedReason } from "../../../shared/chatFallbackChain";
 import { isImeComposing } from "../../lib/imeComposition";
 
 const SESSION_METADATA_GENERATION_ACTIONS: ReadonlyArray<{
@@ -977,9 +978,10 @@ function SessionContextMenuPanel({
             ) : null}
           </MenuSubmenu>
         ) : null}
-        {/* Chats only: a provider CLI or a shell has no chain. The editor
-            reads and writes on the row's own machine (`binding`). */}
-        {isChat && !launchPending && session.spawnKind !== "subagent" && binding ? (
+        {/* Chats only: a provider CLI or a shell has no chain, nor does a
+            chat the host's rule refuses (the CTO, a subagent, a side chat).
+            The editor reads and writes on the row's own machine (`binding`). */}
+        {isChat && !launchPending && !fallbackChainUnsupportedReason(session) && binding ? (
           <button
             type="button"
             data-testid="session-menu-fallback-chain"

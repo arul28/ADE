@@ -6,6 +6,7 @@ import type { createCtoStateService } from "../cto/ctoStateService";
 import type { Logger } from "../logging/logger";
 import { getErrorMessage } from "../shared/utils";
 import { isPersonAuthoredUserMessage } from "./crossMachineHandoffSource";
+import { FALLBACK_CHAIN_RETRY_MS } from "../../../shared/chatFallbackChain";
 import { getModelById, resolveChatProviderForDescriptor } from "../../../shared/modelRegistry";
 import {
   isContextOverflowFailureText,
@@ -31,8 +32,8 @@ import { isUsageLimitFailureText, isUsageLimitTurn } from "../../../shared/usage
 /** Why the CTO gets a fresh provider thread. */
 export type CtoProviderThreadRefreshReason = "occupancy" | "compaction" | "overflow" | "model_fallback" | "manual" | "cold_cache";
 
-/** Without a published reset, a CTO on a backup model tries its main model again after this. */
-const CTO_FALLBACK_RETRY_MAIN_MS = 30 * 60_000;
+/** Without a published reset, a CTO on a backup model tries its main model again after this (a chat's fallback chain waits the same). */
+const CTO_FALLBACK_RETRY_MAIN_MS = FALLBACK_CHAIN_RETRY_MS;
 
 /**
  * Occupancy, in percent of the model's window, at which the CTO's provider

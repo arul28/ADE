@@ -269,6 +269,7 @@ import { useEarlyComposerHandoff } from "./useEarlyComposerHandoff";
 import { SceneReplyContext } from "./SceneFrame";
 import { ChatTerminalRevealContext } from "./ChatCodeBlockRun";
 import { UsageLimitChip } from "./UsageLimitChip";
+import { fallbackChainUnsupportedReason } from "../../../shared/chatFallbackChain";
 import { FallbackChainEditor } from "./fallbackChain/FallbackChainEditor";
 import { FallbackChainMark, FallbackChainRow } from "./fallbackChain/FallbackChainMark";
 import { ChatWorkspacePathProvider, useWorkspacePathOpener } from "./chatWorkspacePaths";
@@ -20817,12 +20818,12 @@ export function AgentChatPane({
   // session summary (kept live by `session_meta_updated`); the editor reads the
   // host's view only when it opens. Every call goes to the rendered chat's own
   // machine. A personal or shared-lane pane's adapter has no chain calls, and
-  // the CTO and a subagent's view carry no chain.
+  // the CTO, a subagent and a side chat carry no chain (the host's own rule).
   const fallbackChainAvailable = !isBoundScopePane
     && !isPersistentIdentitySurface
     && !subagentView
     && Boolean(renderedSessionId && renderedSession && renderedChatRuntimePin)
-    && renderedSession?.spawnKind !== "subagent"
+    && Boolean(renderedSession && !fallbackChainUnsupportedReason(renderedSession))
     && typeof agentChatApiRef.current?.getFallbackChain === "function";
   const [fallbackEditor, setFallbackEditor] = useState<{
     sessionId: string;
@@ -20841,15 +20842,15 @@ export function AgentChatPane({
   const renderedFallbackChainState = renderedSession?.fallbackChainState ?? null;
   const fallbackChainMark = useMemo(() => (
     fallbackChainAvailable && renderedFallbackChain?.steps.length ? (
-      <FallbackChainMark chain={renderedFallbackChain} state={renderedFallbackChainState} pinKey={renderedChatPinKey} onOpen={openFallbackEditor} />
+      <FallbackChainMark chain={renderedFallbackChain} state={renderedFallbackChainState} onOpen={openFallbackEditor} />
     ) : null
-  ), [fallbackChainAvailable, openFallbackEditor, renderedChatPinKey, renderedFallbackChain, renderedFallbackChainState]);
+  ), [fallbackChainAvailable, openFallbackEditor, renderedFallbackChain, renderedFallbackChainState]);
   /** The chat whose person already said Continue to losing its chain on a model change. */
   const fallbackChainPickConfirmedRef = useRef<string | null>(null);
   /** The latest pick handlers, so a pick re-run after that answer reads this render's state. */
   const latestPickHandlersRef = useRef<{
     person?: (modelId: string, options?: ModelPickerSelection) => boolean;
-    picker?: (modelId: string, options?: ModelPickerSelection) => boolean;
+    picker?: (modelId: string, options?: ModelPickerSelection) => boolean | "pending";
   }>({});
   // Sits above the prompt box, which stays mounted: typed text never hides.
   const providerSignInSlot = useMemo(() => {
@@ -21832,7 +21833,7 @@ export function AgentChatPane({
     </div>
   ) : null;
   const fallbackChainRow = fallbackChainAvailable && selectedSession && selectedSession.sessionId === renderedSessionId ? (
-    <FallbackChainRow chain={renderedFallbackChain} state={renderedFallbackChainState} pinKey={renderedChatPinKey} onOpen={openFallbackEditor} />
+    <FallbackChainRow chain={renderedFallbackChain} state={renderedFallbackChainState} onOpen={openFallbackEditor} />
   ) : null;
   const chatActionsPanelContent = (
     <ChatActionsDrawerPanel
@@ -22735,7 +22736,8 @@ export function AgentChatPane({
    * A chat with a fallback chain loses it when its model changes (the host
    * removes it, `fallbackChainRemoved`). Before a pick that changes the model
    * or its route (not effort alone), ask once per chat; `retry` re-runs the
-   * pick after Continue. True when the pick waits on that answer.
+   * pick after Continue. True when the pick waits on that answer: the
+   * composer's picker then answers `"pending"`, not a refusal.
    */
   const holdPickForFallbackChain = (
     nextModelId: string,
@@ -22780,8 +22782,8 @@ export function AgentChatPane({
   // hand is the person's answer to "a newer version is out" (ADE-300), so
   // that suggestion is not shown for it. Not the tour's pick or a draft
   // request, which ADE or a caller made.
-  const handlePickerModelChange = (nextModelId: string, options?: ModelPickerSelection): boolean => {
-    if (holdPickForFallbackChain(nextModelId, options, () => { latestPickHandlersRef.current.picker?.(nextModelId, options); })) return false;
+  const handlePickerModelChange = (nextModelId: string, options?: ModelPickerSelection): boolean | "pending" => {
+    if (holdPickForFallbackChain(nextModelId, options, () => { latestPickHandlersRef.current.picker?.(nextModelId, options); })) return "pending";
     const applied = handlePersonModelChange(nextModelId, options);
     if (applied && !options?.presetId) noteModelPicked(nextModelId);
     return applied;

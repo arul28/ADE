@@ -2900,8 +2900,10 @@ function AgentChatComposerImpl({
    * `options` is the picker's own selection shape: fast mode, a Cursor Cloud
    * service tier, and — when the row came from the harnesses tab or from a
    * stored key's declared models — the brain that row names.
+   * False when the pick is refused; `"pending"` while a question about it is
+   * open (the pick then applies, or not, on the answer).
    */
-  onModelChange: (modelId: string, options?: ModelPickerSelection) => boolean | void;
+  onModelChange: (modelId: string, options?: ModelPickerSelection) => boolean | void | "pending";
   onReasoningEffortChange: (reasoningEffort: string | null) => void;
   onFastModeChange?: (enabled: boolean, tier?: FastTier) => void;
   /** Codex Daybreak for this chat (or draft): see `shared/codexDaybreak.ts`. */

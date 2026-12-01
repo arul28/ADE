@@ -26,7 +26,7 @@ import type { ChatThreadComment, ChatThreadCommentSelection } from "../threadCom
 import type { ClaudePromptCache } from "../claudePromptCache";
 import type { ClaudePluginUiSnapshot } from "../claudePluginUi";
 import type { SessionActivePrWatch } from "../prWatch";
-import type { AgentChatFallbackChain, AgentChatFallbackChainState } from "../chatFallbackChain";
+import type { AgentChatFallbackChain, AgentChatFallbackChainState, AgentChatPortableFallbackPlace } from "../chatFallbackChain";
 import type { ModelId, UpdateChatContinueHold } from "./core";
 import type { CtoCapabilityMode } from "./cto";
 import type { FileDiff } from "./git";
@@ -5288,9 +5288,16 @@ export type AgentChatCrossMachineHandoffCapsule = {
   /**
    * The chat's fallback chain, when the move keeps its model. The destination
    * checks it again there (an account travels by its email in `accountLabel`)
-   * and starts its live state fresh. Absent from older sources.
+   * and starts its live state fresh, except `fallbackPlace`. Absent from
+   * older sources.
    */
   fallbackChain?: AgentChatFallbackChain;
+  /**
+   * With `fallbackChain`, when the chat moves while on a backup: the step it
+   * is on, the model it left (its account by email) and its planned return,
+   * so it keeps going down and still goes back. Absent from older sources.
+   */
+  fallbackPlace?: AgentChatPortableFallbackPlace;
   /**
    * Absent = brief (v1 capsules). Fork capsules carry the provider-native
    * session history in `forkTransport` and the ADE transcript in

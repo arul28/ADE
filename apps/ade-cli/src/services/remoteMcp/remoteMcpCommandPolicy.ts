@@ -147,6 +147,9 @@ const READ_ONLY_COMMANDS: ReadonlyMap<string, ReadonlySet<string> | true> = new 
   ["actions", new Set(["list"])],
 ]);
 
+/** `daex chat fallback` verbs that change a chain (the CLI's `CHAT_FALLBACK_VERBS` less `show`/`get`). */
+const CHAT_FALLBACK_WRITE_VERBS: ReadonlySet<string> = new Set(["set", "clear", "remove", "off"]);
+
 /** Commands whose `<command> <word>` names a nested group, not a subcommand. */
 const NESTED_GROUPS: ReadonlySet<string> = new Set([
   "prs stacks", "github issue", "github app-auth", "automations webhook", "usage budget", "providers accounts",
@@ -650,6 +653,12 @@ function checkReadOnly(args: string[], words: readonly string[]): RemoteCommandV
     return { ok: false, reason: "A read-only connection can't read `.env` files, which hold secrets. Ask the person for full access if it needs one." };
   }
   const group = args[1] && !args[1].startsWith("-") ? `${command} ${args[1]}` : null;
+  // `chat fallback` with no verb, or with only a session, shows the chain
+  // (the CLI reads `fallback <session>` as `fallback show <session>`). Any
+  // write verb anywhere after it makes it a change.
+  if (group === "chat fallback") {
+    return args.slice(2).some((word) => CHAT_FALLBACK_WRITE_VERBS.has(word.toLowerCase())) ? refuse() : { ok: true, args };
+  }
   if (group && NESTED_GROUPS.has(group)) {
     const allowed = READ_ONLY_COMMANDS.get(group);
     const sub = args[2];

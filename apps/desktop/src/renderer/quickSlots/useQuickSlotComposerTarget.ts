@@ -55,7 +55,7 @@ export type QuickSlotComposerState = {
   cursorModeSnapshot: AgentChatCursorModeSnapshot | null | undefined;
   cursorModeOption: AgentChatCursorConfigOption | null;
   codexPreset: CodexPermissionPreset;
-  onModelChange: (modelId: string) => boolean | void;
+  onModelChange: (modelId: string) => boolean | void | "pending";
   onReasoningEffortChange: (effort: string | null) => void;
   onFastModeChange?: (enabled: boolean, tier?: FastTier) => void;
   onOpenModelPickerRequest?: () => void;
@@ -221,7 +221,8 @@ export function useQuickSlotComposerTarget(
       setModel: (modelId) => {
         const current = stateRef.current;
         if (current.modelSelectionLocked || current.turnActive) return false;
-        return current.onModelChange(modelId) !== false;
+        const result = current.onModelChange(modelId);
+        return result === "pending" ? "pending" : result !== false;
       },
       setReasoningEffort: (effort) => stateRef.current.onReasoningEffortChange(effort),
       cycleReasoningEffort: (direction = 1) => {

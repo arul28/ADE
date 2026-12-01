@@ -1,5 +1,8 @@
-import { getModelById, resolveModelAlias } from "./modelRegistry";
-import type { AgentChatProvider } from "./types/chat";
+import { BRAND } from "./brand";
+import { AdeExpectedError } from "./expectedError";
+import { unknownModelHint } from "./launchModelRule";
+import { getModelById, resolveModelAlias, resolveProviderGroupForModel, type ModelDescriptor } from "./modelRegistry";
+import type { AgentChatProvider, AgentChatRuntimeActor, AgentChatSpawnKind, ChatProviderId } from "./types/chat";
 import { isProviderInstanceProvider } from "./types/providerInstances";
 import { usageLimitResumeProviderLabel } from "./usageLimitResumePresentation";
 
@@ -175,6 +178,12 @@ export type AgentChatSetFallbackChainArgs = {
   sessionId: string;
   /** `null` clears the chain. */
   chain: AgentChatFallbackChainInput | null;
+  /**
+   * Who made the call, stamped by the runtime's RPC layer (see
+   * `AgentChatRuntimeActor`). An agent's chain may not name a step the agent
+   * could not switch the chat to itself. Absent means a person.
+   */
+  runtimeActor?: AgentChatRuntimeActor;
 };
 
 export type AgentChatGetFallbackChainArgs = {
@@ -182,8 +191,12 @@ export type AgentChatGetFallbackChainArgs = {
 };
 
 /**
- * Providers whose chat runtime reports a usage limit as a structured signal
- * the host reads (`armUsageLimitAutoResume`), so a chain can start from them:
+ * What the chain needs to know about each provider. Keyed by every chat
+ * provider, so a new one forces a decision here.
+ *
+ * `reportsUsageLimit`: its chat runtime reports a usage limit as a structured
+ * signal the host reads (`armUsageLimitAutoResume`), so a chain can start
+ * from it:
  * - Claude: `rate_limit_event` and result-frame usage errors.
  * - Codex: the app server's usage-limit error and `account/rateLimits`.
  * - Cursor: the SDK's rate-limit / out-of-usage errors (`cursorSdkErrors.ts`).
@@ -193,24 +206,84 @@ export type AgentChatGetFallbackChainArgs = {
  * - Antigravity: the ACP dialect's turn outcome (`antigravityTurnOutcome.ts`).
  * The others (Pi, Muse, Qwen, Kimi, Grok, Devin) give no such signal, so a
  * chat on them cannot fall; they can still be steps to fall to.
+ *
+ * `needsOwnCli`: it runs only through its own CLI, so a machine without that
+ * CLI signed in cannot take a step on it. Claude and Codex are checked by
+ * account; Cursor, OpenCode and Pi can run on keys, and Devin can run in its
+ * cloud, so only a failed sign-in rules them out.
  */
-const PROVIDERS_REPORTING_USAGE_LIMIT: ReadonlySet<string> = new Set([
-  "claude",
-  "codex",
-  "cursor",
-  "opencode",
-  "copilot",
-  "droid",
-  "antigravity",
-]);
+export const FALLBACK_PROVIDER_TRAITS: Readonly<Record<ChatProviderId, { reportsUsageLimit: boolean; needsOwnCli: boolean }>> = {
+  claude: { reportsUsageLimit: true, needsOwnCli: false },
+  codex: { reportsUsageLimit: true, needsOwnCli: false },
+  cursor: { reportsUsageLimit: true, needsOwnCli: false },
+  droid: { reportsUsageLimit: true, needsOwnCli: true },
+  opencode: { reportsUsageLimit: true, needsOwnCli: false },
+  pi: { reportsUsageLimit: false, needsOwnCli: false },
+  muse: { reportsUsageLimit: false, needsOwnCli: true },
+  qwen: { reportsUsageLimit: false, needsOwnCli: true },
+  kimi: { reportsUsageLimit: false, needsOwnCli: true },
+  grok: { reportsUsageLimit: false, needsOwnCli: true },
+  copilot: { reportsUsageLimit: true, needsOwnCli: true },
+  devin: { reportsUsageLimit: false, needsOwnCli: false },
+  antigravity: { reportsUsageLimit: true, needsOwnCli: true },
+};
 
-export function providerReportsUsageLimit(provider: string | null | undefined): boolean {
-  return PROVIDERS_REPORTING_USAGE_LIMIT.has((provider ?? "").trim().toLowerCase());
+/** The provider as a key of `FALLBACK_PROVIDER_TRAITS`, or null for one the chain does not know. */
+export function fallbackChatProviderId(provider: string | null | undefined): ChatProviderId | null {
+  const key = (provider ?? "").trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(FALLBACK_PROVIDER_TRAITS, key) ? key as ChatProviderId : null;
 }
 
-/** Whether a step on this provider may carry an account rule. */
-export function providerHasFallbackAccounts(provider: string | null | undefined): boolean {
-  return isProviderInstanceProvider(provider);
+export function providerReportsUsageLimit(provider: string | null | undefined): boolean {
+  const id = fallbackChatProviderId(provider);
+  return id ? FALLBACK_PROVIDER_TRAITS[id].reportsUsageLimit : false;
+}
+
+/**
+ * Why a chat cannot carry a fallback chain, or null when it can: the CTO (its
+ * own backup models), a subagent (its parent decides) and a side chat (it
+ * stays on its main chat's model). The host, the chat view and the session
+ * menu all ask this one rule. A provider CLI in a terminal is refused
+ * separately: it is not a chat.
+ */
+export function fallbackChainUnsupportedReason(session: {
+  identityKey?: string | null;
+  spawnKind?: AgentChatSpawnKind | null;
+  sideChatParentSessionId?: string | null;
+}): string | null {
+  if (session.identityKey === "cto") {
+    return "The CTO has its own fallback models. Set them in the CTO's settings under Fallback models, not on this chat.";
+  }
+  if (session.spawnKind === "subagent") {
+    return "A subagent chat does not use a fallback chain; at a limit, its parent decides.";
+  }
+  if (session.sideChatParentSessionId) {
+    return "A side chat stays on its main chat's model, so it cannot carry a fallback chain.";
+  }
+  return null;
+}
+
+/**
+ * A named account this machine does not have (the chat came from another
+ * machine with no login of that email here) is stored as
+ * `missing:<email>`. It never resolves, so the step skips at run time, and a
+ * save refuses it until another account is picked.
+ */
+const FALLBACK_MISSING_ACCOUNT_PREFIX = "missing:";
+
+/** The account id a missing named account is stored under. */
+export function missingFallbackAccountId(email: string | null | undefined): string {
+  return `${FALLBACK_MISSING_ACCOUNT_PREFIX}${email?.trim() || "account"}`;
+}
+
+export function isMissingFallbackAccount(rule: AgentChatFallbackAccountRule | null | undefined): boolean {
+  return rule?.kind === "account" && rule.instanceId.startsWith(FALLBACK_MISSING_ACCOUNT_PREFIX);
+}
+
+/** The email a missing named account was stored with, or null when the rule is not a missing account. */
+export function missingFallbackAccountEmail(rule: AgentChatFallbackAccountRule | null | undefined): string | null {
+  if (rule?.kind !== "account" || !isMissingFallbackAccount(rule)) return null;
+  return rule.instanceId.slice(FALLBACK_MISSING_ACCOUNT_PREFIX.length).trim() || null;
 }
 
 /** One key per provider account (or per provider, when it has one account). */
@@ -224,16 +297,11 @@ export function fallbackModelKey(provider: string, modelId: string | null | unde
   return `${provider}/${(modelId?.trim() || model?.trim() || "").toLowerCase()}`;
 }
 
-/** "Claude", "Codex", ... */
-export function fallbackProviderLabel(provider: string | null | undefined): string {
-  return usageLimitResumeProviderLabel(provider);
-}
-
 /** "Codex GPT-6.2", or "Claude Opus 5" when the model's own name already says the provider. */
 export function fallbackModelLabel(provider: string, modelId: string | null | undefined, model?: string | null): string {
   const descriptor = modelId ? getModelById(modelId) ?? resolveModelAlias(modelId) : undefined;
   const name = descriptor?.displayName?.trim() || model?.trim() || modelId?.trim() || "its model";
-  const providerLabel = fallbackProviderLabel(provider);
+  const providerLabel = usageLimitResumeProviderLabel(provider);
   return name.toLowerCase().startsWith(providerLabel.toLowerCase()) ? name : `${providerLabel} ${name}`;
 }
 
@@ -341,7 +409,7 @@ export function fallbackRunSkip(args: {
   nowMs: number;
 }): { reason: "same_account" | "still_limited"; detail: string } | null {
   const key = fallbackRunKey(args.provider, args.instanceId);
-  const providerLabel = fallbackProviderLabel(args.provider);
+  const providerLabel = usageLimitResumeProviderLabel(args.provider);
   const hasAccounts = isProviderInstanceProvider(args.provider);
   if (key === args.limitedKey && args.modelKey === args.limitedModelKey) {
     return {
@@ -443,6 +511,42 @@ function parseModelRef(value: unknown): AgentChatFallbackModelRef | null {
   };
 }
 
+const MOVE_OUTCOMES: ReadonlySet<string> = new Set(["moved", "returned", "wait", "stop"]);
+const SKIP_REASONS: ReadonlySet<string> = new Set<AgentChatFallbackSkipReason>([
+  "unknown_model", "unavailable", "account_signed_out", "no_account_with_room", "same_account", "still_limited", "switch_refused",
+]);
+
+function parseFallbackMove(value: unknown): AgentChatFallbackMove | null {
+  if (!isRecord(value)) return null;
+  const at = readString(value.at);
+  const outcome = typeof value.outcome === "string" && MOVE_OUTCOMES.has(value.outcome)
+    ? value.outcome as AgentChatFallbackMove["outcome"]
+    : null;
+  if (!at || !outcome) return null;
+  const toStepIndex = typeof value.toStepIndex === "number" && Number.isInteger(value.toStepIndex) && value.toStepIndex >= 0
+    ? value.toStepIndex
+    : null;
+  const skipped: AgentChatFallbackSkip[] = Array.isArray(value.skipped)
+    ? value.skipped.flatMap((raw): AgentChatFallbackSkip[] => {
+      if (!isRecord(raw)) return [];
+      const stepIndex = typeof raw.stepIndex === "number" && Number.isInteger(raw.stepIndex) && raw.stepIndex >= 0 ? raw.stepIndex : null;
+      const reason = typeof raw.reason === "string" && SKIP_REASONS.has(raw.reason)
+        ? raw.reason as AgentChatFallbackSkipReason
+        : null;
+      if (stepIndex == null || !reason) return [];
+      return [{ stepIndex, label: readString(raw.label) ?? "", reason, detail: readString(raw.detail) ?? "" }];
+    })
+    : [];
+  return {
+    at,
+    outcome,
+    from: readString(value.from) ?? "",
+    toStepIndex,
+    to: readString(value.to),
+    skipped,
+  };
+}
+
 /** A stored state, read back defensively. */
 export function parseFallbackChainState(value: unknown): AgentChatFallbackChainState | null {
   if (!isRecord(value)) return null;
@@ -468,15 +572,12 @@ export function parseFallbackChainState(value: unknown): AgentChatFallbackChainS
   const pending = isRecord(value.pendingMove) ? value.pendingMove : null;
   const pendingSince = pending ? readString(pending.since) : null;
   const pendingKey = pending ? readString(pending.limitedModelKey) : null;
-  const lastMove = isRecord(value.lastMove) && typeof value.lastMove.at === "string"
-    ? value.lastMove as AgentChatFallbackMove
-    : null;
   return {
     stepIndex,
     origin: parseModelRef(value.origin),
     returnAt: readString(value.returnAt),
     limited,
-    lastMove,
+    lastMove: parseFallbackMove(value.lastMove),
     pendingMove: pendingSince && pendingKey
       ? { turnId: readString(pending?.turnId), since: pendingSince, limitedModelKey: pendingKey }
       : null,
@@ -493,6 +594,197 @@ export function isEmptyFallbackChainState(state: AgentChatFallbackChainState | n
     && !state.lastMove
     && !state.pendingMove
   );
+}
+
+/**
+ * Where a chat on a backup stands, as it travels with a cross-machine move.
+ * Account ids are per machine, so the model it left names its account by
+ * email; the destination maps it back. The limits it saw stay behind (they
+ * name the source's accounts).
+ */
+export type AgentChatPortableFallbackPlace = {
+  stepIndex: number;
+  origin: Omit<AgentChatFallbackModelRef, "instanceId"> & { accountEmail: string | null };
+  returnAt: string | null;
+};
+
+/** A place that arrived with a moved chat, read back defensively against the chain that came with it. */
+export function parsePortableFallbackPlace(
+  value: unknown,
+  chain: AgentChatFallbackChain,
+): AgentChatPortableFallbackPlace | null {
+  if (!isRecord(value)) return null;
+  const stepIndex = typeof value.stepIndex === "number" && Number.isInteger(value.stepIndex) ? value.stepIndex : -1;
+  if (stepIndex < 0 || stepIndex >= chain.steps.length) return null;
+  const origin = parseModelRef(isRecord(value.origin) ? { ...value.origin, instanceId: null } : null);
+  if (!origin) return null;
+  const { instanceId: _none, ...rest } = origin;
+  const accountEmail = isRecord(value.origin) ? readString(value.origin.accountEmail) : null;
+  const returnAt = readString(value.returnAt);
+  return {
+    stepIndex,
+    origin: { ...rest, accountEmail: accountEmail?.includes("@") ? accountEmail : null },
+    returnAt: returnAt && Number.isFinite(Date.parse(returnAt)) ? returnAt : null,
+  };
+}
+
+/** What a new chain starts from: where an old one moved the chat is forgotten; the limits it saw and a move waiting stay. */
+export function fallbackStateForNewChain(previousState: AgentChatFallbackChainState | null): AgentChatFallbackChainState | null {
+  return previousState
+    ? { ...emptyFallbackChainState(), limited: previousState.limited, pendingMove: previousState.pendingMove }
+    : null;
+}
+
+/**
+ * The chain's state after an edit. A chat on a step the edited chain still
+ * lists keeps its place (at the step's new position), the model it left and
+ * its planned return (dropped when return is turned off, planned when it is
+ * turned on). A chat on a step the edit removed starts over; a chat on its
+ * own model keeps what it had (the limits it saw, its last move).
+ */
+export function fallbackStateForEditedChain(
+  previousChain: AgentChatFallbackChain | null,
+  next: AgentChatFallbackChain,
+  previousState: AgentChatFallbackChainState | null,
+  nowMs: number = Date.now(),
+): AgentChatFallbackChainState | null {
+  if (!previousState) return null;
+  if (previousState.stepIndex == null) return previousState;
+  const onStep = previousChain?.steps[previousState.stepIndex] ?? null;
+  const newIndex = onStep ? next.steps.findIndex((step) => sameFallbackStep(step, onStep)) : -1;
+  if (newIndex < 0) return fallbackStateForNewChain(previousState);
+  let returnAt = next.returnWhenReset ? previousState.returnAt : null;
+  const origin = previousState.origin;
+  if (next.returnWhenReset && !returnAt && origin) {
+    // Turned on while on a step: back when the left model's limit ends.
+    const originKey = fallbackRunKey(origin.provider, origin.instanceId);
+    const originModelKey = fallbackModelKey(origin.provider, origin.modelId, origin.model);
+    const left = previousState.limited.find((run) => fallbackRunKey(run.provider, run.instanceId) === originKey
+      && (!run.modelKey || run.modelKey === originModelKey));
+    returnAt = left?.until ?? new Date(nowMs + FALLBACK_CHAIN_RETRY_MS).toISOString();
+  }
+  return { ...previousState, stepIndex: newIndex, returnAt };
+}
+
+/** What the host knows when it checks a chain a caller sent. */
+export type FallbackChainInputContext = {
+  /** The chat's provider now. */
+  provider: AgentChatProvider;
+  /**
+   * The chain's top: the chat's own model, or the model a chain already moved
+   * it away from while it runs on a step (that step may stay listed).
+   */
+  topModelId: string | null;
+  topInstanceId: string | null;
+  /** The step's effort checked against its model; throws a plain sentence when it does not fit. */
+  validateEffort: (provider: AgentChatProvider, effort: string, descriptor: ModelDescriptor) => string | null;
+  /**
+   * A named account of `provider` on this machine (by id or email): its id
+   * and the name people read for it, or null when there is none. May throw a
+   * plain sentence (an email two accounts share).
+   */
+  resolveAccount: (provider: AgentChatProvider, value: string) => { instanceId: string; label: string } | null;
+  /** Refuses a step this caller could not switch the chat to itself (an agent's permission ceiling). Throws a plain sentence. */
+  assertStepAllowed?: (modelId: string) => void;
+};
+
+const plainMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/**
+ * Checks a chain a caller sent and fills what the host owns (each step's
+ * provider and account name). Every step is checked here: the model exists,
+ * its effort fits it, an account rule names an account of that step's own
+ * provider, no step repeats another or the chain's top. Throws an expected
+ * error naming the step; `notes` are plain sentences about steps that cannot
+ * fall further.
+ */
+export function normalizeFallbackChainInput(
+  chain: AgentChatFallbackChainInput,
+  ctx: FallbackChainInputContext,
+): { steps: AgentChatFallbackStep[]; end: AgentChatFallbackChainEnd; returnWhenReset: boolean; notes: string[] } {
+  if (typeof chain !== "object" || !Array.isArray(chain.steps)) {
+    throw new AdeExpectedError("chain needs { steps: [{ modelId, reasoningEffort?, account? }], end?, returnWhenReset? }, or null to clear it.", "user");
+  }
+  if (!chain.steps.length) throw new AdeExpectedError("Give at least one fallback step, or clear the chain.", "user");
+  if (chain.steps.length > FALLBACK_CHAIN_MAX_STEPS) {
+    throw new AdeExpectedError(`A fallback chain holds at most ${FALLBACK_CHAIN_MAX_STEPS} steps after the chat's own model.`, "user");
+  }
+  if (chain.end !== undefined && chain.end !== "wait" && chain.end !== "stop") {
+    throw new AdeExpectedError("end must be \"wait\" or \"stop\".", "user");
+  }
+  const steps: AgentChatFallbackStep[] = [];
+  const seen = new Set<string>();
+  const notes: string[] = [];
+  chain.steps.forEach((input, index) => {
+    const position = `Step ${index + 1}`;
+    const modelText = typeof input?.modelId === "string" ? input.modelId.trim() : "";
+    if (!modelText) throw new AdeExpectedError(`${position} needs a modelId.`, "user");
+    const descriptor = getModelById(modelText) ?? resolveModelAlias(modelText);
+    if (!descriptor) throw new AdeExpectedError(`${position}: unknown model '${modelText}'. ${unknownModelHint()}`, "user");
+    const provider = resolveProviderGroupForModel(descriptor);
+    const providerLabel = usageLimitResumeProviderLabel(provider);
+    if (ctx.assertStepAllowed) {
+      try {
+        ctx.assertStepAllowed(descriptor.id);
+      } catch (error) {
+        throw new AdeExpectedError(`${position}: ${plainMessage(error)}`, "user");
+      }
+    }
+    let reasoningEffort: string | null = null;
+    if (input.reasoningEffort != null && String(input.reasoningEffort).trim()) {
+      try {
+        reasoningEffort = ctx.validateEffort(provider, String(input.reasoningEffort), descriptor);
+      } catch (error) {
+        throw new AdeExpectedError(`${position}: ${plainMessage(error)}`, "user");
+      }
+    }
+    const rule = readFallbackAccountRule(input.account ?? null);
+    let account: AgentChatFallbackStep["account"] = null;
+    let accountLabel: string | null = null;
+    if (rule && !isProviderInstanceProvider(provider)) {
+      throw new AdeExpectedError(`${position}: ${providerLabel} has one account in ${BRAND.NAME}, so its step takes no account.`, "user");
+    }
+    if (rule?.kind === "most_room") account = { kind: "most_room" };
+    else if (rule?.kind === "named") {
+      let resolved: { instanceId: string; label: string } | null;
+      try {
+        resolved = ctx.resolveAccount(provider, rule.value);
+      } catch (error) {
+        throw new AdeExpectedError(`${position}: ${plainMessage(error)}`, "user");
+      }
+      if (!resolved) {
+        throw new AdeExpectedError(`${position}: no ${providerLabel} account '${rule.value}' on this machine. \`daex providers accounts list\` lists them.`, "user");
+      }
+      account = { kind: "account", instanceId: resolved.instanceId };
+      // What people read for it (never the raw id), so clients need no lookup.
+      accountLabel = resolved.label;
+    }
+    const accountKey = account?.kind === "account" ? account.instanceId : account?.kind ?? "";
+    const key = `${descriptor.id}@${accountKey}`;
+    if (seen.has(key)) throw new AdeExpectedError(`${position} repeats an earlier step.`, "user");
+    seen.add(key);
+    const sameAsTop = descriptor.id === ctx.topModelId
+      && (!isProviderInstanceProvider(provider)
+        || !account
+        || (account.kind === "account" && account.instanceId === ctx.topInstanceId));
+    if (sameAsTop) {
+      throw new AdeExpectedError(`${position} is the chat's own model. The chain holds only the models that come after it.`, "user");
+    }
+    if (!providerReportsUsageLimit(provider) && index < chain.steps.length - 1) {
+      notes.push(`${providerLabel} reports no usage limit to ${BRAND.NAME}, so the chain cannot fall past step ${index + 1}.`);
+    }
+    steps.push({
+      modelId: descriptor.id,
+      provider,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...(account ? { account } : {}),
+      ...(accountLabel ? { accountLabel } : {}),
+    });
+  });
+  if (!providerReportsUsageLimit(ctx.provider)) {
+    notes.unshift(`${usageLimitResumeProviderLabel(ctx.provider)} reports no usage limit to ${BRAND.NAME}, so this chat cannot fall from its current model.`);
+  }
+  return { steps, end: chain.end === "stop" ? "stop" : "wait", returnWhenReset: chain.returnWhenReset === true, notes };
 }
 
 /** Plain lines describing a chain, for `daex chat fallback show --text` and notices. */

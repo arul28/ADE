@@ -271,6 +271,9 @@ async function runApplyProfile(context: QuickSlotContext, args?: QuickSlotArgs):
   }
   const before = { modelId: snapshot.modelId, reasoningEffort: snapshot.reasoningEffort };
   const applied = composer.setModel(profile.modelId);
+  // The composer asked the person first (a pick that would remove the chat's
+  // fallback chain); their answer applies it, so nothing is said here.
+  if (applied === "pending") return;
   if (!applied) {
     toast("That model is not available here", `${profile.name} is not offered by this chat's machine.`, "warning");
     return;

@@ -128,7 +128,8 @@
 .fc-node[data-state="current"] > .fc-node-rail > .fc-node-dot {
   border-color: var(--fc-accent);
   background: color-mix(in srgb, var(--color-card) 78%, var(--fc-accent) 22%);
-  animation: fc-breathe 3.2s ease-in-out infinite;
+  /* A few breaths when the editor opens, then still (no idle animation). */
+  animation: fc-breathe 3.2s ease-in-out 3;
 }
 .fc-node[data-state="current"] > .fc-card {
   border-color: color-mix(in srgb, var(--fc-accent) 42%, transparent);
@@ -145,7 +146,7 @@
     color-mix(in srgb, var(--fc-accent) 85%, transparent) 100%
   );
   background-size: 100% 200%;
-  animation: fc-flow 2.6s linear infinite;
+  animation: fc-flow 2.6s linear 3;
 }
 
 /* Left at a limit: spent. */

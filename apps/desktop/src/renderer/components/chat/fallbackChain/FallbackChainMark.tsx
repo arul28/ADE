@@ -4,7 +4,6 @@ import { LinkSimple } from "@phosphor-icons/react";
 import type { AgentChatFallbackChain, AgentChatFallbackChainState } from "../../../../shared/chatFallbackChain";
 import { SmartTooltip } from "../../ui/SmartTooltip";
 import { cn } from "../../ui/cn";
-import { fallbackAccountLabeler } from "./fallbackChainAccountLabels";
 import { fallbackChainMarkModel } from "./fallbackChainPresentation";
 
 /**
@@ -43,16 +42,13 @@ function ChainDots({ count, current }: { count: number; current: number }) {
 export const FallbackChainMark = memo(function FallbackChainMark({
   chain,
   state,
-  pinKey,
   onOpen,
 }: {
   chain: AgentChatFallbackChain;
   state: AgentChatFallbackChainState | null | undefined;
-  /** The chat's machine copy, for the account names the editor read there. */
-  pinKey: string | null;
   onOpen: () => void;
 }) {
-  const model = fallbackChainMarkModel(chain, state, fallbackAccountLabeler(chain, pinKey));
+  const model = fallbackChainMarkModel(chain, state);
   const current = model.stepIndex == null ? 0 : model.stepIndex + 1;
   return (
     <SmartTooltip
@@ -85,16 +81,14 @@ export const FallbackChainMark = memo(function FallbackChainMark({
 export function FallbackChainRow({
   chain,
   state,
-  pinKey,
   onOpen,
 }: {
   chain: AgentChatFallbackChain | null | undefined;
   state: AgentChatFallbackChainState | null | undefined;
-  pinKey: string | null;
   onOpen: () => void;
 }) {
   const count = chain?.steps.length ?? 0;
-  const model = chain && count ? fallbackChainMarkModel(chain, state, fallbackAccountLabeler(chain, pinKey)) : null;
+  const model = chain && count ? fallbackChainMarkModel(chain, state) : null;
   const side = !model
     ? "Add a backup"
     : model.onBackup

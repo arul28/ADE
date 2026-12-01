@@ -4416,6 +4416,9 @@ const RUNTIME_ACTOR_CHAT_ACTIONS = new Set([
   "setCodexGoal",
   "setCodexGoalStatus",
   "clearCodexGoal",
+  // A fallback step is a model switch the chain makes later on its own, so
+  // an agent's chain is held to the ceiling its own model change would be.
+  "setFallbackChain",
 ]);
 
 /**

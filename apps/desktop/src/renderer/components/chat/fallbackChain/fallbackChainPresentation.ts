@@ -1,9 +1,9 @@
 import {
   describeFallbackChain,
-  providerHasFallbackAccounts,
   type AgentChatFallbackChain,
   type AgentChatFallbackChainState,
 } from "../../../../shared/chatFallbackChain";
+import { isProviderInstanceProvider } from "../../../../shared/types/providerInstances";
 
 /** "3:40 PM". */
 export function fallbackShortTime(iso: string): string | null {
@@ -32,7 +32,7 @@ export function fallbackLimitedUntil(
   nowMs: number = Date.now(),
 ): { until: string; resetKnown: boolean } | null {
   if (!state || !provider) return null;
-  const hasAccounts = providerHasFallbackAccounts(provider);
+  const hasAccounts = isProviderInstanceProvider(provider);
   const run = state.limited.find((entry) => entry.provider === provider
     && (!hasAccounts || !instanceId || (entry.instanceId ?? null) === instanceId));
   if (!run) return null;
@@ -41,15 +41,17 @@ export function fallbackLimitedUntil(
   return { until: run.until, resetKnown: run.resetKnown };
 }
 
-/** What the chain mark beside the model says and shows on hover. */
+/**
+ * What the chain mark beside the model says and shows on hover. A named
+ * account reads as the name the host put on its step (`accountLabel`).
+ */
 export function fallbackChainMarkModel(
   chain: AgentChatFallbackChain,
   state: AgentChatFallbackChainState | null | undefined,
-  accountLabel: (instanceId: string) => string,
 ): { label: string | null; tooltip: string; onBackup: boolean; stepIndex: number | null } {
   const stepIndex = state?.stepIndex;
   const onBackup = stepIndex != null && stepIndex >= 0 && stepIndex < chain.steps.length;
-  const lines = describeFallbackChain(chain, state, accountLabel)
+  const lines = describeFallbackChain(chain, state)
     // Its "Moved from" line carries a raw ISO time; said again below in local time.
     .filter((line) => !line.startsWith("Moved from "));
   if (state?.origin) {

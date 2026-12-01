@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEventHandler, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type DragEventHandler, type ReactNode } from "react";
 import { DotsSixVertical, Hourglass, LinkSimple, Plus, StopCircle, X } from "@phosphor-icons/react";
 
 import { BRAND } from "../../../../shared/brand";
 import {
   FALLBACK_CHAIN_MAX_STEPS,
   fallbackModelLabel,
-  providerHasFallbackAccounts,
+  isMissingFallbackAccount,
+  missingFallbackAccountEmail,
   providerReportsUsageLimit,
   type AgentChatFallbackAccountRule,
   type AgentChatFallbackChainEnd,
@@ -24,7 +25,6 @@ import {
 } from "../../../../shared/types/providerInstances";
 import { deriveConfiguredModelIds } from "../../../lib/modelOptions";
 import { plainErrorText } from "../../../lib/plainError";
-import { accountReadStamp } from "../../../state/accountScopedStorage";
 import { pinnedProviderInstances } from "../../settings/providers/accounts/useProviderInstances";
 import { ModelPicker } from "../../shared/ModelPicker/ModelPicker";
 import { resolveModelDescriptorWithRuntimeCatalog } from "../../shared/ModelPicker/modelCatalog";
@@ -36,7 +36,6 @@ import { Banner } from "../../ui/notice";
 import type { AgentChatApi } from "../agentChatApi";
 import { NEUTRAL_CHAT_ACCENT, providerChatAccent } from "../chatSurfaceTheme";
 import { withChatPin } from "../chatMachinePin";
-import { rememberFallbackAccountLabels } from "./fallbackChainAccountLabels";
 import { fallbackLimitedUntil, fallbackReturnTimeLabel, fallbackShortTime } from "./fallbackChainPresentation";
 import "./fallbackChain.css";
 
@@ -72,20 +71,21 @@ type NodeState = "current" | "spent" | "waiting";
 const STEP_DND_MIME = "application/x-ade-fallback-step";
 const MOST_ROOM_VALUE = "__most_room__";
 const DEFAULT_ACCOUNT_VALUE = "";
-/**
- * A step whose account does not exist on this machine (the chat came from
- * another one) names it `missing:<email>`. The host refuses it unchanged.
- */
-const MISSING_ACCOUNT_PREFIX = "missing:";
+/** What a named account is called when the host sent no name for it. */
+const UNNAMED_ACCOUNT = "a named account";
 
 let draftKeySeq = 0;
 const nextDraftKey = () => `step-${++draftKeySeq}`;
 const emptyStep = (): DraftStep => ({ key: nextDraftKey(), modelId: "", reasoningEffort: null, account: null, accountLabel: null });
 
-/** The email of an account missing on this machine, or null when the step's account is not missing. */
+/**
+ * The email of an account missing on this machine (the chat came from
+ * another one; the host refuses it unchanged), or null when the step's
+ * account is not missing.
+ */
 function missingAccountEmail(step: Pick<DraftStep, "account" | "accountLabel">): string | null {
-  if (step.account?.kind !== "account" || !step.account.instanceId.startsWith(MISSING_ACCOUNT_PREFIX)) return null;
-  return step.accountLabel?.trim() || step.account.instanceId.slice(MISSING_ACCOUNT_PREFIX.length).trim() || "an account";
+  if (!isMissingFallbackAccount(step.account)) return null;
+  return step.accountLabel?.trim() || missingFallbackAccountEmail(step.account) || "an account";
 }
 
 function stepProvider(modelId: string, scopeKey: string): string | null {
@@ -159,6 +159,8 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
   const [returnWhenReset, setReturnWhenReset] = useState(false);
   const [availableModelIds, setAvailableModelIds] = useState<string[]>([]);
   const [accounts, setAccounts] = useState<Partial<Record<ProviderInstanceProvider, ProviderInstance[]>>>({});
+  /** The account list could not be read on the chat's machine: account pickers would look empty for no reason. */
+  const [accountsError, setAccountsError] = useState(false);
   const [saving, setSaving] = useState<"save" | "remove" | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
@@ -208,22 +210,18 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
         if (alive) setAvailableModelIds([]);
       }
     })();
+    setAccountsError(false);
     const instancesApi = pinnedProviderInstances(target);
     if (instancesApi) {
-      const stamp = accountReadStamp();
       for (const provider of PROVIDER_INSTANCE_PROVIDERS) {
         void instancesApi.list({ provider }).then(
           (rows) => {
-            if (!alive) return;
-            setAccounts((current) => ({ ...current, [provider]: rows.filter(providerAccountCanTakeChats) }));
-            // The chain mark's tooltip names accounts from these.
-            rememberFallbackAccountLabels(
-              target.key,
-              new Map(rows.map((row) => [row.id, providerAccountDisplayName(row)])),
-              stamp,
-            );
+            if (alive) setAccounts((current) => ({ ...current, [provider]: rows.filter(providerAccountCanTakeChats) }));
           },
-          () => {},
+          (error: unknown) => {
+            console.warn("[fallback-chain] couldn't read accounts", provider, error);
+            if (alive) setAccountsError(true);
+          },
         );
       }
     }
@@ -258,13 +256,6 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
   const homeFalls = onBackup
     ? providerReportsUsageLimit(homeProvider)
     : view ? view.canFallFromCurrent && providerReportsUsageLimit(view.provider) : true;
-  const accountNames = useMemo(() => {
-    const names = new Map<string, string>();
-    for (const provider of PROVIDER_INSTANCE_PROVIDERS) {
-      for (const row of accounts[provider] ?? []) names.set(row.id, providerAccountDisplayName(row));
-    }
-    return names;
-  }, [accounts]);
 
   const updateStep = (key: string, patch: Partial<DraftStep>) => {
     setSaveError(null);
@@ -438,7 +429,7 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
 
               {steps.map((step, index) => {
                 const provider = stepProvider(step.modelId, pinKey);
-                const providerAccounts = provider && isProviderInstanceProvider(provider) && providerHasFallbackAccounts(provider)
+                const providerAccounts = provider && isProviderInstanceProvider(provider)
                   ? accounts[provider] ?? []
                   : [];
                 const missingEmail = missingAccountEmail(step);
@@ -573,7 +564,7 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
                             <option value={namedAccount}>
                               {missingEmail
                                 ? `${missingEmail} (not here)`
-                                : step.accountLabel ?? accountNames.get(namedAccount) ?? "An account not signed in here"}
+                                : step.accountLabel ?? UNNAMED_ACCOUNT}
                             </option>
                           ) : null}
                         </select>
@@ -641,6 +632,12 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
             </ol>
             {steps.length >= FALLBACK_CHAIN_MAX_STEPS ? (
               <p className="fc-line pl-[42px]">A chain holds at most {FALLBACK_CHAIN_MAX_STEPS} backups.</p>
+            ) : null}
+
+            {accountsError ? (
+              <p className="fc-line pl-[42px]" data-tone="warn" data-testid="fallback-chain-accounts-error">
+                {BRAND.NAME} couldn't read this machine's accounts, so a backup can only use its default account for now.
+              </p>
             ) : null}
 
             {view?.notes.length ? (
