@@ -1806,8 +1806,9 @@ never a pin.
   resting computer read its backups (`checkedBy: "backups"`, with the
   instance's `backups.restedAt`), the lane delete on desktop and web (the
   dialog and `cloud.lane_delete`) sends that stamp back as `onlyIfRestedAt`.
-  The phone's Delete lane sheet reads the stamp as it opens (one read, no
-  wake) and sends it the same way.
+  The phone's Delete lane sheet reads the computer once as it opens (no
+  wake): its warning shows that read's work, Delete waits for the read, and
+  it sends that read's stamp the same way.
   The server deletes only while the computer still rests from that same
   rest, in the claim's one write (`claimSavedDelete`); a start since, from
   any device, refuses it with `409 work_changed` or `computer_awake`, nothing

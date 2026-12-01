@@ -2189,8 +2189,8 @@ describe("RemoteConnectionService", () => {
     expect(vi.mocked(pool.callActionForTarget).mock.calls.length).toBe(sent);
     expect(wakeForUse).not.toHaveBeenCalled();
 
-    // A person's write wakes it and goes through.
-    await service.callAction(computer.id, "project-1", { domain: "lane", action: "create" });
+    // A person's write (from a window, `wakeCause: "user"`) wakes it and goes through.
+    await service.callAction(computer.id, "project-1", { domain: "lane", action: "create" }, { wakeCause: "user" });
     expect(wakeForUse).toHaveBeenCalledTimes(1);
     expect(wakeForUse).toHaveBeenLastCalledWith(computer, undefined);
     expect(service.snapshot().connections[0]?.state).toBe("connected");
@@ -2198,7 +2198,8 @@ describe("RemoteConnectionService", () => {
 
     // Pricing v3: a person's message from this window (a new chat's first one
     // too) wakes it with that message as its ad proof; a send with no window
-    // origin (an agent's, a CLI's) wakes it with none.
+    // origin (an agent's, a CLI's) wakes it with none, and its start is logged
+    // as a machine call, not a person's act.
     const sleepAgain = async () => {
       frozen = true;
       await expect(read()).rejects.toThrow(/timed out/i);
@@ -2217,7 +2218,7 @@ describe("RemoteConnectionService", () => {
     expect(wakeForUse).toHaveBeenLastCalledWith(computer, { adProof: { chatId: "chat-1", messageId: "send-1" } });
     await sleepAgain();
     await service.callAction(computer.id, "project-1", { domain: "chat", action: "sendMessage", args: { sessionId: "chat-1", ...message } });
-    expect(wakeForUse).toHaveBeenLastCalledWith(computer, undefined);
+    expect(wakeForUse).toHaveBeenLastCalledWith(computer, { cause: "machine_call" });
     expect(wakeForUse).toHaveBeenCalledTimes(4);
 
     // Asleep again, then woken by another device: the write still goes through.
