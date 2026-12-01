@@ -99,7 +99,12 @@ export function parseCursorConfigValues(
   );
 }
 
-/** Every `chat.create` field except the lane (which a new-lane launch assigns itself). */
+/**
+ * The `chat.create` fields except the lane (which a new-lane launch assigns
+ * itself) and `title`. Only `parseChatLaunchChat` reads `title`: this parser
+ * also serves the plain `chat.create` call that the web client, the phone and
+ * lane-share guests use, and those do not name chats.
+ */
 export function parseAgentChatCreateFields(value: Record<string, unknown>): Omit<AgentChatCreateArgs, "laneId"> {
   const parsed: Omit<AgentChatCreateArgs, "laneId"> = {
     provider: (asTrimmedString(value.provider) ?? "codex") as AgentChatCreateArgs["provider"],
@@ -225,6 +230,9 @@ function parseChatLaunchChat(value: unknown): ChatLaunchChatArgs {
   const create: ChatLaunchChatArgs["create"] = {
     ...parseAgentChatCreateFields(rawCreate),
     ...(asTrimmedString(rawCreate.credentialId) ? { credentialId: asTrimmedString(rawCreate.credentialId)! } : {}),
+    // A title the caller chose for the chat (`daex chat launch --title`); the
+    // chat keeps it instead of an AI title. The launch's own `title` is only its label.
+    ...(asTrimmedString(rawCreate.title) ? { title: asTrimmedString(rawCreate.title)! } : {}),
   };
   const runtime = rawMessage.runtime === "local" || rawMessage.runtime === "cloud" ? rawMessage.runtime : null;
   const remoteMcp = parseRemoteMcpTurnLabel(rawMessage.metadata);

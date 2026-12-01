@@ -660,6 +660,14 @@ export class ProjectRegistry {
     return this.readAliases()[projectId] ?? null;
   }
 
+  /** The project with this id, or, for an id it had before a move, under its current id. */
+  getFollowingMoves(projectId: ProjectId): ProjectRecord | null {
+    const record = this.get(projectId);
+    if (record) return record;
+    const moved = this.resolveMovedProjectId(projectId);
+    return moved ? this.get(moved) : null;
+  }
+
   /**
    * The one registered project whose origin is the repository `ref` names
    * (`github.com/owner/repo`, the account's key for a project). A window that

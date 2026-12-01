@@ -494,6 +494,10 @@ export function AdeCloudMachineChip({
   const chipBody = (
     <>
       <CloudMark size={11} brand />
+      {/* What the chat runs on, as the new-chat pane shows it: an Apple mark for a Mac, the Linux mark for Linux. */}
+      {lane.noComputer ? null : lane.mac
+        ? <AppleLogo size={10} weight="fill" className="shrink-0" aria-label="macOS" />
+        : <LinuxLogo size={10} weight="fill" className="shrink-0" aria-label="Linux" />}
       {lane.noComputer ? (
         <span className="min-w-0 max-w-40 truncate">{ADE_CLOUD_NAME}</span>
       ) : (
