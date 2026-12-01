@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowSquareOut, CheckCircle, Clock, Cloud, Coins, Cpu, Info, ListChecks, Moon, Pulse, SunHorizon, Trash, Warning } from "@phosphor-icons/react";
+import { AppleLogo, ArrowSquareOut, CaretRight, CheckCircle, Clock, Cloud, Coins, Cpu, HardDrives, LinuxLogo, ListChecks, Moon, Pulse, SunHorizon, Trash, Warning } from "@phosphor-icons/react";
 import { idleCleanupWhen, type CloudIdleCleanupEntry } from "../../../shared/adeCloud";
 import type { CloudLaneMachine } from "../../../shared/cloudLaneLaunch";
 import { useCloudAccount } from "../../state/cloudAccountStore";
@@ -21,7 +21,7 @@ import { CloudTierChangeDialog } from "./CloudTierChangeDialog";
 import { cloudLaneChangesAvailable, cloudLaneMovesAvailable } from "./cloudLaneActions";
 import { cloudLaneJobFor, openCloudLaneJobBar, useCloudLaneJobs } from "./cloudLaneStores";
 import { cloudLanePower, cloudLanePowerOfState, cloudLanePowerText, cloudLaneStatusModel, type CloudLanePower, type CloudLaneStatusLine } from "./cloudLaneStatus";
-import { useCloudMacFirstStopLine } from "./useCloudMacFirstStopLine";
+import { useLaneSetupStatusLine } from "../../state/chatLaunchStore";
 import { CLOUD_COMPUTER_UNAVAILABLE_LABEL, CLOUD_MAC_NAME, cloudMachineAllows, cloudMacPhaseOf, type CloudComputerAction } from "../../../shared/cloudMac";
 import { deleteCloudLaneWithCheck } from "./deleteCloudLane";
 import { canDeleteIdleComputerAnyway, deleteIdleComputerAnyway, heldIdleEntry, heldIdleSentences } from "./cloudIdleHeld";
@@ -32,15 +32,19 @@ import "../remoteTargets/cloudBrand.css";
 import "../remoteTargets/connections.css";
 import "./cloudLaneStatus.css";
 import { BRAND } from "../../../shared/brand";
+import { laneDisplayName } from "../../../shared/laneDisplayName";
 
 /**
  * A cloud lane's chat header: one cloud button for the lane's computer. Its
  * mark says asleep, waking or awake (the chat has no "asleep" banner; a
  * message still wakes it), with a warning dot while the idle cleanup plans to
- * delete it. Its menu opens on the computer's status (how long it is up, its
- * size, disk and the account's hours, its work, what runs, trouble only when
- * there is some) and then what can be done: wake it, keep it, change its
- * size, sleep it, the ADE Cloud page, delete the lane (B14-21).
+ * delete it. Its menu opens on the computer: what it is (Mac or Linux, its
+ * size), its state with the lane's setup, and while on the price now with
+ * the server's reason, this run, credits left and what happens when work
+ * stops; stopped or asleep, four short lines. Trouble shows when there is
+ * some, the rest behind "Details". Then what can be done: start or wake it,
+ * keep it, change its size, stop or sleep it, the DAEX Cloud page, delete the
+ * lane (B14-21).
  *
  * Account level, by the computer's ADE Cloud id, like the ADE Cloud page: no
  * pin. Reading never wakes the computer; the status is read once when the
@@ -63,7 +67,7 @@ export function CloudLaneHeaderButton({ laneId, turnRunning, runningKind = "chat
   // A stop or start asked for here (or in the lane's panel) shows from the click.
   const pendingPower = useCloudLanePendingPower(computer?.instanceId);
   if (!computer) return null;
-  const name = computer.laneName || "this lane";
+  const name = computer.laneName ? laneDisplayName({ name: computer.laneName }) : "this lane";
   const idle = account?.dueForDeletion?.find((entry) => entry.instanceId === computer.instanceId) ?? null;
   const held = heldIdleEntry(idle);
   const power = pendingPower ?? cloudLanePower({
@@ -181,7 +185,7 @@ export function SessionCloudLaneButton({ session, runtimePin }: { session: Pick<
   return (
     <ChatRuntimeScopeProvider pin={runtimePin} binding={runtimePin ?? boundBinding} laneId={laneId} sessionId={null}>
       <ChatMachineWakeProvider>
-        <SessionWakeFailureToast name={computer.laneName || "this lane"} />
+        <SessionWakeFailureToast name={computer.laneName ? laneDisplayName({ name: computer.laneName }) : "this lane"} />
         {/* What this computer costs now, next to its cloud button; asleep it costs nothing, so the button's mark says enough. */}
         {charged ? <CloudComputerPriceRow instanceId={computer.instanceId} compact mac={computer.macPhase != null} /> : null}
         <CloudLaneHeaderButton laneId={laneId} turnRunning={session.status === "running"} runningKind="session" />
@@ -207,13 +211,20 @@ function SessionWakeFailureToast({ name }: { name: string }) {
   return null;
 }
 
-/** How often the menu's relative times ("up 42m", "sleeps in ~2 min") move while it is open. */
+/** How often the menu's relative times ("On for 42m", "stops in about 2 minutes") move while it is open. */
 const MENU_TICK_MS = 30_000;
+
+/** "3:40 PM": when the price with ads ends, on this computer's clock. */
+const priceTimeText = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
 /**
  * The open menu. Mounted only while open, so its reads (the account's list,
  * the status) and its clock run only then. Focus, Escape and focus return are
  * the shared action menu's (`useAnchoredActionMenu`).
+ *
+ * On: what it is, its state (with the lane's setup while it still sets up),
+ * the price now and why, this run, credits left, and what happens when work
+ * stops. Stopped or asleep: four short lines. The rest is behind "Details".
  */
 function CloudLaneStatusMenu({
   menu,
@@ -242,6 +253,7 @@ function CloudLaneStatusMenu({
   const box = (result?.state === "ok" ? result.machines.find((entry) => entry.instanceId === computer.instanceId) ?? null : null) as CloudLaneMachine | null;
   const { status, loading, failed: statusFailed, retry: retryStatus } = useCloudComputerStatus(computer.instanceId);
   const [now, setNow] = useState(() => Date.now());
+  const [detailsOpen, setDetailsOpen] = useState(false);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), MENU_TICK_MS);
     return () => window.clearInterval(timer);
@@ -249,14 +261,20 @@ function CloudLaneStatusMenu({
   // A size change or move of this lane: its step now, a way to its steps, and no sleep countdown.
   const jobs = useCloudLaneJobs();
   const job = cloudLaneJobFor(jobs, { instanceId: computer.instanceId, laneId: computer.laneId });
+  // The lane's launch while it still sets the lane up (the store this window already follows).
+  const setup = useLaneSetupStatusLine(computer.laneId);
   const mac = computer.os === "mac" || box?.os === "mac";
   const macPhase = box?.os === "mac" ? cloudMacPhaseOf(box.mac, box.status) : computer.macPhase ?? null;
-  const macFirstStop = useCloudMacFirstStopLine(mac && macPhase === "stopped" && box != null);
-  const model = cloudLaneStatusModel({ power, box, status, account, now, job, macFirstStop });
+  const model = cloudLaneStatusModel({ power, os: mac ? "mac" : "linux", box, status, account, now, job, setup, timeText: priceTimeText });
   const life = cloudLaneChangesAvailable();
   const held = heldIdleEntry(idle);
   // What the server refuses on this computer (`unsupported`); a Mac shows none of it before the list read says.
   const allows = (action: CloudComputerAction) => cloudMachineAllows(box ?? computer, action);
+  // A Mac starts again with its drive; a lost drive can't (its saved work is in Lanes without a computer).
+  // A Mac the server can't start now (`unavailable`) offers no start: its line says why. A start already asked for reads "waking".
+  const startable = mac
+    ? (power === "asleep" || (macPhase === "start_failed" && power === "trouble")) && !box?.unavailable && !computer.unavailable
+    : power === "asleep";
 
   const { run } = menu;
 
@@ -276,44 +294,56 @@ function CloudLaneStatusMenu({
       className="ade-cx-menu adecl-status-menu"
       zIndex={Z_LAYERS.contextMenu}
       onKeyDown={menu.closeOnEscape}
-      remeasureKey={`${box ? 1 : 0}${loading ? 1 : 0}${statusFailed ? 1 : 0}${model.lines.length}${model.job ? 1 : 0}`}
+      // Anything that adds or drops a block: a change of state (stopping → asleep brings the resting lines and Wake now), the price, Details.
+      remeasureKey={`${power}:${startable ? 1 : 0}${box ? 1 : 0}${loading ? 1 : 0}${statusFailed ? 1 : 0}:${model.facts.length}:${model.alerts.length}:${model.restingLines.length}:${model.details.length}${model.price ? 1 : 0}${model.price?.why ? 1 : 0}${model.job ? 1 : 0}${model.setup ? 1 : 0}${detailsOpen ? 1 : 0}`}
     >
       <div ref={menu.menuRef} style={{ display: "contents" }}>
-        {mac ? (
-          // A Mac starts again with its drive; a lost drive can't (its saved work is in Lanes without a computer).
-          // A Mac the server can't start now (`unavailable`) offers no start: its line says why.
-          // A start already asked for reads "waking": no second one.
-          (power === "asleep" || (macPhase === "start_failed" && power === "trouble")) && !box?.unavailable && !computer.unavailable ? (
-            <button type="button" role="menuitem" className="ade-cx-menu-item" onClick={run(onWake)}>
-              <span className="ade-cx-menu-icon"><SunHorizon size={13} /></span>
-              {macPhase === "start_failed" ? "Couldn't start · Try again" : "Stopped · Start the Mac"}
-            </button>
-          ) : null
-        ) : power === "asleep" ? (
-          <button type="button" role="menuitem" className="ade-cx-menu-item" onClick={run(onWake)}>
-            <span className="ade-cx-menu-icon"><SunHorizon size={13} /></span>
-            Asleep · Wake now
-          </button>
-        ) : null}
         <div className="adecl-status-head" role="presentation">
           <div className="adecl-status-title">
-            <b title={name}>{name}</b>
-            {power !== "asleep" || mac ? (
-              <span className="adecl-status-state" data-power={power}>
-                <i aria-hidden="true" />
-                <span className="kit-num" data-face="ui">{model.stateText}</span>
-              </span>
-            ) : null}
+            <span className="adecl-os adec-tile" aria-hidden="true">
+              {model.os === "mac" ? <AppleLogo size={15} weight="fill" /> : <LinuxLogo size={15} weight="fill" />}
+            </span>
+            <span className="adecl-status-who">
+              <b>{model.identity}</b>
+              <small title={name}>{name}</small>
+            </span>
+            <span className="adecl-status-state" data-power={model.setup ? "waking" : power}>
+              <i aria-hidden="true" />
+              <span className="kit-num" data-face="ui">{model.stateText}</span>
+            </span>
           </div>
+          {model.setup ? <StatusLine line={{ key: "setup", text: model.setup, tone: null }} /> : null}
           {model.job ? <StatusLine line={model.job} /> : null}
-          {model.sizeText ? <div className="adecl-status-row"><span>{model.sizeText}</span></div> : null}
-          {model.disk || model.hours ? (
-            <div className="adecl-status-row">
-              {model.disk ? <span className="kit-num" data-face="ui" data-tone={model.disk.tone ?? undefined}>{model.disk.text}</span> : null}
-              {model.hours ? <span className="kit-num" data-face="ui" data-tone={model.hours.tone ?? undefined}>{model.hours.text}</span> : null}
+          {model.price ? (
+            <div className="adecl-price" data-reduced={model.price.reduced == null ? undefined : String(model.price.reduced)}>
+              <div className="adecl-price-now">
+                <span className="kit-num" data-face="ui">{model.price.text}</span>
+                {model.price.other ? <small className="kit-num" data-face="ui">{model.price.other}</small> : null}
+              </div>
+              {model.price.why ? <p>{model.price.why}</p> : null}
             </div>
           ) : null}
-          {model.lines.map((line) => <StatusLine key={line.key} line={line} />)}
+          {model.facts.length ? (
+            <dl className="adecl-facts">
+              {model.facts.map((fact) => (
+                <div key={fact.key} data-tone={fact.tone ?? undefined}>
+                  <dt>{fact.label}</dt>
+                  <dd className="kit-num" data-face="ui">{fact.text}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+          {model.restingLines.length ? (
+            <ul className="adecl-resting">
+              {model.restingLines.map((line) => (
+                <li key={line.key} data-tone={line.tone ?? undefined} title={line.hint}>
+                  {line.text}
+                  {line.detail ? <small>{line.detail}</small> : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {model.alerts.map((line) => <StatusLine key={line.key} line={line} />)}
           {loading && !box ? <div className="adecl-status-line"><small>Reading its status…</small></div> : null}
           {statusFailed && !loading ? (
             <div className="adecl-status-line">
@@ -322,14 +352,23 @@ function CloudLaneStatusMenu({
               <button type="button" role="menuitem" className="adecl-status-retry" onClick={retryStatus}>Try again</button>
             </div>
           ) : null}
+          {model.details.length ? (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="adecl-details-toggle"
+                aria-expanded={detailsOpen}
+                onClick={() => setDetailsOpen((open) => !open)}
+              >
+                <CaretRight size={10} weight="bold" aria-hidden="true" data-open={detailsOpen || undefined} />
+                Details
+              </button>
+              {detailsOpen ? model.details.map((line) => <StatusLine key={line.key} line={line} />) : null}
+            </>
+          ) : null}
         </div>
         <div className="ade-cx-menu-rule" />
-        {power === "waking" ? (
-          <button type="button" role="menuitem" className="ade-cx-menu-item" disabled>
-            <span className="ade-cx-menu-icon"><SunHorizon size={13} /></span>
-            {mac ? `${cloudLanePowerText(power, macPhase)}…` : "Waking…"}
-          </button>
-        ) : null}
         {idle && window.ade.cloud?.keepIdleComputer ? (
           <button
             type="button"
@@ -356,6 +395,18 @@ function CloudLaneStatusMenu({
           </button>
         ) : null}
         <div className="adecl-status-actions">
+          {startable ? (
+            <button type="button" role="menuitem" className="ade-cx-menu-item" onClick={run(onWake)}>
+              <span className="ade-cx-menu-icon"><SunHorizon size={13} /></span>
+              {mac ? (macPhase === "start_failed" ? "Couldn't start · Try again" : "Start the Mac") : "Wake now"}
+            </button>
+          ) : null}
+          {power === "waking" ? (
+            <button type="button" role="menuitem" className="ade-cx-menu-item" disabled>
+              <span className="ade-cx-menu-icon"><SunHorizon size={13} /></span>
+              {mac ? `${cloudLanePowerText(power, macPhase)}…` : "Waking…"}
+            </button>
+          ) : null}
           {job && model.job ? (
             <button
               type="button"
@@ -417,11 +468,10 @@ function CloudLaneStatusMenu({
 /** A status line's mark: trouble first, then the lane's change, its work on GitHub, and a pulse for the rest. */
 function statusLineIcon(line: CloudLaneStatusLine): ReactNode {
   if (line.tone === "warn" || line.tone === "crit") return <Warning size={12} weight="fill" />;
-  if (line.key === "job") return <Cloud size={12} weight="bold" />;
+  if (line.key === "job" || line.key === "setup") return <Cloud size={12} weight="bold" />;
   if (line.key === "work" && line.tone === "ok") return <CheckCircle size={12} weight="fill" />;
-  // Pricing v3: what the computer costs now, and why the full price.
-  if (line.key === "price") return <Coins size={12} />;
-  if (line.key === "price-reason") return <Info size={12} />;
+  if (line.key === "disk") return <HardDrives size={12} />;
+  if (line.key === "credits") return <Coins size={12} />;
   return <Pulse size={12} />;
 }
 

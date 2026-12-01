@@ -735,7 +735,8 @@ export function WorkSidebar({
           tool={effectiveTool}
           pin={runtimePin}
           opened={personOpenedToolRef.current}
-          runsElsewhere={Boolean(openTile?.kind && chosenRemote[openTile.kind])}
+          // A device tool's machine: elsewhere, here, or null while this chat's choice is still being read.
+          runsElsewhere={!openTile?.kind ? false : chosenRemote[openTile.kind] ? true : catalogState.choicesKnown ? false : null}
         >
           <ToolPanel {...toolProps} />
         </CloudToolGate>

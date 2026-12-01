@@ -783,6 +783,10 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
     }
     adoptLane(record, lane);
     if (lane.createdFrom?.startRef) record.snapshot.baseRef = lane.createdFrom.startRef;
+    // Where the lane really started, so a caller can tell what its work is on.
+    record.snapshot.startSha = lane.createdFrom?.startSha || null;
+    if (lane.createdFrom?.notes.length) record.snapshot.startNotes = [...lane.createdFrom.notes];
+    else delete record.snapshot.startNotes;
     const restoreNote = await restoreSavedWork(record, lane.id, lane.worktreePath);
     // Appearance is a nicety; a color collision must never fail the launch.
     if (config?.color && deps.laneService.updateAppearance) {

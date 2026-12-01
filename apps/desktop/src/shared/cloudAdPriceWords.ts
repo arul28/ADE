@@ -352,3 +352,47 @@ export function cloudPhonePriceWords(
   if (!phone) return null;
   return { text: cloudRateText({ fullMilli: phone.milliPerMinute, adMilli: phone.adMilliPerMinute }, view, words, "minute"), reason: null };
 }
+
+/* ── A lane computer's menu: the price now and one sentence why ───────────
+   Kept apart from the words above: the chat header's computer menu reads
+   only these two. */
+
+/** "4 credits a minute", "8 credits an hour", "Free": only the price paid now. */
+export function cloudPriceNowRate(price: Pick<CloudPrice, "rateMilli">, words: CloudUnitWords, unit: CloudRateUnit = "hour"): string {
+  return price.rateMilli <= 0 ? "Free" : creditsPer(price.rateMilli, words, unit);
+}
+
+/**
+ * Why a computer has the price it has now, in one sentence, from the
+ * server's fields only (`now`, `reason`, `adUntil`). The price with ads says
+ * until when; the full price says the server's reason, ads off included.
+ * Null where there are no ads (nothing about ads shows there) or one price.
+ * `timeText` words a time ("3:40 PM"); the caller picks the clock.
+ */
+export function cloudPriceWhyLine(
+  price: Pick<CloudPrice, "now" | "reason" | "adUntil" | "rateMilli" | "otherRateMilli">,
+  view: CloudAdsView | null,
+  timeText: (ms: number) => string,
+): string | null {
+  if (!view || !view.available) return null;
+  if (price.rateMilli === price.otherRateMilli) return null;
+  if (price.now === "ad") {
+    const until = price.adUntil != null && Number.isFinite(price.adUntil) ? timeText(price.adUntil) : null;
+    if (!view.on) return until ? `Ads are off, but an earlier ad time keeps the price with ads until ${until}.` : CLOUD_AD_TIME_HOLDS_LINE;
+    return until ? `Price with ads until ${until}, or later while you keep chatting.` : "Price with ads.";
+  }
+  switch (price.reason as CloudFullPriceReason | null) {
+    case "ads_off":
+      return "Full price: ads are off in Settings.";
+    case "no_ads_here":
+      return null;
+    case "not_in_use": {
+      const span = windowWords(view.windowMinutes);
+      return span ? `Full price: no chat used it ${span}.` : "Full price: no chat used it lately.";
+    }
+    default: {
+      const line = cloudFullPriceReasonLine({ ...price, now: "full" }, { ...view, on: true });
+      return line ? `${line}.` : "Full price.";
+    }
+  }
+}

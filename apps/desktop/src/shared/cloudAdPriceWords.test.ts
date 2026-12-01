@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CLOUD_AD_TIME_HOLDS_LINE, cloudAdsViewOf, cloudFullPriceReasonLine } from "./cloudAdPriceWords";
+import { CLOUD_AD_TIME_HOLDS_LINE, cloudAdsViewOf, cloudFullPriceReasonLine, cloudPriceWhyLine } from "./cloudAdPriceWords";
 
 const view = (ads: { available?: boolean; on: boolean }) =>
   cloudAdsViewOf({
@@ -30,5 +30,38 @@ describe("why a computer's price is not the switch's", () => {
     // A full-price reason: some line, never the ad-time one.
     if (expected === "reason") expect([null, CLOUD_AD_TIME_HOLDS_LINE]).not.toContain(line);
     else expect(line).toBe(expected);
+  });
+});
+
+// The computer menu's one sentence: which kind of sentence follows from the server's own fields, and nothing about ads where there are none.
+describe("the computer menu's reason for its price", () => {
+  const at = (ms: number) => `t${ms}`;
+  const ad = { ...AD, adUntil: 5 };
+  const full = (reason: string | null) => ({ ...FULL, reason, adUntil: null }) as never;
+  it.each([
+    ["ad price, ads on: until when", ad, view({ on: true }), "until"],
+    ["ad price, ads off: an earlier ad time, until when", ad, view({ on: false }), "until"],
+    ["ad price, no end sent: no time", { ...AD, adUntil: null }, view({ on: true }), "reason"],
+    ["full price, ads off: a reason", { ...ADS_OFF, adUntil: null }, view({ on: false }), "reason"],
+    ["full price, not in use: a reason", full("not_in_use"), view({ on: true }), "reason"],
+    ["full price, a CLI session: a reason", full("cli_session"), view({ on: true }), "reason"],
+    ["full price, an automation: a reason", full("automation"), view({ on: true }), "reason"],
+    ["full price, an outside agent: a reason", full("outside_agent"), view({ on: true }), "reason"],
+    ["full price, not checked yet: a reason", full("unverified"), view({ on: true }), "reason"],
+    ["full price, a reason this app doesn't know", full(null), view({ on: true }), "reason"],
+    ["no ads in this country: nothing", ad, view({ available: false, on: false }), null],
+    ["full price, no ads here: nothing", full("no_ads_here"), view({ on: true }), null],
+    ["one price: nothing", { ...ad, otherRateMilli: 8000 }, view({ on: true }), null],
+  ])("%s", (_name, price, adsView, expected) => {
+    const line = cloudPriceWhyLine(price, adsView, at);
+    if (expected === null) expect(line).toBeNull();
+    else if (expected === "until") expect(line).toContain(at(5));
+    else expect(line && !line.includes(at(5))).toBe(true);
+  });
+
+  it("tells the full-price reasons apart", () => {
+    const reasons = ["ads_off", "not_in_use", "cli_session", "automation", "outside_agent", "unverified", null];
+    const lines = reasons.map((reason) => cloudPriceWhyLine(full(reason), view({ on: true }), at));
+    expect(new Set(lines).size).toBe(reasons.length);
   });
 });

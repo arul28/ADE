@@ -817,13 +817,20 @@ export function createAdeCliService(args: CreateAdeCliServiceArgs) {
       terminalCommandPath,
       installAvailable,
       installTargetPath: targetPath,
+      aliasInstallTargetPath: aliasCommandName ? installTargetPath(aliasCommandName, envSnapshot) : null,
       installTargetDirOnPath: pathContainsDir(hostPathSnapshot, targetDir),
       message: message.message,
       nextAction: message.nextAction,
     };
   };
 
-  const installForUser = async (): Promise<AdeCliInstallResult> => {
+  /**
+   * Writes the command files and, by default, puts their folder on PATH (the
+   * shell profile here; on Windows `install-path.cmd` edits the user PATH).
+   * `keepPath` writes the files only: no shell profile, no user PATH, so a
+   * folder the person took off PATH stays off.
+   */
+  const installForUser = async (options: { keepPath?: boolean } = {}): Promise<AdeCliInstallResult> => {
     const installDevCommand = resolved.source === "dev" && isExecutable(resolved.commandPath);
     if (!isExecutable(resolved.installerPath) && !installDevCommand) {
       const status = await getStatus();
@@ -848,20 +855,28 @@ export function createAdeCliService(args: CreateAdeCliServiceArgs) {
           fs.symlinkSync(resolved.commandPath!, aliasTargetPath);
         }
       } else {
-        const result = await spawnAsync(resolved.installerPath!, []);
+        // `ADE_SKIP_USER_PATH_UPDATE=1` is install-path.cmd's switch for leaving
+        // the user PATH alone; install-path.sh never edits PATH.
+        const result = await spawnAsync(
+          resolved.installerPath!,
+          [],
+          options.keepPath ? { env: { ...process.env, ADE_SKIP_USER_PATH_UPDATE: "1" } } : undefined,
+        );
         if (result.status !== 0) {
           throw new Error(result.stderr.trim() || result.stdout.trim() || `${BRAND.NAME} CLI installer failed.`);
         }
       }
       const targetDir = path.dirname(installTargetPath(commandName, envSnapshot));
-      const profileResult = ensureUserBinOnShellPath(targetDir, envSnapshot);
+      const profileResult = options.keepPath ? null : ensureUserBinOnShellPath(targetDir, envSnapshot);
       const status = await getStatus();
       // "daex (and its ade alias)": both names went in side by side.
       const installedNames = aliasCommandName ? `${aliasCommandName} (and its ${commandName} alias)` : commandName;
       const doctorName = aliasCommandName ?? commandName;
       return {
         ok: true,
-        message: process.platform === "win32"
+        message: options.keepPath
+          ? `Installed ${installedNames} at ${status.installTargetPath}.`
+          : process.platform === "win32"
           ? `Installed ${installedNames} for Terminal access and added ${targetDir} to the user PATH if it was missing. Open a new terminal, then run: ${doctorName} doctor.`
           : profileResult
           ? profileResult.modified

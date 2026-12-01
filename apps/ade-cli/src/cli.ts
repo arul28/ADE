@@ -482,6 +482,7 @@ import { accountProjectsOnThisComputer, repositoryKeysOnThisComputer, sameReposi
 import { noteAccountProjectListChanged } from "./services/projects/accountProjectListChanges";
 import { provideAccountProjectMainHandler } from "./services/projects/accountProjectMain";
 import {
+  isLocalProjectId,
   parseAccountProjectSelector,
   recordMatchesAccountProject,
   resolveAccountProject,
@@ -1813,6 +1814,7 @@ const TOP_LEVEL_HELP = `${ADE_BANNER}
 
   Global options:
     --project-root <path>   ${BRAND.NAME} project root. Inside a lane worktree, this resolves to the parent project.
+                            A project id (project_…, from daex projects list) works too.
     --workspace-root <path> Lane/worktree to treat as the active workspace.
     --headless              Skip the machine brain and run an in-process ${BRAND.NAME} runtime.
     --socket                Require a live ${BRAND.NAME} endpoint; fail instead of falling back to headless.
@@ -7443,8 +7445,9 @@ const GLOBAL_VALUE_FLAG_HANDLERS: Record<CliGlobalValueFlag, (options: GlobalOpt
     const resolved = resolveCliPathArg(value);
     // A folder always wins, so `--project-root src/app` keeps working; an
     // account project id or `owner/name` with no such folder names the
-    // account's project (resolved in `applyAccountProjectSelector`).
-    if (!fs.existsSync(resolved) && parseAccountProjectSelector(value)) {
+    // account's project, and a local id (`project_<24 hex>`) a project of the
+    // machine's registry (both resolved in `applyAccountProjectSelector`).
+    if (!fs.existsSync(resolved) && (parseAccountProjectSelector(value) || isLocalProjectId(value))) {
       options.projectSelector = value.trim();
       options.projectRoot = null;
       return;
@@ -12167,6 +12170,8 @@ function buildChatLaunchPlan(args: string[]): CliPlan {
   maybePut(create, "reasoningEffort", reasoningEffort);
   maybePut(create, "permissionMode", devinPermissions.permissionMode);
   maybePut(create, "devinPermissionMode", devinPermissions.devinPermissionMode ?? null);
+  // `--title` names the chat itself (it keeps it instead of an AI title), as well as the launch.
+  maybePut(create, "title", title);
   maybePut(create, "droidPermissionMode", droidPermissionMode);
   maybePut(create, "instanceId", instanceId);
   maybePut(create, "presetId", presetId);
@@ -12270,7 +12275,7 @@ function readChatNotifyFlags(args: string[]): { url: string; token: string | nul
   }
   const inlineToken = readValue(args, ["--notify-token"]);
   if (inlineToken?.startsWith("--")) throw new CliUsageError("--notify-token needs a value; for one that starts with -- use --notify-token-stdin.");
-  const token = tokenFromStdin ? readAllStdinSync().trim() : inlineToken;
+  const token = tokenFromStdin ? readSecretStdin("webhook token").trim() : inlineToken;
   if (tokenFromStdin && !token) throw new CliUsageError("--notify-token-stdin got no token on stdin.");
   if (!url) {
     if (token) throw new CliUsageError("--notify-token needs --notify-url.");
@@ -13646,10 +13651,10 @@ function buildChatPlan(args: string[]): CliPlan {
     }
     const url = requireValue(readValue(args, ["--url"]), "--url");
     assertChatWebhookUrl(url);
-    const tokenFromStdin = readFlag(args, ["--token-stdin"]);
-    const token = tokenFromStdin ? readAllStdinSync().trim() : readValue(args, ["--token"]);
-    if (tokenFromStdin && !token) throw new CliUsageError("--token-stdin got no token on stdin.");
     const target = requireValue(sessionId, "sessionId");
+    const tokenFromStdin = readFlag(args, ["--token-stdin"]);
+    const token = tokenFromStdin ? readSecretStdin("webhook token").trim() : readValue(args, ["--token"]);
+    if (tokenFromStdin && !token) throw new CliUsageError("--token-stdin got no token on stdin.");
     return {
       kind: "execute",
       label: "chat notify",
@@ -15616,9 +15621,17 @@ function readAllStdinSync(): string {
  * Stdin to its end, refused past `bound.maxBytes`. `readFileSync(0)` failed
  * with EAGAIN when stdin was a non-blocking pipe whose writer had not caught
  * up (a large `stdin` from ADE MCP did it at ~230 KB), so this reads in a
- * loop, pausing briefly while the pipe is empty.
+ * loop, pausing briefly while the pipe is empty. On a terminal it says once
+ * per run how to end the input, so the command does not wait with no word.
  */
+let terminalReadHintShown = false;
+
 function readStdinSync(bound?: { maxBytes: number; label: string }): string {
+  if (process.stdin.isTTY && !terminalReadHintShown) {
+    terminalReadHintShown = true;
+    const finish = process.platform === "win32" ? "Ctrl-Z, then Enter" : "Ctrl-D";
+    process.stderr.write(`Reading from the terminal. Press ${finish} to finish.\n`);
+  }
   const chunks: Buffer[] = [];
   const pause = new Int32Array(new SharedArrayBuffer(4));
   let total = 0;
@@ -15676,26 +15689,48 @@ function promptPasswordSync(prompt: string): string {
   try {
     const chunks: Buffer[] = [];
     const buf = Buffer.alloc(1);
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    // An arrow or other special key arrives as ESC, then `[` or `O`, then
+    // bytes up to a final one in @..~; the whole sequence is dropped.
+    let escape: "none" | "start" | "sequence" = "none";
     while (true) {
       let bytes = 0;
       try {
         bytes = fs.readSync(0, buf, 0, 1, null);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (code === "EAGAIN" || code === "EINTR") continue;
+        if (code === "EAGAIN" || code === "EINTR") {
+          Atomics.wait(pause, 0, 0, 5);
+          continue;
+        }
         break;
       }
       if (bytes === 0) break;
       const byte = buf[0]!;
+      if (escape === "start") {
+        escape = byte === 0x5b || byte === 0x4f ? "sequence" : "none";
+        continue;
+      }
+      if (escape === "sequence") {
+        if (byte >= 0x40 && byte <= 0x7e) escape = "none";
+        continue;
+      }
       if (byte === 0x03) {
         process.stderr.write("\n");
         throw new CliUsageError("password entry cancelled.");
       }
-      if (byte === 0x0a || byte === 0x0d) break;
+      // Enter, or Ctrl-D (end of input).
+      if (byte === 0x0a || byte === 0x0d || byte === 0x04) break;
       if (byte === 0x7f || byte === 0x08) {
         if (chunks.length > 0) chunks.pop();
         continue;
       }
+      if (byte === 0x1b) {
+        escape = "start";
+        continue;
+      }
+      // Other control keys (Tab, Ctrl-letters) are never part of a secret.
+      if (byte < 0x20) continue;
       chunks.push(Buffer.from(buf.subarray(0, 1)));
     }
     process.stderr.write("\n");
@@ -15705,6 +15740,24 @@ function promptPasswordSync(prompt: string): string {
       stdin.setRawMode(wasRaw);
     } catch {}
   }
+}
+
+/**
+ * The token for `--notify-token-stdin` (`chat launch`, `chat create`),
+ * `chat notify --token-stdin` and `jira connect --token-stdin` (or
+ * `--api-token-stdin`). On a terminal it asks for
+ * one line without echo; a pipe is read to its end. The typed answer is kept,
+ * so a run sent again to another machine does not ask twice.
+ *
+ * It has its own cache, apart from `stdinTextRead`: a typed token must never
+ * reach another stdin reader (a prompt text, for example) as its text.
+ */
+let secretTypedRead: string | null = null;
+
+export function readSecretStdin(label: string): string {
+  if (!process.stdin.isTTY) return readAllStdinSync();
+  secretTypedRead ??= promptPasswordSync(`Paste the ${label}, then press Enter: `);
+  return secretTypedRead;
 }
 
 function buildFilesPlan(args: string[], machine: string | null = null): CliPlan {
@@ -16632,18 +16685,24 @@ async function runChatHereThenElsewhere(
   let failure: unknown = null;
   chatLookupPending = true;
   chatMissedHere = false;
-  try {
-    local = await runParsedCli(parsed);
-  } catch (error) {
-    if (!isChatNotFoundError(error)) {
-      chatLookupPending = false;
-      throw error;
+  // Outside any project (the home folder, a plain folder) the run here can only
+  // fail, and only after it read stdin (`chat notify --token-stdin`): find the
+  // chat first.
+  const lookFirst = await shouldFindChatOnAccountFirst(parsed);
+  if (!lookFirst) {
+    try {
+      local = await runParsedCli(parsed);
+    } catch (error) {
+      if (!isChatNotFoundError(error)) {
+        chatLookupPending = false;
+        throw error;
+      }
+      failure = error;
     }
-    failure = error;
-  }
-  if (!failure && !chatMissedHere) {
-    chatLookupPending = false;
-    return local!;
+    if (!failure && !chatMissedHere) {
+      chatLookupPending = false;
+      return local!;
+    }
   }
   const report = await locateChatOnAccount(parsed.options, sessionId);
   chatLookupPending = false;
@@ -16680,10 +16739,26 @@ async function runChatHereThenElsewhere(
   }
   if (!match) chatLookupMiss = report;
   if (!match && report.deleted) process.stderr.write(`${chatDeletedSentence(sessionId, report.deleted)}\n`);
+  // Not found anywhere: run here after all, so the answer is this machine's own.
+  if (lookFirst) return await runParsedCli(parsed);
   if (failure) throw failure;
   const hint = chatOtherMachineHint(process.argv.slice(2));
   if (hint) process.stderr.write(`${hint}\n`);
   return local!;
+}
+
+/**
+ * Whether to look for the chat on the account before running the command
+ * here: true when the command's project folder is not a DAEX project, or is
+ * one that can never be one (the home folder, a filesystem root). False for a
+ * personal chat command, which does not use the folder.
+ */
+async function shouldFindChatOnAccountFirst(parsed: ReturnType<typeof extractMachineTargeting>): Promise<boolean> {
+  if (parsed.command.includes("--personal")) return false;
+  const { projectRoot } = resolveRoots(parsed.options);
+  if (!hasAdeDirIn(projectRoot)) return true;
+  const { isDisallowedProjectRoot } = await import("./services/projects/projectRegistry");
+  return isDisallowedProjectRoot(projectRoot);
 }
 
 /** `ade chat send|message`: a command that gives a chat work, so its sleeping computer is worth a wake. */
@@ -23875,7 +23950,17 @@ export function readTextOrFileOption(
   }
   if (inline != null) return inline;
   if (filePath == null) return undefined;
-  if (filePath === "-") return readAllStdinSync();
+  if (filePath === "-") {
+    // On a terminal nothing ends stdin, so the command would wait with no
+    // word (as `readDraftPrompt` avoids too).
+    if (process.stdin.isTTY) {
+      throw new CliUsageError(
+        `${fileNames[0]} - reads piped text, and nothing is piped here. `
+        + `Pass a file (${fileNames[0]} notes.md), pipe the text (cat notes.md | daex … ${fileNames[0]} -), or use ${inlineNames[0]} "<text>".`,
+      );
+    }
+    return readAllStdinSync();
+  }
   try {
     return fs.readFileSync(path.resolve(filePath), "utf8");
   } catch (error) {
@@ -23982,6 +24067,31 @@ function linearFieldWriteSteps(
 
 function hasLinearFieldInput(input: LinearFieldInput): boolean {
   return Object.values(input).some((value) => (Array.isArray(value) ? value.length > 0 : value !== undefined));
+}
+
+/**
+ * `daex linear issue <id> --text`: the facts, then the whole description (the
+ * generic key-value view cut it at 96 characters).
+ */
+function formatLinearIssueText(result: unknown, fallbackId: string): string {
+  const value = unwrapActionEnvelope(result);
+  if (!isRecord(value)) return `Linear issue ${fallbackId} was not found.`;
+  const issue = isRecord(value.issue) ? value.issue : value;
+  const labels = Array.isArray(issue.labels) ? issue.labels.map((label) => asString(label)).filter(Boolean).join(", ") : null;
+  const facts = renderKeyValues(
+    `${asString(issue.identifier) ?? fallbackId}  ${asString(issue.title) ?? ""}`.trimEnd(),
+    [
+      ["state", asString(issue.stateName)],
+      ["assignee", asString(issue.assigneeName) ?? "unassigned"],
+      ["labels", labels],
+      ["project", asString(issue.projectName)],
+      ["archived", asString(issue.archivedAt)],
+      ["url", asString(issue.url)],
+    ],
+    ["labels", "url"],
+  );
+  const description = asString(issue.description)?.trim();
+  return [facts, "", description || "(no description)"].join("\n");
 }
 
 /** `Updated ADE-12: Title` plus the state line and URL; `fallbackId` when the action returns nothing. */
@@ -24237,6 +24347,7 @@ function buildLinearPlan(args: string[]): CliPlan {
       kind: "execute",
       label: "linear issue",
       steps: [actionArgsListStep("result", "linear_issue_tracker", "fetchIssueById", [issueId])],
+      formatText: (result) => formatLinearIssueText(result, issueId),
     };
   }
   if (sub === "graphql" || sub === "gql") {
@@ -25497,6 +25608,11 @@ function buildCliPlan(
   if (primary === "issue") return buildIssuePlan(args);
   if (primary === "jira") return buildJiraPlan(args);
   if (primary === "github" || primary === "gh") return buildGithubPlan(args);
+  // `daex --project <id> secrets …`: `--project` is no global flag (it picks a
+  // project on another machine), so its value read as the command.
+  if (command[command.indexOf(primary) - 1] === "--project") {
+    throw new CliUsageError(`Unknown command '--project ${primary}'. Did you mean --project-root ${primary}? Run 'daex help'.`);
+  }
   throw new CliUsageError(`Unknown command '${primary}'. Run 'daex help'.`);
 }
 
@@ -38383,22 +38499,31 @@ export function formatChatResumeNow(value: unknown): string {
   return reason.replace(/\s+/g, " ").trim();
 }
 
+/** A chat row's last activity, as "5 mins ago"; blank when the row has none. */
+function chatListLastActivity(session: JsonObject): string {
+  const at = asString(session.lastActivityAt) ?? asString(session.idleSinceAt);
+  return at ? relativeTime(at) : "";
+}
+
 function formatChatList(value: unknown): string {
   const sessions = firstArray(value, ["sessions", "chats", "items"]);
   const hasCliRows = sessions.some((session) => session.kind === "cli");
+  // The lane id is copied into the next command, so it is never shortened.
   if (!hasCliRows) {
-    const table = withMachineColumns(["session", "provider", "lane", "title"], sessions, (session) => [
+    const table = withMachineColumns(["session", "provider", "status", "last activity", "lane", "title"], sessions, (session) => [
       session.id ?? session.sessionId,
       session.provider ?? session.modelId,
+      session.awaitingInput === true ? "needs input" : session.status,
+      chatListLastActivity(session),
       session.laneId,
       session.title,
     ]);
-    return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session"] });
+    return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "lane"] });
   }
   // A tracked CLI child reads its terminal status (and exit code) in place of
   // a chat's; its parent column is what an agent polling its children needs.
   const table = withMachineColumns(
-    ["session", "provider", "lane", "title", "kind", "parent"],
+    ["session", "provider", "status", "last activity", "lane", "title", "kind", "parent"],
     sessions,
     (session) => {
       const cli = session.kind === "cli";
@@ -38406,6 +38531,9 @@ function formatChatList(value: unknown): string {
       return [
         session.id ?? session.sessionId,
         session.provider ?? session.modelId,
+        // A CLI row's own status is in its kind column.
+        session.awaitingInput === true ? "needs input" : cli ? "" : session.status,
+        chatListLastActivity(session),
         session.laneId,
         session.title,
         cli ? `cli · ${String(session.status ?? "unknown")}${exitCode}` : "chat",
@@ -38413,7 +38541,7 @@ function formatChatList(value: unknown): string {
       ];
     },
   );
-  return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "parent"] });
+  return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "lane", "parent"] });
 }
 
 function formatChatSummary(value: unknown): string {
@@ -44616,6 +44744,26 @@ async function applyAccountProjectSelector(options: GlobalOptions): Promise<void
   const remote = Boolean(options.machine?.trim()) || Boolean(options.allMachines);
   const typed = options.projectSelector?.trim() || (remote ? options.machineProject?.trim() : null) || null;
   if (!typed) return;
+  if (isLocalProjectId(typed)) {
+    // A project id of a machine's own registry: the other machine matches it
+    // against its projects; here it is this computer's project with that id.
+    if (remote) {
+      options.machineProject = typed;
+      options.projectSelector = null;
+      return;
+    }
+    const { ProjectRegistry } = await import("./services/projects/projectRegistry");
+    const registry = new ProjectRegistry(resolveMachineAdeLayout());
+    const record = registry.getFollowingMoves(typed);
+    if (!record) {
+      throw new CliUsageError(
+        `--project-root ${typed}: there is no folder and no project with that id on this computer. \`daex projects list\` shows the ids.`,
+      );
+    }
+    options.projectRoot = record.rootPath;
+    options.projectSelector = null;
+    return;
+  }
   const selector = parseAccountProjectSelector(typed);
   if (!selector) return;
   const layout = resolveMachineAdeLayout();

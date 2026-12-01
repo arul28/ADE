@@ -9,6 +9,7 @@
  */
 import { z } from "zod";
 import type { AgentChatSession, AgentChatSessionSummary, LaneSummary } from "../../../../shared/types";
+import { sessionPermissionLevel, type PermissionLevel, type SessionPermissionFields } from "../../../../shared/permissionLadder";
 import { isSecretBearingAdeAction } from "../../adeActions/actionPolicy";
 import { captureError } from "../../../../shared/sentry/capture";
 import { getErrorMessage } from "../../shared/utils";
@@ -119,6 +120,62 @@ export function spawnWarnings(args: {
   return warnings;
 }
 
+const CURSOR_MODE_IDS: ReadonlySet<string> = new Set(["agent", "default", "ask", "plan", "full-auto"]);
+
+/**
+ * Whether the session carries the field its provider's runtime picks its mode
+ * from. Where it does not (a session from an older brain, a mode left to a
+ * config file), the ladder would read a default `ask` the chat may not run.
+ */
+function runtimePermissionFieldsPresent(session: SessionPermissionFields): boolean {
+  switch (session.provider) {
+    case "claude": return Boolean(session.claudePermissionMode);
+    case "codex": return Boolean(session.codexSandbox && session.codexApprovalPolicy);
+    case "cursor": {
+      // With no mode of its own, Cursor reads the generic word, else the OpenCode one.
+      const mode = session.cursorModeId?.trim().toLowerCase();
+      return mode ? CURSOR_MODE_IDS.has(mode) : session.permissionMode != null;
+    }
+    case "droid": return Boolean(session.droidPermissionMode);
+    case "copilot": return Boolean(session.copilotPermissionMode);
+    case "opencode": return Boolean(session.opencodePermissionMode) && session.opencodePermissionMode !== "config-toml";
+    case "muse": return Boolean(session.musePermissionMode);
+    case "pi": return session.permissionMode != null;
+    case "devin": return Boolean(session.devinPermissionMode || session.acpPermissionMode || session.permissionMode);
+    default:
+      // ACP chats: their own mode, else the generic word. Kimi runs `edit` as
+      // its default mode, which the ladder would read as auto-edit.
+      if (session.acpPermissionMode) return true;
+      return session.permissionMode != null && !(session.provider === "kimi" && session.permissionMode === "edit");
+  }
+}
+
+/**
+ * The access a new chat really runs with, read from its native permission
+ * fields by the same ladder the permission ceiling uses. "unknown" when the
+ * answer depends on something DAEX cannot read (a Codex config.toml, an
+ * OpenCode config, Droid's settings, a provider the ladder does not know) or
+ * the session lacks the field its runtime reads.
+ */
+export function spawnedChatAccess(session: SessionPermissionFields): PermissionLevel | "unknown" {
+  if (!runtimePermissionFieldsPresent(session)) return "unknown";
+  const level = sessionPermissionLevel(session, "plan");
+  return level === sessionPermissionLevel(session, "full-auto") ? level : "unknown";
+}
+
+/**
+ * How a new chat's account was chosen: the one the CTO named, or the machine's
+ * own pick (smart balance or its default; the host does not say which). Null
+ * for a chat with no account (every provider but Claude and Codex).
+ */
+export function spawnedChatAccountChoice(
+  requestedInstanceId: string | null | undefined,
+  appliedInstanceId: string | null | undefined,
+): "requested" | "machine_pick" | null {
+  if (!appliedInstanceId?.trim()) return null;
+  return requestedInstanceId?.trim() ? "requested" : "machine_pick";
+}
+
 /** Spreads `{ warnings }` into a tool result only when there are some. */
 export function withSpawnWarnings(warnings: string[]): { warnings?: string[] } {
   return warnings.length ? { warnings } : {};
@@ -226,7 +283,8 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
         prompt: [
           `Scheduled check-in: the chat ${args.sessionId} you started on ${args.target.name} ("${args.title.slice(0, 80)}").`,
           `Call getChatStatus({ sessionId: "${args.sessionId}", machine: "${args.target.machineId}" }), and getChatTranscript with the same machine if you need detail.`,
-          "If it finished, tell the user the result. If it is still working, schedule another check with scheduleWork. If it is blocked on input, say what it needs.",
+          "Tell the user only when it finished and you have not told them yet (the result, in a line) or when they must act (what it needs from them).",
+          "Otherwise end with noReply: if it is still working, schedule another check with scheduleWork first; if it waits on a question the user already settled, answer it there yourself.",
         ].join(" "),
       });
       // `create` answers `{ item, timeZone }`; the id is the item's.
@@ -340,7 +398,9 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
       modelId: created.modelId ?? args.modelId ?? null,
       permissionMode: created.permissionMode ?? null,
       droidPermissionMode: created.droidPermissionMode ?? null,
+      access: spawnedChatAccess({ ...created, provider: created.provider ?? args.provider }),
       instanceId: created.instanceId ?? null,
+      accountChosenBy: spawnedChatAccountChoice(args.instanceId, created.instanceId),
       spawnKind: null,
       followUp,
       note: followUp.scheduled

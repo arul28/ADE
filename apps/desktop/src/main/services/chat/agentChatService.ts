@@ -16,7 +16,7 @@ import {
   type RemoteWorkTurnRelease,
 } from "../../../shared/chatRemoteWork";
 import { createWarmIdleCompactionScheduler } from "./warmIdleCompactionScheduler";
-import { formatContinuityConversation } from "./continuityConversation";
+import { formatContinuityConversation, isAdeAuthored } from "./continuityConversation";
 import { probeClaudeKeychainLogin } from "../ai/providerCredentialSources";
 import { providerLoginGeneration, providerModelsGeneration } from "../ai/providerLoginChanged";
 import { providerLoginGate, type ProviderLoginRestartOptions } from "../providerLogins/providerLoginHooks";
@@ -1485,6 +1485,7 @@ import { createHostSleepChipTracker, sessionTurnInFlight } from "./hostSleepChip
 import { ChatWakeDeferredError, createChatWaitRegistry, type ChatWaitRegistry } from "./chatWaitRegistry";
 import type { CtoStallJudge } from "../cto/ctoStallJudge";
 import { createCtoStallJudgeHost } from "../cto/ctoStallJudgeHost";
+import { ctoChildReportDelivered } from "../cto/ctoChildReports";
 import { createChatWebhookRegistry, type ChatWebhookRegistry } from "./chatWebhookRegistry";
 import { createAgentCliTyping } from "./agentCliTyping";
 import { createAgentCliWakes } from "./agentCliWakes";
@@ -16615,6 +16616,7 @@ export function createAgentChatService(args: {
     const automationRuleToggle = automationService?.toggle;
     return {
         currentSessionId: sessionId,
+        logger,
         defaultLaneId: laneId,
         defaultReasoningEffort: reasoningEffort,
         resolveExecutionLane: resolveCtoExecutionLane,
@@ -73787,24 +73789,34 @@ export function createAgentChatService(args: {
   const buildContinuityCapsule = (managed: ManagedChatSession): string => {
     const envelopes = readContinuityEnvelopes(managed);
     const conversation = formatContinuityConversation(envelopes, CONTINUITY_CONVERSATION_BUDGET_BYTES);
+    // A message is "the user's" only when the person wrote it and the
+    // conversation below labels it "User:" too (`isAdeAuthored`). A wake, a
+    // report, a relay, a board move or a parent's dispatch is handled if it
+    // still needs doing, not answered as the user asking.
     let lastUserIndex = -1;
-    for (let index = envelopes.length - 1; index >= 0; index -= 1) {
+    let lastPersonIndex = -1;
+    for (let index = envelopes.length - 1; index >= 0 && lastPersonIndex < 0; index -= 1) {
       const event = envelopes[index]!.event;
-      if (event.type === "user_message" && event.metadata?.kind !== "continuity_recovery") {
-        lastUserIndex = index;
-        break;
-      }
+      if (event.type !== "user_message" || event.metadata?.kind === "continuity_recovery") continue;
+      if (lastUserIndex < 0) lastUserIndex = index;
+      if (!isAdeAuthored(event) && isPersonAuthoredUserMessage(event.metadata)) lastPersonIndex = index;
     }
-    const answered = lastUserIndex >= 0
-      && envelopes.slice(lastUserIndex + 1).some((entry) => entry.event.type === "text");
+    const answeredAfter = (index: number) =>
+      envelopes.slice(index + 1).some((entry) => entry.event.type === "text");
+    let pending: "person" | "other" | null = null;
+    if (lastPersonIndex >= 0 && !answeredAfter(lastPersonIndex)) pending = "person";
+    else if (lastUserIndex >= 0 && !answeredAfter(lastUserIndex)) pending = "other";
+    const pendingLine = {
+      person: "The user's last message has not been answered yet: answer it now.",
+      other: "The last message was sent on the user's behalf by DAEX or another chat, and was not handled yet: handle it if it still needs doing. It is not the user asking you something.",
+      none: "Wait for the user's next message; do not repeat finished work.",
+    }[pending ?? "none"];
     const row = sessionService.get(managed.session.id);
     const lane = laneService.getLaneBaseAndBranch(managed.session.laneId);
     return [
       "This chat's earlier AI session could not be reopened: the provider no longer has it.",
       "DAEX kept its own copy of the conversation, and here it is. Carry on exactly where it left off.",
-      lastUserIndex >= 0 && !answered
-        ? "The user's last message has not been answered yet: answer it now."
-        : "Wait for the user's next message; do not repeat finished work.",
+      pendingLine,
       "Before you change files, check their current state, since work may have happened since.",
       "",
       `Chat: ${truncateContinuityText(row?.title?.trim() || defaultChatSessionTitle(managed.session.provider), 512)}`,
@@ -75443,6 +75455,18 @@ export function createAgentChatService(args: {
   // Chats the CTO started that stopped moving wake the CTO once ("Stall
   // nudge:"); the CTO's "Waiting on you" lines live there too
   // (`cto/ctoStallJudgeHost.ts`).
+
+  // The child's last finished turn and the CTO's ring are memory only: a child
+  // not loaded here, or a CTO ring released or trimmed past the report, reads
+  // as not reported and the judge nudges (`cto/ctoChildReports.ts`).
+  const ctoChildReportDeliveredHere = (ctoSessionId: string, childSessionId: string, movedAt: string): boolean =>
+    ctoChildReportDelivered({
+      ring: eventHistoryBySession.get(ctoSessionId),
+      childSessionId,
+      childTurnId: managedSessions.get(childSessionId)?.lastFinishedTurnId,
+      movedAt,
+    });
+
   const ctoStallJudgeHost = createCtoStallJudgeHost({
     logger,
     db: db ?? null,
@@ -75472,6 +75496,7 @@ export function createAgentChatService(args: {
     listCtoChats: () => listIdentitySessions("cto"),
     ownedByAnotherBrain: (sessionId) => chatOwnedByAnotherBrain(sessionId),
     prForLane: (laneId) => prService?.getForLane(laneId) ?? null,
+    childReportDelivered: ctoChildReportDeliveredHere,
     defaultTitle: defaultChatSessionTitle,
     wakeCto: async (ctoSessionId, text) => {
       await messageSession({

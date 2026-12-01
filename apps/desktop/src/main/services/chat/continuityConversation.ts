@@ -46,7 +46,8 @@ function userMessageText(event: Extract<AgentChatEvent, { type: "user_message" }
   return event.text.trim() || event.displayText?.trim() || "";
 }
 
-function isAdeAuthored(event: Extract<AgentChatEvent, { type: "user_message" }>): boolean {
+/** Whether the conversation labels this message as DAEX's ("DAEX (on the user's behalf):") rather than "User:". */
+export function isAdeAuthored(event: Extract<AgentChatEvent, { type: "user_message" }>): boolean {
   const metadata = event.metadata;
   if (!metadata) return false;
   return Boolean(

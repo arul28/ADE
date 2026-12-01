@@ -67,7 +67,9 @@ A chat id finds its own project and machine. `chat_status`, `chat_read`,
 - `instance` picks the provider account (`usage_limits` lists them).
 - `dry_run: true` shows what would launch and starts nothing.
 - The answer gives the chat's real `model`, `reasoningEffort`,
-  `permissionMode`, `laneId` and a `link` to hand the person.
+  `permissionMode`, `laneId` and a `link` to hand the person. On a new lane
+  it also gives `branch` and `startedFrom` (`ref`, `sha`, and `notes` when
+  the start went another way than asked, e.g. a fetch that failed).
 - `chat_update` changes model, effort or permissions in place; the id stays.
 - A lane on its own cloud computer: only when the `daex-cloud` prompt is
   listed (the account has it); that prompt has the steps and the rules.

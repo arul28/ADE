@@ -110,11 +110,15 @@ export type AdeCliAutoInstall = {
   /** `installed` = ADE placed it; `already-available` = another install owns it. */
   outcome: "installed" | "already-available";
   command: string;
+  /** When the `daex` check, made from the install folder's files, found `daex` there or nothing of ours to add it beside. */
+  daexAliasCheckedV2At?: string;
   /**
-   * When the one-time check that an `ade` ADE installed also has its `daex`
-   * twin ran (adeCliAutoInstall.ts). Unset on machines settled before `daex`.
+   * The app version whose launch last ran the installer (the first install, or
+   * a run to add `daex`). The `daex` step runs it at most once per app
+   * version, so an installer that fails, or writes no `daex`, is not re-run on
+   * every launch; an update tries again.
    */
-  daexAliasCheckedAt?: string;
+  daexAliasAttemptVersion?: string;
 };
 
 export type GlobalState = {

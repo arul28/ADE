@@ -171,6 +171,13 @@ export function useWorkToolCatalogState(args: {
     /** Re-reads the choice after the agent's own `ade devices use`. */
     refreshDeviceSources: deviceSources.refresh,
     chosenRemote,
+    /**
+     * This chat's kept choices are read (or it has none to read: no chat, or
+     * its machine can't keep one). Until then a kind missing from
+     * `chosenRemote` is not known to be on the chat's machine.
+     */
+    // A switch's own kind shows at once, but the other kinds are known only once the brain's map came back.
+    choicesKnown: !sessionId || deviceSources.unsupported || deviceSources.loaded,
     chooseDeviceMachine,
     /** Per kind, the machine a switch is going to now; the row shows it busy and takes no other pick. */
     pendingMachineKeys,

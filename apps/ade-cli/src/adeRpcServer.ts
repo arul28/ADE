@@ -5974,6 +5974,7 @@ async function runCtoOperatorBridgeTool(
   const ctoChatSessionId = session.identity.chatSessionId?.trim() || session.identity.callerId;
   const tools = createCtoOperatorTools({
     currentSessionId: session.identity.callerId || "ade-cli-cto",
+    logger: runtime.logger,
     defaultLaneId,
     sessionService: runtime.sessionService,
     resolveExecutionLane: createCtoExecutionLaneResolver(runtime.laneService, runtime.logger),
