@@ -11955,6 +11955,105 @@ describe("ADE CLI", () => {
     });
   });
 
+  it.each([
+    [["linear", "--issue-id", "ADE-298", "issue", "--text"], "fetchIssueById", ["ADE-298"]],
+    [["linear", "--issue-id", "ENG-1", "--text", "All green", "comment"], "createComment", ["ENG-1", "All green"]],
+    // A free-text value that names a verb is the body, not the verb.
+    [["linear", "--issue-id", "ENG-1", "comment", "--text", "issue"], "createComment", ["ENG-1", "issue"]],
+    [["linear", "--issue-id", "ENG-1", "comment", "--text", "-1 is wrong"], "createComment", ["ENG-1", "-1 is wrong"]],
+  ])("reads the linear verb after a value flag written before it: %j", (argv, action, argsList) => {
+    const plan = buildCliPlan(argv);
+    expect(plan.kind).toBe("execute");
+    if (plan.kind !== "execute") return;
+    expect(plan.steps[0]?.params).toMatchObject({ arguments: { action, argsList } });
+  });
+
+  it("never takes a linear verb from past a `--` and names the verb in help", () => {
+    expect(() => buildCliPlan(["linear", "--issue-id", "ENG-1", "--", "issue"])).toThrow("Unknown linear command 'ENG-1'");
+    // `--flag=value` carries its own value: the word after it is no flag's value.
+    expect(() => buildCliPlan(["linear", "--issue-id=ENG-1", "ENG-2", "issue"])).toThrow("Unknown linear command 'ENG-2'");
+    const help = buildCliPlan(["linear", "--issue-id", "ADE-298", "issue", "--help"], { socketPath: null, projectRoot: null, json: true });
+    expect(help).toMatchObject({ kind: "help", catalogTopic: "linear issue" });
+    const prsHelp = buildCliPlan(["pr", "--pr", "12", "stacks", "--help"], { socketPath: null, projectRoot: null, json: true });
+    expect(prsHelp).toMatchObject({ kind: "help", catalogTopic: "prs stacks" });
+  });
+
+  // A value flag written before a family's verb (at any level) plans exactly
+  // what the verb written first does: the same plan, or the same error.
+  it.each([
+    [["lanes"], ["list"]],
+    [["lanes", "templates"], ["list"]],
+    [["lanes", "deleted"], ["list"]],
+    [["harness"], ["routes"]],
+    [["new"], ["chat"]],
+    [["git"], ["status"]],
+    [["git", "conflicts"], ["show"]],
+    [["git", "stash"], ["list"]],
+    [["diff"], ["changes"]],
+    [["prs"], ["list"]],
+    [["pr", "stacks"], ["list"]],
+    [["prs", "labels"], ["set", "12"]],
+    [["prs", "reviewers"], ["request", "12"]],
+    [["prs", "review"], ["submit", "12"]],
+    [["prs", "review-comment"], ["post", "12"]],
+    [["prs", "thread"], ["set-resolved", "12"]],
+    [["prs", "conflicts"], ["list"]],
+    [["history"], ["list"]],
+    [["session"], ["show", "chat-1"]],
+    [["chat"], ["list"]],
+    [["chat", "scheduled-work"], ["create", "--in", "5m", "--prompt", "check CI"]],
+    [["chat", "deleted"], ["list"]],
+    [["drafts"], ["list"]],
+    [["tests"], ["list"]],
+    [["scene"], ["guide"]],
+    [["files"], ["workspaces"]],
+    [["proof"], ["list"]],
+    [["screen"], ["status"]],
+    [["android"], ["status"]],
+    [["browser"], ["status"]],
+    [["work-tools"], ["state"]],
+    [["ui"], ["show", "files"]],
+    [["usage"], ["status"]],
+    [["usage", "budget"], ["get"]],
+    [["usage", "prices"], ["list"]],
+    [["router"], ["routes"]],
+    [["models"], ["catalog"]],
+    [["storage"], ["snapshot"]],
+    [["archive"], ["list"]],
+    [["secrets"], ["list"]],
+    [["passwords"], ["list"]],
+    [["messages"], ["status"]],
+    [["integrations"], ["status"]],
+    [["proxy"], ["status"]],
+    [["providers"], ["status"]],
+    [["providers", "accounts"], ["list"]],
+    [["settings"], ["actions"]],
+    [["operations"], ["status"]],
+    [["actions"], ["list"]],
+    [["automations"], ["list"]],
+    [["update"], ["status"]],
+    [["github"], ["actions"]],
+    [["github", "issue"], ["list"]],
+    [["github", "app-auth"], ["status"]],
+    [["issue"], ["list"]],
+    [["jira"], ["status"]],
+    [["machines"], ["list"]],
+    [["sync"], ["status"]],
+    [["sync", "security"], ["status"]],
+    [["projects"], ["list"]],
+  ])("plans %j with a value flag before %j as with the verb first", (parents, verbAndRest) => {
+    const outcome = (argv: string[]): unknown => {
+      try {
+        return JSON.parse(JSON.stringify(buildCliPlan(argv)));
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) };
+      }
+    };
+    const flag = ["--zz-note", "a-value"];
+    const [verb, ...rest] = verbAndRest;
+    expect(outcome([...parents, ...flag, verb!, ...rest])).toEqual(outcome([...parents, verb!, ...flag, ...rest]));
+  });
+
   it("defaults the linear comment issue id from ADE_LINEAR_ISSUE_IDS", () => {
     const prev = process.env.ADE_LINEAR_ISSUE_IDS;
     process.env.ADE_LINEAR_ISSUE_IDS = "ENG-900, ENG-901";

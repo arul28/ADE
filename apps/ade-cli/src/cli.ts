@@ -97,7 +97,7 @@ import {
 import { buildGithubIssuePlan } from "./cliGithubIssue";
 import { buildJiraPlan } from "./cliJira";
 import { buildIssuePlan } from "./cliIssue";
-import { buildCodePlan, buildMessagesPlan, buildPasswordsPlan, formatPasswords, formatPasswordsCode, formatSecretsExec } from "./cliPasswords";
+import { PASSWORDS_SUBCOMMANDS, buildCodePlan, buildMessagesPlan, buildPasswordsPlan, formatPasswords, formatPasswordsCode, formatSecretsExec } from "./cliPasswords";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -586,6 +586,7 @@ import {
   recordingStopLeftNoFile,
 } from "./cliMacDesktopFormat";
 import {
+  ANDROID_VERBS,
   androidEmulatorErrorHint,
   buildAndroidPlan,
 } from "./cliAndroid";
@@ -1978,7 +1979,11 @@ function buildHelpPlan(
 }
 
 function helpKeyWithSubcommand(primaryKey: string, args: readonly string[]): string {
-  const subcommand = args.find((arg) => arg !== "--" && !arg.startsWith("-"));
+  // The verb a value flag written before it hid, as the plan reads it, so
+  // `linear --issue-id X issue --help` names `linear issue`, not `linear x`.
+  // Help builds no plan, so here the move needs no failed build first.
+  const words = withFlagValueVerbsMoved([primaryKey, ...args])?.slice(1) ?? args;
+  const subcommand = words.find((arg) => arg !== "--" && !arg.startsWith("-"));
   if (!subcommand) return primaryKey;
   const normalizedSubcommand = subcommand.toLowerCase();
   if (primaryKey === "new" && normalizedSubcommand === "cli") return "new chat";
@@ -6162,6 +6167,57 @@ export function firstPositional(args: string[]): string | null {
 }
 
 /**
+ * `command` with each verb a value flag hid put back in front of that flag,
+ * or null when nothing moved. Most families read their verb with
+ * {@link firstPositional}, so a value flag written before the verb turned its
+ * value into the verb: `linear --issue-id ADE-298 issue` failed as "Unknown
+ * linear command 'ADE-298'".
+ *
+ * Level by level (`prs`, then `prs stacks`), for a family with a closed verb
+ * set ({@link commandFamilyVerbs}): when the first positional after the
+ * parent word is not a verb and sits right after a bare flag (no `=`), it is
+ * that flag's value, and the first later positional that is a verb moves to
+ * just after the parent word. A family or level with no set is left as typed,
+ * and nothing past a `--` is read or moved.
+ *
+ * {@link buildCliPlan} uses this only after the argv as typed failed with a
+ * usage error, so an argv that builds a plan today never changes, whatever
+ * the sets hold: a verb missing from a set only loses this repair.
+ *
+ * Accepted limits: a flag value that is itself a verb name, written before
+ * the real verb, is read as the verb (`linear --label comment label X` runs
+ * `comment`); and a stray word after a boolean flag, before the verb, is read
+ * as that flag's value.
+ */
+function withFlagValueVerbsMoved(command: readonly string[]): string[] | null {
+  const out = [...command];
+  let parent = out.findIndex((token) => token !== "--" && !token.startsWith("-"));
+  if (parent < 0) return null;
+  const typed = out[parent]!;
+  let path = CLI_COMMAND_ALIASES[typed] ?? typed;
+  let moved = false;
+  for (let verbs = commandFamilyVerbs(path); verbs; verbs = commandFamilyVerbs(path)) {
+    let index = parent + 1;
+    while (index < out.length && out[index] !== "--" && out[index]!.startsWith("-")) index += 1;
+    if (index >= out.length || out[index] === "--") break;
+    if (!verbs.has(out[index]!)) {
+      // `index > parent + 1`: a flag sits between the parent word and this word.
+      if (index === parent + 1 || out[index - 1]!.includes("=")) break;
+      let later = index + 1;
+      while (later < out.length && out[later] !== "--" && (out[later]!.startsWith("-") || !verbs.has(out[later]!))) later += 1;
+      if (later >= out.length || out[later] === "--") break;
+      const [verb] = out.splice(later, 1);
+      out.splice(parent + 1, 0, verb!);
+      index = parent + 1;
+      moved = true;
+    }
+    parent = index;
+    path = `${path} ${out[index]!}`;
+  }
+  return moved ? out : null;
+}
+
+/**
  * The value-carrier table a positional/terminator reader works against.
  *
  * A default parameter, not a module-wide constant read inside the loop: one
@@ -9894,6 +9950,18 @@ function resolveStashSelectionForCli(listResult: unknown, stashRef: string | nul
   );
 }
 
+/** `ade git stash <action>`: the tool each action calls. */
+const GIT_STASH_TOOL_BY_ACTION: Record<string, string> = {
+  push: "stash_push",
+  save: "stash_push",
+  list: "list_stashes",
+  ls: "list_stashes",
+  apply: "stash_apply",
+  pop: "stash_pop",
+  drop: "stash_drop",
+  clear: "stash_clear",
+};
+
 function buildGitPlan(args: string[]): CliPlan {
   const sub = firstStandalonePositional(args) ?? "status";
   if (sub === "actions") {
@@ -10182,17 +10250,7 @@ function buildGitPlan(args: string[]): CliPlan {
     const stashRef = readValue(args, ["--ref", "--stash-ref"]) ?? firstPositional(args);
     const message = readValue(args, ["--message", "-m"]);
     const includeUntracked = !readFlag(args, ["--tracked-only"]);
-    const toolNameByAction: Record<string, string> = {
-      push: "stash_push",
-      save: "stash_push",
-      list: "list_stashes",
-      ls: "list_stashes",
-      apply: "stash_apply",
-      pop: "stash_pop",
-      drop: "stash_drop",
-      clear: "stash_clear",
-    };
-    const toolName = toolNameByAction[action];
+    const toolName = GIT_STASH_TOOL_BY_ACTION[action];
     if (!toolName) throw new CliUsageError(`Unknown stash action '${action}'. Use push, list, apply, pop, drop or clear (daex help git).`);
     const stashRefTool =
       toolName === "stash_apply" || toolName === "stash_pop" || toolName === "stash_drop";
@@ -10589,6 +10647,18 @@ function publishableArtifact(artifact: JsonObject) {
   };
 }
 
+/** `ade prs <verb> <pr>` verbs that call one PR action with the PR id alone. */
+const PR_SCALAR_ACTIONS: Record<string, string> = {
+  status: "getStatus",
+  files: "getFiles",
+  "action-runs": "getActionRuns",
+  reviews: "getReviews",
+  threads: "getReviewThreads",
+  deployments: "getDeployments",
+  github: "openInGitHub",
+  "conflict-analysis": "getConflictAnalysis",
+};
+
 function buildPrPlan(args: string[], explicitProjectRoot: string | null = null): CliPlan {
   const sub = firstPositional(args) ?? "list";
   if (sub === "actions")
@@ -10907,22 +10977,12 @@ function buildPrPlan(args: string[], explicitProjectRoot: string | null = null):
     };
   }
 
-  const scalarPrActions: Record<string, string> = {
-    status: "getStatus",
-    files: "getFiles",
-    "action-runs": "getActionRuns",
-    reviews: "getReviews",
-    threads: "getReviewThreads",
-    deployments: "getDeployments",
-    github: "openInGitHub",
-    "conflict-analysis": "getConflictAnalysis",
-  };
-  if (scalarPrActions[sub]) {
+  if (PR_SCALAR_ACTIONS[sub]) {
     const id = requireValue(prId ?? firstPositional(args), "prId");
     return {
       kind: "execute",
       label: `PR ${sub}`,
-      steps: [actionArgsListStep("result", "pr", scalarPrActions[sub]!, [id])],
+      steps: [actionArgsListStep("result", "pr", PR_SCALAR_ACTIONS[sub]!, [id])],
     };
   }
   if (sub === "update-description")
@@ -24385,6 +24445,33 @@ const LINEAR_SET_FIELD_COMMANDS: Record<string, { field: keyof LinearFieldInput;
   "set-title": { field: "title", flags: ["--title", "-t"], noun: "title" },
 };
 
+/**
+ * Every verb `buildLinearPlan` dispatches on, for {@link commandFamilyVerbs}.
+ * A verb missing here still runs; it only loses the flag-before-verb repair.
+ */
+const LINEAR_VERBS: ReadonlySet<string> = new Set([
+  "attach", "attach-issue", "attach-linear-issue",
+  "detach", "detach-issue", "detach-linear-issue",
+  "issues", "attached", "my-issues",
+  "comment",
+  "set-state", "status", "state",
+  "assign",
+  "unlabel", "remove-label",
+  "edit", "update",
+  ...Object.keys(LINEAR_SET_FIELD_COMMANDS),
+  "label", "add-label",
+  "issue", "show-issue", "get-issue",
+  "graphql", "gql",
+  "quick-view", "quick", "overview",
+  "picker-data", "picker",
+  "search-issues", "search",
+  "issue-comments", "comments",
+  "create", "file", "follow-up",
+  "relate", "link",
+  "project-update", "project-status",
+  "inbox", "notifications",
+]);
+
 function buildLinearPlan(args: string[]): CliPlan {
   const sub = firstPositional(args) ?? "quick-view";
   // --- Daemon-bridge commands for a CLI-session agent ---
@@ -25452,13 +25539,175 @@ function versionOutput(): string {
   return `${BRAND.LEGACY_CLI} ${VERSION}\n`;
 }
 
+/**
+ * The verb sets of command families whose verb is a closed set, by command
+ * path (`prs`, `prs stacks`), for {@link withFlagValueVerbsMoved}. Each comes
+ * from its builder's dispatch: its table where it has one, else the words its
+ * if-chain compares, aliases included. Left out on purpose: families whose
+ * first word may be an id, a prompt or a raw service action (`shell`,
+ * `terminal`, `apple`, `app-control`, `search`, `code`, `git rebase`,
+ * `lanes conflicts`, `sync name`), and those parsed after the plan (`cursor`, `brain`,
+ * `runtime`, `mcp`).
+ *
+ * A word missing here only loses the repair: it runs as before when typed,
+ * and since the repair runs only after a usage error, no set can change an
+ * argv that builds a plan.
+ */
+function commandFamilyVerbs(path: string): ReadonlySet<string> | undefined {
+  commandFamilyVerbsByPath ??= buildCommandFamilyVerbs();
+  return commandFamilyVerbsByPath.get(path);
+}
+
+let commandFamilyVerbsByPath: ReadonlyMap<string, ReadonlySet<string>> | null = null;
+
+function buildCommandFamilyVerbs(): ReadonlyMap<string, ReadonlySet<string>> {
+  const byPath = new Map<string, ReadonlySet<string>>();
+  // Paths start with the family's name after CLI_COMMAND_ALIASES, so every
+  // other spelling the dispatcher takes is listed with it.
+  const add = (paths: readonly string[], verbs: Iterable<string>) => {
+    const set = new Set(verbs);
+    for (const path of paths) byPath.set(path, set);
+  };
+  const words = (text: string) => text.trim().split(/\s+/);
+  add(["lanes"], words(`
+    action actions appearance archive archive-and-reclaim attach-linear attach-linear-issue conflicts create
+    defaults delete deleted deps detach-linear detach-linear-issue drift linear-link link-linear
+    link-linear-issue list ls merge preview-reclaim reclaim reclaim-preview reclaim-risk refresh rename rm
+    share shares show status templates unarchive unlink-linear unlink-linear-issue`));
+  add(["lanes templates"], words("list show save default apply delete"));
+  add(["lanes deleted"], words("list ls restore undo reopen remove rm delete"));
+  add(["harness", "harnesses"], words("env id list models providers route-id routes test"));
+  add(["new"], words("chat cli"));
+  add(["git"], words(`
+    action actions branch branches checkout cherry-pick commit commit-files commit-message commit-reachable
+    conflict conflicts create-tag diff discard fetch file-history files history identity is-commit-reachable
+    is-reachable merge message pull push rebase redo reset reset-to-commit restore revert show-message stage
+    stage-all stash status sync sync-status tag undo unstage unstage-all user user-identity`));
+  add(["git conflict", "git conflicts"], words("show status resolve continue abort"));
+  add(["git stash"], Object.keys(GIT_STASH_TOOL_BY_ACTION));
+  add(["diff"], words("actions changes file patch summary"));
+  add(["prs"], [...words(`
+    action actions assignees auto-merge automerge body checks cleanup cleanup-branch close comment
+    comment-edit comment-react comments conflicts create delete detail draft github-snapshot health labels
+    land link link-chat list list-open list-repo-open ls mobile-snapshot open ready refresh reopen reply rerun
+    rerun-failed-checks resolve-thread review review-comment review-comments reviewers ship show stack stacks
+    thread title unlink-chat unwatch update-body update-comment update-description update-title view watch
+    watch-status`), ...Object.keys(PR_SCALAR_ACTIONS)]);
+  add(["prs stacks", "prs stack"], words("list sync create add unstack"));
+  add(["prs labels"], ["set"]);
+  add(["prs reviewers"], ["request"]);
+  add(["prs review"], ["submit"]);
+  add(["prs review-comment"], ["post"]);
+  add(["prs thread"], ["set-resolved"]);
+  add(["prs conflicts"], words("list analysis"));
+  add(["history"], words("actions commits export get list log ls show view"));
+  add(["session"], words("action actions clear-wake clear-woke get move show snooze status unsnooze wake"));
+  add(["chat"], [...words(`
+    action actions activity answer archive ask attach-issue attach-linear attach-linear-issue call catalog
+    clear-goal codex-goal codex-goal-status configure continue-on-account create delete delete-goal deleted
+    demote detach-issue detach-linear detach-linear-issue dismiss-takeover events file-rewind fork
+    generate-names generate_names goal goal-clear goal-status handoff inbox interrupt issues keep-reporting
+    launch launch-cancel launch-status launches linear-issues list list-linear-issues list-subagents ls message
+    messages model-catalog models move names note notify pending pending-inputs promote read recover recovery
+    reparent resolve-message resolve-unprocessed respond restart restart-session restore-cancelled-queue
+    restore-queue resume resume-now rewind rewind-files rm scheduled-work send set-parent show side side-chat
+    slash status steer stop stop-task subagent subagent-transcript subagents switch-account transcript
+    unarchive unask undo-stop unprocessed update updateSession wait waits`), ...CHAT_SELF_REPORT_SUBCOMMANDS]);
+  add(["chat scheduled-work"], SCHEDULED_WORK_OPERATIONS);
+  add(["chat deleted"], words("list ls reopen restore undo remove rm delete"));
+  add(["drafts"], words("list create schedule update delete rm now show"));
+  add(["linear"], LINEAR_VERBS);
+  add(["tests"], words("actions list log logs run runs stop suites"));
+  add(["scene", "scenes"], words("guide help preview"));
+  add(["files"], words(`
+    actions cat create delete ls mkdir mv pull push quick-open read rename rm roots search tree workspace
+    workspaces write`));
+  add(["proof"], words(`
+    actions attach backends broken capture delete environment ingest interact launch list ls prune publish
+    record recover remove review rm screenshot status step`));
+  add(["mac-desktop", "screen", "windows-desktop", "windows-desk"], words(`
+    actions bring capture claim click close create destroy display drag focus help input-lease key launch
+    lease list live ls minimise minimize observe open present press promote proof quit raise record recording
+    release release-display request-lease resolution reveal screenshot scroll setup show snapshot start
+    status stop stream stream-status take-over takeover tap type type-text wait wait-for windows`));
+  add(["android"], ANDROID_VERBS);
+  add(["browser"], [...words(`
+    actions activate approve-origin attach authorize back claim clear clear-field clear-input clear-selection
+    clear-value click close close-tab connect detach dev-server dev-servers devservers disconnect eval
+    evaluate exec fill forward go hand-off handoff help hover inspect inspect-start inspect-stop js list
+    localhost navigate new new-tab open open-panel panel request-access reveal select-current selected
+    selection servers session sessions show sign-in signin signup start-inspect status stop stop-inspect
+    switch tab tabs zoom`), ...BROWSER_SESSION_ACTION_MODES]);
+  add(["work-tools"], words("actions get help open set set-active state status"));
+  add(["ui"], words("help show open reveal"));
+  add(["usage"], words(`
+    action actions ade budget get left limit limits poll price prices refresh snapshot spend stats status turns`));
+  add(["usage budget"], words("get set update check cumulative totals"));
+  add(["usage prices", "usage price"], words("list get set"));
+  add(["router"], words("efficiency list pick preview refresh routes shadow"));
+  add(["models"], words("catalog list sheet"));
+  add(["storage"], words("action actions compress get maintain maintenance run-maintenance scan snapshot status"));
+  add(["archive"], words("delete list ls remove restore rm status summary unarchive"));
+  add(["secrets", "secret"], words("actions add ask copy cp delete exec get list ls put read remove request rm run set show view"));
+  add(["passwords", "password"], Object.keys(PASSWORDS_SUBCOMMANDS));
+  add(["messages", "texts", "imessage"], words("status chats recent read list send"));
+  add(["integrations", "integration"], words("add connect list ls request status"));
+  add(["cloud"], [...words(`
+    status list ls machines hours credits phone-provider invite invites create new sleep wake start recommend
+    resize copy fork move delete rm update limits lanes lane chats chat sessions session terminals backups
+    backup jobs job project ready`), ...CLOUD_ON_COMPUTER_PLANS.keys()]);
+  add(["proxy"], words("ensure-running login logout show sign-in sign-out start status stop"));
+  add(["providers", "provider"], words("status opencode sign-in sign-in-code sign-in-status actions accounts account"));
+  add(["providers accounts", "providers account", "provider accounts", "provider account"], words(`
+    add create default delete forget list login login-command ls new refresh remove rename rm set-default use`));
+  add(["settings"], words("find search where pr-transcript-gists transcript-gists gist-transcripts actions action"));
+  add(["operations"], words("log logs show status wait"));
+  add(["actions"], words("call describe direct list ls run schema show status tool wait"));
+  add(["automations"], words(`
+    cleanup cleanup-test cleanups create delete example get ingress linear linear-ingress list run run-detail
+    run-on run-show runs show test toggle trigger update webhook webhook-gateway webhooks`));
+  add(["update"], words(`
+    actions apply check check-for-updates check-now dismiss dismiss-installed dismiss-installed-notice install
+    quit-and-install show snapshot state status`));
+  add(["github"], words("actions app app-auth auth help issue issues"));
+  add(["github issue", "github issues"], words(`
+    help view show get list ls create new edit comment close reopen label labels assign assignees milestone type
+    sub-issue add-sub-issue link-sub-issue`));
+  add(["github app-auth", "github app", "github auth"], words("status show login authorize start clear logout sign-out"));
+  add(["issue"], words("help list ls view get show resolve comment state set-state create open-url open"));
+  add(["jira"], words(`
+    help status connect disconnect projects list issues issue view show create edit comment transition assign
+    label unlabel`));
+  add(["machines"], words("connect get info list ls reconnect remove rename repair rm show view"));
+  add(["sync"], words("devices help list-devices name pair-device refresh refresh-discovery security status web web-pair webclient"));
+  add(["sync security"], words("status show get require-dpop dpop"));
+  add(["projects"], words("add clone delete inspect list ls prune register remove retry rm touch"));
+  return byPath;
+}
+
+type CliPlanOptions = Pick<GlobalOptions, "socketPath" | "projectRoot"> & Partial<Pick<GlobalOptions, "json" | "machine" | "machineProject" | "machineWorkCopy">>;
+
+/**
+ * The plan for `command`. When the argv as typed fails with a usage error and
+ * a value flag written before a verb hid that verb
+ * ({@link withFlagValueVerbsMoved}), the plan is built once more with the
+ * verb in front, and that build's plan or error is the answer. An argv that
+ * builds as typed is never rebuilt.
+ */
 function buildCliPlan(
   command: string[],
-  options: Pick<GlobalOptions, "socketPath" | "projectRoot"> & Partial<Pick<GlobalOptions, "json" | "machine" | "machineProject" | "machineWorkCopy">> = {
-    socketPath: null,
-    projectRoot: null,
-  },
+  options: CliPlanOptions = { socketPath: null, projectRoot: null },
 ): CliPlan {
+  try {
+    return buildCliPlanAsTyped(command, options);
+  } catch (error) {
+    const moved = error instanceof CliUsageError ? withFlagValueVerbsMoved(command) : null;
+    if (!moved) throw error;
+    return buildCliPlanAsTyped(moved, options);
+  }
+}
+
+function buildCliPlanAsTyped(command: string[], options: CliPlanOptions): CliPlan {
   const args = [...command];
   if (args[0] === "--version" || args[0] === "-v") {
     return { kind: "help", text: versionOutput() };
