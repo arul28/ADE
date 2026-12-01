@@ -280,7 +280,9 @@ struct CloudAdPriceWords: Equatable {
 
   /// Line 2: why its price is not the one the switch suggests: the full
   /// price while ads are on, or the ad price while ads are off. Nil otherwise.
-  func reasonLine(_ price: CloudPricingState.Price) -> String? {
+  /// `chatUnit`: the line sits in a chat, so a computer at the full price for
+  /// want of use says the next message brings the price with ads, in that unit.
+  func reasonLine(_ price: CloudPricingState.Price, chatUnit: CloudRateUnit? = nil) -> String? {
     // Two equal rates (a paid plan's Small, an iPhone started before Pricing v3): one price, no reason.
     guard ads.available, price.rateMilli != price.otherRateMilli else { return nil }
     // Ads off, yet the ad price: an ad window still open (another place or
@@ -293,6 +295,10 @@ struct CloudAdPriceWords: Equatable {
     case "automation": return "Full price: an automation runs here"
     case "outside_agent": return "Full price: an outside agent works here"
     case "not_in_use":
+      if let chatUnit {
+        let other = price.otherRateMilli
+        return "Full price until your next message. Then \(other == 0 ? "free" : "\(credits(other)) \(chatUnit.long)") with ads."
+      }
       guard let span = cloudAdWindowPhrase(ads.windowMinutes) else { return "Full price: no chat in use lately" }
       return "Full price: no chat in use \(span)"
     case "unverified": return "Full price: ads cannot show on this connection"
