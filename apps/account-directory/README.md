@@ -995,6 +995,39 @@ them as mentions with no computer awake.
 - The rows go when the machine leaves the account (`dropAccountLanes`, best
   effort; a failure logs `account_lanes.machine_lanes_delete_failed`).
 
+## Spend cap totals
+
+`GET/POST /account/spend` (`src/spendCap/routes.ts`, migration `0088`) keeps
+what pay-per-use chat turns cost, so the spend cap (ADE-233) counts every
+computer the same way. The cap's rules are account settings (push relay,
+`usage.spendCap` under the repository scope and `all`); this route only counts.
+The machine side is `apps/desktop/src/main/services/usage/spendCapAccount.ts`.
+
+- **POST** (machines only; a browser Origin answers 403): `{ turns, machineKey? }`,
+  at most 100 turns. A turn is `{ turnKey, repoKey, provider, costUsd,
+  estimated, finishedAt }`. The key is `(account, turnKey)`: a re-send is
+  `unchanged`, a changed cost `replaced` (never added), a new one `inserted`.
+  The first report's finish time and machine stay.
+- **Clock skew:** `finished_at` is the machine's time clamped to the server's
+  now. A turn older than 8 days answers `too_old`; an unreadable one `invalid`
+  (a cost below 0 or above $10,000, a repo key that is not `repo:host/owner/name`).
+- **Daily bound:** 5,000 rows added or changed per account per UTC day
+  (`ACCOUNT_SPEND_MAX_WRITES_PER_DAY`), claimed in one conditional upsert on
+  `account_spend_days` (`count + n <= bound`, `changes === 1`) before the
+  writes; a write that changed nothing gives its slot back. Past it, a turn
+  answers `daily_limit` and the machine retries an hour later. Requests also
+  count against the `spend` bucket (120 a minute).
+- **GET** `?repo=&day=&week=`: dollars since the caller's day and week start
+  (epoch ms, computed in the cap's time zone; a day start more than 27 hours
+  back or a week start more than 8 days back answers 400). `project` sums every
+  address the account project list has for the repository, so a renamed
+  repository keeps its turns; `allProjects` sums the account. Each sum has
+  `byProvider`, `estimated` and `machines`. The web client's exact origin may
+  read.
+- **Retention:** rows go 15 days after their finish (the minute cron, 500 a
+  tick), day counts after a week, and both with the account
+  (`accountDeletion.ts`).
+
 ## Lane sharing
 
 One account (the giver) gives another account (the receiver) limited access

@@ -11,7 +11,7 @@ project; the renderer edits and shows them.
 - `apps/desktop/src/main/services/automations/automationSecretService.ts`: env-ref-only secrets.
 - `apps/desktop/src/main/services/automations/automationPlannerService.ts`: rule validation before save.
 - `apps/desktop/src/shared/automationLimits.ts`: agent and step limit bounds.
-- `apps/desktop/src/main/services/usage/budgetCapService.ts`: budget caps.
+- `apps/desktop/src/main/services/usage/budgetCapService.ts`: the spend cap check.
 - `apps/desktop/src/shared/types/config.ts`: `AutomationGuardrails`, `AutomationOutputs`, `AutomationVerification`.
 
 ## Gotchas
@@ -130,11 +130,14 @@ runs are the exception; the delegator answers from Linear.
 
 ## Budget caps
 
-Set in the header Usage popup (`HeaderUsageControl`, `UsageLimitsBand`, with
-`BudgetCapEditor` from `components/settings/`). `budgetCapService` enforces
-project caps; `usd-per-run` caps read usage keyed to the active run id, so a
-previous run's spend does not block the next. A breach pauses the run with an
-intervention. `billingCode` (default `auto:<id>`) slices spend per rule.
+The spend cap (Settings › Project › Agents; see
+[usage tracking](../onboarding-and-settings/usage-tracking.md#spend-cap))
+follows the account. Each cap has an Automations choice, block or warn,
+apart from the one for chats. A run asks `budgetCapService.checkSpendCap`
+before it starts: a block fails the run with the cap's sentence in its
+history, and the next run asks again. A cap can name one rule
+(`automationRuleId`, from the old per-rule caps). `usd-per-run` caps are read
+but count nothing yet: a run's dollars are not tracked per run.
 
 ## Audit trail
 
