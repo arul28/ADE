@@ -30,6 +30,7 @@ import {
   type GitCheckoutProgress,
 } from "../git/git";
 import { runGitWithGithubAuthFallback, runGitWithGithubAuthFallbackOrThrow } from "../git/gitTransportAuth";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { describeUnsavedWorktreeWork, describeWorkInOtherRepos, readWorktreeDirty, UNCOMMITTED_CHANGES_REASON } from "../git/worktreeState";
 import {
   applySavedLaneFiles,
@@ -1573,6 +1574,12 @@ export type LaneCreateRuntimeOptions = {
   signal?: AbortSignal;
   /** The caller already fetched the start branch (the chat launch's fetch stage). */
   skipStartFetch?: boolean;
+  /**
+   * An automation run made this lane. Its `lane-created` event says so, and
+   * `lane.created` rules do not run for it: a rule that makes a lane would
+   * otherwise feed on its own lanes.
+   */
+  byAutomation?: boolean;
 };
 
 export type LaneDeleteTeardownDeps = {
@@ -4607,6 +4614,7 @@ export function createLaneService({
       laneName: summary.name,
       color: summary.color,
       lane: summary,
+      ...(runtimeOptions.byAutomation ? { byAutomation: true } : {}),
     });
 
     return summary;
@@ -5614,6 +5622,8 @@ export function createLaneService({
       laneId,
       laneName: row.name,
       color: row.color,
+      branchRef: row.branch_ref,
+      folder: row.folder,
       ...(options.autoArchive ? { autoArchive: { ...options.autoArchive, projectRoot } } : {}),
     });
   };
@@ -7335,6 +7345,7 @@ export function createLaneService({
             autoNamedBranch,
             ...issues,
           }, runtimeOptions);
+          if (!runtimeOptions.byAutomation) markFeatureFound("lanes");
           return {
             ...lane,
             createdFrom: {
@@ -7420,6 +7431,7 @@ export function createLaneService({
             });
           }
         }
+        if (!runtimeOptions.byAutomation) markFeatureFound("lanes");
         return {
           ...lane,
           createdFrom: {

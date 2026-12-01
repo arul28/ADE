@@ -52,7 +52,7 @@ import type {
 import type { ChatLaunchArgs, ChatLaunchLaneConfig } from "../../../shared/types/chatLaunch";
 import { followCloudLaneLaunch } from "../../../shared/cloudLaneLaunch";
 import { AUTOMATION_LANE_MODES, AUTOMATION_STEP_TYPES, AUTOMATION_TRIGGER_TYPES, triggerDeliveryKeyForType } from "../../../shared/types";
-import type { AutomationCapabilities } from "../../../shared/types";
+import type { AutomationCapabilities, LaneLifecycleEvent } from "../../../shared/types";
 import { advanceLaneToPrHead, resolvePrBranchLane, type AutomationPrLaneService } from "./automationPrBranchLane";
 import {
   createAutomationTestRuns,
@@ -102,6 +102,7 @@ import {
 import { SessionTurnAbandonedError } from "../chat/sessionTurnLimits";
 import { PENDING_INPUT_SEND_BLOCKED_MESSAGE } from "../../../shared/pendingInputAnswers";
 import { isMovedAwayChatError } from "../../../shared/crossMachineMoveLock";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { CROSS_MACHINE_CALLER_FIELDS } from "../../../shared/crossMachineHandoff";
 import { BRAND } from "../../../shared/brand";
 import { ADE_CLI_COMMAND_NAMES } from "../../../shared/cliCommandNames";
@@ -1571,6 +1572,39 @@ function toAction(row: AutomationActionRow): AutomationActionResult {
   };
 }
 
+/** At most this many lanes start `lane.created` rules in one window; more is a loop, not a person. */
+const LANE_CREATED_BURST_LIMIT = 12;
+const LANE_CREATED_BURST_WINDOW_MS = 60_000;
+
+/**
+ * Runs the lane.created / lane.archived automations from the lane's own
+ * lifecycle event, so every way a lane is made or archived counts: the
+ * desktop, the CLI, the phone, an agent, a Linear launch. Both hosts call it
+ * from `laneService`'s `onLifecycleEvent`. A lane an automation made does
+ * not run `lane.created` rules, so no rule feeds on its own lanes.
+ */
+export function dispatchLaneAutomation(
+  automations: Pick<ReturnType<typeof createAutomationService>, "onLaneCreated" | "onLaneArchived"> | null | undefined,
+  event: LaneLifecycleEvent,
+): void {
+  if (!automations || !event.laneId) return;
+  if (event.type === "lane-created" && event.lane && !event.byAutomation) {
+    automations.onLaneCreated({
+      laneId: event.laneId,
+      laneName: event.laneName,
+      branchRef: event.lane.branchRef,
+      folder: event.lane.folder ?? null,
+    });
+  } else if (event.type === "lane-archived") {
+    automations.onLaneArchived({
+      laneId: event.laneId,
+      laneName: event.laneName,
+      branchRef: event.branchRef ?? null,
+      folder: event.folder ?? null,
+    });
+  }
+}
+
 export function createAutomationService({
   db,
   logger,
@@ -2537,6 +2571,8 @@ export function createAutomationService({
     // `{{run.id}}` for later steps; a test waits for this row to answer.
     args.trigger.run = { ...args.trigger.run, id: runId, automationId: args.rule.id };
     testRunStartedListeners.get(args.trigger)?.(inserted);
+    // The run row exists: a real trigger started it, not a manual run or a test.
+    if (!args.trigger.test && args.trigger.triggerType !== "manual") markFeatureFound("automations");
     return inserted;
   };
 
@@ -3663,7 +3699,7 @@ export function createAutomationService({
           trigger.summary ?? null,
         ].filter(Boolean).join("\n");
       // Starts the way the project's new-lane defaults say.
-      const lane = await laneService.create({ name: laneName, description });
+      const lane = await laneService.create({ name: laneName, description }, { byAutomation: true });
       trigger.laneId = lane.id;
       trigger.laneName = lane.name;
       trigger.branch = lane.branchRef;
@@ -4189,7 +4225,7 @@ export function createAutomationService({
     const lane = await laneService.create({
       name: candidate,
       description,
-    });
+    }, { byAutomation: true });
     trigger.laneId = lane.id;
     trigger.laneName = lane.name;
     trigger.branch = lane.branchRef;
@@ -5248,6 +5284,9 @@ export function createAutomationService({
       });
     }
   };
+
+  /** When `lane.created` rules last ran, for the burst limit in `onLaneCreated`. */
+  let laneCreatedDispatches: number[] = [];
 
   /** True the first time `key` is claimed in this project's kv; false after. */
   const claimOnce = (key: string): boolean => {
@@ -6463,6 +6502,15 @@ export function createAutomationService({
     },
 
     onLaneCreated(args: { laneId: string; laneName: string; branchRef?: string | null; folder?: string | null }) {
+      // A circuit breaker under the `byAutomation` tag: a rule that makes lanes
+      // some other way (a `daex` lane action) must not run away with the disk.
+      const now = Date.now();
+      laneCreatedDispatches = laneCreatedDispatches.filter((at) => now - at < LANE_CREATED_BURST_WINDOW_MS);
+      if (laneCreatedDispatches.length >= LANE_CREATED_BURST_LIMIT) {
+        logger.warn("automations.lane_created.burst_skipped", { laneId: args.laneId, inWindow: laneCreatedDispatches.length });
+        return;
+      }
+      laneCreatedDispatches.push(now);
       const keywords = dedupeStrings([args.folder]);
       void dispatchTrigger({
         triggerType: "lane.created",

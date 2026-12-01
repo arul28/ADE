@@ -1551,25 +1551,6 @@ function requireAppContextServices<K extends keyof AppContext>(
   }
 }
 
-function notifyLaneCreated(ctx: AppContext, lane: LaneSummary): void {
-  ctx.automationService?.onLaneCreated?.({
-    laneId: lane.id,
-    laneName: lane.name,
-    branchRef: lane.branchRef,
-    folder: lane.folder ?? null,
-  });
-}
-
-function notifyLaneArchived(ctx: AppContext, lane: LaneSummary | null): void {
-  if (!lane) return;
-  ctx.automationService?.onLaneArchived?.({
-    laneId: lane.id,
-    laneName: lane.name,
-    branchRef: lane.branchRef,
-    folder: lane.folder ?? null,
-  });
-}
-
 function clampLayout(layout: DockLayout): DockLayout {
   const out: DockLayout = {};
   for (const [k, v] of Object.entries(layout)) {
@@ -8150,7 +8131,6 @@ export function registerIpc({
       ...(arg.operationId ? { operationId: arg.operationId } : {}),
     });
     await ensureActiveLanePortLease(ctx, lane.id);
-    notifyLaneCreated(ctx, lane);
     return lane;
   });
 
@@ -8158,7 +8138,6 @@ export function registerIpc({
     const ctx = ensureLaneContext();
     const lane = await ctx.laneService.importBranch(arg);
     await ensureActiveLanePortLease(ctx, lane.id);
-    notifyLaneCreated(ctx, lane);
     return lane;
   });
 
@@ -8200,40 +8179,22 @@ export function registerIpc({
 
   handle(IPC.lanesArchive, async (_event, arg: ArchiveLaneArgs): Promise<void> => {
     const ctx = ensureLaneContext();
-    const lane = await ctx.laneService
-      .list({ includeArchived: true, includeStatus: false })
-      .then((lanes) => lanes.find((entry) => entry.id === arg.laneId) ?? null)
-      .catch(() => null);
     // Docker teardown runs inside `laneService.archive` via the late-bound
     // env-teardown hook, so every archive path gets it, not just this one.
     await ctx.laneService.archive(arg);
-    try {
-      releaseLaneRuntimeResources(ctx, arg.laneId);
-    } finally {
-      notifyLaneArchived(ctx, lane);
-    }
+    releaseLaneRuntimeResources(ctx, arg.laneId);
   });
 
   handle(
     IPC.lanesArchiveAndReclaim,
     async (_event, arg: ArchiveAndReclaimLaneArgs): Promise<ArchiveAndReclaimLaneResult> => {
       const ctx = ensureLaneContext();
-      const lane = await ctx.laneService
-        .list({ includeArchived: true, includeStatus: false })
-        .then((lanes) => lanes.find((entry) => entry.id === arg.laneId) ?? null)
-        .catch(() => null);
       // `includeArchived`: teardown resolution must survive a status write
       // landing first, and an archived lane's compose stack still needs to come
       // down. Every teardown site on every host resolves this way.
       const teardownEnv = await buildLaneEnvTeardown(ctx, arg.laneId, { includeArchived: true });
       return await ctx.laneService.archiveAndReclaim(arg, {
-        onArchived: () => {
-          try {
-            releaseLaneRuntimeResources(ctx, arg.laneId);
-          } finally {
-            notifyLaneArchived(ctx, lane);
-          }
-        },
+        onArchived: () => releaseLaneRuntimeResources(ctx, arg.laneId),
         teardownEnv,
       });
     },

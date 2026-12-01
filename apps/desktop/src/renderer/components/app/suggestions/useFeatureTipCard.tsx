@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { APP_BANNER_PRIORITY, useAppBanner } from "../../ui/notice/appBannerStore";
-import { adeTipGroup, machineTipOrder, runTipAction, tipOfferedAsCard, type AdeTip } from "../../../onboarding/adeTips";
+import { adeTipGroup, machineTipOrder, runTipAction, tipOfferedAsCard, tipsLeadingFrom, type AdeTip } from "../../../onboarding/adeTips";
+import { foundFeaturesNow, isFeatureFound } from "../../../onboarding/foundFeatures";
 import {
   answerTipCard,
   claimTipCard,
@@ -52,10 +53,16 @@ function useAgentBusy(agentWorking: boolean): boolean {
   return agentWorking || quiet;
 }
 
-/** The tip to offer next: the first in this computer's random order not tried or shown yet. */
+/**
+ * The tip to offer next, of those not tried, shown or already found: first
+ * one that follows from a feature found lately (a paired phone leads to the
+ * simulator on it), else the first in this computer's random order.
+ */
 function nextTip(): AdeTip | null {
   const done = doneTipIds();
-  return machineTipOrder().find((tip) => tipOfferedAsCard(tip) && !done.has(tip.id)) ?? null;
+  const found = foundFeaturesNow();
+  const open = (tip: AdeTip) => tipOfferedAsCard(tip) && !done.has(tip.id) && !isFeatureFound(tip.id);
+  return tipsLeadingFrom(found).find(open) ?? machineTipOrder().find(open) ?? null;
 }
 
 export function useFeatureTipCard(enabled: boolean, agentWorking: boolean): void {

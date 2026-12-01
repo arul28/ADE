@@ -1,9 +1,11 @@
-import { useState, type CSSProperties } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import { CaretLeft, CaretRight, Lightbulb } from "@phosphor-icons/react";
 import { WelcomeCardHead } from "../../projects/ProjectWelcomeSidePanels";
 import { useAppStore } from "../../../state/appStore";
 import { adeTipGroup, machineTipOrder, runTipAction, tipActionAvailable, tipIndexForDay } from "../../../onboarding/adeTips";
 import { markTipTried } from "../../../onboarding/situationalSuggestions";
+import { useFoundFeatures } from "../../../onboarding/foundFeatures";
+import { isFoundFeatureId } from "../../../../shared/foundFeatures";
 import { openAdeTips } from "../../onboarding/tips/AdeTipsDialog";
 import { useGoTo } from "../../onboarding/spotlight/useGoTo";
 import { AdeTourCursorArt } from "../../onboarding/tour/AdeTourCursorArt";
@@ -15,7 +17,7 @@ import "../../onboarding/tips/adeTips.css";
 import { BRAND } from "../../../../shared/brand";
 
 /**
- * One ADE tip at a time. Today's tip is picked from the date in this
+ * One ADE tip at a time, of those not already used (found features). Today's tip is picked from the date in this
  * computer's own random order (`machineTipOrder`), so it holds all day,
  * changes tomorrow and differs between machines; the arrows step through the rest. "All tips" opens
  * the ADE Tips dialog on the tip showing here. No reads and no timers of its
@@ -28,7 +30,13 @@ export default function AdeTipsWidget({ item }: HomeWidgetProps) {
   const dayStart = useLocalDayStart();
   const [step, setStep] = useState(0);
 
-  const order = machineTipOrder();
+  const found = useFoundFeatures();
+  // Features already used are not news: the widget steps through the rest (all of them once every one is found).
+  const order = useMemo(() => {
+    const all = machineTipOrder();
+    const left = all.filter((tip) => !isFoundFeatureId(tip.id) || found[tip.id] === undefined);
+    return left.length ? left : all;
+  }, [found]);
   const count = order.length;
   const index = (((tipIndexForDay(dayStart, count) + step) % count) + count) % count;
   const tip = order[index]!;

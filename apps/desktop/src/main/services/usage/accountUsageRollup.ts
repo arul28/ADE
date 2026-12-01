@@ -47,7 +47,7 @@ import type {
   UsageWindow,
 } from "../../../shared/types";
 import { poolLiveQuota } from "../../../shared/usageLiveQuota";
-import { localDayKey, localDayOrdinal } from "./localDay";
+import { calculateStreaks, localDayKey, localDayOrdinal } from "./localDay";
 import { isSameTranscriptSource } from "./accountUsageSource";
 import { addCostSplit, emptyCostSplit, finalizeCostSplit, parseCostSplit } from "../../../shared/usageCostSplit";
 import { BRAND } from "../../../shared/brand";
@@ -886,6 +886,12 @@ export function mergeAccountUsageStats({
   }
   for (const day of activity.activeDates) activeDates.add(day);
   stats.summary.activeDays = Math.max(stats.summary.activeDays ?? 0, activeDates.size);
+  // Streaks too: a day on any machine keeps the run going. The local streak
+  // reads every day this database ever saw, while these dates stop at the
+  // range, so the larger of the two wins.
+  const streaks = calculateStreaks(activeDates, localStats.range.until);
+  stats.summary.currentStreakDays = Math.max(stats.summary.currentStreakDays ?? 0, streaks.current);
+  stats.summary.longestStreakDays = Math.max(stats.summary.longestStreakDays ?? 0, streaks.longest);
 
   // Live quota pools across every machine that reported it, local first. Live
   // readings do not depend on the historical rollup being ready, so this reads

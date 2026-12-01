@@ -844,8 +844,12 @@ export type LaneLifecycleEvent = {
   lane?: LaneSummary;
   /** `lane-branch-updated` from a drift resolution: the branch the lane left. */
   previousBranchRef?: string;
-  /** `lane-branch-updated` from a drift resolution: the branch the lane follows now. */
+  /** `lane-branch-updated` from a drift resolution: the branch the lane follows now. `lane-archived`: the branch it was on. */
   branchRef?: string;
+  /** `lane-archived`: the lane's folder, for automations that match on it. */
+  folder?: string | null;
+  /** `lane-created`: an automation run made the lane, so `lane.created` rules skip it. */
+  byAutomation?: boolean;
   /** True when ADE adopted the branch on its own because an agent in the lane switched to it. */
   adoptedByAgent?: boolean;
   /**

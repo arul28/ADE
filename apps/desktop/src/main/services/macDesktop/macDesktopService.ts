@@ -155,6 +155,7 @@ import {
 } from "../linuxDesktop/linuxScreenTelemetry";
 import { readLinuxLaneLaunchEnv, type LinuxLaneLaunchEnv } from "../linuxDesktop/linuxDesktopSeatProvider";
 import { BRAND } from "../../../shared/brand";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { installedDesktopAppDisplayName } from "../../../shared/packageChannel";
 import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
@@ -754,7 +755,11 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
     noteStreamActivity: (laneId) => streamServer.noteActivity(laneId),
     toServiceError,
     serviceError: (code, message) => new MacDesktopError(code, message),
-    onAgentActed: () => captureOutcome("agent_drove"),
+    onAgentActed: () => {
+      captureOutcome("agent_drove");
+      // An agent really used this lane's screen, not just that it opened.
+      markFeatureFound("private-desktop");
+    },
   });
   // The takeover fast path on the stream server goes straight to the input
   // module; bound here because input is built after streaming.

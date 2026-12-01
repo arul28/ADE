@@ -50,6 +50,7 @@ import {
   withUserPath,
 } from "../shared/utils";
 import { createFileWatcherService } from "./fileWatcherService";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { createFileSearchIndexService } from "./fileSearchIndexService";
 import { nonAsarFs } from "../shared/nonAsarFs";
 import { removeTreeOffProcess } from "../shared/removeTreeOffProcess";
@@ -1092,6 +1093,7 @@ export function createFileService({
           reason: "file_write_atomic"
         });
       }
+      markFeatureFound("files");
     },
 
     listWorkspaces(args: FilesListWorkspacesArgs = {}): FilesWorkspace[] {
@@ -1451,6 +1453,7 @@ export function createFileService({
         shouldIgnore: shouldIgnoreForRoot(workspace.rootPath)
       });
       emitLaneMutation(args.workspaceId, "file_write");
+      markFeatureFound("files");
       return receipt;
     },
 
@@ -1471,6 +1474,7 @@ export function createFileService({
         shouldIgnore: shouldIgnoreForRoot(workspace.rootPath)
       });
       emitLaneMutation(args.workspaceId, "file_create");
+      markFeatureFound("files");
     },
 
     createDirectory(args: FilesCreateDirectoryArgs): void {

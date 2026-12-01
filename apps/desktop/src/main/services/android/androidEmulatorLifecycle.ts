@@ -12,6 +12,7 @@ import { androidAvdDisplayName } from "../../../shared/androidDevicePresentation
 import { androidLowDiskSentence } from "../../../shared/androidDisk";
 import { captureError } from "../../../shared/sentry/capture";
 import type { Logger } from "../logging/logger";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { getErrorMessage } from "../shared/utils";
 import { readAndroidAvd } from "./androidAvds";
 import type { createAndroidCrashWatch } from "./androidCrashWatch";
@@ -375,6 +376,7 @@ export function createAndroidEmulatorLifecycle(ctx: AndroidEmulatorLifecycleCont
         adbRestarted: boot.adbRestarted,
       });
       deps.captureAnalytics?.("device_booted");
+      markFeatureFound("ios-simulator");
       slot.transient = null;
       watchExit(slot, hooks, launch);
       return { launch, boot };

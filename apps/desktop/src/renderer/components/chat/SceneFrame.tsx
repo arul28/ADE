@@ -19,6 +19,7 @@ import {
 import { parseDeeplink } from "../../../shared/deeplinks";
 import type { SceneDataPayload } from "../../../shared/sceneDataProjection";
 import { openUrlInAdeBrowser } from "../../lib/openExternal";
+import { markFoundHere } from "../../onboarding/foundFeatures";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { COLORS } from "../lanes/laneDesignTokens";
 import { Dialog } from "../ui/dialog";
@@ -190,6 +191,10 @@ export function SceneFrame({
   const canFileProof = chatRunsOnThisComputer(chatScope);
   const parsed = useMemo(() => parseSceneFence(source), [source]);
   const failed = isSceneParseFailure(parsed);
+  // An agent answered with a live chart, view or form and it rendered here.
+  useEffect(() => {
+    if (!failed) markFoundHere("scenes");
+  }, [failed]);
   const usesThree = !failed && sceneUsesThree(parsed.html);
   const title = (!failed && parsed.title) || "Generated view";
   const frameRef = useRef<HTMLIFrameElement | null>(null);

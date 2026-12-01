@@ -235,6 +235,8 @@ import {
   captureAgentTurnSettledAnalytics,
   captureChatAutoResumeAnalytics,
   captureChatCompactionAnalytics,
+  captureChatHandoffReplayAnalytics,
+  captureChatSideChatAnalytics,
   captureAppControlAnalytics,
   captureMacDesktopAnalytics,
   captureAppleDeviceAnalytics,
@@ -247,6 +249,7 @@ import {
   captureRemoteWorkAnalytics,
   captureSessionMetadataRegeneratedAnalytics,
 } from "../../desktop/src/main/services/analytics/agentTurnProductAnalytics";
+import { addFeatureFoundSink, createFeatureFoundRecorder } from "../../desktop/src/main/services/onboarding/featureFound";
 import {
   captureAutomationRunOnChangedAnalytics,
   captureChatAccountSwitchedAnalytics,
@@ -392,7 +395,7 @@ import type { createFileService } from "../../desktop/src/main/services/files/fi
 import type { AppNavigationRequest, AppNavigationResult, PortLease, SyncRoleSnapshot, PrSummary } from "../../desktop/src/shared/types";
 import type { PrEventPayload } from "../../desktop/src/shared/types/prs";
 import type { AndroidEmulatorServiceApi } from "../../desktop/src/shared/types/androidEmulator";
-import { createAutomationService } from "../../desktop/src/main/services/automations/automationService";
+import { createAutomationService, dispatchLaneAutomation } from "../../desktop/src/main/services/automations/automationService";
 import { createAutomationPlannerService } from "../../desktop/src/main/services/automations/automationPlannerService";
 import {
   createAutomationAdeActionLookup,
@@ -1498,6 +1501,8 @@ export async function createAdeRuntime(args: {
     const cloudLaneNameSyncRef: { current: CloudLaneNameSync | null } = { current: null };
     // The account lane index (accountLaneIndexPublisher.ts): set once the lane and PR services exist.
     const accountLanesRef: { note: (() => void) | null } = { note: null };
+    // Lane automations (lane.created / lane.archived): set once the automation service exists.
+    const laneAutomationsRef: { current: Pick<ReturnType<typeof createAutomationService>, "onLaneCreated" | "onLaneArchived"> | null } = { current: null };
     let linearIssueTrackerRef: ReturnType<typeof createLinearIssueTracker> | null = null;
     let githubServiceRef: ReturnType<typeof createGithubService> | null = null;
     let jiraServiceRef: ReturnType<typeof createJiraService> | null = null;
@@ -1549,6 +1554,7 @@ export async function createAdeRuntime(args: {
         // them in every browser, and close none.
         if (event.type === "lane-deleted" && event.laneId) cloudChatUploaderRef.current?.noteLaneDeleted(event.laneId);
         accountLanesRef.note?.();
+        dispatchLaneAutomation(laneAutomationsRef.current, event);
         // Lane sharing: an archived lane pauses its shares (guests are closed
         // and refused until it is unarchived); a deleted lane ends them. Shares
         // key on the lane id, so a rename or a branch change only tells the
@@ -1800,6 +1806,14 @@ export async function createAdeRuntime(args: {
       accountVaultStore,
       passwordService,
     } = accountRuntimeLifecycle;
+    if (accountSettingsStore) {
+      // Features this machine's actions find go on the account under its own key.
+      teardown.push(addFeatureFoundSink(createFeatureFoundRecorder({
+        store: accountSettingsStore,
+        getDeviceId: accountRuntimeLifecycle.getAccountDeviceId,
+        onFound: () => pushEvent("runtime", { type: "account_settings_changed" }),
+      })));
+    }
     // The registry's secret values for the tracked agent CLIs this brain
     // starts (`trackedCliUserMcp.ts`): one account vault per brain process.
     if (accountVaultStore) {
@@ -3623,6 +3637,16 @@ export async function createAdeRuntime(args: {
           projectId,
           event,
         }),
+        onChatHandoffReplay: (event) => captureChatHandoffReplayAnalytics({
+          analytics: productAnalyticsService,
+          projectId,
+          event,
+        }),
+        onSideChatOutcome: (event) => captureChatSideChatAnalytics({
+          analytics: productAnalyticsService,
+          projectId,
+          event,
+        }),
         onCtoMessageReaction: () => reportCtoMessageReaction(productAnalyticsService),
         onAutoResumeOutcome: (properties) => captureChatAutoResumeAnalytics({
           analytics: productAnalyticsService,
@@ -3938,6 +3962,7 @@ export async function createAdeRuntime(args: {
       })
       : null;
     automationServiceRef = automationService;
+    laneAutomationsRef.current = automationService;
     if (automationService) {
       // A rule edited, added, deleted or re-homed on another computer reaches
       // this one through the account store; reschedule and tell the editor.

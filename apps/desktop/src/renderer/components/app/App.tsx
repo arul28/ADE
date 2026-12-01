@@ -53,6 +53,7 @@ const ProjectWelcomePage = React.lazy(() => import("../projects/ProjectWelcomePa
 import { OnboardingBootstrap } from "../onboarding/OnboardingBootstrap";
 import { LaunchGate } from "../onboarding/LaunchGate";
 import { UpdateRequiredGate } from "./UpdateRequiredGate";
+import { FoundFeatureToastHost } from "../onboarding/tips/FoundFeatureToasts";
 import { OnboardingHintHost } from "../onboarding/hints/OnboardingHintHost";
 import { OnboardingTourHost } from "../onboarding/tour/OnboardingTourHost";
 import { AdeTipsDialogHost } from "../onboarding/tips/AdeTipsDialog";
@@ -224,6 +225,7 @@ import { adeCloudProjectForTabId } from "../../state/adeCloudTabs";
 import { adeCloudBinding, isAdeCloudBinding, openAdeCloudTabFor } from "../../../shared/adeCloud/binding";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import { getDirtyFileTextForWindow } from "../../lib/dirtyWorkspaceBuffers";
+import { markFoundHere } from "../../onboarding/foundFeatures";
 import { filesProjectCacheKey, releaseFilesProjectCaches } from "../files/v2/filesTreeCache";
 import { getAiStatusCached } from "../../lib/aiDiscoveryCache";
 import { dispatchWorkSurfaceRevealed } from "../terminals/workSurfaceVisibility";
@@ -1962,7 +1964,11 @@ function AppNavigationBridge() {
     const onNavigate = window.ade?.app?.onNavigate;
     if (!onNavigate) return;
     return onNavigate((request: AppNavigationRequest) => {
-      void dispatchLatest(request.target);
+      // A link that landed on its target (this window, another machine, the
+      // phone's link) is the deep-link feature doing its job.
+      void dispatchLatest(request.target).then((landed) => {
+        if (landed) markFoundHere("deep-links");
+      });
     });
   }, [dispatchLatest]);
 
@@ -2196,6 +2202,8 @@ export function App() {
           <AnnouncementsHostLoader />
           {/* ADE Tips, opened from the help menu, the home widget or the palette. */}
           <AdeTipsDialogHost />
+          {/* A quiet toast when a feature is used for the first time, on any machine. */}
+          <FoundFeatureToastHost />
           {/* The ring "Try it" leaves around the control it went to. */}
           <SpotlightHost />
           {/* "May this agent use the ADE browser?" — only when the setting asks. */}

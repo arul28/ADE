@@ -3,6 +3,7 @@ import { createCodexPlanDecisions, readCodexPlanHandoffs, type CodexPlanHandoffR
 import { cutTextAtCodePoint, tailTextAtCodePoint } from "../../../shared/codePointText";
 import { StringDecoder } from "node:string_decoder";
 import { githubExtraHeaderGitEnv, runGitWithGithubAuthFallback } from "../git/gitTransportAuth";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { COMPACT_FIRST_MIN_TOKENS, compactFirstIdleMs, compactFirstIdleMsFromEnv, compactFirstMinTokensFromEnv, compactFirstOffer, compactFirstSupportedProvider, warmIdleCompactAtMs } from "../../../shared/compactFirst";
 import { AdeExpectedError, markExpected } from "../../../shared/expectedError";
 import type { CtoAccountCopyRoutine } from "../../../shared/ctoAccountCopy";
@@ -26017,6 +26018,7 @@ export function createAgentChatService(args: {
         providerLogin: { kind: "switched", place: "chat", provider: to.provider, from: { instanceId: from.id, label: accountLabel(from) }, to: { instanceId: to.id, label: accountLabel(to) } },
       });
       onAccountSwitched?.({ provider: to.provider });
+      markFeatureFound("another-account");
       return { ok: true, instanceId: to.id };
     })();
     accountSwitchesInFlight.set(normalizedSessionId, switching);
@@ -26356,6 +26358,10 @@ export function createAgentChatService(args: {
 
     writeTranscript(managed, storedEnvelope);
     recordChatEventInHistory(storedEnvelope);
+    // The person's own words reached the CTO chat (a scheduled wake, an agent
+    // relay or a continuation ADE wrote is not one).
+    if (decoratedEvent.type === "user_message" && managed.session.identityKey === "cto"
+      && isPersonAuthoredUserMessage(decoratedEvent.metadata)) markFeatureFound("cto");
     onEvent?.(liveEnvelope);
     for (const subscriber of eventSubscribers) {
       try {
@@ -52789,6 +52795,9 @@ export function createAgentChatService(args: {
         },
       });
     }
+    // A fresh spawn (never a resumed card) is a subagent that actually started
+    // on a provider and model, which is what the model mention asks for.
+    if (child.spawnKind === "subagent" && !child.resumed) markFeatureFound("at-menu");
     emitChatEvent(parent, {
       type: "subagent_started",
       taskId: `chat:${child.sessionId}`,
@@ -55861,6 +55870,7 @@ export function createAgentChatService(args: {
       metadata: { kind: "handoff", hideFullPrompt: true },
       reasoningEffort: targetReasoningEffort,
     }, { awaitDispatch: true });
+    markFeatureFound("handoff");
     return {
       session: ensureManagedSession(created.id).session,
       usedFallbackSummary: true,
@@ -56272,6 +56282,9 @@ export function createAgentChatService(args: {
       });
     }
 
+    // The new chat exists and its history is in place, whether it replayed the
+    // transcript or forked the provider's own thread.
+    markFeatureFound("handoff");
     return {
       session: createdManaged.session,
       usedFallbackSummary: handoffMode === "brief" ? usedFallbackSummary : false,
@@ -59902,6 +59915,7 @@ export function createAgentChatService(args: {
           }
         }
       }
+      if (event.outcome === "continued") markFeatureFound("handoff");
       onCrossMachineMoveOutcome?.({ sessionId: event.sessionId, handoffId: event.handoffId, outcome: event.outcome });
     },
     logger,
@@ -69650,6 +69664,8 @@ export function createAgentChatService(args: {
       // A dropped steer delivered nothing; the comments go back.
       if (isDroppedSteer(result)) reviewed.restore();
       else if (reviewed.block && result.queued) rememberQueuedSteerReview(result.steerId, reviewed.block, reviewed.restore);
+      // A steered turn is the feature working; a scheduled wake firing is not a person typing.
+      if (!isDroppedSteer(result) && reviewed.args.metadata?.scheduledWake == null) markFeatureFound("steer");
       return result;
     } catch (error) {
       reviewed.restore();
@@ -75766,6 +75782,7 @@ export function createAgentChatService(args: {
         lastCheckedAt: createdAt,
       } : {}),
     });
+    if (managedTarget?.session.identityKey === "cto") markFeatureFound("cto");
     return {
       item: toScheduledWorkItem(schedule),
       timeZone: timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -85031,6 +85048,7 @@ export function createAgentChatService(args: {
         });
       }
       void refreshHeadShaStartForManagedExecutionLane(managed).catch(() => undefined);
+      markFeatureFound("rewind");
       return {
         canRewind: true,
         filesChanged: restoredFiles,
@@ -85072,6 +85090,7 @@ export function createAgentChatService(args: {
       const canRewind = result.outcome === "success" || result.outcome === "checkpoint-cleanup-failed" || result.outcome === "snapshot-prune-failed";
       if (!canRewind) return { canRewind: false, error: result.error ?? `Copilot rewind ended with ${result.outcome}.`, filesChanged: result.restoredFiles ?? [], insertions: 0, deletions: 0, dryRun, conversationRollback: true };
       emitChatEvent(managed, { type: "system_notice", noticeKind: "file_persist", message: result.restoredFiles.length ? `Copilot context rolled back and ${result.restoredFiles.length} file${result.restoredFiles.length === 1 ? "" : "s"} restored.` : "Copilot context rolled back.", detail: result.restoredFiles.join("\n") || undefined });
+      markFeatureFound("rewind");
       return { canRewind: true, filesChanged: result.restoredFiles, insertions: preview.files.reduce((sum, file) => sum + file.linesAdded, 0), deletions: preview.files.reduce((sum, file) => sum + file.linesRemoved, 0), dryRun, conversationRollback: true };
     }
     if (managed.runtime?.kind === "claude" && managed.runtime.busy && !dryRun) {
@@ -85087,6 +85106,7 @@ export function createAgentChatService(args: {
       dryRun,
     );
     if (!dryRun && result.canRewind) {
+      markFeatureFound("rewind");
       emitChatEvent(managed, {
         type: "system_notice",
         noticeKind: "file_persist",
@@ -86614,6 +86634,7 @@ ${schedule.prompt}`
       try {
         const outcome = await deliverDraft(entry, draftDeliveryDeps);
         if (store) recordDraftOutcome(entry, outcome, claimToken);
+        if (outcome.status === "sent") markFeatureFound("scheduled-sends");
         return outcome;
       } catch (deliveryError) {
         // deliverDraft reports failures rather than throwing, so reaching here
@@ -87254,6 +87275,7 @@ ${schedule.prompt}`
     }
     emitTransientChatEnvelope(sessionId, { type: "session_meta_updated", remoteWork: list });
     onRemoteWorkStarted?.({ sessionId, machineKey: args.machineKey });
+    markFeatureFound("other-machine-commands");
   };
 
   /**
@@ -87616,6 +87638,7 @@ ${schedule.prompt}`
       // The same fact a chat's move records, so a CLI's move counts too.
       if (result.ok && result.instanceId !== before && (provider === "claude" || provider === "codex")) {
         onAccountSwitched?.({ provider });
+        markFeatureFound("another-account");
       }
       return result;
     },

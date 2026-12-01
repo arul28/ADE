@@ -5,6 +5,7 @@ import type { GitHubPrStack, GitHubPrStackEntry, LandHeadChange, LandPrArgs, Lan
 import { openStackEntriesThrough } from "./githubStackStore";
 import { formatMergeError, isHeadModifiedMergeError } from "./resolverUtils";
 import { formatHeadChangeMessage, type PrHeadChangeDetector } from "./prHeadChange";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { BRAND } from "../../../shared/brand";
 
 /**
@@ -589,6 +590,7 @@ export function createGithubStackMerge(deps: GithubStackMergeDeps) {
       }
       const cleanup = await finishMerge(repo, stackNumber, merged, args, prNumber);
       finishOperation("succeeded", { ...meta, mergedPrNumbers: merged, mergeStatus: "merged", mergeCommitSha: lastSha, ...cleanup });
+      markFeatureFound("prs");
       return { ...base, success: true, mergeCommitSha: lastSha, mergeStatus: "merged", stackPrNumbers, ...cleanup };
     };
 
@@ -691,6 +693,7 @@ export function createGithubStackMerge(deps: GithubStackMergeDeps) {
       if (final.status === "merged") {
         const cleanup = await finishMerge(repo, stackNumber, stackPrNumbers, args, prNumber);
         finishOperation("succeeded", { ...meta, mergeStatus: "merged", mergeCommitSha: final.sha, ...cleanup });
+        markFeatureFound("prs");
         return { ...base, success: true, mergeCommitSha: final.sha, mergeStatus: "merged", stackPrNumbers, ...cleanup };
       }
       if (final.status === "failed") {
