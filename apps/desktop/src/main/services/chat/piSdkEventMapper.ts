@@ -74,7 +74,7 @@ export type PiSdkEventMapperState = {
   /**
    * Prompt-cache refreshes Pi ran between turns (`cacheWarming: "idle"`, only
    * when the user's own Pi settings choose it; ADE keeps `"streaming"`
-   * otherwise, see `keepPiCacheWarmingDuringRuns`). They are billed like any
+   * otherwise, see `PiSettingsOverlay.cacheWarming`). They are billed like any
    * request, so the next turn's totals carry them.
    */
   idleCacheWarmUsage?: PiSdkTurnUsage;

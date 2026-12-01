@@ -79,6 +79,7 @@ import type { TerminalShellSettings } from "../../../shared/types/terminalShells
 import { detectDevServersInChunk, devServerRegistry } from "../devServers/devServerRegistry";
 import { noteSessionInputOrigin } from "../chat/sessionInputOrigins";
 import { hasModelControlMarkup, isNamingMetaReply } from "../chat/sessionNaming";
+import { tidyGeneratedTitle } from "../../../shared/titleDelimiters";
 import type { ResourceAttributionRoot, ResourceAttributionRootKind } from "./resourceUsageSampling";
 import { isPtyOutputHeld, onPtyOutputHoldChange } from "./ptyOutputFlowControl";
 import { noteLiveTurn, plannedStopRecordedFor, registerPlannedStopCliSource } from "../runtime/liveTurnProjects";
@@ -354,6 +355,10 @@ export const PTY_AI_TITLE_TIMEOUT_MS = 60_000;
 // summarize (seed + transcript). The deterministic name shows until then.
 export const EARLY_CLI_AI_TITLE_DELAY_MS = 5_000;
 const MAX_STARTUP_COMMAND_DELAY_MS = 1000;
+/** What Copilot CLI prints when Ctrl-C stops its turn (1.0.117). */
+const COPILOT_CANCEL_NOTICE = "Operation cancelled by user";
+/** How long after a Copilot turn's end its cancel notice still marks that turn stopped. */
+const COPILOT_CANCEL_NOTICE_LATE_MS = 3_000;
 
 function normalizeStartupCommandDelayMs(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value)
@@ -907,32 +912,13 @@ function normalizePtySessionTitle(title: unknown): string {
   return trimmed.length ? trimmed : "Terminal";
 }
 
-/**
- * A title whose double quotes do not pair up: the ends were trimmed off a
- * quoted word (`Replying with only "ok"` lost its closing quote with the
- * trailing punctuation) or the source was cut mid-quote. The odd quote is the
- * last one: when it opens a word that runs to the end it is closed, otherwise
- * it goes.
- */
-function balanceTitleQuotes(title: string): string {
-  const quotes = title.split("\"").length - 1;
-  if (quotes % 2 === 0) return title;
-  const last = title.lastIndexOf("\"");
-  const opensWord = (last === 0 || /\s/u.test(title[last - 1]!)) && last < title.length - 1;
-  return opensWord ? `${title}"` : `${title.slice(0, last)}${title.slice(last + 1)}`.replace(/\s+/g, " ").trim();
-}
-
 function sanitizeGeneratedCliTitle(raw: string): string {
   // A model's raw tokens or tool-call markup is no title (`hasModelControlMarkup`).
   if (hasModelControlMarkup(raw)) return "";
-  let title = balanceTitleQuotes(stripAnsi(raw)
+  // Tidied again after the cut, which can end inside a quote.
+  let title = tidyGeneratedTitle(tidyGeneratedTitle(stripAnsi(raw)
     .replace(/\p{Extended_Pictographic}/gu, "")
-    .replace(/^["'`]+|["'`]+$/g, "")
-    .replace(/\s+/g, " ")
-    .replace(/[^\p{L}\p{N})\]]+$/gu, "")
-    .trim()
-    .slice(0, 80)
-    .trim());
+    .replace(/\s+/g, " ")).slice(0, 80));
   if (!title.length) return "";
   if (startsWithAbsolutePath(title)) return "";
   if (isProviderSlashCommandInput(title)) return "";
@@ -1173,6 +1159,16 @@ type PtyEntry = {
   cliSubagents: CliSubagentTracker | null;
   /** After an Esc / Ctrl-C in a Claude turn: end it once the screen goes quiet. */
   cliTurnInterruptTimer: ReturnType<typeof setTimeout> | null;
+  /**
+   * The person sent the CLI's interrupt key during the open turn (Ctrl-C, or
+   * Esc where Esc interrupts: not Copilot). A turn that then ends with no
+   * reason of its own (the quiet fallback) was stopped.
+   */
+  cliTurnInterruptKeyAt?: number | null;
+  /** The CLI printed its own cancel notice in the open turn (Copilot: "Operation cancelled by user"). */
+  cliTurnCancelNoticeSeen?: boolean;
+  /** The resting CLI's last turn was stopped: its row reads Stopped, not Done. Cleared by the next turn. */
+  cliLastTurnInterrupted?: boolean;
   /** A Claude terminal's goal, from its hooks (`claudeHookGoalChange`); shown on its row and header. */
   cliGoal: CliGoalState | null;
   /** After a Stop with a goal in force: "reached" once the screen goes quiet (`scheduleCliGoalReachedCheck`). */
@@ -6056,6 +6052,12 @@ export function createPtyService({
       }
     }
 
+    // A capture that landed while this ran (Devin's exit hint, read as the
+    // terminal closes) already named the session: nothing is missing.
+    if (sanitizeResumeTargetId(sessionService.get(sessionId)?.resumeMetadata?.targetId ?? null)) {
+      missingResumeTargetBackfillFailures.delete(sessionId);
+      return true;
+    }
     if (reason === "session-list") {
       missingResumeTargetBackfillFailures.set(sessionId, {
         toolType: effectiveToolType,
@@ -7320,6 +7322,23 @@ export function createPtyService({
     // the output already marked as working, with no phase change.
     recordCliTurnRunning(entry);
     if (!transition) return;
+    // A stopped turn reads Stopped at the prompt, not Done. The CLI's own word
+    // first (an OSC `idle` with no `done`, OpenCode's interrupted event, the
+    // Claude interrupt check, Copilot's cancel notice); a turn that went quiet
+    // after the person's interrupt key counts too. The next turn clears it.
+    if (transition.to === "idle") {
+      entry.cliLastTurnInterrupted = transition.announce && (
+        transition.endReason === "interrupted"
+        || (transition.endReason === "quiet" && entry.cliTurnInterruptKeyAt != null)
+        || (transition.endReason !== "failure" && entry.cliTurnCancelNoticeSeen === true)
+      );
+      entry.cliTurnInterruptKeyAt = null;
+      entry.cliTurnCancelNoticeSeen = false;
+    } else if (transition.from === "idle") {
+      entry.cliLastTurnInterrupted = false;
+      entry.cliTurnInterruptKeyAt = null;
+      entry.cliTurnCancelNoticeSeen = false;
+    }
     // Startup chatter is not announced, so only a real turn ends "Ready".
     if (transition.announce && transition.to !== "idle") {
       entry.cliTurnRan = true;
@@ -7517,6 +7536,9 @@ export function createPtyService({
     const sentLine = typeof data === "string" && data.length > 0 ? noteCliPromptTyping(entry, data) : null;
     // An Enter while the CLI waits answers its menu; that is no prompt.
     if (sentLine != null && before !== "needs-input") showSentPromptAsPreview(entry, sentLine);
+    // Copilot CLI goes on working after Esc; only Ctrl-C stops its turn.
+    const interruptKey = data === "\x03" || (data === "\x1b" && entry.toolTypeHint !== "copilot");
+    if (interruptKey && before === "working") entry.cliTurnInterruptKeyAt = Date.now();
     if (isHookCliTurnSource(turn.source) && typeof data === "string" && data.length > 0) {
       const interrupt = data === "\x1b" || data === "\x03";
       // A key that picks in a Claude permission or question menu (Enter, a
@@ -7529,7 +7551,7 @@ export function createPtyService({
         applyCliTurnSignal(entry, { kind: "working" }, turn.source);
         if (answeredApproval) turn.approvedToolSince = Date.now();
       }
-      if ((before === "working" || before === "needs-input") && interrupt) {
+      if ((before === "working" || before === "needs-input") && interrupt && (interruptKey || before === "needs-input")) {
         scheduleCliTurnInterruptCheck(entry);
       }
       // Claude may be working on toward its goal after a blocked Stop, with the
@@ -9463,7 +9485,7 @@ export function createPtyService({
             ...(materializedRuntimeLaunch.initialInputDelayMs !== undefined
               ? { initialInputDelayMs: materializedRuntimeLaunch.initialInputDelayMs }
               : {}),
-            ...(materializedRuntimeLaunch.promptInArgs ? { promptSubmittedAtLaunch: true } : {}),
+            ...(materializedRuntimeLaunch.promptInArgs ? { promptInArgs: true } : {}),
             ...(materializedRuntimeLaunch.customInstructions ? { customInstructions: materializedRuntimeLaunch.customInstructions } : {}),
             env: {
               ...(args.env ?? {}),
@@ -9471,6 +9493,12 @@ export function createPtyService({
             },
           }
         : args;
+      // Every launch whose command line carries the first prompt (the desktop
+      // launch above, DAEX's RPC and sync launches that spread a built launch
+      // in) starts its first turn with no Enter typed.
+      if (effectiveArgs.promptInArgs && effectiveArgs.promptSubmittedAtLaunch !== true) {
+        effectiveArgs = { ...effectiveArgs, promptSubmittedAtLaunch: true };
+      }
 
       const requestedSessionId = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
       const allowNewSessionId = args.allowNewSessionId === true;
@@ -11142,6 +11170,21 @@ export function createPtyService({
         void maybeUpgradePiSessionLease(entry);
         resyncLiveSessionRowIfNeeded(entry, ptyId);
         appendRecentOutput(entry, data);
+        // Copilot's own word that Ctrl-C stopped the turn. Its `agentStop` can
+        // land either side of it, so a notice right after the end counts too.
+        if (entry.toolTypeHint === "copilot" && entry.cliTurn && data.includes(COPILOT_CANCEL_NOTICE)) {
+          if (entry.cliTurn.phase !== "idle") {
+            entry.cliTurnCancelNoticeSeen = true;
+          } else if (
+            entry.cliTurnRan === true
+            && !entry.cliLastTurnInterrupted
+            && entry.cliTurnEnd
+            && Date.now() - entry.cliTurnEnd.at <= COPILOT_CANCEL_NOTICE_LATE_MS
+          ) {
+            entry.cliLastTurnInterrupted = true;
+            try { sessionService.notifyChanged(sessionId); } catch { /* best effort */ }
+          }
+        }
         // Cheap gate: a report, a carried half of one, or a chunk ending in what
         // may be the start of one.
         if (entry.agentCliStateCarry || data.includes("\x1b]7501;") || data.slice(-7).includes("\x1b")) {
@@ -13584,6 +13627,10 @@ export function createPtyService({
           ...((launching && isTrackedAgentCliToolType(row.toolType ?? null))
             || (liveEntry?.cliTurn && liveEntry.cliTurnRan !== true && runtimeState === "idle")
             ? { awaitingFirstPrompt: true }
+            : {}),
+          // A CLI resting after a turn the person stopped reads Stopped, not Done.
+          ...(liveEntry?.cliLastTurnInterrupted && runtimeState === "idle" && !isPersistedChatToolType(row.toolType ?? null)
+            ? { lastTurnInterrupted: true }
             : {}),
           // A CLI waiting on its sign-in raises the row's hand for as long as it
           // waits; output never lowers it, only `releaseSignInHold`. Never stored.

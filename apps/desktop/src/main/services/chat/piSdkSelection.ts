@@ -59,10 +59,16 @@ function record(value: unknown): Record<string, unknown> | null {
  * asks for it, and an empty answer keeps the checkout's `.pi/` out regardless.
  *
  * `defaultShellPath` (Git Bash on Windows) is read as the user's `shellPath`
- * when their settings name none (`withPiDefaultShellPath`). It is part of every
- * read, so a settings reload keeps it.
+ * when their settings name none (`withPiDefaultShellPath`), and `overlay`
+ * (the chat's cache warming and compaction, `withPiSettingsOverlay`) on top.
+ * Both are part of every read, so a settings reload keeps them: Pi's
+ * `reload()` re-reads the storage and drops whatever was set in memory.
  */
-export function createPiReadOnlySettingsStorage(agentDir: string, defaultShellPath: string | null = null): PiSettingsStorageLike {
+export function createPiReadOnlySettingsStorage(
+  agentDir: string,
+  defaultShellPath: string | null = null,
+  overlay: PiSettingsOverlay | null = null,
+): PiSettingsStorageLike {
   const globalPath = path.join(agentDir, "settings.json");
   return {
     withLock(scope, fn) {
@@ -73,7 +79,7 @@ export function createPiReadOnlySettingsStorage(agentDir: string, defaultShellPa
         } catch {
           current = undefined;
         }
-        current = withPiDefaultShellPath(current, defaultShellPath);
+        current = withPiSettingsOverlay(withPiDefaultShellPath(current, defaultShellPath), overlay);
       }
       // What `fn` returns is the file Pi wants written. It is dropped.
       fn(current);
@@ -105,26 +111,79 @@ export function withPiDefaultShellPath(content: string | undefined, defaultShell
   return JSON.stringify({ ...settings, shellPath: defaultShellPath });
 }
 
+/** What a DAEX Pi chat sets over the user's global settings, on every read. */
+export type PiSettingsOverlay = {
+  /**
+   * The machine's Pi choice (Settings › Providers › Pi,
+   * `piCacheWarmBetweenMessages`, via `piChatCacheWarmingInit`); it wins.
+   * Null: the user's own `cacheWarming`, and `"streaming"` when they name none.
+   *
+   * Pi 1.5.1 changed the default from `"streaming"` (refresh only while a run
+   * is going) to `"idle"` (also up to 30 minutes between runs), and every
+   * refresh is a billed request. A DAEX chat must not start spending between
+   * turns because of a version bump. Pi reads the mode from its global
+   * settings only, which is why it rides this read.
+   */
+  cacheWarming: "off" | "streaming" | "idle" | null;
+  /** DAEX's compaction settings for Pi chats; set values win over the user's. */
+  compaction?: { reserveTokens?: number; keepRecentTokens?: number } | null;
+};
+
+/**
+ * The user's Pi `settings.json` text with `overlay` applied. No overlay
+ * leaves it as it is, as does text Pi cannot parse (Pi reports its own error).
+ */
+export function withPiSettingsOverlay(content: string | undefined, overlay: PiSettingsOverlay | null): string | undefined {
+  if (!overlay) return content;
+  let settings: Record<string, unknown> = {};
+  if (content !== undefined && content.trim()) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(content.replace(/^﻿/u, ""));
+    } catch {
+      return content;
+    }
+    const parsedSettings = record(parsed);
+    if (!parsedSettings) return content;
+    settings = parsedSettings;
+  }
+  const next: Record<string, unknown> = { ...settings };
+  if (overlay.cacheWarming) next.cacheWarming = overlay.cacheWarming;
+  else if (next.cacheWarming === undefined) next.cacheWarming = "streaming";
+  const compaction = overlay.compaction;
+  if (compaction && (compaction.reserveTokens !== undefined || compaction.keepRecentTokens !== undefined)) {
+    next.compaction = {
+      ...(record(next.compaction) ?? {}),
+      ...(compaction.reserveTokens !== undefined ? { reserveTokens: compaction.reserveTokens } : {}),
+      ...(compaction.keepRecentTokens !== undefined ? { keepRecentTokens: compaction.keepRecentTokens } : {}),
+    };
+  }
+  return JSON.stringify(next);
+}
+
 /**
  * The worker's one settings manager: the user's settings read from disk, no
  * writes, and the project untrusted (so Pi never auto-loads the checkout's
  * extensions). Null when the Pi build exposes no way to build one.
  *
- * `defaultShellPath` applies only on a Pi build that takes a storage backend;
- * an older build reads the user's file itself and picks its own shell.
+ * `defaultShellPath` and `overlay` apply only on a Pi build that takes a
+ * storage backend; an older build reads the user's file itself, picks its own
+ * shell, and gets the compaction values as in-memory overrides (which a
+ * settings reload drops). Pi 1.4.0 and 1.7.0 both take a storage backend.
  */
 export function createPiSettingsManager(
   SettingsManager: unknown,
   cwd: string,
   agentDir: string,
   defaultShellPath: string | null = null,
+  overlay: PiSettingsOverlay | null = null,
 ): Record<string, unknown> | null {
   const ctor = typeof SettingsManager === "function" ? SettingsManager as unknown as Record<string, unknown> : null;
   if (!ctor) return null;
   if (typeof ctor.fromStorage === "function") {
     return record((ctor.fromStorage as Callable).call(
       ctor,
-      createPiReadOnlySettingsStorage(agentDir, defaultShellPath),
+      createPiReadOnlySettingsStorage(agentDir, defaultShellPath, overlay),
       { projectTrusted: false },
     ));
   }
@@ -135,42 +194,16 @@ export function createPiSettingsManager(
   for (const name of PI_SESSION_DEFAULT_SETTERS) {
     if (typeof manager[name] === "function") manager[name] = () => undefined;
   }
-  return manager;
-}
-
-/**
- * Keep Pi's prompt-cache refreshes to the runs themselves for users who never
- * chose otherwise.
- *
- * Pi 1.5.1 changed the default `cacheWarming` from `"streaming"` (refresh only
- * while a run is going) to `"idle"` (also up to 30 minutes between runs), and
- * every refresh is a billed request. An ADE chat must not start spending
- * between turns because of a version bump, so the old default stays unless
- * the user's own settings.json names a mode, which then wins.
- *
- * Pi reads the mode from its global settings only, so the setter is the one
- * way in. It is called only on a manager built over the read-only storage
- * (`fromStorage`), where its write is dropped and the user's file is never
- * changed.
- */
-export function keepPiCacheWarmingDuringRuns(
-  SettingsManager: unknown,
-  settingsManager: Record<string, unknown> | null,
-  /** The machine's Pi choice in DAEX; it wins over both rules below. */
-  chosen: "off" | "streaming" | "idle" | null = null,
-): void {
-  const ctor = typeof SettingsManager === "function" ? SettingsManager as unknown as Record<string, unknown> : null;
-  if (!settingsManager || typeof ctor?.fromStorage !== "function") return;
-  const readGlobal = settingsManager.getGlobalSettings;
-  const setMode = settingsManager.setCacheWarmingMode;
-  if (typeof readGlobal !== "function" || typeof setMode !== "function") return;
-  if (chosen) {
-    (setMode as Callable).call(settingsManager, chosen);
-    return;
+  const compaction = overlay?.compaction;
+  if (compaction && typeof manager.applyOverrides === "function") {
+    (manager.applyOverrides as Callable).call(manager, {
+      compaction: {
+        ...(compaction.reserveTokens !== undefined ? { reserveTokens: compaction.reserveTokens } : {}),
+        ...(compaction.keepRecentTokens !== undefined ? { keepRecentTokens: compaction.keepRecentTokens } : {}),
+      },
+    });
   }
-  const global = record((readGlobal as Callable).call(settingsManager));
-  if (global?.cacheWarming !== undefined) return;
-  (setMode as Callable).call(settingsManager, "streaming");
+  return manager;
 }
 
 /** True for a level Pi's SDK accepts. */

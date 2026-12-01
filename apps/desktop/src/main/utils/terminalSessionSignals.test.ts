@@ -528,8 +528,13 @@ describe("terminalSessionSignals", () => {
   });
 
   // Devin's exit hint is the only place it names a terminal's session
-  // (3000.15.14 on Windows: `devin.exe`, an em dash, the "lists" half after).
+  // (3000.15.14 on Windows: `devin.exe`, the id in bold, a line break, then
+  // "resumes this session" and the "lists" half; older builds: one line).
   it.each([
+    [
+      "\r\n\x1b[2mdevin.exe -r \x1b[1mswift-otter-42\x1b[22m\r\n  resumes this session · devin.exe -r lists recent sessions\x1b[0m\r\n",
+      "devin --resume swift-otter-42",
+    ],
     [
       "\r\n\x1b[2mdevin.exe -r swift-otter-42 — resumes this session · devin.exe -r lists recent sessions\x1b[0m\r\n",
       "devin --resume swift-otter-42",

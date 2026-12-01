@@ -60,7 +60,7 @@ export type PiSdkWorkerInit = PiSdkPackageLocation & {
   /**
    * Pi's `cacheWarming` for this chat, from the machine's Pi setting
    * (Settings › Providers › Pi). Absent: the worker's old rule applies
-   * (`keepPiCacheWarmingDuringRuns`).
+   * (`PiSettingsOverlay.cacheWarming`).
    */
   cacheWarming?: "off" | "streaming" | "idle";
   protocolVersion: typeof PI_SDK_PROTOCOL_VERSION;

@@ -5,8 +5,9 @@ import { hasTable, openReadOnlyDatabase } from "../projects/readOnlySqlite";
 import { pathsEqual } from "../shared/pathCompare";
 
 /**
- * Devin's CLI takes no session id at launch; at exit it prints "devin -r <id>
- * — resumes this session", which `extractResumeCommandFromOutput` reads and
+ * Devin's CLI takes no session id at launch; at exit it prints "devin -r <id>"
+ * and, on the next line, "resumes this session", which
+ * `extractResumeCommandFromOutput` reads and
  * is the first proof. Its sessions live in `<data dir>/devin/cli/sessions.db`
  * (`%APPDATA%\devin\cli` on Windows, 3000.15.14), and
  * `session_locks/<id>.lock` holds the pid of the process that has the session

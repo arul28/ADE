@@ -3897,7 +3897,7 @@ export type AgentChatSessionSummary = PersonalAttachmentRootsField & {
    */
   turnAcceptedAt?: string | null;
   idleSinceAt?: string | null;
-  /** The resting chat's last turn was stopped (ended `interrupted`). Live only; absent otherwise. */
+  /** The resting chat's last turn was stopped (ended `interrupted`); kept across a restart. Absent otherwise. */
   lastTurnInterrupted?: boolean;
   /** Claude only. The chat's prompt cache after its last turn; absent until a turn writes one. */
   promptCache?: ClaudePromptCache | null;

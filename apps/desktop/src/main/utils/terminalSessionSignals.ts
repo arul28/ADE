@@ -54,14 +54,16 @@ const MUSE_RESUMED_SESSION_REGEX = /\bresumed session ([0-9a-f]{8}-[0-9a-f]{4}-[
 const CURSOR_EXIT_RESUME_HINT_REGEX = /\bTo resume this session:\s+(?:\S*[\\/])?(?:cursor-)?agent(?:-local)?(?:\.(?:exe|cmd|ps1))?\s+--resume(?:=|\s+)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
 
 /**
- * Devin's exit hint, "devin.exe -r <id> — resumes this session · devin.exe -r
- * lists recent sessions" (3000.15.14; `devin` off Windows). It is the only
- * place Devin names the session a terminal ran: it takes no id at launch, and
- * on Windows its lock file is held open while it runs and then names the
- * child `devin.exe acp` process, not the terminal's. Matched on the hint's
- * words so the "lists recent sessions" half is never read as an id.
+ * Devin's exit hint (3000.15.14; `devin` off Windows): "devin.exe -r <id>",
+ * the id in bold, then a line break and "resumes this session · devin.exe -r
+ * lists recent sessions". Older builds put it on one line after an em dash.
+ * It is the only place Devin names the session a terminal ran: it takes no id
+ * at launch, and on Windows its lock file is held open while it runs and then
+ * names the child `devin.exe acp` process, not the terminal's. Matched on the
+ * hint's words, at most two line breaks after the id, so the "lists recent
+ * sessions" half is never read as an id. Run on text with ANSI stripped.
  */
-const DEVIN_EXIT_RESUME_HINT_REGEX = /(?:^|[\s"'`(])(?:\S*[\\/])?devin(?:\.exe)?\s+(?:-r|--resume)\s+["']?([A-Za-z0-9][A-Za-z0-9_.:@%+=,/-]*?)["']?\s*(?:[—–]|-{1,2}(?=\s))\s*resumes this session\b/i;
+const DEVIN_EXIT_RESUME_HINT_REGEX = /(?:^|[\s"'`(])(?:\S*[\\/])?devin(?:\.exe)?[^\S\r\n]+(?:-r|--resume)[^\S\r\n]+["']?([A-Za-z0-9][A-Za-z0-9_.:@%+=,/-]*?)["']?[^\S\r\n]*(?:(?:[—–]|-{1,2}(?=\s))[^\S\r\n]*)?(?:(?:\r*\n|\r)[^\S\r\n]*){0,2}(?:(?:[—–]|-{1,2}(?=\s))[^\S\r\n]*)?resumes this session\b/gi;
 
 const RESUME_NATIVE_ACP_COMMAND_LINE_REGEX = /^((?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)*(?:qwen|kimi|grok|copilot|agy)\s.+)$/i;
 
@@ -800,6 +802,10 @@ export function extractResumeCommandFromOutput(
   const cleaned = stripAnsiCodes(text);
   const candidates = [
     ...Array.from(cleaned.matchAll(RESUME_BACKTICK_REGEX)).map((m) => m[1] ?? ""),
+    // Devin's hint spans two lines, so it is read before the per-line split.
+    ...(cleaned.includes("resumes this session")
+      ? Array.from(cleaned.matchAll(DEVIN_EXIT_RESUME_HINT_REGEX)).map((m) => `devin --resume ${m[1] ?? ""}`)
+      : []),
     ...cleaned
       .split(/\r?\n/)
       .flatMap((line) => {
@@ -811,10 +817,6 @@ export function extractResumeCommandFromOutput(
         if (museResumed) return [`muse resume ${museResumed}`];
         const cursorExit = trimmed.match(CURSOR_EXIT_RESUME_HINT_REGEX)?.[1];
         if (cursorExit) return [`cursor-agent --resume=${cursorExit.toLowerCase()}`];
-        const devinExit = trimmed.includes("resumes this session")
-          ? trimmed.match(DEVIN_EXIT_RESUME_HINT_REGEX)?.[1]
-          : undefined;
-        if (devinExit) return [`devin --resume ${devinExit}`];
         const hinted = trimmed.match(RESUME_HINT_PREFIX_REGEX)?.[1]?.trim();
         if (hinted && toolFromCommand(hinted)) return [hinted];
         const command = (

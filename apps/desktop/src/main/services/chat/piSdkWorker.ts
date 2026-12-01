@@ -41,7 +41,6 @@ import {
   PI_FALLBACK_THINKING_LEVEL,
   createPiSettingsManager,
   isPiThinkingLevel,
-  keepPiCacheWarmingDuringRuns,
   piDefaultThinkingLevel,
   resolvePiExactModel,
 } from "./piSdkSelection";
@@ -730,18 +729,19 @@ async function initWorker(init: PiSdkWorkerInit): Promise<PiSdkReady> {
       message: "Git Bash was not found. Without a shellPath in Pi's settings.json, Pi picks its own shell for bash commands, which can be WSL's bash.",
     });
   }
-  const settingsManager = createPiSettingsManager(pi.SettingsManager, init.cwd, init.agentDir, gitBash);
-  if (init.compaction && settingsManager) {
-    const manager = record(settingsManager);
-    const compact = init.compaction;
-    if (typeof manager?.applyOverrides === "function") {
-      manager.applyOverrides({ compaction: {
-        ...(compact.reserveTokens !== undefined ? { reserveTokens: compact.reserveTokens } : {}),
-        ...(compact.keepRecentTokens !== undefined ? { keepRecentTokens: compact.keepRecentTokens } : {}),
-      } });
-    }
-  }
-  keepPiCacheWarmingDuringRuns(pi.SettingsManager, settingsManager, init.cacheWarming ?? null);
+  // Cache warming and compaction ride the settings storage, not setters or
+  // in-memory overrides: the resource loader's reload below (and a session's
+  // own reload) re-reads the storage and dropped both, so `streaming` became
+  // Pi's `idle` and its billed refreshes between turns.
+  const settingsManager = createPiSettingsManager(pi.SettingsManager, init.cwd, init.agentDir, gitBash, {
+    cacheWarming: init.cacheWarming ?? null,
+    compaction: init.compaction
+      ? {
+        ...(init.compaction.reserveTokens !== undefined ? { reserveTokens: init.compaction.reserveTokens } : {}),
+        ...(init.compaction.keepRecentTokens !== undefined ? { keepRecentTokens: init.compaction.keepRecentTokens } : {}),
+      }
+      : null,
+  });
   defaultThinkingLevel = piDefaultThinkingLevel(settingsManager);
   // Without a settings manager ADE cannot pin `projectTrusted`, and Pi's own
   // default would trust the checkout — so extensions stay off rather than

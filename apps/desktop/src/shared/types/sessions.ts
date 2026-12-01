@@ -421,8 +421,10 @@ export type TerminalSessionSummary = {
    */
   awaitingFirstPrompt?: boolean;
   /**
-   * Live-only: a resting chat whose last turn was stopped. The row reads
-   * "Stopped", not "Done", as the transcript says Interrupted. Never persisted.
+   * A resting chat or tracked CLI whose last turn was stopped. The row reads
+   * "Stopped", not "Done", as the transcript says Interrupted. Not a column: a
+   * chat keeps it in its saved state, a CLI on its live terminal (the CLI's
+   * process ends with the brain).
    */
   lastTurnInterrupted?: boolean;
   /**
@@ -809,6 +811,12 @@ export type PtyCreateArgs = {
    * starts counts as submitted even though no Enter is typed.
    */
   promptSubmittedAtLaunch?: boolean;
+  /**
+   * Main-process only: `TrackedCliLaunchCommand.promptInArgs`, spread in by a
+   * caller that built the launch itself (DAEX's RPC and sync launches).
+   * `create` turns it into `promptSubmittedAtLaunch`.
+   */
+  promptInArgs?: boolean;
   /**
    * Main-process only: a reopen of a CLI whose conversation holds no turn yet
    * (it never got a prompt), so its idle row reads "Ready", not "Done".

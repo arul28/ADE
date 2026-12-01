@@ -53,6 +53,7 @@ import { PROVIDER_DISPLAY_NAME } from "./providers";
 import { commandArrayToLine, parseCommandLine, quoteShellArg } from "./shell";
 import { cutTextAtCodePoint } from "./codePointText";
 import { PRODUCT_NAME_PATTERN } from "./brandNames";
+import { balanceTitleDelimiters } from "./titleDelimiters";
 
 export { PI_THINKING_LEVELS } from "./piThinkingLevels";
 
@@ -491,10 +492,7 @@ export function trackedCliTitleFromPromptSeed(seed: string): string {
   const naturalLanguageSlashTitle = seed.startsWith("/") && !isProviderSlashCommandInput(seed)
     ? seed.slice(1).trim()
     : seed;
-  const cleaned = trimPromptLeadIn(naturalLanguageSlashTitle)
-    .replace(/^["'`]+|["'`]+$/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const cleaned = balanceTitleDelimiters(trimPromptLeadIn(naturalLanguageSlashTitle).replace(/\s+/g, " "));
   if (!cleaned) return "";
 
   const clauseMatch = cleaned.match(/^(.{18,}?[,.!?;:])\s/u);
@@ -503,7 +501,10 @@ export function trackedCliTitleFromPromptSeed(seed: string): string {
   const clipped = base.length > TRACKED_CLI_PROMPT_TITLE_MAX_LEN
     ? cutTextAtCodePoint(base, TRACKED_CLI_PROMPT_TITLE_MAX_LEN).replace(/\s+\S*$/u, "").trim()
     : base;
-  return sentenceCase(clipped || cutTextAtCodePoint(base, TRACKED_CLI_PROMPT_TITLE_MAX_LEN).trim()).replace(/[.?!,:;]+$/u, "");
+  // Again after the cut: a clause or a clip can end inside a quote.
+  return balanceTitleDelimiters(
+    sentenceCase(clipped || cutTextAtCodePoint(base, TRACKED_CLI_PROMPT_TITLE_MAX_LEN).trim()).replace(/[.?!,:;]+$/u, ""),
+  );
 }
 
 export function isLaunchProfilePlaceholderTitle(

@@ -1243,6 +1243,7 @@ import {
   type ModelProviderGroup,
 } from "../../../shared/modelRegistry";
 import { isLaunchProfile, isTrackedCliPermissionMode, piSdkToolPolicyForPermissionMode, piThinkingLevel, type PiSdkMcpPolicy } from "../../../shared/cliLaunch";
+import { tidyGeneratedTitle } from "../../../shared/titleDelimiters";
 import { codexAppServerApprovalPolicy } from "../../../shared/codexApprovalPolicy";
 import { describeAdeCloudComputer, isAdeCloudComputer } from "../adeCloud/cloudComputerRules";
 import { buildCloudMemoryKillNote, formatCloudMemoryKillNotice, type CloudMemoryKillAnswer, type CloudMemoryKillReport } from "../adeCloud/cloudMemoryKillNotice";
@@ -2885,6 +2886,8 @@ type PersistedChatState = {
   requestedCwd?: string | null;
   attachmentRoots?: string[];
   idleSinceAt?: string | null;
+  /** See `ManagedChatSession.lastTurnInterrupted`: kept so a stopped chat still reads Stopped after a restart. */
+  lastTurnInterrupted?: boolean;
   promptCache?: ClaudePromptCache;
   /** Non-interactive runtime mode (e.g. "print" for one-shot CLI output). Drives initialize handshake opt-outs. */
   runtimeMode?: AgentChatRuntimeMode;
@@ -6141,7 +6144,7 @@ type ManagedChatSession = {
   /**
    * The newest turn ended `interrupted` (a Stop, every provider), so the
    * resting row reads Stopped, not Done. Set by that `done`, cleared when the
-   * next turn starts. In memory only: after a restart the row reads Done.
+   * next turn starts. Saved with the chat's state, so a restart keeps it.
    */
   lastTurnInterrupted?: boolean;
   /**
@@ -9060,7 +9063,9 @@ function normalizePreview(text: string, maxChars = 220): string | null {
     const start = text.lastIndexOf("\n", end - 1) + 1;
     // trim() also drops the "\r" of a "\r\n" line end.
     const line = text.slice(start, end).trim();
-    if (line) return line.length > maxChars ? line.slice(0, maxChars) : line;
+    // A line with no word in it (the `}` or the fence closing a JSON block in
+    // the reply) says nothing on the row; the line before it does.
+    if (line && /[\p{L}\p{N}]/u.test(line)) return line.length > maxChars ? line.slice(0, maxChars) : line;
     end = start - 1;
   }
   return null;
@@ -9144,12 +9149,9 @@ function capitalizeFirst(text: string): string {
 function sanitizeAutoTitle(raw: string, maxChars = AUTO_TITLE_MAX_CHARS): string | null {
   // A model's raw tokens or tool-call markup (a failed turn's output) is no title.
   if (hasModelControlMarkup(raw)) return null;
-  const normalized = raw
+  const normalized = tidyGeneratedTitle(raw
     .replace(/\p{Extended_Pictographic}/gu, "")
-    .replace(/^["'`]+|["'`]+$/g, "")
-    .replace(/\s+/g, " ")
-    .replace(/[^\p{L}\p{N})\]]+$/gu, "")
-    .trim();
+    .replace(/\s+/g, " "));
   if (!normalized.length) return null;
   if (isProviderSlashCommandInput(normalized)) return null;
 
@@ -9175,9 +9177,8 @@ function sanitizeAutoTitle(raw: string, maxChars = AUTO_TITLE_MAX_CHARS): string
   const lastBoundary = clipped.lastIndexOf(" ");
   // Cut back to the last space only while at least half the budget survives —
   // a title whose first word is longer than that is better clipped than gutted.
-  const trimmed = (lastBoundary >= Math.floor(maxChars / 2) ? clipped.slice(0, lastBoundary) : clipped)
-    .replace(/[^\p{L}\p{N})\]]+$/u, "")
-    .trimEnd();
+  // Tidied again: the cut can end inside a quote or a bracket.
+  const trimmed = tidyGeneratedTitle(lastBoundary >= Math.floor(maxChars / 2) ? clipped.slice(0, lastBoundary) : clipped);
   return trimmed.length ? trimmed : clipped.trimEnd();
 }
 
@@ -22852,6 +22853,7 @@ export function createAgentChatService(args: {
         : {}),
       ...attachmentRootsField(managed.session.attachmentRoots),
       ...(managed.session.idleSinceAt !== undefined ? { idleSinceAt: managed.session.idleSinceAt ?? null } : {}),
+      ...(managed.lastTurnInterrupted ? { lastTurnInterrupted: true } : {}),
       ...(managed.session.promptCache ? { promptCache: managed.session.promptCache } : {}),
       ...(managed.codexTerminalTurnIds.size
         ? { codexTerminalTurnIds: [...managed.codexTerminalTurnIds].slice(-64) }
@@ -23518,6 +23520,7 @@ export function createAgentChatService(args: {
           : record.idleSinceAt === null
             ? { idleSinceAt: null }
             : {}),
+        ...(record.lastTurnInterrupted === true ? { lastTurnInterrupted: true } : {}),
         ...(() => { const promptCache = normalizeClaudePromptCache(record.promptCache); return promptCache ? { promptCache } : {}; })(),
         ...(() => {
           const raw = record.rewindPointIds;
@@ -24569,30 +24572,45 @@ export function createAgentChatService(args: {
     });
   };
 
+  /** The person stopped the turn that just ended (its `done` said so, or the runtime's Stop flag). */
+  const lastTurnWasStopped = (managed: ManagedChatSession): boolean => {
+    if (managed.lastTurnInterrupted === true) return true;
+    const runtime = managed.runtime;
+    return Boolean(runtime && "interrupted" in runtime && runtime.interrupted === true);
+  };
+
   const maybeRefreshIdleStatusLine = (
     managed: ManagedChatSession,
     turnStartedAt: string | null | undefined,
   ): void => {
     if (!turnStartedAt) return;
     if (managed.deleted) return;
-    const noteUpdatedAt = sessionService.getStatusNoteUpdatedAt?.(managed.session.id);
-    if (noteUpdatedAt) {
-      const noteMs = Date.parse(noteUpdatedAt);
-      const turnMs = Date.parse(turnStartedAt);
-      if (Number.isFinite(noteMs) && Number.isFinite(turnMs) && noteMs >= turnMs) {
-        checkAgentWrittenStatusLine(managed);
-        return;
+    // A stopped turn carries no new intent to sum up: no model call (each one
+    // is a billed `session_title` task). Checked again a tick later, because
+    // some runtimes mark the chat idle just before they emit the `done` that
+    // says the turn was stopped (Codex).
+    if (lastTurnWasStopped(managed)) return;
+    setTimeout(() => {
+      if (managed.deleted || lastTurnWasStopped(managed)) return;
+      const noteUpdatedAt = sessionService.getStatusNoteUpdatedAt?.(managed.session.id);
+      if (noteUpdatedAt) {
+        const noteMs = Date.parse(noteUpdatedAt);
+        const turnMs = Date.parse(turnStartedAt);
+        if (Number.isFinite(noteMs) && Number.isFinite(turnMs) && noteMs >= turnMs) {
+          checkAgentWrittenStatusLine(managed);
+          return;
+        }
       }
-    }
-    void regenerateSessionMetadata({
-      sessionId: managed.session.id,
-      fields: ["statusLine"],
-    }, { automatic: true }).catch((error) => {
-      logger.warn("agent_chat.idle_status_line_failed", {
+      void regenerateSessionMetadata({
         sessionId: managed.session.id,
-        error: error instanceof Error ? error.message : String(error),
+        fields: ["statusLine"],
+      }, { automatic: true }).catch((error) => {
+        logger.warn("agent_chat.idle_status_line_failed", {
+          sessionId: managed.session.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
       });
-    });
+    }, 0);
   };
 
   const markSessionIdleWithFreshCache = (managed: ManagedChatSession): void => {
@@ -26644,10 +26662,10 @@ export function createAgentChatService(args: {
     if (liveEvent.type === "subagent_result") settleEndedSubagentCardsSoon(managed);
     appendRecentConversationEntry(managed, liveEvent);
 
+    // The row's preview is the reply's own words. A tool's output (a command's
+    // JSON, live pass 17: a lone `}`) is never one.
     if (storedEvent.type === "text") {
       updatePreviewFromText(managed, storedEvent);
-    } else if (storedEvent.type === "command") {
-      setSessionPreview(managed, storedEvent.output);
     } else if (storedEvent.type === "error") {
       setSessionPreview(managed, storedEvent.message);
     } else if (storedEvent.type === "completion_report") {
@@ -30396,10 +30414,9 @@ export function createAgentChatService(args: {
         trackSubagentEvent(managed, liveEvent);
         appendRecentConversationEntry(managed, liveEvent);
 
+        // Same rule as live events: no tool output on the preview.
         if (storedEvent.type === "text") {
           updatePreviewFromText(managed, storedEvent);
-        } else if (storedEvent.type === "command") {
-          setSessionPreview(managed, storedEvent.output);
         } else if (storedEvent.type === "error") {
           setSessionPreview(managed, storedEvent.message);
         } else if (storedEvent.type === "completion_report") {
@@ -32857,6 +32874,7 @@ export function createAgentChatService(args: {
       transcriptReplayOrigin: null,
       lastTurnFailure: null,
       turnFailureMarked: Boolean(row.lastTurnFailedAt),
+      ...(persisted?.lastTurnInterrupted === true ? { lastTurnInterrupted: true } : {}),
       contextHealth: null,
       liveTurnErrorText: null,
       claudeCompactError: null,
@@ -34356,6 +34374,12 @@ export function createAgentChatService(args: {
     emittedTodoToolIds: Set<string>;
     /** This idle turn already hit a plan limit and armed its resume. */
     usageLimitNoted?: boolean;
+    /**
+     * The reader started right after a stopped foreground turn. The stopped
+     * message's last stream frames still arrive; they belong to that turn, so
+     * they are dropped until the next `message_start` or the query's `result`.
+     */
+    dropStreamUntilMessageStart: boolean;
   };
 
   /** Clears what one idle turn's `result` told the reader, before the next idle turn. */
@@ -35511,13 +35535,18 @@ export function createAgentChatService(args: {
       // after that turn's `done`. It belongs to the turn that already showed
       // it, so it never opens a new one. The same goes for a message an ended
       // idle turn already showed.
+      // Before the next `message_start` after a Stop, a snapshot is the stopped
+      // message too, also when the Stop broke the foreground loop on its
+      // `message_start` and the id was never noted.
       if (!resumedFromIncompleteThinking && !snapshotMatchesCurrentStream && providerMessageId
-        && ((assistantMessageId && runtime.foregroundAssistantMessageIds.has(assistantMessageId))
+        && (state.dropStreamUntilMessageStart
+          || (assistantMessageId && runtime.foregroundAssistantMessageIds.has(assistantMessageId))
           || (!state.turnId && runtime.emittedTextByAssistantMessage.has(providerMessageId)))) {
         logger.info("agent_chat.claude_idle_resend_skipped", {
           sessionId: managed.session.id,
           messageId: providerMessageId,
           idleTurnOpen: state.turnId != null,
+          afterStop: state.dropStreamUntilMessageStart,
         });
         return;
       }
@@ -35667,6 +35696,20 @@ export function createAgentChatService(args: {
       }
       const event = asRecord(streamMsg.event);
       if (!event) return;
+      // A message opens an idle turn only with its own `message_start`. A bare
+      // frame with no idle turn open is the tail of a message the foreground
+      // turn already read (a Stop breaks its loop mid-message), and after a
+      // Stop every frame up to the next `message_start` is that tail too.
+      if (event.type === "message_start") {
+        state.dropStreamUntilMessageStart = false;
+      } else if (state.dropStreamUntilMessageStart || !state.turnId) {
+        logger.debug("agent_chat.claude_idle_stream_tail_dropped", {
+          sessionId: managed.session.id,
+          eventType: compactString(event.type),
+          afterStop: state.dropStreamUntilMessageStart,
+        });
+        return;
+      }
       const turnId = startClaudeIdleTurn(managed, runtime, state);
       const contentIndex = typeof event.index === "number" ? event.index : null;
       if (event.type === "message_start") {
@@ -35709,10 +35752,10 @@ export function createAgentChatService(args: {
               );
             }
             // `streamMsg.uuid` names this one SDK frame, not the message, so it
-            // is latched: when the reader missed the `message_start` (it went to
-            // the foreground turn that just ended), every delta of the message
-            // still shares one id and draws as one text row instead of one row
-            // per delta. The next `message_start` replaces it.
+            // is latched: when the reader missed the `message_start` (an idle
+            // turn another frame opened), every delta of the message still
+            // shares one id and draws as one text row instead of one row per
+            // delta. The next `message_start` replaces it.
             if (!state.currentStreamMessageId) state.currentStreamMessageId = compactString(streamMsg.uuid) ?? null;
             const providerMessageId = state.currentStreamMessageId;
             if (providerMessageId && contentIndex != null) {
@@ -35823,6 +35866,8 @@ export function createAgentChatService(args: {
     }
 
     if (msg.type === "result") {
+      // The stopped query's own result ends its tail.
+      state.dropStreamUntilMessageStart = false;
       await settleDetachedClaudeToolCalls(managed, runtime);
       const resultMsg = record;
       const turnId = state.turnId;
@@ -35987,6 +36032,7 @@ export function createAgentChatService(args: {
       recentTextDeltaBuffer: "",
       scheduledWakeAttached: false,
       emittedTodoToolIds: new Set(),
+      dropStreamUntilMessageStart: runtime.interrupted,
     };
 
     logger.debug("agent_chat.claude_idle_reader_start", {
@@ -77678,7 +77724,8 @@ export function createAgentChatService(args: {
       ...(liveSession?.status === "idle" && liveManaged?.turnAcceptedAt
         ? { turnAcceptedAt: liveManaged.turnAcceptedAt }
         : {}),
-      ...(liveSession?.status === "idle" && liveManaged?.lastTurnInterrupted
+      ...((liveSession?.status ?? (row.status === "running" ? "idle" : "ended")) === "idle"
+        && (liveManaged ? liveManaged.lastTurnInterrupted === true : persisted?.lastTurnInterrupted === true)
         ? { lastTurnInterrupted: true }
         : {}),
       idleSinceAt: (liveSession?.status ?? (row.status === "running" ? "idle" : "ended")) === "idle"
