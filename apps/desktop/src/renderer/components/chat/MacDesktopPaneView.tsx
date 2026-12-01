@@ -17,6 +17,7 @@ import {
 import { macDesktopNotParkedSentence } from "./macDesktopActivityText";
 import type { MacDesktopWindow } from "../../../shared/types/macDesktop";
 import { desktopToolProductName } from "../terminals/workTools";
+import { macDesktopUnsupportedText } from "../terminals/useMacDesktopSupport";
 import { STOP_CONFIRM_COPY } from "./MacDesktopStopConfirm";
 import { cn } from "../ui/cn";
 import { MakingDemoPill, RecordingPill, RecordingSavedRow } from "../shared/RecordingReceipt";
@@ -187,7 +188,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
     return (
       <WorkToolEmptyLine
         testId="mac-desktop-unsupported"
-        title={status?.unsupportedReason
+        title={(status ? macDesktopUnsupportedText(status, runtimePin) : null)
           ?? (windowsHost ? "This lane's host cannot run a Windows Desktop screen." : "This lane's runtime host cannot host a Mac display.")}
       />
     );

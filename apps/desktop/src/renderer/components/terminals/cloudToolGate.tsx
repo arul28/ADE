@@ -30,7 +30,11 @@ import { CLOUD_COMPUTER_UNAVAILABLE_LABEL, CLOUD_MAC_PHASE_LABEL, cloudMacPhaseO
  * no ADE Cloud, or a machine that isn't a cloud computer, renders the tool.
  */
 
-/** Tools that run on the computer; PR, Issues and Apple Development don't need it awake. */
+/**
+ * Tools that run on the computer; PR and Issues don't need it awake. Apple
+ * Development runs on a DAEX Cloud Mac itself (its own simulators), and on a
+ * Linux one streams from another Mac: `needsComputerFor`.
+ */
 const TOOLS_NEEDING_COMPUTER = new Set<string>([
   "terminal", "git", "files", "android", "app-control", "mac-desktop", "windows-desktop", "side-chat", "browser",
 ]);
@@ -43,6 +47,10 @@ const STILL_WATCHING_MS = 60_000;
 export type WorkToolOpen = { tool: string; at: number };
 
 /** "Still watching": a real signal the computer's keep-awake counts as use. */
+function needsComputerFor(tool: string, box: CloudMachine | null): boolean {
+  return TOOLS_NEEDING_COMPUTER.has(tool) || (tool === "ios" && box?.os === "mac");
+}
+
 function useStillWatching(tool: string, pin: OpenProjectBinding | null | undefined, box: CloudMachine | null): void {
   const pinRef = useRef(pin);
   pinRef.current = pin;
@@ -50,7 +58,7 @@ function useStillWatching(tool: string, pin: OpenProjectBinding | null | undefin
   const { browserStatus } = useNativeToolFeeds();
   // The Browser counts only on the lane's own dev server; a local page keeps it awake, the open web does not.
   const onLanePreview = tool !== "browser" || isLocalPreviewUrl(browserStatus?.url ?? null);
-  const watching = Boolean(box && box.state === "running") && onLanePreview && TOOLS_NEEDING_COMPUTER.has(tool);
+  const watching = Boolean(box && box.state === "running") && onLanePreview && needsComputerFor(tool, box);
   useEffect(() => {
     if (!watching) return;
     const beat = () => {
@@ -98,8 +106,9 @@ export function CloudToolGate({
   opened: WorkToolOpen | null;
   children: ReactNode;
 }) {
-  const needsComputer = TOOLS_NEEDING_COMPUTER.has(tool);
-  const { box, account, refresh } = useCloudComputer(pin, needsComputer);
+  // Apple Development is read too, to learn whether the computer is a Mac.
+  const { box, account, refresh } = useCloudComputer(pin, TOOLS_NEEDING_COMPUTER.has(tool) || tool === "ios");
+  const needsComputer = needsComputerFor(tool, box);
   useStillWatching(tool, pin, box);
 
   const down = computerIsDown(box);

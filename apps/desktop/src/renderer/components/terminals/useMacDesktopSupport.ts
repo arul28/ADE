@@ -1,6 +1,30 @@
 import { useEffect, useRef, useState } from "react";
 import type { OpenProjectBinding } from "../../../shared/types";
+import type { MacDesktopStatus } from "../../../shared/types/macDesktop";
 import { useAppStore } from "../../state/appStore";
+import { adeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
+import { BRAND } from "../../../shared/brand";
+import { CLOUD_MAC_NAME } from "../../../shared/cloudMac";
+
+/**
+ * Why a host can't show its screen, in words for the tools pane. A driver
+ * missing from the install says so plainly: the host's own message lists
+ * every folder it searched, with that machine's home folder in each path,
+ * which belongs in its log and health card, not on a tile. A DAEX Cloud Mac
+ * has no screen driver yet (its runtime ships without one), so it says that.
+ */
+export function macDesktopUnsupportedText(
+  status: Pick<MacDesktopStatus, "supported" | "unsupportedReason"> & { driver?: Pick<MacDesktopStatus["driver"], "state"> | null },
+  pin: OpenProjectBinding | null,
+): string | null {
+  if (status.supported) return null;
+  if (status.driver?.state === "missing") {
+    return adeCloudLaneForBinding(pin)?.os === "mac"
+      ? `Not on ${CLOUD_MAC_NAME}s yet`
+      : `${BRAND.NAME} on this lane's machine is missing its screen driver. Update ${BRAND.NAME} there, then restart it.`;
+  }
+  return status.unsupportedReason ?? null;
+}
 
 /**
  * Can the lane's runtime host host a Mac Desktop display?
@@ -112,7 +136,7 @@ export function useMacDesktopSupport(args: {
         .then((status) => {
           const answer: MacDesktopSupport = {
             supported: status.supported,
-            reason: status.supported ? null : (status.unsupportedReason ?? null),
+            reason: macDesktopUnsupportedText(status, pinRef.current),
             platform: status.platform,
           };
           cache.set(key, answer);

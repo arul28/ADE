@@ -251,9 +251,16 @@ function chosenRemoteTarget(
   return { machine, use: workCopyUseOn(props.activeSession?.remoteWork, machine.key) };
 }
 
-/** Whether the chat runs on ADE Cloud (`useToolMachines` names its machine "ADE Cloud"). */
+/** Whether the chat runs on DAEX Cloud (`useToolMachines` marks its machine `adeCloud`). */
 function chatOnAdeCloud(machines: readonly ToolMachine[]): boolean {
   return machines.some((machine) => machine.isChat && machine.adeCloud === true);
+}
+
+/** The chat's DAEX Cloud computer as the pick screen names it: a Mac, a Linux computer, or none. */
+function chatCloudKind(machines: readonly ToolMachine[]): "mac" | "linux" | null {
+  const chat = machines.find((machine) => machine.isChat && machine.adeCloud === true);
+  if (!chat) return null;
+  return chat.platform === "darwin" ? "mac" : "linux";
 }
 
 /** The machines other than the chat's that can run `kind`, offline ones too, one press each. */
@@ -263,7 +270,7 @@ function PickMachine({ kind, deviceChoice }: WorkToolPanelProps & { kind: Device
   return (
     <WorkToolPickMachineState
       kind={kind}
-      onAdeCloud={chatOnAdeCloud(deviceChoice.machines)}
+      onAdeCloud={chatCloudKind(deviceChoice.machines)}
       machines={able}
       read={deviceChoice.read}
       viewOnly={deviceChoice.viewOnly}

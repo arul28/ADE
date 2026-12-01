@@ -90,9 +90,16 @@ export function visibleCatalogCards(hasSideChat: boolean): CatalogCardId[] {
   return WORK_TOOL_TILES.filter((card) => card !== "side-chat" || hasSideChat);
 }
 
-/** Whether a machine can run a device kind. ADE Cloud's iPhone is only ever the ios one. */
+/**
+ * Whether a machine can run a device kind. DAEX Cloud's iPhone is only ever
+ * the ios one. A DAEX Cloud computer runs no Android emulator: a cloud Mac has
+ * no hypervisor, and the Android pane sends a Linux one's chat to another
+ * machine too.
+ */
 export function machineRunsKind(kind: DeviceKind, machine: ToolMachine): boolean {
-  return machine.isCloudIphone ? deviceKindRunsOnCloud(kind) : deviceKindRunsOnPlatform(kind, machine.platform);
+  if (machine.isCloudIphone) return deviceKindRunsOnCloud(kind);
+  if (kind === "android" && machine.adeCloud) return false;
+  return deviceKindRunsOnPlatform(kind, machine.platform);
 }
 
 /** The machines a device kind can run on, the chat's own first; offline ones only when chosen. */
