@@ -2229,6 +2229,12 @@ struct WorkSessionDestinationView: View {
       .onReceive(remoteRosterTitlePublisher) { title in
         followRemoteRosterTitle(title)
       }
+      // A model change heard live shows at once. The summary is then read
+      // once, for what a model change takes with it (Fast, the preset).
+      .onReceive(syncService.chatLiveModelChangeHeard.filter { [sessionId] in $0 == sessionId }) { _ in
+        reconcileChatSummaryModeFromCacheIfNeeded()
+        Task { await refreshChatSummaryFromHost() }
+      }
       // One subscription while the chat has no row; it ends with the first row.
       .task(id: RemoteRosterRowWait(sessionId: sessionId, machineKey: remoteRosterRowMachineKey, waiting: session == nil)) {
         await adoptRemoteRosterRowWhenListed()

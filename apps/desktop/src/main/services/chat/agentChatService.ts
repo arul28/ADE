@@ -5854,6 +5854,12 @@ const CTO_INTERIM_REPLY_MAX_CHARS = 600;
 
 type ManagedChatSession = {
   /**
+   * The model the chat's open copies were last told (`sessionModelKey`). Set
+   * when the chat is registered; a save with another model announces it
+   * (`announceSessionModelIfChanged`).
+   */
+  announcedModelKey?: string;
+  /**
    * The turn a restart cut off and recovery is about to continue. Closing it
    * (`done` interrupted) is no report: the parent hears from the continued
    * turn instead of a "stopped" after every restart.
@@ -22393,6 +22399,40 @@ export function createAgentChatService(args: {
     return prevPersisted?.runtimeOwner ?? null;
   };
 
+  /** A chat's model as its open copies show it: provider, model, preset and effort. */
+  const sessionModelKey = (session: AgentChatSession): string => JSON.stringify([
+    session.provider,
+    session.model,
+    session.modelId ?? null,
+    session.presetId ?? null,
+    session.reasoningEffort ?? null,
+  ]);
+
+  /**
+   * Tell every open copy of the chat (another window, the web client, a
+   * phone) its model and effort when a save carries a new one. Every change
+   * is saved, whoever made it: a person, the CLI, an agent, a fallback, or
+   * the provider itself (a refusal fallback, a resumed thread's model, a
+   * model the provider adopted). Without this an open chat keeps the model
+   * it opened with. A chat that is not registered yet announces nothing, so
+   * loading or making one is silent.
+   */
+  const announceSessionModelIfChanged = (managed: ManagedChatSession): void => {
+    if (managed.announcedModelKey === undefined) return;
+    const session = managed.session;
+    const key = sessionModelKey(session);
+    if (key === managed.announcedModelKey) return;
+    managed.announcedModelKey = key;
+    emitTransientChatEnvelope(session.id, {
+      type: "session_meta_updated",
+      provider: session.provider,
+      model: session.model,
+      modelId: session.modelId ?? null,
+      presetId: session.presetId ?? null,
+      reasoningEffort: session.reasoningEffort ?? null,
+    });
+  };
+
   const persistChatState = (
     managed: ManagedChatSession,
     options: { fsync?: boolean } = {},
@@ -22401,6 +22441,7 @@ export function createAgentChatService(args: {
     // re-persisted — otherwise the file recreates after deleteSession removed it.
     // A draft warmup is not a chat yet: `create` persists it when it adopts it.
     if (managed.deleted || managed.draftWarm) return false;
+    announceSessionModelIfChanged(managed);
     // When runtime has been torn down (null) but NOT intentionally invalidated,
     // fall back to the last persisted state so that provider session ids and
     // lastLaneDirectiveKey survive a transient teardown (e.g. app backgrounding).
@@ -32772,6 +32813,7 @@ export function createAgentChatService(args: {
     // Before the first save below, or that save would drop the held queue.
     const heldAtLoad = hydratePersistedPendingSteers(persisted?.usageLimitHeldSteers, managed);
     if (heldAtLoad.length) managed.usageLimitHeldSteers = heldAtLoad;
+    managed.announcedModelKey = sessionModelKey(managed.session);
     managedSessions.set(sessionId, managed);
     if (fastModeClampedOnLoad) persistChatState(managed);
     // Deferred until the scheduler has read its durable rows back: before that,
@@ -50779,8 +50821,8 @@ export function createAgentChatService(args: {
     const previousModelId = managed.session.modelId ?? managed.session.model;
     managed.session.modelId = modelId;
     managed.session.model = modelId;
+    // The save tells the open copies (`announceSessionModelIfChanged`).
     persistChatState(managed);
-    emitTransientChatEnvelope(managed.session.id, { type: "session_meta_updated" });
     logger.info("agent_chat.claude_refusal_fallback_model_followed", {
       sessionId: managed.session.id,
       fromModelId: previousModelId,
@@ -55993,6 +56035,7 @@ export function createAgentChatService(args: {
     if (requestedSessionIdTrimmed && draftWarmups.has(requestedSessionIdTrimmed)) {
       managed = adoptDraftWarmup(requestedSessionIdTrimmed, managed);
     }
+    managed.announcedModelKey = sessionModelKey(managed.session);
     managedSessions.set(sessionId, managed);
     if (managed.runtime?.kind === "claude" && managed.runtime.warmQuery) {
       // The warmup finished while it was a draft, so its notice was held.
@@ -82977,7 +83020,6 @@ export function createAgentChatService(args: {
       || requestedDevinPermissionModeArg !== undefined;
     let modelHandoff: AgentChatModelHandoff | null = null;
     let modelSwitched = false;
-    const effortBeforeUpdate = managed.session.reasoningEffort ?? null;
     /** The model changed while a usage limit held the chat (ADE-289). */
     let releasesUsageLimit = false;
     /** The fallback chain this update's model change removed. */
@@ -84054,18 +84096,6 @@ export function createAgentChatService(args: {
       emitSessionModeMeta(managed);
     }
     persistChatState(managed);
-    // A model or effort change reaches every open copy of the chat (another
-    // window, the web client, a phone), also when the CLI or an agent made it.
-    // Without it an open chat keeps the model it opened with.
-    if (modelSwitched || (managed.session.reasoningEffort ?? null) !== effortBeforeUpdate) {
-      emitTransientChatEnvelope(sessionId, {
-        type: "session_meta_updated",
-        provider: managed.session.provider,
-        model: managed.session.model,
-        modelId: managed.session.modelId ?? null,
-        reasoningEffort: managed.session.reasoningEffort ?? null,
-      });
-    }
     if (removedFallbackChain) {
       emitTransientChatEnvelope(sessionId, {
         type: "session_meta_updated",

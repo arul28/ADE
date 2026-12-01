@@ -56,7 +56,11 @@ import { useSessionMetadataGenerating } from "../../state/sessionMetadataGenerat
 import { useChatLaunchRowState } from "../../state/chatLaunchStore";
 import { cancelChatLaunch, retryChatLaunch } from "../chat/launch/chatLaunchActions";
 import { showToast } from "../app/toast/toastStore";
-import { ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE, isAdeFreeModelId } from "../../../shared/adeFreeModels";
+import {
+  ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE,
+  ADE_FREE_MODELS_REPORTING_CHANGE_SHORT,
+  isAdeFreeModelId,
+} from "../../../shared/adeFreeModels";
 import { extractError } from "../../lib/format";
 import {
   isSessionSnoozed,
@@ -1071,7 +1075,7 @@ function SessionContextMenuPanel({
             <MenuRowIcon icon={ArrowUp} />
             <span className="min-w-0 truncate">Report back to {parentName}</span>
             {reportBackBlocked ? (
-              <span className="ml-auto shrink-0 pl-4 text-[10px] text-muted-fg/50">Not with a free model</span>
+              <span className="ml-auto shrink-0 pl-4 text-[10px] text-muted-fg/50">{ADE_FREE_MODELS_REPORTING_CHANGE_SHORT}</span>
             ) : null}
           </button>
         ) : null}

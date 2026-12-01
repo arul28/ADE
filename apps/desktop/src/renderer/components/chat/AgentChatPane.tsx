@@ -12216,12 +12216,13 @@ export function AgentChatPane({
           summaryPatch.subagentTakeoverPromptShownAt = meta.subagentTakeoverPromptShownAt;
         }
         if (meta.remoteWork !== undefined) summaryPatch.remoteWork = meta.remoteWork;
-        // The chat's model or effort changed somewhere else (the CLI, an
-        // agent, another window, a phone). The summary names the chat's
-        // model, and the prompt box follows the summary.
+        // The chat's model, preset or effort changed (here, the CLI, an
+        // agent, another window, a phone, the provider). The summary names
+        // the chat's model, and the prompt box follows the summary.
         if (meta.provider !== undefined) summaryPatch.provider = meta.provider;
         if (meta.model !== undefined) summaryPatch.model = meta.model;
         if (meta.modelId !== undefined) summaryPatch.modelId = meta.modelId ?? undefined;
+        if (meta.presetId !== undefined) summaryPatch.presetId = meta.presetId ?? undefined;
         if (meta.reasoningEffort !== undefined) summaryPatch.reasoningEffort = meta.reasoningEffort;
         if (Object.keys(summaryPatch).length > 0) {
           patchSessionSummary(envelope.sessionId, summaryPatch);
@@ -12230,12 +12231,11 @@ export function AgentChatPane({
         // summary content, so a summary patch alone won't re-seed the selected
         // chat. Apply the authoritative mode fields directly to composer state
         // (mirrors the plan-mode transition special-case below). Every key in
-        // `summaryPatch` is a mode field EXCEPT the ones listed below — the
-        // title, the spawn/takeover bookkeeping, and the usage-limit resume
-        // state, which is a lifecycle fact about the chat and not a mode the
-        // composer holds. Keep this list in step with the patch above: a key
-        // that is not a mode but is not excluded here re-seeds composer state
-        // on every host republish of it.
+        // `summaryPatch` is a mode field EXCEPT the ones listed below: none of
+        // them is a mode the composer holds (the model follows the summary
+        // through `syncComposerToSession`). Keep this list in step with the
+        // patch above: a key that is not a mode but is not excluded here
+        // re-seeds composer state on every host republish of it.
         const modeChanged = Object.keys(summaryPatch).some((key) =>
           key !== "title"
           && key !== "spawnKind"
@@ -12248,6 +12248,7 @@ export function AgentChatPane({
           && key !== "provider"
           && key !== "model"
           && key !== "modelId"
+          && key !== "presetId"
           && key !== "reasoningEffort"
         );
         if (

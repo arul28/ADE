@@ -106,6 +106,8 @@ func workChatReportsToParent(spawnKind: AgentChatSpawnKind?, parentSessionId: St
 /// `ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE`, in fewer words for a phone alert.
 let workAdeFreeModelsReportingChatMessage =
   "A \(Brand.name) Free Model runs only in a chat of its own. Take this chat over, or start a new chat."
+/// `ADE_FREE_MODELS_REPORTING_CHANGE_SHORT`: the reason under a grey "Report back" on a chat that runs one.
+let workAdeFreeModelsReportBackBlockedLine = "Not with a free model"
 /// `ADE_FREE_MODELS_REPORTING_ROW_LINE`: the picker's line on their rows in such a chat.
 let workAdeFreeModelsReportingRowLine = "Only in a chat of its own"
 

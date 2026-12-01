@@ -4945,6 +4945,10 @@ final class SyncService: ObservableObject {
   /// open chat's model back, and a summary fetched after it wins.
   private(set) var chatLiveModelChanges: [String: AgentChatModelChange] = [:]
   private var chatLiveModelChangeStamp = 0
+  /// Sends a chat's id when a live event names a new model for it. Its open
+  /// view applies the change at once: a transient event does not always make
+  /// a new transcript frame, so the per-frame reconcile alone can miss it.
+  let chatLiveModelChangeHeard = PassthroughSubject<String, Never>()
   /// Host-stamped `parentIdentityKey`, kept out of the database on purpose.
   ///
   /// The field is a PROJECTION on the desktop (`chatSessionProjection` resolves
@@ -28184,6 +28188,7 @@ extension SyncService {
       chatLiveModelChangeStamp &+= 1
       change.stamp = chatLiveModelChangeStamp
       chatLiveModelChanges[envelope.sessionId] = change
+      chatLiveModelChangeHeard.send(envelope.sessionId)
     }
     // The chat's whole list of other machines it works on (the brain sends
     // it all at once after each new use). Absent = no change.

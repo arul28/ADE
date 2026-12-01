@@ -1763,7 +1763,8 @@ struct AgentChatSessionMetaModeUpdate: Decodable, Equatable {
   /// Same null-vs-absent gate as `cursorModeIdWasCleared`.
   var usageLimitResumeWasCleared: Bool = false
   /// The chat's model, changed anywhere (a person, an agent, the CLI, another
-  /// window). The host sends all four together; older hosts never send them.
+  /// window, the provider). The host sends these together, with the preset,
+  /// which the phone reads from the summary; older hosts never send them.
   var provider: String?
   var model: String?
   var modelId: String?
