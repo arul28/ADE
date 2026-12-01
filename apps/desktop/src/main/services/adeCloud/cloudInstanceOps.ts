@@ -8,6 +8,7 @@
  */
 
 import { CloudProviderError, type CloudProvider, type CloudStartOptions } from "./cloudProvider";
+import { CLOUD_WAKE_RETRY_MS } from "../../../shared/wokenMachine";
 
 /**
  * Writes `patch` into the machine's metadata, keeping every other key (the provider
@@ -28,7 +29,7 @@ export async function patchCloudMetadata(
 /** the provider answers these while a machine is mid-transition (still going to sleep, say). */
 const WAKE_TRANSIENT_CODES = new Set(["try_again", "wake_failed", "wake_timeout", "host_mesh_not_ready"]);
 /** A machine put to sleep a moment ago can take a few seconds to finish going to sleep; kept under the 30 s an IPC call may wait. */
-const WAKE_RETRY_DEADLINE_MS = 15_000;
+const WAKE_RETRY_DEADLINE_MS = CLOUD_WAKE_RETRY_MS;
 const WAKE_RETRY_DELAY_MS = 500;
 
 /** Wakes (or starts) a box, retrying through the provider's "still changing state" answers for a few seconds. */

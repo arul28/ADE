@@ -45,7 +45,7 @@ import {
 } from "../../../../../account-directory/src/cloud/computerCommands";
 import type { CloudFreeRecord, CloudInstance } from "../../../../../account-directory/src/cloud/contract";
 import { BRAND } from "../../../shared/brand";
-import { waitForStartedMac } from "../../../shared/wokenMachine";
+import { CLOUD_PUSH_WORK_COMMAND_MS, waitForStartedMac } from "../../../shared/wokenMachine";
 
 /**
  * ADE Web's life of a lane's computer, through the account server with this
@@ -65,7 +65,7 @@ import { waitForStartedMac } from "../../../shared/wokenMachine";
  */
 
 /** As the desktop's: 3 minutes, plus the minute the git warm-up may take. */
-const PUSH_WORK_TIMEOUT_MS = 4 * 60_000;
+const PUSH_WORK_TIMEOUT_MS = CLOUD_PUSH_WORK_COMMAND_MS;
 const KEEP_AWAKE_TIMEOUT_MS = 30_000;
 const PREPARE_STOP_TIMEOUT_MS = 90_000;
 const WAKE_RETRY_MS = 15_000;
@@ -201,7 +201,7 @@ export function createWebCloudLaneLife(deps: WebCloudLaneLifeDeps) {
   const runPushWork = async (api: CloudApiClient, instanceId: string, check: boolean): Promise<{ tally: PushWorkTally | null; error: string | null }> => {
     try {
       await wakeThroughTransition(api, instanceId);
-      await waitForStartedMac(() => api.computer(instanceId));
+      await waitForStartedMac(instanceId, () => api.computer(instanceId));
       const ran = await api.exec(instanceId, pushWorkCommand(check), PUSH_WORK_TIMEOUT_MS);
       const tally = ran.exitCode === 0 ? workTallyOf(ran.stdout) : null;
       if (tally) return { tally, error: null };
@@ -266,7 +266,7 @@ export function createWebCloudLaneLife(deps: WebCloudLaneLifeDeps) {
       const api = need();
       try {
         await wakeThroughTransition(api, instanceId);
-        await waitForStartedMac(() => api.computer(instanceId));
+        await waitForStartedMac(instanceId, () => api.computer(instanceId));
         const ran = await api.exec(instanceId, pushWorkCommand(false), PUSH_WORK_TIMEOUT_MS);
         return pushAllWorkResult(ran.exitCode, workTallyOf(ran.stdout));
       } catch (error) {

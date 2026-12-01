@@ -53,6 +53,7 @@ import {
   CLOUD_COMPUTER_LIST_REQUEST,
   MACHINE_ROW_KEY,
   cloudComputerKeysOf,
+  commandStartsComputer,
   createMachineRemoteConnection,
   machineListLabel,
   markCloudComputers,
@@ -927,6 +928,11 @@ export type GlobalOptions = {
   machineClone?: boolean;
   /** `--no-wake`: a sleeping cloud computer stays asleep, and the command fails instead of starting it. */
   machineNoWake?: boolean;
+  /**
+   * With --machine: this command does work there (`commandStartsComputer`),
+   * so every call of it may start a sleeping cloud computer, its lookups too.
+   */
+  machineCommandWakes?: boolean;
   /** `--size` with `--machine cloud`: the new ADE Cloud computer's size (the person's saved size for new lanes when unset). */
   cloudSize?: string | null;
   /** `--os mac` with `--machine cloud`: a DAEX Cloud Mac for this start only (never a saved default). */
@@ -12431,7 +12437,9 @@ async function runChatLaunchCommand(
   }
   let connection: CliConnection;
   try {
-    connection = await createConnection(options, { autoRegisterProject: true });
+    // A launch is work: with --machine, each of its calls may start a sleeping cloud computer, the defaults read first too.
+    const launchOptions = options.machine?.trim() && !options.machineNoWake ? { ...options, machineCommandWakes: true } : options;
+    connection = await createConnection(launchOptions, { autoRegisterProject: true });
   } catch (error) {
     throw new CliExecutionError(
       `Failed to initialize ${BRAND.NAME} CLI connection for chat launch.`,
@@ -44700,10 +44708,14 @@ async function executePlan(
       : baseConnectionOptions;
   // An explicit --timeout-ms above the floor still wins; the floor only stops
   // the client from giving up while the daemon is still inside its own budget.
-  const connectionOptions =
+  const timedConnectionOptions =
     plan.minTimeoutMs != null && plan.minTimeoutMs > roledConnectionOptions.timeoutMs
       ? { ...roledConnectionOptions, timeoutMs: plan.minTimeoutMs }
       : roledConnectionOptions;
+  // A --machine command that does work there may start the computer for each of its calls, lookups included.
+  const connectionOptions = timedConnectionOptions.machine?.trim() && !timedConnectionOptions.machineNoWake && await commandStartsComputer(plan.steps)
+    ? { ...timedConnectionOptions, machineCommandWakes: true }
+    : timedConnectionOptions;
   try {
     connection = await createConnection(connectionOptions, {
       autoRegisterProject: shouldAutoRegisterProjectForPlan(plan),

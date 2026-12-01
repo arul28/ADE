@@ -637,6 +637,30 @@ function startRemoteWaitProgress(label: string, machine: string): () => void {
  * its capture: that runs over there, its bytes are read back, and the proof
  * is filed in THIS chat's drawer.
  */
+/** The bridge's rules for a `--machine` call: whether it may start a sleeping cloud computer, and how long to wait for it. */
+type MachineCallRules = Pick<typeof import("./services/account/agentMachineBridge"), "machineCallStartsComputer" | "machineCallOuterBudgetMs">;
+
+/**
+ * Whether a command does work on the machine it targets: any of its steps
+ * would start a sleeping cloud computer (`machineCallStartsComputer`). Then
+ * every call of it may start one, its lookups too (the lane a chat create
+ * starts in, the defaults a lane create reads first), so a lookup never
+ * fails a command that was allowed to start the computer. A step whose
+ * params need earlier answers is judged by what it names without them.
+ */
+export async function commandStartsComputer(steps: ReadonlyArray<{ method: string; params?: JsonObject | ((values: JsonObject) => JsonObject | undefined) }>): Promise<boolean> {
+  const { machineCallStartsComputer } = await import("./services/account/agentMachineBridge");
+  return steps.some((step) => {
+    let params: JsonObject | undefined;
+    try {
+      params = typeof step.params === "function" ? step.params({}) : step.params;
+    } catch {
+      return false;
+    }
+    return machineCallStartsComputer(step.method, params);
+  });
+}
+
 export async function createMachineRemoteConnection(
   options: GlobalOptions,
   machine: string,
@@ -659,14 +683,31 @@ export async function createMachineRemoteConnection(
     return originCache.value;
   };
 
+  /**
+   * Whether this call may start a sleeping cloud computer: never under
+   * `--no-wake`; every call of a command that does work there (its lookups
+   * too, such as the lane a chat create starts in: `machineCommandWakes`);
+   * else the brain decides by the call (`machineCallStartsComputer`).
+   */
+  const wakeFor = (method: string, params: JsonObject | undefined, rules: MachineCallRules): { wake?: boolean; mayWake: boolean } => {
+    if (options.machineNoWake) return { wake: false, mayWake: false };
+    if (options.machineCommandWakes) return { wake: true, mayWake: true };
+    return { mayWake: rules.machineCallStartsComputer(method, params) };
+  };
+
   /** The other machine's answer, and its display name when the brain says it. */
   const callRemoteAnswer = async (method: string, params?: JsonObject): Promise<{ result: unknown; machineName: string | null }> => {
     // A verb that runs long there too (an iOS build, a Gradle install, a test
     // run): this brain waits that verb's own budget for it, so this end
-    // waits a minute longer still, and says on stderr that it is waiting.
+    // waits longer still, and says on stderr that it is waiting.
     const label = remoteCallLabel(method, params);
     const longBudgetMs = remoteMachineLongCallBudgetMs(label);
     const progress = longBudgetMs != null && label ? startRemoteWaitProgress(label, machine) : null;
+    // Loaded only on a --machine call, as the brain's own copy is (`cli.ts`).
+    const rules = await import("./services/account/agentMachineBridge");
+    const { wake, mayWake } = wakeFor(method, params, rules);
+    // Every budget the brain spends on the call (a start, the connects, a clone, the command), and a margin.
+    const outerMs = rules.machineCallOuterBudgetMs({ timeoutMs: options.timeoutMs, label, mayWake, clone: options.machineClone === true });
     try {
       const answer = await socketClient.request("machines.call", {
         machine,
@@ -674,8 +715,8 @@ export async function createMachineRemoteConnection(
         request: { method, params: withoutLocalPaths(params) },
         timeoutMs: options.timeoutMs,
         ...(options.machineClone ? { clone: true } : {}),
-        ...(options.machineNoWake ? { wake: false } : {}),
-      }, longBudgetMs != null ? { timeoutMs: Math.max(options.timeoutMs, longBudgetMs + 60_000) } : undefined);
+        ...(wake !== undefined ? { wake } : {}),
+      }, { timeoutMs: Math.max(options.timeoutMs, outerMs) });
       const machineName = isRecord(answer) && isRecord(answer.machine) ? asString(answer.machine.name) : null;
       return { result: isRecord(answer) && "result" in answer ? answer.result : answer, machineName };
     } catch (error) {

@@ -61,6 +61,7 @@ import { CLEANUP_ADE_TOOLS, isAdeToolWrite } from "../../adeToolAccess";
 import { isRuntimeTransportTimeoutError } from "../../../../desktop/src/shared/runtimeErrors";
 import { remoteActionResult } from "./agentRemoteRpc";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { WOKEN_MAC_CONNECT_WAIT_MS } from "../../../../desktop/src/shared/wokenMachine";
 
 const AGENT_PAIRED_STORE_FILE = "agent-paired-machines.json";
 /** Checkout picks one process remembers (`preferCheckoutWithCopy`): one per machine, repository and chat. */
@@ -295,7 +296,7 @@ export type AgentMachineBridgeOptions = {
 /** How long a woken machine gets to show online in the account before the call fails (`MachineWakeTimeoutError`). */
 const WOKEN_MACHINE_ONLINE_WAIT_MS = 60_000;
 /** A DAEX Cloud Mac's start: NoMac's session, its boot job and the brain's start take minutes, not seconds. */
-const WOKEN_MAC_ONLINE_WAIT_MS = 6 * 60_000;
+const WOKEN_MAC_ONLINE_WAIT_MS = WOKEN_MAC_CONNECT_WAIT_MS;
 const WOKEN_MACHINE_POLL_MS = 1_000;
 /** How often a start's wait says it still waits (`onWakeProgress`). */
 const WOKEN_MACHINE_PROGRESS_EVERY_MS = 15_000;
@@ -304,6 +305,24 @@ const WOKEN_MACHINE_PROGRESS_EVERY_MS = 15_000;
  * (2026-11-07): 20 s after a short sleep, more than 45 s after its own idle sleep.
  */
 const WOKEN_MACHINE_CONNECT_RETRY_MS = 90_000;
+
+/** What the caller of `machines.call` waits past the brain's own budgets: the reply and the hop to it. */
+const MACHINE_CALL_OUTER_MARGIN_MS = 60_000;
+
+/**
+ * How long the caller of `machines.call` (the CLI) waits for its answer: every
+ * budget the brain spends on it in turn, plus a margin. The command's own
+ * budget (`clampMachineCallTimeout`); when the call may start a sleeping cloud
+ * computer, the longest start (a Mac's, since the caller can't tell the kind)
+ * and the connects retried after it; under `--clone`, the clone there. So the
+ * caller never gives up while the brain still waits or the command still runs.
+ */
+export function machineCallOuterBudgetMs(input: { timeoutMs?: number; label?: string | null; mayWake: boolean; clone?: boolean }): number {
+  return clampMachineCallTimeout(input.timeoutMs, input.label)
+    + (input.mayWake ? WOKEN_MAC_ONLINE_WAIT_MS + WOKEN_MACHINE_CONNECT_RETRY_MS : 0)
+    + (input.clone ? MACHINE_CLONE_TIMEOUT_MS : 0)
+    + MACHINE_CALL_OUTER_MARGIN_MS;
+}
 
 export type AgentMachineBridge = ReturnType<typeof createAgentMachineBridge>;
 

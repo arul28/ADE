@@ -48,6 +48,7 @@ import {
 import { cloudSavedChatUrl, cloudSavedChatsUrl, type CloudSavedChatList, type CloudSavedChatPage } from "../../../shared/cloudSavedChats";
 import { markExpected } from "../../../shared/expectedError";
 import { BRAND } from "../../../shared/brand";
+import { CLOUD_LIFECYCLE_REQUEST_MS } from "../../../shared/wokenMachine";
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -56,7 +57,7 @@ const REQUEST_TIMEOUT_MS = 20_000;
 /** A create returns once the computer is running, which takes tens of seconds. */
 const CREATE_TIMEOUT_MS = 5 * 60_000;
 /** Lifecycle calls answer once the computer reached its new state. */
-const LIFECYCLE_TIMEOUT_MS = 3 * 60_000;
+const LIFECYCLE_TIMEOUT_MS = CLOUD_LIFECYCLE_REQUEST_MS;
 const BACKUP_TIMEOUT_MS = 15 * 60_000;
 /** The server applies an exec's own timeout; this leaves room for its answer. */
 const EXEC_RESPONSE_GRACE_MS = 10_000;
