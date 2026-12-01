@@ -215,11 +215,13 @@ unreachable.
 
 ### Where a device runs
 
-A DAEX Cloud computer runs no emulator yet. For a cloud chat the tool says
-"Android comes to DAEX Cloud later" and offers the person's own machines
-(`workToolStartState.tsx`); the
-chat's cloud computer shows as "DAEX Cloud". The **Runs on** row lists the chat's
-machine, this computer, then the rest by name.
+A DAEX Cloud computer runs no emulator yet (`machineRunsKind`). A DAEX Cloud
+Mac never will: it is a virtual Mac with no hypervisor. For a cloud chat the
+tile says "Not on this computer", and the tool says "Android comes to DAEX Cloud
+later" (Linux) or "A DAEX Cloud Mac can't run the Android emulator" (Mac) and
+offers the person's own machines (`workToolStartState.tsx`). The chat's cloud
+computer shows as "DAEX Cloud" or "DAEX Cloud Mac". The **Runs on** row lists
+the chat's machine, this computer, then the rest by name.
 
 Closing the tab releases the pane's hold on the stream; the last viewer stops the
 stream, the emulator keeps running.
