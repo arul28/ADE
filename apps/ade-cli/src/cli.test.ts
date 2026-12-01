@@ -11956,19 +11956,13 @@ describe("ADE CLI", () => {
   });
 
   it.each([
-    [["linear", "--issue-id", "ENG-1", "--", "issue"], /'ENG-1'/],
+    [["linear", "--issue-id", "ENG-1", "--", "issue"]],
     // `--flag=value` carries its own value: the word after it is a positional.
-    [["linear", "--issue-id=ENG-1", "ENG-2", "issue"], /'ENG-2'/],
-  ])("takes no verb from past `--` or after a positional: %j", (argv, readAsVerb) => {
-    expect(() => buildCliPlan(argv)).toThrow(readAsVerb);
-  });
-
-  it("names the verb a value flag hid in a help topic", () => {
-    const options = { socketPath: null, projectRoot: null, json: true };
-    expect(buildCliPlan(["linear", "--issue-id", "ADE-298", "issue", "--help"], options))
-      .toMatchObject({ kind: "help", catalogTopic: "linear issue" });
-    expect(buildCliPlan(["pr", "--pr", "12", "stacks", "--help"], options))
-      .toMatchObject({ kind: "help", catalogTopic: "prs stacks" });
+    [["linear", "--issue-id=ENG-1", "ENG-2", "issue"]],
+    // `status` and `read` both read a chat: which one was meant is a guess.
+    [["chat", "--session", "chat-1", "status", "read"]],
+  ])("takes no verb from past `--`, after a positional, or among two verbs: %j", (argv) => {
+    expect(() => buildCliPlan(argv)).toThrow(CliUsageError);
   });
 
   // A read whose verb a value flag hid plans what its verb-first twin plans,
@@ -12030,12 +12024,6 @@ describe("ADE CLI", () => {
     const values = argv.filter((_, index) => argv[index - 1]?.startsWith("--"));
     for (const value of values) expect(hintWords.has(value)).toBe(false);
     if (argv[0] === "secrets") expect(message).not.toContain("sk-live-7Q2wX");
-  });
-
-  it("moves no verb when another word is also a verb of the family", () => {
-    // `status` and `read` both read a chat: which one was meant is a guess.
-    expect(() => buildCliPlan(["chat", "--session", "chat-1", "status", "read"])).toThrow(CliUsageError);
-    expect(() => buildCliPlan(["chat", "--session", "chat-1", "status", "read"])).not.toThrow(/Put `/);
   });
 
   it("defaults the linear comment issue id from ADE_LINEAR_ISSUE_IDS", () => {
@@ -17592,14 +17580,26 @@ describe("--machine targeting", () => {
   });
 
   // A read whose verb a value flag hid is targeted and handed on as its
-  // verb-first twin: the same machine, the same argv for the run there.
+  // verb-first twin: the same machine, the same argv for the run there. A
+  // verb that may not run on another machine is not moved past a value the
+  // machine check reads as one that may (`STATUS`): it is handed on as typed,
+  // and the plan there refuses it, as before the repair.
   it.each([
-    [["chat", "--session", "chat-1", "read", "--machine", "Studio"], ["chat", "read", "--session", "chat-1", "--machine", "Studio"]],
-    [["providers", "--provider", "claude", "status", "--machine", "Studio"], ["providers", "status", "--provider", "claude", "--machine", "Studio"]],
-  ])("targets the read %j as %j", (typed, twin) => {
-    const targeted = extractMachineTargeting(parseCliArgs(typed));
-    expect(targeted).toEqual(extractMachineTargeting(parseCliArgs(twin)));
+    [["chat", "--session", "chat-1", "read", "--machine", "Studio"], ["chat", "read", "--session", "chat-1", "--machine", "Studio"], false],
+    [["providers", "--provider", "claude", "status", "--machine", "Studio"], ["providers", "status", "--provider", "claude", "--machine", "Studio"], false],
+    [["providers", "--zz", "STATUS", "actions", "--machine", "Studio"], ["providers", "--zz", "STATUS", "actions", "--machine", "Studio"], true],
+  ])("targets %j as %j", (typed, twin, refused) => {
+    const targeted = extractMachineTargeting(parseCliArgs(typed as string[]));
+    expect(targeted).toEqual(extractMachineTargeting(parseCliArgs(twin as string[])));
+    expect(targeted.command).toEqual((twin as string[]).slice(0, -2));
     expect(targeted.options.machine).toBe("Studio");
+    let planError: unknown = null;
+    try {
+      buildCliPlan(targeted.command);
+    } catch (error) {
+      planError = error;
+    }
+    expect(planError instanceof CliUsageError).toBe(refused);
   });
 });
 

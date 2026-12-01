@@ -33,9 +33,9 @@ import { checkRemoteAdeCommand } from "./services/remoteMcp/remoteMcpCommandPoli
    could delete, close, stop or send. An argv that builds as typed never
    changes, and a verb missing from a set below only loses the repair.
 
-   Machine targeting and the chat lookup read the same argv
-   ({@link commandAsPlanned}), so a repaired read is targeted and looked up
-   like its verb-first twin.
+   Machine targeting hands on the same argv ({@link commandAsPlanned}), and
+   the chat lookup reads what it hands on, so a repaired read is targeted and
+   looked up like its verb-first twin.
 
    Accepted limits. A boolean flag between a value flag and the verb hides
    the verb (`prs --pr 12 --draft list` fails as typed). A word after a
@@ -101,7 +101,8 @@ function hiddenVerbMove(command: readonly string[]): VerbMove | null {
       const nested = commandFamilyVerbs(`${path} ${word}`);
       for (let other = parent + 1; other < end; other += 1) {
         const candidate = out[other]!;
-        if (other !== verb && !isFlag(other) && verbs.has(candidate) && !nested?.has(candidate)) return null;
+        // In any case: a check that lowercases (machine targeting) must not read another verb than the move.
+        if (other !== verb && !isFlag(other) && verbs.has(candidate.toLowerCase()) && !nested?.has(candidate)) return null;
       }
       out.splice(verb, 1);
       out.splice(parent + 1, 0, word);
@@ -134,31 +135,29 @@ function onlyReads(command: readonly string[]): boolean {
 }
 
 type FlagValueVerbRepair =
-  | { reads: true; command: string[] }
+  | { reads: true; command: string[]; hint: string }
   | { reads: false; hint: string };
 
 /**
  * For a command whose build as typed failed with a usage error: the
- * verb-first argv to build instead when it only reads, the sentence to add to
- * the error when it does not, or null when no verb hides behind a flag. The
- * sentence names the command words and verbs only, never a flag's value.
+ * verb-first argv to build instead when it only reads, or null when no verb
+ * hides behind a flag; and the sentence to add to the error that stands (a
+ * write's, or a read whose verb-first build fails too). The sentence names
+ * the command words and verbs only, never a flag's value.
  */
 export function flagValueVerbRepair(command: readonly string[]): FlagValueVerbRepair | null {
   const move = hiddenVerbMove(command);
   if (!move) return null;
-  if (onlyReads(move.command)) return { reads: true, command: move.command };
   const verbs = move.moved.join(" ");
-  return {
-    reads: false,
-    hint: `Put \`${verbs}\` right after \`${move.inPlace.join(" ")}\`, before its flags: daex ${move.inPlace.join(" ")} ${verbs} …`,
-  };
+  const hint = `Put \`${verbs}\` right after \`${move.inPlace.join(" ")}\`, before its flags: daex ${move.inPlace.join(" ")} ${verbs} …`;
+  return onlyReads(move.command) ? { reads: true, command: move.command, hint } : { reads: false, hint };
 }
 
 /**
  * `command` as `buildCliPlan` reads it: the repaired read, else as typed.
  * Only exact for a family whose builder refuses a first word that is none of
  * its verbs (then a move means the build as typed fails), so machine
- * targeting and the chat lookup use it for those alone.
+ * targeting uses it for those alone.
  */
 export function commandAsPlanned(command: readonly string[]): string[] {
   const repair = flagValueVerbRepair(command);

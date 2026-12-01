@@ -231,17 +231,25 @@ const READ_REPAIRED_PRIMARIES: ReadonlySet<string> = new Set(["chat", "secrets",
  * read one argv. The checks above that read a verb (`secrets` and
  * `providers` on another machine) skip the values of the flags they know;
  * the plan moves a verb only when no other word is a verb of the family, so
- * they read that same verb, or a value and refuse, as they do as typed.
+ * they read that same verb, or a value and refuse, as they do as typed; and
+ * a planned verb that may not run on another machine hands on the argv as
+ * typed, so its refusal stands. The repair is applied here without a build
+ * first, which is exact only while each of these three builders refuses every
+ * first word missing from its verb set in cliFlagValueVerbs.ts.
  * Every other command is handed on as typed.
  */
 export function extractMachineTargeting(parsed: ParsedCli): ParsedCli {
   const targeted = targetAsTyped(parsed);
   const typed = targeted.command[0]?.toLowerCase() ?? "";
-  if (!READ_REPAIRED_PRIMARIES.has(CLI_COMMAND_ALIASES[typed] ?? typed)) return targeted;
+  const primary = CLI_COMMAND_ALIASES[typed] ?? typed;
+  if (!READ_REPAIRED_PRIMARIES.has(primary)) return targeted;
   const planned = commandAsPlanned(targeted.command);
-  return planned.length === targeted.command.length && planned.every((word, index) => word === targeted.command[index])
-    ? targeted
-    : { ...targeted, command: planned };
+  const onlyVerbs = MACHINE_ONLY_VERBS[primary];
+  if (onlyVerbs && (targeted.options.machine || targeted.options.allMachines)) {
+    const verb = firstStandalonePositional(planned.slice(1))?.toLowerCase() ?? "";
+    if (!onlyVerbs.verbs.includes(verb)) return targeted;
+  }
+  return { ...targeted, command: planned };
 }
 
 function targetAsTyped(parsed: ParsedCli): ParsedCli {

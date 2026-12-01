@@ -3,7 +3,6 @@ import path from "node:path";
 import { writeFileAtomic } from "../../desktop/src/main/services/state/durableFile";
 import { resolveMachineAdeDir } from "./services/projects/machineLayout";
 import { FREE_TEXT_VALUE_FLAGS } from "./cliMachineTargeting";
-import { commandAsPlanned } from "./cliFlagValueVerbs";
 import {
   CHAT_FALLBACK_VERBS,
   CLI_COMMAND_ALIASES,
@@ -100,9 +99,9 @@ export function chatIdForLookup(parsed: ParsedCli): string | null {
   if (options.machine || options.allMachines || options.headless) return null;
   // Through ADE MCP the MCP layer routes, with the app's own token.
   if (process.env.ADE_REMOTE_MCP_CONNECTION_ID?.trim()) return null;
-  // Read the way `buildChatPlan` reads it, so both agree on the subcommand
-  // and the id (machine targeting already hands on this argv).
-  const args = commandAsPlanned(parsed.command).slice(1);
+  // `parsed` comes from machine targeting, which hands on the argv
+  // `buildChatPlan` reads, so both agree on the subcommand and the id.
+  const args = parsed.command.slice(1);
   const sub = firstPositional(args)?.toLowerCase() ?? "";
   let id: string | null;
   if (sub === "fallback" || sub === "fallback-chain") {

@@ -14544,6 +14544,7 @@ function buildChatPlan(args: string[]): CliPlan {
       steps,
     };
   }
+  // A verb added here must be added to the `chat` verb set in cliFlagValueVerbs.ts (machine targeting relies on it).
   return refuseUnknownSubcommand("chat", "chat", sub);
 }
 
@@ -22989,6 +22990,7 @@ function buildSecretsPlan(args: string[], target: { remote: boolean } = { remote
       steps: [listActionsStep("result", "project_secret")],
     };
   }
+  // A verb added here must be added to the `secrets` verb set in cliFlagValueVerbs.ts (machine targeting relies on it).
   throw new CliUsageError("secrets supports list, get, set, copy, request, delete, or actions.");
 }
 
@@ -23148,6 +23150,7 @@ function buildProvidersPlan(args: string[], machineName: string | null = null): 
     };
   }
   if (group !== "accounts" && group !== "account") {
+    // A verb added here must be added to the `providers` verb set in cliFlagValueVerbs.ts (machine targeting relies on it).
     throw new CliUsageError(
       "providers supports `status`, `accounts <list|add|remove|default>` or `actions`.",
     );
@@ -25466,8 +25469,8 @@ type CliPlanOptions = Pick<GlobalOptions, "socketPath" | "projectRoot"> & Partia
 /**
  * The plan for `command`. When that fails with a usage error and a value flag
  * hid the verb, the plan of the verb-first argv if it only reads; a command
- * that changes anything keeps the error, with where its verb goes
- * (cliFlagValueVerbs.ts).
+ * that changes anything, or a read whose verb-first build fails too, keeps
+ * the error as typed, with where its verb goes (cliFlagValueVerbs.ts).
  */
 function buildCliPlan(
   command: string[],
@@ -25478,8 +25481,14 @@ function buildCliPlan(
   } catch (error) {
     const repair = error instanceof CliUsageError ? flagValueVerbRepair(command) : null;
     if (!repair) throw error;
-    if (!repair.reads) throw new CliUsageError(`${(error as CliUsageError).message} ${repair.hint}`);
-    return buildCliPlanAsTyped(repair.command, options);
+    const typedError = new CliUsageError(`${(error as CliUsageError).message} ${repair.hint}`);
+    if (!repair.reads) throw typedError;
+    try {
+      return buildCliPlanAsTyped(repair.command, options);
+    } catch (repairedError) {
+      // The verb-first build's own error would describe an argv nobody typed.
+      throw repairedError instanceof CliUsageError ? typedError : repairedError;
+    }
   }
 }
 
