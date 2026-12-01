@@ -30981,6 +30981,13 @@ async function runServe(
       adeHome: layout.adeDir,
       platform: process.platform,
       projectRoots: () => new ProjectRegistry(layout).list().map((project) => project.rootPath),
+      prepareCarriedSignInRemoval: async () => {
+        const [{ setOpenCodeCredentialWriter }, { createOpenCodeCarryWriter }] = await Promise.all([
+          import("../../desktop/src/main/services/providerLogins/providerLoginApply"),
+          import("../../desktop/src/main/services/opencode/openCodeCarryWriter"),
+        ]);
+        setOpenCodeCredentialWriter(createOpenCodeCarryWriter(headlessProjectLogger));
+      },
       sendReceipt: (receipt) => postMachineWipeReceipt(receipt),
       run: systemCommandRunner,
       logger: headlessProjectLogger,
@@ -30995,6 +31002,11 @@ async function runServe(
     if (wipeResume === "unsaved") {
       headlessProjectLogger.error("account.machine_wipe_resume_unsaved", {});
       throw new Error(`${BRAND.NAME} could not record that this computer's wipe finished, so it did not start. Check that ${layout.adeDir} can be written, then start ${BRAND.NAME} again.`);
+    }
+    // A full sweep is still owed: anything DAEX wrote now would be removed by it.
+    if (wipeResume === "blocked") {
+      headlessProjectLogger.error("account.machine_wipe_resume_blocked", {});
+      throw new Error(`${BRAND.NAME} is still wiping this computer and could not read part of ${layout.adeDir} (the folder itself, projects.json or provider-logins). Make it readable, or remove the file it cannot read, then start ${BRAND.NAME} again.`);
     }
   }
   // `--profile` was read at the top of the function, before the identity notes.

@@ -237,8 +237,8 @@ export async function pendingWipeForRegister(
   if (row.delivered_at == null) {
     await db.prepare(`
       update machine_wipes set delivered_at = ?
-       where user_id = ? and machine_key = ? and delivered_at is null
-    `).bind(nowMs, userId, machineKey).run();
+       where user_id = ? and machine_key = ? and nonce = ? and delivered_at is null
+    `).bind(nowMs, userId, machineKey, row.nonce).run();
   }
   return { nonce: row.nonce, requestedAt: row.requested_at };
 }

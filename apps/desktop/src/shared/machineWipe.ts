@@ -26,6 +26,8 @@ export type MachineWipeMarker = {
   receipt: { baseUrl: string; machineKey: string; nonce: string; signature: string } | null;
   /** The desktop app cleared its window data (storage, caches, the in-app browser's sign-ins). */
   desktopCleared: boolean;
+  /** This home had a desktop app (`runtime/desktop-app.json`): the receipt waits for `desktopCleared`. */
+  desktopRequired: boolean;
   /** Projects the next brain start sweeps again (all of them once, then those left unfinished); null when none. */
   resweepProjectRoots: string[] | null;
   /**

@@ -173,7 +173,8 @@ describe("runMachineWipe", () => {
     };
     await runMachineWipe(flaky, WIPE);
     expect(fs.existsSync(path.join(home, "projects.json"))).toBe(true);
-    expect(await finishMachineWipe(flaky)).toBe("pending");
+    // A full sweep is still owed: DAEX must not start over it.
+    expect(await finishMachineWipe(flaky)).toBe("blocked");
     expect(fs.existsSync(path.join(project, ".ade/ade.db"))).toBe(true);
     expect(sent).toEqual([]);
 
@@ -182,6 +183,33 @@ describe("runMachineWipe", () => {
     expect(fs.existsSync(path.join(project, ".ade/ade.db"))).toBe(false);
     expect(fs.existsSync(path.join(home, "projects.json"))).toBe(false);
     expect(sent).toEqual(["n0nce"]);
+  });
+
+  it("on a home the desktop app uses, holds the receipt until the app cleared its window data", async () => {
+    const { home, project, privateKey } = fixture();
+    write(path.join(home, "runtime/desktop-app.json"), "{}");
+    const sent: string[] = [];
+    const { deps } = wipeDeps({ home, project, privateKey, sendReceipt: async (receipt) => { sent.push(receipt.nonce); return true; } });
+    await runMachineWipe(deps, WIPE);
+    expect(await finishMachineWipe(deps)).toBe("pending");
+    expect(sent).toEqual([]);
+
+    const markerPath = path.join(home, "machine-wiped.json");
+    fs.writeFileSync(markerPath, JSON.stringify({ ...JSON.parse(fs.readFileSync(markerPath, "utf8")), desktopCleared: true }));
+    expect(await finishMachineWipe(deps)).toBe("finished");
+    expect(sent).toEqual(["n0nce"]);
+  });
+
+  it.skipIf(process.platform === "win32")("sweeps a project's DAEX folder kept on another disk through its link", async () => {
+    const { root, home, project, privateKey } = fixture();
+    const elsewhere = path.join(root, "external-disk/.daex");
+    write(path.join(elsewhere, "transcripts/chat/2.jsonl"));
+    write(path.join(elsewhere, "worktrees/lane-c/src.ts"));
+    fs.symlinkSync(elsewhere, path.join(project, ".daex"), "dir");
+    const { deps } = wipeDeps({ home, project, privateKey });
+    await runMachineWipe(deps, WIPE);
+    expect(fs.readdirSync(elsewhere)).toEqual(["worktrees"]);
+    expect(fs.existsSync(path.join(elsewhere, "worktrees/lane-c/src.ts"))).toBe(true);
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("holds the receipt while something is left, and sends it once a later start removes it", async () => {

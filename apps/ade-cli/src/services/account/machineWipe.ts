@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ADE_DIR_NAMES } from "../../../../desktop/src/shared/adeDirNames";
 import { ADE_LAYOUT_DEFINITIONS } from "../../../../desktop/src/shared/adeLayout";
+import { DESKTOP_APP_RECORD_FILE } from "../../../../desktop/src/main/services/native/nativeHelperPaths";
 import {
   MACHINE_WIPE_MARKER_FILE,
   type MachineWipeMarker,
@@ -186,6 +187,25 @@ function directoryState(target: string): "dir" | "absent" | "unreadable" {
   }
 }
 
+function realPathOrNull(target: string): string | null {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return null;
+  }
+}
+
+/** The real folder a link (or Windows junction) leads to, or null when it is not a link to a folder. */
+function linkedDirectory(target: string): string | null {
+  try {
+    if (!fs.lstatSync(target).isSymbolicLink()) return null;
+    const real = fs.realpathSync(target);
+    return fs.statSync(real).isDirectory() ? real : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The files git tracks under a project's DAEX folder (paths below it, `/`
  * separated, compared as the file system does), and every folder above them.
@@ -281,9 +301,20 @@ function sweepProjectPath(
 /** Sweeps one of a project's DAEX folders (`.daex` or `.ade`) in full. */
 function sweepAdeDir(root: string, adeDirName: string, platform: NodeJS.Platform, out: SweepOutcome): void {
   const adeDir = path.join(root, adeDirName);
-  const state = directoryState(adeDir);
-  // A link (the renamed folder points at the other name) is followed by the other pass.
-  if (state === "absent") return;
+  let state = directoryState(adeDir);
+  if (state === "absent") {
+    // A link the project's DAEX folder may be (data kept on another disk) is
+    // swept through, with the same rules. One that points at the project's
+    // other DAEX folder (the renamed `.ade` -> `.daex`) is that folder's pass.
+    const linked = linkedDirectory(adeDir);
+    if (!linked) return;
+    const sibling = ADE_DIR_NAMES
+      .filter((name) => nameKey(name, platform) !== nameKey(adeDirName, platform))
+      .map((name) => path.join(root, name))
+      .find((other) => directoryState(other) === "dir" && realPathOrNull(other) === linked);
+    if (sibling) return;
+    state = "dir";
+  }
   const entries = state === "dir" ? listDir(adeDir) : null;
   if (entries === null) {
     out.projectLeftovers.push({ root, target: adeDir });
@@ -428,6 +459,7 @@ function readMarker(adeHome: string): MachineWipeMarker | null {
       projectListUnreadable: parsed.projectListUnreadable === true,
       projectLeftovers: Array.isArray(parsed.projectLeftovers) ? parsed.projectLeftovers : [],
       finalSweepDone: parsed.finalSweepDone === true,
+      desktopRequired: parsed.desktopRequired === true,
       keychainPending: parsed.keychainPending === true,
     };
   } catch {
@@ -455,6 +487,9 @@ function writeMarker(adeHome: string, marker: MachineWipeMarker, logger: Machine
 /** Nothing is left to remove and the final sweep ran, so the receipt may say "wiped". */
 function wipeIsComplete(marker: MachineWipeMarker): boolean {
   return marker.finalSweepDone
+    // A home the desktop app uses: its window data (the in-app browser's
+    // sign-ins) is part of the wipe, so "wiped" waits for the app's cleanup.
+    && (!marker.desktopRequired || marker.desktopCleared)
     && marker.leftovers.length === 0
     && marker.projectLeftovers.length === 0
     && marker.pendingCarriedSignIns.length === 0
@@ -492,6 +527,8 @@ export async function runMachineWipe(
   const listed = readProjectRoots(deps.projectRoots, deps.logger);
   const roots = listed === "unreadable" ? [] : listed;
   const carried = readCarriedSignIns(deps.adeHome);
+  // The desktop app records itself in this home; a CLI-only computer has no record.
+  const desktopRequired = fs.existsSync(path.join(deps.adeHome, "runtime", DESKTOP_APP_RECORD_FILE));
   const marker: MachineWipeMarker = {
     version: 1,
     nonce: wipe.nonce,
@@ -502,6 +539,7 @@ export async function runMachineWipe(
     finalSweepDone: false,
     receipt: { baseUrl: wipe.baseUrl, machineKey: wipe.machineKey, nonce: wipe.nonce, signature: signature ?? "" },
     desktopCleared: false,
+    desktopRequired,
     resweepProjectRoots: roots,
     pendingCarriedSignIns: carried === "unreadable" ? [] : carried,
     carriedSignInsUnreadable: carried === "unreadable",
@@ -555,8 +593,11 @@ export async function runMachineWipe(
  * never wiped.
  */
 export async function finishMachineWipe(
-  deps: Pick<MachineWipeDeps, "adeHome" | "platform" | "sendReceipt" | "logger" | "run" | "projectRoots">,
-): Promise<"none" | "finished" | "pending" | "unsaved"> {
+  deps: Pick<MachineWipeDeps, "adeHome" | "platform" | "sendReceipt" | "logger" | "run" | "projectRoots"> & {
+    /** Sets up what removing a copied sign-in needs (OpenCode's writer); called only when one is pending. */
+    prepareCarriedSignInRemoval?: () => Promise<void>;
+  },
+): Promise<"none" | "finished" | "pending" | "blocked" | "unsaved"> {
   const marker = readMarker(deps.adeHome);
   if (!marker) return "none";
   if (wipeIsComplete(marker)) {
@@ -598,6 +639,9 @@ export async function finishMachineWipe(
       Object.assign(marker, recovered);
     }
   }
+  // OpenCode's copied sign-in is removed through its own server, which this
+  // start may not have set up yet.
+  if (marker.pendingCarriedSignIns.length > 0) await deps.prepareCarriedSignInRemoval?.().catch(() => undefined);
   marker.pendingCarriedSignIns = await removeCarriedSignIns(marker.pendingCarriedSignIns as AppliedEntry[]);
   // A full sweep happens once: on the first start after the wipe (before the
   // person can use DAEX here again), and for projects whose list only now
@@ -637,7 +681,16 @@ export async function finishMachineWipe(
     keychainPending: marker.keychainPending,
     receiptPending: marker.receipt !== null,
   });
-  return wipeIsComplete(marker) ? "finished" : "pending";
+  if (wipeIsComplete(marker)) return "finished";
+  // A full sweep is still owed (the home, the project list or the copied
+  // sign-ins record could not be read). DAEX must not start: it would write
+  // data that sweep then removes. What is left otherwise is retried by path,
+  // so DAEX may run.
+  return needsFullSweep(marker) ? "blocked" : "pending";
+}
+
+function needsFullSweep(marker: MachineWipeMarker): boolean {
+  return !marker.finalSweepDone || marker.projectListUnreadable || marker.carriedSignInsUnreadable;
 }
 
 /** POST the receipt to the account directory. No bearer: this computer signed out. */

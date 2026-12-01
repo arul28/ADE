@@ -648,7 +648,11 @@ decides; the computers only carry it out.
    every later start retries only the exact paths left, judged again against
    the keep rules and git, plus a busy or unreadable record and the keychain,
    so it never sweeps over chats made since. The receipt goes only once
-   nothing is left; a start that cannot record its sweep does not start DAEX. Without a durable marker
+   nothing is left, and on a home the desktop app uses (`runtime/desktop-app.json`)
+   only after the app cleared its window data. A start that cannot record its
+   sweep, or still owes a full sweep (an unreadable home, project list or
+   copied-sign-ins record), does not start DAEX. A project's DAEX folder that is
+   a link to another disk is swept through the link. Without a durable marker
    nothing is deleted. The OS credential deletes run only through a command
    runner the caller passes (`systemCommandRunner` in production).
 4. The desktop app watches the DAEX home for the marker (`fs.watch`, no
