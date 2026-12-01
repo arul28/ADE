@@ -2807,6 +2807,15 @@ export type AgentChatEvent =
       historyGeneration?: number;
       /** A PR watch on this chat started or stopped, so its row must re-read. Not chat activity. */
       prWatchChanged?: true;
+      /**
+       * The chat's model or effort changed (a person, an agent, the CLI, another
+       * window or a phone). All four come together, so every open copy of the
+       * chat shows the chat's own model, not the one it opened with.
+       */
+      provider?: AgentChatProvider;
+      model?: string;
+      modelId?: ModelId | null;
+      reasoningEffort?: string | null;
       // Permission/interaction mode fields — emitted when a client (e.g. iOS)
       // changes the mode via updateSession so other renderers patch their
       // composer state without waiting for a turn-lifecycle event. All optional

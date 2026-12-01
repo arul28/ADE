@@ -1762,6 +1762,17 @@ struct AgentChatSessionMetaModeUpdate: Decodable, Equatable {
   /// True when the event carried `usageLimitResume: null` — the limit cleared.
   /// Same null-vs-absent gate as `cursorModeIdWasCleared`.
   var usageLimitResumeWasCleared: Bool = false
+  /// The chat's model, changed anywhere (a person, an agent, the CLI, another
+  /// window). The host sends all four together; older hosts never send them.
+  var provider: String?
+  var model: String?
+  var modelId: String?
+  /// True when the event carried `modelId: null`. Same null-vs-absent gate as
+  /// `cursorModeIdWasCleared`.
+  var modelIdWasCleared: Bool = false
+  /// Nil with `reasoningEffortWasCleared` means the model's default effort.
+  var reasoningEffort: String?
+  var reasoningEffortWasCleared: Bool = false
 
   private enum CodingKeys: String, CodingKey {
     case permissionMode
@@ -1786,6 +1797,10 @@ struct AgentChatSessionMetaModeUpdate: Decodable, Equatable {
     case spawnKind
     case subagentTakeoverPromptShownAt
     case usageLimitResume
+    case provider
+    case model
+    case modelId
+    case reasoningEffort
   }
 
   init(from decoder: Decoder) throws {
@@ -1860,6 +1875,35 @@ struct AgentChatSessionMetaModeUpdate: Decodable, Equatable {
       usageLimitResume = nil
       usageLimitResumeWasCleared = false
     }
+    provider = Self.nonEmpty(try c.decodeIfPresent(String.self, forKey: .provider))
+    model = Self.nonEmpty(try c.decodeIfPresent(String.self, forKey: .model))
+    if c.contains(.modelId) {
+      modelId = Self.nonEmpty(try c.decodeIfPresent(String.self, forKey: .modelId))
+      modelIdWasCleared = modelId == nil
+    }
+    if c.contains(.reasoningEffort) {
+      reasoningEffort = Self.nonEmpty(try c.decodeIfPresent(String.self, forKey: .reasoningEffort))
+      reasoningEffortWasCleared = reasoningEffort == nil
+    }
+  }
+
+  private static func nonEmpty(_ value: String?) -> String? {
+    guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    return value
+  }
+
+  /// The chat's model as the event named it. A host sends the model group
+  /// only whole, so a lone effort or model id is read as no model change.
+  var modelChange: AgentChatModelChange? {
+    guard let provider, let model else { return nil }
+    return AgentChatModelChange(
+      provider: provider,
+      model: model,
+      modelId: modelId,
+      modelIdWasCleared: modelIdWasCleared,
+      reasoningEffort: reasoningEffort,
+      reasoningEffortWasCleared: reasoningEffortWasCleared
+    )
   }
 
   /// True when the event carries at least one mode field. A bare
@@ -1892,7 +1936,23 @@ struct AgentChatSessionMetaModeUpdate: Decodable, Equatable {
       || subagentTakeoverPromptShownAtWasCleared
       || usageLimitResume != nil
       || usageLimitResumeWasCleared
+      || modelChange != nil
   }
+}
+
+/// A chat's model and effort from a live `session_meta_updated` (changed by a
+/// person, an agent, the CLI or another window). `SyncService` keeps the last
+/// one per chat with a stamp, so an open chat applies each change once and a
+/// summary fetched after it wins (`reconcileChatSummaryModeFromCacheIfNeeded`).
+struct AgentChatModelChange: Equatable {
+  var provider: String
+  var model: String
+  var modelId: String?
+  var modelIdWasCleared: Bool
+  var reasoningEffort: String?
+  var reasoningEffortWasCleared: Bool
+  /// Set by `SyncService` when it keeps the change; 0 until then.
+  var stamp: Int = 0
 }
 
 extension AgentChatSessionSummary {
@@ -1966,6 +2026,16 @@ extension AgentChatSessionSummary {
       // onto it now that the host has said the limit lifted.
       usageLimitResumeWasCleared = true
     }
+    if let change = update.modelChange { applyModelChange(change) }
+  }
+
+  /// The chat's model and effort as a live `session_meta_updated` named them.
+  /// An explicit null id or effort is applied (no id; the model's default).
+  mutating func applyModelChange(_ change: AgentChatModelChange) {
+    provider = change.provider
+    model = change.model
+    if change.modelId != nil || change.modelIdWasCleared { modelId = change.modelId }
+    if change.reasoningEffort != nil || change.reasoningEffortWasCleared { reasoningEffort = change.reasoningEffort }
   }
 
   /// Overlay the mode fields from another summary (used to fold a cache-side

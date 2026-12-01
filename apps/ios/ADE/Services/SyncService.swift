@@ -4939,6 +4939,12 @@ final class SyncService: ObservableObject {
   /// (any move, when the id is unknown); a different move in a summary, or
   /// any live record, ends the clear.
   private(set) var crossMachineHandoffClears: [String: String] = [:]
+  /// The last model change a live `session_meta_updated` named, per chat,
+  /// stamped in arrival order. An open chat applies each stamp once, so a
+  /// stale cached summary (a Work list keeps older copies) can never roll the
+  /// open chat's model back, and a summary fetched after it wins.
+  private(set) var chatLiveModelChanges: [String: AgentChatModelChange] = [:]
+  private var chatLiveModelChangeStamp = 0
   /// Host-stamped `parentIdentityKey`, kept out of the database on purpose.
   ///
   /// The field is a PROJECTION on the desktop (`chatSessionProjection` resolves
@@ -27471,6 +27477,7 @@ final class SyncService: ObservableObject {
       // another project's / a stale connection's summaries would linger.
       chatSummaryCache.removeAll()
       crossMachineHandoffClears.removeAll()
+      chatLiveModelChanges.removeAll()
       // Project-scoped for the same reason the summary cache is: a session id
       // from another project must never lend its lineage to a row here.
       sessionParentIdentityKeys.removeAll()
@@ -28171,6 +28178,13 @@ extension SyncService {
     }
 
     let update = try? decode(eventObject, as: AgentChatSessionMetaModeUpdate.self)
+    // Kept even when the summary isn't cached: the open chat may hold a live
+    // summary the cache lost.
+    if var change = update?.modelChange {
+      chatLiveModelChangeStamp &+= 1
+      change.stamp = chatLiveModelChangeStamp
+      chatLiveModelChanges[envelope.sessionId] = change
+    }
     // The chat's whole list of other machines it works on (the brain sends
     // it all at once after each new use). Absent = no change.
     let remoteWork: [AgentChatRemoteWorkUse]? = (eventDict?["remoteWork"] as? [Any])

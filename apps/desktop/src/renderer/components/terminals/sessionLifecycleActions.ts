@@ -7,6 +7,8 @@ import type {
 } from "../../../shared/types";
 import { isTurnInFlightError } from "../../../shared/codedError";
 import { showToast } from "../app/toast/toastStore";
+import { ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE } from "../../../shared/adeFreeModels";
+import { expectedErrorKind } from "../../../shared/expectedError";
 import { confirmDialog, promptDialog } from "../ui/dialog";
 import {
   canonicalInputFromSummary,
@@ -506,6 +508,19 @@ export async function setChatSpawnKind(
       tone: "success",
     });
   } catch (error) {
+    // A refusal the person fixes themselves (a free model runs only in a chat
+    // of its own) is said as it is: no "failed", no report.
+    const text = machineErrorText(error);
+    const freeModelRule = text.includes(ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE);
+    if (freeModelRule || expectedErrorKind(error) === "user") {
+      showToast({
+        id: `session-spawn-kind-refused:${session.id}`,
+        tone: "warning",
+        title: reports ? "This chat can't report back" : "This chat can't stop its reports",
+        message: freeModelRule ? ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE : text,
+      });
+      return;
+    }
     reportFailure(reports ? "Report back" : "Stop reports", session.id, error);
   }
 }

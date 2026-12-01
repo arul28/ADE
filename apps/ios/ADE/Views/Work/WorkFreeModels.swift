@@ -25,6 +25,15 @@ enum WorkFreeModelBadge: String, Equatable {
     case .adSupported: return "Ad-supported"
     }
   }
+
+  /// The tag's text when a narrow row has no room for `label`: the model's
+  /// name comes first, so the tag gives way before the name is cut.
+  var shortLabel: String {
+    switch self {
+    case .free: return "Free"
+    case .adSupported: return "Ads"
+    }
+  }
 }
 
 /// One model's place on the Free page.
@@ -680,21 +689,38 @@ struct WorkModelNameWithFreeBadge<Name: View>: View {
   }
 
   var body: some View {
+    if let modelId, let badge = workFreeModelEntry(modelId: modelId)?.badge {
+      if badge.shortLabel == badge.label {
+        row(badge: badge, short: false)
+      } else {
+        // The whole name first: a row with no room for the full tag gets the
+        // short one, and the name is cut only when even that leaves no room.
+        ViewThatFits(in: .horizontal) {
+          row(badge: badge, short: false)
+          row(badge: badge, short: true)
+        }
+      }
+    } else {
+      HStack(spacing: 6) { name }
+    }
+  }
+
+  private func row(badge: WorkFreeModelBadge, short: Bool) -> some View {
     HStack(spacing: 6) {
       name
-      if let modelId, let entry = workFreeModelEntry(modelId: modelId) {
-        WorkFreeModelBadgeTag(badge: entry.badge)
-      }
+      WorkFreeModelBadgeTag(badge: badge, short: short)
     }
   }
 }
 
 /// The small tag beside a free model's name, wherever the model shows.
+/// `short` draws the narrow-row text; the spoken label stays the full one.
 struct WorkFreeModelBadgeTag: View {
   let badge: WorkFreeModelBadge
+  var short = false
 
   var body: some View {
-    ADEKitTag(text: badge.label, tone: badge == .free ? .ok : .neutral, keepsCase: true)
+    ADEKitTag(text: short ? badge.shortLabel : badge.label, tone: badge == .free ? .ok : .neutral, keepsCase: true)
       .accessibilityLabel(badge.label)
   }
 }

@@ -12216,6 +12216,13 @@ export function AgentChatPane({
           summaryPatch.subagentTakeoverPromptShownAt = meta.subagentTakeoverPromptShownAt;
         }
         if (meta.remoteWork !== undefined) summaryPatch.remoteWork = meta.remoteWork;
+        // The chat's model or effort changed somewhere else (the CLI, an
+        // agent, another window, a phone). The summary names the chat's
+        // model, and the prompt box follows the summary.
+        if (meta.provider !== undefined) summaryPatch.provider = meta.provider;
+        if (meta.model !== undefined) summaryPatch.model = meta.model;
+        if (meta.modelId !== undefined) summaryPatch.modelId = meta.modelId ?? undefined;
+        if (meta.reasoningEffort !== undefined) summaryPatch.reasoningEffort = meta.reasoningEffort;
         if (Object.keys(summaryPatch).length > 0) {
           patchSessionSummary(envelope.sessionId, summaryPatch);
         }
@@ -12238,6 +12245,10 @@ export function AgentChatPane({
           && key !== "fallbackChain"
           && key !== "fallbackChainState"
           && key !== "remoteWork"
+          && key !== "provider"
+          && key !== "model"
+          && key !== "modelId"
+          && key !== "reasoningEffort"
         );
         if (
           modeChanged

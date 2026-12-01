@@ -476,6 +476,9 @@ struct WorkSessionDestinationView: View {
   @State var duoColumnWidth: CGFloat = 0
   @State var chatSummary: AgentChatSessionSummary?
   @State var chatSummaryRefreshGeneration = 0
+  /// The live model change (`SyncService.chatLiveModelChanges`) this view's
+  /// summary already holds: applied by the reconcile, or older than a fetch.
+  @State var appliedLiveModelChangeStamp = 0
   /// The last title another computer's roster gave this chat (see
   /// `followRemoteRosterTitle`).
   @State private var remoteRosterTitleSeen: String?
@@ -2078,6 +2081,9 @@ struct WorkSessionDestinationView: View {
         }
         if chatSummary == nil {
           chatSummary = initialChatSummary
+          // A model change heard on an earlier visit is not news to this one:
+          // the chat opens on its summary, and only a later change applies.
+          appliedLiveModelChangeStamp = syncService.chatLiveModelChanges[sessionId]?.stamp ?? 0
         }
         if lastKnownChatSummary == nil {
           lastKnownChatSummary = initialChatSummary
@@ -3069,10 +3075,22 @@ struct WorkSessionDestinationView: View {
   /// patched cache via `composerChatSummary`, so nothing to do here.
   @MainActor
   func reconcileChatSummaryModeFromCacheIfNeeded() {
-    guard var current = chatSummary,
-          let cached = syncService.chatSummaryCache[sessionId],
+    guard var current = chatSummary else { return }
+    // A model or effort changed on another client, with no turn to refetch
+    // the summary. Each change applies once, so neither a stale cache nor an
+    // old change can undo a newer fetch. A pick held for the next send is not
+    // in the summary; it overlays it (`workSummaryShowingHeldPick`).
+    if let change = syncService.chatLiveModelChanges[sessionId],
+       change.stamp != appliedLiveModelChangeStamp {
+      appliedLiveModelChangeStamp = change.stamp
+      current.applyModelChange(change)
+    }
+    guard let cached = syncService.chatSummaryCache[sessionId],
           cached.sessionId == current.sessionId
-    else { return }
+    else {
+      if current != chatSummary { chatSummary = current }
+      return
+    }
     current.mergeModeFields(from: cached)
     // The host renames Claude chats shortly after the first turn; that title
     // rides a `session_meta_updated` event that SyncService folds into the
@@ -3175,6 +3193,9 @@ struct WorkSessionDestinationView: View {
   func refreshChatSummaryFromHost() async {
     chatSummaryRefreshGeneration &+= 1
     let refreshGeneration = chatSummaryRefreshGeneration
+    // A model change heard before this read is in its answer; one heard
+    // while it ran is laid over the answer (`settlingLiveModelChange`).
+    let liveModelChangeStampAtStart = syncService.chatLiveModelChanges[sessionId]?.stamp ?? 0
     if chatSummary == nil, let cached = syncService.chatSummaryCache[sessionId] {
       chatSummary = cached
     }
@@ -3195,7 +3216,10 @@ struct WorkSessionDestinationView: View {
        let rawSummary = try? await syncService.fetchChatSummary(sessionId: sessionId) {
       guard refreshGeneration == chatSummaryRefreshGeneration else { return }
       // A fetch that started before the brain cleared the move still carries it.
-      let fetchedSummary = syncService.withCrossMachineHandoffClearApplied(rawSummary)
+      let fetchedSummary = settlingLiveModelChange(
+        heardAfter: liveModelChangeStampAtStart,
+        over: syncService.withCrossMachineHandoffClearApplied(rawSummary)
+      )
       if chatSummary != fetchedSummary {
         chatSummary = fetchedSummary
       }
@@ -3215,12 +3239,33 @@ struct WorkSessionDestinationView: View {
           let rawFallback = summaries.first(where: { $0.sessionId == sessionId })
     else { return }
     guard refreshGeneration == chatSummaryRefreshGeneration else { return }
-    let fallbackSummary = syncService.withCrossMachineHandoffClearApplied(rawFallback)
+    let fallbackSummary = settlingLiveModelChange(
+      heardAfter: liveModelChangeStampAtStart,
+      over: syncService.withCrossMachineHandoffClearApplied(rawFallback)
+    )
 
     if chatSummary != fallbackSummary {
       chatSummary = fallbackSummary
     }
     syncService.cacheChatSummary(fallbackSummary)
+  }
+
+  /// A summary read's answer, with the model change heard while the read ran
+  /// laid over it: that change is as new as the answer or newer, and the
+  /// per-frame reconcile may have applied it to the summary this answer
+  /// replaces. Every change heard up to now then counts as held.
+  @MainActor
+  func settlingLiveModelChange(
+    heardAfter stampAtStart: Int,
+    over answer: AgentChatSessionSummary
+  ) -> AgentChatSessionSummary {
+    var settled = answer
+    let change = syncService.chatLiveModelChanges[sessionId]
+    if let change, change.stamp > stampAtStart {
+      settled.applyModelChange(change)
+    }
+    appliedLiveModelChangeStamp = max(appliedLiveModelChangeStamp, change?.stamp ?? 0)
+    return settled
   }
 
   /// Re-read this session's row from the phone's local replicated DB. Cheap

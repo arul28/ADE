@@ -82977,6 +82977,7 @@ export function createAgentChatService(args: {
       || requestedDevinPermissionModeArg !== undefined;
     let modelHandoff: AgentChatModelHandoff | null = null;
     let modelSwitched = false;
+    const effortBeforeUpdate = managed.session.reasoningEffort ?? null;
     /** The model changed while a usage limit held the chat (ADE-289). */
     let releasesUsageLimit = false;
     /** The fallback chain this update's model change removed. */
@@ -84053,6 +84054,18 @@ export function createAgentChatService(args: {
       emitSessionModeMeta(managed);
     }
     persistChatState(managed);
+    // A model or effort change reaches every open copy of the chat (another
+    // window, the web client, a phone), also when the CLI or an agent made it.
+    // Without it an open chat keeps the model it opened with.
+    if (modelSwitched || (managed.session.reasoningEffort ?? null) !== effortBeforeUpdate) {
+      emitTransientChatEnvelope(sessionId, {
+        type: "session_meta_updated",
+        provider: managed.session.provider,
+        model: managed.session.model,
+        modelId: managed.session.modelId ?? null,
+        reasoningEffort: managed.session.reasoningEffort ?? null,
+      });
+    }
     if (removedFallbackChain) {
       emitTransientChatEnvelope(sessionId, {
         type: "session_meta_updated",

@@ -56,6 +56,7 @@ import { useSessionMetadataGenerating } from "../../state/sessionMetadataGenerat
 import { useChatLaunchRowState } from "../../state/chatLaunchStore";
 import { cancelChatLaunch, retryChatLaunch } from "../chat/launch/chatLaunchActions";
 import { showToast } from "../app/toast/toastStore";
+import { ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE, isAdeFreeModelId } from "../../../shared/adeFreeModels";
 import { extractError } from "../../lib/format";
 import {
   isSessionSnoozed,
@@ -523,6 +524,7 @@ function SessionContextMenuPanel({
    */
   const statusDisabledItemClass =
     "flex w-full cursor-not-allowed items-center gap-2 rounded px-3 py-1.5 text-left text-xs text-muted-fg/45";
+  const reportBackBlocked = isAdeFreeModelId(session.modelId) || isAdeFreeModelId(session.model);
   const statusMenuContent = (
     <>
       {statusModel.options
@@ -1051,15 +1053,26 @@ function SessionContextMenuPanel({
             <span className="min-w-0 truncate">Stop reports to {parentName}</span>
           </button>
         ) : null}
+        {/* A free model runs only in a chat of its own, so that chat cannot
+            report back: the item stays, dimmed, with the reason. */}
         {isChat && session.orchestrationParentSessionId && session.spawnKind === "peer" ? (
           <button
             type="button"
-            className={MENU_ITEM_CLASS}
+            className={reportBackBlocked ? statusDisabledItemClass : MENU_ITEM_CLASS}
             data-testid="session-menu-report-back"
-            onClick={() => { void setChatSpawnKind(session, "subagent", binding, parentName); onClose(); }}
+            disabled={reportBackBlocked}
+            title={reportBackBlocked ? ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE : undefined}
+            onClick={() => {
+              if (reportBackBlocked) return;
+              void setChatSpawnKind(session, "subagent", binding, parentName);
+              onClose();
+            }}
           >
             <MenuRowIcon icon={ArrowUp} />
             <span className="min-w-0 truncate">Report back to {parentName}</span>
+            {reportBackBlocked ? (
+              <span className="ml-auto shrink-0 pl-4 text-[10px] text-muted-fg/50">Not with a free model</span>
+            ) : null}
           </button>
         ) : null}
 
