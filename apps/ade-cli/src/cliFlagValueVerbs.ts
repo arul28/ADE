@@ -10,69 +10,159 @@ import {
 } from "./cli";
 import { ANDROID_VERBS } from "./cliAndroid";
 import { PASSWORDS_SUBCOMMANDS } from "./cliPasswords";
+import { checkRemoteAdeCommand } from "./services/remoteMcp/remoteMcpCommandPolicy";
 
 /* ──────────────────────────────────────────────────────────────────────────
    A VERB WRITTEN AFTER A VALUE FLAG.
 
    Most command families read their verb as the first word that is not a
-   flag, so in `linear --issue-id ADE-298 issue` the value `ADE-298` is read
-   as the verb. `buildCliPlan` builds the argv as typed first; only when that
-   fails with a usage error does it move the real verb in front of the flag
-   ({@link withFlagValueVerbsMoved}) and build once more. So an argv that
-   builds as typed never changes, and a verb missing from a set below only
-   loses the repair.
+   flag, so `linear --issue-id ADE-298 issue` reads `ADE-298` as the verb and
+   fails. `buildCliPlan` builds the argv as typed first. Only when that fails
+   with a usage error does it look for the real verb behind the flag
+   ({@link flagValueVerbRepair}):
+
+   - When the command with that verb written first only reads, the plan is
+     built from it. "Only reads" is the read-only DAEX MCP policy
+     (`checkRemoteAdeCommand` with the `read` scope), applied to the
+     verb-first argv.
+   - When it changes anything, nothing is repaired: the usage error stands,
+     with one sentence that says where the verb goes.
+
+   Only reads, because the choice of verb is a guess about which word is a
+   flag's value. A wrong guess on a read shows the wrong thing; on a write it
+   could delete, close, stop or send. An argv that builds as typed never
+   changes, and a verb missing from a set below only loses the repair.
+
+   Machine targeting and the chat lookup read the same argv
+   ({@link commandAsPlanned}), so a repaired read is targeted and looked up
+   like its verb-first twin.
+
+   Accepted limits. A boolean flag between a value flag and the verb hides
+   the verb (`prs --pr 12 --draft list` fails as typed). A word after a
+   boolean flag counts as its value, so a repaired read may still read a
+   word as an id that was meant otherwise (`prs --draft 12 show` shows PR
+   12); at worst it shows the wrong thing. A value that is itself a verb,
+   written before the real verb, is read as the verb by the argv as typed
+   (`secrets --reason rm get X` runs `rm`); nothing moves past a verb read as
+   typed, so this neither causes nor fixes that.
 
    This file imports from ./cli and ./cli imports it back: nothing here reads
    an import at module load, and the sets are built on first use.
    ────────────────────────────────────────────────────────────────────────── */
 
+/** A hidden verb moved in front: the argv, and the words for the hint. */
+interface VerbMove {
+  command: string[];
+  /** The family word and any verb read in place, as typed (`prs stacks`). */
+  inPlace: string[];
+  /** The verbs moved in front of the flags, in order (`sync`). */
+  moved: string[];
+}
+
 /**
  * `command` with each verb a value flag hid moved to just after its parent
- * word, level by level (`prs`, then `prs stacks`), or null when nothing moved.
+ * word, level by level (`prs`, then `prs stacks`), or null when nothing moves.
  * A level with no verb set ({@link commandFamilyVerbs}) ends the walk, and
  * nothing at or past a `--` is read or moved.
  *
- * At each level the verb is the first word that is no flag and does not
- * follow a bare flag (one with no `=`): any such word may be that flag's
- * value, so it is never taken as the verb. A word right after the parent or
- * after `--flag=value` is a real positional (an id, say), so when it is no
- * verb nothing moves and the usage error stands; the same holds for a
- * mistyped verb, so `prs --pr 12 comnent close` never closes the PR.
- *
- * Accepted limits: a boolean flag between a value flag and the verb hides the
- * verb (`prs --pr 12 --draft create` fails as typed); a stray word after a
- * boolean flag is read as its value (`prs --draft 12 close` closes PR 12).
- * A value that is itself a verb, written before the real verb, is read as the
- * verb by the argv as typed (`secrets --reason rm get X` runs `rm`); this
- * repair never runs for an argv that builds, so it neither causes nor fixes that.
+ * At each level:
+ * - When the first word that is no flag is a verb of the family, the family
+ *   reads it as typed and nothing there moves, even when the build fails.
+ * - Else the verb is the first word that is no flag and does not follow a
+ *   bare flag (one with no `=`): such a word may be that flag's value, so it
+ *   is never the verb. A word right after the parent or after `--flag=value`
+ *   is a positional; when it is no verb, nothing moves. So a mistyped verb
+ *   (`prs --pr 12 comnent close`) never moves the verb after it.
+ * - When any other word that is no flag is also a verb of the family,
+ *   nothing moves at all: which one is the verb is a guess. A verb of the
+ *   chosen verb's own nested set does not count (`prs --pr 12 stacks list`).
  */
-export function withFlagValueVerbsMoved(command: readonly string[]): string[] | null {
+function hiddenVerbMove(command: readonly string[]): VerbMove | null {
   const out = [...command];
   let parent = out.findIndex((word) => word !== "--" && !word.startsWith("-"));
   if (parent < 0) return null;
   const terminator = out.indexOf("--", parent + 1);
   const end = terminator < 0 ? out.length : terminator;
   const isFlag = (index: number) => out[index]?.startsWith("-") === true;
-  const isBareFlag = (index: number) => isFlag(index) && !out[index]?.includes("=");
-  const typed = out[parent] ?? "";
+  const isBareFlag = (index: number) => isFlag(index) && !out[index]!.includes("=");
+  const typed = out[parent]!;
   let path = CLI_COMMAND_ALIASES[typed] ?? typed;
-  let moved = false;
+  const inPlace = [typed];
+  const moved: string[] = [];
   for (let verbs = commandFamilyVerbs(path); verbs; verbs = commandFamilyVerbs(path)) {
     let verb = parent + 1;
-    while (verb < end && (isFlag(verb) || isBareFlag(verb - 1))) verb += 1;
-    const word = out[verb];
-    if (verb >= end || word === undefined || !verbs.has(word)) break;
-    // A flag's value sits before the verb: the family would read it as the verb.
-    if (out.slice(parent + 1, verb).some((before) => !before.startsWith("-"))) {
+    while (verb < end && isFlag(verb)) verb += 1;
+    if (verb >= end) break;
+    if (!verbs.has(out[verb]!)) {
+      verb = parent + 1;
+      while (verb < end && (isFlag(verb) || isBareFlag(verb - 1))) verb += 1;
+      const word = out[verb];
+      if (verb >= end || word === undefined || !verbs.has(word)) break;
+      const nested = commandFamilyVerbs(`${path} ${word}`);
+      for (let other = parent + 1; other < end; other += 1) {
+        const candidate = out[other]!;
+        if (other !== verb && !isFlag(other) && verbs.has(candidate) && !nested?.has(candidate)) return null;
+      }
       out.splice(verb, 1);
       out.splice(parent + 1, 0, word);
       verb = parent + 1;
-      moved = true;
+      moved.push(word);
+    } else if (moved.length === 0) {
+      inPlace.push(out[verb]!);
     }
     parent = verb;
-    path = `${path} ${word}`;
+    path = `${path} ${out[verb]}`;
   }
-  return moved ? out : null;
+  return moved.length > 0 ? { command: out, inPlace, moved } : null;
+}
+
+/**
+ * `command` with each verb a value flag hid moved in front, by the rule of
+ * {@link hiddenVerbMove}, or null. Whether it only reads is not checked: for
+ * a help topic, which runs nothing.
+ */
+export function withFlagValueVerbsMoved(command: readonly string[]): string[] | null {
+  return hiddenVerbMove(command)?.command ?? null;
+}
+
+/** Whether `command` (verb first) only reads, by the read-only DAEX MCP policy. */
+function onlyReads(command: readonly string[]): boolean {
+  const typed = command[0] ?? "";
+  // The policy knows few of the CLI's spellings; the family runs as its own name.
+  const family = CLI_COMMAND_ALIASES[typed] ?? typed;
+  return checkRemoteAdeCommand([family, ...command.slice(1)], "read", { hasStdin: true }).ok;
+}
+
+type FlagValueVerbRepair =
+  | { reads: true; command: string[] }
+  | { reads: false; hint: string };
+
+/**
+ * For a command whose build as typed failed with a usage error: the
+ * verb-first argv to build instead when it only reads, the sentence to add to
+ * the error when it does not, or null when no verb hides behind a flag. The
+ * sentence names the command words and verbs only, never a flag's value.
+ */
+export function flagValueVerbRepair(command: readonly string[]): FlagValueVerbRepair | null {
+  const move = hiddenVerbMove(command);
+  if (!move) return null;
+  if (onlyReads(move.command)) return { reads: true, command: move.command };
+  const verbs = move.moved.join(" ");
+  return {
+    reads: false,
+    hint: `Put \`${verbs}\` right after \`${move.inPlace.join(" ")}\`, before its flags: daex ${move.inPlace.join(" ")} ${verbs} …`,
+  };
+}
+
+/**
+ * `command` as `buildCliPlan` reads it: the repaired read, else as typed.
+ * Only exact for a family whose builder refuses a first word that is none of
+ * its verbs (then a move means the build as typed fails), so machine
+ * targeting and the chat lookup use it for those alone.
+ */
+export function commandAsPlanned(command: readonly string[]): string[] {
+  const repair = flagValueVerbRepair(command);
+  return repair?.reads ? repair.command : [...command];
 }
 
 /**
@@ -85,7 +175,7 @@ export function withFlagValueVerbsMoved(command: readonly string[]): string[] | 
  * `sync name`), and those parsed after the plan (`cursor`, `brain`,
  * `runtime`, `mcp`).
  */
-export function commandFamilyVerbs(path: string): ReadonlySet<string> | undefined {
+function commandFamilyVerbs(path: string): ReadonlySet<string> | undefined {
   commandFamilyVerbsByPath ??= buildCommandFamilyVerbs();
   return commandFamilyVerbsByPath.get(path);
 }
@@ -215,7 +305,7 @@ function buildCommandFamilyVerbs(): ReadonlyMap<string, ReadonlySet<string>> {
   add(["jira"], words(`
     help status connect disconnect projects list issues issue view show create edit comment transition assign
     label unlabel`));
-  add(["machines"], words("connect get info list ls reconnect remove rename repair rm show view"));
+  add(["machines"], words("connect forget get info list ls reconnect remove rename repair rm show unforget unhide view"));
   add(["sync"], words("devices help list-devices name pair-device refresh refresh-discovery security status web web-pair webclient"));
   add(["sync security"], words("status show get require-dpop dpop"));
   add(["projects"], words("add clone delete inspect list ls prune register remove retry rm touch"));

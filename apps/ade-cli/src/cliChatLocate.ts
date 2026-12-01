@@ -3,7 +3,7 @@ import path from "node:path";
 import { writeFileAtomic } from "../../desktop/src/main/services/state/durableFile";
 import { resolveMachineAdeDir } from "./services/projects/machineLayout";
 import { FREE_TEXT_VALUE_FLAGS } from "./cliMachineTargeting";
-import { commandFamilyVerbs, withFlagValueVerbsMoved } from "./cliFlagValueVerbs";
+import { commandAsPlanned } from "./cliFlagValueVerbs";
 import {
   CHAT_FALLBACK_VERBS,
   CLI_COMMAND_ALIASES,
@@ -92,18 +92,6 @@ export type ChatDeletedInfo = {
   projectName: string | null;
 };
 
-/**
- * A `chat` command as `buildCliPlan` reads its verb: with the verb a value
- * flag hid moved in front (`chat --session S send hi` reads as `chat send
- * --session S hi`) exactly when the word read as the verb as typed is no chat
- * verb, which is when the build as typed fails and the plan uses the move.
- */
-export function chatCommandAsPlanned(command: string[]): string[] {
-  const sub = firstPositional(command.slice(1));
-  if (sub === null || commandFamilyVerbs("chat")?.has(sub)) return command;
-  return withFlagValueVerbsMoved(command) ?? command;
-}
-
 /** The chat id a command names, when it is one that a lookup can route. */
 export function chatIdForLookup(parsed: ParsedCli): string | null {
   const typed = parsed.command[0]?.toLowerCase() ?? "";
@@ -112,8 +100,9 @@ export function chatIdForLookup(parsed: ParsedCli): string | null {
   if (options.machine || options.allMachines || options.headless) return null;
   // Through ADE MCP the MCP layer routes, with the app's own token.
   if (process.env.ADE_REMOTE_MCP_CONNECTION_ID?.trim()) return null;
-  // Read the way `buildChatPlan` reads it, so both agree on the subcommand and the id.
-  const args = chatCommandAsPlanned(parsed.command).slice(1);
+  // Read the way `buildChatPlan` reads it, so both agree on the subcommand
+  // and the id (machine targeting already hands on this argv).
+  const args = commandAsPlanned(parsed.command).slice(1);
   const sub = firstPositional(args)?.toLowerCase() ?? "";
   let id: string | null;
   if (sub === "fallback" || sub === "fallback-chain") {

@@ -20,6 +20,7 @@ import {
   withRemoteShellArgs,
 } from "./cliRemoteWork";
 import { JsonRpcError } from "./jsonrpc";
+import { commandAsPlanned } from "./cliFlagValueVerbs";
 import { THIS_MACHINE_NAME } from "../../desktop/src/shared/machineIdentity";
 import { ADE_CLOUD_NAME } from "../../desktop/src/shared/adeCloudMachine";
 import { BRAND } from "../../desktop/src/shared/brand";
@@ -212,12 +213,38 @@ function workCopySyncFromCode(value: string): "none" | "discard" | null {
 }
 
 /**
+ * Families with reads the plan repairs (a verb a value flag hid, put first;
+ * cliFlagValueVerbs.ts) whose builder refuses a first word that is none of
+ * its verbs: so the repair only ever changes an argv that fails as typed.
+ */
+const READ_REPAIRED_PRIMARIES: ReadonlySet<string> = new Set(["chat", "secrets", "providers"]);
+
+/**
  * Pull `--machine <name>`, `--all-machines`, `--machine-project <sel>`,
  * `--clone` and (for chat and lanes, while targeting a machine)
  * `--project <sel>` out of a supported command's own arguments into the
  * global options. Unsupported commands keep their flags and fail as before.
+ *
+ * A chat, secrets or providers read whose verb a value flag hid
+ * (`chat --session S read`) is handed on as the plan reads it, verb first
+ * ({@link commandAsPlanned}), so the lookup, the run here and the run there
+ * read one argv. The checks above that read a verb (`secrets` and
+ * `providers` on another machine) skip the values of the flags they know;
+ * the plan moves a verb only when no other word is a verb of the family, so
+ * they read that same verb, or a value and refuse, as they do as typed.
+ * Every other command is handed on as typed.
  */
 export function extractMachineTargeting(parsed: ParsedCli): ParsedCli {
+  const targeted = targetAsTyped(parsed);
+  const typed = targeted.command[0]?.toLowerCase() ?? "";
+  if (!READ_REPAIRED_PRIMARIES.has(CLI_COMMAND_ALIASES[typed] ?? typed)) return targeted;
+  const planned = commandAsPlanned(targeted.command);
+  return planned.length === targeted.command.length && planned.every((word, index) => word === targeted.command[index])
+    ? targeted
+    : { ...targeted, command: planned };
+}
+
+function targetAsTyped(parsed: ParsedCli): ParsedCli {
   const typed = parsed.command[0]?.toLowerCase() ?? "";
   const primary = CLI_COMMAND_ALIASES[typed] ?? typed;
   if (!MACHINE_TARGETABLE_PRIMARIES.has(primary)) {

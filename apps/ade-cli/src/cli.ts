@@ -69,7 +69,6 @@ import {
   withMachineColumns,
 } from "./cliMachineTargeting";
 import {
-  chatCommandAsPlanned,
   chatIdForLookup,
   chatDeletedSentence,
   chatLocateValue,
@@ -99,7 +98,7 @@ import { buildGithubIssuePlan } from "./cliGithubIssue";
 import { buildJiraPlan } from "./cliJira";
 import { buildIssuePlan } from "./cliIssue";
 import { buildCodePlan, buildMessagesPlan, buildPasswordsPlan, formatPasswords, formatPasswordsCode, formatSecretsExec } from "./cliPasswords";
-import { withFlagValueVerbsMoved } from "./cliFlagValueVerbs";
+import { flagValueVerbRepair, withFlagValueVerbsMoved } from "./cliFlagValueVerbs";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -1980,9 +1979,9 @@ function buildHelpPlan(
 }
 
 function helpKeyWithSubcommand(primaryKey: string, args: readonly string[]): string {
-  // The verb a value flag written before it hid, as the plan reads it, so
+  // The verb a value flag written before it hid, by the plan's rule, so
   // `linear --issue-id X issue --help` names `linear issue`, not `linear x`.
-  // Help builds no plan, so here the move needs no failed build first.
+  // Help runs nothing, so the move needs no failed build and may name a write.
   const words = withFlagValueVerbsMoved([primaryKey, ...args])?.slice(1) ?? args;
   const subcommand = words.find((arg) => arg !== "--" && !arg.startsWith("-"));
   if (!subcommand) return primaryKey;
@@ -25465,8 +25464,9 @@ function versionOutput(): string {
 type CliPlanOptions = Pick<GlobalOptions, "socketPath" | "projectRoot"> & Partial<Pick<GlobalOptions, "json" | "machine" | "machineProject" | "machineWorkCopy">>;
 
 /**
- * The plan for `command`, or, when that fails with a usage error and a value
- * flag hid the verb, the plan of the argv with the verb moved in front
+ * The plan for `command`. When that fails with a usage error and a value flag
+ * hid the verb, the plan of the verb-first argv if it only reads; a command
+ * that changes anything keeps the error, with where its verb goes
  * (cliFlagValueVerbs.ts).
  */
 function buildCliPlan(
@@ -25476,9 +25476,10 @@ function buildCliPlan(
   try {
     return buildCliPlanAsTyped(command, options);
   } catch (error) {
-    const moved = error instanceof CliUsageError ? withFlagValueVerbsMoved(command) : null;
-    if (!moved) throw error;
-    return buildCliPlanAsTyped(moved, options);
+    const repair = error instanceof CliUsageError ? flagValueVerbRepair(command) : null;
+    if (!repair) throw error;
+    if (!repair.reads) throw new CliUsageError(`${(error as CliUsageError).message} ${repair.hint}`);
+    return buildCliPlanAsTyped(repair.command, options);
   }
 }
 
@@ -45370,12 +45371,11 @@ async function runCli(
     if (isChatLocateCommand(parsed.command)) return await runChatLocate(parsed);
     if (isDevicesCommand(parsed.command)) return await runDevicesCommand(parsed);
     if (!parsed.options.machine) {
+      // `parsed.command` is the argv the plan reads: machine targeting puts
+      // first a read's verb that a value flag hid, so a chat found elsewhere
+      // is sent the same command whichever way it was typed.
       const sessionId = chatIdForLookup(parsed);
-      // The argv the plan reads, so a chat found elsewhere is sent the same
-      // command whichever way the flags and the verb were ordered.
-      return sessionId
-        ? await runChatHereThenElsewhere({ ...parsed, command: chatCommandAsPlanned(parsed.command) }, sessionId)
-        : await runParsedCli(parsed);
+      return sessionId ? await runChatHereThenElsewhere(parsed, sessionId) : await runParsedCli(parsed);
     }
     return await runOnMachine(parsed);
   });
