@@ -19,7 +19,8 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  *   DELETE /cloud/instances/:id                { deleted: true }
  *   POST   /cloud/instances/:id/sleep          { status }
  *   POST   /cloud/instances/:id/start          { status }   ({ origin: "mcp" }: an outside agent asked; 403 `outside_agent_free_plan` on the free plan.
- *                                                            Pricing v3: { adProof: { chatId, messageId } }: a person's message wakes it, counted as its proof first, so a Small on Free with ads wakes at 0 credits)
+ *                                                            Pricing v3: { adProof: { chatId, messageId } }: a person's message wakes it, counted as its proof first, so a Small on Free with ads wakes at 0 credits.
+ *                                                            A person's own Start, Wake or Try again sends POST /cloud/sponsored/started first: the same proof, with no message)
  *   POST   /cloud/instances/:id/stop           { status }
  *   POST   /cloud/instances/:id/idle           { status }   the computer asks to be slept ({ backupReportId }: it rests with that backup report)
  *   POST   /cloud/instances/:id/update         { status, templateVersion }   409 `update_in_progress`
@@ -302,6 +303,15 @@ export const CLOUD_PATHS = {
    * Pricing v3 doesn't reach the account.
    */
   sponsoredSent: "/cloud/sponsored/sent",
+  /**
+   * Pricing v3 (`adProof.ts`): `POST` `CloudAdStartedRequest`, a person
+   * pressed Start, Wake or Try again on a cloud computer in an app that shows
+   * ads. Sent before the start itself. Answers `CloudAdProofAnswer`. Never
+   * sent for a CLI's, an agent's, an automation's or any other wake, nor for
+   * a chat opened from a list. Answers 404 while Pricing v3 doesn't reach the
+   * account.
+   */
+  sponsoredStarted: "/cloud/sponsored/started",
   /**
    * ADE Free Models (`freeModels.ts`): Gravity's hosted models, paid for by
    * the sponsored cards in the chats that use them, on any plan and machine.
@@ -5032,10 +5042,22 @@ export type CloudAdSentRequest = {
  * `not_cloud` (not the account's own computer or live iPhone, or not a
  * person's chat there; also the day's proofs for chats no computer saved yet
  * used up, so never shown as "doesn't use DAEX Cloud"), `repeat` (that message or reply already counted),
- * `unverified` (from the network of the account's own cloud computers).
+ * `unverified` (from the network of the account's own cloud computers),
+ * `awake` (a person's start of a computer that was already awake).
  */
-export type CloudAdProofRefusal = "off" | "ads_off" | "no_ads_here" | "not_cloud" | "repeat" | "unverified";
+export type CloudAdProofRefusal = "off" | "ads_off" | "no_ads_here" | "not_cloud" | "repeat" | "unverified" | "awake";
 export type CloudAdProofAnswer = { counted: boolean; reason?: CloudAdProofRefusal };
+
+/**
+ * `POST /cloud/sponsored/started`: a person pressed Start, Wake or Try again
+ * on one of the account's cloud computers, before the app starts it. Counted
+ * like a message the person sent there, so the computer has the price with
+ * ads from its first minute. `startId`: the press's own id; one counts once.
+ */
+export type CloudAdStartedRequest = {
+  instanceId: string;
+  startId: string;
+};
 
 /** `GET /public/pricing`: no auth, CORS `*`, never cached. For the website. */
 export const CLOUD_PUBLIC_PRICING_PATH = "/public/pricing";

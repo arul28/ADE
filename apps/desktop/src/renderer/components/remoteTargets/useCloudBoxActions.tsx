@@ -44,6 +44,7 @@ import { cloudUnitWords } from "../../../shared/cloudUnitWords";
 import { cloudTiers } from "../../../shared/cloudTiers";
 import { cloudAdsViewOf, cloudPricingOf, cloudRateText, cloudTierRatePair } from "../../../shared/cloudAdPriceWords";
 import { BRAND } from "../../../shared/brand";
+import { noteCloudPersonStart } from "../../state/cloudAdsSent";
 
 /** What one box is doing in the list right now, shown on its card. */
 export type CloudBoxPending = CloudMachineActionKind | "remove" | "copy" | "move" | "reconnect";
@@ -222,6 +223,8 @@ export function useCloudBoxActions(args: {
     setError(instanceId, null);
     let result: CloudMachineActionResult | null;
     try {
+      // Every wake here is a person's Wake or Start (a row's menu, a card, a parked row): Pricing v3 counts it as use.
+      if (action === "wake") await noteCloudPersonStart(instanceId);
       result = await callCloudMachineAction({
         instanceId,
         action,

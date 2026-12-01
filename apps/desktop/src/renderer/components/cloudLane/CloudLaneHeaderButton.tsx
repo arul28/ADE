@@ -3,6 +3,7 @@ import { ArrowSquareOut, CaretRight, CheckCircle, Clock, Cloud, Coins, Cpu, Hard
 import { idleCleanupWhen, type CloudIdleCleanupEntry } from "../../../shared/adeCloud";
 import type { CloudLaneMachine } from "../../../shared/cloudLaneLaunch";
 import { useCloudAccount } from "../../state/cloudAccountStore";
+import { noteCloudPersonStart } from "../../state/cloudAdsSent";
 import { useAppStore } from "../../state/appStore";
 import type { OpenProjectBinding, TerminalSessionSummary } from "../../../shared/types";
 import { navigateToAppTarget } from "../../lib/openExternal";
@@ -92,13 +93,15 @@ export function CloudLaneHeaderButton({ laneId, turnRunning, runningKind = "chat
     if (cloudLanePendingPower(computer.instanceId)) return;
     forgetCloudComputerStatus(computer.instanceId);
     // The chat's own wake connects it too, and its failure shows in the chat (with Try again).
+    // The person's own Wake, Start or Try again: Pricing v3 counts it as use.
     if (machine.resting) {
-      await machine.wake();
+      await machine.wake({ pressed: true });
       return;
     }
     // A Mac's start (Start, Try again) reads Starting from the click, not after the server answers.
     const hold = holdCloudLanePendingPower(computer.instanceId, "waking");
     if (!hold) return;
+    await noteCloudPersonStart(computer.instanceId);
     const result = await callCloudMachineAction({ instanceId: computer.instanceId, action: "wake" });
     if (result?.ok) hold.answered();
     else {

@@ -446,7 +446,7 @@ struct CloudAdPriceWords: Equatable {
   /// only with App Tracking Transparency allowed (`CloudSponsoredTracking`).
   static let dataLine = "To pick an ad, \(Brand.name) sends Gravity, our ad partner, your last message and the reply (or the agent's search), your IP address, your device type and a hashed copy of your account email. Ads are for people 18 or older."
   static let switchLabel = "Ads"
-  static let switchNote = "Ads show under replies in chats that use \(Brand.cloudName). CLI sessions, automations and work an outside agent starts always use the full price."
+  static let switchNote = "Ads show under replies in chats that use \(Brand.cloudName). Starting or waking a computer yourself counts as use, so it gets the price with ads from its first minute. CLI sessions, automations and work an outside agent starts always use the full price."
   static let keepAds = "Keep ads"
   static let turnOffAds = "Turn off ads"
   static let turnOnAds = "Turn on ads"
@@ -636,6 +636,57 @@ func cloudHeldPhoneId(sessionId: String, named: String?, phoneOn: Bool, status: 
   }
 }
 
+/// Pricing v3's proof that a person pressed Start, Wake or Try again on one of
+/// the account's DAEX Cloud computers (`POST /cloud/sponsored/started`), sent
+/// just before the start so the computer is on the price with ads from its
+/// first minute. Only from a person's own button: never a list open, an
+/// automatic wake, a CLI or an agent. Sent only while the account state has
+/// `pricing`. An account call, no pin. Waits at most 1.5 s and never throws:
+/// a lost proof only means full price until the first message.
+@MainActor func cloudNotePersonStart(instanceId: String?) async {
+  guard let instanceId, !instanceId.isEmpty, let pricing = cloudPricing(), pricing.ads.available else { return }
+  // The first of the answer and the cap resumes the start; the request is
+  // never cancelled and finishes on its own after the cap.
+  await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+    let once = CloudPersonStartWait(resume)
+    Task { @MainActor in
+      if let client = await SyncMenuSafePublisher.shared.service.cloudServerClient() {
+        do {
+          try await client.sponsoredStarted(instanceId: instanceId, startId: UUID().uuidString.lowercased())
+        } catch {
+          cloudSponsoredLog.notice("ad proof (started) failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
+        }
+      }
+      once.finish()
+    }
+    Task {
+      try? await Task.sleep(nanoseconds: 1_500_000_000)
+      once.finish()
+    }
+  }
+}
+
+/// `cloudNotePersonStart`'s wait: resumed once, by the answer or the cap, whichever comes first.
+private final class CloudPersonStartWait: @unchecked Sendable {
+  private let lock = NSLock()
+  private var resume: CheckedContinuation<Void, Never>?
+
+  init(_ resume: CheckedContinuation<Void, Never>) { self.resume = resume }
+
+  func finish() {
+    lock.lock()
+    let pending = resume
+    resume = nil
+    lock.unlock()
+    pending?.resume()
+  }
+}
+
+/// `cloudNotePersonStart` for the computer behind a fleet key (a lane's or a chat's machine).
+@MainActor func cloudNotePersonStart(fleetKey: String?, sync: SyncService) async {
+  await cloudNotePersonStart(instanceId: sync.cloudServerInstance(fleetKey: fleetKey)?.id)
+}
+
 /// A new chat's opening message a person sent from a new-chat screen (Work's
 /// or the Hub's) that sends it itself: that chat's proof when it runs on a
 /// DAEX Cloud computer (`machineKey`, the picked machine). An opener left for
@@ -726,18 +777,17 @@ func cloudSmallStillRunsLine(_ account: CloudPhoneAccount) -> String? {
 }
 
 /// Why the Wake button can't wake a computer at 0 credits; nil when it can.
-/// A wake from the button carries no message, so it pays the full price: a
-/// size whose full price is 0 (a paid plan's Small) wakes, every other size
-/// and a Mac wait for the credits. On Free with ads on, a message in the
-/// computer's chat still wakes a Small free, and the line says so.
+/// A size whose full price is 0 (a paid plan's Small) wakes. A person's Wake
+/// is its own proof of use (`cloudNotePersonStart`), so on Free with ads on a
+/// Small wakes at the price with ads, as a message would; the server still
+/// decides and answers with its own sentence when the press doesn't count.
+/// Every other size and a Mac wait for the credits.
 func cloudManualWakeRefusal(_ account: CloudPhoneAccount?, tier: CloudPhoneTier?, isMac: Bool) -> String? {
   guard let account, account.outOfHours else { return nil }
   if let hold = cloudFreeGithubHoldLine(account) { return hold }
   if cloudFreePlanRefused(account) { return cloudOutOfCreditsRefusal(account, size: .usesCredits) }
   if !isMac, let tier, tier.multiplierMilli == 0 { return nil }
+  if !isMac, tier?.id == "small", cloudSmallRunsAtZero(account) { return nil }
   let words = CloudBalanceWords(account)
-  if !isMac, tier?.id == "small", cloudSmallRunsAtZero(account) {
-    return "No \(words.cloudUnit) left. Waking it here uses the full price; a message in its chat wakes it free with ads."
-  }
   return "No \(words.cloudUnit) left this period, so it can't wake until they reset."
 }
