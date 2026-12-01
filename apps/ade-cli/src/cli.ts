@@ -33577,6 +33577,14 @@ async function runServe(
       provedRepositoryKeys: (own) => repositoryKeysOnThisComputer(own, brainAccountUserId()).read,
     }));
   }
+  if (cloudInstanceId) {
+    // A history fill that died with the last brain left git's automatic maintenance off in its copy.
+    void import("../../desktop/src/main/services/projects/projectScaffoldService").then(async ({ clearStaleHistoryFillPause }) => {
+      for (const project of projectRegistry.list()) await clearStaleHistoryFillPause(project.rootPath, headlessProjectLogger);
+    }).catch((error: unknown) => {
+      headlessProjectLogger.warn("project_scaffold.history_fill_pause_clear_failed", { error: error instanceof Error ? error.message : String(error) });
+    });
+  }
   if (bootLaunchEnv) {
     startCloudBootLaunch(bootLaunchEnv, {
       cloudInstanceId,

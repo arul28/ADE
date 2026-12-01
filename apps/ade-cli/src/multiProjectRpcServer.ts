@@ -1848,9 +1848,9 @@ type HoldCloudWork = <T>(reason: string, ttlMs: number, run: () => Promise<T>) =
  * request for the same folder joins the first (the scaffold service), and a
  * folder that already holds this repository is the answer. Nothing on a cloud
  * computer's busy list sees such a clone, so it is held while it runs; the
- * hold wraps only a real clone.
+ * hold wraps only a real clone. `partialClone`: see `CloneRepositoryOptions`.
  */
-function machineCloneIntoFolder(holdCloudWork: HoldCloudWork | null) {
+function machineCloneIntoFolder(holdCloudWork: HoldCloudWork | null, partialClone = false) {
   const whileFirstCloneHeld = <T>(run: () => Promise<T>): Promise<T> =>
     holdCloudWork ? holdCloudWork("first_clone", 30 * 60_000, run) : run();
   return async (input: CloneProjectInput, beforeClone?: () => Promise<void>): Promise<CloneProjectResult> =>
@@ -1858,6 +1858,7 @@ function machineCloneIntoFolder(holdCloudWork: HoldCloudWork | null) {
       reuseExistingCheckout: true,
       beforeClone,
       wrapClone: whileFirstCloneHeld,
+      partialClone,
     });
 }
 
@@ -1865,14 +1866,16 @@ function machineCloneIntoFolder(holdCloudWork: HoldCloudWork | null) {
  * `machines.cloneForAgent`'s work, for this machine's own brain: a new cloud
  * computer of a server launch sets its lane's repository up at boot, with the
  * same rules (GitHub only, its canonical URL, this machine's own Git
- * sign-in, an existing checkout wins).
+ * sign-in, an existing checkout wins). That launch asks for a partial clone
+ * (`partialClone`), which only a DAEX Cloud computer makes.
  */
 export async function setUpRepositoryOnThisMachine(
   projectRegistry: ProjectRegistry,
   originUrl: string,
   holdCloudWork: HoldCloudWork | null,
+  options: { partialClone?: boolean } = {},
 ): Promise<ProjectRecord> {
-  return await cloneRepositoryForRemoteAgent(projectRegistry, originUrl, machineCloneIntoFolder(holdCloudWork));
+  return await cloneRepositoryForRemoteAgent(projectRegistry, originUrl, machineCloneIntoFolder(holdCloudWork, options.partialClone === true));
 }
 
 function readEventCategory(value: unknown): RuntimeEventCategory | null {

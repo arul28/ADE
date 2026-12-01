@@ -99,8 +99,14 @@ export type CloudBootLaunchDeps = {
   };
   /** Opens the one-time link here; null when this computer has no headless browser. */
   approveHeadless: ((url: string, signal: AbortSignal) => Promise<HeadlessApprovalResult>) | null;
-  /** Sets the GitHub repository up here with this computer's own Git sign-in. */
+  /** Sets the GitHub repository up here with this computer's own Git sign-in (a partial clone where it can). */
   setUpProject: (originUrl: string) => Promise<{ projectId: string; rootPath: string }>;
+  /**
+   * Once the launch this boot set up has started its chat: fills the clone's
+   * history in the background (`startPartialCloneBackfill`). Never awaited;
+   * not run again after a restart.
+   */
+  fillCloneHistory?: (rootPath: string) => void;
   /** This brain's own launch pipeline in that project. */
   launches: (projectId: string) => Promise<{
     start: (args: ChatLaunchArgs) => Promise<ChatLaunchSnapshot>;
@@ -583,6 +589,9 @@ export async function runCloudBootLaunch(deps: CloudBootLaunchDeps): Promise<voi
     return;
   }
 
+  // The folder this boot cloned into, for the history fill after the launch is set up.
+  // Set inside `hold`'s callback, which TypeScript's narrowing does not follow.
+  let setUpRoot = null as string | null;
   await hold(async () => {
     // Before the join, so a restart mid-sign-in finds a launch in progress here.
     writeState(deps.stateFile, { launchId, phase: "joining" });
@@ -650,6 +659,7 @@ export async function runCloudBootLaunch(deps: CloudBootLaunchDeps): Promise<voi
       return;
     }
     const cloneStage = doneStage("clone", repository);
+    setUpRoot = project.rootPath;
 
     // Past the clone, anything that stops the hand-off is the launch's failure, reported as one.
     let pendingContinue: PendingContinue | null = null;
@@ -746,6 +756,14 @@ export async function runCloudBootLaunch(deps: CloudBootLaunchDeps): Promise<voi
   const after = readState(deps.stateFile, logger);
   if (after?.launchId === launchId && after.phase === "handed_off" && after.projectId) {
     await follow(deps, after.projectId, report, after.reported ?? "");
+    // The lane is set up and its chat started, so the fill never slows the first turn's setup.
+    if (setUpRoot) {
+      try {
+        deps.fillCloneHistory?.(setUpRoot);
+      } catch (error) {
+        logger.warn("cloud_boot_launch.clone_history_fill_failed", { launchId, error: errorText(error) });
+      }
+    }
     await reportAutomationRunEnd(deps, after.projectId);
   }
 }
@@ -1265,13 +1283,14 @@ function readRelayMachineKey(secretsDir: string, logger: Logger): string {
 export function startCloudBootLaunch(launchEnv: { launchId: string; joinCode: string | null }, host: CloudBootLaunchHost): void {
   const { logger } = host;
   void (async () => {
-    const [{ createCloudApiClient }, headless, { setUpRepositoryOnThisMachine }, { enableCloudSleep }, { recordCloudMachineKey }, { startPinnedToolsForLaunch }] = await Promise.all([
+    const [{ createCloudApiClient }, headless, { setUpRepositoryOnThisMachine }, { enableCloudSleep }, { recordCloudMachineKey }, { startPinnedToolsForLaunch }, { startPartialCloneBackfill }] = await Promise.all([
       import("../../../../desktop/src/shared/cloudApiClient"),
       import("./cloudHeadlessApproval"),
       import("../../multiProjectRpcServer"),
       import("../../../../desktop/src/main/services/adeCloud/cloudSleep"),
       import("../../../../desktop/src/main/services/adeCloud/cloudMachines"),
       import("../../../../desktop/src/main/services/ai/pinnedProviderTools"),
+      import("../../../../desktop/src/main/services/projects/projectScaffoldService"),
     ]);
     const chromium = headless.findHeadlessChromium();
     const { account, cloudInstanceId } = host;
@@ -1313,7 +1332,8 @@ export function startCloudBootLaunch(launchEnv: { launchId: string; joinCode: st
         trust: () => ({ clerkIssuer: host.clerkIssuer(), directoryBaseUrl: host.directoryBaseUrl() }),
         logger,
       }),
-      setUpProject: async (originUrl) => await setUpRepositoryOnThisMachine(host.projectRegistry, originUrl, host.holdCloudWork),
+      setUpProject: async (originUrl) => await setUpRepositoryOnThisMachine(host.projectRegistry, originUrl, host.holdCloudWork, { partialClone: true }),
+      fillCloneHistory: (rootPath) => startPartialCloneBackfill(rootPath, logger),
       waitForChatEnd: host.waitForChatEnd,
       providerReady: host.providerReady,
       remoteSignIn: host.remoteSignIn,

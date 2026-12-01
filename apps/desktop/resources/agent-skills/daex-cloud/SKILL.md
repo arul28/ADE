@@ -58,6 +58,7 @@ Over DAEX MCP: the `daex` tool takes exactly `--machine cloud` (and `--size`) on
 - From a terminal with no DAEX chat, it is refused: DAEX can't tell a person there from an agent. Tell the person to start it in the DAEX app (Run on: DAEX Cloud) or in a DAEX chat.
 - A CLI session (Claude Code, Codex and others in a terminal) can be the first thing in a new cloud lane, but only from the DAEX app: the person picks CLI and Run on: DAEX Cloud. From the command line, start a chat or the lane alone.
 - One computer holds one lane. On a cloud computer, never plain `daex lanes create`: start a new lane on DAEX Cloud.
+- Right after a new cloud lane starts, old-history commands (`git blame`, `git log -p`, diffs of old commits) can be slow for the first minutes while its history downloads in the background.
 - A Linear issue: pass the whole issue with `--linear-issue-json`; the new lane is bound to it there. A bare issue id is refused.
 - The CTO: `createLane` or `spawnChat` with `machine: "cloud"` (and `size`). An automation: "Run on DAEX Cloud" in the rule; each run counts as an agent.
 
