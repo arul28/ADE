@@ -204,8 +204,10 @@ session's summary.
   its one line)
   (`apps/ios/ADE/Views/Work/WorkSessionToolUseMarks.swift`, same order, fold and
   liveness rule) and says them in its VoiceOver label. It uses the same marks:
-  `apple.logo`, and the desktop's Android, Windows and Tux paths as the
-  `AndroidLogo`, `WindowsLogo` and `LinuxLogo` assets. The marks and turn start
+  `apple.logo` for a Mac, an `iphone` carrying `apple.logo` for the simulator,
+  an `iphone` with a `cloud.fill` badge for the cloud iPhone, and the
+  desktop's Android, Windows and Tux paths as the `AndroidLogo`, `WindowsLogo`
+  and `LinuxLogo` assets. The marks and turn start
   have no database column, so `SyncService.sessionToolUseOverlay` keeps them
   from the last Work list, as it keeps `parentIdentityKey`. The phone's price sheet
   uses the same "no message or reply in its chat" reason as desktop.

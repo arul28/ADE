@@ -83,18 +83,23 @@ func sessionToolUseName(_ use: SessionToolUse) -> String {
 }
 
 /// A mark's glyph. A tool that is a brand shows that brand's real mark, as
-/// the desktop does (`workToolBrandMarks.tsx`): `apple.logo` for the iOS
-/// Simulator and a Mac, and the desktop's own Simple Icons paths for Android,
-/// Windows and Tux (`AndroidLogo`, `WindowsLogo`, `LinuxLogo` assets). DAEX's
-/// own tools use SF Symbols, as the desktop uses its icon set.
+/// the desktop does (`workToolBrandMarks.tsx`): `apple.logo` for a Mac, and
+/// the desktop's own Simple Icons paths for Android, Windows and Tux
+/// (`AndroidLogo`, `WindowsLogo`, `LinuxLogo` assets). The iOS Simulator is an
+/// iPhone carrying the Apple mark, so it never reads as the Mac, and the cloud
+/// iPhone a phone with a cloud badge (desktop `IosSimulatorMark`,
+/// `CloudIphoneMark`). DAEX's own tools use SF Symbols, as the desktop uses its
+/// icon set.
 enum SessionToolUseGlyph: Equatable {
   case symbol(String)
   case asset(String)
+  case simulator
+  case cloudPhone
 }
 
 func sessionToolUseGlyph(_ use: SessionToolUse) -> SessionToolUseGlyph {
   switch use.tool {
-  case "ios-simulator": return .symbol("apple.logo")
+  case "ios-simulator": return .simulator
   case "android-emulator": return .asset("AndroidLogo")
   case "desktop":
     switch use.desktopKind {
@@ -104,7 +109,7 @@ func sessionToolUseGlyph(_ use: SessionToolUse) -> SessionToolUseGlyph {
     }
   case "app-control": return .symbol("macwindow")
   case "browser": return .symbol("globe")
-  case "cloud-iphone": return .symbol("icloud.and.arrow.up")
+  case "cloud-iphone": return .cloudPhone
   case "machine":
     switch use.machinePlatform {
     case "darwin": return .symbol("apple.logo")
@@ -122,7 +127,7 @@ private func sessionToolUseTint(_ use: SessionToolUse) -> Color {
   switch sessionToolUseGlyph(use) {
   case .asset("AndroidLogo"): return Color(red: 0x3D / 255, green: 0xDC / 255, blue: 0x84 / 255)
   case .asset("WindowsLogo"): return Color(red: 0x00 / 255, green: 0x78 / 255, blue: 0xD4 / 255)
-  default: return use.tool == "cloud-iphone" ? ADEColor.accent : ADEColor.textPrimary
+  default: return ADEColor.textPrimary
   }
 }
 
@@ -194,6 +199,30 @@ private struct SessionToolUseMark: View {
         Image(systemName: name).resizable().scaledToFit()
       case .asset(let name):
         Image(name).renderingMode(.template).resizable().scaledToFit()
+      case .simulator:
+        ZStack {
+          Image(systemName: "iphone").resizable().scaledToFit()
+          Image(systemName: "apple.logo").resizable().scaledToFit()
+            .frame(width: size * 0.34, height: size * 0.34)
+            .offset(y: size * 0.04)
+        }
+      case .cloudPhone:
+        // The phone is cut away around the badge, so it reads on any background.
+        let badge = size * 0.58
+        ZStack(alignment: .bottomTrailing) {
+          Image(systemName: "iphone").resizable().scaledToFit()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .mask {
+              Rectangle()
+                .overlay(alignment: .bottomTrailing) {
+                  Circle().frame(width: badge + 2, height: badge + 2).offset(x: 1, y: 1).blendMode(.destinationOut)
+                }
+                .compositingGroup()
+            }
+          Image(systemName: "cloud.fill").resizable().scaledToFit()
+            .frame(width: badge, height: badge)
+            .foregroundStyle(ADEColor.accent)
+        }
       }
     }
     .fontWeight(.semibold)
