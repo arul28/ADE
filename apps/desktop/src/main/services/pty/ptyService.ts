@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { applyDaexEnvAliases, withDaexEnvAliases } from "../../../shared/envAliases";
 import { AdeExpectedError, markExpected } from "../../../shared/expectedError";
+import { cloudMacCliGuidance } from "../adeCloud/cloudComputerRules";
 import { isChatToolType } from "../../../shared/sessionSpawnNesting";
 import { summarizeBackgroundWork } from "../../../shared/sessionCanonicalState";
 import { readProcChildren, readPtyForeground, type ProcChildren } from "./procForeground";
@@ -336,6 +337,7 @@ export function materializeRuntimeCliLaunch(
     sessionActivityReportingEnabled: options.sessionActivityReportingEnabled,
     ...(options.userMcp ? { userMcp: options.userMcp } : {}),
     ...(options.spawnLineage ? { spawnLineage: options.spawnLineage } : {}),
+    machineGuidance: cloudMacCliGuidance(),
   });
 }
 

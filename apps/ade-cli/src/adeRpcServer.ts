@@ -106,6 +106,7 @@ import { crossMachineMoveRelation, withoutCrossMachineCallerFields } from "../..
 import { runGit } from "../../desktop/src/main/services/git/git";
 import { parseDiffNameOnly, resolvePathWithinRoot } from "../../desktop/src/main/services/shared/utils";
 import { buildAdeCliInlineGuidance } from "../../desktop/src/shared/adeCliGuidance";
+import { cloudMacCliGuidance } from "../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { thisDesktopOnlyRefusal, thisDesktopOnlyRefusalFor } from "../../desktop/src/shared/adeActionAccess";
 import { isSceneParseFailure, parseSceneFence } from "../../desktop/src/shared/chatScene";
 import {
@@ -8252,6 +8253,7 @@ async function runTool(args: {
             ...(trackedPreset?.model ? { model: trackedPreset.model } : {}),
           }
           : {}),
+        machineGuidance: cloudMacCliGuidance(),
       });
     })();
     const toolType = LAUNCH_PROFILE_TOOL_TYPE[provider];

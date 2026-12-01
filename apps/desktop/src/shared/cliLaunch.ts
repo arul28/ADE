@@ -1315,6 +1315,11 @@ export function buildTrackedCliLaunchCommand(args: {
   sessionActivityReportingEnabled?: boolean;
   /** The chat that started this CLI, so the CLI knows to report back to it. */
   spawnLineage?: AgentSpawnLineage | null;
+  /**
+   * The machine's own line for the session guidance, computed in the process
+   * that spawns the CLI (`cloudMacCliGuidance` on a DAEX Cloud Mac); null elsewhere.
+   */
+  machineGuidance?: string | null;
 }): TrackedCliLaunchCommand {
   const permissionMode = clampLaunchProfilePermissionMode(args.provider, args.permissionMode ?? "default");
   validateLaunchProfilePermissionMode(args.provider, permissionMode);
@@ -1322,7 +1327,7 @@ export function buildTrackedCliLaunchCommand(args: {
   const skillRoots = args.laneWorktreePath
     ? filterAdeAgentSkillRoots(getAgentSkillRootCandidates({ cwd: args.laneWorktreePath }))
     : getAdeAgentSkillRootsForPrompt();
-  const sessionGuidance = buildAdeCliSessionGuidance(skillRoots, args.spawnLineage);
+  const sessionGuidance = buildAdeCliSessionGuidance(skillRoots, args.spawnLineage, args.machineGuidance);
   // The preset lands LAST so it outranks the account env: a preset that names
   // its own config home must win over the instance patch, or a key-sourced
   // preset would run inside the user's own signed-in directory.

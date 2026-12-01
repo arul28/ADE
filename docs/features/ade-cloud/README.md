@@ -1940,6 +1940,12 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
 - **Disk guard** follows the computer's own disk
   (`diskPressureThresholdsForSize`): turns stop at 5% free, heavy jobs at 10%,
   warning at 15%. The disk grows 4 GB at 85% while idle (one grow at a time).
+- **A Mac's drive** is a fixed 20 GB and never grows. Its refusal says how to
+  make room (caches and build output a build makes again; a shell on the lane
+  still works). The agent's prompt names the drive, `df -h ~/drive` and what is
+  safe to delete, in chats and in CLI sessions (`cloudMacCliGuidance`). A Mac
+  lane's partial clone gets no background history fill: it would download the
+  history the partial clone saved.
 - **Setup that fills the disk**: `ENOSPC` with a real shortfall grows the disk (at
   most four times per launch) and resumes setup after the restart; the disk a
   repository needed is remembered 90 days (`cloud_repo_disks`).
