@@ -103,7 +103,7 @@ export function createCloudComputerReports(deps: {
     },
     // Idle and behind its channel's checked image: update now (it restarts), not sleep.
     updateIfBehind: async (stillIdle: () => boolean) => {
-      // A Mac's DAEX comes up to date at each boot (`ADE_MIN_VERSION`); it has no template update.
+      // A Mac's DAEX comes to its channel's newest build at each start (infra/ade-cloud-mac/drive/update.sh); it has no template update.
       if (isAdeCloudMac() || Date.now() < updateRetryAt) return false;
       const client = instanceId ? await (await getCloudBrainAccess()).client() : null;
       if (!client) return false;

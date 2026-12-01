@@ -408,8 +408,12 @@ export function ctoStepWords(toolName: string, rawArgs: unknown): string | null 
     case "listSubagents":
       return "Checking helpers";
     case "Bash":
-    case "PowerShell":
-      return "Running a command";
+    case "PowerShell": {
+      // Claude writes a short plain description for each command ("Count
+      // Linear issues by state"); it says more than "Running a command".
+      const description = typeof args.description === "string" ? args.description.trim() : "";
+      return description && description.length <= 80 ? description : "Running a command";
+    }
     case "Read":
       return "Reading a file";
     case "Grep":

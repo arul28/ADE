@@ -60,7 +60,7 @@ import {
   mergeUnique,
   type LanePaneDetailSelection,
 } from "./laneUtils";
-import { ProjectSidebarSlot, useHasProjectSidebar } from "../app/projectSidebar/ProjectSidebarSlot";
+import { ProjectSidebarSlot, useHasProjectSidebar, useShowHeldPage } from "../app/projectSidebar/ProjectSidebarSlot";
 import { LaneSidebarList } from "./sidebar/LaneSidebarList";
 import { LaneSidebarBulkContextMenu } from "./sidebar/LaneSidebarBulkContextMenu";
 import { LaneSidebarContextMenu } from "./sidebar/LaneSidebarContextMenu";
@@ -1709,10 +1709,14 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
 
   /* ---- Create / manage dialogs ---- */
 
+  // Held under History or CTO, the dialog draws only on this page, so the
+  // page comes back first.
+  const showHeldPage = useShowHeldPage();
   const openCreateDialog = useCallback((prefill?: CreateLanePrefill | null) => {
+    showHeldPage?.();
     setCreatePrefill(prefill ?? null);
     setCreateOpen(true);
-  }, []);
+  }, [showHeldPage]);
 
   // Deep links must not re-run on lane list refreshes, or a stale ?laneId from
   // the URL would overwrite the user's current selection. Multi-lane

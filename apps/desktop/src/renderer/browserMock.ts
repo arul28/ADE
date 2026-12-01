@@ -6918,6 +6918,21 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           writerDeviceId: "browser-mock",
         });
       }
+      // `?mockFound=1`: features already found on two machines (ADE Tips checks, the dial, the help menu count).
+      if (new URLSearchParams(window.location.search).get("mockFound")) {
+        const at = new Date().toISOString();
+        const day = 86_400_000;
+        const now = Date.now();
+        const seed = (key: string, found: Record<string, number>) => rows.set(rowKey("all", key), {
+          scope: "all", key, value: { v: 1, found }, updatedAt: at, changedAt: at, writerDeviceId: "browser-mock",
+        });
+        seed("features.found.m-mockstudio", {
+          lanes: now - 9 * day, prs: now - 8 * day, "stacked-prs": now - 2 * day, handoff: now - 6 * day,
+          "at-menu": now - 5 * day, "scheduled-sends": now - 3 * day, proof: now - 4 * day, "ios-simulator": now - day,
+        });
+        seed("features.found.m-mockcloud", { "ade-cloud": now - 7 * day, phone: now - 4 * day, lanes: now - 12 * day });
+        seed("features.found.w-mockwindow", { "home-widgets": now - 10 * day, "grid-view": now - 2 * day });
+      }
       return {
         list: async (args?: { scope?: string | null }) => ({
           ok: true as const,
@@ -10473,7 +10488,8 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         model: "sonnet",
         identityKey: "cto",
         capabilityMode: "full_tooling",
-        status: "idle",
+        // `?mockCtoSpawns=working` leaves the CTO's own turn running.
+        status: BROWSER_MOCK_CTO_SPAWNS === "working" ? "active" : "idle",
         createdAt: now,
         lastActivityAt: now,
       }),

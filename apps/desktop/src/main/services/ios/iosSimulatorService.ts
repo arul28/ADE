@@ -1,6 +1,7 @@
 import { findRemoteWorkCopyForLane, isRemoteWorkLaneId, onRemoteWorkCopyReleased, registerRemoteWorkDeviceCheck } from "../remoteWork/remoteWorkCopyService";
 import { parseForeignCallerSessionId } from "../../../shared/runtimeClientNames";
 import { externalChatContext } from "../chat/externalChats";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { execFile as execFileCallback, spawn, type ChildProcess } from "node:child_process";
@@ -7910,6 +7911,7 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
       if (!bundleId) throw new Error(`Could not read the bundle identifier of ${appBundle}.`);
       await installTracked(device.udid, bundleId, () => installAppOnSimulator(device, appBundle));
       maintenance?.touch(device.udid);
+      markFeatureFound("ios-simulator");
       let pid: number | null = null;
       if (installArgs.launch) {
         const state = await hub(runtime).relaunchApp({

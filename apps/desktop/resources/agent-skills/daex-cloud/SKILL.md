@@ -10,6 +10,10 @@ DAEX was called ADE: the CLI is `daex`, and `ade …` still works the same (olde
 DAEX Cloud gives a lane its own Linux computer on the person's DAEX account. The
 computer sleeps when idle. The person manages lanes, not computers.
 
+On a DAEX Cloud Mac the shell is zsh: quote globs and URLs (`'*.swift'`,
+`'https://…?a=1'`), or zsh stops with "no matches found". `timeout` and
+`gtimeout` are on the PATH, and `daex screen` drives the Mac's own screen.
+
 What a plan includes (read the numbers from `plans` in the status, never from
 here or memory):
 - Unlimited Small computers. They never use the plan's credits.

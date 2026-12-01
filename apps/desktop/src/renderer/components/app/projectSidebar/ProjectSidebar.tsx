@@ -36,9 +36,9 @@ export { projectSidebarTabForPath };
 
 /**
  * `heldRoute` is set while CTO or History is open: the page you came from,
- * which still owns the sidebar list. Its tab stays selected beside the active
- * footer item, and the held tab or opening a chat from the held Work list
- * returns to it.
+ * which still owns the sidebar list. Only the open footer item reads as
+ * selected; the held tab, or opening a chat from the held Work list, returns
+ * to that page.
  */
 export function ProjectSidebar({ route, heldRoute = null }: { route: string; heldRoute?: string | null }) {
   const navigate = useNavigate();
@@ -72,9 +72,9 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
   // The tab a click asked for, shown before the route commits. The tab strip
   // starts its animation on the click, and the new page mounts after it.
   const [pendingTab, setPendingTab] = useState<string | null>(null);
-  // Under CTO or History the tab whose list fills the sidebar (Work, Lanes)
-  // stays selected, so the list below it keeps its label.
-  const shownTab = pendingTab ?? heldTab ?? activeTab;
+  // Under CTO or History no top tab is selected: the open footer item is
+  // the page you are on, even while the held page's list fills the sidebar.
+  const shownTab = pendingTab ?? activeTab;
   useEffect(() => {
     setPendingTab(null);
   }, [route]);

@@ -222,6 +222,10 @@ Cost is an estimate, but the same estimate everywhere (`usagePricing.ts`).
   row id), not by machine. No machine reporting means unknown, not zero; an
   older machine makes counts a floor ("12+").
 - **GitHub is excluded** (repo-scoped; three clones would triple it).
+- **Streaks too**: on the account scope a day on any machine keeps a streak
+  going (`calculateStreaks` in `localDay.ts` over the merged active days, and
+  other machines' days before the range on show); the larger of that and this
+  machine's lifetime streak wins.
 
 **Transport**: each machine writes `usage_machine_rollups` (primary key
 `(machine_key, day, provider, model)`; a CRR table allows no other UNIQUE
@@ -382,6 +386,14 @@ directory (`POST /usage-research/daily`; contract
   gauges (`UsageLimitGauges`, `usageLeftLevel`: amber at 20% left, red at 5%),
   the daily chart, breakdown by model, chat, lane or account, model detail with
   Set price and Map to, and pooled live limits on the account scope.
+- **The month** (`UsageMonthCard.tsx`, `usageMonthModel.ts`): "November so
+  far" in the header popover and on the account scope of Settings › Usage,
+  from the account-wide read Home already makes (`useRecentStats`), so it adds
+  no read. Active days, streak, one bar a day tinted by the provider with most
+  tokens, sessions (chats and terminals), PRs, commits, tokens and the
+  provider split; the counts read "—" when no machine reports them. The first three
+  days of a month show last month's recap. Share draws it as a 1200×675 PNG
+  on the device (`monthShareCard.ts`); nothing is uploaded.
 - **CLI**: `daex usage limits` (`usage.getUsageLimits`,
   `shared/usageLimitsReport.ts`) is the small agent-sized read of the cached
   snapshot, one row per account with state and marks, never refreshing;

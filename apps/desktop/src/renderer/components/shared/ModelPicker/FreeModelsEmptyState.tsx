@@ -1,9 +1,10 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Gift } from "@phosphor-icons/react";
 import type { OpenProjectBinding } from "../../../../shared/types";
-import { usePinnedToolStatus } from "../../../hooks/usePinnedToolStatus";
+import { capitalized, pinnedToolDownloadPercent, usePinnedToolStatus } from "../../../hooks/usePinnedToolStatus";
 import { Banner } from "../../ui/notice";
 import { PickerEmptyMessage, type PickerEmptyAction } from "./PickerEmptyMessage";
+import { ToolDownloadProgress } from "./ProviderToolGate";
 import { BRAND } from "../../../../shared/brand";
 
 /**
@@ -99,9 +100,7 @@ export const FreeModelsEmptyState = memo(function FreeModelsEmptyState({
   }
 
   if (downloading) {
-    const total = status?.totalBytes ?? null;
-    const received = status?.receivedBytes ?? null;
-    const percent = total && received != null ? Math.min(100, Math.floor((received / total) * 100)) : null;
+    const percent = pinnedToolDownloadPercent(status);
     return (
       <FreeModelsMessage
         title="Getting free models…"
@@ -143,10 +142,6 @@ export const FreeModelsEmptyState = memo(function FreeModelsEmptyState({
   );
 });
 
-function capitalized(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
 function FreeModelsMessage({
   title,
   body,
@@ -180,20 +175,7 @@ function FreeModelsMessage({
       {...(action ? { primary: action } : {})}
       {...(live ? { live } : {})}
     >
-      {progress != null ? (
-        <span
-          role="progressbar"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={progress}
-          className="mt-1 block h-1 w-40 overflow-hidden rounded-full bg-fg/[0.08]"
-        >
-          <span
-            className="block h-full rounded-full bg-sky-300/80 transition-[width] duration-300"
-            style={{ width: `${progress}%` }}
-          />
-        </span>
-      ) : null}
+      {progress != null ? <ToolDownloadProgress percent={progress} /> : null}
       {error ? (
         <div className="w-full max-w-[300px] text-left">
           <Banner layout="inline" model={{ id: "free-models-download-error", tone: "error", title: error }} />

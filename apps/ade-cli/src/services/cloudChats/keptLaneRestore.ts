@@ -652,7 +652,7 @@ export function createKeptLaneRestores(deps: KeptLaneRestoresDeps): KeptLaneRest
 /** What `restoreKeptLaneBranch` needs of the project's lanes (`laneService`). */
 export type KeptLaneLanes = {
   list: () => Promise<Array<{ id: string; branchRef: string; worktreePath: string; archived: boolean; primary: boolean }>>;
-  importBranch: (args: { branchRef: string; name: string; publishUpstream: false }, options: { laneId?: string }) => Promise<{ id: string; worktreePath: string }>;
+  importBranch: (args: { branchRef: string; name: string; publishUpstream: false }, options: { laneId?: string; origin?: "move" }) => Promise<{ id: string; worktreePath: string }>;
 };
 
 /**
@@ -691,7 +691,8 @@ export async function restoreKeptLaneBranch(args: {
     // Never published: ADE pushes nothing on its own, and a branch made here from the backup was never on GitHub.
     lane = await args.lanes.importBranch(
       { branchRef: made.created && made.branch ? made.branch : branch, name: kept.laneName, publishUpstream: false },
-      idFree ? { laneId: kept.laneId } : {},
+      // A kept lane coming back, not a new one: `lane.created` rules stay quiet.
+      idFree ? { laneId: kept.laneId, origin: "move" } : { origin: "move" },
     );
   }
   // The backups are filed under the kept lane's id, whatever this lane's id is.

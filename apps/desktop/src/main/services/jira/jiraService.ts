@@ -32,6 +32,7 @@ import { createJiraClient, normalizeJiraSiteUrl, type JiraClient } from "./jiraC
 
 export { buildJiraIssueJql, quoteJiraJqlValue } from "../../../shared/jiraIssueMapping";
 import type { JiraCredentialService } from "./jiraCredentialService";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { BRAND } from "../../../shared/brand";
 
 type RecordValue = Record<string, unknown>;
@@ -188,6 +189,7 @@ export function createJiraService(args: {
     const candidateAccount = mapUser(myself);
     if (!candidateAccount) throw createJiraError("failed", "Jira did not return an account for these credentials.");
     args.credentials.setCredentials(credentials);
+    markFeatureFound("issues");
     credentialGeneration += 1;
     connectionProbe = null;
     account = candidateAccount;

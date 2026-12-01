@@ -86,9 +86,7 @@ export type CreateLaneAdeCloud = {
   fixed: boolean;
   tiers: readonly CloudTier[];
   tierId: CloudTierId;
-  defaultTier: CloudTierId;
   onChooseTier: (tier: CloudTierId) => void;
-  onSetDefaultTier: (tier: CloudTierId) => void;
   /** The account's words. */
   words: CloudUnitWords;
   /** The DAEX Cloud Mac offer, or null: nothing about a Mac shows. */
@@ -765,9 +763,7 @@ export function CreateLaneDialog({
                   popover={chipProps("size")}
                   tiers={adeCloud.tiers}
                   tierId={adeCloud.tierId}
-                  defaultTier={adeCloud.defaultTier}
                   onChoose={adeCloud.onChooseTier}
-                  onSetDefault={adeCloud.onSetDefaultTier}
                   words={adeCloud.words}
                   macOffer={adeCloud.macOffer}
                   os={adeCloud.os}

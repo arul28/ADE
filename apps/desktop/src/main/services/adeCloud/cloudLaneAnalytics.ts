@@ -6,6 +6,7 @@
  */
 import type { ChatLaunchEvent } from "../../../shared/types";
 import type { ProductAnalyticsCapture } from "../../../shared/types/productAnalytics";
+import { markFeatureFound } from "../onboarding/featureFound";
 
 /** The analytics service, or nothing when this process has none. */
 export type CloudLaneAnalyticsCapture = { capture(input: ProductAnalyticsCapture): unknown } | null | undefined;
@@ -51,6 +52,10 @@ export function cloudLaneLaunchOutcomes(analytics: CloudLaneAnalyticsCapture, su
     if (before === undefined || before === phase) return;
     if (phase === "completed" || phase === "failed" || phase === "cancelled") {
       captureCloudLaneAnalytics(analytics, surface, "cloud_lane_launch", phase);
+      // A lane on DAEX Cloud's own computer came up and is ready to use. A
+      // launch the desktop's main process runs is filed by the window
+      // (`useChatLaunchSync`); this covers the ones a brain runs.
+      if (phase === "completed") markFeatureFound("ade-cloud");
     }
   };
 }

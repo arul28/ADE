@@ -833,27 +833,13 @@ describe("explicit provider-thread continuity recovery", () => {
 
   it.each([
     { cause: "MCP startup failures", message: "MCP server startup failed", kind: "provider_environment", resumes: 1 },
-    // Another app-server (the Codex app, a process still unloading it) holds
-    // the thread's writer lock. The thread is intact; the lock clears, so the
-    // resume is tried again after each wait (1 s, 3 s, 6 s). Here the fork that
-    // would work around a lock that stays also fails (no thread id).
-    { cause: "a thread another process holds", message: "thread thread-1 already has an active writer", kind: "transient", resumes: 4 },
   ])("keeps $cause retryable without continuity recovery", async ({ message, kind, resumes }) => {
     const session = await createPersistedCodexThread();
     mockState.codexResponseOverrides.set("thread/resume", { error: { code: -32000, message } });
     const events: AgentChatEventEnvelope[] = [];
     const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
 
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const sent = service.sendMessage({ sessionId: session.id, text: "Retry later." }, { awaitDispatch: true });
-      const settled = expect(sent).rejects.toThrow();
-      // The writer-lock waits between resumes run on fake time.
-      await vi.advanceTimersByTimeAsync(30_000);
-      await settled;
-    } finally {
-      vi.useRealTimers();
-    }
+    await expect(service.sendMessage({ sessionId: session.id, text: "Retry later." }, { awaitDispatch: true })).rejects.toThrow();
     await vi.waitFor(() => expect(events.some((entry) => entry.event.type === "error")).toBe(true));
 
     expect(readPersistedChatState(session.id).continuityRecovery).toBeUndefined();
@@ -911,8 +897,7 @@ describe("explicit provider-thread continuity recovery", () => {
       const sent = service.sendMessage({ sessionId: session.id, text: "Then stop." }, { awaitDispatch: true })
         .then(() => "sent", (error: unknown) => error);
       void sent.then((value) => { outcome = value; });
-      // Past the three lock waits (10 s): the fork is now running.
-      await vi.advanceTimersByTimeAsync(10_500);
+      await vi.advanceTimersByTimeAsync(1_000);
       await vi.waitFor(() => expect(mockState.codexRequestPayloads.some((payload) => payload.method === "thread/fork")).toBe(true));
       await service.interrupt({ sessionId: session.id });
       // Well short of the fork's own 30 s deadline.
@@ -925,48 +910,6 @@ describe("explicit provider-thread continuity recovery", () => {
     expect(mockState.codexRequestPayloads.some((payload) => payload.method === "turn/start")).toBe(false);
     expect(readPersistedChatState(session.id).continuityRecovery).toBeUndefined();
     expect(readPersistedChatState(session.id).threadId).toBe("thread-1");
-  });
-
-  it("keeps a chat open when its explicit retry meets a held writer lock, and resumes the thread once it clears", async () => {
-    const session = await createPersistedCodexThread();
-    writePersistedChatState(session.id, {
-      ...readPersistedChatState(session.id),
-      continuityRecovery: {
-        state: "required",
-        reason: "unknown",
-        provider: "codex",
-        originalThreadId: "thread-1",
-        at: new Date().toISOString(),
-      },
-    });
-    mockState.codexResponseOverrides.set("thread/resume", { error: { code: -32000, message: "thread thread-1 already has an active writer" } });
-    const events: AgentChatEventEnvelope[] = [];
-    const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
-
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const retry = service.recoverContinuity({ sessionId: session.id, mode: "retry_original" });
-      await vi.advanceTimersByTimeAsync(30_000);
-      await expect(retry).resolves.toMatchObject({ ok: false, mode: "retry_original", reason: "transient" });
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(readPersistedChatState(session.id).continuityRecovery).toBeUndefined();
-    // The card's actions no longer apply, so the thread's newest notice settles it.
-    expect(events.filter((entry) => entry.event.type === "system_notice"
-      && typeof entry.event.detail === "object"
-      && entry.event.detail?.kind === "continuity_recovery").at(-1)?.event).toMatchObject({
-      detail: { state: "reconstructed", originalThreadId: "thread-1", originalThreadResumed: true },
-    });
-
-    // The other process lets go: the next send resumes the same thread.
-    mockState.codexResponseOverrides.set("thread/resume", () => ({ thread: { id: "thread-1" } }));
-    mockState.codexRequestPayloads = [];
-    await service.sendMessage({ sessionId: session.id, text: "Carry on." }, { awaitDispatch: true });
-    await vi.waitFor(() => expect(mockState.codexRequestPayloads.some((payload) => payload.method === "turn/start")).toBe(true));
-    expect(mockState.codexRequestPayloads.find((payload) => payload.method === "thread/resume")).toMatchObject({ params: { threadId: "thread-1" } });
-    expect(mockState.codexRequestPayloads.some((payload) => payload.method === "thread/start")).toBe(false);
-    service.forceDisposeAll();
   });
 
   it("fails new turns fast while recovery is required without contacting the provider", async () => {
@@ -1017,6 +960,52 @@ describe("explicit provider-thread continuity recovery", () => {
     expect(receipt).toMatchObject({
       detail: { kind: "continuity_recovery", state: "reconstructed", originalThreadId: "thread-1", originalThreadResumed: true },
     });
+  });
+
+  type ContinuityService = ReturnType<typeof createService>["service"];
+  it.each([
+    {
+      entry: "a send",
+      recovering: false,
+      act: (service: ContinuityService, sessionId: string) =>
+        expect(service.sendMessage({ sessionId, text: "Continue." }, { awaitDispatch: true }))
+          .rejects.toThrow("already has an active writer"),
+    },
+    {
+      entry: "Try again",
+      recovering: true,
+      act: (service: ContinuityService, sessionId: string) =>
+        expect(service.recoverContinuity({ sessionId, mode: "retry_original" }))
+          .resolves.toMatchObject({ ok: true, threadId: "thread-2" }),
+    },
+  ])("rebuilds from history when $entry meets a Codex thread another process will not release", async ({ recovering, act }) => {
+    const session = await createPersistedCodexThread();
+    if (recovering) {
+      writePersistedChatState(session.id, {
+        ...readPersistedChatState(session.id),
+        continuityRecovery: {
+          state: "required",
+          reason: "unknown",
+          provider: "codex",
+          originalThreadId: "thread-1",
+          at: new Date().toISOString(),
+        },
+      });
+    }
+    // Held by a process no DAEX app-server owns (the person's own `codex`).
+    mockState.codexResponseOverrides.set("thread/resume", {
+      error: { code: -32600, message: "thread thread-1 already has an active writer" },
+    });
+    const { service } = createService();
+    mockState.codexRequestPayloads = [];
+
+    await act(service, session.id);
+    await vi.waitFor(() => expect(readPersistedChatState(session.id).continuityRecovery).toMatchObject({
+      state: "reconstructed",
+      originalThreadId: "thread-1",
+      reconstructedThreadId: "thread-2",
+    }));
+    expect(mockState.codexRequestPayloads.filter((payload) => payload.method === "thread/start")).toHaveLength(1);
   });
 
   it("rejects a concurrent continuity recovery for the same session", async () => {
@@ -1403,16 +1392,10 @@ describe("explicit provider-thread continuity recovery", () => {
     service.forceDisposeAll();
   });
 
-  it.each([
-    { during: "a writer-lock wait", inFlight: false },
-    // Stop lands while the resume request itself is out, and that resume succeeds.
-    { during: "an in-flight resume that then succeeds", inFlight: true },
-  ])("a Stop during $during starts no turn and leaves the thread out of recovery", async ({ inFlight }) => {
+  it("a Stop during an in-flight resume that then succeeds starts no turn and leaves the thread out of recovery", async () => {
     const session = await createPersistedCodexThread();
-    mockState.codexResponseOverrides.set("thread/resume", inFlight
-      ? { thread: { id: "thread-1" } }
-      : { error: { code: -32000, message: "thread thread-1 already has an active writer" } });
-    if (inFlight) mockState.delayedCodexMethods.add("thread/resume");
+    mockState.codexResponseOverrides.set("thread/resume", { thread: { id: "thread-1" } });
+    mockState.delayedCodexMethods.add("thread/resume");
     const { service } = createService();
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -1420,10 +1403,8 @@ describe("explicit provider-thread continuity recovery", () => {
       const sent = service.sendMessage({ sessionId: session.id, text: "Then stop." }, { awaitDispatch: true });
       const settled = expect(sent).rejects.toThrow("Stopped before the turn started");
       await vi.waitFor(() => expect(mockState.codexRequestPayloads.some((payload) => payload.method === "thread/resume")).toBe(true));
-      // The lock clears just as the user stops: the next resume would succeed.
-      if (!inFlight) mockState.codexResponseOverrides.delete("thread/resume");
       await service.interrupt({ sessionId: session.id });
-      if (inFlight) mockState.pendingCodexResponses.splice(0).forEach((respond) => respond());
+      mockState.pendingCodexResponses.splice(0).forEach((respond) => respond());
       await vi.advanceTimersByTimeAsync(30_000);
       await settled;
     } finally {

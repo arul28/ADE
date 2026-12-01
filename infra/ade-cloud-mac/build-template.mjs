@@ -17,7 +17,7 @@
 //
 // It starts one Mac on the named drive (no label, so it is the account's own
 // Mac; the account has no secrets or signing for it to receive), puts
-// drive/*.sh in ~/drive/.daex, installs DAEX into ~/drive/.daex/ade, bakes the
+// drive/ (its scripts and bin/) in ~/drive/.daex, installs DAEX into ~/drive/.daex/ade, bakes the
 // agents into ~/drive/.daex/tools, removes everything that would give two
 // Macs one identity, and stops the Mac, which saves the drive. Every exit
 // path stops the Mac. Then the owner points the setting at it:
@@ -245,8 +245,15 @@ try {
   }
   log("the Mac is ready");
   // Each script is parsed on the Mac's own bash before it goes on the drive: one that doesn't parse starts no brain.
-  const scripts = ["env.sh", "boot.sh", "supervise.sh"];
-  await run("put the scripts", ["mkdir -p \"$HOME/drive/.daex\"", ...scripts.map(putFile), ...scripts.map((name) => `bash -n "$HOME/drive/.daex/${name}"`)].join(" && "), 60);
+  // A brain of a later release brings an existing drive's scripts to its own (cloudMacDriveScripts.ts).
+  const scripts = ["env.sh", "boot.sh", "supervise.sh", "update.sh", "screen.sh"];
+  await run("put the scripts", [
+    "mkdir -p \"$HOME/drive/.daex/bin\"",
+    ...[...scripts, "bin/timeout"].map(putFile),
+    "ln -sfn timeout \"$HOME/drive/.daex/bin/gtimeout\"",
+    ...scripts.map((name) => `bash -n "$HOME/drive/.daex/${name}"`),
+    "perl -c \"$HOME/drive/.daex/bin/timeout\" 2>/dev/null",
+  ].join(" && "), 60);
   await run("install DAEX", install, 1200);
   if (source) await run(`build DAEX from ${source}`, fromSource, 3000);
   if (tools.trim()) await run("bake the agents", bake, 1800);

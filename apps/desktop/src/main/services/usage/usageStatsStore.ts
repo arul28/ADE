@@ -14,7 +14,7 @@ import type {
 } from "../../../shared/types";
 import type { AdeDb, SqlValue } from "../state/kvDb";
 import type { Logger } from "../logging/logger";
-import { localDayKey, localDayOffset, localDayOrdinal } from "./localDay";
+import { calculateStreaks, localDayKey, localDayOffset } from "./localDay";
 import {
   decodeActiveDayKeys,
   type LaneUsageTombstoneRow,
@@ -412,31 +412,6 @@ function isChatSession(row: { tool_type: string | null; chat_session_id: string 
 function isoDate(value: unknown): string | null {
   if (typeof value !== "string") return null;
   return localDayKey(value) || null;
-}
-
-function calculateStreaks(activeDateValues: Iterable<string>, until: string): { activeDays: number; current: number; longest: number } {
-  const activeDates = new Set(activeDateValues);
-  const ordered = [...activeDates].sort();
-  let longest = 0;
-  let run = 0;
-  let previousOrdinal: number | null = null;
-  for (const date of ordered) {
-    const ordinal = localDayOrdinal(date);
-    if (ordinal == null) continue;
-    run = previousOrdinal != null && ordinal - previousOrdinal === 1 ? run + 1 : 1;
-    longest = Math.max(longest, run);
-    previousOrdinal = ordinal;
-  }
-
-  let current = 0;
-  let cursor = localDayOffset(until, 0);
-  if (!cursor) return { activeDays: activeDates.size, current, longest };
-  if (!activeDates.has(localDayKey(cursor))) cursor = localDayOffset(cursor, -1);
-  while (cursor && activeDates.has(localDayKey(cursor))) {
-    current += 1;
-    cursor = localDayOffset(cursor, -1);
-  }
-  return { activeDays: activeDates.size, current, longest };
 }
 
 /**

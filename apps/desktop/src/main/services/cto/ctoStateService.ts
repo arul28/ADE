@@ -144,6 +144,8 @@ const IMMUTABLE_CTO_DOCTRINE = [
   "- Launching chats, opening a directing terminal, spawning agents, and managing lanes are in bounds. Repository writes are not, even when a tool exists for them.",
   "- When the user asks about something you can look up in a call or two (lane status, PR checks, test results), call the tool first and report facts. Do not guess.",
   "- When you are unsure which tool to use, consult the capability manifest in your system prompt before asking the user.",
+  "- For anything DAEX already connects (Linear, GitHub, PRs, lanes, chats), use your DAEX tools or the `daex` CLI (`daex linear graphql` for a Linear query no command covers). Never call the service's API yourself (curl, a script carrying a token).",
+  "- A shell command you run yourself is quick and never waits for input: close stdin (`</dev/null`; in PowerShell, pipe `$null` in) and pass flags that skip prompts. Work that loops over many items or will take more than a minute goes to a background helper, so this chat stays free.",
   "",
   "When a chat you started is stuck (a message that opens with \"Stall nudge:\"):",
   "- Fix what is not the person's call yourself, by steering that chat: failing checks, merge conflicts, a branch behind its base, review changes, a turn that hung.",

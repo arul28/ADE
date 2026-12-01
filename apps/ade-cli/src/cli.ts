@@ -31124,6 +31124,18 @@ async function runServe(
   const cloudKeepAwakeModule = !embedded && servesMachineEndpoint
     ? await import("./services/power/cloudKeepAwake")
     : null;
+  // A DAEX Cloud Mac: the drive's scripts come to this build's, and its screen gets its grants.
+  const cloudMacRuntimeRoot = process.env.ADE_RUNTIME_ROOT?.trim();
+  if (!embedded && servesMachineEndpoint && isAdeCloudMac() && cloudMacRuntimeRoot) {
+    void import("./services/power/cloudMacDriveScripts")
+      .then(({ refreshCloudMacDriveScripts }) => refreshCloudMacDriveScripts({
+        runtimeRoot: cloudMacRuntimeRoot,
+        version: VERSION,
+        adeHome: layout.adeDir,
+        logger: headlessProjectLogger,
+      }))
+      .catch((error) => headlessProjectLogger.warn("cloud_mac.drive_scripts_refresh_failed", { error: error instanceof Error ? error.message : String(error) }));
+  }
   // This brain's agents reaching the account's other machines. One per brain
   // (it owns the agents' paired connections), built on first use; an embedded
   // guest has no machine authority and gets none.

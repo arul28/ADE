@@ -15655,7 +15655,10 @@ export function AgentChatPane({
             draftNewLaneConfig,
           );
           draftLaunchInFlightKeysRef.current.delete(cloudRequestKey);
-          if (started) adeCloudLastStartRef.current = { key: cloudRequestKey, at: Date.now() };
+          if (started) {
+            adeCloudLastStartRef.current = { key: cloudRequestKey, at: Date.now() };
+            cloudSend.resetTier();
+          }
           return;
         }
         await ensureHarnessPresetOnBrain(draftLaunchBrainRef.current.presetId, { targetsAnotherMachine: true });
@@ -15674,7 +15677,11 @@ export function AgentChatPane({
         draftLaunchInFlightKeysRef.current.delete(cloudRequestKey);
         // The composer clears with the launch, so the same key can only come
         // back from a press that landed before it did. No timer: the stamp ages.
-        if (started) adeCloudLastStartRef.current = { key: cloudRequestKey, at: Date.now() };
+        // The next draft starts on the saved size (the size picked last).
+        if (started) {
+          adeCloudLastStartRef.current = { key: cloudRequestKey, at: Date.now() };
+          cloudSend.resetTier();
+        }
         return;
       }
       // An ADE Cloud lane this project has: the chat starts on that lane's
@@ -18129,11 +18136,14 @@ export function AgentChatPane({
         machineRests: chatComputerRestingRef.current,
         machineName: chatMachineNameRef.current,
       });
-      if (deviceHeld.stagedHeldPaths.length) {
-        for (const path of deviceHeld.stagedHeldPaths) sentHeldAttachmentPathsRef.current.add(path);
+      // Copied files (held here, or saved on another machine) go by their paths on the chat's machine.
+      if (deviceHeld.attachments !== attachmentsSnapshot) {
         attachmentsSnapshot = deviceHeld.attachments;
         unsentRestoreAtSend.attachments = attachmentsSnapshot;
         if (!isLiteralSlashCommand) selectedAttachmentsForOptimistic = attachmentsSnapshot;
+      }
+      if (deviceHeld.stagedHeldPaths.length) {
+        for (const path of deviceHeld.stagedHeldPaths) sentHeldAttachmentPathsRef.current.add(path);
         releaseSentHeldAttachments(sentHeldAttachmentPathsRef.current, optimisticOutgoingMessageRef.current, attachmentsRef.current);
       }
       const commentsHandedOver = deviceHeld.commentsHandedOver;
@@ -19493,7 +19503,8 @@ export function AgentChatPane({
     // A CLI session pays the full price whatever the ads; a chat gets the price with ads.
     fullPrice: isWorkCliLaunchDraft,
   });
-  const chooseAdeCloudTier = adeCloud.chooseTier;
+  // A saved draft's size comes back without writing the saved size.
+  const restoreAdeCloudTier = adeCloud.restoreTier;
   // Every reader (the Run on value, the lane list, the create-lane dialog,
   // the send path) sees the pick only while ADE Cloud is available here.
   // A tab on ADE Cloud has no machine of its own: a draft there runs on
@@ -20005,8 +20016,8 @@ export function AgentChatPane({
     setAdeCloudPicked(saved.provider === "ade");
     if (saved.provider !== "ade") return;
     setAdeCloudLaneId(saved.laneId);
-    if (saved.sizeId) chooseAdeCloudTier(saved.sizeId);
-  }, [chooseAdeCloudTier, setCursorCloudMode]);
+    if (saved.sizeId) restoreAdeCloudTier(saved.sizeId);
+  }, [restoreAdeCloudTier, setCursorCloudMode]);
   const { markChosen: markDraftCloudChosen } = useDraftCloudPick({
     projectKey: workDraftProjectStateKey,
     keeps: Boolean(onDraftMachineChange) && !selectedSessionId && !lockSessionId,
@@ -24044,9 +24055,7 @@ export function AgentChatPane({
                                 <CloudSizeButton
                                   tiers={adeCloud.tiers}
                                   tierId={adeCloud.tierId}
-                                  defaultTier={adeCloud.defaultTier}
                                   onChoose={adeCloud.chooseTier}
-                                  onSetDefault={adeCloud.setDefaultTier}
                                   disabled={shellLaunchBusy}
                                   hoursLeftMilli={adeCloud.hoursLeftMilli}
                                   words={adeCloud.words}

@@ -2,7 +2,6 @@ import { useMemo, useState, type CSSProperties } from "react";
 import { cloudCatalogOf, cloudHoursLeftMilli, type CloudAccountState } from "../../../shared/adeCloud";
 import type { CloudLaneWithoutComputer } from "../../../shared/cloudLaneLife";
 import { cloudTiers, isCloudTierId, type CloudTierId } from "../../../shared/cloudTiers";
-import { pickCloudDefaultTier } from "../../lib/cloudDefaultTier";
 import { pickNewComputerSize } from "../../state/adeCloudChatQueue";
 import { useRootAppStore } from "../../state/appStore";
 import type { OpenProjectBinding } from "../../../shared/types/core";
@@ -215,9 +214,7 @@ function NewComputerSizeChip({ machineKey, account, facts }: { machineKey: strin
       macOffer={macOffer}
       os={facts.mac ? "mac" : "linux"}
       onChooseOs={macOffer ? (os) => pickNewComputerSize(machineKey, os === "mac" ? null : facts.chipTier ?? defaultTier) : undefined}
-      defaultTier={defaultTier}
       onChoose={(tier) => pickNewComputerSize(machineKey, tier)}
-      onSetDefault={pickCloudDefaultTier}
       hoursLeftMilli={account ? cloudHoursLeftMilli(account) : null}
       words={cloudUnitWords(account)}
       priced={cloudPricingOf(account) ? { view: cloudAdsViewOf(account) } : null}

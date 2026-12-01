@@ -39,14 +39,6 @@ export function classifyCodexResumeFailure(
   const detail = boundedErrorDetail(error);
   const text = detail.toLowerCase();
 
-  // Another app-server process still has the thread loaded and holds its
-  // writer lock (Codex's "thread … already has an active writer"). The thread
-  // is intact and the lock clears once that process unloads it, so this is a
-  // wait, never a lost thread: the next resume tries the same thread again.
-  if (/\balready has an active writer\b/u.test(text)) {
-    return { kind: "transient", rolloutFileFound, detail };
-  }
-
   const providerEnvironment = /\bmcp\b/u.test(text)
     || /\bserver\b[^\n]{0,120}\b(?:failed|timed out)\b/u.test(text)
     || /\b(?:tool|plugin)\b[^\n]{0,120}\b(?:start|startup|initialize|initialization)\b[^\n]{0,80}\b(?:failed|timed out|error)\b/u.test(text);
@@ -66,4 +58,14 @@ export function classifyCodexResumeFailure(
   }
 
   return { kind: "unknown", rolloutFileFound, detail };
+}
+
+/**
+ * Codex refused the thread because another process has it loaded: it keeps a
+ * per-thread writer lock (an OS file lock under `<CODEX_HOME>/thread-writer-locks`)
+ * for as long as an app-server or CLI has the thread open, and the lock goes
+ * when that process unloads the thread or exits. The thread itself is intact.
+ */
+export function isCodexThreadWriterLockedMessage(text: string | null | undefined): boolean {
+  return typeof text === "string" && /already has an active writer/iu.test(text);
 }

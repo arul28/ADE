@@ -116,7 +116,11 @@ alpha `~/.ade-alpha/`, beta `~/.ade/`. Channel builds pass
 `remote-machines.json`, `desktop-paired-machines.json`,
 `sync-paired-devices.json` and its runtime-host grants. It writes a `.pending`
 marker and commits it only after the service restart succeeds. Source builds
-never run it.
+never run it. A home only the CLI has used (no state migration marker and no
+saved projects in this desktop, e.g. a server set up with `install.sh`) holds
+current grants: the first desktop launch marks it done, keeps its pairings and
+restarts nothing. Before this, that launch erased the pairings of the person's
+other computers and phone and restarted the brain, so each had to pair again.
 
 ## Per-session runtime routing
 
