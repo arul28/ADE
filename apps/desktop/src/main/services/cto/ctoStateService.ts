@@ -537,7 +537,7 @@ function mergeModelPreferencesPatch(
 const CTO_PREFERENCE_PROVIDER_GROUPS = new Set<string>(["claude", "codex", "muse", "opencode", "cursor", "droid"]);
 
 /** The registry id a provider + model pair names, when there is exactly one reading of it. */
-function resolvePatchModelId(provider: string | undefined, model: string | undefined): string | null {
+export function resolvePatchModelId(provider: string | undefined, model: string | undefined): string | null {
   const ref = model?.trim();
   if (!ref) return null;
   const family = resolvePreferredChatProvider({ provider: provider ?? "" });
@@ -1176,6 +1176,15 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
     const prefs = readPreferences();
     if (prefs?.pendingFallbackChain) return { source: "home_move", chain: prefs.pendingFallbackChain, dropped: [] };
     if (prefs?.fallbackModels !== undefined) return { source: "backup_list", ...ctoLegacyFallbackChainInput(prefs.fallbackModels) };
+    if (!prefs) {
+      // A missing (or unparseable) sidecar holds nothing; one that could not
+      // be read throws to the caller, so the next load tries again.
+      try {
+        fs.readFileSync(preferencesPath, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw error;
+      }
+    }
     mayHavePendingFallbackChain = false;
     return null;
   };

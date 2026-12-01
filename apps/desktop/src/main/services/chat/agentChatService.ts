@@ -26635,8 +26635,12 @@ export function createAgentChatService(args: {
         managed.turnErrorBusyReason = turnBusyReason(managed.turnErrorKind, turnErrorText);
         managed.turnFallbackFailure = fallbackTriggerOfFailure(managed.turnErrorKind);
         // A limit only the words say ("quota exceeded", a 429 that names a
-        // quota): no structured signal armed it below.
-        managed.turnUsageLimitByText = !isUsageLimitChatError(decoratedEvent) && isUsageLimitFailureText(turnErrorText);
+        // quota): no structured signal armed it below. A failure the kind
+        // already names as a trigger ("quota exceeded: insufficient credits"
+        // is `budget`) stays that trigger, which the chain may have off.
+        managed.turnUsageLimitByText = !managed.turnFallbackFailure
+          && !isUsageLimitChatError(decoratedEvent)
+          && isUsageLimitFailureText(turnErrorText);
         // A provider whose plan refusal covers all of it (Kimi Code outside
         // the subscription): its status says so until a turn works, the
         // sign-in changes or a refresh, so the picker stops offering it. Only
@@ -78738,14 +78742,14 @@ export function createAgentChatService(args: {
       return { refreshed: false, reason: "Only the CTO thread gets a fresh context." };
     }
     if (managed.closed || managed.deleted) return { refreshed: false, reason: "The CTO thread is closed." };
-    if (managed.ctoRefreshInFlight) return { refreshed: false, reason: "A refresh is already running." };
+    if (managed.ctoRefreshInFlight) return { refreshed: false, reason: "A refresh is already running.", retryable: true };
     if (cursorSessionRunsInCloud(managed.session)) {
       return { refreshed: false, reason: "A CTO running on Cursor Cloud keeps its cloud agent." };
     }
     if (ctoThreadIsBusy(managed)) {
       managed.ctoRefreshPending ??= reason;
       persistChatState(managed);
-      return { refreshed: false, reason: "The CTO is working. It gets a fresh context as soon as this turn ends." };
+      return { refreshed: false, reason: "The CTO is working. It gets a fresh context as soon as this turn ends.", retryable: true };
     }
     managed.ctoRefreshInFlight = true;
     try {
@@ -78793,7 +78797,7 @@ export function createAgentChatService(args: {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logger.warn("agent_chat.cto_context_refresh_failed", { sessionId: managed.session.id, reason, error: message });
-      return { refreshed: false, reason: message };
+      return { refreshed: false, reason: message, retryable: true };
     } finally {
       managed.ctoRefreshInFlight = false;
     }

@@ -38,12 +38,29 @@ func ctoChainAccountName(_ rule: AgentChatFallbackAccountRule?, label: String?, 
 /// The CTO home's logins of one provider (preview data in a fixture).
 @MainActor
 func ctoChainLoadAccounts(_ provider: ProviderAccountProvider, isFixture: Bool) async -> [ProviderAccount] {
+  await ctoChainReadAccounts(provider, isFixture: isFixture) ?? []
+}
+
+/// The same, or nil when the home could not be asked (not connected, the read failed).
+@MainActor
+func ctoChainReadAccounts(_ provider: ProviderAccountProvider, isFixture: Bool) async -> [ProviderAccount]? {
   #if DEBUG
   if isFixture { return ProviderAccountsPreviewData.accounts.filter { $0.provider == provider.rawValue } }
   #endif
   // The home's accounts, not the focused machine's: the chain runs on the home.
-  guard let host = SyncService.shared?.ctoProviderAccountsHost(), host.supportsProviderAccounts else { return [] }
-  return (try? await ProviderAccountsClient(host: host).list(provider)) ?? []
+  guard let host = SyncService.shared?.ctoProviderAccountsHost() else { return nil }
+  guard host.supportsProviderAccounts else { return [] }
+  return try? await ProviderAccountsClient(host: host).list(provider)
+}
+
+/// The machine the Brain page's pickers read models from: the CTO's home,
+/// as `ctoChainLoadAccounts` reads its accounts. None while that home is
+/// another machine that is not connected, never the focused one's models.
+@MainActor
+func ctoModelCatalogMachine() -> WorkFreeModelsMachine {
+  guard let sync = SyncService.shared else { return .automatic }
+  guard let host = sync.ctoProviderAccountsHost() else { return .unreachable }
+  return .host(host)
 }
 
 /// The fixture's model list for the Brain page's pickers; nil off the fixture
@@ -203,6 +220,9 @@ struct CtoFallbackChainEditor: View {
   @State private var errorText: String?
   @State private var adding = false
   @State private var accounts: [String: [ProviderAccount]] = [:]
+  /// Providers whose accounts the home answered for, and whether the reads still run.
+  @State private var accountsRead: Set<String> = []
+  @State private var accountsLoading = true
 
   init(
     view: AgentChatFallbackChainView,
@@ -253,6 +273,12 @@ struct CtoFallbackChainEditor: View {
         return "\(name) is the CTO's own model. The chain holds only the models after it."
       }
       if ownModelOnOtherAccount(option) != nil { return nil }
+      // No answer about the other accounts yet: not a reason to sign in to one.
+      if !accountsRead.contains(provider.rawValue) {
+        return accountsLoading
+          ? "The CTO's accounts are still loading. Try again in a moment."
+          : "Couldn't read the CTO's \(provider.title) accounts, so \(name) can't be added on another account now."
+      }
       return "\(name) is the CTO's own model. Sign in to another \(provider.title) account on the CTO's computer to use it as a backup."
     }
     if rows.contains(where: { $0.step.account == nil && workModelIdsEquivalent($0.step.modelId, option.id) }) {
@@ -344,6 +370,7 @@ struct CtoFallbackChainEditor: View {
           isBusy: false,
           modelFilter: { allowedProviders.contains(providerFamilyKey($0.provider)) },
           cloudCatalog: ctoFixtureModelCatalog(isFixture: isFixture),
+          catalogMachine: ctoModelCatalogMachine(),
           onSelect: { option, reasoning, _, _ in
             // One pick adds one backup; the picker closes either way.
             adding = false
@@ -472,7 +499,7 @@ struct CtoFallbackChainEditor: View {
 
   private func stepRow(index: Int, row: DraftStep) -> some View {
     let step = row.step
-    let providerAccounts = accounts[step.provider] ?? []
+    let providerAccounts = accounts[providerFamilyKey(step.provider)] ?? []
     return HStack(spacing: 12) {
       WorkProviderLogo(provider: step.provider, size: 30)
         .accessibilityHidden(true)
@@ -500,7 +527,7 @@ struct CtoFallbackChainEditor: View {
     let step = row.step
     let tiers = effortTiers(for: step)
     let usable = providerAccounts.filter(\.canTakeChats)
-    let takesAccount = ProviderAccountProvider(rawValue: step.provider) != nil
+    let takesAccount = ProviderAccountProvider(rawValue: providerFamilyKey(step.provider)) != nil
     return ADEMenu {
       if !tiers.isEmpty {
         ADEMenu {
@@ -575,8 +602,12 @@ struct CtoFallbackChainEditor: View {
   @MainActor
   private func loadAccounts() async {
     for provider in ProviderAccountProvider.allCases where allowedProviders.contains(provider.rawValue) {
-      accounts[provider.rawValue] = await ctoChainLoadAccounts(provider, isFixture: isFixture)
+      if let read = await ctoChainReadAccounts(provider, isFixture: isFixture) {
+        accounts[provider.rawValue] = read
+        accountsRead.insert(provider.rawValue)
+      }
     }
+    accountsLoading = false
   }
 
   @MainActor

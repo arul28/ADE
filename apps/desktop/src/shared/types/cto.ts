@@ -363,6 +363,8 @@ export type CtoRefreshContextResult = {
   refreshed: boolean;
   /** Why nothing happened now, when `refreshed` is false. */
   reason?: string;
+  /** Refused for now only (busy, a refresh running, a write that failed): a later try can work. */
+  retryable?: boolean;
 };
 
 /** One message of the CTO's conversation, as `readHistory` hands it back. */

@@ -39060,6 +39060,10 @@ export function parseFallbackTriggerFlags(values: string[]): string[] {
     .flatMap((value) => value.split(","))
     .map((part) => part.trim().toLowerCase().replace(/[-\s]+/g, "_"))
     .filter(Boolean);
+  // `--on=` or `--on ","` names nothing: refused, never saved as limits only.
+  if (!words.length) {
+    throw new CliUsageError(`--on needs a trigger. Use: ${FALLBACK_CHAIN_TRIGGERS.join(", ")}, or all.`);
+  }
   const unknown = words.find((word) => word !== "all" && !known.has(word));
   if (unknown) {
     throw new CliUsageError(`Unknown --on trigger '${unknown}'. Use: ${FALLBACK_CHAIN_TRIGGERS.join(", ")}, or all.`);
@@ -39191,7 +39195,7 @@ export function formatChatFallback(value: unknown, verb: "show" | "set" | "clear
   }
   const notes = Array.isArray(record.notes) ? record.notes.filter((note): note is string => typeof note === "string") : [];
   if (record.canFallFromCurrent === false && verb === "show" && chain) {
-    lines.push("Note: this chat's current provider reports no usage limit, so it cannot fall from it.");
+    lines.push("Note: this chat's current provider reports no usage limit, so it cannot fall from it at a usage limit.");
   }
   for (const note of notes) lines.push(`Note: ${note}`);
   return lines.join("\n");

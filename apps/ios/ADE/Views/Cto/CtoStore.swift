@@ -998,7 +998,10 @@ final class CtoStore: ObservableObject {
   private func ctoChatSessionId() async throws -> String {
     if let id = ctoSession?.sessionId ?? sessionId { return id }
     guard let sync else { throw CancellationError() }
+    let generation = homeGeneration
     let session = try await sync.ensureCtoSession()
+    // The CTO moved while this waited: the old home's chat is not this one's.
+    guard generation == homeGeneration else { throw CancellationError() }
     ctoSession = session
     return session.sessionId
   }
@@ -1035,6 +1038,12 @@ final class CtoStore: ObservableObject {
       return
     }
     guard fallbackChainAvailability == .available, let sync else { return }
+    // Another device moved the CTO (sync changed its home, not this page):
+    // bind the new home's chat first, as a move from this page does.
+    if sync.ctoHomeMachineKey != homeMachineKey {
+      await rebindAfterHomeChange()
+      return
+    }
     fallbackChainLoading = true
     defer { fallbackChainLoading = false }
     let generation = homeGeneration
@@ -1066,6 +1075,10 @@ final class CtoStore: ObservableObject {
       return nil
     }
     guard let sync else { return "Not connected" }
+    if sync.ctoHomeMachineKey != homeMachineKey {
+      await rebindAfterHomeChange()
+      return "The CTO moved to another home. Check its chain there, then save again."
+    }
     let input = chain.map { chain in
       AgentChatFallbackChainInput(
         steps: chain.steps.map { AgentChatFallbackStepInput(modelId: $0.modelId, reasoningEffort: $0.reasoningEffort, account: $0.account) },

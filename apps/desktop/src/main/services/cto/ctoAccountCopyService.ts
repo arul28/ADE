@@ -663,6 +663,8 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
         args.ctoState.setPendingFallbackChain(carriedChain);
       } catch (error) {
         logger.warn("cto.account_copy_fallback_chain_failed", { error: error instanceof Error ? error.message : String(error) });
+        // Not taken without its chain: the next try restores the same copy.
+        return false;
       }
     }
     // Account ids are this machine's own: keep the account it already picked

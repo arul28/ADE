@@ -959,6 +959,11 @@ export function normalizeFallbackChainInput(
   if (chain.triggers !== undefined && chain.triggers !== null && !Array.isArray(chain.triggers)) {
     throw new AdeExpectedError(`triggers must be a list of: ${FALLBACK_CHAIN_TRIGGERS.join(", ")}.`, "user");
   }
+  // A misspelt trigger would save as off; a caller hears it instead.
+  const unknownTrigger = (chain.triggers ?? []).find((entry: unknown) => typeof entry !== "string" || !TRIGGER_SET.has(entry.trim().toLowerCase()));
+  if (unknownTrigger !== undefined) {
+    throw new AdeExpectedError(`Unknown trigger '${String(unknownTrigger)}'. Use: ${FALLBACK_CHAIN_TRIGGERS.join(", ")}.`, "user");
+  }
   if (!chain.steps.length) throw new AdeExpectedError("Give at least one fallback step, or clear the chain.", "user");
   if (chain.steps.length > FALLBACK_CHAIN_MAX_STEPS) {
     throw new AdeExpectedError(`A fallback chain holds at most ${FALLBACK_CHAIN_MAX_STEPS} steps after the chat's own model.`, "user");
@@ -1034,7 +1039,7 @@ export function normalizeFallbackChainInput(
       throw new AdeExpectedError(`${position} is the chat's own model. The chain holds only the models that come after it.`, "user");
     }
     if (!providerReportsUsageLimit(provider) && index < chain.steps.length - 1) {
-      notes.push(`${providerLabel} reports no usage limit to ${BRAND.NAME}, so the chain cannot fall past step ${index + 1}.`);
+      notes.push(`${providerLabel} reports no usage limit to ${BRAND.NAME}, so the chain cannot fall past step ${index + 1} at a usage limit.`);
     }
     steps.push({
       modelId: descriptor.id,
@@ -1057,7 +1062,7 @@ export function normalizeFallbackChainInput(
     }
   });
   if (!providerReportsUsageLimit(ctx.provider)) {
-    notes.unshift(`${usageLimitResumeProviderLabel(ctx.provider)} reports no usage limit to ${BRAND.NAME}, so this chat cannot fall from its current model.`);
+    notes.unshift(`${usageLimitResumeProviderLabel(ctx.provider)} reports no usage limit to ${BRAND.NAME}, so this chat cannot fall from its current model at a usage limit.`);
   }
   const triggers = Array.isArray(chain.triggers) ? parseFallbackTriggers(chain.triggers) : null;
   const detectable = new Set(detectableFallbackTriggers([ctx.provider, ...steps.map((step) => step.provider)]));
@@ -1101,7 +1106,7 @@ export function describeFallbackChain(
   if (!chain?.steps.length) return ["No fallback chain. This chat waits at a usage limit as usual."];
   const lines = chain.steps.map((step, index) => {
     const here = state?.stepIndex === index ? "  <- on this step now" : "";
-    const cannotFall = providerReportsUsageLimit(step.provider) ? "" : " (cannot fall further from here)";
+    const cannotFall = providerReportsUsageLimit(step.provider) ? "" : " (cannot fall further at a usage limit)";
     return `${index + 1}. ${fallbackStepLabel(step, accountLabel)}${cannotFall}${here}`;
   });
   const triggers = fallbackChainTriggers(chain);

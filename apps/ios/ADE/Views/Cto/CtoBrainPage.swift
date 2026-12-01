@@ -23,7 +23,8 @@ struct CtoBrainPage: View {
   private var accent: Color { live.look.ctoAccent }
 
   /// Claude or Codex: the providers with more than one login per machine.
-  private var accountProvider: ProviderAccountProvider? { ProviderAccountProvider(rawValue: mainProvider) }
+  /// A desktop pick can store the family ("anthropic", "openai"), so it is normalized first.
+  private var accountProvider: ProviderAccountProvider? { ProviderAccountProvider(rawValue: providerFamilyKey(mainProvider)) }
   /// The accounts that can run the CTO. The row shows only with two or more.
   private var usableAccounts: [ProviderAccount] { accounts.filter(\.canTakeChats) }
   private var currentAccountId: String? {
@@ -136,6 +137,7 @@ struct CtoBrainPage: View {
         isBusy: modelBusy,
         modelFilter: { providerSupportsLiveRedirect($0.provider) },
         cloudCatalog: ctoFixtureModelCatalog(isFixture: store.isFixture),
+        catalogMachine: ctoModelCatalogMachine(),
         onSelect: { option, reasoning, _, fastMode in
           let pick = CtoMainModelPick(option: option, reasoning: reasoning, fastMode: fastMode)
           if workModelIdsEquivalent(option.id, mainModelId) {
@@ -346,6 +348,13 @@ struct CtoBrainPage: View {
   /// return, since moving the thread now would be a model change.
   @MainActor
   private func setMain(_ pick: CtoMainModelPick) async {
+    // Whether the chain stays turns on the chain's place and size: until the
+    // home answers for them, nothing changes (as a chain save waits).
+    if !store.isFixture, store.fallbackChainAvailability == .available, store.fallbackChainView == nil {
+      store.errorText = "The fallback chain hasn't loaded, so the main model stays as it is. Try again in a moment."
+      ADEHaptics.error()
+      return
+    }
     let option = pick.option
     let previous = store.identity?.modelPreferences
     let previousMainId = mainModelId
@@ -392,6 +401,12 @@ struct CtoBrainPage: View {
       await store.reloadIdentity()
       // A model change removes the chain, a move to its backup clears the return: read it again.
       await store.loadFallbackChain()
+      // Fast is the thread's, not the preference's: on a backup it is not sent, so it is not saved.
+      if keepsChainStep, pick.fastMode != session.effectiveFastMode {
+        store.errorText = "Fast can't change while the CTO runs on a backup. Change it once it is back on its own model."
+        ADEHaptics.error()
+        return
+      }
       store.savedTick += 1
       ADEHaptics.light()
     } catch {

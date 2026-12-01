@@ -137,7 +137,7 @@ export function createCtoThreadSettle<M extends CtoSettleSession>(deps: CtoThrea
    * display text, attachments and metadata as they were. Each message is
    * re-sent at most once for an overflow.
    */
-  const refreshAndResend = async (managed: M, message: CtoResendMessage | null, stillCurrent = true): Promise<boolean> => {
+  const refreshAndResend = async (managed: M, message: CtoResendMessage | null, stillCurrent = true): Promise<CtoRefreshContextResult> => {
     const result = refreshCtoProviderThread(managed, "overflow");
     const key = `overflow:${message?.text ?? ""}`;
     const keys = managed.ctoResentMessageKeys ?? new Set<string>();
@@ -150,7 +150,7 @@ export function createCtoThreadSettle<M extends CtoSettleSession>(deps: CtoThrea
         metadata: { ...(message.metadata ?? {}), ctoResend: { reason: "overflow" } },
       });
     }
-    return result.refreshed;
+    return result;
   };
 
   /** The account a CTO choice names; none named is the machine's default account for that provider. */
@@ -198,11 +198,11 @@ export function createCtoThreadSettle<M extends CtoSettleSession>(deps: CtoThrea
   /**
    * Run an overflow the thread was too busy for. A newer user message means
    * the conversation moved on: the overflow still gets its fresh thread, but
-   * no old message is sent again. Returns whether it did something.
+   * no old message is sent again. Returns what the refresh did, or null with nothing pending.
    */
-  const runCtoPendingSettledAction = async (managed: M): Promise<boolean> => {
+  const runCtoPendingSettledAction = async (managed: M): Promise<CtoRefreshContextResult | null> => {
     const pending = managed.ctoPendingSettledAction;
-    if (!pending) return false;
+    if (!pending) return null;
     managed.ctoPendingSettledAction = null;
     const stillCurrent = (managed.lastUserMessageSequence ?? 0) === pending.userMessageSequence;
     return await refreshAndResend(managed, pending.message, stillCurrent);
@@ -224,7 +224,15 @@ export function createCtoThreadSettle<M extends CtoSettleSession>(deps: CtoThrea
           if (attempts < 24) setTimeout(retry, 5_000).unref?.();
           return;
         }
-        await runCtoPendingSettledAction(managed);
+        const result = await runCtoPendingSettledAction(managed);
+        // A refusal that can pass (a write that failed, a refresh already
+        // running) keeps the action for the next try, within the same bound.
+        if (result && !result.refreshed && result.retryable && attempts < 24
+          && managed.ctoPendingSettledAction === null && !managed.closed && !managed.deleted) {
+          managed.ctoPendingSettledAction = action;
+          persistChatState(managed);
+          setTimeout(retry, 5_000).unref?.();
+        }
       })().catch((error) => {
         logger.warn("agent_chat.cto_turn_settled_action_failed", {
           sessionId: managed.session.id,
@@ -270,6 +278,10 @@ export function createCtoThreadSettle<M extends CtoSettleSession>(deps: CtoThrea
       return;
     }
     const failedTurnId = done.turnId ?? null;
+    // Read before the wait: a message the person sends meanwhile is newer
+    // than the overflow and must not be taken for it, nor sent again.
+    const failedMessage = thisTurnOverflowed ? readCtoFailedPersonMessage(managed, failedTurnId) : null;
+    const sequenceAtFailure = managed.lastUserMessageSequence ?? 0;
     void (async () => {
       if (!(await whenCtoThreadIdle(managed))) {
         if (thisTurnOverflowed) managed.ctoRefreshPending ??= "overflow";
@@ -277,8 +289,8 @@ export function createCtoThreadSettle<M extends CtoSettleSession>(deps: CtoThrea
         if (thisTurnOverflowed) {
           deferCtoSettledAction(managed, {
             kind: "overflow",
-            message: readCtoFailedPersonMessage(managed, failedTurnId),
-            userMessageSequence: managed.lastUserMessageSequence ?? 0,
+            message: failedMessage,
+            userMessageSequence: sequenceAtFailure,
           });
         }
         persistChatState(managed);
@@ -287,9 +299,9 @@ export function createCtoThreadSettle<M extends CtoSettleSession>(deps: CtoThrea
       try {
         // This turn's own overflow supersedes one an earlier turn left behind.
         if (thisTurnOverflowed) managed.ctoPendingSettledAction = null;
-        else if (await runCtoPendingSettledAction(managed)) return;
+        else if ((await runCtoPendingSettledAction(managed))?.refreshed) return;
         if (thisTurnOverflowed) {
-          await refreshAndResend(managed, readCtoFailedPersonMessage(managed, failedTurnId));
+          await refreshAndResend(managed, failedMessage, (managed.lastUserMessageSequence ?? 0) === sequenceAtFailure);
           return;
         }
         const reason = managed.ctoRefreshPending ?? (dueForOccupancy ? "occupancy" : null);

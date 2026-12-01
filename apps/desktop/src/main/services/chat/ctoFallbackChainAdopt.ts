@@ -1,6 +1,6 @@
 import type { Logger } from "../logging/logger";
 import { getErrorMessage } from "../shared/utils";
-import type { CtoStateService } from "../cto/ctoStateService";
+import { resolvePatchModelId, type CtoStateService } from "../cto/ctoStateService";
 import {
   FALLBACK_CHAIN_RETRY_MS,
   fallbackModelLabel,
@@ -40,7 +40,9 @@ export function createCtoFallbackChainAdopt<M extends CtoFallbackChainAdoptSessi
   /** The CTO's main model (its identity's pick) as the chain names a model, or null with none this build knows. */
   const readMainModel = (): AgentChatFallbackModelRef | null => {
     const prefs = ctoState?.getIdentity().modelPreferences ?? null;
-    const descriptor = prefs?.modelId ? getModelById(prefs.modelId) ?? resolveModelAlias(prefs.modelId) : undefined;
+    // An older identity may hold only the provider and model.
+    const ref = prefs ? prefs.modelId || resolvePatchModelId(prefs.provider, prefs.model) : null;
+    const descriptor = ref ? getModelById(ref) ?? resolveModelAlias(ref) : undefined;
     if (!prefs || !descriptor) return null;
     const provider = resolveProviderGroupForModel(descriptor);
     return {
@@ -132,7 +134,10 @@ export function createCtoFallbackChainAdopt<M extends CtoFallbackChainAdoptSessi
             logger.warn("agent_chat.cto_fallback_account_dropped", { sessionId, source, step: index + 1 });
           },
         }) != null;
-        // Every step was left out: there is nothing to keep, and the chat's chain stays as it was.
+        // Every step was left out. A home move brought the old home's chain,
+        // so the chat's own (older) chain goes as an empty one would; an old
+        // backup list leaves the chat's chain as it was.
+        if (!adopted && source === "home_move" && managed.session.fallbackChain) chains.set({ sessionId, chain: null });
       }
     } catch (error) {
       logger.warn("agent_chat.cto_fallback_chain_adopt_failed", { sessionId, source, error: getErrorMessage(error) });

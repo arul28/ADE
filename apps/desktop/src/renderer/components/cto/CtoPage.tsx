@@ -264,10 +264,23 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
 
   // Opening settings re-reads the identity: the phone, the CLI or a usage-limit
   // move may have changed the model or account since this page loaded.
+  // The session too: a chain saved from the composer, or a move down the
+  // chain, since this page read it (the settings page's chain and its
+  // "Change the main model?" check read it).
   useEffect(() => {
     if (!active) return;
     void loadSummary();
-  }, [active, loadSummary, settingsOpen]);
+    if (!settingsOpen || !ctoPin || !window.ade?.cto || !ctoPrimarySessions.has(sessionCacheKey)) return;
+    const key = sessionCacheKey;
+    void window.ade.cto.ensureSession({}, ctoPin)
+      .then((next) => {
+        if (!isCurrentCto(key)) return;
+        ctoPrimarySessions.set(key, next);
+        setSession(next);
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- isCurrentCto reads a ref; keyed on the pin's key
+  }, [active, ctoPin?.key, loadSummary, sessionCacheKey, settingsOpen]);
 
   // The CTO keeps the person's clock: routines and "now" use this zone even
   // when it lives on a computer in another one (ADE Cloud runs on UTC). Written

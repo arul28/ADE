@@ -73,6 +73,10 @@ struct WorkModelPickerSheet: View {
   /// these instead of asking the connected machine, which may not exist.
   let cloudCatalog: CloudModelCatalog?
   let freeModelsMachine: WorkFreeModelsMachine
+  /// Where a `.project` catalog is read: `.automatic` is the primary
+  /// connection; another machine's host reads that machine's models (the
+  /// CTO's home); `.unreachable` lists none rather than the primary's.
+  let catalogMachine: WorkFreeModelsMachine
   /// The chat reports to its parent (`workChatReportsToParent`), so it never
   /// runs an ADE Free Model: their rows stay listed, greyed with the lock and
   /// the reason, and a tap only says why.
@@ -100,11 +104,13 @@ struct WorkModelPickerSheet: View {
     onSelectCopilotTiers: ((String, String?) -> Void)? = nil,
     cloudCatalog: CloudModelCatalog? = nil,
     freeModelsMachine: WorkFreeModelsMachine = .automatic,
+    catalogMachine: WorkFreeModelsMachine = .automatic,
     adeFreeModelsBlockedInChat: Bool = false,
     onSelect: @escaping (WorkModelOption, String?, String, Bool) -> Void
   ) {
     self.cloudCatalog = cloudCatalog
     self.freeModelsMachine = freeModelsMachine
+    self.catalogMachine = catalogMachine
     self.adeFreeModelsBlockedInChat = adeFreeModelsBlockedInChat
     self.currentModelId = currentModelId
     self.currentProvider = currentProvider
@@ -252,7 +258,22 @@ struct WorkModelPickerSheet: View {
       if commandScope == .personal, let personalMachineKey, personalMachineKey != syncService.focusedMachineKey {
         return syncService.machineFleet?.connection(for: personalMachineKey)
       }
+      if catalogOffPrimary {
+        if case .host(let host) = catalogMachine { return host }
+        return nil
+      }
       return syncService
+    }
+  }
+
+  /// A `.project` catalog read from another machine than the primary
+  /// connection, or from none (`catalogMachine`).
+  private var catalogOffPrimary: Bool {
+    guard commandScope == .project else { return false }
+    switch catalogMachine {
+    case .automatic: return false
+    case .host(let host): return !(host === syncService)
+    case .unreachable: return true
     }
   }
 
@@ -441,10 +462,11 @@ struct WorkModelPickerSheet: View {
                   guard commandScope == .project else { return }
                   picker.toggleFavorite(modelId, syncService: syncService)
                 },
-                onClaudeLogin: commandScope == .project ? { Task { await openClaudeLoginTerminal() } } : nil,
+                // The login terminal opens on the primary machine, so not for another machine's models.
+                onClaudeLogin: commandScope == .project && !catalogOffPrimary ? { Task { await openClaudeLoginTerminal() } } : nil,
                 isClaudeLoginBusy: claudeLoginBusy,
                 claudeLoginError: claudeLoginError,
-                onPiLogin: commandScope == .project ? { Task { await openPiLoginTerminal() } } : nil,
+                onPiLogin: commandScope == .project && !catalogOffPrimary ? { Task { await openPiLoginTerminal() } } : nil,
                 isPiLoginBusy: piLoginBusy,
                 piLoginError: piLoginError,
                 freeSetupPhase: freeSetup.phase,
@@ -971,7 +993,7 @@ struct WorkModelPickerSheet: View {
     isLoadingCatalog = true
     defer { isLoadingCatalog = false }
 
-    if commandScope == .project, rawCatalogGroups == nil, let cached = syncService.cachedChatModelCatalog() {
+    if commandScope == .project, !catalogOffPrimary, rawCatalogGroups == nil, let cached = syncService.cachedChatModelCatalog() {
       apply(hostCatalog: cached)
     }
 
@@ -1104,6 +1126,13 @@ struct WorkModelPickerSheet: View {
         cursorSource: cursorSource,
         machineKey: personalMachineKey
       )
+    }
+    if catalogOffPrimary {
+      guard case .host(let host) = catalogMachine,
+            let catalog = await workModelCatalog(on: host, mode: mode, refreshProvider: refreshProvider) else {
+        throw NSError(domain: "ADE", code: 14, userInfo: [NSLocalizedDescriptionKey: "That machine's models could not be read."])
+      }
+      return catalog
     }
     return try await syncService.getChatModelCatalog(
       mode: mode,

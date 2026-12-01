@@ -905,7 +905,8 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
       // ends as `stop`.
       const retriedAlready = failureRetryArmed.has(sessionId);
       const stops = end === "stop" || retriedAlready;
-      const retries = !stops && sessionAutoContinueAtUsageLimit(managed.session);
+      // A compaction-only turn arms no retry (below), so its notice promises none.
+      const retries = !stops && !compactOnly && sessionAutoContinueAtUsageLimit(managed.session);
       emitChatEvent(managed, {
         type: "system_notice",
         noticeKind: "info",
@@ -1342,9 +1343,11 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     const managed = deps.ensureManagedSession(normalizedSessionId);
     const unsupported = fallbackChainUnsupportedReason(managed.session);
     const previousState = managed.session.fallbackChainState ?? null;
-    failureRetryArmed.delete(normalizedSessionId);
+    // The one retry's marker goes only with a chain that was accepted: a
+    // refused save must not grant another retry.
     if (chain === null || chain === undefined) {
       if (unsupported && !managed.session.fallbackChain) throw new AdeExpectedError(unsupported, "user");
+      failureRetryArmed.delete(normalizedSessionId);
       delete managed.session.fallbackChain;
       // A carried-over chain no longer waits for its reconcile (a carry-over sets it again).
       managed.ctoChainAdoptedAwaitingReconcile = false;
@@ -1399,6 +1402,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
       updatedAt: nowIso(),
     };
     const nextState = fallbackStateForEditedChain(managed.session.fallbackChain ?? null, next, previousState);
+    failureRetryArmed.delete(normalizedSessionId);
     managed.session.fallbackChain = next;
     managed.ctoChainAdoptedAwaitingReconcile = false;
     setState(managed, nextState);
