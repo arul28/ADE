@@ -82,12 +82,19 @@ type ChatLaunchState = {
    * back as a running row. Only kept while the launch's entry is (see `retiredWithin`).
    */
   bridgeRetired: Record<string, true>;
+  /**
+   * Launches whose setup a chat pane shows on screen now (`watchChatLaunch`),
+   * with how many panes: the slide-out leaves these out, since the person is
+   * looking at their setup already.
+   */
+  watched: Record<string, number>;
 };
 
 export const chatLaunchStore = createStore<ChatLaunchState>(() => ({
   entries: {},
   dismissed: {},
   bridgeRetired: {},
+  watched: {},
 }));
 
 export function chatLaunchBindingKey(binding: OpenProjectBinding | null | undefined): string {
@@ -707,6 +714,27 @@ export function dismissChatLaunches(launchIds: readonly string[]): void {
 }
 
 /**
+ * A chat pane on screen shows this launch's setup: the slide-out leaves it out
+ * until the returned release runs (the pane left the launch, went off screen,
+ * or unmounted). Counted, so two panes on the same launch both hold it.
+ */
+export function watchChatLaunch(launchId: string): () => void {
+  chatLaunchStore.setState((state) => ({ watched: { ...state.watched, [launchId]: (state.watched[launchId] ?? 0) + 1 } }));
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    chatLaunchStore.setState((state) => {
+      const next = { ...state.watched };
+      const left = (next[launchId] ?? 1) - 1;
+      if (left > 0) next[launchId] = left;
+      else delete next[launchId];
+      return { watched: next };
+    });
+  };
+}
+
+/**
  * These launches' real chats are listed or gone: their stand-ins never bridge
  * again. Store-held so every Work surface in this window agrees, and so a
  * remounted surface does not restart a bridge the first one retired.
@@ -827,7 +855,7 @@ export function isChatLaunchLane(laneId: string | null | undefined): boolean {
 }
 
 export function resetChatLaunchStoreForTests(): void {
-  chatLaunchStore.setState({ entries: {}, dismissed: {}, bridgeRetired: {} });
+  chatLaunchStore.setState({ entries: {}, dismissed: {}, bridgeRetired: {}, watched: {} });
   localRecords.clear();
   unsentQueuedMessages.clear();
   refreshingLaunchIds.clear();

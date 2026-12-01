@@ -650,7 +650,7 @@ import {
   type SubmittedDraftTextEdit,
   type StartedDraftLaunch,
 } from "./launch/rendererOwnedLaunch";
-import { useChatLaunchPaneLifecycle, useChatLaunchPaneState } from "./launch/useChatLaunchPaneState";
+import { useChatLaunchPaneLifecycle, useChatLaunchPaneState, useWatchChatLaunch } from "./launch/useChatLaunchPaneState";
 import { consumeChatLaunchDraftRestore, useChatLaunchDraftRestore } from "./launch/chatLaunchDraftRestore";
 import { invalidateSessionListCache } from "../../lib/sessionListCache";
 import { logRendererDebugEvent } from "../../lib/debugLog";
@@ -6074,6 +6074,7 @@ export function AgentChatPane({
   // the read-only effects below key off `readableSessionId`, which is null
   // for exactly that window.
   const { chatLaunch, launchAwaitingSession, launchQueuesComposer, launchRoutesSends } = useChatLaunchPaneState(lockSessionId, renderedSessionId);
+  useWatchChatLaunch(chatLaunch, isTileVisible);
   const readableSessionId = launchAwaitingSession ? null : selectedSessionId;
   const launchAwaitingSessionRef = useRef(launchAwaitingSession);
   launchAwaitingSessionRef.current = launchAwaitingSession;
