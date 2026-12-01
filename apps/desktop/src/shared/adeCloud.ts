@@ -63,6 +63,7 @@ export type {
   CloudSponsoredAd,
   CloudAdProofAnswer,
   CloudAdSentRequest,
+  CloudAdStartedRequest,
   CloudAdsState,
   CloudComputerPrice,
   CloudFullPriceReason,

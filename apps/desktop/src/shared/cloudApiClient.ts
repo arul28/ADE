@@ -123,6 +123,7 @@ import {
   type CloudFreeModelsState,
   type CloudAdProofAnswer,
   type CloudAdSentRequest,
+  type CloudAdStartedRequest,
   type CloudSponsoredAdAnswer,
   type CloudSponsoredAdRequest,
   type CloudSponsoredChoice,
@@ -339,6 +340,12 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
      * as not counted.
      */
     sponsoredSent: (input: CloudAdSentRequest) => request<CloudAdProofAnswer>("POST", CLOUD_PATHS.sponsoredSent, { body: input }),
+    /**
+     * Pricing v3: a person pressed Start, Wake or Try again on a cloud
+     * computer, sent before the start. Only from a person's own button in an
+     * app, never from a CLI, an agent or any automatic wake.
+     */
+    sponsoredStarted: (input: CloudAdStartedRequest) => request<CloudAdProofAnswer>("POST", CLOUD_PATHS.sponsoredStarted, { body: input }),
     /**
      * The account's cloud iPhone, read and stopped through the account
      * server: for a pane whose chat's computer can't answer (asleep, offline),

@@ -750,6 +750,8 @@ struct CloudLaneStatusSheet: View {
     let fleetKey = fleetKey
     dismiss()
     Task { @MainActor in
+      // The person's own Wake, Start or Try again: Pricing v3 counts it as use (at most 1.5 s).
+      await cloudNotePersonStart(fleetKey: fleetKey, sync: sync)
       if fleetKey == sync.focusedMachineKey {
         // The phone's own link wakes and comes back through its own path; the fleet never dials it.
         _ = await sync.wakeFocusedCloudMachineIfAsleep()

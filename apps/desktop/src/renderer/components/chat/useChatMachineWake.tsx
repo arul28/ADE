@@ -10,6 +10,7 @@ import { clearCloudMachineWakeFailure, useCloudMachineWakeFailure, useCloudMachi
 import { Banner } from "../ui/notice";
 import { ipcErrorMessage } from "../../lib/format";
 import { BRAND } from "../../../shared/brand";
+import { noteCloudPersonStart } from "../../state/cloudAdsSent";
 
 export type ChatMachineWake = {
   /** The chat's machine is an ADE Cloud computer that is asleep, stopped, or coming up. */
@@ -29,11 +30,17 @@ export type ChatMachineWake = {
    * set, when the connect fails, another wake already runs, or the machine
    * does not read online within `WOKEN_MACHINE_CONNECT_WAIT_MS`: the caller's
    * control comes back.
+   *
+   * `pressed`: a person pressed an explicit Start, Wake or Try again button,
+   * so Pricing v3 counts the start as use (`noteCloudPersonStart`). Never for
+   * an automatic wake, a list open or a tool that wakes on its own.
    */
-  wake: () => Promise<boolean>;
+  wake: (options?: ChatMachineWakeOptions) => Promise<boolean>;
   /** `wake()`, then `run` once the machine reads online. Resolves as `wake()` does. */
-  wakeThen: (run: () => void) => Promise<boolean>;
+  wakeThen: (run: () => void, options?: ChatMachineWakeOptions) => Promise<boolean>;
 };
+
+export type ChatMachineWakeOptions = { pressed?: boolean };
 
 const NOT_RESTING: ChatMachineWake = {
   resting: false,
@@ -154,7 +161,7 @@ export function ChatMachineWakeProvider({ children }: { children: ReactNode }) {
   // the cleanup runs before the effect above reads the new chat's `online`.
   useEffect(() => () => settle(false), [settle, targetId]);
 
-  const wake = useCallback(async (): Promise<boolean> => {
+  const wake = useCallback(async (options?: ChatMachineWakeOptions): Promise<boolean> => {
     const connect = window.ade?.remoteRuntime?.connect;
     // An ADE Cloud computer wakes through the account connect, the same call
     // a list's wake uses: on ADE Web a plain connect only dials, and a
@@ -167,6 +174,8 @@ export function ChatMachineWakeProvider({ children }: { children: ReactNode }) {
       setWakingTargetId(targetId);
       setFailure(null);
       if (machineKey) clearCloudMachineWakeFailure(machineKey);
+      // A person's own button: the proof first (at most 1.5 s, never fails the wake).
+      if (options?.pressed) await noteCloudPersonStart(box?.instanceId);
       try {
         if (machineKey && connectCloud) {
           const result = await connectCloud(machineKey);
@@ -197,10 +206,10 @@ export function ChatMachineWakeProvider({ children }: { children: ReactNode }) {
       if (inFlightTargetRef.current === targetId) inFlightTargetRef.current = null;
       setWakingTargetId((current) => (current === targetId ? null : current));
     }
-  }, [machineKey, refresh, settle, targetId]);
+  }, [box?.instanceId, machineKey, refresh, settle, targetId]);
 
-  const wakeThen = useCallback(async (run: () => void): Promise<boolean> => {
-    const online = await wake();
+  const wakeThen = useCallback(async (run: () => void, options?: ChatMachineWakeOptions): Promise<boolean> => {
+    const online = await wake(options);
     if (online) run();
     return online;
   }, [wake]);
@@ -269,7 +278,7 @@ export function ChatMachineWakeBanner({ style, headerLaneId }: {
           tone: "info",
           title: `This ${BRAND.CLOUD_NAME} computer is asleep`,
           detail: "Wake it to keep working. Sending a message wakes it too.",
-          actions: [{ label: "Wake", onClick: () => void machine.wake() }],
+          actions: [{ label: "Wake", onClick: () => void machine.wake({ pressed: true }) }],
         }}
       />
     );
@@ -283,7 +292,7 @@ export function ChatMachineWakeBanner({ style, headerLaneId }: {
         tone: "error",
         title: machine.error,
         report: false,
-        actions: [{ label: "Try again", onClick: () => void machine.wake() }],
+        actions: [{ label: "Try again", onClick: () => void machine.wake({ pressed: true }) }],
       }}
     />
   );

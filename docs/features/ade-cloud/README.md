@@ -803,6 +803,33 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   on the tab's own machine), so the message sent right after a start names
   it.
   `/sent` has its own rate bucket (`sponsored_sent`, 60 a minute).
+- **A person's start is use** (`POST /cloud/sponsored/started`,
+  `handleStarted` in `adProof.ts`): an app sends it just before a person's
+  own Start, Wake or Try again on one of the account's cloud computers, so
+  the computer has the price with ads from its first billed minute, not from
+  its first message. Body `{ instanceId, startId }` (a fresh id per press).
+  The server decides all of it: the same gate as `/sent` (ads on, a country
+  with ads, Global Privacy Control, the account's own cloud networks count
+  nothing and are noted), the account's own computer, and a computer that has
+  been awake past a short grace answers `awake` (a start of a running computer
+  proves nothing). It counts by the message rule above (`countAdProof`, chat
+  `start:<instanceId>`, message `start.<startId>`: backed, covered or opening
+  a window, the same room and day caps) and opens the full window. A `/sent`
+  can never name a `start.` id. Own rate bucket (`sponsored_started`). It
+  reads Pricing v3 fresh and answers 404 where Pricing v3 does not reach. The
+  owner's day count shows it as `start:<product>`. Only explicit buttons send
+  it: desktop and web through a trusted-renderer IPC (`ade.cloud.sponsoredStarted`,
+  `noteCloudPersonStart`: the chat's Wake and Try again, the lane header's
+  Wake now and Start the Mac, a machine card's or row's Wake and Start, a
+  resting lane's Wake to run, a proof's Wake, a tool's Start or Wake, the
+  CTO's Wake), the iPhone from the same buttons (`cloudNotePersonStart`).
+  Each waits at most 1.5 s for the answer and never blocks or fails the
+  start. Never sent: a list or chat open that wakes, a tool that wakes on
+  open, Wake and move, the CLI's `daex cloud wake`, an agent, an automation,
+  an outside agent, a webhook. It is not a runtime action, so no agent shell
+  or MCP client reaches it. An older app sends none, and its start keeps the
+  full price until the first message. A Mac queued longer than the window
+  starts at the full price until its first message.
 - **Bounds on a message's proof** (`adProof.ts`, `adPrice.ts`
   `countAdProof`; a proof is the app's word, since the server never sees a
   cloud chat's messages). `/ad` needs a saved copy on that computer and the
@@ -918,8 +945,10 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   chat, a wake by a message, the queue's new computer and the Hub composer:
   at 0 credits it lets a Small (or a size the server picks) through on a paid
   plan, and on Free with ads on, and refuses a Mac or a bigger size it knows;
-  its composer shows the desktop's sentence. Its Wake button carries no
-  message, so it stays off at 0 credits except for a paid plan's Small.
+  its composer shows the desktop's sentence. Its Wake button carries a
+  person's start (`/started`), so at 0 credits it wakes a paid plan's Small
+  and, on Free with ads on, a Small at the price with ads; the server
+  refuses with its own sentence when the press doesn't count.
   An automation's or agent's launch has no such proof. Known
   limit: a new lane in a DAEX Free Models chat with ads off gets none (its
   proof is the first reply's ad request), so at 0 credits such a new lane is

@@ -19,6 +19,7 @@ import {
 } from "../settings/cloudDashboard/CloudFreeGithubNotice";
 import { effectiveRuntimeBinding } from "../../lib/chatMachineRouting";
 import { useAppStore } from "../../state/appStore";
+import { noteCloudPersonStart } from "../../state/cloudAdsSent";
 import { CLOUD_COMPUTER_UNAVAILABLE_LABEL, CLOUD_MAC_PHASE_LABEL, cloudMacPhaseOf, cloudMacSentence } from "../../../shared/cloudMac";
 
 /**
@@ -142,12 +143,14 @@ export function CloudToolGate({
   const [wakeError, setWakeError] = useState<string | null>(null);
   const wakeTriedFor = useRef<string | null>(null);
 
-  const wake = useCallback(() => {
+  // `pressed`: the gate's own Start or Wake button, which Pricing v3 counts as
+  // use. A wake on opening the tool is not a press.
+  const wake = useCallback((pressed = false) => {
     const machineAction = window.ade.cloud?.machineAction;
     if (!instanceId || !machineAction) return;
     setWaking(true);
     setWakeError(null);
-    void machineAction({ instanceId, action: "wake" }).then(
+    void (pressed ? noteCloudPersonStart(instanceId) : Promise.resolve()).then(() => machineAction({ instanceId, action: "wake" })).then(
       (result) => {
         setWaking(false);
         if (result && !result.ok) setWakeError(result.message);
@@ -240,7 +243,7 @@ export function CloudToolGate({
           title: box.os === "mac"
             ? comingUp ? "Starting this lane's Mac…" : "This lane's Mac is stopped"
             : comingUp ? "Waking this lane's computer…" : "This lane's computer is asleep",
-          actions: comingUp ? undefined : [{ label: box.os === "mac" ? "Start" : "Wake", variant: "solid", onClick: wake }],
+          actions: comingUp ? undefined : [{ label: box.os === "mac" ? "Start" : "Wake", variant: "solid", onClick: () => wake(true) }],
         }}
       />
       {wakeError ? <Banner layout="inline" model={{ id: "cloud-tool-wake-failed", tone: "error", title: box.os === "mac" ? `${BRAND.NAME} couldn't start this Mac` : `${BRAND.NAME} couldn't wake this computer`, detail: wakeError, report: { surface: "cloud_tool_wake" } }} /> : null}
