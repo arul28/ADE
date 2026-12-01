@@ -869,6 +869,8 @@ struct HubSelectionMark: View {
 /// "Only on <computer>": smaller rows than the project tiles.
 struct HubLocalFolderSection: View {
   let computerName: String
+  /// A search is typed: the matching folders show, unfolded.
+  var searching = false
   let presentations: [HubProjectPresentation]
   /// Card id -> its GitHub `owner/name`, for the line under its name
   /// (`hubLocalFolderSubtitle`).
@@ -884,7 +886,7 @@ struct HubLocalFolderSection: View {
   /// they are often a test's or an agent's leftovers. Selecting opens them.
   @State private var expanded = false
 
-  private var showsFolders: Bool { expanded || selectedIds != nil }
+  private var showsFolders: Bool { expanded || searching || selectedIds != nil }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -906,7 +908,7 @@ struct HubLocalFolderSection: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .disabled(selectedIds != nil)
+      .disabled(selectedIds != nil || searching)
       .accessibilityValue(showsFolders ? "Shown" : "Hidden")
       .accessibilityHint(showsFolders ? "Hides these folders" : "Shows these folders")
       if showsFolders {
@@ -969,6 +971,16 @@ struct HubLocalFolderSection: View {
       }
     }
   }
+}
+
+/// The Hub's project search: every word of the query is in the name or the
+/// `owner/name`, ignoring case and accents. Paths are never searched (the
+/// phone never shows them).
+func hubProjectMatchesSearch(_ query: String, name: String, address: String?) -> Bool {
+  let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+  guard !words.isEmpty else { return true }
+  let text = [name, address ?? ""].joined(separator: "\n")
+  return words.allSatisfy { text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
 }
 
 /// "1 folder only on Mac Studio", "12 folders only on windows".
