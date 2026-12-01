@@ -531,12 +531,12 @@ export function formatUsd(value: number): string {
 
 export function spendCapKindLabel(kind: SpendCapKind): string {
   switch (kind) {
-    case "usd-per-day": return "Dollars per day";
-    case "usd-per-week": return "Dollars per week";
-    case "five-hour-percent": return "Percent of the 5-hour window";
-    case "weekly-percent": return "Percent of the weekly window";
-    case "monthly-percent": return "Percent of the monthly window";
-    case "usd-per-run": return "Dollars per automation run";
+    case "usd-per-day": return "Dollars a day";
+    case "usd-per-week": return "Dollars a week";
+    case "five-hour-percent": return "% of 5-hour window";
+    case "weekly-percent": return "% of weekly window";
+    case "monthly-percent": return "% of monthly window";
+    case "usd-per-run": return "Dollars a run";
   }
 }
 

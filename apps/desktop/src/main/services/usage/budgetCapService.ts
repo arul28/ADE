@@ -275,7 +275,7 @@ export function createBudgetCapService({
   // Percent
   // ------------------------------------------------------------------
 
-  function maxWindow(windowType: "weekly" | "five_hour" | "monthly", provider: string, loginId?: string): { percent: number; resetsAt: string | null } | null {
+  function maxWindow(windowType: "weekly" | "five_hour" | "monthly", provider: string, loginId?: string): { percent: number; resetsAt: string | null; provider: string } | null {
     const snapshot = usageTrackingService?.getUsageSnapshot();
     if (!snapshot) return null;
     // A login signed in only on another machine never runs work here, so its
@@ -287,7 +287,7 @@ export function createBudgetCapService({
       && (!loginId || w.accountId === loginId));
     if (relevant.length === 0) return null;
     const top = relevant.reduce((best, w) => (w.percentUsed > best.percentUsed ? w : best));
-    return { percent: top.percentUsed, resetsAt: top.resetsAt ?? null };
+    return { percent: top.percentUsed, resetsAt: top.resetsAt ?? null, provider: top.provider };
   }
 
   // ------------------------------------------------------------------
@@ -356,10 +356,12 @@ export function createBudgetCapService({
       } else {
         const windowType = percentWindowOf(rule.kind);
         if (!windowType) continue;
-        const reading = maxWindow(windowType, rule.provider, rule.loginId);
+        // "Any provider" caps each provider at its own window: a Codex chat is
+        // measured by Codex's window, not another provider's.
+        const reading = maxWindow(windowType, rule.provider === "any" ? args.provider : rule.provider, rule.loginId);
         if (!reading || reading.percent < rule.limit) continue;
         const windowName = windowType === "five_hour" ? "5-hour" : windowType;
-        const who = rule.provider === "any" ? "An agent" : spendCapProviderLabel(rule.provider);
+        const who = spendCapProviderLabel(reading.provider);
         reached = {
           message: `${whose} reached its spend cap (${who} at ${Math.round(reading.percent)}% of its ${windowName} window; the cap is ${rule.limit}%). Raise it in Settings or ${untilText(rule.kind, caps.timeZone, nowMs, reading.resetsAt)}.`,
           key: `${rule.counts}:${rule.id}:${reading.resetsAt ?? windowType}`,

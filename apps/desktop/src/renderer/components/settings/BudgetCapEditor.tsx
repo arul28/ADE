@@ -256,7 +256,9 @@ export function BudgetCapEditor({
               })}
 
               <div style={noteStyle}>
-                Counts every computer, {BRAND.CLOUD_NAME} included. Two computers spending at once may go a little over: each checks before a turn, and a turn already running always finishes.
+                {allowAllProjects
+                  ? `Counts every computer, ${BRAND.CLOUD_NAME} included. Two computers spending at once may go a little over: each checks before a turn, and a turn already running always finishes.`
+                  : "Counts this computer's turns of this project. A turn already running always finishes."}
                 {" "}CLI sessions are warned, not stopped, and {BRAND.NAME} can't see what a CLI turn costs. Local models are free and never capped. {zoneLine}
               </div>
 
@@ -357,7 +359,7 @@ function AccountSpendCap({ repoKeys }: { repoKeys: readonly string[] }) {
   const writeKey = repoKeys[0]!;
   const keysId = repoKeys.join("\n");
   const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const [status, setStatus] = useState<"loading" | "ready" | "failed" | "unavailable">("loading");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -376,6 +378,12 @@ function AccountSpendCap({ repoKeys }: { repoKeys: readonly string[] }) {
         let project: SpendCapSettings | null = null;
         for (const scope of keysId.split("\n")) {
           const answer = await store.get({ scope, key: SPEND_CAP_SETTING_KEY });
+          // No account settings on this computer's brain (it runs without
+          // account sync): its checks use this computer's cap, so this page does too.
+          if (!answer.ok && "unavailable" in answer) {
+            if (!cancelled) setStatus("unavailable");
+            return;
+          }
           if (!answer.ok) throw new Error(answer.message);
           if (answer.value !== undefined && answer.value !== null) {
             project = normalizeSpendCapSettings(answer.value);
@@ -454,6 +462,7 @@ function AccountSpendCap({ repoKeys }: { repoKeys: readonly string[] }) {
     }
   }, [keysId, status, writeKey]);
 
+  if (status === "unavailable") return <ComputerSpendCap reason="account_unavailable" />;
   if (status === "loading" && !loaded) return <BudgetSection hint="Loading the spend cap…" />;
   if (status === "failed" && !loaded) {
     return (
@@ -479,7 +488,7 @@ function AccountSpendCap({ repoKeys }: { repoKeys: readonly string[] }) {
 }
 
 /** This computer's cap (`.ade/local.yaml`), read and written through the project's copy. */
-function ComputerSpendCap({ reason }: { reason: "signed_out" | "no_repository" }) {
+function ComputerSpendCap({ reason }: { reason: "signed_out" | "no_repository" | "account_unavailable" }) {
   const scope = useSettingsMachineScope();
   const projectPin = useSettingsProjectPin();
   const projectPinKey = projectPin?.key ?? null;
@@ -539,7 +548,9 @@ function ComputerSpendCap({ reason }: { reason: "signed_out" | "no_repository" }
 
   const why = reason === "signed_out"
     ? `Sign in to ${BRAND.NAME} and this cap follows the project to every computer. Until then it is this computer's, and counts this computer's turns.`
-    : "This folder has no GitHub repository, so its spend cap stays on this computer and counts this computer's turns.";
+    : reason === "account_unavailable"
+      ? `${BRAND.NAME}'s background service here runs without your account's settings, so this computer uses its own cap and counts its own turns.`
+      : "This folder has no GitHub repository, so its spend cap stays on this computer and counts this computer's turns.";
 
   if (!projectPin) {
     return <BudgetSection hint={`${why} ${scope.online ? "Open this project on a computer to set it." : `${scope.machineName} is offline.`}`} />;

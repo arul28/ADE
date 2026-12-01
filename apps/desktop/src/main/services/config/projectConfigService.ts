@@ -2319,7 +2319,8 @@ function toCanonicalYaml(config: ProjectConfigFile): string {
     ...(config.providers ? { providers: config.providers } : {}),
     ...(config.linearSync ? { linearSync: config.linearSync } : {}),
     ...(config.ui ? { ui: config.ui } : {}),
-    ...(config.browser ? { browser: config.browser } : {})
+    ...(config.browser ? { browser: config.browser } : {}),
+    ...(config.usage ? { usage: config.usage } : {})
   };
   return YAML.stringify(normalized, { indent: 2 });
 }
