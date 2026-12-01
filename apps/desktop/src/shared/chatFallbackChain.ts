@@ -88,6 +88,10 @@ export type AgentChatFallbackModelRef = {
   reasoningEffort: string | null;
   /** Claude and Codex: the account it ran on; null elsewhere. */
   instanceId: string | null;
+  /** The Custom provider (harness preset) it ran through, so a return restores it. */
+  presetId?: string | null;
+  /** The stored API key it ran on (machine-local), so a return restores it. */
+  credentialId?: string | null;
   label: string;
 };
 
@@ -507,6 +511,8 @@ function parseModelRef(value: unknown): AgentChatFallbackModelRef | null {
     model,
     reasoningEffort: readString(value.reasoningEffort),
     instanceId: readString(value.instanceId),
+    presetId: readString(value.presetId),
+    credentialId: readString(value.credentialId),
     label: readString(value.label) ?? fallbackModelLabel(provider, readString(value.modelId), model),
   };
 }
@@ -676,6 +682,8 @@ export type FallbackChainInputContext = {
    */
   topModelId: string | null;
   topInstanceId: string | null;
+  /** The account a step with no account rule runs on: the provider's default here (Claude and Codex). */
+  defaultInstanceId: (provider: AgentChatProvider) => string | null;
   /** The step's effort checked against its model; throws a plain sentence when it does not fit. */
   validateEffort: (provider: AgentChatProvider, effort: string, descriptor: ModelDescriptor) => string | null;
   /**
@@ -763,10 +771,14 @@ export function normalizeFallbackChainInput(
     const key = `${descriptor.id}@${accountKey}`;
     if (seen.has(key)) throw new AdeExpectedError(`${position} repeats an earlier step.`, "user");
     seen.add(key);
+    // The same model on another account is another backup: a step with no
+    // account rule runs on the provider's default, which is not the chat's
+    // own account when the chat runs on another login.
+    const stepInstanceId = account?.kind === "account" ? account.instanceId : !account ? ctx.defaultInstanceId(provider) : null;
     const sameAsTop = descriptor.id === ctx.topModelId
       && (!isProviderInstanceProvider(provider)
-        || !account
-        || (account.kind === "account" && account.instanceId === ctx.topInstanceId));
+        || (account?.kind !== "most_room"
+          && (stepInstanceId == null || stepInstanceId === (ctx.topInstanceId ?? ctx.defaultInstanceId(provider)))));
     if (sameAsTop) {
       throw new AdeExpectedError(`${position} is the chat's own model. The chain holds only the models that come after it.`, "user");
     }

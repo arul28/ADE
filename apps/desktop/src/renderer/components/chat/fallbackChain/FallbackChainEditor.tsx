@@ -433,7 +433,9 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
                   ? accounts[provider] ?? []
                   : [];
                 const missingEmail = missingAccountEmail(step);
-                const showAccounts = providerAccounts.length >= 2 || missingEmail != null;
+                // A step that already names an account keeps its picker, so a rule
+                // left with fewer than two usable accounts (one signed out) still shows.
+                const showAccounts = providerAccounts.length >= 2 || step.account != null || missingEmail != null;
                 const hasTiers = (resolveModelDescriptorWithRuntimeCatalog(step.modelId, pinKey)?.reasoningTiers?.length ?? 0) > 0;
                 const cannotContinue = Boolean(step.modelId && provider && !providerReportsUsageLimit(provider));
                 const nodeState: NodeState = step.key === activeStepKey ? "current" : spentKeys.has(step.key) ? "spent" : "waiting";
@@ -556,7 +558,7 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
                           data-testid="fallback-chain-step-account"
                         >
                           <option value={DEFAULT_ACCOUNT_VALUE}>Default account</option>
-                          {providerAccounts.length >= 2 ? <option value={MOST_ROOM_VALUE}>Most room left</option> : null}
+                          {providerAccounts.length >= 2 || step.account?.kind === "most_room" ? <option value={MOST_ROOM_VALUE}>Most room left</option> : null}
                           {providerAccounts.map((instance) => (
                             <option key={instance.id} value={instance.id}>{providerAccountDisplayName(instance)}</option>
                           ))}

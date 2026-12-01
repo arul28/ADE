@@ -6,6 +6,7 @@ import {
   createAgentChatService,
   createScheduledWorkDb,
   createService,
+  cursorModelsListMock,
   installRealTranscriptParser,
   mockState,
   path,
@@ -821,6 +822,8 @@ describe("createAgentChatService", () => {
         it.each(["stop", "wait"] as const)("moves the chat to its backup on another provider, continues there, then applies the %s end", async (end) => {
           const previousCursorKey = process.env.CURSOR_API_KEY;
           process.env.CURSOR_API_KEY = "cursor-test-key";
+          // Cursor is set up here: its key works and its catalog lists the model.
+          cursorModelsListMock.mockResolvedValue([{ id: "composer-2" }]);
           try {
             const scheduledWork = createScheduledWorkDb();
             const { service, session, events } = await codexChat(scheduledWork);

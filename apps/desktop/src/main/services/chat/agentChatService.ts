@@ -5822,6 +5822,13 @@ const CTO_REFRESH_REASONS: ReadonlySet<string> = new Set<CtoProviderThreadRefres
 ]);
 const CTO_NO_HANDOFF_MESSAGE =
   `The CTO keeps its one thread, so ${BRAND.NAME} does not start a new chat on the other account. It tries the CTO's backup models instead.`;
+/**
+ * Providers whose model list is discovered rather than static: their runtime
+ * must be woken before an empty list can be trusted (`readProviderModelsHere`).
+ */
+const MODEL_LIST_NEEDS_RUNTIME: ReadonlySet<string> = new Set([
+  "cursor", "droid", "opencode", "qwen", "kimi", "grok", "copilot", "antigravity",
+]);
 const FALLBACK_CHAIN_CLI_MESSAGE =
   `A fallback chain is for ${BRAND.NAME} chats. A provider CLI running in a terminal does not use one.`;
 /** How long a CTO send waits for a fresh live-state snapshot before using the last one. */
@@ -58173,21 +58180,7 @@ export function createAgentChatService(args: {
     if (targetDescriptor && !cliToolType) {
       const targetProvider = resolveProviderGroupForModel(targetDescriptor);
       try {
-        const availableModels = await getAvailableModels({
-          provider: targetProvider,
-          // Runtimes whose model list is discovered rather than static must be
-          // woken before the destination check can trust an empty answer.
-          activateRuntime:
-            targetProvider === "cursor"
-            || targetProvider === "droid"
-            || targetProvider === "opencode"
-            || targetProvider === "qwen"
-            || targetProvider === "kimi"
-            || targetProvider === "grok"
-            || targetProvider === "copilot"
-            || targetProvider === "antigravity",
-          ...(targetProvider === "cursor" ? { cursorSource: "sdk" } : {}),
-        });
+        const availableModels = await readProviderModelsHere(targetProvider);
         modelAvailable = availableModels.some((model) =>
           model.id === targetDescriptor.id || model.modelId === targetDescriptor.id,
         );
@@ -78248,6 +78241,18 @@ export function createAgentChatService(args: {
     sendMessage: (sendArgs) => sendMessage(sendArgs),
   });
 
+  /**
+   * The models `provider` offers on this machine, read the way a check that
+   * must trust an empty answer reads them: runtimes whose model list is
+   * discovered rather than static are woken first. Empty means the provider
+   * is not set up here (no key, no sign-in, disabled).
+   */
+  const readProviderModelsHere = (provider: AgentChatProvider): Promise<AgentChatModelInfo[]> => getAvailableModels({
+    provider,
+    activateRuntime: MODEL_LIST_NEEDS_RUNTIME.has(provider),
+    ...(provider === "cursor" ? { cursorSource: "sdk" as const } : {}),
+  });
+
   /** A chat's own backup models at a usage limit (`chatFallbackChainEngine.ts`). */
   const chatFallbackChains = createChatFallbackChain<ManagedChatSession>({
     logger,
@@ -78279,6 +78284,25 @@ export function createAgentChatService(args: {
     hasCrossMachineMoveLock: (sessionId) => Boolean(getCrossMachineMoveLock(sessionId, "usage_limit_resume")),
     getAccountUsage,
     detectAuth,
+    providerSetUpHere: async (provider) => (await readProviderModelsHere(provider)).length > 0,
+    launchRouteUsableHere: (provider, route) => {
+      const presetId = route.presetId?.trim();
+      if (presetId) return Boolean(readPresetLaunchTarget(presetId, resolveMachineAdeDir())?.model);
+      const credentialId = route.credentialId?.trim();
+      if (!credentialId) return true;
+      try {
+        const launch = resolveLaunchBrain({ provider, credentialId }, { writeConfig: false });
+        return Boolean(launch) && launch?.status !== "unsupported";
+      } catch {
+        return false;
+      }
+    },
+    // The same rule a restart's continue follows, judged by when the limit hit.
+    restartHoldFor: (managed, since) => continueAfterRestartHold(managed.session.id, {
+      acceptedUpdate: false,
+      managed,
+      recent: withinRestartResumeAge(since),
+    }),
     providerAccountEmail,
     localProviderAccountByEmail,
     currentDefaultInstanceId,
@@ -82700,6 +82724,15 @@ export function createAgentChatService(args: {
         if (joinsPreset && nextPresetId) managed.session.presetId = nextPresetId;
         if (route.leavesCredential) delete managed.session.credentialId;
         managed.leftLaunchRoute = route.leftLaunchRoute;
+        sessionLaunchPlanCache.delete(managed.session.id);
+        launchPlanBlockBySession.delete(managed.session.id);
+      }
+      // The chain's return to the model it left puts back the stored key that
+      // model ran on (a move to another provider dropped it above).
+      const restoredCredentialId = policy.credentialId?.trim();
+      if (restoredCredentialId && !managed.session.presetId && managed.session.credentialId !== restoredCredentialId) {
+        managed.session.credentialId = restoredCredentialId;
+        managed.leftLaunchRoute = { preset: managed.leftLaunchRoute?.preset ?? false, credential: false };
         sessionLaunchPlanCache.delete(managed.session.id);
         launchPlanBlockBySession.delete(managed.session.id);
       }

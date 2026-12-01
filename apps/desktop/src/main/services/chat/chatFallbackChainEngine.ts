@@ -83,6 +83,8 @@ export type SessionUpdatePolicy = {
   instanceId?: string | null;
   /** Refused (`FallbackChainMoveSupersededError`) when the chat's chain is no longer this one. */
   expectedChain?: AgentChatFallbackChain | null;
+  /** A return only: the stored API key the chat ran on before the chain moved it (a provider change drops one). */
+  credentialId?: string | null;
 };
 
 /** A chain move a newer chain save or a model change overtook: it changes nothing more. */
@@ -149,6 +151,20 @@ export type ChatFallbackChainDeps<M extends ChatFallbackChainSession> = {
     getAccountBalanceLoad: (provider: "claude" | "codex") => AccountBalanceLoads;
   } | null;
   detectAuth: () => Promise<ReadonlyArray<{ type: string; cli?: string }>>;
+  /**
+   * Whether `provider` can run a chat here at all: it lists models on this
+   * machine (the same check a chat moved here gets). Rejects when the check
+   * itself could not finish.
+   */
+  providerSetUpHere: (provider: AgentChatProvider) => Promise<boolean>;
+  /** Whether a Custom provider or a stored key can launch `provider` on this machine. */
+  launchRouteUsableHere: (provider: AgentChatProvider, route: { presetId?: string | null; credentialId?: string | null }) => boolean;
+  /**
+   * Why a saved move must not run by itself after a restart (Continue after
+   * restart off, work older than its window, a question open), or null when
+   * it may: the rule a restart's continue follows. `since` is when the limit hit.
+   */
+  restartHoldFor: (managed: M, since: string) => string | null;
   providerAccountEmail: (provider: string, instanceId: string | null | undefined) => string | null;
   localProviderAccountByEmail: (provider: string, email: string) => string | null;
   currentDefaultInstanceId: (provider: string) => string | undefined;
@@ -174,6 +190,9 @@ type FallbackTarget = {
   reasoningEffort: string | null;
   /** Claude and Codex: the account to run on; null elsewhere. */
   instanceId: string | null;
+  /** A return only: the Custom provider and stored key the left model ran through. */
+  presetId?: string | null;
+  credentialId?: string | null;
   label: string;
 };
 
@@ -291,6 +310,18 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
       setPendingMove(managed, null);
       return;
     }
+    // The move continues the task by itself, so it follows the rule a
+    // restart's continue does. Held work stays paused at its limit: the limit
+    // is shown and nothing runs until the person acts.
+    const hold = deps.restartHoldFor(managed, pending.since);
+    if (hold) {
+      logger.info("agent_chat.fallback_chain_resume_held", { sessionId: managed.session.id, hold });
+      setPendingMove(managed, null);
+      if (!pending.turnId || !compactOnlyTurns.has(pending.turnId)) {
+        deps.publishUsageLimitResumeArm(managed, pending.turnId, null, { stop: true });
+      }
+      return;
+    }
     managed.usageLimitQueueHold = true;
     pendingUsageLimitMoves.set(managed.session.id, {
       kind: "chain",
@@ -343,6 +374,16 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     const id = fallbackChatProviderId(provider);
     const health = id && id !== "opencode" ? getProviderRuntimeHealth(id) : null;
     if (health?.state === "auth-failed") return `${usageLimitResumeProviderLabel(provider)} is not signed in on this machine`;
+    // A provider with no setup here (no key, no sign-in, disabled) would take
+    // the switch and then fail to start, stranding the chain on it. Claude
+    // and Codex are checked by account in `resolveStep`.
+    if (!isProviderInstanceProvider(provider)) {
+      const setUp = await deps.providerSetUpHere(provider).catch((error) => {
+        logger.warn("agent_chat.fallback_chain_provider_check_failed", { provider, error: getErrorMessage(error) });
+        return true;
+      });
+      if (!setUp) return `${usageLimitResumeProviderLabel(provider)} is not set up on this machine`;
+    }
     // Providers that run only through their own CLI: no CLI here, no chat.
     if (id && FALLBACK_PROVIDER_TRAITS[id].needsOwnCli) {
       const auth = await deps.detectAuth().catch((error) => {
@@ -464,15 +505,19 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     }
     try {
       if (managed.session.fallbackChain !== chain) throw new FallbackChainMoveSupersededError();
+      // The step's effort, or null for that model's own default: never the
+      // effort the limited model ran at.
       await deps.applySessionUpdate({
         sessionId,
         modelId: target.modelId,
-        ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
+        reasoningEffort: target.reasoningEffort,
+        ...(target.presetId ? { presetId: target.presetId } : {}),
       }, {
         keepsChain: true,
         releasesLimit: false,
         expectedChain: chain,
         ...(sameProvider ? {} : { instanceId: target.instanceId }),
+        ...(target.credentialId ? { credentialId: target.credentialId } : {}),
       });
     } catch (error) {
       // The model did not switch: the thread goes back to the account it was on.
@@ -497,6 +542,8 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
       model: managed.session.model,
       reasoningEffort: managed.session.reasoningEffort ?? null,
       instanceId: run.instanceId,
+      ...(managed.session.presetId?.trim() ? { presetId: managed.session.presetId.trim() } : {}),
+      ...(managed.session.credentialId?.trim() ? { credentialId: managed.session.credentialId.trim() } : {}),
       label: fallbackModelLabel(managed.session.provider, managed.session.modelId ?? null, managed.session.model),
     };
   };
@@ -744,6 +791,17 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
       return;
     }
     const from = modelRefOf(managed);
+    // The Custom provider or stored key it ran through comes back with it,
+    // when this machine still has it; else it returns on the plain model.
+    const usableRoute = (route: { presetId?: string | null; credentialId?: string | null }, field: string): boolean => {
+      if (deps.launchRouteUsableHere(origin.provider, route)) return true;
+      logger.warn("agent_chat.fallback_chain_return_route_dropped", { sessionId, field });
+      return false;
+    };
+    const presetId = origin.presetId && usableRoute({ presetId: origin.presetId }, "presetId") ? origin.presetId : null;
+    const credentialId = !presetId && origin.credentialId && usableRoute({ credentialId: origin.credentialId }, "credentialId")
+      ? origin.credentialId
+      : null;
     fallbackReturnsInFlight.add(sessionId);
     try {
       await applyTarget(managed, {
@@ -751,6 +809,8 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
         modelId: origin.modelId,
         reasoningEffort: origin.reasoningEffort,
         instanceId: origin.instanceId,
+        presetId,
+        credentialId,
         label: origin.label,
       }, chain);
     } catch (error) {
@@ -768,13 +828,17 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
       logger.info("agent_chat.fallback_chain_return_superseded", { sessionId, switched: true });
       return;
     }
+    // Only the left model's own limit is over; another model this chat left
+    // on that account keeps its record (Claude limits per model).
     const originKey = fallbackRunKey(origin.provider, origin.instanceId);
+    const originModelKey = fallbackModelKey(origin.provider, origin.modelId, origin.model);
     setState(managed, {
       ...state,
       stepIndex: null,
       origin: null,
       returnAt: null,
-      limited: state.limited.filter((run) => fallbackRunKey(run.provider, run.instanceId) !== originKey),
+      limited: state.limited.filter((run) => fallbackRunKey(run.provider, run.instanceId) !== originKey
+        || (run.modelKey != null && run.modelKey !== originModelKey)),
       lastMove: { at: nowIso(), outcome: "returned", from: from.label, toStepIndex: null, to: origin.label, skipped: [] },
     });
     deps.usageLimitMovedFrom.get(sessionId)?.delete(origin.instanceId ?? "");
@@ -890,12 +954,22 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
   const arrivedState = (raw: unknown, chain: AgentChatFallbackChain): AgentChatFallbackChainState | null => {
     const place = parsePortableFallbackPlace(raw, chain);
     if (!place) return null;
-    const { accountEmail, ...origin } = place.origin;
+    const { accountEmail, presetId, credentialId, ...origin } = place.origin;
     const instanceId = accountEmail ? deps.localProviderAccountByEmail(origin.provider, accountEmail) : null;
+    // A Custom provider or a stored key is this machine's own: kept only when it is here too.
+    const keptPreset = presetId && deps.launchRouteUsableHere(origin.provider, { presetId }) ? presetId : null;
+    const keptCredential = !keptPreset && credentialId && deps.launchRouteUsableHere(origin.provider, { credentialId })
+      ? credentialId
+      : null;
     return {
       ...emptyFallbackChainState(),
       stepIndex: place.stepIndex,
-      origin: { ...origin, instanceId },
+      origin: {
+        ...origin,
+        instanceId,
+        ...(keptPreset ? { presetId: keptPreset } : {}),
+        ...(keptCredential ? { credentialId: keptCredential } : {}),
+      },
       returnAt: chain.returnWhenReset ? place.returnAt : null,
     };
   };
@@ -966,6 +1040,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
       provider: managed.session.provider,
       topModelId: onStepNow ? onStepNow.modelId : managed.session.modelId ?? null,
       topInstanceId: onStepNow ? onStepNow.instanceId : currentRun.instanceId,
+      defaultInstanceId: (provider) => deps.currentDefaultInstanceId(provider) ?? null,
       validateEffort: (provider, effort, descriptor) => deps.validateReasoningEffort({ provider, effort, descriptor }),
       resolveAccount: (provider, value) => {
         const id = deps.requestedAccountId(provider, value);
