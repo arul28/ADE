@@ -524,7 +524,16 @@ export class MarketingAnalytics {
 
   /** Sends the events that waited for `heldUntil`, each as it would have gone then. */
   releaseHeld(): void {
-    for (const item of this.held.splice(0)) this.capture(item.event, item.properties, item.key, item);
+    // Duplicates inside the held batch are judged against each other too: the
+    // stored last time can be a newer one from another tab.
+    const accepted = new Map<string, number>();
+    for (const item of this.held.splice(0)) {
+      const eventKey = `${item.event}:${item.key}`;
+      const at = item.at.getTime();
+      const previous = accepted.get(eventKey);
+      if (previous !== undefined && Math.abs(at - previous) < MARKETING_ANALYTICS_LIMITS.dedupeMs[item.event]) continue;
+      if (this.capture(item.event, item.properties, item.key, item) === "sent") accepted.set(eventKey, at);
+    }
   }
 
   /** `screen` is the page the visit landed on; link pages never count as a visit. */
