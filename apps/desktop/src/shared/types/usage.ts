@@ -1217,6 +1217,12 @@ export type BudgetCapConfig = {
   }>;
   alertAtWeeklyPercent?: number;
   preset?: BudgetPreset;
+  /**
+   * This computer's own cap in the new shape (`shared/spendCap.ts`), for a
+   * folder with no GitHub repository or while signed out. The fields above
+   * are the old cap, kept as written for older versions.
+   */
+  spendCap?: import("../spendCap").SpendCapSettings;
 };
 
 // ---------------------------------------------------------------------------

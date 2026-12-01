@@ -37,6 +37,9 @@ import {
   type AccountLaneIndexRow,
   type AccountModelFavorites,
   type AccountModelFavoritesChange,
+  type AccountSpendReport,
+  type AccountSpendReportResult,
+  type AccountSpendTotals,
   type CloudAccess,
   type CloudComputerActivityReport,
   type CloudComputerStatus,
@@ -548,6 +551,15 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     /** Stars added and taken off, applied to the account's list; the list after it. Null from an older server. */
     changeModelFavorites: (change: AccountModelFavoritesChange) =>
       orNullOn404(() => request<AccountModelFavorites>("PUT", CLOUD_PATHS.accountModelFavorites, { body: change })),
+    /** A machine's finished pay-per-use turns for the spend cap; null from an older server. */
+    reportSpendTurns: (report: AccountSpendReport) =>
+      orNullOn404(() => request<AccountSpendReportResult>("POST", CLOUD_PATHS.accountSpend, { body: report })),
+    /** The spend cap's counted dollars since `dayStart` and `weekStart` (epoch ms); null from an older server. */
+    spendTotals: (args: { repoKey?: string | null; dayStart: number; weekStart: number }) => {
+      const query = new URLSearchParams({ day: String(Math.floor(args.dayStart)), week: String(Math.floor(args.weekStart)) });
+      if (args.repoKey) query.set("repo", args.repoKey);
+      return orNullOn404(() => request<AccountSpendTotals>("GET", `${CLOUD_PATHS.accountSpend}?${query.toString()}`));
+    },
 
     /* ---- The message queue for an existing cloud chat ---- */
     /**

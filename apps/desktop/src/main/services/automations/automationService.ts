@@ -633,7 +633,6 @@ type AutomationScheduledCleanupRow = {
 
 type ProjectConfigService = ReturnType<typeof createProjectConfigService>;
 
-const AUTOMATION_SCOPE = "automation-rule";
 const AUTOMATION_TOOL_BASELINE = buildClaudeReadOnlyWorkerAllowedTools();
 const PUBLISH_CAPABLE_TOOL_FAMILIES = new Set<AutomationToolFamily>(["github", "linear", "browser"]);
 const TOOL_FAMILY_ALLOWED_TOOLS: Record<AutomationToolFamily, string[]> = {
@@ -4542,17 +4541,17 @@ export function createAutomationService({
           summary: args.rule.prompt?.trim() || `${args.rule.name} agent session dispatched`,
           ingressEventId: args.trigger.ingressEventId ?? null,
         });
-    // New runs start at zero; the `usd-per-run` preflight catches resumed runs
-    // with existing usage while in-flight enforcement uses records for this run id.
-    const budgetCheck = budgetCapServiceRef?.checkBudget(
-      AUTOMATION_SCOPE as Parameters<NonNullable<typeof budgetCapServiceRef>["checkBudget"]>[0],
-      args.rule.id,
-      budgetProvider,
-      { runScopeId: run.id },
-    );
+    // The spend cap (account-wide, `budgetCapService.checkSpendCap`): a cap
+    // set to block automations stops the run here, and the run's history says
+    // why; the next run checks again.
+    const budgetCheck = await budgetCapServiceRef?.checkSpendCap({
+      surface: "automation",
+      provider: resolvedChat?.provider ?? budgetProvider,
+      automationRuleId: args.rule.id,
+    });
     reportRunId?.(run.id);
-    if (budgetCheck && !budgetCheck.allowed) {
-      const message = budgetCheck.reason ?? "Budget cap blocked automation run.";
+    if (budgetCheck?.action === "block") {
+      const message = budgetCheck.message ?? "The spend cap stopped this automation run.";
       updateRun(run.id, { ended_at: nowIso(), status: "failed", error_message: message });
       emit({ type: "runs-updated", automationId: args.rule.id, runId: run.id });
       throw new Error(message);

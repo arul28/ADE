@@ -2551,6 +2551,8 @@ export type ProjectConfigFile = {
   linearSync?: LinearSyncConfig;
   ui?: ProjectUiConfig;
   browser?: ProjectBrowserConfig;
+  /** This computer's spend cap (`shared/spendCap.ts`); read in `local.yaml` only. */
+  usage?: import("./usage").BudgetCapConfig;
 };
 
 export type ProjectConfigCandidate = {

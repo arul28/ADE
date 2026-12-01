@@ -33578,6 +33578,49 @@ async function runServe(
     }));
   }
 
+  // Every brain: the spend cap's counted dollars (spendCapAccount.ts). Each
+  // finished pay-per-use chat turn of a GitHub project goes to the account;
+  // checks read the account's totals plus this machine's own turns since.
+  if (!embedded && servesMachineEndpoint) {
+    const [{ createSpendCapAccount, installSpendCapAccount }, { readGitOriginUrl }, { accountRepoScopeKey }] = await Promise.all([
+      import("../../desktop/src/main/services/usage/spendCapAccount"),
+      import("../../desktop/src/main/services/projects/recentProjectSummary"),
+      import("../../desktop/src/shared/accountSettingsScope"),
+    ]);
+    const repoKeys = new Map<string, { at: number; key: string | null }>();
+    const spendAccount = createSpendCapAccount({
+      adeHome: layout.adeDir,
+      api: async () => {
+        const api = await accountCloudApi();
+        return api ? { reportSpendTurns: (report) => api.reportSpendTurns(report), spendTotals: (args) => api.spendTotals(args) } : null;
+      },
+      accountUserId: () => brainAccountUserId(),
+      machineKey: thisMachineKey,
+      // The repository's current address (a rename keeps one project on the server).
+      repoKeyFor: (projectRoot) => {
+        const held = repoKeys.get(projectRoot);
+        if (held && Date.now() - held.at < 60_000) return held.key;
+        let origin: string | null = null;
+        try {
+          origin = readGitOriginUrl(projectRoot);
+        } catch {
+          origin = null;
+        }
+        const own = accountRepoScopeKey(origin);
+        const key = own ? repositoryKeysOnThisComputer(own, brainAccountUserId()).write : null;
+        repoKeys.set(projectRoot, { at: Date.now(), key });
+        if (repoKeys.size > 200) repoKeys.delete(repoKeys.keys().next().value!);
+        return key;
+      },
+      logger: headlessProjectLogger,
+    });
+    installSpendCapAccount(spendAccount);
+    // Turns kept while offline or signed out go once the account answers.
+    const spendFlushTimer = setTimeout(() => void spendAccount.flush(), 20_000);
+    spendFlushTimer.unref?.();
+    brainAccountAuthService.onSignedIn(() => void spendAccount.flush());
+  }
+
   // Work another machine does here (a command, a chat or CLI send, a file
   // copied in) keeps a cloud machine awake (cloudKeepAwake). Reads, lists
   // and status polls do not: an idle window polling one must not bill it all month.

@@ -1781,6 +1781,8 @@ import { recordCursorBilledUsage } from "../usage/cursorBilledUsageStore";
 import type { TurnUsageLedger } from "../usage/turnUsageLedger";
 import type { ModelRouterService } from "../router/modelRouterService";
 import { scheduleTurnUsageFollowUps } from "../usage/turnUsageReconcilers";
+import { noteSpendCapAmendment, noteSpendCapTurn } from "../usage/spendCapAccount";
+import type { SpendCapBilling, SpendCapDecision } from "../usage/budgetCapService";
 import { usageAccountId } from "../usage/usageAccountId";
 import {
   codexFiveHourUsedPercent,
@@ -12759,6 +12761,16 @@ export function createAgentChatService(args: {
    */
   turnStartRefusal?: (() => string | null) | null;
   /**
+   * The spend cap (`budgetCapService.checkSpendCap`), asked before a send
+   * starts a turn on an idle chat. A steer into a running turn is never
+   * asked: a turn already running always finishes. Absent: no spend cap.
+   */
+  spendCapGate?: ((args: {
+    surface: "chat" | "automation";
+    provider: string;
+    billing: SpendCapBilling;
+  }) => Promise<SpendCapDecision>) | null;
+  /**
    * Makes sure this host has applied the account's sign-in for `provider`
    * before a scheduled turn starts. An ADE Cloud computer that just started
    * (or woke from a stop) applies them a few seconds after its chats can run,
@@ -13156,6 +13168,7 @@ export function createAgentChatService(args: {
     prService,
     diskPressureMonitor,
     turnStartRefusal,
+    spendCapGate,
     ensureTurnSignIn,
     freeModelsRelay,
     getTestService,
@@ -26471,6 +26484,90 @@ export function createAgentChatService(args: {
   };
 
   /**
+   * How each chat's last turn billed, for the spend cap's check before the
+   * next one: a key or a routed-away turn pays per use, a plan login does
+   * not, and a local model is free. A chat with no turn yet is unknown.
+   */
+  const turnBillingBySession = new Map<string, SpendCapBilling | "free">();
+  const rememberTurnBilling = (sessionId: string, account: AgentChatUsageAccount | null | undefined): void => {
+    const billing: SpendCapBilling | "free" = !account ? "unknown"
+      : account.kind === "local" ? "free"
+      : account.kind === "api_key" || account.routedAway ? "pay_per_use"
+      : account.kind === "subscription" ? "plan"
+      : "unknown";
+    turnBillingBySession.delete(sessionId);
+    turnBillingBySession.set(sessionId, billing);
+    while (turnBillingBySession.size > 2_000) {
+      const oldest = turnBillingBySession.keys().next().value;
+      if (oldest === undefined) break;
+      turnBillingBySession.delete(oldest);
+    }
+  };
+  /** Spend cap warnings already shown, by cap and period: each shows once. */
+  const shownSpendCapWarnings = new Set<string>();
+
+  /**
+   * The spend cap's answer for a send that starts a turn. Block: the message
+   * is refused in the chat and the call ends (true). Warn: a notice once per
+   * cap and period, and the turn runs. Never throws: a cap that can't be read
+   * never stops work.
+   */
+  const refusedBySpendCap = async (
+    managed: ManagedChatSession,
+    sent: Pick<AgentChatSendArgs, "text" | "displayText" | "attachments" | "contextAttachments" | "metadata"> | null,
+  ): Promise<string | null> => {
+    if (!spendCapGate) return null;
+    const billing = turnBillingBySession.get(managed.session.id) ?? "unknown";
+    // A local model is free and never capped.
+    if (billing === "free") return null;
+    let decision: SpendCapDecision;
+    try {
+      decision = await spendCapGate({
+        surface: managed.session.surface === "automation" ? "automation" : "chat",
+        provider: managed.session.provider ?? "any",
+        billing,
+      });
+    } catch (error) {
+      logger.warn("agent_chat.spend_cap_check_failed", { sessionId: managed.session.id, error: getErrorMessage(error) });
+      return null;
+    }
+    if (decision.action === "warn" && decision.message && decision.noticeKey && !shownSpendCapWarnings.has(decision.noticeKey)) {
+      rememberBoundedId(shownSpendCapWarnings, decision.noticeKey, 256);
+      emitChatEvent(managed, { type: "system_notice", noticeKind: "warning", severity: "warning", message: decision.message });
+    }
+    if (decision.action !== "block" || !decision.message) return null;
+    const turnId = randomUUID();
+    if (sent) emitRefusedUserMessage(managed, sent, turnId);
+    logger.info("agent_chat.spend_cap_refused_turn", { sessionId: managed.session.id, turnId, capSource: decision.capSource });
+    const presentation: ChatErrorPresentation = {
+      title: "Spend cap reached",
+      body: decision.message,
+      nextAction: "Change the spend cap in Settings › Project › Agents, then send again.",
+    };
+    emitChatEvent(managed, {
+      type: "error",
+      message: decision.message,
+      errorInfo: {
+        category: "budget",
+        provider: managed.session.provider,
+        model: managed.session.model,
+        presentation,
+      },
+      turnId,
+    });
+    emitChatEvent(managed, { type: "status", turnStatus: "failed", message: decision.message, turnId });
+    emitChatEvent(managed, {
+      type: "done",
+      turnId,
+      status: "failed",
+      model: managed.session.model,
+      ...(managed.session.modelId ? { modelId: managed.session.modelId } : {}),
+    });
+    persistChatState(managed);
+    return decision.message;
+  };
+
+  /**
    * Writes the finished turn to the usage ledger, then starts the provider
    * follow-ups that correct the row once the provider's own record exists.
    */
@@ -26481,6 +26578,8 @@ export function createAgentChatService(args: {
     if (!turnUsageLedger) return;
     const record = turnUsageLedger.settle({ session: managed.session, event, projectRoot });
     if (!record) return;
+    rememberTurnBilling(managed.session.id, record.account);
+    noteSpendCapTurn(record);
     const runtime = managed.runtime;
     // A cloud run's usage is filed under the cloud agent, not the local
     // worker's agent (which a promoted chat may still hold from earlier turns).
@@ -26495,8 +26594,16 @@ export function createAgentChatService(args: {
       : cloudTurn
         ? managed.session.cursorCloudAgentId ?? null
         : runtime.sdkAgentId;
+    const ledger = turnUsageLedger;
     scheduleTurnUsageFollowUps({
-      ledger: turnUsageLedger,
+      // A correction that changes what the turn cost goes to the spend cap too.
+      ledger: {
+        ...ledger,
+        amend: (key, source, patch) => {
+          ledger.amend(key, source, patch);
+          noteSpendCapAmendment(record, patch);
+        },
+      },
       record,
       cursorAgentId,
       droidSessionId: runtime?.kind === "droid" ? runtime.sdkSessionId : null,
@@ -69338,6 +69445,12 @@ export function createAgentChatService(args: {
           throwForScheduledWakeRefusal(blocked);
           return;
         }
+        // The spend cap, before a new turn starts (never for a steer).
+        const capRefusal = await refusedBySpendCap(managed, args);
+        if (capRefusal) {
+          throwForScheduledWakeRefusal(capRefusal);
+          return;
+        }
       }
     }
     // A user-originated message clears the lifecycle markers (settled /
@@ -85251,6 +85364,9 @@ export function createAgentChatService(args: {
     if (diskDecision && !diskDecision.allowed) throw new Error(diskDecision.message);
     const refusedTurn = turnStartRefusal?.() ?? null;
     if (refusedTurn) throw new Error(refusedTurn);
+    // A rerun is a new turn: the spend cap is asked as for a send.
+    const capRefusal = await refusedBySpendCap(managed, null);
+    if (capRefusal) throw new Error(capRefusal);
     assertContinuityDispatchAllowed(managed);
 
     let conversationRollback: AgentChatRerunLastTurnResult["conversationRollback"] = "not_delivered";

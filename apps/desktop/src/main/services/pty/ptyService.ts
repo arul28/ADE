@@ -2893,6 +2893,7 @@ export function createPtyService({
   onSessionAttentionResolved,
   diskPressureMonitor,
   launchRefusal,
+  launchSpendNotice,
   releaseChatBrowser,
   appVersion,
   terminalShellPreferences,
@@ -2951,6 +2952,13 @@ export function createPtyService({
    * Absent: no such refusal.
    */
   launchRefusal?: (() => string | null) | null;
+  /**
+   * The spend cap's sentence for a tracked agent CLI that just started, or
+   * null. DAEX can't stop a CLI's turn, so a reached cap is said in the
+   * terminal and never refuses the launch (`budgetCapService.checkSpendCap`
+   * with surface `cli`).
+   */
+  launchSpendNotice?: ((args: { provider: string; laneId: string }) => Promise<string | null>) | null;
   /**
    * A tracked agent CLI with no owning chat ended: let go of anything it held
    * outside ADE (the brain detaches its `ade browser attach`).
@@ -7821,6 +7829,18 @@ export function createPtyService({
         const decision = diskPressureMonitor?.canPerform("cli_launch");
         if (decision && !decision.allowed) {
           throw Object.assign(new Error(decision.message), { code: decision.code });
+        }
+        // A reached spend cap is said in the terminal; the CLI still starts.
+        const cliProvider = launchSpendNotice ? providerFromTool(toolTypeHint) : null;
+        if (cliProvider && launchSpendNotice) {
+          void launchSpendNotice({ provider: cliProvider, laneId: args.laneId })
+            .then((text) => {
+              if (!text) return;
+              // After the process is up and its first screen drawn.
+              const timer = setTimeout(() => service.showSessionNotice(sessionId, text), 1_500);
+              timer.unref?.();
+            })
+            .catch(() => undefined);
         }
       }
       if (toolTypeHint === "kimi") {
