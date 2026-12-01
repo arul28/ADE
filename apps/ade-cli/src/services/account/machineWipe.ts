@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { ADE_DIR_NAMES } from "../../../../desktop/src/shared/adeDirNames";
+import { ADE_DIR_NAMES, currentProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 import { ADE_LAYOUT_DEFINITIONS } from "../../../../desktop/src/shared/adeLayout";
 import { DESKTOP_APP_RECORD_FILE } from "../../../../desktop/src/main/services/native/nativeHelperPaths";
 import {
@@ -195,6 +195,26 @@ function realPathOrNull(target: string): string | null {
   }
 }
 
+/** Top-level entries a folder's own git repository tracks there; empty when it is not in one. */
+function gitTopLevelTracked(dir: string, platform: NodeJS.Platform): Set<string> {
+  const result = spawnSync("git", ["-C", dir, "ls-files", "-z", "--full-name", "."], {
+    encoding: "utf8",
+    timeout: 10_000,
+    windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const prefix = spawnSync("git", ["-C", dir, "rev-parse", "--show-prefix"], { encoding: "utf8", timeout: 10_000, windowsHide: true });
+  const entries = new Set<string>();
+  if (result.error || result.status !== 0 || prefix.status !== 0) return entries;
+  const below = prefix.stdout.trim();
+  for (const file of result.stdout.split("\0")) {
+    if (!file.startsWith(below)) continue;
+    const top = file.slice(below.length).split("/")[0];
+    if (top) entries.add(nameKey(top, platform));
+  }
+  return entries;
+}
+
 /** The real folder a link (or Windows junction) leads to, or null when it is not a link to a folder. */
 function linkedDirectory(target: string): string | null {
   try {
@@ -302,22 +322,38 @@ function sweepProjectPath(
 function sweepAdeDir(root: string, adeDirName: string, platform: NodeJS.Platform, out: SweepOutcome): void {
   const adeDir = path.join(root, adeDirName);
   let state = directoryState(adeDir);
+  let linkTargetTracked: Set<string> | null = null;
   if (state === "absent") {
-    // A link the project's DAEX folder may be (data kept on another disk) is
-    // swept through, with the same rules. One that points at the project's
-    // other DAEX folder (the renamed `.ade` -> `.daex`) is that folder's pass.
+    // A link is entered only when it is the data folder DAEX itself uses
+    // (data kept on another disk; `chooseAdeDirName`). A link DAEX ignores
+    // (a committed `.daex` leading into another repository, beside a real
+    // `.ade`) is never entered. One that leads to the project's other DAEX
+    // folder (the rename link) is that folder's pass.
     const linked = linkedDirectory(adeDir);
-    if (!linked) return;
+    if (!linked || nameKey(path.resolve(currentProjectAdeDir(root)), platform) !== nameKey(path.resolve(adeDir), platform)) return;
     const sibling = ADE_DIR_NAMES
       .filter((name) => nameKey(name, platform) !== nameKey(adeDirName, platform))
       .map((name) => path.join(root, name))
       .find((other) => directoryState(other) === "dir" && realPathOrNull(other) === linked);
     if (sibling) return;
+    // This project's git cannot see past the link: what the link target's own
+    // repository tracks is kept, and only DAEX's git-ignored entries go.
+    linkTargetTracked = gitTopLevelTracked(linked, platform);
     state = "dir";
   }
   const entries = state === "dir" ? listDir(adeDir) : null;
   if (entries === null) {
     out.projectLeftovers.push({ root, target: adeDir });
+    return;
+  }
+  if (linkTargetTracked) {
+    const failed: string[] = [];
+    for (const entry of entries) {
+      const key = nameKey(entry, platform);
+      if (key === ".git" || linkTargetTracked.has(key)) continue;
+      sweepProjectPath(root, adeDirName, [entry], null, platform, failed);
+    }
+    for (const target of failed) out.projectLeftovers.push({ root, target });
     return;
   }
   const tracked = gitTracked(root, adeDirName, platform);

@@ -201,7 +201,10 @@ describe("runMachineWipe", () => {
   });
 
   it.skipIf(process.platform === "win32")("sweeps a project's DAEX folder kept on another disk through its link", async () => {
-    const { root, home, project, privateKey } = fixture();
+    const { root, home, privateKey } = fixture();
+    // The supported layout: the project's only DAEX folder is a link.
+    const project = path.join(root, "linked-project");
+    write(path.join(project, "src/app.ts"), "keep");
     const elsewhere = path.join(root, "external-disk/.daex");
     write(path.join(elsewhere, "transcripts/chat/2.jsonl"));
     write(path.join(elsewhere, "worktrees/lane-c/src.ts"));
@@ -210,6 +213,21 @@ describe("runMachineWipe", () => {
     await runMachineWipe(deps, WIPE);
     expect(fs.readdirSync(elsewhere)).toEqual(["worktrees"]);
     expect(fs.existsSync(path.join(elsewhere, "worktrees/lane-c/src.ts"))).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("never enters a .daex link DAEX ignores (beside a real .ade, leading into another repository)", async () => {
+    const { root, home, project, privateKey } = fixture();
+    const other = path.join(root, "other-repo");
+    write(path.join(other, "src/main.ts"), "keep");
+    write(path.join(other, "cache/data.bin"), "keep");
+    execFileSync("git", ["init", "-q"], { cwd: other, env: { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" } });
+    fs.symlinkSync(other, path.join(project, ".daex"), "dir");
+    const { deps } = wipeDeps({ home, project, privateKey });
+    await runMachineWipe(deps, WIPE);
+    await finishMachineWipe(deps);
+    expect(fs.readFileSync(path.join(other, "src/main.ts"), "utf8")).toBe("keep");
+    expect(fs.readFileSync(path.join(other, "cache/data.bin"), "utf8")).toBe("keep");
+    expect(fs.existsSync(path.join(other, ".git"))).toBe(true);
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("holds the receipt while something is left, and sends it once a later start removes it", async () => {
