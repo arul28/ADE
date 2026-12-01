@@ -78,6 +78,7 @@ import { deliverQueuedMessagesWithRetry, isFinalRefusal } from "./cloudLaunchMes
 import { SIGN_IN_STAGE, waitForProviderSignIn, type ProviderReady } from "./cloudLaunchSignInWait";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
+import { isAdeCloudMac } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 
 type Logger = {
   info: (event: string, meta?: Record<string, unknown>) => void;
@@ -104,7 +105,7 @@ export type CloudBootLaunchDeps = {
   /**
    * Once the launch this boot set up has started its chat: fills the clone's
    * history in the background (`startPartialCloneBackfill`). Never awaited;
-   * not run again after a restart.
+   * not run again after a restart. None on a DAEX Cloud Mac (`startCloudBootLaunch`).
    */
   fillCloneHistory?: (rootPath: string) => void;
   /** This brain's own launch pipeline in that project. */
@@ -1333,7 +1334,8 @@ export function startCloudBootLaunch(launchEnv: { launchId: string; joinCode: st
         logger,
       }),
       setUpProject: async (originUrl) => await setUpRepositoryOnThisMachine(host.projectRegistry, originUrl, host.holdCloudWork, { partialClone: true }),
-      fillCloneHistory: (rootPath) => startPartialCloneBackfill(rootPath, logger),
+      // Not on a DAEX Cloud Mac: its drive is a fixed 20 GB, and the fill downloads the whole history the partial clone saved.
+      ...(isAdeCloudMac() ? {} : { fillCloneHistory: (rootPath: string) => startPartialCloneBackfill(rootPath, logger) }),
       waitForChatEnd: host.waitForChatEnd,
       providerReady: host.providerReady,
       remoteSignIn: host.remoteSignIn,

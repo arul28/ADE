@@ -9,6 +9,7 @@ import {
 } from "../../../shared/cliLaunch";
 import type { AgentChatLaunchCliArgs, AgentChatLaunchCliResult } from "../../../shared/types/chat";
 import type { createLaneService } from "../lanes/laneService";
+import { cloudMacCliGuidance } from "../adeCloud/cloudComputerRules";
 import type { createPtyService } from "../pty/ptyService";
 import { awaitCliProviderLogin } from "../providerLogins/providerLoginHooks";
 import { resolveProviderInstanceForLaunch } from "../../../../../ade-cli/src/services/providerInstances/providerInstanceStore";
@@ -187,6 +188,7 @@ export async function launchAgentChatCli(
     // rather than a half-configured one — the preset is dropped with a reason,
     // not silently ignored and not turned into a launch failure.
     ...(presetPlan ? { preset: presetPlan } : {}),
+    machineGuidance: cloudMacCliGuidance(),
   });
   // Keep the already-materialized command/env intact (notably Codex Computer
   // Use settings); the structured metadata is the durable identity seam that
