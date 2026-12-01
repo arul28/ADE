@@ -2,13 +2,15 @@ import { useSyncExternalStore } from "react";
 import { ACCOUNT_SCOPE_ALL } from "../../shared/accountSettingsScope";
 import {
   foundFeaturesKey,
-  isFoundFeatureId,
+  foundAt,
   joinFoundFeatures,
   readFoundFeatures,
   type FoundFeatureId,
   type FoundFeatures,
   type FoundFeaturesRecord,
 } from "../../shared/foundFeatures";
+import { captureError } from "../../shared/sentry/capture";
+import { fetchAccountStatus } from "../lib/account";
 import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 /**
@@ -37,8 +39,18 @@ let found: FoundFeatures = {};
 let loaded = false;
 let started = false;
 let readSeq = 0;
+/** Bumped on sign-out or a change of account; a write queued under an older account is dropped. */
+let accountEpoch = 0;
 const listeners = new Set<Listener>();
 const newFindListeners = new Set<NewFindListener>();
+
+let reported = false;
+/** A failed read or write is reported once a session; finding a feature is best effort. */
+function reportOnce(error: unknown, step: "read" | "write"): void {
+  if (reported) return;
+  reported = true;
+  captureError(error, { tags: { area: "found_features", step }, level: "warning", handled: true });
+}
 
 function settings() {
   return typeof window === "undefined" ? undefined : window.ade?.accountSettings;
@@ -75,8 +87,9 @@ async function read(): Promise<void> {
     // A newer read (or an account change) overtook this one.
     if (seq !== readSeq || !result.ok) return;
     take(joinFoundFeatures(result.value));
-  } catch {
-    // No brain or no account: nothing is found, and tips read as they always did.
+  } catch (error) {
+    // Nothing is found, and tips read as they always did.
+    reportOnce(error, "read");
   }
 }
 
@@ -99,6 +112,7 @@ function start(): void {
 
 registerAccountOwnedCache("foundFeatures", () => {
   readSeq += 1;
+  accountEpoch += 1;
   found = {};
   loaded = false;
   emit();
@@ -122,7 +136,7 @@ export function foundFeaturesNow(): FoundFeatures {
 }
 
 export function isFeatureFound(id: string): boolean {
-  return isFoundFeatureId(id) && found[id] !== undefined;
+  return foundAt(found, id) !== undefined;
 }
 
 /** Called with features found while this window is open (here or on any machine), once each. */
@@ -163,20 +177,27 @@ export function markFoundHere(id: FoundFeatureId): void {
   const api = settings();
   const key = foundFeaturesKey("window", windowWriterId());
   if (!api?.get || !api.set || !key) return;
+  const epoch = accountEpoch;
   writes = writes.then(async () => {
     try {
       if (!loaded) await read();
-      if (found[id] !== undefined) return;
+      const status = await fetchAccountStatus().catch(() => null);
+      const owner = status?.signedIn ? status.userId?.trim() || null : null;
+      // Signed out or switched accounts since the find: it belonged to the old one.
+      if (!owner || epoch !== accountEpoch || found[id] !== undefined) return;
       const at = Date.now();
       const current = await api.get({ scope: ACCOUNT_SCOPE_ALL, key });
-      const mine = current.ok ? readFoundFeatures(current.value, at) : {};
-      if (mine[id] !== undefined) return;
+      // An unread key is not an empty one: writing from nothing would drop its finds.
+      if (!current.ok) return;
+      const mine = readFoundFeatures(current.value, at);
+      if (mine[id] !== undefined || epoch !== accountEpoch) return;
       const value: FoundFeaturesRecord = { v: 1, found: { ...mine, [id]: at } };
-      const written = await api.set({ scope: ACCOUNT_SCOPE_ALL, key, value });
-      if (!written.ok || found[id] !== undefined) return;
+      // The brain refuses it if another account signed in meanwhile.
+      const written = await api.set({ scope: ACCOUNT_SCOPE_ALL, key, value, expectedAccountUserId: owner });
+      if (!written.ok || epoch !== accountEpoch || found[id] !== undefined) return;
       take({ ...found, [id]: at });
-    } catch {
-      // Best effort, like every find.
+    } catch (error) {
+      reportOnce(error, "write");
     }
   });
 }

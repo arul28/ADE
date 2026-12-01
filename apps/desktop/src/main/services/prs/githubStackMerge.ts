@@ -560,6 +560,8 @@ export function createGithubStackMerge(deps: GithubStackMergeDeps) {
         if (outcome.status === "merged") {
           merged.push(number);
           lastSha = outcome.sha;
+          // A layer DAEX merged, even when a later one stops the run.
+          markFeatureFound("prs");
           continue;
         }
         if (outcome.status === "enqueued") {
@@ -590,7 +592,6 @@ export function createGithubStackMerge(deps: GithubStackMergeDeps) {
       }
       const cleanup = await finishMerge(repo, stackNumber, merged, args, prNumber);
       finishOperation("succeeded", { ...meta, mergedPrNumbers: merged, mergeStatus: "merged", mergeCommitSha: lastSha, ...cleanup });
-      markFeatureFound("prs");
       return { ...base, success: true, mergeCommitSha: lastSha, mergeStatus: "merged", stackPrNumbers, ...cleanup };
     };
 

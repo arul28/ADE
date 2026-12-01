@@ -1572,23 +1572,19 @@ function toAction(row: AutomationActionRow): AutomationActionResult {
   };
 }
 
-/** At most this many lanes start `lane.created` rules in one window; more is a loop, not a person. */
-const LANE_CREATED_BURST_LIMIT = 12;
-const LANE_CREATED_BURST_WINDOW_MS = 60_000;
-
 /**
  * Runs the lane.created / lane.archived automations from the lane's own
  * lifecycle event, so every way a lane is made or archived counts: the
  * desktop, the CLI, the phone, an agent, a Linear launch. Both hosts call it
- * from `laneService`'s `onLifecycleEvent`. A lane an automation made does
- * not run `lane.created` rules, so no rule feeds on its own lanes.
+ * from `laneService`'s `onLifecycleEvent`. A lane with an `origin` (an
+ * automation's own, a moved chat's copy) does not run `lane.created` rules.
  */
 export function dispatchLaneAutomation(
   automations: Pick<ReturnType<typeof createAutomationService>, "onLaneCreated" | "onLaneArchived"> | null | undefined,
   event: LaneLifecycleEvent,
 ): void {
   if (!automations || !event.laneId) return;
-  if (event.type === "lane-created" && event.lane && !event.byAutomation) {
+  if (event.type === "lane-created" && event.lane && !event.origin) {
     automations.onLaneCreated({
       laneId: event.laneId,
       laneName: event.laneName,
@@ -3699,7 +3695,7 @@ export function createAutomationService({
           trigger.summary ?? null,
         ].filter(Boolean).join("\n");
       // Starts the way the project's new-lane defaults say.
-      const lane = await laneService.create({ name: laneName, description }, { byAutomation: true });
+      const lane = await laneService.create({ name: laneName, description }, { origin: "automation" });
       trigger.laneId = lane.id;
       trigger.laneName = lane.name;
       trigger.branch = lane.branchRef;
@@ -4225,7 +4221,7 @@ export function createAutomationService({
     const lane = await laneService.create({
       name: candidate,
       description,
-    }, { byAutomation: true });
+    }, { origin: "automation" });
     trigger.laneId = lane.id;
     trigger.laneName = lane.name;
     trigger.branch = lane.branchRef;
@@ -5285,9 +5281,6 @@ export function createAutomationService({
     }
   };
 
-  /** When `lane.created` rules last ran, for the burst limit in `onLaneCreated`. */
-  let laneCreatedDispatches: number[] = [];
-
   /** True the first time `key` is claimed in this project's kv; false after. */
   const claimOnce = (key: string): boolean => {
     if (db.get<{ value: string }>(`select value from kv where key = ? limit 1`, [key])) return false;
@@ -5860,6 +5853,20 @@ export function createAutomationService({
       error: error instanceof Error ? error.message : String(error),
     });
   });
+
+  /**
+   * The breaker under `lane.created`. The `origin` tag stops a rule's own
+   * create-lane steps; this stops the rest (an agent a rule started, making
+   * lanes with `daex`). More than `LANE_CREATED_BURST_LIMIT` lanes in a minute
+   * that a rule would hear pauses the trigger, and it stays paused until no
+   * lane has come for `LANE_CREATED_QUIET_MS`, so a loop stops instead of
+   * running at the limit.
+   */
+  const LANE_CREATED_BURST_LIMIT = 12;
+  const LANE_CREATED_BURST_WINDOW_MS = 60_000;
+  const LANE_CREATED_QUIET_MS = 10 * 60_000;
+  let laneCreatedDispatches: number[] = [];
+  let laneCreatedPausedUntil = 0;
 
   return {
     syncFromConfig,
@@ -6502,12 +6509,20 @@ export function createAutomationService({
     },
 
     onLaneCreated(args: { laneId: string; laneName: string; branchRef?: string | null; folder?: string | null }) {
-      // A circuit breaker under the `byAutomation` tag: a rule that makes lanes
-      // some other way (a `daex` lane action) must not run away with the disk.
+      const listened = listRunnableRules().some((rule) => rule.enabled
+        && rule.triggers.some((trigger) => triggerTypesMatch(trigger.type, "lane.created")));
+      if (!listened) return;
       const now = Date.now();
+      if (now < laneCreatedPausedUntil) {
+        // Still coming: the pause waits for a quiet stretch. Logged once, when it began.
+        laneCreatedPausedUntil = now + LANE_CREATED_QUIET_MS;
+        return;
+      }
       laneCreatedDispatches = laneCreatedDispatches.filter((at) => now - at < LANE_CREATED_BURST_WINDOW_MS);
       if (laneCreatedDispatches.length >= LANE_CREATED_BURST_LIMIT) {
-        logger.warn("automations.lane_created.burst_skipped", { laneId: args.laneId, inWindow: laneCreatedDispatches.length });
+        laneCreatedPausedUntil = now + LANE_CREATED_QUIET_MS;
+        laneCreatedDispatches = [];
+        logger.error("automations.lane_created.paused", { laneId: args.laneId, limit: LANE_CREATED_BURST_LIMIT });
         return;
       }
       laneCreatedDispatches.push(now);
@@ -6521,6 +6536,8 @@ export function createAutomationService({
         summary: `Lane created: ${args.laneName}`,
         reason: "lane_created",
         scheduledAt: nowIso(),
+      }).catch((error) => {
+        logger.warn("automations.lane_created.failed", { laneId: args.laneId, error: error instanceof Error ? error.message : String(error) });
       });
     },
 
@@ -6535,6 +6552,8 @@ export function createAutomationService({
         summary: `Lane archived: ${args.laneName}`,
         reason: "lane_archived",
         scheduledAt: nowIso(),
+      }).catch((error) => {
+        logger.warn("automations.lane_archived.failed", { laneId: args.laneId, error: error instanceof Error ? error.message : String(error) });
       });
     },
 

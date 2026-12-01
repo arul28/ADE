@@ -1,4 +1,3 @@
-import { FOUND_FEATURE_IDS, isFoundFeatureId, type FoundFeatures } from "../../shared/foundFeatures";
 import {
   AppWindow,
   ArrowCounterClockwise,
@@ -60,6 +59,7 @@ import {
   UsersThree,
   type Icon,
 } from "@phosphor-icons/react";
+import { FOUND_FEATURE_IDS, foundAt, type FoundFeatures } from "../../shared/foundFeatures";
 import type { ConnectionsPanelTab } from "../lib/connectionsPanel";
 import { openConnectionsPanel } from "../lib/connectionsPanel";
 import { isWebClientMode } from "../lib/webClientMode";
@@ -669,7 +669,7 @@ export function foundProgress(found: FoundFeatures, group?: AdeTipGroupId): { fo
   for (const tip of ADE_TIPS) {
     if ((group && tip.group !== group) || !tipCanBeFound(tip.id)) continue;
     total += 1;
-    if (isFoundFeatureId(tip.id) && found[tip.id] !== undefined) count += 1;
+    if (foundAt(found, tip.id) !== undefined) count += 1;
   }
   return { found: count, total };
 }
@@ -703,7 +703,7 @@ export function tipsLeadingFrom(found: FoundFeatures): AdeTip[] {
   const seen = new Set<string>();
   for (const [id] of finds) {
     for (const next of TIP_LEADS_TO[id as AdeTipId] ?? []) {
-      if (seen.has(next) || (isFoundFeatureId(next) && found[next] !== undefined)) continue;
+      if (seen.has(next) || foundAt(found, next) !== undefined) continue;
       seen.add(next);
       const tip = byId.get(next);
       if (tip) out.push(tip);

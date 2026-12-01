@@ -8,7 +8,7 @@ import { activityBoardColumn } from "../../../shared/attention/activityBoardColu
 import type { RemoteRuntimeConnectionSnapshot } from "../../../shared/types";
 import { showToast } from "../app/toast/toastStore";
 import type { RecentProjectGroup } from "../app/projectTabGrouping";
-import { localDayKey } from "../usage/ActivityHeatmap";
+import { localDayKey } from "../../lib/localDay";
 import {
   ActivityUsageCard,
   LimitsMachinesCard,

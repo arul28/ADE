@@ -26,7 +26,7 @@ import { AdeTourCursorArt } from "../tour/AdeTourCursorArt";
 import { useGoTo } from "../spotlight/useGoTo";
 import { markTipTried, setTipCardsOff, tipCardsOff, useSuggestionRulesVersion } from "../../../onboarding/situationalSuggestions";
 import { useFoundFeatures } from "../../../onboarding/foundFeatures";
-import { isFoundFeatureId, type FoundFeatures } from "../../../../shared/foundFeatures";
+import { foundAt, type FoundFeatures } from "../../../../shared/foundFeatures";
 import "./adeTips.css";
 import { BRAND } from "../../../../shared/brand";
 
@@ -250,7 +250,7 @@ export function AdeTipsDialog({
                   index={index + 1}
                   focused={tip.id === focusTipId}
                   canTry={tipActionAvailable(tip.action)}
-                  foundAt={isFoundFeatureId(tip.id) ? found[tip.id] ?? null : null}
+                  foundAt={foundAt(found, tip.id) ?? null}
                   onTry={() => tryTip(tip)}
                 />
               ))}
@@ -355,11 +355,12 @@ function FoundMark({ at }: { at: number }) {
   );
 }
 
-/** Every feature DAEX can tell you used, one segment each in its group's colour, lit once found. */
+/** The found dial's size, ring width and the gap between segments, in px. */
 const DIAL_SIZE = 76;
 const DIAL_STROKE = 6;
 const DIAL_GAP = 2.2;
 
+/** Every feature DAEX can tell you used, one segment each in its group's colour, lit once found. */
 function FoundDial({ found }: { found: FoundFeatures }) {
   const segments = useMemo(() => ADE_TIPS.filter((tip) => tipCanBeFound(tip.id)), []);
   const { found: count, total } = foundProgress(found);
@@ -384,7 +385,7 @@ function FoundDial({ found }: { found: FoundFeatures }) {
       <svg width={DIAL_SIZE} height={DIAL_SIZE} viewBox={`0 0 ${DIAL_SIZE} ${DIAL_SIZE}`} aria-hidden>
         <g transform={`rotate(-90 ${DIAL_SIZE / 2} ${DIAL_SIZE / 2})`}>
           {segments.map((tip, index) => {
-            const lit = isFoundFeatureId(tip.id) && found[tip.id] !== undefined;
+            const lit = foundAt(found, tip.id) !== undefined;
             return (
               <circle
                 key={tip.id}

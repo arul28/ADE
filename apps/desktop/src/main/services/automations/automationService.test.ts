@@ -8,6 +8,7 @@ import initSqlJs from "sql.js";
 import type { Database, SqlJsStatic } from "sql.js";
 import {
   createAutomationService,
+  dispatchLaneAutomation,
   normalizeRuntimeRule,
   presetToTemplate,
   resolveLaneNameTemplate,
@@ -195,6 +196,25 @@ describe("triggerMatches", () => {
   });
 });
 
+describe("dispatchLaneAutomation", () => {
+  const lane = { branchRef: "refs/heads/feature", folder: "web" } as never;
+  it.each([
+    ["a lane a person made runs lane.created", { type: "lane-created", laneId: "l1", laneName: "Feature", lane }, "created"],
+    ["an automation's own lane does not", { type: "lane-created", laneId: "l1", laneName: "Feature", lane, origin: "automation" }, null],
+    ["a moved chat's copy does not", { type: "lane-created", laneId: "l1", laneName: "Feature", lane, origin: "move" }, null],
+    ["an archive runs lane.archived", { type: "lane-archived", laneId: "l1", laneName: "Feature", branchRef: "refs/heads/feature", folder: "web" }, "archived"],
+    ["a rename runs nothing", { type: "lane-renamed", laneId: "l1", laneName: "Feature" }, null],
+  ] as const)("%s", (_name, event, expected) => {
+    const automations = { onLaneCreated: vi.fn(), onLaneArchived: vi.fn() };
+    dispatchLaneAutomation(automations, event as never);
+    const lane = { laneId: "l1", laneName: "Feature", branchRef: "refs/heads/feature", folder: "web" };
+    if (expected === "created") expect(automations.onLaneCreated).toHaveBeenCalledWith(lane);
+    else expect(automations.onLaneCreated).not.toHaveBeenCalled();
+    if (expected === "archived") expect(automations.onLaneArchived).toHaveBeenCalledWith(lane);
+    else expect(automations.onLaneArchived).not.toHaveBeenCalled();
+  });
+});
+
 describe("advanceLaneToPrHead", () => {
   const git = (cwd: string, ...args: string[]) => {
     return execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
@@ -290,7 +310,7 @@ describe("resolvePrBranchLane", () => {
       advanceLaneToPrHead: async () => {},
     });
     expect(result).toEqual(lane);
-    expect(createLaneFromPrBranch).toHaveBeenCalledWith({ prUrlOrNumber: pr.url, laneName: "Dependabot: Bump" });
+    expect(createLaneFromPrBranch).toHaveBeenCalledWith({ prUrlOrNumber: pr.url, laneName: "Dependabot: Bump" }, { origin: "automation" });
   });
 
   it("uses the lane a racing event just imported instead of failing", async () => {
@@ -2007,7 +2027,7 @@ describe("automationService integration", () => {
       expect(createLane).toHaveBeenCalledWith(expect.objectContaining({
         name: "Fix checkout",
         description: "https://github.com/arul28/ADE/issues/123",
-      }));
+      }), { origin: "automation" });
       expect(createSession).toHaveBeenCalledWith(expect.objectContaining({
         laneId: "lane-issue",
         modelId: "opencode/openai/gpt-5.4",
@@ -2571,7 +2591,7 @@ describe("automationService integration", () => {
       expect(run.status).toBe("succeeded");
       expect(createLane).toHaveBeenCalledWith(expect.objectContaining({
         name: "Fallback rule name",
-      }));
+      }), { origin: "automation" });
     } finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });
     }

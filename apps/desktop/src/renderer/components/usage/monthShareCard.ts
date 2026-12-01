@@ -1,4 +1,5 @@
 import { BRAND } from "../../../shared/brand";
+import { compactCount, roundRect } from "../shared/shareCardCanvas";
 import type { MonthRecap } from "./usageMonthModel";
 
 /**
@@ -19,24 +20,6 @@ const WIDTH = 1200;
 const HEIGHT = 675;
 /** Activity levels 1–4, violet from faint to bright; 0 is the empty cell. */
 const LEVEL_FILL = ["rgba(255,255,255,0.05)", "rgba(137,87,229,0.32)", "rgba(137,87,229,0.55)", "rgba(163,113,247,0.8)", "#c09bff"];
-
-function compact(value: number): string {
-  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(value >= 10_000_000_000 ? 0 : 1)}B`;
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1)}M`;
-  if (value >= 10_000) return `${Math.round(value / 1000)}k`;
-  if (value >= 1000) return `${(value / 1000).toFixed(1)}k`;
-  return String(value);
-}
-
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
 
 function spaced(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, tracking: number) {
   let cursor = x;
@@ -117,11 +100,12 @@ export async function drawMonthShareCard(data: MonthShareData): Promise<string> 
   }
 
   // Four counts, two by two, under the headline.
+  const counts = recap.counts;
   const tiles: Array<{ label: string; value: string; color: string }> = [
-    { label: "Chats", value: `${compact(recap.chats)}${recap.chatsPartial ? "+" : ""}`, color: "#ffffff" },
-    { label: "PRs landed", value: compact(recap.prs), color: "#c09bff" },
-    { label: "Commits", value: compact(recap.commits), color: "#ffffff" },
-    { label: "Tokens", value: recap.tokens > 0 ? compact(recap.tokens) : "—", color: "#7cc4ff" },
+    { label: "Sessions", value: counts ? `${compactCount(counts.sessions)}${counts.partial ? "+" : ""}` : "—", color: "#ffffff" },
+    { label: "PRs landed", value: counts ? compactCount(counts.prs) : "—", color: "#c09bff" },
+    { label: "Commits", value: counts ? compactCount(counts.commits) : "—", color: "#ffffff" },
+    { label: "Tokens", value: recap.tokens > 0 ? compactCount(recap.tokens) : "—", color: "#7cc4ff" },
   ];
   const tileTop = pad + 196;
   const tileH = 96;

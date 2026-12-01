@@ -1461,7 +1461,8 @@ export function createFileService({
       const workspace = resolveWorkspace(args.workspaceId);
       const normalizedRel = assertMutablePathAllowed(workspace.rootPath, args.path);
       const { absPath } = ensureSafePath(workspace.rootPath, args.path, { allowMissing: true });
-      if (!nonAsarFs.existsSync(absPath)) {
+      const created = !nonAsarFs.existsSync(absPath);
+      if (created) {
         withUserPath(() => secureWriteFileWithinRoot(workspace.rootPath, args.path, args.content ?? "", "utf8"));
       }
       invalidateGitStatusCache(workspace.rootPath);
@@ -1474,7 +1475,7 @@ export function createFileService({
         shouldIgnore: shouldIgnoreForRoot(workspace.rootPath)
       });
       emitLaneMutation(args.workspaceId, "file_create");
-      markFeatureFound("files");
+      if (created) markFeatureFound("files");
     },
 
     createDirectory(args: FilesCreateDirectoryArgs): void {

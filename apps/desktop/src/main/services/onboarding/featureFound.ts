@@ -35,7 +35,8 @@ export function markFeatureFound(id: FoundFeatureId): void {
   try {
     sink(id);
   } catch {
-    // Best effort: finding a feature never fails the action that found it.
+    // Never fails the action that found it. The recorder logs its own
+    // failures; this only guards a sink that does not.
   }
 }
 
@@ -60,25 +61,55 @@ type SettingsStore = {
  * machine's finds. Already found, here or on any machine the store has heard
  * from: nothing is written, so a machine only gets a key once it finds
  * something new (every DAEX Cloud lane is its own machine; most never need
- * one). A write the store refuses (signed out) is simply tried again the next
- * time.
+ * one).
+ *
+ * Signed out (local-only, or after a sign-out) it does nothing at all: the
+ * store would only refuse the write. Ids already settled for the signed-in
+ * account are remembered, so a feature used all day costs one Set lookup.
  */
 export function createFeatureFoundRecorder(args: {
   store: SettingsStore;
   getDeviceId: () => string | null;
+  /** The signed-in account, or null when signed out. */
+  getAccountUserId: () => string | null;
   /** Told after a new find was filed, so open windows can read it now rather than at the next pull. */
   onFound?: (id: FoundFeatureId) => void;
+  logger?: { warn: (event: string, fields?: Record<string, unknown>) => void };
   now?: () => number;
 }): FoundSink {
   const now = args.now ?? Date.now;
+  let account: string | null = null;
+  let deviceId: string | null = null;
+  /** Ids found for `account` (filed here or seen from another machine). */
+  const settled = new Set<FoundFeatureId>();
+  let warned = false;
   return (id) => {
-    const key = foundFeaturesKey("machine", args.getDeviceId());
-    if (!key) return;
-    const at = now();
-    const found = readFoundFeatures(args.store.get(ACCOUNT_SCOPE_ALL, key), at);
-    if (found[id] !== undefined) return;
-    if (joinFoundFeatures(args.store.list(ACCOUNT_SCOPE_ALL), at)[id] !== undefined) return;
-    const value: FoundFeaturesRecord = { v: 1, found: { ...found, [id]: at } };
-    if (args.store.set(ACCOUNT_SCOPE_ALL, key, value)) args.onFound?.(id);
+    try {
+      const userId = args.getAccountUserId();
+      if (!userId) return;
+      if (userId !== account) {
+        account = userId;
+        deviceId = null;
+        settled.clear();
+      }
+      if (settled.has(id)) return;
+      deviceId ??= args.getDeviceId();
+      const key = foundFeaturesKey("machine", deviceId);
+      if (!key) return;
+      const at = now();
+      if (joinFoundFeatures(args.store.list(ACCOUNT_SCOPE_ALL), at)[id] !== undefined) {
+        settled.add(id);
+        return;
+      }
+      const found = readFoundFeatures(args.store.get(ACCOUNT_SCOPE_ALL, key), at);
+      const value: FoundFeaturesRecord = { v: 1, found: { ...found, [id]: at } };
+      if (!args.store.set(ACCOUNT_SCOPE_ALL, key, value)) return;
+      settled.add(id);
+      args.onFound?.(id);
+    } catch (error) {
+      if (warned) return;
+      warned = true;
+      args.logger?.warn("feature_found.record_failed", { id, error: error instanceof Error ? error.message : String(error) });
+    }
   };
 }

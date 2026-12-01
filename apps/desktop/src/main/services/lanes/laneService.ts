@@ -174,7 +174,8 @@ import type {
   SessionGitHubIssueLink,
   SessionJiraIssueLink,
   SessionLinearIssueLink,
-  UpdateLaneAppearanceArgs
+  UpdateLaneAppearanceArgs,
+  LaneCreatedOrigin,
 } from "../../../shared/types";
 import { legacyLaneEmojiIcon, legacyLaneIconEmoji, normalizeLaneEmoji } from "../../../shared/laneEmoji";
 import { resolveAdeLayout } from "../../../shared/adeLayout";
@@ -1575,11 +1576,12 @@ export type LaneCreateRuntimeOptions = {
   /** The caller already fetched the start branch (the chat launch's fetch stage). */
   skipStartFetch?: boolean;
   /**
-   * An automation run made this lane. Its `lane-created` event says so, and
-   * `lane.created` rules do not run for it: a rule that makes a lane would
-   * otherwise feed on its own lanes.
+   * Made by an automation run, or as the copy of a moved chat's lane. Its
+   * `lane-created` event says so, and `lane.created` rules do not run for it:
+   * a rule that makes a lane would otherwise feed on its own lanes, and a
+   * moved lane is not a new one.
    */
-  byAutomation?: boolean;
+  origin?: LaneCreatedOrigin;
 };
 
 export type LaneDeleteTeardownDeps = {
@@ -4614,7 +4616,7 @@ export function createLaneService({
       laneName: summary.name,
       color: summary.color,
       lane: summary,
-      ...(runtimeOptions.byAutomation ? { byAutomation: true } : {}),
+      ...(runtimeOptions.origin ? { origin: runtimeOptions.origin } : {}),
     });
 
     return summary;
@@ -7345,7 +7347,7 @@ export function createLaneService({
             autoNamedBranch,
             ...issues,
           }, runtimeOptions);
-          if (!runtimeOptions.byAutomation) markFeatureFound("lanes");
+          if (!runtimeOptions.origin) markFeatureFound("lanes");
           return {
             ...lane,
             createdFrom: {
@@ -7431,7 +7433,7 @@ export function createLaneService({
             });
           }
         }
-        if (!runtimeOptions.byAutomation) markFeatureFound("lanes");
+        if (!runtimeOptions.origin) markFeatureFound("lanes");
         return {
           ...lane,
           createdFrom: {
@@ -7471,7 +7473,7 @@ export function createLaneService({
          */
         disableGitHooks?: boolean;
       },
-      runtimeOptions: { laneId?: string } = {},
+      runtimeOptions: Pick<LaneCreateRuntimeOptions, "laneId" | "origin"> = {},
     ): Promise<LaneSummary> {
       const rawRef = (args.branchRef ?? "").trim();
       if (!rawRef) throw new Error("branchRef is required");
@@ -7678,6 +7680,7 @@ export function createLaneService({
           laneName: summary.name,
           color: summary.color,
           lane: summary,
+          ...(runtimeOptions.origin ? { origin: runtimeOptions.origin } : {}),
         });
         return summary;
       } catch (error) {

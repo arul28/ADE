@@ -1964,10 +1964,12 @@ function AppNavigationBridge() {
     const onNavigate = window.ade?.app?.onNavigate;
     if (!onNavigate) return;
     return onNavigate((request: AppNavigationRequest) => {
-      // A link that landed on its target (this window, another machine, the
-      // phone's link) is the deep-link feature doing its job.
+      // A DAEX link (from the OS, a chat or the phone; `protocolHandler.ts`
+      // tags those `deeplink:*`) that landed on its target. A notification's
+      // own jump is not a link someone opened.
+      const isLink = request.source?.startsWith("deeplink:") === true;
       void dispatchLatest(request.target).then((landed) => {
-        if (landed) markFoundHere("deep-links");
+        if (landed && isLink) markFoundHere("deep-links");
       });
     });
   }, [dispatchLatest]);
@@ -2025,6 +2027,10 @@ function AppNavigationBridge() {
   // schemes and silently drops the click). External http(s)/file URLs never
   // reach here — their callers keep the built-in browser path.
   React.useEffect(() => {
+    // A link someone clicked that landed is the deep-link feature at work.
+    const openLink = (target: AppNavigationTarget) => dispatchLatest(target).then((landed) => {
+      if (landed) markFoundHere("deep-links");
+    });
     const onOpenDeeplink = (event: Event) => {
       const url = (event as CustomEvent<OpenDeeplinkDetail>).detail?.url;
       if (!url) return;
@@ -2034,7 +2040,7 @@ function AppNavigationBridge() {
       // A link that names an account project goes through main too: main
       // reads the account list and picks the copy (L33).
       if (!ownershipOfTarget(parsed.target) && !accountProjectIdOfTarget(parsed.target)) {
-        void dispatchLatest(target);
+        void openLink(target);
         return;
       }
       // A link that names its computer and project opens there, the way one
@@ -2044,14 +2050,14 @@ function AppNavigationBridge() {
       const unowned = { ...target, ownership: null } as AppNavigationTarget;
       const handOff = window.ade?.app?.openOwnedDeeplink;
       if (!handOff) {
-        void dispatchLatest(unowned);
+        void openLink(unowned);
         return;
       }
       void handOff(url)
         .then((accepted) => {
-          if (!accepted) void dispatchLatest(unowned);
+          if (!accepted) void openLink(unowned);
         })
-        .catch(() => dispatchLatest(unowned));
+        .catch(() => openLink(unowned));
     };
     window.addEventListener(ADE_OPEN_DEEPLINK_EVENT, onOpenDeeplink);
     return () => window.removeEventListener(ADE_OPEN_DEEPLINK_EVENT, onOpenDeeplink);

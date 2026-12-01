@@ -174,6 +174,7 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
         await passwords.saveSecret({ name, value: entry.value, projectScope });
         (before.has(name) ? result.replaced : result.imported).push(name);
       }
+      markFeatureFound("secrets");
       return result;
     },
     // A `.env` file in this project's main checkout, on this machine (the
@@ -204,6 +205,7 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
         await passwords.saveSecret({ name, value: entry.value, projectScope });
         (before.has(name) ? result.replaced : result.imported).push(name);
       }
+      markFeatureFound("secrets");
       return result;
     },
     // The secrets one project's commands get (or those for every project),

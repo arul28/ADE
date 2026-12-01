@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { markFoundHere } from "../onboarding/foundFeatures";
 import type { ChatLaunchEvent, OpenProjectBinding } from "../../shared/types";
 import { isChatLaunchTerminal, laneSetupLaunchIdFromCardId } from "../../shared/chatLaunch";
 import { useAppStore } from "./appStore";
@@ -158,6 +159,11 @@ export function useChatLaunchSync(): void {
       try {
         unsubscribe = api.onEvent(
           (event) => {
+            // A DAEX Cloud lane launched from this app is run by the app's
+            // main process, which has no found-features recorder: file it here.
+            if (event.type === "launch-updated" && event.launch.cloud && event.launch.phase === "completed") {
+              markFoundHere("ade-cloud");
+            }
             if (!disposed) coalescer.push(binding, event);
           },
           pin,

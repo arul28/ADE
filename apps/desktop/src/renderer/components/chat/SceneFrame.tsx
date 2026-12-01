@@ -191,10 +191,6 @@ export function SceneFrame({
   const canFileProof = chatRunsOnThisComputer(chatScope);
   const parsed = useMemo(() => parseSceneFence(source), [source]);
   const failed = isSceneParseFailure(parsed);
-  // An agent answered with a live chart, view or form and it rendered here.
-  useEffect(() => {
-    if (!failed) markFoundHere("scenes");
-  }, [failed]);
   const usesThree = !failed && sceneUsesThree(parsed.html);
   const title = (!failed && parsed.title) || "Generated view";
   const frameRef = useRef<HTMLIFrameElement | null>(null);
@@ -344,6 +340,10 @@ export function SceneFrame({
   const [stage, setStage] = useState<FrameStage | null>(null);
   const current = stage && src !== null && stage.src === src ? stage : null;
   const ready = Boolean(current?.ready);
+  // An agent answered with a live chart, view or form, and it drew here.
+  useEffect(() => {
+    if (ready && !streaming && !drawFailed) markFoundHere("scenes");
+  }, [ready, streaming, drawFailed]);
   const settled = Boolean(current?.settled);
   const frameShown = Boolean(current?.revealed);
   const readyRef = useRef(false);

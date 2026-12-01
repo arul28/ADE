@@ -1,7 +1,7 @@
 import { normalizeCompactionSettings } from "../../../shared/compactionSettings";
-import { markFeatureFound } from "../onboarding/featureFound";
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { CLOUD_DEFAULT_TIER_SETTING_KEY } from "../../../shared/cloudTiers";
+import { markFeatureFound } from "../onboarding/featureFound";
 import {
   resolveContinueAfterRestart,
   writeSavedContinueAfterRestart,

@@ -3,7 +3,7 @@ import { GitMerge, RocketLaunch, ShareNetwork } from "@phosphor-icons/react";
 import { WelcomeCardHead } from "../../projects/ProjectWelcomeSidePanels";
 import { formatCompact } from "../../../lib/format";
 import { useAccountStatus } from "../../../lib/account";
-import { localDayKey } from "../../usage/ActivityHeatmap";
+import { localDayKey } from "../../../lib/localDay";
 import { useActivityStore } from "../../../state/activityStore";
 import { ShareImageDialog } from "../../shared/ShareImageDialog";
 import { showToast } from "../../app/toast/toastStore";

@@ -5,7 +5,7 @@ import { useAppStore } from "../../../state/appStore";
 import { adeTipGroup, machineTipOrder, runTipAction, tipActionAvailable, tipIndexForDay } from "../../../onboarding/adeTips";
 import { markTipTried } from "../../../onboarding/situationalSuggestions";
 import { useFoundFeatures } from "../../../onboarding/foundFeatures";
-import { isFoundFeatureId } from "../../../../shared/foundFeatures";
+import { foundAt } from "../../../../shared/foundFeatures";
 import { openAdeTips } from "../../onboarding/tips/AdeTipsDialog";
 import { useGoTo } from "../../onboarding/spotlight/useGoTo";
 import { AdeTourCursorArt } from "../../onboarding/tour/AdeTourCursorArt";
@@ -34,7 +34,7 @@ export default function AdeTipsWidget({ item }: HomeWidgetProps) {
   // Features already used are not news: the widget steps through the rest (all of them once every one is found).
   const order = useMemo(() => {
     const all = machineTipOrder();
-    const left = all.filter((tip) => !isFoundFeatureId(tip.id) || found[tip.id] === undefined);
+    const left = all.filter((tip) => foundAt(found, tip.id) === undefined);
     return left.length ? left : all;
   }, [found]);
   const count = order.length;

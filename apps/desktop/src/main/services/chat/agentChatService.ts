@@ -59145,7 +59145,7 @@ export function createAgentChatService(args: {
               ...input,
               // The bundle may carry commits the person never pushed.
               publishUpstream: false,
-            }),
+            }, { origin: "move" }),
             deleteLane: async (laneId) => {
               await laneService.delete({ laneId, deleteBranch: false, force: true });
             },
@@ -59163,7 +59163,7 @@ export function createAgentChatService(args: {
             branchRef,
             name: capsule.source.laneName,
             description: `Received from ${capsule.source.machineName}`,
-          });
+          }, { origin: "move" });
         } catch (error) {
           lanes = await laneService.list({ includeArchived: false, includeStatus: true });
           destinationLane = lanes.find((lane) => lane.branchRef.replace(/^refs\/heads\//, "") === branchRef) ?? null;

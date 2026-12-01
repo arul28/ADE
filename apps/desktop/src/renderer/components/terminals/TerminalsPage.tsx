@@ -2287,7 +2287,10 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
             workFoldBusyLanes={work.workFoldBusyLanes}
             setWorkFoldBusyLanes={work.setWorkFoldBusyLanes}
             workFocusGrid={work.workFocusGrid}
-            setWorkFocusGrid={work.setWorkFocusGrid}
+            setWorkFocusGrid={(enabled: boolean) => {
+              if (enabled) markFoundHere("grid-view");
+              work.setWorkFocusGrid(enabled);
+            }}
             onFocusQueueChange={focus.setQueueItems}
             focusMarks={focus.marks}
             focusPager={focus.pager}

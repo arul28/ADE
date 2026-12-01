@@ -394,6 +394,8 @@ export function createAccountRuntimeLifecycle(options: AccountRuntimeLifecycleOp
     getAccountVault: () => accountVaultStore ? accountVaultBridge : null,
     /** This machine's sync device id, the one its account-settings writes carry. */
     getAccountDeviceId: accountStoreDeviceId,
+    /** The signed-in account's id, or null when signed out. */
+    getAccountUserId: accountStoreUserId,
     initialize,
   };
 }

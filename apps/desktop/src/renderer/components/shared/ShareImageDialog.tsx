@@ -2,7 +2,7 @@ import { Copy, DownloadSimple } from "@phosphor-icons/react";
 import { Dialog } from "../ui/dialog";
 import { showToast } from "../app/toast/toastStore";
 import { isAdeAvailable } from "../../lib/adeAvailability";
-import "../home/homeWidgets.css";
+import "./ShareImageDialog.css";
 
 /**
  * Preview of a drawn share card (a PNG data URL) with Save as… and Copy
@@ -33,7 +33,7 @@ export function ShareImageDialog({
       description={description}
       width={720}
       footer={(
-        <div className="ade-shipped-share-actions">
+        <div className="share-image-actions">
           <button
             type="button"
             className="kit-btn"
@@ -65,7 +65,7 @@ export function ShareImageDialog({
         </div>
       )}
     >
-      <img className="ade-shipped-share-preview" src={url} alt={alt} />
+      <img className="share-image-preview" src={url} alt={alt} />
     </Dialog>
   );
 }

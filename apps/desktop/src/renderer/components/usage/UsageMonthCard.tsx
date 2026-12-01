@@ -14,7 +14,7 @@ import { drawMonthShareCard, type MonthShareData } from "./monthShareCard";
 /**
  * "November so far": the month across every machine on the account, from the
  * account-wide stats read Home already makes (no read of its own). Active
- * days and the streak lead; chats, PRs landed and tokens follow; one bar a
+ * days and the streak lead; sessions, PRs landed and tokens follow; one bar a
  * day, tall on busy days and tinted by the provider that did most of it; the
  * token split under it. Share draws the same numbers as an image.
  *
@@ -23,16 +23,18 @@ import { drawMonthShareCard, type MonthShareData } from "./monthShareCard";
  */
 
 const OTHER_COLOR = "var(--kit-text-3, var(--color-muted-fg))";
+/** "Other" on the share image, which has no theme variables. */
+const OTHER_COLOR_SHARE = "rgba(255,255,255,0.35)";
 const SPLIT_SHOWN = 3;
 
 export function UsageMonthCard({ stats, compact = false }: { stats: AdeUsageStats; compact?: boolean }) {
   const theme = useAppStore((state) => state.theme);
   const { status } = useAccountStatus();
   const recap = useMemo(() => buildMonthRecap(stats), [stats]);
-  const [share, setShare] = useState<{ url: string } | null>(null);
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [drawing, setDrawing] = useState(false);
 
-  const split = useMemo(() => splitProviders(recap, theme), [recap, theme]);
+  const split = useMemo(() => splitProviders(recap, theme, OTHER_COLOR), [recap, theme]);
 
   if (recap.activeDays === 0) {
     return (
@@ -51,15 +53,11 @@ export function UsageMonthCard({ stats, compact = false }: { stats: AdeUsageStat
     const data: MonthShareData = {
       recap,
       userName: status.signedIn ? status.name?.trim() || null : null,
-      providers: splitProviders(recap, "dark").map(({ name, color, share }) => ({
-        name,
-        color: color === OTHER_COLOR ? "rgba(255,255,255,0.35)" : color,
-        share,
-      })),
+      providers: splitProviders(recap, "dark", OTHER_COLOR_SHARE),
     };
     setDrawing(true);
     try {
-      setShare({ url: await drawMonthShareCard(data) });
+      setShareUrl(await drawMonthShareCard(data));
     } catch (error) {
       showToast({ tone: "error", title: "Couldn't draw the card", message: error instanceof Error ? error.message : String(error) });
     } finally {
@@ -124,16 +122,16 @@ export function UsageMonthCard({ stats, compact = false }: { stats: AdeUsageStat
 
       <dl className="usage-month-stats">
         <div>
-          <dd>{formatCompact(recap.chats)}{recap.chatsPartial ? "+" : ""}</dd>
-          <dt>chats</dt>
+          <dd>{recap.counts ? `${formatCompact(recap.counts.sessions)}${recap.counts.partial ? "+" : ""}` : "—"}</dd>
+          <dt>sessions</dt>
         </div>
         <div>
-          <dd>{formatCompact(recap.prs)}</dd>
+          <dd>{recap.counts ? formatCompact(recap.counts.prs) : "—"}</dd>
           <dt>PRs landed</dt>
         </div>
         {compact ? null : (
           <div>
-            <dd>{formatCompact(recap.commits)}</dd>
+            <dd>{recap.counts ? formatCompact(recap.counts.commits) : "—"}</dd>
             <dt>commits</dt>
           </div>
         )}
@@ -161,14 +159,14 @@ export function UsageMonthCard({ stats, compact = false }: { stats: AdeUsageStat
         </div>
       ) : null}
 
-      {share ? (
+      {shareUrl ? (
         <ShareImageDialog
-          url={share.url}
+          url={shareUrl}
           alt={`${recap.label}: ${recap.activeDays} active days`}
           title={`Share ${recap.label}`}
           description="An image of the month's numbers across your computers. Nothing is uploaded."
           fileName={`daex-${recap.key}.png`}
-          onClose={() => setShare(null)}
+          onClose={() => setShareUrl(null)}
         />
       ) : null}
     </section>
@@ -185,7 +183,7 @@ function MonthEyebrow({ recap }: { recap: MonthRecap }) {
 }
 
 /** The top providers by tokens, the rest as one "Other". */
-function splitProviders(recap: MonthRecap, theme: Parameters<typeof providerColor>[1]) {
+function splitProviders(recap: MonthRecap, theme: Parameters<typeof providerColor>[1], otherColor: string) {
   const top = recap.providers.slice(0, SPLIT_SHOWN).map((entry) => ({
     id: entry.id,
     name: humanizeProvider(entry.id),
@@ -193,5 +191,5 @@ function splitProviders(recap: MonthRecap, theme: Parameters<typeof providerColo
     share: entry.share,
   }));
   const rest = recap.providers.slice(SPLIT_SHOWN).reduce((sum, entry) => sum + entry.share, 0);
-  return rest > 0.005 ? [...top, { id: "other", name: "Other", color: OTHER_COLOR, share: rest }] : top;
+  return rest > 0.005 ? [...top, { id: "other", name: "Other", color: otherColor, share: rest }] : top;
 }

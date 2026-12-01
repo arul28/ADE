@@ -6197,7 +6197,7 @@ describe("prService.createLaneFromPrBranch", () => {
       branchRef: "ade-pr-404/feature/unmapped",
       name: "Fork branch PR",
       baseBranch: "main",
-    }));
+    }), {});
     expect(db.run).toHaveBeenCalledWith(
       expect.stringContaining("insert into pull_requests("),
       expect.arrayContaining(["lane-fork-imported", REPO.owner, REPO.name, 404, "Fork branch PR", "open", "main", "feature/unmapped"]),
@@ -6241,7 +6241,7 @@ describe("prService.createLaneFromPrBranch", () => {
     expect(laneService.importBranch).toHaveBeenCalledWith(expect.objectContaining({
       name: "Unmapped branch PR",
       baseBranch: "main",
-    }));
+    }), {});
     expect(laneService.importBranch.mock.calls[0]?.[0]?.branchRef).toMatch(/feature\/unmapped$/);
     expect(db.run).toHaveBeenCalledWith(
       expect.stringContaining("insert into pull_requests("),

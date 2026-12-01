@@ -810,6 +810,9 @@ export type LaneDeleteEvent = {
  */
 export const LANES_INVALIDATED_LANE_ID = "__ade_web_invalidation__";
 
+/** Why a lane was made without a person asking for a new one (`LaneLifecycleEvent.origin`). */
+export type LaneCreatedOrigin = "automation" | "move";
+
 /**
  * Fired once when a lane reaches a lifecycle transition, or when its persisted
  * branch identity changes and every renderer surface must refresh. Distinct from
@@ -848,8 +851,13 @@ export type LaneLifecycleEvent = {
   branchRef?: string;
   /** `lane-archived`: the lane's folder, for automations that match on it. */
   folder?: string | null;
-  /** `lane-created`: an automation run made the lane, so `lane.created` rules skip it. */
-  byAutomation?: boolean;
+  /**
+   * `lane-created`: who made the lane when it was not a person asking for a
+   * new one. An automation run's own lane, or an existing lane arriving on
+   * this machine (a moved chat's copy, a kept DAEX Cloud lane restored).
+   * `lane.created` rules skip both.
+   */
+  origin?: LaneCreatedOrigin;
   /** True when ADE adopted the branch on its own because an agent in the lane switched to it. */
   adoptedByAgent?: boolean;
   /**

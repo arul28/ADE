@@ -1811,7 +1811,9 @@ export async function createAdeRuntime(args: {
       teardown.push(addFeatureFoundSink(createFeatureFoundRecorder({
         store: accountSettingsStore,
         getDeviceId: accountRuntimeLifecycle.getAccountDeviceId,
+        getAccountUserId: accountRuntimeLifecycle.getAccountUserId,
         onFound: () => pushEvent("runtime", { type: "account_settings_changed" }),
+        logger,
       })));
     }
     // The registry's secret values for the tracked agent CLIs this brain

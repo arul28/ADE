@@ -8,7 +8,6 @@ import { showToast } from "../../app/toast/toastStore";
 import { openAdeTips } from "./AdeTipsDialog";
 import type { FoundFeatureId, FoundFeatures } from "../../../../shared/foundFeatures";
 
-const TOAST_MS = 6_000;
 /**
  * How long the account must have been recording finds before one is news.
  * Someone who used DAEX before this shipped finds their everyday features in
@@ -59,7 +58,6 @@ export function FoundFeatureToastHost() {
       message: tips.length === 1 ? first.sentence : undefined,
       icon: <TipIcon size={18} weight="duotone" color={adeTipGroup(first.group).hue} />,
       actions: [{ label: "See all", onClick: () => openAdeTips(first.id) }],
-      durationMs: TOAST_MS,
     });
   }), []);
   return null;

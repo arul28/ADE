@@ -15,7 +15,7 @@
  * this shipped. Ids are ADE Tips ids (`renderer/onboarding/adeTips.ts`).
  */
 
-/** The ADE Tips that can be found, in no particular order. */
+/** The ADE Tips that can be found, grouped as ADE Tips groups them. */
 export const FOUND_FEATURE_IDS = [
   // Agents
   "at-menu",
@@ -82,6 +82,11 @@ export function isFoundFeatureId(value: unknown): value is FoundFeatureId {
   return typeof value === "string" && FOUND_IDS.has(value);
 }
 
+/** When `id` (any tip id) was first found, or undefined. */
+export function foundAt(found: FoundFeatures, id: string): number | undefined {
+  return isFoundFeatureId(id) ? found[id] : undefined;
+}
+
 /** Feature id → when it was first found (epoch ms). */
 export type FoundFeatures = Partial<Record<FoundFeatureId, number>>;
 
@@ -102,7 +107,7 @@ export function foundFeaturesKey(kind: "machine" | "window", writerId: string | 
   return WRITER_PATTERN.test(writer) ? `${KEY_PREFIX}${writer}` : null;
 }
 
-export function isFoundFeaturesKey(key: string): boolean {
+function isFoundFeaturesKey(key: string): boolean {
   return key.startsWith(KEY_PREFIX) && WRITER_PATTERN.test(key.slice(KEY_PREFIX.length));
 }
 
@@ -121,7 +126,7 @@ export function readFoundFeatures(value: unknown, now = Date.now()): FoundFeatur
 }
 
 /** Both in one, keeping the earlier time for a feature in both. */
-export function mergeFoundFeatures(left: FoundFeatures, right: FoundFeatures): FoundFeatures {
+function mergeFoundFeatures(left: FoundFeatures, right: FoundFeatures): FoundFeatures {
   const out: FoundFeatures = { ...left };
   for (const [id, at] of Object.entries(right) as Array<[FoundFeatureId, number]>) {
     const current = out[id];
