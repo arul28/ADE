@@ -653,10 +653,11 @@ export class MarketingAnalytics {
     const current = state.current;
     const eventKey = `${event}:${key}`;
     // Duplicates are judged by when the event happened; a held event can be
-    // released long after. The day's quota still counts at send time.
+    // released long after, and after a newer one from another tab, so the gap
+    // counts either way. The day's quota still counts at send time.
     const nowMs = (heldEvent?.at ?? now).getTime();
     const lastCapturedAt = current.lastCapturedAt[eventKey] ?? 0;
-    if (nowMs - lastCapturedAt < MARKETING_ANALYTICS_LIMITS.dedupeMs[event]) {
+    if (Math.abs(nowMs - lastCapturedAt) < MARKETING_ANALYTICS_LIMITS.dedupeMs[event]) {
       return this.recordDrop(state, "duplicate");
     }
     if (current.sent >= MARKETING_ANALYTICS_LIMITS.daily) {
@@ -674,7 +675,7 @@ export class MarketingAnalytics {
     current.sent += 1;
     current.eventCounts[event] = eventCount + 1;
     current.keyCounts[eventKey] = keyCount + 1;
-    current.lastCapturedAt[eventKey] = nowMs;
+    current.lastCapturedAt[eventKey] = Math.max(lastCapturedAt, nowMs);
     this.writeState(state);
     if (!this.storageHealthy) return "disabled";
 
