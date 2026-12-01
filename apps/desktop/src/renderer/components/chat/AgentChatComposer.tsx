@@ -337,11 +337,17 @@ import {
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
   OPENCODE_PERMISSION_OPTIONS,
+  PI_PERMISSION_OPTIONS,
   type CodexPermissionPreset,
   type MusePermissionPickerValue,
 } from "../shared/permissionModePickerOptions";
-import { devinModeFromControls, openCodePermissionModeForDevin } from "../../lib/nativeLaunchControls";
-import { devinChatPermissionMode } from "../../../shared/modelPermissions";
+import {
+  devinModeFromControls,
+  openCodePermissionModeForDevin,
+  openCodePermissionModeForPi,
+  piPermissionModeFromControls,
+} from "../../lib/nativeLaunchControls";
+import { devinChatPermissionMode, type PiPermissionMode } from "../../../shared/modelPermissions";
 import { chatApiPin, requireChatPin, withChatPin } from "./chatMachinePin";
 
 /** The Devin modes a parallel slot's OpenCode word carries without loss. */
@@ -6885,6 +6891,12 @@ function AgentChatComposerImpl({
       if (parallelControlSlot) parallelControlSlot.onOpenCodePermissionModeChange(value);
       else onOpenCodePermissionModeChange?.(value);
     },
+    // Pi's tier rides in the OpenCode word (`piPermissionModeFromControls`).
+    pi: (mode: PiPermissionMode) => {
+      const value = openCodePermissionModeForPi(mode);
+      if (parallelControlSlot) parallelControlSlot.onOpenCodePermissionModeChange(value);
+      else onOpenCodePermissionModeChange?.(value);
+    },
     cursor: (value: string) => {
       if (parallelControlSlot) parallelControlSlot.onCursorModeChange(value);
       else onCursorModeChange?.(value);
@@ -7027,6 +7039,20 @@ function AgentChatComposerImpl({
           options={withoutPlanning(cursorModeOptions)}
           title={nativeLockTitle} disabled={nativeControlsDisabled || (!onCursorModeChange && !parallelControlSlot)}
           onSelect={permissionAppliers.cursor}
+        />
+      );
+    }
+
+    // Pi's "plan" tier is only its read-only tool set, not a planning mode,
+    // so a personal pane keeps it (no `withoutPlanning`).
+    if (sp === "pi") {
+      return (
+        <PermissionModePicker
+          ariaLabel="Pi permission mode"
+          selectedValue={piPermissionModeFromControls({ opencodePermissionMode: opmUse ?? "edit" })}
+          options={PI_PERMISSION_OPTIONS}
+          title={nativeLockTitle} disabled={nativeControlsDisabled || (!onOpenCodePermissionModeChange && !parallelControlSlot)}
+          onSelect={permissionAppliers.pi}
         />
       );
     }

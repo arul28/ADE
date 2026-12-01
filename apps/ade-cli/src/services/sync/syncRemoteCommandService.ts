@@ -4088,6 +4088,42 @@ async function deleteLaneWithRuntimeCleanup(
   return { ok: true, savedWork: result.savedWork ?? null };
 }
 
+/**
+ * Deletes a lane only when no chat, CLI or shell ever ran in it (open,
+ * ended or archived). A discarded phone start removes the lane it made with
+ * this. The check and the delete run here together, so a session that
+ * someone starts first keeps the lane.
+ */
+async function deleteLaneIfUnused(
+  args: SyncRemoteCommandServiceArgs,
+  payload: Record<string, unknown>,
+): Promise<{ deleted: boolean }> {
+  const laneId = requireString(payload.laneId, "lanes.deleteIfUnused requires laneId.");
+  let laneType: string;
+  try {
+    laneType = args.laneService.getLaneBaseAndBranch(laneId).laneType;
+  } catch {
+    return { deleted: false }; // Already gone.
+  }
+  if (laneType === "primary") return { deleted: false };
+  const teardownEnv = await buildLaneEnvTeardown(
+    {
+      laneService: args.laneService,
+      projectConfigService: args.projectConfigService,
+      portAllocationService: args.portAllocationService,
+      laneEnvironmentService: args.laneEnvironmentService,
+      logger: args.logger,
+    },
+    laneId,
+    { includeArchived: true },
+  );
+  // Synchronous from this read to the delete call: nothing starts between.
+  if (args.sessionService.list({ laneId, limit: 1 }).length > 0) return { deleted: false };
+  await args.laneService.delete({ laneId }, { teardownEnv });
+  args.portAllocationService?.release(laneId);
+  return { deleted: true };
+}
+
 async function unarchiveLaneWithRuntimeSetup(
   args: SyncRemoteCommandServiceArgs,
   payload: Record<string, unknown>,
@@ -4577,6 +4613,10 @@ function registerLaneRemoteCommands({ args, register }: RemoteCommandRegistratio
     unarchiveLaneWithRuntimeSetup(args, payload));
   register("lanes.delete", { viewerAllowed: true, queueable: true }, async (payload) =>
     deleteLaneWithRuntimeCleanup(args, payload));
+  // Never queued: a delete sent later could find a session started meanwhile
+  // gone. An older host refuses the unknown action and keeps the lane.
+  register("lanes.deleteIfUnused", { viewerAllowed: true }, async (payload) =>
+    deleteLaneIfUnused(args, payload));
   // Deleted lanes whose unsaved work a delete kept (Recently deleted).
   register("lanes.listDeleted", { viewerAllowed: true }, async () => args.laneService.listDeletedLanes());
   register("lanes.restoreDeleted", { viewerAllowed: true }, async (payload) =>

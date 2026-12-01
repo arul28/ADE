@@ -414,8 +414,8 @@ struct CloudLaneStatusSheet: View {
           timeText: { Date(timeIntervalSince1970: $0 / 1000).formatted(date: .omitted, time: .shortened) },
           inChat: !inTerminal
         )
-        statusCard(model, power: power)
-        actions(model, power: power, instance: instance, macPhase: computer.macPhase)
+        statusCard(model, power: power, powerAction: powerAction(model, power: power, instance: instance, macPhase: computer.macPhase))
+        actions(model, power: power, instance: instance)
       } else {
         HStack(spacing: 8) {
           ProgressView().controlSize(.small)
@@ -428,7 +428,7 @@ struct CloudLaneStatusSheet: View {
     }
   }
 
-  private func statusCard(_ model: CloudLaneStatusModel, power: CloudLanePower) -> some View {
+  private func statusCard(_ model: CloudLaneStatusModel, power: CloudLanePower, powerAction: PowerAction?) -> some View {
     VStack(alignment: .leading, spacing: 12) {
       ViewThatFits(in: .horizontal) {
         HStack(alignment: .center, spacing: 10) {
@@ -441,6 +441,8 @@ struct CloudLaneStatusSheet: View {
           statePill(model, power: power)
         }
       }
+      // Under the state it changes, so the sheet at half height shows it.
+      if let powerAction { powerButton(powerAction) }
       if let setup = model.setup { lineView(CloudLaneStatusLine(key: "setup", text: setup)) }
       if let job = model.job { lineView(job) }
       if let price = model.price { priceView(price) }
@@ -644,14 +646,50 @@ struct CloudLaneStatusSheet: View {
 
   // MARK: Actions
 
-  @ViewBuilder
-  private func actions(_ model: CloudLaneStatusModel, power: CloudLanePower, instance: CloudServerInstance, macPhase: CloudMacPhase?) -> some View {
+  /// Wake, start, sleep or stop: the one action that changes the state.
+  private struct PowerAction {
+    let title: String
+    let symbol: String
+    var busy = false
+    let run: () -> Void
+  }
+
+  private func powerAction(_ model: CloudLaneStatusModel, power: CloudLanePower, instance: CloudServerInstance, macPhase: CloudMacPhase?) -> PowerAction? {
     let mac = instance.isMac
-    let idle = store.deletingSoon(instanceId: instance.id)
     // A Mac starts again with its drive; a lost drive can't, and one the server can't start now offers no start.
     let startable = mac
       ? (power == .asleep || (macPhase == .startFailed && power == .trouble)) && instance.unavailable == nil
       : power == .asleep
+    if startable {
+      let title = mac ? (macPhase == .startFailed ? "Couldn't start · Try again" : "Start the Mac") : "Wake now"
+      return PowerAction(title: title, symbol: mac ? "play.circle" : "sun.max") { wake() }
+    }
+    if power == .waking {
+      return PowerAction(title: mac ? "\(power.text(macPhase: macPhase))…" : "Waking…", symbol: "sun.horizon", busy: true) {}
+    }
+    // A Mac also stops on its own a few minutes after work ends; "Stop now" saves its drive at once.
+    if power == .awake, !model.changing {
+      return PowerAction(title: mac ? "Stop now" : "Sleep now", symbol: mac ? "stop.circle" : "moon") { askSleep(instance) }
+    }
+    return nil
+  }
+
+  private func powerButton(_ action: PowerAction) -> some View {
+    Button(action: action.run) {
+      Label(action.title, systemImage: action.symbol)
+        .font(.body.weight(.semibold))
+        .frame(maxWidth: .infinity, minHeight: 32)
+    }
+    .buttonStyle(.bordered)
+    .controlSize(.large)
+    .tint(ADEColor.accent)
+    .disabled(action.busy)
+  }
+
+  @ViewBuilder
+  private func actions(_ model: CloudLaneStatusModel, power: CloudLanePower, instance: CloudServerInstance) -> some View {
+    let mac = instance.isMac
+    let idle = store.deletingSoon(instanceId: instance.id)
     let rows: [AnyView] = {
       var rows: [AnyView] = []
       if idle != nil {
@@ -664,21 +702,10 @@ struct CloudLaneStatusSheet: View {
           heldDeleteAsk = (instance.id, held)
         }))
       }
-      if startable {
-        let title = mac ? (macPhase == .startFailed ? "Couldn't start · Try again" : "Start the Mac") : "Wake now"
-        rows.append(AnyView(actionRow(title, symbol: mac ? "play.circle" : "sun.max") { wake() }))
-      }
-      if power == .waking {
-        rows.append(AnyView(actionRow(mac ? "\(power.text(macPhase: macPhase))…" : "Waking…", symbol: "sun.horizon", disabled: true) {}))
-      }
       if !mac, instance.allows("resize"), !model.changing {
         rows.append(AnyView(actionRow("Change size", symbol: "cpu", hint: "Opens this computer's page with its sizes.") {
           CloudLaneActions.shared.manageComputer(instanceId: instance.id)
         }))
-      }
-      // A Mac also stops on its own a few minutes after work ends; "Stop now" saves its drive at once.
-      if power == .awake, !model.changing {
-        rows.append(AnyView(actionRow(mac ? "Stop now" : "Sleep now", symbol: mac ? "stop.circle" : "moon") { askSleep(instance) }))
       }
       if store.account?.pricing?.ads.on == true {
         rows.append(AnyView(actionRow(CloudAdPriceWords.turnOffAds, symbol: "megaphone", disabled: savingAds) { turnOffAds() }))

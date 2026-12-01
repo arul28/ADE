@@ -72,7 +72,7 @@ struct WorkChatStartCalls {
 
   /// `commandId`: the start's id for this create, sent again on its Retry
   /// (`WorkPhoneLaunchRun.laneCommandId`); nil makes a new one.
-  func createLane(name: String, target: WorkChatStartTarget, commandId: String? = nil) async throws -> LaneSummary {
+  func createLane(name: String, target: WorkChatStartTarget, commandId: String? = nil, queueWhenOffline: Bool = true) async throws -> LaneSummary {
     let scope = target.commandScope
     return try await sync.createLane(
       name: name,
@@ -81,13 +81,19 @@ struct WorkChatStartCalls {
       targetProjectId: scope.projectId,
       targetProjectRootPath: scope.projectRootPath,
       setUpLane: true,
-      commandId: commandId
+      commandId: commandId,
+      queueWhenOffline: queueWhenOffline
     )
   }
 
   func deleteLane(_ laneId: String, target: WorkChatStartTarget) async throws {
     let scope = target.commandScope
     try await sync.deleteLane(laneId, targetProjectId: scope.projectId, targetProjectRootPath: scope.projectRootPath)
+  }
+
+  func deleteLaneIfUnused(_ laneId: String, target: WorkChatStartTarget) async throws -> Bool {
+    let scope = target.commandScope
+    return try await sync.deleteLaneIfUnused(laneId: laneId, targetProjectId: scope.projectId, targetProjectRootPath: scope.projectRootPath)
   }
 
   func saveFiles(_ files: [WorkChatInputAttachment], target: WorkChatStartTarget) async throws -> [AgentChatFileRef] {
