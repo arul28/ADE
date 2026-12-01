@@ -202,20 +202,28 @@ export function createCtoFallbackChainAdopt<M extends CtoFallbackChainAdoptSessi
       ? managed.session.instanceId?.trim() || deps.currentDefaultInstanceId(provider) || null
       : null;
     const mainAccountTakesStep = sessionInstance === main.instanceId && (state.origin.instanceId ?? null) !== main.instanceId;
-    if (main.modelId === managed.session.modelId && (main.modelId !== state.origin.modelId || mainAccountTakesStep)) {
+    // The step the thread runs on is the main only on the main's account too.
+    const stepIsMain = main.modelId === managed.session.modelId
+      && (!isProviderInstanceProvider(provider) || sessionInstance === main.instanceId);
+    if (stepIsMain && (main.modelId !== state.origin.modelId || mainAccountTakesStep)) {
       chains.settleOnStepAsMain(managed, { modelId: main.modelId, instanceId: main.instanceId });
       logger.info("agent_chat.cto_fallback_step_became_main", { sessionId: managed.session.id, modelId: main.modelId });
       return;
     }
-    // A third model became the main (an identity-only change, such as
-    // `cto.updateIdentity`): the thread stays on its step, and the return
-    // lands on the new main model, never on the one it replaced.
-    if (main.modelId !== state.origin.modelId) {
+    // Another model, or the same model on another account, became the main
+    // (an identity-only change, such as `cto.updateIdentity`): the thread
+    // stays on its step, and the return lands on the new main, never on the
+    // one it replaced. A new model brings its own thinking level (its default
+    // when none is stored); an account-only change keeps the return's level.
+    const modelChanged = main.modelId !== state.origin.modelId;
+    if (modelChanged || (main.instanceId ?? null) !== (state.origin.instanceId ?? null)) {
       chains.setPlace(managed, {
         stepIndex: state.stepIndex,
         origin: {
           ...main,
-          reasoningEffort: main.reasoningEffort ?? state.origin.reasoningEffort ?? null,
+          reasoningEffort: modelChanged
+            ? main.reasoningEffort ?? null
+            : main.reasoningEffort ?? state.origin.reasoningEffort ?? null,
         },
         returnAt: state.returnAt,
       });
