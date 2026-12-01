@@ -4,6 +4,7 @@ import {
   cloudAdeLauncherPath,
 } from "../../../../../ade-cli/src/services/github/gitCredentialHelper";
 import { resolveMachineAdeDir } from "../../../../../ade-cli/src/services/projects/machineLayout";
+import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -20,7 +21,9 @@ import type {
 import { codedError } from "../../../shared/codedError";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import { isFsAccessRefusal } from "../../../shared/fsAccessRefusal";
-import { gitCommandError, runGit } from "../git/git";
+import { gitCommandError, resolveGitExecutable, runGit } from "../git/git";
+import { GIT_HEADLESS_PROMPT_ENV } from "../git/gitReadEnv";
+import { terminateProcessTree } from "../shared/processExecution";
 import { githubAuthHeaderGitEnv, githubHttpsRemoteOwner } from "../git/gitTransportAuth";
 import { isAdeCloudComputer } from "../adeCloud/cloudComputerRules";
 import type { Logger } from "../logging/logger";
@@ -160,7 +163,94 @@ export type CloneRepositoryOptions = {
   beforeClone?: () => Promise<void>;
   /** Wraps a real clone only: a keep-awake hold. */
   wrapClone?: <T>(run: () => Promise<T>) => Promise<T>;
+  /**
+   * A DAEX Cloud computer's first setup: clone without file contents
+   * (`cloneArgsFor`). Anywhere else, or where lazy fetches could not sign in,
+   * the clone is a full one.
+   */
+  partialClone?: boolean;
 };
+
+/**
+ * `git clone`'s arguments. A partial clone (`--filter=blob:none`) downloads
+ * commits and trees only; checkout brings the files it needs, and any other
+ * file version comes from GitHub when something reads it. It is used only on
+ * a DAEX Cloud computer that asked for it and can record `daex git
+ * credential` (`credentialLauncher`), so those later fetches sign in, a
+ * plain `git` in a terminal too. A person's own computer clones in full.
+ */
+export function cloneArgsFor(args: { url: string; rootPath: string; partialClone: boolean; credentialLauncher: string | null }): string[] {
+  const partial = args.partialClone && args.credentialLauncher !== null;
+  // `--` so a URL that starts with "-" cannot be read as a git option.
+  return ["clone", ...(partial ? ["--filter=blob:none"] : []), "--", args.url, args.rootPath];
+}
+
+/** How long a partial clone's history fill may run before it is stopped. */
+const BACKFILL_LIMIT_MS = 20 * 60_000;
+
+/**
+ * Fills a partial clone's history in the background with `git backfill`
+ * (git 2.49 and newer), so `log -p`, blame and diffs of old commits stop
+ * fetching one file at a time. Called once per DAEX Cloud lane setup, after
+ * its launch is set up and its chat started: lowest CPU priority, stopped at
+ * its time limit, never retried, and not on the computer's busy list, so it
+ * keeps nothing awake. A git without the command (Debian 12 has 2.39) leaves
+ * the clone fetching file contents as they are read, with one log line. On
+ * a full clone it finds nothing to fetch.
+ */
+export function startPartialCloneBackfill(rootPath: string, logger: Pick<Logger, "info" | "warn">): void {
+  void (async () => {
+    const startedAt = Date.now();
+    let child: ChildProcess;
+    try {
+      child = spawn(await resolveGitExecutable(), ["backfill"], {
+        cwd: rootPath,
+        env: { ...process.env, ...GIT_HEADLESS_PROMPT_ENV },
+        stdio: ["ignore", "ignore", "pipe"],
+        windowsHide: true,
+      });
+    } catch (error) {
+      logger.warn("project_scaffold.backfill_failed", { rootPath, error: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    try {
+      if (child.pid) os.setPriority(child.pid, os.constants.priority.PRIORITY_LOW);
+    } catch {
+      // Runs at normal priority: still in the background.
+    }
+    let stderr = "";
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < 4_096) stderr += chunk.toString("utf8");
+    });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      terminateProcessTree(child, "SIGTERM");
+    }, BACKFILL_LIMIT_MS);
+    timer.unref?.();
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      logger.warn("project_scaffold.backfill_failed", { rootPath, error: error.message });
+    });
+    child.on("close", (exitCode) => {
+      clearTimeout(timer);
+      const ms = Date.now() - startedAt;
+      if (exitCode === 0) {
+        logger.info("project_scaffold.backfill_done", { rootPath, ms });
+      } else if (/is not a git command/i.test(stderr)) {
+        logger.info("project_scaffold.backfill_unavailable", { rootPath, reason: "git_older_than_2_49" });
+      } else {
+        logger.warn("project_scaffold.backfill_failed", {
+          rootPath,
+          ms,
+          exitCode,
+          timedOut,
+          error: redactGitOutput(stderr.trim()).slice(-300),
+        });
+      }
+    });
+  })();
+}
 
 /**
  * Clones running in this process, by target folder. Module-wide because every
@@ -330,7 +420,7 @@ export function createProjectScaffoldService({
         }
         return await wrapClone(async () => {
           await options.beforeClone?.();
-          return await cloneIntoTarget(input, target);
+          return await cloneIntoTarget(input, target, options.partialClone === true);
         });
       })(),
     };
@@ -366,13 +456,13 @@ export function createProjectScaffoldService({
    * in (`gitCredentialHelper.ts`). On a person's own computer nothing is
    * recorded: ADE's own git passes the token per command, and the person's
    * git setup works as in any repository. Best effort: a failure is logged.
+   * True when the helper is recorded.
    */
-  const recordCloudCredentialHelper = async (rootPath: string): Promise<void> => {
-    if (!isAdeCloudComputer()) return;
-    const launcher = cloudAdeLauncherPath(resolveMachineAdeDir());
+  const recordCloudCredentialHelper = async (rootPath: string, launcher: string | null): Promise<boolean> => {
+    if (!isAdeCloudComputer()) return false;
     if (!launcher) {
       logger.warn("project_scaffold.clone_credential_helper_skipped", { reason: "no_launcher" });
-      return;
+      return false;
     }
     const configure = (args: string[]) => runGit(["config", "--local", ...args], { cwd: rootPath, timeoutMs: 10_000 })
       .catch((error: unknown) => ({ exitCode: 1, stderr: error instanceof Error ? error.message : String(error) }));
@@ -389,11 +479,12 @@ export function createProjectScaffoldService({
           logger.warn("project_scaffold.clone_credential_helper_undo_failed", { error: redactGitOutput(String(undo.stderr ?? "")).slice(0, 200) });
         }
       }
-      return;
+      return false;
     }
+    return true;
   };
 
-  const cloneIntoTarget = async (input: CloneProjectInput, target: CloneTarget): Promise<CloneProjectResult> => {
+  const cloneIntoTarget = async (input: CloneProjectInput, target: CloneTarget, partialClone: boolean): Promise<CloneProjectResult> => {
     const { url, parentDir, rootPath } = target;
 
     if (fs.existsSync(rootPath) && isDirectoryNonEmpty(rootPath)) {
@@ -436,8 +527,10 @@ export function createProjectScaffoldService({
     // (`runGitWithGithubAuthFallback`); a computer with none of its own has
     // nothing to pass, which the result says (`githubSignInMissing`).
     const cloneEnv: NodeJS.ProcessEnv = authHeader ? githubAuthHeaderGitEnv(authHeader) : {};
-    // `--` so a URL that starts with "-" cannot be read as a git option.
-    const cloneArgs: string[] = ["clone", "--", url, rootPath];
+    const credentialLauncher = isAdeCloudComputer() ? cloudAdeLauncherPath(resolveMachineAdeDir()) : null;
+    const cloneArgs = cloneArgsFor({ url, rootPath, partialClone, credentialLauncher });
+    const partial = cloneArgs.includes("--filter=blob:none");
+    if (partialClone) logger.info("project_scaffold.clone_mode", { partial, ...(partial ? {} : { reason: "no_credential_helper" }) });
 
     try {
       const cloneRes = await runGit(cloneArgs, {
@@ -450,7 +543,9 @@ export function createProjectScaffoldService({
         throw new Error(redactGitOutput(cloneRes.stderr.trim()) || `git clone failed (exit ${cloneRes.exitCode})`);
       }
 
-      await recordCloudCredentialHelper(rootPath);
+      const helperRecorded = await recordCloudCredentialHelper(rootPath, credentialLauncher);
+      // File contents this copy lacks then come from GitHub with no sign-in: a private repository's fail.
+      if (partial && !helperRecorded) logger.warn("project_scaffold.partial_clone_without_credential_helper", { rootPath });
 
       initializeOrRepairAdeProject(rootPath, { logger, mode: "shared" });
       await warmLocalDatabase(rootPath, "project_scaffold.clone_local_db_warm_failed");

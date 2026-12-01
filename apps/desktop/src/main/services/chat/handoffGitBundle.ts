@@ -8,6 +8,7 @@ import type {
 } from "../../../shared/types/chat";
 import { runGit, runGitOrThrow } from "../git/git";
 import { runGitWithGithubAuthFallback } from "../git/gitTransportAuth";
+import { GIT_NO_LAZY_FETCH_ENV } from "../git/gitReadEnv";
 import { CROSS_MACHINE_FORK_ENCODED_BUDGET_BYTES } from "./crossMachineForkTransport";
 import { BRAND } from "../../../shared/brand";
 
@@ -162,7 +163,8 @@ export async function ensureBundleBase(args: { cwd: string; bundlePath: string; 
   if (await verified()) return true;
   const wanted = bundlePrerequisites(args.content);
   if (wanted.length === 0) return false;
-  const checked = await runGit(["cat-file", "--batch-check"], { cwd, timeoutMs: 30_000, stdin: `${wanted.join("\n")}\n`, ...envOpt });
+  // On a partial clone a missing commit is fetched below in one negotiated fetch, not here one at a time with its whole history.
+  const checked = await runGit(["cat-file", "--batch-check"], { cwd, timeoutMs: 30_000, stdin: `${wanted.join("\n")}\n`, env: { ...(args.env ?? {}), ...GIT_NO_LAZY_FETCH_ENV } });
   const missing = checked.stdout.split("\n").filter((line) => line.endsWith(" missing")).map((line) => line.split(" ")[0]!).filter((sha) => SHA_PATTERN.test(sha));
   if (missing.length === 0) return false;
   await runGitWithGithubAuthFallback([...prefix, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "origin", ...missing.slice(0, 200)], { cwd, timeoutMs: GIT_TIMEOUT_MS, ...envOpt });
