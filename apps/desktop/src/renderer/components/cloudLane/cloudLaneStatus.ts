@@ -205,6 +205,8 @@ export function cloudLaneStatusModel(input: {
   setup?: string | null;
   /** Words a time of day ("3:40 PM"). */
   timeText: (ms: number) => string;
+  /** The menu sits in a chat (not a CLI session): a next message there can bring the price with ads. */
+  inChat?: boolean;
 }): CloudLaneStatusModel {
   const { power, box, status, account, now } = input;
   const mac = isCloudMacMachine(box) ? box : null;
@@ -342,7 +344,7 @@ export function cloudLaneStatusModel(input: {
         other: two
           ? `${now.otherRateMilli <= 0 ? "Free" : now.rateMilli <= 0 ? cloudPriceNowRate({ rateMilli: now.otherRateMilli }, words, unit) : cloudRateNumber(now.otherRateMilli, words)} ${now.now === "ad" ? "with no ads" : "with ads"}`
           : null,
-        why: cloudPriceWhyLine(now, view, input.timeText),
+        why: cloudPriceWhyLine(now, view, input.timeText, input.inChat ? { words, unit } : null),
         reduced: two ? now.now === "ad" : null,
       };
     } else if (!priced && rateWhenOn) {
@@ -351,7 +353,8 @@ export function cloudLaneStatusModel(input: {
   } else if (isMac) {
     // A Mac costs something only while it is on: waiting, starting, stopping or a failed start say so.
     const idlePhase = power === "waking" ? (macPhase === "queued" ? "queued" : "starting") : macPhase === "running" ? "stopping" : macPhase;
-    const idle = cloudMacIdlePriceText(idlePhase);
+    // A start says what is happening, then the price: nothing is charged before it is on.
+    const idle = idlePhase === "starting" ? "Starting. No credits until it is on." : cloudMacIdlePriceText(idlePhase);
     if (idle) price = { text: idle, other: null, why: rateWhenOn ? whenOnText(rateWhenOn) : null, reduced: null };
   }
 
@@ -359,9 +362,10 @@ export function cloudLaneStatusModel(input: {
   const activity = power === "awake" ? status?.activity ?? null : null;
   if (power === "awake") {
     const awakeSince = status?.awakeSince ?? box?.awakeSinceMs ?? null;
+    // Busy with no agent: someone used it in the last minutes, setup, a command or a timer due soon (`decideCloudBusy`); the report names none.
     const run = [
       awakeSince != null && awakeSince <= now ? `On for ${formatUptime(now - awakeSince)}` : null,
-      activity?.busy ? (activity.runningAgents > 0 ? (activity.runningAgents === 1 ? "1 agent running" : `${activity.runningAgents} agents running`) : "Working") : null,
+      activity?.busy ? (activity.runningAgents > 0 ? (activity.runningAgents === 1 ? "1 agent running" : `${activity.runningAgents} agents running`) : "In use") : null,
     ].filter(Boolean).join(" · ");
     if (run) facts.push({ key: "run", label: "This run", text: run, tone: null });
     if (credits) facts.push(credits);

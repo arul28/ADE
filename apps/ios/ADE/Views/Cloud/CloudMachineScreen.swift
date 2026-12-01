@@ -295,7 +295,8 @@ func cloudLiveAgentsLine(_ activity: CloudComputerLiveStatus.Activity?, now: Dat
     let minutes = max(1, Int(((sleepsAt / 1000 - now.timeIntervalSince1970) / 60).rounded(.up)))
     return "None · sleeps in ~\(minutes) min"
   }
-  return activity.busy == true ? "Working" : nil
+  // Busy with no agent: someone used it lately, setup, a command or a timer due soon; the report names none.
+  return activity.busy == true ? "None · in use" : nil
 }
 
 /// The memory warning to show, or nil when memory is fine or unknown.
