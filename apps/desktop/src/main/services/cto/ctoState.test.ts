@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildAdeGitignore } from "../../../shared/adeLayout";
 import { openFreshKvDb } from "../../../test/freshKvDb";
 import {
@@ -247,6 +247,35 @@ describe("ctoStateService", () => {
     expect(reloaded.getIdentity().systemPromptExtension).toBe("Stay calm under pressure.");
 
     fixture.db.close();
+  });
+
+  // The waiting chain's only copy is the sidecar: a read that fails once must
+  // not be remembered as "no chain", or the CTO never takes it.
+  it("keeps a waiting fallback chain through a sidecar read that fails once", async () => {
+    const fixture = await createStateFixture();
+    const options = { db: fixture.db, projectId: fixture.projectId, adeDir: fixture.adeDir };
+    createCtoStateService(options).setPendingFallbackChain({ steps: [{ modelId: "openai/gpt-5.4" }], end: "wait" });
+    const service = createCtoStateService(options);
+    const preferencesPath = path.join(fixture.adeDir, "cto", "preferences.json");
+    const realRead = fs.readFileSync;
+    let failNext = true;
+    const spy = vi.spyOn(fs, "readFileSync").mockImplementation(((file: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+      if (failNext && file === preferencesPath) {
+        failNext = false;
+        throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      }
+      return (realRead as (...args: unknown[]) => unknown)(file, ...rest);
+    }) as typeof fs.readFileSync);
+    try {
+      expect(() => service.readPendingFallbackChain()).toThrow(/EIO/);
+      expect(service.readPendingFallbackChain()).toMatchObject({
+        source: "home_move",
+        chain: { steps: [expect.objectContaining({ modelId: "openai/gpt-5.4" })] },
+      });
+    } finally {
+      spy.mockRestore();
+      fixture.db.close();
+    }
   });
 
   it("builds a structured CTO prompt preview around the single immutable doctrine", async () => {

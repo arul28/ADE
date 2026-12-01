@@ -1322,6 +1322,292 @@ struct AgentChatSwitchAccountResult: Decodable, Equatable {
   }
 }
 
+// MARK: - Fallback chain
+
+/// Mirrors desktop `FALLBACK_CHAIN_MAX_STEPS` (`shared/chatFallbackChain.ts`):
+/// at most this many steps after the chat's own model.
+let fallbackChainMaxSteps = 6
+
+/// What moves a chat down its chain (desktop `AgentChatFallbackChain.triggers`).
+/// A usage limit always does; the person turns the others on.
+enum AgentChatFallbackTrigger: String, CaseIterable, Identifiable {
+  case usageLimit = "usage_limit"
+  case overloaded
+  case modelUnavailable = "model_unavailable"
+  case budget
+  case access
+  case cliMissing = "cli_missing"
+
+  var id: String { rawValue }
+
+  /// Desktop `FALLBACK_TRIGGER_COPY[trigger].label`, word for word.
+  var title: String {
+    switch self {
+    case .usageLimit: return "Usage limit"
+    case .overloaded: return "Provider overloaded"
+    case .modelUnavailable: return "Model unavailable"
+    case .budget: return "Out of credits"
+    case .access: return "No access"
+    case .cliMissing: return "CLI missing"
+    }
+  }
+
+  /// Known values in table order, with the usage limit always on. Absent or
+  /// empty means the usage limit alone, as on the host.
+  static func normalized(_ raw: [String]?) -> [AgentChatFallbackTrigger] {
+    let picked = Set((raw ?? []).compactMap(AgentChatFallbackTrigger.init(rawValue:)))
+    return allCases.filter { $0 == .usageLimit || picked.contains($0) }
+  }
+}
+
+/// Which account runs a step (Claude and Codex only). Desktop
+/// `AgentChatFallbackAccountRule`; an unknown kind decodes as no rule.
+enum AgentChatFallbackAccountRule: Hashable, Codable {
+  case account(instanceId: String)
+  case mostRoom
+
+  private enum CodingKeys: String, CodingKey { case kind, instanceId }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let kind = c.lenient(String.self, forKey: .kind)
+    if kind == "most_room" {
+      self = .mostRoom
+    } else if kind == "account", let id = nonEmptyTrimmed(c.lenient(String.self, forKey: .instanceId)) {
+      self = .account(instanceId: id)
+    } else {
+      throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown account rule")
+    }
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    switch self {
+    case .mostRoom:
+      try c.encode("most_room", forKey: .kind)
+    case let .account(instanceId):
+      try c.encode("account", forKey: .kind)
+      try c.encode(instanceId, forKey: .instanceId)
+    }
+  }
+}
+
+/// One backup after the chat's own model. Desktop `AgentChatFallbackStep`.
+struct AgentChatFallbackStep: Hashable, Decodable {
+  var modelId: String
+  var provider: String
+  var reasoningEffort: String?
+  var account: AgentChatFallbackAccountRule?
+  /// The named account as people read it (filled by the host).
+  var accountLabel: String?
+
+  init(modelId: String, provider: String, reasoningEffort: String? = nil, account: AgentChatFallbackAccountRule? = nil, accountLabel: String? = nil) {
+    self.modelId = modelId
+    self.provider = provider
+    self.reasoningEffort = reasoningEffort
+    self.account = account
+    self.accountLabel = accountLabel
+  }
+
+  private enum CodingKeys: String, CodingKey { case modelId, provider, reasoningEffort, account, accountLabel }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    guard let modelId = nonEmptyTrimmed(c.lenient(String.self, forKey: .modelId)),
+          let provider = nonEmptyTrimmed(c.lenient(String.self, forKey: .provider))
+    else {
+      throw DecodingError.dataCorruptedError(forKey: .modelId, in: c, debugDescription: "A step needs a model and a provider")
+    }
+    self.modelId = modelId
+    self.provider = provider
+    reasoningEffort = nonEmptyTrimmed(c.lenient(String.self, forKey: .reasoningEffort))
+    account = c.lenient(AgentChatFallbackAccountRule.self, forKey: .account)
+    accountLabel = nonEmptyTrimmed(c.lenient(String.self, forKey: .accountLabel))
+  }
+}
+
+/// A chat's fallback chain. Desktop `AgentChatFallbackChain`.
+struct AgentChatFallbackChain: Hashable, Decodable {
+  var steps: [AgentChatFallbackStep]
+  /// "wait" (for the reset, then continue) or "stop" (and wait for the person).
+  var end: String
+  var returnWhenReset: Bool
+  var updatedAt: String?
+  /// Usage limit first, always on. Absent on the wire means the usage limit alone.
+  var triggers: [AgentChatFallbackTrigger]
+
+  init(steps: [AgentChatFallbackStep], end: String = "wait", returnWhenReset: Bool = false, updatedAt: String? = nil, triggers: [AgentChatFallbackTrigger] = [.usageLimit]) {
+    self.steps = steps
+    self.end = end
+    self.returnWhenReset = returnWhenReset
+    self.updatedAt = updatedAt
+    self.triggers = AgentChatFallbackTrigger.normalized(triggers.map(\.rawValue))
+  }
+
+  private enum CodingKeys: String, CodingKey { case steps, end, returnWhenReset, updatedAt, triggers }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    steps = Array((c.lenient(ADELossyArray<AgentChatFallbackStep>.self, forKey: .steps)?.wrappedValue ?? []).prefix(fallbackChainMaxSteps))
+    end = c.lenient(String.self, forKey: .end) == "stop" ? "stop" : "wait"
+    returnWhenReset = c.lenient(Bool.self, forKey: .returnWhenReset) ?? false
+    updatedAt = c.lenient(String.self, forKey: .updatedAt)
+    triggers = AgentChatFallbackTrigger.normalized(c.lenient(ADELossyArray<String>.self, forKey: .triggers)?.wrappedValue)
+  }
+}
+
+/// Where the chain has the chat now. The parts of desktop
+/// `AgentChatFallbackChainState` the phone shows.
+struct AgentChatFallbackChainState: Hashable, Decodable {
+  struct Origin: Hashable, Decodable {
+    var label: String?
+    var provider: String?
+    var modelId: String?
+    var model: String?
+  }
+
+  /// The step the chat runs on now; nil while it is on its own model.
+  var stepIndex: Int?
+  /// The model the chain moved the chat away from.
+  var origin: Origin?
+  /// When it goes back to `origin` (only with "Go back when it resets").
+  var returnAt: String?
+
+  init(stepIndex: Int? = nil, origin: Origin? = nil, returnAt: String? = nil) {
+    self.stepIndex = stepIndex
+    self.origin = origin
+    self.returnAt = returnAt
+  }
+
+  private enum CodingKeys: String, CodingKey { case stepIndex, origin, returnAt }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let index = c.lenient(Int.self, forKey: .stepIndex)
+    stepIndex = (index ?? -1) >= 0 ? index : nil
+    origin = c.lenient(Origin.self, forKey: .origin)
+    returnAt = nonEmptyTrimmed(c.lenient(String.self, forKey: .returnAt))
+  }
+}
+
+/// What `chat.getFallbackChain` and `chat.setFallbackChain` answer. Desktop
+/// `AgentChatFallbackChainView`; every field but the session id is read
+/// leniently, so a newer or older brain never breaks the page.
+struct AgentChatFallbackChainView: Hashable, Decodable {
+  var sessionId: String
+  var provider: String
+  var modelId: String?
+  var fallbackChain: AgentChatFallbackChain?
+  var fallbackChainState: AgentChatFallbackChainState?
+  var supported: Bool
+  var unsupportedReason: String?
+  /// The providers a step may run on (the CTO's five); nil means any.
+  var allowedStepProviders: [String]?
+  var canFallFromCurrent: Bool
+  /// The chat's own model is at a usage limit now.
+  var limitedNow: Bool
+  var notes: [String]
+  /// The triggers this brain understands. Nil on a brain from before
+  /// triggers: the page hides the "Move on when" toggles and sends none.
+  var supportedTriggers: [AgentChatFallbackTrigger]?
+  /// The triggers some provider in this chain can notice. Nil means unknown.
+  var detectableTriggers: [AgentChatFallbackTrigger]?
+
+  init(
+    sessionId: String,
+    provider: String,
+    modelId: String? = nil,
+    fallbackChain: AgentChatFallbackChain? = nil,
+    fallbackChainState: AgentChatFallbackChainState? = nil,
+    supported: Bool = true,
+    unsupportedReason: String? = nil,
+    allowedStepProviders: [String]? = nil,
+    canFallFromCurrent: Bool = true,
+    limitedNow: Bool = false,
+    notes: [String] = [],
+    supportedTriggers: [AgentChatFallbackTrigger]? = nil,
+    detectableTriggers: [AgentChatFallbackTrigger]? = nil
+  ) {
+    self.sessionId = sessionId
+    self.provider = provider
+    self.modelId = modelId
+    self.fallbackChain = fallbackChain
+    self.fallbackChainState = fallbackChainState
+    self.supported = supported
+    self.unsupportedReason = unsupportedReason
+    self.allowedStepProviders = allowedStepProviders
+    self.canFallFromCurrent = canFallFromCurrent
+    self.limitedNow = limitedNow
+    self.notes = notes
+    self.supportedTriggers = supportedTriggers
+    self.detectableTriggers = detectableTriggers
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case sessionId, provider, modelId, fallbackChain, fallbackChainState, supported, unsupportedReason
+    case allowedStepProviders, canFallFromCurrent, limitedNow, notes, supportedTriggers, detectableTriggers
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    sessionId = try c.decode(String.self, forKey: .sessionId)
+    provider = c.lenient(String.self, forKey: .provider) ?? ""
+    modelId = nonEmptyTrimmed(c.lenient(String.self, forKey: .modelId))
+    let chain = c.lenient(AgentChatFallbackChain.self, forKey: .fallbackChain)
+    fallbackChain = chain?.steps.isEmpty == false ? chain : nil
+    fallbackChainState = c.lenient(AgentChatFallbackChainState.self, forKey: .fallbackChainState)
+    supported = c.lenient(Bool.self, forKey: .supported) ?? true
+    unsupportedReason = nonEmptyTrimmed(c.lenient(String.self, forKey: .unsupportedReason))
+    allowedStepProviders = c.lenient(ADELossyArray<String>.self, forKey: .allowedStepProviders)?.wrappedValue
+    canFallFromCurrent = c.lenient(Bool.self, forKey: .canFallFromCurrent) ?? true
+    // `limitedNow` is an object while limited and null while the model runs.
+    let limited = c.lenient(RemoteJSONValue.self, forKey: .limitedNow)
+    limitedNow = limited != nil && limited != .null
+    notes = (c.lenient(ADELossyArray<String>.self, forKey: .notes)?.wrappedValue ?? []).compactMap { nonEmptyTrimmed($0) }
+    supportedTriggers = c.lenient(ADELossyArray<String>.self, forKey: .supportedTriggers)
+      .map { AgentChatFallbackTrigger.normalized($0.wrappedValue) }
+    detectableTriggers = c.lenient(ADELossyArray<String>.self, forKey: .detectableTriggers)
+      .map { $0.wrappedValue.compactMap(AgentChatFallbackTrigger.init(rawValue:)) }
+  }
+
+  /// The step the chat runs on now, when the chain moved it.
+  var activeStepIndex: Int? {
+    guard let index = fallbackChainState?.stepIndex, let chain = fallbackChain, chain.steps.indices.contains(index) else { return nil }
+    return index
+  }
+}
+
+/// One step as the phone sends it (desktop `AgentChatFallbackStepInput`).
+struct AgentChatFallbackStepInput: Hashable, Encodable {
+  var modelId: String
+  var reasoningEffort: String?
+  var account: AgentChatFallbackAccountRule?
+}
+
+/// A chain as the phone sends it (desktop `AgentChatFallbackChainInput`).
+struct AgentChatFallbackChainInput: Hashable, Encodable {
+  var steps: [AgentChatFallbackStepInput]
+  var end: String
+  var returnWhenReset: Bool
+  /// Sent only to a brain that lists `supportedTriggers`; nil leaves the key out.
+  var triggers: [String]?
+}
+
+/// `chat.setFallbackChain`'s payload. `chain: null` clears the chain, so the
+/// key is always written, null included.
+struct AgentChatSetFallbackChainRequest: Encodable {
+  var sessionId: String
+  var chain: AgentChatFallbackChainInput?
+
+  private enum CodingKeys: String, CodingKey { case sessionId, chain }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(sessionId, forKey: .sessionId)
+    if let chain { try c.encode(chain, forKey: .chain) } else { try c.encodeNil(forKey: .chain) }
+  }
+}
+
 /// `ttl` is "5m" or "1h"; `since` is when Claude started that lifetime (the
 /// start of the turn's last request), absent when the host did not see one.
 struct AgentChatPromptCache: Codable, Equatable {
@@ -2164,10 +2450,6 @@ struct CtoOnboardingState: Codable, Hashable {
   var completedSteps: [String]
 }
 
-/// Backup models the CTO may have, as the host caps them (desktop
-/// `CTO_MAX_FALLBACK_MODELS`).
-let ctoMaxFallbackModels = 3
-
 /// Mirrors desktop `CtoIdentity`. The server has no top-level `id`; we
 /// derive one from `name` for SwiftUI Identifiable semantics.
 struct CtoIdentity: Codable, Hashable, Identifiable {
@@ -2181,8 +2463,6 @@ struct CtoIdentity: Codable, Hashable, Identifiable {
   /// normalizes a preference on any other provider back to null, so this is a
   /// real state on a healthy install, not just a decoding tolerance.
   var modelPreferences: CtoModelPreferences?
-  /// Backup models, in order (at most three). Older hosts omit it.
-  var fallbackModels: [CtoModelPreferences]? = nil
   /// How the CTO looks. Absent means the default look.
   var avatar: CtoAvatarLook? = nil
   /// "focused" | "friendly" | "playful". Absent means focused.
@@ -2211,7 +2491,6 @@ struct CtoIdentityPatch: Codable, Hashable {
   var systemPromptExtension: String?
   var onboardingState: CtoOnboardingState?
   var modelPreferences: CtoModelPreferences?
-  var fallbackModels: [CtoModelPreferences]?
   var avatar: CtoAvatarLook?
   var personality: String?
   var timeZone: String? = nil
