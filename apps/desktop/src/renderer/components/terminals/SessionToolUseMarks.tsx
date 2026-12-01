@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
-import { AppWindow, CloudArrowUp, Globe, Monitor } from "@phosphor-icons/react";
+import { AppWindow, Globe, Monitor } from "@phosphor-icons/react";
 import type { AgentChatRemoteWorkUse } from "../../../shared/types/chat";
 import type { WorkSidebarTab } from "../../state/appStore";
 import {
@@ -21,6 +21,7 @@ import { useCloudPhoneMarkOnScreen } from "../../state/cloudPhoneLive";
 import { useTabCopyPin } from "../../state/repositoryScope";
 import { workToolDefinition } from "./workTools";
 import { BrandMark, osBrandForPlatform } from "./workToolBrandMarks";
+import { CloudIphoneMark, IosSimulatorMark } from "./workToolTileMarks";
 
 /**
  * The tools a session uses now, as small marks: on its Work row, in the chat
@@ -87,8 +88,10 @@ export function sessionToolUseLabel(use: SessionToolUse): string {
 /**
  * A mark's glyph: the same in the row, the headers and the "+N" menu. A tool
  * that is a brand shows that brand's real mark (`workToolBrandMarks.tsx`, as
- * the tools pane does): Apple for the iOS Simulator and a Mac, Android, Windows,
- * Tux. ADE's own tools use the tools pane's duotone icons in their tool colour.
+ * the tools pane does): Apple for a Mac, Android, Windows, Tux; the iOS
+ * Simulator is the device picker's iPhone carrying the Apple mark, and the
+ * cloud iPhone a phone with a cloud badge (`workToolTileMarks.tsx`). ADE's own
+ * tools use the tools pane's duotone icons in their tool colour.
  * `plain` (the header) draws a monochrome mark and ADE's icons in the text
  * colour, as the header's other buttons are.
  */
@@ -96,13 +99,13 @@ function ToolGlyph({ use, size, plain }: { use: SessionToolUse; size: number; pl
   const tab = toolTab(use);
   const toolColor = !plain && tab ? workToolDefinition(tab)?.color : undefined;
   switch (use.tool) {
-    case "ios-simulator": return <BrandMark brand="apple" size={size} />;
+    case "ios-simulator": return <IosSimulatorMark size={size} />;
     case "android-emulator": return <BrandMark brand="android" size={size} />;
     case "desktop":
       return <BrandMark brand={use.desktopKind === "windows" ? "windows" : use.desktopKind === "linux" ? "linux" : "apple"} size={size} />;
     case "app-control": return <AppWindow size={size} weight="duotone" aria-hidden className="shrink-0" style={toolColor ? { color: toolColor } : undefined} />;
     case "browser": return <Globe size={size} weight="duotone" aria-hidden className="shrink-0" style={toolColor ? { color: toolColor } : undefined} />;
-    case "cloud-iphone": return <CloudArrowUp size={size} weight="bold" aria-hidden className={cn("shrink-0", !plain && "text-sky-400")} />;
+    case "cloud-iphone": return <CloudIphoneMark size={size} badgeClassName={plain ? undefined : "text-sky-400"} />;
     case "machine": {
       const os = osBrandForPlatform(use.machinePlatform);
       return os ? <BrandMark brand={os} size={size} /> : <Monitor size={size} weight="duotone" aria-hidden className="shrink-0" />;
@@ -198,7 +201,7 @@ function ToolUseMark({
   const size = header ? 16 : ROW_MARK_SIZE;
   const glyph = <ToolGlyph use={use} size={size} plain={header} />;
   const data = { "data-session-tool-use": use.tool, "data-session-tool-use-held": use.held ? "true" : "false" };
-  if (use.tool === "cloud-iphone") return <CloudIphoneMark label={label} glyph={glyph} header={header} inUseBy={inUseBy} data={data} />;
+  if (use.tool === "cloud-iphone") return <CloudIphoneMarkButton label={label} glyph={glyph} header={header} inUseBy={inUseBy} data={data} />;
   if (header && use.tool === "machine") {
     const entries = (remoteWork ?? []).filter((entry) => entry.machineKey === use.machineKey);
     if (entries.length) return <MachineMark label={label} glyph={glyph} entries={entries} data={data} />;
@@ -329,7 +332,7 @@ function MachineMark({
  * Keep on, Stop) and says which session uses it. While one is on screen the
  * top bar hides its own phone button.
  */
-function CloudIphoneMark({
+function CloudIphoneMarkButton({
   label,
   glyph,
   header,

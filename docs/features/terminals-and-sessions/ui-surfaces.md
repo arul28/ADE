@@ -187,9 +187,12 @@ session's summary.
   those providers gets its marks. Qwen and Pi run one process per chat. A Pi
   chat whose activity scope does not resolve gets no chat id, so no mark.
 - **Glyphs.** A brand tool shows the real mark the tools pane ships
-  (`workToolBrandMarks.tsx`): Apple for the iOS Simulator and a Mac, Android,
-  Windows, Tux. App Control and the browser use the pane's duotone icons, the
-  cloud iPhone its cloud mark. Rows draw them at the line's 13 px icon size.
+  (`workToolBrandMarks.tsx`): Apple for a Mac, Android, Windows, Tux. The iOS
+  Simulator is the device picker's iPhone outline carrying the Apple mark
+  (`IosSimulatorMark`), so it never reads as the Mac. The cloud iPhone is a
+  phone with a cloud badge (`CloudIphoneMark`), the same mark in the top bar
+  and the tools pane's machine lists. App Control and the browser use the
+  pane's duotone icons. Rows draw them at the line's 13 px icon size.
   The tooltip names the tool and what it is on: "iOS Simulator · iPhone 17
   Pro" (the leased device, `target`), "Browser · Studio Mac".
 - **Older brains.** A brain from before the record sends no `toolUse`. Rows

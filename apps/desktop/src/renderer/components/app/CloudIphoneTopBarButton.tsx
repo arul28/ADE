@@ -1,4 +1,3 @@
-import { DeviceMobile } from "@phosphor-icons/react";
 import { isAdeCloudBinding } from "../../../shared/adeCloud/binding";
 import {
   cloudPhoneIsUp,
@@ -12,6 +11,7 @@ import { useTabCopyPin } from "../../state/repositoryScope";
 import { cn } from "../ui/cn";
 import { BRAND } from "../../../shared/brand";
 import { CloudIphoneSheet, useCloudIphoneSheetAnchor } from "./CloudIphoneSheet";
+import { CloudIphoneMark } from "../terminals/workToolTileMarks";
 
 /**
  * The ADE Cloud iPhone in the top bar, only while one runs or starts and no
@@ -63,7 +63,7 @@ export function CloudIphoneTopBarButton({ enabled }: { enabled: boolean }) {
         style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
         onClick={sheet.toggle}
       >
-        <DeviceMobile size={13} weight="regular" />
+        <CloudIphoneMark size={13} />
         <span
           aria-hidden
           className={cn(
