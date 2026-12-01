@@ -164,6 +164,65 @@ describe("sessionToolUseRecord: pushes", () => {
     expect(shownNext()).toEqual([]);
   });
 
+  // Overlapping calls of one tool: a call to another machine is noted when it
+  // gets there, so calls start and end in any order, and one can begin in a
+  // turn before the turn that runs now. Whatever the order, the mark shows in
+  // a turn exactly while a call that began in it runs or after one worked;
+  // a failed call leaves nothing (the record never copies one call's time
+  // onto another). Every interleaving of two and of three calls, checked
+  // after every step, read in each turn.
+  const TURN_TWO = Date.parse("2026-12-01T10:01:00.000Z");
+  const callStarts = (calls: number): Array<Array<{ call: number; start: boolean }>> => {
+    const out: Array<Array<{ call: number; start: boolean }>> = [];
+    const walk = (order: Array<{ call: number; start: boolean }>, started: Set<number>, settled: Set<number>) => {
+      if (settled.size === calls) return void out.push(order);
+      for (let call = 0; call < calls; call += 1) {
+        if (!started.has(call)) walk([...order, { call, start: true }], new Set([...started, call]), settled);
+        else if (!settled.has(call)) walk([...order, { call, start: false }], started, new Set([...settled, call]));
+      }
+    };
+    walk([], new Set(), new Set());
+    return out;
+  };
+  const callCases = [2, 3].flatMap((calls) => {
+    const cases: Array<{ name: string; turns: Array<1 | 2>; worked: boolean[] }> = [];
+    for (let mask = 0; mask < 1 << (2 * calls); mask += 1) {
+      const turns = Array.from({ length: calls }, (_, call) => ((mask >> call) & 1 ? 2 : 1) as 1 | 2);
+      const worked = Array.from({ length: calls }, (_, call) => ((mask >> (calls + call)) & 1) === 1);
+      const name = turns.map((turn, call) => `turn ${turn} ${worked[call] ? "works" : "fails"}`).join(", ");
+      cases.push({ name, turns, worked });
+    }
+    return cases;
+  });
+  it.each(callCases)("shows overlapping calls by their own turn and outcome, in every order: $name", ({ turns, worked }) => {
+    const turnRow = (turn: 1 | 2) => ({ runtimeState: "running", currentTurnStartedAt: turn === 1 ? TURN_START : new Date(TURN_TWO).toISOString() }) as const;
+    for (const order of callStarts(turns.length)) {
+      const h = harness();
+      // Every note arrives once both turns began; each call carries its own start.
+      h.at(TURN_TWO + 60_000);
+      const settle: Array<((ok: boolean) => void) | null> = turns.map(() => null);
+      const state: Array<"idle" | "running" | "worked" | "failed"> = turns.map(() => "idle");
+      const steps: string[] = [];
+      for (const step of order) {
+        if (step.start) {
+          const began = (turns[step.call] === 1 ? IN_TURN : TURN_TWO + 30_000) + step.call * 1_000;
+          settle[step.call] = h.record.startUse({ sessionId: "s1", tool: "browser", usedAt: began });
+          state[step.call] = "running";
+        } else {
+          settle[step.call]?.(worked[step.call] ?? false);
+          state[step.call] = worked[step.call] ? "worked" : "failed";
+        }
+        steps.push(`${step.start ? "start" : "end"} ${step.call}`);
+        for (const turn of [1, 2] as const) {
+          // Turn 1's read counts every call (each began in it or after); turn 2's only its own.
+          const expected = state.some((callState, call) => (callState === "running" || callState === "worked") && (turn === 1 || turns[call] === 2));
+          const shown = (h.record.forSession({ id: "s1", ...turnRow(turn) }) ?? []).length > 0;
+          expect(shown, `${steps.join(", ")}: read in turn ${turn}`).toBe(expected);
+        }
+      }
+    }
+  });
+
   it("keeps reading the other holds when one source throws", () => {
     const h = harness();
     h.record.setHoldSource("broken", () => { throw new Error("gone"); });
