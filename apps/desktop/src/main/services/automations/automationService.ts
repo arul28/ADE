@@ -89,7 +89,7 @@ import type { BudgetCapProvider } from "../../../shared/types/usage";
 import { buildClaudeReadOnlyWorkerAllowedTools } from "../ai/tools/workerSandboxDefaults";
 import { isRecord, matchesGlob, normalizeSet, nowIso, resolvePathWithinRoot, safeJsonParse } from "../shared/utils";
 import { terminateProcessTree } from "../shared/processExecution";
-import { getAppDefaultModelDescriptor, getDefaultModelDescriptor, getModelById, modelSupportsFastMode, resolveChatProviderForDescriptor, resolveProviderGroupForModel } from "../../../shared/modelRegistry";
+import { getAppDefaultModelDescriptor, getDefaultModelDescriptor, getModelById, getModelDescriptorForPermissionMode, modelSupportsFastMode, resolveChatProviderForDescriptor, resolveProviderGroupForModel } from "../../../shared/modelRegistry";
 import { isAdeFreeModelId } from "../../../shared/adeFreeModels";
 import { ADE_FREE_MODELS_UNWATCHED_MESSAGE } from "../freeModels/adeFreeModelsLaunch";
 import { cursorPermissionFromMisfiledOpenCode } from "../../../shared/cursorModes";
@@ -4576,13 +4576,32 @@ export function createAutomationService({
     // The spend cap (account-wide, `budgetCapService.checkSpendCap`): a cap
     // set to block automations stops the run here, and the run's history says
     // why; the next run checks again.
-    // A local model is free and never capped, unless the rule runs in a bound
-    // chat: that turn runs on the chat's own model, which may be paid.
-    const runsInBoundChat = !args.trigger.linearAgent && Boolean(args.rule.execution?.session?.chatSessionId?.trim());
-    const localModel = !runsInBoundChat && modelDescriptor.authTypes.length > 0 && modelDescriptor.authTypes.every((type) => type === "local");
+    // A local model is free and never capped. A rule bound to a chat runs on
+    // that chat's own model, so the chat's model decides; an unreadable chat
+    // counts as paid.
+    // A rule bound to one chat runs there: no new chat, and no new lane either
+    // (the chat already lives in one).
+    const boundChatId = args.trigger.linearAgent ? null : args.rule.execution?.session?.chatSessionId?.trim() || null;
+    let capModel: { authTypes: readonly string[] } | undefined = modelDescriptor;
+    let capProvider: string = resolvedChat?.provider ?? budgetProvider;
+    if (boundChatId) {
+      capModel = undefined;
+      try {
+        const chat = await agentChatServiceRef.getSessionSummary(boundChatId);
+        const chatModel = chat?.modelId ?? chat?.model ?? "";
+        capModel = chatModel ? getModelDescriptorForPermissionMode(chatModel) : undefined;
+        if (chat?.provider) capProvider = chat.provider;
+      } catch (error) {
+        logger.warn("automations.spend_cap_chat_read_failed", {
+          automationId: args.rule.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    const localModel = Boolean(capModel?.authTypes.length) && capModel!.authTypes.every((type) => type === "local");
     const budgetCheck = localModel ? null : await budgetCapServiceRef?.checkSpendCap({
       surface: "automation",
-      provider: resolvedChat?.provider ?? budgetProvider,
+      provider: capProvider,
       automationRuleId: args.rule.id,
     });
     reportRunId?.(run.id);
@@ -4593,9 +4612,6 @@ export function createAutomationService({
       throw new Error(message);
     }
 
-    // A rule bound to one chat runs there: no new chat, and no new lane either
-    // (the chat already lives in one).
-    const boundChatId = args.trigger.linearAgent ? null : args.rule.execution?.session?.chatSessionId?.trim() || null;
     // On ADE Cloud the lane is made with the chat, on its own computer (below).
     // A Linear agent run answers in its own lane here.
     const cloudTarget = args.trigger.linearAgent ? null : automationCloudTarget(args.rule.execution);
