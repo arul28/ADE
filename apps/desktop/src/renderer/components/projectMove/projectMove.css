@@ -1,5 +1,6 @@
-/* Move project dialog. Layout only: surfaces, buttons, meters and tags come
-   from the surface kit (surfaceKit.css). */
+/* Rename folder… and Move project… Layout only: the panel, header, footer
+   and buttons are the shared Dialog's; surfaces, meters and tags come from
+   the surface kit (surfaceKit.css); the field is the dialog input. */
 
 .ade-pm {
   display: flex;
@@ -8,7 +9,7 @@
   font-size: 12.5px;
 }
 
-.ade-pm-muted { color: var(--kit-text-3); font-size: 11.5px; }
+.ade-pm-muted { color: var(--kit-text-3); font-size: 11.5px; line-height: 1.45; }
 .ade-pm-mono {
   font-family: var(--font-mono);
   font-size: 11.5px;
@@ -17,61 +18,241 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ade-pm-footer { display: flex; width: 100%; align-items: center; justify-content: flex-end; gap: 8px; }
+.ade-pm-mono-inline { font-family: var(--font-mono); font-size: 11.5px; color: var(--color-fg); overflow-wrap: anywhere; }
+
+/* The footer's left side: one quiet line (checking, the size, progress). */
+.ade-pm-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--kit-text-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 
 /* Drives: kit choice cards (settingsModern.css), one per drive. */
 .ade-pm-drive-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ade-pm .ade-modern-choice-body { gap: 8px; }
 
-/* The destination folder: the whole row opens the folder picker. */
-.ade-pm-path {
+/* The route: where the folder is now, a line, and where it goes. The two
+   marks and the line between them say "from here to there" at a glance. */
+.ade-pm-route { display: flex; flex-direction: column; gap: 6px; }
+.ade-pm-route-row {
+  --ade-pm-dot-y: 11px;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  column-gap: 10px;
+  min-width: 0;
+}
+.ade-pm-route-row[data-editable="true"] { --ade-pm-dot-y: 17px; }
+.ade-pm-route-mark { position: relative; }
+.ade-pm-route-mark::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: var(--ade-pm-dot-y);
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  box-sizing: border-box;
+}
+.ade-pm-route-mark::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--color-fg) 22%, transparent);
+}
+.ade-pm-route-row[data-end="from"] .ade-pm-route-mark::before { border: 1.5px solid var(--kit-text-3); }
+.ade-pm-route-row[data-end="from"] .ade-pm-route-mark::after { top: calc(var(--ade-pm-dot-y) + 6px); bottom: -6px; }
+.ade-pm-route-row[data-end="to"] .ade-pm-route-mark::before { background: var(--color-accent); }
+.ade-pm-route-row[data-end="to"] .ade-pm-route-mark::after { top: 0; height: calc(var(--ade-pm-dot-y) - 6px); }
+.ade-pm-route-from {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 22px;
+  color: var(--kit-text-2);
+}
+.ade-pm-route-from:not(.ade-pm-mono) { font-size: 13px; }
+.ade-pm-route-to { min-width: 0; display: flex; flex-direction: column; }
+.ade-pm-route-to-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 22px; color: var(--color-fg); font-weight: 600; }
+.ade-pm-route-to-text:not(.ade-pm-mono) { font-size: 13px; }
+
+/* Rename: the new name, typed in the dialog input, a size up. */
+.ade-pm-name-input.ade-dialog-input {
+  height: 34px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* A refused name or destination: the field says so, focused or not.
+   `!important` beats the app-wide `input:not(…):focus` ring. */
+.ade-pm-name-input.ade-dialog-input[aria-invalid="true"],
+.ade-pm-name-input.ade-dialog-input[aria-invalid="true"]:focus {
+  border-color: color-mix(in srgb, var(--color-error) 70%, var(--color-border)) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-error) 16%, transparent) !important;
+}
+
+/* Under the field: the full new path, or what is wrong with it. One line
+   tall when empty, so nothing below moves as you type. */
+.ade-pm-field-line {
+  display: flex;
+  min-width: 0;
+  min-height: 17px;
+  margin-top: 6px;
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--kit-text-3);
+}
+.ade-pm-field-line[data-problem="true"] { color: var(--color-error); line-height: 1.45; }
+/* A move's field already shows the whole path: the line is there only for a problem. */
+.ade-pm-field-line[data-mode="move"]:empty { display: none; }
+
+/* Move: the parent (a folder picker) and the name, one field. */
+.ade-pm-dest {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: var(--kit-track);
-  color: var(--kit-text-2);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
+  min-width: 0;
+  height: 34px;
+  padding: 0 4px 0 0;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 88%, var(--color-fg) 12%);
+  background: color-mix(in srgb, var(--color-fg) 4%, transparent);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
 }
-.ade-pm-path:hover { background: var(--kit-active); color: var(--color-fg); }
-.ade-pm-path > .ade-pm-mono { flex: 1; }
-.ade-pm-path-action { font-size: 11.5px; color: var(--kit-text-3); }
+.ade-pm-dest:focus-within {
+  border-color: color-mix(in srgb, var(--color-accent) 60%, var(--color-border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 18%, transparent);
+}
+.ade-pm-dest[data-invalid="true"],
+.ade-pm-dest[data-invalid="true"]:focus-within {
+  border-color: color-mix(in srgb, var(--color-error) 70%, var(--color-border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-error) 16%, transparent);
+}
+.ade-pm-dest-parent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  max-width: 62%;
+  height: 100%;
+  padding: 0 0 0 10px;
+  border: 0;
+  background: none;
+  color: var(--kit-text-3);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+  border-radius: 8px 0 0 8px;
+}
+.ade-pm-dest-parent > span { overflow: hidden; text-overflow: ellipsis; }
+.ade-pm-dest-parent > svg { flex: none; }
+.ade-pm-dest-parent:hover { color: var(--color-fg); }
+.ade-pm-dest-parent:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 60%, transparent); outline-offset: -2px; }
+.ade-pm-dest-input {
+  flex: 1 1 40%;
+  min-width: 80px;
+  height: 26px;
+  padding: 0 6px 0 1px;
+  border: 0;
+  background: transparent;
+  color: var(--color-fg);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  outline: none;
+}
+/* The whole field shows focus (`.ade-pm-dest:focus-within`), not the input
+   inside it; `!important` beats the app-wide `input:not(…):focus` ring. */
+.ade-pm-dest-input:focus,
+.ade-pm-dest-input:focus-visible { box-shadow: none !important; }
 
-/* Check result: one "Ready" line, or the problems. */
-.ade-pm-status { display: flex; flex-direction: column; gap: 8px; min-height: 18px; }
-.ade-pm-ready { display: inline-flex; align-items: center; gap: 8px; font-weight: 550; }
-.ade-pm-issue { display: flex; gap: 9px; align-items: flex-start; }
-.ade-pm-issue > svg { flex: none; margin-top: 1px; }
+/* What happens, in one sentence. */
+.ade-pm-lede { margin: -4px 0 0; color: var(--kit-text-2); line-height: 1.5; }
+
+/* The running chats under a blocked banner, one per line. */
+.ade-pm-blockers {
+  margin: 2px 0 0;
+  padding: 0 0 0 14px;
+  list-style: disc;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--kit-text-2);
+}
+.ade-pm-blockers > li::marker { color: var(--kit-text-3); }
+
+/* Warnings that apply: compact rows. */
+.ade-pm-issues { display: flex; flex-direction: column; gap: 8px; }
+.ade-pm-issue { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
+.ade-pm-issue > svg { flex: none; margin-top: 2px; }
 .ade-pm-issue[data-status="blocked"] > svg { color: var(--kit-crit); }
 .ade-pm-issue[data-status="warning"] > svg { color: var(--kit-warn); }
-.ade-pm-issue > div { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.ade-pm-issue-title { font-weight: 550; }
+.ade-pm-issue > div { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ade-pm-issue > div > .ade-pm-muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ade-pm-issue-title { font-weight: 550; color: var(--color-fg); }
 
+/* Choices: a line, what it means, a switch. */
+.ade-pm-options { display: flex; flex-direction: column; gap: 12px; }
 .ade-pm-option {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 16px;
   cursor: pointer;
 }
-.ade-pm-option > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ade-pm-option > span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ade-pm-option-title { font-weight: 550; color: var(--color-fg); }
+.ade-pm-option-title > .ade-pm-muted { font-weight: 400; margin-left: 4px; }
 
-.ade-pm-after { display: flex; flex-direction: column; gap: 6px; padding-top: 12px; border-top: 1px solid var(--kit-rule); }
-.ade-pm-after ul { margin: 0; padding-left: 16px; list-style: disc; color: var(--kit-text-2); line-height: 1.6; }
-.ade-pm-after li::marker { color: var(--kit-text-3); }
+/* Details: the facts that need no choice, closed until asked for. */
+.ade-pm-details > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 2px;
+  margin-left: -2px;
+  border-radius: 6px;
+  color: var(--kit-text-3);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+.ade-pm-details > summary::-webkit-details-marker { display: none; }
+.ade-pm-details > summary:hover { color: var(--color-fg); }
+.ade-pm-details > summary:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 60%, transparent); outline-offset: 1px; }
+.ade-pm-details-caret { transition: transform 120ms ease; }
+.ade-pm-details[open] .ade-pm-details-caret { transform: rotate(90deg); }
+.ade-pm-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 10px 0 0;
+  padding: 12px 0 0;
+  list-style: none;
+  border-top: 1px solid var(--kit-rule);
+}
+.ade-pm-facts > li { display: flex; gap: 10px; align-items: flex-start; min-width: 0; }
+.ade-pm-facts > li > svg { flex: none; margin-top: 2px; color: var(--kit-text-3); }
+.ade-pm-facts > li > div { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ade-pm-fact-title { color: var(--color-fg); }
+.ade-pm-paths { margin: 4px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; color: var(--kit-text-3); }
+.ade-pm-paths > li.ade-pm-mono { font-size: 11px; }
 
-/* Moving. */
-.ade-pm-route { display: flex; align-items: center; gap: 8px; color: var(--kit-text-3); }
-.ade-pm-route > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ade-pm-steps { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+/* Running. */
+.ade-pm-steps { display: flex; flex-direction: column; gap: 0; margin: 0; padding: 0; list-style: none; }
 .ade-pm-steps > li { display: flex; align-items: center; gap: 10px; height: 26px; color: var(--kit-text-3); }
 .ade-pm-steps > li[data-state="done"] { color: var(--kit-text-2); }
 .ade-pm-steps > li[data-state="done"] > svg { color: var(--kit-ok); }
 .ade-pm-steps > li[data-state="current"] { color: var(--color-fg); font-weight: 550; }
+.ade-pm-steps > li[data-state="current"] > svg { color: var(--color-accent); }
 .ade-pm-step-dot { width: 14px; display: grid; place-items: center; }
 .ade-pm-step-dot::before { content: ""; width: 5px; height: 5px; border-radius: 999px; background: var(--kit-track); }
 
@@ -79,7 +260,7 @@
 .ade-pm-hero { display: flex; align-items: center; gap: 12px; }
 .ade-pm-hero > svg { flex: none; color: var(--kit-ok); }
 .ade-pm-hero > div { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.ade-pm-hero-title { font-size: 14px; font-weight: 600; }
+.ade-pm-hero-title { font-size: 14px; font-weight: 600; color: var(--color-fg); }
 
 .ade-pm-row {
   display: grid;
@@ -89,9 +270,15 @@
   padding: 12px 14px;
 }
 .ade-pm-row > svg { color: var(--kit-text-2); }
+.ade-pm-row[data-stack="true"] { grid-template-columns: auto minmax(0, 1fr); align-items: start; row-gap: 10px; }
+.ade-pm-row[data-stack="true"] > svg { margin-top: 1px; }
+.ade-pm-row[data-stack="true"] > .ade-pm-controls { grid-column: 2; margin-left: -10px; }
 .ade-pm-row-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 
 .ade-pm-controls { display: flex; align-items: center; gap: 6px; }
-.ade-pm-check { display: flex; flex-direction: column; gap: 8px; padding: 0 12px 12px 38px; }
+.ade-pm-check { display: flex; flex-direction: column; gap: 8px; padding: 0 12px 12px 42px; }
 .ade-pm-check-prompt { height: auto !important; min-height: 140px; max-height: 260px; resize: vertical; padding-top: 8px; padding-bottom: 8px; font-size: 11.5px; line-height: 1.5; }
-.ade-pm-check-actions { display: flex; justify-content: flex-end; gap: 6px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ade-pm-details-caret { transition: none; }
+}

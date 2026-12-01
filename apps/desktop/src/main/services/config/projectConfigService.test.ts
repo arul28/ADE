@@ -620,7 +620,8 @@ describe("projectConfigService - committed ade.yaml carry-over", () => {
     );
   });
 
-  it("creates a first-write local config with owner-only permissions", () => {
+  // Windows has no POSIX mode bits: Node reports every writable file as 0o666 there.
+  it.skipIf(process.platform === "win32")("creates a first-write local config with owner-only permissions", () => {
     const { root, adeDir } = makeProjectFixture("config-carryover-first-write-mode-");
     writeLegacySharedConfig(adeDir, {
       version: 1,
@@ -1570,6 +1571,46 @@ describe("projectConfigService - settings that follow the account", () => {
     };
     return { service, file, edit, logger, root, origin, account };
   }
+
+  // acme/widgets became acme/renamed after its settings moved to the account:
+  // the account's list holds both addresses under one repository id, proved here.
+  it("a renamed repository keeps its settings: an older copy in a checkout's file never replaces the account's value", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ade-config-renamed-home-"));
+    const NEW = "repo:github.com/acme/renamed";
+    const found = { status: "found", repoId: 42, checkedAt: Date.now() - 60_000, foundAt: Date.now() - 60_000, failures: 0, nextAt: Date.now() + 3_600_000 };
+    fs.writeFileSync(path.join(home, "account-projects.json"), JSON.stringify({
+      version: 1, userId: "user_1", cursor: 2,
+      projects: { ap_1: { id: "ap_1", host: "github.com", repoId: 42, repoKey: NEW, owner: "acme", name: "renamed", defaultBranch: null, addedAt: 0, removedAt: null, mergedInto: null, aliases: [SCOPE, NEW], copies: [] } },
+      firstFill: null, fills: {}, published: null, publishFailures: null, mainCheckouts: [], repoLookups: { [SCOPE]: found, [NEW]: found },
+    }));
+    // Before the rename, this computer has no list: the settings move to the address it has.
+    const beforeRename = fs.mkdtempSync(path.join(os.tmpdir(), "ade-config-renamed-empty-"));
+    vi.stubEnv("ADE_HOME", beforeRename);
+    try {
+      const store = makeAccountStore();
+      const before = makeComputer("before", store, { github: { prPollingIntervalSeconds: 30 } });
+      before.service.moveSettingsToAccount();
+      expect(store.rows.get(`${SCOPE}|prs.pollIntervalSeconds`)).toBe(30);
+      vi.stubEnv("ADE_HOME", home);
+
+      // A checkout of the renamed repository whose file holds an older value.
+      const renamed = makeComputer("renamed", store, { github: { prPollingIntervalSeconds: 90 } });
+      renamed.origin.url = "https://github.com/acme/renamed.git";
+      const moved = renamed.service.moveSettingsToAccount();
+      expect(moved.conflicts).toContain("prs.pollIntervalSeconds");
+      expect(renamed.service.get().effective.github?.prPollingIntervalSeconds).toBe(30);
+      expect(store.rows.get(`${NEW}|prs.pollIntervalSeconds`)).toBeUndefined();
+
+      // A change after the rename lands on the current address, and the old checkout reads it.
+      renamed.edit((local) => { local.github = { ...(local.github ?? {}), prPollingIntervalSeconds: 45 }; });
+      expect(store.rows.get(`${NEW}|prs.pollIntervalSeconds`)).toBe(45);
+      expect(before.service.get().effective.github?.prPollingIntervalSeconds).toBe(45);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(beforeRename, { recursive: true, force: true });
+    }
+  });
 
   it("moves settings write-if-absent, joins set-like lists, and keeps a different value in a notice the person can apply", () => {
     const store = makeAccountStore();

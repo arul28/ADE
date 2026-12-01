@@ -3,12 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  PI_SDK_CREDENTIAL_SETTLE_MS,
   PI_SDK_MIN_NODE,
   PI_SDK_PROTOCOL_VERSION,
   PI_READ_ONLY_TOOLS,
   PI_SHELL_TOOLS,
   normalizePiSdkContextUsage,
   parsePiSdkWorkerRequest,
+  piOAuthRefreshRefusal,
   piSupportedThinkingLevels,
   toPiSdkJson,
   type JsonValue,
@@ -16,6 +18,7 @@ import {
   type PiSdkModelRef,
   type PiSdkReady,
   type PiSdkSessionTarget,
+  type PiSdkSignInRefusal,
   type PiSdkImage,
   type PiSdkWorkerInit,
   type PiSdkWorkerRequest,
@@ -35,6 +38,7 @@ import {
   PI_FALLBACK_THINKING_LEVEL,
   createPiSettingsManager,
   isPiThinkingLevel,
+  keepPiCacheWarmingDuringRuns,
   piDefaultThinkingLevel,
   resolvePiExactModel,
 } from "./piSdkSelection";
@@ -52,6 +56,11 @@ import {
 import { errorMessage, nonEmpty, record, type Callable, type PiModule } from "./piSdkWorkerValues";
 import { BRAND } from "../../../shared/brand";
 import { shellCommandIsReadOnly } from "./readOnlyShellCommand";
+import { withDaexEnvAliases } from "../../../shared/envAliases";
+
+// The SDK starts the agent from this process's env: it carries every ADE_X
+// also as DAEX_X (envAliases.ts).
+withDaexEnvAliases(process.env);
 
 // Deliberately no static import (or type import) from Pi. This process is
 // started by ADE and loads the user's installation only after init validation.
@@ -104,6 +113,7 @@ let disposed = false;
 let loadedExtensions: Array<{ id: string; name?: string | null }> = [];
 let ungateableTools: string[] = [];
 let extensionsError: string | null = null;
+let modelsError: string | null = null;
 const uiBridge: PiUiBridge = createPiUiBridge(post, () => randomUUID());
 const piAuth = createPiWorkerAuth({
   getModelRuntime: () => modelRuntime as Record<string, unknown> | null,
@@ -144,7 +154,28 @@ function post(message: PiSdkWorkerResponse): void {
   }
 }
 
+/**
+ * The provider inside Pi whose saved sign-in its server refused, with the
+ * name Pi shows for it, when `error` is that refusal. A turn reports it as
+ * the assistant's error text, so the text is all there is to read.
+ */
+function signInRefusal(error: unknown): PiSdkSignInRefusal | null {
+  const refusal = piOAuthRefreshRefusal(errorMessage(error));
+  if (!refusal) return null;
+  let providerName: string | null = null;
+  try {
+    const getProvider = modelRuntime ? (modelRuntime as Record<string, unknown>).getProvider : null;
+    providerName = typeof getProvider === "function"
+      ? nonEmpty(record((getProvider as Callable).call(modelRuntime, refusal.providerId))?.name)
+      : null;
+  } catch {
+    // The id names it well enough.
+  }
+  return { providerId: refusal.providerId, providerName: providerName ?? refusal.providerId };
+}
+
 function errorDetail(error: unknown): JsonValue {
+  const refused = signInRefusal(error);
   if (error instanceof Error) {
     const record = error as Error & { code?: unknown; status?: unknown; cause?: unknown };
     return toPiSdkJson({
@@ -152,9 +183,10 @@ function errorDetail(error: unknown): JsonValue {
       ...(record.code != null ? { code: record.code } : {}),
       ...(record.status != null ? { status: record.status } : {}),
       ...(record.cause != null ? { cause: errorMessage(record.cause) } : {}),
+      ...(refused ? { signInRefused: refused } : {}),
     });
   }
-  return toPiSdkJson(error);
+  return refused ? toPiSdkJson({ signInRefused: refused }) : toPiSdkJson(error);
 }
 
 function callable(value: unknown, name: string): Callable {
@@ -485,6 +517,7 @@ function ready(): PiSdkReady {
     ...(providerId ? { account: accountReader.accountFor(providerId) } : {}),
     extensions: loadedExtensions,
     extensionsError,
+    ...(modelsError ? { modelsError } : {}),
     ungateableTools,
     ...(Array.isArray(activeTools)
       ? { activeTools: activeTools.filter((tool): tool is string => typeof tool === "string" && tool.length > 0) }
@@ -628,6 +661,7 @@ async function initWorker(init: PiSdkWorkerInit): Promise<PiSdkReady> {
   // SessionManager argument instead. Mirroring the variable here would just
   // hand a stale override to anything the worker later spawns.
   for (const [key, value] of Object.entries(init.skillsEnv ?? {})) process.env[key] = value;
+  withDaexEnvAliases(process.env);
   fs.mkdirSync(init.agentDir, { recursive: true });
   if (init.sessionRoot) fs.mkdirSync(init.sessionRoot, { recursive: true });
   if (init.sessionStorageDir) fs.mkdirSync(init.sessionStorageDir, { recursive: true });
@@ -649,6 +683,11 @@ async function initWorker(init: PiSdkWorkerInit): Promise<PiSdkReady> {
     modelsPath: path.join(init.agentDir, "models.json"),
     modelsStorePath: path.join(init.agentDir, "models-store.json"),
   }) as PiRuntime;
+  // A broken models.json otherwise only shows up later as "model not found".
+  const readModelsError = (modelRuntime as Record<string, unknown>).getError;
+  modelsError = typeof readModelsError === "function"
+    ? nonEmpty((readModelsError as Callable).call(modelRuntime))
+    : null;
 
   if (init.inventoryOnly) {
     const result = ready();
@@ -683,6 +722,7 @@ async function initWorker(init: PiSdkWorkerInit): Promise<PiSdkReady> {
       } });
     }
   }
+  keepPiCacheWarmingDuringRuns(pi.SettingsManager, settingsManager);
   defaultThinkingLevel = piDefaultThinkingLevel(settingsManager);
   // Without a settings manager ADE cannot pin `projectTrusted`, and Pi's own
   // default would trust the checkout — so extensions stay off rather than
@@ -894,9 +934,54 @@ async function contextUsage(): Promise<PiSdkContextUsage | null> {
   return normalizePiSdkContextUsage(await method(active, "getContextUsage").call(active));
 }
 
-async function disposeWorker(): Promise<void> {
-  if (disposed) return;
+let disposal: Promise<void> | null = null;
+/** When the pool was told credentials are settling; the worker's own wait ends by then. */
+let credentialSettleBy: number | null = null;
+
+/**
+ * One teardown however it is asked for: a `dispose` request and the parent's
+ * exit (a quit) wait on the same one, so the second cannot exit mid-write.
+ */
+function disposeWorker(): Promise<void> {
+  disposal ??= tearDown();
+  return disposal;
+}
+
+/**
+ * Pi's credential writes in flight (an OAuth refresh may already have spent
+ * the old single-use refresh token), or null when there are none. The first
+ * time some are found, the pool is told, and it waits up to
+ * PI_SDK_CREDENTIAL_SETTLE_MS longer before it kills this worker.
+ */
+async function credentialWritesInFlight(runtime: unknown): Promise<{ settled: Promise<void> } | null> {
+  try {
+    const settle = (runtime as Record<string, unknown> | null)?.settleCredentialWrites;
+    if (typeof settle !== "function") return null;
+    const settled = Promise.resolve((settle as Callable).call(runtime)).then(() => undefined, () => undefined);
+    // With nothing in flight, Pi's settle resolves within microtasks.
+    const inFlight = await Promise.race([
+      settled.then(() => false),
+      new Promise<boolean>((resolve) => setImmediate(() => resolve(true))),
+    ]);
+    if (!inFlight) return null;
+    if (credentialSettleBy === null) {
+      credentialSettleBy = Date.now() + PI_SDK_CREDENTIAL_SETTLE_MS;
+      post({ protocolVersion: PI_SDK_PROTOCOL_VERSION, type: "lifecycle", event: "settling_credentials" });
+    }
+    // Wrapped: an async function that returns a promise waits for it, which
+    // would hold the caller for the whole write and skip its deadline.
+    return { settled };
+  } catch {
+    return null;
+  }
+}
+
+async function tearDown(): Promise<void> {
   disposed = true;
+  const runtime = modelRuntime;
+  // Checked first too: the pool's grace runs from the dispose request, and
+  // the abort below can take part of it.
+  await credentialWritesInFlight(runtime);
   piAuth.abort();
   // Every awaiting Pi callback resolves to "no answer" rather than hanging a
   // teardown that is already underway.
@@ -914,6 +999,17 @@ async function disposeWorker(): Promise<void> {
     }
   } catch {
     // ignore
+  }
+  // An OAuth refresh in flight may already have spent the old single-use
+  // refresh token; exiting before Pi saves the new one loses the sign-in.
+  const writes = await credentialWritesInFlight(runtime);
+  const settleBy = credentialSettleBy;
+  if (writes && settleBy !== null) {
+    // Capped, so a token endpoint that never answers cannot keep the worker alive.
+    await Promise.race([
+      writes.settled,
+      new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, settleBy - Date.now())).unref()),
+    ]);
   }
   session = null;
   sessionManager = null;

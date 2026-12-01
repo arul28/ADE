@@ -87,6 +87,13 @@ export function acpContextBreakdown(sample: AcpUsageSample): {
 }
 
 /**
+ * `_meta` key a dialect sets when it rewrites a provider's own compaction
+ * report into a `compaction_update` (Kimi's "Compaction completed." text):
+ * `{ preTokens, postTokens }`, the context before and after. No agent sends it.
+ */
+export const ADE_COMPACTION_TOKENS_META = "ade/compactionTokens";
+
+/**
  * Read a session-compaction RFD `compaction_update`. `cancelled` lands as a
  * failed compaction that was interrupted; an unknown status is ignored, as the
  * RFD's open enum asks.
@@ -95,11 +102,20 @@ export function readAcpCompactionUpdate(update: AcpCompactionUpdate): Extract<Ac
   const compactionId = typeof update.compactionId === "string" && update.compactionId.length
     ? { compactionId: update.compactionId }
     : {};
+  const tokens = update._meta?.[ADE_COMPACTION_TOKENS_META] as { preTokens?: unknown; postTokens?: unknown } | undefined;
+  const preTokens = readFiniteNumber(tokens?.preTokens);
+  const postTokens = readFiniteNumber(tokens?.postTokens);
   switch (update.status) {
     case "in_progress":
       return { kind: "compaction", state: "started", ...compactionId };
     case "completed":
-      return { kind: "compaction", state: "completed", ...compactionId };
+      return {
+        kind: "compaction",
+        state: "completed",
+        ...compactionId,
+        ...(preTokens !== undefined ? { preTokens } : {}),
+        ...(postTokens !== undefined ? { postTokens } : {}),
+      };
     case "failed":
       return { kind: "compaction", state: "failed", ...compactionId };
     case "cancelled":

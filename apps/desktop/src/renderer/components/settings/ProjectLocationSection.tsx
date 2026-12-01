@@ -55,7 +55,7 @@ export function ProjectLocationSection() {
     return (
       <ModernSection group="Project" anchor="project-location" title="Project location">
         <ModernRows>
-          <ModernRow title={`This copy is on ${machineName}`} hint={`Move it from ${BRAND.NAME} on ${machineName}.`} />
+          <ModernRow title={`This copy is on ${machineName}`} hint={`Rename or move its folder from ${BRAND.NAME} on ${machineName}.`} />
         </ModernRows>
       </ModernSection>
     );
@@ -72,13 +72,22 @@ export function ProjectLocationSection() {
           title={<code title={root}>{displayPath(root)}</code>}
           hint={where ?? undefined}
           control={(
-            <button
-              type="button"
-              className="ade-modern-btn"
-              onClick={() => openMoveProjectDialog({ projectRoot: root, projectName })}
-            >
-              Move…
-            </button>
+            <>
+              <button
+                type="button"
+                className="ade-modern-btn"
+                onClick={() => openMoveProjectDialog({ projectRoot: root, projectName, mode: "rename" })}
+              >
+                Rename folder…
+              </button>
+              <button
+                type="button"
+                className="ade-modern-btn"
+                onClick={() => openMoveProjectDialog({ projectRoot: root, projectName })}
+              >
+                Move…
+              </button>
+            </>
           )}
         />
         {oldCopy ? (

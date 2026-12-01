@@ -18,7 +18,7 @@ describe("attachmentUploadService", () => {
   let registry: AttachmentUploadRegistry;
   let nowMs: number;
 
-  const attachmentsDir = () => path.join(tempRoot, ".ade", "attachments");
+  const attachmentsDir = () => path.join(tempRoot, ".daex", "attachments");
 
   const listedAttachments = (): string[] => {
     try {
@@ -202,7 +202,7 @@ describe("attachmentUploadService", () => {
       );
       expect(fs.existsSync(result.path)).toBe(true);
     }
-    expect(fs.existsSync(path.join(tempRoot, ".ade", "evil.sh"))).toBe(false);
+    expect(fs.existsSync(path.join(tempRoot, ".daex", "evil.sh"))).toBe(false);
   });
 
   it("refuses to issue a ticket without a project root", () => {

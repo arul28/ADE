@@ -3,6 +3,7 @@ import { ArrowClockwise, CaretDown, CheckCircle, FolderSimple, HardDrive, HardDr
 import { ModernSection } from "../primitives";
 import { useSettingsMachineScope } from "../SettingsMachineScope";
 import { ProjectLocationSection } from "../ProjectLocationSection";
+import { ProjectNameSection } from "../ProjectNameSection";
 import { ProjectCopiesSection } from "./ProjectCopiesSection";
 import { AgentLaunchSetup } from "../../shared/AgentLaunchSetup";
 import { Banner } from "../../ui/notice";
@@ -75,6 +76,7 @@ export function LocationPage() {
         </div>
       ) : null}
 
+      <ProjectNameSection />
       <ProjectCopiesSection />
 
       <ProjectLocationSection />

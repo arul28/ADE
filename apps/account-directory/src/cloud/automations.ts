@@ -1,3 +1,4 @@
+import { isAdeFreeModelId } from "../../../desktop/src/shared/adeFreeModels";
 import { readBoundedBody, sha256Hex } from "../sinkUtils";
 import { connectGitHubSentence, DEFAULT_AGENT_LIMITS, githubRepoVisibility, notifyAccount, readVaultFacts, type CloudAgentLimits, type RelayEnv, type VaultFacts } from "./accountVault";
 import { isTimeZone, nextFireAt, parseCron } from "./automationSchedule";
@@ -20,6 +21,7 @@ import {
   type CloudTierId,
 } from "./contract";
 import { UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, readJson } from "./http";
+import { cloneOriginOf, projectKeysOf } from "./repositoryAddresses";
 import { isCloudBlocked } from "./blocks";
 import { githubOriginOf, startServerLaunch, type LaunchRouteDeps, type ParsedLaunchRequest } from "./launches";
 import { laneFactsOf, laneFactsOfRow, markKeepLaneStatement, mergeLaneFacts, namesLane, unmarkKeepLaneStatement } from "./lanesWithoutComputer";
@@ -249,6 +251,13 @@ export function parseRegistration(body: Record<string, unknown>): CloudAutomatio
     },
   };
 }
+
+/**
+ * ADE Free Models run only while a person has the chat open (`freeModels.ts`),
+ * so an unattended run can't use one: refused when the rule is saved, and a
+ * run of a rule saved before is failed before anything is made.
+ */
+const FREE_MODEL_AUTOMATION_REFUSAL = "DAEX Free Models run only while you have the chat open, so a DAEX Cloud automation can't use one. Pick another model for this rule.";
 
 /** The stored spec, put through the registration's own checks; null (logged) when it isn't one. */
 function specOf(row: RuleRow): CloudAutomationSpec | null {
@@ -503,12 +512,22 @@ async function handleRegister(request: Request, env: RelayEnv, userId: string, r
   if (!body) return badRequest(UNREADABLE_REQUEST_MESSAGE);
   const registration = parseRegistration(body);
   if (typeof registration === "string") return badRequest(registration);
+  if (isAdeFreeModelId(registration.spec.chat.modelId)) return badRequest(FREE_MODEL_AUTOMATION_REFUSAL);
   const origin = new URL(request.url).origin;
   const existing = await readRule(env, userId, ruleId);
   // A brain that hasn't synced the newest rule must not put back an older one.
   if (existing && existing.rule_version > registration.ruleVersion) {
     return json({ ruleId, changed: false, current: false, nextFireAt: existing.next_fire_at, forward: await forwardOf(env, existing, origin) } satisfies CloudAutomationRegistered);
   }
+  // The same rule registered under another address of its repository: one row fires, never two.
+  const twins = await rowsUnderOtherAddresses(env, userId, ruleId, registration.spec.project.origin);
+  const newerTwin = twins.find((twin) => twin.rule_version > registration.ruleVersion);
+  if (newerTwin) {
+    logCloud("cloud.automation_alias_twin_kept", { userId, ruleId, kept: newerTwin.rule_id });
+    return json({ ruleId, changed: false, current: false, nextFireAt: newerTwin.next_fire_at, forward: await forwardOf(env, newerTwin, origin) } satisfies CloudAutomationRegistered);
+  }
+  for (const twin of twins) await dropRule(env, userId, twin.rule_id);
+  if (twins.length) logCloud("cloud.automation_alias_twin_dropped", { userId, ruleId, dropped: twins.length });
   // The update track only moves up within one version: a Stable (or older) brain sending the
   // version a Beta brain sent never takes the rule back to the Stable image, which can't run it.
   const sameVersion = existing != null && registration.ruleVersion === existing.rule_version;
@@ -600,6 +619,32 @@ async function handleRegister(request: Request, env: RelayEnv, userId: string, r
     nextFireAt: saved.next_fire_at,
     forward: await forwardOf(env, saved, origin),
   } satisfies CloudAutomationRegistered);
+}
+
+/**
+ * A rule's server id carries the address of its repository (`<rule>.r<12 hex of sha256(repo:host/owner/name)>`,
+ * `automationRuleCloudId` on the desktop), so one rule seen by two machines that read two addresses of one
+ * repository (a rename) registers two rows, and every trigger would fire twice: two computers, twice the credits.
+ * These are the rule's rows under the repository's other addresses, by its id (`projectKeysOf`); a rule of another
+ * repository, even with a similar name, never matches. A hashed id (`h.…`) carries no rule part to compare.
+ */
+async function rowsUnderOtherAddresses(env: RelayEnv, userId: string, ruleId: string, origin: string): Promise<RuleRow[]> {
+  const rule = /^(?!h\.)(.+)\.r[0-9a-f]{12}$/.exec(ruleId)?.[1];
+  if (!rule) return [];
+  const addresses = await projectKeysOf(env.DB, userId, origin);
+  if (addresses.length < 2) return [];
+  const ids = (await Promise.all(addresses.map(async (address) => `${rule}.r${(await sha256Hex(`repo:${address}`)).slice(0, 12)}`)))
+    .filter((id) => id !== ruleId);
+  return (await env.DB.prepare("select * from cloud_automations where user_id = ? and rule_id in (select value from json_each(?))")
+    .bind(userId, JSON.stringify(ids)).all<RuleRow>()).results ?? [];
+}
+
+/** A rule off the server, with its ended and queued runs (a run still going ends on its own). */
+async function dropRule(env: RelayEnv, userId: string, ruleId: string): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare("delete from cloud_automations where user_id = ? and rule_id = ?").bind(userId, ruleId),
+    env.DB.prepare(`delete from cloud_automation_runs where user_id = ? and rule_id = ? and (state not in ${OPEN_STATES} or state = 'queued')`).bind(userId, ruleId),
+  ]);
 }
 
 /* ---- Runs ---- */
@@ -702,6 +747,7 @@ async function startRunLaunch(env: RelayEnv, rule: RuleRow, run: RunRow, deps: A
   const { now } = deps;
   const spec = specOf(rule);
   if (!spec) return failRun(env, { rule }, run.run_id, "DAEX Cloud can't read this rule. Change it and save it on one of your computers.", now);
+  if (isAdeFreeModelId(spec.chat.modelId)) return failRun(env, { rule }, run.run_id, FREE_MODEL_AUTOMATION_REFUSAL, now, { email: true });
   const limits = limitsOf(rule);
   if (!limits) {
     return failRun(env, { rule }, run.run_id, "DAEX Cloud couldn't read your agent limits, so it didn't start an unattended run. It reads them again the next time DAEX opens this project on one of your computers.", now, { email: true });
@@ -756,7 +802,8 @@ async function startRunLaunch(env: RelayEnv, rule: RuleRow, run: RunRow, deps: A
     launchId: run.run_id,
     kind: "chat",
     sizeId: spec.sizeId,
-    project: { origin: spec.project.origin },
+    // A rule saved before a rename clones the repository's current address (`cloneOriginOf`).
+    project: { origin: (await cloneOriginOf(env.DB, rule.user_id, spec.project.origin)) ?? spec.project.origin },
     lane: { id: laneId, name: spec.name.slice(0, 120), ...(spec.lane?.from ? { from: spec.lane.from } : {}) },
     chat: {
       provider: spec.chat.provider,
@@ -1150,8 +1197,10 @@ export async function routeAutomations(request: Request, url: URL, path: string,
   if (path === CLOUD_PATHS.automations) {
     if (request.method !== "GET") return notFound();
     const origin = githubOriginOf(url.searchParams.get("origin"));
-    const rules = (await env.DB.prepare(`select * from cloud_automations where user_id = ?${origin ? " and project_origin = ?" : ""} order by name limit ?`)
-      .bind(...(origin ? [userId, origin] : [userId]), MAX_RULES_PER_ACCOUNT).all<RuleRow>()).results ?? [];
+    // Every address of the repository: rules registered before a rename, or by a machine that reads the other name.
+    const origins = origin ? await projectKeysOf(env.DB, userId, origin) : null;
+    const rules = (await env.DB.prepare(`select * from cloud_automations where user_id = ?${origins ? " and project_origin in (select value from json_each(?))" : ""} order by name limit ?`)
+      .bind(...(origins ? [userId, JSON.stringify(origins)] : [userId]), MAX_RULES_PER_ACCOUNT).all<RuleRow>()).results ?? [];
     if (rules.length === 0) return json({ automations: [] });
     const runs = (await env.DB.prepare(`
       select * from (select r.*, row_number() over (partition by rule_id order by created_at desc) as position

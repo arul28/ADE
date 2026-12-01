@@ -5,6 +5,7 @@
 import type { DeeplinkEnvelope, DeeplinkOwnership } from "../deeplinks";
 import type { AppPackageChannel } from "../packageChannel";
 import type { UpdateTrack } from "../updateTrack";
+import type { AttentionItem } from "./attention";
 import type { ExternalSessionProvider } from "./externalSessions";
 import type {
   SyncAccountDirectoryFailedLeg,
@@ -686,6 +687,12 @@ export type AppNavigationTarget =
       ownership?: DeeplinkOwnership | null;
       /** From a link: the account project (`ap_…`), with or without the pair. */
       accountProjectId?: string | null;
+      /**
+       * From Activity: the chat's computer can't answer (deleted, asleep or
+       * unreachable), so it opens from the account's saved copy, as the Work
+       * list shows it. Never a pair or a wake.
+       */
+      savedCopy?: boolean;
     }
   | {
       kind: "file";
@@ -811,12 +818,31 @@ export type AppNavigationTarget =
       accountProjectId: string;
       name?: string | null;
       reason: "no-copy" | "removed" | "unknown";
+      /** With `savedCopy`: the chat to open from its saved copy once the tab is open. */
+      sessionId?: string | null;
+      laneId?: string | null;
+      savedCopy?: boolean;
+      /** With `savedCopy`: the chat's repository (`host/owner/name`), so a tab already showing it opens the chat in place. */
+      projectKey?: string | null;
     }
   | {
       kind: "files-external";
       /** Absolute local path requested by Finder/Open With or a native OS drop. */
       path: string;
     };
+
+/**
+ * Why an open from a link or Activity did not happen, as a notice in a
+ * window. `retryAttentionItem`: the Activity row whose open failed after it
+ * took this window; the notice stays, with a Retry that opens the row again.
+ */
+export type AppNavigationFailure = {
+  title: string;
+  message: string;
+  detail: string;
+  expected?: boolean;
+  retryAttentionItem?: AttentionItem;
+};
 
 export type AppNavigationRequest = {
   target: AppNavigationTarget;

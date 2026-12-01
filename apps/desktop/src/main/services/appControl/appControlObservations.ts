@@ -30,8 +30,8 @@ export {
   normalizeAgentDomSnapshot as normalizeDomSnapshot,
 } from "../../../shared/agentObservationNormalizers";
 
-/** Where observations live, relative to the session's project root. */
-export const APP_CONTROL_OBSERVATION_CACHE_DIR = path.join(".ade", "cache", "app-control-observations");
+/** Where observations live, relative to the session's project data folder (`resolveProjectAdeDir`). */
+export const APP_CONTROL_OBSERVATION_CACHE_DIR = path.join("cache", "app-control-observations");
 
 export const DEFAULT_OBSERVATION_KEEP_COUNT = 3;
 export const MAX_OBSERVATION_KEEP_COUNT = 20;

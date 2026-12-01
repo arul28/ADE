@@ -108,6 +108,39 @@ function readCursorChatMeta(sessionDir: string): CursorChatMeta | null {
   };
 }
 
+/**
+ * Conversations the Cursor CLI started in `cwd` inside a time window, read from
+ * its chats folder: `~/.cursor/chats/<md5(cwd)>/<id>/meta.json`, which records
+ * `createdAtMs`, `hasConversation` and `cwd` (CLI 2026.10.16 and 2026.11.22).
+ * Plain file reads, so it works where open-handle listing does not (Windows
+ * without handle.exe). A chat that never got a message is left out: the CLI
+ * has nothing to resume there.
+ */
+export function cursorCliChatIdsCreatedBetween(args: {
+  cwd: string;
+  startMs: number;
+  endMs: number;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+}): string[] {
+  const homeDir = resolveHomeDir({ homeDir: args.homeDir, env: args.env });
+  const bucket = path.join(homeDir, ".cursor", "chats", cursorWorkspaceHash(args.cwd));
+  const wantedCwd = normalizeProviderCwd(args.cwd);
+  const ids: string[] = [];
+  for (const entry of safeReadDir(bucket)) {
+    if (!entry.isDirectory() || !isCursorConversationId(entry.name)) continue;
+    const text = readFilePrefix(path.join(bucket, entry.name, "meta.json"), 64 * 1024);
+    const record = text ? asRecord(safeParseJson(text)) : null;
+    if (!record || record.hasConversation === false) continue;
+    const createdAt = asEpochMs(record.createdAtMs);
+    if (createdAt == null || createdAt < args.startMs || createdAt > args.endMs) continue;
+    const recordedCwd = normalizeProviderCwd(asString(record.cwd));
+    if (recordedCwd && wantedCwd && recordedCwd.toLowerCase() !== wantedCwd.toLowerCase()) continue;
+    ids.push(entry.name);
+  }
+  return ids;
+}
+
 function cursorStoreMtime(sessionDir: string): number {
   const storePath = path.join(sessionDir, "store.db");
   return Math.max(

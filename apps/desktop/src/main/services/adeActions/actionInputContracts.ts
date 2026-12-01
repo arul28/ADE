@@ -11,8 +11,6 @@ import {
   CLOUD_INVITE_REFUSAL_REASONS,
   CLOUD_REFERRAL_ENTER_DAYS,
   CLOUD_REFERRAL_REWARD_LIMIT,
-  CLOUD_REFERRAL_REWARD_MILLI,
-  formatCloudHours,
 } from "../../../shared/adeCloud";
 import { ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION } from "../../../shared/types/account";
 import { PROVIDER_CONTEXT_PROVIDER_IDS } from "../../../shared/types/providerContext";
@@ -49,13 +47,13 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
   cto_memory: {
     updateNotes: {
       description:
-        "Replace one notes file: scope \"project\" (.ade/cto/MEMORY.md, 4096 bytes, one note per line), \"user\" (the person, every project on this machine, 2048 bytes) or \"rules\" (.ade/cto/RULES.md, 4096 bytes, kept as written). Over the cap, the coldest of the project lines already in the file move to the archive, as with remember; lines this write adds never do. It is refused for the user notes (shared by every project, so they never move into one project's archive) and the rules, when there is no archive on this machine, or when the added lines alone are over the cap. Pass the snapshot's memoryHash/userNotesHash/rulesHash as baseHash to refuse the write when the file changed since it was read. Person-only: the CTO saves notes and rules with its own tools, so each shows in its Learned row with Undo.",
+        "Replace one notes file: scope \"project\" (cto/MEMORY.md in the data folder, .daex or .ade, 4096 bytes, one note per line), \"user\" (the person, every project on this machine, 2048 bytes) or \"rules\" (cto/RULES.md in the data folder, 4096 bytes, kept as written). Over the cap, the coldest of the project lines already in the file move to the archive, as with remember; lines this write adds never do. It is refused for the user notes (shared by every project, so they never move into one project's archive) and the rules, when there is no archive on this machine, or when the added lines alone are over the cap. Pass the snapshot's memoryHash/userNotesHash/rulesHash as baseHash to refuse the write when the file changed since it was read. Person-only: the CTO saves notes and rules with its own tools, so each shows in its Learned row with Undo.",
       input: "object { scope: \"project\" | \"user\" | \"rules\", text: string, baseHash?: string }",
       example: "daex actions run cto_memory.updateNotes --input-json '{\"scope\":\"project\",\"text\":\"- Deploys go through the release lane\"}' --json",
     },
     searchArchive: {
       description:
-        "Search the CTO's archive (.ade/cto/archive.db): notes that left the notes (moved out when full, replaced, forgotten), facts and decisions story folds pulled from past turns and tool results, worker discoveries, and every story version. "
+        "Search the CTO's archive (cto/archive.db in the data folder): notes that left the notes (moved out when full, replaced, forgotten), facts and decisions story folds pulled from past turns and tool results, worker discoveries, and every story version. "
         + "Keyword search (every word must match); without a query, newest first with `before` paging. `id` reads one entry in full. CTO-only.",
       input: "object { query?: string, kinds?: (\"note\" | \"fact\" | \"decision\" | \"discovery\" | \"story\")[], limit?: number, before?: number, id?: number }",
       example: "daex --role cto actions run cto_memory.searchArchive --input-json '{\"query\":\"release branch\"}' --json",
@@ -71,7 +69,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex --role cto actions run cto_memory.updateOpenWork --input-json '{\"op\":\"add\",\"text\":\"Land the login fix\"}' --json",
     },
     getSkill: {
-      description: "Read one CTO skill (.ade/cto/skills/<name>/SKILL.md) whole, with its hash for writeSkill. Null when there is none.",
+      description: "Read one CTO skill (cto/skills/<name>/SKILL.md in the data folder) whole, with its hash for writeSkill. Null when there is none.",
       input: "object { name: string }",
       example: "daex --role cto actions run cto_memory.getSkill --input-json '{\"name\":\"release-desktop\"}' --json",
     },
@@ -140,7 +138,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       input: "no input",
     },
     createToken: {
-      description: "Return a self-contained durable account token once for ADE_ACCOUNT_TOKEN provisioning.",
+      description: "Return a self-contained durable account token once for DAEX_ACCOUNT_TOKEN provisioning.",
       input: "no input",
       example: "daex account token create",
     },
@@ -238,7 +236,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
   },
   cloud: {
     status: {
-      description: "Read this first. The whole DAEX Cloud account in one call, with no wake and no spend: canStartLane {ok, reason, code} (can a new lane start now; when not, reason is the one sentence to tell the person, code is out_of_hours | computer_limit | signed_out | not_available | unreadable | unreachable | account_unknown), plan {id, label, rulesId, pastDue, includes {computers, smallComputers: unlimited, hours, outsideAgents}}, hours {left, included, used, percentUsed, state, resetsAt, extraHours, unit}, credits {iphonePerMinute} | null (hours is one balance of credits: a Medium computer uses one an hour, the DAEX Cloud iPhone iphonePerMinute a minute), iphone {access: on, creditsUsed, resetsAt} | null (only when this account has the DAEX Cloud iPhone, ios@cloud), plans [{id, label, priceUsdMonth, computers, hours, hoursOnSizes, outsideAgents, extraHourCents (null: bigger sizes stop), current}], smallComputers, computers {inUse, awake, limit} (cloud computers asleep or not, and the plan's limit), lanes [{instanceId, name, machineKey, lane {id, name, projectOrigin} | null, size {id, label}, sizeLabel, hoursRate, state, lastUsedAt, deletesAt, disk {sizeGb, full}, update {image, channel, target, state (auto = updates itself when idle | updating | failed), error} | null}], sizes [{id, label, kind, cpu, memoryGb, hoursRate, usesHours, isDefault}], defaultSize (null when unreadable), agents {unattendedSpend, newComputersPerDay, newComputersToday, newComputersLeftToday, sizesAllowed, preset, setting}, message. Small computers are unlimited and never use credits; a credit is an hour on a Medium computer (Large uses 2.5 an hour, X-Large 4). Say credits as time on each size (plans[].hoursOnSizes), never as a multiplier. Never returns a key or token.",
+      description: "Read this first. The whole DAEX Cloud account in one call, with no wake and no spend: canStartLane {ok, reason, code} (can a new lane start now; when not, reason is the one sentence to tell the person, code is out_of_hours | computer_limit | signed_out | not_available | unreadable | unreachable | account_unknown), plan {id, label, rulesId, pastDue, includes {computers, smallComputers: unlimited, hours, outsideAgents}}, hours {left, included, used, percentUsed, state, resetsAt, extraHours, unit}, credits {iphonePerMinute} | null (hours is one balance of credits: a Medium computer uses one an hour, the DAEX Cloud iPhone iphonePerMinute a minute), iphone {access: on, creditsUsed, resetsAt} | null (only when this account has the DAEX Cloud iPhone, ios@cloud), plans [{id, label, priceUsdMonth, computers, hours, hoursOnSizes, outsideAgents, extraHourCents (null: bigger sizes stop), current}], smallComputers, computers {inUse, awake, limit} (cloud computers asleep or not, and the plan's limit), lanes [{instanceId, name, machineKey, lane {id, name, projectOrigin} | null, size {id, label}, sizeLabel, hoursRate, state, lastUsedAt, deletesAt, disk {sizeGb, full}, update {image, channel, target, state (auto = updates itself when idle | updating | failed), error} | null}], sizes [{id, label, kind, cpu, memoryGb, hoursRate, usesHours, isDefault}], defaultSize (null when unreadable), agents {unattendedSpend, newComputersPerDay, newComputersToday, newComputersLeftToday, sizesAllowed, preset, setting}, message, pricing {creditScale, ads {available, on, discountPct, sentence, setting}, sizes [{id, price}], computers [{instanceId, now: ad | full, price, reason, adUntil}], iphone {price, reason, adUntil} | null} | null. When pricing is present (Pricing v3), the numbers above stay in Medium-hour units: multiply by pricing.creditScale for the credits the person sees, and quote prices from pricing (its words are at that scale): each size has a price with ads and one with no ads, computers[].now says which one a computer pays and reason why it pays the full price; only the person turns ads on or off (ads.setting). Without pricing: Small computers are unlimited and never use credits; a credit is an hour on a Medium computer (Large uses 2.5 an hour, X-Large 4). Say credits as time on each size (plans[].hoursOnSizes), never as a multiplier. Never returns a key or token.",
       input: "no input",
       example: "daex cloud status --text",
     },
@@ -253,7 +251,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex cloud hours --text",
     },
     referral: {
-      description: `The account's DAEX Cloud invite link and what it earned: {code, link, friendsJoined, rewardsPaid, rewardsLeft, rewardLimit, rewardMilli, hoursEarnedMilli, canEnterCode, enterCodeUntil, hasReferrer, referredState}. A friend who enters the link gets ${formatCloudHours(CLOUD_REFERRAL_REWARD_MILLI)} credits, and so does this account when the friend's first chat runs on DAEX Cloud (${CLOUD_REFERRAL_REWARD_LIMIT} rewards at most). A friend's invite is entered in Settings › Account, never from the CLI. Milli values are thousandths of a Medium-hour.`,
+      description: `The account's DAEX Cloud invite link and what it earned: {code, link, friendsJoined, rewardsPaid, rewardsLeft, rewardLimit, rewardMilli, hoursEarnedMilli, canEnterCode, enterCodeUntil, hasReferrer, referredState, creditScale}. A friend who enters the link gets rewardMilli's worth of credits, and so does this account when the friend's first chat runs on DAEX Cloud (${CLOUD_REFERRAL_REWARD_LIMIT} invites at most). A friend's invite is entered in Settings › Account, never from the CLI. Milli values are thousandths of a Medium-hour; credits are milli / 1000 x creditScale (10 under Pricing v3, else 1).`,
       input: "no input",
       example: "daex cloud invite --text",
     },
@@ -293,8 +291,8 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex --role agent actions run cloud.make_status --input-json '{\"requestId\":\"…\"}' --json",
     },
     lane_launch: {
-      description: "Start a new lane on DAEX Cloud: this brain makes one new computer for the lane alone, joins it to the account, gets the GitHub repository there, then starts the chat there (chat.startLaunch on that computer, same launch id). Returns at once with {launch, machine, approvalUrl, madeByChat}; read progress with lane_launch_status. The same launch id again answers that launch (a failed one goes on from its failed step), never a second computer. Refused before any card when the account is out of credits, uses all its computers or has a full disk, with status's canStartLane sentence. Costs hours: asks the person in your chat first, within the agent limits for unattended chats. The lane starts from the pushed copy of its branch.",
-      input: "object { launch: chat launch args (kind \"chat\", launchId, prompt, chat, laneConfig?) with cloud: { sizeId: \"small\" | \"medium\" | \"large\" | \"xlarge\" }, originUrl: string (the project's git origin) }",
+      description: "Start a new lane on DAEX Cloud: this brain makes one new computer for the lane alone, joins it to the account, gets the GitHub repository there, then starts the chat there (chat.startLaunch on that computer, same launch id). Returns at once with {launch, machine, approvalUrl, madeByChat}; read progress with lane_launch_status. The same launch id again answers that launch (a failed one goes on from its failed step), never a second computer. Refused before any card when the account is out of credits, uses all its computers or has a full disk, with status's canStartLane sentence. Costs hours: asks the person in your chat first, within the agent limits for unattended chats. The lane starts from the pushed copy of its branch. cloud.os \"mac\" starts a DAEX Cloud Mac instead (one size, no sizeId; only where status's catalog offers a Mac): it always asks the person on a card, a full-auto chat too, and an automation run or a DAEX MCP app is refused. Without os it is Linux, whatever the person saved for their own new lanes.",
+      input: "object { launch: chat launch args (kind \"chat\", launchId, prompt, chat, laneConfig?) with cloud: { sizeId?: \"small\" | \"medium\" | \"large\" | \"xlarge\", os?: \"linux\" | \"mac\" }, originUrl: string (the project's git origin) }",
       example: "daex chat create --machine cloud --size medium --provider codex --model openai/gpt-5.6-sol --prompt \"…\"",
     },
     lane_launch_status: {
@@ -328,8 +326,8 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex cloud resize --free 8 --reason \"the Android emulator's first boot needs 7.2 GB\"",
     },
     lane_launch_cancel: {
-      description: "Stop a DAEX Cloud lane launch before its chat starts, and delete the computer made for it. Only the chat that started it, or the person.",
-      input: "object { launchId: string }",
+      description: "Stop a DAEX Cloud lane launch before its chat starts, and delete the computer made for it. Only the chat that started it, or the person. A computer someone used meanwhile is kept unless the person passes deleteComputer.",
+      input: "object { launchId: string, deleteComputer?: boolean (the person only: delete a computer someone used, and that work) }",
       example: "daex chat launch-cancel <launchId> --machine cloud",
     },
     sleep: {
@@ -373,7 +371,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex cloud lanes --stale --text",
     },
     lane_show: {
-      description: "One DAEX Cloud lane (as in lanes) and its saved chats [{chatId, machineKey, title, provider, model, updatedAt}]. No wake.",
+      description: "One DAEX Cloud lane (as in lanes) and its saved chats [{chatId, machineKey, title, provider, model, updatedAt}], with creditScale (Pricing v3: the computer's hoursRate times it is its credits an hour). No wake.",
       input: "object { lane: string (its name, id, branch or DAEX link; a name two lanes share is refused with their ids) }",
       example: "daex cloud lanes show fix-login --text",
     },
@@ -661,7 +659,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex lanes action acknowledgeDependencyStatus --input-json '{\"lockfiles\":[\"Gemfile.lock\"]}'",
     },
     listTemplates: {
-      description: "List this machine's lane templates for the project. Templates live in this machine's .ade/local.yaml and never sync; add --machine to read another machine's.",
+      description: "List this machine's lane templates for the project. Templates live in this machine's local.yaml (in the project's data folder) and never sync; add --machine to read another machine's.",
       input: "none",
       example: "daex lanes templates list --text",
     },
@@ -920,7 +918,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
     },
     modelCatalog: {
       description: "Read the provider/model catalog, including reasoning tiers and fast service tiers.",
-      input: "object { mode?: \"cached\" | \"refresh-stale\" | \"force\", refreshProvider?: string, cursorSource?: string }",
+      input: "object { mode?: \"cached\" | \"refresh-stale\" | \"force\", refreshProvider?: string, cursorSource?: string, userRefresh?: boolean }",
       example: "daex actions run chat.modelCatalog --input-json '{\"mode\":\"cached\"}' --json",
     },
     resolveSmartLinkPreview: {
@@ -1768,9 +1766,9 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
     ingestSceneSnapshot: {
       description:
         "File a scene snapshot the desktop already wrote into this project's artifact store as proof. "
-        + "CTO-only, and the path must already be inside `.ade/artifacts/computer-use`.",
+        + "CTO-only, and the path must already be inside `artifacts/computer-use` in the data folder (`.daex`, or `.ade`).",
       input: "object { path: string, title?: string, sessionId?: string | null, sceneScopeKey?: string }",
-      example: "daex --role cto actions run computer_use_artifacts.ingestSceneSnapshot --input-json '{\"path\":\"/repo/.ade/artifacts/computer-use/scene.png\",\"title\":\"Merged pull requests\"}' --json",
+      example: "daex --role cto actions run computer_use_artifacts.ingestSceneSnapshot --input-json '{\"path\":\"/repo/.daex/artifacts/computer-use/scene.png\",\"title\":\"Merged pull requests\"}' --json",
     },
     readArtifactPreview: {
       description: "Read one artifact's bytes as a bounded preview, for artifacts small enough to inline.",
@@ -1778,9 +1776,9 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex actions run computer_use_artifacts.readArtifactPreview --input-json '{\"artifactId\":\"artifact-1\"}' --json",
     },
     readArtifactRange: {
-      description: "Read one bounded slice of a stored proof inside .ade/artifacts, base64-encoded, so a paired desktop can stream a video. With `variant: \"display\"` a PNG or JPEG answers from a smaller JPEG copy for showing, and the answer carries `variant`.",
+      description: "Read one bounded slice of a stored proof inside the data folder's artifacts, base64-encoded, so a paired desktop can stream a video. With `variant: \"display\"` a PNG or JPEG answers from a smaller JPEG copy for showing, and the answer carries `variant`.",
       input: "object { uri: string, offset?: number, length?: number, variant?: \"display\" }",
-      example: "daex --role cto actions run computer_use_artifacts.readArtifactRange --input-json '{\"uri\":\".ade/artifacts/apple-recordings/lane-1/rec.mp4\",\"offset\":0,\"length\":1048576}' --json",
+      example: "daex --role cto actions run computer_use_artifacts.readArtifactRange --input-json '{\"uri\":\".daex/artifacts/apple-recordings/lane-1/rec.mp4\",\"offset\":0,\"length\":1048576}' --json",
     },
     updateArtifactReview: {
       description: "Mark a proof artifact approved, rejected, or needing more evidence, with an optional note.",

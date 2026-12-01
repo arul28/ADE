@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { AccountProjectView } from "../../../../desktop/src/shared/accountProject";
 
 // The network boundary only: the account directory, the account token, and
 // opening a paired connection, which here is an in-memory pipe into a target
@@ -12,6 +13,10 @@ const target = vi.hoisted(() => ({
   externalWakeNotices: false,
   /** "Studio" (two checkouts of the repository): which hold the asking chat's work copy, or "refuse" (an older ADE). */
   copyRoots: {} as Record<string, string[] | "refuse">,
+  /** Actions (`domain.action`) whose next call drops the connection mid-call, as a restart does; the redial then answers. */
+  dropOnce: [] as string[],
+  /** Every `run_ade_action` that reached a target, dropped or answered. */
+  ran: [] as string[],
 }));
 
 vi.mock("./sharedAccountAuthService", async (importActual) => ({
@@ -60,6 +65,14 @@ vi.mock("./accountMachineDirectoryService", async (importActual) => ({
             lastSeenAt: Date.now(),
           },
           {
+            machineKey: "machine-restarting",
+            deviceId: "device-restarting",
+            name: "Restarting box",
+            online: true,
+            platform: "linux",
+            lastSeenAt: Date.now(),
+          },
+          {
             machineKey: "machine-studio",
             deviceId: "device-studio",
             name: "Studio",
@@ -84,6 +97,9 @@ vi.mock("./pairedRemoteConnector", async () => {
       const toServer = new PassThrough();
       const toClient = new PassThrough();
       const studio = args.target.pairedMachine?.machineKey === "machine-studio";
+      const closeListeners: Array<(info?: { detail?: string }) => void> = [];
+      // "Old brain" predates the check of `expectedRepository`; the others run a call only in a checkout they prove.
+      const olderBrain = args.target.pairedMachine?.machineKey === "machine-old";
       startJsonRpcServer(async (request) => {
         const method = String(request.method ?? "");
         const params = (request.params ?? {}) as Record<string, unknown>;
@@ -94,11 +110,18 @@ vi.mock("./pairedRemoteConnector", async () => {
               projects: true,
               agentRemoteCallers: true,
               ...(target.externalWakeNotices ? { externalWakeNotices: true } : {}),
+              ...(olderBrain ? {} : { expectedRepositoryCheck: true }),
             },
           };
         }
         if (method === "ade/initialized") return null;
         target.received.push({ method, params });
+        const dropLookup = method === "projects.list" ? target.dropOnce.indexOf(method) : -1;
+        if (dropLookup >= 0) {
+          target.dropOnce.splice(dropLookup, 1);
+          for (const listener of closeListeners) listener({ detail: "WebSocket disconnected without sending Close frame" });
+          return await new Promise(() => {});
+        }
         if (method === "machines.deliverWake") return "delivered";
         if (method === "projects.list") {
           if (studio) {
@@ -108,6 +131,18 @@ vi.mock("./pairedRemoteConnector", async () => {
             ];
           }
           return [{ projectId: "project-b", rootPath: "/srv/repo", displayName: "repo", gitOriginUrl: "https://github.com/example/repo.git" }];
+        }
+        if (method === "ade/actions/call" && params.name === "run_ade_action") {
+          const call = params.arguments as { domain?: string; action?: string } | undefined;
+          const key = `${call?.domain}.${call?.action}`;
+          target.ran.push(key);
+          const drop = target.dropOnce.indexOf(key);
+          if (drop >= 0) {
+            target.dropOnce.splice(drop, 1);
+            // The machine restarts mid-call: the connection goes, and this call never answers.
+            for (const listener of closeListeners) listener({ detail: "WebSocket disconnected without sending Close frame" });
+            return await new Promise(() => {});
+          }
         }
         if (method === "ade/actions/call" && params.name === "find_remote_work_copy") {
           const chat = (params.remoteCaller as { chatSessionId?: string } | undefined)?.chatSessionId ?? "";
@@ -126,6 +161,7 @@ vi.mock("./pairedRemoteConnector", async () => {
           onData: (cb: (chunk: Buffer) => void) => toClient.on("data", cb),
           write: (data: string) => { toServer.write(data); },
           close: () => { toServer.end(); },
+          onClose: (cb: (info?: { detail?: string }) => void) => { closeListeners.push(cb); },
         }),
       };
     },
@@ -164,6 +200,66 @@ describe("agent machine bridge", () => {
     if (wakeToken) expect(forwarded?.params.remoteCaller).toMatchObject({ wakeToken });
     else expect(forwarded?.params.remoteCaller).not.toHaveProperty("wakeToken");
     expect(answer.machine).toEqual({ machineKey: "machine-b", name: "Mac mini", platform: "darwin" });
+  });
+
+  // `daex chat send <session> --machine "Mac mini"` from a checkout whose origin reads the
+  // renamed address, while the Mac's checkout still reads the old one.
+  it.each([
+    { label: "the renamed address finds the Mac's checkout of the old one, and names the repository it means", machine: "Mac mini", originUrl: "git@github.com:example/renamed.git", found: true },
+    { label: "an older brain that can't prove it gets no checkout under another address", machine: "Old brain", originUrl: "git@github.com:example/renamed.git", found: false },
+    { label: "a fork with the same name does not", machine: "Mac mini", originUrl: "git@github.com:someone/repo.git", found: false },
+  ])("finds a machine's copy of a renamed repository: $label", async ({ machine, originUrl, found }) => {
+    const { createAgentMachineBridge } = await import("./agentMachineBridge");
+    const renamed: AccountProjectView = {
+      id: "ap_1", host: "github.com", repoId: 42, repoKey: "repo:github.com/example/renamed", owner: "example", name: "renamed",
+      defaultBranch: null, addedAt: 0, removedAt: null, mergedInto: null,
+      aliases: ["repo:github.com/example/repo", "repo:github.com/example/renamed"], copies: [],
+    };
+    const bridge = createAgentMachineBridge({ appVersion: "test", projectRoots: () => [], accountProjects: () => [renamed] });
+    target.received.length = 0;
+    const call = bridge.call({
+      machine,
+      scope: { kind: "repo", originUrl },
+      method: "ade/actions/call",
+      params: { name: "run_ade_action", arguments: { domain: "chat", action: "sendMessage", args: {} } },
+      caller: { chatSessionId: "chat-a", permissionLevel: "full-auto" },
+    });
+    if (found) {
+      await call;
+      const sent = target.received.find((entry) => entry.method === "ade/actions/call")?.params;
+      expect(sent?.projectId).toBe("project-b");
+      // The Mac runs it only if its own proof says that checkout is this repository.
+      expect(sent?.expectedRepository).toBe("repo:github.com/example/renamed");
+    } else {
+      await expect(call).rejects.toThrow(/doesn't have this repository/);
+      expect(target.received.some((entry) => entry.method === "ade/actions/call")).toBe(false);
+    }
+  });
+
+  // A cloud computer restarts for a disk grow (about 15 s) while another
+  // machine's agent reads from it. A read runs again once the machine is back;
+  // a write may or may not have run there, so it is never sent twice.
+  it.each([
+    ["a read runs again on a new connection and answers", "Mac mini", "terminal.read", "terminal", "read", 2, null],
+    // A machine only this row calls, so its project lookup goes out on this connection.
+    ["a read whose connection drops in the project lookup, before it is sent, answers", "Restarting box", "projects.list", "terminal", "read", 1, null],
+    ["a write is not sent twice, and says it may or may not have run", "Mac mini", "chat.sendMessage", "chat", "sendMessage", 1, /may or may not have run there/],
+  ] as const)("when the connection drops mid-call, %s", async (_label, machine, dropAt, domain, action, runs, refusal) => {
+    const { createAgentMachineBridge } = await import("./agentMachineBridge");
+    const bridge = createAgentMachineBridge({ appVersion: "test", projectRoots: () => [] });
+    target.ran.length = 0;
+    target.dropOnce = [dropAt];
+    const call = bridge.call({
+      machine,
+      scope: { kind: "repo", originUrl: "git@github.com:example/repo.git" },
+      method: "ade/actions/call",
+      params: { name: "run_ade_action", arguments: { domain, action, args: {} } },
+      caller: { chatSessionId: "chat-a" },
+    });
+    if (refusal) await expect(call).rejects.toThrow(refusal);
+    else await expect(call).resolves.toMatchObject({ machine: { name: machine } });
+    expect(target.ran.filter((key) => key === `${domain}.${action}`)).toHaveLength(runs);
+    expect(target.dropOnce).toEqual([]);
   });
 
   it("refuses a secret-bearing action before anything is sent", async () => {

@@ -47,6 +47,13 @@ export function createLaneShareGuestRouter(deps: {
   isOpenBlocked(projectId: string): boolean;
   /** The project's sync service when its runtime is open, without opening it. */
   bootedSync(projectId: string): Promise<LaneShareRouterSync | null> | null;
+  /**
+   * Whether a grant's repository key belongs to a checkout whose own key is
+   * `checkoutKey`: the same key, or an address this computer proved for its
+   * repository (a rename; `repositoryKeys` with the host account's own list).
+   * Without it, the keys must match.
+   */
+  holdsRepoKey?: (checkoutKey: string, grantKey: string) => boolean;
   /** Opens the project's runtime (or waits for it) and returns its sync service. */
   openSync(projectId: string): Promise<LaneShareRouterSync | null>;
   /** The project's origin now (the registry's copy can be old). */
@@ -112,8 +119,10 @@ export function createLaneShareGuestRouter(deps: {
       if (repoKey) {
         // The registry's origin can be old (kept on re-add and relocate): its
         // matches go first, then every other checkout whose own origin matches.
-        const registered = projects.filter((project) => keyOfOrigin(project.gitOriginUrl) === repoKey);
-        const live = projects.filter((project) => !registered.includes(project) && liveKeyOf(project) === repoKey);
+        const holds = (checkoutKey: string | null): boolean =>
+          checkoutKey !== null && (deps.holdsRepoKey ? deps.holdsRepoKey(checkoutKey, repoKey) : checkoutKey === repoKey);
+        const registered = projects.filter((project) => holds(keyOfOrigin(project.gitOriginUrl)));
+        const live = projects.filter((project) => !registered.includes(project) && holds(liveKeyOf(project)));
         const matching = [...ordered(registered), ...ordered(live)];
         if (await offer(matching, handoff, { open: true, laneId, checkLane: matching.length > 1 })) return true;
         deps.logger.info("lane_share.router_no_project", { redeemed: true, candidates: matching.length });

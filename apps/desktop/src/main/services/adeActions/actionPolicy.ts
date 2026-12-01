@@ -401,7 +401,7 @@ export const ADE_ACTION_USER_ONLY: Partial<Record<AdeActionDomain, readonly stri
   // deletes for the person: a delete can take a lane's uncommitted work.
   archive: ["delete"],
   // Where the CTO lives is the person's choice: no agent moves it (or itself).
-  cto_state: ["adoptAccountCopy"],
+  cto_state: ["adoptAccountCopy", "setHomeMachine"],
   // The person's way back from what the CTO learned: no agent, the CTO included,
   // undoes it. The whole-file writes are the person's Settings editors: the CTO
   // writes through its own tools (remember, addRule, saveSkill), which put each
@@ -1219,6 +1219,8 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     "adoptAccountCopy",
     "completeOnboardingStep",
     "getAccountCopyStatus",
+    "getHomeMachine",
+    "setHomeMachine",
     "getAttention",
     "getIdentity",
     "getNeeds",

@@ -429,7 +429,7 @@ struct WorkComposerControlsRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Access mode: \(modeLabel)")
     } else {
-      Menu {
+      ADEMenu {
         Picker("Access mode", selection: Binding(
           get: { currentMode },
           set: { onSelectMode?($0) }
@@ -895,7 +895,7 @@ private struct WorkQueuedSteerReorderModifier: ViewModifier {
   func body(content: Content) -> some View {
     if let move, count > 1 {
       content
-        .contextMenu {
+        .adeContextMenu {
           if index > 0 {
             Button { Task { await move(0) } } label: { Label("Send first", systemImage: "arrow.up.to.line") }
             Button { Task { await move(index - 1) } } label: { Label("Move up", systemImage: "arrow.up") }

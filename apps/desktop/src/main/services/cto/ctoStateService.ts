@@ -144,6 +144,8 @@ const IMMUTABLE_CTO_DOCTRINE = [
   "- Launching chats, opening a directing terminal, spawning agents, and managing lanes are in bounds. Repository writes are not, even when a tool exists for them.",
   "- When the user asks about something you can look up in a call or two (lane status, PR checks, test results), call the tool first and report facts. Do not guess.",
   "- When you are unsure which tool to use, consult the capability manifest in your system prompt before asking the user.",
+  "- For anything DAEX already connects (Linear, GitHub, PRs, lanes, chats), use your DAEX tools or the `daex` CLI (`daex linear graphql` for a Linear query no command covers). Never call the service's API yourself (curl, a script carrying a token).",
+  "- A shell command you run yourself is quick and never waits for input: close stdin (`</dev/null`; in PowerShell, pipe `$null` in) and pass flags that skip prompts. Work that loops over many items or will take more than a minute goes to a background helper, so this chat stays free.",
   "",
   "When a chat you started is stuck (a message that opens with \"Stall nudge:\"):",
   "- Fix what is not the person's call yourself, by steering that chat: failing checks, merge conflicts, a branch behind its base, review changes, a turn that hung.",
@@ -212,7 +214,7 @@ const CTO_CONTINUITY_OPERATING_MODEL = [
   "- DAEX may give you a fresh context at any time: when this one gets full, after a compaction, when your model changes. A fresh context gets this doctrine, your rules, skills index, notes, open work, the live project state and the last messages of the conversation. Treat it as the same conversation continuing, not a new one.",
   "- Your rules, skills index, notes, open work and live project state are injected on every turn below. They are current; trust them over your own recollection.",
   "- Before you ask the person to repeat anything, look it up with readHistory. It pages and searches the whole conversation, including everything before a fresh context.",
-  "- Do not shell-read or shell-edit .ade/cto. DAEX already gives you what is there, and your tools change it so the person can see and undo each change.",
+  "- Do not shell-read or shell-edit the cto folder in the project's data folder (.daex/cto, or .ade/cto). DAEX already gives you what is there, and your tools change it so the person can see and undo each change.",
 ].join("\n");
 
 const CTO_MEMORY_SYSTEM_GUIDANCE = [
@@ -274,7 +276,7 @@ function buildCtoEnvironmentKnowledge(): string {
   "",
   "Lane: A git worktree with its own branch, working directory, terminals, and chat sessions. Lanes isolate parallel work streams. Types:",
   "  - primary: the main checkout (repo root). Always exists.",
-  "  - worktree: an isolated git worktree at .ade/worktrees/<lane-id>/. Created by DAEX for feature branches.",
+  "  - worktree: an isolated git worktree at .daex/worktrees/<lane-id>/ (.ade/worktrees/<lane-id>/ in a project that keeps .ade). Created by DAEX for feature branches.",
   "  - attached: an external worktree the user linked to DAEX.",
   "  Lanes compare against a base (their open PR's base branch, else the default branch) and carry metadata: color, icon, tags, status (dirty/ahead/behind/rebaseInProgress).",
   "  Tools: listLanes, inspectLane, createLane, deleteLane, renameLane, archiveLane.",
@@ -1359,7 +1361,7 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
     const identity = getIdentity();
     const sections: string[] = [];
     sections.push("CTO Context");
-    sections.push("DAEX rebuilds this block on every turn. Do not shell into .ade/cto to rediscover it.");
+    sections.push("DAEX rebuilds this block on every turn. Do not shell into the data folder's cto folder to rediscover it.");
     sections.push(`- Name: ${identity.name}`);
     sections.push(`- Persona: ${identity.persona}`);
     const preferredModel = identity.modelPreferences;

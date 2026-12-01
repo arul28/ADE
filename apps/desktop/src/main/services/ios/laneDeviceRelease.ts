@@ -14,6 +14,7 @@ import {
 } from "./laneDeviceRows";
 import { appleRecordingsDirectory } from "./recording/appleRecordingsStore";
 import { bareSimulatorPowerOff, deleteAppleSimulator } from "./simulatorPower";
+import { resolveLaneAdeDir } from "../../../shared/adeDirNames";
 
 /**
  * What ending a lane does to its Apple device, on disk.
@@ -41,7 +42,7 @@ const UNINSTALL_SETTLE_MS = 5_000;
 
 /** Where `ade apple` builds and tests put DerivedData for one build root (a lane worktree). */
 export function appleLaneDerivedDataPath(buildRoot: string): string {
-  return path.resolve(buildRoot, ".ade", "cache", "ios-simulator", "DerivedData");
+  return path.join(resolveLaneAdeDir(path.resolve(buildRoot)), "cache", "ios-simulator", "DerivedData");
 }
 
 /**

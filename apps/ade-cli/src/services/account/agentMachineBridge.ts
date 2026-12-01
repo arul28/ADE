@@ -19,6 +19,8 @@ import os from "node:os";
 import { isSecretBearingAdeAction } from "../../../../desktop/src/main/services/adeActions/actionPolicy";
 import { normalizeGitRemoteIdentity, pickLiveCheckout } from "../../../../desktop/src/shared/crossMachineHandoff";
 import { peerGitRemoteIdentity } from "../../../../desktop/src/main/services/github/githubSshAlias";
+import type { AccountProjectView } from "../../../../desktop/src/shared/accountProject";
+import { sameRepository } from "../../../../desktop/src/shared/repositoryAliases";
 import { accountMachinePresence } from "../../../../desktop/src/shared/machinePresence";
 import { samePathOnPlatform } from "../../../../desktop/src/shared/pathContainment";
 import { githubRepoIdentityFromOrigin } from "../../../../desktop/src/shared/accountProject";
@@ -30,6 +32,7 @@ import {
 import type { ContainmentPlatform } from "../../../../desktop/src/shared/pathCase";
 import {
   REMOTE_CALLER_PARAM,
+  EXPECTED_REPOSITORY_PARAM,
   agentCallerInitializeParams,
   type RemoteCallerClaim,
 } from "../../../../desktop/src/shared/runtimeClientNames";
@@ -41,6 +44,7 @@ import {
   MachineAccountSignedOutError,
   MachineCallTimeoutError,
   MachineConnectionDroppedError,
+  MachineUnreachableError,
   clampMachineCallTimeout,
   createMachineConnectionPool,
   errorMessage,
@@ -51,6 +55,8 @@ import {
   type RemoteProjectRecord,
 } from "./machineBridge";
 import { SYNC_REMOTE_COMMAND_RESULT_MAX_BYTES } from "../sync/syncProtocol";
+import { isReplaySafeAdeAction } from "../../../../desktop/src/shared/adeActionAccess";
+import { isRuntimeTransportTimeoutError } from "../../../../desktop/src/shared/runtimeErrors";
 import { remoteActionResult } from "./agentRemoteRpc";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 
@@ -157,6 +163,22 @@ export type AgentMachineRoster =
   | { state: "ok"; machines: AgentMachineRosterEntry[] }
   | { state: "signed_out" | "unavailable"; message: string; machines: AgentMachineRosterEntry[] };
 
+/**
+ * How long a read waits before each new try after its connection dropped:
+ * about a minute in all, the time a cloud computer takes to restart for a disk
+ * grow (about 15 s measured) with room to spare.
+ */
+const MACHINE_DROP_REPLAY_DELAYS_MS = [1_000, 4_000, 10_000, 20_000, 25_000] as const;
+
+/** Whether a call only reads, so running it again after a dropped connection is safe: an action the runtime pools would replay. */
+function replaySafeCall(input: MachineCallRequest): boolean {
+  if (input.method.trim() !== "ade/actions/call" || !isRecord(input.params)) return false;
+  const toolArgs = isRecord(input.params.arguments) ? input.params.arguments : null;
+  if (input.params.name !== "run_ade_action" || !toolArgs) return false;
+  return typeof toolArgs.domain === "string" && typeof toolArgs.action === "string"
+    && isReplaySafeAdeAction(toolArgs.domain, toolArgs.action);
+}
+
 /** Typed so the CLI can say "offline" without parsing prose. */
 export class MachineOfflineError extends Error {
   readonly code = "machine_offline";
@@ -190,6 +212,13 @@ export type AgentMachineBridgeOptions = {
    * a folder not linked, a copy still linked to a merged id), by its origin.
    */
   resolveAccountProjectId?: (id: string) => Extract<ResolvedAccountProject, { kind: "found" }> | null;
+  /**
+   * The signed-in account's project list as this machine last read it: a
+   * checkout there under an earlier address of this repository (a rename)
+   * is this repository's copy (`sameRepository`). Without it, the address
+   * must match exactly.
+   */
+  accountProjects?: () => readonly AccountProjectView[] | null;
 };
 
 /** How long a woken machine gets to show online in the account before the call fails as offline. */
@@ -236,15 +265,29 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     rootPath: record.rootPath,
   });
 
+  /**
+   * A checkout there of the repository `origin` names: the same address, or,
+   * with `aliases` (a machine that checks `EXPECTED_REPOSITORY_PARAM` itself),
+   * another address of it in the account's list (a rename). The machine then
+   * runs the call only when its own proof agrees.
+   */
+  const holdsRepositoryVia = (record: RemoteProjectRecord, origin: string, aliases: boolean): boolean => {
+    const theirs = peerGitRemoteIdentity(record.gitOriginUrl);
+    if (theirs === origin) return true;
+    return aliases && sameRepository(theirs, origin, options.accountProjects?.() ?? null);
+  };
+
   const resolveProject = (
     machine: AdeAccountMachine,
     records: RemoteProjectRecord[],
     scope: MachineCallScope,
+    aliases = false,
   ): RemoteProjectRecord => {
+    const holdsRepository = (record: RemoteProjectRecord, origin: string) => holdsRepositoryVia(record, origin, aliases);
     if (scope.kind === "anyProject") {
       const origin = scope.originUrl ? peerGitRemoteIdentity(scope.originUrl) : null;
       const sameRepo = origin
-        ? pickLiveCheckout(records.filter((record) => peerGitRemoteIdentity(record.gitOriginUrl) === origin))
+        ? pickLiveCheckout(records.filter((record) => holdsRepository(record, origin)))
         : null;
       const match = sameRepo ?? pickLiveCheckout(records);
       if (match) return match;
@@ -258,9 +301,7 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
         );
       }
       // Several checkouts of one repository: the same pick as the desktop's.
-      const match = pickLiveCheckout(
-        records.filter((record) => peerGitRemoteIdentity(record.gitOriginUrl) === origin),
-      );
+      const match = pickLiveCheckout(records.filter((record) => holdsRepository(record, origin)));
       if (match) return match;
       throw new Error(
         `${machineName(machine)} doesn't have this repository (${origin}). Run the command again with --clone to clone it there, or pass --project <name|path|id>.`,
@@ -379,10 +420,11 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     picked: RemoteProjectRecord,
     origin: string | null,
     caller: RemoteCallerClaim,
+    aliases: boolean,
   ): Promise<RemoteProjectRecord> => {
     const chat = caller.chatSessionId;
     if (!origin || !chat) return picked;
-    const candidates = records.filter((record) => record.exists !== false && peerGitRemoteIdentity(record.gitOriginUrl) === origin);
+    const candidates = records.filter((record) => record.exists !== false && holdsRepositoryVia(record, origin, aliases));
     if (candidates.length < 2) return picked;
     const key = `${machine.machineKey}\u0000${origin}\u0000${chat}`;
     const kept = candidates.find((record) => record.projectId === checkoutPicks.get(key));
@@ -417,11 +459,38 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     return choice;
   };
 
+  /**
+   * A call whose connection dropped mid-way. A write may or may not have run
+   * there, so it is never sent twice. A read the runtime pools would replay
+   * (`isReplaySafeAdeAction`) runs again while the machine comes back: a disk
+   * grow or an update restarts it in well under a minute, and "it may or may
+   * not have run there" is no answer an agent can act on for a read.
+   */
   const call = async (input: MachineCallRequest): Promise<MachineCallResult> => {
+    let attempt = 0;
+    // A replay goes to the machine the first try picked, by its id: a name the
+    // directory matches to another machine meanwhile must not move it.
+    let pinned: string | null = null;
+    for (;;) {
+      try {
+        return await callOnce(pinned ? { ...input, machine: pinned } : input, (machineKey) => { pinned ??= machineKey; });
+      } catch (error) {
+        const comingBack = error instanceof MachineConnectionDroppedError
+          || (attempt > 0 && (error instanceof MachineUnreachableError || error instanceof MachineOfflineError));
+        if (!comingBack || !replaySafeCall(input) || attempt >= MACHINE_DROP_REPLAY_DELAYS_MS.length) throw error;
+        options.logger?.info("agent_cross_machine.read_replayed_after_drop", { method: input.method, attempt: attempt + 1 });
+        await new Promise((resolve) => setTimeout(resolve, MACHINE_DROP_REPLAY_DELAYS_MS[attempt]));
+        attempt += 1;
+      }
+    }
+  };
+
+  const callOnce = async (input: MachineCallRequest, picked?: (machineKey: string) => void): Promise<MachineCallResult> => {
     const method = input.method.trim();
     const params = isRecord(input.params) ? { ...input.params } : {};
     assertForwardable(method, params);
     let machine = await pool.selectMachine(input.machine);
+    picked?.(machine.machineKey);
     if (pool.isThisMachine(machine)) throw new MachineIsLocalError(machineName(machine));
     const mayWake = input.wake !== false;
     const woke = !machine.online && mayWake ? await wakeIfSleepingCloudMachine(machine) : null;
@@ -441,11 +510,27 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     }
     let project: RemoteProjectRecord | null = null;
     let records: RemoteProjectRecord[] = [];
+    // A checkout under another address of the repository is picked only on a
+    // machine that proves it itself before running the call.
+    const aliases = entry.capabilities?.expectedRepositoryCheck === true;
+    // The project lookup runs before the call is sent: a connection lost here sent nothing,
+    // and is a drop a replay-safe read may run again after.
+    const listProjectsHere = async (fresh?: boolean): Promise<RemoteProjectRecord[]> => {
+      try {
+        return await pool.listProjects(entry, fresh);
+      } catch (error) {
+        if (!entry.client.isClosed() && !isRuntimeTransportTimeoutError(error)) throw error;
+        throw new MachineConnectionDroppedError(
+          `The connection to ${machineName(machine)} dropped before ${method} was sent, so nothing ran there (${errorMessage(error)}).`,
+          { cause: error },
+        );
+      }
+    };
     if (PROJECT_SCOPED_METHODS.has(method)) {
       if (input.scope.kind === "personal" || input.scope.kind === "machine") {
         throw new Error(`${method} runs in a project; pass --project, or use --personal commands.`);
       }
-      records = await pool.listProjects(entry);
+      records = await listProjectsHere();
       const setUpThere = () => pool.request(
         machine,
         entry,
@@ -455,7 +540,7 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
         MACHINE_CLONE_TIMEOUT_MS,
       );
       try {
-        project = resolveProject(machine, records, input.scope);
+        project = resolveProject(machine, records, input.scope, aliases);
         // An explicit --clone of a checkout an earlier agent clone left hidden
         // from the machine's project list: the same call lists it.
         if (input.clone && input.scope.kind === "repo" && project.catalogVisibility === "system") {
@@ -468,14 +553,14 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
         }
       } catch (error) {
         // A project opened there in the last minute is not in the cache yet.
-        records = await pool.listProjects(entry, true);
+        records = await listProjectsHere(true);
         try {
-          project = resolveProject(machine, records, input.scope);
+          project = resolveProject(machine, records, input.scope, aliases);
         } catch {
           if (!input.clone || input.scope.kind !== "repo") throw error;
           await setUpThere();
-          records = await pool.listProjects(entry, true);
-          project = resolveProject(machine, records, input.scope);
+          records = await listProjectsHere(true);
+          project = resolveProject(machine, records, input.scope, aliases);
         }
       }
     }
@@ -489,10 +574,20 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
       ...(input.caller.turnId ? { turnId: input.caller.turnId } : {}),
     } satisfies RemoteCallerClaim;
     if (project && input.scope.kind === "repo") {
-      project = await preferCheckoutWithCopy(machine, entry, records, project, peerGitRemoteIdentity(input.scope.originUrl), callerClaim);
+      project = await preferCheckoutWithCopy(machine, entry, records, project, peerGitRemoteIdentity(input.scope.originUrl), callerClaim, aliases);
     }
     if (project) params.projectId = project.projectId;
     else delete params.projectId;
+    // Picked under another address of the caller's repository: the machine
+    // there runs it only if its own proof says that checkout is that repository.
+    const callerOrigin = input.scope.kind === "repo" || input.scope.kind === "anyProject" ? input.scope.originUrl : null;
+    const callerIdentity = callerOrigin ? peerGitRemoteIdentity(callerOrigin) : null;
+    if (project && callerIdentity && peerGitRemoteIdentity(project.gitOriginUrl) !== callerIdentity
+      && sameRepository(peerGitRemoteIdentity(project.gitOriginUrl), callerIdentity, options.accountProjects?.() ?? null)) {
+      params[EXPECTED_REPOSITORY_PARAM] = `repo:${callerIdentity}`;
+    } else {
+      delete params[EXPECTED_REPOSITORY_PARAM];
+    }
     params[REMOTE_CALLER_PARAM] = {
       ...callerClaim,
       // Only on a request that starts the caller's own child: the target keeps

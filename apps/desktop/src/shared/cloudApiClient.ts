@@ -18,6 +18,7 @@ import {
   CLOUD_CHAT_PROOF_MIME,
   CLOUD_CHAT_PROOF_SOURCE_HEADER,
   CLOUD_INSTANCE_HEADER,
+  CLOUD_MODELS_FREE_QUERY,
   CLOUD_PATHS,
   cloudBackupPath,
   cloudCapsulePath,
@@ -100,6 +101,7 @@ import type { CloudLaneMovedRequest, CloudLaneWithoutComputer } from "../../../a
 import type { CloudMentionSnapshot } from "./cloudMentionSnapshot";
 import {
   CLOUD_EDGE_PATHS,
+  CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER,
   cloudInstanceEventWakesPath,
   type CloudAccountSecretKind,
   type CloudAccountSecrets,
@@ -115,14 +117,22 @@ import {
   type CloudJiraSearchResult,
   type CloudLinearQueryRequest,
   type CloudLinearQueryResult,
+  type CloudFreeModelsSeenRequest,
+  type CloudFreeModelsState,
+  type CloudAdProofAnswer,
+  type CloudAdSentRequest,
   type CloudSponsoredAdAnswer,
   type CloudSponsoredAdRequest,
   type CloudSponsoredChoice,
+  type CloudSponsoredConsent,
   type CloudSponsoredSeenRequest,
   type CloudSponsoredHideRequest,
   type CloudSponsoredState,
+  type CloudPhoneState,
 } from "../../../account-directory/src/cloud/contract";
 import { BRAND } from "./brand";
+import type { CloudSponsoredRefusal } from "./adeCloud";
+import { cloudClientHeaders } from "./cloudClientHeaders";
 
 export type CloudApiFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -151,6 +161,14 @@ export class CloudApiError extends Error {
   }
 }
 
+/** The ads answer's refusals the person reads: its hourly limit, a country without ads, a yes that needs a second confirm. */
+const SPONSORED_REFUSAL_CODES: ReadonlySet<string> = new Set(["rate_limited", "unavailable", "sponsored_confirm"]);
+
+/** An ads answer's refusal the person reads (`CloudSponsoredRefusal`), or null for a real failure. */
+export function cloudSponsoredRefusalOf(error: unknown): CloudSponsoredRefusal | null {
+  return error instanceof CloudApiError && SPONSORED_REFUSAL_CODES.has(error.code) ? { refused: true, message: error.message } : null;
+}
+
 const DEFAULT_TIMEOUT_MS = 30_000;
 /** Sleep, wake, resize and update: the server waits on its provider, and a move between hosts takes minutes. */
 const LIFECYCLE_TIMEOUT_MS = 3 * 60_000;
@@ -177,7 +195,9 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     const limitMs = init.timeoutMs ?? timeoutMs;
     const startedAt = Date.now();
     const outOfTime = () => new CloudApiError(`${BRAND.CLOUD_NAME} did not answer in time. Try again.`, "timeout", 0);
-    const headers: Record<string, string> = { accept: "application/json", ...init.headers };
+    // Every call says this build knows Pricing v3 (`cloudClientHeaders`): the server
+    // treats a call without it as an older build (no `pricing`, the old ad rules).
+    const headers: Record<string, string> = { accept: "application/json", ...cloudClientHeaders(), ...init.headers };
     if (!init.anonymous) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_resolve, reject) => {
@@ -262,13 +282,38 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
      * The account's answer to the sponsored question, on every machine, or `notice`: the person was told cards are on (`startsOn`).
      * `confirmed`: the person confirmed a yes a second time, which the server needs when the state says `confirmYes`.
      */
-    setSponsoredConsent: (consent: CloudSponsoredChoice, confirmed = false) =>
-      request<CloudSponsoredState>("PUT", CLOUD_PATHS.sponsoredConsent, { body: confirmed ? { consent, confirmed } : { consent } }),
+    setSponsoredConsent: (consent: CloudSponsoredChoice, confirmed = false, noticeSeen = false) =>
+      request<CloudSponsoredState>("PUT", CLOUD_PATHS.sponsoredConsent, {
+        // `noticeSeen` (Pricing v3): the answer came from the ads notice or the switch, so the account saw it.
+        body: { consent, ...(confirmed ? { confirmed } : {}), ...(noticeSeen ? { noticeSeen } : {}) },
+      }),
+    /**
+     * Pricing v3: a person sent a message in a chat that uses DAEX Cloud (the
+     * proof for that computer or the iPhone). Sent only while the account
+     * state has `pricing`; a 404 (Pricing v3 doesn't reach the account) reads
+     * as not counted.
+     */
+    sponsoredSent: (input: CloudAdSentRequest) => request<CloudAdProofAnswer>("POST", CLOUD_PATHS.sponsoredSent, { body: input }),
+    /**
+     * The account's cloud iPhone, read and stopped through the account
+     * server: for a pane whose chat's computer can't answer (asleep, offline),
+     * so a live phone that uses credits is never shown without its Stop.
+     */
+    phoneState: () => request<CloudPhoneState>("GET", CLOUD_PATHS.phone),
+    phoneStop: (phoneId?: string) =>
+      request<{ stopped?: boolean }>("DELETE", phoneId ? `${CLOUD_PATHS.phone}?phoneId=${encodeURIComponent(phoneId)}` : CLOUD_PATHS.phone)
+        .then((answer) => ({ stopped: answer?.stopped === true })),
     /** A person has a chat or terminal of this ADE Cloud computer open. */
     sponsoredSeen: (input: CloudSponsoredSeenRequest) => request<{ ok: boolean }>("POST", CLOUD_PATHS.sponsoredSeen, { body: input }),
     sponsoredHide: (input: CloudSponsoredHideRequest) => request<{ ok: boolean }>("POST", CLOUD_PATHS.sponsoredHide, { body: input }),
     /** One card under a finished reply, or none (always a 200). */
     sponsoredAd: (input: CloudSponsoredAdRequest) => request<CloudSponsoredAdAnswer>("POST", CLOUD_PATHS.sponsoredAd, { body: input, timeoutMs: 10_000 }),
+    /* ---- ADE Free Models (account level, `freeModels.ts`) ---- */
+    /** The account's answer to the one-time ADE Free Models sheet, on every machine. */
+    freeModelsConsent: (consent: CloudSponsoredConsent) =>
+      request<CloudFreeModelsState>("PUT", CLOUD_PATHS.freeModelsConsent, { body: { consent } }),
+    /** A person has this ADE Free Models chat open on this device: its requests may run for a while. */
+    freeModelsSeen: (input: CloudFreeModelsSeenRequest) => request<{ ok: boolean }>("POST", CLOUD_PATHS.freeModelsSeen, { body: input }),
     listComputers: async () => (await request<{ data: CloudInstance[] }>("GET", CLOUD_PATHS.instances)).data,
 
     /* ---- A lane on a new computer (the server launcher) ---- */
@@ -295,7 +340,14 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     addLaunchMessage: (launchId: string, message: CloudLaunchMessageRequest) =>
       request<CloudLaunchMessage>("POST", `${launchPath(launchId)}/messages`, { body: message }),
     /** Before the agent starts it deletes the computer; after, the server refuses with `launch_started`. */
-    cancelLaunch: (launchId: string) => request<CloudLaunchRecord>("DELETE", launchPath(launchId)),
+    /**
+     * `deleteComputer`: the person saw that someone used its computer (`computerInUse`) and chose to delete
+     * that work too. Without it, a used computer is kept (`keptComputerId` on the answer).
+     */
+    cancelLaunch: (launchId: string, options: { deleteComputer?: boolean } = {}) =>
+      request<CloudLaunchRecord>("DELETE", options.deleteComputer ? `${launchPath(launchId)}?${CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER}` : launchPath(launchId)),
+    /** A chat waiting in its sign-in step starts on DAEX Free Models instead (409 `launch_not_waiting`, `free_models_unavailable`, `free_models_consent`). */
+    launchFreeModel: (launchId: string) => request<CloudLaunchRecord>("POST", `${launchPath(launchId)}/free-model`, { body: {} }),
 
     /* ---- One computer ---- */
     computer: (instanceId: string) => request<CloudInstance>("GET", instancePath(instanceId)),
@@ -373,8 +425,8 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
       request<CloudAccountSignIns>("PUT", `${CLOUD_PATHS.signIns}/${encodeURIComponent(signInId)}`, { body: { key } }),
     removeAccountSignIn: (signInId: string) =>
       request<CloudAccountSignIns>("DELETE", `${CLOUD_PATHS.signIns}/${encodeURIComponent(signInId)}`),
-    /** Models per provider, for a picker before any computer exists. */
-    modelCatalog: () => request<CloudModelCatalog>("GET", CLOUD_PATHS.models),
+    /** Models per provider, for a picker before any computer exists. This app knows free models (their Free page and consent), so it asks for them. */
+    modelCatalog: () => request<CloudModelCatalog>("GET", `${CLOUD_PATHS.models}?${CLOUD_MODELS_FREE_QUERY}=1`),
     /* ---- Lanes kept without a computer (impl-renderer-core; ADE Web) ---- */
     /** The account's lanes whose computer was freed or removed. A server from before them has none (404). */
     lanesWithoutComputer: async () =>

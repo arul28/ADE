@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { CLOUD_MAC_PHASE_LABEL, cloudMacPhaseOf, type CloudMacPhase } from "../../../shared/cloudMac";
 import { CLOUD_MADE_BY_CHAT_METADATA, type CloudMachinesResult } from "../../../shared/adeCloud";
 import type { CloudApiClient } from "../../../shared/cloudApiClient";
 import { CLOUD_LANE_BRANCH_METADATA, type CloudLaneMachine } from "../../../shared/cloudLaneLaunch";
@@ -20,6 +21,7 @@ import { buildDeeplink, looksLikeAdeDeeplink, parseDeeplink } from "../../../sha
 import { PRIMARY_LANE_DISPLAY_NAME } from "../../../shared/laneDisplayName";
 import { sameMachineKey } from "../../../shared/machineAddress";
 import { describeCloudMachineSize, cloudCatalogOf } from "../../../shared/adeCloud";
+import { cloudCreditScaleOf } from "../../../shared/cloudUnitWords";
 import { getErrorMessage } from "../shared/utils";
 import type { CloudLaneBackup } from "../../../../../account-directory/src/cloud/contract";
 import type { CloudStatusDeletedLane } from "./cloudAccountStatus";
@@ -29,6 +31,7 @@ import type { CloudLaneAccount } from "./cloudLaneAccount";
 import { captureCloudLaneAnalytics, type CloudLaneAnalyticsCapture } from "./cloudLaneAnalytics";
 import type { CloudInstance, CloudLogger, CloudProvider } from "./cloudProvider";
 import { BRAND } from "../../../shared/brand";
+import { CLOUD_LAUNCH_IN_USE_CANCEL_NOTE } from "../../../shared/chatLaunch";
 
 /**
  * The `cloud` actions for the account's lanes, saved chats, CLI copies,
@@ -121,6 +124,12 @@ function laneStateOf(state: string): CloudLaneEntryState {
   }
 }
 
+/** A Mac's phase and word, from the server's `mac` state. */
+function macOf(box: CloudLaneMachine): { phase: CloudMacPhase; label: string } {
+  const phase = cloudMacPhaseOf(box.mac, box.status);
+  return { phase, label: CLOUD_MAC_PHASE_LABEL[phase] };
+}
+
 function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
@@ -208,7 +217,7 @@ export function buildCloudLaneVerbs(deps: CloudLaneVerbDeps) {
     machines?: Promise<CloudMachinesResult>;
     /** False: leave the backups out (`status` shows none). */
     backups?: boolean;
-  } = {}): Promise<CloudLanesAnswer & { chatRows: CloudSavedChatRow[]; keptIds: Set<string>; failed: Set<"kept" | "chats" | "backups">; chatsComplete: boolean }> => {
+  } = {}): Promise<CloudLanesAnswer & { chatRows: CloudSavedChatRow[]; keptIds: Set<string>; failed: Set<"kept" | "chats" | "backups">; chatsComplete: boolean; creditScale: number }> => {
     const unread: string[] = [];
     const failed = new Set<"kept" | "chats" | "backups">();
     // Every read at once. The computers decide: with no ADE Cloud the list
@@ -276,11 +285,12 @@ export function buildCloudLaneVerbs(deps: CloudLaneVerbDeps) {
           instanceId: box.instanceId,
           machineKey: box.machineKey,
           name: box.name,
-          sizeLabel: describeCloudMachineSize(box, catalog),
+          sizeLabel: box.os === "mac" ? `Mac · ${describeCloudMachineSize(box, catalog)}` : describeCloudMachineSize(box, catalog),
           hoursRate: box.hoursRate,
           lastUsedAt: iso(box.lastActiveAtMs),
           deletesAt: deletesAt.get(box.instanceId) ?? null,
           diskGb: box.resources?.diskGb ?? null,
+          ...(box.os === "mac" ? { mac: macOf(box) } : {}),
         },
         deleted: null,
         chats: chatCount(box.lane.laneId),
@@ -326,11 +336,11 @@ export function buildCloudLaneVerbs(deps: CloudLaneVerbDeps) {
         link: laneLink(laneId),
       });
     }
-    return { lanes: Array.from(entries.values()), unread, chatRows: chatRead.chats, keptIds: new Set(kept.map((lane) => lane.laneId)), failed, chatsComplete: chatRead.complete };
+    return { lanes: Array.from(entries.values()), unread, chatRows: chatRead.chats, keptIds: new Set(kept.map((lane) => lane.laneId)), failed, chatsComplete: chatRead.complete, creditScale: cloudCreditScaleOf(machines.account) };
   };
 
   /** One lane by its id, name, branch or a lane link; a name two lanes share is refused with their ids. */
-  const resolveLane = async (selector: string | null, options: { write?: boolean } = {}): Promise<{ lane: CloudLaneEntry; chatRows: CloudSavedChatRow[]; keptIds: Set<string> }> => {
+  const resolveLane = async (selector: string | null, options: { write?: boolean } = {}): Promise<{ lane: CloudLaneEntry; chatRows: CloudSavedChatRow[]; keptIds: Set<string>; creditScale: number }> => {
     if (!selector) throw new Error("Name the lane: its name, id, branch or link (ade cloud lanes).");
     const read = await readLanes();
     // An id is the whole selector or a lane link's lane: a name that holds an id is still a name.
@@ -349,7 +359,7 @@ export function buildCloudLaneVerbs(deps: CloudLaneVerbDeps) {
     if (options.write && !id && (read.failed.has("kept") || read.failed.has("chats"))) {
       throw new Error(`${BRAND.NAME} couldn't read all your lanes just now, so "${selector}" could name more than one. Pass the id (${matches[0]!.laneId}), or try again.`);
     }
-    return { lane: matches[0]!, chatRows: read.chatRows, keptIds: read.keptIds };
+    return { lane: matches[0]!, chatRows: read.chatRows, keptIds: read.keptIds, creditScale: read.creditScale };
   };
 
   /** A delete card's line on what goes: the lane, its computer, its files and its saved chats. */
@@ -492,13 +502,14 @@ export function buildCloudLaneVerbs(deps: CloudLaneVerbDeps) {
 
     /** One lane, with its saved chats (`ade cloud lanes show <lane>`). */
     async lane_show(rawArgs?: unknown) {
-      const { lane, chatRows } = await resolveLane(text(record(rawArgs), "lane"));
+      const { lane, chatRows, creditScale } = await resolveLane(text(record(rawArgs), "lane"));
       const seen = new Set<string>();
       const chats = chatRows
         // Newest first, so a chat saved under two keys shows its newest copy.
         .filter((chat) => chat.laneId === lane.laneId && !seen.has(chat.chatId) && Boolean(seen.add(chat.chatId)))
         .map((chat) => ({ chatId: chat.chatId, machineKey: chat.machineKey, title: chat.title, provider: chat.provider, model: chat.model, updatedAt: iso(chat.updatedAt) }));
-      return { lane: { ...lane, branch: lane.branch ?? await savedBranchOf(lane) }, chats };
+      // Pricing v3's credit scale rides along, so a terminal shows the computer's rate in credits as the app does.
+      return { lane: { ...lane, branch: lane.branch ?? await savedBranchOf(lane) }, chats, creditScale };
     },
 
     /**
@@ -819,15 +830,17 @@ export function buildCloudLaneVerbs(deps: CloudLaneVerbDeps) {
       }
       const what = launch ? `the launch of "${launch.laneName ?? "a lane"}"` : move ? `the move of "${move.sourceName}"` : `the copy of "${copy!.sourceName}"`;
       const approval = readApproval(args);
+      // Someone used the launch's computer: the approval says that work goes too, and the yes to it is the person's choice to delete it.
+      const warnedInUse = launch?.computerInUse === true;
       await deps.approve(approval, {
         action: "delete",
         title: `Cancel ${what}`,
-        body: launch ? `${BRAND.NAME} stops it and deletes the computer made for it.` : `${BRAND.NAME} stops it and deletes the new computer. The old one stays as it is.`,
+        body: launch ? `${BRAND.NAME} stops it and deletes the computer made for it.${warnedInUse ? ` ${CLOUD_LAUNCH_IN_USE_CANCEL_NOTE}` : ""}` : `${BRAND.NAME} stops it and deletes the new computer. The old one stays as it is.`,
         confirm: "Cancel it",
         personPlace: PERSON_PLACE,
       });
       return await shownInChat(approval, { running: `Cancelling ${what}…`, done: `Cancelled ${what}`, failed: `Couldn't cancel ${what}` }, async (): Promise<unknown> => {
-        if (launch) return await api.cancelLaunch(jobId);
+        if (launch) return await api.cancelLaunch(jobId, { deleteComputer: warnedInUse });
         if (move) return await api.cancelMove(jobId);
         return await api.cancelCopy(jobId);
       });

@@ -630,6 +630,8 @@ export function createFederatedWebAdapter({
   // host-driven rebind below can fire against the binding the user is in the
   // middle of leaving and write it back over the one they asked for.
   let activationsInFlight = 0;
+  /** Every open takes the next number; only the latest binds the window. */
+  let openSeq = 0;
   /** Why the last `restore` could not reopen its project (taken once by the shell). */
   let restoreFailure: { projectName: string; message: string } | null = null;
 
@@ -689,6 +691,7 @@ export function createFederatedWebAdapter({
    * from the tab already open.
    */
   const openAdeCloudProject = (projectId: string, given: OpenProjectBinding | null | undefined): RemoteBinding => {
+    ++openSeq;
     const known = isAdeCloudBinding(given) ? given : workspace.openBindings.find((entry) => isAdeCloudBinding(entry) && entry.projectId === projectId);
     const binding = adeCloudBinding({
       accountProjectId: projectId,
@@ -705,6 +708,10 @@ export function createFederatedWebAdapter({
 
   const openProject = async (targetId: string, projectId: string, adeCloud?: OpenProjectBinding | null): Promise<RemoteBinding> => {
     if (isAdeCloudTargetId(targetId)) return openAdeCloudProject(projectId, adeCloud);
+    // A press during an open to a stalled machine replaces it: only the
+    // latest open binds the window, and a replaced one's late answer is
+    // handed back without binding anything.
+    const seq = ++openSeq;
     activationsInFlight += 1;
     try {
       // Opening a project reads it, and reading never wakes an ADE Cloud
@@ -716,6 +723,7 @@ export function createFederatedWebAdapter({
       if (await isSleepingCloudTarget(targetId)) {
         const resting = await restingCopyAdeCloudTab(targetId, projectId, adeCloud);
         if (!resting) throw markExpected(new Error(`Your ${BRAND.CLOUD_NAME} computer is asleep. Send a message to one of its chats to wake it.`), "user");
+        if (seq !== openSeq) return resting;
         return openAdeCloudProject(resting.projectId, resting);
       }
       const { project } = await manager.openProject(targetId, projectId);
@@ -733,6 +741,7 @@ export function createFederatedWebAdapter({
         gitOriginUrl: gitOriginUrl(project),
         iconDataUrl: project.iconDataUrl ?? null,
       };
+      if (seq !== openSeq) return binding;
       // The guard has to span the commit, not just the await: binding the new
       // adapter can drive the client and the manager synchronously, and until
       // `rememberBinding` runs `activeBinding` still names the tab being left.
@@ -927,6 +936,10 @@ export function createFederatedWebAdapter({
   };
 
   const remoteRuntimeOverrides = {
+    // The cover's Cancel: the open on its way binds nothing when it lands.
+    cancelOpen() {
+      ++openSeq;
+    },
     async listTargets() {
       return getConnectionSnapshot().connections.map((entry) => entry.target);
     },
@@ -1622,6 +1635,8 @@ export function createFederatedWebAdapter({
       persist();
     },
     activateHub() {
+      // The hub replaces an open still on its way, as a press of a tab does.
+      ++openSeq;
       setCurrentAdapter(fallbackAdapter);
       workspace = { ...workspace, activeSurface: "hub" };
       persist();
@@ -1631,6 +1646,7 @@ export function createFederatedWebAdapter({
       return await openProject(targetId, projectId, adeCloud);
     },
     async activateChats(targetId) {
+      ++openSeq;
       await manager.connectEnvironment(targetId);
       setCurrentAdapter(adapterForChats(targetId));
       workspace = {

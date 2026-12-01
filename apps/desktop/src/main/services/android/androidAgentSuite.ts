@@ -26,6 +26,7 @@ import {
 } from "../../../shared/types/androidEmulator";
 import { createDeviceLeases } from "../device/deviceLease";
 import type { Logger } from "../logging/logger";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { getErrorMessage, sleep } from "../shared/utils";
 import { runAdb } from "./adb";
 import { assertPackageName, createAndroidApps } from "./androidApps";
@@ -263,6 +264,7 @@ export function createAndroidAgentSuite(deps: AndroidAgentSuiteDeps) {
   const installWith = async (on: AppsOn, laneId: string, args: AndroidInstallArgs): Promise<AndroidInstallResult> => {
     const result = await on.install(laneId, { apkPath: args.apkPath ?? null, gradle: args.gradle ?? null });
     deps.captureAnalytics?.("app_installed");
+    markFeatureFound("ios-simulator");
     return result;
   };
 

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { AdeExpectedError, carryExpected } from "../../../shared/expectedError";
 import { DELETED_LANE_KEEP_DAYS } from "../../../shared/laneCleanup";
+import { stripDefaultLaneBranchPrefix } from "../../../shared/laneBranchName";
 import path from "node:path";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
@@ -29,6 +30,7 @@ import {
   type GitCheckoutProgress,
 } from "../git/git";
 import { runGitWithGithubAuthFallback, runGitWithGithubAuthFallbackOrThrow } from "../git/gitTransportAuth";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { describeUnsavedWorktreeWork, describeWorkInOtherRepos, readWorktreeDirty, UNCOMMITTED_CHANGES_REASON } from "../git/worktreeState";
 import {
   applySavedLaneFiles,
@@ -172,7 +174,8 @@ import type {
   SessionGitHubIssueLink,
   SessionJiraIssueLink,
   SessionLinearIssueLink,
-  UpdateLaneAppearanceArgs
+  UpdateLaneAppearanceArgs,
+  LaneCreatedOrigin,
 } from "../../../shared/types";
 import { legacyLaneEmojiIcon, legacyLaneIconEmoji, normalizeLaneEmoji } from "../../../shared/laneEmoji";
 import { resolveAdeLayout } from "../../../shared/adeLayout";
@@ -200,6 +203,7 @@ import {
   sqlAndroidLaneDeviceRepo,
 } from "../android/androidLaneRelease";
 import { BRAND } from "../../../shared/brand";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /** `simctl` for the Apple-device half of a lane delete. Nothing else shells out here. */
 const execFileAsync = promisify(execFileCallback);
@@ -625,7 +629,7 @@ function worktreeDirSuffix(worktreePath: string): string {
 
 function inferLaneNameFromWorktree(candidate: { path: string; branch: string }): string {
   const basename = path.basename(candidate.path).trim();
-  const branchSlug = candidate.branch.trim().replace(/^ade\//, "");
+  const branchSlug = stripDefaultLaneBranchPrefix(candidate.branch.trim());
   const slug = (branchSlug || basename).replace(/-[0-9a-f]{8}$/i, "");
   const name = slug.replace(/[-_]+/g, " ").trim();
   return name || basename || "Recovered lane";
@@ -1571,6 +1575,13 @@ export type LaneCreateRuntimeOptions = {
   signal?: AbortSignal;
   /** The caller already fetched the start branch (the chat launch's fetch stage). */
   skipStartFetch?: boolean;
+  /**
+   * Made by an automation run, or as the copy of a moved chat's lane. Its
+   * `lane-created` event says so, and `lane.created` rules do not run for it:
+   * a rule that makes a lane would otherwise feed on its own lanes, and a
+   * moved lane is not a new one.
+   */
+  origin?: LaneCreatedOrigin;
 };
 
 export type LaneDeleteTeardownDeps = {
@@ -4605,6 +4616,7 @@ export function createLaneService({
       laneName: summary.name,
       color: summary.color,
       lane: summary,
+      ...(runtimeOptions.origin ? { origin: runtimeOptions.origin } : {}),
     });
 
     return summary;
@@ -4691,7 +4703,7 @@ export function createLaneService({
     token: string | null;
   };
   const leftoverWorktreeByLaneId = new Map<string, StoredLeftoverWorktree>();
-  const leftoverWorktreeFile = path.join(projectRoot, ".ade", "leftover-worktrees.json");
+  const leftoverWorktreeFile = path.join(resolveProjectAdeDir(projectRoot), "leftover-worktrees.json");
   const persistLeftoverWorktrees = () => {
     const payload: Record<string, StoredLeftoverWorktree> = {};
     for (const [laneId, leftover] of leftoverWorktreeByLaneId) payload[laneId] = leftover;
@@ -5612,6 +5624,8 @@ export function createLaneService({
       laneId,
       laneName: row.name,
       color: row.color,
+      branchRef: row.branch_ref,
+      folder: row.folder,
       ...(options.autoArchive ? { autoArchive: { ...options.autoArchive, projectRoot } } : {}),
     });
   };
@@ -7333,6 +7347,7 @@ export function createLaneService({
             autoNamedBranch,
             ...issues,
           }, runtimeOptions);
+          if (!runtimeOptions.origin) markFeatureFound("lanes");
           return {
             ...lane,
             createdFrom: {
@@ -7418,6 +7433,7 @@ export function createLaneService({
             });
           }
         }
+        if (!runtimeOptions.origin) markFeatureFound("lanes");
         return {
           ...lane,
           createdFrom: {
@@ -7457,7 +7473,7 @@ export function createLaneService({
          */
         disableGitHooks?: boolean;
       },
-      runtimeOptions: { laneId?: string } = {},
+      runtimeOptions: Pick<LaneCreateRuntimeOptions, "laneId" | "origin"> = {},
     ): Promise<LaneSummary> {
       const rawRef = (args.branchRef ?? "").trim();
       if (!rawRef) throw new Error("branchRef is required");
@@ -7664,6 +7680,7 @@ export function createLaneService({
           laneName: summary.name,
           color: summary.color,
           lane: summary,
+          ...(runtimeOptions.origin ? { origin: runtimeOptions.origin } : {}),
         });
         return summary;
       } catch (error) {

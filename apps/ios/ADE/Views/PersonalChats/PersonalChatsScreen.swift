@@ -90,6 +90,9 @@ struct PersonalChatsScreen: View {
         chatList
       }
     }
+    // The 5 s refresh must not drop a row (or swap in the empty state) while
+    // that row's menu is open; the list catches up when the menu closes.
+    .adeMenuHold()
     // Every list column's header (Work, Lanes): ‹ ADE and the title, then
     // search with its filter inside, and New chat.
     .navigationTitle("")
@@ -227,7 +230,7 @@ struct PersonalChatsScreen: View {
             }
           }
           .buttonStyle(ADEKitRowButtonStyle())
-          .contextMenu {
+          .adeContextMenu {
             if summary.archivedAt == nil {
               Button {
                 Task { await perform(.archive, on: entry) }
@@ -765,7 +768,7 @@ struct PersonalChatNewScreen: View {
       dictationTargetId: "personal-new-chat",
       onSend: { Task { await create() } },
       menu: { startDictation in
-        Menu {
+        ADEMenu {
           Button { modelPickerPresented = true } label: {
             Label("Model · \(workKnownModelDisplayName(modelId) ?? modelId)", systemImage: "cpu")
           }

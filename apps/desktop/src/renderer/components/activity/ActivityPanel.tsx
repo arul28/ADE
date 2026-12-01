@@ -23,6 +23,9 @@ import {
   type ActivitySection,
 } from "./activityPriority";
 import { useAllClearBeat } from "./useAllClearBeat";
+import { cloudComputerMovedTo, isDeletedCloudComputer, useDeletedCloudComputers } from "./useDeletedCloudComputers";
+import { sameMachineKey } from "../../../shared/machineAddress";
+import { BRAND } from "../../../shared/brand";
 import { useProgressiveRows } from "./useProgressiveRows";
 
 /**
@@ -37,6 +40,7 @@ export type ActivityPanelSize = "compact" | "expanded";
 
 type MachineGroup = {
   machineKey: string;
+  accountMachineKey: string | null;
   name: string;
   lastSeenAt: string | null;
   items: AttentionItem[];
@@ -65,6 +69,7 @@ function partitionByPresence(items: readonly AttentionItem[]): {
     }
     offline.set(item.machine.machineKey, {
       machineKey: item.machine.machineKey,
+      accountMachineKey: item.machine.accountMachineKey ?? null,
       name: item.machine.name,
       lastSeenAt: item.machine.lastSeenAt,
       items: [item],
@@ -88,6 +93,14 @@ type RowHandlers = {
 
 function ColumnRows({ items, handlers }: { items: readonly AttentionItem[]; handlers: RowHandlers }) {
   const { online, offline } = useMemo(() => partitionByPresence(items), [items]);
+  const deletedComputers = useDeletedCloudComputers(offline.map((group) => ({
+    machineKey: group.accountMachineKey,
+    chatId: group.items.map((item) => (item.destination.kind === "session" ? item.destination.sessionId : null)).find(Boolean) ?? null,
+  })));
+  // A replaced computer names the computer its chats moved to, when Activity knows it.
+  const nameOfMachine = (accountMachineKey: string) => (
+    items.find((item) => sameMachineKey(item.machine.accountMachineKey, accountMachineKey))?.machine.name ?? null
+  );
   const card = (item: AttentionItem) => (
     <ActivityCard
       key={item.id}
@@ -104,23 +117,32 @@ function ColumnRows({ items, handlers }: { items: readonly AttentionItem[]; hand
   return (
     <>
       {online.map(card)}
-      {offline.map((group) => (
-        <div key={group.machineKey} className="activity-offline-group">
-          <div
-            className="activity-offline-divider"
-            data-activity-offline-machine={group.machineKey}
-          >
-            <span className="truncate">{group.name}</span>
-            <span aria-hidden>·</span>
-            <span>
-              {group.lastSeenAt
-                ? `last seen ${relativeWhen(group.lastSeenAt)}`
-                : "offline"}
-            </span>
+      {offline.map((group) => {
+        // A deleted ADE Cloud computer is not offline: it is gone, and its chats are saved.
+        const deleted = isDeletedCloudComputer(deletedComputers, group.accountMachineKey);
+        const movedTo = deleted ? cloudComputerMovedTo(group.accountMachineKey) : null;
+        return (
+          <div key={group.machineKey} className="activity-offline-group">
+            <div
+              className="activity-offline-divider"
+              data-activity-offline-machine={group.machineKey}
+            >
+              <span className="truncate">{deleted ? BRAND.CLOUD_NAME : group.name}</span>
+              <span aria-hidden>·</span>
+              <span>
+                {movedTo
+                  ? `replaced by ${nameOfMachine(movedTo) ?? "a new computer"}, chats moved`
+                  : deleted
+                  ? "computer deleted, chats saved"
+                  : group.lastSeenAt
+                    ? `last seen ${relativeWhen(group.lastSeenAt)}`
+                    : "offline"}
+              </span>
+            </div>
+            {group.items.map(card)}
           </div>
-          {group.items.map(card)}
-        </div>
-      ))}
+        );
+      })}
     </>
   );
 }

@@ -24,6 +24,11 @@ const DOWNLOAD_POLL_MS = 1_000;
 
 export type PinnedToolStatusHandle = {
   status: PinnedProviderToolStatus | null;
+  /**
+   * The first read finished (an answer, a failed read, or a host with no
+   * action). Until then a null `status` means "still asking".
+   */
+  settled: boolean;
   /** The Download/Retry call itself failed (not the download). */
   error: string | null;
   /** A Download/Retry call is in flight. */
@@ -48,6 +53,7 @@ export function usePinnedToolStatus(
   onReadyRef.current = options.onReady;
   const enabled = options.enabled !== false && Boolean(provider);
   const [status, setStatus] = useState<PinnedProviderToolStatus | null>(null);
+  const [settled, setSettled] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const watchedDownloadRef = useRef(false);
@@ -71,13 +77,17 @@ export function usePinnedToolStatus(
     setError(null);
     watchedDownloadRef.current = false;
     const read = window.ade?.ai?.pinnedToolStatus;
+    setSettled(!read);
     if (!enabled || !provider || !read) return undefined;
     let cancelled = false;
     void read({ provider }, pinRef.current)
       .then((next) => {
         if (!cancelled) apply(next);
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setSettled(true);
+      });
     return () => {
       cancelled = true;
     };
@@ -111,15 +121,22 @@ export function usePinnedToolStatus(
     }
   }, [apply, provider]);
 
-  return { status, error, starting, download };
+  return { status, settled, error, starting, download };
 }
 
-function capitalized(text: string): string {
+export function capitalized(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function megabytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
+}
+
+/** Percent of a download that reports its size, else null. */
+export function pinnedToolDownloadPercent(status: PinnedProviderToolStatus | null | undefined): number | null {
+  const total = status?.totalBytes ?? null;
+  const received = status?.receivedBytes ?? null;
+  return total && received != null ? Math.min(100, Math.floor((received / total) * 100)) : null;
 }
 
 export type PinnedToolLine = {
@@ -147,16 +164,23 @@ export function pinnedToolLine(
     // ADE moved past its pin because the vendor refused it; say so loudly.
     if (status.notice) return { tone: "error", text: status.notice, action: null };
     const running = status.runningVersion ?? status.version;
-    const ready = running ? `Ready (pinned v${running})` : "Ready";
+    // Copilot's and Claude Code's pin is their SDK's version: name the runtime's
+    // own version, and the SDK's only as the SDK's.
+    const sdk = status.pinIsSdk ? "SDK " : "";
+    const pinned = status.pinIsSdk && status.runtimeVersion
+      ? `v${status.runtimeVersion}${running ? `, SDK v${running}` : ""}`
+      : running ? `${sdk}v${running}` : null;
+    const ready = pinned ? `Ready (pinned ${pinned})` : "Ready";
     const upgrading = status.downloading && status.version && status.version !== running
-      ? `. Downloading v${status.version}…`
+      ? `. Downloading ${sdk}v${status.version}…`
       : "";
     return { tone: "ready", text: `${ready}${upgrading}`, action: null };
   }
   switch (status.state) {
     case "downloading": {
-      const progress = status.totalBytes && status.receivedBytes != null
-        ? ` ${megabytes(status.receivedBytes)} of ${megabytes(status.totalBytes)} (${Math.min(100, Math.floor((status.receivedBytes / status.totalBytes) * 100))}%)`
+      const percent = pinnedToolDownloadPercent(status);
+      const progress = percent != null && status.totalBytes && status.receivedBytes != null
+        ? ` ${megabytes(status.receivedBytes)} of ${megabytes(status.totalBytes)} (${percent}%)`
         : "";
       return { tone: "busy", text: `Downloading ${label} for ${where}…${progress}`, action: null };
     }
@@ -176,5 +200,64 @@ export function pinnedToolLine(
       return status.fetchAllowed
         ? { tone: "muted", text: `${BRAND.NAME} downloads ${label} for ${where} the first time it is used.`, action: "download" }
         : { tone: "muted", text: status.message ?? `${BRAND.NAME} has not downloaded ${label} for ${where}.`, action: null };
+  }
+}
+
+type ToolNotice = {
+  tone: "info" | "error" | "neutral";
+  title: string;
+  detail: string;
+  /** 0-100 for a download that reports its size. */
+  progress: number | null;
+  busy: boolean;
+  action: { label: string; run: () => void } | null;
+};
+
+/**
+ * What a model surface says about a provider whose agent is not on the
+ * machine yet, or null when there is nothing to say (it is there, the read
+ * has not answered, or this DAEX process does not download it, as in a source
+ * checkout where it comes from `node_modules`).
+ */
+export function toolNotice(
+  handle: PinnedToolStatusHandle,
+  label: string,
+  where: string,
+): ToolNotice | null {
+  const { status, starting, download } = handle;
+  const run = () => void download();
+  if (starting) {
+    return { tone: "info", title: `Downloading ${label}…`, detail: `Starting the download for ${where}.`, progress: null, busy: true, action: null };
+  }
+  if (!status || status.state === "ready") return null;
+  switch (status.state) {
+    case "downloading": {
+      const percent = pinnedToolDownloadPercent(status);
+      const detail = percent != null && status.totalBytes && status.receivedBytes != null
+        ? `${percent}% · ${megabytes(status.receivedBytes)} of ${megabytes(status.totalBytes)}. Its models show here when it finishes.`
+        : `For ${where}. Its models show here when it finishes.`;
+      return { tone: "info", title: `Downloading ${label}…`, detail, progress: percent, busy: true, action: null };
+    }
+    case "failed":
+      return {
+        tone: "error",
+        title: `Couldn't download ${label}`,
+        detail: status.failureReason ? `${capitalized(status.failureReason)}.` : status.message ?? "The download stopped.",
+        progress: null,
+        busy: false,
+        action: { label: "Retry", run },
+      };
+    case "unavailable":
+      return { tone: "neutral", title: `${capitalized(label)} is not available on ${where}`, detail: status.message ?? "", progress: null, busy: false, action: null };
+    case "missing":
+      if (!status.fetchAllowed) return null;
+      return {
+        tone: "info",
+        title: `${capitalized(label)} isn't downloaded on ${where} yet`,
+        detail: `${BRAND.NAME} downloads it once, then lists its models here.`,
+        progress: null,
+        busy: false,
+        action: { label: `Download ${label}`, run },
+      };
   }
 }

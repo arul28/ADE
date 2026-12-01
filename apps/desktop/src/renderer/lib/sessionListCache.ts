@@ -4,6 +4,7 @@ import {
   selectActiveProjectStateKey,
   useAppStore,
 } from "../state/appStore";
+import { deleteAccountOwnedKeys, registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 type SessionToolType = NonNullable<ListSessionsArgs["toolTypes"]>[number];
 
@@ -53,6 +54,15 @@ function cacheKey(args: ListSessionsArgs | undefined, pin: OpenProjectBinding): 
     status: normalized.status ?? null,
     toolTypes: normalized.toolTypes ?? null,
   });
+}
+
+/** The machine copy a `cacheKey` names (its `machine`), read back for the account drop. */
+function copyKeyOf(key: string): string | null {
+  try {
+    return (JSON.parse(key) as { machine?: string | null }).machine ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function requestedLimit(args?: ListSessionsArgs): number | null {
@@ -160,3 +170,10 @@ export function invalidateSessionListCache(scope?: SessionListCacheScope): void 
     cache.delete(key);
   }
 }
+
+/**
+ * A sign-out or another account: the session lists of other machines' copies
+ * go. A read on its way writes only into its own entry (`inFlight === request`
+ * above), so one that started before the change cannot refill it.
+ */
+registerAccountOwnedCache("sessionListCache", () => deleteAccountOwnedKeys(cache, copyKeyOf));

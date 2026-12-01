@@ -340,6 +340,11 @@ export type AttentionDesktopAlert = {
   canonicalProjectId?: string | null;
   /** The key project notification settings use (`AttentionProjectRef.settingsKey`). */
   projectSettingsKey?: string | null;
+  /**
+   * The chat's project folder on this computer, from this computer's brain: a
+   * click opens the chat in that project. Null from an older brain.
+   */
+  projectRoot?: string | null;
   /** The Activity alert identity, so marking it seen cannot clear a newer one. */
   alertFingerprint?: string | null;
   /** Set for alerts read from an account snapshot: opening goes through Activity. */

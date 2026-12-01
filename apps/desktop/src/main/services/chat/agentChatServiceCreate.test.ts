@@ -54,6 +54,11 @@ import { createSessionService } from "../sessions/sessionService";
 import { createPrChatLinkStore } from "../prs/prChatLinkStore";
 import type { HarnessPreset } from "../../../shared/harnessPresets";
 import {
+  clearDynamicAcpModelDescriptors,
+  createDynamicAcpModelDescriptor,
+  replaceDynamicAcpModelDescriptors,
+} from "../../../shared/modelRegistry";
+import {
   TOOL_INSTALL_SENTINEL,
   findToolTargetPin,
   loadToolsManifest,
@@ -618,7 +623,8 @@ describe("createAgentChatService", () => {
       await service.sendMessage({ sessionId: session.id, text: "Plan the migration." }, { awaitDispatch: true });
       await vi.waitFor(() => { expect(mockState.droidPromptCalls.length).toBe(1); });
       expect(mockState.droidPromptCalls[0]?.settings).toMatchObject({
-        modelId: "claude-fable-5-1",
+        // Droid's own spelling of the saved Anthropic id.
+        modelId: "claude-fable-5.1",
         reasoningEffort: "xhigh",
       });
       service.forceDisposeAll();
@@ -692,7 +698,7 @@ describe("createAgentChatService", () => {
       const third = prompts.find((text) => text.includes("third")) ?? "";
       expect(first).toContain(HINT_OPEN);
       expect(first).toContain("iPhone 17 Pro (UDID-AAA)");
-      expect(first).toContain("\"$ADE_CLI_PATH\" apple record-start");
+      expect(first).toContain("\"$DAEX_CLI_PATH\" apple record-start");
       expect(second).not.toContain(HINT_OPEN);
       expect(third).toContain(HINT_OPEN);
       expect(third).toContain("iPad Air (UDID-BBB)");
@@ -2043,7 +2049,7 @@ describe("createAgentChatService", () => {
       expect(opts?.systemPrompt?.append).toContain("system prompt");
       // The session is named through its env var, so the prompt holds no
       // per-chat value and a second chat in the lane reuses the prompt cache.
-      expect(opts?.systemPrompt?.append).toContain("This DAEX chat session's id is in `$ADE_CHAT_SESSION_ID`");
+      expect(opts?.systemPrompt?.append).toContain("This DAEX chat session's id is in `$DAEX_CHAT_SESSION_ID`");
       expect(opts?.systemPrompt?.append).not.toContain(session.id);
     });
 
@@ -4022,6 +4028,32 @@ describe("createAgentChatService", () => {
       const models = await service.getAvailableModels({ provider: "qwen", activateRuntime: true });
 
       expect(models.map((model) => model.id)).toEqual(["qwen/gpt-5.5"]);
+    });
+
+    // The catalog is what every picker (and the phone) groups and names rows
+    // from. Rows from `devin models list` (3000.15.14, 2026-11-28).
+    it("lists a signed-in Devin's live models in the catalog under Devin, with Devin's names", async () => {
+      vi.mocked(detectCliAuthStatuses).mockResolvedValue([
+        { cli: "devin", installed: true, path: "/usr/local/bin/devin", authenticated: true, verified: false },
+      ] as never);
+      replaceDynamicAcpModelDescriptors("devin", [
+        createDynamicAcpModelDescriptor("devin", "swe-2-flash-medium", { displayName: "SWE-2 Flash Medium" }),
+        createDynamicAcpModelDescriptor("devin", "swe-1-6-slow", { displayName: "SWE-1.6 Slow" }),
+      ]);
+      try {
+        const { service } = createService();
+        const catalog = await service.getModelCatalog({ mode: "force" });
+        const rows = catalog.groups
+          .filter((group) => group.key === "devin")
+          .flatMap((group) => group.providers.flatMap((provider) => provider.subsections.flatMap((subsection) => subsection.models)));
+        expect(rows.find((row) => row.id === "devin/swe-2-flash-medium")).toMatchObject({
+          displayName: "SWE-2 Flash Medium",
+          family: "devin",
+          isAvailable: true,
+        });
+      } finally {
+        clearDynamicAcpModelDescriptors();
+      }
     });
 
     // Settings can switch a provider off. That has to mean the same thing on

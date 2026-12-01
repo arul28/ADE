@@ -29,6 +29,16 @@ import { PrRuntimePinProvider } from "./prMachines";
 import { readerPin, usePrsReader, type PrsReader } from "./prsReader";
 import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
+import { isFreshSince } from "../../../lib/parkedFreshness";
+import { useGatedReadEffect } from "../../app/pageReadGate";
+import {
+  deleteAccountOwnedKeys,
+  isReadStillOwned,
+  registerAccountOwnedCache,
+  useAccountOwnedDropEpoch,
+  useAccountOwnedReadEpoch,
+} from "../../../state/accountOwnedCaches";
+import { accountReadStamp } from "../../../state/accountScopedStorage";
 
 type PrRefreshArgs = { prId?: string; prIds?: string[] };
 
@@ -179,22 +189,40 @@ function prsContextCacheKey(projectRoot?: string | null, pinKey?: string | null)
   return normalized || PRS_CONTEXT_DEFAULT_CACHE_KEY;
 }
 
+/** The copy a `prsContextCacheKey` names, or null for a key without one (a folder of this computer). */
+function copyKeyOfPrsContextCacheKey(key: string): string | null {
+  return key.startsWith("pin:") ? key.slice("pin:".length) : null;
+}
+
+// Another machine's PR rows and details belong to the account they were read under.
+registerAccountOwnedCache("prs: PRs surface warm state by copy", () =>
+  deleteAccountOwnedKeys(prsContextWarmCacheByProject, copyKeyOfPrsContextCacheKey));
+
 function readPrsContextWarmCache(projectRoot?: string | null, pinKey?: string | null): PrsContextWarmCache | null {
   if (PRS_CONTEXT_CACHE_DISABLED || !pinKey) return null;
   return prsContextWarmCacheByProject.get(prsContextCacheKey(projectRoot, pinKey)) ?? null;
 }
 
-function readInitialSelectedPrId(fallback?: PrsContextWarmCache | null): string | null {
+/**
+ * The PR the provider starts on: the one its page's route names, else the
+ * last one it showed. `route` is the page's own router location; a surface
+ * that is not the PRs page (a chat's PR pane) passes none.
+ */
+function readInitialSelectedPrId(
+  route: PrsProviderRoute | null,
+  fallback?: PrsContextWarmCache | null,
+): string | null {
+  if (!route) return fallback?.selectedPrId ?? null;
   try {
-    const route = parsePrsRouteState({
-      search: window.location.search,
-      hash: window.location.hash,
-    });
-    if (!hasExplicitPrsRouteState(route) && fallback) return fallback.selectedPrId;
-    return route.prId;
+    const parsed = parsePrsRouteState(route);
+    if (!hasExplicitPrsRouteState(parsed) && fallback) return fallback.selectedPrId;
+    return parsed.prId;
   } catch { /* ignore */ }
   return null;
 }
+
+/** A page's own router location (`useLocation()`), never the window's. */
+type PrsProviderRoute = { search: string; hash: string };
 
 /** Remove entries from a keyed record whose key is not in the allowed set. */
 function pruneByAllowedIds<T>(record: Record<string, T>, allowedIds: Set<string>): Record<string, T> {
@@ -236,9 +264,12 @@ const PR_SNAPSHOT_WARM_BATCH = 25;
 export function PrsProvider({
   active = true,
   pin: pinOverride,
+  route = null,
   children,
 }: {
   active?: boolean;
+  /** The PRs page's own route, read once for the starting selection. */
+  route?: PrsProviderRoute | null;
   /**
    * The machine whose PR rows this provider reads. Leave it out on the PRs
    * tab: the repository reader answers. A surface about one lane (a chat's PR
@@ -261,10 +292,17 @@ export function PrsProvider({
   );
   // PR ids, the selection and the detail caches belong to the machine that
   // read them. When another machine becomes the reader, start over with that
-  // machine's state, so no old id goes to the new machine.
-  const readerKey = `${reader.kind}:${readerPin(reader)?.key ?? ""}`;
+  // machine's state, so no old id goes to the new machine. The same after a
+  // sign-out or a change of account, for data read through another machine
+  // (or GitHub through the account): the provider and everything under it
+  // start empty and read again. This computer's own copy keeps its state.
+  const readerPinKey = readerPin(reader)?.key ?? null;
+  const machineDropEpoch = useAccountOwnedReadEpoch(readerPinKey);
+  const accountDropEpoch = useAccountOwnedDropEpoch();
+  const readerAccountEpoch = reader.kind === "direct" ? accountDropEpoch : machineDropEpoch;
+  const readerKey = `${reader.kind}:${readerPinKey ?? ""}:${readerAccountEpoch}`;
   return (
-    <PrsReaderProvider key={readerKey} active={active} reader={reader} projectRoot={projectRoot}>
+    <PrsReaderProvider key={readerKey} active={active} reader={reader} projectRoot={projectRoot} route={route}>
       {children}
     </PrsReaderProvider>
   );
@@ -274,11 +312,13 @@ function PrsReaderProvider({
   active,
   reader,
   projectRoot,
+  route,
   children,
 }: {
   active: boolean;
   reader: PrsReader;
   projectRoot: string | null;
+  route: PrsProviderRoute | null;
   children: React.ReactNode;
 }) {
   const pin = readerPin(reader);
@@ -287,12 +327,16 @@ function PrsReaderProvider({
   const pinKey = pin?.key ?? null;
   const cacheKey = prsContextCacheKey(projectRoot, pinKey);
   const warmCache = useMemo(() => readPrsContextWarmCache(projectRoot, pinKey), [pinKey, projectRoot]);
+  // The account this provider reads under: it is mounted again after a drop,
+  // so what it holds is never written back as the next account's.
+  const providerAccount = useMemo(() => accountReadStamp(), []);
   const warmCacheHydratedAtRef = React.useRef(warmCache?.dataLoadedAt ?? warmCache?.cachedAt ?? 0);
 
   // Read the route's PR exactly once per provider mount. The warm-cache
   // dependency is stable for the mount and lets plain /prs restores resume the
   // last in-memory selection.
-  const initialSelectedPrId = useMemo(() => readInitialSelectedPrId(warmCache), [warmCache]);
+  const initialRouteRef = React.useRef(route);
+  const initialSelectedPrId = useMemo(() => readInitialSelectedPrId(initialRouteRef.current, warmCache), [warmCache]);
   const [prs, setPrs] = useState<PrWithConflicts[]>(() => warmCache?.prs ?? []);
   const [lanes, setLanes] = useState<LaneSummary[]>(() => warmCache?.lanes ?? []);
   const [selectedPrId, setSelectedPrId] = useState<string | null>(initialSelectedPrId);
@@ -431,12 +475,24 @@ function PrsReaderProvider({
     [prs],
   );
   const prsSnapshotWarmKey = prsSnapshotWarmIds.join("|");
-  React.useEffect(() => {
+  // Warmed again when the list or the machine changes, and on a show the
+  // page's read gate says is due (see `pageReadGate.tsx`). Parked part way,
+  // the warm stops between batches. A quick return carries on from there; a
+  // later one warms every batch again, so no batch stays old.
+  const snapshotWarmProgressRef = React.useRef<{ key: string; done: Set<string>; parkedAt: number | null } | null>(null);
+  useGatedReadEffect((read) => {
     const warmPin = pinRef.current;
-    if (!active || !warmPin || prsSnapshotWarmIds.length === 0 || typeof window.ade.prs.listSnapshots !== "function") {
+    if (!warmPin || prsSnapshotWarmIds.length === 0 || typeof window.ade.prs.listSnapshots !== "function") {
       return undefined;
     }
     let cancelled = false;
+    const progressKey = `${pinKey ?? ""}\u0000${prsSnapshotWarmKey}`;
+    const kept = snapshotWarmProgressRef.current;
+    const progress = kept?.key === progressKey && isFreshSince(kept.parkedAt)
+      ? kept
+      : { key: progressKey, done: new Set<string>(), parkedAt: null };
+    progress.parkedAt = null;
+    snapshotWarmProgressRef.current = progress;
     const batches: string[][] = [];
     for (let index = 0; index < prsSnapshotWarmIds.length; index += PR_SNAPSHOT_WARM_BATCH) {
       batches.push(prsSnapshotWarmIds.slice(index, index + PR_SNAPSHOT_WARM_BATCH));
@@ -444,21 +500,31 @@ function PrsReaderProvider({
     void (async () => {
       for (const prIds of batches) {
         if (cancelled) return;
+        // Warmed before this page was parked: the resumed pass skips it.
+        if (prIds.every((id) => progress.done.has(id))) continue;
+        if (!read.stillShown()) {
+          progress.parkedAt = Date.now();
+          return;
+        }
+        // Another machine's snapshots belong to the account they were read under.
+        const account = accountReadStamp();
         try {
           const snapshots = await window.ade.prs.listSnapshots({ prIds }, warmPin);
-          if (cancelled) return;
+          if (cancelled || !isReadStillOwned(warmPin.key, account)) return;
           const linkedPrIds = new Set(prsRef.current.map((pr) => pr.id));
           mergeDetailSnapshots(snapshots.filter((snapshot) => linkedPrIds.has(snapshot.prId)));
+          for (const id of prIds) progress.done.add(id);
         } catch {
           // A failed batch leaves those PRs to load on open.
         }
       }
+      // A whole pass: the next run (a later due show) warms every batch again.
+      if (!cancelled && snapshotWarmProgressRef.current === progress) snapshotWarmProgressRef.current = null;
     })();
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the id list's content
-  }, [active, mergeDetailSnapshots, prsSnapshotWarmKey, pinKey]);
+  }, [prsSnapshotWarmKey, pinKey], active);
 
   // Track whether the initial data load has completed
   const initialLoadDone = React.useRef(Boolean(warmCache));
@@ -518,6 +584,8 @@ function PrsReaderProvider({
       // in the background. Avoids the visible cold-load freeze on tab return.
       setLoading(false);
       initialLoadDone.current = true;
+      // Read moments ago: nothing a read would change.
+      if (isFreshSince(warmCacheHydratedAtRef.current)) return;
       void applyLocalPrState()
         .then(() => {
           warmCacheHydratedAtRef.current = Date.now();
@@ -558,11 +626,11 @@ function PrsReaderProvider({
     }
   }, [active, applyLocalPrState]);
 
-  // Initial load
-  useEffect(() => {
-    if (!active) return;
+  // Initial load, and a revalidate on a show the page's read gate says is due
+  // (`pageReadGate.tsx`). Outside a kept page (a chat's PR pane) `active` decides.
+  useGatedReadEffect(() => {
     void refreshCore({ skipFreshWarmCache: true });
-  }, [active, refreshCore]);
+  }, [pinKey], active);
 
   const refreshForLaneLifecycle = useCallback(() => {
     void refreshCore();
@@ -1055,6 +1123,7 @@ function PrsReaderProvider({
 
   useEffect(() => {
     if (PRS_CONTEXT_CACHE_DISABLED || !pinKey) return;
+    if (!isReadStillOwned(pinKey, providerAccount)) return;
     if (!initialLoadDone.current && prs.length === 0 && lanes.length === 0) return;
     const cachedAt = Date.now();
     prsContextWarmCacheByProject.set(cacheKey, {

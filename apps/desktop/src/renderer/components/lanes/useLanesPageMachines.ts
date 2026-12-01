@@ -23,6 +23,7 @@ import { useMachineLabelForMachine } from "../cloudLane/useMachineLabelForMachin
 import { machineIsCloudResting } from "../../state/cloudRestingRows";
 import { isAdeCloudComputer, useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
 import { useCloudViewOnScreen } from "../../state/crossMachineLanes";
+import { reconnectingRowNote, sliceUnconfirmed, sliceUpdatedAtMs, useCrossMachineFreshness } from "../../state/crossMachineLaneMemory";
 import { isCloudConnectionTarget, isSavedChatsMachineId } from "../../state/cloudSavedChats";
 import {
   COMPUTER_DELETED_ROW_NOTE,
@@ -39,7 +40,7 @@ import { BRAND } from "../../../shared/brand";
  * page's row keys (`ade-cloud-deleted:<laneId>`). No machine has this id, so
  * no call can be routed to it: `resolveLaneTarget` refuses these rows.
  */
-export const DELETED_CLOUD_COMPUTER_MACHINE_ID = "ade-cloud-deleted";
+const DELETED_CLOUD_COMPUTER_MACHINE_ID = "ade-cloud-deleted";
 const DELETED_CLOUD_COMPUTER_REASON = `This lane's ${BRAND.CLOUD_NAME} computer was deleted.`;
 
 /**
@@ -140,6 +141,23 @@ export function useLanesPageMachines({
   );
   const restingMachineIds = useMemo(() => new Set(restingMachineKey ? restingMachineKey.split("\u0000") : []), [restingMachineKey]);
 
+  // Machines whose list is not confirmed: kept from before (a project switch,
+  // the last launch) and not read again yet, or redialing. Their rows show
+  // quietly, with when the list was last read; nothing ticks.
+  const { restoredAtByMachineId, reconnectingMachineIds } = useCrossMachineFreshness();
+  // A machine being redialled is not offline: its rows stay (dimmed, with a
+  // "Reconnecting…" line) until it is back or given up (`applyReachability`).
+  const reconnectingIdSet = useMemo(() => new Set(reconnectingMachineIds), [reconnectingMachineIds]);
+  const staleUpdatedAtByMachineId = useMemo(() => {
+    const map = new Map<string, number | null>();
+    const freshness = { restoredAtByMachineId, reconnectingMachineIds };
+    for (const entry of Object.values(crossMachineEntries ?? {})) {
+      if (!sliceUnconfirmed(entry, freshness)) continue;
+      map.set(entry.machineId, sliceUpdatedAtMs(entry));
+    }
+    return map;
+  }, [crossMachineEntries, reconnectingMachineIds, restoredAtByMachineId]);
+
   // This project's ADE Cloud lanes whose computer was deleted (its chats kept,
   // or the lane kept by the server). They list among the ADE Cloud lanes and
   // look like an asleep one's, with one "Computer deleted" mark. Their rows
@@ -172,7 +190,7 @@ export function useLanesPageMachines({
     for (const row of allMachineLanes.lanes) {
       if (row.isActiveBinding) continue;
       if (goneMachineIds.has(row.machineId)) continue;
-      if (!row.online && !restingMachineIds.has(row.machineId)) continue;
+      if (!row.online && !restingMachineIds.has(row.machineId) && !reconnectingIdSet.has(row.machineId)) continue;
       rowByKey.set(row.key, row);
       const machineLanes = realLanesByMachineId.get(row.machineId);
       if (machineLanes) machineLanes.push(row.lane);
@@ -212,11 +230,19 @@ export function useLanesPageMachines({
       viewLanes.push({ ...row.lane, id: row.key });
     }
     return { rowByKey, viewLanes, realLanesByMachineId, deletedLaneByKey };
-  }, [allMachineLanes, deletedCloudLanes, goneMachineIds, restingMachineIds, shownLocalLanes]);
+  }, [allMachineLanes, deletedCloudLanes, goneMachineIds, reconnectingIdSet, restingMachineIds, shownLocalLanes]);
   const deletedLaneByKey = foreignLanes.deletedLaneByKey;
   const deletedLaneByKeyRef = useRef(deletedLaneByKey);
   deletedLaneByKeyRef.current = deletedLaneByKey;
   const foreignRowByKey = foreignLanes.rowByKey;
+  const staleLaneKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (staleUpdatedAtByMachineId.size === 0) return keys;
+    for (const row of foreignRowByKey.values()) {
+      if (staleUpdatedAtByMachineId.has(row.machineId)) keys.add(row.key);
+    }
+    return keys;
+  }, [foreignRowByKey, staleUpdatedAtByMachineId]);
   // The page's ADE Cloud lanes are watched for their computer's sleep and wake.
   useCloudViewOnScreen(active && [...foreignLanes.realLanesByMachineId.keys()].some(
     (machineId) => isCloudConnectionTarget(machineId) || isSavedChatsMachineId(machineId),
@@ -266,8 +292,10 @@ export function useLanesPageMachines({
   // online ones, and ADE Cloud computers that are only asleep.
   const liveMachines = useMemo(
     () => allMachineLanes.machines.filter((machine) => !goneMachineIds.has(machine.machineId)
-      && (machine.isActiveBinding ? !tabMachineOffline : machine.online || restingMachineIds.has(machine.machineId))),
-    [allMachineLanes.machines, goneMachineIds, restingMachineIds, tabMachineOffline],
+      && (machine.isActiveBinding
+        ? !tabMachineOffline
+        : machine.online || restingMachineIds.has(machine.machineId) || reconnectingIdSet.has(machine.machineId))),
+    [allMachineLanes.machines, goneMachineIds, reconnectingIdSet, restingMachineIds, tabMachineOffline],
   );
   // ADE Cloud is one machine: its computers, and its lanes whose computer was
   // deleted, count once for the chips.
@@ -351,6 +379,9 @@ export function useLanesPageMachines({
       const chip = machineChipFor(machine);
       byMachineId.set(machine.machineId, {
         ...chip,
+        ...(staleUpdatedAtByMachineId.has(chip.machineId)
+          ? { staleUpdatedAtMs: staleUpdatedAtByMachineId.get(chip.machineId) ?? null }
+          : {}),
         // An asleep ADE Cloud computer is not offline: opening wakes it.
         online: chip.online || restingMachineIds.has(chip.machineId),
         machineName: chip.isThisMachine
@@ -372,7 +403,7 @@ export function useLanesPageMachines({
       if (machine) map.set(lane.id, machine);
     }
     return map.size > 0 ? map : undefined;
-  }, [allViewLanes, cloudMachineLabel, liveMachines, machineIdForKey, multiMachine, restingMachineIds]);
+  }, [allViewLanes, cloudMachineLabel, liveMachines, machineIdForKey, multiMachine, restingMachineIds, staleUpdatedAtByMachineId]);
   /** Why a row on an unreachable machine can't be acted on, by row key. */
   const disabledReasonByLaneId = useMemo(() => {
     const map = new Map<string, string>();
@@ -380,11 +411,12 @@ export function useLanesPageMachines({
       // An asleep ADE Cloud computer's lane opens normally; opening wakes it.
       // A deleted one's opens too: its chat, or what happened to its computer.
       if (restingMachineIds.has(row.machineId) || row.machineId === DELETED_CLOUD_COMPUTER_MACHINE_ID) continue;
-      const reason = machineBlockedReason(row);
+      // Not offline: being redialled. The row stays inert until it is back.
+      const reason = machineBlockedReason({ ...row, reconnecting: reconnectingIdSet.has(row.machineId) });
       if (reason) map.set(row.key, reason);
     }
     return map;
-  }, [foreignRowByKey, restingMachineIds]);
+  }, [foreignRowByKey, reconnectingIdSet, restingMachineIds]);
   const foreignLaneIdSet = useMemo(() => new Set(foreignRowByKey.keys()), [foreignRowByKey]);
 
   /* ---- The Computer filter ---- */
@@ -415,6 +447,9 @@ export function useLanesPageMachines({
         isCloud: isCloudMachine(machine),
         isThisMachine: machine.isThisMachine,
         laneCount: laneCountByMachineId.get(machine.machineId) ?? 0,
+        ...(staleUpdatedAtByMachineId.has(machine.machineId)
+          ? { staleUpdatedAtMs: staleUpdatedAtByMachineId.get(machine.machineId) ?? null }
+          : {}),
       })), {
         entryId: ADE_CLOUD_MACHINE_ID,
         name: ADE_CLOUD_NAME,
@@ -423,7 +458,7 @@ export function useLanesPageMachines({
         laneCount: laneCountByMachineId.get(DELETED_CLOUD_COMPUTER_MACHINE_ID) ?? 0,
       }],
     }),
-    [isCloudMachine, laneCountByMachineId, liveMachines],
+    [isCloudMachine, laneCountByMachineId, liveMachines, staleUpdatedAtByMachineId],
   );
   // The entry a row's machine belongs to, so the filter never has to re-derive
   // cloud-ness or slots per row.
@@ -458,6 +493,19 @@ export function useLanesPageMachines({
     return map;
   }, [allViewLanes, deletedByLaneId, deletedLaneByKey, deletingSoonByLaneId, foreignRowByKey]);
 
+  // The one visible line for a machine being redialled, shown on its first row
+  // (`LaneSidebarList`): when its list was last read, worked out now (nothing
+  // ticks; the next connection snapshot or read renders it again).
+  const reconnectNoteByMachineId = useMemo(() => {
+    const notes = new Map<string, { label: string; title: string }>();
+    for (const machineId of reconnectingIdSet) {
+      const entry = crossMachineEntries?.[machineId];
+      if (!entry) continue;
+      notes.set(machineId, reconnectingRowNote(cloudMachineLabel({ machineId, name: entry.machineName }), sliceUpdatedAtMs(entry), "lanes"));
+    }
+    return notes;
+  }, [cloudMachineLabel, crossMachineEntries, reconnectingIdSet]);
+
   return {
     allMachineLanes,
     tabLanePin,
@@ -481,5 +529,7 @@ export function useLanesPageMachines({
     machineFilterIdForKey,
     deletedLaneByKey,
     noteByLaneKey,
+    staleLaneKeys,
+    reconnectNoteByMachineId,
   };
 }

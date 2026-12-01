@@ -140,6 +140,8 @@ export function formatSecretsExec(value: unknown): string {
     `[daex secrets exec: ${status}; secrets in its environment: ${injected.join(", ") || "none"}${result.truncated === true ? "; output cut at 1 MB" : ""}]`,
   ];
   if (unmasked.length) lines.push(`[too short to mask in output: ${unmasked.join(", ")}]`);
+  const note = asString(result.note);
+  if (note) lines.push(`[${note}]`);
   return lines.filter(Boolean).join("\n");
 }
 

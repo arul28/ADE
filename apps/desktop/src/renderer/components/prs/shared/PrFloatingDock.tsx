@@ -46,6 +46,7 @@ import "./PrFloatingDock.css";
 import { modifierChordLabel } from "../../../lib/platform";
 import { isImeComposing } from "../../../lib/imeComposition";
 import { BRAND } from "../../../../shared/brand";
+import { usePageKeydown } from "../../app/usePageKeydown";
 
 /* ══════════════════ The dock ══════════════════ */
 
@@ -82,18 +83,13 @@ export function PrFloatingDock({
   onOpenChange: (id: PrDockId | null) => void;
 }) {
   const open = items.find((item) => item.id === openId) ?? null;
-
-  React.useEffect(() => {
-    if (!openId) return undefined;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
-      onOpenChange(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onOpenChange, openId]);
+  // Escape closes an open panel, on the page on screen only.
+  usePageKeydown((event) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    const target = event.target as HTMLElement | null;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+    onOpenChange(null);
+  }, { enabled: Boolean(openId) });
 
   return (
     <div className="ade-pr-dock" data-testid="pr-floating-dock">

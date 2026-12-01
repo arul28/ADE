@@ -16,6 +16,7 @@ import {
   ADE_LAYOUT_DEFINITIONS,
   ADE_TRACKED_PLACEHOLDER_PATHS,
   buildAdeGitignore,
+  forgetResolvedAdeLayouts,
   resolveAdeLayout,
   type AdeLayoutPaths,
 } from "../../../shared/adeLayout";
@@ -24,6 +25,8 @@ import type { Logger } from "../logging/logger";
 import { resolvePathWithinRoot } from "../shared/utils";
 import { createLogIntegrityService, type LogIntegrityService } from "./logIntegrityService";
 import { BRAND } from "../../../shared/brand";
+import { ADE_DIR_NAME, LEGACY_ADE_DIR_NAME, forgetResolvedAdeDirs } from "../../../shared/adeDirNames";
+import { ensureLegacyAdeDirLink } from "./adeDirMigration";
 
 type RepairOptions = {
   logger?: Logger | null;
@@ -88,16 +91,38 @@ const SHARED_SCAFFOLD_DIRS = [
   "project-icons",
 ];
 
-function isAdeRootIgnoreRule(line: string): boolean {
+/** Whether `line` is an ignore rule for the data folder named `name` (`.daex` or `.ade`). */
+function isDataFolderIgnoreRule(line: string, name: string): boolean {
   const trimmed = line.trim();
-  return trimmed === ".ade"
-    || trimmed === ".ade/"
-    || trimmed === ".ade/*"
-    || trimmed === ".ade/**"
-    || trimmed === "/.ade"
-    || trimmed === "/.ade/"
-    || trimmed === "/.ade/*"
-    || trimmed === "/.ade/**";
+  return trimmed === name
+    || trimmed === `${name}/`
+    || trimmed === `${name}/*`
+    || trimmed === `${name}/**`
+    || trimmed === `/${name}`
+    || trimmed === `/${name}/`
+    || trimmed === `/${name}/*`
+    || trimmed === `/${name}/**`;
+}
+
+/** An ignore rule for either data folder name (DAEX-TRACKED-ADE: a project that keeps `.ade` has `.ade` rules). */
+function isAdeRootIgnoreRule(line: string): boolean {
+  return isDataFolderIgnoreRule(line, ADE_DIR_NAME) || isDataFolderIgnoreRule(line, LEGACY_ADE_DIR_NAME);
+}
+
+/**
+ * DAEX-WINDOW: the local exclude line that hides the `.ade` link to `.daex`
+ * from `git status` (macOS and Linux list a symlink as a new file). Spelled
+ * as a glob so no scrubber, this build's or an older one's, reads it as a
+ * stale `.ade` folder rule and removes it. Delete with the link.
+ */
+const LEGACY_LINK_EXCLUDE_RULE = "/[.]ade";
+
+function isLegacyAdeLink(projectRoot: string): boolean {
+  try {
+    return fs.lstatSync(path.join(projectRoot, LEGACY_ADE_DIR_NAME)).isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
 function normalizeAdeRelativePath(value: string): string {
@@ -191,22 +216,53 @@ function scrubAdeExcludeRule(projectRoot: string): AdeSyncAction | null {
   const next = `${nextLines.join("\n")}\n`;
   if (next === raw) return null;
   fs.writeFileSync(excludePath, next, "utf8");
-  return { kind: "scrub_exclude", relativePath: ".git/info/exclude", detail: "Removed stale .ade ignore rule." };
+  return { kind: "scrub_exclude", relativePath: ".git/info/exclude", detail: `Removed stale ${ADE_DIR_NAME} ignore rule.` };
 }
 
-function ensureAdeLocalExcludeRule(projectRoot: string): AdeSyncAction | null {
+/**
+ * Keeps a project that shares nothing under its data folder out of git: the
+ * folder in use (`.daex/`, or `.ade/` until it moves) goes in the local
+ * exclude file, never the committed `.gitignore`.
+ */
+/**
+ * Appends to the checkout's `.git/info/exclude` each rule `missing` returns
+ * for its current lines. False when there is no git dir or nothing to add.
+ */
+function appendExcludeLines(projectRoot: string, missing: (lines: string[]) => string[]): boolean {
   const excludePath = resolveGitInfoExcludePath(projectRoot);
-  if (!excludePath) return null;
+  if (!excludePath) return false;
   const raw = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "";
-  if (raw.split(/\r?\n/).some(isAdeRootIgnoreRule)) return null;
+  const additions = missing(raw.split(/\r?\n/));
+  if (additions.length === 0) return false;
   fs.mkdirSync(path.dirname(excludePath), { recursive: true });
   const separator = raw.length > 0 && !raw.endsWith("\n") ? "\n" : "";
-  fs.writeFileSync(excludePath, `${raw}${separator}.ade/\n`, "utf8");
-  return {
-    kind: "reconcile",
-    relativePath: ".git/info/exclude",
-    detail: `Ignored local-only ${BRAND.NAME} runtime state.`,
-  };
+  fs.writeFileSync(excludePath, `${raw}${separator}${additions.join("\n")}\n`, "utf8");
+  return true;
+}
+
+function ensureAdeLocalExcludeRule(projectRoot: string, adeDir: string): AdeSyncAction | null {
+  const name = path.basename(adeDir);
+  const added = appendExcludeLines(projectRoot, (lines) => [
+    ...(lines.some((line) => isDataFolderIgnoreRule(line, name)) ? [] : [`${name}/`]),
+    ...(!lines.some((line) => line.trim() === LEGACY_LINK_EXCLUDE_RULE) && isLegacyAdeLink(projectRoot) ? [LEGACY_LINK_EXCLUDE_RULE] : []),
+  ]);
+  return added
+    ? { kind: "reconcile", relativePath: ".git/info/exclude", detail: `Ignored local-only ${BRAND.NAME} runtime state.` }
+    : null;
+}
+
+/**
+ * DAEX-WINDOW: in a project that shares files under its data folder, only the
+ * `.ade` link is excluded locally. The folder's own `.gitignore` covers the
+ * rest. Delete with the link.
+ */
+function ensureLegacyLinkExcludeRule(projectRoot: string): AdeSyncAction | null {
+  if (!isLegacyAdeLink(projectRoot)) return null;
+  const added = appendExcludeLines(projectRoot, (lines) =>
+    lines.some((line) => line.trim() === LEGACY_LINK_EXCLUDE_RULE) ? [] : [LEGACY_LINK_EXCLUDE_RULE]);
+  return added
+    ? { kind: "reconcile", relativePath: ".git/info/exclude", detail: `Ignored the ${LEGACY_ADE_DIR_NAME} link to ${ADE_DIR_NAME}.` }
+    : null;
 }
 
 function scrubAdeRootGitignoreRule(projectRoot: string): AdeSyncAction | null {
@@ -222,7 +278,7 @@ function scrubAdeRootGitignoreRule(projectRoot: string): AdeSyncAction | null {
   const next = `${nextLines.join("\n")}\n`;
   if (next === raw) return null;
   fs.writeFileSync(gitignorePath, next, "utf8");
-  return { kind: "rewrite", relativePath: ".gitignore", detail: "Removed stale root .ade ignore rule." };
+  return { kind: "rewrite", relativePath: ".gitignore", detail: `Removed stale root ${ADE_DIR_NAME} ignore rule.` };
 }
 
 function ensureDir(dirPath: string, relativePath: string, actions: AdeSyncAction[]): void {
@@ -361,9 +417,24 @@ function repairAdeProject(projectRoot: string, options: RepairOptions): {
   paths: AdeLayoutPaths;
   cleanup: AdeCleanupResult;
 } {
-  const paths = resolveAdeLayout(projectRoot);
+  let paths = resolveAdeLayout(projectRoot);
   const actions: AdeSyncAction[] = [];
+  const createdNow = !fs.existsSync(paths.adeDir);
   fs.mkdirSync(paths.adeDir, { recursive: true });
+  // DAEX-WINDOW: a project new to `.daex` gets the `.ade` link too, so an
+  // older DAEX that opens it shares this data instead of starting its own.
+  const linked = ensureLegacyAdeDirLink({ parentDir: projectRoot, kind: "project", logger: options.logger });
+  const legacyPath = path.join(projectRoot, LEGACY_ADE_DIR_NAME);
+  if (!linked && createdNow && path.basename(paths.adeDir) === ADE_DIR_NAME && !fs.existsSync(legacyPath)) {
+    // A volume that cannot hold a link (FAT, exFAT): a new project stays on
+    // the old name, where every build and every `.ade` path agree. DAEX-WINDOW:
+    // delete this fallback with the link.
+    fs.rmdirSync(paths.adeDir);
+    fs.mkdirSync(legacyPath, { recursive: true });
+    forgetResolvedAdeDirs();
+    forgetResolvedAdeLayouts();
+    paths = resolveAdeLayout(projectRoot);
+  }
   const mode = options.mode ?? "auto";
   const shouldRepairSharedScaffold = mode === "shared" || (mode === "auto" && hasSharedAdeScaffold(paths));
 
@@ -372,8 +443,10 @@ function repairAdeProject(projectRoot: string, options: RepairOptions): {
     if (scrubAction) actions.push(scrubAction);
     const scrubRootGitignoreAction = scrubAdeRootGitignoreRule(projectRoot);
     if (scrubRootGitignoreAction) actions.push(scrubRootGitignoreAction);
+    const linkExcludeAction = ensureLegacyLinkExcludeRule(projectRoot);
+    if (linkExcludeAction) actions.push(linkExcludeAction);
   } else {
-    const localExcludeAction = ensureAdeLocalExcludeRule(projectRoot);
+    const localExcludeAction = ensureAdeLocalExcludeRule(projectRoot, paths.adeDir);
     if (localExcludeAction) actions.push(localExcludeAction);
   }
 
@@ -515,7 +588,7 @@ export function createAdeProjectService(args: AdeProjectServiceArgs) {
       const resolved = path.resolve(absPath);
       const allowedRoot = path.resolve(repair.paths.adeDir) + path.sep;
       if (!resolved.startsWith(allowedRoot)) {
-        throw new Error("Refusing to delete outside .ade directory");
+        throw new Error(`Refusing to delete outside the ${path.basename(repair.paths.adeDir)} directory`);
       }
       if (!fs.existsSync(resolved)) return;
       fs.rmSync(resolved, { recursive: true, force: true });
@@ -552,7 +625,7 @@ export function createAdeProjectService(args: AdeProjectServiceArgs) {
           args.logger?.warn("ade.project.clear_local_data.artifact_scope_failed", {
             error: error instanceof Error ? error.message : String(error),
           });
-          throw new Error("Could not safely identify proof records stored under .ade/artifacts.");
+          throw new Error(`Could not safely identify proof records stored under ${path.basename(repair.paths.adeDir)}/artifacts.`);
         }
       })();
       rmrf(repair.paths.artifactsDir);
@@ -611,7 +684,7 @@ export function createAdeProjectService(args: AdeProjectServiceArgs) {
         health.push({
           code: "missing-secret-config",
           severity: "warning",
-          message: "Config references secret values, but .ade/local.secret.yaml is missing.",
+          message: `Config references secret values, but ${path.basename(repair.paths.adeDir)}/local.secret.yaml is missing.`,
           relativePath: "local.secret.yaml",
         });
       }

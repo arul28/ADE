@@ -25,6 +25,7 @@ import { IntegrationCard } from "../integrations/IntegrationChrome";
 import { BindingCaps, KeyCaps } from "./keyboardParts";
 import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
+import { markFoundHere } from "../../../onboarding/foundFeatures";
 
 /**
  * Settings › Keyboard › Shortcuts: rebind any action in `shared/keybindings.ts`.
@@ -111,6 +112,7 @@ export function ShortcutsCard({
   const save = useCallback((overrides: KeybindingsSnapshot["overrides"]) => {
     try {
       writeKeybindingOverrides(overrides);
+      if (overrides.length) markFoundHere("keyboard");
       // Product analytics: that shortcuts get changed at all, once a day.
       void window.ade?.analytics?.capture({
         event: "ade_feature_used",

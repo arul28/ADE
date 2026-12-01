@@ -295,15 +295,15 @@ test("Beta validation selects only Beta artifacts when Stable files are retained
   const stable = resolveWindowsPackageIdentity("stable");
   const beta = resolveWindowsPackageIdentity("beta");
   const artifacts = [
-    "ADE-1.2.3-win-x64.exe",
-    "ADE-Beta-1.2.3-win-x64.exe",
+    "DAEX-1.2.3-win-x64.exe",
+    "DAEX-Beta-1.2.3-win-x64.exe",
   ];
   assert.equal(beta.executableName, "ADE Beta.exe");
   assert.deepEqual(artifacts.filter((name) => windowsInstallerPattern(beta).test(name)), [
-    "ADE-Beta-1.2.3-win-x64.exe",
+    "DAEX-Beta-1.2.3-win-x64.exe",
   ]);
   assert.deepEqual(artifacts.filter((name) => windowsInstallerPattern(stable).test(name)), [
-    "ADE-1.2.3-win-x64.exe",
+    "DAEX-1.2.3-win-x64.exe",
   ]);
   assert.match(winArtifactValidator, /windowsInstallerPattern\(packageIdentity\)/);
 });
@@ -328,8 +328,8 @@ test("Windows installer names stay GitHub-safe so latest.yml matches the publish
     );
     assert.ok(windowsInstallerPattern(identity).test(rendered));
   }
-  assert.equal(stable.artifactBaseName, "ADE");
-  assert.equal(beta.artifactBaseName, "ADE-Beta");
+  assert.equal(stable.artifactBaseName, "DAEX");
+  assert.equal(beta.artifactBaseName, "DAEX-Beta");
   assert.equal(pkg.build.win.artifactName, windowsInstallerArtifactName(stable));
   assert.doesNotMatch(pkg.build.win.artifactName, /\$\{productName\}/);
   assert.match(
@@ -343,7 +343,7 @@ test("Windows installer names stay GitHub-safe so latest.yml matches the publish
   // artifacts. The release workflow builds only Stable (no ADE_PACKAGE_CHANNEL
   // is set), so its lookup in release/ agrees with that redirect.
   assert.match(electronBuilderWrapper, /--config\.directories\.output=release-\$\{packageChannel\}/);
-  assert.match(releaseWorkflow, /release\/ADE-\[0-9\]\*-win-x64\.exe/);
+  assert.match(releaseWorkflow, /release\/DAEX-\[0-9\]\*-win-x64\.exe/);
 });
 
 test("standalone Windows runtime signing uses only canonical credentials and validates publisher identity", () => {
@@ -469,7 +469,7 @@ test("standalone Windows release assets remain behind the publication gate", () 
   );
   const releaseFiles = publish.slice(publish.indexOf("base_files=("), publish.indexOf("if [ \"$PUBLISH_WINDOWS\"", publish.indexOf("base_files=(")));
   assert.doesNotMatch(releaseFiles, /install\.ps1|ade-win32-x64/);
-  assert.match(publish, /installers=\(release-assets\/win\/ADE-\*-win-x64\.exe\)/);
+  assert.match(publish, /installers=\(release-assets\/win\/DAEX-\*-win-x64\.exe\)/);
   assert.match(publish, /test -s release-assets\/runtime\/install\.ps1/);
   assert.match(publish, /test -s release-assets\/runtime\/ade-win32-x64\.exe/);
   assert.match(publish, /test -s release-assets\/runtime\/ade-win32-x64\.native\.tar\.gz/);
@@ -551,8 +551,8 @@ test("Windows release assets are validated and published as one release set", ()
   assert.match(publish, /if: \$\{\{ vars\.ADE_WINDOWS_PUBLIC_RELEASE_ENABLED == '1' \}\}/);
   assert.match(publish, /PUBLISH_WINDOWS: \$\{\{ vars\.ADE_WINDOWS_PUBLIC_RELEASE_ENABLED \}\}/);
   assert.match(publish, /if \[ "\$PUBLISH_WINDOWS" = "1" \]; then/);
-  assert.match(publish, /release-assets\/win\/ADE-\*-win-x64\.exe/);
-  assert.match(publish, /release-assets\/win\/ADE-\*-win-x64\.exe\.blockmap/);
+  assert.match(publish, /release-assets\/win\/DAEX-\*-win-x64\.exe/);
+  assert.match(publish, /release-assets\/win\/DAEX-\*-win-x64\.exe\.blockmap/);
   assert.match(publish, /release-assets\/win\/latest\.yml/);
   assert.match(publish, /--json isDraft/);
   assert.match(publish, /Refusing to overwrite published assets/);

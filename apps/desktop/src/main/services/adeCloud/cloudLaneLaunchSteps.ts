@@ -135,10 +135,26 @@ export const CANT_CARRY_FILES = `Files from this computer can't go to a new ${BR
 
 /** A cancelled launch's computer that is still there, named so a person can find and delete it. */
 export const cantDeleteComputer = (name: string): string =>
-  `${BRAND.NAME} couldn't delete the computer "${name}" it made. It tries again when ${BRAND.NAME} next opens, or delete it in Settings › ${BRAND.CLOUD_NAME}.`;
+  `${BRAND.NAME} couldn't delete the computer "${name}" it made. It tries again for a few minutes and when ${BRAND.NAME} next opens, or delete it in Settings › ${BRAND.CLOUD_NAME}.`;
+/**
+ * After a cancel's delete failed, while this app stays open: tries again after
+ * each of these waits (about 10 minutes in all), then at the next open or on
+ * the person's "Delete it now".
+ */
+export const LEFT_COMPUTER_RETRY_MS = [30_000, 60_000, 2 * 60_000, 3 * 60_000, 4 * 60_000] as const;
 
 export class LaunchCancelled extends Error {
   constructor() { super("Launch cancelled."); }
+}
+
+/**
+ * The server says the launch is cancelled (from the web, the phone, the CLI
+ * or another desktop): the card shows a cancel, never a failure with a Retry.
+ * `endNote`: what the sign-in wait cost, when it ended there.
+ */
+export class LaunchCancelledOnServer extends Error {
+  /** `keptComputerId`: someone used the computer and the cancel kept it, so nothing here may delete it. */
+  constructor(readonly endNote: string | null, readonly keptComputerId: string | null = null) { super("Launch cancelled on the server."); }
 }
 
 /**
@@ -147,7 +163,12 @@ export class LaunchCancelled extends Error {
  * computer limit card).
  */
 export class LaunchStepError extends Error {
-  constructor(message: string, readonly refusal: ChatLaunchCloudRefusal | null = null) {
+  /**
+   * `onSignIn`: the launch ended in its provider sign-in step, which has no
+   * row of its own on the card, so no row is marked failed (the first row not
+   * done would be the brain's "Fetch base branch", which never ran).
+   */
+  constructor(message: string, readonly refusal: ChatLaunchCloudRefusal | null = null, readonly onSignIn = false) {
     super(message);
   }
 }

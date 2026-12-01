@@ -64,6 +64,9 @@ type BrainRunRecord = {
 
 type OwnRun = { filePath: string; pid: number; startedAt: string };
 
+/** The previous brain's run, as epoch ms: its start, and the start of the brain after it. */
+export type BrainRestartCauseRun = { startedAtMs: number; nextStartedAtMs: number };
+
 type Holder = {
   own: OwnRun | null;
   /** This brain's run after `markBrainRunStoppedCleanly`, for `addBrainRunStopIntent`. */
@@ -71,6 +74,8 @@ type Holder = {
   restart: BrainUnplannedRestart | null;
   /** Why the previous brain on this endpoint ended (`brainRestartCause.ts`). */
   cause: RestartCause | null;
+  /** With `cause`: when the brain it describes started, and when this one did. */
+  causeRun: BrainRestartCauseRun | null;
 };
 
 const HOLDER_KEY = Symbol.for("ade.brainUnplannedRestart");
@@ -79,7 +84,7 @@ function holder(): Holder {
   const scope = globalThis as { [HOLDER_KEY]?: Holder };
   let value = scope[HOLDER_KEY];
   if (!value) {
-    value = { own: null, stopped: null, restart: null, cause: null };
+    value = { own: null, stopped: null, restart: null, cause: null, causeRun: null };
     scope[HOLDER_KEY] = value;
   }
   return value;
@@ -165,6 +170,7 @@ export function recordBrainRunStart(args: {
   const filePath = recordPath(args.runtimeDir, args.socketPath);
   let restart: BrainUnplannedRestart | null = null;
   let cause: RestartCause | null = null;
+  let causeRun: BrainRestartCauseRun | null = null;
   try {
     const previous = readRecord(filePath);
     const bootMs = computerBootedAtMs(nowMs);
@@ -198,6 +204,10 @@ export function recordBrainRunStart(args: {
         updateRequest: args.causeFacts.updateRequest,
         diskGrow: args.causeFacts.diskGrow ?? null,
       });
+      const previousStartedAtMs = Date.parse(previous.startedAt);
+      causeRun = cause && Number.isFinite(previousStartedAtMs)
+        ? { startedAtMs: previousStartedAtMs, nextStartedAtMs: nowMs }
+        : null;
     }
     if (
       previous
@@ -233,6 +243,7 @@ export function recordBrainRunStart(args: {
   }
   state.restart = restart;
   state.cause = cause;
+  state.causeRun = causeRun;
   return restart;
 }
 
@@ -322,6 +333,15 @@ export function brainUnplannedRestart(): BrainUnplannedRestart | null {
 export function brainRestartCause(): RestartCause | null {
   const cause = holder().cause;
   return cause ? { ...cause } : null;
+}
+
+/**
+ * The run `brainRestartCause()` ended: when that brain started, and when this
+ * one did. Null with no cause. A copy.
+ */
+export function brainRestartCauseRun(): BrainRestartCauseRun | null {
+  const run = holder().cause ? holder().causeRun : null;
+  return run ? { ...run } : null;
 }
 
 /**

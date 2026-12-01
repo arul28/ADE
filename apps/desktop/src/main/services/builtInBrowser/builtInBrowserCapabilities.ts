@@ -13,6 +13,7 @@ import type {
   BuiltInBrowserNetworkLogEntry,
   BuiltInBrowserRecordingFps,
 } from "../../../shared/types";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /**
  * Pure helpers behind the browser capability surface (zoom, the opt-in full
@@ -366,7 +367,7 @@ export function builtInBrowserUploadRoots(args: {
     roots.add(path.resolve(value));
   };
   add(args.projectRoot);
-  if (args.projectRoot) add(path.join(args.projectRoot, ".ade", "tmp"));
+  if (args.projectRoot) add(path.join(resolveProjectAdeDir(args.projectRoot), "tmp"));
   add(args.observationRoot);
   add(args.tmpDir);
   return [...roots];

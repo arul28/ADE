@@ -11,11 +11,11 @@ This skill is for iOS apps and iOS SwiftUI views. For a macOS app, a dev
 Electron app or a web page, the **daex-computer-use** skill picks the right
 surface.
 
-Drive the lane's Apple simulator with `"$ADE_CLI_PATH" apple <command>`.
-`$ADE_CLI_PATH` is the CLI of the DAEX that launched you, so your calls and the
+Drive the lane's Apple simulator with `"$DAEX_CLI_PATH" apple <command>`.
+`$DAEX_CLI_PATH` is the CLI of the DAEX that launched you, so your calls and the
 desktop's Apple Development tool share one session. A bare `daex` goes through
 PATH and can reach a different DAEX. Commands below written as `daex …` mean
-`"$ADE_CLI_PATH" …` too.
+`"$DAEX_CLI_PATH" …` too.
 
 The pixels come from a vendored Swift helper (`ade-sim-helper`) reading the
 device framebuffer. There is no Screen Recording grant, no Simulator window to
@@ -25,10 +25,10 @@ feature that no longer exists.
 
 ## Four rules before your first command
 
-- **Always call `"$ADE_CLI_PATH"`, never a bare `daex`.** A bare `daex` can be
+- **Always call `"$DAEX_CLI_PATH"`, never a bare `daex`.** A bare `daex` can be
   an older install or another DAEX's CLI. That shows up as "Unknown command
   'apple'", "Domain 'apple' is unavailable", or a runtime version mismatch.
-  Do not add `--socket`: `"$ADE_CLI_PATH"` already names the right one.
+  Do not add `--socket`: `"$DAEX_CLI_PATH"` already names the right one.
 - **Never open or script the Simulator app.** No `open -a Simulator`, no
   AppleScript or System Events, no `launch --foreground` or
   `open-device --window`. DAEX drives the device directly and shows it in its
@@ -65,7 +65,7 @@ up (or `daex skill show daex-apple references/<file>`):
 
 ## Common tasks
 
-Use these directly; you do not need `--help` for them. `A="$ADE_CLI_PATH"`.
+Use these directly; you do not need `--help` for them. `A="$DAEX_CLI_PATH"`.
 
 | Task | Command |
 |---|---|
@@ -114,7 +114,7 @@ Use these directly; you do not need `--help` for them. `A="$ADE_CLI_PATH"`.
 ## Start here: ask what you can do
 
 ```bash
-"$ADE_CLI_PATH" apple status --text
+"$DAEX_CLI_PATH" apple status --text
 ```
 
 `status` is the gate and the map.
@@ -133,7 +133,7 @@ Use these directly; you do not need `--help` for them. `A="$ADE_CLI_PATH"`.
 ## "Start the app on a simulator" is one command
 
 ```bash
-"$ADE_CLI_PATH" apple launch --follow --open-drawer --text
+"$DAEX_CLI_PATH" apple launch --follow --open-drawer --text
 ```
 
 `launch` does the whole chain: find or make the lane's device, boot it,
@@ -142,7 +142,7 @@ claim the drawer session. Add `--open-drawer` when a human asked to watch.
 `--follow` announces the wait up front for a cold build.
 
 So you do **not** run `xcodebuild` by hand to put an app on a screen, and you
-do not need to know the scheme. Run `"$ADE_CLI_PATH" apple apps --text` first only
+do not need to know the scheme. Run `"$DAEX_CLI_PATH" apple apps --text` first only
 when you must choose between several targets, then pass `--target <id>`.
 A project that has only a `project.yml` (XcodeGen) is generated before the
 build when `xcodegen` is installed there; if it is not, the error says how.
@@ -162,10 +162,11 @@ machine's DAEX is too old for it (then the person updates DAEX; don't look for
 another cause). It spends
 the account's DAEX Cloud credits (one a minute); a Mac of the person's
 (`ios@<Mac>`) spends none, so prefer one that is listed.
+On a DAEX Cloud Mac there is no `ios@cloud`: that Mac runs the simulator itself, so use `daex apple` as it is.
 
 ```bash
-"$ADE_CLI_PATH" devices use ios@cloud   # this chat's iPhone
-"$ADE_CLI_PATH" apple status --text     # access, the minutes the credits have left, what this phone can and can't do
+"$DAEX_CLI_PATH" devices use ios@cloud   # this chat's iPhone
+"$DAEX_CLI_PATH" apple status --text     # access, the minutes the credits have left, what this phone can and can't do
 ```
 
 Cloud iPhones differ in a few abilities (app tests, uninstall, StoreKit,
@@ -319,8 +320,8 @@ and hands the human a decision they should never have been given.
 ## Tests run on the lane's device
 
 ```bash
-"$ADE_CLI_PATH" apple test --scheme <scheme> --text
-"$ADE_CLI_PATH" apple test --target <id> --only ADETests/SyncTests --text
+"$DAEX_CLI_PATH" apple test --scheme <scheme> --text
+"$DAEX_CLI_PATH" apple test --target <id> --only ADETests/SyncTests --text
 ```
 
 `apple test` runs `xcodebuild test` on this lane's device, one run at a time
@@ -354,12 +355,12 @@ free" is almost never true. Runtimes and devices in full:
 `references/devices-and-runtimes.md`.
 
 ```bash
-"$ADE_CLI_PATH" apple device-list --installed --text   # what a picker shows
-"$ADE_CLI_PATH" apple device-list --runtimes --text    # installed runtimes and models
-"$ADE_CLI_PATH" apple device-list --text               # the one this lane owns ($ADE_LANE_ID)
-"$ADE_CLI_PATH" apple start --text                     # make one if the lane has none, boot, stream
-"$ADE_CLI_PATH" apple start --device-type "iPad Air 11-inch (M4)" --text   # a specific model
-"$ADE_CLI_PATH" apple stop --text                      # power the device OFF
+"$DAEX_CLI_PATH" apple device-list --installed --text   # what a picker shows
+"$DAEX_CLI_PATH" apple device-list --runtimes --text    # installed runtimes and models
+"$DAEX_CLI_PATH" apple device-list --text               # the one this lane owns ($DAEX_LANE_ID)
+"$DAEX_CLI_PATH" apple start --text                     # make one if the lane has none, boot, stream
+"$DAEX_CLI_PATH" apple start --device-type "iPad Air 11-inch (M4)" --text   # a specific model
+"$DAEX_CLI_PATH" apple stop --text                      # power the device OFF
 ```
 
 - `start` is the one-step bring-up: make a device when the lane has none, boot it
@@ -389,11 +390,11 @@ not land; read the `reason`. Detail: `references/ipad-windows.md`.
 Name elements, not pixels.
 
 ```bash
-"$ADE_CLI_PATH" apple snapshot --text
-"$ADE_CLI_PATH" apple tap-element --label "Sign in" --text
-"$ADE_CLI_PATH" apple fill-element --identifier email-field --value ada@example.com --text
-"$ADE_CLI_PATH" apple wait-for-element --label Welcome --timeout-ms 8000 --text
-"$ADE_CLI_PATH" apple assert-visible --label Welcome --text
+"$DAEX_CLI_PATH" apple snapshot --text
+"$DAEX_CLI_PATH" apple tap-element --label "Sign in" --text
+"$DAEX_CLI_PATH" apple fill-element --identifier email-field --value ada@example.com --text
+"$DAEX_CLI_PATH" apple wait-for-element --label Welcome --timeout-ms 8000 --text
+"$DAEX_CLI_PATH" apple assert-visible --label Welcome --text
 ```
 
 - Run `snapshot` first. Query with `--ref`, `--identifier`, `--label`,
@@ -454,13 +455,13 @@ check it opened with a screenshot, then a fast swipe up on the card), or
 When the user asks to see the device ("open the sim drawer", "show me"):
 
 ```bash
-"$ADE_CLI_PATH" apple show --text              # the Apple tool in the tools pane
-"$ADE_CLI_PATH" apple show --floating --text   # the floating player over the chat
-"$ADE_CLI_PATH" ui show proof --text           # this chat's proof drawer
+"$DAEX_CLI_PATH" apple show --text              # the Apple tool in the tools pane
+"$DAEX_CLI_PATH" apple show --floating --text   # the floating player over the chat
+"$DAEX_CLI_PATH" ui show proof --text           # this chat's proof drawer
 ```
 
 It targets your own chat and reports what really happened. A shell with no
-DAEX chat identity (`ADE_CHAT_SESSION_ID` unset, e.g. an OpenCode agent shell)
+DAEX chat identity (`DAEX_CHAT_SESSION_ID` unset, e.g. an OpenCode agent shell)
 cannot use `apple show` or `ui show`; ask the user to open the tool.
 
 - `shown` — it is on screen now.
@@ -498,9 +499,9 @@ return a `proofArtifactId`:
   For a validation loop of throwaway shots, add `--no-proof`.
 
 ```bash
-"$ADE_CLI_PATH" apple screenshot --out shot.png --text
-"$ADE_CLI_PATH" apple frame --out shot.png --text
-"$ADE_CLI_PATH" apple proof-bundle --caption "Settings row renders" --text
+"$DAEX_CLI_PATH" apple screenshot --out shot.png --text
+"$DAEX_CLI_PATH" apple frame --out shot.png --text
+"$DAEX_CLI_PATH" apple proof-bundle --caption "Settings row renders" --text
 ```
 
 **Capture through these commands, not through `xcrun simctl io screenshot`.**
@@ -529,10 +530,10 @@ not a detail.
 ## Recording, and what starts one
 
 ```bash
-"$ADE_CLI_PATH" apple record-start --overlays on --label "signup" --text
-"$ADE_CLI_PATH" apple record-stop --keep --text
-"$ADE_CLI_PATH" apple record-list --text
-"$ADE_CLI_PATH" apple record-delete --id <id> --text   # the proof record-stop filed stays: daex proof rm <id>
+"$DAEX_CLI_PATH" apple record-start --overlays on --label "signup" --text
+"$DAEX_CLI_PATH" apple record-stop --keep --text
+"$DAEX_CLI_PATH" apple record-list --text
+"$DAEX_CLI_PATH" apple record-delete --id <id> --text   # the proof record-stop filed stays: daex proof rm <id>
 ```
 
 1. **Your input starts a recording; the user's never does.** Any input from

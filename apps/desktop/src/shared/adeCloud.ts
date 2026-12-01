@@ -1,4 +1,7 @@
 import type {
+  CloudComputerAction,
+  CloudComputerOs,
+  CloudMacState,
   CloudAccountState,
   CloudCatalog,
   CloudComputerActivityReport,
@@ -58,8 +61,16 @@ export type { CloudEarnedHours, CloudFreePlan, CloudFreePlanGithub, CloudFreePla
 /** Sponsored cards on Free-plan ADE Cloud chats (`gravity.ts`): the account server decides every one. */
 export type {
   CloudSponsoredAd,
+  CloudAdProofAnswer,
+  CloudAdSentRequest,
+  CloudAdsState,
+  CloudComputerPrice,
+  CloudFullPriceReason,
+  CloudPrice,
+  CloudPricingState,
   CloudSponsoredAdAnswer,
   CloudSponsoredAdRequest,
+  CloudSponsoredCardRules,
   CloudSponsoredChoice,
   CloudSponsoredConsent,
   CloudSponsoredDevice,
@@ -72,11 +83,27 @@ export type {
   CloudSponsoredNoAdReason,
   CloudSponsoredPick,
   CloudSponsoredRenderer,
+  CloudSponsoredRouted,
   CloudSponsoredSeenRequest,
   CloudSponsoredState,
   CloudSponsoredSurface,
 } from "../../../account-directory/src/cloud/contract";
+/** ADE Free Models (`freeModels.ts`): Gravity's models, paid for by the cards in their chats, on any plan and machine. */
+export type {
+  CloudFreeModelsConsentRequest,
+  CloudFreeModelsErrorCode,
+  CloudFreeModelsLock,
+  CloudFreeModelsSeenRequest,
+  CloudFreeModelsState,
+  CloudFreeModelsThrottle,
+} from "../../../account-directory/src/cloud/contract";
 export { CLOUD_SPONSORED_MESSAGE_MAX_CHARS, CLOUD_SPONSORED_NEED_MAX_CHARS, isGravityUrl } from "../../../account-directory/src/cloud/contract";
+/**
+ * The server refused an ads answer with a reason the person reads (its hourly
+ * limit, a country without ads, a yes that needs its second confirm): an
+ * answer, not a failure. Crosses IPC as a value, since an error's code does not.
+ */
+export type CloudSponsoredRefusal = { refused: true; message: string };
 /** The shared sentences for a cheaper plan's limits and cancelled timed wakes (the server's emails say the same). */
 export { overPlanLimitsSentence, planCleanupDoneSentence, planCleanupSentence, timedWakesCancelledSentence } from "../../../account-directory/src/cloud/contract";
 /** Pricing v2's shared sentences and codes (`docs/features/ade-cloud/README.md`): every surface says the same. */
@@ -95,12 +122,13 @@ export type { CloudComputerLimitDetail, CloudComputerLimitLane, CloudDiskRefusal
 export {
   CLOUD_BACKUP_NOT_SAVED_SENTENCE,
   CLOUD_IGNORED_FILES_MAX_PATHS,
-  idleCleanupHeldNext,
   idleCleanupSaveSentence,
   idleCleanupWhen,
   ignoredFilesList,
   ignoredFilesSentence,
+  idleHeldWords,
 } from "../../../account-directory/src/cloud/contract";
+export type { CloudIdleHeldKind, CloudIdleHeldWords } from "../../../account-directory/src/cloud/contract";
 
 export { formatCloudCents };
 /** The disk-grow rules live in `cloudDiskGrowRules.ts`. */
@@ -329,7 +357,11 @@ export function cloudSmallUsesHours(catalog: Pick<CloudCatalog, "sizes">): boole
 export function cloudSmallHoursSentence(catalog: Pick<CloudCatalog, "sizes">, words: CloudUnitWords = CLOUD_CREDIT_WORDS): string {
   const rate = cloudSmallRateMilli(catalog) / 1000;
   if (!(rate > 0)) return CLOUD_SMALL_UNLIMITED_SENTENCE;
-  return `Small computers use ${rate === 0.5 ? "half a credit" : words.count(rate)} for each hour awake.`;
+  const uses = rate * words.scale === 0.5 ? "half a credit" : words.count(rate);
+  // Pricing v3: Free's Small is free with ads (its ad rate is 0) and has the full rate with none.
+  const small = catalog.sizes.find((size) => size.tier === "small");
+  if (small?.adMultiplierMilli === 0) return `Small computers are free with ads, and use ${uses} for each hour awake with no ads.`;
+  return `Small computers use ${uses} for each hour awake.`;
 }
 
 /** Android needs a full computer of Medium or bigger. */
@@ -546,6 +578,12 @@ export type CloudMachine = {
   pastDue: boolean;
   /** the provider's reason for the last failed lifecycle action. */
   failure: string | null;
+  /**
+   * The server's sentence for a computer it can't wake or send to now
+   * (`statusReason.code` `computer_unavailable`, e.g. a Mac the switch no
+   * longer reaches). It reads as stopped; every wake and send is refused.
+   */
+  unavailable?: string;
   /** The box's ADE machine (account row), when ADE recorded it on the box. */
   machineKey: string | null;
   /**
@@ -569,6 +607,12 @@ export type CloudMachine = {
   laneWork?: CloudLaneWork | null;
   /** The files git ignores on it, as it last read them: a delete loses them. Null before its first read. */
   ignoredFiles?: CloudIgnoredFiles | null;
+  /** What runs it (`CloudInstance.os`); absent is Linux. */
+  os?: CloudComputerOs;
+  /** A DAEX Cloud Mac's own state (queue, start, drive); null on Linux. */
+  mac?: CloudMacState | null;
+  /** What the server refuses on it (`CloudInstance.unsupported`): hide those controls. */
+  unsupported?: CloudComputerAction[];
 };
 
 /**
@@ -997,8 +1041,31 @@ export function formatCloudDate(ms: number): string {
 export const CLOUD_FREE_GITHUB_BANNER_ID = "cloud-free-github";
 export const CLOUD_FREE_REFUSED_BANNER_ID = "cloud-free-refused";
 
+/** Where a sentence shows: the desktop app (or the CLI), or the hosted web client in a browser. */
+export type CloudSentencePlace = "app" | "browser";
+
+/**
+ * Why a refused free plan has no free credits, or null when it isn't refused.
+ * The server's sentence says "This computer", which is right in the desktop
+ * app: the rule counts the computer the desktop app runs on. A browser is
+ * never that computer, so the web says which computer it means, with Plus's
+ * credits from the catalog at the account's scale.
+ */
+export function cloudFreePlanRefusedText(
+  account: Pick<CloudAccountState, "freePlan" | "catalog" | "credits"> & { pricing?: CloudAccountState["pricing"] },
+  place: CloudSentencePlace = "app",
+): string | null {
+  const freePlan = cloudFreePlanOf(account);
+  if (freePlan.state !== "refused" || !freePlan.sentence) return null;
+  if (place === "app") return freePlan.sentence;
+  const plus = cloudCatalogOf(account).plans.plus?.includedMilli;
+  const words = cloudUnitWords(account);
+  const plusLine = plus != null && plus > 0 ? ` Plus gives you ${words.num(plus)} ${words.noun} a month.` : "";
+  return `Another account already used the free credits on a computer where you use the ${BRAND.NAME} app.${plusLine}`;
+}
+
 /** "You're out of hours", "You've used 95%", a failed payment: one banner, the most urgent. */
-export function cloudAccountBanner(account: CloudAccountState): CloudAccountBanner | null {
+export function cloudAccountBanner(account: CloudAccountState, place: CloudSentencePlace = "app"): CloudAccountBanner | null {
   const resetDate = formatCloudDate(account.billing.periodEnd);
   const words = cloudUnitWords(account);
   const { noun } = words;
@@ -1017,21 +1084,23 @@ export function cloudAccountBanner(account: CloudAccountState): CloudAccountBann
     return { id: CLOUD_FREE_GITHUB_BANNER_ID, tone: "warning", title: `Free ${noun} wait on GitHub`, detail: github.sentence };
   }
   // Another account already used this computer's free plan: those hours never come back at the reset, so never say "until Dec 1".
-  const freePlan = account.rules === "free" ? cloudFreePlanOf(account) : undefined;
-  if (account.hours.state === "zero" && freePlan?.state === "refused" && freePlan.sentence) {
-    return { id: CLOUD_FREE_REFUSED_BANNER_ID, tone: "warning", title: `No free ${noun} on this account`, detail: freePlan.sentence };
+  const refused = account.rules === "free" ? cloudFreePlanRefusedText(account, place) : null;
+  if (account.hours.state === "zero" && refused) {
+    return { id: CLOUD_FREE_REFUSED_BANNER_ID, tone: "warning", title: `No free ${noun} on this account`, detail: refused };
   }
   if (account.hours.state === "zero") {
     // Small computers usually never use hours, so they keep working: only the bigger sizes stop.
     // A Free account whose Small uses hours (sponsored cards off) stops every size.
     const bigger = cloudSmallUsesHours(catalog)
-      ? `Your cloud computers are stopped until ${resetDate}. Turn on sponsored cards in Settings › ${BRAND.CLOUD_NAME} to keep Small computers unlimited.`
+      ? account.pricing
+        ? `Your cloud computers are stopped until ${resetDate}. Small computers are free while a chat with ads is in use.`
+        : `Your cloud computers are stopped until ${resetDate}. Turn on sponsored cards in Settings › ${BRAND.CLOUD_NAME} to keep Small computers unlimited.`
       : `Medium, Large and X-Large computers${account.phone?.access === "on" ? ` and the ${BRAND.CLOUD_NAME} iPhone` : ""} are stopped until ${resetDate}. Small computers keep working.`;
     const plans = cloudCatalogHasMax(catalog)
-      ? ` Plus has ${formatCloudHours(catalog.plans.plus.includedMilli)} ${noun} a month, Pro ${formatCloudHours(catalog.plans.pro.includedMilli)} and Max ${formatCloudHours(catalog.plans.max.includedMilli)}.`
+      ? ` Plus has ${words.num(catalog.plans.plus.includedMilli)} ${noun} a month, Pro ${words.num(catalog.plans.pro.includedMilli)} and Max ${words.num(catalog.plans.max.includedMilli)}.`
       : cloudCatalogHasPro(catalog)
-        ? ` Plus has ${formatCloudHours(catalog.plans.plus.includedMilli)} ${noun} a month, and Pro ${formatCloudHours(catalog.plans.pro.includedMilli)}.`
-        : ` The paid plan has ${formatCloudHours(catalog.plans.paid.includedMilli)} ${noun} a month.`;
+        ? ` Plus has ${words.num(catalog.plans.plus.includedMilli)} ${noun} a month, and Pro ${words.num(catalog.plans.pro.includedMilli)}.`
+        : ` The paid plan has ${words.num(catalog.plans.paid.includedMilli)} ${noun} a month.`;
     return {
       id: "cloud-hours-zero",
       tone: "warning",
@@ -1129,6 +1198,11 @@ export type CloudMachineActionResult = {
    * `message` always says it plainly.
    */
   diskRefusal?: { reason: string };
+  /**
+   * A refusal that passes on its own (the server's `try_again`: a Mac still
+   * saving its drive): a notice to wait, not a failure to report.
+   */
+  retryLater?: boolean;
 };
 
 /**

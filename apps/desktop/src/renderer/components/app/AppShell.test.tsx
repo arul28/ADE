@@ -7,6 +7,7 @@ import { MemoryRouter, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentChatEventEnvelope, AiSettingsStatus, GitHubStatus } from "../../../shared/types";
 import { getAiStatusCached, invalidateAiDiscoveryCache } from "../../lib/aiDiscoveryCache";
+import { markPrivacyPolicyNoticeSeen } from "../../lib/privacyPolicyNotice";
 import {
   invalidateSessionListCache,
   listSessionsCached,
@@ -122,6 +123,9 @@ describe("AppShell AI provider status", () => {
     cleanup();
     resetStore();
     invalidateAiDiscoveryCache();
+    // A person who already answered this policy version's notice: it docks ahead of the integration
+    // banners (so the "N more" fold would hold the AI banner), which these tests don't read.
+    markPrivacyPolicyNoticeSeen();
     getStatusMock.mockReset();
     githubGetStatusMock.mockReset();
     syncGetStatusMock.mockReset();
@@ -342,7 +346,8 @@ describe("AppShell AI provider status", () => {
     getStatusMock
       .mockResolvedValueOnce(makeAiStatus(false))
       .mockResolvedValueOnce(makeAiStatus(true));
-    await getAiStatusCached({ projectRoot: project.rootPath });
+    // The read the tab's own copy made: the shell reads it back under that copy.
+    await getAiStatusCached({ projectRoot: project.rootPath, pin: localBinding(project.rootPath) });
 
     render(
       <MemoryRouter initialEntries={["/work"]}>
@@ -372,7 +377,8 @@ describe("AppShell AI provider status", () => {
     getStatusMock
       .mockResolvedValueOnce(makeAiStatus(true))
       .mockResolvedValueOnce(makeAiStatus(false));
-    await getAiStatusCached({ projectRoot: project.rootPath });
+    // The read the tab's own copy made: the shell reads it back under that copy.
+    await getAiStatusCached({ projectRoot: project.rootPath, pin: localBinding(project.rootPath) });
 
     render(
       <MemoryRouter initialEntries={["/work"]}>

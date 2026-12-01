@@ -544,7 +544,7 @@ struct AndroidDeviceViewer: View {
             keyboardFocused = showsKeyboard
             menuOpen = false
           }
-          Menu {
+          ADEMenu {
             hardwareButtonsMenuContent
           } label: {
             LiveStageMenuTileLabel(title: "Buttons", systemImage: "smartphone")

@@ -11,14 +11,20 @@
 import type {
   GetPrCheckLogArgs,
   GetPrWorkflowGraphArgs,
+  OpenProjectBinding,
   PrCheckLogExcerpt,
   PrPipelineState,
   PrWorkflowGraph,
 } from "../../../../shared/types";
 
+/**
+ * Both reads go to the machine that reads the PR (`pin`, the pane's
+ * `PrRuntimePinProvider` value): a PR read through another machine has that
+ * machine's PR id, so asking the tab's machine asks the wrong one.
+ */
 type PrChecksApiSurface = {
-  getWorkflowGraph?: (args: GetPrWorkflowGraphArgs) => Promise<PrWorkflowGraph | null>;
-  getCheckLog?: (args: GetPrCheckLogArgs) => Promise<PrCheckLogExcerpt | null>;
+  getWorkflowGraph?: (args: GetPrWorkflowGraphArgs, pin: OpenProjectBinding) => Promise<PrWorkflowGraph | null>;
+  getCheckLog?: (args: GetPrCheckLogArgs, pin: OpenProjectBinding) => Promise<PrCheckLogExcerpt | null>;
 };
 
 function surface(): PrChecksApiSurface {
@@ -33,16 +39,22 @@ export function hasCheckLogApi(): boolean {
   return typeof surface().getCheckLog === "function";
 }
 
-export async function fetchWorkflowGraph(args: GetPrWorkflowGraphArgs): Promise<PrWorkflowGraph | null> {
+export async function fetchWorkflowGraph(
+  args: GetPrWorkflowGraphArgs,
+  pin: OpenProjectBinding,
+): Promise<PrWorkflowGraph | null> {
   const fn = surface().getWorkflowGraph;
   if (typeof fn !== "function") return null;
-  return (await fn(args)) ?? null;
+  return (await fn(args, pin)) ?? null;
 }
 
-export async function fetchCheckLog(args: GetPrCheckLogArgs): Promise<PrCheckLogExcerpt | null> {
+export async function fetchCheckLog(
+  args: GetPrCheckLogArgs,
+  pin: OpenProjectBinding,
+): Promise<PrCheckLogExcerpt | null> {
   const fn = surface().getCheckLog;
   if (typeof fn !== "function") return null;
-  return (await fn(args)) ?? null;
+  return (await fn(args, pin)) ?? null;
 }
 
 /**
@@ -75,13 +87,13 @@ export function isCheckLogFetchWorthwhile(state: PrPipelineState): boolean {
  * this function is the only place that distinction is made.
  */
 export async function fetchCheckLogForState(
-  args: GetPrCheckLogArgs & { state: PrPipelineState; force?: boolean },
+  args: GetPrCheckLogArgs & { state: PrPipelineState; force?: boolean; pin: OpenProjectBinding },
 ): Promise<{ resolution: "fetched" | "skipped" | "no-api"; excerpt: PrCheckLogExcerpt | null }> {
-  const { state, force, ...rest } = args;
+  const { state, force, pin, ...rest } = args;
   if (!force && !isCheckLogFetchWorthwhile(state)) {
     return { resolution: "skipped", excerpt: null };
   }
   if (!hasCheckLogApi()) return { resolution: "no-api", excerpt: null };
-  const excerpt = await fetchCheckLog(force ? { ...rest, includeLog: true } : rest);
+  const excerpt = await fetchCheckLog(force ? { ...rest, includeLog: true } : rest, pin);
   return { resolution: "fetched", excerpt };
 }

@@ -18,6 +18,7 @@ import { resolveAdeOpenCodeStoreDir, resolveUserOpenCodeDataRoot } from "../../.
 import { resolveMachineAdeDir } from "../machineLayout";
 import { remapUnderRoot } from "./moveGitLinks";
 import { BRAND } from "../../../../../desktop/src/shared/brand";
+import { ADE_DIR_NAMES } from "../../../../../desktop/src/shared/adeDirNames";
 
 /**
  * Other agents' history for this project, which most tools file under a
@@ -154,8 +155,18 @@ export function planAgentHistoryRenames(args: {
           // with only a backup file inside). ADE's lanes live at
           // `<root>/.ade/worktrees/<name>`, so a folder named after that is
           // this project's lane; the slug is lossy, so nothing looser counts.
-          const lanePrefix = rootSlugs.map((slug) => `${slug}--ade-worktrees-`).find((prefix) => name.startsWith(prefix));
-          newName = lanePrefix ? `${claudeSlug(path.join(args.newRoot, ".ade", "worktrees"))}-${name.slice(lanePrefix.length)}` : null;
+          // Either data folder name (`.daex/worktrees`, or `.ade/worktrees`).
+          let laneMatch: { prefix: string; dataFolder: string } | undefined;
+          for (const dataFolder of ADE_DIR_NAMES) {
+            const prefix = rootSlugs.map((slug) => `${slug}--${dataFolder.slice(1)}-worktrees-`).find((candidate) => name.startsWith(candidate));
+            if (prefix) {
+              laneMatch = { prefix, dataFolder };
+              break;
+            }
+          }
+          newName = laneMatch
+            ? `${claudeSlug(path.join(args.newRoot, laneMatch.dataFolder, "worktrees"))}-${name.slice(laneMatch.prefix.length)}`
+            : null;
         }
       }
       if (!newName) continue;
@@ -299,7 +310,10 @@ export function applyAgentHistoryRenames(plans: HistoryRename[]): { moved: numbe
   for (const plan of plans) {
     try {
       if (!fs.existsSync(plan.from)) continue;
-      if (!fs.existsSync(plan.to)) {
+      if (!fs.existsSync(plan.to) || sameEntry(plan.from, plan.to)) {
+        // `to` may be `from` itself under another case of its name (a
+        // case-only rename on a drive that ignores case): renaming it gives
+        // it the new case; moving its entries one by one would clash with themselves.
         fs.renameSync(plan.from, plan.to);
       } else {
         let clashes = 0;
@@ -322,6 +336,17 @@ export function applyAgentHistoryRenames(plans: HistoryRename[]): { moved: numbe
     }
   }
   return { moved, problems };
+}
+
+/** Whether two paths name the same folder on disk (one inode), as two cases of one name do on a drive that ignores case. */
+function sameEntry(a: string, b: string): boolean {
+  try {
+    const left = fs.lstatSync(a);
+    const right = fs.lstatSync(b);
+    return left.dev === right.dev && left.ino === right.ino;
+  } catch {
+    return false;
+  }
 }
 
 /** Pi refuses a session whose first-line `cwd` differs from where it runs; only that line is rewritten. */
@@ -421,11 +446,22 @@ function projectsHeaderKey(line: string): string | null {
  * entry stays (the old copy still exists), and an existing entry for the new
  * path is never touched. Returns whether it wrote anything.
  */
-export function carryCodexTrust(args: { oldSpellings: string[]; newRoot: string; dryRun?: boolean }): boolean {
+export function carryCodexTrust(args: {
+  oldSpellings: string[];
+  newRoot: string;
+  dryRun?: boolean;
+  /**
+   * Also carry entries for folders under the old root (each lane's own
+   * folder), not only the root's. The data folder move uses it: its "root"
+   * is `.ade`, and every entry under it is a lane.
+   */
+  includeNested?: boolean;
+}): boolean {
   const file = path.join(codexConfigHome(), "config.toml");
   if (!fs.existsSync(file)) return false;
   const content = fs.readFileSync(file, "utf8");
   const lines = content.split(/\r?\n/u);
+  if (args.includeNested) return carryNestedCodexTrust(file, content, lines, args);
   const headerIndex = (root: string) => lines.findIndex((line) => projectsHeaderKey(line) === root);
   if (headerIndex(args.newRoot) >= 0) return false;
   let trustLevel: string | null = null;
@@ -448,6 +484,36 @@ export function carryCodexTrust(args: { oldSpellings: string[]; newRoot: string;
   const temp = `${file}.ade-move-${process.pid}`;
   fs.writeFileSync(temp, next, { mode: fs.statSync(file).mode & 0o777 });
   fs.renameSync(temp, file);
+  return true;
+}
+
+/** `carryCodexTrust` for every `[projects."<path>"]` under the old root: adds the moved path's entry when it has none. */
+function carryNestedCodexTrust(
+  file: string,
+  content: string,
+  lines: string[],
+  args: { oldSpellings: string[]; newRoot: string; dryRun?: boolean },
+): boolean {
+  const keys = new Set(lines.map(projectsHeaderKey).filter((key): key is string => key !== null));
+  const additions: Array<{ key: string; trustLevel: string }> = [];
+  lines.forEach((line, index) => {
+    const key = projectsHeaderKey(line);
+    if (key === null) return;
+    const next = remapUnderRoot(key, args.oldSpellings, args.newRoot);
+    if (next === null || keys.has(next) || additions.some((entry) => entry.key === next)) return;
+    for (let cursor = index + 1; cursor < lines.length && !lines[cursor]!.trim().startsWith("["); cursor += 1) {
+      const match = lines[cursor]!.match(/^\s*trust_level\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?$/u);
+      if (match) {
+        additions.push({ key: next, trustLevel: match[1] ?? match[2]! });
+        break;
+      }
+    }
+  });
+  if (!additions.length) return false;
+  if (args.dryRun) return true;
+  const separator = content.endsWith("\n") ? "\n" : "\n\n";
+  const appended = additions.map((entry) => `[projects.${tomlQuoted(entry.key)}]\ntrust_level = "${entry.trustLevel}"\n`).join("\n");
+  replaceFileAtomically(file, `${content}${separator}${appended}`);
   return true;
 }
 

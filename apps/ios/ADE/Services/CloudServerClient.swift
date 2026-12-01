@@ -36,6 +36,12 @@ enum CloudRefusalCode {
     "linear_needs_renewal", "plan_past_due", "too_many_messages", "message_taken",
     "computer_limit", "outside_agent_free_plan", "phone_needs_update", "phone_cant",
     "phone_busy", "phone_credits_out", "phone_not_on_account",
+    // A held Free account's refusal, should a server send it apart from `out_of_hours`.
+    "free_github_hold",
+    // A cancel that went through while its computer's delete waits: the
+    // server deletes it later (`CLOUD_LAUNCH_DELETE_OWED`).
+    "computer_delete_owed",
+    "mac_unsupported", "mac_busy", "computer_unavailable",
   ]
 
   /// Refusals of the Linear, Jira and limits routes (`CLOUD_INTEGRATION_ERROR_CODES`,
@@ -44,6 +50,8 @@ enum CloudRefusalCode {
   static let reads: Set<String> = [
     "linear_not_connected", "linear_renewing", "jira_not_connected", "jira_site_unsupported",
     "integration_failed", "limits_changed",
+    // "Start with … instead" on a launch waiting on a sign-in.
+    "launch_not_waiting", "free_models_unavailable", "free_models_consent",
   ]
 }
 
@@ -77,6 +85,19 @@ struct CloudServerInstance: Decodable, Equatable {
   /// The files git ignores on it, as it last read them: a delete loses them.
   /// Nil before its first read and from older servers.
   let ignoredFiles: CloudPhoneAccount.IdleCleanup.IgnoredFiles?
+  /// `mac` on a DAEX Cloud Mac; nil on Linux and from an older server.
+  let os: String?
+  /// A Mac's own state; nil on Linux.
+  let mac: CloudMacState?
+  /// What the server refuses on this computer; empty allows everything.
+  let unsupported: [String]
+  /// Why it reads as it does (`statusReason`); `computer_unavailable` means no wake and no send now.
+  let statusReason: StatusReason?
+
+  struct StatusReason: Decodable, Equatable {
+    let code: String?
+    let message: String?
+  }
 
   struct Resources: Decodable, Equatable {
     let cpu: Int
@@ -87,6 +108,7 @@ struct CloudServerInstance: Decodable, Equatable {
   private enum CodingKeys: String, CodingKey {
     case id, name, status, pastDue, idleSaving, metadata, laneWork, type, resources, lastActiveAt, created, diskUsage
     case templateVersion, targetTemplate, updateState, ignoredFiles
+    case os, mac, unsupported, statusReason
   }
 
   init(id: String, name: String?, status: String, pastDue: Bool, idleSaving: Bool = false, metadata: [String: String], laneWork: CloudPhoneMachine.LaneWork? = nil) {
@@ -106,6 +128,10 @@ struct CloudServerInstance: Decodable, Equatable {
     targetTemplate = nil
     updateState = nil
     ignoredFiles = nil
+    os = nil
+    mac = nil
+    unsupported = []
+    statusReason = nil
   }
 
   init(from decoder: Decoder) throws {
@@ -126,7 +152,24 @@ struct CloudServerInstance: Decodable, Equatable {
     targetTemplate = c.lenient(String.self, forKey: .targetTemplate)
     updateState = c.lenient(String.self, forKey: .updateState)
     ignoredFiles = c.lenient(CloudPhoneAccount.IdleCleanup.IgnoredFiles.self, forKey: .ignoredFiles)
+    os = c.lenient(String.self, forKey: .os)
+    mac = os == "mac" ? c.lenient(CloudMacState.self, forKey: .mac) : nil
+    unsupported = c.lenient([String].self, forKey: .unsupported) ?? []
+    statusReason = c.lenient(StatusReason.self, forKey: .statusReason)
   }
+
+  var isMac: Bool { os == "mac" }
+  /// A Mac saving its drive: the server reads it stopped, but it can't start until that ends.
+  var macStopping: Bool { isMac && mac?.state == CloudMacPhase.stopping.rawValue }
+  /// A Mac whose drive is gone: it can never start again (its saved work is in Lanes without a computer).
+  var macDriveLost: Bool { isMac && mac?.failure == CloudMacPhase.driveLost.rawValue }
+  /// The server can't wake or send to it now: its sentence (`CLOUD_COMPUTER_UNAVAILABLE_SENTENCE`), else nil.
+  var unavailable: String? {
+    guard statusReason?.code == "computer_unavailable" else { return nil }
+    return statusReason?.message.flatMap { nonEmptyTrimmed($0) } ?? CloudMacWords.unavailableSentence
+  }
+  /// Whether the server lets this computer take `action` (the client never decides it).
+  func allows(_ action: String) -> Bool { !unsupported.contains(action) }
 
   /// Its channel has a newer image and no update is under way: Update moves it there.
   var updateBehind: Bool {
@@ -159,8 +202,25 @@ struct CloudSavedChatComputer: Decodable, Equatable {
   let state: String
   let deletedAt: Double?
   let reason: String?
+  /// A deleted computer's lane's last size: what a message that continues the
+  /// chat makes (a size id, or `cloudMacSizeId`). Nil with `sizeIdKnown`: no
+  /// lane or a size DAEX no longer offers, so the queue's default. An older
+  /// server leaves it out (`sizeIdKnown` false).
+  let sizeId: String?
+  let sizeIdKnown: Bool
 
   var isDeleted: Bool { state == "deleted" }
+
+  private enum CodingKeys: String, CodingKey { case state, deletedAt, reason, sizeId }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    state = try c.decode(String.self, forKey: .state)
+    deletedAt = c.lenient(Double.self, forKey: .deletedAt)
+    reason = c.lenient(String.self, forKey: .reason)
+    sizeIdKnown = c.contains(.sizeId)
+    sizeId = c.lenient(String.self, forKey: .sizeId)
+  }
 }
 
 /// The server's saved copy of one chat of an ADE Cloud computer.
@@ -306,6 +366,11 @@ struct CloudLaneWithoutComputer: Decodable, Equatable, Identifiable {
   let formerInstanceId: String?
   /// When the computer went (ms).
   let since: Double?
+  /// The lane's last size, which a message to its chat makes again: a size id or `mac`
+  /// (sent only while the Mac switch reaches the account). Nil: a size DAEX no longer offers.
+  let sizeId: String?
+  /// The server sent `sizeId` (an older server doesn't: today's default stays).
+  let sizeIdKnown: Bool
 
   var id: String { laneId }
   /// The branch without its remote's name (`ade/x`, never `origin/ade/x`).
@@ -314,7 +379,7 @@ struct CloudLaneWithoutComputer: Decodable, Equatable, Identifiable {
     return ref.hasPrefix("origin/") ? String(ref.dropFirst("origin/".count)) : ref
   }
 
-  private enum CodingKeys: String, CodingKey { case laneId, laneName, projectOrigin, branchRef, reason, type, cpu, memoryGb, formerMachineKey, formerInstanceId, since }
+  private enum CodingKeys: String, CodingKey { case laneId, laneName, projectOrigin, branchRef, reason, type, cpu, memoryGb, formerMachineKey, formerInstanceId, since, sizeId }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -329,6 +394,8 @@ struct CloudLaneWithoutComputer: Decodable, Equatable, Identifiable {
     formerMachineKey = c.lenient(String.self, forKey: .formerMachineKey)
     formerInstanceId = c.lenient(String.self, forKey: .formerInstanceId)
     since = c.lenient(Double.self, forKey: .since)
+    sizeIdKnown = c.contains(.sizeId)
+    sizeId = c.lenient(String.self, forKey: .sizeId).flatMap { nonEmptyTrimmed($0) }
   }
 }
 
@@ -433,9 +500,34 @@ struct CloudServerClient {
   }
 
   var baseURL: URL
-  var token: String
+  /// The bearer. Every copy of this client shares it, so a token refreshed
+  /// after a 401 serves the requests that follow: a poll loop reuses one
+  /// client, and a stale token there made every poll a 401, a refresh and a
+  /// second send.
+  var token: String {
+    get { tokenStore.value }
+    nonmutating set { tokenStore.value = newValue }
+  }
   var refreshToken: (() async -> String?)?
   var session: URLSession = .adeAccount
+  private let tokenStore: TokenStore
+
+  init(baseURL: URL, token: String, refreshToken: (() async -> String?)? = nil, session: URLSession = .adeAccount) {
+    self.baseURL = baseURL
+    self.tokenStore = TokenStore(token)
+    self.refreshToken = refreshToken
+    self.session = session
+  }
+
+  private final class TokenStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: String
+    init(_ token: String) { stored = token }
+    var value: String {
+      get { lock.withLock { stored } }
+      set { lock.withLock { stored = newValue } }
+    }
+  }
 
   private struct InstanceList: Decodable { let data: [CloudServerInstance] }
   private struct ChatList: Decodable {
@@ -443,6 +535,7 @@ struct CloudServerClient {
     let nextCursor: String?
   }
   private struct LanesWithoutComputer: Decodable { let lanes: [CloudLaneWithoutComputer] }
+  private struct CloudPhoneStopAnswer: Decodable { let stopped: Bool }
   private struct QueuedMessageList: Decodable { let messages: [CloudChatQueuedMessage] }
 
   func instances() async throws -> [CloudServerInstance] {
@@ -450,10 +543,12 @@ struct CloudServerClient {
   }
 
   /// The saved chats, newest first, one page at a time. `project` narrows
-  /// them to one repository (`github.com/owner/repo`).
-  func savedChatsPage(project: String? = nil, cursor: String? = nil, limit: Int = 200) async throws -> (chats: [CloudSavedChatRow], nextCursor: String?) {
+  /// them to one repository (`github.com/owner/repo`), `machine` to one
+  /// machine key.
+  func savedChatsPage(project: String? = nil, machine: String? = nil, cursor: String? = nil, limit: Int = 200) async throws -> (chats: [CloudSavedChatRow], nextCursor: String?) {
     var query = [URLQueryItem(name: "limit", value: String(limit))]
     if let project { query.append(URLQueryItem(name: "project", value: project)) }
+    if let machine { query.append(URLQueryItem(name: "machine", value: machine)) }
     if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
     let page = try decode(ChatList.self, from: try await send("GET", "cloud/chats", query: query))
     return (page.chats, page.nextCursor.flatMap { nonEmptyTrimmed($0) })
@@ -516,6 +611,20 @@ struct CloudServerClient {
     _ = try await send("POST", "cloud/phone/provider", body: body)
   }
 
+  /// The account's phone as the account server knows it (`GET /cloud/phone`), with no
+  /// computer: the cloud iPhone sheet's read when the chat's computer can't answer.
+  func phoneState() async throws -> CloudIphoneStatus {
+    try decode(CloudIphoneStatus.self, from: try await send("GET", "cloud/phone", timeout: 20))
+  }
+
+  /// Stops the account's phone (`DELETE /cloud/phone`), which the server always allows.
+  /// With `phoneId`, only that phone: false when it is no longer the live one.
+  @discardableResult
+  func stopPhone(phoneId: String?) async throws -> Bool {
+    let query = phoneId.map { [URLQueryItem(name: "phoneId", value: $0)] } ?? []
+    return try decode(CloudPhoneStopAnswer.self, from: try await send("DELETE", "cloud/phone", query: query, timeout: 30)).stopped
+  }
+
   func lanesWithoutComputer() async throws -> [CloudLaneWithoutComputer] {
     try decode(LanesWithoutComputer.self, from: try await send("GET", "cloud/lanes/without-computer")).lanes
   }
@@ -563,9 +672,12 @@ struct CloudServerClient {
   /// (`DELETE /cloud/instances/:id`, a person's delete: no `who`). Needs no
   /// wake. With `keepLaneBranch` the server keeps the lane as a lane without
   /// a computer on that branch (a free, `reason: "freed"`).
-  func deleteInstance(_ instanceId: String, keepLaneBranch: String? = nil) async throws {
-    var payload: [String: Any] = ["reason": keepLaneBranch == nil ? "user" : "freed"]
-    if let keepLaneBranch { payload["keepLane"] = ["branchRef": keepLaneBranch] }
+  /// `keepLane`: the lane and its chats stay as a lane without a computer.
+  /// With no branch the server takes the lane's branch from its own row.
+  func deleteInstance(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false) async throws {
+    let keeps = keepLane || keepLaneBranch != nil
+    var payload: [String: Any] = ["reason": keeps ? "freed" : "user"]
+    if keeps { payload["keepLane"] = ["branchRef": keepLaneBranch.map { $0 as Any } ?? NSNull()] }
     let body = try JSONSerialization.data(withJSONObject: payload)
     _ = try await send("DELETE", "cloud/instances/\(segment(instanceId))", body: body, timeout: 60)
   }
@@ -796,6 +908,9 @@ struct CloudServerClient {
       request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
       request.setValue("application/json", forHTTPHeaderField: "Accept")
       request.setValue(correlationID, forHTTPHeaderField: "X-ADE-Correlation-ID")
+      // Every call says this build knows Pricing v3: without it the server
+      // answers as it does an older build (no `pricing`, Free's old ad rules).
+      request.setValue(cloudPricingVersion, forHTTPHeaderField: cloudPricingHeader)
       if let body {
         request.httpBody = body
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
@@ -824,6 +939,8 @@ struct CloudServerClient {
     if http.statusCode == 401, let refreshToken,
        let fresh = await refreshToken().flatMap({ nonEmptyTrimmed($0) }) {
       (data, http) = try await once(fresh)
+      // The fresh token serves this client's next requests too.
+      if http.statusCode != 401 { tokenStore.value = fresh }
     }
     if (200..<300).contains(http.statusCode) { return (data, http) }
     throw cloudServerFailure(status: http.statusCode, body: data)
@@ -1102,9 +1219,9 @@ extension CloudServerClient {
   /// or `deleted`), as `cloudMachines.run("delete")` does. A repeat delete's
   /// 404 is what a delete wants. False when the delete was taken but isn't
   /// finished yet.
-  func deleteInstanceConfirmed(_ instanceId: String, keepLaneBranch: String? = nil) async throws -> Bool {
+  func deleteInstanceConfirmed(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false) async throws -> Bool {
     do {
-      try await deleteInstance(instanceId, keepLaneBranch: keepLaneBranch)
+      try await deleteInstance(instanceId, keepLaneBranch: keepLaneBranch, keepLane: keepLane)
     } catch Failure.noAccess {
       // Already gone.
     }

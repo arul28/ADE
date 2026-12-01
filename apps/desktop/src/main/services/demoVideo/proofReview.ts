@@ -22,6 +22,7 @@ import { readDemoMp4 } from "./demoMp4Source";
 import { ensureFfmpegTools, runFfmpeg } from "./ffmpegDemoEngine";
 import { pickSheetFrames, type SheetFrame } from "./sheetFrames";
 import { BRAND } from "../../../shared/brand";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /** Sheets kept per project; older ones are removed as new ones are written. */
 const SHEET_KEEP = 20;
@@ -124,7 +125,7 @@ function pageCountOf(size: ImageDimensions): number {
 
 /** Where a review writes what it made: `.ade/cache/proof-review`, named for the proof and the time. */
 function reviewOutputPath(args: ReviewArgs, suffix: string): string {
-  const dir = path.join(args.projectRoot, ".ade", "cache", "proof-review");
+  const dir = path.join(resolveProjectAdeDir(args.projectRoot), "cache", "proof-review");
   fs.mkdirSync(dir, { recursive: true });
   const stamp = (args.now?.() ?? new Date()).toISOString().replace(/[:.]/g, "-");
   return path.join(dir, `review-${stamp}-${args.artifact.id.slice(0, 8)}${suffix}`);

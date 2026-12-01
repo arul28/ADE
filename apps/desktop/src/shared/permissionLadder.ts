@@ -37,12 +37,14 @@ import type {
   AgentChatClaudePermissionMode,
   AgentChatCodexApprovalPolicy,
   AgentChatCodexSandbox,
+  AgentChatDevinPermissionMode,
   AgentChatDroidPermissionMode,
   AgentChatCopilotPermissionMode,
   AgentChatMusePermissionMode,
   AgentChatOpenCodePermissionMode,
 } from "./types/chat";
 import { ACP_PROVIDER_IDS } from "./acpProviderMetadata";
+import { devinChatModeFromFields, devinTerminalModeFromFields } from "./modelPermissions";
 
 /** Ordered from most cautious to most autonomous. The order is the contract. */
 export const PERMISSION_LEVELS = ["plan", "ask", "auto-edit", "full-auto"] as const;
@@ -128,6 +130,30 @@ const MUSE_BY_LEVEL: Record<PermissionLevel, AgentChatMusePermissionMode> = {
   "auto-edit": "onRequest",
   "full-auto": "allowAll",
 };
+
+/**
+ * Devin's own modes. Plan and Ask are both read-only; the ask-before-edits rung
+ * is the terminal's `normal`, which a chat runs as Ask (`devinChatPermissionMode`).
+ */
+const DEVIN_BY_LEVEL: Record<PermissionLevel, AgentChatDevinPermissionMode> = {
+  "plan": "plan",
+  "ask": "normal",
+  "auto-edit": "accept-edits",
+  "full-auto": "bypass",
+};
+
+export function permissionLevelForDevin(mode: AgentChatDevinPermissionMode): PermissionLevel {
+  switch (mode) {
+    case "plan":
+    case "ask":
+      return "plan";
+    case "normal": return "ask";
+    case "accept-edits":
+    case "smart":
+      return "auto-edit";
+    case "bypass": return "full-auto";
+  }
+}
 
 /** The level a given family's concrete mode represents. */
 export function permissionLevelForClaude(mode: AgentChatClaudePermissionMode): PermissionLevel {
@@ -316,6 +342,7 @@ export type SessionPermissionFields = {
   droidPermissionMode?: AgentChatDroidPermissionMode | null;
   copilotPermissionMode?: AgentChatCopilotPermissionMode | null;
   acpPermissionMode?: AgentChatAcpPermissionMode | null;
+  devinPermissionMode?: AgentChatDevinPermissionMode | null;
   cursorModeId?: string | null;
   musePermissionMode?: AgentChatMusePermissionMode | null;
   interactionMode?: string | null;
@@ -342,6 +369,8 @@ function levelForGenericMode(mode: string | null | undefined): PermissionLevel |
 export function sessionPermissionLevel(
   fields: SessionPermissionFields,
   unknown: PermissionLevel,
+  /** A tracked terminal's launch fields read as that terminal runs them (Devin's differ from its chat's). */
+  options: { surface?: "chat" | "terminal" } = {},
 ): PermissionLevel {
   const provider = fields.provider ?? "";
   if (provider === "claude") {
@@ -383,6 +412,17 @@ export function sessionPermissionLevel(
     }
     return permissionLevelForOpenCode(fields.opencodePermissionMode);
   }
+  if (provider === "devin") {
+    // The mode Devin runs, read in the runtime's own order (its own mode, the
+    // ACP value, the generic word), so the level judged is the level run: a
+    // chat's `default` runs as Code, not as an ask-first mode.
+    if (options.surface === "terminal") {
+      const mode = devinTerminalModeFromFields(fields);
+      // No mode at all: the terminal runs Devin's own config, which ADE cannot read.
+      return mode ? permissionLevelForDevin(mode) : unknown;
+    }
+    return permissionLevelForDevin(devinChatModeFromFields(fields));
+  }
   if (ACP_LADDER_PROVIDERS.has(provider)) {
     return fields.acpPermissionMode
       ? permissionLevelForAcp(fields.acpPermissionMode)
@@ -423,6 +463,7 @@ export type PermissionFieldsPatch = {
   droidPermissionMode?: AgentChatDroidPermissionMode;
   copilotPermissionMode?: AgentChatCopilotPermissionMode;
   acpPermissionMode?: AgentChatAcpPermissionMode;
+  devinPermissionMode?: AgentChatDevinPermissionMode;
   cursorModeId?: string;
   musePermissionMode?: AgentChatMusePermissionMode;
   interactionMode?: "plan" | "default";
@@ -469,6 +510,8 @@ export function permissionFieldsForLevel(
       return { musePermissionMode: resolved.musePermissionMode, interactionMode: level === "plan" ? "plan" : "default" };
     case "pi":
       return { permissionMode: GENERIC_BY_LEVEL[level] };
+    case "devin":
+      return { devinPermissionMode: DEVIN_BY_LEVEL[level], acpPermissionMode: resolved.acpPermissionMode };
     default:
       return ACP_LADDER_PROVIDERS.has(provider ?? "")
         ? { acpPermissionMode: resolved.acpPermissionMode }

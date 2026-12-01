@@ -3,7 +3,7 @@ import { rootAppStoreApi } from "../state/appStore";
 
 /**
  * The person picks the size new ADE Cloud lanes start on (Settings › ADE
- * Cloud › Sizes, or the composer's "Start every new lane on …"): save it and
+ * Cloud › Sizes, or any size menu outside batch work): save it and
  * count the pick. A value synced from another computer goes through the
  * store's setter alone, so a pick is counted once, where it was made.
  */

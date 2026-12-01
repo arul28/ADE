@@ -40,6 +40,7 @@ import {
 import { openExternalUrl } from "../lib/externalLinks";
 import { buildPublicIssueUrl, osFamilyOf } from "../../../desktop/src/shared/publicIssueLink";
 import { BRAND } from "../../../desktop/src/shared/brand";
+import { defaultHomeSpellings } from "../../../desktop/src/shared/adeDirNames";
 
 /**
  * Headless counterpart to the desktop "Report this error to ADE…" dialog. Reads only local
@@ -124,7 +125,8 @@ function readInstallId(secretsDir: string): string | null {
 function cliPackageChannel(env: NodeJS.ProcessEnv, adeDir: string): "stable" | "alpha" {
   const explicit = env.ADE_PACKAGE_CHANNEL?.trim().toLowerCase();
   if (explicit === "alpha" || explicit === "stable") return explicit;
-  if (path.basename(adeDir).toLowerCase() === ".ade-alpha") return "alpha";
+  const homeName = path.basename(adeDir);
+  if (defaultHomeSpellings("alpha").some((home) => path.basename(home) === homeName.toLowerCase())) return "alpha";
   return env.ADE_RUNTIME_SERVICE_NAME?.trim().toLowerCase().endsWith(".alpha") ? "alpha" : "stable";
 }
 

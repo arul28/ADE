@@ -205,6 +205,9 @@ function FilterPicker({
   const [query, setQuery] = React.useState("");
   const [active, setActive] = React.useState(0);
   const listRef = React.useRef<HTMLDivElement | null>(null);
+  // Unique per picker: a parked PRs page can hold one open too, and the
+  // combobox points at its own list and rows by id.
+  const listId = `${React.useId()}-github-pr-filter-list-${kind}`;
   const trimmed = query.trim();
   const remote = useGitHubFilterOptions({ enabled: true, kind, query: trimmed, load: loadOptions });
   const [pinnedSelected] = React.useState<string[]>(() => {
@@ -272,8 +275,8 @@ function FilterPicker({
           onKeyDown={onKeyDown}
           placeholder={placeholder}
           aria-label={`Find ${KIND_TITLE[kind].toLowerCase()}`}
-          aria-controls={`github-pr-filter-list-${kind}`}
-          aria-activedescendant={rows[activeIndex] ? `github-pr-filter-row-${kind}-${activeIndex}` : undefined}
+          aria-controls={listId}
+          aria-activedescendant={rows[activeIndex] ? `${listId}-row-${activeIndex}` : undefined}
           role="combobox"
           aria-expanded
           spellCheck={false}
@@ -283,7 +286,7 @@ function FilterPicker({
       </label>
       <div
         ref={listRef}
-        id={`github-pr-filter-list-${kind}`}
+        id={listId}
         className="ade-prf-list"
         role="listbox"
         aria-label={`${KIND_TITLE[kind]} options`}
@@ -303,7 +306,7 @@ function FilterPicker({
               ) : null}
               <button
                 type="button"
-                id={`github-pr-filter-row-${kind}-${index}`}
+                id={`${listId}-row-${index}`}
                 role="option"
                 aria-selected={row.selected}
                 data-row-index={index}

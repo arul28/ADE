@@ -178,6 +178,7 @@ const CHAT_LAUNCH_SETTING_KEYS = [
   "droidPermissionMode",
   "copilotPermissionMode",
   "musePermissionMode",
+  "devinPermissionMode",
   "cursorModeId",
 ] as const satisfies ReadonlyArray<keyof ChatLaunchChatSettings>;
 
@@ -374,6 +375,9 @@ function chatLaunchActiveStage(launch: Pick<ChatLaunchSnapshot, "stages">): Chat
     ?? null;
 }
 
+/** A cancel's confirm, on every screen, when someone used the launch's computer (`computerInUse`): that work goes with it. */
+export const CLOUD_LAUNCH_IN_USE_CANCEL_NOTE = "Another chat or terminal was used on this computer; that work is deleted too.";
+
 /**
  * The launch in one short line, for the sidebar row and the slide-out:
  * "Checking out files · 62%", "Applying lane template · Install dependencies",
@@ -391,6 +395,8 @@ export function chatLaunchStatusLine(launch: ChatLaunchSnapshot): string {
   if (launch.phase === "completed") {
     return launch.kind === "cli" ? "CLI session started" : launch.kind === "lane" ? "Lane ready" : "Agent started";
   }
+  // The computer waits for the person's provider sign-in, whatever row is still open beside it.
+  if (launch.cloud?.signIn) return "Waiting for sign-in";
   const active = chatLaunchActiveStage(launch);
   if (!active) return "Setting up lane";
   const label = chatLaunchStageActiveLabel(active.id, context);

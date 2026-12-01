@@ -47,9 +47,16 @@ let isolatedAdeHome = "";
 beforeEach(() => {
   isolatedAdeHome = fs.mkdtempSync(path.join(os.tmpdir(), "ade-multi-project-runtime-"));
   process.env.ADE_HOME = isolatedAdeHome;
+  // No test here may ask this computer's `gh` (or its hosts file) for a token:
+  // that read can take seconds and time a test out.
+  vi.stubEnv("ADE_DISABLE_GH_AUTH_FALLBACK", "1");
 });
 
 afterEach(() => {
+  // Spies and env go back here, not in a test's `finally`: a test that timed
+  // out runs its `finally` late, inside the next test, and would undo that
+  // test's mock and env.
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   if (originalAdeHome === undefined) delete process.env.ADE_HOME;
   else process.env.ADE_HOME = originalAdeHome;
@@ -2407,10 +2414,8 @@ describe("multi-project RPC server", () => {
     fs.mkdirSync(parentDir, { recursive: true });
     const sourceHeadSha = "2".repeat(40);
     const destinationToken = "destination-private-token";
-    const originalAdeHome = process.env.ADE_HOME;
-    const originalGitHubToken = process.env.ADE_GITHUB_TOKEN;
-    process.env.ADE_HOME = path.join(root, "machine-home");
-    process.env.ADE_GITHUB_TOKEN = destinationToken;
+    vi.stubEnv("ADE_HOME", path.join(root, "machine-home"));
+    vi.stubEnv("ADE_GITHUB_TOKEN", destinationToken);
     const runGitSpy = vi.spyOn(gitModule, "runGit").mockResolvedValue({
       exitCode: 0,
       stdout: `${sourceHeadSha}\trefs/heads/feature/handoff\n`,
@@ -2469,11 +2474,6 @@ describe("multi-project RPC server", () => {
         .toEqual([{ key: "http.https://github.com/.extraheader", value: expectedAuthorization }]);
     } finally {
       handler.dispose();
-      runGitSpy.mockRestore();
-      if (originalAdeHome === undefined) delete process.env.ADE_HOME;
-      else process.env.ADE_HOME = originalAdeHome;
-      if (originalGitHubToken === undefined) delete process.env.ADE_GITHUB_TOKEN;
-      else process.env.ADE_GITHUB_TOKEN = originalGitHubToken;
     }
   });
 
@@ -2481,9 +2481,7 @@ describe("multi-project RPC server", () => {
     const { root, registry } = createRegistry();
     const parentDir = path.join(root, "projects");
     fs.mkdirSync(parentDir, { recursive: true });
-    const originalGitHubToken = process.env.ADE_GITHUB_TOKEN;
-    // A token here keeps the clone from asking `gh` on this computer for one.
-    process.env.ADE_GITHUB_TOKEN = "test-token";
+    vi.stubEnv("ADE_GITHUB_TOKEN", "test-token");
     let releaseClone!: () => void;
     const cloneGate = new Promise<void>((resolve) => { releaseClone = resolve; });
     const writeOrigin = (folder: string) => {
@@ -2549,9 +2547,6 @@ describe("multi-project RPC server", () => {
         .rejects.toThrow(/target_exists|already exists/);
     } finally {
       handler.dispose();
-      runGitSpy.mockRestore();
-      if (originalGitHubToken === undefined) delete process.env.ADE_GITHUB_TOKEN;
-      else process.env.ADE_GITHUB_TOKEN = originalGitHubToken;
     }
   });
 
@@ -4729,8 +4724,8 @@ describe("projects.setIcon / projects.removeIcon", () => {
     const importedFiles = fs.readdirSync(importedDir);
     expect(importedFiles).toHaveLength(1);
     expect(importedFiles[0]).toMatch(/^brand-[a-f0-9]{12}\.png$/);
-    expect(fs.readFileSync(path.join(projectRoot, ".ade", "local.yaml"), "utf8"))
-      .toMatch(/iconPath: \.ade\/project-icons\/brand-[a-f0-9]{12}\.png/);
+    expect(fs.readFileSync(path.join(projectRoot, ".daex", "local.yaml"), "utf8"))
+      .toMatch(/iconPath: \.daex\/project-icons\/brand-[a-f0-9]{12}\.png/);
 
     await handler({
       jsonrpc: "2.0",
@@ -4738,7 +4733,7 @@ describe("projects.setIcon / projects.removeIcon", () => {
       method: "projects.removeIcon",
       params: { rootPath: projectRoot },
     });
-    expect(fs.readFileSync(path.join(projectRoot, ".ade", "local.yaml"), "utf8")).toContain(
+    expect(fs.readFileSync(path.join(projectRoot, ".daex", "local.yaml"), "utf8")).toContain(
       "iconPath: null",
     );
     expect(fs.existsSync(path.join(importedDir, importedFiles[0]!))).toBe(false);
@@ -4802,6 +4797,7 @@ describe("calls from another machine's agents", () => {
       peerDeviceId: options.peerDeviceId,
       agentMachineBridge: { call: vi.fn(), listMachines: vi.fn() },
       crossScopeChats: options.crossScopeChats ?? null,
+      getAccountUserId: () => "user-1",
     });
     const init = handler({
       jsonrpc: "2.0",
@@ -4822,6 +4818,54 @@ describe("calls from another machine's agents", () => {
     });
     return { handler, init, runtime, readTranscript, project };
   }
+
+  // acme/project became acme/renamed (id 42). A caller that picked this checkout
+  // under another address of its repository names the one it means; this
+  // machine runs the call only when its own GitHub lookup proves the checkout's
+  // address is that repository. A new repository (id 77) can take the old name.
+  it.each([
+    { label: "the checkout's own address", lookups: {}, expected: "repo:github.com/acme/project", runs: true },
+    { label: "an earlier address this machine proved for the repository", lookups: { OLD: 42, NEW: 42 }, expected: "repo:github.com/acme/renamed", runs: true },
+    { label: "an old address a new repository took", lookups: { OLD: 77 }, expected: "repo:github.com/acme/renamed", runs: false },
+  ])("runs a call naming the repository it means only in a checkout this machine proves is that repository: $label", async ({ lookups, expected, runs }) => {
+    const OLD = "repo:github.com/acme/project";
+    const NEW = "repo:github.com/acme/renamed";
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ade-expected-repo-"));
+    const found = (repoId: number) => ({ status: "found", repoId, checkedAt: Date.now() - 60_000, foundAt: Date.now() - 60_000, failures: 0, nextAt: Date.now() + 3_600_000 });
+    const keyOf: Record<string, string> = { OLD, NEW };
+    fs.writeFileSync(path.join(home, "account-projects.json"), JSON.stringify({
+      version: 1, userId: "user-1", cursor: 1,
+      projects: { ap_1: { id: "ap_1", host: "github.com", repoId: 42, repoKey: NEW, owner: "acme", name: "renamed", defaultBranch: null, addedAt: 0, removedAt: null, mergedInto: null, aliases: [OLD, NEW], copies: [] } },
+      firstFill: null, fills: {}, published: null, publishFailures: null, mainCheckouts: [],
+      repoLookups: Object.fromEntries(Object.entries(lookups).map(([name, id]) => [keyOf[name]!, found(id)])),
+    }));
+    vi.stubEnv("ADE_HOME", home);
+    const remote = makeTarget({ peerDeviceId: "device-a" });
+    try {
+      fs.mkdirSync(path.join(remote.project.rootPath, ".git"), { recursive: true });
+      fs.writeFileSync(path.join(remote.project.rootPath, ".git", "config"), "[remote \"origin\"]\n\turl = https://github.com/acme/project.git\n");
+      await remote.init;
+      const call = remote.handler({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "ade/actions/call",
+        params: {
+          projectId: remote.project.projectId,
+          remoteCaller: { chatSessionId: "chat-1" },
+          expectedRepository: expected,
+          name: "run_ade_action",
+          arguments: { domain: "chat", action: "readTranscript", args: { sessionId: "target-chat" } },
+        },
+      });
+      if (runs) await call;
+      else await expect(call).rejects.toMatchObject({ code: JsonRpcErrorCode.invalidParams });
+      expect(remote.runtime.agentChatService.getChatTranscript).toHaveBeenCalledTimes(runs ? 1 : 0);
+    } finally {
+      remote.handler.dispose();
+      vi.unstubAllEnvs();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 
   it("attributes each call to its own chat on the paired machine, and ignores the claim from anyone else", async () => {
     const remote = makeTarget({ peerDeviceId: "device-a" });

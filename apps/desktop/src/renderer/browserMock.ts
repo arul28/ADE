@@ -1,4 +1,5 @@
 import { BRAND } from "../shared/brand";
+import { projectRecordScope } from "../shared/projectRecord";
 import { createBrowserMockMusic } from "./browserMockMusic";
 import { browserMockProviderContextInventory } from "./browserMockProviderContext";
 import type { GetProviderContextInventoryArgs } from "../shared/types/providerContext";
@@ -6,6 +7,7 @@ import type { TerminalShellSettings } from "../shared/types/terminalShells";
 import type { ProjectHealthIssue } from "../shared/types/projectHealth";
 import { playDemoReply, startManualDemoClock, type DemoChildChat } from "./browserMockDemoReplies";
 import { getAppearanceState } from "./state/appearanceStore";
+import { ADE_NAVIGATE_TARGET_EVENT } from "./lib/openExternal";
 import { DEFAULT_SCENE_PREFERENCES } from "./scene/scenePreferences";
 import type { CtoLinearRailData, CtoUpdateLinearViewPreferencesResult, LinearDisplayPreferences } from "../shared/types/cto";
 import {
@@ -195,6 +197,7 @@ import { ONBOARDING_PROGRESS_STORAGE_KEY, type OnboardingProgress } from "./onbo
 import { resetOnboardingTiers } from "./onboarding/resetOnboardingTiers";
 import { MOCK_STREAM_URL, createMockAndroidEmulator } from "./browserMockAndroid";
 import { applyBrowserMockCloud } from "./browserMockCloud";
+import { applyBrowserMockProjectMove } from "./browserMockProjectMove";
 import { applyBrowserMockProviderLogins } from "./browserMockProviderLogins";
 import { browserMockCtoSpawnEvents } from "./browserMockCtoSpawns";
 
@@ -1359,6 +1362,9 @@ if (BROWSER_MOCK_DEMO && typeof ADE_DB_SNAPSHOT?.exportedAt === "string") {
 }
 const USE_STATS_DASHBOARD_SNAPSHOT = USE_ADE_DB_SNAPSHOT && ADE_DB_SNAPSHOT?.statsDashboardVersion === 1;
 
+/** Display names chosen in this preview session, by `repo:` scope or folder. */
+const mockDisplayNames = new Map<string, string>();
+
 const MOCK_PROJECT =
   USE_ADE_DB_SNAPSHOT && ADE_DB_SNAPSHOT?.project
     ? {
@@ -1706,7 +1712,7 @@ function browserMockOfflineMacTarget(mac: (typeof BROWSER_MOCK_OFFLINE_MACS)[num
 function browserMockOfflineMacConnections(): any[] {
   if (!browserMockFlag("mockOfflineMacs")) return [];
   return BROWSER_MOCK_OFFLINE_MACS.filter((mac) => mac.saved).map((mac) => {
-    const message = `Can't reach ${mac.name} — it may be asleep or ${BRAND.NAME} may be stopped there.`;
+    const message = `Can't reach ${mac.name}. It may be asleep, or ${BRAND.NAME} may be stopped there.`;
     return {
       target: browserMockOfflineMacTarget(mac),
       state: "error",
@@ -1759,7 +1765,7 @@ function withOfflineMacsConnect(connect: (id: string) => Promise<any>): (id: str
       : undefined;
     if (!mac) return connect(id);
     await new Promise((resolve) => window.setTimeout(resolve, 1_200));
-    throw new Error(`Can't reach ${mac.name} — it may be asleep or ${BRAND.NAME} may be stopped there.`);
+    throw new Error(`Can't reach ${mac.name}. It may be asleep, or ${BRAND.NAME} may be stopped there.`);
   };
 }
 
@@ -2186,7 +2192,51 @@ function browserMockActivityItems(): any[] {
       });
     }
   }
+  // `&mockDeletedCloudActivity=1` (with `?mockCloud=idle`): a row from an ADE
+  // Cloud computer ADE deleted. Its chat is one of that scenario's saved chats.
+  if (browserMockFlag("mockDeletedCloudActivity")) {
+    items.push({
+      ...base,
+      id: BROWSER_MOCK_DELETED_CLOUD_ACTIVITY_ID,
+      kind: "agent",
+      eventKind: "agent_completed",
+      phase: "completed",
+      machine: {
+        machineKey: "mk-gone-pricing",
+        accountMachineKey: "mk-gone-pricing",
+        name: "cloud-7b24n8",
+        online: false,
+        lastSeenAt: new Date(Date.now() - 86_400_000).toISOString(),
+      },
+      project: { projectId: "browser-preview", name: "browser-preview", rootPath: "/home/ade/work/browser-preview" },
+      laneId: "lane-pricing-page",
+      laneName: "pricing-page",
+      title: "Pricing page copy",
+      destination: { kind: "session", sessionId: "saved-pricing-1" },
+    });
+  }
   return items;
+}
+
+const BROWSER_MOCK_DELETED_CLOUD_ACTIVITY_ID = "mock-deleted-cloud-pricing";
+
+/**
+ * The mock's `attention.openItem`. A deleted cloud computer's row gets what
+ * main sends for it: a Work target that opens the chat from its saved copy.
+ */
+function browserMockOpenActivityItem(item: { id?: string; laneId?: string | null; destination?: { kind?: string; sessionId?: string } }): void {
+  console.info(`[browser mock] attention.openItem ${item.id ?? ""}`);
+  if (item.id !== BROWSER_MOCK_DELETED_CLOUD_ACTIVITY_ID || item.destination?.kind !== "session") return;
+  window.dispatchEvent(new CustomEvent(ADE_NAVIGATE_TARGET_EVENT, {
+    detail: {
+      target: {
+        kind: "work",
+        sessionId: item.destination.sessionId,
+        laneId: item.laneId ?? null,
+        savedCopy: true,
+      },
+    },
+  }));
 }
 
 /**
@@ -3959,6 +4009,11 @@ function mockCloudLaneRows(): { lanes: any[]; sessions: any[] } {
     ? { ...template, id: "cloud-chat-1", chatSessionId: "cloud-chat-1", laneId: lane.id, laneName: lane.name, title: "Checkout redesign", status: "running", runtimeState: "idle", endedAt: null, currentTurnStartedAt: null }
     : null;
   return { lanes: [lane], sessions: session ? [session] : [] };
+}
+
+/** A read addressed to the `?mockCloudLaneMachine=1` lane computer (its pin), not to this machine. */
+function isMockCloudLaneBinding(binding: any): boolean {
+  return BROWSER_MOCK_CLOUD_LANE_MACHINE && binding?.kind === "remote" && binding.targetId === "mock-cloud-lane";
 }
 
 function mockCloudLaneTargets(): any[] {
@@ -6605,7 +6660,10 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
             }),
             acknowledge: async (args: { itemIds: string[] }) => ({ acknowledged: args.itemIds }),
             reportPresence: async () => undefined,
-            openItem: async () => undefined,
+            // Null is "the account service is unreachable": the settings say so instead of crashing.
+            getPreferences: async () => null,
+            putPreferences: async () => null,
+            openItem: async (item: Parameters<typeof browserMockOpenActivityItem>[0]) => browserMockOpenActivityItem(item),
           },
         }
       : {}),
@@ -6859,6 +6917,21 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           changedAt: at,
           writerDeviceId: "browser-mock",
         });
+      }
+      // `?mockFound=1`: features already found on two machines (ADE Tips checks, the dial, the help menu count).
+      if (new URLSearchParams(window.location.search).get("mockFound")) {
+        const at = new Date().toISOString();
+        const day = 86_400_000;
+        const now = Date.now();
+        const seed = (key: string, found: Record<string, number>) => rows.set(rowKey("all", key), {
+          scope: "all", key, value: { v: 1, found }, updatedAt: at, changedAt: at, writerDeviceId: "browser-mock",
+        });
+        seed("features.found.m-mockstudio", {
+          lanes: now - 9 * day, prs: now - 8 * day, "stacked-prs": now - 2 * day, handoff: now - 6 * day,
+          "at-menu": now - 5 * day, "scheduled-sends": now - 3 * day, proof: now - 4 * day, "ios-simulator": now - day,
+        });
+        seed("features.found.m-mockcloud", { "ade-cloud": now - 7 * day, phone: now - 4 * day, lanes: now - 12 * day });
+        seed("features.found.w-mockwindow", { "home-widgets": now - 10 * day, "grid-view": now - 2 * day });
       }
       return {
         list: async (args?: { scope?: string | null }) => ({
@@ -7191,6 +7264,8 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       onProjectChanged: () => () => {},
       onProjectBindingChanged: () => () => {},
       onNavigate: () => () => {},
+      onNavigationPending: () => () => {},
+      onNavigationFailed: () => () => {},
       openExternal: resolvedArg(undefined),
       revealPath: resolvedArg(undefined),
       writeClipboardText: async (text: string): Promise<void> => {
@@ -7485,6 +7560,20 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         sourcePath: null,
         mimeType: null,
       }),
+      // Names kept for the session, so a rename shows in the preview's tabs.
+      readDisplayNames: async (args: { scopes: string[]; roots: string[] }) => ({
+        byScope: Object.fromEntries(args.scopes.flatMap((scope) => (mockDisplayNames.has(scope) ? [[scope, mockDisplayNames.get(scope)!]] : []))),
+        byRoot: Object.fromEntries(args.roots.flatMap((root) => (mockDisplayNames.has(root) ? [[root, mockDisplayNames.get(root)!]] : []))),
+      }),
+      setDisplayName: async (args: { name: string; rootPath?: string | null; gitOriginUrl?: string | null }) => {
+        const key = projectRecordScope(args.gitOriginUrl ?? null) ?? args.rootPath ?? null;
+        const name = args.name.trim() || null;
+        if (key) {
+          if (name) mockDisplayNames.set(key, name);
+          else mockDisplayNames.delete(key);
+        }
+        return { saved: projectRecordScope(args.gitOriginUrl ?? null) ? "account" as const : "this-computer" as const, name };
+      },
       switchToPath: resolvedArg(MOCK_PROJECT),
       forgetRecent: resolvedArg([]),
       retryOpen: resolvedArg(true),
@@ -8574,7 +8663,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           checkedAt: new Date().toISOString(),
         };
       },
-      list: resolved(MOCK_LANES),
+      list: async (_args?: any, binding?: any) => (isMockCloudLaneBinding(binding) ? mockCloudLaneRows().lanes : MOCK_LANES),
       listSnapshots: async () =>
         MOCK_LANES.map((lane) => makeLaneSnapshot(lane)),
       create: resolvedArg({ id: "mock", name: "mock" }),
@@ -8850,8 +8939,9 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
     sessions: {
       getLifecycleSettings: resolved({ autoSettleLaneSessionsOnPrMerge: true, releaseLaneResourcesOnSettle: false }),
       updateLifecycleSettings: resolvedArg({ autoSettleLaneSessionsOnPrMerge: true, releaseLaneResourcesOnSettle: false }),
-      list: async (args: any = {}) => {
-        let rows = MOCK_SESSIONS;
+      list: async (args: any = {}, binding?: any) => {
+        // `?mockCloudLaneMachine=1`: the cloud lane computer answers with its own chat, not this machine's.
+        let rows = isMockCloudLaneBinding(binding) ? mockCloudLaneRows().sessions : MOCK_SESSIONS;
         if (typeof args?.laneId === "string" && args.laneId.trim()) {
           rows = rows.filter(
             (session) => session.laneId === args.laneId.trim(),
@@ -10398,7 +10488,8 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         model: "sonnet",
         identityKey: "cto",
         capabilityMode: "full_tooling",
-        status: "idle",
+        // `?mockCtoSpawns=working` leaves the CTO's own turn running.
+        status: BROWSER_MOCK_CTO_SPAWNS === "working" ? "active" : "idle",
         createdAt: now,
         lastActivityAt: now,
       }),
@@ -11853,6 +11944,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
   applyBrowserMockUpdateGate((window as any).ade, { lanes: MOCK_LANES, sessions: MOCK_SESSIONS });
   applyBrowserMockProviderLogins((window as any).ade); // `?mockSignIns=`: ADE Cloud sign-ins
   applyBrowserMockCloud((window as any).ade); // `?mockCloud=`: the ADE Cloud dashboard
+  applyBrowserMockProjectMove((window as any).ade); // `?mockProjectMove=`: Rename folder… and Move project…
   // `?mockToolsPane=`: the Work tools catalogue across machines.
   applyBrowserMockToolsPane((window as any).ade, { sessions: MOCK_SESSIONS, emitChatEvent: emitBrowserMockChatEvent });
   void attachBrowserRuntimeBridge();

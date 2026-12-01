@@ -170,10 +170,10 @@ export class ThreadStore {
         // write, which may never come.
         try {
           await this.writeFile(file);
-          this.logger(`ade sdk: removed stored MCP header values from ${this.filePath}; only header names are kept`);
+          this.logger(`daex sdk: removed stored MCP header values from ${this.filePath}; only header names are kept`);
         } catch (error) {
           this.logger(
-            `ade sdk: could not rewrite ${this.filePath} to remove stored MCP header values (${errorMessage(error)})`,
+            `daex sdk: could not rewrite ${this.filePath} to remove stored MCP header values (${errorMessage(error)})`,
           );
         }
       }
@@ -185,7 +185,7 @@ export class ThreadStore {
         // unreachable forever. Start clean and say so — the runtime sessions
         // still exist and can be re-bound by opening the same keys again.
         this.logger(
-          `ade sdk: ${this.filePath} was unreadable (${errorMessage(error)}); starting a new thread map`,
+          `daex sdk: ${this.filePath} was unreadable (${errorMessage(error)}); starting a new thread map`,
         );
       }
       this.cache = { version: 1, threads: {} };

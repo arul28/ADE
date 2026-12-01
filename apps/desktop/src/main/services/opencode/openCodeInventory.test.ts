@@ -7,13 +7,22 @@ import {
   getDynamicOpenCodeModelDescriptors,
   replaceDynamicOpenCodeModelDescriptors,
 } from "../../../shared/modelRegistry";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   __setOpenCodeInventoryPersistencePathForTests,
   classifyOpenCodeVariants,
   clearOpenCodeInventoryCache,
   peekOpenCodeInventoryCache,
+  probeOpenCodeProviderInventory,
 } from "./openCodeInventory";
+
+// The OpenCode server is a child process; the probe leases it here.
+const serverMock = vi.hoisted(() => ({ lease: null as unknown }));
+vi.mock("./openCodeServer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./openCodeServer")>()),
+  acquireOpenCodeServer: vi.fn(async () => serverMock.lease),
+}));
+vi.mock("./openCodeBinaryManager", () => ({ resolveOpenCodeBinaryPath: () => "opencode" }));
 
 describe("OpenCode provider inventory", () => {
   it("maps OpenCode 2.0 model variants to ADE effort and service tiers", () => {
@@ -72,7 +81,7 @@ describe("OpenCode provider inventory", () => {
     try {
       __setOpenCodeInventoryPersistencePathForTests(cachePath);
       fs.writeFileSync(cachePath, JSON.stringify({
-        version: 3,
+        version: 4,
         entries: {
           [projectRoot]: {
             savedAt: Date.now(),
@@ -100,5 +109,65 @@ describe("OpenCode provider inventory", () => {
       __setOpenCodeInventoryPersistencePathForTests(null);
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  describe("probe on a server that just started", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      clearOpenCodeInventoryCache();
+      __setOpenCodeInventoryPersistencePathForTests(null);
+    });
+
+    // The order measured on 2.4.2 with a fresh data home: the server's start
+    // already waited for this folder's plugins, so the probe's own wait returns
+    // at once, and models.dev adds a model about 0.6 s later.
+    it("never saves the list it read before the first models.dev refresh", async () => {
+      vi.useFakeTimers();
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-opencode-probe-"));
+      const cachePath = path.join(tempDir, "inventory.json");
+      const projectRoot = path.join(tempDir, "project");
+      __setOpenCodeInventoryPersistencePathForTests(cachePath);
+      const startedAt = Date.now() - 800;
+      const refreshedAt = startedAt + 1_400;
+      const model = (id: string) => ({ id, providerID: "opencode", name: id, variants: [] });
+      serverMock.lease = {
+        key: "shared",
+        url: "http://127.0.0.1:1",
+        password: "x",
+        startedAt,
+        isAlive: () => true,
+        listen: () => () => {},
+        updateConfig: () => {},
+        release: () => {},
+        client: {
+          plugin: { list: async () => ({ data: [{ id: "builtin" }] }) },
+          integration: { list: async () => ({ data: [] }) },
+          provider: { list: async () => ({ data: [{ id: "opencode", name: "OpenCode Zen" }] }) },
+          model: {
+            list: async () => ({
+              data: Date.now() >= refreshedAt
+                ? [model("big-pickle"), model("seaglass-alpha-free")]
+                : [model("big-pickle")],
+            }),
+          },
+        },
+      };
+      const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      try {
+        const probe = probeOpenCodeProviderInventory({ projectRoot, projectConfig: {}, logger: logger as never, force: true });
+        await vi.runAllTimersAsync();
+        const result = await probe;
+
+        const persisted = fs.existsSync(cachePath)
+          ? (JSON.parse(fs.readFileSync(cachePath, "utf8")) as { entries: Record<string, { registryDescriptors: Array<{ openCodeModelId?: string }> }> }).entries[projectRoot]
+          : undefined;
+        if (persisted) {
+          expect(persisted.registryDescriptors.map((d) => d.openCodeModelId)).toContain("seaglass-alpha-free");
+        }
+        expect(result.descriptors.map((d) => d.openCodeModelId)).toContain("seaglass-alpha-free");
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

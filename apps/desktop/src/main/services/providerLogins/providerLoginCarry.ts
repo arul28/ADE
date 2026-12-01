@@ -45,6 +45,7 @@ import { isRecord } from "../shared/utils";
 import { resolveAdeOpenCodeStoreDir } from "../../../shared/opencodeDataHome";
 import { readOpenCodeCarryCredential, readOpenCodeCarryMark } from "../opencode/openCodeCredentials";
 import { BRAND } from "../../../shared/brand";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 /**
  * Copilot's carried sign-in is this computer's GitHub CLI login for
@@ -643,7 +644,7 @@ const ROWS: CarryRow[] = [
   {
     provider: "qwen",
     carry: "carried",
-    message: `${BRAND.NAME} copies Qwen's key settings (settings.json and .env). For a Qwen OAuth sign-in, sign in on the cloud computer.`,
+    message: `${BRAND.NAME} copies Qwen's key settings (settings.json and .env). For a Qwen OAuth or Qwen subscription sign-in, sign in on the cloud computer.`,
     locate: (ctx) => {
       const home = qwenConfigHome({ env: ctx.env, homeDir: ctx.homeDir });
       return [{
@@ -658,8 +659,9 @@ const ROWS: CarryRow[] = [
       const settingsText = text(contents, "settings.json");
       const dotenv = text(contents, ".env");
       const settings = parseQwenUserSettings(settingsText ?? "");
-      // Qwen OAuth (oauth_creds.json) is not tested: fallback.
-      if (settings.selectedType === "qwen-oauth") return { logins: [], skipped: [{ slot: "base", state: "not_checked" }] };
+      // Qwen OAuth and the Qwen subscription (0.26.8+) sign in to an account,
+      // not a key; carrying them is not tested: fallback.
+      if (settings.selectedType === "qwen-oauth" || settings.selectedType === "qwen-subscription") return { logins: [], skipped: [{ slot: "base", state: "not_checked" }] };
       const hasKey = settings.authenticated || Boolean(dotenv?.trim());
       if (!hasKey) return { logins: [], skipped: [] };
       return {
@@ -878,8 +880,8 @@ export function carryRootDir(root: CarryRoot, ctx: CarryContext): string | null 
     // ADE's subscription proxy keeps its logins under the ADE home (`cliProxyApiConfig.ts`).
     // ADE's own OpenCode store (`opencodeDataHome.ts`), never the person's own OpenCode.
     // Its ADE home falls back to this context's home, as the proxy's does, never the process's own.
-    case "openCodeData": return resolveAdeOpenCodeStoreDir({ ...ctx.env, ADE_HOME: ctx.env.ADE_HOME?.trim() || path.join(ctx.homeDir, ".ade") });
-    case "proxyAuth": return path.join(ctx.env.ADE_HOME?.trim() ? path.resolve(ctx.env.ADE_HOME.trim()) : path.join(ctx.homeDir, ".ade"), "proxy", "auth");
+    case "openCodeData": return resolveAdeOpenCodeStoreDir({ ...ctx.env, ADE_HOME: ctx.env.ADE_HOME?.trim() || resolveDefaultAdeHome(null, ctx.homeDir) });
+    case "proxyAuth": return path.join(ctx.env.ADE_HOME?.trim() ? path.resolve(ctx.env.ADE_HOME.trim()) : resolveDefaultAdeHome(null, ctx.homeDir), "proxy", "auth");
     case "devinData": {
       const credentials = devinCredentialFiles({ env: ctx.env, homeDir: ctx.homeDir, platform: ctx.platform });
       return path.dirname(credentials.find(exists) ?? credentials[0]!);
@@ -984,7 +986,7 @@ export function accessOnlyFile(provider: ProviderLoginProvider, rel: string, dat
 /**
  * The opencode.ai credential value without its refresh token, for the same
  * reason as `accessOnlyFile`. The field stays, empty, as OpenCode keeps it
- * for a login with no refresh token: OpenCode 2.0.29 then fails its renewal
+ * for a login with no refresh token: OpenCode (2.0.29, 2.4.2) then fails its renewal
  * in the last 5 minutes and leaves the row as it is.
  */
 export function accessOnlyOpenCodeValue(value: Record<string, unknown>): Record<string, unknown> {

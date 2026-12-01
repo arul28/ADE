@@ -12,6 +12,7 @@ import { setBounded } from "../../../../shared/boundedMap";
 import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../../shared/brandNames";
+import { registerAccountOwnedCache } from "../../../state/accountOwnedCaches";
 
 /** Typing pause before the list asks GitHub. */
 export const GITHUB_PR_SEARCH_DEBOUNCE_MS = 300;
@@ -36,8 +37,11 @@ function readCache(key: string): GitHubPrSearchPage | null {
   return hit.page;
 }
 
-function writeCache(page: GitHubPrSearchPage): void {
-  if (page.error) return;
+/** Moves when the account changes: a search that started before keeps nothing. */
+let accountGeneration = 0;
+
+function writeCache(page: GitHubPrSearchPage, generation: number): void {
+  if (page.error || generation !== accountGeneration) return;
   setBounded(resultCache, page.key, { at: Date.now(), page }, RESULT_CACHE_MAX);
 }
 
@@ -52,6 +56,14 @@ export function forgetGitHubPrSearchResults(): void {
   resultCache.clear();
   for (const listener of staleListeners) listener();
 }
+
+// The answers were read under the signed-in account. Their keys name the
+// copy only part way, so a sign-out or a change of account drops them all
+// (this computer's projects search again, nothing is lost).
+registerAccountOwnedCache("prs: GitHub PR search results", () => {
+  accountGeneration += 1;
+  forgetGitHubPrSearchResults();
+});
 
 const SEARCH_UNSUPPORTED_ANSWER = new RegExp(`is not callable|not exposed through ${PRODUCT_NAME_PATTERN} actions|cannot search GitHub yet|no handler registered`, "i");
 
@@ -143,6 +155,7 @@ export function useGitHubPrFilterSearch({
       }
       if (!searchPin) return;
       const current = argsRef.current;
+      const generation = accountGeneration;
       search({ state: current.state, filters: current.filters, text: current.text || null, ...(force ? { force: true } : {}) }, searchPin)
         .then((result: SearchGitHubPrsResult) => {
           if (seq !== seqRef.current) return;
@@ -154,7 +167,7 @@ export function useGitHubPrFilterSearch({
             nextCursor: result.nextCursor ?? null,
             error: result.error ?? null,
           };
-          writeCache(next);
+          writeCache(next, generation);
           setPage(next);
         })
         .catch((error: unknown) => {
@@ -195,6 +208,7 @@ export function useGitHubPrFilterSearch({
     const seq = seqRef.current;
     setLoadingMore(true);
     const args = argsRef.current;
+    const generation = accountGeneration;
     search({ state: args.state, filters: args.filters, text: args.text || null, cursor: current.nextCursor }, searchPin)
       .then((result) => {
         if (seq !== seqRef.current || pageRef.current?.key !== current.key) return;
@@ -209,7 +223,7 @@ export function useGitHubPrFilterSearch({
           nextCursor: result.nextCursor ?? null,
           totalCount: result.totalCount ?? current.totalCount,
         };
-        writeCache(next);
+        writeCache(next, generation);
         setPage(next);
       })
       .catch(() => undefined)

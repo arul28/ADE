@@ -8,6 +8,7 @@ import { redactOutgoingChatText } from "../../../../desktop/src/main/utils/redac
 import { CHAT_SETTING_FIELDS } from "../../../../desktop/src/shared/chatTurnStatus";
 import type { RemoteMcpToolResult } from "./remoteMcpForward";
 import { MAX_OUTPUT_BYTES, MAX_STDIN_BYTES, type RemoteRunResult } from "./remoteMcpRunner";
+import { ADE_DIR_NAME_PATTERN, resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 
 /**
  * ADE MCP's typed tools: named inputs a client can check before calling. Each
@@ -240,7 +241,7 @@ function chatLink(sessionId: string | null, laneId: string | null, context: Type
  * home folder. Any other path-shaped word goes after.
  */
 function withoutLocalPaths(text: string, videoPath: string | null): string {
-  const projectRoot = videoPath?.match(/^(.*?)[\\/]\.ade[\\/]/)?.[1] ?? null;
+  const projectRoot = videoPath?.match(new RegExp(String.raw`^(.*?)[\\/]${ADE_DIR_NAME_PATTERN}[\\/]`))?.[1] ?? null;
   const known: Array<[string | null, string]> = [[videoPath, "<file>"], [projectRoot, "<project>"], [os.homedir(), "~"]];
   let redacted = text;
   for (const [value, label] of known) {
@@ -1301,7 +1302,7 @@ export async function readToolImage(
   } catch {
     return { error: "The picture is no longer on this machine." };
   }
-  const allowed = [path.join(root, ".ade", "cache"), path.join(root, ".ade", "artifacts")];
+  const allowed = [path.join(resolveProjectAdeDir(root), "cache"), path.join(resolveProjectAdeDir(root), "artifacts")];
   if (!allowed.some((dir) => pathIsWithinRoot(dir, real))) return { error: "The picture is outside the project's proof folders." };
   // The type comes from the file read, not from a link's name.
   const mimeType = IMAGE_MIME_TYPES[path.extname(real).toLowerCase()];

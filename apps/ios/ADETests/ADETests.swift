@@ -1392,6 +1392,31 @@ final class ADETests: XCTestCase {
     XCTAssertNil(service.requestedPrNavigation)
   }
 
+  /// A chat link to a machine that isn't connected: the shared rule
+  /// (desktop and web `openOnMachineOrSavedCopy`) for its saved chats.
+  func testOwnedChatLinkUsesTheMachinesSavedChats() throws {
+    let copy = try JSONDecoder().decode(CloudSavedChatRow.self, from: Data(#"{"machineKey":"m","chatId":"c","laneId":"l"}"#.utf8))
+    func read(_ copy: CloudSavedChatRow?, deleted: Bool?, failed: Bool = false) -> CloudSavedChatLookup {
+      CloudSavedChatLookup(copy: copy, computerDeleted: deleted, failed: failed)
+    }
+    let cases: [(String, CloudSavedChatLookup, String?, OwnedLinkMachineStage, OwnedLinkSavedChatAnswer)] = [
+      ("deleted, saved: opens the copy before a pair", read(copy, deleted: true), "l", .notConnected, .openCopy),
+      ("deleted, not saved: gone, no pair", read(nil, deleted: true), nil, .notConnected, .gone),
+      ("deleted, saved with no lane: gone", read(copy, deleted: true), nil, .notListed, .gone),
+      ("live computer, saved: pairs first", read(copy, deleted: false), "l", .notConnected, .carryOn),
+      ("no row says, saved: pairs first", read(copy, deleted: nil), "l", .notConnected, .carryOn),
+      ("pair failed, saved: opens the copy", read(copy, deleted: false), "l", .pairFailed, .openCopy),
+      ("pair failed, not saved: today's sentence", read(nil, deleted: false), nil, .pairFailed, .carryOn),
+      ("pair failed, read failed: today's sentence", read(nil, deleted: nil, failed: true), nil, .pairFailed, .carryOn),
+      ("not listed, saved: opens the copy", read(copy, deleted: nil), "l", .notListed, .openCopy),
+      ("not listed, read failed: couldn't check", read(nil, deleted: nil, failed: true), nil, .notListed, .couldNotCheck),
+      ("not listed, nothing saved: today's sentence", read(nil, deleted: nil), nil, .notListed, .carryOn),
+    ]
+    for (name, lookup, laneId, stage, expected) in cases {
+      XCTAssertEqual(ownedLinkSavedChatAnswer(lookup, copyLaneId: laneId, stage: stage), expected, name)
+    }
+  }
+
   @MainActor
   func testDeepLinkRouterRequestsPrNavigationByNumberWhenSnapshotMisses() throws {
     let previousShared = SyncService.shared
@@ -5223,6 +5248,16 @@ final class ADETests: XCTestCase {
     )
     XCTAssertEqual(SyncUserFacingError.message(for: invalidHelloError), "The machine replied with unexpected pairing data. Reconnect and try again.")
 
+    let commandTimeoutError = NSError(
+      domain: "ADE",
+      code: 17,
+      userInfo: [
+        NSLocalizedDescriptionKey: "prs.refresh took longer than 110 s on this computer. Try again.",
+        "ADEErrorCode": "command_timeout",
+      ]
+    )
+    XCTAssertEqual(SyncUserFacingError.message(for: commandTimeoutError), "This computer took too long to answer. Try again.")
+
     let queuedOperationError = NSError(
       domain: "ADE",
       code: 5,
@@ -7698,6 +7733,65 @@ final class ADETests: XCTestCase {
     XCTAssertEqual(winner, attempts[1])
     XCTAssertEqual(failedCandidateStates, [.error])
     XCTAssertEqual(service.connectionState, .connected)
+  }
+
+  /// A launch's ADE Cloud computer is a fleet machine. With no primary
+  /// saved, `loadProfile` never promotes its pairing (the fleet would drop
+  /// its link and its chats would list only from an open project); a
+  /// computer of the person's own is still picked, even when the cloud
+  /// pairing is newer.
+  @MainActor
+  func testLoadProfileNeverPromotesACloudPairingToPrimary() throws {
+    let profileKey = "ade.sync.hostProfile"
+    let profilesKey = "ade.sync.hostProfiles"
+    let seenKey = SyncService.seenCloudFleetKeysDefaultsKey
+    let seenBefore = UserDefaults.standard.stringArray(forKey: seenKey)
+    UserDefaults.standard.removeObject(forKey: profileKey)
+    UserDefaults.standard.removeObject(forKey: profilesKey)
+    // The phone saw this key as one of the account's cloud computers.
+    UserDefaults.standard.set(["machine:launch-cloud-host"], forKey: seenKey)
+    let database = makeDatabase(baseURL: makeTemporaryDirectory())
+    let service = SyncService(database: database)
+    func pairing(_ identity: String, updatedAt: String) -> HostConnectionProfile {
+      HostConnectionProfile(
+        hostIdentity: identity,
+        hostName: identity,
+        port: 8787,
+        authKind: "paired",
+        pairedDeviceId: "phone-1",
+        lastRemoteDbVersion: 0,
+        lastHostDeviceId: identity,
+        lastSuccessfulAddress: "127.0.0.1",
+        savedAddressCandidates: ["127.0.0.1"],
+        discoveredLanAddresses: [],
+        tailscaleAddress: nil,
+        updatedAt: updatedAt
+      )
+    }
+    let cloud = pairing("launch-cloud-host", updatedAt: "2026-11-29T10:00:00Z")
+    let own = pairing("own-mac", updatedAt: "2026-11-28T10:00:00Z")
+    defer {
+      service.clearReconnectProfileForTesting(cloud)
+      service.clearReconnectProfileForTesting(own)
+      database.close()
+      UserDefaults.standard.removeObject(forKey: profileKey)
+      UserDefaults.standard.removeObject(forKey: profilesKey)
+      UserDefaults.standard.set(seenBefore, forKey: seenKey)
+    }
+
+    service.configureReconnectProfileForTesting(cloud, token: "cloud-token")
+    // The fallback only picks a pairing whose token is stored. An unsigned
+    // build has no keychain: every pairing then looks token-less and the
+    // test would pass without proving anything.
+    guard service.hasCredentialForTesting(cloud) else {
+      throw XCTSkip("The keychain cannot store a token in this build (unsigned); run it on a signed build.")
+    }
+    UserDefaults.standard.removeObject(forKey: profileKey)
+    XCTAssertNil(service.loadProfile())
+
+    service.configureReconnectProfileForTesting(own, token: "own-token")
+    UserDefaults.standard.removeObject(forKey: profileKey)
+    XCTAssertEqual(service.loadProfile()?.hostIdentity, "own-mac")
   }
 
   @MainActor
@@ -28722,6 +28816,33 @@ final class SyncProjectRouteRestoreTests: XCTestCase {
         now: now
       )
     )
+  }
+
+  /// The restore reconnects to the focused machine, so a chat saved with
+  /// another machine (a cloud computer's chat) must not be reopened there.
+  func testRestoresAWorkChatOnlyOnItsOwnMachine() {
+    let cases: [(saved: String?, launch: String?, expected: String?)] = [
+      ("machine:aaa", "machine:aaa", "chat-42"),
+      ("machine:cloud", "machine:aaa", nil),
+      ("machine:cloud", nil, nil),
+      (nil, "machine:aaa", "chat-42"),
+      ("  ", "machine:aaa", "chat-42"),
+    ]
+    for row in cases {
+      XCTAssertEqual(
+        syncRestoredWorkSessionId(
+          savedSessionId: "chat-42",
+          savedProjectId: "project-a",
+          activeProjectId: "project-a",
+          savedAt: now.addingTimeInterval(-120),
+          savedMachineKey: row.saved,
+          launchMachineKey: row.launch,
+          now: now
+        ),
+        row.expected,
+        "saved \(row.saved ?? "nil") launch \(row.launch ?? "nil")"
+      )
+    }
   }
 
   func testDoesNotRestoreAnEmptyWorkChatRoute() {

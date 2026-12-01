@@ -26,6 +26,9 @@ struct ActivityDrawerSheet: View {
     /// thing that caused it rather than to a modal over the whole sheet.
     @State private var connectingRowId: String?
     @State private var connectFailureRowId: String?
+    /// A row whose DAEX Cloud computer the account names deleted, with no
+    /// saved copy to open.
+    @State private var goneRowId: String?
     /// Set on the Duo's inner display, where Activity is a trailing inspector
     /// column rather than a sheet: native segmented controls in place of the
     /// phone's chips, and Done closes the column.
@@ -81,7 +84,7 @@ struct ActivityDrawerSheet: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
+                    ADEMenu {
                         Button {
                             drawer.markAllSeen()
                         } label: {
@@ -270,7 +273,7 @@ struct ActivityDrawerSheet: View {
             // Swipe is not an affordance every input method has. Voice Control,
             // Switch Control, and direct-touch users with limited mobility get
             // the same two actions here.
-            .contextMenu {
+            .adeContextMenu {
                 // Not an action: where the session runs, as on Work rows. The
                 // row itself names no computer.
                 let machine = row.machineName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -411,12 +414,17 @@ struct ActivityDrawerSheet: View {
             handOff(url)
             return
         }
+        // A deleted DAEX Cloud computer can never pair: its chat opens from
+        // the account's saved copy, as the desktop's Activity does.
+        if openFromSavedCopyIfComputerDeleted(row, machineKey: machineKey) { return }
 
         connectingRowId = row.id
         Task { @MainActor in
             let reached = await syncService.ensureAccountMachineForNavigation(machineKey)
             connectingRowId = nil
             guard reached else {
+                // The saved chats may have come in while it tried.
+                if openFromSavedCopyIfComputerDeleted(row, machineKey: machineKey) { return }
                 // Leave the sheet up: the row is still the best place to try
                 // again, and a dismissed sheet would strand the reader on a
                 // screen that never changed.
@@ -428,8 +436,34 @@ struct ActivityDrawerSheet: View {
         }
     }
 
+    /// True when the account names the row's DAEX Cloud computer deleted, the
+    /// server's own answer on its saved chats (a live computer with the same
+    /// machine key wins there, so a moved lane never reads as deleted). The
+    /// row's chat then opens from its saved copy in Work, where a message
+    /// continues it on a new computer; with no saved copy the row says the
+    /// computer is gone, with no retry that could never reach it.
+    private func openFromSavedCopyIfComputerDeleted(_ row: ActivityRowPresentation, machineKey: String) -> Bool {
+        let machineRows = syncService.cloudSavedChats.filter {
+            $0.machineKey.caseInsensitiveCompare(machineKey) == .orderedSame
+        }
+        guard machineRows.contains(where: { $0.computer?.isDeleted == true }) else { return false }
+        guard let sessionId = row.sessionId,
+              let saved = machineRows.first(where: { $0.chatId == sessionId }),
+              let laneId = saved.laneId else {
+            goneRowId = row.id
+            return true
+        }
+        drawer.markSeen(row.id)
+        dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + (reduceMotion ? 0 : 0.18)) {
+            KeptCloudLane.openChat(saved, laneId: laneId, sync: syncService)
+        }
+        return true
+    }
+
     private func connectState(for row: ActivityRowPresentation) -> ActivityRowConnectState {
         if connectingRowId == row.id { return .connecting(row.machineName) }
+        if goneRowId == row.id { return .gone }
         if connectFailureRowId == row.id { return .unreachable(row.machineName) }
         return .idle
     }

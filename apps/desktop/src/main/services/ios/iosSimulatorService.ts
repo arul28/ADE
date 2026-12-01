@@ -1,6 +1,7 @@
 import { findRemoteWorkCopyForLane, isRemoteWorkLaneId, onRemoteWorkCopyReleased, registerRemoteWorkDeviceCheck } from "../remoteWork/remoteWorkCopyService";
 import { parseForeignCallerSessionId } from "../../../shared/runtimeClientNames";
 import { externalChatContext } from "../chat/externalChats";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { execFile as execFileCallback, spawn, type ChildProcess } from "node:child_process";
@@ -224,6 +225,7 @@ import type { AppleRemoteViewerProbe } from "./appleStreamRelayForService";
 import { SIMCTL_MISSING } from "../../../shared/xcodeToolchain";
 import { AdeExpectedError, carryExpected, markExpected } from "../../../shared/expectedError";
 import { BRAND } from "../../../shared/brand";
+import { resolveLaneAdeDir } from "../../../shared/adeDirNames";
 
 const execFile = promisify(execFileCallback);
 
@@ -255,10 +257,11 @@ const INSTALL_HINT_XCODE_CLI = "Run xcode-select --install to install the Xcode 
 const XCODE_MCP_SESSION_ID = "906026e2-d248-4770-8654-032d0e1fbb54";
 const XCODE_MCP_APPROVAL_TIMEOUT_MS = 90_000;
 const MACOS_ONLY_MESSAGE = "iOS Simulator control is only available on macOS.";
-const SCREENSHOT_CACHE_SEGMENTS = [".ade", "cache", "ios-simulator", "screenshots"] as const;
+// Relative to the build root's data folder (`resolveLaneAdeDir`).
+const SCREENSHOT_CACHE_SEGMENTS = ["cache", "ios-simulator", "screenshots"] as const;
 const SCREENSHOT_KEEP_COUNT = 20;
 /** Where a `frame` grab lands when the caller named no path. */
-const FRAME_CACHE_SEGMENTS = [".ade", "cache", "ios-simulator", "frames"] as const;
+const FRAME_CACHE_SEGMENTS = ["cache", "ios-simulator", "frames"] as const;
 
 /**
  * Helper `orientation` values. These match `HIDInjector`'s
@@ -5498,7 +5501,7 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
     const requestedOutPath = arg.outPath?.trim();
     // Agents need a file they can read; the data URL alone forces them to
     // shuttle megabytes of base64 through the transcript.
-    const cacheDirectory = path.join(root, ...SCREENSHOT_CACHE_SEGMENTS);
+    const cacheDirectory = path.join(resolveLaneAdeDir(root), ...SCREENSHOT_CACHE_SEGMENTS);
     const filePath = requestedOutPath
       ? path.resolve(root, requestedOutPath)
       : path.join(cacheDirectory, `shot-${nowIso().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}.png`);
@@ -6645,7 +6648,7 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
       ?? await resolveControlDeviceUdid(frameArgs.deviceUdid, runtime);
     const root = await resolveScopedRootForSession({ laneId: frameArgs.laneId }, runtime);
     const requestedOutPath = frameArgs.outPath?.trim();
-    const cacheDirectory = path.join(root, ...FRAME_CACHE_SEGMENTS);
+    const cacheDirectory = path.join(resolveLaneAdeDir(root), ...FRAME_CACHE_SEGMENTS);
     const filePath = requestedOutPath
       ? path.resolve(root, requestedOutPath)
       : path.join(cacheDirectory, `frame-${nowIso().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}.png`);
@@ -7908,6 +7911,7 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
       if (!bundleId) throw new Error(`Could not read the bundle identifier of ${appBundle}.`);
       await installTracked(device.udid, bundleId, () => installAppOnSimulator(device, appBundle));
       maintenance?.touch(device.udid);
+      markFeatureFound("ios-simulator");
       let pid: number | null = null;
       if (installArgs.launch) {
         const state = await hub(runtime).relaunchApp({

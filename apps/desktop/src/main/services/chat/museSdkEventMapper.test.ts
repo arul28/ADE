@@ -90,3 +90,53 @@ describe("mapMuseNotification session/tokenUsage", () => {
     });
   });
 });
+
+function itemNotification(method: "item/started" | "item/completed", item: Record<string, unknown>): MuseNotification {
+  return { method, params: { item: { status: "completed", turnId: "turn-1", ...item } } } as unknown as MuseNotification;
+}
+
+describe("mapMuseNotification settled-only item kinds", () => {
+  // A background shell call ADE already shows as a row; later receipts name it by provider call id.
+  const shellCall = itemNotification("item/started", {
+    itemId: "tool-1",
+    kind: "toolCall",
+    tool: "bash",
+    callId: "call-1",
+    args: JSON.stringify({ command: "npm test" }),
+    status: "inProgress",
+  });
+
+  it.each([
+    ["keeps a system notice's severity", { kind: "systemNotice", fallbackText: "Disk is almost full", noticeSeverity: "warning" },
+      [expect.objectContaining({ type: "system_notice", severity: "warning" })]],
+    ["adds nothing for a subagent result the subagent row already shows", { kind: "subagentResult", fallbackText: "Subagent finished", resultStatus: "completed" }, []],
+    ["adds nothing for a subagent input", { kind: "subagentInput", fallbackText: "Queued a message", inputPhase: "queued" }, []],
+    ["finishes the background command's own row", {
+      kind: "backgroundTerminalCompletion",
+      backgroundTerminalCompletion: { toolCallId: "call-1", command: "title", output: "ok", outputTruncated: false, terminalStatus: "completed", exitCode: 0 },
+    }, [expect.objectContaining({ type: "command", itemId: "tool-1", command: "npm test", status: "completed", exitCode: 0 })]],
+    ["gives a completion for an unseen call a finished row of its own", {
+      kind: "backgroundTerminalCompletion",
+      backgroundTerminalCompletion: { toolCallId: "call-unknown", command: "make", output: "", outputTruncated: false, terminalStatus: "failed", exitCode: 2 },
+    }, [expect.objectContaining({ type: "command", itemId: "item-x", command: "make", status: "failed", exitCode: 2 })]],
+    ["folds restored earlier history into one notice", {
+      kind: "earlierHistory",
+      earlierHistory: { messages: [{ role: "user", text: "first ask" }, { role: "assistant", text: "first answer" }, { role: "tool", text: "skipped" }] },
+    }, [expect.objectContaining({ type: "system_notice", detail: expect.stringMatching(/first ask[\s\S]*first answer/) })]],
+    ["warns about a damaged stretch of saved history", { kind: "damagedRange", damagedRange: { missingRecords: 3, unreadableLines: 1, readableAfterAt: "2026-11-28T00:00:00Z" } },
+      [expect.objectContaining({ type: "system_notice", severity: "warning" })]],
+    ["shows a peer session's message body", { kind: "peerMessage", peerMessage: { body: "hello from lane b", remote: false, senderLabel: "lane b" } },
+      [expect.objectContaining({ type: "system_notice", detail: "hello from lane b" })]],
+  ])("%s", (_label, item, expected) => {
+    const state = createMuseEventMapperState();
+    const context = { activeTurnId: "turn-1", cwd: "/workspace" };
+    mapMuseNotification(shellCall, context, state);
+
+    const started = mapMuseNotification(itemNotification("item/started", { itemId: "item-x", ...item, status: "inProgress" }), context, state);
+    const completed = mapMuseNotification(itemNotification("item/completed", { itemId: "item-x", ...item }), context, state);
+
+    // Settled facts never show as a "working" line while they open.
+    expect(started).toEqual([]);
+    expect(completed).toEqual(expected);
+  });
+});

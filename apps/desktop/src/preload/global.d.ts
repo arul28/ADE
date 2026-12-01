@@ -1,9 +1,10 @@
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
+import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
 import type { RendererMemorySnapshot } from "../shared/types/rendererMemory";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { ChatDeviceSourcesResult, ChatSetDeviceSourceArgs } from "../shared/types/deviceSources";
 import type { AccountProjectChangeResult, AccountProjectListResult } from "../shared/accountProject";
-import type { AccountCloudLaunchesBridge, CloudRemoteSignInStatus } from "../shared/accountCloudLaunches";
+import type { AccountCloudLaunchesBridge, CloudLaunchFreeModelResult, CloudRemoteSignInStatus } from "../shared/accountCloudLaunches";
 import type { SavedWindowRepositoryTabs } from "../shared/windowRepositoryTabs";
 import type { DeeplinkOwnership } from "../shared/deeplinks";
 import type { MachineAddress, MachineConnectOptions, MachineConnectResult } from "../shared/machineAddress";
@@ -13,11 +14,11 @@ import type {
   ProjectRemovalRequest,
   RemoteProjectRemovalInspection,
 } from "../shared/projectRemoval";
-import type { CloudAccountState, CloudAgentLimits, CloudComputerStatus, CloudCreateProgress, CloudInviteRedeemOutcome, CloudMachineActionArgs, CloudMachineActionResult, CloudMachinesResult, CloudOpenCheckoutResult, CloudPaidPlanId, CloudPlanCleanupPick, CloudPlanId, CloudSponsoredAdAnswer, CloudSponsoredAdRequest, CloudSponsoredChoice, CloudSponsoredHideRequest, CloudSponsoredSeenRequest, CloudSponsoredState, CloudStatus } from "../shared/adeCloud";
+import type { CloudAccountState, CloudAgentLimits, CloudComputerStatus, CloudCreateProgress, CloudInviteRedeemOutcome, CloudMachineActionArgs, CloudMachineActionResult, CloudMachinesResult, CloudOpenCheckoutResult, CloudPaidPlanId, CloudPlanCleanupPick, CloudPlanId, CloudAdProofAnswer, CloudAdSentRequest, CloudSponsoredAdAnswer, CloudSponsoredAdRequest, CloudSponsoredChoice, CloudSponsoredConsent, CloudSponsoredHideRequest, CloudSponsoredSeenRequest, CloudSponsoredState, CloudSponsoredRefusal, CloudStatus, CloudFreeModelsSeenRequest, CloudFreeModelsState } from "../shared/adeCloud";
 import type { CloudSignInEnd, CloudSignInClaudeStartArgs, CloudSignInId, CloudSignInStatus } from "../shared/cloudSignIns";
 import type { CloudAccessIpcAnswer, CloudChatSendAnswer, CloudChatSendRequest } from "../shared/adeCloudMachine";
 import type { AdeCloudBridge } from "../shared/adeCloud/chatQueue";
-import type { CloudCarriedSignIns, CloudLaunchRecord as AccountCloudLaunchRecord, CloudModelCatalog } from "../../../account-directory/src/cloud/contract";
+import type { CloudCarriedSignIns, CloudPhoneState, CloudLaunchRecord as AccountCloudLaunchRecord, CloudModelCatalog } from "../../../account-directory/src/cloud/contract";
 import type { CloudGitPreflight } from "../shared/cloudGitCredential";
 import type { CloudSavedChatDeleteArgs, CloudSavedChatList, CloudSavedChatPage, CloudSavedChatProofArgs, CloudSavedChatProofResult, CloudSavedChatReadArgs, CloudSavedChatsListArgs } from "../shared/cloudSavedChats";
 import type { RemoteWorkCopyListing } from "../shared/types/remoteWork";
@@ -264,6 +265,7 @@ import type {
   OnboardingProjectDiscovery,
   AppResourceUsageSnapshot,
   LatestReleaseInfo,
+  AppNavigationFailure,
   AppNavigationRequest,
   AppMenuCommand,
   AppZoomCommand,
@@ -953,6 +955,7 @@ import type {
   ChatLaunchCompleteClientArgs,
   ChatLaunchEvent,
   ChatLaunchIdArgs,
+  ChatLaunchCancelArgs,
   ChatLaunchQueueMessageArgs,
   ChatLaunchSnapshot,
   LaneOverlayOverrides,
@@ -1213,6 +1216,7 @@ import type {
   SearchQueryResult,
   SearchRebuildResult,
   AdeUsagePriceOverrides,
+  FailedFrontSummary,
 } from "../shared/types";
 import type {
   ApiCredentialGetArgs,
@@ -1258,6 +1262,7 @@ import type { ProjectDataProblem, ProjectDataRestoreResult, ProjectDataStatus, P
 import type {
   ProjectMoveAttention,
   ProjectMoveCleanupArgs,
+  ProjectMoveOldCopyChanges,
   ProjectMovePreflight,
   ProjectMoveProgress,
   ProjectMoveRecord,
@@ -1389,6 +1394,8 @@ declare global {
         stopBackgroundServiceAndQuit?: (request: StopBackgroundServiceRequest) => Promise<StopBackgroundServiceResult>;
         getLatestRelease: () => Promise<LatestReleaseInfo | null>;
         getProject: () => Promise<ProjectInfo | null>;
+        /** Drops every per-copy read kept in the preload, on a sign-out or another account. */
+        dropAccountOwnedReads?: () => void;
         getWindowSession: () => Promise<{
           windowId: number | null;
           project: ProjectInfo | null;
@@ -1456,6 +1463,10 @@ declare global {
         /** Route a link that names its computer and project through the owner (desktop only). */
         openOwnedDeeplink?: (url: string) => Promise<boolean>;
         onNavigate: (cb: (request: AppNavigationRequest) => void) => () => void;
+        /** A link's open waits on the account: show "Opening…" while `pending`. */
+        onNavigationPending: (cb: (event: { id: string; pending: boolean }) => void) => () => void;
+        /** A link could not open: why, to show as a notice. */
+        onNavigationFailed?: (cb: (copy: AppNavigationFailure) => void) => () => void;
         openExternal: (url: string) => Promise<void>;
         openSystemSettingsPane: (
           paneId: SystemSettingsPaneId,
@@ -1559,6 +1570,10 @@ declare global {
         resolveIcon: (rootPath: string) => Promise<ProjectIcon>;
         chooseIcon: (rootPath: string) => Promise<ProjectIcon | null>;
         removeIcon: (rootPath: string) => Promise<ProjectIcon>;
+        /** Display names: shared ones by repository scope, read through the scopes this computer proved; this computer's own by folder. */
+        readDisplayNames: (args: { scopes: string[]; roots: string[] }) => Promise<import("../shared/types/projectDisplayName").ProjectDisplayNames>;
+        /** Sets (or, empty, clears) a project's display name: the account's with a repository, else this computer's. Takes no pin. */
+        setDisplayName: (args: import("../shared/types/projectDisplayName").ProjectDisplayNameSetArgs) => Promise<import("../shared/types/projectDisplayName").ProjectDisplayNameSetResult>;
         getDroppedPath: (file: File) => string;
         openAdeFolder: () => Promise<void>;
         clearLocalData: (
@@ -1670,6 +1685,8 @@ declare global {
         status: (projectRoot: string) => Promise<ProjectMoveRecord | null>;
         attention: () => Promise<ProjectMoveAttention>;
         cleanup: (args: ProjectMoveCleanupArgs) => Promise<ProjectMoveRecord>;
+        /** Files in a kept original written after the move. Optional: an older preload lacks it. */
+        oldCopyChanges?: (moveId: string) => Promise<ProjectMoveOldCopyChanges>;
         reveal: (args: { moveId: string; which: "original" | "moved" }) => Promise<void>;
         chooseFolder: (defaultPath?: string) => Promise<string | null>;
         onProgress: (cb: (progress: ProjectMoveProgress) => void) => () => void;
@@ -1831,7 +1848,15 @@ declare global {
           id: string,
           projectId: string,
           adeCloud?: OpenProjectBinding | null,
+          /** `frontOnFailure`: the tab that stays in front, and the window's binding, if the open fails. */
+          options?: { frontOnFailure?: OpenProjectBinding | null },
         ) => Promise<OpenProjectBinding>;
+        /** Gives up the remote open still on its way: its late answer binds nothing. */
+        cancelOpen?: () => void;
+        /** The tab in front whose own open failed (the preload owns it); null when none. Desktop only. */
+        failedFront?: () => FailedFrontSummary | null;
+        /** Hears the failed front change; answers the unsubscribe. Desktop only. */
+        onFailedFrontChanged?: (cb: (front: FailedFrontSummary | null) => void) => () => void;
         callAction: (
           id: string,
           projectId: string,
@@ -2808,7 +2833,7 @@ declare global {
         start: (args: ChatLaunchArgs, pin: OpenProjectBinding) => Promise<ChatLaunchSnapshot>;
         get: (args: ChatLaunchIdArgs, pin: OpenProjectBinding) => Promise<ChatLaunchSnapshot | null>;
         list: (pin: OpenProjectBinding) => Promise<ChatLaunchSnapshot[]>;
-        cancel: (args: ChatLaunchIdArgs, pin: OpenProjectBinding) => Promise<ChatLaunchSnapshot | null>;
+        cancel: (args: ChatLaunchCancelArgs, pin: OpenProjectBinding) => Promise<ChatLaunchSnapshot | null>;
         retry: (args: ChatLaunchIdArgs, pin: OpenProjectBinding) => Promise<ChatLaunchSnapshot | null>;
         startNow: (args: ChatLaunchIdArgs, pin: OpenProjectBinding) => Promise<ChatLaunchSnapshot | null>;
         queueMessage: (args: ChatLaunchQueueMessageArgs, pin: OpenProjectBinding) => Promise<ChatLaunchSnapshot>;
@@ -5258,6 +5283,7 @@ declare global {
          * window's machine. `state: "failed"` with `reason` when refused.
          */
         sendLaunchSignInCode?: (args: { instanceId: string; jobId: string; code: string }) => Promise<CloudRemoteSignInStatus>;
+        launchFreeModel?: (args: { launchId: string }) => Promise<CloudLaunchFreeModelResult>;
         /**
          * A message for an existing ADE Cloud chat whose computer is asleep
          * or gone, through the account's queue. Account-level, by the chat's
@@ -5294,14 +5320,30 @@ declare global {
          * The server decides every card; a missing method means no cards.
          */
         /** `confirmed`: a yes the person confirmed a second time (`CloudSponsoredState.confirmYes`). */
-        setSponsoredConsent?: (consent: CloudSponsoredChoice, confirmed?: boolean) => Promise<CloudSponsoredState | null>;
+        /** `noticeSeen` (Pricing v3): the answer came from the ads notice or switch, so the account saw it. */
+        setSponsoredConsent?: (consent: CloudSponsoredChoice, confirmed?: boolean, noticeSeen?: boolean) => Promise<CloudSponsoredState | CloudSponsoredRefusal | null>;
+        /**
+         * Pricing v3: a person sent a message in a chat on a cloud computer or
+         * holding the cloud iPhone (account level, no pin). Never throws.
+         */
+        sponsoredSent?: (input: CloudAdSentRequest) => Promise<CloudAdProofAnswer>;
         sponsoredSeen?: (input: CloudSponsoredSeenRequest) => Promise<void>;
+        /** The account's cloud iPhone through the account server (no pin), for a pane whose chat's computer can't answer. */
+        phoneAccountState?: () => Promise<CloudPhoneState | null>;
+        phoneAccountStop?: (phoneId?: string) => Promise<{ stopped: boolean }>;
         /** The person hid a reply's card: counted for the formats' A/B test. */
         sponsoredHide?: (input: CloudSponsoredHideRequest) => Promise<void>;
         sponsoredAd?: (input: CloudSponsoredAdRequest) => Promise<CloudSponsoredAdAnswer>;
         /** A card's view link, once half of the card was on screen. */
         /** True once Gravity has the view; false when it should be sent again. */
         sponsoredViewed?: (impUrl: string) => Promise<boolean>;
+        /**
+         * ADE Free Models (account level, no pin): the answer to the one-time
+         * sheet, and a person's look at a chat that uses them (true once the
+         * server has it). A missing method means the feature is off here.
+         */
+        setFreeModelsConsent?: (consent: CloudSponsoredConsent) => Promise<CloudFreeModelsState | null>;
+        freeModelsSeen?: (input: CloudFreeModelsSeenRequest) => Promise<boolean>;
         /**
          * A tester's pick of who runs their ADE Cloud iPhones (account level,
          * no pin). Refused for an account not on the iPhone's beta list.
@@ -5695,7 +5737,7 @@ declare global {
       /** Read-only Work tools-pane mirror; `null` when no runtime is bound. */
       workTools: {
         getLaneState: (laneId: string, pin: OpenProjectBinding) => Promise<WorkToolsLaneState | null>;
-        noteWatching?: (pin: OpenProjectBinding) => Promise<void>;
+        noteWatching?: (pin: OpenProjectBinding, tool?: string) => Promise<void>;
         /**
          * `openTools` is the pane's whole tab strip in order; `tool` is the one
          * on screen. Defaulted so an older caller still publishes coherently.
@@ -5794,6 +5836,8 @@ declare global {
         /** The new home machine takes the CTO from its account copy (`ctoAccountCopyService.ts`). */
         adoptAccountCopy?: (args: CtoAdoptAccountCopyArgs, pin: OpenProjectBinding | null) => Promise<CtoAdoptAccountCopyResult>;
         getAccountCopyStatus?: (pin: OpenProjectBinding | null) => Promise<CtoAccountCopyStatus>;
+        getHomeMachine?: (args: { syncFirst?: boolean }, pin: OpenProjectBinding | null) => Promise<{ available: boolean; value: CtoHomeMachineRecord | null }>;
+        setHomeMachine?: (args: { record: CtoHomeMachineRecord }, pin: OpenProjectBinding | null) => Promise<{ synced: boolean }>;
         updateIdentity: (args: CtoUpdateIdentityArgs, pin: OpenProjectBinding) => Promise<CtoSnapshot>;
         getMemory: (pin: OpenProjectBinding) => Promise<CtoMemorySnapshot>;
         updateNotes: (args: CtoUpdateNotesArgs, pin: OpenProjectBinding) => Promise<CtoMemorySnapshot>;

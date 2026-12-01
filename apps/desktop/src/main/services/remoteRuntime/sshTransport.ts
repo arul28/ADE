@@ -1222,6 +1222,9 @@ export function execSsh(client: Client, command: string, options: ExecSshOptions
   });
 }
 
+// DAEX-WINDOW: the old home path, which a remote runtime from before the folder
+// rename still uses (a new one reaches it through the `.ade` link). Switch to
+// `~/.daex` when the window ends.
 export function openSshRuntimeTransport(client: Client, command = "~/.ade/bin/ade rpc --stdio"): Promise<RuntimeRpcTransport> {
   return new Promise((resolve, reject) => {
     client.exec(command, (error, stream) => {

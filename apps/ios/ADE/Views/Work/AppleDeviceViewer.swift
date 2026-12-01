@@ -477,7 +477,7 @@ struct AppleDeviceViewer: View {
             menuOpen = false
           }
           LiveStageMenuTile(title: "Home", systemImage: "house") { model.press("home") }
-          Menu {
+          ADEMenu {
             hardwareButtonsMenuContent
           } label: {
             LiveStageMenuTileLabel(title: "Buttons", systemImage: "iphone.gen3")

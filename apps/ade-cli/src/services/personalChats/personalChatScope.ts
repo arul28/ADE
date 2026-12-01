@@ -51,6 +51,7 @@ import {
   normalizeHarnessPreset,
   normalizeHarnessPresetList,
 } from "../../../../desktop/src/shared/harnessPresets";
+import { currentProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 
 /**
  * An embedder's message args, with every marker only ADE may author removed.
@@ -299,7 +300,7 @@ export class PersonalChatScope {
   async warmExisting(): Promise<void> {
     const layout = resolveMachineAdeLayout();
     const stateRoot = resolvePersonalChatsStateRoot(layout);
-    if (!fs.existsSync(path.join(stateRoot, ".ade", "ade.db"))) return;
+    if (!fs.existsSync(path.join(currentProjectAdeDir(stateRoot), "ade.db"))) return;
     await this.getRuntime();
   }
 

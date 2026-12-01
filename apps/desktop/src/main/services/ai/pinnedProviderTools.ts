@@ -36,6 +36,7 @@ import { ACP_PROVIDER_IDS, ACP_PROVIDER_METADATA, type AcpProviderId } from "../
 import type { MuseBinaryStatus } from "../../../shared/museBinary";
 import type { PinnedProviderToolStatus } from "../../../shared/types/config";
 import { PINNED_PROVIDER_TOOLS } from "../../../shared/pinnedToolSpawnEnv";
+import { reportedClaudeCodeVersion } from "./claudeCodeInit";
 import { claudeFallForwardStatusLine } from "./claudeFallForward";
 import { codexFallForwardStatusLine } from "./codexFallForward";
 import { museFallForwardStatusLine } from "./museFallForward";
@@ -346,6 +347,29 @@ function museToolStatus(status: MuseBinaryStatus): PinnedProviderToolStatus {
   };
 }
 
+/**
+ * The version the Copilot runtime last reported when its SDK worker started
+ * (`getStatus`). The `copilot` pin is the version of the SDK platform package
+ * that ships the runtime (2.0.4), not of the runtime (1.0.117), so a status row
+ * names this one, as Claude's names the Claude Code version its init reports.
+ */
+let reportedCopilotRuntimeVersion: string | null = null;
+
+export function noteCopilotRuntimeStatus(status: unknown): void {
+  const version = status && typeof status === "object" ? (status as { version?: unknown }).version : null;
+  if (typeof version === "string" && version.trim()) reportedCopilotRuntimeVersion = version.trim();
+}
+
+export function copilotRuntimeVersion(): string | null {
+  return reportedCopilotRuntimeVersion;
+}
+
+/** Tools whose pin is their SDK platform package's version, and the version their runtime reports. */
+const SDK_PAIRED_RUNTIME_VERSION: Record<string, () => string | null> = {
+  "claude-code": reportedClaudeCodeVersion,
+  copilot: copilotRuntimeVersion,
+};
+
 function requireProviderTool(provider: string): { tool: string; label: string } {
   const pinned = pinnedToolForProvider(provider);
   if (!pinned) throw new Error(`${BRAND.NAME} pins no tool for provider '${provider}'.`);
@@ -361,6 +385,7 @@ export function getPinnedProviderToolStatus(provider: string): PinnedProviderToo
   if (provider === "muse") return museToolStatus(getMuseBinaryStatus());
   const pinned = requireProviderTool(provider);
   const status = getPinnedToolStatus(pinned.tool);
+  const runtimeVersion = SDK_PAIRED_RUNTIME_VERSION[pinned.tool];
   return {
     provider,
     tool: pinned.tool,
@@ -368,6 +393,7 @@ export function getPinnedProviderToolStatus(provider: string): PinnedProviderToo
     state: status.state,
     version: status.version,
     runningVersion: status.runningVersion,
+    ...(runtimeVersion ? { pinIsSdk: true, runtimeVersion: runtimeVersion() } : {}),
     downloading: status.downloading,
     receivedBytes: status.receivedBytes,
     totalBytes: status.totalBytes,

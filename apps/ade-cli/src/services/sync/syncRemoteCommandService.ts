@@ -50,6 +50,9 @@ import {
 import { EXTERNAL_SESSION_PROVIDERS as EXTERNAL_SESSION_PROVIDER_LIST } from "../../../../desktop/src/shared/types/externalSessions";
 import { isAgentChatStopMode } from "../../../../desktop/src/shared/chatStopModes";
 import { ACCOUNT_SCOPE_ALL, accountRepoScopeKey } from "../../../../desktop/src/shared/accountSettingsScope";
+import { ctoHomeKeys, readCtoHomeAcross } from "../../../../desktop/src/main/services/cto/ctoHomeAcrossAddresses";
+import { resolveMachineAdeLayout } from "../projects/machineLayout";
+import { getSharedAccountAuthService } from "../account/sharedAccountAuthService";
 import {
   ANNOUNCEMENTS_SEEN_SETTING_KEY,
   mergeSeenAnnouncements,
@@ -87,7 +90,8 @@ import { codedError, encodeCodedErrorMessage, parseCodedErrorMessage } from "../
 import { carryExpected } from "../../../../desktop/src/shared/expectedError";
 import { LaneShareError } from "./laneShareError";
 import type { LaneShareHostService } from "./laneShareHostService";
-import { cloudMoveSendRefusal, isSyncTurnStart } from "../power/cloudMoveMark";
+import { cloudMoveSendRefusal, isSyncMachineWork, isSyncTurnStart } from "../power/cloudMoveMark";
+import { cloudFreezeRefusalError } from "../power/cloudDeleteFreeze";
 import { resolveMachineAdeDir } from "../projects/machineLayout";
 import {
   decodeCrossMachineDestinationPreflightArgs,
@@ -906,6 +910,7 @@ function withGuestAgentNote<T extends { text: string; displayText?: string }>(
 type RegisteredRemoteCommand = {
   descriptor: SyncRemoteCommandDescriptor;
   observesAbort: boolean;
+  budgetMs: number | null;
   handler: (
     args: Record<string, unknown>,
     context: SyncRemoteCommandExecutionContext,
@@ -913,6 +918,9 @@ type RegisteredRemoteCommand = {
 };
 
 export const AI_STATUS_REMOTE_COMMAND_TIMEOUT_MS = 30_000;
+
+/** A PR read that fans out to GitHub: under the phone's 120 s wait for it, above the host's 60 s default. */
+const PR_GITHUB_READ_COMMAND_BUDGET_MS = 110_000;
 
 async function runAiStatusWithTimeout<T>(
   run: () => Promise<T>,
@@ -3641,6 +3649,7 @@ function parseChatModelCatalogArgs(value: Record<string, unknown>): AgentChatMod
     ...(mode === "cached" || mode === "refresh-stale" || mode === "force" ? { mode } : {}),
     ...(refreshProvider && MODEL_CATALOG_REFRESH_PROVIDERS.has(refreshProvider) ? { refreshProvider } : {}),
     ...(cursorSource ? { cursorSource } : {}),
+    ...(value.userRefresh === true ? { userRefresh: true } : {}),
   };
 }
 
@@ -4296,6 +4305,14 @@ async function buildLaneDetailPayload(
 
 type RemoteCommandRegistrationPolicy = SyncRemoteCommandPolicy & {
   observesAbort?: boolean;
+  /**
+   * How long the sync host lets this command run before a read gets an error
+   * reply (a write keeps running to its real outcome). Host-side only, never
+   * on the wire. Unset: the host's message budget (60 s). Set it for a read
+   * whose clients wait longer, at or above the read's own inner bound and
+   * under every client's wait (`syncHostService.ts` `handleCommandEnvelope`).
+   */
+  budgetMs?: number;
 };
 
 type RemoteCommandRegistrar = (
@@ -7325,15 +7342,21 @@ function registerCtoRemoteCommands({ args, register }: RemoteCommandRegistration
     requireService(args.ctoStateService, "CTO state service not available.").getSnapshot());
   // The project's CTO home machine, the same account setting the desktop reads
   // (`ctoHomeMachine.ts`): scope `repo:<origin>`, key `cto.homeMachine`.
+  // A renamed repository (`repositoryKeys`): read from every address this
+  // computer proved, the current address first; written to the current one.
+  const ctoHomeKeysFor = (origin: string | null) => {
+    const status = getSharedAccountAuthService({ secretsDir: resolveMachineAdeLayout().secretsDir }).getStatus();
+    return ctoHomeKeys(origin, status.signedIn ? status.userId ?? null : null);
+  };
   register("cto.getHomeMachine", { viewerAllowed: true }, async (payload) => {
-    const scope = accountRepoScopeKey(asTrimmedString(payload.gitOriginUrl));
-    if (!scope || !args.accountSettingsStore) return { available: false, value: null };
-    const value = args.accountSettingsStore.get(scope, CTO_HOME_SETTING_KEY);
-    return { available: true, value: isCtoHomeMachineRecord(value) ? value : null };
+    const keys = ctoHomeKeysFor(asTrimmedString(payload.gitOriginUrl));
+    const store = args.accountSettingsStore;
+    if (!keys || !store) return { available: false, value: null };
+    return { available: true, value: readCtoHomeAcross((scope, key) => store.get(scope, key), keys) };
   });
   // A phone write like `cto.updateIdentity`: paired devices may call it.
   register("cto.setHomeMachine", { viewerAllowed: true }, async (payload) => {
-    const scope = accountRepoScopeKey(asTrimmedString(payload.gitOriginUrl));
+    const scope = ctoHomeKeysFor(asTrimmedString(payload.gitOriginUrl))?.write ?? null;
     if (!scope) throw new Error("cto.setHomeMachine requires the repository's git origin.");
     const store = requireService(args.accountSettingsStore, "Account settings are not available on this machine.");
     const record = payload.record as Record<string, unknown> | null | undefined;
@@ -8575,7 +8598,9 @@ function registerPrAndDeeplinkRemoteCommands({ args, register }: RemoteCommandRe
     args.prService.syncLanePr(parseLaneIdArgs(payload, "prs.syncLanePr").laneId));
   register("prs.reconcileOnFocus", { viewerAllowed: true }, async (payload) =>
     args.prService.reconcileOnFocus({ force: payload?.force === true }));
-  register("prs.refresh", { viewerAllowed: true, observesAbort: true }, async (payload) =>
+  // The phone waits 120 s for these two (SyncRequestTimeout.commandTimeoutNanoseconds): they fan out
+  // to GitHub. The host answers inside that wait instead of at its 60 s default.
+  register("prs.refresh", { viewerAllowed: true, observesAbort: true, budgetMs: PR_GITHUB_READ_COMMAND_BUDGET_MS }, async (payload) =>
     refreshPullRequestsForSync(args, parsePrRefreshSyncArgs(payload)));
   // iOS "Send to your Mac" deeplink bounce. Mobile cannot natively open a
   // lane / repo-branch / cross-repo PR deeplink, so it forwards the URL to
@@ -8623,7 +8648,7 @@ function registerPrAndDeeplinkRemoteCommands({ args, register }: RemoteCommandRe
   register("prs.getReviews", { viewerAllowed: true, observesAbort: true }, async (payload) => args.prService.getReviews(requirePrId(payload, "prs.getReviews")));
   register("prs.getComments", { viewerAllowed: true, observesAbort: true }, async (payload) => args.prService.getComments(requirePrId(payload, "prs.getComments")));
   register("prs.getFiles", { viewerAllowed: true, observesAbort: true }, async (payload) => args.prService.getFiles(requirePrId(payload, "prs.getFiles")));
-  register("prs.getGitHubSnapshot", { viewerAllowed: true, observesAbort: true }, async (payload) =>
+  register("prs.getGitHubSnapshot", { viewerAllowed: true, observesAbort: true, budgetMs: PR_GITHUB_READ_COMMAND_BUDGET_MS }, async (payload) =>
     args.prService.getGithubSnapshot({
       force: payload.force === true,
       automaticRefresh: payload.automaticRefresh === true,
@@ -8861,10 +8886,11 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
     ) => Promise<unknown>,
     scope: SyncRemoteCommandDescriptor["scope"] = "project",
   ) => {
-    const { observesAbort = false, ...descriptorPolicy } = policy;
+    const { observesAbort = false, budgetMs, ...descriptorPolicy } = policy;
     registry.set(action, {
       descriptor: { action, scope, policy: descriptorPolicy },
       observesAbort,
+      budgetMs: typeof budgetMs === "number" && Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : null,
       handler,
     });
   };
@@ -9274,6 +9300,11 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
       return registry.get(action as SyncRemoteCommandAction)?.descriptor ?? null;
     },
 
+    /** The command's own budget on the sync host, or null for the host's default. Never sent to clients. */
+    getBudgetMs(action: string): number | null {
+      return registry.get(action as SyncRemoteCommandAction)?.budgetMs ?? null;
+    },
+
     /**
      * Returns every Mac Desktop lease this sync connection took.
      *
@@ -9305,6 +9336,15 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
       const handler = registry.get(payload.action as SyncRemoteCommandAction);
       if (!handler) {
         throw new Error(`Unsupported remote command: ${payload.action}`);
+      }
+      // This DAEX Cloud computer goes to sleep or is deleted next
+      // (`cloudDeleteFreeze.ts`): work would land after the save it rests
+      // with. Refused before the handler; a sleep's refusal carries
+      // `computer_sleeping`, so ADE Web queues a chat send on the account or
+      // wakes the computer for a launch.
+      if (isSyncMachineWork(payload.action, payload.args)) {
+        const frozen = cloudFreezeRefusalError();
+        if (frozen) throw frozen;
       }
       // A move of this ADE Cloud computer holds it (`cloudMoveMark.ts`): a
       // command that starts a turn (a send, a launch, text for a CLI) would

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseCliArgs } from "./cli";
 import { extractMachineTargeting } from "./cliMachineTargeting";
 import { chatIdForLookup, locateChatOnAccount, routedToLocation } from "./cliChatLocate";
+import { localTestSocketPath } from "./test/localSocket";
 
 /**
  * "Which machine has this chat?", asked through this machine's brain. The
@@ -37,7 +38,7 @@ afterEach(async () => {
 /** A brain whose machines answer as `answers` says; returns the machines each lookup asked. */
 async function startBrain(machines: Machine[], answers: Record<string, Answer>) {
   const asked: string[] = [];
-  const socketPath = path.join(dir, "b.sock");
+  const socketPath = localTestSocketPath(dir, "b.sock");
   const answer = (method: string, params: Record<string, any>): unknown => {
     if (method === "ade/initialize") return { serverInfo: { name: "test" }, capabilities: {}, runtimeInfo: { defaultRole: "cto" } };
     if (method === "chats.locate") return answers.here ?? { found: false };

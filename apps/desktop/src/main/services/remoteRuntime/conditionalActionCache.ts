@@ -13,14 +13,23 @@ type Entry = { targetId: string; etag: string; chars: number; record: Record<str
  * The caller side of a conditional `run_ade_action` read (see
  * `shared/conditionalActionResult.ts`): the last large result of each call, by
  * target, project, action and arguments, with the etag its host gave it.
+ *
+ * Kept across a dropped and redialed link: the host still runs the read and
+ * says "not modified" only when it would send the same bytes again, so a kept
+ * copy is never shown unless the host vouches for it. `scope` names the machine
+ * and account a result came from (`remoteConnectionPool` passes the paired
+ * host's device id and the target's account owner), so a target id that is
+ * re-paired to another machine or account never matches an older copy; the
+ * pool also forgets a target's copies when it is removed or its account changes.
  */
 export class ConditionalActionCache {
   private readonly entries = new Map<string, Entry>();
   private totalChars = 0;
 
-  key(targetId: string, projectId: string, request: RemoteRuntimeActionRequest): string {
+  key(targetId: string, projectId: string, request: RemoteRuntimeActionRequest, scope = ""): string {
     return JSON.stringify([
       targetId,
+      scope,
       projectId,
       request.domain,
       request.action,

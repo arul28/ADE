@@ -1,11 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowRight,
+  AppWindow,
+  CaretRight,
+  ChatsCircle,
   CheckCircle,
   CircleNotch,
+  FileText,
   FolderSimple,
   HardDrive,
+  Info,
   Laptop,
+  Package,
   Robot,
   Warning,
   XCircle,
@@ -19,7 +24,7 @@ import {
   type ProjectMoveStepId,
   type ProjectMoveVolume,
 } from "../../../shared/types/projectMove";
-import { Dialog } from "../ui/dialog";
+import { Dialog, type DialogAction } from "../ui/dialog";
 import { localProjectBindingForRoot, useAppStore, useRootAppStore } from "../../state/appStore";
 import { getAppDefaultModelDescriptor, getDefaultModelDescriptor } from "../../../shared/modelRegistry";
 import { issueChatLaunchArgs } from "../../lib/linearBatchLaunch";
@@ -42,8 +47,26 @@ import "../settings/primitives/settingsModern.css";
 import "./projectMove.css";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
+import { checkProjectFolderName } from "../../../shared/projectFolderName";
+import { isMacPlatform, isWindowsPlatform } from "../../lib/platform";
+import { isImeComposing } from "../../lib/imeComposition";
 
 type Stage = "setup" | "moving" | "done" | "failed";
+
+/**
+ * `move`: pick a drive and folder, and the folder's name. `rename`: the same
+ * engine with the parent fixed, so only the name changes. Both copy, check,
+ * then swap, and keep the original at a parked name until it is deleted.
+ */
+export type ProjectFolderDialogMode = "move" | "rename";
+
+function baseName(root: string): string {
+  return root.split(/[\\/]/u).filter(Boolean).pop() ?? root;
+}
+
+function namePlatform(): string {
+  return isMacPlatform() ? "darwin" : isWindowsPlatform() ? "win32" : "linux";
+}
 
 /** Wait this long after the destination changes before checking it. */
 const CHECK_DEBOUNCE_MS = 250;
@@ -65,15 +88,68 @@ function stepState(step: ProjectMoveStepId, current: ProjectMoveStepId): "done" 
   return a < b ? "done" : a === b ? "current" : "todo";
 }
 
-function Issue({ check }: { check: Pick<ProjectMoveCheck, "status" | "title" | "detail" | "items"> }) {
+/**
+ * A warning that applies, as one compact row: the icon, the line, and the
+ * one thing under it that helps (which terminals close, else what to do).
+ */
+function Issue({ check }: { check: Pick<ProjectMoveCheck, "id" | "status" | "title" | "detail" | "items"> }) {
   const Icon = check.status === "blocked" ? XCircle : Warning;
+  const items = check.items?.length ? check.items.slice(0, 3).map(displayPath).join(", ") + (check.items.length > 3 ? ` +${check.items.length - 3}` : "") : null;
+  const sub = check.id === "quiet" ? items : check.detail ?? items;
   return (
     <div className="ade-pm-issue" data-status={check.status}>
-      <Icon size={15} weight="fill" />
+      <Icon size={14} weight="fill" />
       <div>
         <div className="ade-pm-issue-title">{check.title}</div>
-        {check.detail ? <div className="ade-pm-muted">{check.detail}</div> : null}
-        {check.items?.length ? <div className="ade-pm-muted ade-pm-mono">{check.items.slice(0, 3).map(displayPath).join(", ")}</div> : null}
+        {sub ? <div className="ade-pm-muted" title={check.items?.join("\n")}>{sub}</div> : null}
+      </div>
+    </div>
+  );
+}
+
+/** One fact behind Details: an icon, a line, and what it means. */
+type Fact = { id: string; icon: React.ReactNode; title: React.ReactNode; detail?: string; paths?: string[] };
+
+/** A note's text: a line that is one word (a file path) is listed as a path. */
+function splitNoteDetail(detail: string): { text: string; paths: string[] } {
+  const lines = detail.split("\n").map((line) => line.trim()).filter(Boolean);
+  const paths = lines.filter((line) => !/\s/u.test(line));
+  return { text: lines.filter((line) => /\s/u.test(line)).join(" "), paths };
+}
+
+const NOTE_ICON: Record<string, React.ReactNode> = {
+  mentions: <FileText size={14} />,
+  dependencies: <Package size={14} />,
+  "drive-connected": <HardDrive size={14} />,
+  backup: <HardDrive size={14} />,
+};
+
+/**
+ * Where the project goes: the folder it is in now, a line, and the new one.
+ * The new end is the editable field in setup and plain text after.
+ */
+function Route({ from, fromMono, to, editable, children }: {
+  from: string;
+  fromMono?: boolean;
+  to?: string;
+  editable: boolean;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="ade-pm-route">
+      <div className="ade-pm-route-row" data-end="from">
+        <span className="ade-pm-route-mark" aria-hidden="true" />
+        <span className={fromMono ? "ade-pm-route-from ade-pm-mono" : "ade-pm-route-from"} title={from}>
+          <span className="ade-dialog-sr-only">From </span>{from}
+        </span>
+      </div>
+      <div className="ade-pm-route-row" data-end="to" data-editable={editable ? "true" : undefined}>
+        <span className="ade-pm-route-mark" aria-hidden="true" />
+        <div className="ade-pm-route-to">
+          {editable ? children : (
+            <span className={fromMono ? "ade-pm-route-to-text ade-pm-mono" : "ade-pm-route-to-text"} title={to}><span className="ade-dialog-sr-only">To </span>{to}</span>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -84,14 +160,22 @@ export function MoveProjectDialog({
   onClose,
   projectRoot,
   projectName,
+  mode = "move",
 }: {
   open: boolean;
   onClose: () => void;
   projectRoot: string;
+  /** The name the project shows, for titles. The folder's name is edited separately. */
   projectName: string;
+  mode?: ProjectFolderDialogMode;
 }) {
   const api = window.ade?.projectMove;
+  const renaming = mode === "rename";
+  const currentFolderName = baseName(projectRoot);
   const [stage, setStage] = useState<Stage>("setup");
+  // The folder's own name, never the display name: a display name that
+  // differs from the folder must not turn a move into a rename.
+  const [folderName, setFolderName] = useState(currentFolderName);
   const [volumes, setVolumes] = useState<ProjectMoveVolume[] | null>(null);
   const [parentFolder, setParentFolder] = useState<string | null>(null);
   const [moveHistory, setMoveHistory] = useState(false);
@@ -125,9 +209,27 @@ export function MoveProjectDialog({
   const checkModelId = checkConfig.modelId || defaultModelId;
   const checkRequest = useRef(0);
   const moveStarted = useRef(false);
+  // The dialog opens on the name field with the name selected, as Finder's
+  // rename does: typing replaces it. Only the first focus selects.
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const nameSelected = useRef(false);
+  // The last check's answer, for drawing only: the switches and Details keep
+  // their place while a new name is checked, so the dialog doesn't jump on
+  // every keystroke. What a press sends always comes from `preflight`.
+  const shownPreflight = useRef<ProjectMovePreflight | null>(null);
 
   const sourceVolume = useMemo(() => (volumes ? volumeFor(projectRoot, volumes) : null), [projectRoot, volumes]);
-  const destinationRoot = parentFolder ? joinParentAndName(parentFolder, projectName) : null;
+  const sourceParent = parentOf(projectRoot);
+  const targetParent = renaming ? sourceParent : parentFolder;
+  // A move that keeps the folder's present name is not name-checked: an
+  // existing folder may carry a name the rule refuses (the engine agrees).
+  const nameCheck = folderName === currentFolderName && targetParent !== sourceParent
+    ? { ok: true as const, name: folderName }
+    : checkProjectFolderName(folderName, {
+      currentName: targetParent === sourceParent ? currentFolderName : null,
+      platform: namePlatform(),
+    });
+  const destinationRoot = targetParent && nameCheck.ok ? joinParentAndName(targetParent, nameCheck.name) : null;
   const selectedVolume = volumes && destinationRoot ? volumeFor(destinationRoot, volumes) : null;
 
   useEffect(() => {
@@ -137,6 +239,12 @@ export function MoveProjectDialog({
     setRecord(null);
     setProgress(null);
     setError(null);
+    setFolderName(baseName(projectRoot));
+    moveStarted.current = false;
+    nameSelected.current = false;
+    shownPreflight.current = null;
+    // A rename stays in its folder: there is no drive to pick.
+    if (renaming) return undefined;
     let cancelled = false;
     void api.listVolumes().then((list) => {
       if (cancelled) return;
@@ -151,7 +259,7 @@ export function MoveProjectDialog({
     return () => {
       cancelled = true;
     };
-  }, [api, open, projectRoot]);
+  }, [api, open, projectRoot, renaming]);
 
   useEffect(() => {
     if (!open || !api) return undefined;
@@ -174,8 +282,9 @@ export function MoveProjectDialog({
   }, [api, destinationRoot, projectRoot]);
 
   useEffect(() => {
-    if (stage !== "setup" || !destinationRoot) return undefined;
+    if (stage !== "setup") return undefined;
     setPreflight(null);
+    if (!destinationRoot) return undefined;
     const timer = window.setTimeout(runChecks, CHECK_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [destinationRoot, runChecks, stage]);
@@ -265,48 +374,180 @@ export function MoveProjectDialog({
   };
 
   if (!api) return null;
+  if (preflight) shownPreflight.current = preflight;
+  const shown = preflight ?? shownPreflight.current;
 
   const issues = (preflight?.checks ?? [])
     .filter((check) => check.status !== "ok")
     .sort((a, b) => (a.status === b.status ? 0 : a.status === "blocked" ? -1 : 1));
   const blocked = issues.some((check) => check.status === "blocked");
+  // A refused destination (a folder already there, a path too long) is about
+  // the field: it shows under it, like a name the rule refuses.
+  const destinationIssue = issues.find((check) => check.id === "destination" && check.status === "blocked") ?? null;
+  const blockers = issues.filter((check) => check.status === "blocked" && check !== destinationIssue);
+  const warnings = issues.filter((check) => check.status === "warning");
   const canCopyDependencies = Boolean(preflight?.canCopyDependencies);
   const copyDependencies = canCopyDependencies && (preflight?.sameDrive || (copyDependenciesChoice ?? true));
-  const otherHistory = (preflight?.agentHistory ?? []).filter((entry) => entry.handling === "move" && entry.count > 0 && !entry.adeOwned);
-  const afterMove = [
-    ...(preflight?.notes ?? []),
-    ...(preflight?.agentHistory ?? [])
-      .filter((entry) => entry.handling === "report")
-      .map((entry) => ({ id: entry.provider, title: `${entry.label} chats stay at the old location`, detail: entry.detail })),
-  ];
+  const shownCopyDependencies = Boolean(shown?.canCopyDependencies) && (shown?.sameDrive || (copyDependenciesChoice ?? true));
+  const otherHistory = (shown?.agentHistory ?? []).filter((entry) => entry.handling === "move" && entry.count > 0 && !entry.adeOwned);
   const moving = stage === "moving";
   const canMove = stage === "setup" && !checking && Boolean(preflight) && !blocked && Boolean(destinationRoot);
   const problems = record?.problems ?? [];
+  const nameProblem = nameCheck.ok ? null : nameCheck.problem;
+  // Typing the folder's own name back is no change, not a mistake to flag.
+  const showNameProblem = nameProblem !== null && folderName !== currentFolderName;
+  const fieldProblem = showNameProblem
+    ? nameProblem
+    : destinationIssue
+      ? (destinationIssue.detail ?? destinationIssue.title).split(destinationRoot ?? "\0").join(destinationRoot ? displayPath(destinationRoot) : "")
+      : null;
+  const newName = nameCheck.ok ? nameCheck.name : folderName;
+  const destinationName = selectedVolume ? (selectedVolume.internal ? "this Mac" : selectedVolume.name) : null;
+  const verb = renaming ? "Rename folder" : "Move project";
 
-  const title: Record<Stage, string> = {
-    setup: `Move ${projectName}`,
-    moving: `Moving ${projectName}`,
-    done: `${projectName} moved`,
-    failed: "The move didn't finish",
-  };
+  const title: Record<Stage, string> = renaming
+    ? {
+        setup: "Rename folder",
+        moving: "Renaming folder",
+        done: "Folder renamed",
+        failed: "The rename didn't finish",
+      }
+    : {
+        setup: `Move ${projectName}`,
+        moving: `Moving ${projectName}`,
+        done: `${projectName} moved`,
+        failed: "The move didn't finish",
+      };
 
-  const footers: Record<Stage, React.ReactNode> = {
-    setup: (
-      <>
-        <button type="button" className="kit-btn kit-btn-ghost" onClick={onClose}>Cancel</button>
-        <button type="button" className="kit-btn kit-btn-primary" disabled={!canMove} onClick={() => void startMove()}>Move</button>
-      </>
-    ),
-    moving: <span className="ade-pm-muted">Keep the drive connected.</span>,
-    failed: (
-      <>
-        <button type="button" className="kit-btn kit-btn-ghost" onClick={onClose}>Close</button>
-        <button type="button" className="kit-btn kit-btn-primary" onClick={() => { moveStarted.current = false; setStage("setup"); runChecks(); }}>Try again</button>
-      </>
-    ),
+  // Why the primary button can't be pressed yet, for its tooltip.
+  const waitReason = stage !== "setup" || canMove ? undefined
+    : !destinationRoot ? (fieldProblem ?? "Choose a folder.")
+      : checking || (!preflight && !error) ? "Checking the new folder first."
+        : fieldProblem ?? blockers[0]?.title ?? error ?? undefined;
+
+  const nameInput = (
+    <input
+      ref={nameInputRef}
+      className={renaming ? "ade-dialog-input ade-pm-name-input" : "ade-pm-dest-input"}
+      aria-label="Folder name"
+      aria-invalid={fieldProblem ? true : undefined}
+      aria-describedby="ade-pm-field-line"
+      spellCheck={false}
+      autoCapitalize="off"
+      autoCorrect="off"
+      value={folderName}
+      onFocus={(event) => {
+        if (!renaming || nameSelected.current) return;
+        nameSelected.current = true;
+        event.currentTarget.select();
+      }}
+      onChange={(event) => setFolderName(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" && !isImeComposing(event) && canMove) {
+          event.preventDefault();
+          void startMove();
+        }
+      }}
+    />
+  );
+
+  // Under the field: the full new path, or what is wrong with it.
+  const fieldLine = (
+    <div id="ade-pm-field-line" className="ade-pm-field-line" data-problem={fieldProblem ? "true" : undefined} data-mode={mode} role={fieldProblem ? "alert" : undefined}>
+      {fieldProblem ?? (renaming && destinationRoot ? <span className="ade-pm-mono" title={destinationRoot}>{displayPath(destinationRoot)}</span> : null)}
+    </div>
+  );
+
+  const destinationField = renaming ? nameInput : (
+    <div className="ade-pm-dest" data-invalid={fieldProblem ? "true" : undefined}>
+      <button type="button" className="ade-pm-dest-parent" data-pick="true" onClick={() => void chooseFolder()} title="Choose another folder">
+        <FolderSimple size={13} />
+        <span>{targetParent ? `${displayPath(targetParent)}/` : "Choose a folder"}</span>
+      </button>
+      {nameInput}
+    </div>
+  );
+
+  // Secondary facts, behind one closed Details: none of them needs a choice.
+  const facts: Fact[] = [];
+  if (nameCheck.ok) {
+    const parked = `${currentFolderName} (${renaming || targetParent === sourceParent ? `renamed to ${nameCheck.name}` : `moved to ${selectedVolume?.internal ? "This Mac" : selectedVolume?.name ?? "new drive"}`})`;
+    facts.push({
+      id: "old-folder",
+      icon: <FolderSimple size={14} />,
+      title: <>The old folder stays as <span className="ade-pm-mono-inline">{parked}</span></>,
+      detail: renaming || shown?.sameDrive ? "Until you delete it. It takes almost no space." : "Until you delete it.",
+    });
+  }
+  facts.push({
+    id: "outside",
+    icon: <AppWindow size={14} />,
+    title: `Editors outside ${BRAND.NAME} keep the old folder`,
+    detail: "Close the ones that have it open, so nothing is written there.",
+  });
+  if (!renaming && shown?.sameDrive && shown.dependencyBytes > 0) {
+    facts.push({ id: "same-drive-dependencies", icon: <Package size={14} />, title: "Dependencies come along", detail: `${formatBytes(shown.dependencyBytes)} of node_modules are cloned on the same drive.` });
+  }
+  for (const note of shown?.notes ?? []) {
+    // The switch above already offers the copy: past its first line, the
+    // dependencies note keeps only what the switch doesn't say.
+    const { text, paths } = splitNoteDetail(note.id === "dependencies" ? note.detail.split("\n").slice(1).join("\n") : note.detail);
+    facts.push({
+      id: note.id,
+      icon: NOTE_ICON[note.id] ?? <Info size={14} />,
+      title: note.title,
+      // The file list says it; the check agent offers the edits after.
+      detail: note.id === "mentions" ? `Not edited. The check agent offers the changes after the ${renaming ? "rename" : "move"}.` : text,
+      paths,
+    });
+  }
+  for (const entry of shown?.agentHistory ?? []) {
+    if (entry.handling !== "report") continue;
+    facts.push({ id: `history-${entry.provider}`, icon: <ChatsCircle size={14} />, title: `${entry.label} chats stay at the old folder`, detail: entry.detail });
+  }
+
+  const ready = Boolean(destinationRoot) && !checking && Boolean(preflight) && !blocked;
+  const footerStatus: React.ReactNode = stage === "moving"
+    ? <span className="ade-pm-meta">{renaming ? `${projectName} opens again when it's done.` : "Keep the drive connected."}</span>
+    : stage !== "setup" || !destinationRoot || error ? null
+      : checking || !preflight ? (
+        <span className="ade-pm-meta"><CircleNotch size={12} className="animate-spin" /> Checking</span>
+      ) : ready ? (
+        <span className="ade-pm-meta">
+          {formatBytes(preflight.copyBytes)}{renaming ? "" : " to copy"}, {preflight.laneCount === 0 ? "no lanes" : `${preflight.laneCount} lane${preflight.laneCount === 1 ? "" : "s"}`}
+        </span>
+      ) : null;
+
+  const actions: Record<Stage, DialogAction[]> = {
+    setup: [
+      { label: "Cancel", variant: "secondary", onClick: onClose },
+      { label: verb, variant: "solid", disabled: !canMove, title: waitReason, onClick: () => void startMove() },
+    ],
+    moving: [],
+    failed: [
+      { label: "Close", variant: "secondary", onClick: onClose },
+      { label: "Try again", variant: "solid", onClick: () => { moveStarted.current = false; setStage("setup"); runChecks(); } },
+    ],
     // While the check agent is being set up, Start agent is the one primary action.
-    done: <button type="button" className={checkOpen ? "kit-btn kit-btn-ghost" : "kit-btn kit-btn-primary"} onClick={onClose}>Done</button>,
+    done: checkOpen
+      ? [
+          { label: "Done", variant: "secondary", disabled: startingCheck, onClick: onClose },
+          { label: "Start agent", variant: "solid", busy: startingCheck, onClick: () => void startAgentCheck() },
+        ]
+      : [{ label: "Done", variant: "solid", autoFocus: true, onClick: onClose }],
   };
+
+  const route = (editable: boolean) => (
+    <Route
+      from={renaming ? currentFolderName : displayPath(projectRoot)}
+      fromMono={!renaming}
+      to={destinationRoot ? (renaming ? baseName(destinationRoot) : displayPath(destinationRoot)) : ""}
+      editable={editable}
+    >
+      {destinationField}
+      {fieldLine}
+    </Route>
+  );
 
   return (
     <Dialog
@@ -315,17 +556,22 @@ export function MoveProjectDialog({
         if (!next && !moving) onClose();
       }}
       title={title[stage]}
-      size="md"
+      tone="accent"
+      // The top edge stays put as the body grows (a check result, Details).
+      placement="top"
+      width={renaming ? 460 : 520}
       dismissible={!moving}
-      hideClose={moving}
+      hideClose
       hideHeader={stage === "done"}
-      footer={<div className="ade-pm-footer">{footers[stage]}</div>}
+      initialFocusRef={stage === "setup" ? nameInputRef : undefined}
+      focusKey={stage}
+      footerStart={footerStatus}
+      actions={actions[stage]}
       testId="move-project-dialog"
     >
-      <div className="ade-pm">
-        {stage === "setup" ? (
-          <>
-            <div className="ade-modern-choices" role="radiogroup" aria-label="Drive">
+      <div className="ade-pm" data-stage={stage}>
+        {stage === "setup" && !renaming ? (
+          <div className="ade-modern-choices" role="radiogroup" aria-label="Drive">
               {(volumes ?? []).map((volume) => {
                 const percentFree = volume.totalBytes ? (volume.freeBytes / volume.totalBytes) * 100 : 100;
                 const selected = selectedVolume?.mountPath === volume.mountPath;
@@ -354,97 +600,119 @@ export function MoveProjectDialog({
                 );
               })}
               {volumes === null ? <span className="ade-pm-muted"><CircleNotch size={12} className="animate-spin" /> Finding drives</span> : null}
-            </div>
+          </div>
+        ) : null}
 
-            {destinationRoot ? (
-              <button type="button" className="ade-pm-path" onClick={() => void chooseFolder()} title="Choose another folder">
-                <FolderSimple size={14} />
-                <span className="ade-pm-mono">{displayPath(destinationRoot)}</span>
-                <span className="ade-pm-path-action">Change</span>
-              </button>
+        {stage === "setup" ? (
+          <>
+            {route(true)}
+
+            <p className="ade-pm-lede">
+              {projectName} closes and reopens from {renaming || !destinationName ? "the new folder" : destinationName}. Lanes, chats and settings come along.
+            </p>
+
+            {error ? (
+              <Banner
+                layout="inline"
+                model={{
+                  id: "project-move-check-error",
+                  tone: "error",
+                  title: error,
+                  actions: [{ label: "Check again", variant: "secondary", onClick: runChecks }],
+                }}
+              />
+            ) : null}
+            {blockers.map((check) => (
+              <Banner
+                key={check.id}
+                layout="inline"
+                model={{
+                  id: `project-move-blocked-${check.id}`,
+                  // Agents at work are a wait, not a failure.
+                  tone: check.id === "quiet" ? "warning" : "error",
+                  report: false,
+                  title: check.title,
+                  detail: check.detail,
+                  // What is in the way, by name (the running chats), under what to do.
+                  extra: check.items?.length ? (
+                    <ul className="ade-pm-blockers">
+                      {check.items.slice(0, 4).map((item) => <li key={item}>{displayPath(item)}</li>)}
+                      {check.items.length > 4 ? <li>{check.items.length - 4} more</li> : null}
+                    </ul>
+                  ) : undefined,
+                  actions: [{ label: checking ? "Checking" : "Check again", variant: "secondary", busy: checking, onClick: runChecks }],
+                }}
+              />
+            ))}
+            {warnings.length ? (
+              <div className="ade-pm-issues">
+                {warnings.map((check) => <Issue key={check.id} check={check} />)}
+              </div>
             ) : null}
 
-            <div className="ade-pm-status" aria-live="polite">
-              {checking || (!preflight && !error) ? (
-                <span className="ade-pm-muted"><CircleNotch size={12} className="animate-spin" /> Checking</span>
-              ) : preflight && !blocked ? (
-                <span className="ade-pm-ready">
-                  <span className="kit-dot" data-state="ok" />
-                  Ready
-                  <span className="ade-pm-muted kit-num">
-                    {formatBytes(preflight.copyBytes)} · {preflight.laneCount} lane{preflight.laneCount === 1 ? "" : "s"}
-                  </span>
-                </span>
-              ) : null}
-              {error && stage === "setup" ? <Issue check={{ status: "blocked", title: error }} /> : null}
-              {issues.map((check) => <Issue key={check.id} check={check} />)}
-            </div>
-
-            {preflight && preflight.dependencyBytes > 0 ? (
-              preflight.sameDrive ? (
-                <div className="ade-pm-option">
-                  <span>
-                    <span className="ade-pm-issue-title">Dependencies come along</span>
-                    <span className="ade-pm-muted">Same drive: {formatBytes(preflight.dependencyBytes)} of node_modules are cloned, so nothing needs reinstalling.</span>
-                  </span>
-                </div>
-              ) : (
-                <label className="ade-pm-option">
-                  <span>
-                    <span className="ade-pm-issue-title">Copy dependencies too ({formatBytes(preflight.dependencyBytes)})</span>
-                    <span className="ade-pm-muted">
-                      {canCopyDependencies
-                        ? `Nothing to reinstall after the move. Off: ${BRAND.NAME} offers to reinstall them afterwards.`
-                        : `Not enough room on the new drive. ${BRAND.NAME} offers to reinstall them after the move.`}
+            {(!renaming && shown && shown.dependencyBytes > 0 && !shown.sameDrive) || otherHistory.length ? (
+              <div className="ade-pm-options">
+                {!renaming && shown && shown.dependencyBytes > 0 && !shown.sameDrive ? (
+                  <label className="ade-pm-option">
+                    <span>
+                      <span className="ade-pm-option-title">Copy dependencies <span className="ade-pm-muted">{formatBytes(shown.dependencyBytes)}</span></span>
+                      <span className="ade-pm-muted">
+                        {shown.canCopyDependencies
+                          ? "Nothing to reinstall after the move."
+                          : `Not enough room on ${destinationName ?? "the new drive"}. Reinstall them after the move.`}
+                      </span>
                     </span>
-                  </span>
-                  <SettingsToggle
-                    checked={copyDependencies}
-                    disabled={!canCopyDependencies}
-                    onChange={setCopyDependenciesChoice}
-                    label="Copy dependencies too"
-                  />
-                </label>
-              )
+                    <SettingsToggle
+                      checked={shownCopyDependencies}
+                      disabled={!shown.canCopyDependencies}
+                      onChange={setCopyDependenciesChoice}
+                      label="Copy dependencies"
+                    />
+                  </label>
+                ) : null}
+
+                {otherHistory.length ? (
+                  <label className="ade-pm-option">
+                    <span>
+                      <span className="ade-pm-option-title">Move {listNames(otherHistory.map((entry) => entry.label))} history</span>
+                      <span className="ade-pm-muted">Their past sessions for this project open from the new folder.</span>
+                    </span>
+                    <SettingsToggle checked={moveHistory} onChange={setMoveHistory} label={`Move ${listNames(otherHistory.map((entry) => entry.label))} history`} />
+                  </label>
+                ) : null}
+              </div>
             ) : null}
 
-            {otherHistory.length ? (
-              <label className="ade-pm-option">
-                <span>
-                  <span className="ade-pm-issue-title">Move {otherHistory.map((entry) => entry.label).join(", ")} history too</span>
-                  <span className="ade-pm-muted">Renames this project's folders only.</span>
-                </span>
-                <SettingsToggle checked={moveHistory} onChange={setMoveHistory} label="Move other tools' history" />
-              </label>
-            ) : null}
-
-            {preflight && afterMove.length ? (
-              <div className="ade-pm-after">
-                <span className="kit-eyebrow">After the move</span>
-                <ul>
-                  {afterMove.map((note) => (
-                    <li key={note.id}>
-                      {note.detail ? (
-                        <details>
-                          <summary>{note.title}</summary>
-                          <span className="ade-pm-muted" style={{ whiteSpace: "pre-wrap", display: "block", marginTop: 4 }}>{note.detail}</span>
-                        </details>
-                      ) : note.title}
+            {facts.length ? (
+              <details className="ade-pm-details">
+                <summary>
+                  <CaretRight size={11} weight="bold" className="ade-pm-details-caret" />
+                  Details
+                </summary>
+                <ul className="ade-pm-facts">
+                  {facts.map((fact) => (
+                    <li key={fact.id}>
+                      {fact.icon}
+                      <div>
+                        <div className="ade-pm-fact-title">{fact.title}</div>
+                        {fact.detail ? <div className="ade-pm-muted">{fact.detail}</div> : null}
+                        {fact.paths?.length ? (
+                          <ul className="ade-pm-paths">
+                            {fact.paths.map((line) => <li key={line} className="ade-pm-mono" title={line}>{line}</li>)}
+                          </ul>
+                        ) : null}
+                      </div>
                     </li>
                   ))}
                 </ul>
-              </div>
+              </details>
             ) : null}
           </>
         ) : null}
 
         {stage === "moving" ? (
           <>
-            <div className="ade-pm-route ade-pm-mono">
-              <span>{displayPath(projectRoot)}</span>
-              <ArrowRight size={12} />
-              <span>{destinationRoot ? displayPath(destinationRoot) : ""}</span>
-            </div>
+            {route(false)}
             <ol className="ade-pm-steps">
               {PROJECT_MOVE_STEPS.map((step) => {
                 const state = stepState(step.id, progress?.step ?? "prepare");
@@ -468,18 +736,21 @@ export function MoveProjectDialog({
         ) : null}
 
         {stage === "failed" ? (
-          <Banner
-            layout="inline"
-            model={{
-              id: "project-move-failed",
-              tone: "error",
-              title: error ?? "Something went wrong.",
-              // Only the engine's own report proves the original was left alone.
-              detail: record && !record.originalParkedAt
-                ? "Your project wasn't changed."
-                : "Check that the project opens where it was before you try again.",
-            }}
-          />
+          <>
+            {route(false)}
+            <Banner
+              layout="inline"
+              model={{
+                id: "project-move-failed",
+                tone: "error",
+                title: error ?? "Something went wrong.",
+                // Only the engine's own report proves the original was left alone.
+                detail: record && !record.originalParkedAt
+                  ? `${projectName} wasn't changed. It's still at ${displayPath(projectRoot)}.`
+                  : `Check that ${projectName} opens where it was before you try again.`,
+              }}
+            />
+          </>
         ) : null}
 
         {stage === "done" && record ? (
@@ -487,12 +758,20 @@ export function MoveProjectDialog({
             <div className="ade-pm-hero">
               <CheckCircle size={22} weight="fill" />
               <div>
-                <div className="ade-pm-hero-title">{projectName} is now on {record.destinationInternal ? "this Mac" : record.destinationVolumeName ?? "the new drive"}</div>
+                <div className="ade-pm-hero-title">
+                  {renaming
+                    ? `The folder is now ${baseName(record.destinationRoot)}`
+                    : `${projectName} is now on ${record.destinationInternal ? "this Mac" : record.destinationVolumeName ?? "the new drive"}`}
+                </div>
                 <div className="ade-pm-muted ade-pm-mono">{displayPath(record.destinationRoot)}</div>
               </div>
             </div>
 
-            {problems.map((line) => <Issue key={line} check={{ status: "warning", title: line }} />)}
+            {problems.length ? (
+              <div className="ade-pm-issues">
+                {problems.map((line) => <Issue key={line} check={{ id: "lanes", status: "warning", title: line }} />)}
+              </div>
+            ) : null}
 
             <div className="kit-card">
               <div className="kit-card-body" data-flush="true">
@@ -502,10 +781,13 @@ export function MoveProjectDialog({
                     <div className="ade-pm-issue-title">Check it with an agent</div>
                     <div className="ade-pm-muted">Reinstalls, builds, finds old paths. Asks before changing anything.</div>
                   </div>
-                  {checkOpen ? null : (
+                  {checkOpen ? (
+                    <button type="button" className="kit-btn kit-btn-ghost" data-size="sm" disabled={startingCheck} onClick={() => setCheckOpen(false)}>Cancel</button>
+                  ) : (
                     <button
                       type="button"
                       className="kit-btn"
+                      data-size="sm"
                       onClick={() => {
                         setCheckPrompt((current) => current || agentCheckPrompt(record));
                         setCheckOpen(true);
@@ -530,17 +812,11 @@ export function MoveProjectDialog({
                       disabled={startingCheck}
                       onChange={(event) => setCheckPrompt(event.target.value)}
                     />
-                    <div className="ade-pm-check-actions">
-                      <button type="button" className="kit-btn kit-btn-ghost" data-size="sm" disabled={startingCheck} onClick={() => setCheckOpen(false)}>Cancel</button>
-                      <button type="button" className="kit-btn kit-btn-primary" data-size="sm" disabled={startingCheck} onClick={() => void startAgentCheck()}>
-                        {startingCheck ? <CircleNotch size={12} className="animate-spin" /> : null}
-                        Start agent
-                      </button>
-                    </div>
                   </div>
                 ) : null}
                 <div className="kit-rule" />
-                <div className="ade-pm-row">
+                {/* The three choices sit under the text, so the path has the row's width. */}
+                <div className="ade-pm-row" data-stack="true">
                   <FolderSimple size={16} />
                   <div className="ade-pm-row-text">
                     <div className="ade-pm-issue-title">
@@ -549,7 +825,7 @@ export function MoveProjectDialog({
                     {record.cleanup.choice === "pending" ? (
                       <>
                         <div className="ade-pm-muted ade-pm-mono" title={record.originalParkedAt ?? ""}>{displayPath(record.originalParkedAt ?? "")}</div>
-                        <div className="ade-pm-muted">No rush: you can clean it up later from Settings → Location.</div>
+                        <div className="ade-pm-muted">No rush. You can also decide later in Settings → Location.</div>
                       </>
                     ) : (
                       <div className="ade-pm-muted">
@@ -568,4 +844,9 @@ export function MoveProjectDialog({
       </div>
     </Dialog>
   );
+}
+
+/** "Claude Code", "Claude Code and Grok", "Cursor, Droid and Grok". */
+function listNames(names: string[]): string {
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }

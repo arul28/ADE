@@ -260,6 +260,12 @@ export type PiSdkUiRequestPayload = {
   /** Provider id, extension id, or tool name — shown so the user knows who is asking. */
   sourceId?: string | null;
   detail?: JsonValue;
+  /**
+   * Show the card as an approval: an extension dialog Pi marks as a
+   * permission request (`blockedKind: "permission"`, Pi's default for
+   * `confirm()`). Answered like a tool approval.
+   */
+  approval?: boolean;
 };
 
 export type PiSdkUiResponsePayload = {
@@ -362,6 +368,8 @@ export type PiSdkReady = {
   extensions?: PiSdkExtensionInfo[];
   /** Why extensions could not be loaded, when the caller asked for them. */
   extensionsError?: string | null;
+  /** Why Pi could not use the user's `models.json` (`ModelRuntime.getError()`), when it could not. */
+  modelsError?: string | null;
   /** Tools withheld because this Pi build cannot supply a gateable definition. */
   ungateableTools?: string[];
   /** The tools Pi declares to the model (`getActiveToolNames()`); absent without a session. */
@@ -377,7 +385,16 @@ export type PiSdkLifecycleName =
   | "prompt_finished"
   | "prompt_failed"
   | "aborted"
+  /** A disposing worker is waiting for Pi to save credentials (an OAuth refresh in flight). */
+  | "settling_credentials"
   | "disposed";
+
+/**
+ * Longest a disposing worker waits for Pi to save credentials already being
+ * written. An OAuth refresh may have spent the old single-use refresh token,
+ * so a worker killed before Pi saves the new one loses the sign-in.
+ */
+export const PI_SDK_CREDENTIAL_SETTLE_MS = 15_000;
 
 export type PiSdkWorkerResponse =
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "response"; requestId: string; ok: true; result?: JsonValue }
@@ -439,6 +456,45 @@ export function isPiSdkAccount(value: unknown): value is PiSdkAccount {
   return value.accountId === undefined || nonEmptyString(value.accountId);
 }
 
+/**
+ * A provider inside Pi whose saved sign-in its own server refused. Rides on a
+ * failed request's `detail` as `signInRefused`, so the host can show that
+ * provider's sign-in card instead of Pi's raw words.
+ */
+export type PiSdkSignInRefusal = { providerId: string; providerName: string };
+
+// pi-ai (1.4 and 1.7): `OAuth refresh failed for <provider id>: <the provider's own error>`.
+const PI_OAUTH_REFRESH_FAILURE = /\bOAuth refresh failed for ([A-Za-z0-9._-]+):\s*([^\n]*)/;
+// What a token endpoint answers when the saved sign-in is dead (RFC 6749 §5.2,
+// Kimi's "token refresh unauthorized", a revoked or reused refresh token).
+const PI_OAUTH_REFUSED_WORDS = /\b(?:invalid_grant|invalid_token|invalid_client|unauthorized_client|access_denied|expired_token|token_expired|refresh_token_reused|unauthori[sz]ed|revoked)\b/i;
+// The status a refusal comes with, in each provider's wording: xAI `(HTTP 400)`,
+// Anthropic `status=400`, Kimi `(status 401)`, OpenAI `failed (400)`. A
+// timeout, a 429, a 5xx or no network carries neither, so it stays Pi's error.
+const PI_OAUTH_REFUSED_STATUS = /(?:\bHTTP|\bstatus)\s*[=:]?\s*40[013]\b|\(40[013]\)/i;
+
+/**
+ * The provider whose OAuth refresh its server refused, read from Pi's error
+ * text, or null. A refresh that failed on the way (timeout, 5xx, 429, no
+ * network) is not a refusal: signing in again would not fix it.
+ */
+export function piOAuthRefreshRefusal(text: string | null | undefined): { providerId: string } | null {
+  const match = PI_OAUTH_REFRESH_FAILURE.exec(text ?? "");
+  if (!match) return null;
+  const cause = match[2] ?? "";
+  return PI_OAUTH_REFUSED_WORDS.test(cause) || PI_OAUTH_REFUSED_STATUS.test(cause) ? { providerId: match[1]! } : null;
+}
+
+/** The refusal a failed worker request carried in its `detail`, or null. */
+export function piSdkSignInRefusalFromDetail(detail: unknown): PiSdkSignInRefusal | null {
+  const value = isRecord(detail) ? detail.signInRefused : null;
+  if (!isRecord(value) || !nonEmptyString(value.providerId)) return null;
+  return {
+    providerId: value.providerId,
+    providerName: nonEmptyString(value.providerName) ? value.providerName : value.providerId,
+  };
+}
+
 function isPiSdkContextUsage(value: unknown): value is PiSdkContextUsage {
   return isRecord(value)
     && isFiniteNumber(value.tokens)
@@ -495,6 +551,7 @@ function validateUiRequestPayload(payload: unknown): string | null {
     }
   }
   if (payload.detail !== undefined && !isJsonValue(payload.detail)) return "Pi SDK ui_request detail must be JSON-safe.";
+  if (payload.approval !== undefined && typeof payload.approval !== "boolean") return "Pi SDK ui_request approval must be a boolean.";
   return null;
 }
 
@@ -512,6 +569,9 @@ function validateReadyShape(ready: Record<string, unknown>, label: string): stri
   if (ready.extensions !== undefined && !isExtensionInfoList(ready.extensions)) return `Pi SDK ${label} extensions must be a list of {id}.`;
   if (ready.extensionsError !== undefined && ready.extensionsError !== null && typeof ready.extensionsError !== "string") {
     return `Pi SDK ${label} extensionsError must be a string or null.`;
+  }
+  if (ready.modelsError !== undefined && ready.modelsError !== null && typeof ready.modelsError !== "string") {
+    return `Pi SDK ${label} modelsError must be a string or null.`;
   }
   if (ready.ungateableTools !== undefined
     && (!Array.isArray(ready.ungateableTools) || !ready.ungateableTools.every((tool) => nonEmptyString(tool)))) {
@@ -710,6 +770,7 @@ export function validatePiSdkWorkerResponse(raw: unknown): string | null {
       "prompt_finished",
       "prompt_failed",
       "aborted",
+      "settling_credentials",
       "disposed",
     ];
     if (!lifecycleNames.includes(raw.event as PiSdkLifecycleName)) return "Pi SDK lifecycle event is invalid.";

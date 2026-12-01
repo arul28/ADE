@@ -913,6 +913,32 @@ export function createSessionService({
     return mapped;
   };
 
+  /**
+   * A row's resume command for a read. A row another build wrote can carry a
+   * launch setting this build refuses (a newer build allows a permission mode
+   * for a provider that this one does not, on a project folder both share),
+   * and one such row must never fail a whole list: every client and every
+   * other machine reads this machine's sessions through it. That row keeps the
+   * command it was stored with. Resuming it still builds its own command and
+   * refuses with the reason.
+   */
+  const rowResumeCommand = (
+    row: SessionRow,
+    resumeMetadata: TerminalResumeMetadata | null,
+    toolType: TerminalToolType | null,
+  ): string | null => {
+    try {
+      return deriveResumeMetadataCommand(resumeMetadata, row.resumeCommand, toolType);
+    } catch (error) {
+      logger?.warn("sessions.resume_command_unbuildable", {
+        sessionId: row.id,
+        provider: resumeMetadata?.provider ?? null,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return normalizeResumeCommand(row.resumeCommand, toolType);
+    }
+  };
+
   const mapRowUncached = (row: SessionRow) => {
     const { activityStatusJson, ...summaryRow } = row;
     const activityStatus = normalizeSessionActivityReport(activityStatusJson);
@@ -939,7 +965,7 @@ export function createSessionService({
       lastActivityAt: normalizeIsoTimestamp(row.lastActivityAt),
       runtimeState: runtimeStateFromStatus(row.status),
       resumeMetadata,
-      resumeCommand: deriveResumeMetadataCommand(resumeMetadata, row.resumeCommand, toolType),
+      resumeCommand: rowResumeCommand(row, resumeMetadata, toolType),
       archivedAt: row.archivedAt ?? null,
       settledAt: normalizeIsoTimestamp(row.settledAt),
       statusNote: normalizeSessionStatusNote(row.statusNote),
@@ -2580,7 +2606,7 @@ export function createSessionService({
       exitCode: number | null;
       status: TerminalSessionStatus;
     }): void {
-      db.run("update terminal_sessions set ended_at = ?, exit_code = ?, status = ?, pty_id = null where id = ?", [
+      const changed = db.runChanged("update terminal_sessions set ended_at = ?, exit_code = ?, status = ?, pty_id = null where id = ?", [
         endedAt,
         exitCode,
         status,
@@ -2594,9 +2620,13 @@ export function createSessionService({
       // dead session stays snoozed. A clean exit 0 does not wake because it is
       // neither a failure nor an explicit request for attention.
       if (isFailedSessionEnd(exitCode, status)) {
-        const woke = wakeSnoozedRow(sessionId, "error", { errorAt: endedAt });
-        if (woke) emitChanged({ sessionId, reason: "meta-updated" });
+        wakeSnoozedRow(sessionId, "error", { errorAt: endedAt });
       }
+      // Every end says so, once, after its row is written (and after the wake
+      // above, which it covers): a clean exit changed the row as much as a
+      // failed one, and another machine's lists only hear about a session's
+      // state through this event. No row, no event.
+      if (changed > 0) emitChanged({ sessionId, reason: "meta-updated" });
     },
 
     archiveSession,

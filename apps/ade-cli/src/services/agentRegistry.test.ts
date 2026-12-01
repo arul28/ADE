@@ -112,10 +112,15 @@ describe("classifyAgentCliError", () => {
       category: "unauthenticated",
       authCommand: "droid",
     });
-    expect(classifyAgentCliError("No access token available", "droid")).toMatchObject({
-      agent: "droid",
-      category: "unauthenticated",
-    });
+    // Droid 1.23.0's signed-out and dead-login words, bare and as a thrown copy.
+    for (const text of [
+      "No access token available",
+      "AuthenticationError: No access token available\nat Ls (droid)",
+      "Authentication failed. Please log in using /login or set a valid FACTORY_API_KEY environment variable.",
+      "Authentication failed. Your login session may have expired. Please log in again using /login.",
+    ]) {
+      expect(classifyAgentCliError(text, "droid")).toMatchObject({ agent: "droid", category: "unauthenticated" });
+    }
     expect(classifyAgentCliError("No access token available", "codex")?.agent).not.toBe("droid");
     expect(classifyAgentCliError("Factory Droid completed successfully", "droid")).toBeNull();
   });

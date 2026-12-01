@@ -5,9 +5,44 @@ permissions, subagents and background shells. Read before changing
 `apps/desktop/src/main/services/opencode/**`, the OpenCode block of
 `agentChatService.ts`, or `openCodeEventMapper.ts`.
 
-DAEX pins `@opencode/cli` and `@opencode/client` at **2.0.29** exactly
+DAEX pins `@opencode/cli` and `@opencode/client` at **2.4.2** exactly
 (`apps/desktop/package.json`, `apps/ade-cli/package.json`). There is no 1.x
 path.
+
+## What changed from 2.0.29 to 2.4.2
+
+- **The catalog loads after the server answers.** Right after a start the
+  model, provider and integration lists hold only what has loaded (10 of 88
+  models on 2.4.2), and `integration.list` no longer waits (2.2.7).
+  `plugin.list` stays empty until the plugins, the built-in providers among
+  them, have settled. `waitForOpenCodeCatalog` (`openCodeServer.ts`) waits for
+  that, bounded at 10 s, before a server is handed out, before a sign-in reads
+  its methods, and in the inventory probe. A probe that had to wait also lists
+  again until two lists in a row agree (the first models.dev refresh lands
+  about half a second later), and a list that never settles is not persisted.
+- **Assistant parts are rows.** 2.4.0 stores each assistant part in
+  `session_part` (`message_id`, `ordinal`, `type`, `call_id`, `data`) and leaves
+  the message's `content` empty. DAEX's direct store reader
+  (`externalSessions/openCodeStore.ts`) puts the rows back in ordinal order, as
+  OpenCode does; a 2.0 store has no such table and reads unchanged. A 2.0.x
+  binary opening a store 2.4 wrote sees those messages as empty.
+- **Experimental client methods moved.** `session.wait`, instruction entries,
+  export and import are called through `client.experimental.session.*`; the
+  top-level names are deprecated aliases (same HTTP routes).
+- **Subagents always run in the background** (2.3.0). The call returns at once
+  with the child's session id, and each time the child goes idle the parent
+  gets a `<background-result>` wake, which DAEX shows as a turn with no user
+  message. A follow-up to an existing child passes its `sessionID` and starts
+  no new session.
+- **Shells on Windows run under `opencode-pty.exe`**, an unsigned helper 2.4.2
+  extracts to `XDG_CACHE_HOME/opencode/bin/opencode-pty/<version>/`. The pid
+  OpenCode reports is the shell's, so DAEX's tree kill still works, and the
+  helper exits with the server.
+- **`claude-agent`** (2.2.3, Claude Code's login and models through OpenCode)
+  is not offered: its `external` method `claude-login` is not a DAEX cloud
+  login, so it is left out of sign-ins and of the provider list.
+- **Retries** carry the provider's wait as `error.retryAfterMs` (2.1.2); the
+  retry line uses it when present.
 
 ## Source file map
 
@@ -30,7 +65,8 @@ path.
 - A model change starts a fresh OpenCode session with DAEX's reconstruction
   context.
 - `session.wait`, instruction entries, export/import and `generate` are
-  experimental upstream; DAEX relies on events, not `wait`.
+  experimental upstream (`client.experimental.*` since 2.2.1); DAEX relies on
+  events, not `wait`.
 - Upstream issue [#49765](https://github.com/anomalyco/opencode/issues/49765):
   a subagent ignores its agent's configured model.
 - An attached terminal TUI gets `OPENCODE_SERVER_PASSWORD` in its PTY env, and a
@@ -59,6 +95,9 @@ path.
   launch, orphan recovery). OpenCode hot-reloads it. It layers over the user's
   global config; an isolated profile points `XDG_CONFIG_HOME` at an empty dir and
   sets `OPENCODE_DISABLE_PROJECT_CONFIG=1`.
+- The config sets `automations: false`: DAEX has its own automations and stops
+  its OpenCode servers when idle, so OpenCode's own (2.4+) would miss their
+  runs. 2.0.29 ignores the key.
 - One `/api/event` subscription per server fans out to every session. 2.0
   streams do not replay, so the loop resubscribes with backoff and tells
   listeners about the gap; a chat reconciles with `session.active` /
@@ -74,8 +113,10 @@ path.
 - 2.0 keeps no event log, so DAEX runs no pruning.
 - DAEX API keys go in the generated config. OAuth goes through the 2.0
   integration flow in `auto` mode (browser page or device code). `startOAuth`
-  reads providers from `integration.list`, which waits for the catalog
-  (`integration.get` just after start reports providers missing).
+  waits for the location's plugins (`waitForOpenCodeCatalog`), then reads the
+  provider from `integration.list`; just after a server start, providers whose
+  plugins have not loaded are missing (and `integration.connect.*` reports them
+  missing).
 - UI names: the `opencode` provider is **OpenCode Zen** (free models, no sign-in,
   so inventory `connected` is true before login; `signedIn` means "Connected");
   `opencode-go` is **OpenCode Go**, whose models come with the `opencode`
@@ -91,7 +132,9 @@ path.
   `opencodeAccountActivate`, `…Rename`, `…Remove`; all pinned to the page's
   machine). No secret leaves SQLite.
 - **Cloud logins** are OpenCode `external` methods (`google-adc`,
-  `aws-profile`, Azure when its CLI is installed). They name a machine login,
+  `aws-profile`, `azure-cli` when the Azure CLI is installed). Only these three
+  method ids are offered as cloud logins (`openCodeAuthMethods.ts`); any other
+  `external` method is left out. They name a machine login,
   never a token. `ai.opencodeCloudConnect` saves them to the account setting
   `opencodeCloudLogins` (scope `all`); each machine reconciles its store when
   accounts are listed (`cloud-logins-applied.json` records which came from the
@@ -103,7 +146,11 @@ DAEX owns worktrees, so `OPENCODE_LANE_GUARD_RULES` go last on every DAEX agent
 and every session (including `config-toml`): deny `opencode_worktree_create`,
 `opencode_worktree_list`, `opencode_session_move` (removes them from the Code
 Mode catalog) and `edit` on `.` (stops `worktree_remove` removing the chat's own
-lane).
+lane). 2.4 moved the session tool to `tools.opencode.session.move` in Code
+Mode; its permission name is still `opencode_session_move` (a namespaced tool
+is named `<namespace>_<name>`, dots as underscores; 2.4.2 source). The `cd`
+tool that changes a session's working directory exists only behind the
+`machines` flag, which is off in releases.
 
 ## Custom providers
 
@@ -140,16 +187,21 @@ endpoint that cannot read them rejects every request.
   arrives before the inbox id is held until the id arrives.
 - Cancel = `inbox.cancel`; "send now" = `inbox.update(delivery: "steer")`.
   `stop_and_clear` cancels inbox rows then interrupts; `stop_only` keeps them.
-- While a foreground subagent runs, the parent is inside one step, so a steer
-  waits for the child.
+- A steer reaches the model only at a step boundary. Subagents run in the
+  background since 2.3.0, so a running child no longer holds the parent inside
+  one step.
 
 ## System prompt and environment
 
 - The agent's `system` text leads the system prompt. DAEX's per-chat context is
   the session instruction entry `ade` (`<context key="ade">`); later changes
   arrive as context messages, keeping the prompt cache stable.
-- OpenCode 2.0 reads `AGENTS.md` (not `CLAUDE.md`) and skills; no base prompt,
-  no LSP.
+- OpenCode 2.0 reads `AGENTS.md` and skills; no base prompt, no LSP. Since
+  2.3.1 it also reads `CLAUDE.md` in any directory that has no `AGENTS.md`, and
+  falls back to `~/.claude/CLAUDE.md` when there is no global `AGENTS.md`,
+  nested files included. DAEX sets neither of OpenCode's off switches
+  (`OPENCODE_DISABLE_CLAUDE_CODE`, `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT`), so an
+  OpenCode chat can get the person's own Claude Code instructions.
 - `session.environment` sets DAEX's agent env so `daex`/`ade` resolve to the
   chat, lane and workspace.
 
@@ -175,7 +227,9 @@ endpoint that cannot read them rejects every request.
 ## Subagents
 
 - `session.created` with `parentID` starts a child (nested too); the card links
-  to the starting tool call.
+  to the starting tool call. A call with a `sessionID` is a follow-up to that
+  child: it creates no session, so DAEX does not hold it for the next new child
+  (`rememberOpenCodeSubagentCall`).
 - A parent turn's cost includes children's spend since the last turn
   (`takeUnbilledOpenCodeChildCost`). A background child outlives the parent's
   turn; its completion starts a new parent turn.

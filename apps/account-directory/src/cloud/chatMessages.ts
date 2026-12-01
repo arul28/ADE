@@ -1,3 +1,5 @@
+import { noteOutsideAgentWork } from "./adPrice";
+import type { GravityEnv } from "./gravity";
 import {
   CLOUD_CHAT_MESSAGE_MAX_CHARS,
   CLOUD_CHAT_MESSAGE_PRUNE_MS,
@@ -20,11 +22,14 @@ import {
   type CloudTierId,
   type CloudWakeOutcome,
 } from "./contract";
-import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, UUID_PATTERN, badRequest, clippedText, fail, json, readJson, shortString } from "./http";
+import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, UUID_PATTERN, badRequest, clippedText, fail, json, knowsPricingV3, readJson, shortString } from "./http";
 import { addLaunchMessage, cancelLaunchMessageStatement, LAUNCH_MESSAGE_ID, launchMessageOf } from "./launchMessages";
 import { activeContinueLaunch, githubOriginOf, parseAttachments, parseSignIn, recordOf, type LaunchRow, type ParsedLaunchRequest } from "./launches";
+import { cloneOriginOf } from "./repositoryAddresses";
 import { draftsFull, insertDraft, r2KeyOf } from "./launchFiles";
 import { cloudSizeForTier, type CloudSize } from "./plans";
+import { macReaches } from "./macSwitch";
+import { laneSizeIdOf } from "./lanesWithoutComputer";
 import { openJson, sealJson, userKeys, type UserKeys } from "./seal";
 import { handOverQueuedMessagesStatements, logCloud, ownedComputer, reportCloudFailure, type CloudEnv, type ComputerRow } from "./store";
 import { copyRow, openSummary, type CopyRow } from "./chats";
@@ -244,7 +249,7 @@ export type ChatWake = {
    * records the use. A response when the send must not be stored; else what
    * the wake will be. Nothing wakes yet.
    */
-  check: (computer: ComputerRow, asker: { outsideAgent: boolean }) => Promise<Response | { state: "awake" | "waking" }>;
+  check: (computer: ComputerRow, asker: { outsideAgent: boolean; message?: { chatId: string; messageId: string } }) => Promise<Response | { state: "awake" | "waking" }>;
   /**
    * A send a move holds: nothing wakes this computer and the new one sends
    * it. Only the plan's refusals run (the account's block, outside agents on
@@ -259,6 +264,8 @@ export type ChatWake = {
   wakeAndDrain: (computer: ComputerRow) => Promise<void>;
   /** A launch that continues the chat on a new computer (`startServerLaunch` with the router's deps). */
   startLaunch: (parsed: ParsedLaunchRequest) => Promise<Response>;
+  /** The launch's own cancel (`cancelServerLaunch`): a cancel of the message that started it. */
+  cancelLaunch: (launchId: string) => Promise<Response>;
 };
 
 export type ChatMessageDeps = {
@@ -356,11 +363,13 @@ async function resolveTarget(env: CloudEnv, userId: string, machineKey: string, 
 /** The live computer that holds a saved chat now: the one with its machine key, else the one that saved it. */
 async function liveComputerOf(env: CloudEnv, userId: string, chat: QueueTarget): Promise<ComputerRow | null> {
   const byKey = await env.DB.prepare(`
-    select * from cloud_computers where user_id = ? and lower(machine_key) = lower(?) and deleted_at is null order by created_at desc limit 1
+    select * from cloud_computers where user_id = ? and lower(machine_key) = lower(?) and deleted_at is null and mac_delete_after_save_at is null order by created_at desc limit 1
   `).bind(userId, chat.machine_key).first<ComputerRow>();
   if (byKey) return byKey;
   if (!chat.instance_id) return null;
-  return await env.DB.prepare("select * from cloud_computers where user_id = ? and instance_id = ? and deleted_at is null")
+  // A computer whose launch delete waits (a Mac's save, an owed delete) is gone for the person, as the saved chats
+  // say (`savedChatComputers`): a message never wakes it.
+  return await env.DB.prepare("select * from cloud_computers where user_id = ? and instance_id = ? and deleted_at is null and mac_delete_after_save_at is null")
     .bind(userId, chat.instance_id).first<ComputerRow>();
 }
 
@@ -442,7 +451,7 @@ export async function routeChatMessages(
   }
   const messageId = rest[0]!;
   if (rest.length !== 1 || !LAUNCH_MESSAGE_ID.test(messageId)) return notFound();
-  if (request.method === "DELETE") return await handleCancel(env, userId, machineKey, chatId, messageId, deps.now);
+  if (request.method === "DELETE") return await handleCancel(env, userId, machineKey, chatId, messageId, deps);
   return notFound();
 }
 
@@ -557,6 +566,8 @@ type SendInput = {
   sizeId?: CloudTierId | null;
   /** Sent by an outside agent (`origin: "mcp"`). Left out: a person. */
   outsideAgent?: boolean;
+  /** The app sends `X-ADE-Pricing: 3`: a new computer with no size named is the lane's last size. */
+  restoresLastSize?: boolean;
 };
 
 type InsertWhere = { instanceId: string | null; launchId: string | null; viaLaunch: boolean };
@@ -668,7 +679,10 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
   if (!deps.wake) return fail("unavailable", "DAEX Cloud can't wake computers right now. Try again soon.", 503);
 
   // `origin: "mcp"`: an outside agent (ADE MCP) sending; on the free plan it can't wake or start a computer.
-  const input: SendInput = { messageId, text, attachments, provider, modelId, settings, sizeId, outsideAgent: body.origin === "mcp" };
+  const input: SendInput = {
+    messageId, text, attachments, provider, modelId, settings, sizeId, outsideAgent: body.origin === "mcp",
+    restoresLastSize: knowsPricingV3(request),
+  };
   // The chat's computer, or the one a move took its lane to; `held` while a move of it runs.
   const { computer, held, landsOn } = await queueComputerOf(env, userId, chat);
   if (held && !computer) return fail("computer_busy", "This chat's computer is moving to a new one. Send the message again in a minute.", 409);
@@ -676,9 +690,10 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
     // Every refusal runs before the row is written: a refused send stores nothing.
     // A held send runs only the plan's refusals: no wake happens (`heldCheck`).
     const asker = { outsideAgent: input.outsideAgent === true };
+    // A person's message: at 0 credits it can be the computer's ad-price proof (`adProof.ts`).
     const checked = held
       ? (await deps.wake.heldCheck(computer, asker, landsOn)) ?? { state: "moving" as const }
-      : await deps.wake.check(computer, asker);
+      : await deps.wake.check(computer, asker.outsideAgent ? asker : { ...asker, message: { chatId: chat.chat_id, messageId } });
     if (checked instanceof Response) return checked;
     const where: InsertWhere = { instanceId: computer.instance_id, launchId: null, viaLaunch: false };
     // A chat with no saved copy has none for the insert to find.
@@ -688,6 +703,8 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
     // The chat moved to another machine since it was read: nothing is queued, and a send again reaches it there.
     if (!inserted) return fail("chat_moved", "This chat moved to another machine just as the message was sent. Send it again.", 409);
     const { row, created } = inserted;
+    // Pricing v3: an outside agent's work gives the computer the full price (`adPrice.ts`).
+    if (input.outsideAgent && created) await noteOutsideAgentWork(env as GravityEnv, computer, now);
     // A move holds it: nothing wakes the old computer or asks it to send, and the move hands it on.
     const askTo = held ? await computerAfterHold(env, userId, chat, computer, now) : computer;
     if (askTo) {
@@ -744,18 +761,28 @@ async function sendThroughLaunch(env: CloudEnv, keys: UserKeys, userId: string, 
   const provider = input.provider ?? facts.provider;
   // A CLI needs no model: the computer restores it from its capsule with its own settings, or starts it fresh.
   const modelId = input.modelId ?? facts.model ?? (chat.kind === "cli" ? "" : null);
-  const origin = githubOriginOf(lane.projectOrigin ?? chat.project_key);
+  const origin = await cloneOriginOf(env.DB, userId, githubOriginOf(lane.projectOrigin ?? chat.project_key));
   if (!provider || modelId == null || !origin) {
     return gone(chat.kind === "cli"
       ? "This CLI's computer is gone and DAEX can't tell which CLI or repository it used. Start a new CLI in the lane."
       : "This chat's computer is gone and DAEX can't tell which agent or repository it used. Start a new chat in the lane.");
   }
+  // A Mac lane continues on a Mac while the switch reaches the account; otherwise the lane reads as a plain one
+  // (\`lanesWithoutComputer.ts\`) and continues on Linux, as the person was shown.
+  const macShown = lane.mac && await macReaches(env, userId);
+  // An app that knows Pricing v3 shows the lane's last size before the send and gets it: a named size wins,
+  // also over a Mac, and one that can't start now is refused as a new start of it is (never another size).
+  // An older app gets today's: Small, or bigger if the project needed it, and a Mac lane its Mac.
+  const last = input.restoresLastSize && !input.sizeId && lane.size ? laneSizeIdOf(lane.size, macShown) : null;
+  const onMac = input.restoresLastSize ? last === "mac" : macShown;
+  const sizeId = input.sizeId ?? (last && last !== "mac" ? last : "small");
   const parsed: ParsedLaunchRequest = {
     launchId: crypto.randomUUID(),
     kind: "chat",
-    // A picked size starts as picked; none is Small, or bigger if the project needed it (`startSizeOf`).
-    sizeId: input.sizeId ?? "small",
-    sizeChoice: input.sizeId ? "picked" : "default",
+    // A picked or restored size stays; Small left to DAEX may move up once (`startSizeOf`). A Mac has one size.
+    sizeId,
+    sizeChoice: input.sizeId || onMac || sizeId !== "small" ? "picked" : "default",
+    ...(onMac ? { os: "mac" as const } : {}),
     project: { origin },
     lane: {
       id: chat.lane_id,
@@ -806,18 +833,25 @@ async function addToLaunch(env: CloudEnv, keys: UserKeys, userId: string, chat: 
   return json({ message: await messageOf(env, keys, row), wake: { state: "launching", launchId: launch.launch_id } } satisfies CloudChatMessageAddResult, created ? 201 : 200);
 }
 
-/** The lane a gone computer held: its lane-without-computer row first, else the computer's own row. */
-async function laneFactsForChat(env: CloudEnv, userId: string, chat: QueueTarget): Promise<{ laneName: string | null; projectOrigin: string | null; branch: string | null }> {
-  const kept = await env.DB.prepare("select lane_name, project_origin, branch_ref from cloud_lanes_without_computer where user_id = ? and lane_id = ?")
-    .bind(userId, chat.lane_id).first<{ lane_name: string; project_origin: string | null; branch_ref: string | null }>();
-  if (kept) return { laneName: kept.lane_name, projectOrigin: kept.project_origin, branch: kept.branch_ref };
+type LaneShape = { type: string; cpu: number; memory_gb: number };
+
+/**
+ * The lane a gone computer held: its lane-without-computer row first, else the computer's own row. \`mac\`: its
+ * last computer was a DAEX Cloud Mac, so its next one is a Mac too (while the switch reaches the account).
+ * \`size\`: that last computer's type, CPU and memory.
+ */
+async function laneFactsForChat(env: CloudEnv, userId: string, chat: QueueTarget): Promise<{ laneName: string | null; projectOrigin: string | null; branch: string | null; mac: boolean; size: LaneShape | null }> {
+  const kept = await env.DB.prepare("select lane_name, project_origin, branch_ref, type, cpu, memory_gb from cloud_lanes_without_computer where user_id = ? and lane_id = ?")
+    .bind(userId, chat.lane_id).first<{ lane_name: string; project_origin: string | null; branch_ref: string | null } & LaneShape>();
+  if (kept) return { laneName: kept.lane_name, projectOrigin: kept.project_origin, branch: kept.branch_ref, mac: kept.type === "mac", size: kept };
   const former = await env.DB.prepare(`
-    select lane_name, lane_project_origin, lane_branch from cloud_computers where user_id = ? and lane_id = ? order by created_at desc limit 1
-  `).bind(userId, chat.lane_id).first<{ lane_name: string | null; lane_project_origin: string | null; lane_branch: string | null }>();
-  return { laneName: former?.lane_name ?? null, projectOrigin: former?.lane_project_origin ?? null, branch: former?.lane_branch ?? null };
+    select lane_name, lane_project_origin, lane_branch, type, cpu, memory_gb from cloud_computers where user_id = ? and lane_id = ? order by created_at desc limit 1
+  `).bind(userId, chat.lane_id).first<{ lane_name: string | null; lane_project_origin: string | null; lane_branch: string | null } & LaneShape>();
+  return { laneName: former?.lane_name ?? null, projectOrigin: former?.lane_project_origin ?? null, branch: former?.lane_branch ?? null, mac: former?.type === "mac", size: former ?? null };
 }
 
-async function handleCancel(env: CloudEnv, userId: string, machineKey: string, chatId: string, messageId: string, now: number): Promise<Response> {
+async function handleCancel(env: CloudEnv, userId: string, machineKey: string, chatId: string, messageId: string, deps: ChatMessageDeps): Promise<Response> {
+  const { now } = deps;
   const chat = await resolveTarget(env, userId, machineKey, chatId);
   if (!chat) return notFound();
   const row = await readRow(env, userId, chat.machine_key, chat.chat_id, messageId);
@@ -826,7 +860,18 @@ async function handleCancel(env: CloudEnv, userId: string, machineKey: string, c
   if (!keys) return unavailable();
   if (row.via_launch && row.launch_id) {
     const result = await cancelLaunchMessageStatement(env, row.launch_id, messageId, now).run();
-    if ((result.meta?.changes ?? 0) !== 1) return fail("message_taken", "This message is already on its way to the chat.", 409);
+    if ((result.meta?.changes ?? 0) !== 1) {
+      // The message that started the launch (a continue on a new computer) is sent by the launch itself:
+      // until the agent starts, its cancel is the launch's cancel, and the launch's rules decide about its computer.
+      const first = await env.DB.prepare("select 1 as first from cloud_launch_messages where launch_id = ? and message_id = ? and seq = 1 and state = 'queued'")
+        .bind(row.launch_id, messageId).first();
+      if (!first || !deps.wake) return fail("message_taken", "This message is already on its way to the chat.", 409);
+      const cancelled = await deps.wake.cancelLaunch(row.launch_id);
+      if (cancelled.status === 409) return fail("message_taken", "This message is already on its way to the chat.", 409);
+      if (cancelled.status !== 200) return cancelled;
+      await env.DB.prepare("update cloud_launch_messages set state = 'failed', error = 'Cancelled.', updated_at = ? where launch_id = ? and message_id = ? and seq = 1 and state = 'queued'")
+        .bind(now, row.launch_id, messageId).run();
+    }
   } else {
     const result = await env.DB.prepare(`
       update cloud_chat_messages set state = 'cancelled', updated_at = ? where user_id = ? and machine_key = ? and chat_id = ? and message_id = ? and state = 'queued'

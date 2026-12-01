@@ -27,6 +27,7 @@ import {
   serviceHandoverSleep,
 } from "./serviceHandover";
 import { BRAND } from "../../../desktop/src/shared/brand";
+import { resolveDefaultAdeHome } from "../../../desktop/src/shared/adeDirNames";
 
 /**
  * The brain's supervisor on a Linux machine with no usable service manager.
@@ -113,7 +114,7 @@ type ResolvedPaths = {
 };
 
 function resolvePaths(command: AdeServiceCommand, env: NodeJS.ProcessEnv, homeDir: string): ResolvedPaths {
-  const adeHome = command.env?.ADE_HOME?.trim() || env.ADE_HOME?.trim() || path.join(homeDir, ".ade");
+  const adeHome = command.env?.ADE_HOME?.trim() || env.ADE_HOME?.trim() || resolveDefaultAdeHome(null, homeDir);
   const runtimeDir = path.join(adeHome, "runtime");
   return {
     adeHome,

@@ -85,7 +85,7 @@ extension LanesTabView {
               LaneOpenChip(snapshot: snapshot, isPinned: pinnedLaneIds.contains(snapshot.lane.id))
             }
             .buttonStyle(.plain)
-            .contextMenu {
+            .adeContextMenu {
               manageLaneButton(snapshot)
               Button {
                 togglePin(snapshot.lane.id)
@@ -765,7 +765,7 @@ extension LanesTabView {
     shareLaneButton(snapshot)
     // The branch list belongs to the focused machine's primary lane.
     if snapshot.lane.laneType == "primary", !isWorkRemoteLaneId(snapshot.lane.id), !primaryBranches.isEmpty {
-      Menu {
+      ADEMenu {
         ForEach(primaryBranches) { branch in
           Button(branch.name) {
             Task {
@@ -809,7 +809,7 @@ extension LanesTabView {
     // Color and archive run on the lane's computer.
     let resting = laneRestsOnCloud(snapshot.lane.id, sync: syncService)
     if !resting {
-      Menu {
+      ADEMenu {
         ForEach(LaneColorPalette.entries) { entry in
           let used = LaneColorPalette.colorsInUse(amongLanes: laneSnapshots.map(\.lane), excluding: snapshot.lane.id)
           let isTaken = used.contains(entry.hex.lowercased()) && snapshot.lane.color?.lowercased() != entry.hex.lowercased()

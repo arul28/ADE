@@ -25,6 +25,7 @@ import {
   type AgentChatCursorConfigOption,
   type AgentChatCursorModeSnapshot,
   type AgentChatDroidPermissionMode,
+  type AgentChatDevinPermissionMode,
   type AgentChatMusePermissionMode,
   type AgentChatCodexApprovalPolicy,
   type AgentChatCodexConfigSource,
@@ -203,6 +204,7 @@ import {
 import {
   draftAttachmentPastedLines,
   draftAttachmentSource,
+  rememberAttachmentMachine,
   rememberDraftAttachmentSource,
 } from "./draftAttachmentSources";
 import { holdAttachmentBytes, isHeldAttachmentPath, releaseHeldAttachments } from "./heldChatAttachments";
@@ -330,13 +332,20 @@ import {
   codexPermissionPickerOption,
   COPILOT_PERMISSION_OPTIONS,
   cursorPermissionPickerOption,
+  DEVIN_CHAT_PERMISSION_OPTIONS,
+  DEVIN_CLI_PERMISSION_OPTIONS,
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
   OPENCODE_PERMISSION_OPTIONS,
   type CodexPermissionPreset,
   type MusePermissionPickerValue,
 } from "../shared/permissionModePickerOptions";
+import { devinModeFromControls, openCodePermissionModeForDevin } from "../../lib/nativeLaunchControls";
+import { devinChatPermissionMode } from "../../../shared/modelPermissions";
 import { chatApiPin, requireChatPin, withChatPin } from "./chatMachinePin";
+
+/** The Devin modes a parallel slot's OpenCode word carries without loss. */
+const DEVIN_PARALLEL_SLOT_MODES: ReadonlySet<AgentChatDevinPermissionMode> = new Set(["plan", "accept-edits", "bypass"]);
 import { BRAND } from "../../../shared/brand";
 
 export type ComposerDraftEditIntent = {
@@ -2501,6 +2510,8 @@ function AgentChatComposerImpl({
   providerAuthStatus,
   providerRuntimeMissing,
   allowCliOnlyModels = false,
+  offersAdeFreeModels = false,
+  openCodeAssumed = false,
   listsHarnessPresets = true,
   onOpenHarnessSettings,
   reasoningEffort,
@@ -2558,6 +2569,9 @@ function AgentChatComposerImpl({
   copilotAutoTier = null,
   copilotAutoTierPending = false,
   onCopilotAutoTierChange,
+  devinPermissionMode,
+  devinPermissionSurface = "chat",
+  onDevinPermissionModeChange,
   musePermissionMode,
   cursorModeSnapshot,
   iosElementContextItems = [],
@@ -2738,6 +2752,10 @@ function AgentChatComposerImpl({
   /** Passed to the model pickers with `providerAuthStatus` (see ModelPicker). */
   providerRuntimeMissing?: Partial<Record<ProviderFamily, true>>;
   allowCliOnlyModels?: boolean;
+  /** The model picker may offer ADE Free Models (a chat a person watches; see ModelPicker). */
+  offersAdeFreeModels?: boolean;
+  /** The chat runs where OpenCode is always there (a new chat on ADE Cloud; see ModelPicker). */
+  openCodeAssumed?: boolean;
   /** False on a tracked-CLI launch, where a preset would be dropped anyway. */
   listsHarnessPresets?: boolean;
   /** Opens Settings › Providers › Custom from the Custom empty state. */
@@ -2849,6 +2867,10 @@ function AgentChatComposerImpl({
   copilotAutoTierPending?: boolean;
   onCopilotAutoTierChange?: (tier: "efficiency" | "balance" | "intelligence") => void;
   musePermissionMode?: AgentChatMusePermissionMode;
+  /** Devin's own mode; the picker lists Devin's chat modes, or its terminal modes when `devinPermissionSurface` is "cli". */
+  devinPermissionMode?: AgentChatDevinPermissionMode;
+  devinPermissionSurface?: "chat" | "cli";
+  onDevinPermissionModeChange?: (mode: AgentChatDevinPermissionMode) => void;
   cursorModeSnapshot?: AgentChatCursorModeSnapshot | null;
   executionMode?: AgentChatExecutionMode | null;
   computerUseSnapshot?: ComputerUseOwnerSnapshot | null;
@@ -4584,6 +4606,8 @@ function AgentChatComposerImpl({
             rememberPreviewUrl(staged.path, staged.previewDataUrl ?? pendingImage?.previewUrl);
           }
           rememberAttachmentSize(staged.path, file.size);
+          // Saved where the call went: a send to a chat elsewhere copies it there first.
+          if (!isHeldAttachmentPath(staged.path)) rememberAttachmentMachine(staged.path, attachmentApiPin);
           const pastedLineCount = pastedTextFilesRef.current.get(file);
           if (pastedLineCount != null) {
             pastedTextLineCountsRef.current.set(staged.path, pastedLineCount);
@@ -4759,6 +4783,7 @@ function AgentChatComposerImpl({
         return;
       }
       rememberPreviewUrl(tempPath, localPreview);
+      if (!heldPath) rememberAttachmentMachine(tempPath, attachmentApiPin);
       onAddAttachment({ path: tempPath, type: inferAttachmentType(tempPath, image.mimeType) });
       queueAttachmentChip(tempPath, pendingChipPlacement);
       dropPendingImageAttachment(pendingImage.id);
@@ -6647,6 +6672,14 @@ function AgentChatComposerImpl({
   const opmUse = slot?.opencodePermissionMode ?? opencodePermissionMode;
   const dpmUse = slot?.droidPermissionMode ?? droidPermissionMode ?? "auto-low";
   const mpmUse = slot?.musePermissionMode ?? musePermissionMode ?? "onRequest";
+  // A parallel slot holds only the OpenCode word, so it reads (and offers) the
+  // Devin modes that word can carry; this chat holds Devin's own mode.
+  const devinSurface = slot ? "chat" : devinPermissionSurface;
+  const devinPicked: AgentChatDevinPermissionMode = slot
+    ? devinModeFromControls({ opencodePermissionMode: slot.opencodePermissionMode ?? "edit" }, "chat")
+    : devinPermissionMode ?? devinModeFromControls({ opencodePermissionMode: opencodePermissionMode ?? "edit" }, devinSurface);
+  // A chat has no Normal; it starts as Ask, so the chip says Ask.
+  const devinUse = devinSurface === "chat" ? devinChatPermissionMode(devinPicked) : devinPicked;
   const cmsUse = slot?.cursorModeSnapshot ?? cursorModeSnapshot;
   const fastModeModelId =
     parallelChatMode && parallelConfiguringIndex != null
@@ -6844,7 +6877,12 @@ function AgentChatComposerImpl({
       else onCursorModeChange?.(value);
     },
     copilot: (mode: NonNullable<typeof copilotPermissionMode>) => onCopilotPermissionModeChange?.(mode),
+    devin: (mode: AgentChatDevinPermissionMode) => {
+      if (parallelControlSlot) parallelControlSlot.onOpenCodePermissionModeChange(openCodePermissionModeForDevin(mode));
+      else onDevinPermissionModeChange?.(mode);
+    },
   }), [
+    onDevinPermissionModeChange,
     parallelControlSlot,
     onClaudeModeChange,
     onClaudePermissionModeChange,
@@ -6939,6 +6977,21 @@ function AgentChatComposerImpl({
       );
     }
 
+    if (sp === "devin") {
+      const devinOptions = parallelControlSlot
+        ? DEVIN_CHAT_PERMISSION_OPTIONS.filter((option) => DEVIN_PARALLEL_SLOT_MODES.has(option.value))
+        : devinSurface === "cli" ? DEVIN_CLI_PERMISSION_OPTIONS : DEVIN_CHAT_PERMISSION_OPTIONS;
+      return (
+        <PermissionModePicker
+          ariaLabel="Devin mode"
+          selectedValue={devinUse}
+          options={withoutPlanning(devinOptions)}
+          title={nativeLockTitle} disabled={nativeControlsDisabled || (!onDevinPermissionModeChange && !parallelControlSlot)}
+          onSelect={permissionAppliers.devin}
+        />
+      );
+    }
+
     const cursorModeOption = resolveCursorModeOption(cmsUse);
     if (sp === "cursor" && (cmsUse?.availableModeIds?.length || cursorModeOption)) {
       const modeValue = typeof cursorModeOption?.currentValue === "string"
@@ -6993,6 +7046,9 @@ function AgentChatComposerImpl({
     cmsUse,
     dpmUse,
     mpmUse,
+    devinUse,
+    devinSurface,
+    onDevinPermissionModeChange,
     im,
     sp,
     opmUse,
@@ -7025,6 +7081,8 @@ function AgentChatComposerImpl({
     droidPermissionMode: dpmUse,
     copilotPermissionMode,
     musePermissionMode: mpmUse,
+    devinPermissionMode: devinUse,
+    devinPermissionSurface: devinSurface,
     cursorModeSnapshot: cmsUse,
     cursorModeOption: resolveCursorModeOption(cmsUse),
     codexPreset,
@@ -7038,6 +7096,7 @@ function AgentChatComposerImpl({
     applyDroidMode: permissionAppliers.droid,
     applyCopilotMode: permissionAppliers.copilot,
     applyMuseMode: permissionAppliers.muse,
+    applyDevinMode: permissionAppliers.devin,
     applyCursorMode: permissionAppliers.cursor,
     applyCodexPreset,
   }, {
@@ -8902,6 +8961,8 @@ function AgentChatComposerImpl({
             runtimePin={modelRuntimePin}
             catalogScopeKey={modelCatalogScopeKey}
             allowCliOnlyModels={allowCliOnlyModels}
+            offersAdeFreeModels={offersAdeFreeModels}
+            openCodeAssumed={openCodeAssumed}
             listsHarnessPresets={listsHarnessPresets}
             {...(onOpenHarnessSettings ? { onOpenHarnessSettings } : {})}
             disabled={modelSelectionLocked}
@@ -8964,7 +9025,7 @@ function AgentChatComposerImpl({
         />
       ) : null}
     </div>
-  ), [activeHarnessPreset, activeHarnessPresetId, adeCloudLane, allowCliOnlyModels, availableModelIds, composerMachineName, constrainModelSelection, copilotAutoTier, copilotAutoTierPending, copilotContextTier, cursorCloudServiceTier, cursorCloudSessionActive, cursorRuntime, daybreakControl, effectiveFastTier, effortSelectionLocked, fastModeActive, fastModeAllowed, fastModeSupported, fastModeUnavailableReason, fastTier, fixedModelLabel, handleReasoningEffortPickerChange, hideModelControls, laneMove, listsHarnessPresets, machineChipAction, modelCatalogScopeKey, modelEmptyLabel, modelHint.chip, modelId, modelPickerOpenRequestKey, modelRuntimePin, modelSelectionLocked, nativeControlPanel, onCopilotAutoTierChange, onCopilotContextTierChange, onCursorCloudServiceTierChange, onFastModeChange, onFastModeLocked, onModelChange, onModelPickerOpenRequestHandled, onOpenAiSettings, onOpenHarnessSettings, onParallelSlotExecutionModeChange, onParallelSlotFastModeChange, onParallelSlotModelChange, onParallelSlotReasoningChange, parallelChatMode, parallelConfiguringIndex, parallelLaunchBusy, parallelModelSlots, parallelSlotExecutionMode, parallelSlotExecutionModeOptions, providerAuthStatus, providerRuntimeMissing, reasoningEffort, reasoningModelId, reasoningTiers, runtimeCatalogTick, sessionId, turnActive, ultrathinkControl]);
+  ), [activeHarnessPreset, activeHarnessPresetId, adeCloudLane, allowCliOnlyModels, availableModelIds, composerMachineName, constrainModelSelection, copilotAutoTier, copilotAutoTierPending, copilotContextTier, cursorCloudServiceTier, cursorCloudSessionActive, cursorRuntime, daybreakControl, effectiveFastTier, effortSelectionLocked, fastModeActive, fastModeAllowed, fastModeSupported, fastModeUnavailableReason, fastTier, fixedModelLabel, handleReasoningEffortPickerChange, hideModelControls, laneMove, listsHarnessPresets, machineChipAction, modelCatalogScopeKey, modelEmptyLabel, modelHint.chip, modelId, modelPickerOpenRequestKey, modelRuntimePin, modelSelectionLocked, nativeControlPanel, offersAdeFreeModels, openCodeAssumed, onCopilotAutoTierChange, onCopilotContextTierChange, onCursorCloudServiceTierChange, onFastModeChange, onFastModeLocked, onModelChange, onModelPickerOpenRequestHandled, onOpenAiSettings, onOpenHarnessSettings, onParallelSlotExecutionModeChange, onParallelSlotFastModeChange, onParallelSlotModelChange, onParallelSlotReasoningChange, parallelChatMode, parallelConfiguringIndex, parallelLaunchBusy, parallelModelSlots, parallelSlotExecutionMode, parallelSlotExecutionModeOptions, providerAuthStatus, providerRuntimeMissing, reasoningEffort, reasoningModelId, reasoningTiers, runtimeCatalogTick, sessionId, turnActive, ultrathinkControl]);
   const contextUsageDial = useMemo(() => (!parallelChatMode && usageViewModel ? (
 
       <ContextUsageDial
@@ -9461,6 +9522,14 @@ function AgentChatComposerImpl({
                   {approvalOffersSessionChoice ? (
                     <button type="button" disabled={approvalResponding} className="rounded-[var(--chat-radius-pill)] border border-border/20 px-3 py-1 font-mono text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-fg/50 transition-colors hover:bg-border/10 disabled:opacity-40 disabled:pointer-events-none" onClick={() => onApproval("accept_for_session")}>{isMcpElicitation ? "Always allow" : "Accept all"}</button>
                   ) : null}
+                  {/* Copilot's whole-site URL approval ("Allow *.example.com for this session"). */}
+                  {(() => {
+                    const question = pendingInput.questions[0];
+                    const siteOption = question?.options?.find((option) => option.value === "approve-parent-domain");
+                    return question && siteOption ? (
+                      <button type="button" disabled={approvalResponding} className="rounded-[var(--chat-radius-pill)] border border-border/20 px-3 py-1 font-mono text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-fg/50 transition-colors hover:bg-border/10 disabled:opacity-40 disabled:pointer-events-none" onClick={() => onApproval("accept_for_session", null, { [question.id]: [siteOption.value] })}>{siteOption.label}</button>
+                    ) : null;
+                  })()}
                   <button type="button" disabled={approvalResponding} className="rounded-[var(--chat-radius-pill)] border border-border/20 px-3 py-1 font-mono text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-fg/40 transition-colors hover:bg-border/10 disabled:opacity-40 disabled:pointer-events-none" onClick={() => onApproval("decline")}>{isMcpElicitation ? "Deny" : "Decline"}</button>
                 </div>
                 {pendingInput.subagent && approvalOffersSessionChoice ? (

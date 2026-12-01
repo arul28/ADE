@@ -190,6 +190,17 @@ function Read-Checksum([string]$ManifestPath, [string]$AssetName) {
   return $foundChecksums[0]
 }
 
+function Test-ChecksumListed([string]$ManifestPath, [string]$AssetName) {
+  foreach ($line in Get-Content -LiteralPath $ManifestPath -ErrorAction Stop) {
+    if ($line -match '^([a-fA-F0-9]{64})\s+\*?(.+)$') {
+      if ([string]::Equals([IO.Path]::GetFileName($Matches[2].Trim()), $AssetName, [StringComparison]::Ordinal)) {
+        return $true
+      }
+    }
+  }
+  return $false
+}
+
 function Verify-Checksum([string]$ManifestPath, [string]$AssetName, [string]$FilePath) {
   $expected = Read-Checksum $ManifestPath $AssetName
   $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $FilePath).Hash.ToLowerInvariant()
@@ -328,8 +339,6 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
 $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 
 $target = "win32-x64"
-$binaryAsset = "ade-$target.exe"
-$nativeAsset = "ade-$target.native.tar.gz"
 $runtimeDir = Join-Path $AdeHome "runtime\$target"
 $destinationBinary = Join-Path $InstallDir "ade.exe"
 # $TEMP holds downloads and nothing else. The staged runtime, the runtime
@@ -349,7 +358,7 @@ $destinationBinary = Join-Path $InstallDir "ade.exe"
 #     preflight test the same files the promoted install will load.
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("ade-install-" + [Guid]::NewGuid().ToString("N"))
 $downloadedBinary = Join-Path $tempRoot "ade.exe"
-$stagedArchive = Join-Path $tempRoot $nativeAsset
+$stagedArchive = Join-Path $tempRoot "native.tar.gz"
 $checksumManifest = Join-Path $tempRoot "SHA256SUMS"
 $stagedRuntime = "$runtimeDir.new"
 $backupRuntime = "$runtimeDir.previous"
@@ -439,9 +448,20 @@ try {
   Write-AdeBanner
   Write-Host "  Installing DAEX to $AdeHome"
   Write-Host ""
+  # The checksums first: they name the assets this release published.
+  # Releases publish the runtime as daex-<target>; one published before the
+  # DAEX names has only ade-<target> (a -Version install of an older release).
+  # DAEX-OLD-RELEASES: keep the ade-* branch while -Version installs of
+  # releases from before the rename are supported; not a window-end deletion.
+  Download-Asset "SHA256SUMS" $checksumManifest
+  $assetBase = "daex-$target"
+  if (-not (Test-ChecksumListed $checksumManifest "$assetBase.exe") -and (Test-ChecksumListed $checksumManifest "ade-$target.exe")) {
+    $assetBase = "ade-$target"
+  }
+  $binaryAsset = "$assetBase.exe"
+  $nativeAsset = "$assetBase.native.tar.gz"
   Download-Asset $binaryAsset $downloadedBinary "DAEX runtime"
   Download-Asset $nativeAsset $stagedArchive "Native dependencies"
-  Download-Asset "SHA256SUMS" $checksumManifest
   Verify-Checksum $checksumManifest $binaryAsset $downloadedBinary
   Verify-Checksum $checksumManifest $nativeAsset $stagedArchive
 

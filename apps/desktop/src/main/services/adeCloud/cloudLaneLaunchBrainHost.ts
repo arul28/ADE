@@ -149,7 +149,8 @@ export type CloudLaneLaunchBrainHost = {
     madeByAgent?: CloudAgentMaker | null;
     caller: CloudLaneLaunchCaller;
   }): Promise<{ status: CloudLaneLaunchStatus; created: boolean }>;
-  cancel(launchId: string): Promise<CloudLaneLaunchStatus | null>;
+  /** `deleteComputer`: the person's choice to delete work someone did on the computer; without it such a computer is kept. */
+  cancel(launchId: string, options?: { deleteComputer?: boolean }): Promise<CloudLaneLaunchStatus | null>;
 };
 
 export function createCloudLaneLaunchBrainHost(deps: {
@@ -310,9 +311,9 @@ export function createCloudLaneLaunchBrainHost(deps: {
       }
     },
 
-    async cancel(launchId) {
+    async cancel(launchId, options) {
       if (!service.owns(launchId)) return null;
-      const launch = await service.cancel({ launchId });
+      const launch = await service.cancel({ launchId, ...(options?.deleteComputer ? { deleteComputer: true } : {}) });
       return launch ? statusOf(launch) : null;
     },
   };

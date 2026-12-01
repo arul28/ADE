@@ -10,6 +10,16 @@ import { computerIsDown, useCloudComputer } from "../remoteTargets/useCloudCompu
 import { Banner, type BannerModel } from "../ui/notice";
 import { useNativeToolFeeds } from "./NativeToolFeedsContext";
 import { BRAND } from "../../../shared/brand";
+import {
+  CloudFreeGithubHold,
+  cloudFreeCreditsHoldActions,
+  freePlanGithubHold,
+  openGithubSettings,
+  useCloudFreeUnlock,
+} from "../settings/cloudDashboard/CloudFreeGithubNotice";
+import { effectiveRuntimeBinding } from "../../lib/chatMachineRouting";
+import { useAppStore } from "../../state/appStore";
+import { CLOUD_COMPUTER_UNAVAILABLE_LABEL, CLOUD_MAC_PHASE_LABEL, cloudMacPhaseOf, cloudMacSentence } from "../../../shared/cloudMac";
 
 /**
  * ADE Cloud's half of a Work tool: a person opening a tool that needs the
@@ -22,7 +32,11 @@ import { BRAND } from "../../../shared/brand";
  * no ADE Cloud, or a machine that isn't a cloud computer, renders the tool.
  */
 
-/** Tools that run on the computer; PR, Issues and Apple Development don't need it awake. */
+/**
+ * Tools that run on the computer; PR and Issues don't need it awake. Apple
+ * Development runs on a DAEX Cloud Mac itself (its own simulators), and on a
+ * Linux one streams from another Mac: `needsComputerFor`.
+ */
 const TOOLS_NEEDING_COMPUTER = new Set<string>([
   "terminal", "git", "files", "android", "app-control", "mac-desktop", "windows-desktop", "side-chat", "browser",
 ]);
@@ -35,14 +49,21 @@ const STILL_WATCHING_MS = 60_000;
 export type WorkToolOpen = { tool: string; at: number };
 
 /** "Still watching": a real signal the computer's keep-awake counts as use. */
-function useStillWatching(tool: string, pin: OpenProjectBinding | null | undefined, box: CloudMachine | null): void {
-  const pinRef = useRef(pin);
-  pinRef.current = pin;
-  const pinKey = pin?.key ?? null;
+function needsComputerFor(tool: string, box: CloudMachine | null): boolean {
+  return TOOLS_NEEDING_COMPUTER.has(tool) || (tool === "ios" && box?.os === "mac");
+}
+
+function useStillWatching(tool: string, pin: OpenProjectBinding | null | undefined, box: CloudMachine | null, needsComputer: boolean): void {
+  // No pin is the tab's bound project, the same computer `useCloudComputer` read.
+  const bound = useAppStore((state) => state.projectBinding ?? null);
+  const machine = effectiveRuntimeBinding(pin, bound);
+  const pinRef = useRef(machine);
+  pinRef.current = machine;
+  const pinKey = machine?.key ?? null;
   const { browserStatus } = useNativeToolFeeds();
   // The Browser counts only on the lane's own dev server; a local page keeps it awake, the open web does not.
   const onLanePreview = tool !== "browser" || isLocalPreviewUrl(browserStatus?.url ?? null);
-  const watching = Boolean(box && box.state === "running") && onLanePreview && TOOLS_NEEDING_COMPUTER.has(tool);
+  const watching = Boolean(box && box.state === "running") && onLanePreview && needsComputer;
   useEffect(() => {
     if (!watching) return;
     const beat = () => {
@@ -53,7 +74,7 @@ function useStillWatching(tool: string, pin: OpenProjectBinding | null | undefin
         });
         const pin = pinRef.current;
         if (here && pin) {
-          await window.ade.workTools?.noteWatching?.(pin).catch((error: unknown) => {
+          await window.ade.workTools?.noteWatching?.(pin, tool).catch((error: unknown) => {
             console.warn("[cloud] still-watching signal failed", error);
           });
         }
@@ -64,7 +85,7 @@ function useStillWatching(tool: string, pin: OpenProjectBinding | null | undefin
     return () => window.clearInterval(timer);
     // Keyed on the stable pin key; the pin object is read through `pinRef`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pinKey, watching]);
+  }, [pinKey, watching, tool]);
 }
 
 function isLocalPreviewUrl(url: string | null): boolean {
@@ -82,23 +103,35 @@ export function CloudToolGate({
   tool,
   pin,
   opened,
+  runsElsewhere = false,
   children,
 }: {
   tool: string;
   pin: OpenProjectBinding | null | undefined;
+  /**
+   * This chat's device for the tool is on another machine (its choice in the
+   * Runs on row): the tool never needs this computer, so it never wakes it.
+   */
+  runsElsewhere?: boolean;
   /** The last tool a person clicked open, and when. */
   opened: WorkToolOpen | null;
   children: ReactNode;
 }) {
-  const needsComputer = TOOLS_NEEDING_COMPUTER.has(tool);
-  const { box, account, refresh } = useCloudComputer(pin, needsComputer);
-  useStillWatching(tool, pin, box);
+  // Apple Development is read too, to learn whether the computer is a Mac.
+  const { box, account, refresh } = useCloudComputer(pin, TOOLS_NEEDING_COMPUTER.has(tool) || tool === "ios");
+  const needsComputer = !runsElsewhere && needsComputerFor(tool, box);
+  useStillWatching(tool, pin, box, needsComputer);
 
   const down = computerIsDown(box);
   // Out of hours stops the sizes that use them; a Small computer keeps working.
   const tier = box ? cloudTierOfMachine(box, cloudTiers(cloudCatalogOf(account))) : null;
-  const outOfHours = cloudOutOfHours(account) && !(tier && !cloudTierUsesHours(tier));
+  // A free plan the GitHub rule holds has no hours for any size, Small too: the hold says why, not "out of credits".
+  const hold = account && cloudOutOfHours(account) && !account.extraHours?.enabled ? freePlanGithubHold(account) : null;
+  const outOfHours = hold != null || (cloudOutOfHours(account) && !(tier && !cloudTierUsesHours(tier)));
+  const { busy: cardBusy, addCard } = useCloudFreeUnlock({ purpose: "credits", onUnlocked: refresh });
   const instanceId = box?.instanceId ?? null;
+  // A computer the server can't wake now, or a Mac whose drive is lost: no wake to offer, its sentence instead.
+  const unwakeable = box?.unavailable != null || (box?.os === "mac" && cloudMacPhaseOf(box.mac, box.status) === "drive_lost");
   const openedByPerson = opened != null && opened.tool === tool && Date.now() - opened.at < OPENED_BY_PERSON_WINDOW_MS;
   const [waking, setWaking] = useState(false);
   const [wakeError, setWakeError] = useState<string | null>(null);
@@ -122,12 +155,13 @@ export function CloudToolGate({
     );
   }, [instanceId, refresh]);
 
-  // A click wakes once; a reopened tab shows the button instead.
+  // A click wakes once; a reopened tab shows the button instead. A tool that
+  // doesn't run on this computer (Apple on a Linux one) never wakes it.
   useEffect(() => {
-    if (!down || outOfHours || !openedByPerson || !instanceId || wakeTriedFor.current === instanceId) return;
+    if (!needsComputer || !down || outOfHours || unwakeable || !openedByPerson || !instanceId || wakeTriedFor.current === instanceId) return;
     wakeTriedFor.current = instanceId;
     wake();
-  }, [down, instanceId, openedByPerson, outOfHours, wake]);
+  }, [down, instanceId, needsComputer, openedByPerson, outOfHours, unwakeable, wake]);
 
   if (!needsComputer || !box || (!down && !waking && box.state !== "starting")) return <>{children}</>;
   // ADE Cloud is one machine: the lane's computer is "This lane's computer", never its own name.
@@ -140,11 +174,39 @@ export function CloudToolGate({
       {laneId ? <CloudLaneSavedWork laneId={laneId} /> : null}
     </div>
   );
+  if (unwakeable && down) {
+    return restingGate({
+      id: "cloud-tool-unwakeable",
+      title: box.unavailable ? CLOUD_COMPUTER_UNAVAILABLE_LABEL : CLOUD_MAC_PHASE_LABEL.drive_lost,
+      detail: box.unavailable ?? cloudMacSentence(box.mac) ?? undefined,
+    });
+  }
+  if (hold && down) {
+    return (
+      <div className="flex h-full min-h-0 flex-col justify-center gap-3 px-4">
+        <CloudFreeGithubHold
+          hold={hold}
+          purpose="credits"
+          plusIncludedMilli={account?.catalog?.plans?.plus?.includedMilli ?? null}
+          actions={cloudFreeCreditsHoldActions(hold, {
+            addCard: () => void addCard(),
+            cardBusy,
+            connectGithub: openGithubSettings,
+            seePlans: openCloudPlanSettings,
+            checkAgain: refresh,
+          })}
+        />
+        {laneId ? <CloudLaneSavedWork laneId={laneId} /> : null}
+      </div>
+    );
+  }
   if (outOfHours && down) {
     return restingGate({
       id: "cloud-tool-out-of-hours",
       title: "Out of credits",
-      detail: `${name} needs ${BRAND.CLOUD_NAME} credits to wake at its size. They come back when your credits reset${cloudSmallUsesHours(cloudCatalogOf(account)) ? "." : "; a Small computer never uses them."}`,
+      detail: box.os === "mac"
+        ? `${name} uses ${BRAND.CLOUD_NAME} credits each minute it runs, so it can't start until your credits reset.`
+        : `${name} needs ${BRAND.CLOUD_NAME} credits to wake at its size. They come back when your credits reset${cloudSmallUsesHours(cloudCatalogOf(account)) ? "." : "; a Small computer never uses them."}`,
       actions: [{ label: "Plans and credits", onClick: openCloudPlanSettings }],
     });
   }
@@ -158,11 +220,13 @@ export function CloudToolGate({
           tone: "info",
           icon: <Moon size={15} />,
           busy: comingUp,
-          title: comingUp ? "Waking this lane's computer…" : "This lane's computer is asleep",
-          actions: comingUp ? undefined : [{ label: "Wake", variant: "solid", onClick: wake }],
+          title: box.os === "mac"
+            ? comingUp ? "Starting this lane's Mac…" : "This lane's Mac is stopped"
+            : comingUp ? "Waking this lane's computer…" : "This lane's computer is asleep",
+          actions: comingUp ? undefined : [{ label: box.os === "mac" ? "Start" : "Wake", variant: "solid", onClick: wake }],
         }}
       />
-      {wakeError ? <Banner layout="inline" model={{ id: "cloud-tool-wake-failed", tone: "error", title: `${BRAND.NAME} couldn't wake this computer`, detail: wakeError, report: { surface: "cloud_tool_wake" } }} /> : null}
+      {wakeError ? <Banner layout="inline" model={{ id: "cloud-tool-wake-failed", tone: "error", title: box.os === "mac" ? `${BRAND.NAME} couldn't start this Mac` : `${BRAND.NAME} couldn't wake this computer`, detail: wakeError, report: { surface: "cloud_tool_wake" } }} /> : null}
     </div>
   );
 }

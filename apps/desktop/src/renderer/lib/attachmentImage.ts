@@ -2,6 +2,7 @@ import type { OpenProjectBinding } from "../../shared/types/core";
 import { useAppStore } from "../state/appStore";
 import { effectiveRuntimeBinding } from "./chatMachineRouting";
 import { heldAttachmentImageDataUrl, isHeldAttachmentPath } from "../components/chat/heldChatAttachments";
+import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 /**
  * Read a chat attachment image as a data URL on the machine that owns it.
@@ -129,3 +130,6 @@ const FINAL_FILE_ANSWER = /Path does not exist|not an image|not a file|or smalle
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+/** A sign-out or another account: every image goes; this computer's own entries go too (the keys mix folders and pins), which costs one extra read. A read on its way writes only into its own entry, so it cannot refill one. */
+registerAccountOwnedCache("attachmentImage", () => imageDataUrlCache.clear());

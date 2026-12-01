@@ -41,10 +41,12 @@ import { ComposerPopover, LaneCloudSizeChip, LaneMachineChip, LaneTemplateChip }
 import type { AdeCloudLaneChoice } from "./useAdeCloudLaneTarget";
 import type { CloudTier, CloudTierId } from "../../../shared/cloudTiers";
 import type { CloudUnitWords } from "../../../shared/cloudUnitWords";
+import type { CloudComputerOs, CloudMacOffer } from "../../../shared/cloudMac";
 import { LaneStartBranchField, LaneStartOnSwitch } from "./LaneStartPicker";
 import "./createLaneComposer.css";
 import { isImeComposing } from "../../lib/imeComposition";
 import { BRAND } from "../../../shared/brand";
+import { isInParkedSurface } from "../../lib/parkedSurface";
 
 export type CreateLaneMode = "new" | "existing";
 
@@ -84,11 +86,13 @@ export type CreateLaneAdeCloud = {
   fixed: boolean;
   tiers: readonly CloudTier[];
   tierId: CloudTierId;
-  defaultTier: CloudTierId;
   onChooseTier: (tier: CloudTierId) => void;
-  onSetDefaultTier: (tier: CloudTierId) => void;
   /** The account's words. */
   words: CloudUnitWords;
+  /** The DAEX Cloud Mac offer, or null: nothing about a Mac shows. */
+  macOffer: CloudMacOffer | null;
+  os: CloudComputerOs;
+  onChooseOs: (os: CloudComputerOs) => void;
   /** Why the lane can't start on ADE Cloud now (a fact of the account), or null. */
   problem: string | null;
 };
@@ -362,13 +366,23 @@ export function CreateLaneDialog({
     || selectedLinearBranchConflict;
 
   const [openChip, setOpenChip] = React.useState<null | "color" | "machine" | "size" | "source" | "template">(null);
+  // The open branch picker's search text. Kept here, outside the dialog's
+  // body (dropped while its page is parked), so a project switch keeps it;
+  // it lives as long as its popover, as before.
+  const [pickerQuery, setPickerQuery] = React.useState("");
   const chipProps = (chip: NonNullable<typeof openChip>) => ({
     open: openChip === chip,
     mode: createMode,
-    onOpenChange: (next: boolean) => setOpenChip(next ? chip : null),
+    onOpenChange: (next: boolean) => {
+      setOpenChip(next ? chip : null);
+      setPickerQuery("");
+    },
   });
   React.useEffect(() => {
-    if (!open) setOpenChip(null);
+    if (!open) {
+      setOpenChip(null);
+      setPickerQuery("");
+    }
   }, [open]);
 
   const submit = React.useCallback(() => {
@@ -396,9 +410,11 @@ export function CreateLaneDialog({
       width="min(580px, calc(100vw - 24px))"
       onCloseAutoFocus={(event) => {
         event.preventDefault();
-        const target = document.querySelector<HTMLElement>(
+        // The shown page's control: kept Lanes pages of other projects stay
+        // mounted with the same controls, parked.
+        const target = [...document.querySelectorAll<HTMLElement>(
           '[data-tour="lanes.laneTab"], [data-tour="lanes.newLane"]',
-        );
+        )].find((candidate) => !isInParkedSurface(candidate));
         target?.focus?.();
       }}
       footer={(
@@ -605,6 +621,8 @@ export function CreateLaneDialog({
                   pullRequests={branchPullRequests}
                   currentUserName={currentGitUserName}
                   loading={loadingBranches}
+                  query={pickerQuery}
+                  onQueryChange={setPickerQuery}
                 />
               </div>
 
@@ -690,9 +708,12 @@ export function CreateLaneDialog({
                     loading={loadingBranches}
                     emptyLabel="No branches found in this repo."
                     ariaLabel="Existing branch"
+                    query={pickerQuery}
+                    onQueryChange={setPickerQuery}
                     onSelect={(ref) => {
                       handleSelectImportBranch(ref);
                       setOpenChip(null);
+                      setPickerQuery("");
                     }}
                   />
                 </ComposerPopover>
@@ -736,16 +757,17 @@ export function CreateLaneDialog({
           {/* ADE Cloud: the size of the lane's new computer */}
           {onAdeCloud && adeCloud ? (
             <>
-              <span className="cl-label">Size</span>
+              <span className="cl-label">{adeCloud.macOffer ? "Computer" : "Size"}</span>
               <div className="cl-cell">
                 <LaneCloudSizeChip
                   popover={chipProps("size")}
                   tiers={adeCloud.tiers}
                   tierId={adeCloud.tierId}
-                  defaultTier={adeCloud.defaultTier}
                   onChoose={adeCloud.onChooseTier}
-                  onSetDefault={adeCloud.onSetDefaultTier}
                   words={adeCloud.words}
+                  macOffer={adeCloud.macOffer}
+                  os={adeCloud.os}
+                  onChooseOs={adeCloud.onChooseOs}
                 />
                 <span className="cl-hint">
                   {adeCloud.fixed

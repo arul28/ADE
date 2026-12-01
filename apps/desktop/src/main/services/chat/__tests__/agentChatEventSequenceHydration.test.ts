@@ -172,10 +172,10 @@ const cardSequences = (events: AgentChatEventEnvelope[]): number[] =>
     .map((entry) => entry.sequence as number);
 
 const chatTranscriptPath = (sessionId: string) =>
-  path.join(tmpRoot, ".ade", "transcripts", "chat", `${sessionId}.jsonl`);
+  path.join(tmpRoot, ".daex", "transcripts", "chat", `${sessionId}.jsonl`);
 
 const metadataPath = (sessionId: string) =>
-  path.join(tmpRoot, ".ade", "cache", "chat-sessions", `${sessionId}.json`);
+  path.join(tmpRoot, ".daex", "cache", "chat-sessions", `${sessionId}.json`);
 
 /** Freeze every transcript on disk at its first line, leaving later events
  * emitted-but-unwritten. That is exactly the on-disk state of a session that

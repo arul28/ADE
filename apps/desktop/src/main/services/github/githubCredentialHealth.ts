@@ -12,6 +12,7 @@ import {
   githubRateLimitRetryAtMs,
   readGitHubRateLimitState,
 } from "./githubRateLimit";
+import { noteGithubCredentialAnswered, noteGithubCredentialRefused } from "./githubReadWatch";
 import {
   GITHUB_OPERATION_CREDENTIAL_PRECEDENCE,
   githubOperationCredentialCapabilities,
@@ -62,6 +63,12 @@ type CredentialResourceHealth = {
 type CredentialHealth = {
   resources: Map<string, CredentialResourceHealth>;
   userLogin: string | null;
+  /**
+   * The GitHub user id the credential acts as, when GitHub has named it (a
+   * spent quota says "rate limit exceeded for user ID <n>"). Two tokens with
+   * no known login are still known to share a quota once both have said so.
+   */
+  userId?: string | null;
 };
 
 const healthByTokenDigest = new Map<string, CredentialHealth>();
@@ -116,6 +123,65 @@ export function recordGithubCredentialRepositoryAccess(
   });
 }
 
+/** The user id GitHub names in a refusal ("... for user ID 31745423."), or null. */
+export function githubUserIdFromMessage(message: string | null | undefined): string | null {
+  return /\buser ID (\d+)/i.exec(message ?? "")?.[1] ?? null;
+}
+
+/**
+ * Who a credential acts as on GitHub, as far as ADE knows: `token:<digest>`
+ * always, `login:<login>` and `id:<user id>` once GitHub has named them.
+ * Compare two only with `knownSameGithubUser` / `knownDifferentGithubUsers`.
+ */
+export type GithubCredentialKeys = readonly string[];
+
+export function githubCredentialKeys(candidate: GithubCredentialCandidate): GithubCredentialKeys {
+  const health = healthFor(candidate);
+  const login = normalizedLogin(candidate.userLogin ?? health?.userLogin);
+  const userId = health?.userId ?? null;
+  return [
+    `token:${githubCredentialTokenDigest(candidate.token)}`,
+    ...(login ? [`login:${login}`] : []),
+    ...(userId ? [`id:${userId}`] : []),
+  ];
+}
+
+const keyOf = (keys: GithubCredentialKeys, kind: "token" | "login" | "id"): string | null =>
+  keys.find((key) => key.startsWith(`${kind}:`)) ?? null;
+
+/*
+ * The two questions below each answer true only when ADE is sure, so with
+ * too little known both answer false. The user id decides when both carry
+ * one, else the login.
+ */
+
+/**
+ * Known to be the same GitHub user: the same token, or the same user id or
+ * login. A saved answer is replayed only to the same user, so an unknown one
+ * is never the same.
+ */
+export function knownSameGithubUser(left: GithubCredentialKeys, right: GithubCredentialKeys): boolean {
+  const token = keyOf(left, "token");
+  if (token && token === keyOf(right, "token")) return true;
+  const [leftId, rightId] = [keyOf(left, "id"), keyOf(right, "id")];
+  if (leftId && rightId) return leftId === rightId;
+  const [leftLogin, rightLogin] = [keyOf(left, "login"), keyOf(right, "login")];
+  return Boolean(leftLogin && rightLogin && leftLogin === rightLogin);
+}
+
+/**
+ * Known to be different GitHub users. A spent quota belongs to the user, so
+ * another credential is worth trying only when it is known to be someone
+ * else: an unknown one on the same machine is, in practice, the same person
+ * (gh, a pasted token, the environment).
+ */
+export function knownDifferentGithubUsers(left: GithubCredentialKeys, right: GithubCredentialKeys): boolean {
+  const [leftId, rightId] = [keyOf(left, "id"), keyOf(right, "id")];
+  if (leftId && rightId) return leftId !== rightId;
+  const [leftLogin, rightLogin] = [keyOf(left, "login"), keyOf(right, "login")];
+  return Boolean(leftLogin && rightLogin && leftLogin !== rightLogin);
+}
+
 function normalizedLogin(login: string | null | undefined): string | null {
   const value = login?.trim().toLowerCase() ?? "";
   return value || null;
@@ -149,6 +215,7 @@ export function registerGithubCredentialIdentity(
   healthByTokenDigest.set(digest, {
     resources: new Map(existing?.resources ?? []),
     userLogin: normalizedLogin(userLogin ?? candidate.userLogin),
+    userId: existing?.userId ?? null,
   });
 }
 
@@ -168,7 +235,9 @@ export function recordGithubCredentialSuccess(
       failureAtMs: 0,
     })),
     userLogin: normalizedLogin(userLogin ?? candidate.userLogin ?? existing?.userLogin),
+    userId: existing?.userId ?? null,
   });
+  noteGithubCredentialAnswered(githubCredentialKeys(candidate));
   return rateLimit;
 }
 
@@ -187,6 +256,7 @@ export function recordGithubCredentialProbeSuccess(
       failureAtMs: 0,
     })),
     userLogin: normalizedLogin(userLogin ?? candidate.userLogin ?? existing?.userLogin),
+    userId: existing?.userId ?? null,
   });
 }
 
@@ -241,6 +311,7 @@ function recordGithubFailure(
   const digest = githubCredentialTokenDigest(candidate.token);
   const existing = healthByTokenDigest.get(digest);
   const userLogin = normalizedLogin(candidate.userLogin ?? existing?.userLogin);
+  const userId = githubUserIdFromMessage(failure.message) ?? existing?.userId ?? null;
   const nowMs = Date.now();
   const next: CredentialHealth = {
     resources: updateResourceHealth(existing, rateLimit, (current) => ({
@@ -248,16 +319,23 @@ function recordGithubFailure(
       rateLimit: rateLimit ?? current?.rateLimit ?? null,
     })),
     userLogin,
+    userId,
   };
   healthByTokenDigest.set(digest, next);
+  if (failure.kind === "rate_limited") noteGithubCredentialRefused(githubCredentialKeys(candidate));
 
   // GitHub App user tokens, OAuth tokens, and PATs used on behalf of the same
   // account share the user's primary quota. Once GitHub reports that quota as
   // exhausted, stop every credential already known to represent that account.
-  if (failure.kind !== "rate_limited" || !userLogin || rateLimit?.remaining !== 0) return;
+  // A refusal that names the user ("for user ID <n>") is the primary quota
+  // too, even when the response carried no `x-ratelimit-remaining: 0`.
+  const spentUserQuota = rateLimit?.remaining === 0 || githubUserIdFromMessage(failure.message) != null;
+  if (failure.kind !== "rate_limited" || (!userLogin && !userId) || !spentUserQuota) return;
   const resource = rateLimitResource(rateLimit);
   for (const [candidateDigest, candidateHealth] of healthByTokenDigest) {
-    if (candidateHealth.userLogin !== userLogin) continue;
+    const sameLogin = Boolean(userLogin) && candidateHealth.userLogin === userLogin;
+    const sameId = Boolean(userId) && candidateHealth.userId === userId;
+    if (!sameLogin && !sameId) continue;
     const resources = new Map(candidateHealth.resources);
     const current = resources.get(resource);
     resources.set(resource, {
@@ -333,6 +411,8 @@ function githubCredentialCooldownMatching(
     ))
     .sort((left, right) => right.cooldownUntilMs - left.cooldownUntilMs)[0];
   if (!cooling?.failure) return null;
+  // Skipped for a spent quota: the read was refused for this credential.
+  if (cooling.failure.kind === "rate_limited") noteGithubCredentialRefused(githubCredentialKeys(candidate));
   return { failure: cooling.failure, rateLimit: cooling.rateLimit };
 }
 

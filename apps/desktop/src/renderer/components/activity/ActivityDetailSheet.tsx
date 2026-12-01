@@ -14,6 +14,8 @@ import { activityCardPreview } from "./ActivityCard";
 import { activityBoardColumn } from "../../../shared/attention/activityBoardColumn";
 import { ActivityColumnMark } from "./ActivityColumnMark";
 import { Banner } from "../ui/notice";
+import { BRAND } from "../../../shared/brand";
+import { isDeletedCloudComputer, useDeletedCloudComputers } from "./useDeletedCloudComputers";
 import {
   activityItemFailed,
   activityRowStatus,
@@ -73,6 +75,12 @@ export function ActivityDetailSheet({
   const planCompleted = Math.min(planTotal, Math.max(0, item.planProgress?.completed ?? 0));
   const planPercent = planTotal > 0 ? Math.round((planCompleted / planTotal) * 100) : 0;
   const dismissActionId = `dismiss:${item.id}`;
+  // A deleted ADE Cloud computer is not offline: it is gone, and its chat opens from the saved copy.
+  const deletedComputers = useDeletedCloudComputers(item.machine.online ? [] : [{
+    machineKey: item.machine.accountMachineKey,
+    chatId: item.destination.kind === "session" ? item.destination.sessionId : null,
+  }]);
+  const computerDeleted = !item.machine.online && isDeletedCloudComputer(deletedComputers, item.machine.accountMachineKey);
 
   // Focus lands in the sheet so Escape, Tab and a screen reader all agree that
   // this is the thing on top now.
@@ -182,10 +190,17 @@ export function ActivityDetailSheet({
           {item.machine.online ? null : (
             <div className="activity-sheet-banner" role="status">
               <WifiSlash size={14} />
-              <span>
-                <strong>{item.machine.name} is offline.</strong>{" "}
-                This is its last-known state. Opening it will reconnect first.
-              </span>
+              {computerDeleted ? (
+                <span>
+                  <strong>Its {BRAND.CLOUD_NAME} computer was deleted.</strong>{" "}
+                  The chat is saved, and opening it shows the saved chat.
+                </span>
+              ) : (
+                <span>
+                  <strong>{item.machine.name} is offline.</strong>{" "}
+                  This is its last-known state. Opening it will reconnect first.
+                </span>
+              )}
             </div>
           )}
 
@@ -240,12 +255,14 @@ export function ActivityDetailSheet({
               when the answer is "wrong model". */}
           <div className="activity-sheet-meta">
             <span>
-              {item.machine.name}
+              {computerDeleted ? BRAND.CLOUD_NAME : item.machine.name}
               {item.machine.online
                 ? " · online"
-                : item.machine.lastSeenAt
-                  ? ` · last seen ${relativeWhen(item.machine.lastSeenAt)}`
-                  : " · offline"}
+                : computerDeleted
+                  ? " · computer deleted"
+                  : item.machine.lastSeenAt
+                    ? ` · last seen ${relativeWhen(item.machine.lastSeenAt)}`
+                    : " · offline"}
             </span>
             <span>{item.project.name}</span>
             {item.laneName ? <span>{item.laneName}</span> : null}

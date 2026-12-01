@@ -175,7 +175,7 @@ struct SettingsLanesPage: View {
         ? "The primary lane has no branch checked out. New lanes can't start from it until it's on a branch."
         : laneStartSentence(start.on, sourceBranch: source, subject: "New lanes")
     ) {
-      Menu {
+      ADEMenu {
         Picker("Start from", selection: Binding(
           get: { start.from },
           set: { from in
@@ -230,12 +230,14 @@ struct SettingsLanesPage: View {
 
   // MARK: - Branch names
 
-  private static let defaultPattern = "ade/{slug}"
+  private static let defaultPattern = "daex/{slug}"
+  /// The default before the rename, still a choice; hosts from before patterns name branches this way.
+  private static let legacyPattern = "ade/{slug}"
   private static let customTag = "__custom__"
 
   /// The patterns most projects want; anything else is "Custom".
   private func patternPresets(user: String?) -> [(value: String, label: String)] {
-    var presets: [(value: String, label: String)] = [(Self.defaultPattern, "ade/ prefix")]
+    var presets: [(value: String, label: String)] = [(Self.defaultPattern, "daex/ prefix"), (Self.legacyPattern, "ade/ prefix")]
     if let user, !user.isEmpty { presets.append(("{user}/{slug}", "Your name (\(user)/)")) }
     presets.append(("{slug}", "No prefix"))
     return presets
@@ -244,7 +246,7 @@ struct SettingsLanesPage: View {
   @ViewBuilder
   private func branchNamesRows(_ snapshot: NewLaneDefaultsSnapshot) -> some View {
     let user = snapshot.branchUser
-    let saved = snapshot.defaults.branchPattern ?? Self.defaultPattern
+    let saved = snapshot.defaults.branchPattern ?? Self.legacyPattern
     let presets = patternPresets(user: user)
     // An older brain answers without `branchPrefix` and ignores a saved pattern.
     let supported = snapshot.branchPrefix != nil && canWriteDefaults
@@ -258,7 +260,7 @@ struct SettingsLanesPage: View {
         ? "The machine that owns this project needs a newer \(Brand.name) to change branch names."
         : patternError ?? problem ?? "“Fix login bug” becomes \(laneBranchPatternExample(shown, user: user))"
     ) {
-      Menu {
+      ADEMenu {
         Picker("Branch names", selection: Binding(
           get: { showsCustom ? Self.customTag : saved },
           set: { value in
@@ -354,7 +356,7 @@ struct SettingsLanesPage: View {
     let hint = "Auto-create lane too. You can pick another when you make a lane."
     if syncService.supportsRemoteAction("lanes.setDefaultTemplate") {
       ADESettingsRow(title: "New lanes use", hint: hint) {
-        Menu {
+        ADEMenu {
           Picker("New lanes use", selection: Binding(
             get: { defaultTemplateId ?? "" },
             set: { saveDefaultTemplate($0.isEmpty ? nil : $0) }
@@ -396,7 +398,7 @@ struct SettingsLanesPage: View {
       // A save in flight keeps what the person just picked.
       if !savingStart && !savingPattern {
         defaults = snapshot
-        if !customPattern { patternDraft = snapshot.defaults.branchPattern ?? Self.defaultPattern }
+        if !customPattern { patternDraft = snapshot.defaults.branchPattern ?? Self.legacyPattern }
       }
     } catch {
       guard syncService.activeProjectId == projectId else { return }
@@ -456,7 +458,7 @@ struct SettingsLanesPage: View {
   private func savePattern(_ pattern: String) {
     guard let snapshot = defaults, !savingPattern else { return }
     let previous = snapshot.defaults.branchPattern
-    guard pattern != (previous ?? Self.defaultPattern) else {
+    guard pattern != (previous ?? Self.legacyPattern) else {
       customPattern = false
       return
     }

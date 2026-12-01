@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import packageJson from "../../../package.json";
 import { ToolError } from "./errors";
@@ -204,7 +205,8 @@ describe("resolveMachineToolsRoot", () => {
     const stable = resolveMachineToolsRoot({ HOME: "/Users/x", ADE_HOME: "/Users/x/.ade" }, "darwin");
     const beta = resolveMachineToolsRoot({ HOME: "/Users/x", ADE_HOME: "/Users/x/.ade-beta" }, "darwin");
     expect(beta).toBe(stable);
-    expect(stable).toBe("/Users/x/.ade/tools");
+    // Built with the host's path rules, like a POSIX host would: a Windows host spells it with backslashes.
+    expect(stable).toBe(path.join("/Users/x", ".daex", "tools"));
   });
 
   it("lands under LOCALAPPDATA on Windows so 650 MB never roams", () => {
@@ -219,6 +221,6 @@ describe("resolveMachineToolsRoot", () => {
 
   it("honours an explicit ADE_TOOLS_ROOT override", () => {
     expect(resolveMachineToolsRoot({ ADE_TOOLS_ROOT: "/volumes/big/tools" }, "darwin"))
-      .toBe("/volumes/big/tools");
+      .toBe(path.resolve("/volumes/big/tools"));
   });
 });

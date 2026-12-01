@@ -66,7 +66,7 @@ function createLogger() {
   } as any;
 }
 
-/** Default stubs for `resolveCreateBranchRef` git probes. Limits `show-ref` to `ade/*` lane branches so tests can still mock specific feature/upstream refs. */
+/** Default stubs for `resolveCreateBranchRef` git probes. Limits `show-ref` to `daex/*` and `ade/*` lane branches so tests can still mock specific feature/upstream refs. */
 function defaultLaneBranchGitStub(args: string[]): { exitCode: number; stdout: string; stderr: string } | null {
   if (args[0] === "check-ref-format" && args[1] === "--branch") {
     return { exitCode: 0, stdout: "", stderr: "" };
@@ -76,7 +76,7 @@ function defaultLaneBranchGitStub(args: string[]): { exitCode: number; stdout: s
   if (args[0] === "config") return { exitCode: 1, stdout: "", stderr: "" };
   if (args[0] === "show-ref" && args[1] === "--verify" && args[2] === "--quiet") {
     const ref = args[3] ?? "";
-    if (ref.startsWith("refs/heads/ade/") || ref.startsWith("refs/remotes/origin/ade/")) {
+    if (/^refs\/(?:heads|remotes\/origin)\/(?:daex|ade)\//.test(ref)) {
       return { exitCode: 1, stdout: "", stderr: "fatal: not a valid ref" };
     }
   }
@@ -245,13 +245,13 @@ describe("laneService automatic lane identity", () => {
       });
       expect(completed).toMatchObject({
         branchRenameOutcome: "renamed",
-        branchRef: "ade/naming-auto-created-lanes",
+        branchRef: "daex/naming-auto-created-lanes",
       });
       expect(vi.mocked(runGit).mock.calls.filter(([args]) => args[0] === "branch" && args[1] === "-m")).toHaveLength(1);
       expect(db.get("select branch_ref from lanes where id = ?", ["lane-child"])).toMatchObject({
-        branch_ref: "ade/naming-auto-created-lanes",
+        branch_ref: "daex/naming-auto-created-lanes",
       });
-      expect(identityUpdateBranchRefs).toEqual(["ade/naming-auto-created-lanes"]);
+      expect(identityUpdateBranchRefs).toEqual(["daex/naming-auto-created-lanes"]);
     } finally {
       db.close();
       fs.rmSync(repoRoot, { recursive: true, force: true });
@@ -271,7 +271,7 @@ describe("laneService automatic lane identity", () => {
       // git moves the ref and HEAD first, then fails to rewrite branch.<name>
       // behind a held .git/config.lock. The worktree is on the new name already.
       let moved = false;
-      const newBranch = "ade/naming-auto-created-lanes";
+      const newBranch = "daex/naming-auto-created-lanes";
       vi.mocked(runGit).mockImplementation(async (args: string[]) => {
         if (args[0] === "branch" && args[1] === "--show-current") {
           return { exitCode: 0, stdout: `${moved ? newBranch : "ade/1a2b3c4d"}\n`, stderr: "" };
@@ -359,7 +359,7 @@ describe("laneService automatic lane identity", () => {
           "Chat Mention Tags",
           "merged",
           "main",
-          "ade/chat-mention-tags",
+          "daex/chat-mention-tags",
           "2026-08-10T12:55:38.000Z",
           "2026-08-10T12:55:38.000Z",
           "2026-08-10T13:00:00.000Z",
@@ -385,10 +385,10 @@ describe("laneService automatic lane identity", () => {
 
       expect(completed).toMatchObject({
         branchRenameOutcome: "renamed",
-        branchRef: "ade/ok-something-super-weird-happened",
+        branchRef: "daex/ok-something-super-weird-happened",
       });
       expect(vi.mocked(runGit).mock.calls.some(([gitArgs]) => (
-        gitArgs[0] === "branch" && gitArgs[1] === "-m" && gitArgs.at(-1) === "ade/ok-something-super-weird-happened"
+        gitArgs[0] === "branch" && gitArgs[1] === "-m" && gitArgs.at(-1) === "daex/ok-something-super-weird-happened"
       ))).toBe(true);
     } finally {
       db.close();
@@ -426,7 +426,7 @@ describe("laneService automatic lane identity", () => {
           "2026-08-10T12:55:38.000Z",
           "2026-08-10T12:55:38.000Z",
           "2026-08-10T12:55:38.000Z",
-          "ade/chat-mention-tags",
+          "daex/chat-mention-tags",
         ],
       );
 
@@ -449,7 +449,7 @@ describe("laneService automatic lane identity", () => {
 
       expect(completed).toMatchObject({
         branchRenameOutcome: "renamed",
-        branchRef: "ade/ok-something-super-weird-happened",
+        branchRef: "daex/ok-something-super-weird-happened",
       });
     } finally {
       db.close();
@@ -464,7 +464,7 @@ describe("laneService automatic lane identity", () => {
       await seedProjectAndStack(db, { projectId: "proj-auto-identity-dup", repoRoot });
       db.run("update lanes set name = ?, branch_ref = ? where id = ?", [
         "Chat Mention Tags",
-        "ade/chat-mention-tags",
+        "daex/chat-mention-tags",
         "lane-parent",
       ]);
       db.run("update lanes set name = ?, branch_ref = ? where id = ?", [
@@ -493,14 +493,14 @@ describe("laneService automatic lane identity", () => {
       expect(completed).toMatchObject({
         laneRenameOutcome: "failed",
         branchRenameOutcome: "renamed",
-        branchRef: "ade/ok-something-super-weird-happened",
+        branchRef: "daex/ok-something-super-weird-happened",
       });
       expect(db.get("select name, branch_ref from lanes where id = ?", ["lane-child"])).toMatchObject({
         name: "Ok Something Super Weird Happened",
-        branch_ref: "ade/ok-something-super-weird-happened",
+        branch_ref: "daex/ok-something-super-weird-happened",
       });
       expect(vi.mocked(runGit).mock.calls.some(([gitArgs]) => (
-        gitArgs[0] === "branch" && gitArgs[1] === "-m" && gitArgs[2] === "ade/chat-mention-tags-2"
+        gitArgs[0] === "branch" && gitArgs[1] === "-m" && gitArgs[2] === "daex/chat-mention-tags-2"
       ))).toBe(false);
     } finally {
       db.close();
@@ -1429,7 +1429,7 @@ describe("laneService worktree reconcile", () => {
   it("removes the reaped lane's proof files along with its rows", async () => {
     const { db, repoRoot, worktreesDir } = await makeProject("proj-reap-proof", "ade-lane-reap-proof-");
     const gonePath = path.join(worktreesDir, "gone-proof-aaaabbbb");
-    const artifactsDir = path.join(repoRoot, ".ade", "artifacts", "computer-use");
+    const artifactsDir = path.join(repoRoot, ".daex", "artifacts", "computer-use");
     const proofFile = path.join(artifactsDir, "reaped.png");
     try {
       db.run(INSERT_LANE, ["lane-gone", "proj-reap-proof", "Gone", null, "worktree", "main", "ade/gone", gonePath, null, 0, null, null, null, null, "active", NOW, null]);
@@ -1441,7 +1441,7 @@ describe("laneService worktree reconcile", () => {
            original_type, title, description, uri, storage_kind, mime_type, metadata_json,
            lane_id, created_at
          ) values (?, 'proj-reap-proof', 'screenshot', 'manual', 'ade-cli', null, null, ?, null, ?, 'file', null, '{}', 'lane-gone', ?)`,
-        ["reaped", "reaped", ".ade/artifacts/computer-use/reaped.png", NOW],
+        ["reaped", "reaped", ".daex/artifacts/computer-use/reaped.png", NOW],
       );
       stubGit(() => porcelain([{ path: repoRoot, branch: "main" }]));
 
@@ -1549,7 +1549,7 @@ describe("laneService worktree reconcile", () => {
   });
 });
 
-describe("laneService delete outside .ade/worktrees", () => {
+describe("laneService delete outside .daex/worktrees", () => {
   const INSERT_LANE = `
     insert into lanes(
       id, project_id, name, description, lane_type, base_ref, branch_ref, worktree_path,
@@ -1575,7 +1575,7 @@ describe("laneService delete outside .ade/worktrees", () => {
     logger?: ReturnType<typeof createLogger>;
   }) {
     const repoRoot = makeTempRepoRoot(opts.prefix);
-    const worktreesDir = path.join(repoRoot, ".ade", "worktrees");
+    const worktreesDir = path.join(repoRoot, ".daex", "worktrees");
     const db = await openFreshKvDb(path.join(repoRoot, "kv.sqlite"), createLogger());
     db.run(
       "insert into projects(id, root_path, display_name, default_base_ref, created_at, last_opened_at) values (?, ?, ?, ?, ?, ?)",
@@ -1671,7 +1671,7 @@ describe("laneService delete outside .ade/worktrees", () => {
     }
   });
 
-  it("really removes a worktree that lives outside .ade/worktrees", async () => {
+  it("really removes a worktree that lives outside .daex/worktrees", async () => {
     const { db, service, worktreePath, events } = await setup({
       projectId: "proj-delete-external",
       prefix: "ade-lane-delete-external-",
@@ -1831,7 +1831,7 @@ describe("laneService delete outside .ade/worktrees", () => {
         projectRoot: repoRoot,
         projectId: "proj-delete-replaced",
         defaultBaseRef: "main",
-        worktreesDir: path.join(repoRoot, ".ade", "worktrees"),
+        worktreesDir: path.join(repoRoot, ".daex", "worktrees"),
       });
       expect(restarted.getLeftoverWorktree("lane-external")).toMatchObject({
         path: worktreePath,
@@ -2190,7 +2190,7 @@ describe("laneService symlinked project root path space", () => {
 
     const realRoot = path.join(realBase, "repo");
     const linkRoot = path.join(linkBase, "repo");
-    fs.mkdirSync(path.join(realRoot, ".ade", "worktrees"), { recursive: true });
+    fs.mkdirSync(path.join(realRoot, ".daex", "worktrees"), { recursive: true });
 
     const db = await openFreshKvDb(path.join(realRoot, "kv.sqlite"), createLogger());
     db.run(
@@ -2205,8 +2205,8 @@ describe("laneService symlinked project root path space", () => {
       realRoot,
       linkRoot,
       // What ADE is configured with, versus what git reports.
-      linkWorktreesDir: path.join(linkRoot, ".ade", "worktrees"),
-      realWorktreesDir: path.join(realRoot, ".ade", "worktrees"),
+      linkWorktreesDir: path.join(linkRoot, ".daex", "worktrees"),
+      realWorktreesDir: path.join(realRoot, ".daex", "worktrees"),
       cleanup: () => {
         db.close();
         fs.rmSync(linkHome, { recursive: true, force: true });
@@ -2286,7 +2286,7 @@ describe("laneService symlinked project root path space", () => {
     }
   });
 
-  // The residual sweep walks the configured spelling of `.ade/worktrees` while
+  // The residual sweep walks the configured spelling of `.daex/worktrees` while
   // the "leave this alone" sets are built from git and from lane rows, which
   // hold the resolved one. A live worktree that reads as unclaimed is one empty
   // moment away from being swept as an unknown residual.
@@ -2463,7 +2463,7 @@ describe("laneService importBranch", () => {
     const repoRoot = makeTempRepoRoot("ade-lane-service-list-managed-orphan-");
     const db = await openFreshKvDb(path.join(repoRoot, "kv.sqlite"), createLogger());
     await seedProjectAndStack(db, { projectId: "proj-list-managed-orphan", repoRoot });
-    const worktreesDir = path.join(repoRoot, ".ade", "worktrees");
+    const worktreesDir = path.join(repoRoot, ".daex", "worktrees");
     const orphanPath = path.join(worktreesDir, "dashboard-f6949524");
 
     vi.mocked(runGit).mockImplementation(async (args: string[]) => {
@@ -2627,7 +2627,7 @@ describe("laneService importBranch", () => {
     const repoRoot = makeTempRepoRoot("ade-lane-service-import-managed-orphan-");
     const db = await openFreshKvDb(path.join(repoRoot, "kv.sqlite"), createLogger());
     await seedProjectAndStack(db, { projectId: "proj-import-managed-orphan", repoRoot });
-    const worktreesDir = path.join(repoRoot, ".ade", "worktrees");
+    const worktreesDir = path.join(repoRoot, ".daex", "worktrees");
     const orphanPath = path.join(worktreesDir, "dashboard-f6949524");
 
     vi.mocked(runGit).mockImplementation(async (args: string[]) => {
@@ -2680,7 +2680,7 @@ describe("laneService importBranch", () => {
     expect(vi.mocked(runGitOrThrow).mock.calls.some(([args]) => args[0] === "worktree" && args[1] === "add")).toBe(false);
   });
 
-  it("adopts a worktree checked out outside .ade/worktrees instead of importing its branch again", async () => {
+  it("adopts a worktree checked out outside .daex/worktrees instead of importing its branch again", async () => {
     const repoRoot = makeTempRepoRoot("ade-lane-service-import-external-orphan-");
     const db = await openFreshKvDb(path.join(repoRoot, "kv.sqlite"), createLogger());
     await seedProjectAndStack(db, { projectId: "proj-import-external-orphan", repoRoot });
@@ -2700,7 +2700,7 @@ describe("laneService importBranch", () => {
         return { exitCode: 0, stdout: "", stderr: "" };
       }
       // Ownership probe: this project root is the repository's own checkout, so
-      // adoption reaches worktrees outside `.ade/worktrees` such as this one.
+      // adoption reaches worktrees outside `.daex/worktrees` such as this one.
       if (args[0] === "rev-parse" && args[1] === "--path-format=absolute" && args[2] === "--git-common-dir") {
         return { exitCode: 0, stdout: `${path.join(repoRoot, ".git")}\n`, stderr: "" };
       }
@@ -2727,7 +2727,7 @@ describe("laneService importBranch", () => {
       projectRoot: repoRoot,
       projectId: "proj-import-external-orphan",
       defaultBaseRef: "main",
-      worktreesDir: path.join(repoRoot, ".ade", "worktrees"),
+      worktreesDir: path.join(repoRoot, ".daex", "worktrees"),
     });
 
     await expect(service.importBranch({ branchRef: "origin/feature/taken" })).rejects.toThrow(
@@ -3941,7 +3941,7 @@ describe("laneService delete teardown + cancellation + streaming", () => {
     });
     vi.mocked(runGitOrThrow).mockImplementation(async () => ({ exitCode: 0, stdout: "", stderr: "" }) as any);
 
-    const artifactsDir = path.join(repoRoot, ".ade", "artifacts", "computer-use");
+    const artifactsDir = path.join(repoRoot, ".daex", "artifacts", "computer-use");
     fs.mkdirSync(artifactsDir, { recursive: true });
     const ownedFile = path.join(artifactsDir, "owned.png");
     const sharedFile = path.join(artifactsDir, "shared.png");
@@ -3958,8 +3958,8 @@ describe("laneService delete teardown + cancellation + streaming", () => {
         [id, id, relative, laneId, "2026-03-12T14:00:00.000Z"],
       );
     };
-    insertArtifact("art-owned", "lane-child", ".ade/artifacts/computer-use/owned.png");
-    insertArtifact("art-shared", "lane-child", ".ade/artifacts/computer-use/shared.png");
+    insertArtifact("art-owned", "lane-child", ".daex/artifacts/computer-use/owned.png");
+    insertArtifact("art-shared", "lane-child", ".daex/artifacts/computer-use/shared.png");
 
     // The shared artifact is also attached to a chat that lives in another
     // lane, so deleting this lane must not take it away from that chat.
@@ -4002,7 +4002,7 @@ describe("laneService delete teardown + cancellation + streaming", () => {
     });
     vi.mocked(runGitOrThrow).mockImplementation(async () => ({ exitCode: 0, stdout: "", stderr: "" }) as any);
 
-    const relativeUri = ".ade/artifacts/computer-use/shared-uri.png";
+    const relativeUri = ".daex/artifacts/computer-use/shared-uri.png";
     const artifactFile = path.join(repoRoot, relativeUri);
     fs.mkdirSync(path.dirname(artifactFile), { recursive: true });
     fs.writeFileSync(artifactFile, "shared");
@@ -4039,15 +4039,15 @@ describe("laneService delete teardown + cancellation + streaming", () => {
     });
     vi.mocked(runGitOrThrow).mockImplementation(async () => ({ exitCode: 0, stdout: "", stderr: "" }) as any);
 
-    const artifactsDir = path.join(repoRoot, ".ade", "artifacts", "computer-use");
+    const artifactsDir = path.join(repoRoot, ".daex", "artifacts", "computer-use");
     const removedFile = path.join(artifactsDir, "removed.png");
     const failedFile = path.join(artifactsDir, "failed.png");
     fs.mkdirSync(artifactsDir, { recursive: true });
     fs.writeFileSync(removedFile, "removed");
     fs.writeFileSync(failedFile, "failed");
     for (const [id, uri] of [
-      ["removed", ".ade/artifacts/computer-use/removed.png"],
-      ["failed", ".ade/artifacts/computer-use/failed.png"],
+      ["removed", ".daex/artifacts/computer-use/removed.png"],
+      ["failed", ".daex/artifacts/computer-use/failed.png"],
     ]) {
       db.run(
         `insert into computer_use_artifacts(

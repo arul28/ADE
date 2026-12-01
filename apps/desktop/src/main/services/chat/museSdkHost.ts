@@ -18,6 +18,7 @@
  * `--contributor-mode off`, because `muse serve` does not honour the saved
  * setting (muse-code-sdk issue, 1.4.6+).
  */
+import { withDaexEnvAliases } from "../../../shared/envAliases";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import {
   checkServedFingerprint,
@@ -56,6 +57,8 @@ import type {
   TurnCompletedParams,
   TurnForegroundCompletedParams,
   TurnRetractedParams,
+  TurnModelAttemptStartedParams,
+  TurnModelRetryScheduledParams,
   TurnRetryScheduledParams,
   TurnStartedParams,
   TurnUnqueuedParams,
@@ -83,12 +86,16 @@ type MuseNotificationParams = {
   "turn/unqueued": TurnUnqueuedParams;
   "turn/retracted": TurnRetractedParams;
   "turn/retryScheduled": TurnRetryScheduledParams;
+  "turn/modelRetryScheduled": TurnModelRetryScheduledParams;
+  "turn/modelAttemptStarted": TurnModelAttemptStartedParams;
   "turn/foregroundCompleted": TurnForegroundCompletedParams;
   "item/started": ItemStartedParams;
   "item/updated": ItemUpdatedParams;
   "item/delta": ItemDeltaParams;
   "item/completed": ItemCompletedParams;
   "approval/requested": ApprovalRequestParams;
+  /** Muse's own reviewer holds the approval; nothing for the person to decide yet. */
+  "approval/reviewing": ApprovalRequestParams;
   "approval/updated": ApprovalUpdatedParams;
   "approval/resolved": ApprovalResolvedParams;
   "userInput/requested": UserInputRequestParams;
@@ -135,12 +142,15 @@ const MUSE_KNOWN_METHODS: { readonly [M in keyof MuseNotificationParams]: true }
   "turn/unqueued": true,
   "turn/retracted": true,
   "turn/retryScheduled": true,
+  "turn/modelRetryScheduled": true,
+  "turn/modelAttemptStarted": true,
   "turn/foregroundCompleted": true,
   "item/started": true,
   "item/updated": true,
   "item/delta": true,
   "item/completed": true,
   "approval/requested": true,
+  "approval/reviewing": true,
   "approval/updated": true,
   "approval/resolved": true,
   "userInput/requested": true,
@@ -266,14 +276,17 @@ const MUSE_CLIENT_NAME = "ade";
 
 /**
  * What ADE asks the host for. `sessionMcp` lets ADE attach its own MCP servers
- * to each session; `userShell` backs the composer's `!cmd`. Unknown names are
- * simply not granted, so asking for all of them is safe on older hosts.
+ * to each session; `userShell` backs the composer's `!cmd`; `sessionRename`
+ * says whether `session/rename` works here (Muse refuses it on Windows).
+ * Unknown names are simply not granted, so asking for all of them is safe on
+ * older hosts.
  */
 const REQUESTED_CAPABILITIES: CapabilityName[] = [
   "sessionMcp",
   "userShell",
   "feedback",
   "sessionListStream",
+  "sessionRename",
 ];
 
 const STDERR_TAIL_LIMIT = 40;
@@ -295,8 +308,30 @@ function classifyExitKind(stderrTail: readonly string[], code: number | null): M
   return code === null ? "unknown" : "crash";
 }
 
+/**
+ * Plain words for the Muse error kinds whose server text reads as jargon:
+ * turn failures (`TurnErrorKind`) and approval refusals (`ErrorKind`). Null
+ * for every other kind, so the server's own message stands.
+ */
+export function museErrorKindText(kind: string | null | undefined): string | null {
+  switch (kind) {
+    case "contextOverflow":
+      return "This chat no longer fits in the model's context window. Compact it or start a new chat.";
+    case "reasoningReplayRefused":
+      return "This chat can't continue on this model after the model switch. Switch back or start a new chat.";
+    case "approvalBrokerUnavailable":
+      return "Muse's approval service isn't available right now, so the answer wasn't recorded. Try again.";
+    case "approvalResolving":
+      return "Muse is already settling this approval.";
+    default:
+      return null;
+  }
+}
+
 export function describeMuseError(error: unknown): string {
   if (error instanceof MspError) {
+    const plain = museErrorKindText(String(error.kind));
+    if (plain) return plain;
     const reason = typeof error.data?.reason === "string" ? ` (${error.data.reason})` : "";
     return `${error.message}${reason}`;
   }
@@ -345,7 +380,7 @@ export async function startMuseHost(options: MuseHostStartOptions): Promise<Muse
   const child: ChildProcessWithoutNullStreams = spawn(
     options.musePath,
     [...museServeBaseArgs(), ...(options.serveArgs ?? [])],
-    { cwd: options.cwd, env: options.env, detached: ownsProcessGroup, windowsHide: true, stdio: "pipe" },
+    { cwd: options.cwd, env: withDaexEnvAliases({ ...options.env }), detached: ownsProcessGroup, windowsHide: true, stdio: "pipe" },
   );
   // Mirrors the SDK's spawn (FM-001): a write or end after Muse exits must not
   // crash Electron's main process. The write and end callbacks still reject.

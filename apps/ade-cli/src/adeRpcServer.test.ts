@@ -2687,9 +2687,11 @@ describe("adeRpcServer", () => {
       // Without all three facts the caller cannot tell whether the CLI sent its
       // cwd or an env-provided root, so it retries the same failing command.
       const message = JSON.stringify(response.error ?? response.structuredContent ?? {});
-      expect(message).toContain(strayRoot);
+      // A path as it reads inside that JSON: a Windows path's backslashes come out doubled.
+      const inJson = (text: string) => JSON.stringify(text).slice(1, -1);
+      expect(message).toContain(inJson(strayRoot));
       expect(message).toContain("env ADE_WORKSPACE_ROOT");
-      expect(message).toContain(fs.realpathSync(laneRoot));
+      expect(message).toContain(inJson(fs.realpathSync(laneRoot)));
     } finally {
       fs.rmSync(strayRoot, { recursive: true, force: true });
     }
@@ -3080,7 +3082,9 @@ describe("adeRpcServer", () => {
       laneId: "lane-1",
       ptyId: "pty-1",
       sessionId: "session-1",
-      initialInputWritten: true,
+      // Typed once Codex's prompt shows, so not landed when the call returns.
+      initialInputWritten: false,
+      initialInputPending: true,
     });
   });
 
@@ -3180,7 +3184,7 @@ describe("adeRpcServer", () => {
 
     expect(guidance !== null).toBe(available);
     if (available) {
-      expect(guidance).toContain("ADE_ACTIVITY_SESSION_ID");
+      expect(guidance).toContain("DAEX_ACTIVITY_SESSION_ID");
       expect(guidance).toContain("chat activity testing");
     }
   });
@@ -3215,7 +3219,13 @@ describe("adeRpcServer", () => {
     }
   });
 
-  it("preserves explicit Droid native autonomy in start_cli_session", async () => {
+  // The settings file is written by a POSIX shell (JSON inside an escaped
+  // double-quoted argument) or by PowerShell (JSON inside a literal string).
+  it.each([
+    { platform: "linux" as const, setting: (key: string, value: string) => `\\"${key}\\":\\"${value}\\"` },
+    { platform: "win32" as const, setting: (key: string, value: string) => `"${key}":"${value}"` },
+  ])("preserves explicit Droid native autonomy in start_cli_session ($platform)", async ({ platform, setting }) => {
+    setPlatform(platform);
     const fixture = createRuntime();
     fixture.runtime.sessionService.get.mockReturnValue({
       id: "session-1",
@@ -3243,8 +3253,8 @@ describe("adeRpcServer", () => {
     const createCall = fixture.runtime.ptyService.create.mock.calls.at(-1)?.[0] as {
       startupCommand?: string;
     };
-    expect(createCall.startupCommand).toContain('\\\"interactionMode\\\":\\\"agi\\\"');
-    expect(createCall.startupCommand).toContain('\\\"autonomyLevel\\\":\\\"off\\\"');
+    expect(createCall.startupCommand).toContain(setting("interactionMode", "agi"));
+    expect(createCall.startupCommand).toContain(setting("autonomyLevel", "off"));
     expect(response.structuredContent).toMatchObject({
       provider: "droid",
       droidPermissionMode: "agi",
@@ -5317,6 +5327,43 @@ describe("adeRpcServer", () => {
       expect.objectContaining({ includeThreadComments: true }),
     );
     expect(getSessionInputOrigin("chat-1")).toEqual(desktopStamp);
+  });
+
+  it.each([
+    // [caller, initialize identity, initialize params, believed]
+    ["a chat-bound agent", { callerId: "agent-1", role: "agent", chatSessionId: "chat-2" }, {}, false],
+    ["an agent at CTO role", { callerId: "agent-1", role: "cto", chatSessionId: "chat-2" }, {}, false],
+    ["a plain ade shell", { callerId: "ade-cli:test", role: "cto" }, { clientName: "ade-cli" }, false],
+    ["the person's desktop", { callerId: "ade-desktop:test", role: "cto" }, { clientName: "ade-desktop-local" }, true],
+  ] as const)("believes sentByUser on a chat send or steer, and a card answer as the person's, only from the desktop (%s)", async (_caller, identity, params, believed) => {
+    // Claude reads a message without `sentByUser` as not the person's words
+    // (auto mode). An agent asserting it would speak for the person.
+    const fixture = createRuntime();
+    const respondToInput = vi.fn(async () => undefined);
+    Object.assign(fixture.runtime.agentChatService, { respondToInput, isUserOnlyPendingInput: vi.fn(() => false) });
+    const handler = createAdeRpcRequestHandler({ runtime: fixture.runtime, serverVersion: "test" });
+    await initialize(handler, identity, params);
+    for (const action of ["sendMessage", "steer", "messageSession"] as const) {
+      await callTool(handler, "run_ade_action", {
+        domain: "chat",
+        action,
+        args: { sessionId: "chat-2", text: "do it", sentByUser: true },
+      });
+      const service = fixture.runtime.agentChatService[action];
+      expect(service).toHaveBeenCalledWith(believed
+        ? expect.objectContaining({ sentByUser: true })
+        : expect.not.objectContaining({ sentByUser: true }));
+    }
+    // Copilot records a card answer as the person's unless it is marked
+    // unattributed; a caller cannot clear the mark itself.
+    await callTool(handler, "run_ade_action", {
+      domain: "chat",
+      action: "respondToInput",
+      args: { sessionId: "chat-2", itemId: "card-1", decision: "accept", unattributed: false },
+    });
+    expect(respondToInput).toHaveBeenCalledWith(believed
+      ? expect.not.objectContaining({ unattributed: expect.anything() })
+      : expect.objectContaining({ unattributed: true }));
   });
 
   it("stamps who started a cross-machine move from the caller's identity, never its arguments", async () => {

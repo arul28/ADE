@@ -640,8 +640,8 @@ jobs:
         with:
           name: ade-linux-release-${{ inputs.release_tag }}-${{ matrix.arch }}
           path: |
-            apps/desktop/release/ADE-*-linux-${{ matrix.arch }}.AppImage
-            apps/desktop/release/ADE-*-linux-${{ matrix.arch }}.deb
+            apps/desktop/release/DAEX-*-linux-${{ matrix.arch }}.AppImage
+            apps/desktop/release/DAEX-*-linux-${{ matrix.arch }}.deb
             apps/desktop/release/latest-linux*.yml
           if-no-files-found: error
       - name: Upload ${{ matrix.arch }} source maps to Sentry
@@ -864,7 +864,7 @@ jobs:
           # as a new Windows user who never got past the first screen.
           DO_NOT_TRACK: "1"
         run: |
-          $installers = @(Get-ChildItem "apps/desktop/release/ADE-[0-9]*-win-x64.exe" -File)
+          $installers = @(Get-ChildItem "apps/desktop/release/DAEX-[0-9]*-win-x64.exe" -File)
           if ($installers.Count -ne 1) { throw "Expected exactly one signed Windows installer, found $($installers.Count)." }
           # Proof runs also install ten times in a row, counting installer
           # crashes without retrying, to measure the installer's crash rate.
@@ -883,8 +883,8 @@ jobs:
         with:
           name: ade-win-release-${{ inputs.release_tag }}
           path: |
-            apps/desktop/release/ADE-*-win-x64.exe
-            apps/desktop/release/ADE-*-win-x64.exe.blockmap
+            apps/desktop/release/DAEX-*-win-x64.exe
+            apps/desktop/release/DAEX-*-win-x64.exe.blockmap
             apps/desktop/release/latest.yml
           if-no-files-found: error
 
@@ -1004,8 +1004,8 @@ jobs:
           # Keep this in sync with docs/playbooks/windows-signed-release.md.
           retention-days: 90
           path: |
-            apps/desktop/release/ADE-*-win-x64.exe
-            apps/desktop/release/ADE-*-win-x64.exe.blockmap
+            apps/desktop/release/DAEX-*-win-x64.exe
+            apps/desktop/release/DAEX-*-win-x64.exe.blockmap
             apps/desktop/release/ade-darwin-arm64
             apps/desktop/release/ade-darwin-arm64.native.tar.gz
             apps/desktop/release/ade-darwin-x64
@@ -1170,9 +1170,10 @@ jobs:
           grep -q '"linux"' <<< "$reply"
 
       # The standalone brain (`ade brain update` -> ~/.ade/bin/ade serve) has no
-      # ADE.app resources, so the darwin native archive carries the two helpers
-      # it spawns itself: the simulator helper and the demo engine (see
-      # package-native-deps.mjs copyDarwinNativeHelpers). The universal builds
+      # ADE.app resources, so the darwin native archive carries the helpers it
+      # spawns itself: the simulator helper, the demo engine and the lane-screen
+      # driver (a DAEX Cloud Mac's `daex screen`; see package-native-deps.mjs
+      # copyDarwinNativeHelpers). The universal builds
       # from warm-release-caches.yml are reused when their attestation checks
       # out; a miss compiles only this target's architecture.
       - name: Resolve release cache keys
@@ -1194,6 +1195,7 @@ jobs:
           arch=$([ "${{ matrix.target }}" = "darwin-arm64" ] && echo arm64 || echo x86_64)
           ADE_SIM_HELPER_ARCHS="$arch" node apps/desktop/scripts/build-sim-helper.mjs
           ADE_MEDIA_ARCHS="$arch" node apps/desktop/scripts/build-ade-media.mjs
+          ADE_DESKTOP_DRIVER_ARCHS="$arch" node apps/desktop/scripts/build-mac-desktop-driver.mjs
           echo "ADE_REQUIRE_DARWIN_NATIVE_HELPERS=1" >> "$GITHUB_ENV"
 
       - name: Build ADE runtime binary
@@ -1307,6 +1309,8 @@ jobs:
           if [[ "$RUNNER_OS" == "macOS" ]]; then
             grep -q '^\./native/ade-sim-helper$' "$archive_listing"
             grep -q '^\./native/ade-media$' "$archive_listing"
+            grep -q '^\./native/ade-desktop-driver$' "$archive_listing"
+            grep -q '^\./cloud-mac/supervise\.sh$' "$archive_listing"
           fi
 
       - name: Assemble signed Windows standalone runtime bundle
@@ -1434,7 +1438,7 @@ jobs:
         run: |
           set -euo pipefail
           cd apps/desktop/release
-          zips=(ADE-*-x64.zip)
+          zips=(DAEX-*-x64.zip)
           ditto -x -k "${zips[0]}" mac
           mv latest-mac-x64.yml latest-mac.yml
 

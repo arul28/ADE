@@ -6,6 +6,8 @@ import type {
   PrWithConflicts,
 } from "../../../../shared/types";
 import { syntheticGithubPrId } from "../../../../shared/types/prs";
+import { BRAND } from "../../../../shared/brand";
+import { GITHUB_ORIGIN_UNKNOWN_MESSAGE } from "../../../../shared/githubRemote";
 import { GITHUB_PR_FILTER_ME } from "../../../../shared/githubPrSearch";
 import { isTerminalPrState } from "../../../lib/prState";
 import type { OptimisticTerminalState } from "../state/PrsContext";
@@ -123,16 +125,36 @@ export function writeGitHubTabWarmCache(cache: GitHubTabWarmCache): void {
   githubTabWarmCache = cache;
 }
 
-export function formatGitHubSnapshotError(err: unknown): string {
+/**
+ * What a failed GitHub read says on the PRs surface. `rate_limited` and
+ * `origin_unknown` are states, not failures: what is on screen stays, under a
+ * warning.
+ */
+export type GitHubReadNotice = { text: string; kind: "rate_limited" | "origin_unknown" | "failure" };
+
+export function formatGitHubSnapshotError(err: unknown): GitHubReadNotice {
   const raw = err instanceof Error ? err.message : String(err ?? "");
   const message = raw
     .replace(/^Error invoking remote method '[^']+':\s*/i, "")
     .replace(/^Error:\s*/i, "")
     .trim();
-  if (/github (token|auth) missing/i.test(message)) {
-    return "Connect GitHub in Settings with gh auth or a PAT to sync pull requests.";
+  if (message.includes(GITHUB_ORIGIN_UNKNOWN_MESSAGE)) {
+    return {
+      text: `${BRAND.NAME} could not read this repository's remote just now. Showing what it read last.`,
+      kind: "origin_unknown",
+    };
   }
-  return message || "Unable to sync pull requests.";
+  if (/github (token|auth) missing/i.test(message)) {
+    return { text: "Connect GitHub in Settings with gh auth or a PAT to sync pull requests.", kind: "failure" };
+  }
+  if (/rate limit/i.test(message)) {
+    const resets = /resets at ([^)]+)\)/i.exec(message)?.[1]?.trim();
+    return {
+      text: `GitHub is rate limited${resets ? ` until ${resets}` : ""}. Showing what ${BRAND.NAME} read last.`,
+      kind: "rate_limited",
+    };
+  }
+  return { text: message || "Unable to sync pull requests.", kind: "failure" };
 }
 
 function isKnownPrState(value: unknown): value is PrSummary["state"] {
@@ -245,6 +267,8 @@ export function computeTerminalOverlayItems(
 ): GitHubPrListItem[] {
   if (prsById.size === 0) return [];
   const presentCoords = new Set(reconciledItems.map((item) => githubCoordKey(item)));
+  // A PR under another coordinate (a renamed repository) is still present.
+  const presentIds = new Set(reconciledItems.map((item) => item.id));
   const overlays: GitHubPrListItem[] = [];
   const usedLinkedIds = new Set<string>();
   for (const pr of prsById.values()) {
@@ -253,7 +277,8 @@ export function computeTerminalOverlayItems(
     const key = githubCoordKey(pr);
     if (presentCoords.has(key)) continue;
     const lastSeen = lastSeenByCoord.get(key);
-    if (!lastSeen) continue;
+    if (!lastSeen || presentIds.has(lastSeen.id)) continue;
+    presentIds.add(lastSeen.id);
     usedLinkedIds.add(pr.id);
     overlays.push(buildOverlayRowFromLastSeen(lastSeen, pr));
   }
@@ -263,10 +288,15 @@ export function computeTerminalOverlayItems(
 export function mergeGitHubListItems(snapshot: GitHubPrSnapshot): GitHubPrListItem[] {
   const combined = [...snapshot.repoPullRequests, ...snapshot.externalPullRequests];
   const seen = new Set<string>();
+  // The row id is the list key: one row per id as well as per coordinate. A
+  // renamed repository gives one PR two coordinates and one id; a snapshot
+  // from a brain without the fix (or kept from before it) still has both.
+  const seenIds = new Set<string>();
   return combined.filter((item) => {
     const key = `${item.scope}:${githubCoordKey(item)}`;
-    if (seen.has(key)) return false;
+    if (seen.has(key) || seenIds.has(item.id)) return false;
     seen.add(key);
+    seenIds.add(item.id);
     return true;
   });
 }

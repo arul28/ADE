@@ -1,6 +1,7 @@
 import { normalizeCompactionSettings } from "../../../shared/compactionSettings";
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { CLOUD_DEFAULT_TIER_SETTING_KEY } from "../../../shared/cloudTiers";
+import { markFeatureFound } from "../onboarding/featureFound";
 import {
   resolveContinueAfterRestart,
   writeSavedContinueAfterRestart,
@@ -74,6 +75,7 @@ import type {
 } from "../../../shared/types/agentCliLogin";
 import { getLastFetchedAt as getModelsDevLastFetchedAt, refreshNow as refreshModelsDevNow } from "../ai/modelsDevService";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
+import { requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
 import { buildHarnessLaunchEnv, listHarnessRouteCatalog, probeOpenCodeKeyModelsInBackground } from "../chat/harnessRouteCatalog";
 import { testHarnessRoute } from "../chat/harnessRouteTest";
 import { resolveHarnessPresetForLaunch } from "../chat/harnessPresetLaunch";
@@ -307,6 +309,8 @@ import type { AdeActionDomain } from "./domains";
 import { ADE_ACTION_ALLOWLIST, isAutomationAllowedAdeAction } from "./actionPolicy";
 import type { AutomationAdeActionRegistry } from "../automations/automationService";
 import { readGitOriginUrl } from "../projects/recentProjectSummary";
+import { ctoHomeKeys, readCtoHomeAcross } from "../cto/ctoHomeAcrossAddresses";
+import { CTO_HOME_SETTING_KEY, isCtoHomeMachineRecord, type CtoHomeMachineRecord } from "../../../shared/ctoHomeMachine";
 import {
   asActionRecord,
   optionalNonEmptyString,
@@ -1830,6 +1834,31 @@ function buildCtoStateDomainService(runtime: AdeRuntime): OpaqueService | null {
     getAccountCopyStatus: async (): Promise<CtoAccountCopyStatus> =>
       runtime.ctoAccountCopyService?.status()
       ?? { available: false, savedAt: null, ownerName: null, ownerIsThisMachine: false },
+    /**
+     * The CTO's home record for this project, read on the machine that holds
+     * the checkout: across the addresses of its repository this machine
+     * proved (`ctoHomeAcrossAddresses.ts`; a rename keeps the choice, an old
+     * address another repository took never answers). `available: false`
+     * when this machine can't ask the account.
+     */
+    getHomeMachine: async (args?: { syncFirst?: boolean }): Promise<{ available: boolean; value: CtoHomeMachineRecord | null }> => {
+      const store = runtime.accountSettingsStore ?? null;
+      const status = runtime.accountAuthService?.getStatus() ?? null;
+      const keys = ctoHomeKeys(runtime.projectRoot ? readGitOriginUrl(runtime.projectRoot) : null, status?.signedIn ? status.userId ?? null : null);
+      if (!store || !keys) return { available: false, value: null };
+      if (args?.syncFirst) await store.sync().catch(() => null);
+      return { available: true, value: readCtoHomeAcross((scope, key) => store.get(scope, key), keys) };
+    },
+    /** Where the CTO lives: written to this repository's current address, as this machine proved it. Person-only. */
+    setHomeMachine: async (args?: { record?: unknown }): Promise<{ synced: boolean }> => {
+      const record = args?.record;
+      if (!isCtoHomeMachineRecord(record)) throw new AdeExpectedError("That isn't a computer the CTO can live on.", "user");
+      const store = runtime.accountSettingsStore ?? null;
+      const status = runtime.accountAuthService?.getStatus() ?? null;
+      const keys = ctoHomeKeys(runtime.projectRoot ? readGitOriginUrl(runtime.projectRoot) : null, status?.signedIn ? status.userId ?? null : null);
+      if (!store || !keys) return { synced: false };
+      return { synced: store.set(keys.write, CTO_HOME_SETTING_KEY, record) !== false };
+    },
   };
 }
 
@@ -2595,22 +2624,6 @@ async function ensureLanePreviewInfo(runtime: AdeRuntime, laneId: string): Promi
 
 function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
   const laneService = runtime.laneService as unknown as OpaqueService;
-  const findLaneForArchive = async (laneId: string) => {
-    if (typeof runtime.laneService.list !== "function") return null;
-    return runtime.laneService
-      .list({ includeArchived: true, includeStatus: false })
-      .then((lanes) => lanes.find((lane) => lane.id === laneId) ?? null)
-      .catch(() => null);
-  };
-  const notifyLaneArchived = (lane: Awaited<ReturnType<typeof findLaneForArchive>>): void => {
-    if (!lane) return;
-    runtime.automationService?.onLaneArchived?.({
-      laneId: lane.id,
-      laneName: lane.name,
-      branchRef: lane.branchRef,
-      folder: lane.folder ?? null,
-    });
-  };
   /**
    * The lane id a positional lane action runs against. Two callers hand it over
    * two ways: a CLI command sends it positionally (an `argsList` holding one
@@ -2692,15 +2705,11 @@ function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
     },
     archive: async (args?: { laneId?: string }): Promise<void> => {
       const laneId = requireNonEmptyString(args?.laneId, "laneId");
-      const lane = await findLaneForArchive(laneId);
       // Docker teardown runs inside `laneService.archive` via the late-bound
       // env-teardown hook, so every archive path gets it, not just this one.
+      // The lane.archived automation runs from the lane's lifecycle event.
       await runtime.laneService.archive({ laneId });
-      try {
-        releaseLaneRuntimeResources(runtime, laneId);
-      } finally {
-        notifyLaneArchived(lane);
-      }
+      releaseLaneRuntimeResources(runtime, laneId);
     },
     delete: async (args?: DeleteLaneArgs): Promise<DeleteLaneResult> => {
       const laneId = requireNonEmptyString(args?.laneId, "laneId");
@@ -2727,7 +2736,6 @@ function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
       if (args?.confirmation !== "RECLAIM") {
         throw new Error('archiveAndReclaim requires confirmation: "RECLAIM".');
       }
-      const lane = await findLaneForArchive(laneId);
       const teardownEnv = await buildLaneEnvTeardown(runtime, laneId, { includeArchived: true });
       const result = await runtime.laneService.archiveAndReclaim(
         {
@@ -2736,13 +2744,7 @@ function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
           ...(args.forceDirty === true ? { forceDirty: true } : {}),
         },
         {
-          onArchived: () => {
-            try {
-              releaseLaneRuntimeResources(runtime, laneId);
-            } finally {
-              notifyLaneArchived(lane);
-            }
-          },
+          onArchived: () => releaseLaneRuntimeResources(runtime, laneId),
           teardownEnv,
         },
       );
@@ -3308,6 +3310,7 @@ function buildAiDomainService(runtime: AdeRuntime): OpaqueService | null {
         key: requireNonEmptyString(args?.key, "key"),
       });
       invalidateReadiness(provider);
+      requestSavedKeyAgentTool(provider);
       return getApiCredentialSummary(provider, credentialId);
     },
     removeApiCredential: (args?: { provider?: string; credentialId?: string }) => {
@@ -3845,6 +3848,7 @@ function buildGithubDomainService(runtime: AdeRuntime): OpaqueService | null {
       await githubService.setGhAccountSharing({ enabled });
       // Reached only after the vault accepted the change; a refusal throws above.
       captureGhAccountSharingAnalytics({ analytics: runtime.productAnalyticsService, surface: "api", enabled });
+      if (enabled) markFeatureFound("issues");
       return githubService.getStatus();
     },
   };
@@ -4490,7 +4494,10 @@ function buildProjectSecretDomainService(runtime: AdeRuntime): OpaqueService | n
       const only = Array.isArray(input.names) ? input.names.filter((name): name is string => typeof name === "string") : null;
       const chosen = only?.length ? Object.fromEntries(Object.entries(secrets).filter(([name]) => only.includes(name))) : secrets;
       const missing = only?.filter((name) => !(name in secrets)) ?? [];
-      if (missing.length) throw new AdeExpectedError(`No secret named ${missing.join(", ")} in this project. \`ade secrets list\` shows the names.`, "user");
+      // Names saved under an earlier address this computer can't confirm are said, never silently left out.
+      // The same note whatever names were asked for: it never confirms one exists there.
+      const note = projectSecretService.missingNote(secrets);
+      if (missing.length) throw new AdeExpectedError(`No secret named ${missing.join(", ")} in this project.${note ? ` ${note}` : ""} \`ade secrets list\` shows the names.`, "user");
       const result = await runWithSecrets({
         command,
         cwd,
@@ -4515,7 +4522,7 @@ function buildProjectSecretDomainService(runtime: AdeRuntime): OpaqueService | n
           chatSessionId,
         }).catch((error: unknown) => runtime.logger.warn("project_secret.exec_activity_failed", { error: getErrorMessage(error) }));
       }
-      return result;
+      return note ? { ...result, note } : result;
     },
     ...(agentChatService
       ? {
@@ -4668,6 +4675,15 @@ function cloudPhoneServiceFor(runtime: AccountDomainRuntime): CloudPhoneService 
     },
   });
   return cloudPhoneServiceSingleton;
+}
+
+/**
+ * Whether this brain's live cloud iPhone keeps its cloud computer awake
+ * (`CloudPhoneService.keepsComputerAwake`): the computer's keep-awake asks
+ * once a minute. False with no read at all until a phone call made the service.
+ */
+export function cloudPhoneKeepsComputerAwake(): Promise<boolean> {
+  return cloudPhoneServiceSingleton ? cloudPhoneServiceSingleton.keepsComputerAwake() : Promise.resolve(false);
 }
 
 /**
@@ -4897,6 +4913,30 @@ function cloudBrainMakerBase(runtime: AccountDomainRuntime, machines: ReturnType
  * brain answers the same; making a machine goes to the desktop attached to
  * this brain.
  */
+type CloudCardChatService = NonNullable<AdeRuntime["agentChatService"]>;
+
+/**
+ * The brain's way to find the project runtime that holds a chat
+ * (`crossScopeChats.locateChat`), set once it runs; null in the desktop and
+ * the CLI's in-process fallback, which hold one project. A cloud card an agent
+ * asks with `--project-root` for another project runs in that project, whose
+ * chat service does not hold the asking chat ("Chat session … was not found").
+ */
+let cloudCardChatLocator: ((chatSessionId: string) => Promise<CloudCardChatService | null>) | null = null;
+
+export function setCloudCardChatLocator(locator: (chatSessionId: string) => Promise<CloudCardChatService | null>): () => void {
+  cloudCardChatLocator = locator;
+  return () => {
+    if (cloudCardChatLocator === locator) cloudCardChatLocator = null;
+  };
+}
+
+/** The chat service that holds `chatSessionId`: this project's when it knows the chat, else the project's that does. */
+async function chatHolding(chatSessionId: string, here: CloudCardChatService): Promise<CloudCardChatService> {
+  if (here.permissionLevelOf?.(chatSessionId) != null) return here;
+  return (await cloudCardChatLocator?.(chatSessionId).catch(() => null)) ?? here;
+}
+
 function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
   const signedIn = () => runtime.accountAuthService?.getStatus().signedIn === true;
   const credentials = cloudAccessDeps(runtime);
@@ -4922,6 +4962,10 @@ function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
   const machines = observeCloudComputerLists(createCloudMachines({
     client: () => getCloudProvider(credentials),
     whyNoClient: () => cloudNoProviderSentence(credentials),
+    // The account, so a list that leaves out a computer the last one listed keeps it until its own
+    // read says it is gone: a window that reads the list through this brain (ADE Web) never sees a
+    // kept empty answer delete a computer (`cloudMachines.ts` `held`).
+    accountId: () => runtime.accountAuthService?.getStatus().userId ?? null,
     removeAccountMachine: async (machineKey) => {
       if (!runtime.accountAuthService) throw new Error(`This ${BRAND.NAME} isn't signed in to your account.`);
       return await new AccountMachineDirectoryService(runtime.accountAuthService, {
@@ -4964,22 +5008,25 @@ function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
     // fallback) has no chat to ask in; costly actions are then refused.
     approvals: agentChatService && typeof agentChatService.requestChatInput === "function"
       ? {
-          requestChatInput: (input) => agentChatService.requestChatInput(input),
-          permissionLevel: (chatSessionId) => agentChatService.getPermissionCeiling?.({ actor: { kind: "agent", chatSessionId } }) ?? null,
-          isAutomationRun: async (chatSessionId) => Boolean((await agentChatService.getSessionSummary(chatSessionId).catch(() => null))?.automationRunId),
-          isSubagentChat: async (chatSessionId) => Boolean((await agentChatService.getSessionSummary(chatSessionId))?.orchestrationParentSessionId),
+          // The card, the chat's details and ADE's words go to the project
+          // that holds the chat: one in another project on this brain (a
+          // `--project-root` call) is not in this project's chat service.
+          requestChatInput: async (input) => (await chatHolding(input.chatSessionId, agentChatService)).requestChatInput(input),
+          permissionLevel: async (chatSessionId) => (await chatHolding(chatSessionId, agentChatService)).getPermissionCeiling?.({ actor: { kind: "agent", chatSessionId } }) ?? null,
+          isAutomationRun: async (chatSessionId) => Boolean((await (await chatHolding(chatSessionId, agentChatService)).getSessionSummary(chatSessionId).catch(() => null))?.automationRunId),
+          isSubagentChat: async (chatSessionId) => Boolean((await (await chatHolding(chatSessionId, agentChatService)).getSessionSummary(chatSessionId))?.orchestrationParentSessionId),
           ...(typeof agentChatService.emitAdeCard === "function"
-            ? { postCard: (chatSessionId: string, card: AdeCardPayload) => agentChatService.emitAdeCard({ sessionId: chatSessionId, card }) }
+            ? { postCard: async (chatSessionId: string, card: AdeCardPayload) => (await chatHolding(chatSessionId, agentChatService)).emitAdeCard({ sessionId: chatSessionId, card }) }
             : {}),
           ...(typeof agentChatService.readAdeCard === "function"
-            ? { readCard: async (chatSessionId: string, cardId: string) => agentChatService.readAdeCard({ sessionId: chatSessionId, cardId }) }
+            ? { readCard: async (chatSessionId: string, cardId: string) => (await chatHolding(chatSessionId, agentChatService)).readAdeCard({ sessionId: chatSessionId, cardId }) }
             : {}),
           // ADE's words to the agent (the answer to its size request): a wake
           // marked as ADE's own, which waits for a running turn to end.
           ...(typeof agentChatService.messageSession === "function"
             ? {
                 tellAgent: async (chatSessionId: string, text: string) => {
-                  await agentChatService.messageSession({
+                  await (await chatHolding(chatSessionId, agentChatService)).messageSession({
                     sessionId: chatSessionId,
                     kind: "wake",
                     text,
@@ -4989,14 +5036,18 @@ function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
               }
             : {}),
           ...(typeof agentChatService.queueAgentNote === "function"
-            ? { noteForNextTurn: (chatSessionId: string, note: string) => agentChatService.queueAgentNote({ sessionId: chatSessionId, note }) }
+            ? {
+                noteForNextTurn: (chatSessionId: string, note: string) => {
+                  void chatHolding(chatSessionId, agentChatService)
+                    .then((holder) => holder.queueAgentNote({ sessionId: chatSessionId, note }))
+                    .catch((error: unknown) => runtime.logger.warn("cloud.approval_note_failed", { error: error instanceof Error ? error.message : String(error) }));
+                },
+              }
             : {}),
           notice: (chatSessionId, message) => {
-            try {
-              agentChatService.recordSystemNotice({ sessionId: chatSessionId, message });
-            } catch (error) {
-              runtime.logger.warn("cloud.approval_notice_failed", { error: error instanceof Error ? error.message : String(error) });
-            }
+            void chatHolding(chatSessionId, agentChatService)
+              .then((holder) => holder.recordSystemNotice({ sessionId: chatSessionId, message }))
+              .catch((error: unknown) => runtime.logger.warn("cloud.approval_notice_failed", { error: error instanceof Error ? error.message : String(error) }));
           },
         }
       : null,
@@ -5230,6 +5281,7 @@ async function requestIntegrationConnectWithAnalytics(
       adapters: integrationConnectAdapters(runtime),
     }, args);
     capture(!result.connected ? "cancelled" : result.method === "already" ? "kept" : "completed");
+    if (result.connected && result.method !== "already") markFeatureFound("connect-cards");
     return result;
   } catch (error) {
     capture("failed");
@@ -5293,8 +5345,10 @@ function buildMcpRegistryDomainService(runtime: AdeRuntime): OpaqueService {
                 requestChatInput: (input) => agentChatService.requestChatInput(input),
                 connectIntegration: (connectArgs) => requestIntegrationConnectWithAnalytics(runtime, agentChatService, connectArgs),
               }, args);
-              if (result.added) capture("completed");
-              else if ("already" in result) capture("kept");
+              if (result.added) {
+                capture("completed");
+                markFeatureFound("connect-cards");
+              } else if ("already" in result) capture("kept");
               else if ("declined" in result) capture("cancelled");
               return result;
             } catch (error) {

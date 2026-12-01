@@ -9,6 +9,7 @@ export type ProviderRuntimeHealthProvider =
   | "claude"
   | "codex"
   | "cursor"
+  | "droid"
   | "pi"
   | "muse"
   | "qwen"

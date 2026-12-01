@@ -1,4 +1,3 @@
-import { accountRepoScopeKey } from "../../../desktop/src/shared/accountSettingsScope";
 import type { CloudWaitUntil } from "./analytics";
 import { renewLinearGrant, type LinearRenewalEnv } from "./linearRenewal";
 import {
@@ -11,6 +10,7 @@ import {
 } from "./contract";
 import { readVaultItem, readVaultScope, relayFetch, type RelayEnv, type VaultRecord } from "./accountVault";
 import { UNREADABLE_REQUEST_MESSAGE, fail, json, readJson, tooManyRequests } from "./http";
+import { connectionScopesOf } from "./repositoryAddresses";
 import { logCloud, takeRequest } from "./store";
 
 /**
@@ -188,7 +188,20 @@ const LINEAR_DOCUMENTS: Record<CloudLinearOp, LinearDocument> = {
 
 /* ---- Vault ---- */
 
-async function readConnection(env: RelayEnv, authorization: string, scope: string, key: "linear" | "jira"): Promise<VaultRecord | null | undefined> {
+/**
+ * The connection and the scope it is under, from the first of `scopes` that has one (`connectionScopesOf`: a
+ * repository's current address also reads its older ones). Undefined when the vault doesn't answer.
+ */
+async function readConnection(env: RelayEnv, authorization: string, scopes: readonly string[], key: "linear" | "jira"): Promise<{ item: VaultRecord; scope: string } | null | undefined> {
+  for (const scope of scopes) {
+    const item = await readConnectionAt(env, authorization, scope, key);
+    if (item === undefined) return undefined;
+    if (item) return { item, scope };
+  }
+  return null;
+}
+
+async function readConnectionAt(env: RelayEnv, authorization: string, scope: string, key: "linear" | "jira"): Promise<VaultRecord | null | undefined> {
   const ref = { scope, kind: "integration", key };
   const read = await readVaultItem(env, authorization, ref);
   if (read.ok) return read.value;
@@ -232,11 +245,11 @@ export function linearToken(raw: string | null, now: number): LinearToken | "not
  * `unavailable`: the vault or Linear can't answer now, or the OAuth token is
  * due for renewal, which its owner does; the caller asks again later.
  */
-export async function linearOrganizationOf(env: RelayEnv, authorization: string, scope: string | null, now: number): Promise<string | null | "unavailable"> {
-  if (!scope || !authorization) return null;
-  const stored = await readConnection(env, authorization, scope, "linear");
+export async function linearOrganizationOf(env: RelayEnv, authorization: string, scopes: readonly string[] | null, now: number): Promise<string | null | "unavailable"> {
+  if (!scopes?.length || !authorization) return null;
+  const stored = await readConnection(env, authorization, scopes, "linear");
   if (stored === undefined) return "unavailable";
-  const token = linearToken(stored?.value ?? null, now);
+  const token = linearToken(stored?.item.value ?? null, now);
   if (token === "not_connected") return null;
   if (token === "needs_renewal") return "unavailable";
   let response: Response;
@@ -328,7 +341,7 @@ async function readUpstream(response: Response): Promise<unknown | null> {
 const vaultUnavailable = () => fail("unavailable", "DAEX can't reach your account's connections right now. Try again soon.", 503);
 
 async function prepare(request: Request, env: RelayEnv, userId: string, now: number): Promise<
-  { ok: true; body: Record<string, unknown>; authorization: string; scope: string } | { ok: false; response: Response }
+  { ok: true; body: Record<string, unknown>; authorization: string; scopes: string[] } | { ok: false; response: Response }
 > {
   if (request.method !== "POST") return { ok: false, response: fail("not_found", "DAEX Cloud has no such route.", 404) };
   const authorization = request.headers.get("authorization");
@@ -336,33 +349,35 @@ async function prepare(request: Request, env: RelayEnv, userId: string, now: num
   if (!relayFetch(env)) return { ok: false, response: vaultUnavailable() };
   const body = await readJson(request);
   if (!body) return { ok: false, response: fail("bad_request", UNREADABLE_REQUEST_MESSAGE, 400) };
-  const scope = accountRepoScopeKey(typeof body.origin === "string" ? body.origin : null);
-  if (!scope) return { ok: false, response: fail("bad_request", "That isn't a repository DAEX can name.", 400) };
+  const scopes = await connectionScopesOf(env.DB, userId, typeof body.origin === "string" ? body.origin : null);
+  if (!scopes) return { ok: false, response: fail("bad_request", "That isn't a repository DAEX can name.", 400) };
   if (!await takeRequest(env, userId, "integrations", now)) {
     return { ok: false, response: tooManyRequests("Too many Linear and Jira requests from this account in the last minute. Try again in a minute.") };
   }
-  return { ok: true, body, authorization, scope };
+  return { ok: true, body, authorization, scopes };
 }
 
 /** `POST /cloud/integrations/linear/query`. */
 export async function routeLinearQuery(request: Request, env: LinearRenewalEnv, userId: string, now: number, waitUntil?: CloudWaitUntil): Promise<Response> {
   const prepared = await prepare(request, env, userId, now);
   if (!prepared.ok) return prepared.response;
-  const { body, authorization, scope } = prepared;
+  const { body, authorization, scopes } = prepared;
   const op = typeof body.op === "string" && (CLOUD_LINEAR_OPS as readonly string[]).includes(body.op) ? body.op as CloudLinearOp : null;
   if (!op) return fail("bad_request", "DAEX Cloud doesn't run that Linear request.", 400);
   const document = LINEAR_DOCUMENTS[op];
   const vars = document.vars(body.vars && typeof body.vars === "object" && !Array.isArray(body.vars) ? body.vars as Record<string, unknown> : {});
   if (typeof vars === "string") return fail("bad_request", vars, 400);
 
-  const stored = await readConnection(env, authorization, scope, "linear");
-  if (stored === undefined) return vaultUnavailable();
+  const found = await readConnection(env, authorization, scopes, "linear");
+  if (found === undefined) return vaultUnavailable();
+  const stored = found?.item ?? null;
   let token = linearToken(stored?.value ?? null, now);
   if (token === "not_connected") {
     return fail("linear_not_connected", "Linear isn't connected for this project. Connect it in DAEX on a computer.", 409);
   }
-  if (token === "needs_renewal" && stored) {
-    const renewal = await renewLinearGrant(env, { authorization, userId, scope, item: stored, now, waitUntil });
+  if (token === "needs_renewal" && found) {
+    // Renewed where it is stored.
+    const renewal = await renewLinearGrant(env, { authorization, userId, scope: found.scope, item: found.item, now, waitUntil });
     if (renewal === "renewing") return fail("linear_renewing", CLOUD_LINEAR_RENEWING_MESSAGE, 409);
     if (renewal !== "needs_renewal") token = { authorization: `Bearer ${renewal.grant.token}`, authMode: "oauth" };
   }
@@ -404,12 +419,12 @@ export async function routeLinearQuery(request: Request, env: LinearRenewalEnv, 
   return json(result);
 }
 
-async function jiraCall(env: RelayEnv, prepared: { authorization: string; scope: string }, path: string, init: { method: "GET" | "POST"; body?: unknown }): Promise<
+async function jiraCall(env: RelayEnv, prepared: { authorization: string; scopes: readonly string[] }, path: string, init: { method: "GET" | "POST"; body?: unknown }): Promise<
   { ok: true; origin: string; value: Record<string, unknown> } | { ok: false; response: Response }
 > {
-  const stored = await readConnection(env, prepared.authorization, prepared.scope, "jira");
+  const stored = await readConnection(env, prepared.authorization, prepared.scopes, "jira");
   if (stored === undefined) return { ok: false, response: vaultUnavailable() };
-  const connection = jiraConnectionOf(stored?.value ?? null);
+  const connection = jiraConnectionOf(stored?.item.value ?? null);
   if (connection === "not_connected") {
     return { ok: false, response: fail("jira_not_connected", "Jira isn't connected for this project. Connect it in DAEX on a computer.", 409) };
   }

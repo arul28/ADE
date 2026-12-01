@@ -92,7 +92,12 @@ survive between runs. A new copy waits up to 20 s, else answers
 - **Environment.** `ADE_LANE_ID=remote-work-<hash>`, `ADE_WORKSPACE_ROOT=<copy>`,
   and `ADE_CHAT_SESSION_ID` stays the caller's `remote:` id.
 - **`--no-code`** (old `--scratch`) runs in an empty folder under
-  `<ADE_HOME>/remote-work/scratch/`, removed when the shell ends.
+  `<ADE_HOME>/remote-work/scratch/`, removed when the shell ends. It never
+  holds the chat's work copy, so a long one (a keep-awake loop, a log follow)
+  does not refuse the chat's screen, Apple or App Control calls there.
+- **Screenshots come back.** `daex screen screenshot --out <path> --machine`
+  and `daex apple screenshot --out` take the shot there and copy it to
+  `<path>` here.
 - **Limits.** No submodules; large untracked files must be committed or ignored;
   push from the copy with `git push origin HEAD:<branch>`.
 - **Cleanup.** `daex shell clean --machine <name>`; a week unused; the chat
@@ -158,6 +163,11 @@ actions and anything machine-wide. The account pairing is the trust boundary.
 - **Dead links redial.** The pool pings quiet connections every 20 s and checks a
   timed-out call once (`probeRpcLiveness`); a silent connection is dropped
   (`<prefix>.connection_dead`). Idle connections close after 90 s.
+- **A dropped call.** A write whose connection drops mid-call is never sent
+  again: it "may or may not have run there". A read the runtime pools would
+  replay (`isReplaySafeAdeAction`) runs again while the machine comes back,
+  for about a minute (a cloud computer restarting for a disk grow takes about
+  15 s), then answers or fails with the last error.
 - **Identity.** Each request carries a `remoteCaller` claim; the target binds it
   to the authenticated paired device as `remote:<device>:<chat>`
   (`foreignCallerSessionId`). A local process claiming `ade-agent-remote` without

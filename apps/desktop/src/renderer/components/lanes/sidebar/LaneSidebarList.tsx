@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Funnel, ListBullets, MagnifyingGlass, Plus, Rows, X } from "@phosphor-icons/react";
 import type { LaneDeleteProgress, LaneListSnapshot, OpenProjectBinding } from "../../../../shared/types";
 import type { LaneRebaseLine } from "../laneRebaseNeeds";
@@ -15,7 +15,9 @@ import { LaneSidebarGroupHeader, LaneSidebarGroupMenu, laneGroupHasActions } fro
 import { LaneSidebarCreatingRow, LaneSidebarRow } from "./LaneSidebarRow";
 import type { MachineChipModel, LaneMachineFilterEntry } from "../../../state/laneMachineRouting";
 import { LANES_MACHINE_FILTER_ALL } from "../../../state/laneMachineFilterIds";
-import { LANE_FILTER_PANEL_ID, LaneFilterPanel } from "./LaneFilterPanel";
+import { firstRowPerMachine } from "../../../state/crossMachineLaneMemory";
+import { LaneFilterPanel } from "./LaneFilterPanel";
+import { LANES_FILTER_INPUT_ATTRIBUTE } from "../../../lib/lanesFilterFocus";
 import {
   laneStateGroupSectionId,
   type LaneGroupBulkAction,
@@ -36,9 +38,9 @@ const EMPTY_AGENTS: LaneAgent[] = [];
 const EMPTY_LANE_IDS: ReadonlySet<string> = new Set();
 const EMPTY_MACHINE_FILTER_ENTRIES: readonly LaneMachineFilterEntry[] = [];
 
-export const LANES_FILTER_INPUT_ID = "lanes-filter-input";
-
 export type LaneSidebarListProps = {
+  /** This page's lane filter field (the page's `/` and `Mod+F` focus it). */
+  filterInputRef?: React.Ref<HTMLInputElement>;
   layout: LaneSidebarLayout;
   onGroupByChange: (next: LaneSidebarGroupBy) => void;
   /** Section ids of collapsed State groups. */
@@ -93,6 +95,19 @@ export type LaneSidebarListProps = {
   disabledReasonByLaneId?: ReadonlyMap<string, string>;
   /** Row keys of lanes on machines other than the tab's. */
   foreignLaneIds?: ReadonlySet<string>;
+  /**
+   * Row keys of other machines' lanes whose list is not confirmed yet: kept
+   * from before (a project switch, the last launch) and not read again since,
+   * or a machine that is redialing. They show quietly, as stale status does.
+   */
+  staleLaneIds?: ReadonlySet<string>;
+  /**
+   * The visible line for a machine being redialled ("Reconnecting… · updated
+   * 3 min ago"), by machine id. It shows on that machine's first row on screen.
+   */
+  machineNoteByMachineId?: ReadonlyMap<string, { label: string; title: string }>;
+  /** The machine of a row key (the tab's own for its lanes). */
+  machineIdForLaneKey?: (laneKey: string) => string | null;
   /** Rendered between the filter row and the list (the ADE Cloud notices). */
   toolbar?: React.ReactNode;
   /** A quiet mark per row key ("Computer deleted", "Deleting soon") with its hover text. */
@@ -154,14 +169,20 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
     shareTargetByLaneId,
     disabledReasonByLaneId,
     foreignLaneIds,
+    staleLaneIds,
+    machineNoteByMachineId,
+    machineIdForLaneKey,
     toolbar,
     noteByLaneId,
     machineFilterEntries = EMPTY_MACHINE_FILTER_ENTRIES,
     machineFilter = LANES_MACHINE_FILTER_ALL,
     onMachineFilterChange,
     emptyMessage,
+    filterInputRef,
   } = props;
   const listRef = useRef<HTMLDivElement>(null);
+  // Unique per page: a fixed id would repeat across the mounted Lanes pages.
+  const filterPanelId = useId();
   const [groupMenu, setGroupMenu] = useState<{ groupId: LaneStateGroupId; laneIds: string[]; x: number; y: number } | null>(null);
   const closeGroupMenu = useCallback(() => setGroupMenu(null), []);
   // The filter panel is open while the person uses it; which computer it picked
@@ -180,6 +201,15 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
       : EMPTY_LANE_IDS,
     [layout, machineByLaneId],
   );
+
+  // A reconnecting machine says so once, on its first row in the order shown.
+  const machineNoteByLaneId = useMemo(() => {
+    const notes = new Map<string, { label: string; title: string }>();
+    if (!machineNoteByMachineId?.size || !machineIdForLaneKey) return notes;
+    const firstRows = firstRowPerMachine(laneSidebarLayoutLanes(layout), (lane) => machineIdForLaneKey(lane.id), (machineId) => machineNoteByMachineId.has(machineId));
+    for (const [machineId, lane] of firstRows) notes.set(lane.id, machineNoteByMachineId.get(machineId)!);
+    return notes;
+  }, [layout, machineIdForLaneKey, machineNoteByMachineId]);
 
   // Keep the selected row on screen when the selection moves by keyboard or
   // by a deep link.
@@ -207,7 +237,7 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
     const laneId = row.lane.id;
     const deleteProgress = deleteProgressByLaneId[laneId] ?? null;
     const deleting = isLaneDeleteProgressActive(deleteProgress);
-    const note = noteByLaneId?.get(laneId) ?? null;
+    const note = noteByLaneId?.get(laneId) ?? machineNoteByLaneId.get(laneId) ?? null;
     return (
       <LaneSidebarRow
         key={laneId}
@@ -234,6 +264,7 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
         shareTarget={shareTargetByLaneId?.get(laneId) ?? null}
         disabledReason={disabledReasonByLaneId?.get(laneId) ?? null}
         foreign={foreignLaneIds?.has(laneId) ?? false}
+        stale={staleLaneIds?.has(laneId) ?? false}
         noteLabel={note?.label ?? null}
         noteTitle={note?.title ?? null}
         onSelect={onSelectRow}
@@ -272,7 +303,8 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
             style={{ color: COLORS.textDim }}
           />
           <input
-            id={LANES_FILTER_INPUT_ID}
+            ref={filterInputRef}
+            {...{ [LANES_FILTER_INPUT_ATTRIBUTE]: "" }}
             data-tour="lanes.filter"
             value={filter}
             onChange={(event) => onFilterChange(event.target.value)}
@@ -336,7 +368,7 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
               )}
               style={{ color: machineFilterActive ? COLORS.textPrimary : COLORS.textSecondary }}
               aria-expanded={filterPanelOpen}
-              aria-controls={LANE_FILTER_PANEL_ID}
+              aria-controls={filterPanelId}
               aria-label={machineFilterActive ? "Filters, 1 on" : "Filters"}
               data-testid="lane-filter-toggle"
               onClick={() => setFilterPanelOpen((open) => !open)}
@@ -364,6 +396,7 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
 
       {filterPanelOpen && machineFilterOffered && onMachineFilterChange ? (
         <LaneFilterPanel
+          id={filterPanelId}
           entries={machineFilterEntries}
           value={machineFilter}
           onChange={onMachineFilterChange}

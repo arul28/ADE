@@ -181,6 +181,8 @@ export const ACTIVITY_SECTION_TONE = Object.fromEntries(
 
 export type ActivityOfflineMachine = {
   machineKey: string;
+  /** The account's key for the machine, when it published one. */
+  accountMachineKey: string | null;
   name: string;
   lastSeenAt: string | null;
   itemCount: number;
@@ -206,6 +208,7 @@ export function activityOfflineMachines(
     }
     byKey.set(item.machine.machineKey, {
       machineKey: item.machine.machineKey,
+      accountMachineKey: item.machine.accountMachineKey ?? null,
       name: item.machine.name,
       lastSeenAt: item.machine.lastSeenAt,
       itemCount: 1,

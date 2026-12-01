@@ -19,12 +19,17 @@ const ROW_BUTTON = "shrink-0 underline-offset-2 hover:underline disabled:opacity
  */
 const CLOUD_QUEUED_METADATA_KEY = "cloudQueuedMessage";
 
-type CloudQueuedBubbleFacts = { messageId: string; state: CloudChatQueuedMessage["state"] };
+type CloudQueuedBubbleFacts = {
+  messageId: string;
+  state: CloudChatQueuedMessage["state"];
+  /** An earlier message of the chat waits for a sign-in: the computer sends a chat's messages one at a time, so this one waits for it too. */
+  heldBySignIn?: boolean;
+};
 
 function cloudQueuedBubbleFacts(event: Extract<AgentChatEvent, { type: "user_message" }>): CloudQueuedBubbleFacts | null {
   const value = event.metadata?.[CLOUD_QUEUED_METADATA_KEY] as Partial<CloudQueuedBubbleFacts> | undefined;
   return value && typeof value.messageId === "string" && typeof value.state === "string"
-    ? { messageId: value.messageId, state: value.state }
+    ? { messageId: value.messageId, state: value.state, heldBySignIn: value.heldBySignIn === true }
     : null;
 }
 
@@ -33,12 +38,14 @@ function cloudQueuedBubbleFacts(event: Extract<AgentChatEvent, { type: "user_mes
  * is asleep or being set up, as the chat's own sent bubble. The real message
  * replaces it once the computer has sent it. `timestamp` is the bubble's
  * time: the send's own bubble keeps its row (and plays no second entrance)
- * when the pane passes that bubble's time.
+ * when the pane passes that bubble's time. `heldBySignIn`: an earlier
+ * message of the chat waits for a sign-in, so this one waits for it too.
  */
 export function cloudQueuedMessageEnvelope(
   message: CloudChatQueuedMessage,
   sessionId: string,
   timestamp: string,
+  heldBySignIn = false,
 ): AgentChatEventEnvelope {
   // The files wait on the account server, not on this device: the bubble
   // names them, and the real message shows them once the computer has it.
@@ -51,8 +58,9 @@ export function cloudQueuedMessageEnvelope(
     event: {
       type: "user_message",
       text,
-      deliveryState: "queued",
-      metadata: { [CLOUD_QUEUED_METADATA_KEY]: { messageId: message.messageId, state: message.state } satisfies CloudQueuedBubbleFacts },
+      // Delivered to the computer, which this window does not show yet: sent, not waiting.
+      deliveryState: message.state === "delivered" ? "accepted" : "queued",
+      metadata: { [CLOUD_QUEUED_METADATA_KEY]: { messageId: message.messageId, state: message.state, ...(heldBySignIn ? { heldBySignIn } : {}) } satisfies CloudQueuedBubbleFacts },
     },
   };
 }
@@ -61,9 +69,10 @@ export function cloudQueuedMessageEnvelope(
 export const CloudQueuedBubbleContext = createContext<((messageId: string) => Promise<void>) | null>(null);
 
 /**
- * The line under a queued bubble: a quiet Cancel while it waits, or what it
- * waits for when that is not the computer (a sign-in). The working line under
- * the chat says that the computer wakes. Nothing for any other bubble.
+ * The line under a queued bubble: a quiet Cancel while it waits, and what it
+ * waits for when that is not the computer (its own sign-in, or an earlier
+ * message's). The working line under the chat says that the computer
+ * wakes. Nothing for any other bubble.
  */
 export function CloudQueuedBubbleStatus({ event }: { event: Extract<AgentChatEvent, { type: "user_message" }> }) {
   const cancel = useContext(CloudQueuedBubbleContext);
@@ -78,24 +87,27 @@ export function CloudQueuedBubbleStatus({ event }: { event: Extract<AgentChatEve
       </div>
     );
   }
-  if (facts.state !== "queued" || !cancel) return null;
+  if (facts.state !== "queued" || (!cancel && !facts.heldBySignIn)) return null;
   return (
     <div className="mt-1 flex max-w-[82%] items-center justify-end gap-2 px-1 font-sans text-[length:calc(var(--chat-font-size)*10.5/14)] leading-4 text-fg/45" data-testid="cloud-queued-bubble-status">
       {error ? <span className="min-w-0 truncate text-amber-200/80" title={error}>{error}</span> : null}
-      <button
-        type="button"
-        className={ROW_BUTTON}
-        disabled={cancelling}
-        onClick={() => {
-          setCancelling(true);
-          setError(null);
-          void cancel(facts.messageId)
-            .catch((err: unknown) => setError(err instanceof Error && err.message ? err.message : `${BRAND.NAME} couldn't cancel that message.`))
-            .finally(() => setCancelling(false));
-        }}
-      >
-        {cancelling ? "Cancelling…" : "Cancel"}
-      </button>
+      {!error && facts.heldBySignIn ? <span className="min-w-0 truncate text-amber-200/80">Waits for a sign-in on the computer</span> : null}
+      {cancel ? (
+        <button
+          type="button"
+          className={ROW_BUTTON}
+          disabled={cancelling}
+          onClick={() => {
+            setCancelling(true);
+            setError(null);
+            void cancel(facts.messageId)
+              .catch((err: unknown) => setError(err instanceof Error && err.message ? err.message : `${BRAND.NAME} couldn't cancel that message.`))
+              .finally(() => setCancelling(false));
+          }}
+        >
+          {cancelling ? "Cancelling…" : "Cancel"}
+        </button>
+      ) : null}
     </div>
   );
 }

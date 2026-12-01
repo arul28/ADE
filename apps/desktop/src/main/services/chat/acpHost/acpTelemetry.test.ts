@@ -218,7 +218,11 @@ describe("grok telemetry (live capture, CLI 1.0.40)", () => {
         contextTokens: 22_418,
         requestCount: 1,
       },
-      costUsd: 132_956_320 / 1_000_000_000,
+      // 10^10 ticks to the dollar (docs.x.ai cost tracking). On Grok 1.0.92
+      // a grok-4.6 turn of 18333 uncached + 640 cached + 192 output tokens
+      // cost 381_380_000 ticks: exactly $2.00 / $0.50 / $6.00 per million,
+      // xAI's published grok-4.6 rate, at this scale and 10x it at 10^9.
+      costUsd: 0.013_295_632,
       costSource: "provider",
       // Asked for grok-4.5, served by grok-4.5-build.
       servedModel: "grok-4.5-build",
@@ -620,6 +624,40 @@ describe("compaction", () => {
       .toEqual([expect.objectContaining({ type: "context_compact", state: "completed", compactionId: "cmp_001" })]);
   });
 
+  // Kimi sends its compaction report as one assistant chunk (2.3.1, 2.8.1).
+  // Only that exact chunk becomes a compaction; anything else is the reply.
+  const kimiReport = "Compaction completed.\n- Messages compacted: 42\n- Tokens before: 128,000\n- Tokens after: 12,345";
+  const translateKimi = (text: string) => {
+    const telemetry = tracker();
+    const translator = createAcpEventTranslator({ callbacks: { onTelemetry: (signal) => telemetry.noteSignal(signal) } });
+    translator.beginTurn("turn-1");
+    return translator.translate(kimiDialect.normalizeSessionUpdate!({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text },
+    }));
+  };
+
+  it("turns Kimi's compaction report into a compaction with its before and after context", () => {
+    expect(translateKimi(kimiReport)).toEqual([expect.objectContaining({
+      type: "context_compact",
+      state: "completed",
+      detection: "provider",
+      preTokens: 128_000,
+      postTokens: 12_345,
+      tokensRemoved: 115_655,
+    })]);
+  });
+
+  it.each([
+    ["a reply quoting the report", `Kimi printed:\n${kimiReport}`],
+    ["the report with more text after it", `${kimiReport}\nDone.`],
+    ["the first line alone", "Compaction completed."],
+    ["Windows line endings", kimiReport.replaceAll("\n", "\r\n")],
+    ["an ungrouped number", kimiReport.replace("128,000", "128000")],
+  ])("keeps %s as reply text", (_label, text) => {
+    expect(translateKimi(text)).toEqual([expect.objectContaining({ type: "text", text })]);
+  });
+
   const initializeCapabilities = async (dialect: AcpDialect) => {
     const harness = openHarness({ dialect, sessionId: "s" });
     await withDeadline("open", harness.open());
@@ -805,13 +843,15 @@ describe("accounts from local config", () => {
     expect(readKimiAccount({ env })).toEqual({ provider: "kimi", kind: "subscription" });
   });
 
-  it("qwen: auth type is the upstream; qwen-oauth is a plan; a vendor base URL is an API key", () => {
+  it("qwen: auth type is the upstream; qwen-oauth and qwen-subscription are a plan; a vendor base URL is an API key", () => {
     const home = tempDir("qwen-account");
     writeFileSync(path.join(home, "settings.json"), `// comment line\n${JSON.stringify({
       model: { baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
       security: { auth: { selectedType: "qwen-oauth" } },
     })}`);
     expect(readQwenAccount({ env: { QWEN_HOME: home } })).toEqual({ provider: "qwen", kind: "subscription", upstream: "qwen-oauth" });
+    expect(readQwenAccount({ env: { QWEN_HOME: home }, authType: "qwen-subscription" }))
+      .toEqual({ provider: "qwen", kind: "subscription", upstream: "qwen-subscription" });
     expect(readQwenAccount({ env: { QWEN_HOME: home }, authType: "anthropic" }))
       .toEqual({ provider: "qwen", kind: "api_key", upstream: "anthropic" });
     expect(readQwenAccount({ env: { QWEN_HOME: tempDir("qwen-none") } })).toEqual({ provider: "qwen", kind: "unknown" });

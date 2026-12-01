@@ -21,7 +21,8 @@ import {
   stripDataUrlPrefix,
 } from "../../lib/visualContextFormatting";
 import { readAttachmentImageDataUrl } from "../../lib/attachmentImage";
-import { draftAttachmentSource, rememberDraftAttachmentSource } from "./draftAttachmentSources";
+import { draftAttachmentSource, rememberAttachmentMachine, rememberDraftAttachmentSource } from "./draftAttachmentSources";
+import type { AgentChatApi } from "./agentChatApi";
 import { readAttachmentStagingMode } from "./chatAttachmentStaging";
 import type { ChatNoticeAction } from "./chatNotice";
 import { plainErrorText } from "../../lib/plainError";
@@ -106,39 +107,50 @@ function needsSourceMachine(attachment: AgentChatLocalFileRef): boolean {
 /**
  * Stage each attachment again on the target machine: from the bytes or local
  * path this window kept, else (an image) read back from the source machine.
+ * `api` and `onTarget` let a send make the writes the way it reaches the
+ * chat's machine (`prepareDeviceHeldForSend`); a draft uses the project API.
  */
 export async function copyDraftAttachmentsToMachine(args: {
   attachments: AgentChatLocalFileRef[];
   sourceBinding: OpenProjectBinding | null;
   targetBinding: OpenProjectBinding;
+  api?: Pick<AgentChatApi, "saveTempAttachment" | "stageFileAttachment" | "getAttachmentStagingMode">;
+  onTarget?: <T>(write: (pin: OpenProjectBinding) => Promise<T>) => Promise<T>;
 }): Promise<AgentChatLocalFileRef[]> {
+  const api = args.api ?? window.ade.agentChat;
+  const onTarget = args.onTarget ?? (<T>(write: (pin: OpenProjectBinding) => Promise<T>) => write(args.targetBinding));
+  // One run on the target per file: the staging probe and the copy both go
+  // to the pin the route reached (a woken computer's, on a send).
+  const copyOn = async (
+    attachment: AgentChatLocalFileRef,
+    source: ReturnType<typeof draftAttachmentSource>,
+    pin: OpenProjectBinding,
+  ): Promise<{ path: string }> => {
+    const readBack = async (sourceBinding: OpenProjectBinding) => {
+      const { dataUrl } = await readAttachmentImageDataUrl(attachment.path, sourceBinding);
+      const filename = attachment.path.split(/[\\/]/).pop() || "attachment.png";
+      return api.saveTempAttachment({ data: stripDataUrlPrefix(dataUrl), filename }, pin);
+    };
+    if (source?.kind === "bytes") return api.saveTempAttachment({ data: source.data, filename: source.filename }, pin);
+    if (source?.kind === "local") {
+      // A path only travels to a host that can copy or stream it; an older
+      // host (or a relay route) takes base64 alone. An image can still be
+      // read back from the machine it was saved on.
+      const { mode } = await readAttachmentStagingMode(pin, api);
+      if (mode !== "base64") return api.stageFileAttachment({ sourcePath: source.sourcePath, filename: source.filename }, pin);
+      if (attachment.type !== "image" || !args.sourceBinding) {
+        throw new Error(`${BRAND.NAME} on that machine can't receive files from this computer; attach it again there`);
+      }
+      return readBack(args.sourceBinding);
+    }
+    if (!args.sourceBinding) throw new Error("the machine it was attached on is not connected");
+    return readBack(args.sourceBinding);
+  };
   return Promise.all(args.attachments.map(async (attachment) => {
     const source = draftAttachmentSource(attachment.path);
-    let path: string;
-    if (source?.kind === "bytes") {
-      ({ path } = await window.ade.agentChat.saveTempAttachment(
-        { data: source.data, filename: source.filename },
-        args.targetBinding,
-      ));
-    } else if (source?.kind === "local") {
-      // A path only travels to a host that can copy or stream it; an older
-      // host (or a relay route) takes base64 alone, which this file never was.
-      const { mode } = await readAttachmentStagingMode(args.targetBinding);
-      if (mode === "base64") throw new Error(`${BRAND.NAME} on that machine can't receive files from this computer; attach it again there`);
-      ({ path } = await window.ade.agentChat.stageFileAttachment(
-        { sourcePath: source.sourcePath, filename: source.filename },
-        args.targetBinding,
-      ));
-    } else {
-      if (!args.sourceBinding) throw new Error("the machine it was attached on is not connected");
-      const { dataUrl } = await readAttachmentImageDataUrl(attachment.path, args.sourceBinding);
-      const filename = attachment.path.split(/[\\/]/).pop() || "attachment.png";
-      ({ path } = await window.ade.agentChat.saveTempAttachment({
-        data: stripDataUrlPrefix(dataUrl),
-        filename,
-      }, args.targetBinding));
-    }
+    const { path } = await onTarget((pin) => copyOn(attachment, source, pin));
     if (source) rememberDraftAttachmentSource(path, source);
+    rememberAttachmentMachine(path, args.targetBinding);
     return { ...attachment, path };
   }));
 }

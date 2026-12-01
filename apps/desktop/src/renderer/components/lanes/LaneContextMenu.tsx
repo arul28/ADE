@@ -1,4 +1,5 @@
 import React from "react";
+import { usePageKeydown } from "../app/usePageKeydown";
 import type { LaneSummary } from "../../../shared/types";
 import { useClampedFixedPosition } from "../../hooks/useClampedFixedPosition";
 import { ContextMenuSurface } from "../ui/ContextMenu";
@@ -214,16 +215,12 @@ export function LaneContextMenu({
     `${laneContextMenu.laneId}:${ctxLane?.id ?? ""}`,
   );
 
-  React.useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  usePageKeydown((e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onClose();
+    }
+  }, { target: "document" });
 
   // Keyboard users start on the first item, once the panel is placed (a
   // hidden panel cannot take focus).

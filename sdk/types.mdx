@@ -405,13 +405,15 @@ A downloaded runtime cannot live inside a signed and notarized application:
 the bundle is one signed artifact, and a Mach-O executable that appears in
 `userData` after the fact is outside it. So the runtime is also published the
 way esbuild and swc publish theirs — one package per target, each carrying
-`os` and `cpu`, listed as `optionalDependencies` of `@ade-dev/runtime` so npm
-installs exactly one. The embedder copies that directory into their bundle
+`os` and `cpu`, listed as `optionalDependencies` of `@daex-dev/runtime` so npm
+installs exactly one. Runtimes published before the DAEX rename are the
+`@ade-dev/runtime-<target>` packages, still found when no `@daex-dev` one is
+installed. The embedder copies that directory into their bundle
 and signs it with their own identity.
 
 Layout, which this module both expects and documents:
 
-  @ade-dev/runtime-&lt;target&gt;/
+  @daex-dev/runtime-&lt;target&gt;/   (or @ade-dev/runtime-&lt;target&gt;/)
     package.json          &#123; os: [...], cpu: [...], version: &lt;ade release&gt; &#125;
     bin/daex[.exe]        the runtime binary, mode 0755 (bin/ade[.exe] before
                           the DAEX rename; still accepted)
@@ -435,7 +437,7 @@ export type BundledRuntime = {
   runtimeRoot: string;
   /** Absolute path that `ADE_RUNTIME_NODE_MODULES` must name. */
   nodeModulesPath: string;
-  /** e.g. `@ade-dev/runtime-darwin-arm64`. */
+  /** e.g. `@daex-dev/runtime-darwin-arm64` (`@ade-dev/…` for an older package). */
   packageName: string;
   /** The DAEX release version the package was cut from. */
   version: string;
@@ -2117,8 +2119,10 @@ Asset naming and URL scheme, mirrored from
   https://github.com/&lt;repo&gt;/releases/latest/download/&lt;asset&gt;
   https://github.com/&lt;repo&gt;/releases/download/&lt;tag&gt;/&lt;asset&gt;
 
-with `<asset>` one of `ade-<platform>-<arch>[.exe]`, the matching
-`<binary>.native.tar.gz`, and `SHA256SUMS`.
+with `<asset>` one of `daex-<platform>-<arch>[.exe]`, the matching
+`daex-<platform>-<arch>.native.tar.gz`, and `SHA256SUMS`. Releases before
+the DAEX names published `ade-<platform>-<arch>…` instead; the download reads
+which from the release's SHA256SUMS.
 
 The runtime binary alone is NOT runnable: it dlopens native modules out of
 the archive's `node_modules`, which is why both assets are fetched and why
@@ -2128,8 +2132,20 @@ the archive's `node_modules`, which is why both assets are fetched and why
 export type RuntimeTarget = {
   /** e.g. `darwin-arm64`, `linux-x64`, `win32-x64`. */
   target: string;
+  /** e.g. `daex-darwin-arm64`. */
   binaryAsset: string;
+  /** e.g. `daex-darwin-arm64.native.tar.gz`. */
   archiveAsset: string;
+  /**
+   * The same assets under the names releases used before DAEX
+   * (`ade-darwin-arm64`, `ade-darwin-arm64.native.tar.gz`). Downloaded when a
+   * release publishes only those.
+   *
+   * DAEX-OLD-RELEASES: keep these while downloads of releases from before the
+   * rename (an explicit `channel` tag) are supported; not a window-end deletion.
+   */
+  legacyBinaryAsset?: string;
+  legacyArchiveAsset?: string;
 };
 ````
 

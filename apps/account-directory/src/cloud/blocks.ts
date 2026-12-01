@@ -337,10 +337,10 @@ export async function sendOwnerAlert(env: OwnerAlertEnv, alert: OwnerAlert, now:
     // Once the key is kept, so a retried send never counts the step twice.
     if (alert.step) captureCloudSafety(env, waitUntil, alert.userId, alert.step, alert.key, now);
   } catch (error) {
-    reportCloudFailure("cloud.owner_alert_failed", { kind: alert.kind, message: error instanceof Error ? error.message : "unknown" });
+    reportCloudFailure("cloud.owner_alert_failed", { alert: alert.kind, message: error instanceof Error ? error.message : "unknown" });
     if (claimed) {
       await giveBackAlertKey(env, alert.key).catch((giveBackError: unknown) => {
-        reportCloudFailure("cloud.owner_alert_give_back_failed", { kind: alert.kind, message: giveBackError instanceof Error ? giveBackError.message : "unknown" });
+        reportCloudFailure("cloud.owner_alert_give_back_failed", { alert: alert.kind, message: giveBackError instanceof Error ? giveBackError.message : "unknown" });
       });
     }
   }

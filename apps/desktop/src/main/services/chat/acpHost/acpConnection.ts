@@ -28,6 +28,7 @@
  * line here; it always travels over stdio.
  */
 
+import { withDaexEnvAliases } from "../../../../shared/envAliases";
 import { StringDecoder } from "node:string_decoder";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Logger } from "../../logging/logger";
@@ -104,6 +105,20 @@ export class AcpRpcError extends Error {
   get isMethodNotFound(): boolean {
     return this.code === ACP_RPC_METHOD_NOT_FOUND;
   }
+}
+
+/** The `ACP <method> failed (<code>): ` lead-in `AcpRpcError` puts before the agent's own words. */
+const ACP_RPC_ERROR_PREFIX = /ACP [\w./$-]+ failed \(-?\d+\): /g;
+
+/**
+ * An agent failure as a person should read it: the agent's own sentence
+ * ("Authentication required: Use /auth to sign in…"), without the JSON-RPC
+ * method and code ADE prepends for logs. For a sign-in card or a Settings
+ * status reason; logs and technical detail keep the full message.
+ */
+export function acpAgentErrorText(input: unknown): string {
+  const text = input instanceof Error ? input.message : String(input ?? "");
+  return text.replace(ACP_RPC_ERROR_PREFIX, "");
 }
 
 /** The connection went away before the request settled. */
@@ -304,7 +319,7 @@ export function createAcpConnection(args: CreateAcpConnectionArgs): AcpConnectio
     ? args.spawnOverride(spawnPlan)
     : (spawn(invocation.command, invocation.args, {
         cwd: spawnPlan.cwd,
-        env: spawnPlan.env,
+        env: withDaexEnvAliases({ ...spawnPlan.env }),
         stdio: ["pipe", "pipe", "pipe"],
         // A process group on POSIX so the whole tree takes the signal. Windows
         // uses `taskkill /T /F` inside terminateChildProcessTree instead.

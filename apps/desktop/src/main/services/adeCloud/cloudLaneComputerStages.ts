@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { CLOUD_COMPUTER_LIMIT_CODE, CLOUD_OUTSIDE_AGENT_FREE_CODE, cloudCatalogOf, readCloudComputerLimitDetail } from "../../../shared/adeCloud";
+import { isAdeFreeModelId } from "../../../shared/adeFreeModels";
 import { isChatLaunchCloudStageId } from "../../../shared/chatLaunch";
 import { cloudTier, type CloudTier } from "../../../shared/cloudTiers";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
@@ -16,7 +17,7 @@ import type {
   ChatLaunchStageStatus,
   RemoteRuntimeProjectRecord,
 } from "../../../shared/types";
-import { cloudAutoSizeSentence } from "../../../../../account-directory/src/cloud/contract";
+import { CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, CLOUD_MAC_SHAPE, cloudAutoSizeSentence } from "../../../../../account-directory/src/cloud/contract";
 import type {
   CloudLaunchAttachment,
   CloudLaunchRecord,
@@ -30,6 +31,7 @@ import {
   CREATE_IN_PROGRESS_POLL_MS,
   CREATE_IN_PROGRESS_WAIT_MS,
   LaunchCancelled,
+  LaunchCancelledOnServer,
   LaunchStepError,
   SERVER_LAUNCH_POLL_MS,
   SERVER_LAUNCH_SLOW_POLL_MS,
@@ -43,6 +45,9 @@ import { deleteComputersForRequest, pairAndConnectWithRetry } from "./cloudCompu
 import { launchFileName } from "./cloudLaunchFileCopies";
 import type { CloudProvider } from "./cloudProvider";
 import { BRAND } from "../../../shared/brand";
+
+/** The server's stage for the provider sign-in step (`SIGN_IN_STAGE` in the computer's ade-cli); the card has no row for it. */
+const SIGN_IN_STAGE_ID = "sign_in";
 
 /**
  * The computer half of an ADE Cloud lane launch (`cloudLaneLaunchService.ts`),
@@ -143,6 +148,8 @@ export function createCloudLaneComputerStages(
   const tierWords = (tier: CloudTier | null): string | null => (tier ? `${tier.label} · ${tier.cpu} CPU, ${tier.memoryGb} GB` : null);
   /** The computer row's words: its size, and why it is bigger than the size asked for. */
   const computerWords = (record: CloudLaneLaunchRecord): string | null => {
+    // A DAEX Cloud Mac has one shape, and no size note.
+    if (record.snapshot.cloud.os === "mac") return `Mac · ${CLOUD_MAC_SHAPE.cpu} CPU, ${CLOUD_MAC_SHAPE.memoryGb} GB`;
     const words = tierWords(record.tier);
     const note = record.snapshot.cloud.sizeNote?.trim();
     return note ? (words ? `${words}. ${note}` : note) : words;
@@ -235,7 +242,10 @@ export function createCloudLaneComputerStages(
       // A CLI launch goes as the lane (`cli` stays in `launch.kind`): a server or computer before it runs the lane alone.
       kind: kind === "cli" ? "lane" : kind,
       sizeId: snapshot.cloud.sizeId as CloudServerLaunchRequest["sizeId"],
-      ...(snapshot.cloud.sizeChoice ? { sizeChoice: snapshot.cloud.sizeChoice } : {}),
+      // A Mac has one size: `sizeId` still goes (the server ignores it) and the choice is `picked`.
+      ...(snapshot.cloud.os === "mac"
+        ? { os: "mac" as const }
+        : snapshot.cloud.sizeChoice ? { sizeChoice: snapshot.cloud.sizeChoice } : {}),
       project: { origin: record.project.identity },
       lane: { id: snapshot.laneId, ...cloudLaunchLaneFields(snapshot.laneName, launch.laneConfig) },
       ...(kind === "chat" && create && launch.chat
@@ -326,8 +336,24 @@ export function createCloudLaneComputerStages(
     };
     const repository = record.project.identity.replace(/^github\.com\//i, "");
     const state = server.state;
+    // Someone used the computer meanwhile (a terminal, another chat): the card's Cancel says that work goes too.
+    const inUse = server.computerInUse === true;
+    if ((record.snapshot.cloud.computerInUse === true) !== inUse) {
+      if (inUse) record.snapshot.cloud.computerInUse = true;
+      else delete record.snapshot.cloud.computerInUse;
+      publish(record, { persist: false });
+    }
+    // The person moved the chat to a free model in its sign-in step: the launch shows the model that answers.
+    // Only the shown model: a Retry still sends the first choice, and the server keeps the move.
+    const movedTo = server.request?.chat?.modelId;
+    if (movedTo && isAdeFreeModelId(movedTo) && record.snapshot.modelId !== movedTo) {
+      record.snapshot.modelId = movedTo;
+      publish(record);
+    }
     const computerMade = Boolean(server.instanceId) && state !== "making";
-    show("computer", computerMade ? "done" : "running", computerWords(record));
+    // A Mac waits in the server's queue, then starts: the row says the server's sentence while it does.
+    const macWaiting = !computerMade && server.os === "mac" ? server.mac?.message?.trim() || null : null;
+    show("computer", computerMade ? "done" : "running", macWaiting ?? computerWords(record));
     if (!computerMade) return;
     // Waiting on a sign-in comes after the join: the computer is in the account already.
     const joined = state === "joined" || state === "waiting_for_sign_in" || state === "running" || state === "done" || reported.get("join")?.status === "done";
@@ -345,7 +371,19 @@ export function createCloudLaneComputerStages(
     // The computer waits for the chat's provider sign-in: the card shows the link and code.
     const waiting = state === "waiting_for_sign_in" ? server.signIn ?? null : null;
     const signIn = waiting
-      ? { label: waiting.label, url: waiting.url, userCode: waiting.userCode, reason: waiting.reason, jobId: waiting.jobId ?? null, needsPastedCode: waiting.needsPastedCode === true }
+      ? {
+        label: waiting.label,
+        url: waiting.url,
+        userCode: waiting.userCode,
+        reason: waiting.reason,
+        jobId: waiting.jobId ?? null,
+        needsPastedCode: waiting.needsPastedCode === true,
+        provider: waiting.provider ?? null,
+        expiresAt: waiting.expiresAt ?? null,
+        freeModel: waiting.freeModel ?? null,
+        ownComputer: waiting.ownComputer === true,
+        charge: waiting.charge ?? null,
+      }
       : null;
     if (JSON.stringify(record.snapshot.cloud.signIn ?? null) !== JSON.stringify(signIn)) {
       if (signIn) record.snapshot.cloud.signIn = signIn;
@@ -373,10 +411,11 @@ export function createCloudLaneComputerStages(
   };
 
   /** The sentence for a launch the server or its computer ended, from the computer's own words when it has them. */
-  const serverFailure = (server: CloudLaunchRecord): LaunchStepError => {
-    if (server.state === "cancelled") return new LaunchStepError(`This launch was cancelled on ${BRAND.CLOUD_NAME}.`);
+  const serverFailure = (server: CloudLaunchRecord, onSignIn: boolean): LaunchStepError => {
+    // A launch that ended in its sign-in step says whether its wait was charged (the server's `endNote`).
+    const note = server.endNote ? ` ${server.endNote}` : "";
     const failed = server.stages.find((stage) => stage.status === "failed");
-    return new LaunchStepError(clip(server.error ?? failed?.error ?? "The new computer couldn't start the lane.", 400));
+    return new LaunchStepError(`${clip(server.error ?? failed?.error ?? "The new computer couldn't start the lane.", 400)}${note}`, null, onSignIn);
   };
 
   /** Pairs and connects, retrying while the computer's account row and relay route come up. */
@@ -503,6 +542,9 @@ export function createCloudLaneComputerStages(
           logger.info("cloud_lane_launch.computer_created", { launchId, instanceId: server.instanceId, tier: record.tier?.id ?? null });
           persist(record);
         }
+        // Read before the record is shown: a launch the server ended clears its sign-in.
+        const endedOnSignIn = record.snapshot.cloud.signIn != null
+          || server.stages.some((stage) => stage.id === SIGN_IN_STAGE_ID && (stage.status === "running" || stage.status === "failed"));
         showServerRecord(record, server);
         if (server.state === "failed" && record.snapshot.cloud.instanceId && server.stages.some((stage) => stage.id === "agent" && stage.status !== "pending")) {
           // The computer's own launch failed after its agent began: that launch
@@ -519,7 +561,8 @@ export function createCloudLaneComputerStages(
           assertActive(record, signal);
           if (snapshot) return snapshot;
         }
-        if (server.state === "failed" || server.state === "cancelled") throw serverFailure(server);
+        if (server.state === "cancelled") throw new LaunchCancelledOnServer(server.endNote ?? null, server.keptComputerId ?? null);
+        if (server.state === "failed") throw serverFailure(server, endedOnSignIn);
         // A provider sign-in waits on a person: the time to find the launch starts again after it.
         if (server.state === "waiting_for_sign_in") clonedAt = null;
         const signedIn = server.state === "joined" || server.state === "running" || server.state === "done";
@@ -604,28 +647,47 @@ export function createCloudLaneComputerStages(
    * The server's cancel: before the agent starts it deletes the computer.
    * `started`: the server refused, because the computer's agent already runs
    * (it can start before this app has paired and read it), so nothing here
-   * may delete it. `unreached`: no answer, so nobody knows yet. Any other
-   * answer (no launch there, or one it closed but couldn't delete yet) leaves
-   * this app's own delete to follow.
+   * may delete it. `unreached`: no answer, so nobody knows yet. `kept`:
+   * someone used the computer and the cancel had no `deleteComputer` (the
+   * person never saw that warning), so the server ended the launch and kept
+   * the computer: nothing here may delete it either. Any other answer (no
+   * launch there, or one it closed but couldn't delete yet) leaves this app's
+   * own delete to follow. `owed`: the server closed the launch but the
+   * provider refused the computer's delete; the server keeps trying and
+   * charges nothing for it, and `snapshot.error` says so.
    */
-  const cancelOnServer = async (record: CloudLaneLaunchRecord): Promise<"cancelled" | "started" | "unreached"> => {
+  const cancelOnServer = async (
+    record: CloudLaneLaunchRecord,
+    options: { deleteComputer?: boolean } = {},
+  ): Promise<"cancelled" | "kept" | "started" | "unreached" | "owed"> => {
     try {
-      await launcher().cancelLaunch(record.snapshot.launchId);
+      const answer = await launcher().cancelLaunch(record.snapshot.launchId, { deleteComputer: options.deleteComputer === true });
+      // A launch cancelled in its sign-in step: the card says what the wait cost (none from an earlier try).
+      record.snapshot.cloud.endNote = answer?.endNote ?? null;
+      if (answer?.keptComputerId) {
+        logger.info("cloud_lane_launch.server_kept_computer", { launchId: record.snapshot.launchId, instanceId: answer.keptComputerId });
+        return "kept";
+      }
       return "cancelled";
     } catch (error) {
       logger.info("cloud_lane_launch.server_cancel_failed", { launchId: record.snapshot.launchId, error: getErrorMessage(error) });
       if (!(error instanceof CloudApiError) || error.status === 0) return "unreached";
+      if (error.code === CLOUD_COMPUTER_DELETE_OWED_CODE) {
+        record.snapshot.error = error.message.trim() || CLOUD_LAUNCH_DELETE_OWED;
+        return "owed";
+      }
       return error.status === 409 && error.code === "launch_started" ? "started" : "cancelled";
     }
   };
 
   /**
    * Deletes only computers made for this launch (its request id), then takes a
-   * joined one off the account. `accountRowLeft`: every computer is gone but
+   * joined one off the account. `kept`: the server refused, because a cancel or
+   * a Retry kept that computer for someone's work. `accountRowLeft`: every computer is gone but
    * its account row couldn't be removed; the machine key stays on the record
    * for the next cleanup.
    */
-  const deleteOwnComputers = async (record: CloudLaneLaunchRecord): Promise<{ found: number; deleted: number; accountRowLeft: boolean }> => {
+  const deleteOwnComputers = async (record: CloudLaneLaunchRecord): Promise<{ found: number; deleted: number; kept: number; accountRowLeft: boolean }> => {
     const result = await deleteComputersForRequest({
       client: await providerClient(),
       requestId: record.snapshot.launchId,
@@ -643,7 +705,7 @@ export function createCloudLaneComputerStages(
       if (record.snapshot.cloud.machineKey && !result.accountRowLeft) record.snapshot.cloud.machineKey = null;
       if (result.connectionsForgotten) record.targetId = null;
     }
-    return { found: result.found, deleted: result.deleted, accountRowLeft: result.accountRowLeft };
+    return { found: result.found, deleted: result.deleted, kept: result.kept, accountRowLeft: result.accountRowLeft };
   };
 
   return { providerClient, runServerLaunch, cancelOnServer, deleteOwnComputers, refreshServerSize, computerWords };

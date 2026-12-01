@@ -1,6 +1,7 @@
 import type { GitHubAuthFailure, GitHubRateLimitState } from "../../../shared/types";
 import { isGithubServiceUnavailable } from "../../../shared/githubServiceHealth";
 import { markExpected } from "../../../shared/expectedError";
+import { noteGithubRefusal } from "./githubReadWatch";
 
 /**
  * OAuth error codes that mean "this credential will never work again".
@@ -35,6 +36,8 @@ export class GitHubRateLimitError extends Error {
     this.name = "GitHubRateLimitError";
     // The account's quota, not a defect: never a Sentry issue.
     markExpected(this, "environment");
+    // Tells the read in progress it was refused, and by whom (githubReadWatch.ts).
+    noteGithubRefusal(this);
   }
 }
 

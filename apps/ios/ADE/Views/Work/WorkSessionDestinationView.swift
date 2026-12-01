@@ -298,6 +298,11 @@ struct WorkSessionDestinationView: View {
   /// affordances (local DB row observation, lane presence, PR badges, proof
   /// artifacts) are gated off — the existing full-detail path is untouched.
   var crossProjectContext: WorkChatCrossProjectContext?
+  /// A deleted ADE Cloud computer's chat that the computer which took its
+  /// lane now holds (`followMovedCloudChat`): reads and sends go there.
+  @State var followedCloudChat: WorkChatCrossProjectContext?
+  /// Where this chat lives now: the computer it moved to, else the route's.
+  var chatContext: WorkChatCrossProjectContext? { followedCloudChat ?? crossProjectContext }
   /// Machine-scoped, projectless conversation. Uses the same transcript and
   /// composer as Work while routing every chat operation through
   /// `personalChats.*` and hiding project-only chrome.
@@ -442,8 +447,8 @@ struct WorkSessionDestinationView: View {
     // equal a project id on the focused machine (the id hashes the path).
     if isRemoteMachineChat { return true }
     return hubChatIsForeignProject(
-      context: crossProjectContext,
-      ownerIsActive: crossProjectContext.map {
+      context: chatContext,
+      ownerIsActive: chatContext.map {
         syncService.isActiveProject(id: $0.projectId, rootPath: $0.projectRootPath)
       } ?? false
     )
@@ -451,7 +456,7 @@ struct WorkSessionDestinationView: View {
   var isRemoteOnlyChat: Bool { isCrossProject || personalChat }
   /// The chat lives on another paired machine (see `WorkChatCrossProjectContext.machineKey`).
   var isRemoteMachineChat: Bool {
-    guard let machineKey = personalChat ? personalChatMachineKey : crossProjectContext?.machineKey else { return false }
+    guard let machineKey = personalChat ? personalChatMachineKey : chatContext?.machineKey else { return false }
     return machineKey != syncService.focusedMachineKey
   }
   /// The other machine the CTO tab's chat lives on. That tab registers the
@@ -474,6 +479,12 @@ struct WorkSessionDestinationView: View {
   /// The last title another computer's roster gave this chat (see
   /// `followRemoteRosterTitle`).
   @State private var remoteRosterTitleSeen: String?
+  /// Pricing v3: the live cloud iPhone this chat holds (`cloudHeldPhoneId`), read
+  /// again when the account's live phone changes and after each turn (a turn
+  /// is when a chat takes the phone); nil with none.
+  @State var sponsoredHeldPhoneId: String?
+  /// Counts this chat's finished turns, so the held phone is read again after each.
+  @State private var sponsoredTurnsEnded = 0
   // Last non-nil summary this mounted instance ever observed. The composer's
   // model-picker + permission-mode row is gated on `summary.isAvailable`, so a
   // momentary nil summary would blank those controls mid-session. This latch
@@ -753,14 +764,22 @@ struct WorkSessionDestinationView: View {
   /// Its own machine's key, never the tab's unless the chat lives there; nil
   /// on the person's own machines and for a deleted computer's saved copy.
   var sponsoredInstanceId: String? {
-    guard let sponsored = accountCloud.account?.sponsored, sponsored.ads,
-          sponsored.consent != CloudSponsoredState.declined,
-          !personalChat, providerSignInIsAdeCloud else { return nil }
+    // Pricing v3: every plan, while ads exist here and are on or the notice is due (`cloudChatAdsMayShow`).
+    guard cloudChatAdsMayShow(), !personalChat, providerSignInIsAdeCloud else { return nil }
     return syncService.cloudServerInstance(fleetKey: sessionCloudMachineKey)?.id
   }
 
+  /// The account's ADE Free Models state, while this chat runs an ADE Free
+  /// Model the person agreed to: on any machine, any plan. Its cards and the
+  /// "someone is watching" reports follow it (`WorkChatSessionView.sponsoredFreeModels`).
+  var sponsoredFreeModels: CloudFreeModelsState? {
+    guard let state = accountCloud.account?.freeModels, state.available, state.granted,
+          let summary = composerChatSummary else { return nil }
+    return state.lists(summary.modelId ?? "") || state.lists(summary.model) ? state : nil
+  }
+
   var sessionCloudMachineKey: String? {
-    crossProjectContext?.machineKey
+    chatContext?.machineKey
       ?? syncService.remoteChatMachineKey(sessionId: sessionId)
       ?? syncService.focusedMachineKey
   }
@@ -1907,6 +1926,29 @@ struct WorkSessionDestinationView: View {
       // Messages ADE Cloud holds for this chat until its computer is up:
       // the thread draws them (`cloudHeldThread`); this follows the queue.
       .followsCloudQueue(fleetKey: sessionCloudMachineKey, sessionId: sessionId)
+      // A deleted computer's chat continued on the computer that took its
+      // lane: once that one joins, this screen moves to it in place (the
+      // draft and the scroll place stay), never while a send is out.
+      .onChange(of: syncService.cloudMovedChatContext(sessionId: sessionId, from: chatContext)?.machineKey, initial: true) { _, _ in
+        Task { await followMovedCloudChat() }
+      }
+      // Its computer deleted while this screen shows: the next read moves it
+      // to the saved copy (no restart).
+      .onChange(of: syncService.cloudDeletedChatContext(sessionId: sessionId, fleetKey: sessionCloudMachineKey, from: chatContext)?.machineKey) { _, _ in
+        Task { await followMovedCloudChat() }
+      }
+      .onChange(of: chatDestinationVisible) { _, _ in
+        Task { await followMovedCloudChat() }
+      }
+      .onChange(of: sending) { _, _ in
+        Task { await followMovedCloudChat() }
+      }
+      // The new computer's machine row can land after the saved chats that
+      // name it (its own list read): the move needs both, and this screen
+      // does not otherwise redraw for the account's machines.
+      .onReceive(AccountService.shared.$machines.map { $0.map(\.machineKey) }.removeDuplicates().dropFirst()) { _ in
+        Task { await followMovedCloudChat() }
+      }
       // The phone can learn that this chat rests on an ADE Cloud computer
       // only after it opened (the account's computers still loading, a link
       // that just dropped): read the saved copy then, never wait for a wake.
@@ -2100,6 +2142,7 @@ struct WorkSessionDestinationView: View {
         // status (which downgrades a stale-active row to idle via the fresher
         // liveTurnActiveHint) so the belt still fires when the row lags.
         guard previous == "active", current != "active" else { return }
+        sponsoredTurnsEnded += 1
         Task { await reconcileOptimisticSteersAfterTurnEnd() }
       }
       .task(id: sessionRowObservationKey) {
@@ -2139,6 +2182,11 @@ struct WorkSessionDestinationView: View {
       // The lane's share mark in the header: its machine's list, read at
       // most once a minute.
       .laneShareStatusRefresh(laneId: chatLaneShareLaneId, sync: syncService)
+      // Pricing v3: whether this chat holds the account's live cloud iPhone (one
+      // read per phone and per finished turn; none while the account has no live phone).
+      .task(id: "\(sessionId)|\(accountCloud.account?.pricing?.phone?.phoneId ?? "")|\(sponsoredTurnsEnded)") {
+        sponsoredHeldPhoneId = await cloudHeldPhoneId(sessionId: sessionId)
+      }
       .task(id: headerMenuPrLookupKey) {
         // PR + lane presence lookups read the active project's caches; skip
         // them for a cross-project quick look (the header hides lane/PR actions).
@@ -2200,6 +2248,10 @@ struct WorkSessionDestinationView: View {
       }
       .onReceive(remoteRosterTitlePublisher) { title in
         followRemoteRosterTitle(title)
+      }
+      // One subscription while the chat has no row; it ends with the first row.
+      .task(id: RemoteRosterRowWait(sessionId: sessionId, machineKey: remoteRosterRowMachineKey, waiting: session == nil)) {
+        await adoptRemoteRosterRowWhenListed()
       }
       .onDisappear {
         chatDestinationVisible = false
@@ -2330,7 +2382,7 @@ struct WorkSessionDestinationView: View {
       sessionId: sessionId,
       personalChat: personalChat,
       personalChatMachineKey: personalChatMachineKey,
-      crossProjectContext: crossProjectContext
+      crossProjectContext: chatContext
     )
   }
 
@@ -2895,6 +2947,8 @@ struct WorkSessionDestinationView: View {
     chatView.onReactToAssistantMessage = assistantReactionAction
     chatView.cloudHeld = cloudHeldThread(frame: thread.frame)
     chatView.sponsoredInstanceId = sponsoredInstanceId
+    chatView.sponsoredFreeModels = sponsoredFreeModels
+    chatView.sponsoredHoldsPhone = sponsoredHeldPhoneId != nil
     chatView.modelPickerCloudCatalog = restingCloudModelCatalog
     chatView.loadModelUpgradeCandidates = modelUpgradeCandidatesLoader
     chatView.sendBlockedReason = cloudNewComputerBlockedReason
@@ -3103,6 +3157,38 @@ struct WorkSessionDestinationView: View {
       .eraseToAnyPublisher()
   }
 
+  /// The computer whose roster can name this chat's row: the route's, when
+  /// it is not the focused one. Nil for a chat on the focused computer.
+  private var remoteRosterRowMachineKey: String? {
+    let routedKey = (personalChat ? personalChatMachineKey : chatContext?.machineKey) ?? registeredRemoteMachineKey
+    guard let routedKey, routedKey != syncService.focusedMachineKey else { return nil }
+    return routedKey
+  }
+
+  /// A chat on another computer opened before any row named it (a link, a
+  /// notification, a computer still coming up) takes its row from that
+  /// computer's roster when it lists the chat, then opens its stream. Runs
+  /// only while the chat has no row, and reads that one computer's roster.
+  @MainActor
+  private func adoptRemoteRosterRowWhenListed() async {
+    guard session == nil, let routedKey = remoteRosterRowMachineKey,
+          let fleet = syncService.machineFleet else { return }
+    let sessionId = sessionId
+    for await machines in fleet.$machines.values {
+      guard session == nil else { return }
+      guard let machine = machines.first(where: { $0.machineKey == routedKey }) else { continue }
+      for project in machine.projects {
+        guard let chat = project.chats.first(where: { $0.id == sessionId }) else { continue }
+        let laneName = project.lanes.first { $0.id == chat.laneId }?.name ?? "Lane"
+        var row = chat.asTerminalSessionSummary(laneName: laneName)
+        row.laneId = workRemoteLaneId(machineKey: machine.machineKey, laneId: chat.laneId)
+        session = row
+        openThreadSubscriptionIfNeeded()
+        return
+      }
+    }
+  }
+
   @MainActor
   private func followRemoteRosterTitle(_ rosterTitle: String?) {
     guard let rosterTitle, !rosterTitle.isEmpty, rosterTitle != remoteRosterTitleSeen else { return }
@@ -3222,7 +3308,7 @@ struct WorkSessionDestinationView: View {
       await SyncFleetTaskRoute.$chat.withValue(remote) {
         await loadArtifactContent(artifact, intent)
       }
-    } else if isCrossProject, let projectId = crossProjectContext?.projectId {
+    } else if isCrossProject, let projectId = chatContext?.projectId {
       await SyncFleetTaskRoute.$project.withValue(projectId) {
         await loadArtifactContent(artifact, intent)
       }
@@ -3364,7 +3450,7 @@ struct WorkSessionDestinationView: View {
         delivery = try await syncService.steerChatSession(sessionId: sessionId, text: prompt)
       } else {
         do {
-          delivery = try await syncService.sendChatMessage(sessionId: sessionId, text: prompt)
+          delivery = try await syncService.sendChatMessage(sessionId: sessionId, text: prompt, clientSendId: echo.id)
         } catch where workChatErrorIndicatesActiveTurn(error) {
           updateLocalEchoDeliveryState(echoId: echo.id, deliveryState: "queued")
           delivery = try await syncService.steerChatSession(sessionId: sessionId, text: prompt)
@@ -3393,6 +3479,8 @@ struct WorkSessionDestinationView: View {
         localEchoMessages.removeAll { $0.id == echo.id }
       }
       errorMessage = nil
+      // The opener a person typed on the new-chat screen counts like a composer send.
+      noteAdProofSent(echo.id)
     } catch {
       ADEHaptics.error()
       localEchoMessages.removeAll { $0.id == echo.id }
@@ -4430,4 +4518,12 @@ struct WorkChatGlassHeader<TrailingControls: View>: View {
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(.isHeader)
   }
+}
+
+/// What the roster wait of a chat with no row is keyed on: a new chat, a new
+/// computer, or a row that arrived restarts or ends it.
+private struct RemoteRosterRowWait: Equatable {
+  let sessionId: String
+  let machineKey: String?
+  let waiting: Bool
 }

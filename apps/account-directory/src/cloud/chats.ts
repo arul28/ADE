@@ -22,6 +22,9 @@ import {
   cloudLaneColorOf,
 } from "./contract";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, fail, json, pageCursorOf, pageCursorSql, readJson } from "./http";
+import { inList, projectKeysOf } from "./repositoryAddresses";
+import { lastLaneSizeIds } from "./lanesWithoutComputer";
+import { macReaches } from "./macSwitch";
 import { rewardAfterCloudChat } from "./referrals";
 import { captureCloudSafety, type CloudWaitUntil } from "./analytics";
 import { logCloud, moveQueuedMessagesStatement, ownMachineMoveTarget, ownedComputer, warnCloud, type CloudEnv } from "./store";
@@ -453,7 +456,7 @@ async function handlePutProof(request: Request, env: CloudEnv, userId: string, m
     await bucket.delete(key);
     return conflict();
   }
-  logCloud("cloud.chat_proof_saved", { userId, machineKey, chatId, kind, source, bytes: plain.byteLength });
+  logCloud("cloud.chat_proof_saved", { userId, machineKey, chatId, proof: kind, source, bytes: plain.byteLength });
   return json({ ok: true, bytes: sealed.byteLength });
 }
 
@@ -597,7 +600,7 @@ function computerDeleteReason(reason: string | null | undefined): CloudComputerD
 /** D1 refuses a statement with too many bound values; `in (…)` reads go in chunks. */
 const D1_IN_CHUNK = 90;
 
-type ComputerRow = { instance_id: string; machine_key: string | null; deleted_at: number | null };
+type ComputerRow = { instance_id: string; machine_key: string | null; deleted_at: number | null; mac_delete_after_save_at: number | null };
 
 /** The rows of `select … where user_id = ? and <column> in (values)`, read in chunks. */
 async function rowsIn<T>(env: CloudEnv, select: string, column: string, userId: string, values: readonly string[]): Promise<T[]> {
@@ -625,7 +628,7 @@ async function savedChatComputers(
 ): Promise<(row: CopyRow) => CloudChatComputer | null> {
   if (page.length === 0) return () => null;
   // Only the computers this page names, by id or by key: an account keeps every deleted computer's row.
-  const select = "select instance_id, machine_key, deleted_at from cloud_computers";
+  const select = "select instance_id, machine_key, deleted_at, mac_delete_after_save_at from cloud_computers";
   const [byId, byKey] = await Promise.all([
     rowsIn<ComputerRow>(env, select, "instance_id", userId, [...new Set(page.flatMap((row) => (row.instance_id ? [row.instance_id] : [])))]),
     rowsIn<ComputerRow>(env, select, "lower(machine_key)", userId, [...new Set(page.map((row) => row.machine_key.toLowerCase()))]),
@@ -642,7 +645,7 @@ async function savedChatComputers(
   }
   const matchOf = (row: CopyRow) => {
     const sameKey = byMachineKey.get(row.machine_key.toLowerCase()) ?? [];
-    const live = sameKey.find((computer) => computer.deleted_at == null);
+    const live = sameKey.find((computer) => computer.deleted_at == null && computer.mac_delete_after_save_at == null);
     if (live) return live;
     const own = row.instance_id ? byInstance.get(row.instance_id) : undefined;
     return own
@@ -656,11 +659,17 @@ async function savedChatComputers(
   logged.sort((a, b) => a.created_at - b.created_at);
   const reasons = new Map<string, string>();
   for (const entry of logged) if (!reasons.has(entry.instance_id)) reasons.set(entry.instance_id, entry.reason);
+  const goneOf = (computer: ComputerRow | undefined) => computer != null && (computer.deleted_at != null || computer.mac_delete_after_save_at != null);
+  // The size a message to a chat whose computer is gone makes (`CloudChatComputer.sizeId`), read only for those chats' lanes.
+  const sizes = await lastLaneSizeIds(env, userId, page.flatMap((row) => (row.lane_id && goneOf(matchOf(row)) ? [row.lane_id] : [])), () => macReaches(env, userId));
   return (row) => {
     const computer = matchOf(row);
     if (!computer) return null;
+    const sizeId = row.lane_id ? sizes.get(row.lane_id) ?? null : null;
+    // A launch's Mac that waits only for its delete (`deleteLaunchComputer`) reads as deleted by its launch, as in the computer list.
+    if (computer.deleted_at == null && computer.mac_delete_after_save_at != null) return { state: "deleted", deletedAt: computer.mac_delete_after_save_at, reason: "launch", sizeId };
     if (computer.deleted_at == null) return { state: "exists" };
-    return { state: "deleted", deletedAt: computer.deleted_at, reason: computerDeleteReason(reasons.get(computer.instance_id)) };
+    return { state: "deleted", deletedAt: computer.deleted_at, reason: computerDeleteReason(reasons.get(computer.instance_id)), sizeId };
   };
 }
 
@@ -690,8 +699,10 @@ export async function listSavedChats(
     binds.push(filter.lane);
   }
   if (filter.project) {
-    where.push("project_key = ?");
-    binds.push(filter.project);
+    // Every address of the repository: chats saved before a rename, or on a machine that reads the other name.
+    const project = inList("project_key", await projectKeysOf(env.DB, userId, filter.project));
+    where.push(project.sql);
+    binds.push(project.bind);
   }
   if (cursor) {
     where.push(cursor.sql);

@@ -98,8 +98,10 @@ describe.skipIf(!LIVE)("ACP host live handshake", () => {
     delete env.OPENAI_API_KEY;
     delete env.DASHSCOPE_API_KEY;
     delete env.QWEN_API_KEY;
+    // The pinned bundle is its own Node; the CLI script rides `binaryArgs`.
     const spawnPlan = qwenDialect.buildSpawnPlan({
       binaryPath: executable.path,
+      ...(executable.args?.length ? { binaryArgs: executable.args } : {}),
       cwd: tmp,
       baseEnv: env,
       configHome,
@@ -112,12 +114,15 @@ describe.skipIf(!LIVE)("ACP host live handshake", () => {
       );
       expect(response.agentCapabilities?.loadSession).toBe(true);
       expect(response.agentCapabilities?.sessionCapabilities).not.toHaveProperty("close");
-      expect(response.authMethods?.map((method) => method.id)).toEqual(["openai", "openai-responses"]);
+      // Only 0.24.0 also advertised `openai-responses`.
+      expect(response.authMethods?.map((method) => method.id)).toEqual(["openai"]);
       await expect(
         connection.request(ACP_METHOD.sessionNew, { cwd: tmp, mcpServers: [] }),
       ).rejects.toSatisfy((error: unknown) => isAcpAuthError(error));
     } finally {
       connection.dispose("live qwen unauth");
+      // Windows keeps a process's cwd and home locked until it has exited.
+      await withDeadline("qwen exit", connection.waitForExit(), 15_000).catch(() => undefined);
       rmSync(tmp, { recursive: true, force: true });
     }
   });
@@ -161,6 +166,8 @@ describe.skipIf(!LIVE)("ACP host live handshake", () => {
       ).rejects.toSatisfy((error: unknown) => isAcpAuthError(error));
     } finally {
       connection.dispose("live kimi unauth");
+      // Windows keeps a process's cwd and home locked until it has exited.
+      await withDeadline("kimi exit", connection.waitForExit(), 15_000).catch(() => undefined);
       rmSync(tmp, { recursive: true, force: true });
     }
   });
@@ -178,6 +185,7 @@ describe.skipIf(!LIVE)("ACP host live handshake", () => {
       pools.push(pool);
       const spawnPlan = qwenDialect.buildSpawnPlan({
         binaryPath: executable.path,
+        ...(executable.args?.length ? { binaryArgs: executable.args } : {}),
         cwd: tmp,
         baseEnv: process.env,
         configHome: qwenConfigHome(),

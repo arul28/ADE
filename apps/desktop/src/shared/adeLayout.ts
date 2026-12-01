@@ -1,4 +1,5 @@
 import path from "node:path";
+import { ADE_DIR_NAME, LEGACY_ADE_DIR_NAME, resolveProjectAdeDir, withCurrentAdeDirName } from "./adeDirNames";
 import { resolveAdeRuntimeIpcPath } from "./adeRuntimeIpc";
 
 export type AdePathEntryDefinition = {
@@ -75,7 +76,8 @@ const _layoutCache = new Map<string, AdeLayoutPaths>();
 export function resolveAdeLayout(projectRoot: string): AdeLayoutPaths {
   const cached = _layoutCache.get(projectRoot);
   if (cached) return cached;
-  const adeDir = path.join(projectRoot, ".ade");
+  // `.daex`, or `.ade` until the project's folder moves (adeDirNames.ts).
+  const adeDir = resolveProjectAdeDir(projectRoot);
   const cacheDir = path.join(adeDir, "cache");
   const tmpDir = path.join(cacheDir, "tmp");
   const artifactsDir = path.join(adeDir, "artifacts");
@@ -135,15 +137,20 @@ export function resolveAdeLayout(projectRoot: string): AdeLayoutPaths {
   return result;
 }
 
+/** Forget remembered layouts, after a project's data folder moved (`adeDirMigration.ts`). */
+export function forgetResolvedAdeLayouts(): void {
+  _layoutCache.clear();
+}
+
 /**
- * The empty placeholder files ADE writes under `.ade/` so git keeps the shared
- * folders, relative to `.ade/` with forward slashes.
+ * The empty placeholder files DAEX writes under `.daex/` so git keeps the shared
+ * folders, relative to `.daex/` with forward slashes.
  */
 export const ADE_TRACKED_PLACEHOLDER_PATHS = ["templates/.gitkeep", "skills/.gitkeep"] as const;
 
 /**
- * The files ADE itself writes under `.ade/` when it opens a project, that git
- * can show as untracked, with the exact content ADE writes. A file at one of
+ * The files DAEX itself writes under `.daex/` when it opens a project, that git
+ * can show as untracked, with the exact content DAEX writes. A file at one of
  * these paths with other content was changed by a person.
  */
 export function adeScaffoldFileContents(): ReadonlyMap<string, string> {
@@ -153,6 +160,13 @@ export function adeScaffoldFileContents(): ReadonlyMap<string, string> {
   ]);
 }
 
+/**
+ * The data folder's `.gitignore`. Its text stays byte for byte what every
+ * earlier build wrote (old brand name included): `adeScaffoldFileContents`
+ * compares it to tell DAEX's file from a person's edit, and older builds
+ * rewrite any other text, so a change would show as a modified file in every
+ * repository. The same file serves `.daex/` and `.ade/`.
+ */
 export function buildAdeGitignore(): string {
   return [
     "# ADE ignores local runtime state by default.",
@@ -173,4 +187,45 @@ export function buildAdeGitignore(): string {
     "!project-icons/**",
     "",
   ].join("\n");
+}
+
+/**
+ * Runtime state under a project's data folder that the Files view, file
+ * search and file watchers never touch: databases, sockets, secrets, caches,
+ * transcripts, lanes. Relative to the project root, `/`-separated, in the
+ * `.daex/` spelling; `isVolatileAdeRuntimePath` also matches `.ade/`
+ * (DAEX-TRACKED-ADE). The watcher also skips its noisier folders.
+ */
+const VOLATILE_ADE_DIRS = ["artifacts", "cache", "secrets", "transcripts", "worktrees"] as const;
+const WATCHER_VOLATILE_ADE_DIRS = [...VOLATILE_ADE_DIRS, "agent-configs", "logs", "tmp", "runtime"] as const;
+const VOLATILE_ADE_FILES = ["ade.db", "ade.db-shm", "ade.db-wal", "ade.sock", "local.secret.yaml"] as const;
+
+export type VolatileAdePathScope = "files" | "watcher";
+
+/** The volatile folders and files, relative to the project root, under both data folder names (for git pathspecs). */
+export function volatileAdeRuntimePaths(scope: VolatileAdePathScope = "files"): { dirs: string[]; files: string[] } {
+  const dirs = scope === "watcher" ? WATCHER_VOLATILE_ADE_DIRS : VOLATILE_ADE_DIRS;
+  const names = [ADE_DIR_NAME, LEGACY_ADE_DIR_NAME];
+  return {
+    dirs: names.flatMap((name) => dirs.map((dir) => `${name}/${dir}`)),
+    files: names.flatMap((name) => VOLATILE_ADE_FILES.map((file) => `${name}/${file}`)),
+  };
+}
+
+/**
+ * Whether a project-relative path (`/`-separated) is one of those runtime
+ * paths, under either data folder name. `scope: "watcher"` adds the watcher's
+ * noisy folders and every `ade.db-*` file, and leaves `local.secret.yaml`
+ * watchable (its edits reload config).
+ */
+export function isVolatileAdeRuntimePath(relPath: string, scope: VolatileAdePathScope = "files"): boolean {
+  const canonical = withCurrentAdeDirName(relPath);
+  const prefix = `${ADE_DIR_NAME}/`;
+  if (!canonical.startsWith(prefix)) return false;
+  const inner = canonical.slice(prefix.length);
+  const first = inner.split("/")[0] ?? "";
+  const dirs: readonly string[] = scope === "watcher" ? WATCHER_VOLATILE_ADE_DIRS : VOLATILE_ADE_DIRS;
+  if (dirs.includes(first)) return true;
+  if (scope === "watcher") return inner === "ade.db" || inner === "ade.sock" || inner.startsWith("ade.db-");
+  return (VOLATILE_ADE_FILES as readonly string[]).includes(inner);
 }

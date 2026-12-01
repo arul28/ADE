@@ -1,10 +1,15 @@
-import { Copy, DownloadSimple, ImageSquare, PushPin, PushPinSlash } from "@phosphor-icons/react";
+import { Copy, DownloadSimple, FolderSimpleDashed, ImageSquare, PencilSimple, PushPin, PushPinSlash, Textbox } from "@phosphor-icons/react";
 
 import { resolveOpenInTarget } from "../../../shared/editorTargets";
 import type { OpenProjectBinding } from "../../../shared/types";
 import type { ContextMenuEntry } from "../ui/ContextMenu";
 import type { CloneLocallyTarget } from "./CloneLocallyDialog";
 import type { ProjectIconDialogTarget } from "./ProjectIconDialog";
+import { openProjectNameDialog } from "./ProjectNameDialog";
+import { openMoveProjectDialog } from "../projectMove/ProjectMoveHost";
+import { isMacPlatform } from "../../lib/platform";
+import { isAdeAvailable } from "../../lib/adeAvailability";
+import { BRAND } from "../../../shared/brand";
 
 /** A project as both right-click menus (the tab and the start page) see it. */
 export type ProjectMenuProject = {
@@ -19,7 +24,31 @@ export type ProjectMenuProject = {
   hostIconDataUrl: string | null;
   /** Set when the project has no checkout here and a git origin to clone. */
   cloneTarget: CloneLocallyTarget | null;
+  /** The name the project shows (its display name), when it differs from `displayName`. */
+  shownName?: string | null;
+  /** The copy's git origin: a project with one has an account-wide name. */
+  gitOriginUrl?: string | null;
 };
+
+function folderNameOf(rootPath: string): string {
+  return rootPath.split(/[\\/]/u).filter(Boolean).pop() ?? rootPath;
+}
+
+/**
+ * Why Rename folder… and Move project… can't run for this copy, or null when
+ * they can. Both run in this computer's main process on a folder it has, and
+ * the engine uses macOS's copy, drive and open-file tools (ditto, diskutil,
+ * lsof), so a copy on another computer, or a computer that isn't a Mac, says
+ * so instead of sending the call anywhere.
+ */
+export function projectFolderActionBlock(project: Pick<ProjectMenuProject, "binding" | "available">): string | null {
+  const remote = project.binding?.kind === "remote" ? project.binding : null;
+  if (remote) return `This copy is on ${remote.runtimeName || "another computer"}. Rename or move its folder from ${BRAND.NAME} there.`;
+  if (!isMacPlatform()) return "Renaming or moving a project folder is only available on macOS for now.";
+  if (!project.available) return "The folder isn't there right now.";
+  if (!isAdeAvailable(window.ade?.projectMove)) return `Renaming or moving a folder needs the ${BRAND.NAME} desktop app.`;
+  return null;
+}
 
 /**
  * The clone offer for a project with no checkout on this machine. It needs a
@@ -79,6 +108,49 @@ export function projectMenuSections(
           hostIconDataUrl: remote ? (project.hostIconDataUrl ?? remote.iconDataUrl ?? null) : null,
         }),
     });
+  }
+  if (!webMode) {
+    const shownName = project.shownName || project.displayName;
+    const gitOriginUrl = project.gitOriginUrl ?? project.binding?.gitOriginUrl ?? null;
+    const unnamedRemote = remote && !gitOriginUrl;
+    projectRows.push({
+      kind: "item",
+      key: "rename",
+      label: "Rename…",
+      icon: PencilSimple,
+      disabled: Boolean(unnamedRemote),
+      ...(unnamedRemote ? { title: `This project has no repository, so its name is kept on ${remote.runtimeName || "the computer that has it"}.` } : {}),
+      onSelect: () =>
+        openProjectNameDialog({
+          currentName: shownName,
+          folderName: folderNameOf(project.rootPath),
+          rootPath: remote ? null : project.rootPath,
+          gitOriginUrl,
+        }),
+    });
+    const folderBlock = projectFolderActionBlock(project);
+    const folderHint = folderBlock ? (remote ? `On ${remote.runtimeName || "another computer"}` : !isMacPlatform() ? "macOS only" : undefined) : undefined;
+    const folderTarget = { projectRoot: project.rootPath, projectName: shownName };
+    projectRows.push(
+      {
+        kind: "item",
+        key: "rename-folder",
+        label: "Rename folder…",
+        icon: Textbox,
+        disabled: folderBlock !== null,
+        ...(folderBlock ? { title: folderBlock, hint: folderHint } : {}),
+        onSelect: () => openMoveProjectDialog({ ...folderTarget, mode: "rename" }),
+      },
+      {
+        kind: "item",
+        key: "move",
+        label: "Move project…",
+        icon: FolderSimpleDashed,
+        disabled: folderBlock !== null,
+        ...(folderBlock ? { title: folderBlock, hint: folderHint } : {}),
+        onSelect: () => openMoveProjectDialog({ ...folderTarget, mode: "move" }),
+      },
+    );
   }
   const cloneTarget = project.cloneTarget;
   if (!webMode && cloneTarget) {

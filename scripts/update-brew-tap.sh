@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Bump the arul28/homebrew-ade cask to a published ADE release.
+# Bump the arul28/homebrew-daex cask to a published DAEX release.
 #
-# ADE ships per-architecture macOS DMGs (arm64 + x64), so the cask is
-# arch-conditional. This script regenerates Casks/ade.rb from the published
+# DAEX ships per-architecture macOS DMGs (arm64 + x64), so the cask is
+# arch-conditional. This script regenerates Casks/daex.rb from the published
 # release's two DMG digests — regenerating (rather than sed-patching) means the
 # cask self-heals if its shape drifts and the universal->per-arch transition is
 # atomic (the old universal cask stays valid until the per-arch release exists).
 #
 # Run after the GitHub release is PUBLISHED (not draft) — the cask download
 # URLs only resolve for published releases. Requires `gh` authenticated as an
-# account with push access to arul28/homebrew-ade.
+# account with push access to arul28/homebrew-daex.
 #
 # Usage:
 #   scripts/update-brew-tap.sh v1.2.5
@@ -18,7 +18,7 @@ set -euo pipefail
 
 tag="${1:?usage: update-brew-tap.sh <vX.Y.Z|latest>}"
 repo="arul28/DAEX"
-tap_repo="arul28/homebrew-ade"
+tap_repo="arul28/homebrew-daex"
 
 if [ "$tag" = "latest" ]; then
   tag="$(gh api "repos/$repo/releases/latest" --jq .tag_name)"
@@ -46,8 +46,8 @@ read_sha() {
   esac
 }
 
-arm_sha="$(read_sha "ADE-$version-arm64.dmg")"
-intel_sha="$(read_sha "ADE-$version-x64.dmg")"
+arm_sha="$(read_sha "DAEX-$version-arm64.dmg")"
+intel_sha="$(read_sha "DAEX-$version-x64.dmg")"
 
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
@@ -58,19 +58,19 @@ if [ -n "${ADE_TAP_GIT_URL:-}" ]; then
 else
   gh repo clone "$tap_repo" "$tmp_dir/tap" -- -q --depth 1
 fi
-cask="$tmp_dir/tap/Casks/ade.rb"
+cask="$tmp_dir/tap/Casks/daex.rb"
 
 # Regenerate the cask. $version/$arm_sha/$intel_sha are shell-interpolated;
 # #{version} and #{arch} stay literal (no leading $) so Homebrew resolves them
 # per-machine at install time (arch -> arm64 | x64).
 cat > "$cask" <<EOF
-cask "ade" do
+cask "daex" do
   arch arm: "arm64", intel: "x64"
 
   version "$version"
   sha256 arm: "$arm_sha", intel: "$intel_sha"
 
-  url "https://github.com/arul28/DAEX/releases/download/v#{version}/ADE-#{version}-#{arch}.dmg"
+  url "https://github.com/arul28/DAEX/releases/download/v#{version}/DAEX-#{version}-#{arch}.dmg"
   name "DAEX"
   desc "Agent development environment for orchestrating coding agents, lanes, and PRs"
   homepage "https://github.com/arul28/DAEX"
@@ -109,6 +109,6 @@ fi
 git -C "$tmp_dir/tap" \
   -c user.name="ade-release-bot" \
   -c user.email="release-bot@users.noreply.github.com" \
-  commit -aqm "ade $version"
+  commit -aqm "daex $version"
 git -C "$tmp_dir/tap" push -q
 echo "Updated $tap_repo cask to ADE $version (arm64 $arm_sha, x64 $intel_sha)."

@@ -407,6 +407,12 @@ export type PushDesktopAlert = {
   canonicalProjectId?: string | null;
   /** The key project notification settings use (`AttentionProjectRef.settingsKey`). */
   projectSettingsKey?: string | null;
+  /**
+   * The chat's project folder on this machine: a click on the notification
+   * opens the chat in that project, whatever project the window shows.
+   * Optional: an older desktop ignores it.
+   */
+  projectRoot?: string | null;
   /** The Activity alert this is, when published; fences the click's "seen". */
   alertFingerprint?: string | null;
 };
@@ -1144,6 +1150,7 @@ export function createPushPublisherService(deps: PushPublisherDeps) {
         projectId: scopeKey,
         canonicalProjectId: scopeKey ? canonicalProjectId(scopes.get(scopeKey)?.projectRoot) : null,
         projectSettingsKey: scopeKey ? projectSettingsKey(scopes.get(scopeKey)?.projectRoot) : null,
+        projectRoot: scopeKey ? scopes.get(scopeKey)?.projectRoot ?? null : null,
         title: copy.title,
         body: copy.body,
         at: new Date(nowMs).toISOString(),
@@ -2694,6 +2701,9 @@ export function createPushPublisherService(deps: PushPublisherDeps) {
     }
     try {
       const health = await deps.relayClient.health();
+      // Shut down while the answer was on its way (the brain exiting, its machine home removed): it writes
+      // nothing more, so no relay state is written after `dispose()`.
+      if (disposed) return health.apnsConfigured;
       apnsConfiguredCache = { value: health.apnsConfigured, at: nowMs };
       deps.store.recordRelayContact(new Date().toISOString());
       return health.apnsConfigured;
@@ -3345,6 +3355,7 @@ export function createPushPublisherService(deps: PushPublisherDeps) {
         projectId: scopeKey,
         canonicalProjectId: canonicalProjectId(scope.projectRoot),
         projectSettingsKey: projectSettingsKey(scope.projectRoot),
+        projectRoot: scope.projectRoot,
         title,
         body,
         at: message.sentAt,

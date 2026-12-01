@@ -90,7 +90,7 @@ describe("MoveProjectDialog check agent", () => {
     });
 
     render(<MoveProjectDialog open onClose={() => {}} projectRoot={MOVED.sourceRoot} projectName={MOVED.projectName} />);
-    const move = await screen.findByRole("button", { name: "Move" });
+    const move = await screen.findByRole("button", { name: "Move project" });
     await waitFor(() => expect((move as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(move);
     fireEvent.click(await screen.findByRole("button", { name: /Set up/ }));

@@ -18,7 +18,7 @@ describe("lane Apple device directive", () => {
   };
 
   describe("buildLaneAppleDeviceDirective", () => {
-    it("names the device and gives the $ADE_CLI_PATH commands for driving and testing it", () => {
+    it("names the device and gives the $DAEX_CLI_PATH commands for driving and testing it", () => {
       const text = buildLaneAppleDeviceDirective({ udid: "5B1C-UDID", name: "iPhone 17 Pro" }) ?? "";
       const lines = text.split("\n");
       expect(lines[0]).toBe("<ade-lane-tools>");
@@ -32,7 +32,7 @@ describe("lane Apple device directive", () => {
         "apple record-stop --text",
         "apple screenshot --out shot.png --text",
       ]) {
-        expect(text).toContain(`"$ADE_CLI_PATH" ${command}`);
+        expect(text).toContain(`"$DAEX_CLI_PATH" ${command}`);
       }
       // "--socket apple" read as a socket named apple; the shim already names the brain.
       expect(text).not.toContain("--socket");

@@ -41,6 +41,7 @@ import {
   bucketForState,
   type GitHubFilter,
   type GitHubFilterCounts,
+  type GitHubReadNotice,
 } from "./githubTabModel";
 import type { GitHubTabSort } from "./prBlockedSort";
 import { prRouteCoordinatesMatch } from "../prsRouteState";
@@ -80,7 +81,7 @@ export type GitHubTabViewChrome = {
   syncing: boolean;
   syncedAt: string | null;
   onSync: () => void;
-  error: string | null;
+  error: GitHubReadNotice | null;
   onConnectGitHub: () => void;
   /** Drawn at the end of the search row (the page's Create PR button). */
   searchRowAction?: React.ReactNode;
@@ -117,6 +118,12 @@ type GitHubTabViewDetail = {
   selectedStack: GitHubPrStack | null;
   displayedItems: GitHubPrListItem[];
   paneProps: React.ComponentProps<typeof PrDetailPane> | null;
+  /**
+   * Who the pane is about: the reading machine and the PR coordinates. The pane
+   * keeps its state when a row turns from unmapped to mapped, or from this
+   * machine to another, instead of remounting and reading everything again.
+   */
+  paneKey: string | null;
   onSelect: (item: GitHubPrListItem) => void;
   onSync: () => void;
   onAddStackPullRequests: (pullRequests: number[]) => Promise<void>;
@@ -132,10 +139,11 @@ export type GitHubTabViewProps = {
 
 export function GitHubTabView({ chrome, list, detail }: GitHubTabViewProps) {
   const listHost = usePrsListHost();
-  const connectNeeded = Boolean(chrome.error && !list.hasSnapshot);
+  // A spent quota or an unreadable remote is no reason to connect GitHub again.
+  const connectNeeded = Boolean(chrome.error && chrome.error.kind === "failure" && !list.hasSnapshot);
 
   const detailContent = connectNeeded ? (
-    <EmptyState title="GitHub" description={chrome.error ?? undefined}>
+    <EmptyState title="GitHub" description={chrome.error?.text}>
       <button
         type="button"
         onClick={chrome.onConnectGitHub}
@@ -414,7 +422,8 @@ function GitHubTabListColumn({
         <Banner
           layout="inline"
           style={{ margin: "6px 8px", flexShrink: 0 }}
-          model={{ id: "github-tab-error", tone: "error", title: chrome.error }}
+          // A spent quota is a state, not a failure: the list keeps what it had.
+          model={{ id: "github-tab-error", tone: chrome.error.kind === "failure" ? "error" : "warning", title: chrome.error.text }}
         />
       ) : null}
 
@@ -639,7 +648,7 @@ function GitHubTabDetail({
         />
       ) : null}
       <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
-        <PrDetailPane key={detail.paneProps.pr.id} {...detail.paneProps} />
+        <PrDetailPane key={detail.paneKey ?? undefined} {...detail.paneProps} />
       </div>
     </div>
   );

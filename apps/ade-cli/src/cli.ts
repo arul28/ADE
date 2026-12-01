@@ -3,10 +3,14 @@
 // pull in `node:sqlite`, whose experimental-feature warning would otherwise
 // print on every single `ade` invocation. See ./lib/nodeWarnings.
 import "./lib/nodeWarnings";
-// Second on purpose: hands this run to $ADE_CLI_PATH when a shell rc put an
+// Before anything reads an ADE_* variable (the delegation below reads
+// $ADE_CLI_PATH): folds each DAEX_* variable into its ADE_* name
+// (shared/envAliases.ts). Import-free, so it cannot pull in node:sqlite.
+import "../../desktop/src/shared/envAliasesInit";
+// Right after on purpose: hands this run to $ADE_CLI_PATH when a shell rc put an
 // older `ade` first on PATH, before the rest of the bundle loads.
 import { pendingCliDelegation } from "./lib/cliDelegationEntry";
-// Third: bootstrap is loaded only on demand, and this flag must not wait for it.
+// Then: bootstrap is loaded only on demand, and this flag must not wait for it.
 import "./lib/packagedRuntimeFlag";
 import { isCliMainArgv } from "./lib/cliDelegation";
 import type { CrossMachineHandoffTransport } from "../../desktop/src/main/services/chat/crossMachineHandoffOrchestrator";
@@ -24,7 +28,7 @@ import {
 } from "../../desktop/src/shared/laneShareRights";
 import { LANE_SHARE_GRANT_ID_PATTERN } from "../../desktop/src/shared/laneShareDirectory";
 import { parseLaneLinearIssueValue } from "../../desktop/src/shared/laneLinearIssue";
-import { cloudAccountComputers, formatCloudHoursRate, CLOUD_REFERRAL_ENTER_DAYS, CLOUD_REFERRAL_REWARD_LIMIT, CLOUD_REFERRAL_REWARD_MILLI, cloudCatalogOf, cloudEarnedHoursOf, cloudFreePlanOf, cloudPlanLabelOf, formatCloudHours, readCloudReferralSummary, type CloudAccountState, type CloudCatalog } from "../../desktop/src/shared/adeCloud";
+import { cloudAccountComputers, formatCloudHoursRate, CLOUD_REFERRAL_ENTER_DAYS, CLOUD_REFERRAL_REWARD_LIMIT, cloudCatalogOf, cloudEarnedHoursOf, cloudFreePlanOf, cloudPlanLabelOf, formatCloudHours, readCloudReferralSummary, type CloudAccountState, type CloudCatalog } from "../../desktop/src/shared/adeCloud";
 import { cloudUnitWords } from "../../desktop/src/shared/cloudUnitWords";
 import type { AccountDomainRuntime } from "../../desktop/src/main/services/adeActions/registry";
 import {
@@ -68,7 +72,7 @@ import {
   restingCloudChatLocation,
   type ChatLocateReport,
 } from "./cliChatLocate";
-import { isDevicesCommand, runDevicesCommand, withChatDeviceChoice } from "./cliDevices";
+import { cloudIphoneCommandRefusal, isDevicesCommand, runDevicesCommand, withChatDeviceChoice } from "./cliDevices";
 import { cloudIphoneHelpTail, cloudMachineAppleCommand, runCloudIphoneCommand } from "./cliCloudIphone";
 import {
   isNoneValue,
@@ -138,6 +142,7 @@ import {
 } from "./commands/triage";
 import { redactDiagnosticText } from "./services/diagnostics/diagnosticReport";
 import { BRAND } from "../../desktop/src/shared/brand";
+import { CLOUD_LAUNCH_IN_USE_CANCEL_NOTE } from "../../desktop/src/shared/chatLaunch";
 export { readInstalledDesktopVersion };
 import {
   MAX_STATUS_NOTE_CHARACTERS,
@@ -156,7 +161,7 @@ import { settingAgentAccess } from "../../desktop/src/shared/settingsAgentAccess
 import { setAdeCloudSkillVisible, setAgentSkillAccessRefresh } from "../../desktop/src/shared/agentSkillRoots";
 import { cloudAccessKey, rememberedCloudAccess, useCloudAccessMemory } from "../../desktop/src/main/services/adeCloud/cloudAccessMemory";
 import { OPEN_PLACES } from "../../desktop/src/shared/openPlaces";
-import { captureError, flushSentry } from "../../desktop/src/shared/sentry/capture";
+import { captureError, captureProblem, flushSentry } from "../../desktop/src/shared/sentry/capture";
 import { canonicalGitOriginUrl } from "../../desktop/src/main/services/github/githubSshAlias";
 import { isMachineScopedAdeAction } from "../../desktop/src/main/services/adeActions/actionPolicy";
 import { parseGithubRemoteUrl } from "../../desktop/src/shared/githubRemote";
@@ -259,8 +264,13 @@ import type { SyncHostStartupLoopDeps } from "./services/sync/syncHostStartupLoo
 import type { ProjectSecretStorage } from "../../desktop/src/shared/types/projectSecrets";
 import type { SyncHostReadinessSnapshot } from "../../desktop/src/shared/types/syncHostRecovery";
 import type { SyncHostSingletonConflict } from "./services/sync/syncHostSingleton";
+import { legacyPermissionModeFromDevinPermissionMode } from "../../desktop/src/shared/modelPermissions";
 import {
   CHAT_PROVIDER_IDS,
+  AGENT_CHAT_DEVIN_CHAT_PERMISSION_MODE_VALUES,
+  AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES,
+  isAgentChatDevinPermissionMode,
+  type AgentChatDevinPermissionMode,
   droidPermissionModeFromLegacyPermissionMode,
   isAgentChatDroidPermissionMode,
   type AdeChatSessionSummaryActionResult,
@@ -463,6 +473,7 @@ import {
 import { gitOwnershipMessage, parseGitOwnershipError } from "./services/projects/gitOwnership";
 import { createHeadlessGitHubService } from "./headlessLinearServices";
 import { createAccountProjectSync, readAccountProjectState, type AccountProjectSync } from "./services/projects/accountProjectSync";
+import { accountProjectsOnThisComputer, repositoryKeysOnThisComputer, sameRepositoryOnThisComputer } from "./services/projects/accountProjectAliases";
 import { noteAccountProjectListChanged } from "./services/projects/accountProjectListChanges";
 import { provideAccountProjectMainHandler } from "./services/projects/accountProjectMain";
 import {
@@ -763,12 +774,14 @@ import {
 import type { AdeLastFailureReport, AdeRecoveryErrorCode } from "../../desktop/src/shared/types/recovery";
 import { createDiskPressureMonitor } from "../../desktop/src/main/services/storage/diskPressure";
 import { cloudDiskGrowStatePath, cloudDiskGuardOptions, readCloudDiskGrowState } from "./services/power/cloudDiskGuard";
-import { cloudDeleteFreezeRefusal, liftCloudDeleteFreeze, liftCloudSleepFreeze } from "./services/power/cloudDeleteFreeze";
+import { cloudFreezeRefusal, liftCloudDeleteFreeze, liftCloudSleepFreeze } from "./services/power/cloudDeleteFreeze";
+import { CLEANUP_ADE_TOOLS, isAdeToolWrite } from "./adeToolAccess";
 import { cloudMoveSendRefusal, isCloudMoveRefusal, isRemoteTurnStart } from "./services/power/cloudMoveMark";
 import { REMOTE_WORK_HOLD_REASON, createCloudRemoteWorkHold } from "./services/power/cloudRemoteWorkHold";
 import { CLOUD_COMPUTER_MOVING_CODE, CLOUD_COMPUTER_MOVING_SENTENCE } from "../../account-directory/src/cloud/contract";
+import { cloudClientHeaders } from "../../desktop/src/shared/cloudClientHeaders";
 import { encodeCodedErrorMessage } from "../../desktop/src/shared/codedError";
-import { isAdeCloudComputer } from "../../desktop/src/main/services/adeCloud/cloudComputerRules";
+import { isAdeCloudComputer, isAdeCloudMac } from "../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { endProviderLoginGateHold, holdProviderLoginGate } from "../../desktop/src/main/services/providerLogins/providerLoginHooks";
 import { isUrgentDiskPressure } from "../../desktop/src/shared/types/storage";
 import { boundServiceOutputLogs } from "./services/runtime/runtimeLogMaintenance";
@@ -827,6 +840,7 @@ import { createHelpCatalog, filterHelpTextForScope } from "./help/catalog";
 import { remoteCommandAvailability } from "./services/remoteMcp/remoteMcpCommandPolicy";
 import { isSyntheticCallerId, syntheticCallerId } from "../../desktop/src/shared/syntheticCallerId";
 import { formatProofDuration, hasDrawerOwner, proofIdleCutLabel } from "../../desktop/src/shared/proofProvenance";
+import { ADE_DIR_NAMES, hasAdeDirIn, resolveLaneAdeDir, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
 
 /** The catalogue's names for the `mcp servers` help, wrapped to fit the terminal's usual width. */
 function catalogueNameLines(): string {
@@ -895,6 +909,8 @@ export type GlobalOptions = {
   machineClone?: boolean;
   /** `--size` with `--machine cloud`: the new ADE Cloud computer's size (the person's saved size for new lanes when unset). */
   cloudSize?: string | null;
+  /** `--os mac` with `--machine cloud`: a DAEX Cloud Mac for this start only (never a saved default). */
+  cloudOs?: "linux" | "mac" | null;
   /**
    * Set by `cliMachineTargeting` when a `--machine` shell start or Apple call
    * runs in this chat's work copy there (no `--lane`): how a sync readies it
@@ -1272,7 +1288,7 @@ export type CliPlan =
       /** `lanes create`: the lane alone on ADE Cloud, when the command runs with `--machine cloud`. Ignored otherwise. */
       cloudLaneCreate?: CloudLaneCreateDraft;
       /** `chat launch-status|launch-cancel --machine cloud`: the brain's `cloud` action for it. */
-      cloudLaneCall?: { action: "lane_launch_status" | "lane_launch_cancel"; launchId: string };
+      cloudLaneCall?: { action: "lane_launch_status" | "lane_launch_cancel"; launchId: string; deleteComputer?: boolean };
       /**
        * `shell start --wait`: after the shell starts, follow its output until
        * it ends, and exit with its exit code (see `followShellToExit`).
@@ -1546,7 +1562,7 @@ function internalFeatureUnavailableHelp(title: string, message: string, enableEn
 function assertAutomationsCliEnabled(): void {
   if (automationsCliEnabled()) return;
   throw new CliUsageError(
-    `${AUTOMATIONS_COMING_SOON_MESSAGE} Internal testing can opt in with ADE_ENABLE_AUTOMATIONS=1.`,
+    `${AUTOMATIONS_COMING_SOON_MESSAGE} Internal testing can opt in with DAEX_ENABLE_AUTOMATIONS=1.`,
   );
 }
 
@@ -1862,14 +1878,17 @@ const CHAT_CLOUD_HELP = `    $ daex chat create --machine cloud --size medium --
                                                     whose setup needs more memory moves to Medium once, and the
                                                     repo starts at Medium after that). --lane-name <name>
                                                     names the lane and its computer (default: from the prompt).
-                                                    Asks you first. Ctrl-C stops only the waiting; the
+                                                    --os mac starts a ${BRAND.CLOUD_NAME} Mac instead (one size, no
+                                                    --size; only where daex cloud status offers a Mac). With no
+                                                    --os it is Linux. Asks you first. Ctrl-C stops only the waiting; the
                                                     same --launch-id <id> again follows it or goes on from a
                                                     failed step. daex chat launch-status|launch-cancel <id>
                                                     --machine cloud checks it or stops it.
 `;
 
-const LANES_CLOUD_HELP = `  daex lanes create --machine cloud [--size small|medium|large|xlarge] [--launch-id <id>] --name <name> [...]
+const LANES_CLOUD_HELP = `  daex lanes create --machine cloud [--size small|medium|large|xlarge | --os mac] [--launch-id <id>] --name <name> [...]
                    (the lane alone, with no chat, on its own new ${BRAND.CLOUD_NAME} computer; asks you first.
+                   --os mac: a ${BRAND.CLOUD_NAME} Mac, one size; no --os is Linux.
                    No --size: the size you saved for new lanes (a Small whose setup needs more memory moves
                    to Medium once, and the repo starts at Medium after that). The same --launch-id again follows it or
                    goes on from a failed step. A Linear issue needs its whole JSON. No --description
@@ -2651,7 +2670,7 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
                            Copilot only: plan | ask | assisted | auto-edit | full-auto.
     --copilot-context-tier <t>
                            Copilot only: default | long_context (long context costs more per token).
-    --copilot-auto-tier <p> Copilot Auto only: efficiency | balance | intelligence.
+    --copilot-auto-tier <p> Copilot Auto only: balance (Standard) | intelligence.
     --fast                 Request fast service tier when supported.
     --ultrafast             Codex: Fast at the Ultrafast tier, on models whose catalog offers it.
     --no-fast, --standard  Disable fast service tier explicitly.
@@ -2714,12 +2733,12 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
                    [--linear-issues-json '[{...},{...}]'] [--text|--json]
 ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
   daex lanes defaults set [--from default|primary|<branch>] [--on remote|local] [--template <id>|--no-template]
-                         [--branch-pattern <pattern>]   (e.g. "ade/{slug}", "{user}/{slug}", "{slug}")
+                         [--branch-pattern <pattern>]   (e.g. "daex/{slug}", "{user}/{slug}", "{slug}")
   daex lanes list | show | archive | unarchive | delete | deleted | appearance | templates | actions
 
   The project is the shell's project (ADE_PROJECT_ROOT, else the checkout you
   stand in). --project-root <dir>, before or after the subcommand, names
-  another one; then the shell's ADE_LANE_ID and ADE_WORKSPACE_ROOT are ignored.
+  another one; then the shell's DAEX_LANE_ID and DAEX_WORKSPACE_ROOT are ignored.
 
   "lanes create" pushes the new branch to origin with upstream tracking right
   away (best effort; the lane still works locally if the push fails), so the
@@ -2913,7 +2932,7 @@ ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
     $ daex prs watch <pr> [--chat <id>]    Wake the chat on each PR change (failed check, checks passed, comments, conflict, merge)
     $ daex prs ship <pr> [--chat <id>]     Watch + standing instructions to take the PR to merged; waits for CI and review bots
     $ daex prs unwatch <pr> [--chat <id>]  Stop watching. <pr> is a ${BRAND.NAME} PR id, a PR number, or a PR URL
-    $ daex prs watch-status [--chat <id>]  The chat's live watches. --chat defaults to $ADE_CHAT_SESSION_ID
+    $ daex prs watch-status [--chat <id>]  The chat's live watches. --chat defaults to $DAEX_CHAT_SESSION_ID
                                                       --pr takes a ${BRAND.NAME} PR id (from 'daex prs list'), not a GitHub number or URL
     $ daex prs resolve-thread <pr> --thread <id>    Resolve a review thread
     $ daex prs labels set <pr> ready-to-merge       Replace labels
@@ -3125,6 +3144,8 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex chat launches --text                     List new-lane launches running or recently finished on the brain
     $ daex chat launch-status <launch>              One launch's stages (exit 1 when unknown or expired)
     $ daex chat launch-cancel <launch>              Cancel a launch before its agent starts; deletes its chat, lane, and branch
+                                                    (a cloud launch: its computer too; one someone else used is kept unless you
+                                                    pass --delete-computer, which deletes that work too; launch-status says so)
     $ daex chat send <session> --text "next step"   Send a message; steers automatically if the turn is active
     $ daex chat show <session>                      Session summary (title, provider, model, activity report)
     $ daex chat status <session>                    Live turn status: RUNNING / BLOCKED / WAITING / IDLE
@@ -3429,7 +3450,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
                             Copilot only: plan | ask | assisted | auto-edit | full-auto.
     --copilot-context-tier <t>
                             Copilot only: default | long_context (long context costs more per token).
-    --copilot-auto-tier <p> Copilot Auto only: efficiency | balance | intelligence.
+    --copilot-auto-tier <p> Copilot Auto only: balance (Standard) | intelligence.
     --fast                  Request fast service tier when supported.
     --ultrafast             Codex: Fast at the Ultrafast tier, on models whose catalog offers it.
     --no-fast, --standard   Disable fast mode explicitly.
@@ -3610,8 +3631,8 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
 
   Which directory the call claims
 
-  \`ADE_WORKSPACE_ROOT\` (the lane worktree) wins over the shell cwd, and with
-  only \`ADE_LANE_ID\` set the runtime resolves the lane's worktree itself — so
+  \`DAEX_WORKSPACE_ROOT\` (the lane worktree) wins over the shell cwd, and with
+  only \`DAEX_LANE_ID\` set the runtime resolves the lane's worktree itself — so
   a command spawned from outside the worktree still authorizes correctly. A
   rejection names the path used, where it came from, and the authorized root.
 
@@ -4310,7 +4331,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex app-control launch --command "npm run dev" --text
     $ daex app-control launch pnpm dev --text      The words after launch are the command
     $ daex app-control launch --command "pnpm dev" --cwd apps/desktop --text
-    $ daex app-control launch --command "/path/script.sh {ADE_APP_CONTROL_DEBUG_FLAGS}"
+    $ daex app-control launch --command "/path/script.sh {DAEX_APP_CONTROL_DEBUG_FLAGS}"
     $ daex app-control connect --cdp-port 9222     Attach to an app that is already running
     $ daex app-control claim --lane <lane-id>      Attribute the session to a lane
     $ daex app-control stop --text                 Quit the app ${BRAND.NAME} launched; detach an attached one
@@ -5278,19 +5299,20 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   the rest run in this folder's project. A new lane, create and copy are refused at
   once when status says no new lane can start, with the same sentence.
 
-  Invites: a friend who enters your link gets ${formatCloudHours(CLOUD_REFERRAL_REWARD_MILLI)} extra free cloud credits, and
-  so do you once their first chat runs on ${BRAND.CLOUD_NAME} (${CLOUD_REFERRAL_REWARD_LIMIT} rewards at most).
+  Invites: a friend who enters your link gets extra free cloud credits (daex cloud invite says how many), and
+  so do you once their first chat runs on ${BRAND.CLOUD_NAME} (${CLOUD_REFERRAL_REWARD_LIMIT} invites at most).
   A friend's invite is entered in Settings › Account, within ${CLOUD_REFERRAL_ENTER_DAYS} days of signing up.
-  Earned credits never expire; they are used after the plan's credits and before
+  Credits from invites never expire; they are used after the plan's credits and before
   extra credits. The free plan is given once per computer and once per GitHub
   account, which must be at least 30 days old (or add a card, no charge).
 
   Plans: Free, Plus, Pro and Max. \`daex cloud status\` lists each with its price,
   cloud computers and credits, from ${BRAND.CLOUD_NAME} itself. Change it in Settings › ${BRAND.CLOUD_NAME} › Plans.
-  Unlimited Small computers on every plan: they never use your credits. Bigger
-  computers use credits: a credit is an hour on a Medium computer or a minute
-  on the ${BRAND.CLOUD_NAME} iPhone, so the same credits last less on a Large or an
-  X-Large (status shows them as time on each).
+  Small computers never use credits on paid plans; on Free they are free with
+  ads where ads are offered. Bigger computers and the ${BRAND.CLOUD_NAME} iPhone use
+  credits, so the same credits last less on a Large or an X-Large. \`daex cloud
+  status\` shows each size's price (with ads and with no ads, where ads are
+  offered) and the credits left as time on each size.
   Each plan has a number of cloud computers, asleep or not. At the limit a new
   lane is refused: free up a computer from another lane (daex cloud lanes free
   <lane>: the lane and its chats stay, and it gets a new computer at its next
@@ -5721,6 +5743,42 @@ function readCopilotLaunchFlags(args: string[], provider: string): {
     flags.copilotAutoTier = auto as (typeof COPILOT_AUTO_TIER_VALUES)[number];
   }
   return flags;
+}
+
+/** Devin's own names for its modes that are not its mode ids. */
+const DEVIN_PERMISSION_ALIASES: Record<string, AgentChatDevinPermissionMode> = {
+  code: "accept-edits",
+  dangerous: "bypass",
+};
+
+/**
+ * `--permissions` on a Devin chat or terminal also takes Devin's own mode
+ * names (a chat: accept-edits or code, smart, ask, plan, bypass; a terminal
+ * adds normal). The generic word goes along for the ladder, the parent
+ * ceiling and older readers; a generic word, or any other provider, passes
+ * through unchanged.
+ */
+function readDevinPermissionWord(
+  permissionMode: string | null,
+  provider: string | null | undefined,
+  mode: "chat" | "cli",
+): { permissionMode: string | null; devinPermissionMode?: AgentChatDevinPermissionMode } {
+  if (provider !== "devin" || permissionMode == null) return { permissionMode };
+  const word = permissionMode.trim().toLowerCase();
+  const devinMode = DEVIN_PERMISSION_ALIASES[word] ?? (isAgentChatDevinPermissionMode(word) ? word : null);
+  if (!devinMode || word === "plan") return { permissionMode };
+  const allowed: readonly string[] = mode === "chat"
+    ? AGENT_CHAT_DEVIN_CHAT_PERMISSION_MODE_VALUES
+    : AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES;
+  if (!allowed.includes(devinMode)) {
+    throw new CliUsageError(
+      `A Devin ${mode === "chat" ? "chat" : "terminal"} has no "${word}" mode. Use one of: ${allowed.join(", ")}.`,
+    );
+  }
+  return {
+    permissionMode: legacyPermissionModeFromDevinPermissionMode(devinMode) ?? "default",
+    devinPermissionMode: devinMode,
+  };
 }
 
 function readDroidPermissionMode(args: string[]): AgentChatDroidPermissionMode | null {
@@ -6947,7 +7005,7 @@ function readSessionId(args: string[], options: { thisSession?: boolean } = {}):
   const envSession = asString(process.env.ADE_CHAT_SESSION_ID);
   if (options.thisSession && !envSession) {
     throw new CliUsageError(
-      `--this-session requires ADE_CHAT_SESSION_ID, which ${BRAND.NAME} sets inside a tracked CLI session.`,
+      `--this-session requires DAEX_CHAT_SESSION_ID, which ${BRAND.NAME} sets inside a tracked CLI session.`,
     );
   }
   return envSession;
@@ -8872,7 +8930,13 @@ function readChatUpdateFields(args: string[]): JsonObject {
   const tag = readValue(args, ["--tag"]);
   const provider = readValue(args, ["--provider"]);
   const reasoningEffort = readValue(args, ["--reasoning-effort", "--effort"]);
-  const permissionMode = readValue(args, ["--permission-mode", "--permissions"]);
+  // Devin's own names need the provider; a chat's own provider is known only to the brain.
+  const devinPermissions = readDevinPermissionWord(
+    readValue(args, ["--permission-mode", "--permissions"]),
+    provider?.trim().toLowerCase(),
+    "chat",
+  );
+  const permissionMode = devinPermissions.permissionMode;
   const droidPermissionMode = readDroidPermissionMode(args);
   const fastMode = readFastModeFlag(args);
   const fastTier = readFastTierFlag(args);
@@ -8883,6 +8947,7 @@ function readChatUpdateFields(args: string[]): JsonObject {
     ...(model ? { model, modelId: model } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(permissionMode ? { permissionMode } : {}),
+    ...(devinPermissions.devinPermissionMode ? { devinPermissionMode: devinPermissions.devinPermissionMode } : {}),
     ...(droidPermissionMode ? { droidPermissionMode } : {}),
     ...(fastMode !== undefined ? { fastMode } : {}),
     ...(fastTier ? { fastTier } : {}),
@@ -9044,7 +9109,7 @@ function buildNewChatPlan(args: string[], defaultMode: "chat" | "cli"): CliPlan 
   refuseRemovedFlags(args, REMOVED_LAUNCH_FLAGS);
   const modelArg = readValue(args, ["--model"]);
   const reasoningEffort = readValue(args, ["--reasoning-effort", "--effort"]);
-  const permissionMode = readValue(args, ["--permission-mode", "--permissions"]);
+  const permissionModeArg = readValue(args, ["--permission-mode", "--permissions"]);
   const droidPermissionMode = readDroidPermissionMode(args);
   const fastMode = readFastModeFlag(args);
   const title = readValue(args, ["--title"]);
@@ -9064,6 +9129,11 @@ function buildNewChatPlan(args: string[], defaultMode: "chat" | "cli"): CliPlan 
   if (mode !== "chat" && Object.keys(copilotFlags).length > 0) {
     throw new CliUsageError("--copilot-permission-mode, --copilot-context-tier and --copilot-auto-tier apply to chat mode only.");
   }
+  const devinPermissions = readDevinPermissionWord(permissionModeArg, provider, mode === "chat" ? "chat" : "cli");
+  const permissionMode = devinPermissions.permissionMode;
+  const devinPermissionArgs = devinPermissions.devinPermissionMode
+    ? { devinPermissionMode: devinPermissions.devinPermissionMode }
+    : {};
   if (mode === "cli") {
     const effectivePermissionMode = permissionMode ?? "default";
     if (!isTrackedCliPermissionMode(effectivePermissionMode)) {
@@ -9096,6 +9166,7 @@ function buildNewChatPlan(args: string[], defaultMode: "chat" | "cli"): CliPlan 
         permissionMode,
         ...lineageArgs,
         ...(droidPermissionMode ? { droidPermissionMode } : {}),
+        ...devinPermissionArgs,
         ...copilotFlags,
         title,
         surface: readValue(args, ["--surface"]) ?? "work",
@@ -9117,6 +9188,7 @@ function buildNewChatPlan(args: string[], defaultMode: "chat" | "cli"): CliPlan 
         modelId: modelArg,
         reasoningEffort,
         ...(droidPermissionMode ? { droidPermissionMode } : {}),
+        ...devinPermissionArgs,
         ...(instanceId ? { instanceId } : {}),
         ...(presetId ? { presetId } : {}),
         ...(credentialId ? { credentialId } : {}),
@@ -12073,11 +12145,13 @@ function buildChatLaunchPlan(args: string[]): CliPlan {
   const input = collectGenericObjectArgs(args);
   const prompt = requireValue(explicitPrompt ?? (promptTail?.join(" ").trim() || args.join(" ").trim() || null), "prompt");
 
+  const devinPermissions = readDevinPermissionWord(permissionMode, provider, "chat");
   const create: JsonObject = { provider };
   maybePut(create, "model", modelArg);
   maybePut(create, "modelId", modelArg);
   maybePut(create, "reasoningEffort", reasoningEffort);
-  maybePut(create, "permissionMode", permissionMode);
+  maybePut(create, "permissionMode", devinPermissions.permissionMode);
+  maybePut(create, "devinPermissionMode", devinPermissions.devinPermissionMode ?? null);
   maybePut(create, "droidPermissionMode", droidPermissionMode);
   maybePut(create, "instanceId", instanceId);
   maybePut(create, "presetId", presetId);
@@ -12367,7 +12441,11 @@ export function formatChatLaunch(value: unknown): string {
     ["stages", formatChatLaunchStages(snapshot)],
     ["now", liveDetail ? `${asString(live!.id) ?? "?"}: ${liveDetail}` : null],
     ["queued", queued > 0 ? `${queued} message${queued === 1 ? "" : "s"}` : null],
+    // Someone used its computer meanwhile: `launch-cancel` keeps it, and only `--delete-computer` deletes that work too.
+    ["cancel", isRecord(snapshot.cloud) && snapshot.cloud.computerInUse === true && (snapshot.phase === "running" || snapshot.phase === "failed") ? `${CLOUD_LAUNCH_IN_USE_CANCEL_NOTE.replace(/; that work is deleted too\.$/, ".")} launch-cancel keeps the computer; launch-cancel --delete-computer deletes it and that work.` : null],
     ["error", snapshot.error],
+    // A cancel whose computer isn't deleted yet (`error` says who keeps trying): a cancel sent again tries at once.
+    ["delete", isRecord(snapshot.cloud) && snapshot.cloud.computerLeft === true ? `daex chat launch-cancel ${asString(snapshot.launchId) ?? "<launch>"} --machine cloud again tries the delete now.` : null],
     ["wait", wrapper?.error === "timed_out" ? `timed out after ${String(wrapper.elapsedMs)}ms` : null],
     ["link", wrapper?.link],
   ], ["link"]);
@@ -13091,13 +13169,15 @@ function buildChatPlan(args: string[]): CliPlan {
       "launchId",
     );
     const cancel = sub === "launch-cancel";
+    // The person's choice to delete work someone did on the cloud computer too (launch-status names it); without it that computer is kept.
+    const deleteComputer = cancel && readFlag(args, ["--delete-computer"]);
     return {
       kind: "execute",
       label: `chat ${sub}`,
       formatter: "chat-launch",
       steps: [actionStep("result", "chat", cancel ? "cancelLaunch" : "getLaunch", { launchId })],
       // With --machine cloud: the launch this machine's brain owns for a new ADE Cloud lane.
-      cloudLaneCall: { action: cancel ? "lane_launch_cancel" : "lane_launch_status", launchId },
+      cloudLaneCall: { action: cancel ? "lane_launch_cancel" : "lane_launch_status", launchId, ...(deleteComputer ? { deleteComputer: true } : {}) },
       // getLaunch answers null once the record is gone (unknown id, or a
       // finished launch past its retention window).
       exitCodeFromResult: (result) => (isRecord(result) && typeof result.launchId === "string" ? 0 : 1),
@@ -15497,7 +15577,7 @@ function warnInlineChatTextThroughCmd(args: string[], inlineFlags: readonly stri
     process.stderr.write(
       `${BRAND.CLI}: note: this ran through a .cmd launcher (daex.cmd or ade.cmd), and cmd.exe cuts a command at its first line break. `
       + `If ${inlineFlag} had more than one line, it was sent cut short: send it again with ${fileFlags[0]} <path|-> `
-      + `(stdin with -), or run "$ADE_CLI_PATH" (or "$env:ADE_CLI_PATH" in PowerShell), which keeps every line.\n`,
+      + `(stdin with -), or run "$DAEX_CLI_PATH" (or "$env:DAEX_CLI_PATH" in PowerShell), which keeps every line.\n`,
     );
   } catch {
     // Stderr may be gone; a note must never fail the command.
@@ -15905,11 +15985,11 @@ export function readProofOwnerBase(args: string[]): JsonObject {
 function proofCallerRoot(): { path: string | null; source: string } {
   const workspaceFromEnv = process.env.ADE_WORKSPACE_ROOT?.trim();
   if (workspaceFromEnv) {
-    return { path: path.resolve(workspaceFromEnv), source: "env ADE_WORKSPACE_ROOT" };
+    return { path: path.resolve(workspaceFromEnv), source: "env DAEX_WORKSPACE_ROOT" };
   }
   const laneFromEnv = process.env.ADE_LANE_ID?.trim();
   if (laneFromEnv) {
-    return { path: null, source: `env ADE_LANE_ID=${laneFromEnv} (runtime-resolved lane worktree)` };
+    return { path: null, source: `env DAEX_LANE_ID=${laneFromEnv} (runtime-resolved lane worktree)` };
   }
   return { path: process.cwd(), source: "cwd" };
 }
@@ -19373,7 +19453,7 @@ export function workToolShowPlan(scope: ToolClaimArgs, surface: WorkToolShowSurf
     // Some agent shells (OpenCode) carry no ADE_CHAT_SESSION_ID, so the daemon
     // cannot tell which chat to show. That case is a known gap, not a bug.
     throw new CliUsageError(
-      `ui show needs the chat to show it in, and this shell has no ${BRAND.NAME} chat identity (ADE_CHAT_SESSION_ID is not set, as in OpenCode agent shells). Ask the user to open the tool. From a terminal, pass --session <chat-session-id>.`,
+      `ui show needs the chat to show it in, and this shell has no ${BRAND.NAME} chat identity (DAEX_CHAT_SESSION_ID is not set, as in OpenCode agent shells). Ask the user to open the tool. From a terminal, pass --session <chat-session-id>.`,
     );
   }
   return {
@@ -22334,13 +22414,15 @@ function formatCloudAccount(value: unknown): string {
   const raw = isRecord(value) && isRecord(value.result) ? value.result : value;
   const account = isRecord(raw) ? raw : {};
   const hours = isRecord(account.hours) ? account.hours : {};
-  const hoursOf = (milli: unknown) => (typeof milli === "number" ? formatCloudHours(milli) : "—");
+  // Pricing v3 (the account carries `pricing`): whole credits at its scale, and no credit sentence.
+  const v3 = isRecord(account.pricing);
+  const words = cloudUnitWords(account as Pick<CloudAccountState, "credits"> & { pricing?: CloudAccountState["pricing"] });
+  const hoursOf = (milli: unknown) => (typeof milli === "number" ? words.num(milli) : "—");
   const billing = isRecord(account.billing) ? account.billing : {};
   const resets = typeof billing.periodEnd === "number" ? new Date(billing.periodEnd).toISOString().slice(0, 10) : "—";
   const catalog = isRecord(account.catalog) && isRecord(account.catalog.plans) ? cloudCatalogOf({ catalog: account.catalog as CloudCatalog }) : cloudCatalogOf(null);
   const planId = account.planId === "free" || account.planId === "plus" || account.planId === "pro" || account.planId === "max" ? account.planId : undefined;
   const plan = `${cloudPlanLabelOf({ plan: account.plan === "paid" ? "paid" : "free", planId }, catalog)} plan`;
-  const words = cloudUnitWords(account as Pick<CloudAccountState, "credits">);
   const left = `${hoursOf(hours.leftMilli)} of ${hoursOf(hours.includedMilli)} credits left, resets ${resets}`;
   // Cloud computers asleep or not, of the plan's limit.
   const counted = isRecord(account.computers)
@@ -22349,18 +22431,23 @@ function formatCloudAccount(value: unknown): string {
   const computers = counted ? ` ${counted.total} of ${counted.limit} cloud computers in use (asleep or not).` : "";
   // One balance, which the ADE Cloud iPhone draws from too.
   const unitLine = ` Medium computers use ${words.count(1)} an hour, Large ${words.count(2.5)}, X-Large ${words.count(4)}; the ${BRAND.CLOUD_NAME} iPhone ${words.count(words.phoneMilliPerMinute / 1000)} a minute.`;
-  const smallLine = `\nUnlimited Small computers. They never use your credits.${unitLine}${computers}`;
+  const smallLine = v3
+    ? `\nSmall computers are free on paid plans, and on Free with ads. Each size's price: daex cloud status.${computers}`
+    : `\nUnlimited Small computers. They never use your credits.${unitLine}${computers}`;
   // Earned hours (referrals), used after the plan's hours; and why a computer gets no free hours.
   const earned = cloudEarnedHoursOf(account as Pick<CloudAccountState, "earnedHours">);
-  const earnedLine = earned.grantedMilli > 0 ? `\n${formatCloudHours(earned.leftMilli)} earned ${words.noun} left (they never expire).` : "";
+  const earnedLine = earned.grantedMilli > 0 ? `\n${words.num(earned.leftMilli)} earned ${words.noun} left (they never expire).` : "";
   const freePlan = cloudFreePlanOf(account as Pick<CloudAccountState, "freePlan">);
-  const freeLine = freePlan.sentence ? `\n${freePlan.sentence}` : "";
+  // Free only: on a paid plan the free plan's refusal no longer applies.
+  const freeLine = account.plan === "free" && freePlan.state === "refused" && freePlan.sentence ? `\n${freePlan.sentence}` : "";
   // The free plan's GitHub rules: why the free hours wait, and where to act (connect GitHub, or a card with no charge, in the app).
   const github = freePlan.github;
   const githubLine = github && github.state !== "ok" && github.sentence
     ? `\n${github.sentence}${github.state === "no_github" ? " Connect it in Settings › Integrations › GitHub." : github.state === "too_new" && github.canUnlockWithCard ? ` Add the card in Settings › ${BRAND.CLOUD_NAME}.` : ""}`
     : "";
-  const out = "out of credits (Small keeps working; bigger computers and the iPhone stop)";
+  const out = v3
+    ? "out of credits (bigger computers and the iPhone stop; Small keeps working on paid plans, and on Free in chats with ads)"
+    : "out of credits (Small keeps working; bigger computers and the iPhone stop)";
   return (hours.state === "zero" ? `${plan}: ${out}. ${left}` : `${plan}: ${left}`) + smallLine + earnedLine + freeLine + githubLine;
 }
 
@@ -22372,10 +22459,12 @@ function formatCloudInvite(value: unknown): string {
   const raw = isRecord(value) && isRecord(value.result) ? value.result : value;
   const referral = readCloudReferralSummary(raw);
   if (!referral) return JSON.stringify(raw, null, 2);
+  // Pricing v3: the account's credit scale (an older brain sends none: 1).
+  const scale = isRecord(raw) && typeof raw.creditScale === "number" && raw.creditScale > 0 ? raw.creditScale : 1;
   const lines = [
     `Your invite link: ${referral.link}`,
-    `A friend who enters it gets ${formatCloudHours(referral.rewardMilli)} extra free cloud credits, and so do you once their first chat runs on ${BRAND.CLOUD_NAME}.`,
-    `${referral.friendsJoined} ${referral.friendsJoined === 1 ? "friend" : "friends"} joined, ${referral.rewardsPaid} of ${referral.rewardLimit} rewards paid, ${formatCloudHours(referral.hoursEarnedMilli)} credits earned.`,
+    `A friend who enters it gets ${formatCloudHours(referral.rewardMilli, scale)} extra free cloud credits, and so do you once their first chat runs on ${BRAND.CLOUD_NAME}.`,
+    `${referral.friendsJoined} ${referral.friendsJoined === 1 ? "friend" : "friends"} joined, ${referral.rewardsPaid} of ${referral.rewardLimit} invites used, ${formatCloudHours(referral.hoursEarnedMilli, scale)} credits from invites.`,
   ];
   if (referral.canEnterCode && referral.enterCodeUntil != null) {
     lines.push(`You can still enter a friend's invite until ${new Date(referral.enterCodeUntil).toISOString().slice(0, 10)}. ${CLOUD_ENTER_INVITE_HINT}`);
@@ -23959,7 +24048,7 @@ function buildLinearPlan(args: string[]): CliPlan {
     }
     const sessionId = requireValue(
       targetSession,
-      thisSession ? "ADE_CHAT_SESSION_ID" : "session id (use --this-session, --session <id>, or --lane <id>)",
+      thisSession ? "DAEX_CHAT_SESSION_ID" : "session id (use --this-session, --session <id>, or --lane <id>)",
     );
     return {
       kind: "execute",
@@ -23978,7 +24067,7 @@ function buildLinearPlan(args: string[]): CliPlan {
     const thisSession = readFlag(args, ["--this-session", "--self", "--current-session"]);
     const chatSessionId = requireValue(
       readSessionId(args, { thisSession }),
-      thisSession ? "ADE_CHAT_SESSION_ID" : "session id (use --this-session or --session <id>)",
+      thisSession ? "DAEX_CHAT_SESSION_ID" : "session id (use --this-session or --session <id>)",
     );
     // Omitting an issue id detaches every issue from the session; default a
     // positional / the session's injected issue when one is available.
@@ -24006,7 +24095,7 @@ function buildLinearPlan(args: string[]): CliPlan {
     readFlag(args, ["--this-session", "--self", "--current-session"]);
     const chatSessionId = requireValue(
       readSessionId(args, { thisSession: true }),
-      "ADE_CHAT_SESSION_ID",
+      "DAEX_CHAT_SESSION_ID",
     );
     return {
       kind: "execute",
@@ -25483,7 +25572,7 @@ function findProjectRoots(startDir: string): {
   let cursor = canonicalStart;
   while (true) {
     // A repo under a Windows profile from WSL must not resolve to the profile.
-    if (fs.existsSync(path.join(cursor, ".ade")) && !isOtherAdeInstallHome(cursor)) {
+    if (hasAdeDirIn(cursor) && !isOtherAdeInstallHome(cursor)) {
       return { projectRoot: cursor, workspaceRoot: cursor };
     }
     const parent = path.dirname(cursor);
@@ -25687,7 +25776,7 @@ function checkGitHubReadiness(projectRoot: string): ReadinessCheck {
     nextAction: ready
       ? undefined
       : hasGitHubRemote
-        ? "Run gh auth login or set ADE_GITHUB_TOKEN/GITHUB_TOKEN for headless PR workflows."
+        ? "Run gh auth login or set DAEX_GITHUB_TOKEN/GITHUB_TOKEN for headless PR workflows."
         : `Add a GitHub origin remote if this project should use ${BRAND.NAME} PR workflows.`,
     details: {
       ghInstalled,
@@ -25725,7 +25814,7 @@ function checkLinearReadiness(projectRoot: string): ReadinessCheck {
       : "No Linear token was detected in local stores or environment variables.",
     nextAction: ready
       ? undefined
-      : `Configure Linear in ${BRAND.NAME} desktop or set ADE_LINEAR_API/LINEAR_API_KEY for headless mode.`,
+      : `Configure Linear in ${BRAND.NAME} desktop or set DAEX_LINEAR_API/LINEAR_API_KEY for headless mode.`,
     details: {
       encryptedTokenPresent:
         legacyEncryptedTokenPresent || projectCredentialStoreTokenPresent,
@@ -26050,7 +26139,7 @@ function requireAdeLayout(): {
   // keeps readiness checks synchronous and local-only.
   return {
     resolveAdeLayout: (projectRoot: string) => ({
-      secretsDir: path.join(projectRoot, ".ade", "secrets"),
+      secretsDir: path.join(resolveProjectAdeDir(projectRoot), "secrets"),
     }),
   };
 }
@@ -26082,7 +26171,7 @@ function buildReadinessSnapshot(args: {
       ? values.actions.actions
       : [];
   const projectConfig = values.projectConfig;
-  const adeDir = path.join(connection.projectRoot, ".ade");
+  const adeDir = resolveProjectAdeDir(connection.projectRoot);
   const sharedConfigPath = path.join(adeDir, "ade.yaml");
   const localConfigPath = path.join(adeDir, "local.yaml");
   const attachedSocketAvailable =
@@ -27025,7 +27114,7 @@ function discoverHeadlessWorktreeSocketPaths(projectRoot: string): string[] {
   // permanent retry loop that re-mkdir'd every worktree `.ade` twice a second.
   // Give worktree mirrors real named pipes before re-enabling this on win32.
   if (process.platform === "win32") return [];
-  const worktreesDir = path.join(projectRoot, ".ade", "worktrees");
+  const worktreesDir = path.join(resolveProjectAdeDir(projectRoot), "worktrees");
   let entries: string[] = [];
   try {
     entries = fs.readdirSync(worktreesDir);
@@ -27042,7 +27131,7 @@ function discoverHeadlessWorktreeSocketPaths(projectRoot: string): string[] {
       continue;
     }
     if (!stat.isDirectory()) continue;
-    const worktreeAdeDir = path.join(worktreePath, ".ade");
+    const worktreeAdeDir = resolveLaneAdeDir(worktreePath);
     try {
       fs.mkdirSync(worktreeAdeDir, { recursive: true });
     } catch {
@@ -28609,7 +28698,7 @@ function runtimeSelfShutdownMessage(
   return (
     `Refusing to ${verb} ${BRAND.NAME} runtime from a command running inside that runtime ` +
     `(pid ${runtimePid}). Run this from an external terminal, or set ` +
-    `ADE_ALLOW_RUNTIME_SERVICE_SELF_MUTATION=1 if you intentionally want to tear down active ${BRAND.NAME} sessions.`
+    `DAEX_ALLOW_RUNTIME_SERVICE_SELF_MUTATION=1 if you intentionally want to tear down active ${BRAND.NAME} sessions.`
   );
 }
 
@@ -28783,7 +28872,7 @@ export function shouldBlockManualMachineRuntimeSpawn(
 
 function manualMachineRuntimeSpawnBlockedError(socketPath: string): Error {
   return new Error(
-    `${BRAND.NAME} runtime is unavailable at ${socketPath}, and ADE_DISABLE_RUNTIME_SERVICE_INSTALL=1 forbids starting a manual replacement for this service-managed socket.`,
+    `${BRAND.NAME} runtime is unavailable at ${socketPath}, and DAEX_DISABLE_RUNTIME_SERVICE_INSTALL=1 forbids starting a manual replacement for this service-managed socket.`,
   );
 }
 
@@ -30408,6 +30497,37 @@ async function runServe(
     process.env.ADE_TAILSCALE_SERVE = "0";
     process.env.ADE_SYNC_HOST_LOCK_PATH ||= path.join(adeDir, "sync-host-lock.json");
   }
+  // DAEX-WINDOW: the machine home moves from `~/.ade` to `~/.daex` here,
+  // before this brain opens anything in it or derives its endpoint names
+  // (a Windows pipe name hashes the home's real path). Only the default home,
+  // and only while no brain runs on it; otherwise the next start tries again.
+  if (!embedded) {
+    const { migrateMachineHomeAtStart } = await import("./services/projects/adeDirMigrationGuards");
+    // The brain's log file lives in the home that may move, so it is not open
+    // yet: lines go to the service output, and problems to an error report.
+    const line = (level: string, event: string, data: Record<string, unknown>) =>
+      process.stderr.write(`${BRAND.NAME}: ${level} ${event} ${JSON.stringify(data)}\n`);
+    const migrationLogger = {
+      info: (event: string, data: Record<string, unknown>) => line("info", event, data),
+      warn: (event: string, data: Record<string, unknown>) => line("warn", event, data),
+      error: (event: string, data: Record<string, unknown>) => {
+        line("error", event, data);
+        captureProblem(event, { extra: data, tags: { component: "daex_dir_migration" } });
+      },
+    };
+    const homeMigration = await migrateMachineHomeAtStart({ logger: migrationLogger }).catch((error: unknown) => {
+      process.stderr.write(`${BRAND.NAME}: couldn't check the data folder's new name: ${error instanceof Error ? error.message : String(error)}
+`);
+      return null;
+    });
+    if (homeMigration?.action === "moved") {
+      process.stderr.write(`${BRAND.NAME}: moved this machine's data folder to ${resolveMachineAdeLayout().adeDir}; the old name links to it.
+`);
+    } else if (homeMigration?.action === "both-exist") {
+      process.stderr.write(`${BRAND.NAME}: found both data folder names in your home folder; using ${homeMigration.using} and leaving the other as it is.
+`);
+    }
+  }
   if (process.platform === "darwin" || process.platform === "linux") {
     const runtimeDir = path.dirname(lastFailurePathForMachine());
     boundServiceOutputLogs(runtimeDir);
@@ -30818,7 +30938,7 @@ async function runServe(
   const syncCapableHome = isSyncCapableAdeHome(path.dirname(layout.secretsDir));
   const syncRequested = !readFlag(args, ["--no-sync"]);
   if (!syncCapableHome && syncRequested) {
-    process.stderr.write(`${BRAND.NAME}: sync disabled because ADE_HOME is neither the machine's default home nor a packaged channel's home.\n`);
+    process.stderr.write(`${BRAND.NAME}: sync disabled because DAEX_HOME is neither the machine's default home nor a packaged channel's home.\n`);
   }
   let serviceBrainPid: number | null = null;
   if (syncRequested && syncCapableHome) {
@@ -30848,6 +30968,8 @@ async function runServe(
     isSignedIn: () => machineAccountStoresForRecords().accountUserId() !== null,
     logger: headlessProjectLogger,
     folderRefused: (project) => Boolean(project.projectId && projectOpenStrikes.blocked(project.projectId)),
+    // The shared name follows a renamed repository through this computer's proof only.
+    repositoryKeys: (own) => repositoryKeysOnThisComputer(own, machineAccountStoresForRecords().accountUserId()),
   });
   const localDeviceIdPath = path.join(layout.secretsDir, "sync-device-id");
   // `--profile` was read at the top of the function, before the identity notes.
@@ -30925,7 +31047,7 @@ async function runServe(
       ).projectId;
     } catch (error) {
       process.stderr.write(
-        `${BRAND.NAME} brain could not register ADE_PROJECT_ROOT for phone sync: ${
+        `${BRAND.NAME} brain could not register DAEX_PROJECT_ROOT for phone sync: ${
           error instanceof Error ? error.message : String(error)
         }\n`,
       );
@@ -31002,6 +31124,18 @@ async function runServe(
   const cloudKeepAwakeModule = !embedded && servesMachineEndpoint
     ? await import("./services/power/cloudKeepAwake")
     : null;
+  // A DAEX Cloud Mac: the drive's scripts come to this build's, and its screen gets its grants.
+  const cloudMacRuntimeRoot = process.env.ADE_RUNTIME_ROOT?.trim();
+  if (!embedded && servesMachineEndpoint && isAdeCloudMac() && cloudMacRuntimeRoot) {
+    void import("./services/power/cloudMacDriveScripts")
+      .then(({ refreshCloudMacDriveScripts }) => refreshCloudMacDriveScripts({
+        runtimeRoot: cloudMacRuntimeRoot,
+        version: VERSION,
+        adeHome: layout.adeDir,
+        logger: headlessProjectLogger,
+      }))
+      .catch((error) => headlessProjectLogger.warn("cloud_mac.drive_scripts_refresh_failed", { error: error instanceof Error ? error.message : String(error) }));
+  }
   // This brain's agents reaching the account's other machines. One per brain
   // (it owns the agents' paired connections), built on first use; an embedded
   // guest has no machine authority and gets none.
@@ -31194,14 +31328,21 @@ async function runServe(
           },
         };
         const sources = { projectRegistry, scopeRegistry: readyScopes };
-        const [facts, nextWakeAt] = await Promise.all([
+        const [facts, nextWakeAt, phoneAwake] = await Promise.all([
           readMachineBusyFacts({ ...sources, personalChatScope }),
           readMachineNextScheduledWakeAt({ ...sources, personalChatScope }),
+          // A live cloud iPhone this brain drives: a person's taps reach the phone, never this brain.
+          import("../../desktop/src/main/services/adeActions/registry")
+            .then(({ cloudPhoneKeepsComputerAwake }) => cloudPhoneKeepsComputerAwake())
+            .catch((error: unknown) => {
+              headlessProjectLogger.warn("cloud.keep_awake_phone_read_failed", { error: error instanceof Error ? error.message : String(error) });
+              return false;
+            }),
         ]);
         const { busy, reasons, waitingOnPerson } = cloudKeepAwakeModule.decideCloudBusy({
           ...facts,
           setupRunning: cloudKeepAwakeModule.cloudReadySetupRunning(layout.adeDir),
-          holds: cloudKeepAwakeModule.cloudBusyHolds(layout.adeDir),
+          holds: [...cloudKeepAwakeModule.cloudBusyHolds(layout.adeDir), ...(phoneAwake ? [cloudKeepAwakeModule.CLOUD_PHONE_BUSY_REASON] : [])],
         }, Date.now());
         cloudActivityReporter?.noteAgents(facts);
         // A timer soon keeps it awake too (keep-awake adds "schedule"); a later
@@ -31320,7 +31461,7 @@ async function runServe(
           onGrowing: chat
             ? async ({ fromGb, toGb, cardId }) => {
               shown.card = { cardId, fromGb, toGb };
-              await postGrowCard(chat, buildCloudDiskGrowCard({ cardId, fromGb, toGb, reason: ask.reason, phase: "growing" }));
+              await postGrowCard(chat, buildCloudDiskGrowCard({ cardId, fromGb, toGb, askedToGb: ask.toGb, reason: ask.reason, phase: "growing" }));
             }
             : undefined,
         });
@@ -31347,7 +31488,7 @@ async function runServe(
     const told = cloudDiskGrower.afterRestart();
     if (told && !told.cardId) cloudDiskGrower.noticesSent();
     if (told?.cardId) {
-      const card = buildCloudDiskGrowCard({ cardId: told.cardId, fromGb: told.fromGb, toGb: told.toGb, reason: told.reason, phase: told.grew === false ? "same" : "grew", freeGb: told.freeGb });
+      const card = buildCloudDiskGrowCard({ cardId: told.cardId, fromGb: told.fromGb, toGb: told.toGb, askedToGb: told.askedToGb, reason: told.reason, phase: told.grew === false ? "same" : "grew", freeGb: told.freeGb });
       let pending = told.chats;
       let sent = 0;
       const attempt = async (left: number): Promise<void> => {
@@ -31429,6 +31570,8 @@ async function runServe(
         holdFor: () => holdCloudWork ?? null,
       })
     : null;
+  // Loaded already once the relay runs; read by the idle sleep's freeze, long after this start.
+  const syncTunnelModule = cloudKeepAwakeModule && readCloudBusy ? await import("./services/sync/syncTunnelClientService") : null;
   const cloudKeepAwake = cloudKeepAwakeModule && readCloudBusy
     ? cloudKeepAwakeModule.createCloudKeepAwake({
         adeHome: layout.adeDir,
@@ -31438,11 +31581,29 @@ async function runServe(
           if (!client) throw new Error(`no ${BRAND.CLOUD_NAME} access`);
           await client.requestIdleSleep(instanceId, { backupReportId: extras?.backupReportId ?? null });
         },
-        growDiskIfNeeded: async (stillIdle) => await cloudDiskGrower?.growIfNeeded(stillIdle) ?? false,
-        diskGrowDueNow: () => cloudDiskGrower?.growDueNow() ?? false,
+        // Past the freeze's limit after the server's yes: the sleep failed only when the
+        // server reads this computer running again. A Mac reads "stopped" from the 200 on,
+        // whether NoMac still saves its drive (mac.state "stopping") or ended it; a failed
+        // stop reads status and mac.state "running" again, the same session.
+        readSleepState: async () => {
+          const client = await (await getCloudBrainAccess()).client();
+          if (!client || !cloudInstanceId) throw new Error(`no ${BRAND.CLOUD_NAME} access`);
+          const instance = await client.getInstance(cloudInstanceId) as { status?: unknown; mac?: { state?: unknown } | null };
+          const running = instance.status === "running" && (!isAdeCloudMac() || instance.mac?.state === "running");
+          return running ? "running" : "sleeping";
+        },
+        // A DAEX Cloud Mac's drive has one size: it never grows.
+        growDiskIfNeeded: async (stillIdle) => (isAdeCloudMac() ? false : await cloudDiskGrower?.growIfNeeded(stillIdle) ?? false),
+        diskGrowDueNow: () => (isAdeCloudMac() ? false : cloudDiskGrower?.growDueNow() ?? false),
         reportUse: async (lastWorkAt, stillIdle) => await cloudDiskUsageReporter?.report(lastWorkAt, stillIdle),
         // Copies and Git summaries before the sleep: the lane reads the same with no computer awake.
         saveForRest: async (stillIdle: () => boolean): Promise<string | null> => (cloudRest ? await cloudRest.saveAtIdle(stillIdle) : null),
+        // The relay link closes for the idle sleep's freeze, and opens again when it lifts (`syncTunnelClientService.ts`).
+        // The machine-wide link, whichever runtime made it (keyed by its config path, as at shutdown).
+        relayLink: {
+          pause: (reason) => (brainSyncTunnelClient ?? syncTunnelModule?.peekSharedSyncTunnelClientService(machineCloudRelayFilePath))?.pauseForSleep(reason),
+          resume: (reason) => (brainSyncTunnelClient ?? syncTunnelModule?.peekSharedSyncTunnelClientService(machineCloudRelayFilePath))?.resumeAfterSleep(reason),
+        },
         // Messages queued for its chats while it slept go now. The freeze of the person's Sleep ends first.
         // Its chats' timers stopped with the machine: armed again, a check due after the timed wake fires on time.
         onWoke: () => {
@@ -31463,6 +31624,7 @@ async function runServe(
         // Idle and behind its channel's checked image: update now (it restarts), not sleep.
         updateIfBehind: async (stillIdle) => await cloudComputerReports?.updateIfBehind(stillIdle) ?? false,
         reportBooted: async () => await cloudComputerReports?.reportBooted() ?? { sleepWhenIdle: false },
+        reportBusy: async () => { await cloudComputerReports?.reportBusy(); },
         sampleCpu: cloudCpuWatch ? (at, reasons) => cloudCpuWatch.sample(at, reasons) : undefined,
         // The status menu's idle clock is the keep-awake's own.
         onIdleFacts: cloudActivityReporter ? (idle) => cloudActivityReporter?.noteIdle(idle) : undefined,
@@ -31474,7 +31636,7 @@ async function runServe(
           const token = await auth.getAccessToken();
           const response = await fetch(`${base.replace(/\/+$/, "")}/cloud/wake`, {
             method: "clear" in wake ? "DELETE" : "PUT",
-            headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+            headers: { ...cloudClientHeaders(), "content-type": "application/json", authorization: `Bearer ${token}` },
             body: JSON.stringify("clear" in wake ? { instanceId: wake.instanceId } : wake),
             signal: AbortSignal.timeout(15_000),
           });
@@ -32353,6 +32515,8 @@ async function runServe(
       return booted ? booted.then((scope) => scope.runtime.syncService ?? null) : null;
     },
     openSync: async (projectId) => (await scopeRegistry.get(projectId)).runtime.syncService ?? null,
+    // A grant made before a rename finds the renamed checkout: only this account's own proof decides.
+    holdsRepoKey: (checkoutKey, grantKey) => repositoryKeysOnThisComputer(checkoutKey, brainAccountUserId()).read.includes(grantKey),
     logger: headlessProjectLogger,
   }));
   keepAwakeService?.start();
@@ -32600,6 +32764,8 @@ async function runServe(
         appVersion: VERSION,
         projectRoots: () => projectRegistry.list().map((project) => project.rootPath),
         logger: headlessProjectLogger,
+        // A checkout there under an earlier address of the repository (a rename) is its copy.
+        accountProjects: () => accountProjectsOnThisComputer(brainAccountUserId()),
         // An account project id also matches a folder there by its origin.
         resolveAccountProjectId: (id) => {
           const resolved = resolveAccountProject({ kind: "id", id }, readAccountProjectState(path.dirname(projectRegistry.path)).projects);
@@ -32769,6 +32935,7 @@ async function runServe(
 
   if (!embedded) {
     crossMachineHandoffTransport = {
+      sameRepository: (left, right) => sameRepositoryOnThisComputer(left, right, brainAccountUserId()),
       listMachines: async (options) => {
         // Loaded on first use, not at startup: nothing on the brain's way to
         // answering `ade/initialize` should wait for a move nobody asked for.
@@ -32834,6 +33001,12 @@ async function runServe(
     });
     externalChats.setExternalParentRouter(crossScopeChats.router);
     crossScopeChats.start();
+    // A cloud card asked from a chat in another project (`--project-root`)
+    // is shown in that chat, in the project that holds it.
+    const scopedChats = crossScopeChats;
+    const { setCloudCardChatLocator } = await import("../../desktop/src/main/services/adeActions/registry");
+    setCloudCardChatLocator(async (chatSessionId) =>
+      (await scopedChats.locateChat(chatSessionId, { boot: false }))?.runtime.agentChatService ?? null);
     // Work copies here for chats on other machines: a sweep a minute after
     // start and then hourly deletes copies unused for a week and copies whose
     // chat its own machine says is deleted or archived.
@@ -32988,6 +33161,7 @@ async function runServe(
         start: (args) => runner.start(args),
         status: (loginId) => runner.status(loginId),
         submitCode: (loginId, code) => runner.submitCode(loginId, code),
+        cancel: (loginId) => runner.cancel(loginId),
       };
     },
     // Claude's pass (`claude setup-token`) through this machine's own cloud
@@ -33002,9 +33176,10 @@ async function runServe(
           return status?.claude ?? null;
         };
         return {
-          start: () => call("cloud_sign_in_start", {}),
+          start: (options?: { timeoutMs?: number }) => call("cloud_sign_in_start", options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
           status: () => call("cloud_sign_in_status"),
           submitCode: (code: string) => call("cloud_sign_in_code", { code }),
+          cancel: () => call("cloud_sign_in_cancel"),
         };
       })().catch((error: unknown) => {
         // A failed build is tried again on the next sign-in.
@@ -33050,9 +33225,27 @@ async function runServe(
   const bootLaunchEnv = !embedded && cloudInstanceId ? takeCloudLaunch(layout.adeDir, headlessProjectLogger, process.env) : null;
   // A chat whose provider isn't signed in here waits for the person's sign-in
   // (a launch, and a message queued for an existing chat).
-  const cloudProviderReady = createProviderReady(async (options) => (await import("../../desktop/src/main/services/ai/authDetector")).detectAllAuth(undefined, options));
+  const cloudProviderReady = createProviderReady(
+    async (options) => (await import("../../desktop/src/main/services/ai/authDetector")).detectAllAuth(undefined, options),
+    process.env,
+    // Each agent CLI's sign-in on disk, also before its first download, and Muse's own read.
+    async ({ force }) => {
+      const { detectCliAuthStatuses } = await import("../../desktop/src/main/services/ai/authDetector");
+      const { inspectMuseCredentials } = await import("../../desktop/src/main/services/ai/museAuth");
+      const statuses = await detectCliAuthStatuses({ force, skipAuthProbe: true });
+      const muse = inspectMuseCredentials();
+      return [
+        ...statuses.map((status) => ({ cli: status.cli, authenticated: status.authenticated, verified: status.verified })),
+        { cli: "muse", authenticated: muse.source != null, verified: false },
+      ];
+    },
+  );
   const cloudRemoteSignIn = remoteProviderSignIn
-    ? { start: (provider: string) => remoteProviderSignIn.start(provider), status: (jobId: string) => remoteProviderSignIn.status(jobId) }
+    ? {
+      start: (provider: string, options?: { timeoutMs?: number }) => remoteProviderSignIn.start(provider, options),
+      status: (jobId: string) => remoteProviderSignIn.status(jobId),
+      cancel: (jobId: string) => remoteProviderSignIn.cancel(jobId),
+    }
     : undefined;
   // Pulls the vault, then runs one sign-in pass on it, so a pass or key saved
   // on another screen is applied here now (the Claude pass reconcile hears the pass).
@@ -33152,7 +33345,12 @@ async function runServe(
   // kept lane back through its own launch instead, so it has no store.
   if (!embedded && !cloudInstanceId) {
     const { createKeptLaneRestores, setKeptLaneRestores } = await import("./services/cloudChats/keptLaneRestore");
-    setKeptLaneRestores(createKeptLaneRestores({ api: accountCloudApi, machineKey: thisMachineKey, logger: headlessProjectLogger }));
+    setKeptLaneRestores(createKeptLaneRestores({
+      api: accountCloudApi,
+      machineKey: thisMachineKey,
+      logger: headlessProjectLogger,
+      provedRepositoryKeys: (own) => repositoryKeysOnThisComputer(own, brainAccountUserId()).read,
+    }));
   }
   if (bootLaunchEnv) {
     startCloudBootLaunch(bootLaunchEnv, {
@@ -33170,6 +33368,8 @@ async function runServe(
       chatLaunchService: async (projectId) => (await scopeRegistry.get(projectId)).runtime.chatLaunchService,
       cloudClient: async () => await (await getCloudBrainAccess()).client(),
       holdCloudWork: holdCloudWork ?? null,
+      // The wait is free on the server until someone uses the computer: the first remote work is told at once.
+      ...(cloudRest ? { onSignInWait: (waiting: boolean) => cloudRest.noteSignInWait(waiting) } : {}),
       providerReady: cloudProviderReady,
       remoteSignIn: cloudRemoteSignIn,
       refreshVault: cloudRefreshVault,
@@ -33339,6 +33539,10 @@ async function runServe(
         const chat = (await scopeRegistry.get(projectId)).runtime.agentChatService;
         return (await chat?.getSessionSummary(sessionId).catch(() => null))?.provider ?? null;
       },
+      chatModelId: async (projectId, sessionId) => {
+        const chat = (await scopeRegistry.get(projectId)).runtime.agentChatService;
+        return (await chat?.getSessionSummary(sessionId).catch(() => null))?.modelId ?? null;
+      },
       waitForChatIdle: waitCloudChatIdle,
       sendChatMessage: sendCloudChatMessage,
       applyChatSettings: applyCloudChatSettings,
@@ -33389,24 +33593,60 @@ async function runServe(
   // Work another machine does here (a command, a chat or CLI send, a file
   // copied in) keeps a cloud machine awake (cloudKeepAwake). Reads, lists
   // and status polls do not: an idle window polling one must not bill it all month.
+  // A launch's sign-in wait is free until someone uses the computer (`signInWait.ts` on the server):
+  // a person who only has Files, Git or a terminal's output open (the desktop's once-a-minute
+  // "still watching") hasn't used it; a screen, a preview, a device or any write has. Outside the
+  // wait every "still watching" counts as before. An older desktop names no tool: it counts.
+  const READ_ONLY_WATCH_TOOLS = new Set(["files", "git", "terminal", "side-chat"]);
+  const isWatchingReadOnlyTool = (params: unknown): boolean => {
+    if (!isRecord(params) || params.name !== "run_ade_action" || !isRecord(params.arguments)) return false;
+    const { domain, action, args } = params.arguments;
+    if (domain !== "work_tools" || action !== "noteWatching" || !isRecord(args)) return false;
+    return typeof args.tool === "string" && READ_ONLY_WATCH_TOOLS.has(args.tool);
+  };
   const remoteUseKind = (params: unknown): "work" | "typing" | null => {
     if (!isRecord(params) || !isRecord(params.arguments)) return null;
     if (params.name === "work_copy_file") return "work";
     if (params.name !== "run_ade_action" || !cloudKeepAwakeModule) return null;
     return cloudKeepAwakeModule.cloudRemoteUseKind(asString(params.arguments.domain), asString(params.arguments.action), params.arguments.args);
   };
+  // A tool called by its name (`adeRpcServer.ts`: `create_lane`, `start_cli_session`, `commit_changes`, …)
+  // that changes something: work on this computer for the freeze below, as `run_ade_action` writes are.
+  const toolWriteName = (params: unknown): string | null =>
+    isRecord(params) && typeof params.name === "string" && isAdeToolWrite(params.name) ? params.name : null;
   const withRemoteUseNoted = <H extends JsonRpcHandler>(peerDeviceId: string | null, handler: H): H => {
     if (!peerDeviceId || !cloudKeepAwake) return handler;
     const keepAwake = cloudKeepAwake;
     return Object.assign(async (request: Parameters<JsonRpcHandler>[0]) => {
-      const useKind = request.method === "ade/actions/call" ? remoteUseKind(request.params) : null;
+      // A personal chat's turn or terminal (`personalChats.call`) is work by the same rule (`cloudRemoteUseKind`).
+      const useKind = request.method === "ade/actions/call"
+        ? remoteUseKind(request.params)
+        : request.method === "personalChats.call" && isRecord(request.params) && cloudKeepAwakeModule
+          ? cloudKeepAwakeModule.cloudRemoteUseKind("personalChats", asString(request.params.action), request.params.args)
+          : null;
       // Typing counts only within the keep-awake's guard (`noteTyping`); past
       // it, a keystroke is not work: no hold, no use reported to the server.
-      const remoteWork = useKind === "work" || (useKind === "typing" && keepAwake.noteTyping());
+      // Under a freeze `noteTyping` counts nothing (refused work is not use), and the keystroke still meets the door.
+      const remoteWork = useKind === "work" || (useKind === "typing" && (keepAwake.noteTyping() || cloudFreezeRefusal() != null));
+      const toolWrite = !remoteWork && request.method === "ade/actions/call" ? toolWriteName(request.params) : null;
+      // A personal chat's other writes (a delete, a rename, an interrupt) are no use, and still meet the door.
+      const personalWrite = !remoteWork && request.method === "personalChats.call" && isRecord(request.params)
+        && cloudKeepAwakeModule?.isPersonalChatWrite(asString(request.params.action)) === true;
+      // Noted before the door below: during the idle sleep's last look, before its ask, the use
+      // ends the freeze at once (`cloudKeepAwake.ts`), so this work goes ahead and the computer
+      // stays awake. A chat's own cleanup at its turn's end is not use.
+      if (useKind === "work" || (toolWrite && !CLEANUP_ADE_TOOLS.has(toolWrite))) void keepAwake.noteUse();
+      if (remoteWork || toolWrite || personalWrite) {
+        // The server deletes this computer next, or it goes to sleep and asked for it already
+        // (`cloudDeleteFreeze.ts`): work that came now would be lost with it, or land after the
+        // save it rests with. Refused before the handler. A sleep's refusal is coded
+        // (`computer_sleeping`), so the sender's DAEX queues a send on the account or wakes the
+        // computer for a launch.
+        const frozen = cloudFreezeRefusal();
+        if (frozen?.code) throw new JsonRpcError(JsonRpcErrorCode.policyDenied, encodeCodedErrorMessage(frozen.code, frozen.message), { code: frozen.code });
+        if (frozen) throw new JsonRpcError(JsonRpcErrorCode.policyDenied, frozen.message);
+      }
       if (remoteWork) {
-        // The server deletes this computer next (`cloudDeleteFreeze.ts`): work that came now would be lost with it.
-        const frozen = cloudDeleteFreezeRefusal();
-        if (frozen) throw new JsonRpcError(JsonRpcErrorCode.policyDenied, frozen);
         // A move of this computer holds it (`cloudMoveMark.ts`): the turn this send
         // would start is cut. Refused with its code, so the sender's ADE sends a
         // message to a chat it has to the account's queue, which the move holds
@@ -33414,11 +33654,10 @@ async function runServe(
         // shows the sentence and keeps the text.
         const moving = isRemoteTurnStart(request.params) ? cloudMoveSendRefusal(layout.adeDir) : null;
         if (moving) throw new JsonRpcError(JsonRpcErrorCode.policyDenied, encodeCodedErrorMessage(moving.code, moving.message), { code: moving.code });
-        if (useKind === "work") void keepAwake.noteUse();
         // The server's idle cleanup may be saving this computer for its delete
         // (`/use`, cloudComputerRest.ts): once the delete started, the work is refused.
         // Typing is refused then too, but never reported: it is not use.
-        const refusal = await cloudRest?.noteRemoteWork({ report: useKind === "work" });
+        const refusal = await cloudRest?.noteRemoteWork({ report: useKind === "work", signInUse: !isWatchingReadOnlyTool(request.params) });
         if (refusal) throw new JsonRpcError(JsonRpcErrorCode.policyDenied, refusal);
       }
       // Counted for a grow's restart now; held awake once it outlasts a short wait (a push with a slow hook).
@@ -33429,6 +33668,7 @@ async function runServe(
   const createHandler = (context?: { peerDeviceId: string | null; peerDeviceName?: string | null }) =>
     withLinkSummary(withRemoteUseNoted(context?.peerDeviceId ?? null, createMultiProjectRpcRequestHandler({
       holdCloudWork,
+      getAccountUserId: brainAccountUserId,
       remoteProviderSignIn,
       pushCloudWork: holdCloudWork
         ? async ({ check, message }: { check: boolean; message?: string | null }) => {
@@ -34836,7 +35076,7 @@ async function runServe(
     headlessProjectLogger.info("tools.fetch_skipped", {
       reason:
         "Running from a source checkout, where the lockfile-pinned agent tools resolve from the repo's node_modules; "
-        + "download-only tools still download on demand. Set ADE_FORCE_TOOLS_FETCH=1 to run the startup fetch anyway.",
+        + "download-only tools still download on demand. Set DAEX_FORCE_TOOLS_FETCH=1 to run the startup fetch anyway.",
     });
   } else {
     void import("./services/tools/backgroundFetch").then(({ startBackgroundAgentToolsFetch }) => {
@@ -40514,9 +40754,15 @@ function formatProjectSecrets(value: unknown): string {
     return lines.join("\n");
   }
   if (typeof record.name === "string" && typeof record.deleted === "boolean") {
-    return record.deleted
+    const done = record.deleted
       ? `Deleted ${record.name}.`
       : `This project has no secret of its own named ${record.name}.`;
+    // Copies under an earlier address this computer could not confirm are left alone.
+    const kept = Array.isArray(record.keptUnder) ? record.keptUnder.filter((scope): scope is string => typeof scope === "string") : [];
+    return kept.length
+      ? `${done}
+A copy under ${kept.map((scope) => scope.replace(/^repo:/, "")).join(", ")} was left: ${BRAND.NAME} can't confirm from this computer that this address is still this repository. Delete it from a checkout of that address.`
+      : done;
   }
   // Where a secret lives, as the person reads it in Passwords & Secrets.
   const where = (storage: unknown) => (storage === "device" ? "this computer" : "every computer");
@@ -40534,7 +40780,8 @@ function formatProjectSecrets(value: unknown): string {
     rows,
     "This project's secrets\n(none yet: add one in Settings › Passwords & Secrets, or daex secrets request)",
   );
-  return `${header}\n\nIn Passwords & Secrets: those for every project, then this project's own.`;
+  const note = typeof record.note === "string" && record.note ? `\n${record.note}` : "";
+  return `${header}\n\nIn Passwords & Secrets: those for every project, then this project's own.${note}`;
 }
 
 /**
@@ -40704,7 +40951,7 @@ function formatProviderAccounts(value: unknown): string {
 
 const ACCOUNT_SIGN_IN_NEXT_STEP =
   "Sign in with `daex login` (`daex login --headless` on a computer with no browser), "
-  + "or set ADE_ACCOUNT_TOKEN from `daex account token create` for CI and agents.";
+  + "or set DAEX_ACCOUNT_TOKEN from `daex account token create` for CI and agents.";
 
 /**
  * `ade projects list --account`: the account's projects with a computer name
@@ -41265,7 +41512,7 @@ function formatTextOutput(
     case "account-token": {
       const token = isRecord(value) ? asString(value.token) : null;
       if (!token) return `No durable ${BRAND.NAME} account token is available. Run \`daex login\` and retry.`;
-      return `${token}\n\nSet this secret as ADE_ACCOUNT_TOKEN in the agent or CI environment. ` +
+      return `${token}\n\nSet this secret as DAEX_ACCOUNT_TOKEN in the agent or CI environment. ` +
         `It grants ${BRAND.NAME} account access; store it in your secret manager and do not commit or log it.`;
     }
     case "account-machines":
@@ -42630,7 +42877,7 @@ async function runAccountLogin(
       let status = await runAccountAction("status");
       const source = asString(status.source);
       if (status.signedIn === true && source === "env-token") {
-        process.stderr.write("Using ADE_ACCOUNT_TOKEN; no interactive sign-in is required.\n");
+        process.stderr.write("Using DAEX_ACCOUNT_TOKEN; no interactive sign-in is required.\n");
         return { output: formatOutput(status, options, "account-auth"), exitCode: 0 };
       }
       if (source === "env-token") {
@@ -42640,7 +42887,7 @@ async function runAccountLogin(
           if (typeof token !== "string" || !token.trim()) throw new Error("empty account token");
           status = await runAccountAction("status");
           if (status.signedIn === true && asString(status.source) === "env-token") {
-            process.stderr.write("Using ADE_ACCOUNT_TOKEN; no interactive sign-in is required.\n");
+            process.stderr.write("Using DAEX_ACCOUNT_TOKEN; no interactive sign-in is required.\n");
             return { output: formatOutput(status, options, "account-auth"), exitCode: 0 };
           }
         } catch {
@@ -42648,14 +42895,14 @@ async function runAccountLogin(
           // must not cross the CLI boundary.
         }
         throw new CliExecutionError(
-          "ADE_ACCOUNT_TOKEN is expired or invalid.",
+          "DAEX_ACCOUNT_TOKEN is expired or invalid.",
           { nextAction: `Replace it with a current access token or durable refresh token, then restart the ${BRAND.NAME} brain.` },
         );
       }
     }
     if (mode === "env-token") {
       throw new CliExecutionError(
-        `ADE_ACCOUNT_TOKEN is set in this shell, but the running ${BRAND.NAME} brain did not inherit it.`,
+        `DAEX_ACCOUNT_TOKEN is set in this shell, but the running ${BRAND.NAME} brain did not inherit it.`,
         { nextAction: `Restart the ${BRAND.NAME} brain from this environment, then retry \`daex login\`.` },
       );
     }
@@ -43518,7 +43765,7 @@ async function executePlan(
   } catch (error) {
     if (error instanceof CliToolError) throw error;
     const roots = resolveRoots(options);
-    let socketPath = path.join(roots.projectRoot, ".ade", "ade.sock");
+    let socketPath = path.join(resolveProjectAdeDir(roots.projectRoot), "ade.sock");
     try {
       if (connectionOptions.requireSocket && !options.socketPath?.trim()) {
         // Bare --socket asked for this channel's brain; name its endpoint.
@@ -44235,6 +44482,9 @@ async function runCli(
       const help = await runParsedCli(extractMachineTargeting({ ...chosen, command: ["apple", ...cloudCommand] }));
       return { ...help, output: `${help.output}${await cloudIphoneHelpTail(chosen)}` };
     }
+    // A cloud Mac runs its own simulator: `--machine cloud` would charge the cloud iPhone on top. A read or a stop still goes.
+    const refusal = cloudIphoneCommandRefusal(cloudCommand);
+    if (refusal) throw new CliUsageError(refusal);
     await applyAccountProjectSelector(chosen.options);
     return await withShellScopeFor(chosen.options, async () => await runCloudIphoneCommand(chosen, cloudCommand));
   }
@@ -44355,7 +44605,7 @@ function withShellScopeFor<T>(options: GlobalOptions, fn: () => Promise<T>): Pro
   if (names.some((name) => name !== "ADE_PROJECT_ROOT" && process.env[name]?.trim())) {
     process.stderr.write(
       `daex: --project-root ${explicitRoot} is not this shell's project (${shellRoot}); `
-      + "ignoring the shell's ADE_LANE_ID and ADE_WORKSPACE_ROOT for this command.\n",
+      + "ignoring the shell's DAEX_LANE_ID and DAEX_WORKSPACE_ROOT for this command.\n",
     );
   }
   return withoutShellEnv(names, run);
@@ -44699,7 +44949,7 @@ async function runParsedCli(
       const { projectRoot } = resolveRoots(parsed.options);
       const built = buildCliDiagnosticReport({
         surface: "cli",
-        projectRoot: fs.existsSync(path.join(projectRoot, ".ade")) ? projectRoot : null,
+        projectRoot: hasAdeDirIn(projectRoot) ? projectRoot : null,
         cliVersion: VERSION,
       });
       // Saved BEFORE the upload is attempted, so the path printed under a
@@ -44746,7 +44996,7 @@ async function runParsedCli(
         { agent: plan.agent, provider: plan.provider },
         {
           cliVersion: VERSION,
-          projectRoot: fs.existsSync(path.join(projectRoot, ".ade")) ? projectRoot : null,
+          projectRoot: hasAdeDirIn(projectRoot) ? projectRoot : null,
           // The same probe `ade doctor` runs. It may fail outright — that is the
           // machine this command exists for — and `runTriageCommand` records the
           // failure in the context file instead of taking the handoff down.

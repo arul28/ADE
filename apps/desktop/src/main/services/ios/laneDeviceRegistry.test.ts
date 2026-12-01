@@ -851,7 +851,7 @@ describe("releaseLaneAppleDevice", () => {
       });
 
       expect(result.deletedUdid).toBe("clone-udid");
-      expect(removed).toEqual([path.join("/repo", ".ade", "artifacts", "apple-recordings", "lane-1")]);
+      expect(removed).toEqual([path.join("/repo", ".daex", "artifacts", "apple-recordings", "lane-1")]);
       expect(store.rows["lane-1"]).toBeUndefined();
     } finally {
       platformSpy.mockRestore();

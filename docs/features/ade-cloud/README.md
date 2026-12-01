@@ -41,7 +41,10 @@ Desktop main (`apps/desktop/src/main/services/adeCloud/`):
   change, move, the CLI's lane views.
 - `cloudAgentActions.ts`, `cloudBrainMaker.ts`, `cloudDesktopActions.ts`,
   `cloudTierRequestActions.ts`, `cloudActionArgs.ts` — CLI and agent verbs,
-  approval cards.
+  approval cards. A card goes to the project that holds the asking chat
+  (`setCloudCardChatLocator` in `adeActions/registry.ts`, set by the brain from
+  `crossScopeChats`), so a `--project-root` call for another project still asks
+  in that chat.
 - `cloudSignInStore.ts`, `cloudSignInActions.ts`, `cloudClaudeSignIn.ts`,
   `claudePassStore.ts`, `claudePassVerify.ts`, `cloudSignInEndWarning.ts` —
   DAEX Cloud keys, Claude passes; `services/providerLogins/` carries sign-ins to
@@ -75,8 +78,8 @@ Server (`apps/account-directory/src/cloud/`): `routes.ts`, `store.ts`,
 `launchFiles.ts`, `moves.ts`, `laneBackups.ts`, `idleCleanup.ts`,
 `planCleanup.ts`, `updates.ts`, `computerStatus.ts`, `automations.ts`,
 `eventWakes.ts`, `limits.ts`, `integrations.ts`, `ctoCopy.ts`, `referrals.ts`,
-`freePlan.ts`, `safety.ts`, `blocks.ts`, `costReport.ts`, `gravity.ts` and the
-`sponsored*.ts` files.
+`freePlan.ts`, `safety.ts`, `blocks.ts`, `costReport.ts`, `gravity.ts`,
+`adPrice.ts`, `adProof.ts`, `gravityAd.ts` and the `sponsored*.ts` files.
 
 Shared: `apps/desktop/src/shared/adeCloud.ts`, `adeCloud/` (binding, chat queue,
 account calls), `cloudApiClient.ts` (typed fetch client), `cloudTiers.ts`,
@@ -129,6 +132,96 @@ activity, so the brain pings its wake URL while work runs (5-minute provider
 timer as backstop); a sleep usually keeps memory but not always; an `update`
 recreates the container (home folder stays).
 
+### The DAEX Cloud Mac (behind a switch)
+
+A Mac (NoMac's, secret `NOMAC_API_KEY`) is a second kind of cloud computer:
+a `cloud_computers` row with `provider = 'nomac'`, `os = 'mac'`, `type =
+'mac'`, id `mac` + 32 hex (Agent 37's are 10 characters). Every caller holds
+one router, `createComputerProvider` (`computerProvider.ts`; the Mac in `macProvider.ts`, its drives in `macDrives.ts`): a Mac's id goes to
+NoMac, everything else to Agent 37. Contract shapes: `CloudMacOffer`,
+`CloudMacState`, `CLOUD_MAC_UNSUPPORTED` in `contract.ts`.
+
+- **Switch.** `mac_computers` (`off`/`testers`/`all`, ceiling `MAC_COMPUTERS`,
+  testers through `cloud-owner.mjs mac`; [account test tool](account-test-tool.md)).
+  At `off`, or for an account it doesn't reach, no answer names the Mac: no
+  catalog `mac`, no Mac in a list (a GET answers 404), `os: "mac"` refused
+  like an unknown size, a Mac lane without a computer reads as `default`, and
+  a hidden Mac doesn't count toward the computer limit or as awake. Going
+  back stops a running Mac at the next tick (within a minute; billed by the
+  minute until NoMac shuts it down) and keeps its drive under the idle
+  cleanup clock; no hidden Mac starts again. The person still sees the lane
+  and its chats, with a plain stopped computer (`hiddenMacInstance`): a wake,
+  start or send answers `CLOUD_COMPUTER_UNAVAILABLE_SENTENCE`. When the
+  switch reaches the account again, the lane is a Mac again and its next
+  start continues from its drive.
+- **Launch.** Only through the server launcher (`os: "mac"`): the bare machine
+  launch and `POST /cloud/instances` refuse a Mac (`mac_unsupported`).
+- **Lifecycle.** A start asks NoMac for the label `adem:<id>` with its drive
+  (`reuse`, `require_drive`, the template drive `mac_template_drive_<channel>`
+  for a first start). A full NoMac queue holds the start (`mac_state =
+  'queued'`, an hour at most, retried by the tick). A ready Mac is booted once
+  per session by a NoMac job running `~/drive/.daex/boot.sh` with the join
+  code worked out again from the launch; three failed boots stop the Mac and
+  fail its launch with what to do. A client's read answers with the Mac's last state
+  and writes none: only the tick and the webhook move a Mac to running and
+  start its charge. Whoever polls, one client read of a Mac in 10 s asks
+  NoMac (`mac_read_at`), for 1.5 s at most (NoMac takes seconds at the moment
+  a Mac turns ready); it starts a boot that is due after its answer
+  (`waitUntil`, 20 s), and the tick or the webhook finishes it. The tick also extends a session near
+  its time limit, and stops NoMac sessions no row holds. Webhooks (`mac.*`,
+  `drive.*`) re-read the Mac rather than trust the delivery. A channel with
+  no template drive uses stable's; with none at all, no Mac is made or
+  started (NoMac copies a template only into a new drive).
+- **Test Worker.** A test Worker (`MAC_DIRECTORY_URL`, label prefix
+  `ademdev:`) gives its Mac's boot its own address and Clerk together with
+  `ADE_ALLOW_DEVELOPMENT_CLERK=1` (`testWorkerAccountEnv`); without the
+  override a release build ignores the address and joins production.
+  Production sends none of them, so its Macs use the built-in production
+  server.
+- **Money.** 500 thousandths a minute (`MAC_MILLI_PER_MINUTE`,
+  `multiplier_milli = 30000`), by the whole minute (`stretchChargeEnd`); only
+  `running` meters. Under Pricing v3 a Mac is a computer for the ad price:
+  400 a minute with ads at the default 20% (`computerRatesMilli`), moved by
+  the same `rateMoveStatements`; a move inside a minute charges the whole
+  minutes so far at the old price and the minute begun at the new one. The
+  catalog's `mac.adCreditMilliPerMinute` is sent only under Pricing v3, and
+  `/public/pricing` says `mac: true` only while `mac_computers` is `all` in
+  force (`macMode`). The drive is the
+  Mac's (no plan disk). A kept drive unused for 25 days gets a short upkeep
+  session (DAEX pays). The owner report carries Mac minutes, drive saves and
+  upkeep.
+- **Delete while the drive saves.** NoMac refuses a label's delete until the
+  drive is saved. A person's own Delete answers "The Mac is still saving its
+  drive. Try again in a minute." A launch's own delete (a cancel, a failed or
+  timed-out launch, a Retry) instead marks the stopped Mac
+  (`mac_delete_after_save_at`) and answers as usual; the marked Mac holds no
+  place on the account, is left out of the person's instance list and account
+  read (reported with `deletedInstanceIds`), cannot start, gets no upkeep, and
+  the launch sweep
+  (`deleteMacsAfterSave`) deletes it and its drive after the save.
+- **Updates and the screen.** Each session's start brings a Mac's DAEX to
+  its channel's newest build before the brain starts (forward only, bounded,
+  `ADE_MIN_VERSION` as the floor), and grants the brain Screen Recording and
+  Accessibility, so `daex screen` drives the Mac's own screen. A brain of a
+  later release brings an older drive's scripts to its own. Details:
+  `infra/ade-cloud-mac/README.md`.
+- **Not on a Mac.** Resize, disk grow, copy, move, update, backups, public
+  ports, signed URLs, auto-sleep settings: `409 mac_unsupported` with the
+  sentence in `CLOUD_MAC_UNSUPPORTED_SENTENCES`.
+- **Clients.** With no catalog `mac`, no client shows a Mac. Desktop and web
+  word it in `shared/cloudMac.ts`; the phone in `CloudMacWords` and
+  `CloudMacPhase` (`CloudPhoneFormat.swift`). Each client hides what the
+  instance's `unsupported` lists, and shows the catalog's provider refusal
+  (`providers`) before a start. A person picks Linux or Mac for a new lane;
+  the saved `cloudDefaultOs` (synced account setting) applies only to a
+  person's own picks on desktop and web. Agents, DAEX MCP, automations and
+  `daex` without `--os mac` start Linux, and an agent's Mac start needs the
+  person's yes. A kept Mac lane continues on a Mac. Settings' Mac pieces are
+  their own components (`CloudMacRowNote`, `CloudMacExplainer`,
+  `CloudMacSizeCard`, `CloudMacRateRow`), each fact in one of them.
+- **Known limit.** The phone doesn't read the synced `cloudDefaultOs`: its
+  pick starts on Linux each time, until that setting reaches iOS.
+
 ## Access
 
 `getCloudProvider` returns DAEX Cloud for a signed-in account (the bearer is the
@@ -153,12 +246,18 @@ server with `ADE_ACCOUNT_DIRECTORY_URL`.
   computer for one lane, then hands the launch to that computer's brain. See
   [Chat › DAEX Cloud lanes](../chat/README.md#daex-cloud-lanes).
 - **The composer**: one DAEX Cloud row in "Run on"; a size button (default
-  `cloudDefaultTier`, Small); Send turns off when the account is out of credits,
+  `cloudDefaultTier`, Small). A size pick there, or in the new lane dialog,
+  saves `cloudDefaultTier`, as the Linux | Mac pick saves `cloudDefaultOs`; a
+  Linear batch and a deleted computer's banner keep their own pick. Send turns
+  off when the account is out of credits,
   at its computer limit, or the disk is full.
-- **A cloud lane's chat**: one cloud button in the header
-  (`CloudLaneHeaderButton.tsx`) showing asleep/waking/awake, with the status
-  menu, Wake, Keep, Change size, Sleep and Delete lane. It is account level, so
-  it works from any machine.
+- **A cloud lane's chat, CLI session or shell**: one cloud button in the
+  header (`CloudLaneHeaderButton.tsx`) showing asleep/waking/awake, with the
+  status menu, Wake, Keep, Change size, Sleep and Delete lane. It is account
+  level, so it works from any machine. A CLI or shell header mounts it through
+  `SessionCloudLaneButton`, scoped to the Work row's pin so Wake connects the
+  session's machine. The phone's chat header and terminal screen show
+  `CloudLaneHeaderStateButton` (`WorkCloudMachine.swift`).
 - **CLI**: `daex cloud` (`daex help cloud`), `daex chat create --machine cloud`.
 - **Phone**: the `cloud.read` / `cloud.write` sync commands.
 - `BringYourOwnCloudCard.tsx` is layout only behind
@@ -258,8 +357,9 @@ Medium-hour; the person sees credits.
 
 - **Sizes** (`catalog.sizes`): Small (2 vCPU / 4 GB, uses no credits, disk ≤12
   GB), Medium (4/8, 1×, 20 GB), Large (4/8 full, 2.5×, 50 GB), X-Large (4/16
-  full, 4×, 100 GB). The DAEX Cloud iPhone draws one credit a minute
-  (`credits.ts`, `phones.ts`).
+  full, 4×, 100 GB). The DAEX Cloud iPhone draws one credit a minute,
+  charged by the second (`credits.ts`, `phones.ts`); the Mac stays by the whole minute. Pricing v3 changes the shown scale and these
+  rates: [the ad price](#the-ad-price-pricing-v3-behind-a-switch).
 - **Disk is per computer** up to its size's `diskMaxGb` (`disk_limit`,
   `tier_limit`); no extra disk is sold.
 - **Computer limit** counts every computer, asleep or not; at the limit, 403
@@ -305,6 +405,20 @@ and re-read with a doubling wait. The lane stays (reason `idle_cleanup`) and the
 next message makes a new computer. The warning lists ignored files that would be
 lost (`cloudIgnoredFiles.ts`).
 
+A held computer's notice, lane band, cloud menu, Computer tab and email share
+one word builder, `idleHeldWords` (`contract.ts`): what happened, the one
+action that ends the hold, and "Why?". The server tags each entry with
+`held.kind` (`idleHeldKindOf`, read from the stored reason with the product
+name ignored, so a reason stored as "ADE …" still matches; no column). The
+account read sends the reason with each sentence DAEX writes in today's words
+(`idleHeldReasonNow`); a lane name, a path or an unknown sentence stays as
+stored. **Delete
+anyway** (desktop and web, never the email) is one confirm, then
+`DELETE /cloud/instances/:id` with `keepLane`: only the computer goes, the lane
+and its chats stay, and nothing is checked, saved, pushed or woken. A held
+computer with no lane gets a plain delete that keeps its saved chats (the
+server refuses `keepLane` there with `no_lane`).
+
 ### Lane backups at rest
 
 Server `laneBackups.ts`, computer `cloudLaneBackup.ts`. Before every rest, each
@@ -333,7 +447,10 @@ A disk only grows (`resize` with `disk`): by itself near full while idle
 (`cloudDiskGrow.ts`), from the Android pane (a first emulator needs ~7.2 GB;
 `androidDiskGuard.ts`), or by an agent (`daex cloud resize --free <GB>`,
 `cloud.grow_disk`, fit by `cloudDiskGrowFit`). Inside the size's maximum it needs
-no card; past it the server refuses (`tier_limit`). The grow restarts the
+no card; past it the server refuses (`tier_limit`). Disks grow in 4 GB steps
+from a 4 GB start, so a maximum off that ladder (Large's 50 GB) tops out at the
+last whole step (48): a `--disk` at or under the maximum stops there and says
+why, while a `--free` that needs more than it is refused. The grow restarts the
 computer at idle; chats continue after it (cause `disk_grow`). Chat cards come
 from `shared/cloudDiskGrowCard.ts`.
 
@@ -344,23 +461,809 @@ holds the partner key (`GRAVITY_API_KEY`): switches `gravity_ads` (`off`,
 `testers`, `all`) and `gravity_live`, the plan, the country
 (`GRAVITY_COUNTRIES`), the account's consent (`cloud_sponsored_consent`, one per
 account) and that the chat runs on the account's own live DAEX Cloud computer.
-Chats on the person's own machines never get a card.
+A chat on the person's own machine gets a reply's card only as a DAEX Free
+Models chat or, under Pricing v3, one that holds the account's cloud iPhone;
+with ads on and the notice shown, it may also show a routed card for a lane it
+made on DAEX Cloud (below), and that card's request, made only once a card
+is owed, sends Gravity that chat's last message and reply.
 
 - Formats (`gravity_format`: `below_reply`, `above_prompt`, `inline`, or `split`
   for an A/B test); placements `ade-<surface>-<format>`; at most one card per
-  finished reply, claimed on the server before asking Gravity.
+  turn, claimed on the server before asking Gravity.
+- **When it is asked** (`gravity.ts` `handleAd`): desktop and web ask when the
+  turn's message appears (`phase: "send"`, under the turn's id as its first
+  message carries it; a message sent during the turn shares it), in parallel
+  with the model, while the window and the chat's pane are visible, wherever
+  the chat is scrolled and whatever card holds the window's one place. The
+  server asks Gravity then and keeps the answer; the client draws nothing of
+  it, so a card it got draws only through the reply's end's ask, while that
+  place is on screen and free, and sends its view link only once seen. At
+  the reply's end the client asks once more under the same id, as older
+  apps do, with the turn's text: every rule is checked again, that ask
+  counts the ad price proof and delivers the notice,
+  and it reads the kept answer. An ask with no text is answered no card and
+  is no proof and no notice. When the send's request got no card (it had
+  only the message), the reply's end asks Gravity once more, for its own
+  placement, with the request and the reply, under one claim so several
+  screens make one request, and never a third. The reply's end takes that
+  claim itself when it lost the first claim to the send's ask, or found a
+  first claim gone stale. After the send's answered no card, that second
+  request is no new card event (no Free Models meter reset); one that takes
+  over a stale first claim stands in for the turn's card request (its one
+  event, a reset in a Free Models chat). Neither is a new proof, and both
+  have their own daily count
+  (`ad_retry` 60, `fm_ad_retry` 200 in Free Models chats: half the first
+  requests', so the first requests' limits are as before and both together
+  stay under one and a half times them); with that count used up, or
+  Gravity down, the send's no card is the turn's. A card once kept is never replaced: a
+  screen of another placement (the desktop sent, the iPhone or the web asks
+  at the reply's end) gets no card, as before. A request still out when the
+  reply's end asks is waited for, once per ask and from its start: every ask
+  is answered within 8 s (the apps wait 10 s), and makes a request of its own
+  only with 6.5 s still left (4 s for Gravity's answer, 1.5 s for the icon, a
+  second for the writes). Still out, it answers `unavailable`, which the apps
+  ask again on at the next look. A request whose claim was taken over (it
+  outlived the 15 s after which a claim counts as dead) never saves its late
+  answer and returns the turn's. Only the reply's end's answer draws. A turn
+  whose first message carries no id (Codex's first message of a turn, before
+  the app server names it) is asked for only at its end. A failed or stopped
+  turn asks nothing at its end: its send's request, if one went, is never
+  shown and proves nothing (a Free Models `no_cards` refusal still asks, and
+  reads the kept answer). The iPhone app and older desktop builds ask only at
+  the reply's end, as before, with three differences: two screens asking at
+  once now wait for the one request's answer, a request still out answers
+  `unavailable` instead of no card, and a claim left by a request that died
+  may be taken once more.
+- **Timed and routed cards** (`sponsoredCards.ts`, each behind its own setting:
+  `gravity_timed_cards`, `gravity_routed_cards`, `off`/`testers`/`all`, default
+  `off`, both held under the deploy switch `GRAVITY_CARDS`, where unset is
+  `off`). With both off every answer and every row is as before them: the
+  account read leaves `sponsoredCards` out (and reads no tester row for it),
+  both phases answer `off`, a turn id starting `timed:` or `routed:` is
+  answered as any other, `/seen` writes what it wrote before, the reply's
+  ask, its proof and the ask at the send are unchanged, and the owner's report
+  counts the old kinds as before. The few answers that changed for every
+  setting are fixes: a turn id under a row prefix (below), and the refusal
+  sentence for a lane a chat's agent starts. Only an app that sends the
+  Pricing v3 header, on an account Pricing v3 reaches, gets either: elsewhere
+  a timed ask answers `off`, writes nothing, and the account read names no
+  timed rule.
+  - Timed (`phase: "timed"`): while a turn runs, one card docked above the
+    prompt box, for that turn only. The ask names the running turn's id, and
+    the server takes it only when that turn's own request is on record for
+    this account and chat: the ask sent with the turn's message (`phase:
+    "send"`, its turn row or its `ask:<turn>` mark), made in the last 12 hours
+    (`TIMED_TURN_MS`), with no reply's-end proof of the turn yet, all read in
+    the slot's claim itself. Otherwise `no_turn`, which the app asks again a
+    minute later, 3 times at most in a turn. So one ask at the send opens its
+    turn for timed cards for 12 hours, at most one per spacing; a send ask the
+    day's limit refused opens it too. The turn id at the send is the app's
+    word. The card backs only the targets that turn's request named (its
+    computer, or the cloud iPhone it held), never one the timed ask adds; a
+    chat that request named none for gets `not_cloud`, except a DAEX Free
+    Models chat on the person's own machine, whose card only starts its meter
+    over. Spacing, all by the server's clock and claimed in one statement:
+    the owner setting `gravity_timed_minutes` (default 15) since the chat's
+    last card request or counted proof (a message sent in the turn starts
+    them again; marker rows never do) and since the turn's own `ask:<turn>`
+    mark (so the first timed card waits its spacing from the send), at most
+    one timed card per computer (or per the account's phone) every
+    `gravity_timed_minutes` whatever chat asks, and the account's gap. Then
+    the day's timed requests (the owner setting `gravity_card_daily`, default
+    60, kind `card_request`); a refusal says when it works again
+    (`retryInMs`: the spacing's end, or the next UTC midnight for `limit`,
+    which keeps no slot, so the ask at midnight is never refused for it).
+    Only a request that goes writes what it buys, each write tried twice: the
+    proof for the named targets first, kind `reply`, under the slot's key,
+    with the same window and 4-hour backing as a reply's proof, and only then
+    a DAEX Free Models chat's meter start over (`fmr:timed:<ms>`, once per
+    slot). A proof whose tries left no row gives the slot back, starts no
+    meter over and answers `unavailable` with `proved: false`: the app asks
+    again in a minute, and the reserved request that never went backs
+    nothing. One whose row went in before its tries failed (or can't be read)
+    keeps the slot and its request goes, so no proof stands without its
+    request; the proof is written once more. The slot's key is the
+    request's own, so a try that finds its row finishes the cut try's
+    settle in the window that request names (a DAEX Free Models chat's
+    own), before any meter start over, and never counts it twice. The
+    app waits for its own ask at the turn's send to be answered before its
+    first timed ask, and counts the minutes from the turn's own
+    start, not from when the window opened. A turn no ask at its send was made for (the window
+    hidden then, the iPhone app, an older app, an agent's own continuation)
+    gets no timed card: an honest limit.
+  - Routed (`phase: "routed"`): a chat whose agent started a lane on DAEX Cloud
+    shows a card for that lane's computer. The link is the launch the server
+    kept (`cloud_launches`, kept 7 days): `madeBy` with `agent: "chat"` naming
+    the parent chat (the app's word: the server can't check which chat asked),
+    a `session_id` (the lane's own chat, reported by the lane's launch), and a
+    copy of that chat saved by the lane's own computer as a person's chat
+    (also the app's word: the lane's computer reports it). The
+    parent's own computer, a lane whose chat is the parent, and a computer
+    holding a copy of the parent are never its lane. A launch an automation or
+    DAEX MCP asked for is never a chat's. The lane must be awake, at two
+    prices, with no full-price work, its own chat not on a screen (`/seen`),
+    and its ad time ended or ending within the gap; the server picks at most
+    one, the soonest to end. The app asks first with no text: the server
+    answers `none_owed` (with when to ask again), `too_soon` or `limit` when
+    the account's gap, the day's routed requests or (live ads only) the day's
+    live ceiling would refuse a card now, or else `needs_text` naming the
+    lane, and only then does the app send the parent chat's text (never the
+    lane's). Then the account's gap (the owner setting
+    `gravity_card_gap_minutes`, default 5 minutes after a card, 1
+    minute after a request that showed none) and its own day's count (the
+    owner setting `gravity_routed_daily`, default 96, kind `routed_request`;
+    a `limit` keeps no slot). A request that goes writes the lane's proof
+    first, before the partner is asked, tried twice, only while the lane's
+    computer is still the account's, not deleted and awake (read in the
+    insert), whatever the partner then answers (a card, no card, a failure):
+    `proved` says it counted. A proof whose tries left no row, or whose row
+    stands, is handled as a timed card's. That proof buys
+    one window for that one lane and nothing more: it backs no message, clears
+    no opening (`lastCardSql`, `backedSql`, `openingTimesSql` and
+    `accountOpeningTimesSql` leave routed rows out, matched case-exact), and
+    starts no meter over. It fails closed on where the parent runs: a
+    computer the client names must be the account's own, not deleted, and have
+    saved the parent's copy; a parent named on no computer must have no copy
+    on any. Only the chats in the account read's `routed.parentChats` (those
+    that made a lane on a computer the account still has, at most 20) ask,
+    only while the window is visible, with ads on and the notice shown. A chat
+    on the person's own machine watches only that list, not the account, until
+    it is named there: it reads the account once when it mounts before any
+    read in the window, and, only while the account names routed cards, once
+    as each of its turns ends (at most one such read a minute). A parent on a
+    new cloud computer that answers `not_cloud` is asked again each minute
+    while its first turn runs and 2 minutes after it. A card owed 5 minutes
+    takes the place even from the chat's own card on screen less than 2
+    minutes.
+  - Both: at most one timed or routed card per account every
+    `gravity_card_gap_minutes` (an owner setting, default 5), across chats and
+    devices; a person's recent input in the window (`gravity_active_minutes`,
+    an owner setting, default 5) gates only the timed and routed asks, never
+    the reply's ask, its proof or the ask at the send (the app's word, like
+    the card's place on screen). The desktop listens for that input only
+    while the account read names a timed or routed rule. Row prefixes are the
+    server's: a turn id starting with one it writes (`ref:`, `ask:`, `rel:`,
+    `fmr:`, `msg:`, `new:`, `cov:`) in any letter case gets `no_fill` on every
+    ask path whatever the settings (before, `ask:…` at a reply's end was
+    taken, a defect), and `/sent` stores every message under its own prefix.
+    Keys `timed:<ms>` and `routed:<ms>` are refused the same way while either
+    switch is on, and the server's queries match them case-exact.
+    One card at a time per window: a routed card may take the place of the
+    chat's own reply or timed card once that was on screen 2 minutes. Their
+    fills and hides count as `card_fill` and `card_hide` in the owner's report,
+    never in a reply's columns. A launch made by a chat's agent has no first
+    message of a person behind it: it gets no first-message proof, and on Free
+    at 0 credits it is refused with a sentence that says so. The iPhone app
+    asks for neither yet.
 - Gravity's own renderer is used when the client names one (`web1`, `psp1`); DAEX
   keeps placement, hide and link rules.
 - **Index pick** (`daex cloud recommend --need "…"`): an agent on a DAEX Cloud
   computer asks for a service; refused for people, DAEX MCP, automations and
   subagents, and while nobody has the computer's chat open.
-- Daily limits per account (120 ads, 20 searches); viewer rows pruned after a
-  day. iOS asks App Tracking Transparency once before the first card.
-- **Small on Free** needs cards: without a recent US look and a yes, Small costs
+- Daily limits per account (120 ads, 400 in DAEX Free Models chats, 20
+  searches, the second requests' own 60 / 200, timed cards' own
+  `gravity_card_daily` (60) and routed cards' own `gravity_routed_daily`
+  (96)), and an optional ceiling on live requests a day
+  for every account together (`GRAVITY_DAILY_LIMIT`, ads and the Index; unset
+  is none; test ads never count against it); all sponsored calls share a rate
+  bucket (`sponsored`, 30 a minute per account), which only stops a loop.
+  Viewer rows pruned after a day. iOS asks App Tracking Transparency once
+  before the first card.
+- **Small on Free** (before Pricing v3) needs cards: without a recent US look and a yes, Small costs
   half a credit an hour (`sponsoredSmall.ts`, `SMALL_NO_CARDS_RATE_MILLI`). A
-  tripwire alerts the owner when looks come from DAEX Cloud's own network.
+  look is a turn's first ad request in the account's own DAEX Cloud chat
+  (`noteCardRequest`, any answer, a no-fill too); an open chat or terminal
+  (`/seen`), the US notice and a yes in Settings never count. A tripwire
+  alerts the owner when looks come from DAEX Cloud's own network.
 - Consent rules by law (`sponsoredConsent.ts`) are written once in
   [account-test-tool.md](account-test-tool.md#where-cards-start-on).
+
+### The ad price (Pricing v3, behind a switch)
+
+`adPrice.ts` (the price), `adProof.ts` (a message's proof), migrations
+`0073_ad_price`, `0074_ad_price_outside`, `0075_phone_ad_minutes` and
+`0077_first_proof_on_reservation`. Under Pricing v3 every plan can turn ads on, and
+a computer or the DAEX Cloud iPhone used with ads costs less. All of it is behind
+the setting `pricing_v3` (`off`, `testers`, `all`; held under the deploy var
+`PRICING_V3`, unset is a hard off). At `off` no answer and no number changes.
+`ad_discount_pct` (default 20) and `ad_window_minutes` (default 60) are owner
+settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
+"Pricing v3" section of `contract.ts`.
+
+- **Rates** (`plans.ts`, `pricingV3Rates`): milli-credits stay as stored; the
+  catalog adds `creditScale` 10 (one shown credit is 100 milli),
+  `sizes[].adMultiplierMilli`, `phone` and `freeSmallMilli` (Free's Small full rate, for the Free plan card on any plan). Each ad rate is the full rate less
+  the discount, rounded down to a whole shown credit (`adRateMilli`); shapes
+  not in the size list round down too (`v3FullRateMilli`). The iPhone is 500
+  milli a minute. Small on Free is 500 milli an hour full and free with ads
+  while `gravity_ads` reaches the account; Small on a paid plan is free. At a
+  discount of 0 both rates are equal and apps show one price.
+- **Where ads are**: on to start in the US outside California; asked first in
+  California, Canada, the UK and Australia; nowhere else. No ad before the
+  account saw the notice (`notice_seen_at`, sent as `noticeSeen` on
+  `PUT /cloud/sponsored/consent`; one answer on every device). On Free a yes
+  given before Pricing v3 counts as the notice seen (`adsOnOf`): the account
+  read, the price, a message's or a first message's proof and a reply's ad all
+  follow it, on every app. `noticeSeen` stays false until the person answers,
+  so the apps still show the notice once; a paid plan's yes waits for the
+  notice. Where ads start on, ads are on from the first minute, before the
+  notice is answered, on every plan (`adsOnHere`): only a no on record (even
+  one run out) keeps them off. The account read's `ads.on`, a message's or a
+  first message's proof and the price follow it. The first reply's ad request
+  delivers the notice: it counts as its proof and gets no ad (`notice`), with
+  nothing sent to Gravity and no card request kept, and the server marks the
+  notice delivered (`ad_notice_shown_at`, migration `0084_ad_notice_shown`;
+  the read's `noticeDue` turns false). From the next reply ads show, as after
+  a yes, with no hashed email; the agent Index and `/seen` still wait for a
+  real yes. Before the notice is delivered, proofs count for 24 hours from the
+  account's first counted one (`ad_first_proof_at`, `UNANSWERED_PROOF_MS`),
+  so an app that never asks for an ad can't keep the price with ads; past
+  that, `ads.on` is false and the price full until a reply delivers it. A
+  reply on the account's cloud computer, or in a chat on the person's own
+  computer that holds the cloud iPhone, delivers it (a DAEX Free Models
+  chat's ad request does not). "Turn off ads" is the full price at once. Each request is judged where it comes from: from California
+  or another ask-first place, or with Global Privacy Control, no proof counts
+  without a yes and the notice seen, while a window opened elsewhere runs to
+  its end, as for a notice's yes. Only an app that sends `X-ADE-Pricing: 3`
+  gets this; an older app keeps `adsOnOf`. The credits emails and a
+  launch's stop sentence have no request: "ads on" for them is a yes with the
+  notice seen, or a delivered notice with no no since. An `out_of_hours`
+  refusal to a header app is worded for its request's place, both ways, and where there are no ads it names only the paid ways (`wayOutHere`).
+  Answers have
+  their own rate bucket (`sponsored_consent`, 20 an hour per account), since
+  each one moves the account's prices.
+- **What makes a minute cost the ad price** (`decidePrice`, in this order):
+  ads off (and no live DAEX Free Models proof) is full; full-price work is
+  full; otherwise a proof inside the window is the ad price, and no proof is
+  full (`not_in_use`, or `unverified` after a request that did not count).
+- **Proofs** come from an app a person uses, never from the cloud computer: a
+  finished reply's ad request (`POST /cloud/sponsored/ad` at the reply's end
+  with the turn's text, counted when no ad fills too, once the ask is a card
+  request; the ask sent with the message, `phase: "send"`, is never one: it
+  leaves a mark, `ask:<turn>`, that backs its computer's messages and moves no
+  window, for a brand-new chat no computer saved yet too (the account's own
+  computer it names); an ask that reads the turn's kept answer leaves no mark.
+  Desktop and web send it under the id the turn's reply ends with: the one
+  its first message carries, or for Codex, whose message carries none, the
+  one its app server names when it starts the turn, `sentTurn`; every chat
+  provider sends it on every turn; a CLI session sends none and holds the
+  full price) and a sent message (`POST /cloud/sponsored/sent`). Each restarts
+  that computer's (or iPhone's, through `phoneId`) window. One (account, chat,
+  turn or message) counts once on any number of devices (`cloud_ad_proofs`), and
+  only for the caller's own computer. A DAEX Free Models chat's ad request
+  names its chat's computer and held iPhone like any chat's (desktop and web
+  `SponsoredReplySlot`, phone `WorkSponsoredCards`); on the person's own
+  computer both are null. Apps send `/sent` only while the account
+  state has `pricing`; a caller Pricing v3 does not reach gets a cheap 404.
+  A chat holds the iPhone when the brain that drives it names that chat
+  (`cloud_phone.getStatus.chatSessionId`: the chat that started it, or the
+  chat of its latest call). Desktop and web read that from a phone read alone,
+  never from an account read that may predate the phone, and the chat reads
+  the phone once at each turn end (only for an account with the phone, also
+  on the tab's own machine), so the message sent right after a start names
+  it.
+  `/sent` has its own rate bucket (`sponsored_sent`, 60 a minute).
+- **Bounds on a message's proof** (`adProof.ts`, `adPrice.ts`
+  `countAdProof`; a proof is the app's word, since the server never sees a
+  cloud chat's messages). `/ad` needs a saved copy on that computer and the
+  turn's text; its turn id is the app's word too, but each reply's proof has
+  a card request behind it: it is written only once the ask reached Gravity's
+  request for its turn, read the kept answer of a request that went, or was
+  refused by the account's day of requests (120, 400 in DAEX Free Models
+  chats), and such refusals count only a day's requests' worth
+  (`DAILY_LIMITED`). An ask that asks nothing (no text, or no time left after
+  waiting for another request) proves nothing. A card request for a computer
+  (or the account's iPhone) is a reply's proof there or the mark of the ask
+  sent with a turn's message there. A message's proof (`/sent`, a message
+  that wakes a computer, and a new computer's first message) is judged on each
+  computer and iPhone it names, in this order:
+  - **backed**: that computer (or the iPhone, all its sessions as one) had a
+    card request of its own in the last 4 hours (`CARD_BACKS_MS`). It counts,
+    with no room needed, as a saved chat's message (`msg:`, the whole window,
+    no cap for a chat no computer saved yet): steering a long turn, a brand-new
+    chat's first turn, a person who saw a reply lately.
+  - **covered**: a proof that covers (a reply's, or a message's that was
+    backed or opened a window) was counted there in the last 15 minutes
+    (`MESSAGE_COVER_MS`). A stop and a resend: it counts, its window starts
+    again, and it costs nothing. Its own row (`cov:<message>`) never covers a
+    later message, so a window runs at most 15 minutes plus the window past
+    the last proof that covers. A chat no computer saved yet stays under its
+    cap (below) here too.
+  - **opening a window**: anything else. It counts only while that computer
+    (or the iPhone) has opened fewer than 3 since its own newest card request
+    (`OPEN_MESSAGES_AHEAD`) and the account fewer than 6 across every target
+    (`OPEN_MESSAGES_A_DAY`: computers, deleted ones, iPhone sessions, and
+    creates whose first message isn't counted yet), looking back a day
+    (`OPEN_MESSAGES_MS`). The 6 are a fixed number: more computers bring no
+    more. A card request clears only its own target's openings, never
+    another's, and nothing holds past a day. A message row opened a window
+    exactly when it was written more than 4 hours after its target's newest
+    card request, so no column says so. A create checks the account's day of
+    proof rows and its room in its reservation's own write
+    (`firstMessageRoom`) and otherwise starts at the full price.
+  One statement decides every target's rule and writes the message's rows
+  (one row when its targets agree), so a message counts once and moves the
+  owner's day count once. A message refused only for want of room is kept a
+  short while (`ref:`, no proof), in one statement that reads the same rules:
+  the app sends the turn's card ask with it, and when that ask's mark lands a
+  moment later the message counts after all (`noteSendCardRequest`, only on
+  the computer or iPhone the mark names). A mark that lands between the
+  message's refusal and its keep finds nothing to repair, so the message is
+  tried once more after the keep: in either order the message counts.
+  A `/sent` for a chat with no saved copy on that computer (a first message,
+  or a chat the server has never seen), covered or opening a window, holds
+  the price with ads for 10 minutes, not the window, and counts at most 6
+  times a UTC day per computer (12 per iPhone session); a saved chat, or any
+  backed message, gets the whole window. A
+  DAEX Free Models chat's message counts only for the computer that saved it
+  (or the iPhone it holds), by the same rule. Every proof row, of every kind
+  (a DAEX Free Models proof on the person's own machine too), counts at most
+  2,500 times a UTC day per account (`PROOFS_A_DAY`), a loop stop far past a
+  busy day. Every bound is read in the proof's insert itself, so two requests
+  at once never both pass the last room, and a message counts once under any
+  chat and any of its turn ids. Past a bound the answer is
+  `{counted: false, reason: "not_cloud"}` (the contract has no other word),
+  and the price is synced first, so the price shown is the one charged: apps
+  send `/sent` and ignore the answer, and a surface that ever shows a reason
+  must not read `not_cloud` as "this chat doesn't use DAEX Cloud". The day
+  starts over at 00:00 UTC.
+- **A message that wakes a computer at 0 credits**: the computer wakes at the
+  price it has now (`wakeRateMilli`): a paid plan's Small at 0, a Small on Free
+  with a live proof at 0. A person's message that wakes it is that message's
+  proof first, so a Small on Free with ads on (country with ads, and the notice
+  seen, a yes from before Pricing v3, or no answer yet where ads start on)
+  wakes at 0 credits at the price with ads, while it counts by the rule above
+  (backed by a card request on that computer in the last 4 hours, covered, or
+  opening a window while there is room): through the chat queue
+  (`POST /cloud/chats/.../messages`, a person's send), or
+  `POST /cloud/instances/:id/start` with `adProof: { chatId, messageId }`. A
+  new lane's first message is its new computer's proof the same way, counted
+  at the create, before its hours check and for the price from the first
+  minute, with the whole window: a person's server launch (its first message,
+  under the launch id), a person's message to a resting chat whose computer is
+  gone (the queue's launch, under the chat's id; not a resting CLI's, which is
+  full-price work), or the app's `POST /cloud/instances` with `adProof`.
+  One message id counts once on any chat id, so the app's later `/sent` of it
+  is a repeat, and of two creates naming one message only one gets the ad
+  price (its reservation's write decides; the other is checked and made at
+  the full price). The create's reservation already holds the ad rates and the
+  message (`cloud_computers.ad_first_proof`), so a create that died after the
+  provider made the computer (a request cut off at the app's timeout) keeps
+  that price: the message counts once, at the create, at a replay of it (with
+  its other last steps: a block, an outside agent's work), or in the next
+  minute tick, whichever comes first, and only ever the message the create
+  checked. A proof's row goes in first, alone, and only the request that wrote
+  it moves the windows and the owner's day count after it, so two identical
+  requests in one millisecond count once; each row keeps its own window start
+  (`cloud_ad_proofs.target_at`), and a repeat (a replay, the tick, or the
+  app's retry of a cut `/sent`) sets a window a request cut between the two
+  (or a row from an older Worker) never wrote back to that start, never
+  later. Such a cut loses the owner's day count of that one proof. Until the message counts, the price
+  sync holds it as the read does. A Retry of a failed launch deletes its computer, and with it that
+  message's proof row and its day count (`releaseFirstProof`; a computer kept
+  for its use falls back to its other rows, each at its own window start, so a
+  chat no computer saved keeps its 10 minutes), so the Retry's
+  new computer gets the price with ads from its first minute (a Free Small at
+  0 credits starts), the message still counts once, and one live computer
+  holds it at a time. A computer that ran at the price with ads keeps the
+  window its first message opened in the account's count: its row becomes a
+  released one (`rel:<computer>:<message>`, no window), so that Retry or
+  cancel uses one more of the account's 6; only a computer that never ran at
+  that price gives the room back. On desktop, a wake for a message sent from the app's own window
+  (a send, or a new chat's first message) carries that message as its proof
+  (`personMessageOf`, `remoteConnectionService.ts`), and the app's early
+  refusal (`cloudLaneStartBlock`) lets a person's chat launch on a size free
+  with ads through at 0 credits, never a CLI's. The phone's early refusal
+  (`cloudOutOfCreditsRefusal`, `CloudAdPrice.swift`) does the same for a new
+  chat, a wake by a message, the queue's new computer and the Hub composer:
+  at 0 credits it lets a Small (or a size the server picks) through on a paid
+  plan, and on Free with ads on, and refuses a Mac or a bigger size it knows;
+  its composer shows the desktop's sentence. Its Wake button carries no
+  message, so it stays off at 0 credits except for a paid plan's Small.
+  An automation's or agent's launch has no such proof. Known
+  limit: a new lane in a DAEX Free Models chat with ads off gets none (its
+  proof is the first reply's ad request), so at 0 credits such a new lane is
+  refused. A
+  wake for an outside agent stays refused at 0 credits; a CLI session or an
+  automation started later puts it at the full price, and the zero stop
+  stops it. The credits emails (`hoursWarnings.ts`) say so on Free with ads
+  on: "Small computers keep working in chats with ads: send a message to
+  start one." (`freeSmallWayOut`); a paid plan's read that Small doesn't use
+  credits. The `out_of_hours` refusal on Free adds the same sentence with ads
+  on, and "With ads on, Small computers keep working." where ads are offered
+  but off (the country of the account's ads answer); nothing where there are
+  no ads. A Small's wake or create whose message was refused only for want of
+  room says that instead (open one of its chats and look at the newest reply,
+  then send again, or try later) and carries `adProof: "no_room"`
+  (`CloudOutOfHoursDetail`); the apps show the server's sentence. The ask
+  sent with that message can't back the wake: the apps send it once the
+  computer has the turn, after the wake.
+- **Requests that do not count**: a proof from the network of one of the
+  account's own cloud computers (its `net_asn`, or one it joined from in the
+  last 30 days) is not counted, Gravity is not asked, the owner gets an alert
+  and the price reads `unverified`. A proof from DAEX Cloud's network that is
+  none of the account's computers (a VPN or an office proxy there) counts; the
+  owner gets an alert (`ad_cloud_network`). No ban.
+- **Full-price work** (`fullPriceWork` on the brain's activity report, sent on
+  change with no new poll; `noteActivityReport`; only the newest report by
+  `reportedAt` counts, and work is kept only while Pricing v3 reaches the
+  account; a report naming work goes again every 10 minutes with nothing
+  changed, so work already running when Pricing v3 turns on is priced within
+  that time):
+  - `cli_session`: an agent CLI session is alive on the computer: any of the 13
+    providers launched by DAEX, or one started by hand in a shell and found by
+    its process name (`AGENT_CLI_PROCESS_NAMES`: claude, codex, cursor-agent,
+    agent, droid, opencode, muse). Chat CLIs (`*-chat` rows) count as their chat.
+  - `automation`: an automation's chat has work in hand.
+  - `outside_agent`: an outside agent (DAEX MCP) sent a message through the
+    account queue, or made the computer (a create or copy with outside-agent
+    metadata). It holds until the brain's first report with no agent running
+    and no full-price work after the first report with an agent running that
+    follows the message (the turn it began), whatever the order of other
+    reports; a report written before the message (its `reportedAt`, arriving
+    late) neither begins nor ends that turn. With no turn seen at all, 30
+    minutes. The brain's busy flag
+    doesn't decide it: a waiting provider sign-in or a lane launch keeps the
+    computer awake but doesn't hold the full price. The computer's sleep
+    clears it.
+  - Not detected (a decision: that process list also decides what keeps a
+    computer awake): Pi, Qwen, Kimi, Grok, Copilot, Devin and Antigravity
+    started by hand in a plain shell, and a hand-started CLI that runs under
+    Node (its foreground process reads `node`, not its name). They send no
+    proof, so the computer goes to the full price when its window ends, unless
+    a chat's proofs keep it open.
+  - Not detected: an outside agent on a live link straight to the brain. It
+    sends no proof, so the computer goes to the full price when its window
+    ends.
+  - **Not full-price work (the rule):** a normal chat's scheduled wake-up
+    (`schedule_wakeup`, `cron` on a work chat). With no app open it sends no
+    proof and falls to the full price when the window ends; with an app open a
+    person can see the ad. "Scheduled run" in the plan means an automation's
+    schedule, which is `automation`.
+- **Billing**: the price lives on `cloud_computers.multiplier_milli`; a change
+  ends the stretch at its edge and starts a new one (`rateMoveStatements`).
+  A move off the ad price goes back to the end of the window when the window
+  ended (no use, ads off after a free-model chat's window, the switch turned
+  off, a tick missed); work and ads turned off move at once. A tick's move is
+  void when a newer proof landed since it read (`rateMoveStatements`). The minute tick
+  (`syncAdPricesInTick`) and every write that can move a price (consent, a
+  proof, a report) run the same decision. `ad_full_milli` holds the full rate
+  while a computer is at the ad price, so the settle records the discount
+  (`cloud_computer_days.ad_discount_milli`, `ad_ms`). The iPhone keeps its rate
+  per row (`cloud_phones.rate_milli`; one started before Pricing v3 keeps 1,000
+  a minute with no ad price until it ends, and its stop time follows its own
+  rate) and subtracts `ad_saved_milli`: every minute begun at the ad price,
+  settled before the phone's final charge, stopped at `off`. A minute is
+  taken off once however often the price moves inside it (`ad_paid_until`,
+  which only grows), and a phone's charge is never below its minutes at the
+  lowest ad rate any was taken off at (`ad_rate_milli`). Under
+  Pricing v3 this replaces the 7-day Small rule.
+- **What apps read**: `CloudAccountState.pricing` (only with the request header
+  `X-ADE-Pricing: 3`): the ads state for this request's country, and each
+  computer's and the iPhone's price now, with the reason and `adUntil`. A
+  request without the header is an older build: on Free it keeps today's
+  `sponsored` answer and 7-day look, on a paid plan it gets neither. That path
+  goes away once the client minimum passes the first build that sends the
+  header. Every client builds it in one place (`shared/cloudClientHeaders.ts`):
+  `cloudApiClient`, the desktop's server provider, the web client's account
+  and billing calls, a brain's timed wake and the DAEX Free Models relay. The
+  web shows `sponsored` and `pricing` from its own account read, never a
+  connected computer's (that computer's country).
+- **The iPhone app** (`apps/ios/ADE/Views/Cloud/CloudAdPrice.swift`): reads
+  `pricing` only from its own account read (a machine's copy of the account
+  was read from that machine's country). It sends `/sent` only for a message a
+  person typed (a chat's composer, or a new chat's opening message), for that
+  chat's own computer, and names the cloud iPhone a chat
+  holds as `phoneId` on `/sent` and `/ad`. It asks before starting an agent
+  CLI on a cloud computer while ads are on (open as a chat, or start the CLI at
+  the full price). The Ads switch and the ads notice send `noticeSeen` with
+  the answer. It shows no extra-credits price (App Store rules).
+- **Owner**: `scripts/cloud-owner.mjs ad-price [--days N]` (ad income against
+  the discount, by product), also in the daily sponsored report.
+- **Website**: `GET /public/pricing` (no auth, CORS `*`, no-store) says whether
+  Pricing v3 is on, the visitor's ad terms, and what a Small costs on Free for
+  that visitor (`freeSmallMilli`, by the bill's own rule: 0 while the ad switch
+  doesn't reach everyone). The site reads it once per page load and shows
+  today's prices when it fails (`apps/web/README.md`, "Cloud prices").
+
+### DAEX Free Models (any plan, behind a switch)
+
+Gravity's hosted models (`apps/account-directory/src/cloud/freeModels.ts`;
+consent and country rules in `freeModelsConsent.ts`; migration `0071`), paid
+for by the ads in the chats that use them. Any plan, any machine
+(the person's own computer, their other machines, DAEX Cloud), chat only,
+through OpenCode's provider `ade-free` (`opencode/ade-free/<alias>`,
+`apps/desktop/src/shared/adeFreeModels.ts`). The account server holds
+Gravity's inference key (`GRAVITY_INFERENCE_KEY`, a Worker secret) and is
+the only caller of `inference.trygravity.ai`.
+
+- **Switch:** the instant `gravity_inference` setting (`off` | `testers` |
+  `all`, starts `off`), held under the deploy variable `GRAVITY_INFERENCE`
+  (unset or `off`: a hard off), and off without both `GRAVITY_INFERENCE_KEY`
+  and `GRAVITY_API_KEY`. `all` reaches non-testers only while real ads are on
+  (`gravity_live` under `GRAVITY_LIVE=1`): no free inference behind test ads.
+  Off, the account state leaves `freeModels` out and every route answers
+  `free_models_off`.
+- **Routes** (`CLOUD_PATHS.freeModels*`, the account's own sign-in):
+  `PUT /cloud/free-models/consent` (`granted` | `declined`, per account, with
+  the hashed email and `CLOUD_FREE_MODELS_TERMS_VERSION`; an older version
+  reads as no answer; a no clears the viewer rows; Global Privacy Control
+  from the US turns a yes not given from such a browser into a no);
+  `POST /cloud/free-models/seen` (`chatId`, `device`: someone has that chat
+  open, kept with Cloudflare's `cf-connecting-ip`, user agent, device and
+  country, only while the yes holds); OpenAI-compatible
+  `GET /cloud/free-models/v1/models` and `POST /cloud/free-models/v1/chat/completions`
+  with the chat in `X-ADE-Chat-Id`.
+- **Each call** is checked in order: the switch, the GitHub lock, the yes, the chat id, a
+  viewer record no older than 10 minutes (or a call in the last 5 minutes
+  with a record no older than an hour: a turn that runs on; a person's DAEX
+  Cloud launch on one of these models leaves a stand-in record,
+  `launch:<launchId>`, that the first unreported chat of the account takes
+  over once within 10 minutes; an automation's or agent's launch leaves
+  none), the viewer's
+  country (`GRAVITY_INFERENCE_COUNTRIES`, default `US,CA`), the hashed email
+  (an iPhone viewer without tracking allowed has none), then 50 a minute per
+  account, 550 a minute for every account together (both answered 429
+  `free_models_limit` with `retry-after`, the seconds to the next minute, which
+  OpenCode waits out; the desktop's retry row shows the server's sentence and
+  the wait) and 2,900 a UTC day per account (`fm_request`, a 403), the no-ads
+  meter (below), and Gravity's 8 MiB. The alias becomes Gravity's
+  model id, `n` and audio go, the output limit is held to 1-65,536, and the
+  server adds `session_id` (the chat's ad session, the same hash the ads
+  send), `email_hash`, `user_ip` (the viewer's address, never the chat
+  machine's) and `stream_options.include_usage`. The stream passes through;
+  its usage chunk is added to `cloud_free_model_chats`.
+- **Locked by the GitHub rule** (`freePlanGithub.ts` `freeModelsHoldOf`, the
+  same rule as the Free plan's credits): a Free account (a `past_due` paid one
+  too) with no card on file (`free_card_unlocked_at`, or a subscription
+  before) is locked while its `free_github_hold` is set: `no_github`,
+  `too_new`, `used` (the GitHub account gave its free plan to another DAEX
+  account) or `checking` (GitHub's age read pending; it clears on its own,
+  with the settle's backoff). A paid plan is never locked. A card saved with
+  no charge (`POST /cloud/billing/free-unlock`, now also for `no_github` and
+  `used`; never for `checking`) unlocks them at once; for `no_github` and
+  `used` it leaves the free credits held (a card unlocks those only for a
+  too-new GitHub account), and the card's fingerprint still unlocks one
+  account. The proxy reads the stored hold (no GitHub call per model call)
+  and refuses `free_models_locked` (403); the hold is settled at the account
+  read, at each `/cloud/free-models/seen` and at the consent, so an account
+  that never reads its state is held before its first call. The account
+  state's `freeModels.locked` (`CloudFreeModelsLock`: `reason`,
+  `oldEnoughAt`, `githubLogin`, `canUnlockWithCard`, `sentence`) says so;
+  `modelIds` stay listed and clients show them locked. The yes can be given
+  while locked: the order is the client's (card first, then the sheet).
+- **No ads, no free tokens** (`freeModelsMeter.ts`, migration `0072`
+  `cloud_free_model_meters`, one row per account, never per chat): model
+  calls and input tokens since the account's last card request in a chat
+  these models served, with the turn's text, really made for the person: it
+  went to Gravity (whatever Gravity answers, or if Gravity fails: the
+  partner's failure is never the person's), or the day's limit alone refused
+  it. Once per turn: the turn's first request, or one that took over a first
+  claim that died; never a second request after an answered no card, an ask
+  the rules refuse (the yes, the switch, a chat these models didn't serve),
+  or an ask with no text. A turn the day's limit refused keeps that answer, so
+  its repeats start nothing again, and only a day's requests' worth of such
+  refusals start it over (`fm_ad_limited`); past that a refused ask starts
+  nothing and keeps no turn. A turn whose request failed keeps no card (the
+  send's no card, which the reply's end may ask about once more), so asking
+  it again starts nothing over. A turn starts the meter over at most once,
+  whichever of its card requests gets there first (`fmr:<turn>`, no proof,
+  whatever Pricing v3 says): its first request, a second one after the send's
+  no card, or the reply's end reading the kept answer of a request that went
+  before the chat was one of these. A request that goes starts it over before
+  Gravity is asked. A takeover of a dead first claim that the day's limits
+  refused keeps no answer, so a later read starts nothing. A current desktop or web app asks
+  when the turn's message is sent, so the meter starts over at the turn's
+  start, the iPhone at the reply's end. While the account is slowed or
+  paused, any chat these models served counts as one, however long ago within
+  the week a served chat is kept, so
+  the ask sent with a paused chat's next message lifts the pause even when it
+  lands before that message's refused model call. So is a chat they never
+  served that a person's app reported open with them in the last day
+  (`cloud_free_model_viewers`, written by `/cloud/free-models/seen` under
+  their yes, before a new chat's first message): a brand-new chat's first
+  message on a paused account recovers. At
+  200 calls or 16M input tokens the account is `slowed`: 2 calls a minute
+  across every one of these chats (`free_models_slowed` bucket), the rest
+  answered 429 `free_models_no_cards` with `retry-after` (the next minute),
+  which OpenCode waits out, so the turn goes on slowly. A message sent during
+  the turn shares its id and asks for no new ad, so a slowed turn stays slow
+  until it ends; the next turn's message brings back full speed (the notice
+  says so). At 400 calls or 32M it
+  is `paused`: 403 `free_models_no_cards` until the next card request, or a day with no call going through (`METER_QUIET_RESET_MS`: a paused chat can
+  age out of the day its ads count in, so a pause never holds for good).
+  The lines allow two of the longest replies (100-200 OpenCode steps each,
+  50-100K input tokens a step) with no ad between them; a person in the app
+  asks for an ad with every turn. The account state's `freeModels.throttle`
+  says `slowed` or `paused`. The daily report counts accounts slowed and
+  paused (`fm_slowed`, `fm_paused`, once a stretch).
+- **Errors** are OpenAI-shaped (`{error: {message, type, code}}`,
+  `CloudFreeModelsErrorCode`). Only Gravity's retry-safe
+  `provider_rate_limited`, a slowed account's 429 and the two minute limits'
+  429s are 429s; every other
+  refusal is a 4xx OpenCode doesn't retry (Gravity failing is 424). A context too long is OpenAI's
+  `context_length_exceeded`, which OpenCode compacts on. A refused key or a
+  suspended account reaches Sentry (`cloud.free_models.gravity_refused`)
+  and reads as unavailable; Gravity's words pass only for a request it found
+  wrong.
+- **Ads:** a chat the proxy served in the last day gets ads on any plan
+  and machine (`POST /cloud/sponsored/ad` with `instanceId: null`), under the
+  DAEX Free Models yes and countries instead of the Free plan's, with their
+  own day (`fm_ad`, 400 per account). The last call's usage rides on the
+  ad request (Gravity's `usage`). Inference doesn't stop when the ads'
+  day is used: a turn's ask that the day's limit refused starts the meter
+  over like a request that went, a day's requests' worth of times.
+- **Not for unattended work:** a DAEX Cloud automation can't be saved with
+  one of these models, and a run of an older rule fails with the reason.
+- **Clean-up and report:** viewer rows go after a day, served chats after a
+  week (minutes 23 and 53). The daily report has a line: requests, accounts,
+  tokens, ads asked and filled in these chats, accounts slowed and paused
+  for no ads, and refusals by reason.
+
+- **Catalog:** `GET /cloud/models` lists them in OpenCode's group with
+  `free: {source: "ade-free", badge: "ad-supported"}`, beside OpenCode Zen's
+  free tier (`source: "opencode-zen"`) from the newest models.dev snapshot.
+  Free rows go only to a client that asks with `?freeModels=1` (desktop,
+  web and phone do; an app released before them gets the list it always
+  had), and the DAEX Free Models rows only while their switch reaches the
+  account. Clients still show DAEX Free Models only with `freeModels` in the
+  account state.
+
+### Ads invariants
+
+Read these before you change `gravity.ts`, `gravityAd.ts`, `adPrice.ts`,
+`adProof.ts`, `sponsoredConsent.ts`, `sponsoredTurns.ts`,
+`sponsoredSmall.ts`, `sponsoredReport.ts` or `freeModelsMeter.ts`. A
+request from an app is the app's word; these rules hold whatever an app
+sends.
+
+1. **A proof needs a card request behind it.** A reply's proof is written
+   only once its ask (with the turn's text) reached Gravity's request for its
+   turn, read the kept answer of a request that went, or was refused by the
+   account's day of requests, a day's requests' worth of such refusals. An ask
+   that asks nothing proves nothing, checked before any kept answer is read.
+   A kept answer never makes new backing: read at the send it marks and
+   repairs nothing; read at the reply's end its proof backs from the turn's
+   own request time and only the targets that request named, its window from
+   now.
+2. **A card request backs only its own target.** A reply's proof on a
+   computer (or the iPhone), or the mark of the ask sent with a turn's
+   message there, lets every person's message there count for 4 hours, a
+   brand-new chat's too. It never backs or clears another computer.
+3. **With no card request, a fixed few windows.** A message neither backed
+   nor covered (a proof that covers there in the last 15 minutes; a covered
+   message's own row never covers the next) opens a window only while its
+   target opened fewer than 3 since its own card request and the account
+   fewer than 6 across every target, deleted computers and pending creates
+   included, looking back a day. More computers bring no more. A wake's
+   message and a create's first message follow the same rule.
+4. **No refund of a window that was used.** Releasing a first message
+   (a Retry, a cancel) gives its room back only for a computer that never ran
+   at the price with ads.
+5. **A Free Models meter reset needs a card request really made.** Gravity
+   was asked (whatever it answered, or it failed), or the day's limit alone
+   refused a valid ask, a day's requests' worth of times. Once per turn,
+   whichever of its requests or kept-answer reads gets there first
+   (`fmr:<turn>`, written in one transaction with the start over, so a failed
+   write leaves neither), and once per timed slot (`fmr:timed:<ms>`), whatever
+   Pricing v3 says; never for an ask the rules
+   refuse, one with no text, or a takeover the limits refused.
+6. **Every count has a daily bound on the server, per account.** First
+   requests, second requests, limit refusals, Index searches and proof rows of
+   every kind each stop at a per-account UTC-day limit, checked in the same
+   write that counts. A proof row counts in the UTC day it is dated (a kept
+   answer read after midnight: its request's day). No proof, reset or request
+   is free of one.
+7. **Every compare-then-write is one statement.** A message's rules on all
+   its targets, its rooms, the day's proofs and "no row of the same message
+   yet" are read in the insert itself, and so are a refused message's keep
+   and its repair; a takeover of a turn matches only the state it read. Two
+   requests at once never both pass the last room.
+8. **One turn, at most two requests and one card.** The second request goes
+   only after the first answered no card (or its claim died), under one
+   claim; a kept card is never replaced.
+9. **A count moves only with its own row.** A proof's rows go in first, in
+   one statement; only the request that wrote them moves the windows and day
+   counts, once per message, and each only while that row is still there, so
+   a repeat or two asks in one millisecond never count twice. A repeat sets
+   back only the ad window, never the Free Models one. A message counts once
+   under any chat and any of its turn ids. Rows that are no proof (`ref:`,
+   `ask:`, `rel:`, `fmr:`, `notMarkerSql`) never count as a person's act for
+   idle sleep or a free's wake rule.
+10. **A refused proof syncs the price, and its refusal tells the truth.** The
+    price shown is the price charged: a computer never runs at the ad rate
+    after a proof that didn't count. A wake or create refused for want of
+    room says so (`adProof: "no_room"`), names the pool that has none (the
+    computer's 3 or the account's 6) and when room comes back (`roomAt`); a
+    refusal for the day's proof rows says no message helps until the next UTC
+    day; a free plan hold or no free plan keeps its own words.
+11. **Timed and routed cards are card requests of their own, and buy no
+    more than one.** Each is one request under the server's key, behind
+    `GRAVITY_CARDS` and its setting (and Pricing v3 on the account), the
+    account's gap and its own day's count, reserved before any proof, mark or
+    meter start over; a `limit` keeps no slot. A timed card goes only in a
+    turn whose own request at its send the server kept (12 hours, before its
+    reply's-end proof, read in the claim), backs only the targets that
+    request named, at most one per chat and one per computer or phone every
+    `gravity_timed_minutes` and never sooner than that after the turn's send;
+    it buys what a reply's-end request buys, its proof written before any
+    meter start over. One send ask opens its turn for 12 hours, up to one
+    timed card per spacing, and a send ask the limit refused opens it too. A
+    routed card backs only a lane the server found from its own launch
+    record, never the parent's computer, while that computer is still the
+    account's, not deleted and awake (read in the insert); its proof is
+    written before the partner is asked, and it buys one window for that
+    lane, no backing and no cleared opening. Their proofs are kind `reply`, so
+    idle sleep and a free's wake rule (`kind = 'sent'`) never read them as a
+    person's act. A turn id under a prefix the server writes never names a
+    turn, in any letter case. Anything the account's token can send (the turn
+    id at the send, a chat's `madeBy`, a lane's chat saved by its own
+    computer, a presence report, a chat id) is the app's word: the bound is
+    what one request buys and the day's requests.
+
+What the server bounds, and what only the app bounds:
+
+| The server bounds (whatever the app sends) | Only the app bounds (trusted, not checked) |
+| --- | --- |
+| Requests per account per day, first and second, and the optional live ceiling (`GRAVITY_DAILY_LIMIT`) | That the card place was on screen in a visible window |
+| Limit refusals that count as card requests: a day's requests' worth | That a person typed the message a `/sent` names |
+| One proof per (account, chat, turn) or (account, message), only for the caller's own computer or phone | That the turn's text is the real request and reply |
+| Proof rows per account per day, of every kind | Asking once per turn, at the send and at the reply's end |
+| A card request backs its own computer or phone for 4 hours, never another | That a reply was finished, not stopped |
+| With no card request: 3 window-opening messages per target and 6 per account a day | |
+| A covered message extends a window only from a proof that covers | |
+| A first message's room comes back only when its computer never ran at the ad price | |
+| The Free Models meter: reset only on a card request really made, once per turn and once per timed slot | |
+| A kept answer backs only from its turn's own request, and only the targets that request named | |
+| Proofs from the account's own cloud computers' networks never count | |
+| Rate buckets on every sponsored path | |
+| Timed cards: only in a turn with a send request on record (12 hours, before its reply's end; one send ask, or one the limit refused, opens it for up to one card per spacing), only for the targets it named; one per chat and one per computer or phone every `gravity_timed_minutes` (setting, default 15), the first counted from the turn's send; the account's gap; `gravity_card_daily` a UTC day (setting, default 60) | That the person used the window lately (`gravity_active_minutes`, a presence report) |
+| Routed cards: only for a lane in the server's launch record, never the parent's computer, the lane's computer still the account's, not deleted and awake at the proof's write, which comes before the partner is asked; one window, no backing, no cleared opening; the gap (`gravity_card_gap_minutes`, setting, default 5; 1 minute after no card); `gravity_routed_daily` a UTC day (setting, default 96) | Which chat made the lane (`madeBy.chatSessionId`), that the lane's own chat was saved by the lane's own computer, and that the parent chat sent is the one on screen |
+| Server keys and row prefixes refused in any letter case, matched case-exact in SQL | That the turn id the send ask names is the turn's real id |
+
+What a script that never makes a card request gets at most a day: 6 windows
+for the account, each the window plus the cover, and 3 of them on one
+computer. With card requests it is bounded by the day's requests and the
+limit refusals that count: each backs one computer for 4 hours from when it
+was made, and reading its kept answer again later backs nothing more (one
+reply proof per turn, its window from that read). With `/sent` after it, one
+request can hold its target about 5 hours (the 4 hours it backs, then a
+window and a covered message), then the target's own 3 openings. One counted
+request holds one target about 5 hours at most, never more by any client
+choice. The day's request counts, per account and UTC day: 120 first requests
+(400 in DAEX Free Models chats, their own count), second requests up to half
+of that (60, or 200), limit refusals that count as requests up to a day's
+first requests' worth (120, or 400), and with the card switches on, timed
+requests (`gravity_card_daily`, a setting, default 60; each needs a send
+request of its own turn behind it, itself one of the day's first requests),
+at most one per computer every `gravity_timed_minutes` (default 15), and
+routed requests (`gravity_routed_daily`, a setting, default 96), each one
+lane's window and at most one covered message, no more. So the bound stays
+"the day's requests", each buying the stated amount; no setting or client
+choice raises what one request buys.
+
+The honest cases that can be refused, each with its designed answer in a
+later change: an app with no send ask (the iPhone today) on a computer with no
+card request in the last 4 hours keeps the price with ads through 3
+window-opening messages (about 1 h 40 min of steering every 20 minutes) and
+then waits for the reply's end; and more than 6 computers or wakes in a day,
+or a 4th wake of one computer, with no reply looked at on them. At 0 credits
+on Free those wakes and creates are refused, with a sentence that says which
+pool is used and when it frees. With the card switches on, these are still
+refused or get less: a turn with no ask at its send (the window hidden then,
+the iPhone app, an older app, an agent's own continuation) or past 12 hours
+gets no timed card; a lane whose own chat its computer hasn't saved yet (its
+first turn) gets no routed card until it has; a coordinator whose lanes need
+more than 96 routed requests in a UTC day; lanes started within the same few
+minutes wait for the account's gap in turn; a lane launched more than 7 days
+ago (its launch record expired) gets no routed card; a lane a chat's agent
+starts has no first-message proof, and on Free at 0 credits is refused (start
+it yourself); and a person who uses only chats on their own machine never
+sees the ads notice there, so gets no routed card until they see it in a
+cloud chat.
+
+In `/quality`, name the partner request and the server-side daily bound
+behind each new proof or meter reset.
 
 ## Referrals and the free plan
 
@@ -374,7 +1277,11 @@ All server-enforced (`referrals.ts`, `freePlan.ts`, `freePlanGithub.ts`).
   claimed computer gets 0 free credits (`free_refused_at`).
 - **One free plan per GitHub account**: free credits need a connected GitHub
   account at least 30 days old (`free_github_hold` otherwise); a too-new account
-  can unlock with a saved card (`POST /cloud/billing/free-unlock`).
+  can unlock with a saved card (`POST /cloud/billing/free-unlock`). A held
+  account's `out_of_hours` refusal carries the hold (`freeGithub`,
+  `CloudOutOfHoursDetail`), so clients show it, not "out of credits". The same
+  rule locks DAEX Free Models; for them a saved card also unlocks `no_github`
+  and `used` (`freeModelsLockOf`).
 - **Referrals**: one code per account (`https://ade-app.dev/invite/<CODE>`,
   `daex://invite/<CODE>`); 20 credits to both when the friend's first chat runs
   on DAEX Cloud; cap 10; refused when the two shared a computer. Redeeming is
@@ -408,7 +1315,8 @@ A blocked account (`POST /cloud/owner/block`) is read-only: GET routes in
   come down.
 - **OpenCode** (`providerLoginCarry.ts`, `openCodeCarryWriter.ts`): only the
   opencode.ai credential travels, written through OpenCode's own API as an
-  access-only copy; the computer that signed in renews ahead of expiry.
+  access-only copy; the computer that signed in renews ahead of expiry (it
+  makes OpenCode renew by loading an empty folder; checked on 2.0.29 and 2.4.2).
 - A card per account picks the freshest usable copy (`cloudPlacePicks`).
 
 ### Git on a cloud computer
@@ -440,6 +1348,21 @@ A blocked account (`POST /cloud/owner/block`) is read-only: GET routes in
   key: each reads the other's computers in the list but never takes them. Only
   production sends the owner the provider wallet's alerts, and the awake-limit
   alert counts its own server's computers.
+- `GET /cloud/instances` keeps Agent 37's list 5 seconds in the Cache API
+  (`instanceListCache.ts`), keyed by the server's environment: production
+  and development answer on one workers.dev subdomain and must never read
+  each other's list. The account's Macs come from the computer rows the
+  list read already (no read of every account's Macs per poll), and a
+  provider answer with no `data` is a failed read (502, reported), never an
+  empty list.
+- One list that leaves a computer out proves nothing. A client calls it
+  gone only when the computer's own read (`GET /cloud/instances/<id>`)
+  answers not found or deleted: the desktop keeps it listed, its key known
+  and its connections saved until then (`cloudMachines.ts` `held`, the lane
+  follower too), and so do ADE Web's account-only list and a brain's list.
+  A saved chat's `computer: {state: "exists"}` outweighs a list that lacks
+  it (`cloudSavedChatsSync.ts`), so a stopped computer's next message never
+  goes to a new one.
 - A server launch (`POST /cloud/launches`) whose create answer was lost (the
   client went away, the provider timed out) stays `making` while the provider
   makes the computer. Whichever adoption takes that computer (the minute tick,
@@ -535,6 +1458,30 @@ and cloud automations send it with no computer. Routes:
   prefetches the agent's tool, and runs `chat.startLaunch` with the same ids,
   posting stage changes (`PUT .../stages`). A provider that needs a sign-in there
   reports `waiting_for_sign_in` (30 minutes on the computer, 45 on the server).
+- **A failed launch's computer**: a launch that never joined or never finished
+  its sign-in loses its computer at the next tick, and a Retry deletes the old
+  computer before it makes a new one. The exception is a computer the person
+  used before the chat started (`launchComputerUse.ts`): a terminal or work
+  named by its brain (`/use`, the activity report), another chat's copy or ad
+  proof on it, an outside agent's message, or an automation run. The server
+  keeps such a computer, and a Retry makes the new one beside it, within the
+  computer limit. The launch record's `computerInUse` says so (on the active
+  list too). A cancel keeps such a computer as well: the launch ends, and the
+  answer names the kept computer (`keptComputerId`) and says so in its error.
+  It deletes the computer only with `?deleteComputer=1`, which a client sends
+  after the person saw that warning and said yes: the desktop launch card and
+  the web card, `daex chat launch-cancel --machine cloud --delete-computer`
+  (the person only), and `daex cloud jobs cancel`, whose approval shows it.
+  Every other cancel sends none, and the desktop's own delete after a server
+  cancel skips a kept computer. A brain that restarts during a sign-in wait
+  reports "joined" before its new wait: that is the same wait (its step and
+  its end stay, nothing is charged); only the sign-in stage done, or
+  "running", "done" or "failed", ends it. A failed launch with a kept computer reads its
+  error with "Your computer is still there with your work." added (the sign-in
+  timeout: "…Start the chat again to get a new sign-in page."), worded on the
+  server's record, so every screen says the same. The stored error stays as
+  it was for the sweeps. A launch the server says is cancelled, from any
+  screen, ends as a cancel on the desktop too, never a failure with a Retry.
 - Messages sent before the chat exists queue on the server (`launchMessages.ts`).
 - Continue launches: see
   [Continue a chat whose computer is gone](#continue-a-chat-whose-computer-is-gone-fork-continue).
@@ -597,6 +1544,18 @@ never a pin.
   destination.
 - **Keep the lane on a fresh computer**: push first, then the server deletes the
   computer with `keepLane` (`cloud_lanes_without_computer`).
+- **A message to a chat whose computer is gone** (`chatMessages.ts`
+  `sendThroughLaunch`) makes the lane's last size again for an app that sends
+  `X-ADE-Pricing: 3`: Small, Medium, Large, X-Large or a Mac, from its
+  `cloud_lanes_without_computer` row or its former computer's row. The lane
+  list and the project overview's `withoutComputer` carry it as `sizeId`, so
+  the size chip shows it before the send. A size the app names wins (on
+  Linux, also for a Mac lane). One that can't start now (credits, the
+  computer limit) is refused as a new start of it is, and the message is not
+  kept: no other size is made. A Mac lane the Mac switch no longer reaches
+  reads and starts as the plain lane it shows (Medium). The setup-memory rule
+  still moves a Small up. An older app keeps Small, or bigger if the project
+  needs it, and a Mac lane its Mac.
 - **Size change**: a resize in place when the kind stays, else a move; it starts
   when the agent is idle or now (`prepare-stop`). While it runs, the lane's chat
   sends through the account queue (files and comments wait in the box), shows one
@@ -667,8 +1626,18 @@ provider's health and the newest disk measure.
 - **Codex runs with full access** (approval `never`, `danger-full-access`),
   except plan mode, side chats, agent-started and recovery chats and host
   policies. An agent never lifts a chat past its own level.
-- Every agent's prompt carries one line about the computer's memory and
-  `daex cloud resize --request` (`describeAdeCloudComputer`).
+- Every agent's prompt carries one line about the computer's memory, growing
+  its disk (`--free`, no card) and asking for more memory (`--request`)
+  (`describeAdeCloudComputer`). On a full computer (`/dev/kvm` present) it adds
+  that a Windows VM can test a Windows build, to offer and start only after the
+  person says yes (`daex-cloud` skill, `references/windows-vm.md`).
+- **Where an agent may write.** On a Linux cloud computer the worktree rule
+  every prompt carries (`laneWriteScopeSentence`: the system prompt, the lane
+  directive and the Claude background prompt) widens: repository changes stay
+  in the worktree, and the home folder and Docker are the lane's too, asking
+  the person before anything heavy. Without it agents refused a Windows VM, or
+  put its disk inside the repository, where lane backups carry it. A cloud Mac
+  keeps the normal rule (only `~/drive` survives a stop).
 
 ## Sleep and busy rules
 
@@ -690,6 +1659,62 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   `POST /cloud/instances/:id/idle` (with its backup report id); the provider's
   5-minute timer is the backstop. DAEX's own background writes
   (`isBackgroundAdeWrite`) never wake or keep awake.
+- The server answers that ask `409 computer_busy` while a person just started
+  something for the computer (`idleSleep.ts`): a launch for it under way, a
+  chat message queued for it, or a wake or use in the last minute. Only rows
+  from the last 10 minutes count, each refusal is an `idle_refused_busy` power
+  log row with its cause, and the third ask in a row sleeps it anyway, however
+  far apart the asks come. Only a power change or a person's act (a start or
+  wake, a message, a queued message) starts the count again; a launch's own
+  stage reports never do. The brain reads the refusal as a wake and asks again
+  after its whole idle wait.
+  A message queued while the provider puts the computer to sleep meets its
+  freeze, so the server wakes it again once that sleep is done
+  (`idle_sleep_rewoken` power log row with the message id, then a `wake`):
+  once a message, and only for one that came in the minute before the ask or
+  during it. A Mac's rewake is a new session that waits for the stop's drive
+  save; its brain drains the queue at its start.
+  The person's Sleep, the server's own sleeps and stops, and a delete never
+  wait.
+- **The idle sleep's freeze** (`cloudKeepAwake.ts`, `cloudDeleteFreeze.ts`).
+  After the rest save (which can take minutes and stops on use) the brain
+  freezes, looks for work once more, closes its relay link
+  (`pauseForSleep`), then asks. A remote call or sync command notes its use
+  before its door runs: use before the freeze cancels the sleep, and use
+  during the look ends the freeze at once, so that work goes ahead. From the
+  ask on, work is refused before its handler with `computer_sleeping`, and
+  refused work is not use (no idle clock, no use report, no ping): the paired
+  channel's writes, write tools and every personal-chat write
+  (`isPersonalChatWrite`), sync's machine work (`isSyncMachineWork`, also on
+  the brain-level socket), terminal input (a failed `terminal_input_ack`:
+  `computer_sleeping`, or `computer_deleting` under a delete's freeze), queue
+  drains (held). The freeze ends when the server refuses or the ask fails (at
+  once), at the wake, and with the brain (memory only). A wake is a late
+  look (the 2 s watch ran over 4 s late by the monotonic clock: the Linux
+  provider pauses the VM with both clocks counting, measured 33.964 s wall =
+  33.964 s monotonic over a 34 s sleep) or the wall clock running ahead of the
+  monotonic one by over 2 s, each confirmed by the server's read after 10 s
+  awake since its yes: a stalled event loop or a step of the wall clock alone
+  (a time correction) reads `sleeping` and the freeze holds. A desktop's
+  write that can't reach a computer the provider still reads running (its
+  relay is paused for the freeze) waits up to 5 minutes for a refusal to bring
+  the link back or for the sleep, which the same wake for use as a sleeping
+  computer's starts (`waitOutCloudFreeze`); it goes out once after. A send the
+  queue wakes a computer for ends that machine's asleep backoff
+  (`noteCloudWakeRequested`), and its bubble stays, as sent, until the live
+  chat shows it (at most 10 minutes). Past the limit awake after the server's yes (Linux 90 s, a Mac's
+  stop 5 minutes) the brain reads the instance every 30 s and lifts only when
+  it reads running (a Mac: `status` and `mac.state` both `running`, which
+  only this session can be: NoMac holds the next start until this VM is
+  gone); stopping, stopped or a failed read keeps it shut
+  (`cloud.idle_sleep_did_not_happen` when it lifts). Each end opens the relay
+  link and counts as a wake (queued messages drain). Clients: a refused chat
+  send goes to the account queue with the same `clientSendId`; a refused
+  launch shows "Waking …" on its card, waits up to 5 minutes for the wake (a
+  Linux wake takes seconds; a Mac's stop and new start longer) and sends the
+  same launch id again; its Cancel stops the wait; out of time it fails with
+  a sentence and keeps Retry;
+  `--machine` prints the sentence.
 - **The person's Sleep** runs `prepare-stop --timeout 20 --for-sleep` (stop turns,
   save chats and backups, freeze new work), then sleeps.
 - `prepare-stop` marks chats whose turn it interrupted, so their saved row reads

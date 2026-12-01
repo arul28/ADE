@@ -5,6 +5,8 @@ import { Banner } from "../ui/notice";
 import { extractError } from "../../lib/format";
 import { openExternalUrl } from "../../lib/openExternal";
 import { CloudSignInCodeField } from "../chat/launch/CloudSignInCodeField";
+import { CloudSignInWayOuts } from "../chat/launch/CloudSignInStep";
+import { cloudSignInStepWords } from "../../../shared/cloudSignInStep";
 import {
   accountCloudLaunchHideable,
   cancelAccountCloudLaunch,
@@ -16,6 +18,8 @@ import {
 import { CLOUD_REMOTE_SIGN_IN, type CloudLaunchRecord, type CloudLaunchSignIn, type CloudLaunchStage } from "../../../shared/accountCloudLaunches";
 import { humanizeProvider } from "../usage/usageProviderNames";
 import { BRAND } from "../../../shared/brand";
+import { CLOUD_LAUNCH_IN_USE_CANCEL_NOTE } from "../../../shared/chatLaunch";
+import { confirmDialog } from "../ui/dialog";
 
 /**
  * The launch's stage ids (`CloudLaunchStage.id`) by the step they show on.
@@ -53,7 +57,8 @@ type CloudSetupStepStates = {
 function cloudSetupStepStates(record: CloudLaunchRecord | null): CloudSetupStepStates {
   if (!record) return { computer: "running", repo: "todo", signIn: "todo", send: "todo" };
   const stages = record.stages ?? [];
-  const failed = record.state === "failed" || record.state === "cancelled";
+  const failed = record.state === "failed";
+  const cancelled = record.state === "cancelled";
   const agent = stages.find((stage) => stage.id === AGENT_STAGE)?.status ?? null;
   const agentStarted = agent === "running" || agent === "done" || record.state === "running" || record.state === "done";
   const handedOff = agentStarted || stages.some((stage) => HANDED_OFF_STAGES.has(stage.id));
@@ -73,6 +78,13 @@ function cloudSetupStepStates(record: CloudLaunchRecord | null): CloudSetupStepS
     ? "done"
     : agent === "failed" ? "failed" : agentStarted ? "running" : "todo";
   const steps: CloudSetupStepStates = { computer, repo, signIn, send };
+  // The person cancelled it: nothing failed, and nothing runs any more.
+  if (cancelled) {
+    for (const key of Object.keys(steps) as (keyof CloudSetupStepStates)[]) {
+      if (steps[key] === "running" || steps[key] === "waiting") steps[key] = "todo";
+    }
+    return steps;
+  }
   if (!failed) return steps;
   // A failure shows on its own step. One no step claims (a stage none maps,
   // or none at all) shows on the step that was running: the first one not
@@ -102,17 +114,25 @@ function providerLabel(provider: string | null | undefined): string {
 }
 
 /** What the person does for a provider sign-in the launch waits on. */
-function SignInDetail({ signIn, instanceId }: { signIn: CloudLaunchSignIn; instanceId: string | null }) {
+function SignInDetail({ signIn, instanceId, launchId }: { signIn: CloudLaunchSignIn; instanceId: string | null; launchId: string }) {
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  // The step's words (`cloudSignInStepWords`), worked out again on each render; no timer of its own.
+  const words = cloudSignInStepWords(signIn, Date.now());
+  const wayOuts = (
+    <CloudSignInWayOuts signIn={signIn} words={words} launchId={launchId} className="text-[12px]" onChanged={refreshAccountCloudLaunches} />
+  );
 
   if (signIn.kind === "desktop") {
     return (
-      <p className="m-0 mt-1 text-[12px]" style={{ color: "var(--kit-text-2)" }}>
-        {signIn.reason ?? `Sign in from ${BRAND.NAME} desktop; it reaches ${BRAND.CLOUD_NAME}.`} Sign in from {BRAND.NAME} desktop, or pick another model.
-      </p>
+      <div className="mt-1 flex flex-col gap-2">
+        <p className="m-0 text-[12px]" style={{ color: "var(--kit-text-2)" }}>
+          {signIn.reason ?? `Sign in from ${BRAND.NAME} desktop; it reaches ${BRAND.CLOUD_NAME}.`} Sign in from {BRAND.NAME} desktop, or pick another model.
+        </p>
+        {wayOuts}
+      </div>
     );
   }
 
@@ -136,8 +156,11 @@ function SignInDetail({ signIn, instanceId }: { signIn: CloudLaunchSignIn; insta
   };
 
   const needsCode = signIn.kind !== "api_key" && (signIn.needsPastedCode || signIn.kind === "url_paste");
+  const said = signIn.kind === "api_key" ? null : words.detail ?? "";
+  const meta = [words.timeLeft, words.charge].filter(Boolean).join(" ");
   return (
     <div className="mt-1.5 flex flex-col gap-2">
+      {said ? <p className="m-0 text-[12px]" style={{ color: "var(--kit-text-2)" }}>{said}</p> : null}
       {signIn.kind === "device" && signIn.userCode ? (
         <div className="flex items-center gap-2">
           <span className="ade-signin-code" aria-label="Sign-in code">{signIn.userCode}</span>
@@ -163,7 +186,7 @@ function SignInDetail({ signIn, instanceId }: { signIn: CloudLaunchSignIn; insta
         </div>
       ) : null}
       {needsCode && signIn.jobId ? (
-        <CloudSignInCodeField jobId={signIn.jobId} instanceId={instanceId} className="text-[12px]" onSent={refreshAccountCloudLaunches} />
+        <CloudSignInCodeField key={`${signIn.jobId}:${signIn.url ?? ""}`} jobId={signIn.jobId} instanceId={instanceId} className="text-[12px]" onSent={refreshAccountCloudLaunches} />
       ) : null}
       {needsCode && !signIn.jobId ? (
         <p className="m-0 text-[12px]" style={{ color: "var(--kit-text-2)" }}>The computer isn't ready for the code yet. It asks for it in a moment.</p>
@@ -198,6 +221,8 @@ function SignInDetail({ signIn, instanceId }: { signIn: CloudLaunchSignIn; insta
       {error ? (
         <Banner layout="inline" model={{ id: "cloud-setup-sign-in", tone: "error", title: "The sign-in didn't go through", detail: error }} />
       ) : null}
+      {meta ? <p className="m-0 text-[11.5px]" style={{ color: "var(--kit-text-3)" }}>{meta}</p> : null}
+      {wayOuts}
     </div>
   );
 }
@@ -421,10 +446,18 @@ export function CloudSetupCard({
   const failureReason = entry.startError?.trim() || record?.error?.trim() || null;
   const signIn = record?.signIn ?? null;
   const cancel = async () => {
+    // Someone used the computer meanwhile (a terminal, another chat): the cancel deletes that work too, so ask first.
+    const warnedInUse = record?.computerInUse === true;
+    if (warnedInUse && !await confirmDialog({
+      title: "Cancel this chat?",
+      message: `${BRAND.NAME} deletes the ${BRAND.CLOUD_NAME} computer it made for this chat. ${CLOUD_LAUNCH_IN_USE_CANCEL_NOTE}`,
+      confirmLabel: "Cancel and delete computer",
+      destructive: true,
+    })) return;
     setCancelling(true);
     setCancelError(null);
     try {
-      await cancelAccountCloudLaunch(entry.launchId);
+      await cancelAccountCloudLaunch(entry.launchId, { deleteComputer: warnedInUse });
     } catch (error) {
       // The server refuses once the agent started (`launch_started`); the card says so.
       setCancelError(extractError(error));
@@ -436,9 +469,12 @@ export function CloudSetupCard({
   const rows: SetupStep[] = [
     {
       id: "computer",
-      title: "Computer started",
+      title: record?.os === "mac" ? "Mac started" : "Computer started",
       state: entry.startError ? "failed" : steps.computer,
-      detail: record?.state === "needs_approval" && record.approval ? (
+      // A DAEX Cloud Mac waits for a free Mac, then starts: the server's sentence while it does.
+      detail: record?.state === "making" && record.os === "mac" && record.mac?.message ? (
+        <span className="text-[12px]" style={{ color: "var(--kit-text-2)" }}>{record.mac.message}</span>
+      ) : record?.state === "needs_approval" && record.approval ? (
         <div className="mt-1 flex items-center gap-2">
           <span className="text-[12px]" style={{ color: "var(--kit-text-2)" }}>Confirm the computer's sign-in to your account.</span>
           <button type="button" className="kit-btn" data-size="sm" onClick={() => openExternalUrl(record.approval!.url)}>
@@ -453,7 +489,7 @@ export function CloudSetupCard({
       title: `Sign in to ${signIn?.label ?? providerLabel(provider)}`,
       state: steps.signIn,
       detail: signIn && record?.state === "waiting_for_sign_in"
-        ? <SignInDetail key={signIn.jobId ?? signIn.signInId ?? signIn.kind} signIn={signIn} instanceId={record.instanceId} />
+        ? <SignInDetail key={signIn.jobId ?? signIn.signInId ?? signIn.kind} signIn={signIn} instanceId={record.instanceId} launchId={entry.launchId} />
         : undefined,
     },
     { id: "send", title: "Send your message", state: steps.send },
@@ -514,7 +550,8 @@ export function CloudSetupCard({
             model={{
               id: `cloud-setup-failed-${entry.launchId}`,
               tone: "error",
-              title: entry.startError ? "The chat didn't start" : "The computer stopped before the chat started",
+              // The detail says why (a stop, a sign-in that timed out, a clone): the title never guesses it.
+              title: "The chat didn't start",
               // The server's sentence once: the report's raw error is the same
               // text, so the notice hides its "›" line. The message rows above
               // already say "Not sent".
@@ -523,6 +560,10 @@ export function CloudSetupCard({
               report: { surface: "cloud_setup_card", code: "launch_failed", technicalDetail: failureReason },
             }}
           />
+        ) : null}
+        {/* A start that ended in its sign-in step: whether its wait was charged (`endNote`). */}
+        {(failed || phase === "cancelled") && record?.endNote ? (
+          <p className="m-0 text-[12px]" style={{ color: "var(--kit-text-2)" }}>{record.endNote}</p>
         ) : null}
         {ready && record ? (
           <div className="flex items-center gap-2">

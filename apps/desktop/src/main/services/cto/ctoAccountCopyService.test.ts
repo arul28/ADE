@@ -307,3 +307,89 @@ describe("ctoAccountCopyService across machines", () => {
     expect(decodeCtoArchiveCopyIndex(account.value("archive"))?.ownerDeviceId).toBe("device-a");
   });
 });
+
+/**
+ * acme/app became acme/renamed after the CTO's home was chosen. The home and
+ * the copy sit under the old address; a checkout of the renamed repository
+ * reads both through its proved addresses (`readScopes`), so the project keeps
+ * one CTO instead of starting a second one.
+ */
+describe("ctoAccountCopyService across a repository rename", () => {
+  const OLD = SCOPE;
+  const NEW = "repo:github.com/acme/renamed";
+
+  /** The account's vault and settings, filed per address as the relay files them. */
+  function scopedAccount() {
+    const rows = new Map<string, { value: string | null; revision: string }>();
+    const settings = new Map<string, unknown>();
+    let seq = 0;
+    const id = (scope: string, key: string) => `${scope}|${key}`;
+    const vault: CtoAccountCopyVault = {
+      get: (scope, _kind, key) => rows.get(id(scope, key))?.value ?? null,
+      list: (scope) => [...rows.entries()]
+        .filter(([entry]) => entry.startsWith(`${scope}|`))
+        .map(([entry, row]) => ({ kind: CTO_ACCOUNT_COPY_VAULT_KIND, key: entry.slice(`${scope}|`.length), revision: row.revision, ...(row.value == null ? { deleted: true } : {}) })),
+      trySet: (scope, _kind, key, value, options) => {
+        if ((options?.expectedRevision ?? null) !== (rows.get(id(scope, key))?.revision ?? ACCOUNT_VAULT_NO_REVISION)) return "stale";
+        rows.set(id(scope, key), { value, revision: `r${(seq += 1)}` });
+        return "queued";
+      },
+      sync: async () => "ready",
+    };
+    const settingsView: CtoAccountCopySettings = {
+      get: (scope, key) => settings.get(id(scope, key)) ?? null,
+      set: (scope, key, value) => settings.set(id(scope, key), value),
+    };
+    return { vault, settingsView, copyAt: (scope: string) => decodeCtoAccountCopy(rows.get(id(scope, CTO_ACCOUNT_COPY_VAULT_KEY))?.value ?? null) };
+  }
+
+  function machineAt(deviceId: string, account: ReturnType<typeof scopedAccount>, where: { write: string; read: string[] }) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), `ade-cto-renamed-${deviceId}-`));
+    const adeDir = path.join(root, ".ade");
+    fs.mkdirSync(adeDir, { recursive: true });
+    const memory = createCtoMemoryService({ adeDir, userNotesDir: path.join(root, "home-cto") });
+    let identity = { version: 1, updatedAt: new Date(clock).toISOString(), name: "Atlas" } as unknown as CtoIdentity;
+    const service = createCtoAccountCopyService({
+      adeDir,
+      repoScope: () => where.write,
+      readScopes: () => where.read,
+      vault: account.vault,
+      settings: account.settingsView,
+      deviceId: () => deviceId,
+      deviceName: () => `${deviceId} laptop`,
+      ctoState: { getIdentity: () => identity, updateIdentity: (patch) => { identity = { ...identity, ...patch } as CtoIdentity; } },
+      ctoMemory: memory,
+      readSources: async () => ({ tail: "", routines: [] }),
+      replaceRoutines: async () => true,
+      threadIsBusy: async () => false,
+      logger: silent,
+      now: () => clock,
+    });
+    return { memory, service };
+  }
+
+  it("a checkout of the renamed repository sees the home chosen before, never writes a second CTO, and takes the CTO over from the old address", async () => {
+    const account = scopedAccount();
+    // Before the rename: A is the home, its copy under the old address.
+    const a = machineAt("device-a", account, { write: OLD, read: [OLD] });
+    a.memory.writeNotes("project", "- Deploys go out on Thursdays");
+    account.settingsView.set(OLD, CTO_HOME_SETTING_KEY, homeOn("device-a"));
+    tick();
+    await a.service.save("turn_ended");
+    expect(account.copyAt(OLD)?.ownerDeviceId).toBe("device-a");
+
+    // After it: B reads the current address, then the old one.
+    const b = machineAt("device-b", account, { write: NEW, read: [NEW, OLD] });
+    tick();
+    await b.service.save("turn_ended");
+    expect(account.copyAt(NEW)).toBeNull();
+    expect(b.service.status()).toMatchObject({ ownerName: "device-a laptop", ownerIsThisMachine: false });
+
+    // Moving the home to B takes A's CTO from the old address and writes it to the current one.
+    const home = homeOn("device-b");
+    account.settingsView.set(NEW, CTO_HOME_SETTING_KEY, home);
+    expect((await b.service.adopt({ home })).restored).toBe(true);
+    expect(b.memory.readNotes("project")).toContain("Deploys go out on Thursdays");
+    expect(account.copyAt(NEW)?.ownerDeviceId).toBe("device-b");
+  });
+});

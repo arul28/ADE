@@ -34,7 +34,7 @@ export type SyntheticPerfProject = {
 
 export async function buildSyntheticPerfProject(
   rootPath: string,
-  options: { chats?: number; lanes?: number; bigTurns?: number } = {},
+  options: { chats?: number; lanes?: number; bigTurns?: number; seed?: number } = {},
 ): Promise<SyntheticPerfProject> {
   const root = path.resolve(rootPath);
   const CHATS = options.chats ?? 1000;
@@ -43,7 +43,8 @@ export async function buildSyntheticPerfProject(
   if (fs.existsSync(root) && fs.readdirSync(root).length > 0) throw new Error(`${root} is not empty`);
   const T0 = Date.parse("2026-10-20T12:00:00.000Z");
   const MINUTE = 60_000;
-  let seed = 1337;
+  // Another seed gives another project (ids and text): the rig needs three machines whose chats differ.
+  let seed = options.seed ?? 1337;
   function random(): number {
     seed = (seed + 0x6d2b79f5) >>> 0;
     let t = seed;
@@ -58,7 +59,9 @@ export async function buildSyntheticPerfProject(
   const WORDS = "the module change lane chat renders list sync phone roster snapshot replica cursor batch ack pump reconnect bytes frame deflate compress budget ceiling measure profile proxy latency bandwidth handshake hello project catalog icon worktree branch commit rebase conflict status".split(" ");
   const sentence = (n: number) => Array.from({ length: n }, () => pick(WORDS)).join(" ");
 
-  const git = (args: string[], cwd: string) => execFileSync("git", args, { cwd, stdio: "ignore", env: { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: os.devNull } });
+  // Git for Windows cannot open `\\.\nul` (os.devNull) as a config file; it reads `NUL` as empty.
+  const noConfig = process.platform === "win32" ? "NUL" : os.devNull;
+  const git = (args: string[], cwd: string) => execFileSync("git", args, { cwd, stdio: "ignore", env: { ...process.env, GIT_CONFIG_GLOBAL: noConfig, GIT_CONFIG_SYSTEM: noConfig } });
 
   fs.mkdirSync(root, { recursive: true });
   git(["init", "-q", "-b", "main"], root);

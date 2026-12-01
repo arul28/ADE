@@ -51,9 +51,11 @@ const mockLocalStorage = {
 };
 
 // Import after window is set up
-import { createProjectAppStore, effectiveThemeId, flushWorkViewStatePersistForTests, retainProjectAppStoreState, selectEffectiveThemeId, useAppStore, DEFAULT_TERMINAL_PREFERENCES, DEFAULT_CHAT_FONT_SIZE_PX } from "./appStore";
+import { createProjectAppStore, effectiveThemeId, flushWorkViewStatePersistForTests, registerProjectSurfaceStore, releaseProjectAppStore, retainProjectAppStoreState, selectEffectiveThemeId, useAppStore, DEFAULT_TERMINAL_PREFERENCES, DEFAULT_CHAT_FONT_SIZE_PX } from "./appStore";
 import { DEFAULT_APPLE_DEVICE_PREFERENCES } from "../../shared/appleDeviceSettings";
 import { rememberProjectOriginSummaries, resetProjectOriginMemory } from "../components/lanes/laneMachines";
+import { publishAccountStatus } from "../lib/account";
+import { accountScope } from "./accountScopedStorage";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -508,8 +510,8 @@ describe("appStore", () => {
       const laneB = { id: "lane-b", laneType: "primary" } as any;
       useAppStore.setState({
         laneCacheByProject: {
-          [a.rootPath]: { lanes: [laneA], laneSnapshots: [] },
-          [b.rootPath]: { lanes: [laneB], laneSnapshots: [] },
+          [a.rootPath]: { lanes: [laneA], laneSnapshots: [], readFor: null },
+          [b.rootPath]: { lanes: [laneB], laneSnapshots: [], readFor: null },
         },
         laneSelectionByProject: { [b.rootPath]: { laneId: laneA.id, sessionId: "stale" } },
       });
@@ -542,12 +544,12 @@ describe("appStore", () => {
       expect(useAppStore.getState().laneCacheByProject[project.rootPath]?.lanes).toEqual([persistedLane]);
     });
 
-    it("setProject restores a remote project's lane cache using its binding key", () => {
-      // Regression: the warm cache is *written* under the binding key
-      // (`remote:<targetId>:<projectId>`) by refreshLanes, but setProject used to
-      // read it back by rootPath. Every remote project missed its own cache, so a
-      // cold start with a saved remote binding rendered an empty, spinning lane
-      // list even though the cached lanes were sitting in localStorage.
+    it("setProject restores a remote project's lane cache under its binding key once the account is known", () => {
+      // The warm cache is written under the binding key
+      // (`remote:<targetId>:<projectId>`), never the rootPath, and names the
+      // account it was read for. At launch the tab can open before the account
+      // status answers: the restore waits for it, then fills the store
+      // (the account rules themselves: accountOwnedCaches.test.ts).
       const remoteBinding = {
         kind: "remote" as const,
         key: "remote:target-1:project-1",
@@ -561,6 +563,7 @@ describe("appStore", () => {
       mockStorage.set(laneCacheKey(remoteBinding.key), JSON.stringify({
         savedAt: Date.now(),
         lanes: [persistedLane],
+        owner: "user-a",
       }));
 
       useAppStore.getState().setProjectBinding(remoteBinding);
@@ -572,6 +575,9 @@ describe("appStore", () => {
         gitDefaultBranch: "main",
         createdAt: "",
       } as any);
+      expect(useAppStore.getState().lanes).toEqual([]);
+
+      publishAccountStatus({ signedIn: true, userId: "user-a" } as any);
 
       expect(useAppStore.getState().lanes).toEqual([persistedLane]);
       expect(useAppStore.getState().lanesLoading).toBe(false);
@@ -579,6 +585,122 @@ describe("appStore", () => {
       // The rootPath must never become a cache key for a remote project — that is
       // what let a local checkout and a remote checkout collide.
       expect(useAppStore.getState().laneCacheByProject[remoteBinding.rootPath]).toBeUndefined();
+    });
+
+    it("refreshLanes drops a remote lane read that lands after another account signed in", async () => {
+      // Another machine's lane list is account data: a read asked for account A
+      // that answers once B is signed in is neither shown nor saved for B, and
+      // the lists A left in memory go too.
+      const remoteBinding = {
+        kind: "remote" as const,
+        key: "remote:target-late:project-late",
+        targetId: "target-late",
+        runtimeName: "Studio",
+        projectId: "project-late",
+        rootPath: "/remote/late",
+        displayName: "Late",
+      };
+      const otherRemoteKey = "remote:target-other:project-other";
+      useAppStore.getState().setProjectBinding(remoteBinding);
+      useAppStore.getState().setProject({
+        id: "p-late",
+        name: "Late",
+        rootPath: remoteBinding.rootPath,
+        gitRemoteUrl: null,
+        gitDefaultBranch: "main",
+        createdAt: "",
+      } as any);
+      // Opening the tab started following the account; A is signed in.
+      publishAccountStatus({ signedIn: true, userId: "user-a" } as any);
+      useAppStore.setState((prev) => ({
+        laneCacheByProject: {
+          ...prev.laneCacheByProject,
+          [otherRemoteKey]: { lanes: [{ id: "lane-a-other", name: "A's other lane" }] as any[], laneSnapshots: [], readFor: null },
+        },
+      }));
+      const read: { answer: ((rows: unknown[]) => void) | null } = { answer: null };
+      (window.ade.lanes.listSnapshots as any).mockImplementationOnce(
+        () => new Promise((resolve) => { read.answer = resolve; }),
+      );
+      const refresh = useAppStore.getState().refreshLanes();
+      await vi.waitFor(() => expect(read.answer).not.toBeNull());
+
+      publishAccountStatus({ signedIn: true, userId: "user-b" } as any);
+      read.answer?.([{
+        lane: { id: "lane-of-a", name: "A's lane" },
+        runtime: { bucket: "idle", runningCount: 0, awaitingInputCount: 0, endedCount: 0, sessionCount: 0 },
+        conflictStatus: null,
+        stateSnapshot: null,
+      }]);
+      await refresh;
+
+      expect(useAppStore.getState().lanes).toEqual([]);
+      expect(mockStorage.has(laneCacheKey(remoteBinding.key))).toBe(false);
+      expect(useAppStore.getState().laneCacheByProject[otherRemoteKey]).toBeUndefined();
+    });
+
+    it("an account change clears another machine's lane list on screen, and retaining its surface saves none of it", async () => {
+      // Account A's remote tab shows A's lanes; B signs in; later the tab's
+      // surface leaves the warm set. Nothing of A's may stay on screen or be
+      // saved for B's next launch.
+      const binding = {
+        kind: "remote" as const,
+        key: "remote:target-acct:project-acct",
+        targetId: "target-acct",
+        runtimeName: "Studio",
+        projectId: "project-acct",
+        rootPath: "/remote/acct",
+        displayName: "Acct",
+      };
+      const project = { rootPath: binding.rootPath, displayName: binding.displayName, baseRef: "main" } as any;
+      // The window follows the account status from load (in the app the store's import starts it).
+      accountScope();
+      publishAccountStatus({ signedIn: true, userId: "user-a" } as any);
+      const projectStore = createProjectAppStore(project, binding);
+      registerProjectSurfaceStore(binding.key, projectStore);
+      const laneRow = (id: string) => ({
+        lane: { id, name: id },
+        runtime: { bucket: "idle", runningCount: 0, awaitingInputCount: 0, endedCount: 0, sessionCount: 0 },
+        conflictStatus: null,
+        stateSnapshot: null,
+      });
+      // This copy's reads, in order (other stores' reads answer nothing): A's
+      // list, then a read of A's still on its way when B signs in, then B's.
+      const readOfA: { answer: ((rows: unknown[]) => void) | null } = { answer: null };
+      const answers: Array<() => Promise<unknown[]>> = [
+        async () => [laneRow("lane-of-a")],
+        () => new Promise((resolve) => { readOfA.answer = resolve; }),
+        async () => [laneRow("lane-of-b")],
+      ];
+      (window.ade.lanes.listSnapshots as any).mockImplementation(async (_args: unknown, pin?: { key?: string }) =>
+        pin?.key === binding.key ? (answers.shift() ?? (async () => []))() : []);
+      await projectStore.getState().refreshLanes();
+      expect(projectStore.getState().lanes.map((lane) => lane.id)).toEqual(["lane-of-a"]);
+      // A's own saved copy goes with the account change (accountOwnedCaches.test.ts).
+      mockStorage.delete(laneCacheKey(binding.key));
+      // Work's rows of that copy, read under A, in the surface and the root store.
+      const rowsOfA = { [binding.key]: [{ id: "session-of-a", laneId: "lane-of-a" }] as any[] };
+      projectStore.setState({ sessionsCacheByProject: rowsOfA });
+      useAppStore.setState((prev) => ({ sessionsCacheByProject: { ...prev.sessionsCacheByProject, ...rowsOfA } }));
+      // Another read of A's lanes is on its way when B signs in.
+      const readStillOut = projectStore.getState().refreshLanes();
+      await vi.waitFor(() => expect(readOfA.answer).not.toBeNull());
+
+      publishAccountStatus({ signedIn: true, userId: "user-b" } as any);
+      expect(projectStore.getState().lanes).toEqual([]);
+      expect(projectStore.getState().sessionsCacheByProject[binding.key]).toBeUndefined();
+      expect(useAppStore.getState().sessionsCacheByProject[binding.key]).toBeUndefined();
+
+      retainProjectAppStoreState(projectStore, binding);
+      expect(mockStorage.get(laneCacheKey(binding.key)) ?? "").not.toContain("lane-of-a");
+      expect(useAppStore.getState().laneCacheByProject[binding.key]?.lanes ?? []).toEqual([]);
+
+      // A's read lands and is dropped; B's own read was made, and its lanes show.
+      readOfA.answer?.([laneRow("lane-of-a")]);
+      await readStillOut;
+      await vi.waitFor(() => expect(projectStore.getState().lanes.map((lane) => lane.id)).toEqual(["lane-of-b"]));
+      releaseProjectAppStore(projectStore, binding);
+      (window.ade.lanes.listSnapshots as any).mockImplementation(async () => []);
     });
 
     it("setProjectHydrated tracks whether startup project hydration finished", () => {
@@ -834,6 +956,68 @@ describe("appStore", () => {
       expect(useAppStore.getState().lanes).toEqual([existingLane]);
       expect(useAppStore.getState().selectedLaneId).toBe(existingLane.id);
       expect(useAppStore.getState().lanesLoading).toBe(false);
+    });
+
+    it("a fresh lane read queued behind a failing status read still runs, and the status read's callers still see the failure", async () => {
+      // A lane lifecycle event (a lane the CTO just made) queues a fresh read
+      // while a status read is out. That read failing must not drop the fresh
+      // one, and must not turn into a success for the callers that asked for
+      // status the fresh read never measured.
+      useAppStore.setState({ project: { rootPath: "/p/queued", displayName: "Queued", baseRef: "main" } as any, lanes: [] } as any);
+      bindTabCopy();
+      let failStatusRead!: (error: Error) => void;
+      (window.ade.lanes.list as any)
+        .mockImplementationOnce(() => new Promise((_resolve, reject) => { failStatusRead = reject; }))
+        .mockResolvedValueOnce([{ id: "lane-new", name: "Made by the CTO", status: { ahead: 0, behind: 0 } }]);
+
+      const statusRead = useAppStore.getState().refreshLanes({ includeStatus: true, includeSnapshots: false });
+      const freshRead = useAppStore.getState().refreshLanes({ includeStatus: false, includeSnapshots: false, fresh: true });
+      failStatusRead(new Error("brain unreachable"));
+
+      await expect(statusRead).rejects.toThrow(/brain unreachable/);
+      await expect(freshRead).rejects.toThrow(/brain unreachable/);
+      expect(window.ade.lanes.list).toHaveBeenCalledTimes(2);
+      expect(useAppStore.getState().lanes.map((lane) => lane.id)).toEqual(["lane-new"]);
+    });
+
+    it("refreshLanes keeps what a status read measured through a read without status, and takes what that read changed", async () => {
+      useAppStore.setState({ project: { rootPath: "/p/measured", displayName: "Measured", baseRef: "main" } as any });
+      bindTabCopy();
+      const measured = { dirty: false, ahead: 2, behind: 0, remoteBehind: 0, rebaseInProgress: false, headBranchRef: "feature/x" };
+      const placeholder = { dirty: false, ahead: 0, behind: 0, remoteBehind: 0, rebaseInProgress: false };
+      // The brain's two shapes: a status read measures, a read without status
+      // carries placeholders and no worktree check (`toLaneSummary`).
+      const withStatus = (name: string) => ({
+        id: "lane-m", name, worktreePath: "/w/m", worktreeAvailable: true, status: measured,
+        branchDrift: null, lastCommitAt: "2026-11-01T10:00:00.000Z", trackedFileCount: 12,
+      });
+      const withoutStatus = (name: string) => ({
+        id: "lane-m", name, worktreePath: "/w/m", status: placeholder,
+        branchDrift: null, lastCommitAt: null, trackedFileCount: null,
+      });
+      (window.ade.lanes.list as any).mockResolvedValueOnce([withStatus("Lane m")]);
+      await useAppStore.getState().refreshLanes({ includeStatus: true, includeSnapshots: false });
+      const afterStatusRead = useAppStore.getState().lanes;
+
+      // Nothing changed: the same list and row objects, and no store write at all.
+      const writes = vi.fn();
+      const unsubscribe = useAppStore.subscribe(writes);
+      (window.ade.lanes.list as any).mockResolvedValueOnce([withoutStatus("Lane m")]);
+      await useAppStore.getState().refreshLanes({ includeStatus: false });
+      unsubscribe();
+      expect(useAppStore.getState().lanes).toBe(afterStatusRead);
+      expect(writes).not.toHaveBeenCalled();
+
+      // What the lighter read does carry still lands; what it does not measure stays.
+      (window.ade.lanes.list as any).mockResolvedValueOnce([withoutStatus("Lane m renamed")]);
+      await useAppStore.getState().refreshLanes({ includeStatus: false });
+      expect(useAppStore.getState().lanes[0]).toEqual(expect.objectContaining({
+        name: "Lane m renamed",
+        status: measured,
+        worktreeAvailable: true,
+        lastCommitAt: "2026-11-01T10:00:00.000Z",
+        trackedFileCount: 12,
+      }));
     });
 
     it("refreshLanes can request the cheaper lane-list path while preserving prior git status", async () => {
@@ -1711,7 +1895,7 @@ describe("appStore", () => {
       useAppStore.setState({
         project: { rootPath: "/p/a", displayName: "A", baseRef: "main" } as any,
         laneCacheByProject: {
-          "/p/b": { lanes: cachedLanes, laneSnapshots: cachedSnapshots },
+          "/p/b": { lanes: cachedLanes, laneSnapshots: cachedSnapshots, readFor: null },
         },
       });
 
@@ -1751,7 +1935,7 @@ describe("appStore", () => {
         },
         lanes: [{ id: "lane-A1", name: "Lane A1" }] as any[],
         laneCacheByProject: {
-          "/p/b": { lanes: cachedLanesB, laneSnapshots: cachedSnapshotsB },
+          "/p/b": { lanes: cachedLanesB, laneSnapshots: cachedSnapshotsB, readFor: null },
         },
       });
 

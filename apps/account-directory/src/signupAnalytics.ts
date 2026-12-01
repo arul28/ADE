@@ -48,6 +48,10 @@ export type SignupAnalyticsEnv = RelayAccountPurgeEnv & Partial<Omit<GithubAppEn
   CLOUD_CHATS?: R2Bucket;
   AGENT37_API_KEY?: string;
   STRIPE_SECRET_KEY?: string;
+  /** The plan prices: a deleted account's plan subscriptions are known by them (`cancelAccountSubscription`). */
+  STRIPE_PLAN_PRICE_ID?: string;
+  STRIPE_PRO_PRICE_ID?: string;
+  STRIPE_MAX_PRICE_ID?: string;
   /** Keys the hashed sign-up address (`cloud/abuseSignals.ts`). */
   CLOUD_CHAT_MASTER_KEY?: string;
   /** The owner's sign-up burst alert (`cloud/abuseSignals.ts` `alertSignupBurst`). */
@@ -197,7 +201,7 @@ export async function handleSignupAnalyticsRequest(
       return json(502, { error: "erasure_record_failed" });
     }
     const failure = await eraseAccountData(erasureEnv, userId);
-    if (failure) return json(502, failure);
+    if (failure) return json(502, { error: failure.error });
   }
   // The sign-up's address, hashed, for the daily report's burst alarm (`cloud/abuseSignals.ts`). Never fails the webhook.
   if (payload.type === "user.created" && env.DB) {

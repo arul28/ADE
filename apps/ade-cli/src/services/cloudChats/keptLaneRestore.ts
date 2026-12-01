@@ -42,6 +42,7 @@
  * after a restart the kept lane still shows and a new start goes on.
  */
 
+import { accountRepoScopeKey } from "../../../../desktop/src/shared/accountSettingsScope";
 import { randomUUID } from "node:crypto";
 import type {
   CloudChatRow,
@@ -133,6 +134,15 @@ export type KeptLaneRestoresDeps = {
   machineKey: () => string | null;
   logger: Logger;
   now?: () => Date;
+  /**
+   * The addresses this machine proved for a checkout whose own key is `own`
+   * (`repositoryKeys(...).read`, for the signed-in account): a lane kept
+   * under another of them (a rename) comes back into the checkout. Proved by
+   * this machine's own GitHub lookup, never by the account's list alone: a
+   * new repository can take a renamed one's old name. Without it, the
+   * address must match exactly.
+   */
+  provedRepositoryKeys?: (own: string) => readonly string[];
 };
 
 export type KeptLaneRestores = {
@@ -164,6 +174,7 @@ async function laneRows(
   machineKey: string,
   kept: CloudLaneWithoutComputer,
   hasSession: (sessionId: string) => Promise<boolean>,
+  logger: Logger,
 ): Promise<{ rows: LaneRow[]; complete: boolean }> {
   // The kept lane's own computer: gone, or (a preview of a release) asleep and about to go.
   const formerKey = kept.formerMachineKey?.toLowerCase() ?? null;
@@ -222,12 +233,29 @@ async function laneRows(
     });
   }
   // Only a computer uploads a CLI's copy (a move re-files it with no computer id). A copy whose
-  // computer is not in the account's list now comes from one deleted earlier (a size change).
+  // computer is not in the account's list now, and whose own read finds it gone, comes from one
+  // deleted earlier (a size change). One list proves nothing alone (a kept or partial answer):
+  // a copy whose computer still answers stays where it is.
   let liveComputers: Set<string> | null = null;
+  const ownReads = new Map<string, boolean>();
   const computerGone = async (instanceId: string | null): Promise<boolean> => {
     if (!instanceId) return false;
     liveComputers ??= new Set((await api.listComputers()).map((computer) => computer.id));
-    return !liveComputers.has(instanceId);
+    if (liveComputers.has(instanceId)) return false;
+    let gone = ownReads.get(instanceId);
+    if (gone === undefined) {
+      // A read that failed says nothing: the copy stays where it is (asked again on the next run), the others go on.
+      gone = await api.computer(instanceId).then(
+        (computer) => computer.status === "deleted",
+        (error: unknown) => {
+          if (error instanceof CloudApiError && error.status === 404) return true;
+          logger.warn("cloud.kept_lane_computer_check_failed", { instanceId, error: errorText(error) });
+          return false;
+        },
+      );
+      ownReads.set(instanceId, gone);
+    }
+    return gone;
   };
   for (const row of clis.values()) {
     const own = sameKey(row.machineKey, machineKey);
@@ -255,9 +283,11 @@ async function laneRows(
 const historyOf = (restoredWith: CloudChatRestoreResult["restoredWith"]): CloudKeptLaneRestoreHistory | null =>
   restoredWith === "capsule" ? "full" : restoredWith === "replay" ? "transcript" : restoredWith === "fresh" ? "fresh" : null;
 
-function sameRepository(kept: CloudLaneWithoutComputer, originUrl: string | null): boolean {
-  const theirs = normalizeGitRemoteIdentity(kept.projectOrigin);
-  return theirs != null && theirs === normalizeGitRemoteIdentity(originUrl);
+function keptLaneRepository(kept: CloudLaneWithoutComputer, originUrl: string | null, proved: ((own: string) => readonly string[]) | undefined): boolean {
+  const theirs = accountRepoScopeKey(kept.projectOrigin);
+  const own = accountRepoScopeKey(originUrl);
+  if (!theirs || !own) return false;
+  return theirs === own || (proved?.(own) ?? []).includes(theirs);
 }
 
 function fromComputerOf(args: unknown): CloudKeptLaneRestoreFromComputer | null {
@@ -418,7 +448,7 @@ export function createKeptLaneRestores(deps: KeptLaneRestoresDeps): KeptLaneRest
       record.step = "chats";
       touch();
       // 2. Each chat. One that fails doesn't stop the others; any failure keeps the kept lane.
-      const { rows, complete } = await laneRows(api, machineKey, kept, project.hasSession);
+      const { rows, complete } = await laneRows(api, machineKey, kept, project.hasSession, logger);
       record.chats = rows.map((row) => ({ chatId: row.chatId, title: row.title, state: row.here ? "restored" : "pending", history: null, error: null }));
       touch();
       for (const [index, row] of rows.entries()) {
@@ -517,7 +547,7 @@ export function createKeptLaneRestores(deps: KeptLaneRestoresDeps): KeptLaneRest
         .filter((entry) => entry.laneId === laneId && !sameKey(entry.machineKey, machineKey))
         .sort((a, b) => b.savedAt - a.savedAt)[0];
       // What comes back: a chat on another computer of the person's stays there (the start then keeps the lane).
-      const listed = (await laneRows(api, machineKey, kept, project.hasSession)).rows;
+      const listed = (await laneRows(api, machineKey, kept, project.hasSession, logger)).rows;
       const rows = listed.filter((row) => !row.here && !row.elsewhere);
       const blocked = listed.filter((row) => row.elsewhere).map((row) => ({ chatId: row.chatId, title: row.title, kind: row.kind }));
       const chats: CloudKeptLaneRestorePreview["chats"] = [];
@@ -540,7 +570,7 @@ export function createKeptLaneRestores(deps: KeptLaneRestoresDeps): KeptLaneRest
         laneId,
         laneName: kept.laneName,
         branchRef: kept.branchRef,
-        hasRepository: sameRepository(kept, project.originUrl),
+        hasRepository: keptLaneRepository(kept, project.originUrl, deps.provedRepositoryKeys),
         work: backup ? { unpushedCommits: backup.commits, changedFiles: backup.files, bytes: backup.bundleBytes } : null,
         chats,
         blocked,
@@ -568,7 +598,7 @@ export function createKeptLaneRestores(deps: KeptLaneRestoresDeps): KeptLaneRest
         const asleep = from && !already ? await asleepSource(api, laneId, from) : null;
         if (asleep && !asleep.saved) throw new AdeExpectedError(asleep.reason ?? CLOUD_BACKUP_NOT_SAVED_SENTENCE, "user");
         const kept = asleep?.kept ?? already ?? await keptLane(api, laneId);
-        if (!sameRepository(kept, project.originUrl)) {
+        if (!keptLaneRepository(kept, project.originUrl, deps.provedRepositoryKeys)) {
           throw new AdeExpectedError("This project isn't the lane's repository. Open a clone of it on this computer, then move the lane there.", "user");
         }
         if (!kept.branchRef || !BRANCH.test(branchNameOf(kept.branchRef))) {
@@ -622,7 +652,7 @@ export function createKeptLaneRestores(deps: KeptLaneRestoresDeps): KeptLaneRest
 /** What `restoreKeptLaneBranch` needs of the project's lanes (`laneService`). */
 export type KeptLaneLanes = {
   list: () => Promise<Array<{ id: string; branchRef: string; worktreePath: string; archived: boolean; primary: boolean }>>;
-  importBranch: (args: { branchRef: string; name: string; publishUpstream: false }, options: { laneId?: string }) => Promise<{ id: string; worktreePath: string }>;
+  importBranch: (args: { branchRef: string; name: string; publishUpstream: false }, options: { laneId?: string; origin?: "move" }) => Promise<{ id: string; worktreePath: string }>;
 };
 
 /**
@@ -661,7 +691,8 @@ export async function restoreKeptLaneBranch(args: {
     // Never published: ADE pushes nothing on its own, and a branch made here from the backup was never on GitHub.
     lane = await args.lanes.importBranch(
       { branchRef: made.created && made.branch ? made.branch : branch, name: kept.laneName, publishUpstream: false },
-      idFree ? { laneId: kept.laneId } : {},
+      // A kept lane coming back, not a new one: `lane.created` rules stay quiet.
+      idFree ? { laneId: kept.laneId, origin: "move" } : { origin: "move" },
     );
   }
   // The backups are filed under the kept lane's id, whatever this lane's id is.

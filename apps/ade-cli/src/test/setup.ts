@@ -101,7 +101,8 @@ function installTrackedTempCleanup(): void {
  */
 function clearInheritedAdeEnv(): void {
   for (const key of Object.keys(process.env)) {
-    if (key.startsWith("ADE_")) delete process.env[key];
+    // DAEX_* too: the CLI folds it into ADE_* (shared/envAliases.ts).
+    if (key.startsWith("ADE_") || key.startsWith("DAEX_")) delete process.env[key];
   }
 }
 

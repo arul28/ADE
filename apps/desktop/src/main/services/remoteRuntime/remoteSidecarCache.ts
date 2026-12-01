@@ -5,18 +5,19 @@ import {
   DEFAULT_ADE_RELEASE_REPO,
   RELEASE_CHECKSUMS_ASSET,
   ReleaseAssetDownloadError,
+  bundledRuntimeBinaryFileName,
+  bundledRuntimeNativeArchiveFileName,
   downloadReleaseAsset,
   parseSha256Sums,
+  pickRuntimeReleaseAssetNames,
   releaseAssetUrl,
-  runtimeBinaryAssetName,
-  runtimeNativeArchiveAssetName,
   sha256File,
 } from "../../../../../ade-cli/src/lib/releaseAssets";
 import { resolveMachineAdeDir } from "../../../../../ade-cli/src/services/projects/machineLayout";
 import { BRAND } from "../../../shared/brand";
 
 /**
- * Desktop bundles ship only their own build's `ade-<target>` sidecar, so a
+ * Desktop bundles ship only their own build's runtime sidecar, so a
  * mac desktop provisioning a Linux box (or a Windows desktop provisioning a
  * mac) has no local copy of the runtime it needs to upload over SSH. Every
  * release publishes all five targets as stable-named assets, so we fetch the
@@ -92,9 +93,11 @@ function cachedSidecarPaths(cacheDir: string, archLabel: string): {
   binaryPath: string;
   nativeDepsPath: string;
 } {
+  // The bundled file names, whatever the release called the assets: a cache
+  // written before the DAEX asset names still hits.
   return {
-    binaryPath: path.join(cacheDir, runtimeBinaryAssetName(archLabel)),
-    nativeDepsPath: path.join(cacheDir, runtimeNativeArchiveAssetName(archLabel)),
+    binaryPath: path.join(cacheDir, bundledRuntimeBinaryFileName(archLabel)),
+    nativeDepsPath: path.join(cacheDir, bundledRuntimeNativeArchiveFileName(archLabel)),
   };
 }
 
@@ -266,8 +269,6 @@ export async function resolveRemoteRuntimeSidecars(
   }
 
   const repo = args.repo ?? DEFAULT_ADE_RELEASE_REPO;
-  const binaryName = runtimeBinaryAssetName(args.archLabel);
-  const nativeArchiveName = runtimeNativeArchiveAssetName(args.archLabel);
   const download = deps.downloadFile
     ?? ((url: string, outPath: string) => downloadReleaseAsset(url, outPath, { userAgent: `${BRAND.NAME} remote bootstrap` }));
 
@@ -275,19 +276,31 @@ export async function resolveRemoteRuntimeSidecars(
   const stagingDir = await fsp.mkdtemp(path.join(versionDir, `.staging-${args.archLabel}-`));
   log("remote_runtime.sidecar_fetch_started", { arch: args.archLabel, version: tag, repo });
   try {
-    const assets = [
-      { name: binaryName, filePath: path.join(stagingDir, binaryName) },
-      { name: nativeArchiveName, filePath: path.join(stagingDir, nativeArchiveName) },
-    ];
-    const checksumPath = path.join(stagingDir, RELEASE_CHECKSUMS_ASSET);
-    for (const asset of [...assets, { name: RELEASE_CHECKSUMS_ASSET, filePath: checksumPath }]) {
-      const url = releaseAssetUrl(repo, tag, asset.name);
+    const fetchAsset = async (name: string, filePath: string) => {
+      const url = releaseAssetUrl(repo, tag, name);
       try {
-        await download(url, asset.filePath);
+        await download(url, filePath);
       } catch (error) {
         throw fetchErrorFor({ error, archLabel: args.archLabel, tag, url });
       }
+    };
+    // The checksums first: they name the assets this release published
+    // (`daex-<target>`, or `ade-<target>` for a release before the DAEX names).
+    const checksumPath = path.join(stagingDir, RELEASE_CHECKSUMS_ASSET);
+    await fetchAsset(RELEASE_CHECKSUMS_ASSET, checksumPath);
+    let published: ReadonlyMap<string, string> = new Map();
+    try {
+      published = parseSha256Sums(await fsp.readFile(checksumPath, "utf8"));
+    } catch {
+      // verifyAgainstReleaseChecksums reports the unreadable file below.
     }
+    const names = pickRuntimeReleaseAssetNames(published, args.archLabel);
+    const staged = cachedSidecarPaths(stagingDir, args.archLabel);
+    const assets = [
+      { name: names.binary, filePath: staged.binaryPath },
+      { name: names.nativeArchive, filePath: staged.nativeDepsPath },
+    ];
+    for (const asset of assets) await fetchAsset(asset.name, asset.filePath);
     await verifyAgainstReleaseChecksums({ checksumPath, archLabel: args.archLabel, tag, assets });
     await fsp.rm(checksumPath, { force: true }).catch(() => undefined);
     if (!args.archLabel.startsWith("win32-")) {

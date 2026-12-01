@@ -96,16 +96,21 @@ async function chooseVersion(sdkVersion) {
 }
 
 function readSdkFingerprint() {
-  // Optional cross-check: the fingerprint the SDK was written against.
-  for (const candidate of [
-    path.join(packageRoot, "node_modules", "@muse-code", "sdk", "dist", "src", "fingerprint.js"),
-    path.join(packageRoot, "..", "node_modules", "@muse-code", "sdk", "dist", "src", "fingerprint.js"),
-  ]) {
-    try {
-      const match = /EXPECTED_SCHEMA_FINGERPRINT\s*=\s*"([^"]+)"/.exec(readFileSync(candidate, "utf8"));
-      if (match) return match[1];
-    } catch {
-      // not installed here
+  // Optional cross-check: the fingerprint the SDK was written against. Newer
+  // SDK builds (1.4.25) stamp it into fingerprint.stamped.js at build time;
+  // 1.4.7 wrote the literal into fingerprint.js.
+  const sources = [
+    ["fingerprint.stamped.js", /STAMPED_SCHEMA_FINGERPRINT\s*=\s*"([^"]+)"/],
+    ["fingerprint.js", /EXPECTED_SCHEMA_FINGERPRINT\s*=\s*"([^"]+)"/],
+  ];
+  for (const root of [packageRoot, path.join(packageRoot, "..")]) {
+    for (const [file, pattern] of sources) {
+      try {
+        const match = pattern.exec(readFileSync(path.join(root, "node_modules", "@muse-code", "sdk", "dist", "src", file), "utf8"));
+        if (match) return match[1];
+      } catch {
+        // not installed here
+      }
     }
   }
   return null;

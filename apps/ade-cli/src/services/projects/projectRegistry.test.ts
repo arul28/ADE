@@ -55,7 +55,7 @@ describe("ProjectRegistry", () => {
     const layout = { adeDir: registryDir, projectsPath: path.join(registryDir, "projects.json") } as any;
     const registry = new ProjectRegistry(layout);
     const record = registry.add(projectRoot);
-    const adeDir = path.join(projectRoot, ".ade");
+    const adeDir = path.join(projectRoot, ".daex");
     const dbPath = path.join(adeDir, "ade.db");
     fs.writeFileSync(dbPath, "fixture");
     if (opener === "desktop") {

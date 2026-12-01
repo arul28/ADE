@@ -41,6 +41,7 @@ import {
   type HandoverWaitDeps,
   serviceHandoverSleep,
 } from "./serviceHandover";
+import { ENTRYPOINT_SUPERVISOR_ENV, restartEntrypointSupervisedBrain } from "./entrypointSupervisor";
 import {
   detectSyncHostSingletonConflict,
   formatSyncHostSingletonConflictMessage,
@@ -48,6 +49,7 @@ import {
   type SyncHostSingletonDeps,
 } from "../services/sync/syncHostSingleton";
 import { BRAND } from "../../../desktop/src/shared/brand";
+import { resolveDefaultAdeHome } from "../../../desktop/src/shared/adeDirNames";
 
 type LaunchdServiceManagerDeps = {
   command?: AdeServiceCommand;
@@ -246,7 +248,7 @@ export function parseLaunchdPrintPid(output: string): number | null {
  */
 export function renderLaunchdPlist(command: AdeServiceCommand, homeDir = os.homedir()): string {
   const envEntries = Object.entries(command.env ?? {});
-  const adeHome = command.env?.ADE_HOME?.trim() || process.env.ADE_HOME?.trim() || path.join(homeDir, ".ade");
+  const adeHome = command.env?.ADE_HOME?.trim() || process.env.ADE_HOME?.trim() || resolveDefaultAdeHome(null, homeDir);
   const runtimeLogDir = path.join(adeHome, "runtime");
   const envBlock = envEntries.length
     ? [
@@ -426,9 +428,25 @@ export async function installLaunchdService(
   const homeDir = deps.homeDir ?? os.homedir();
   const servicePath = launchAgentPath(homeDir);
   const command = deps.command ?? resolveAdeServeCommand();
-  const adeHome = command.env?.ADE_HOME?.trim() || env.ADE_HOME?.trim() || path.join(homeDir, ".ade");
+  const adeHome = command.env?.ADE_HOME?.trim() || env.ADE_HOME?.trim() || resolveDefaultAdeHome(null, homeDir);
   const socketPath = path.join(adeHome, "sock", "ade.sock");
   const probeResponsiveness = deps.responsivenessProbe ?? defaultResponsivenessProbe;
+  // A DAEX Cloud Mac's drive loop runs the brain (a NoMac service): a restart goes through it, and launchd's
+  // service is never installed beside it to fight it for the socket.
+  if (env[ENTRYPOINT_SUPERVISOR_ENV]?.trim() === "entrypoint") {
+    const underEntrypoint = await restartEntrypointSupervisedBrain({
+      command,
+      env,
+      homeDir,
+      spawnSync: run,
+      responsivenessProbe: deps.responsivenessProbe,
+      handoverTimeoutMs: deps.handoverTimeoutMs,
+      handoverPollMs: deps.handoverPollMs,
+      sleep: deps.sleep,
+      platform: "darwin",
+    });
+    if (underEntrypoint) return underEntrypoint;
+  }
   fs.mkdirSync(path.dirname(servicePath), { recursive: true });
   const plist = renderLaunchdPlist(command, homeDir);
   fs.mkdirSync(path.join(adeHome, "runtime"), { recursive: true });
@@ -700,14 +718,14 @@ export function readLaunchdServiceHome(homeDir = os.homedir()): string | null {
     return null;
   }
   const match = /<key>ADE_HOME<\/key>\s*<string>([^<]*)<\/string>/.exec(plist);
-  if (!match) return path.join(homeDir, ".ade");
+  if (!match) return resolveDefaultAdeHome(null, homeDir);
   return match[1]!
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, "\"")
     .replace(/&apos;/g, "'")
     .replace(/&amp;/g, "&")
-    .trim() || path.join(homeDir, ".ade");
+    .trim() || resolveDefaultAdeHome(null, homeDir);
 }
 
 export function uninstallLaunchdService(deps: LaunchdServiceUninstallDeps = {}): ServiceManagerResult {
@@ -730,7 +748,7 @@ export function uninstallLaunchdService(deps: LaunchdServiceUninstallDeps = {}):
   run("launchctl", ["bootout", `gui/${uid}/${ADE_RUNTIME_SERVICE_NAME}`], { stdio: "ignore" });
   run("launchctl", ["bootout", `user/${uid}/${ADE_RUNTIME_SERVICE_NAME}`], { stdio: "ignore" });
   run("launchctl", ["unload", servicePath], { stdio: "ignore" });
-  const uninstallHome = env.ADE_HOME?.trim() || path.join(deps.homeDir ?? os.homedir(), ".ade");
+  const uninstallHome = env.ADE_HOME?.trim() || resolveDefaultAdeHome(null, deps.homeDir ?? os.homedir());
   terminatePidGracefully(loaded?.pid ?? null, launchdTerminateDeps(deps.terminateDeps, path.join(uninstallHome, "sock", "ade.sock")));
   // Remove the watchdog with the brain it guards. Left behind, it would keep
   // waking every minute to read a heartbeat file nobody writes.

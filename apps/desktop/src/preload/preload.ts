@@ -1,11 +1,13 @@
 import type { SlowLinkPreference } from "../shared/slowLinkMode";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
+import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import type { MessagesIntegrationSettings, MessagesIntegrationStatus } from "../shared/types/messagesIntegration";
 import type { BuiltInBrowserSaveLoginOffer } from "../shared/types/builtInBrowserLoginCapture";
 import type { AccountProjectChangeResult, AccountProjectListResult } from "../shared/accountProject";
 import type { SavedWindowRepositoryTabs } from "../shared/windowRepositoryTabs";
+import type { ProjectDisplayNames, ProjectDisplayNameSetArgs, ProjectDisplayNameSetResult } from "../shared/types/projectDisplayName";
 import type { RemoteWorkCopyListing } from "../shared/types/remoteWork";
 import type { MachineAddress, MachineConnectOptions, MachineConnectResult } from "../shared/machineAddress";
 import type { LaneComputer, LaneFollowResult, LaneMovedEvent } from "../shared/laneComputer";
@@ -52,6 +54,7 @@ import { resolveAppVersionFromArgv, resolveUpdateTrackFromArgv, type UpdateTrack
 import type {
   ProjectMoveAttention,
   ProjectMoveCleanupArgs,
+  ProjectMoveOldCopyChanges,
   ProjectMovePreflight,
   ProjectMoveProgress,
   ProjectMoveRecord,
@@ -63,6 +66,9 @@ import type { MuseBinaryStatus } from "../shared/museBinary";
 import type { GetProviderContextInventoryArgs, ProviderContextInventory } from "../shared/types/providerContext";
 import type { MuseSettingsRequest, MuseSettingsResult, MuseSettingsRunArgs } from "../shared/museSettings";
 import { SENTRY_ENABLED_ARGV } from "../shared/sentry/config";
+import { setBounded } from "../shared/boundedMap";
+import { createKeyedPromiseCache } from "../shared/expiringPromiseCache";
+import { createWindowBindingChanges } from "./windowBindingChanges";
 import type { GitHubIssueTemplateSet } from "../shared/githubIssueTemplates";
 import type { JevAnswers, JevDecideRequest, JevQuestions, JevStatus } from "../shared/types/jev";
 import type {
@@ -161,13 +167,13 @@ import type {
   CtoCloudHomeEvent,
   CtoCloudHomeMethod,
 } from "../shared/ctoCloudHome";
-import type { CloudAccountState, CloudAgentLimits, CloudComputerStatus, CloudCreateProgress, CloudInviteRedeemOutcome, CloudMachineActionArgs, CloudMachineActionResult, CloudMachinesResult, CloudOpenCheckoutResult, CloudPaidPlanId, CloudPlanCleanupPick, CloudPlanId, CloudSponsoredAdAnswer, CloudSponsoredAdRequest, CloudSponsoredChoice, CloudSponsoredHideRequest, CloudSponsoredSeenRequest, CloudSponsoredState, CloudStatus } from "../shared/adeCloud";
+import type { CloudAccountState, CloudAgentLimits, CloudComputerStatus, CloudCreateProgress, CloudInviteRedeemOutcome, CloudMachineActionArgs, CloudMachineActionResult, CloudMachinesResult, CloudOpenCheckoutResult, CloudPaidPlanId, CloudPlanCleanupPick, CloudPlanId, CloudAdProofAnswer, CloudAdSentRequest, CloudSponsoredAdAnswer, CloudSponsoredAdRequest, CloudSponsoredChoice, CloudSponsoredConsent, CloudSponsoredHideRequest, CloudSponsoredSeenRequest, CloudSponsoredState, CloudSponsoredRefusal, CloudStatus, CloudFreeModelsSeenRequest, CloudFreeModelsState } from "../shared/adeCloud";
 import type { CloudSavedChatDeleteArgs, CloudSavedChatList, CloudSavedChatPage, CloudSavedChatProofArgs, CloudSavedChatProofResult, CloudSavedChatReadArgs, CloudSavedChatsListArgs } from "../shared/cloudSavedChats";
 import type { CloudSignInEnd, CloudSignInClaudeStartArgs, CloudSignInId, CloudSignInStatus } from "../shared/cloudSignIns";
 import type { CloudAccessIpcAnswer, CloudChatSendAnswer, CloudChatSendRequest } from "../shared/adeCloudMachine";
-import type { CloudCarriedSignIns, CloudLaneBackup, CloudLaunchRecord as AccountCloudLaunchRecord, CloudModelCatalog } from "../../../account-directory/src/cloud/contract";
+import type { CloudCarriedSignIns, CloudPhoneState, CloudLaneBackup, CloudLaunchRecord as AccountCloudLaunchRecord, CloudModelCatalog } from "../../../account-directory/src/cloud/contract";
 import type { CloudGitPreflight } from "../shared/cloudGitCredential";
-import type { CloudRemoteSignInStatus } from "../shared/accountCloudLaunches";
+import type { CloudLaunchFreeModelResult, CloudRemoteSignInStatus } from "../shared/accountCloudLaunches";
 import {
   loopbackOriginLabel,
   parseLoopbackUrl,
@@ -329,6 +335,7 @@ import type {
   ProviderInstanceSettings,
   BuiltInBrowserRemoteInputEvent,
   BuiltInBrowserRemoteTabFrame,
+  FailedFrontSummary,
 } from "../shared/types";
 import { adeActionAccess, thisDesktopOnlyRefusal, thisDesktopOnlyRefusalFor } from "../shared/adeActionAccess";
 import type {
@@ -374,6 +381,7 @@ import type {
   OnboardingProjectDiscovery,
   AppResourceUsageSnapshot,
   LatestReleaseInfo,
+  AppNavigationFailure,
   AppNavigationRequest,
   AppCommandPayload,
   AppMenuCommand,
@@ -1036,6 +1044,7 @@ import type {
   ChatLaunchCompleteClientArgs,
   ChatLaunchEvent,
   ChatLaunchIdArgs,
+  ChatLaunchCancelArgs,
   ChatLaunchQueueMessageArgs,
   ChatLaunchSnapshot,
   LaneOverlayOverrides,
@@ -1439,42 +1448,102 @@ type ShortIpcCacheGetOptions<T> = { force?: boolean; load?: () => Promise<T> };
 
 type ShortIpcCache<T> = {
   clear: () => void;
+  /** Drops one copy's entries (a cache that is not binding-scoped has only the "" scope). */
+  clearScope: (scopeKey: string) => void;
   get: (opts?: ShortIpcCacheGetOptions<T>) => Promise<T>;
 };
+
+/**
+ * Project-scoped read caches are kept per copy (`bindingScoped`): the copy's
+ * binding key is part of every entry, so switching tabs moves to that copy's
+ * entries instead of throwing every copy's away, and a switch back inside the
+ * TTL repeats no read. An entry is only written while no binding change is on
+ * its way (`stableReadCacheStamp`): during one, main's window may still be on
+ * the copy before, so an answer could belong to either and is passed through
+ * without being kept. An answer whose read began before a change and ended
+ * after it is not kept either.
+ */
+type ShortIpcCacheOptions = {
+  /** One entry per copy (the bound binding's key), with the store guard. */
+  bindingScoped?: boolean;
+  /** Keep an answer only if no binding change started or ran during its read. */
+  storeOnlyWhenStable?: boolean;
+};
+
+/** Copies a scoped cache keeps entries for (the tabs a person flips between). */
+const SCOPED_READ_CACHE_MAX_SCOPES = 8;
+
+function readCacheScopeKey(): string {
+  return currentProjectBinding ? projectBindingKey(currentProjectBinding) : "";
+}
+
+/**
+ * Moves when the account signed in here changes (`app.dropAccountOwnedReads`):
+ * the per-copy caches are keyed by copy, and another account that reaches the
+ * same machine reaches the same copy key.
+ */
+let accountReadEpoch = 0;
+
+/**
+ * Null while a binding change is on its way; otherwise a stamp that changes
+ * with every change and every account change, so a read can tell whether one
+ * happened while it ran (its answer is then not kept).
+ */
+function stableReadCacheStamp(): string | null {
+  if (projectRuntimeTransitionDepth > 0 || windowBindingChanges.changesInFlight() > 0) return null;
+  return `${projectBindingGeneration}:${windowBindingChanges.requestSeq()}:${accountReadEpoch}`;
+}
 
 function createShortIpcCache<T>(
   loader: () => Promise<T>,
   ttlMs: number,
+  options: ShortIpcCacheOptions = {},
 ): ShortIpcCache<T> {
-  let value: T | undefined;
-  let promise: Promise<T> | null = null;
-  let expiresAt = 0;
+  type Entry = { value: T | undefined; promise: Promise<T> | null; expiresAt: number };
+  const guarded = options.bindingScoped === true || options.storeOnlyWhenStable === true;
+  const entries = new Map<string, Entry>();
+  // The copy read last is the newest: the oldest copy past the cap goes.
+  const entryFor = (scopeKey: string): Entry => {
+    const entry = entries.get(scopeKey) ?? { value: undefined, promise: null, expiresAt: 0 };
+    setBounded(entries, scopeKey, entry, SCOPED_READ_CACHE_MAX_SCOPES);
+    return entry;
+  };
 
   return {
     clear: () => {
-      value = undefined;
-      promise = null;
-      expiresAt = 0;
+      entries.clear();
+    },
+    clearScope: (scopeKey: string) => {
+      entries.delete(scopeKey);
     },
     get: async (opts?: ShortIpcCacheGetOptions<T>) => {
+      const scopeKey = options.bindingScoped ? readCacheScopeKey() : "";
+      const entry = entryFor(scopeKey);
       const now = Date.now();
       if (!opts?.force) {
-        if (value !== undefined && expiresAt > now) return value;
-        if (promise) return promise;
+        if (entry.value !== undefined && entry.expiresAt > now) return entry.value;
+        if (entry.promise) return entry.promise;
+      }
+      const stamp = guarded ? stableReadCacheStamp() : "";
+      const load = opts?.load ?? loader;
+      if (stamp === null) {
+        // A binding change is on its way: answer, keep nothing, share nothing.
+        return load();
       }
 
-      const req = (opts?.load ?? loader)()
+      const req = load()
         .then((next) => {
-          if (promise === req) {
-            value = next;
-            expiresAt = Date.now() + ttlMs;
+          const stillStable = !guarded || stableReadCacheStamp() === stamp;
+          if (entry.promise === req && entries.get(scopeKey) === entry && stillStable) {
+            entry.value = next;
+            entry.expiresAt = Date.now() + ttlMs;
           }
           return next;
         })
         .finally(() => {
-          if (promise === req) promise = null;
+          if (entry.promise === req) entry.promise = null;
         });
-      promise = req;
+      entry.promise = req;
       return req;
     },
   };
@@ -1490,13 +1559,22 @@ const KEYED_IPC_CACHE_MAX_ENTRIES = 256;
 function createKeyedShortIpcCache<T>(
   loader: (key: string) => Promise<T>,
   ttlMs: number,
-  options: { maxEntries?: number } = {},
+  options: { maxEntries?: number; bindingScoped?: boolean } = {},
 ): {
   clear: (key?: string) => void;
+  clearScope: (scopeKey: string) => void;
   get: (key: string, opts?: ShortIpcCacheGetOptions<T>) => Promise<T>;
 } {
-  const maxEntries = options.maxEntries ?? KEYED_IPC_CACHE_MAX_ENTRIES;
+  const scoped = options.bindingScoped === true;
+  // Scoped, the cap holds the entries of every copy kept, so one copy's
+  // entries do not push out the others'.
+  const maxEntries = (options.maxEntries ?? KEYED_IPC_CACHE_MAX_ENTRIES) * (scoped ? SCOPED_READ_CACHE_MAX_SCOPES : 1);
   const caches = new Map<string, ShortIpcCache<T>>();
+  // Scoped: the copy's key leads every entry's key; the loader still gets the
+  // caller's own key.
+  const entryKey = (scopeKey: string, key: string): string => (
+    scoped ? `${scopeKey}${BOUND_READ_CACHE_KEY_SEPARATOR}${key}` : key
+  );
   const touch = (key: string, cache: ShortIpcCache<T>) => {
     // Move to most-recently-used position by re-inserting.
     caches.delete(key);
@@ -1510,13 +1588,14 @@ function createKeyedShortIpcCache<T>(
     }
   };
   const getCache = (key: string): ShortIpcCache<T> => {
-    const existing = caches.get(key);
+    const fullKey = entryKey(scoped ? readCacheScopeKey() : "", key);
+    const existing = caches.get(fullKey);
     if (existing) {
-      touch(key, existing);
+      touch(fullKey, existing);
       return existing;
     }
-    const cache = createShortIpcCache(() => loader(key), ttlMs);
-    caches.set(key, cache);
+    const cache = createShortIpcCache(() => loader(key), ttlMs, { storeOnlyWhenStable: scoped });
+    caches.set(fullKey, cache);
     evictIfNeeded();
     return cache;
   };
@@ -1527,7 +1606,26 @@ function createKeyedShortIpcCache<T>(
         caches.clear();
         return;
       }
-      caches.delete(key);
+      if (!scoped) {
+        caches.delete(key);
+        return;
+      }
+      // A key cleared by its caller is cleared on every copy: the write that
+      // asked for it may have changed what any of them shows.
+      const suffix = `${BOUND_READ_CACHE_KEY_SEPARATOR}${key}`;
+      for (const fullKey of [...caches.keys()]) {
+        if (fullKey.endsWith(suffix)) caches.delete(fullKey);
+      }
+    },
+    clearScope: (scopeKey: string) => {
+      if (!scoped) {
+        caches.clear();
+        return;
+      }
+      const prefix = `${scopeKey}${BOUND_READ_CACHE_KEY_SEPARATOR}`;
+      for (const fullKey of [...caches.keys()]) {
+        if (fullKey.startsWith(prefix)) caches.delete(fullKey);
+      }
     },
     get: (key: string, opts?: ShortIpcCacheGetOptions<T>) => getCache(key).get(opts),
   };
@@ -1572,6 +1670,7 @@ function parseBoundReadCacheArgs<T>(key: string, fallback: T): T {
 const projectConfigSnapshotCache = createShortIpcCache<ProjectConfigSnapshot>(
   () => ipcRenderer.invoke(IPC.projectConfigGet),
   1_000,
+  { bindingScoped: true },
 );
 
 /**
@@ -1594,12 +1693,19 @@ const aiStatusCache = (() => {
     slots.clear();
   };
 
+  /** Drops one copy's bound slot (see `bindingScoped` on the short caches). */
+  const clearScope = (scopeKey: string) => {
+    slots.delete(`bound:${scopeKey}`);
+  };
+
   /**
    * `pin`: set only for a pin that names the bound copy, which shares the
    * bound slot, or for This computer's machine pin, which has its own.
+   * The bound slot is per copy: a switch back to a tab inside the 10 s reads
+   * nothing again.
    */
   const get = async (key: string, pin?: OpenProjectBinding | null): Promise<AiSettingsStatus> => {
-    const slotKey = pin?.key === THIS_MACHINE_SCOPE_KEY ? THIS_MACHINE_SCOPE_KEY : "bound";
+    const slotKey = pin?.key === THIS_MACHINE_SCOPE_KEY ? THIS_MACHINE_SCOPE_KEY : `bound:${readCacheScopeKey()}`;
     let slot = slots.get(slotKey);
     if (!slot) {
       slot = { value: undefined, promise: null, expiresAt: 0, includesOpenCodeInventory: false, promiseIncludesOpenCodeInventory: false };
@@ -1626,15 +1732,20 @@ const aiStatusCache = (() => {
       return current.promise;
     }
 
-    current.promiseIncludesOpenCodeInventory = wantsOpenCodeInventory;
     const statusArgs = { refreshOpenCodeInventory: wantsOpenCodeInventory };
-    const request = (pin
+    const readStatus = () => (pin
       ? callPinnedRuntimeAction<AiSettingsStatus>(pin, "ai", "getStatus", { args: statusArgs })
       : callProjectRuntimeActionOr<AiSettingsStatus>("ai", "getStatus", { args: statusArgs }, () =>
-        ipcRenderer.invoke(IPC.aiGetStatus, statusArgs)))
+        ipcRenderer.invoke(IPC.aiGetStatus, statusArgs)));
+    // A binding change on its way: the bound answer could be either copy's.
+    const stamp = slotKey === THIS_MACHINE_SCOPE_KEY ? "" : stableReadCacheStamp();
+    if (stamp === null) return readStatus();
+    current.promiseIncludesOpenCodeInventory = wantsOpenCodeInventory;
+    const request = readStatus()
       .then((status: AiSettingsStatus) => {
         // A clear since the read started dropped this slot: keep the answer out of the new one.
-        if (current.promise === request && slots.get(slotKey) === current) {
+        const stillStable = slotKey === THIS_MACHINE_SCOPE_KEY || stableReadCacheStamp() === stamp;
+        if (current.promise === request && slots.get(slotKey) === current && stillStable) {
           current.value = status;
           current.expiresAt = Date.now() + 10_000;
           current.includesOpenCodeInventory = wantsOpenCodeInventory;
@@ -1651,12 +1762,13 @@ const aiStatusCache = (() => {
     return request;
   };
 
-  return { clear, get };
+  return { clear, clearScope, get };
 })();
 
 const githubStatusCache = createShortIpcCache<GitHubStatus>(
   () => ipcRenderer.invoke(IPC.githubGetStatus, {}),
   30_000,
+  { bindingScoped: true },
 );
 // Not keyed by project: only the unbound path reads it (a bound window asks
 // its runtime), and every binding change and project event clears it
@@ -1665,6 +1777,7 @@ const githubStatusCache = createShortIpcCache<GitHubStatus>(
 const githubRemoteStatusCache = createShortIpcCache<GitHubRemoteStatus>(
   () => ipcRenderer.invoke(IPC.githubGetRemoteStatus),
   30_000,
+  { bindingScoped: true },
 );
 const githubAppInstallationStatusCache = createKeyedShortIpcCache<GitHubAppInstallationStatus>(
   (key) => ipcRenderer.invoke(
@@ -1672,7 +1785,7 @@ const githubAppInstallationStatusCache = createKeyedShortIpcCache<GitHubAppInsta
     parseIpcCacheArgs<{ owner?: string; name?: string }>(key, {}),
   ),
   30_000,
-  { maxEntries: 32 },
+  { maxEntries: 32, bindingScoped: true },
 );
 
 const lanesListCache = createKeyedShortIpcCache<LaneSummary[]>(
@@ -1682,6 +1795,7 @@ const lanesListCache = createKeyedShortIpcCache<LaneSummary[]>(
       parseIpcCacheArgs<ListLanesArgs>(key, {}),
     ),
   2_000,
+  { bindingScoped: true },
 );
 
 const lanesListSnapshotsCache = createKeyedShortIpcCache<LaneListSnapshot[]>(
@@ -1691,6 +1805,7 @@ const lanesListSnapshotsCache = createKeyedShortIpcCache<LaneListSnapshot[]>(
       parseIpcCacheArgs<ListLanesArgs>(key, {}),
     ),
   2_000,
+  { bindingScoped: true },
 );
 
 const sessionDeltaCache = createKeyedShortIpcCache<SessionDeltaSummary | null>(
@@ -1702,6 +1817,7 @@ const sessionDeltaCache = createKeyedShortIpcCache<SessionDeltaSummary | null>(
       () => ipcRenderer.invoke(IPC.sessionsGetDelta, { sessionId }),
     ),
   1_000,
+  { bindingScoped: true },
 );
 
 /**
@@ -1732,6 +1848,7 @@ const agentChatSummaryCache =
   createKeyedShortIpcCache<AgentChatSessionSummary | null>(
     (sessionId) => ipcRenderer.invoke(IPC.agentChatGetSummary, { sessionId }),
     1_000,
+    { bindingScoped: true },
   );
 
 const iosSimulatorStatusCache = createKeyedShortIpcCache<IosSimulatorStatus>(
@@ -1787,16 +1904,18 @@ const computerUseOwnerSnapshotCache =
       { args },
       () => ipcRenderer.invoke(IPC.computerUseGetOwnerSnapshot, args),
     );
-  }, 2_000);
+  }, 2_000, { bindingScoped: true });
 
 const imageDataUrlCache = createKeyedShortIpcCache<{ dataUrl: string }>(
   (path) => ipcRenderer.invoke(IPC.appGetImageDataUrl, { path }),
   30_000,
+  { bindingScoped: true },
 );
 
 const projectIconCache = createKeyedShortIpcCache<ProjectIcon>(
   (rootPath) => ipcRenderer.invoke(IPC.projectResolveIcon, { rootPath }),
   30_000,
+  { bindingScoped: true },
 );
 
 const diffChangesCache = createKeyedShortIpcCache<DiffChanges>(
@@ -1806,6 +1925,7 @@ const diffChangesCache = createKeyedShortIpcCache<DiffChanges>(
       parseBoundReadCacheArgs<GetDiffChangesArgs>(key, {} as GetDiffChangesArgs),
     ),
   2_000,
+  { bindingScoped: true },
 );
 
 const gitBranchesCache = createKeyedShortIpcCache<GitBranchSummary[]>(
@@ -1815,16 +1935,160 @@ const gitBranchesCache = createKeyedShortIpcCache<GitBranchSummary[]>(
       parseBoundReadCacheArgs<GitListBranchesArgs>(key, {} as GitListBranchesArgs),
     ),
   2_000,
+  { bindingScoped: true },
 );
 
 let currentProjectBinding: OpenProjectBinding | null = null;
 let projectBindingGeneration = 0;
 let projectBindingVersion = 0;
+
+/**
+ * The `project.listRecent` read in flight, shared by readers that start while
+ * it runs (no reuse once it settles: `ttlMs` 0). Keyed by the binding
+ * generation and the write serial, so a read is never shared across a binding
+ * change or a change to the list made from this window.
+ */
+const recentProjectsReads = createKeyedPromiseCache<RecentProjectSummary[]>({ ttlMs: 0, maxEntries: 2 });
+let recentProjectsWriteSerial = 0;
+
+/** A change to the recent list: a read started before it, or while it runs, is not shared after it. */
+async function writeRecentProjects<T>(write: () => Promise<T>): Promise<T> {
+  recentProjectsWriteSerial += 1;
+  try {
+    return await write();
+  } finally {
+    recentProjectsWriteSerial += 1;
+  }
+}
 let projectBindingRefreshPromise: Promise<OpenProjectBinding | null> | null = null;
 let projectRuntimeTransitionDepth = 0;
 /** Released when the outermost project transition ends. */
 let projectRuntimeTransitionSettled: { promise: Promise<void>; release: () => void } | null = null;
-let activeRemoteProjectOpenPromise: Promise<OpenProjectBinding> | null = null;
+
+/**
+ * Which tab this window has in front: the queue of binding changes, the
+ * superseded-push rules and the failed front (`windowBindingChanges.ts`).
+ */
+const windowBindingChanges = createWindowBindingChanges({
+  invoke: (channel, payload) => (payload === undefined ? ipcRenderer.invoke(channel) : ipcRenderer.invoke(channel, payload)),
+  currentBinding: () => currentProjectBinding,
+  shownBinding: () => publishedProjectBinding,
+  rememberBinding: (binding) => rememberProjectBinding(binding),
+  localBindingForRoot: (rootPath) => localProjectBindingForRoot(rootPath),
+});
+
+/**
+ * Opens a copy on another machine for this window.
+ *
+ * `frontOnFailure`: a warm tab shown at the press. It is the window's binding
+ * from the press, so no call goes to the copy before it, and the open's own
+ * answer confirms it without publishing anything new. If the open fails, that
+ * tab stays the window's binding as the failed front (never main's copy from
+ * before) and the renderer hears it (`onFailedFrontChanged`).
+ *
+ * A first open (no tab of it in front) can replace a tab on screen whose
+ * binding main has not confirmed: a warm tab whose own open was still on its
+ * way, or the failed front. If the first open fails, that tab is still the one
+ * on screen, so it stays the window's binding: a warm tab opens again here, a
+ * failed front stays failed. Otherwise a failure leaves exactly what main holds.
+ *
+ * Its transition ends with the open, or earlier when a folder press, a close or
+ * the next remote press abandons it: writes and chat reads then stop waiting
+ * for an open nobody wants (an open to a stalled machine can hang for 30 s).
+ */
+async function openRemoteProject(
+  id: string,
+  projectId: string,
+  adeCloud?: OpenProjectBinding | null,
+  options?: { frontOnFailure?: OpenProjectBinding | null },
+): Promise<OpenProjectBinding> {
+  const endTransition = beginProjectRuntimeTransition();
+  try {
+    const ownFront = options?.frontOnFailure ?? null;
+    const replaced = ownFront ? null : windowBindingChanges.unconfirmedFront();
+    const front = ownFront ?? replaced?.binding ?? null;
+    // This press replaces every remote open still on its way, as a folder
+    // press does: their transitions end now, and their late answers are not
+    // this window's. After `unconfirmedFront`, which still names a warm tab
+    // whose own open this abandons.
+    windowBindingChanges.abandonPendingRemoteChanges();
+    // A tab bound to ADE Cloud opens with no connection (`adeCloudReadIpc.ts`).
+    const adeCloudOpen = isAdeCloudTargetId(id)
+      ? adeCloudBinding({
+          accountProjectId: projectId,
+          displayName: (isAdeCloudBinding(adeCloud) ? adeCloud.displayName : null) ?? projectId,
+          gitOriginUrl: isAdeCloudBinding(adeCloud) ? adeCloud.gitOriginUrl ?? null : null,
+          iconDataUrl: isAdeCloudBinding(adeCloud) ? adeCloud.iconDataUrl ?? null : null,
+        })
+      : null;
+    if (adeCloudOpen) rememberAdeCloudPin(adeCloudOpen);
+    const openTargetId = adeCloudOpen?.kind === "remote" ? adeCloudOpen.targetId : id;
+    const openProjectId = adeCloudOpen?.kind === "remote" ? adeCloudOpen.projectId : projectId;
+    // The latest and active open from here, before the binding below is
+    // published: anything that reads while it is announced waits for it.
+    const record = windowBindingChanges.beginRemoteOpen(openTargetId, openProjectId, endTransition, ownFront);
+    if (front) {
+      rememberProjectBinding(front);
+    } else {
+      // In-flight, not settled — see `detachProjectBindingForTransition`.
+      // The success and failure paths below both publish the settled answer.
+      rememberProjectBinding(null, { publish: false });
+    }
+    // The same calls as before, in order behind a folder switch still on its
+    // way. ADE Cloud's open is a read of the account and wakes nothing; a
+    // remote open never wakes either.
+    const openPromise = windowBindingChanges.queue(
+      "remote",
+      (binding) => binding.kind === "remote" && binding.targetId === openTargetId && binding.projectId === openProjectId,
+      () => (adeCloudOpen
+        ? ipcRenderer.invoke(IPC.adeCloudOpenProject, { binding: adeCloudOpen })
+        : ipcRenderer.invoke(IPC.remoteRuntimeOpenProject, {
+            id,
+            projectId,
+          })) as Promise<OpenProjectBinding>,
+    );
+    record.setPromise(openPromise);
+    try {
+      const binding = await openPromise;
+      const latest = record.isLatestOpen();
+      if (latest) {
+        rememberProjectBinding(binding);
+        record.endActive();
+      }
+      // A stale answer of an open the window abandoned, which main bound
+      // anyway: the window is taken back from it (`windowBindingChanges`).
+      record.settledWithBinding(latest);
+      return binding;
+    } catch (error) {
+      if (record.isLatestOpen()) {
+        record.endActive();
+        if (ownFront) {
+          rememberProjectBinding(ownFront);
+          windowBindingChanges.setFailedFront({ binding: ownFront, message: error instanceof Error ? error.message : String(error) });
+        } else if (replaced) {
+          rememberProjectBinding(replaced.binding);
+          if (replaced.failed) {
+            windowBindingChanges.setFailedFront(replaced.failed);
+          } else if (replaced.binding.kind === "remote") {
+            const tab = replaced.binding;
+            void openRemoteProject(tab.targetId, tab.projectId, tab, { frontOnFailure: tab }).catch(() => undefined);
+          }
+        } else {
+          // Exactly what main holds, unless a newer switch owns the window by now.
+          await windowBindingChanges.adoptMainBinding(record.isLatestOpen, null);
+        }
+      }
+      throw error;
+    } finally {
+      record.settle();
+    }
+  } finally {
+    endTransition();
+  }
+}
+
+
+
 /**
  * Kind of the binding this window was attached to when the in-flight project
  * transition began. `currentProjectBinding` is deliberately nulled for the
@@ -1857,6 +2121,17 @@ ipcRenderer.on(IPC.appNavigate, (_event: Electron.IpcRendererEvent, payload: App
     return;
   }
   for (const callback of [...appNavigateCallbacks]) callback(payload);
+});
+/** A link's failure that arrives before the app subscribes (a window opened to say it) waits for it. */
+const earlyNavigationFailures: AppNavigationFailure[] = [];
+const navigationFailureCallbacks = new Set<(copy: AppNavigationFailure) => void>();
+ipcRenderer.on(IPC.appNavigationFailed, (_event: Electron.IpcRendererEvent, payload: AppNavigationFailure) => {
+  if (navigationFailureCallbacks.size === 0) {
+    earlyNavigationFailures.push(payload);
+    if (earlyNavigationFailures.length > 4) earlyNavigationFailures.shift();
+    return;
+  }
+  for (const callback of [...navigationFailureCallbacks]) callback(payload);
 });
 const projectBindingChangedCallbacks = new Set<
   (binding: OpenProjectBinding | null) => void
@@ -1902,6 +2177,8 @@ async function waitForProjectRuntimeTransitionToSettle(): Promise<void> {
  * publishes, the second is a no-op.
  */
 let publishedProjectBindingKey: string | null = null;
+/** The binding last published: the tab the renderer shows. */
+let publishedProjectBinding: OpenProjectBinding | null = null;
 let publishingProjectBindingChange = false;
 
 function projectBindingPublishKey(binding: OpenProjectBinding | null): string | null {
@@ -1922,8 +2199,13 @@ function projectBindingPublishKey(binding: OpenProjectBinding | null): string | 
  */
 function publishProjectBindingChange(): void {
   const nextKey = projectBindingPublishKey(currentProjectBinding);
-  if (nextKey === publishedProjectBindingKey) return;
+  if (nextKey === publishedProjectBindingKey) {
+    // The same tab with fresher fields.
+    if (nextKey !== null) publishedProjectBinding = currentProjectBinding;
+    return;
+  }
   publishedProjectBindingKey = nextKey;
+  publishedProjectBinding = currentProjectBinding;
   // A listener that rebinds re-enters this; the loop below drains to the final
   // state rather than nesting fan-outs, so listeners see each binding once and
   // in order.
@@ -1934,7 +2216,8 @@ function publishProjectBindingChange(): void {
     while (publishedKey !== publishedProjectBindingKey) {
       publishedKey = publishedProjectBindingKey;
       const binding = currentProjectBinding;
-      clearProjectScopedReadCaches();
+      // The read caches are per copy: the new binding reads its own entries.
+      noteProjectBindingMoved();
       for (const callback of [...projectBindingChangedCallbacks]) {
         try {
           callback(binding);
@@ -2013,6 +2296,10 @@ async function refreshProjectBinding(): Promise<OpenProjectBinding | null> {
     .then((session: { binding?: OpenProjectBinding | null } | null) => {
       const binding = session?.binding ?? null;
       if (projectBindingVersion !== refreshVersion) return currentProjectBinding;
+      // The front tab's open failed: main still names the copy before it,
+      // which is not this window's (the failed front, `windowBindingChanges`),
+      // nor is a copy main bound for an open the window abandoned.
+      if (windowBindingChanges.failedFrontKey() != null || windowBindingChanges.isAbandonedBinding(binding)) return currentProjectBinding;
       // A switch to a folder on this computer names its target here before
       // main binds the window, and main's answer until then is the binding
       // from before the switch (none, at launch). Adopting it would publish
@@ -2068,7 +2355,7 @@ async function getProjectRuntimeBinding(options?: { fresh?: boolean }): Promise<
  */
 function isRemoteProjectRuntimeContext(): boolean {
   if (currentProjectBinding) return currentProjectBinding.kind === "remote";
-  if (activeRemoteProjectOpenGeneration !== null) return true;
+  if (windowBindingChanges.activeRemoteOpen() !== null) return true;
   return (
     projectRuntimeTransitionDepth > 0 &&
     lastProjectRuntimeBindingKind === "remote"
@@ -2490,8 +2777,6 @@ function captureProjectBinding(enabled = true): () => void {
   };
 }
 
-let openRemoteProjectGeneration = 0;
-let activeRemoteProjectOpenGeneration: number | null = null;
 const MAX_REMOTE_PROJECT_OPEN_REBIND_ATTEMPTS = 5;
 
 /**
@@ -2512,15 +2797,14 @@ function assertWritesAllowedDuringProjectSwitch(domain: string, action: string):
 }
 
 async function waitForRemoteProjectOpenIfActive(): Promise<boolean> {
-  const generation = activeRemoteProjectOpenGeneration;
-  const promise = activeRemoteProjectOpenPromise;
-  if (generation == null || !promise) return false;
+  const active = windowBindingChanges.activeRemoteOpen();
+  if (!active?.promise) return false;
   try {
-    await promise;
+    await active.promise;
   } catch {
     return false;
   }
-  return activeRemoteProjectOpenGeneration !== generation;
+  return !windowBindingChanges.isActiveRemoteOpen(active.generation);
 }
 
 async function callProjectRuntimeActionIfBound<T>(
@@ -2551,7 +2835,7 @@ async function callProjectRuntimeActionIfBound<T>(
   }
   let rebindAttempts = 0;
   while (
-    activeRemoteProjectOpenGeneration !== null &&
+    windowBindingChanges.activeRemoteOpen() !== null &&
     !mutating &&
     await waitForRemoteProjectOpenIfActive()
   ) {
@@ -5235,12 +5519,17 @@ function toTestEvent(payload: unknown): TestEvent | null {
   return null;
 }
 
+/** The reads a Git change (a commit, a branch move, a lane created) makes stale. */
+const gitReadCaches: ReadonlyArray<{ clear: () => void; clearScope: (scopeKey: string) => void }> = [
+  diffChangesCache,
+  gitBranchesCache,
+  lanesListCache,
+  lanesListSnapshotsCache,
+  sessionDeltaCache,
+];
+
 function clearGitReadCaches(): void {
-  diffChangesCache.clear();
-  gitBranchesCache.clear();
-  lanesListCache.clear();
-  lanesListSnapshotsCache.clear();
-  sessionDeltaCache.clear();
+  for (const cache of gitReadCaches) cache.clear();
 }
 
 function normalizeLaneIdArg(args: unknown): string {
@@ -5254,21 +5543,48 @@ function normalizeLaneIdArg(args: unknown): string {
   return laneId;
 }
 
+/** The project-scoped read caches; each keeps its entries per copy (`bindingScoped`). */
+const projectScopedReadCaches: ReadonlyArray<{ clear: () => void; clearScope: (scopeKey: string) => void }> = [
+  ...gitReadCaches,
+  githubStatusCache,
+  githubRemoteStatusCache,
+  githubAppInstallationStatusCache,
+  projectConfigSnapshotCache,
+  aiStatusCache,
+  agentChatSummaryCache,
+  computerUseOwnerSnapshotCache,
+  imageDataUrlCache,
+  projectIconCache,
+];
+
+/**
+ * Every copy's project-scoped reads: an open, a close, a disconnect or a
+ * clear of the project's data, after which nothing kept may be served.
+ */
 function clearProjectScopedReadCaches(): void {
-  clearGitReadCaches();
-  githubStatusCache.clear();
-  githubRemoteStatusCache.clear();
-  githubAppInstallationStatusCache.clear();
-  projectConfigSnapshotCache.clear();
-  aiStatusCache.clear();
-  agentChatSummaryCache.clear();
-  computerUseOwnerSnapshotCache.clear();
-  imageDataUrlCache.clear();
-  projectIconCache.clear();
-  // A binding change is a fresh chance for the in-process simulator service to
-  // exist (a project opened where before none was bound). Without this the
-  // latch stayed true for the life of the preload and every local Apple call
-  // kept reporting "needs an open project" even after one opened.
+  for (const cache of projectScopedReadCaches) cache.clear();
+  noteProjectBindingMoved();
+}
+
+/**
+ * One copy's project-scoped reads: main reported a change to the project it
+ * is bound to while keeping the same binding (a reopen, a rename). The other
+ * copies' entries stay; their own changes reach them the same way.
+ */
+function clearProjectScopedReadCachesForScope(scopeKey: string): void {
+  for (const cache of projectScopedReadCaches) cache.clearScope(scopeKey);
+}
+
+/**
+ * A binding change keeps every copy's reads: the caches are keyed by copy, so
+ * the window now reads the new copy's entries, and nothing read while the
+ * change was on its way was kept. It is a fresh chance for the in-process
+ * simulator service to exist (a project opened where before none was bound).
+ * Without this the latch stayed true for the life of the preload and every
+ * local Apple call kept reporting "needs an open project" even after one
+ * opened.
+ */
+function noteProjectBindingMoved(): void {
   iosSimulatorLocalServiceMissing = false;
 }
 
@@ -5311,9 +5627,8 @@ async function clearAiStatusOnSignIn<T>(action: Promise<T>, succeeded: (result: 
 const loginSucceeded = (status: { state: string }): boolean => status.state === "succeeded";
 const antigravitySignInSucceeded = (state: AntigravitySignInState): boolean => state.phase === "succeeded";
 
-async function runProjectRuntimeTransition<T>(
-  action: () => Promise<T>,
-): Promise<T> {
+/** Starts a project transition; the answer ends it, once (a second call does nothing). */
+function beginProjectRuntimeTransition(): () => void {
   if (projectRuntimeTransitionDepth === 0) {
     let release = () => {};
     const promise = new Promise<void>((resolve) => {
@@ -5322,25 +5637,40 @@ async function runProjectRuntimeTransition<T>(
     projectRuntimeTransitionSettled = { promise, release };
   }
   projectRuntimeTransitionDepth += 1;
-  try {
-    return await action();
-  } finally {
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
     projectRuntimeTransitionDepth = Math.max(0, projectRuntimeTransitionDepth - 1);
     if (projectRuntimeTransitionDepth === 0 && projectRuntimeTransitionSettled) {
       const settled = projectRuntimeTransitionSettled;
       projectRuntimeTransitionSettled = null;
       settled.release();
     }
+  };
+}
+
+async function runProjectRuntimeTransition<T>(
+  action: () => Promise<T>,
+): Promise<T> {
+  const end = beginProjectRuntimeTransition();
+  try {
+    return await action();
+  } finally {
+    end();
   }
 }
 
 function createIpcEventFanout<T>(
   channel: string,
   beforeDispatch?: (payload: T) => void,
+  /** False drops the payload before `beforeDispatch` and every subscriber. */
+  accept?: (payload: T) => boolean,
 ): (cb: (payload: T) => void) => () => void {
   const callbacks = new Set<(payload: T) => void>();
   let subscribed = false;
   const listener = (_event: Electron.IpcRendererEvent, payload: T) => {
+    if (accept && !accept(payload)) return;
     beforeDispatch?.(payload);
     for (const cb of [...callbacks]) {
       // Isolate subscribers: a single throwing listener must not abort
@@ -5449,7 +5779,26 @@ const updateEventFanout = createIpcEventFanout<AutoUpdateSnapshot>(IPC.updateEve
 const clientUpdateGateEventFanout = createIpcEventFanout<ClientUpdateGateState>(IPC.clientUpdateGateEvent);
 const projectChangedFanout = createIpcEventFanout<ProjectInfo | null>(
   IPC.appProjectChanged,
-  () => clearProjectScopedReadCaches(),
+  (project) => {
+    // No project: nothing kept may be served.
+    if (!project) {
+      clearProjectScopedReadCaches();
+      return;
+    }
+    // The project report of a switch this window asked for: the reads kept for
+    // that copy are still that copy's (nothing was kept while it was on its
+    // way). A report outside a switch is a change to the bound project itself
+    // (a reopen, a move): drop its reads, keep the other copies'.
+    if (windowBindingChanges.changesInFlight() > 0 || projectRuntimeTransitionDepth > 0) return;
+    if (currentProjectBinding?.kind === "local" && currentProjectBinding.rootPath !== project.rootPath) {
+      clearProjectScopedReadCaches();
+      return;
+    }
+    clearProjectScopedReadCachesForScope(readCacheScopeKey());
+  },
+  // A report for a tab the user has left is not this window's project: the
+  // renderer never hears it (`isSupersededProjectPush`).
+  (project) => !windowBindingChanges.isSupersededProjectPush(project),
 );
 // Main's binding push. Subscribers hear it through `rememberProjectBinding`,
 // which publishes to `projectBindingChangedCallbacks`; this fan-out only keeps
@@ -5457,11 +5806,24 @@ const projectChangedFanout = createIpcEventFanout<ProjectInfo | null>(
 const projectBindingPushFanout = createIpcEventFanout<OpenProjectBinding | null>(
   IPC.appProjectBindingChanged,
   (payload) => {
+    // A bind for a tab the user has already left (a remote open that a later
+    // press replaced): main moves on to the newer request right after it.
+    if (windowBindingChanges.isSupersededBindingPush(payload)) return;
+    const previousScopeKey = readCacheScopeKey();
     rememberProjectBinding(payload);
-    // Unconditional, unlike that publish: main re-sends the binding on
-    // project changes that keep the same binding (reopening the project it
-    // already had), and those still invalidate project-scoped reads.
-    clearProjectScopedReadCaches();
+    if (!payload) {
+      clearProjectScopedReadCaches();
+      return;
+    }
+    // A push that moves the window to another copy needs no clear: the read
+    // caches are per copy. One that keeps the binding outside a switch this
+    // window asked for is main re-sending it for a change to that project
+    // (reopening the project it already had), which still invalidates that
+    // copy's reads. Inside a switch it is the bind that was asked for.
+    const keptBinding = previousScopeKey === readCacheScopeKey();
+    if (keptBinding && windowBindingChanges.changesInFlight() === 0 && projectRuntimeTransitionDepth === 0) {
+      clearProjectScopedReadCachesForScope(previousScopeKey);
+    }
   },
 );
 
@@ -5595,6 +5957,14 @@ const adeBridge = {
       ipcRenderer.invoke(IPC.appGetLatestRelease),
     getProject: async (): Promise<ProjectInfo | null> =>
       ipcRenderer.invoke(IPC.appGetProject),
+    /**
+     * A sign-out or another account: every per-copy read kept here goes, and a
+     * read started before it does not refill a cache (`accountReadEpoch`).
+     */
+    dropAccountOwnedReads: (): void => {
+      accountReadEpoch += 1;
+      clearProjectScopedReadCaches();
+    },
     getWindowSession: async (): Promise<{
       windowId: number | null;
       project: ProjectInfo | null;
@@ -5701,6 +6071,22 @@ const adeBridge = {
       for (const request of earlyAppNavigations.splice(0)) cb(request);
       return () => {
         appNavigateCallbacks.delete(cb);
+      };
+    },
+    /** A link's open waits on the account: show "Opening…" while `pending`. */
+    onNavigationPending: (cb: (event: { id: string; pending: boolean }) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: { id: string; pending: boolean }) => cb(payload);
+      ipcRenderer.on(IPC.appNavigationPending, listener);
+      return () => {
+        ipcRenderer.removeListener(IPC.appNavigationPending, listener);
+      };
+    },
+    /** A link could not open: why, to show as a notice. */
+    onNavigationFailed: (cb: (copy: AppNavigationFailure) => void) => {
+      navigationFailureCallbacks.add(cb);
+      for (const copy of earlyNavigationFailures.splice(0)) cb(copy);
+      return () => {
+        navigationFailureCallbacks.delete(cb);
       };
     },
     openExternal: async (url: string): Promise<void> =>
@@ -5942,6 +6328,10 @@ const adeBridge = {
         },
         () => ipcRenderer.invoke(IPC.projectRemoveIcon, { rootPath }),
       ),
+    readDisplayNames: async (args: { scopes: string[]; roots: string[] }): Promise<ProjectDisplayNames> =>
+      ipcRenderer.invoke(IPC.projectReadDisplayNames, args),
+    setDisplayName: async (args: ProjectDisplayNameSetArgs): Promise<ProjectDisplayNameSetResult> =>
+      ipcRenderer.invoke(IPC.projectSetDisplayName, args),
     getDroppedPath: (file: File): string => {
       try {
         return webUtils.getPathForFile(file);
@@ -5965,8 +6355,13 @@ const adeBridge = {
             () => ipcRenderer.invoke(IPC.projectClearLocalData, args),
           ),
       ),
+    // A switch has several readers at once (tab strip, lanes, copies, the
+    // draft's machines): they share one read (`recentProjectsReads`).
     listRecent: async (): Promise<RecentProjectSummary[]> =>
-      ipcRenderer.invoke(IPC.projectListRecent),
+      recentProjectsReads.read(
+        `${projectBindingGeneration}:${recentProjectsWriteSerial}`,
+        () => ipcRenderer.invoke(IPC.projectListRecent) as Promise<RecentProjectSummary[]>,
+      ),
     // This computer's folders as its brain registers them (Home's "Only on
     // this computer"). Machine-local: no pin.
     listThisComputer: async (): Promise<RecentProjectSummary[] | null> =>
@@ -5992,6 +6387,11 @@ const adeBridge = {
     closeCurrent: async (): Promise<void> =>
       clearAround(
         () => {
+          // A close ends a remote open still on its way and a failed open's front:
+          // neither may bind the window after it.
+          windowBindingChanges.supersedePendingRemoteOpen();
+          windowBindingChanges.abandonPendingRemoteChanges();
+          windowBindingChanges.clearFailedFront();
           detachProjectBindingForTransition();
           clearProjectScopedReadCaches();
         },
@@ -6000,9 +6400,6 @@ const adeBridge = {
         ),
       ),
     switchToPath: async (rootPath: string): Promise<ProjectInfo> => {
-      // See openRepo above: `clearAround` runs cleanup twice, so nulling the
-      // binding inside it would clobber the new one set by the
-      // appProjectBindingChanged listener.
       const normalizedRootPath = typeof rootPath === "string" ? rootPath.trim() : "";
       if (!normalizedRootPath) {
         throw new Error("Project root path is required.");
@@ -6010,24 +6407,38 @@ const adeBridge = {
       return runProjectRuntimeTransition(async () => {
         const previousBinding = currentProjectBinding;
         const nextBinding = localProjectBindingForRoot(normalizedRootPath);
+        // This press replaces every remote open still on its way, and does
+        // not wait for them (`abandonPendingRemoteChanges`).
+        windowBindingChanges.supersedePendingRemoteOpen();
+        windowBindingChanges.abandonPendingRemoteChanges();
         // Binding listeners run synchronously. Guard mutations before
         // publishing the optimistic target, through success or rollback.
         rememberProjectBinding(nextBinding);
-        try {
-          const project = await clearAround(
-            clearProjectScopedReadCaches,
-            () => ipcRenderer.invoke(IPC.projectSwitchToPath, { rootPath: normalizedRootPath }),
-          );
-          rememberProjectBinding(
-            project?.rootPath === nextBinding.rootPath
-              ? nextBinding
-              : localProjectBindingForRoot(project?.rootPath ?? normalizedRootPath),
-          );
-          return project;
-        } catch (error) {
-          rememberProjectBinding(previousBinding);
-          throw error;
-        }
+        return windowBindingChanges.queue(
+          "local",
+          (binding) => binding.kind === "local" && binding.rootPath === normalizedRootPath,
+          async (isLatest) => {
+            try {
+              // No clear around the switch: the read caches are per copy, and
+              // none keeps an answer read while this change is on its way.
+              const project = await ipcRenderer.invoke(IPC.projectSwitchToPath, { rootPath: normalizedRootPath }) as ProjectInfo;
+              // A later press owns the binding now; this answer is only its project.
+              if (isLatest()) {
+                rememberProjectBinding(
+                  project?.rootPath === nextBinding.rootPath
+                    ? nextBinding
+                    : localProjectBindingForRoot(project?.rootPath ?? normalizedRootPath),
+                );
+              }
+              return project;
+            } catch (error) {
+              // Exactly what main holds, never this switch's optimistic binding
+              // (or an earlier one's that nobody confirmed).
+              if (isLatest()) await windowBindingChanges.adoptMainBinding(isLatest, previousBinding);
+              throw error;
+            }
+          },
+        );
       });
     },
     inspectRemoval: async (rootPath: string): Promise<ProjectRemovalReport> =>
@@ -6039,19 +6450,19 @@ const adeBridge = {
     forgetRecent: async (keyOrRootPath: string): Promise<RecentProjectSummary[]> =>
       // For local recents the key equals the root path; for remote recents the
       // caller passes the remote key. Send both so the handler can match either.
-      ipcRenderer.invoke(IPC.projectForgetRecent, {
+      writeRecentProjects(() => ipcRenderer.invoke(IPC.projectForgetRecent, {
         key: keyOrRootPath,
         rootPath: keyOrRootPath,
-      }),
+      })),
     reorderRecent: async (
       orderedKeys: string[],
     ): Promise<RecentProjectSummary[]> =>
-      ipcRenderer.invoke(IPC.projectReorderRecent, { orderedPaths: orderedKeys }),
+      writeRecentProjects(() => ipcRenderer.invoke(IPC.projectReorderRecent, { orderedPaths: orderedKeys })),
     setRecentPinned: async (
       key: string,
       pinned: boolean,
     ): Promise<RecentProjectSummary[]> =>
-      ipcRenderer.invoke(IPC.projectSetRecentPinned, { key, pinned }),
+      writeRecentProjects(() => ipcRenderer.invoke(IPC.projectSetRecentPinned, { key, pinned })),
     createLocal: async (
       input: CreateProjectInput,
     ): Promise<CreateProjectResult> =>
@@ -6142,6 +6553,8 @@ const adeBridge = {
       ipcRenderer.invoke(IPC.projectMoveStatus, { projectRoot }),
     attention: (): Promise<ProjectMoveAttention> => ipcRenderer.invoke(IPC.projectMoveAttention),
     cleanup: (args: ProjectMoveCleanupArgs): Promise<ProjectMoveRecord> => ipcRenderer.invoke(IPC.projectMoveCleanup, args),
+    oldCopyChanges: (moveId: string): Promise<ProjectMoveOldCopyChanges> =>
+      ipcRenderer.invoke(IPC.projectMoveOldCopyChanges, { moveId }),
     reveal: (args: { moveId: string; which: "original" | "moved" }): Promise<void> =>
       ipcRenderer.invoke(IPC.projectMoveReveal, args),
     chooseFolder: (defaultPath?: string): Promise<string | null> =>
@@ -6321,54 +6734,28 @@ const adeBridge = {
       input: ListMyGitHubReposInput = {},
     ): Promise<ListMyGitHubReposResult> =>
       ipcRenderer.invoke(IPC.remoteRuntimeListMyGitHubRepos, { id, input }),
-    openProject: async (
+    openProject: (
       id: string,
       projectId: string,
       adeCloud?: OpenProjectBinding | null,
-    ): Promise<OpenProjectBinding> => {
-      return runProjectRuntimeTransition(async () => {
-        const generation = ++openRemoteProjectGeneration;
-        activeRemoteProjectOpenGeneration = generation;
-        // In-flight, not settled — see `detachProjectBindingForTransition`.
-        // The success and failure paths below both publish the settled answer.
-        rememberProjectBinding(null, { publish: false });
-        // A tab bound to ADE Cloud opens with no connection (`adeCloudReadIpc.ts`).
-        const adeCloudOpen = isAdeCloudTargetId(id)
-          ? adeCloudBinding({
-              accountProjectId: projectId,
-              displayName: (isAdeCloudBinding(adeCloud) ? adeCloud.displayName : null) ?? projectId,
-              gitOriginUrl: isAdeCloudBinding(adeCloud) ? adeCloud.gitOriginUrl ?? null : null,
-              iconDataUrl: isAdeCloudBinding(adeCloud) ? adeCloud.iconDataUrl ?? null : null,
-            })
-          : null;
-        if (adeCloudOpen) rememberAdeCloudPin(adeCloudOpen);
-        const openPromise = (adeCloudOpen
-          ? ipcRenderer.invoke(IPC.adeCloudOpenProject, { binding: adeCloudOpen })
-          : ipcRenderer.invoke(IPC.remoteRuntimeOpenProject, {
-              id,
-              projectId,
-            })) as Promise<OpenProjectBinding>;
-        activeRemoteProjectOpenPromise = openPromise;
-        try {
-          const binding = await openPromise;
-          if (generation === openRemoteProjectGeneration) {
-            rememberProjectBinding(binding);
-            activeRemoteProjectOpenGeneration = null;
-          }
-          return binding;
-        } catch (error) {
-          if (generation === openRemoteProjectGeneration) {
-            await refreshProjectBinding().catch(() => {});
-            activeRemoteProjectOpenGeneration = null;
-          }
-          throw error;
-        } finally {
-          if (generation === openRemoteProjectGeneration) {
-            activeRemoteProjectOpenPromise = null;
-          }
-        }
-      });
+      options?: { frontOnFailure?: OpenProjectBinding | null },
+    ): Promise<OpenProjectBinding> => openRemoteProject(id, projectId, adeCloud, options),
+    /**
+     * Gives up the remote open still on its way (the cover's Cancel, Escape):
+     * it is abandoned as a press abandons it, so its late answer binds
+     * nothing, and the window's binding is the tab the renderer shows, which
+     * main still holds.
+     */
+    cancelOpen: (): void => {
+      if (!windowBindingChanges.activeRemoteOpen()) return;
+      windowBindingChanges.supersedePendingRemoteOpen();
+      windowBindingChanges.abandonPendingRemoteChanges();
+      rememberProjectBinding(publishedProjectBinding);
     },
+    /** The tab in front whose own open failed, for its "Can't reach" banner; null when none. */
+    failedFront: () => windowBindingChanges.failedFrontSummary(),
+    onFailedFrontChanged: (cb: (front: FailedFrontSummary | null) => void): (() => void) =>
+      windowBindingChanges.onFailedFrontChanged(cb),
     callAction: async (
       id: string,
       projectId: string,
@@ -9073,7 +9460,7 @@ const adeBridge = {
       const cloudIds = new Set(cloud.map((snapshot) => snapshot.launchId));
       return [...runtime.filter((snapshot) => !cloudIds.has(snapshot.launchId)), ...cloud];
     },
-    cancel: (args: ChatLaunchIdArgs, pin?: OpenProjectBinding | null): Promise<ChatLaunchSnapshot | null> =>
+    cancel: (args: ChatLaunchCancelArgs, pin?: OpenProjectBinding | null): Promise<ChatLaunchSnapshot | null> =>
       callChatLaunchById<ChatLaunchSnapshot | null>("cancel", "cancelLaunch", args, pin),
     retry: (args: ChatLaunchIdArgs, pin?: OpenProjectBinding | null): Promise<ChatLaunchSnapshot | null> =>
       callChatLaunchById<ChatLaunchSnapshot | null>("retry", "retryLaunch", args, pin),
@@ -14619,12 +15006,21 @@ const adeBridge = {
     setAgentLimits: (limits: Partial<CloudAgentLimits>): Promise<CloudAgentLimits | null> =>
       ipcRenderer.invoke(IPC.cloudSetAgentLimits, { limits }),
     setExtraHours: (enabled: boolean): Promise<CloudAccountState | null> => ipcRenderer.invoke(IPC.cloudSetExtraHours, { enabled }),
-    setSponsoredConsent: (consent: CloudSponsoredChoice, confirmed?: boolean): Promise<CloudSponsoredState | null> =>
-      ipcRenderer.invoke(IPC.cloudSponsoredConsent, { consent, confirmed: confirmed === true }),
+    setSponsoredConsent: (consent: CloudSponsoredChoice, confirmed?: boolean, noticeSeen?: boolean): Promise<CloudSponsoredState | CloudSponsoredRefusal | null> =>
+      ipcRenderer.invoke(IPC.cloudSponsoredConsent, { consent, confirmed: confirmed === true, noticeSeen: noticeSeen === true }),
+    // Pricing v3's message proof: account level, no pin (`instanceId` names the chat's own computer).
+    sponsoredSent: (input: CloudAdSentRequest): Promise<CloudAdProofAnswer> => ipcRenderer.invoke(IPC.cloudSponsoredSent, input),
     sponsoredSeen: (input: CloudSponsoredSeenRequest): Promise<void> => ipcRenderer.invoke(IPC.cloudSponsoredSeen, input),
+    // The account's cloud iPhone through the account server (no pin): a pane whose chat's computer can't answer.
+    phoneAccountState: (): Promise<CloudPhoneState | null> => ipcRenderer.invoke(IPC.cloudPhoneAccountState),
+    phoneAccountStop: (phoneId?: string): Promise<{ stopped: boolean }> => ipcRenderer.invoke(IPC.cloudPhoneAccountStop, { phoneId }),
     sponsoredHide: (input: CloudSponsoredHideRequest): Promise<void> => ipcRenderer.invoke(IPC.cloudSponsoredHide, input),
     sponsoredAd: (input: CloudSponsoredAdRequest): Promise<CloudSponsoredAdAnswer> => ipcRenderer.invoke(IPC.cloudSponsoredAd, input),
     sponsoredViewed: (impUrl: string): Promise<boolean> => ipcRenderer.invoke(IPC.cloudSponsoredViewed, { impUrl }),
+    // ADE Free Models: account level, no pin (the chat may be on any machine).
+    setFreeModelsConsent: (consent: CloudSponsoredConsent): Promise<CloudFreeModelsState | null> =>
+      ipcRenderer.invoke(IPC.cloudFreeModelsConsent, { consent }),
+    freeModelsSeen: (input: CloudFreeModelsSeenRequest): Promise<boolean> => ipcRenderer.invoke(IPC.cloudFreeModelsSeen, input),
     openCheckout: (plan?: CloudPaidPlanId, cleanup?: CloudPlanCleanupPick): Promise<CloudOpenCheckoutResult> =>
       ipcRenderer.invoke(IPC.cloudOpenCheckout, plan ? { plan, ...(cleanup ? { cleanup } : {}) } : undefined),
     pickPlanCleanup: (input: { planId: CloudPlanId } & CloudPlanCleanupPick): Promise<CloudAccountState | null> =>
@@ -14655,6 +15051,8 @@ const adeBridge = {
     /** Through the account server, to that computer: no pin. */
     sendLaunchSignInCode: (args: { instanceId: string; jobId: string; code: string }): Promise<CloudRemoteSignInStatus> =>
       ipcRenderer.invoke(IPC.cloudLaunchSignInCode, args),
+    /** A launch waiting in its sign-in step starts on DAEX Free Models instead: account-level, by its id, no pin. */
+    launchFreeModel: (args: { launchId: string }): Promise<CloudLaunchFreeModelResult> => ipcRenderer.invoke(IPC.cloudLaunchFreeModel, args),
     /** The account's message queue for an existing ADE Cloud chat: account-level, by the chat's machine key, so no pin. */
     sendChatMessage: (args: CloudChatSendRequest): Promise<CloudChatSendAnswer> => ipcRenderer.invoke(IPC.cloudChatMessageSend, args),
     /** A launch the queue started, by its id: account-level, no pin. */
@@ -15414,8 +15812,9 @@ const adeBridge = {
       return runtime.handled ? runtime.result : null;
     },
     /** "Still watching" on a cloud computer, to the machine the tool is on. */
-    noteWatching: (pin?: OpenProjectBinding | null): Promise<void> =>
-      callPinnedOrBoundRuntimeActionOr(pin, "work_tools", "noteWatching", {}, async () => undefined),
+    // `tool`: which Work tool is open; a launch's sign-in wait counts only a screen or a preview as use.
+    noteWatching: (pin?: OpenProjectBinding | null, tool?: string): Promise<void> =>
+      callPinnedOrBoundRuntimeActionOr(pin, "work_tools", "noteWatching", tool ? { args: { tool } } : {}, async () => undefined),
     setActiveTool: async (
       laneId: string,
       tool: WorkToolId | null,
@@ -15736,6 +16135,14 @@ const adeBridge = {
         ownerName: null,
         ownerIsThisMachine: false,
       })),
+    /**
+     * The CTO's home record, read by the machine that holds the checkout
+     * (pass the checkout's pin): it proves the repository's addresses itself.
+     */
+    getHomeMachine: async (args: { syncFirst?: boolean }, pin: OpenProjectBinding | null): Promise<{ available: boolean; value: CtoHomeMachineRecord | null }> =>
+      callPinnedOrBoundRuntimeActionOr(pin, "cto_state", "getHomeMachine", { args: { syncFirst: args?.syncFirst === true } }, async () => ({ available: false, value: null })),
+    setHomeMachine: async (args: { record: CtoHomeMachineRecord }, pin: OpenProjectBinding | null): Promise<{ synced: boolean }> =>
+      callPinnedOrBoundRuntimeActionOr(pin, "cto_state", "setHomeMachine", { args: { record: args.record } }, async () => ({ synced: false })),
     updateIdentity: async (
       args: CtoUpdateIdentityArgs,
       pin?: OpenProjectBinding | null,

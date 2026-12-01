@@ -20,7 +20,7 @@ import {
 import { openExternalUrl } from "../../lib/openExternal";
 import { ADE_SITE_URL } from "../../onboarding/docsLinks";
 import "./connections.css";
-import { extractError } from "../../lib/format";
+import { machineErrorText } from "../../lib/machineErrorText";
 import {
   COLORS,
   MONO_FONT,
@@ -465,13 +465,26 @@ export function RemoteTargetList({
     };
   }, [targets, statusById, connected, discoveredMachines, visibleAccountMachines, restartingKey, relayBaseUrls]);
 
-  // A machine that came online answers the attempt: nothing is left to show.
+  // A machine that came online answers the attempt: nothing is left to show,
+  // and its connect failure goes with it. A press that failed while the
+  // machine was still starting or updating, followed by ADE's own reconnect,
+  // must not leave "Can't reach …" under a green row. A machine that stays
+  // unreachable never gets here, so its failure stays.
+  const statusByIdRef = useRef(statusById);
   useEffect(() => {
-    if (userAttemptIds.size === 0) return;
-    for (const targetId of userAttemptIds) {
-      if (statusById.get(targetId)?.state === "connected") clearUserAttempt(targetId);
+    statusByIdRef.current = statusById;
+    for (const status of statusById.values()) {
+      if (status.state !== "connected") continue;
+      const targetId = status.target.id;
+      if (userAttemptIds.has(targetId)) {
+        clearUserAttempt(targetId);
+        // The shared error is this row's only while it is selected.
+        if (selectedId === targetId) setError(null);
+      }
+      const machineKey = status.target.pairedMachine?.machineKey;
+      if (machineKey) setAccountRowErrors((current) => removeKey(current, machineKey));
     }
-  }, [clearUserAttempt, statusById, userAttemptIds]);
+  }, [clearUserAttempt, selectedId, statusById, userAttemptIds]);
 
   const loadTargets = useCallback(async () => {
     setLoading(true);
@@ -577,7 +590,7 @@ export function RemoteTargetList({
     } catch (err) {
       if (scan !== discoveryScanRef.current) return null;
       setDiscoveryDiagnostics([]);
-      setDiscoveryFetchError(extractError(err));
+      setDiscoveryFetchError(machineErrorText(err));
       return null;
     } finally {
       if (scan === discoveryScanRef.current) setLoadingDiscovered(false);
@@ -760,6 +773,9 @@ export function RemoteTargetList({
           // Preserve the connect failure when a follow-up trust probe also fails.
         }
         if (!stillWanted()) return null;
+        // ADE reconnected the machine while this press was failing: it is up,
+        // so the failure is no news.
+        if (statusByIdRef.current.get(targetId)?.state === "connected") return null;
         if (trustState) {
           options.onTrustRequired?.(trustState);
         } else {
@@ -963,7 +979,7 @@ export function RemoteTargetList({
         });
         if (!stillWanted()) return;
         if (!result) {
-          if (!connectionErrorReported) {
+          if (!connectionErrorReported && statusByIdRef.current.get(paired.targetId)?.state !== "connected") {
             setAccountRowErrors((current) => ({
               ...current,
               [machineKey]: `${BRAND.NAME} couldn't finish opening the connection, and didn't say why. Try again — if it keeps happening, check that ${BRAND.NAME} is running on that machine.`,

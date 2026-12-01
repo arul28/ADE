@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentChatModelCatalog,
   OpenProjectBinding,
@@ -10,10 +10,15 @@ import {
   agentChatModelCatalogHasAvailableModels,
   descriptorsFromAgentChatModelCatalog,
   personalChatCatalogScopeKey,
+  registerPersonalCatalogReader,
 } from "../shared/ModelPicker/modelCatalog";
+import { getSharedRuntimeCatalog, runtimeCatalogScopeNeedsRefresh } from "../shared/ModelPicker/runtimeCatalogCache";
+import { useRuntimeCatalogVersion } from "../shared/ModelPicker/useRuntimeCatalogVersion";
 import { createPersonalAgentChatApi, personalCallResult, type PersonalChatsBridge } from "./personalAgentChatApi";
 import { callPersonalOn, personalAgentChatApiFor } from "./personalChatMachines";
 import { BRAND } from "../../../shared/brand";
+import { isAdeFreeModelId } from "../../../shared/adeFreeModels";
+import { useCloudAccount } from "../../state/cloudAccountStore";
 
 /**
  * The machine's personal-chat bridge. Resolved per call, so a runtime without
@@ -102,8 +107,12 @@ export function usePersonalChatPaneScope(
     machineName,
   }), [machineId, machineName, personalCatalogScopeKey]);
 
+  /** The request id of the pane's own load while it runs; null once it settled. */
+  const ownLoadInFlightRef = useRef<number | null>(null);
+
   const loadModelCatalog = useCallback(async (generation: number) => {
     const requestId = ++requestSeqRef.current;
+    ownLoadInFlightRef.current = requestId;
     const scopeKey = personalCatalogScopeKeyRef.current;
     const current = () => (
       generation === generationRef.current
@@ -114,12 +123,20 @@ export function usePersonalChatPaneScope(
     const readCatalog = (mode: "refresh-stale" | "force") => (targetMachineId
       ? callPersonalOn<AgentChatModelCatalog>(targetMachineId, "modelCatalog", { mode })
       : callPersonal<AgentChatModelCatalog>("modelCatalog", { mode }));
-    let next = await readCatalog("refresh-stale");
-    if (!current()) return;
-    setCatalog(next);
-    if (next.stale === true || !agentChatModelCatalogHasAvailableModels(next)) {
-      next = await readCatalog("force");
-      if (current()) setCatalog(next);
+    try {
+      let next = await readCatalog("refresh-stale");
+      if (!current()) return;
+      setCatalog(next);
+      if (next.stale === true || !agentChatModelCatalogHasAvailableModels(next)) {
+        next = await readCatalog("force");
+        if (current()) setCatalog(next);
+      }
+    } catch (error) {
+      // A load another answer replaced (a newer load, a Refresh the pane
+      // took) reports nothing: its failure is not the pane's state.
+      if (current()) throw error;
+    } finally {
+      if (ownLoadInFlightRef.current === requestId) ownLoadInFlightRef.current = null;
     }
   }, []);
 
@@ -134,10 +151,59 @@ export function usePersonalChatPaneScope(
     });
   }, [enabled, loadModelCatalog, targetKey]);
 
-  const availableModelIds = useMemo(
-    () => (catalog ? descriptorsFromAgentChatModelCatalog(catalog, undefined, personalCatalogScopeKey).availableModelIds : []),
-    [catalog, personalCatalogScopeKey],
-  );
+  // The picker's reads and Refresh for this bucket go to this pane's machine.
+  // A layout effect, so it is registered before any child's ordinary effect
+  // (the composer's first cached read) runs: React runs every layout effect in
+  // the tree before the first passive one, while children's passive effects
+  // run before this parent's.
+  useLayoutEffect(() => {
+    if (!machineId) return;
+    return registerPersonalCatalogReader(
+      personalCatalogScopeKey,
+      (args) => callPersonalOn<AgentChatModelCatalog>(machineId, "modelCatalog", args),
+    );
+  }, [machineId, personalCatalogScopeKey]);
+
+  // A Refresh in the picker lands in the shared bucket for this machine; take
+  // it, so the models it found are in this pane's list and can be picked.
+  // Only a fresh list is taken, and taking it drops this pane's own load
+  // still in flight: an older answer landing later must not undo it.
+  const sharedCatalogVersion = useRuntimeCatalogVersion(personalCatalogScopeKey);
+  const seenSharedVersionRef = useRef(sharedCatalogVersion);
+  useEffect(() => {
+    if (seenSharedVersionRef.current === sharedCatalogVersion) return;
+    seenSharedVersionRef.current = sharedCatalogVersion;
+    if (!enabled) return;
+    // An invalidated or stale bucket is not a refreshed list: keep the pane's
+    // own load, which may be the newer answer.
+    if (runtimeCatalogScopeNeedsRefresh(personalCatalogScopeKey)) return;
+    const shared = getSharedRuntimeCatalog(personalCatalogScopeKey);
+    if (!shared) return;
+    // A list with no usable model must not cancel the pane's own load still
+    // running: that load forces a read for exactly that case. Once nothing is
+    // loading, an empty fresh list is the current answer (the last provider
+    // signed out) and is taken, so the pane stops offering those models.
+    const ownLoadRunning = ownLoadInFlightRef.current !== null
+      && ownLoadInFlightRef.current === requestSeqRef.current;
+    if (ownLoadRunning && !agentChatModelCatalogHasAvailableModels(shared)) return;
+    requestSeqRef.current += 1;
+    setCatalog(shared);
+  }, [enabled, personalCatalogScopeKey, sharedCatalogVersion]);
+
+  // ADE Free Models are the account's, not the machine catalog's (the picker
+  // lists them from the account): once the person agreed, the page sends with
+  // them too, so a picked one is never refused here.
+  const freeModels = useCloudAccount(enabled)?.freeModels ?? null;
+  const adeFreeIdsKey = freeModels?.available && freeModels.consent === "granted"
+    ? freeModels.modelIds.filter(isAdeFreeModelId).join("\n")
+    : "";
+  const availableModelIds = useMemo(() => {
+    const ids = catalog ? descriptorsFromAgentChatModelCatalog(catalog, undefined, personalCatalogScopeKey).availableModelIds : [];
+    if (!adeFreeIdsKey) return ids;
+    const merged = new Set(ids);
+    for (const id of adeFreeIdsKey.split("\n")) merged.add(id);
+    return [...merged];
+  }, [adeFreeIdsKey, catalog, personalCatalogScopeKey]);
 
   return {
     chatScope,

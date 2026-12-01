@@ -13,6 +13,7 @@ import { Readable } from "node:stream";
 import {
   CloudPhoneError,
   CloudPhoneGoneError,
+  envValues,
   sleep,
   textAnswer,
   type CloudPhoneDriver,
@@ -23,7 +24,44 @@ import {
   type CloudPhoneToolAnswer,
 } from "./cloudPhoneDriver";
 import type { CloudPhoneRunEnd } from "./cloudPhoneRun";
-import { withoutPhoneProviderNames } from "../../../../../account-directory/src/cloud/contract";
+import { BRAND } from "../../../shared/brand";
+
+/**
+ * One launch argument as this phone's launch reads it back: its launch splits
+ * its text into words as a shell does (quotes keep spaces in a word), so a
+ * word with a space, a quote or anything else a shell treats specially goes
+ * in single quotes, and a single quote in it as `'\''`.
+ */
+const launchWord = (word: string): string => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`);
+
+/** The env values one build takes (`launchEnv` in NoMac's published `simulator-use`: "env takes up to 20 variables"). */
+const NOMAC_ENV_MAX = 20;
+
+/**
+ * A build's env values as this phone's build takes them: `KEY=VALUE` pairs
+ * split by spaces, so no value can hold a space (its own limit; a launch
+ * argument can, in quotes), and at most `NOMAC_ENV_MAX` of them. Either is
+ * refused with a sentence before anything goes up; text that isn't
+ * `KEY=VALUE` at all goes as it is, for the phone's own answer.
+ */
+function phoneEnv(text: string): { env: string } | { refused: CloudPhoneToolAnswer } {
+  const values = envValues(text);
+  const names = Object.keys(values);
+  if (!names.length) return { env: text };
+  if (names.length > NOMAC_ENV_MAX) {
+    return { refused: textAnswer(`This cloud iPhone takes at most ${NOMAC_ENV_MAX} env values with a build, and this launch has ${names.length}. Pass the rest as launch arguments (the app reads them from UserDefaults).`, true) };
+  }
+  const spaced = names.filter((name) => /\s/.test(values[name] ?? ""));
+  if (spaced.length) {
+    return {
+      refused: textAnswer(
+        `This cloud iPhone takes env values without spaces, and ${spaced.join(", ")} has one. Pass a value with spaces as a launch argument instead (the app reads it from UserDefaults): ${BRAND.CLI} apple relaunch --bundle-id <id> -- -${spaced[0]} "${values[spaced[0]!]}"`,
+        true,
+      ),
+    };
+  }
+  return { env: names.map((name) => `${name}=${values[name]}`).join(" ") };
+}
 
 const CALL_POLL_MS = 1_000;
 /** A tool call or a build job is given this long before ADE stops waiting. */
@@ -77,11 +115,15 @@ const NOMAC_TOOL_WORDS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bPass path:/g, "Pass --path <folder>:"],
 ];
 
-/** A NoMac answer's text in ADE's words, without NoMac's name. */
-function inAdeWords(text: string): string {
+/**
+ * A tool's answer with NoMac's tool names as DAEX commands. Its text is what the phone read from the person's app
+ * (screen text, labels, logs, build output), so NoMac's name is never taken out of it: a value of the person's own
+ * may be that word. NoMac's refusals are made nameless where they come in (`failureOf`, `CloudPhoneError`).
+ */
+function withAdeToolNames(text: string): string {
   let out = text;
   for (const [pattern, words] of NOMAC_TOOL_WORDS) out = out.replace(pattern, words);
-  return withoutPhoneProviderNames(out);
+  return out;
 }
 
 function answerOf(body: Record<string, unknown> | null): CloudPhoneToolAnswer {
@@ -184,7 +226,7 @@ export function createNomacDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
       result = answerOf(next.body);
       job = STILL_RUNNING.test(result.text) ? job : null;
     }
-    return { ...result, text: inAdeWords(result.text) };
+    return { ...result, text: withAdeToolNames(result.text) };
   }
 
   /** Uploads a packed archive with the closed link, then has the phone unpack it under `name`. */
@@ -251,12 +293,15 @@ export function createNomacDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
     },
 
     async run(phone, input) {
+      // Before the upload: env values this phone can't take cost no upload and no build.
+      const env = input.env ? phoneEnv(input.env) : null;
+      if (env && "refused" in env) return env.refused;
       const placed = await uploadPacked(phone, input.project, input.name, "the project");
       return tool(phone, "app_run", {
         path: onPhone(placed.root, input.sub),
         ...(input.scheme ? { scheme: input.scheme } : {}),
         ...(input.configuration ? { configuration: input.configuration } : {}),
-        ...(input.env ? { env: input.env } : {}),
+        ...(env ? { env: env.env } : {}),
         ...(input.clean ? { clean: true } : {}),
       }, "Building and running the app");
     },
@@ -269,12 +314,14 @@ export function createNomacDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
     },
 
     async control(phone, input) {
-      // This phone's launch of an installed app takes its arguments (`value`, the tokens joined) and no env values:
-      // said, never dropped quietly. A build takes them (`ade apple launch --env`).
+      // This phone's launch of an installed app takes launch arguments and no env values: said, never dropped quietly.
+      // Its build sets them, and every later launch of the app keeps them (`ade apple launch --env`).
       if (input.env) {
-        return textAnswer("This cloud iPhone takes env values only with a build: daex apple launch --env KEY=VALUE builds and starts the app with them. A launch of an installed app takes launch arguments (after --).", true);
+        return textAnswer(`This cloud iPhone sets env values with a build: ${BRAND.CLI} apple launch --env KEY=VALUE builds and starts the app with them, and its later launches keep them. A launch of an installed app takes launch arguments (after --).`, true);
       }
-      return tool(phone, "app_control", { action: input.action, ...(input.value !== undefined ? { value: input.value } : {}), ...(input.app ? { app: input.app } : {}) }, `The phone's ${input.action}`);
+      // The tokens (one argument each) quoted as its launch reads them back; an older brain sends only `value`, joined.
+      const value = input.args?.length ? input.args.map(launchWord).join(" ") : input.value;
+      return tool(phone, "app_control", { action: input.action, ...(value !== undefined ? { value } : {}), ...(input.app ? { app: input.app } : {}) }, `The phone's ${input.action}`);
     },
 
     logs(phone, input) {

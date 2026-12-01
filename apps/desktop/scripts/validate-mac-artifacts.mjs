@@ -730,7 +730,7 @@ await validateLatestMacFeed(latestMacPath);
 if (!skipDmg) {
   for (const { arch } of archApps) {
     const dmgPath =
-      resolveAbsolute(readFlag("--dmg")) ?? (await findArtifact(new RegExp(`^ADE-.+-${arch}\\.dmg$`), `${arch} mac dmg`));
+      resolveAbsolute(readFlag("--dmg")) ?? (await findArtifact(new RegExp(`^DAEX-.+-${arch}\\.dmg$`), `${arch} mac dmg`));
     await validateDmg(dmgPath, `${arch} dmg artifact`);
   }
 }

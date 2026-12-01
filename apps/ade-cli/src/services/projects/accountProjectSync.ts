@@ -19,6 +19,7 @@ import type { ProjectAccountLink, ProjectRecord, ProjectRegistry } from "./proje
 import type { ProjectFolderState } from "./projectFolderPresence";
 import type { GithubRepoLookup, GithubRepoLookupResult } from "./githubRepoLookup";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { ADE_DIR_NAMES } from "../../../../desktop/src/shared/adeDirNames";
 
 /**
  * The machine side of the account's project list.
@@ -68,6 +69,15 @@ const LOOKUP_BACKOFF_MAX_MS = 24 * 60 * 60 * 1000;
 const LOOKUPS_PER_RUN = 10;
 const LOOKUPS_PER_FIRST_FILL = 25;
 const LOOKUP_CONCURRENCY = 3;
+/**
+ * How recent a found answer must be for an address that is not its account
+ * project's current one (a renamed repository's old name). GitHub can give
+ * that name to a new repository at any time, so an old answer proves
+ * nothing; project secrets join such an address only within this window.
+ */
+export const ACCOUNT_PROJECT_FRESH_PROOF_MS = 24 * 60 * 60 * 1000;
+/** How often an old address whose proof went stale is asked again while GitHub gives no found answer. */
+const FRESH_PROOF_RETRY_MS = 60 * 60 * 1000;
 const PUBLISH_BACKOFF_BASE_MS = 60 * 1000;
 const PUBLISH_BACKOFF_MAX_MS = 6 * 60 * 60 * 1000;
 const PULL_BACKOFF_BASE_MS = 60 * 1000;
@@ -81,7 +91,7 @@ const SCRATCH_SEGMENT = /^(tmp|temp|scratch)$/i;
 /** Folders a tool owns, by name. */
 const TOOL_SEGMENTS = new Set([".git", "node_modules"]);
 /** Folders whose `worktrees` folder a tool owns (ADE's and Claude's lane worktrees). */
-const TOOL_WORKTREE_PARENTS = new Set([".ade", ".claude"]);
+const TOOL_WORKTREE_PARENTS = new Set([...ADE_DIR_NAMES, ".claude"]);
 /** How a project gets into the registry when a person opens or adds it on purpose. */
 const EXPLICIT_SOURCES = new Set<ProjectRecord["registrationSource"]>(["desktop", "mobile", "cli-explicit"]);
 
@@ -92,6 +102,8 @@ type RepoLookupEntry = {
   name?: string;
   defaultBranch?: string | null;
   checkedAt: number;
+  /** When GitHub last gave a found answer. A not-found or failed lookup never moves it (`checkedAt` does). */
+  foundAt?: number;
   failures: number;
   nextAt: number;
 };
@@ -326,6 +338,7 @@ function nextLookupEntry(previous: RepoLookupEntry | undefined, result: GithubRe
         name: result.name,
         defaultBranch: result.defaultBranch,
         checkedAt: now,
+        foundAt: now,
         failures: 0,
         nextAt: now + LOOKUP_REFRESH_MS,
       };
@@ -573,13 +586,42 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
     // An answer for a folder that is no longer a copy is not asked again
     // until it is one; without this it would stay due, and every heartbeat
     // would run in full.
-    const candidateKeys = new Set(candidates.map((candidate) => candidate.identity.repoKey));
+    // The other addresses of each copy's account project (proved by the
+    // copy's own repository id) are looked up too, and every address that is
+    // not its project's current one is kept fresh: project secrets join an
+    // address only when this computer has a recent answer that it is still
+    // the same repository (`ACCOUNT_PROJECT_FRESH_PROOF_MS`).
+    const proofKeys = new Map<string, GithubRepoIdentity>();
+    const oldAddresses = new Set<string>();
+    const projects = Object.values(state.projects);
+    for (const candidate of candidates) {
+      const repoId = state.repoLookups[candidate.identity.repoKey]?.repoId;
+      if (repoId == null) continue;
+      const project = projects.find((row) =>
+        row.mergedInto === null && row.removedAt === null && row.repoId === repoId && row.host === candidate.identity.host);
+      if (!project) continue;
+      for (const alias of new Set([...project.aliases, candidate.identity.repoKey])) {
+        if (alias !== project.repoKey) oldAddresses.add(alias);
+        if (alias === candidate.identity.repoKey) continue;
+        const identity = githubRepoIdentityFromOrigin(`https://${alias.slice("repo:".length)}`);
+        if (identity?.repoKey === alias) proofKeys.set(alias, identity);
+      }
+    }
+    const candidateKeys = new Set([...candidates.map((candidate) => candidate.identity.repoKey), ...proofKeys.keys()]);
     for (const [repoKey, entry] of Object.entries(state.repoLookups)) {
       if (!candidateKeys.has(repoKey) && entry.nextAt <= at) state.repoLookups[repoKey] = { ...entry, nextAt: at + LOOKUP_NOT_FOUND_RETRY_MS };
     }
-    const due = [...new Map(candidates
-      .filter((candidate) => lookupDue(state.repoLookups[candidate.identity.repoKey], at))
-      .map((candidate) => [candidate.identity.repoKey, candidate.identity])).values()]
+    const isDue = (repoKey: string): boolean => {
+      const entry = state.repoLookups[repoKey];
+      if (lookupDue(entry, at)) return true;
+      // A stamp later than now (a clock that moved back) proves nothing: ask again.
+      if (entry!.checkedAt > at || (entry!.foundAt ?? 0) > at) return true;
+      return oldAddresses.has(repoKey) && entry!.repoId != null && (entry!.foundAt ?? 0) <= at - ACCOUNT_PROJECT_FRESH_PROOF_MS && entry!.checkedAt <= at - FRESH_PROOF_RETRY_MS;
+    };
+    const due = [...new Map([
+      ...candidates.map((candidate) => [candidate.identity.repoKey, candidate.identity] as const),
+      ...proofKeys.entries(),
+    ].filter(([repoKey]) => isDue(repoKey))).values()]
       .slice(0, limit);
     for (let index = 0; index < due.length; index += LOOKUP_CONCURRENCY) {
       await Promise.all(due.slice(index, index + LOOKUP_CONCURRENCY).map(async (identity) => {
@@ -590,7 +632,10 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
           logger.warn?.("account_projects.repo_lookup_threw", { error: errorReason(error) });
           result = { kind: "unavailable", reason: "lookup_threw" };
         }
-        state.repoLookups[identity.repoKey] = nextLookupEntry(state.repoLookups[identity.repoKey], result, now());
+        const next = nextLookupEntry(state.repoLookups[identity.repoKey], result, now());
+        // An old address is asked again when its found answer goes stale.
+        if (oldAddresses.has(identity.repoKey) && result.kind === "found") next.nextAt = Math.min(next.nextAt, next.checkedAt + ACCOUNT_PROJECT_FRESH_PROOF_MS);
+        state.repoLookups[identity.repoKey] = next;
       }));
     }
     if (due.length > 0) {

@@ -449,7 +449,7 @@ account bearer. The plan rules, hours, disk and cleanups are in
 | --- | --- |
 | `GET /cloud/access` | `{ enabled }`; a blocked account gets `{ enabled: false, readOnly: true, reason }` |
 | `GET /cloud/account` | Plan, hours, disk, billing notice, `blocked` |
-| `GET/POST /cloud/instances` | The account's computers (`idleSaving` while an idle save runs; a 5-second Cache API copy of the provider's list, skipped after a change of the account's rows), or a create |
+| `GET/POST /cloud/instances` | The account's computers (`idleSaving` while an idle save runs; a 5-second Cache API copy of Agent 37's list, keyed by the server's environment and skipped after a change of the account's rows; the account's Macs come from the rows the list already read, with no read of its own), or a create |
 | `POST /cloud/instances/:id/<action>` | `sleep`, `idle` (the brain asks to sleep; `{backupReportId}` rests it with that lane backup report), `start` (every wake is use; none at 0 hours), `stop`, `update`, `booted`, `keep`, `resize`, `fork`, `exec`, `disk-usage`, `cpu-report`, `backups`, `signed-url`, `public-ports`, `sign-ins`, and `use` (a person's use during the idle save, `last_active_at`; 409 `computer_deleting` once the delete runs). `PUT` `auto-sleep`, `name`, `metadata` |
 | `GET /cloud/instances/:id/update-check` | Whether the computer is behind its channel's image |
 | `PUT /cloud/instances/:id/event-wakes`, `PUT/DELETE /cloud/wake` | [Timed wakes and event wakes](#ade-cloud-timed-wakes-and-event-wakes) |
@@ -505,8 +505,12 @@ account bearer. The plan rules, hours, disk and cleanups are in
   create of a size that uses hours is refused; no wake is free. Those
   computers' timed wakes are dropped; Small's stay.
 - It sleeps an awake computer with no check-in for 10 minutes.
-- Daily after 02:00 UTC, it corrects each computer-day to the provider's
-  `awake_minutes` and alerts the owner to unexplained minutes. Every 10
+- Daily after 02:00 UTC, it reads the provider's `awake_minutes` for each
+  computer-day and charges only the minutes that nothing explains: more than
+  the day's own meter plus its free time, rounded up to whole minutes, plus
+  one minute for each awake stretch past the first (the provider rounds up;
+  the rounding never goes on the bill). A day the provider bills less than the
+  meter counted is given back. It alerts the owner to unexplained minutes. Every 10
   minutes it checks the wallet (`$15` floor, top-up) and the provider's awake
   limit (80%).
 
@@ -947,6 +951,34 @@ Writes have two more minute budgets per account in the same table
   each chat.
 - `settings`, 120: `PUT /cloud/limits`, `PUT /cloud/instances/:id/event-wakes`
   and `PUT /account/lanes`.
+
+## DAEX Free Models
+
+`src/cloud/freeModels.ts` (migration `0071`) is an OpenAI-compatible proxy
+to Gravity's hosted models for OpenCode's `ade-free` provider, on any plan
+and machine, paid for by the ads in those chats. Details and
+every rule: `docs/features/ade-cloud/README.md` (DAEX Free Models).
+
+| Route | What it does |
+| --- | --- |
+| `PUT /cloud/free-models/consent` | `{ consent: "granted" \| "declined" }`, per account, with the hashed email and the terms version. Answers `CloudFreeModelsState`. |
+| `POST /cloud/free-models/seen` | `{ chatId, device }`: someone has the chat open (their address from `cf-connecting-ip`). |
+| `GET /cloud/free-models/v1/models` | The aliases, in OpenAI's list shape. |
+| `POST /cloud/free-models/v1/chat/completions` | One model call, chat in `X-ADE-Chat-Id`; refusals are OpenAI errors with a `CloudFreeModelsErrorCode`. |
+
+Minute budgets (`takeRequest`): `free_models` 50 per account,
+`free_models_all` 550 for every account together, `free_models_seen` 60 for
+`consent` and `seen`. A UTC day: 2,900 calls per account (`fm_request` in
+`cloud_sponsored_days`).
+
+Configuration: the secret `GRAVITY_INFERENCE_KEY` (Gravity's `gr_inf_` key,
+`wrangler secret put GRAVITY_INFERENCE_KEY [--env production]`; also needs
+`GRAVITY_API_KEY` for the ads), the var `GRAVITY_INFERENCE` (the highest
+the instant `gravity_inference` setting may go: unset or `off` is a hard
+off, `testers`, `all`), `GRAVITY_INFERENCE_COUNTRIES` (default `US,CA`) and
+`GRAVITY_INFERENCE_BASE` (default `https://inference.trygravity.ai/v1`).
+Missing any key, the account state leaves `freeModels` out and the routes
+answer `free_models_off`.
 
 ## The account lane index
 

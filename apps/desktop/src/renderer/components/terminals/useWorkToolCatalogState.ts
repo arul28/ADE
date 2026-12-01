@@ -57,15 +57,21 @@ export function useWorkToolCatalogState(args: {
   // kind, up to its `lastStartedAt`), so the pick stays until a newer one.
   const [pickedHere, setPickedHere] = useState<Partial<Record<DeviceKind, number>>>({});
   useEffect(() => { setPickedHere({}); }, [sessionId, chatPinKey]);
+  // The cloud iPhone picked while the chat's machine can't keep the choice
+  // (asleep, offline): shown here anyway, since the phone is the account's and
+  // its pane reads and stops it through the account server.
+  const [unkeptCloudPicks, setUnkeptCloudPicks] = useState<Partial<Record<DeviceKind, ToolMachine>>>({});
+  useEffect(() => { setUnkeptCloudPicks({}); }, [sessionId, chatPinKey]);
   const chosenRemote = useMemo(() => {
     const out = currentRemoteDeviceMachines(deviceSources.sources, machines, activeRemoteUses, pickedHere);
+    for (const [kind, pick] of Object.entries(unkeptCloudPicks) as Array<[DeviceKind, ToolMachine]>) out[kind] = pick;
     if (!viewOnly) return out;
     for (const [kind, pick] of Object.entries(viewPicks) as Array<[DeviceKind, ToolMachine]>) {
       if (pick.isChat) delete out[kind];
       else if (deviceKindRunsOnPlatform(kind, pick.platform)) out[kind] = pick;
     }
     return out;
-  }, [activeRemoteUses, deviceSources.sources, machines, pickedHere, viewOnly, viewPicks]);
+  }, [activeRemoteUses, deviceSources.sources, machines, pickedHere, unkeptCloudPicks, viewOnly, viewPicks]);
 
   // One switch per kind at a time, per chat and machine: a click while one is
   // out is ignored, so a slow or dropped link answers once, not once per
@@ -110,6 +116,12 @@ export function useWorkToolCatalogState(args: {
       kind,
       machine: machine.isCloudIphone ? "cloud" : machine.isChat ? null : { key: machine.key, name: machine.name },
     }).then((kept) => {
+      setUnkeptCloudPicks((current) => {
+        if (!kept && machine.isCloudIphone) return { ...current, [kind]: machine };
+        if (!(kind in current)) return current;
+        const { [kind]: _dropped, ...rest } = current;
+        return rest;
+      });
       // Not kept: the device is where it was, so this turn's use counts again.
       if (!kept && machine.isChat) {
         setPickedHere((current) => {

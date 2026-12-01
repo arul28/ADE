@@ -9,6 +9,8 @@ import { pathKey } from "../shared/pathCompare";
 import { resolveGitExecutable, runGit } from "../git/git";
 import { GIT_READ_ENV } from "../git/gitReadEnv";
 import { nonAsarFs } from "../shared/nonAsarFs";
+import { ADE_DIR_NAMES, isUnderAdeDirRelative } from "../../../shared/adeDirNames";
+import { isVolatileAdeRuntimePath, volatileAdeRuntimePaths } from "../../../shared/adeLayout";
 
 const MAX_INDEXED_FILES = 25_000;
 const MAX_TEXT_FILE_BYTES = 1_000_000;
@@ -24,20 +26,6 @@ const GIT_GREP_TIMEOUT_MS = 10_000;
  * whole path exists to remove.
  */
 const MAX_GIT_GREP_RECORD_CHARS = 8_192;
-const VOLATILE_ADE_PREFIXES = [
-  ".ade/artifacts/",
-  ".ade/cache/",
-  ".ade/secrets/",
-  ".ade/transcripts/",
-  ".ade/worktrees/",
-];
-const VOLATILE_ADE_FILES = new Set([
-  ".ade/ade.db",
-  ".ade/ade.db-shm",
-  ".ade/ade.db-wal",
-  ".ade/ade.sock",
-  ".ade/local.secret.yaml",
-]);
 const ALWAYS_SKIPPED_DIRECTORY_NAMES = new Set([
   ".git",
   ".next",
@@ -94,15 +82,11 @@ type IgnoreOptions = {
   listVisibleFiles?: () => Promise<string[] | null>;
 };
 
-function isVolatileAdeRuntimePath(relPath: string): boolean {
-  return VOLATILE_ADE_FILES.has(relPath)
-    || VOLATILE_ADE_PREFIXES.some((prefix) => relPath === prefix.slice(0, -1) || relPath.startsWith(prefix));
-}
 
 function shouldSkipPathPrefix(relPath: string, includeIgnored: boolean): boolean {
   if (isVolatileAdeRuntimePath(relPath)) return true;
   if (includeIgnored) return false;
-  return relPath === ".ade" || relPath.startsWith(".ade/");
+  return isUnderAdeDirRelative(relPath);
 }
 
 async function cooperativeYield(): Promise<void> {
@@ -148,10 +132,11 @@ function gitGrepPathspecs(includeIgnored: boolean): string[] {
     specs.push(`:(exclude,glob)**/${name}/**`);
   }
   if (includeIgnored) {
-    for (const prefix of VOLATILE_ADE_PREFIXES) specs.push(`:(exclude,glob)${prefix}**`);
-    for (const file of VOLATILE_ADE_FILES) specs.push(`:(exclude)${file}`);
+    const volatile = volatileAdeRuntimePaths();
+    for (const dir of volatile.dirs) specs.push(`:(exclude,glob)${dir}/**`);
+    for (const file of volatile.files) specs.push(`:(exclude)${file}`);
   } else {
-    specs.push(":(exclude,glob).ade/**", ":(exclude).ade");
+    for (const name of ADE_DIR_NAMES) specs.push(`:(exclude,glob)${name}/**`, `:(exclude)${name}`);
   }
   return specs;
 }

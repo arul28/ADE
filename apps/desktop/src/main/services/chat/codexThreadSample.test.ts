@@ -2,13 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import type { Logger } from "../logging/logger";
 import {
   buildCodexSamplePrompt,
+  codexSampleMaxPromptBytes,
   createCodexThreadSampler,
 } from "./codexThreadSample";
 
 /** Half of a UTF-16 surrogate pair on its own: what a byte cut can leave behind. */
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-function harness() {
+function harness(maxPromptBytes = 4_000) {
   const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as Logger;
   const sampler = createCodexThreadSampler({ logger, isTimeoutError: () => false });
   const request = vi.fn();
@@ -16,6 +17,7 @@ function harness() {
     threadId: "thread-1",
     request,
     effort: "low",
+    maxPromptBytes,
     isCurrent: () => true,
   };
   const sample = (overrides: Partial<Parameters<typeof sampler.sample>[0]> = {}) => sampler.sample({
@@ -32,13 +34,23 @@ function harness() {
 }
 
 describe("codex thread sample", () => {
-  it("keeps the prompt inside Codex's byte cap without cutting the request or a character in half", () => {
-    const request = "Name the next message.";
-    // Emoji first, so the cut lands inside a four-byte character.
-    const prompt = buildCodexSamplePrompt(request, `${"🙂".repeat(1_000)}${"ü".repeat(2_000)}`);
-    expect(new TextEncoder().encode(prompt).byteLength).toBeLessThanOrEqual(4_000);
-    expect(prompt).toContain(request);
-    expect(prompt).not.toMatch(LONE_SURROGATE);
+  it.each([
+    // Before 0.172 Codex refuses a prompt over 4,000 bytes, so the context is cut.
+    [171, (bytes: number, whole: number) => bytes <= 4_000 && bytes < whole],
+    // 0.172 dropped the cap: the same prompt goes out whole.
+    [172, (bytes: number, whole: number) => bytes === whole],
+  ] as const)("sends Codex 0.%i a prompt it accepts, without cutting the request or a character in half", async (minor, fits) => {
+    const { sample, request } = harness(codexSampleMaxPromptBytes({ major: 0, minor, patch: 0 }));
+    request.mockResolvedValueOnce({ text: "ok" });
+    const ask = "Name the next message.";
+    // Emoji first, so a cut lands inside a four-byte character.
+    const prompt = buildCodexSamplePrompt(ask, `${"🙂".repeat(1_000)}${"ü".repeat(2_000)}`);
+    await sample({ prompt });
+    const sent = String((request.mock.calls[0]?.[1] as { prompt?: unknown }).prompt);
+    const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
+    expect(fits(bytes(sent), bytes(prompt))).toBe(true);
+    expect(sent).toContain(ask);
+    expect(sent).not.toMatch(LONE_SURROGATE);
   });
 
   it.each([

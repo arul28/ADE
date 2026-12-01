@@ -9,10 +9,13 @@ import {
   readPushWorkTally,
   type PushWorkLane,
 } from "./computerCommands";
+import { notMarkerSql } from "./adPrice";
 import type { CloudFreeRecord, CloudFreeState } from "./contract";
 import { UNREADABLE_REQUEST_MESSAGE, UUID_PATTERN, badRequest, fail, json, readJson } from "./http";
 import { JOB_RECORD_TTL_MS, nudgeJob, readJob, registerJobKind, runJob, type CloudJobDeps, type JobContext, type JobRow, type StepResult } from "./jobs";
 import { laneFactsOf, laneFactsOfRow, markKeepLaneStatement, mergeLaneFacts, namesLane, unmarkKeepLaneStatement } from "./lanesWithoutComputer";
+import { IDLE_BUSY_RECENT_MS, type IdleBusyCause } from "./idleSleep";
+import { isMacRow } from "./macProvider";
 import { CloudProviderError } from "./provider";
 import { deleteComputer, logCloud, ownedComputer, statusChangeStatements, takeFromDeletes, type CloudEnv, type ComputerRow } from "./store";
 
@@ -31,8 +34,10 @@ import { deleteComputer, logCloud, ownedComputer, statusChangeStatements, takeFr
  *           push named, then deletes the computer. The next message on that
  *           lane makes a new computer on the same branch.
  *
- * Nothing is deleted until the work is on GitHub. A failure before the delete
- * leaves the computer as it was (a lane mark is taken back).
+ * Nothing is deleted until the work is on GitHub. A failure or a cancel
+ * before the delete leaves the computer as it was: a lane mark is taken back,
+ * and a computer this free woke goes back to rest (`putBackToRest`), so a
+ * failed free never leaves it on, using credits.
  */
 
 export const FREE_JOB_KIND = "free";
@@ -64,6 +69,10 @@ type FreeFacts = {
   laneName?: string | null;
   branchRef?: string | null;
   wakeAskedAt?: number;
+  /** How the computer rested when this free woke it (`sleeping`, `stopped`): what a failure puts it back to. */
+  wokeFrom?: string;
+  /** The check found an agent or a setup working: a failure leaves the computer awake for it. */
+  workRunning?: boolean;
   /** When the check first found a busy file older than the free, for `KEEP_AWAKE_FRESH_MAX_MS`. */
   freshWaitFrom?: number;
   /** Set once the lane is marked kept: an undo takes the mark back. */
@@ -164,12 +173,13 @@ async function awake(env: CloudEnv, job: JobRow, ctx: JobContext, computer: Comp
   if (!waking && asked == null) {
     // A delete holds it (a move from its saved copy, the idle cleanup): a wake now would put work after the save.
     if (!await takeFromDeletes(env, computer.instance_id, ctx.now)) return { kind: "fail", error: "DAEX Cloud is deleting this computer already, so DAEX couldn't push its work." };
-    // Noted first: a tick that dies after the ask doesn't ask twice.
-    await ctx.save({ facts_json: withFacts(job, { wakeAskedAt: ctx.now }) });
-    const status = await ctx.provider.startInstance(computer.instance_id);
+    // Noted first: a tick that dies after the ask doesn't ask twice, and a failure after it puts the computer back.
+    const woke = withFacts(job, { wakeAskedAt: ctx.now, wokeFrom: instance.status });
+    await ctx.save({ facts_json: woke });
+    const status = await ctx.provider.startInstance(computer.instance_id, "free");
     const statements = statusChangeStatements(env, computer, status, ctx.now, "free");
     if (statements.length) await env.DB.batch(statements);
-    return { kind: "wait", delayMs: WAKE_POLL_MS, patch: { facts_json: withFacts(job, { wakeAskedAt: ctx.now }), message: `Waking ${nameOf(job)} to push its work…` } };
+    return { kind: "wait", delayMs: WAKE_POLL_MS, patch: { facts_json: woke, message: `Waking ${nameOf(job)} to push its work…` } };
   }
   return { kind: "wait", delayMs: WAKE_POLL_MS, patch: { message: `Waking ${nameOf(job)} to push its work…` } };
 }
@@ -182,7 +192,9 @@ async function check(env: CloudEnv, job: JobRow, ctx: JobContext): Promise<StepR
   // A running agent could write again after its lane was pushed; a setup still running hasn't made the lane yet.
   const read = await tryExec(ctx, computer.instance_id, KEEP_AWAKE_STATE_COMMAND, KEEP_AWAKE_EXEC_MS);
   const work = read ? keepAwakeOf(read.stdout) : "unknown";
-  if ((work === "busy" || work === "setup") && read && keepAwakeWrittenAt(read.stdout) < job.created_at) {
+  // Read again until the computer's next check wrote the file: a busy file from before the free, or none
+  // at all yet (a computer this free just woke writes its first one within a minute of starting).
+  if (work === "unknown" || ((work === "busy" || work === "setup") && read && keepAwakeWrittenAt(read.stdout) < job.created_at)) {
     const from = factsOf(job).freshWaitFrom ?? ctx.now;
     if (ctx.now - from < KEEP_AWAKE_FRESH_MAX_MS) {
       return {
@@ -192,6 +204,7 @@ async function check(env: CloudEnv, job: JobRow, ctx: JobContext): Promise<StepR
       };
     }
   }
+  if (work === "setup" || work === "busy") await ctx.save({ facts_json: withFacts(job, { workRunning: true }) });
   if (work === "setup") return { kind: "fail", error: "This lane is still being set up. Finish signing in, or cancel the setup, then free the computer.", refused: true };
   if (work === "busy") return { kind: "fail", error: "The agent is still working. Stop it or wait, then free the computer.", refused: true };
   if (work === "unknown") return { kind: "fail", error: "DAEX couldn't tell whether the agent is still working, so the computer stays. Try again in a moment." };
@@ -308,6 +321,69 @@ async function confirmDelete(env: CloudEnv, job: JobRow, ctx: JobContext): Promi
   };
 }
 
+/**
+ * Whether someone started to use the computer since this free woke it, the
+ * idle sleep's causes (`idleSleepBusy`) read from the wake on: a launch for
+ * it under way, a chat message queued for it and not delivered, or a
+ * person's act since the wake (a start or wake that isn't this free's, nor a
+ * read that saw it started: `seen*`, a provider's `webhook_*`; a sent
+ * message's proof, never a refused or released message's row
+ * (`notMarkerSql`); a chat message for it, real work its brain reported:
+ * `last_active_at`). Null when nobody did.
+ */
+async function usedSinceFreeWake(env: CloudEnv, computer: ComputerRow, wakeAskedAt: number, now: number): Promise<IdleBusyCause | null> {
+  const row = await env.DB.prepare(`
+    select
+      exists (select 1 from cloud_launches where instance_id = ?1 and state not in ('draft', 'done', 'failed', 'cancelled', 'retrying') and updated_at >= ?3) as launch,
+      exists (select 1 from cloud_chat_messages where instance_id = ?1 and state in ('queued', 'sending', 'waiting_for_sign_in') and updated_at >= ?3) as queued,
+      (exists (select 1 from cloud_power_log where instance_id = ?1 and action in ('start', 'wake') and created_at >= ?2
+          and coalesce(reason, '') <> 'free' and coalesce(reason, '') not like 'webhook%' and coalesce(reason, '') not like 'seen%')
+        or exists (select 1 from cloud_ad_proofs where instance_id = ?1 and kind = 'sent' and at >= ?2 and ${notMarkerSql()})
+        or exists (select 1 from cloud_chat_messages where instance_id = ?1 and created_at >= ?2)
+        or exists (select 1 from cloud_computers where instance_id = ?1 and coalesce(last_active_at, 0) >= ?2)) as used
+  `).bind(computer.instance_id, wakeAskedAt, now - IDLE_BUSY_RECENT_MS).first<{ launch: number; queued: number; used: number }>();
+  if (!row) return null;
+  return row.launch ? "launch" : row.queued ? "queued_message" : row.used ? "recent_use" : null;
+}
+
+/**
+ * A free that woke a resting computer and then failed or was cancelled before
+ * its delete: the computer goes back to how it rested (stopped or asleep), as
+ * the person left it, unless the check found an agent or a setup working on
+ * it, or someone started to use it since the wake (`usedSinceFreeWake`). False
+ * while the provider refuses, so the runner tries again (`UNDO_RETRY_MS`): a
+ * computer left on uses credits.
+ */
+async function putBackToRest(env: CloudEnv, job: JobRow, ctx: JobContext): Promise<boolean> {
+  const facts = factsOf(job);
+  if (facts.wakeAskedAt == null || !facts.wokeFrom || facts.workRunning) return true;
+  const computer = await computerOf(env, job);
+  if (!computer) return true;
+  try {
+    const instance = await ctx.provider.getInstance(computer.instance_id);
+    if (instance.status !== "running" && instance.status !== "starting" && instance.status !== "waking") return true;
+    const used = await usedSinceFreeWake(env, computer, facts.wakeAskedAt, ctx.now);
+    if (used) {
+      logCloud("cloud.free_put_back_skipped", { jobId: job.job_id, instanceId: computer.instance_id, cause: used });
+      return true;
+    }
+    const status = facts.wokeFrom === "stopped"
+      ? await ctx.provider.stopInstance(computer.instance_id, "free_undone")
+      : await ctx.provider.sleepInstance(computer.instance_id, "free_undone");
+    // A Mac's stop writes its own status and power log row with the reason (`stopMac`).
+    if (!isMacRow(computer)) {
+      const statements = statusChangeStatements(env, computer, status, ctx.now, "free_undone");
+      if (statements.length) await env.DB.batch(statements);
+    }
+    logCloud("cloud.free_put_back", { jobId: job.job_id, instanceId: computer.instance_id, status });
+    return true;
+  } catch (error) {
+    if (error instanceof CloudProviderError && error.status === 404) return true;
+    logCloud("cloud.free_put_back_failed", { jobId: job.job_id, instanceId: computer.instance_id, code: error instanceof CloudProviderError ? error.code : "unknown" });
+    return false;
+  }
+}
+
 async function runFreeStep(env: CloudEnv, job: JobRow, ctx: JobContext): Promise<StepResult> {
   switch (job.step) {
     case "check": return await check(env, job, ctx);
@@ -322,11 +398,11 @@ async function runFreeStep(env: CloudEnv, job: JobRow, ctx: JobContext): Promise
 registerJobKind(FREE_JOB_KIND, {
   run: runFreeStep,
   failed: (_job, error) => ({ state: "failed", message: error, error }),
-  // Only a lane mark whose delete didn't happen is left to take back.
-  undo: async (env, job) => {
-    if (job.source_deleted === 1 || !factsOf(job).laneMarked || !job.source_instance_id) return true;
-    await unmarkKeepLaneStatement(env, job.source_instance_id).run();
-    return true;
+  // Only what a delete that didn't happen leaves: the lane mark, and the wake this free asked for.
+  undo: async (env, job, ctx) => {
+    if (job.source_deleted === 1 || !job.source_instance_id) return true;
+    if (factsOf(job).laneMarked) await unmarkKeepLaneStatement(env, job.source_instance_id).run();
+    return await putBackToRest(env, job, ctx);
   },
   cancellable: (step) => CANCELLABLE_STEPS.has(step),
   cancelled: (job) => ({ state: "cancelled", message: `Cancelled. ${nameOf(job)} is as it was.` }),

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { CLOUD_COMPUTER_SLEEPING_SENTENCE, freezeCloudComputerForDelete, freezeCloudComputerForIdleSleep, liftCloudDeleteFreeze } from "../power/cloudDeleteFreeze";
 import { execFileSync } from "node:child_process";
 import { createSign, generateKeyPairSync } from "node:crypto";
 import { createServer, type Server } from "node:http";
@@ -67,6 +68,7 @@ import {
   adoptedSyncHostCursorForPeer,
   initialSyncHostCursorForPeer,
   isRuntimeOnlySyncPeer,
+  MAX_CONCURRENT_PEER_READS,
   isRuntimeHostPairingRecord,
   planChatEventResume,
   recordChatEventInReplayBuffer,
@@ -5014,6 +5016,8 @@ describe("sync host account authentication", () => {
       projectScopes?: { getIfBooted: (projectId: string) => Promise<unknown> | null };
       /** Runs a file read in another open project (the routed file path). */
       executeFileRequest?: (...callArgs: unknown[]) => unknown;
+      /** One action's budget (`getBudgetMs`); null or absent: the host's message timeout. */
+      budgetMsFor?: (action: string) => number | null;
     } = {}) {
       const { projectRoot, cleanup } = createTempProjectRoot();
       const baseArgs = createHostArgs(projectRoot, []);
@@ -5188,6 +5192,7 @@ describe("sync host account authentication", () => {
             : null),
           getSupportedActions: () => actions,
           getDescriptors: () => actions.map((action) => ({ action, scope: "project", policy: { viewerAllowed: true } })),
+          getBudgetMs: (action: string) => options.budgetMsFor?.(action) ?? null,
           execute,
         },
       } as unknown as Parameters<typeof createSyncHostService>[0]);
@@ -5346,6 +5351,59 @@ describe("sync host account authentication", () => {
         )).toBe(false);
         expect(env.ownerVerifier).not.toHaveBeenCalled();
       } finally {
+        await env.close([guest?.client ?? null]);
+      }
+    });
+
+    // A guest has its own command path, with no command ledger behind it: a
+    // read past its budget is answered once, with the timeout, for that
+    // request alone; its late answer is never sent after it; the socket stays.
+    it("answers a guest's read past its budget exactly once and keeps its socket", async () => {
+      const directory = fakeDirectory(grantsBody([grant()]));
+      // Only the slow read has a budget of its own; every other command keeps the host's.
+      const env = await startGuestHost(directory, { budgetMsFor: (action) => (action === "work.listSessions" ? 30_000 : null) });
+      let guest: Awaited<ReturnType<typeof connectGuest>> | null = null;
+      const resultOf = (client: { ws: WebSocket; envelopes: ParsedSyncEnvelope[] }, requestId: string) =>
+        new Promise<ParsedSyncEnvelope>((resolve) => {
+          const find = (): boolean => {
+            const match = client.envelopes.find((entry) => entry.type === "command_result" && entry.requestId === requestId);
+            if (!match) return false;
+            client.ws.off("message", find);
+            resolve(match);
+            return true;
+          };
+          if (!find()) client.ws.on("message", find);
+        });
+      const send = (client: { ws: WebSocket }, requestId: string, action: string, args: Record<string, unknown>) => {
+        client.ws.send(encodeSyncEnvelope({ type: "command", requestId, projectId: "project-1", payload: { commandId: requestId, action, args } }));
+      };
+      try {
+        guest = await connectGuest(env.port, env.proof, directory, { mint: { repoKey: "repo:github.com/acme/widgets" } });
+        expect(guest.first.type).toBe("hello_ok");
+        // The host's timers on fake time; the client's messages still arrive as I/O.
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+        let finishLate: (() => void) | null = null;
+        const reachedExecutor = new Promise<void>((reached) => {
+          env.execute.mockImplementationOnce(() => new Promise<Array<{ id: string; laneId: string }>>((resolve) => {
+            finishLate = () => resolve([{ id: "session-shared", laneId: sharedLane }]);
+            reached();
+          }));
+        });
+
+        const slow = resultOf(guest.client, "slow-list");
+        send(guest.client, "slow-list", "work.listSessions", { laneId: sharedLane });
+        await reachedExecutor;
+        await vi.advanceTimersByTimeAsync(30_001);
+        expect((await slow).payload).toMatchObject({ ok: false, error: { code: "command_timeout" } });
+        finishLate!();
+        // The barrier: a command after the late answer is answered on the same socket.
+        const after = resultOf(guest.client, "after-slow");
+        send(guest.client, "after-slow", "chat.getSummary", { sessionId: "session-shared" });
+        await after;
+        expect(guest.client.envelopes.filter((entry) => entry.type === "command_result" && entry.requestId === "slow-list")).toHaveLength(1);
+        expect(guest.client.ws.readyState).toBe(WebSocket.OPEN);
+      } finally {
+        vi.useRealTimers();
         await env.close([guest?.client ?? null]);
       }
     });
@@ -5838,6 +5896,9 @@ describe("sync host account authentication", () => {
         // runs in, not from a stored label that lags it.
         ["bypass, named by a stale label, when no mode is allowed", { permissionMode: "full-auto" }, "lane_share_permission_locked", true, [], { permissionMode: "full-auto", claudePermissionMode: "default" }],
         ["the mode the chat runs in, when no mode is allowed", { permissionMode: "default" }, null, true, [], { permissionMode: "full-auto", claudePermissionMode: "default" }],
+        // A Devin chat runs its own mode, whatever the shared OpenCode word says.
+        ["plan, on a Devin chat in Bypass under stale plan words, when no mode is allowed", { permissionMode: "plan" }, "lane_share_permission_locked", true, [], { provider: "devin", permissionMode: "plan", opencodePermissionMode: "plan", devinPermissionMode: "bypass" }],
+        ["the mode a Devin chat runs in, when no mode is allowed", { permissionMode: "full-auto" }, null, true, [], { provider: "devin", permissionMode: "plan", opencodePermissionMode: "plan", devinPermissionMode: "bypass" }],
       ])("refuses a session change to %s", async (_label, change, code, guestStarted, permissionModes = ["default"], mode = {}) => {
         const rights = laneSharePresetRights("collaborate");
         rights.run.models = ["claude-sonnet", "claude-gone"];
@@ -6356,6 +6417,7 @@ describe("sync host account authentication", () => {
         // The choice saved by a picked option, not by the decision.
         ["pick Claude's Allow for Session", "chat.respondToInput", { kind: "approval", questions: offers("allow_once", "allow_session") }, "lane_share_owner_only", { decision: "accept", answers: { tool_decision: ["allow_session"] } }],
         ["pick Copilot's session approval", "chat.respondToInput", { kind: "approval", questions: offers("approve-once", "approve-for-session") }, "lane_share_owner_only", { decision: "accept", answers: { choice: " Approve-For-Session " } }],
+        ["pick Copilot's whole-site approval", "chat.respondToInput", { kind: "approval", questions: offers("approve-once", "approve-parent-domain") }, "lane_share_owner_only", { decision: "accept", answers: { "copilot-permission": ["approve-parent-domain"] } }],
         // A typed answer that only reads like an option saves nothing.
         ["be refused for typing 'Always' in a question", "chat.respondToInput", { kind: "question", questions: offers("Sometimes", "Never") }, null, { answers: { q1: "Always" } }],
         // An answer can reach the agent as a message.
@@ -7000,12 +7062,12 @@ describe("sync host account authentication", () => {
           write(path.join(".ade", "worktrees", sharedLane, "ignored", "hidden.png"));
           write(path.join(".ade", "worktrees", sharedLane, "ignored", "guest.png"));
           const files = {
-            attachment: write(path.join(".ade", "attachments", "named.png")),
-            adeFile: write(path.join(".ade", "ade.db")),
+            attachment: write(path.join(".daex", "attachments", "named.png")),
+            adeFile: write(path.join(".daex", "ade.db")),
             worktreeAde: write(path.join(".ade", "worktrees", sharedLane, ".ade", "cache.png")),
             otherLane: write(path.join(".ade", "worktrees", privateLane, "shot.png")),
           };
-          write(path.join(".ade", "attachments", "unnamed.png"));
+          write(path.join(".daex", "attachments", "unnamed.png"));
           const at = new Date(Date.now() - (options.namedBeforeShare ? 2 * sharedAgo : 60_000)).toISOString();
           // What this chat's transcript names: an attachment, `.ade` files, another lane's file, one turn's diff.
           (env.agentChatService.getChatEventHistory as ReturnType<typeof vi.fn>).mockResolvedValue({
@@ -9292,6 +9354,7 @@ describe("Mac Desktop lease release on socket close", () => {
         getDescriptor: () => null,
         getSupportedActions: () => [],
         getDescriptors: () => [],
+        getBudgetMs: () => null,
         execute: vi.fn(),
         releaseMacDesktopConnection,
       },
@@ -11422,6 +11485,7 @@ describe("paired-client product analytics consent", () => {
       getDescriptor: (action: string) => descriptors.find((descriptor) => descriptor.action === action) ?? null,
       getDescriptors: () => descriptors,
       getSupportedActions: () => descriptors.map((descriptor) => descriptor.action),
+      getBudgetMs: () => null,
     };
     const host = createSyncHostService({
       ...base,
@@ -13395,7 +13459,12 @@ describe("sync host reliability guards", () => {
     }
   });
 
-  it("closes a timed-out command peer while preserving exactly-once completion for a replacement", async () => {
+  // ADE-123: a write past its budget used to close the socket (4002), failing
+  // every other request on it while the write went on. Now the socket stays,
+  // the requests behind it are answered, and the write's real outcome reaches
+  // the original request, a resend on the same socket and one from a
+  // replacement connection, exactly once.
+  it("keeps a slow write's socket open, answers its neighbours, and completes it exactly once", async () => {
     const { projectRoot, cleanup } = createTempProjectRoot();
     const logger = createDiscoveryLogger();
     let releaseSendMessage!: () => void;
@@ -13440,24 +13509,38 @@ describe("sync host reliability guards", () => {
         payload: {},
       }));
 
-      await waitForValue(() => peer?.closeEvents[0], "mutating message timeout close");
-      expect(peer.envelopes.some((envelope) => envelope.requestId === "catalog-after-timeout")).toBe(false);
+      // The request behind the slow write is answered once the write's queue hold ends.
       await waitForValue(
-        () => logger.warn.mock.calls.find(([event]) => event === "sync_host.message_failed") ?? null,
-        "message timeout warning",
+        () => peer?.envelopes.find((envelope) => envelope.requestId === "catalog-after-timeout"),
+        "catalog answered behind a slow write",
       );
-      expect(logger.warn).toHaveBeenCalledWith("sync_host.message_failed", expect.objectContaining({
-        error: expect.stringContaining("Timed out handling sync message command"),
-        messageType: "command",
-        peerDeviceId: "desktop-timeout",
-        requestId: "hung-command",
+      await waitForValue(
+        () => logger.info.mock.calls.find(([event]) => event === "sync_host.command_still_running") ?? null,
+        "command past its budget",
+      );
+      expect(logger.info).toHaveBeenCalledWith("sync_host.command_still_running", expect.objectContaining({
+        action: "chat.send",
       }));
+      expect(logger.warn).not.toHaveBeenCalledWith("sync_host.command_timed_out", expect.anything());
+      // A write past its budget is not failed: no error result, no close.
+      expect(peer.envelopes.some((envelope) => envelope.type === "command_result" && envelope.requestId === "hung-command")).toBe(false);
+      expect(peer.closeEvents).toEqual([]);
 
-      replacement = await connectPeer(port, host.getBootstrapToken(), "desktop-timeout");
-      sendCommand(replacement, "hung-command-retry");
-      await waitForEnvelope(replacement.envelopes, "command_ack", "hung-command-retry");
+      // A resend on the same socket joins the running write.
+      sendCommand(peer, "hung-command-same-socket");
+      await waitForEnvelope(peer.envelopes, "command_ack", "hung-command-same-socket");
       expect(sendMessage).toHaveBeenCalledTimes(1);
       releaseSendMessage();
+      for (const requestId of ["hung-command", "hung-command-same-socket"]) {
+        await expect(waitForEnvelope(peer.envelopes, "command_result", requestId)).resolves.toMatchObject({
+          payload: { commandId: "hung-command", ok: true, result: { ok: true } },
+        });
+      }
+      expect(peer.closeEvents).toEqual([]);
+
+      // A phone that reconnected (a replacement connection of the same device) gets the outcome replayed.
+      replacement = await connectPeer(port, host.getBootstrapToken(), "desktop-timeout");
+      sendCommand(replacement, "hung-command-retry");
       await expect(waitForEnvelope(
         replacement.envelopes,
         "command_result",
@@ -13491,22 +13574,28 @@ describe("sync host reliability guards", () => {
     }
   });
 
-  it("aborts an opt-in remote command executor when the message timeout fires", async () => {
+  // A read past its budget: aborted, answered with a timeout for that request
+  // alone, the socket kept, and a resend of the same id runs the read again
+  // (the first run, which ignored its abort, finishes late in between).
+  it("aborts a read past its budget and answers only that request, keeping the socket", async () => {
     const { projectRoot, cleanup } = createTempProjectRoot();
     const logger = createDiscoveryLogger();
     let markAborted!: () => void;
     const aborted = new Promise<void>((resolve) => { markAborted = resolve; });
+    // The first run ignores its abort and finishes late; later runs answer at once.
+    let finishLate!: () => void;
     const execute = vi.fn((
-      _payload: SyncCommandPayload,
+      payload: SyncCommandPayload,
       context?: { signal?: AbortSignal },
-    ): Promise<unknown> => new Promise((_resolve, reject) => {
-      const onAbort = () => {
-        markAborted();
-        reject(context?.signal?.reason ?? new Error("aborted"));
-      };
-      if (context?.signal?.aborted) onAbort();
-      else context?.signal?.addEventListener("abort", onAbort, { once: true });
-    }));
+    ): Promise<unknown> => {
+      if (payload.action === "lanes.list" && execute.mock.calls.length > 1) return Promise.resolve([]);
+      return new Promise((resolve) => {
+        finishLate = () => resolve([{ id: "late" }]);
+        const onAbort = () => markAborted();
+        if (context?.signal?.aborted) onAbort();
+        else context?.signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    });
     const host = createReliabilityHost(projectRoot, {
       logger,
       messageTimeoutMs: 100,
@@ -13538,8 +13627,173 @@ describe("sync host reliability guards", () => {
         durationMs: expect.any(Number),
         peerKind: "mobile",
         timedOut: true,
+        stillRunning: false,
       });
+      await expect(waitForEnvelope(peer.envelopes, "command_result", "timeout-abort")).resolves.toMatchObject({
+        payload: { commandId: "timeout-abort", ok: false, error: { code: "command_timeout" } },
+      });
+      finishLate();
+      // The same id again runs the read again (a timeout is not replayed).
+      peer.ws.send(encodeSyncEnvelope({
+        type: "command",
+        requestId: "timeout-abort-again",
+        projectId: "project-2",
+        payload: { commandId: "timeout-abort", action: "lanes.list", projectId: "project-2", args: {} },
+      }));
+      await expect(waitForEnvelope(peer.envelopes, "command_result", "timeout-abort-again")).resolves.toMatchObject({
+        payload: { commandId: "timeout-abort", ok: true },
+      });
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(peer.closeEvents).toEqual([]);
     } finally {
+      peer?.ws.close();
+      await host.dispose();
+      cleanup();
+    }
+  });
+
+  // Real sockets with the host's timers on fake time: a client message still
+  // arrives as I/O, so it is waited for on the socket and the host is given a
+  // few real turns of the event loop to handle it.
+  const FAKE_HOST_TIMERS: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] };
+  const hostTurns = async (): Promise<void> => {
+    for (let i = 0; i < 30; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  const envelopeOn = (
+    client: { ws: WebSocket; envelopes: ParsedSyncEnvelope[] },
+    type: string,
+    requestId: string,
+  ): Promise<ParsedSyncEnvelope> => new Promise((resolve) => {
+    const find = (): boolean => {
+      const match = client.envelopes.find((envelope) => envelope.type === type && envelope.requestId === requestId);
+      if (!match) return false;
+      client.ws.off("message", find);
+      resolve(match);
+      return true;
+    };
+    if (!find()) client.ws.on("message", find);
+  });
+  const sendChat = (client: { ws: WebSocket }, requestId: string, text: string): void => {
+    client.ws.send(encodeSyncEnvelope({
+      type: "command",
+      requestId,
+      projectId: "project-1",
+      payload: { commandId: requestId, action: "chat.send", projectId: "project-1", args: { sessionId: "session-1", text } },
+    }));
+  };
+
+  // A peer's writes run in order inside their budget: a write that takes 20 s
+  // (a commit with slow hooks) holds the next one (a push) until it lands. At
+  // its budget a write releases the queue and is still answered once, with its
+  // real outcome, when it lands.
+  it("runs one peer's writes in order inside their budget and releases the queue only at the budget", async () => {
+    const { projectRoot, cleanup } = createTempProjectRoot();
+    const logger = createDiscoveryLogger();
+    const gates = new Map<string, () => void>();
+    const started: string[] = [];
+    const sendMessage = vi.fn((args: { text?: string }) => {
+      const text = String(args?.text ?? "");
+      started.push(text);
+      if (text === "second") return Promise.resolve();
+      return new Promise<void>((resolve) => gates.set(text, resolve));
+    });
+    const host = createReliabilityHost(projectRoot, {
+      logger,
+      messageTimeoutMs: 60_000,
+      agentChatService: {
+        sendMessage,
+        subscribeToEvents: vi.fn(() => vi.fn()),
+      } as unknown as Parameters<typeof createSyncHostService>[0]["agentChatService"],
+    });
+    let peer: Awaited<ReturnType<typeof connectPeer>> | null = null;
+    try {
+      peer = await connectPeer(await host.waitUntilListening(), host.getBootstrapToken(), "desktop-write-order");
+      vi.useFakeTimers(FAKE_HOST_TIMERS);
+
+      sendChat(peer, "w1", "first");
+      await envelopeOn(peer, "command_ack", "w1");
+      sendChat(peer, "w2", "second");
+      await hostTurns();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await hostTurns();
+      // Inside the first write's budget the second has not started.
+      expect(started).toEqual(["first"]);
+      gates.get("first")!();
+      await envelopeOn(peer, "command_result", "w1");
+      await envelopeOn(peer, "command_result", "w2");
+      expect(started).toEqual(["first", "second"]);
+      const resultOrder = peer.envelopes.filter((envelope) => envelope.type === "command_result").map((envelope) => envelope.requestId);
+      expect(resultOrder).toEqual(["w1", "w2"]);
+
+      // A write past its budget: the request behind it waits for the budget, then goes on.
+      sendChat(peer, "w3", "slow");
+      await envelopeOn(peer, "command_ack", "w3");
+      peer.ws.send(encodeSyncEnvelope({ type: "project_catalog_request", requestId: "catalog-behind-slow", payload: {} }));
+      await hostTurns();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await hostTurns();
+      expect(peer.envelopes.some((envelope) => envelope.requestId === "catalog-behind-slow")).toBe(false);
+      await vi.advanceTimersByTimeAsync(31_000);
+      await envelopeOn(peer, "project_catalog", "catalog-behind-slow");
+      expect(logger.info).toHaveBeenCalledWith("sync_host.command_still_running", expect.objectContaining({ action: "chat.send" }));
+      expect(peer.envelopes.some((envelope) => envelope.type === "command_result" && envelope.requestId === "w3")).toBe(false);
+      gates.get("slow")!();
+      await expect(envelopeOn(peer, "command_result", "w3")).resolves.toMatchObject({ payload: { commandId: "w3", ok: true } });
+      await hostTurns();
+      expect(peer.envelopes.filter((envelope) => envelope.type === "command_result" && envelope.requestId === "w3")).toHaveLength(1);
+      expect(peer.closeEvents).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      for (const release of gates.values()) release();
+      peer?.ws.close();
+      await host.dispose();
+      cleanup();
+    }
+  });
+
+  // A long read holds its read slot until it settles or is aborted at its
+  // budget, so MAX_CONCURRENT_PEER_READS long reads keep the next read waiting.
+  it("counts a long read toward the peer's read cap until it settles or is aborted at its budget", async () => {
+    const { projectRoot, cleanup } = createTempProjectRoot();
+    const logger = createDiscoveryLogger();
+    const execute = vi.fn((payload: SyncCommandPayload): Promise<unknown> => (
+      payload.commandId === "read-last" ? Promise.resolve([]) : new Promise(() => {})
+    ));
+    const host = createReliabilityHost(projectRoot, {
+      logger,
+      messageTimeoutMs: 60_000,
+      remoteCommandExecutor: { execute },
+    });
+    let peer: Awaited<ReturnType<typeof connectPeer>> | null = null;
+    const sendRead = (requestId: string): void => {
+      peer!.ws.send(encodeSyncEnvelope({
+        type: "command",
+        requestId,
+        projectId: "project-2",
+        payload: { commandId: requestId, action: "lanes.list", projectId: "project-2", args: {} },
+      }));
+    };
+    try {
+      peer = await connectPeer(await host.waitUntilListening(), host.getBootstrapToken(), "ios-read-cap");
+      vi.useFakeTimers(FAKE_HOST_TIMERS);
+      const longReads = Array.from({ length: MAX_CONCURRENT_PEER_READS }, (_, index) => `read-${index}`);
+      for (const requestId of longReads) sendRead(requestId);
+      for (const requestId of longReads) await envelopeOn(peer, "command_ack", requestId);
+      sendRead("read-last");
+      await hostTurns();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await hostTurns();
+      expect(execute).toHaveBeenCalledTimes(MAX_CONCURRENT_PEER_READS);
+      await vi.advanceTimersByTimeAsync(31_000);
+      for (const requestId of longReads) {
+        await expect(envelopeOn(peer, "command_result", requestId)).resolves.toMatchObject({
+          payload: { ok: false, error: { code: "command_timeout" } },
+        });
+      }
+      await expect(envelopeOn(peer, "command_result", "read-last")).resolves.toMatchObject({ payload: { ok: true } });
+      expect(execute).toHaveBeenCalledTimes(MAX_CONCURRENT_PEER_READS + 1);
+    } finally {
+      vi.useRealTimers();
       peer?.ws.close();
       await host.dispose();
       cleanup();
@@ -13725,7 +13979,7 @@ describe("sync host reliability guards", () => {
     // inside that project's `.ade/artifacts` and nowhere else.
     const { projectRoot, cleanup } = createTempProjectRoot();
     try {
-      const artifactsDir = path.join(projectRoot, ".ade", "artifacts");
+      const artifactsDir = path.join(projectRoot, ".daex", "artifacts");
       fs.mkdirSync(path.join(artifactsDir, "computer-use"), { recursive: true });
       fs.writeFileSync(path.join(artifactsDir, "computer-use", "shot.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
       fs.writeFileSync(path.join(projectRoot, "secret.txt"), "not proof");
@@ -13733,7 +13987,7 @@ describe("sync host reliability guards", () => {
         projectRoot,
         artifactsDir,
         findArtifactUri: (artifactId) => artifactId === "proof-1"
-          ? "ade-artifact://project/.ade/artifacts/computer-use/shot.png"
+          ? "ade-artifact://project/.daex/artifacts/computer-use/shot.png"
           : null,
       });
       await expect(runSyncFileServiceRequest(localFileService as never, {
@@ -13750,8 +14004,8 @@ describe("sync host reliability guards", () => {
       }, { isMobile: true, artifacts })).resolves.toMatchObject({ totalSize: 4, rangeStart: 1 });
       await expect(runSyncFileServiceRequest(localFileService as never, {
         action: "readArtifact",
-        args: { uri: ".ade/artifacts/../secret.txt" },
-      }, { isMobile: true, artifacts })).rejects.toThrow(/must resolve within \.ade\/artifacts/);
+        args: { uri: ".daex/artifacts/../secret.txt" },
+      }, { isMobile: true, artifacts })).rejects.toThrow(/must resolve within \.daex\/artifacts/);
     } finally {
       cleanup();
     }
@@ -13762,7 +14016,7 @@ describe("sync host reliability guards", () => {
     // the scheme the phone resolved a path starting with "project/" and every
     // artifact read failed, even for captures that render fine on desktop.
     const { projectRoot, cleanup } = createTempProjectRoot();
-    const artifactPath = path.join(projectRoot, ".ade", "artifacts", "computer-use", "shot.png");
+    const artifactPath = path.join(projectRoot, ".daex", "artifacts", "computer-use", "shot.png");
     fs.mkdirSync(path.dirname(artifactPath), { recursive: true });
     fs.writeFileSync(artifactPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     const host = createReliabilityHost(projectRoot);
@@ -13775,7 +14029,7 @@ describe("sync host reliability guards", () => {
         requestId: "artifact-scheme",
         payload: {
           action: "readArtifact",
-          args: { uri: "ade-artifact://project/.ade/artifacts/computer-use/shot.png" },
+          args: { uri: "ade-artifact://project/.daex/artifacts/computer-use/shot.png" },
         },
       }));
 
@@ -13794,7 +14048,7 @@ describe("sync host reliability guards", () => {
 
   it("rejects oversized artifact reads with a clear file response", async () => {
     const { projectRoot, cleanup } = createTempProjectRoot();
-    const artifactPath = path.join(projectRoot, ".ade", "artifacts", "large.bin");
+    const artifactPath = path.join(projectRoot, ".daex", "artifacts", "large.bin");
     fs.mkdirSync(path.dirname(artifactPath), { recursive: true });
     fs.writeFileSync(artifactPath, Buffer.alloc(8 * 1024 * 1024 + 1));
     const host = createReliabilityHost(projectRoot);
@@ -13835,7 +14089,7 @@ describe("sync host reliability guards", () => {
     // The owner's 2026-09-23 report: a 41 MB recording could not reach the
     // phone at all, because `readArtifact` refuses anything over 8 MB.
     const { projectRoot, cleanup } = createTempProjectRoot();
-    const artifactPath = path.join(projectRoot, ".ade", "artifacts", "apple-recordings", "lane-1", "rec.mov");
+    const artifactPath = path.join(projectRoot, ".daex", "artifacts", "apple-recordings", "lane-1", "rec.mov");
     fs.mkdirSync(path.dirname(artifactPath), { recursive: true });
     const bytes = Buffer.alloc(8 * 1024 * 1024 + 11);
     for (let index = 0; index < bytes.length; index += 997) bytes[index] = index % 256;
@@ -13855,7 +14109,7 @@ describe("sync host reliability guards", () => {
           requestId,
           payload: {
             action: "readArtifactRange",
-            args: { uri: ".ade/artifacts/apple-recordings/lane-1/rec.mov", offset, length: 64 * 1024 * 1024 },
+            args: { uri: ".daex/artifacts/apple-recordings/lane-1/rec.mov", offset, length: 64 * 1024 * 1024 },
           },
         }));
         const response = await waitForEnvelope(peer.envelopes, "file_response", requestId);
@@ -13875,12 +14129,12 @@ describe("sync host reliability guards", () => {
       peer.ws.send(encodeSyncEnvelope({
         type: "file_request",
         requestId: "artifact-range-escape",
-        payload: { action: "readArtifactRange", args: { uri: ".ade/artifacts/../../secret.mov", offset: 0 } },
+        payload: { action: "readArtifactRange", args: { uri: ".daex/artifacts/../../secret.mov", offset: 0 } },
       }));
       const escape = await waitForEnvelope(peer.envelopes, "file_response", "artifact-range-escape");
       expect(escape.payload).toMatchObject({ ok: false, action: "readArtifactRange" });
       expect((escape.payload as { error?: { message?: string } }).error?.message)
-        .toMatch(/within \.ade\/artifacts/);
+        .toMatch(/within \.daex\/artifacts/);
     } finally {
       try {
         peer?.ws.close();
@@ -17050,6 +17304,36 @@ describe("terminal byte-offset streaming, history paging, and resize ownership",
       await nextResponse(client.envelopes, "terminal_history", "slow-history");
     } finally {
       releaseHistory();
+      try { client?.ws.close(); } catch { /* ignore */ }
+      await host.dispose();
+      cleanup();
+    }
+  });
+
+  it.each([
+    ["asked to sleep", () => freezeCloudComputerForIdleSleep(Date.now(), 60_000), "computer_sleeping", CLOUD_COMPUTER_SLEEPING_SENTENCE],
+    ["is being deleted", () => freezeCloudComputerForDelete(Date.now(), 60_000), "computer_deleting", undefined],
+  ])("refuses a keystroke once a DAEX Cloud computer %s, with a failed ACK in its own code and no PTY write; the same input types after the lift", async (_name, freeze, code, sentence) => {
+    const { projectRoot, cleanup } = createTempProjectRoot();
+    const { host, writeBySessionId } = createTerminalHost(projectRoot);
+    let client: Awaited<ReturnType<typeof connectTerminalPeer>> | null = null;
+    const input = { sessionId: "session-1", inputId: "sleeping-input", data: "x" };
+    try {
+      client = await connectTerminalPeer(await host.waitUntilListening(), host.getBootstrapToken(), "ios-sleeping-input");
+      client.ws.send(encodeSyncEnvelope({ type: "terminal_subscribe", requestId: "sleeping-sub", payload: { sessionId: "session-1" } }));
+      await nextResponse(client.envelopes, "terminal_snapshot", "sleeping-sub");
+      freeze();
+      client.ws.send(encodeSyncEnvelope({ type: "terminal_input", requestId: "sleeping-typed", payload: input }));
+      await expect(waitForEnvelope(client.envelopes, "terminal_input_ack", "sleeping-typed")).resolves.toMatchObject({
+        payload: { ok: false, inputId: "sleeping-input", error: { code, ...(sentence ? { message: sentence } : {}), retryable: false } },
+      });
+      expect(writeBySessionId).not.toHaveBeenCalled();
+      liftCloudDeleteFreeze(Date.now());
+      client.ws.send(encodeSyncEnvelope({ type: "terminal_input", requestId: "awake-typed", payload: input }));
+      await expect(waitForEnvelope(client.envelopes, "terminal_input_ack", "awake-typed")).resolves.toMatchObject({ payload: { ok: true, duplicate: false } });
+      expect(writeBySessionId).toHaveBeenCalledWith("session-1", "x");
+    } finally {
+      liftCloudDeleteFreeze(Date.now());
       try { client?.ws.close(); } catch { /* ignore */ }
       await host.dispose();
       cleanup();

@@ -810,6 +810,9 @@ export type LaneDeleteEvent = {
  */
 export const LANES_INVALIDATED_LANE_ID = "__ade_web_invalidation__";
 
+/** Why a lane was made without a person asking for a new one (`LaneLifecycleEvent.origin`). */
+export type LaneCreatedOrigin = "automation" | "move";
+
 /**
  * Fired once when a lane reaches a lifecycle transition, or when its persisted
  * branch identity changes and every renderer surface must refresh. Distinct from
@@ -844,8 +847,17 @@ export type LaneLifecycleEvent = {
   lane?: LaneSummary;
   /** `lane-branch-updated` from a drift resolution: the branch the lane left. */
   previousBranchRef?: string;
-  /** `lane-branch-updated` from a drift resolution: the branch the lane follows now. */
+  /** `lane-branch-updated` from a drift resolution: the branch the lane follows now. `lane-archived`: the branch it was on. */
   branchRef?: string;
+  /** `lane-archived`: the lane's folder, for automations that match on it. */
+  folder?: string | null;
+  /**
+   * `lane-created`: who made the lane when it was not a person asking for a
+   * new one. An automation run's own lane, or an existing lane arriving on
+   * this machine (a moved chat's copy, a kept DAEX Cloud lane restored).
+   * `lane.created` rules skip both.
+   */
+  origin?: LaneCreatedOrigin;
   /** True when ADE adopted the branch on its own because an agent in the lane switched to it. */
   adoptedByAgent?: boolean;
   /**
@@ -1086,6 +1098,12 @@ export type NewLaneDefaultsSnapshot = {
   branchPrefix?: string;
   /** git `user.name` on this machine, slugged; null when it is not set. */
   branchUser?: string | null;
+  /**
+   * True while the saved pattern is the old `ade/{slug}` default, which now
+   * reads as `daex/{slug}`, and no pattern has been picked since. Absent from
+   * older brains.
+   */
+  branchPatternMovedFromOldDefault?: boolean;
 };
 
 /** `checkBranchName`: whether a new lane's branch can have this name on the lane's machine. */

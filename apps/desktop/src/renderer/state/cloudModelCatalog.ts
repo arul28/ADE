@@ -5,8 +5,10 @@ import { BRAND } from "../../shared/brand";
 
 /**
  * The model list for a chat on ADE Cloud before any computer exists
- * (`GET /cloud/models`), read once per page and kept; the same answer for
- * every account. Plus the person's last pick, so the next chat starts on it.
+ * (`GET /cloud/models?freeModels=1`), read once per page and kept. The same
+ * for every account except the DAEX Free Models rows, which come only where
+ * their switch reaches the account (the picker also checks the account
+ * state). Plus the person's last pick, so the next chat starts on it.
  */
 
 type CatalogState = { catalog: CloudModelCatalog | null; error: string | null; loading: boolean };

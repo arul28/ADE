@@ -18,6 +18,7 @@ import type { SqlValue } from "../../state/kvDb";
 import { finiteNumberOrNull, toOptionalString } from "../../shared/utils";
 import type { UsageSpeed } from "../../../../shared/types/usage";
 import { isRegisteredLinkedLanePath } from "../../../../../../ade-cli/src/services/projects/projectRoots";
+import { ADE_DIR_NAMES } from "../../../../shared/adeDirNames";
 
 /**
  * Whether a scan could read everything it set out to read.
@@ -159,7 +160,8 @@ const EXTERNAL_LANE_PATH_MEMO_LIMIT = 4096;
  * its ADE project lists as a lane.
  */
 export function isAdeWorktreePath(value: string): boolean {
-  if (value.replace(/\\/g, "/").includes("/.ade/worktrees/")) return true;
+  const forward = value.replace(/\\/g, "/");
+  if (ADE_DIR_NAMES.some((name) => forward.includes(`/${name}/worktrees/`))) return true;
   const cached = externalLanePathMemo.get(value);
   if (cached !== undefined) return cached;
   const result = isRegisteredLinkedLanePath(value);

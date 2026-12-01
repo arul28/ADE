@@ -5,6 +5,7 @@ import { parseNameStatusRecords, runGit } from "../git/git";
 import { parseNumstatRecordsZ, PATH_ESCAPES_ROOT_MESSAGE, resolvePathWithinRoot } from "../shared/utils";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import type { BranchDiffChanges, DiffChanges, DiffLineStats, DiffMode, FileDiff, FileChange, FilePatch } from "../../../shared/types";
+import { isAdeDirName } from "../../../shared/adeDirNames";
 
 export const MAX_DIFF_SIDE_TEXT_BYTES = 192 * 1024;
 export const MAX_DIFF_PATCH_BYTES = 512 * 1024;
@@ -278,7 +279,7 @@ async function assertSharedDiffPath(worktreePath: string, filePath: string, gitP
   };
   const asked = filePath.replace(/\\/g, "/").split("/").filter((segment) => segment !== "" && segment !== ".").join("/");
   const candidates = [...new Set([asked, gitPath].filter(Boolean))];
-  if (candidates.some((rel) => rel.split("/")[0]?.toLowerCase() === ".ade")) refuse();
+  if (candidates.some((rel) => isAdeDirName(rel.split("/")[0] ?? ""))) refuse();
   // Exit 0: at least one path is ignored. Exit 1: none is. Anything else: no answer.
   const res = await runGit(["check-ignore", "--quiet", "--", ...candidates], { cwd: worktreePath, timeoutMs: 10_000 });
   if (res.exitCode !== 1) refuse();

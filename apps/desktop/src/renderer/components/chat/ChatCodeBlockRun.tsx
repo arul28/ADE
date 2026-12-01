@@ -15,7 +15,10 @@ import { useChatMachineWake } from "./useChatMachineWake";
 import { WOKEN_MACHINE_CONNECT_WAIT_MS } from "../../../shared/wokenMachine";
 import { withChatPin } from "./chatMachinePin";
 import { BRAND } from "../../../shared/brand";
+import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
+import { noteCloudAdsSentInChat } from "../../state/cloudAdsSent";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
+import { markFoundHere } from "../../onboarding/foundFeatures";
 
 type RevealTerminal = (terminal: { chatSessionId: string; terminalId: string; ptyId: string; label: string }) => void;
 
@@ -218,6 +221,7 @@ async function startRun(args: {
     ptyId = created.ptyId;
     updateRun(key, id, { terminalId: created.sessionId, ptyId: created.ptyId, status: "running" });
     captureCodeBlockRunFact("code_block_run");
+    markFoundHere("run-code-block");
     const early = earlyExits.find((event) => event.ptyId === created.ptyId);
     showTerminal(scope.sessionId, { terminalId: created.sessionId, ptyId: created.ptyId, label: title, ended: Boolean(early) }, args.reveal);
     if (early) {
@@ -345,7 +349,9 @@ async function sendRunOutput(key: string): Promise<void> {
       exitCode: run.exitCode,
       output,
     });
-    await withChatPin(run.pin, (chatPin) => window.ade.agentChat.send({ sessionId: run.sessionId, text }, chatPin));
+    const clientSendId = newClientSendId();
+    await withChatPin(run.pin, (chatPin) => window.ade.agentChat.send({ sessionId: run.sessionId, text, clientSendId }, chatPin));
+    noteCloudAdsSentInChat(run.pin, run.sessionId, clientSendId);
     updateRun(key, run.id, { send: { kind: "sent" } });
     captureCodeBlockRunFact("code_block_output_sent");
   } catch (error) {
@@ -420,7 +426,7 @@ export function ShellCodeBlockRunButton({ code, language }: { code: string; lang
   const machineBlocked = asleep ? (scope.laneId ? null : NO_PROJECT_LANE) : blockedReason(scope);
   const blocked = machineBlocked ?? (plan.ok ? null : plan.reason);
   const waking = machine.waking || runAfterWake || laneWaitUntil != null;
-  const reason = waking ? `Waking ${scope.machineName}…` : blocked;
+  const reason = waking ? `${machine.mac ? "Starting" : "Waking"} ${scope.machineName}…` : blocked;
   const sessionId = scope.sessionId;
   const laneId = scope.laneId;
   const folder = scope.laneWorktreePath;
@@ -488,7 +494,9 @@ export function ShellCodeBlockRunButton({ code, language }: { code: string; lang
   const shownRunFailure = liveFolder ? null : runFailure;
   const label = (waking ? null : wakeFailure ?? shownRunFailure)
     ?? reason
-    ?? (asleep ? `${scope.machineName} is asleep. Run wakes it, then runs this.` : "Run in a new terminal");
+    ?? (asleep
+      ? machine.mac ? `${scope.machineName} is stopped. Run starts it, then runs this.` : `${scope.machineName} is asleep. Run wakes it, then runs this.`
+      : "Run in a new terminal");
   return (
     <button
       type="button"

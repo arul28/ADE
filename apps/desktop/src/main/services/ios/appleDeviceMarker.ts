@@ -6,6 +6,7 @@ import { APPLE_RELEASED_DEVICE_GRACE_MS } from "../../../shared/types/iosSimulat
 import { pathsEqual } from "../shared/pathCompare";
 import { isRemoteWorkLaneId, remoteWorkLaneState } from "../remoteWork/remoteWorkCopyService";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
+import { ADE_DIR_NAMES, resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /**
  * The file that proves a simulator is ADE's.
@@ -152,8 +153,9 @@ export function appleSimulatorOwnership(input: {
  */
 export function appleProjectMovedTo(root: string, env: NodeJS.ProcessEnv = process.env): string | null {
   try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(root, ".ade", "moved-to.json"), "utf8")) as { movedTo?: unknown };
-    if (typeof parsed.movedTo === "string" && parsed.movedTo.trim()) return parsed.movedTo;
+    const markerPath = ADE_DIR_NAMES.map((name) => path.join(root, name, "moved-to.json")).find((candidate) => fs.existsSync(candidate));
+    const parsed = markerPath ? JSON.parse(fs.readFileSync(markerPath, "utf8")) as { movedTo?: unknown } : null;
+    if (typeof parsed?.movedTo === "string" && parsed.movedTo.trim()) return parsed.movedTo;
   } catch {
     // No kept copy at that root (or an unreadable marker): ask the journal.
   }
@@ -249,7 +251,7 @@ function projectHoldsAt(
   udid: string,
   openDatabase: (dbPath: string) => { prepare: (sql: string) => { get: (...params: string[]) => unknown; all: (...params: string[]) => unknown[] }; close: () => void },
 ): "held" | "free" | "gone" | "unknown" {
-  const dbPath = path.join(projectRoot, ".ade", "ade.db");
+  const dbPath = path.join(resolveProjectAdeDir(projectRoot), "ade.db");
   if (!fs.existsSync(projectRoot) || !fs.existsSync(dbPath)) return "gone";
   let db: ReturnType<typeof openDatabase> | null = null;
   try {

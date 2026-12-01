@@ -38,9 +38,16 @@ import {
   runtimeCatalogProviderIsFresh,
   refreshProviderForFamily,
   DEFAULT_RUNTIME_CATALOG_SCOPE,
+  isPersonalChatCatalogScopeKey,
 } from "./runtimeCatalogCache";
 import { fetchSharedRuntimeCatalog } from "./sharedCatalogFetch";
 import { useRuntimeCatalogVersion } from "./useRuntimeCatalogVersion";
+import { ADE_FREE_OPENCODE_PROVIDER_ID, isAdeFreeModelId } from "../../../../shared/adeFreeModels";
+import { useCloudAccount } from "../../../state/cloudAccountStore";
+import { askAdeFreeModelsConsent } from "./AdeFreeModelsConsentDialog";
+import { askAdeFreeModelsUnlock } from "./AdeFreeModelsUnlockDialog";
+import { revalidateProviderAuthStatus } from "./useProviderAuthStatus";
+import { selectActiveProjectRoot, useAppStore } from "../../../state/appStore";
 
 /** The saved preset (or ad-hoc route) a surface is running on, for the trigger. */
 export type ModelPickerActivePreset = {
@@ -192,6 +199,20 @@ export type ModelPickerProps = {
   hidePermissionRail?: boolean;
   /** Opens Settings › Providers › Custom from the Custom empty state. */
   onOpenHarnessSettings?: () => void;
+  /**
+   * The surface starts or runs a chat a person watches, so it may offer ADE
+   * Free Models (`shared/adeFreeModels.ts`): the ones the account lists as
+   * available, on any machine. Never in CLI mode. The first pick opens the
+   * one-time sheet (`AdeFreeModelsConsentDialog`); the model is picked only
+   * after a yes.
+   */
+  offersAdeFreeModels?: boolean;
+  /**
+   * The chat runs where OpenCode is always there (a new chat on ADE Cloud),
+   * not on `runtimePin`'s machine: free models never read as needing OpenCode
+   * there, and that machine is not probed for them.
+   */
+  openCodeAssumed?: boolean;
   className?: string;
   triggerClassName?: string;
   openRequestKey?: number;
@@ -238,6 +259,8 @@ export const ModelPicker = memo(function ModelPicker({
   cursorAvailabilityMode = allowCliOnlyModels ? "cli" : "chat",
   hidePermissionRail = false,
   onOpenHarnessSettings,
+  offersAdeFreeModels = false,
+  openCodeAssumed = false,
   className,
   triggerClassName,
   openRequestKey,
@@ -257,10 +280,34 @@ export const ModelPicker = memo(function ModelPicker({
   // open picker cannot be pushed into repeated cached-catalog fetches.
   const runtimePinRef = useRef<OpenProjectBinding | null>(runtimePin ?? null);
   runtimePinRef.current = runtimePin ?? null;
+  // The tab and project this picker's own store holds (the nearest
+  // `AppStoreProvider`), so a status re-read fills the bucket its hook reads.
+  const tabBindingKey = useAppStore((state) => state.projectBinding?.key ?? null);
+  const activeProjectRoot = useAppStore(selectActiveProjectRoot);
+  const statusStoreRef = useRef({ tabBindingKey, activeProjectRoot });
+  statusStoreRef.current = { tabBindingKey, activeProjectRoot };
   const catalogScopeKeyRef = useRef(catalogScopeKey);
   catalogScopeKeyRef.current = catalogScopeKey;
   const providerRefreshTokenRef = useRef(0);
   const [open, setOpen] = useState(false);
+  // ADE Free Models come from the account (account level, no pin), read only
+  // while the list is open: the ids it lists as available here, chat only.
+  const adeFreeOffered = offersAdeFreeModels && harnessLaunchMode === "chat" && !allowCliOnlyModels;
+  const adeFreeState = useCloudAccount(adeFreeOffered && open)?.freeModels ?? null;
+  // Turned off in Settings (`declined`): no rows; the Settings card turns them back on.
+  const adeFreeIdsKey = adeFreeOffered && adeFreeState?.available && adeFreeState.consent !== "declined"
+    ? adeFreeState.modelIds.filter(isAdeFreeModelId).join("\n")
+    : "";
+  const adeFreeModelIds = useMemo(() => (adeFreeIdsKey ? adeFreeIdsKey.split("\n") : []), [adeFreeIdsKey]);
+  const adeFreeConsentRef = useRef(adeFreeState?.consent ?? null);
+  adeFreeConsentRef.current = adeFreeState?.consent ?? null;
+  // Locked by the GitHub rule (`CloudFreeModelsState.locked`): the rows stay listed, shown locked, and a pick opens the unlock sheet.
+  const adeFreeLocked = adeFreeIdsKey !== "" && adeFreeState?.locked != null;
+  const adeFreeLockedRef = useRef(adeFreeLocked);
+  adeFreeLockedRef.current = adeFreeLocked;
+  const adeFreeLockedLine = adeFreeLocked
+    ? (adeFreeState?.locked?.reason === "checking" ? "Checking your GitHub account…" : "Add a card to unlock")
+    : null;
   /**
    * The rendered catalog is tagged with the machine it came from, and a tag
    * mismatch is resolved synchronously against that machine's bucket.
@@ -319,6 +366,7 @@ export const ModelPicker = memo(function ModelPicker({
   const loadRuntimeCatalog = useCallback(async (args: {
     mode: "cached" | "refresh-stale" | "force";
     refreshProvider?: AgentChatModelCatalogRefreshProvider;
+    userRefresh?: boolean;
   }): Promise<AgentChatModelCatalog | null> => {
     const cursorFlavor = args.refreshProvider === "cursor" ? cursorSource : undefined;
     const shared = getSharedRuntimeCatalog(catalogScopeKey);
@@ -342,6 +390,7 @@ export const ModelPicker = memo(function ModelPicker({
       mode: args.mode,
       ...(args.refreshProvider ? { refreshProvider: args.refreshProvider } : {}),
       ...(cursorFlavor ? { cursorSource: cursorFlavor } : {}),
+      ...(args.userRefresh ? { userRefresh: true } : {}),
       pin: runtimePinRef.current,
     });
     if (result.status === "unavailable") return null;
@@ -392,14 +441,25 @@ export const ModelPicker = memo(function ModelPicker({
         setRefreshErrorProvider((current) => current === refreshProvider ? null : current);
         setRefreshingProvider(refreshProvider);
         try {
-          const immediate = await loadRuntimeCatalog({ mode: force ? "force" : "refresh-stale", refreshProvider });
+          // `force` is a person's Refresh or Retry; the forced read that
+          // follows a stale answer below is not, so it does not say so.
+          const immediate = await loadRuntimeCatalog(force
+            ? { mode: "force", refreshProvider, userRefresh: true }
+            : { mode: "refresh-stale", refreshProvider });
           if (!immediate) return;
           if (!force && immediate.stale === true) {
             const forced = await loadRuntimeCatalog({ mode: "force", refreshProvider });
             if (!forced) return;
           }
-          if (providerRefreshTokenRef.current !== refreshToken) return;
           if (catalogScopeKeyRef.current !== scopeAtRefresh) return;
+          // The refresh may have found the provider signed in or installed;
+          // the rows stay dimmed until the status this window holds says so.
+          // The status is the machine's, not this provider's, so it is read
+          // again even when the person has moved to another provider since.
+          if (!isPersonalChatCatalogScopeKey(scopeAtRefresh)) {
+            revalidateProviderAuthStatus(runtimePinRef.current, statusStoreRef.current);
+          }
+          if (providerRefreshTokenRef.current !== refreshToken) return;
           onRuntimeCatalogRefreshed?.(refreshProvider, scopeAtRefresh);
         } finally {
           setRefreshingProvider((current) => {
@@ -504,6 +564,31 @@ export const ModelPicker = memo(function ModelPicker({
           ...(options.serviceTier === "fast" ? { serviceTier: "standard" as const } : {}),
         }
         : options;
+      const commit = () => {
+        if (selection) onChange(modelId, selection);
+        else onChange(modelId);
+      };
+      // A locked ADE Free Model is never picked: the unlock sheet first, then
+      // the consent sheet if the account hasn't said yes, then the pick.
+      if (isAdeFreeModelId(modelId) && adeFreeLockedRef.current) {
+        setOpen(false);
+        void askAdeFreeModelsUnlock().then(async (unlocked) => {
+          if (!unlocked || !unlocked.available || !unlocked.modelIds.includes(modelId)) return;
+          if (unlocked.consent !== "granted" && !(await askAdeFreeModelsConsent())) return;
+          commit();
+        });
+        return;
+      }
+      // An ADE Free Model before the account's yes: the sheet first, and the pick only after a yes.
+      if (isAdeFreeModelId(modelId) && adeFreeConsentRef.current !== "granted") {
+        setOpen(false);
+        void askAdeFreeModelsConsent().then((granted) => {
+          if (!granted) return;
+          if (selection) onChange(modelId, selection);
+          else onChange(modelId);
+        });
+        return;
+      }
       if (selection) {
         onChange(modelId, selection);
       } else {
@@ -657,6 +742,9 @@ export const ModelPicker = memo(function ModelPicker({
                 {...(onOpenSignIn ? { onOpenSignIn: handleOpenSignIn } : {})}
                 {...(hideSignInFamilies ? { hideSignInFamilies } : {})}
                 {...(runtimePin ? { runtimePin } : {})}
+                {...(adeFreeModelIds.length > 0 ? { adeFreeModelIds } : {})}
+                {...(adeFreeLockedLine ? { adeFreeLockedLine } : {})}
+                {...(openCodeAssumed ? { openCodeAssumed } : {})}
               />
             ) : null}
           </Popover.Content>
@@ -851,6 +939,8 @@ const ModelPickerTrigger = memo(
               cliCommand={model.cliCommand}
               modelId={model.id}
               providerModelId={model.providerModelId}
+              // A DAEX Free Model wears the DAEX mark; other OpenCode routes keep OpenCode's.
+              {...(model.openCodeProviderId === ADE_FREE_OPENCODE_PROVIDER_ID ? { openCodeProviderId: model.openCodeProviderId } : {})}
               size={compact ? 11 : 13}
               className="shrink-0"
             />

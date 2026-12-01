@@ -225,9 +225,9 @@ describe("projectIconResolver", () => {
 
     const icon = setProjectIconOverrideFromSelection(root, iconPath);
 
-    expect(icon.sourcePath).toContain(path.join(root, ".ade", "project-icons"));
+    expect(icon.sourcePath).toContain(path.join(root, ".daex", "project-icons"));
     expect(fs.existsSync(icon.sourcePath ?? "")).toBe(true);
-    expect(fs.readFileSync(path.join(root, ".ade", "local.yaml"), "utf8")).toMatch(/iconPath: \.ade\/project-icons\/brand-[a-f0-9]{12}\.png/);
+    expect(fs.readFileSync(path.join(root, ".ade", "local.yaml"), "utf8")).toMatch(/iconPath: \.daex\/project-icons\/brand-[a-f0-9]{12}\.png/);
   });
 
   it("rejects selected icons that are too large to render", () => {
@@ -438,7 +438,7 @@ describe("projectIconResolver", () => {
 
     const icon = importProjectIconBytes(root, "..\\..\\evil.png", PNG_DATA);
 
-    expect(icon.sourcePath).toContain(path.join(root, ".ade", "project-icons"));
+    expect(icon.sourcePath).toContain(path.join(root, ".daex", "project-icons"));
     expect(icon.sourcePath).not.toContain("..");
   });
 

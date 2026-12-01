@@ -11,20 +11,20 @@ Instead, install the runtime from npm, copy it into your bundle, sign it with yo
 ## Install the platform package
 
 ```bash
-npm install @ade-dev/runtime
+npm install @daex-dev/runtime
 ```
 
-`@ade-dev/runtime` is a meta package. It lists five platform packages as `optionalDependencies`, each carrying `os` and `cpu`, so npm installs exactly the one that matches the machine. This is the pattern esbuild and swc use.
+`@daex-dev/runtime` is a meta package. It lists five platform packages as `optionalDependencies`, each carrying `os` and `cpu`, so npm installs exactly the one that matches the machine. This is the pattern esbuild and swc use.
 
 | Package | `os` | `cpu` |
 |---|---|---|
-| `@ade-dev/runtime-darwin-arm64` | `darwin` | `arm64` |
-| `@ade-dev/runtime-darwin-x64` | `darwin` | `x64` |
-| `@ade-dev/runtime-linux-x64` | `linux` | `x64` |
-| `@ade-dev/runtime-linux-arm64` | `linux` | `arm64` |
-| `@ade-dev/runtime-win32-x64` | `win32` | `x64` |
+| `@daex-dev/runtime-darwin-arm64` | `darwin` | `arm64` |
+| `@daex-dev/runtime-darwin-x64` | `darwin` | `x64` |
+| `@daex-dev/runtime-linux-x64` | `linux` | `x64` |
+| `@daex-dev/runtime-linux-arm64` | `linux` | `arm64` |
+| `@daex-dev/runtime-win32-x64` | `win32` | `x64` |
 
-Install a specific platform package directly when you cross-build: `npm install @ade-dev/runtime-darwin-arm64 --force` on a Linux CI runner, for instance.
+Install a specific platform package directly when you cross-build: `npm install @daex-dev/runtime-darwin-arm64 --force` on a Linux CI runner, for instance.
 
 <Note>
 Install with a version that matches the DAEX release you tested against. The npm version of a runtime package is the DAEX release version.
@@ -46,7 +46,7 @@ native tree measured 191,403,602 B (191.404 MB).
 ## The layout
 
 ```
-@ade-dev/runtime-darwin-arm64/
+@daex-dev/runtime-darwin-arm64/
   package.json          { "os": ["darwin"], "cpu": ["arm64"] }
   bin/ade               the runtime binary (ade.exe on Windows), mode 0755;
                         the SDK prefers a bin/daex here when the package has one
@@ -188,7 +188,7 @@ Copy the platform package into `Contents/Resources` (or the Windows `resources` 
   "build": {
     "extraResources": [
       {
-        "from": "node_modules/@ade-dev/runtime-darwin-arm64",
+        "from": "node_modules/@daex-dev/runtime-darwin-arm64",
         "to": "ade-runtime",
         "filter": ["bin/**", "native/**"]
       }
@@ -292,7 +292,7 @@ exports.default = async function signDaexRuntime(context) {
   // package in `extraResources` for each architecture you build.
   const archName = { 1: "x64", 3: "arm64" }[context.arch];
   if (!archName) throw new Error(`No DAEX runtime package for arch ${context.arch}.`);
-  const packageDir = path.dirname(require.resolve(`@ade-dev/runtime-darwin-${archName}/package.json`, {
+  const packageDir = path.dirname(require.resolve(`@daex-dev/runtime-darwin-${archName}/package.json`, {
     paths: [context.packager.projectDir],
   }));
   const plan = signingPlan(runtimeDir, packageDir);
@@ -321,7 +321,7 @@ Then point the client at the copied tree with `resolvePackagedRuntime`, as in [I
 
 ### Intel Macs
 
-Each platform package carries one architecture. An app that ships one runtime (for example `darwin-arm64` only) must refuse to start chat on the other architecture, or ship a second build. A universal app needs both packages: copy `@ade-dev/runtime-darwin-arm64` and `@ade-dev/runtime-darwin-x64` to two directories and choose one at run time from `process.arch`. There is no universal runtime binary. On an Intel Mac, `resolvePackagedRuntime` returns `null` when only an arm64 tree is present, so `createDaexChat` fails at start with `runtime_unavailable` instead of at spawn.
+Each platform package carries one architecture. An app that ships one runtime (for example `darwin-arm64` only) must refuse to start chat on the other architecture, or ship a second build. A universal app needs both packages: copy `@daex-dev/runtime-darwin-arm64` and `@daex-dev/runtime-darwin-x64` to two directories and choose one at run time from `process.arch`. There is no universal runtime binary. On an Intel Mac, `resolvePackagedRuntime` returns `null` when only an arm64 tree is present, so `createDaexChat` fails at start with `runtime_unavailable` instead of at spawn.
 
 ## Confirm what shipped
 

@@ -334,7 +334,7 @@ export function createCliSessionLifecycle(deps: CliSessionLifecycleDeps) {
     // A Codex CLI on its own config.toml grants what that file says, which ADE
     // cannot read as a level: it relaunches on the same file, unchanged.
     const deferredToConfig = savedMode === "config-toml" || launch.codexConfigSource === "config-toml";
-    const effectiveLevel = sessionPermissionLevel({ provider: metadata?.provider ?? provider, ...launch }, "ask");
+    const effectiveLevel = sessionPermissionLevel({ provider: metadata?.provider ?? provider, ...launch }, "ask", { surface: "terminal" });
     const permissionMode = deferredToConfig
       ? savedMode
       : (clampGenericPermissionMode(savedMode, effectiveLevel) ?? savedMode) as AgentChatPermissionMode;
@@ -361,6 +361,7 @@ export function createCliSessionLifecycle(deps: CliSessionLifecycleDeps) {
         ...(launch.fastMode === true && launch.fastTier === "ultrafast" ? { fastTier: "ultrafast" as const } : {}),
         ...(launch.droidPermissionMode ? { droidPermissionMode: launch.droidPermissionMode } : {}),
         ...(launch.musePermissionMode ? { musePermissionMode: launch.musePermissionMode } : {}),
+        ...(launch.devinPermissionMode ? { devinPermissionMode: launch.devinPermissionMode } : {}),
         ...(text(launch.model) ? { model: text(launch.model) } : {}),
         ...(text(launch.reasoningEffort) ? { reasoningEffort: text(launch.reasoningEffort) } : {}),
         ...(typeof launch.fastMode === "boolean" ? { fastMode: launch.fastMode } : {}),

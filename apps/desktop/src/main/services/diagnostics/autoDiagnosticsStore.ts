@@ -4,6 +4,7 @@ import path from "node:path";
 import { FAILURE_CODE_PATTERN, MAX_DIAGNOSTIC_REPORTS_PER_DAY } from "../../../shared/diagnosticsUpload";
 import { doNotTrackRequested } from "../../../shared/doNotTrack";
 import { writeFileAtomic } from "../state/durableFile";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 /**
  * The consent flag and the spend ledger for automatic diagnostic uploads.
@@ -27,7 +28,7 @@ export function resolveAutoDiagnosticsStateFile(
   adeHome?: string | null,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const home = adeHome?.trim() || env.ADE_HOME?.trim() || path.join(os.homedir(), ".ade");
+  const home = adeHome?.trim() || env.ADE_HOME?.trim() || resolveDefaultAdeHome(null);
   return path.join(path.resolve(home), "secrets", "diagnostics-autosend.json");
 }
 

@@ -5,11 +5,22 @@ import SwiftUI
 // lane ADE kept with no saved chat yet. Each is a normal lane row with a quiet
 // "Computer deleted"; a tap opens its newest saved chat, else its lane page.
 
+/// Whether a lane row's ADE Cloud computer was deleted: the account lists it
+/// from its saved chats under the old computer's key, and no computer holds
+/// the lane now. A new computer that took the lane keeps the old key on the
+/// saved chats until it joins the account, and the row must not say
+/// "Computer deleted" (or offer a second new computer) meanwhile.
+func cloudLaneComputerDeleted(laneId: String, instances: [CloudServerInstance]) -> Bool {
+  guard let remote = workParseRemoteLaneId(laneId),
+        remote.machineKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix)
+  else { return false }
+  return !instances.contains { $0.laneId == remote.laneId }
+}
+
 extension LanesTabView {
-  /// Whether a row is a lane whose ADE Cloud computer was deleted: the
-  /// account lists it from its saved chats, under the old computer's key.
+  /// Whether a row is a lane whose ADE Cloud computer was deleted.
   func laneComputerDeleted(_ laneId: String) -> Bool {
-    workParseRemoteLaneId(laneId)?.machineKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix) == true
+    cloudLaneComputerDeleted(laneId: laneId, instances: syncService.cloudServerInstances)
   }
 
   /// A tap on a lane whose ADE Cloud computer was deleted opens its newest

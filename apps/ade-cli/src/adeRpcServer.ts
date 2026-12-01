@@ -1,11 +1,15 @@
+// First: folds DAEX_* env vars into the ADE_* names the code reads (shared/envAliases.ts).
+import "../../desktop/src/shared/envAliasesInit";
 import {
   clampGenericPermissionMode,
   permissionFieldsForLevel,
+  permissionLevelForDevin,
   permissionLevelForDroid,
   permissionLevelForMuse,
   permissionLevelRank,
   type PermissionLevel,
 } from "../../desktop/src/shared/permissionLadder";
+import { MUTATION_ADE_TOOLS, READ_ONLY_ADE_TOOLS } from "./adeToolAccess";
 import { BUILT_IN_BROWSER_MESSAGES_METHODS } from "../../desktop/src/shared/types/builtInBrowserRemote";
 import { CHAT_HAS_NO_PROOF_YET } from "../../desktop/src/shared/proofProvenance";
 import { resolveCurrentCliEntry } from "./lib/cliDelegation";
@@ -43,7 +47,7 @@ import {
   type RemoteWorkPrepareResult,
   type RemoteWorkPrepareWithinResult,
 } from "../../desktop/src/main/services/remoteWork/remoteWorkCopyService";
-import { createRemoteWorkScratchDir, removeRemoteWorkScratchDir } from "../../desktop/src/main/services/remoteWork/remoteWorkScratch";
+import { createRemoteWorkScratchDir, forgetRemoteWorkScratchTerminal, noteRemoteWorkScratchTerminal, removeRemoteWorkScratchDir } from "../../desktop/src/main/services/remoteWork/remoteWorkScratch";
 import {
   createRemoteWorkFiles,
   RemoteWorkFileError,
@@ -179,7 +183,7 @@ import {
   type LaunchProfile,
   type TrackedCliLaunchCommand,
 } from "../../desktop/src/shared/cliLaunch";
-import type { AgentChatDroidPermissionMode, AgentChatMusePermissionMode, AgentChatPermissionMode, AgentChatRuntimeActor, AgentChatSpawnKind, AgentSpawnLineage, TerminalResumeMetadata, TerminalSessionSummary } from "../../desktop/src/shared/types";
+import type { AgentChatDevinPermissionMode, AgentChatDroidPermissionMode, AgentChatMusePermissionMode, AgentChatPermissionMode, AgentChatRuntimeActor, AgentChatSpawnKind, AgentSpawnLineage, TerminalResumeMetadata, TerminalSessionSummary } from "../../desktop/src/shared/types";
 import type { AdeRuntime } from "./bootstrap";
 import {
   recordUsageInteraction,
@@ -226,6 +230,7 @@ import { APP_CONTROL_CODE_SYNC_ACTIONS, APP_CONTROL_LANE_FREE_ACTIONS } from "..
 import { trackBrainLoopWatchdogCommand, brainPingReply } from "./services/runtime/brainLoopWatchdog";
 import { passesPtyDataFilter, readPtyDataIds } from "./runtimeEventVolume";
 import {
+  AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES,
   AGENT_CHAT_DROID_PERMISSION_MODE_VALUES,
   AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES,
   AGENT_CHAT_PERMISSION_MODE_VALUES,
@@ -233,6 +238,7 @@ import {
   CTO_REACT_TOOL_DESCRIPTION,
   isAgentChatDroidPermissionMode,
 } from "../../desktop/src/shared/types/chat";
+import { resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
 
 // Cross-surface (desktop + iOS) model picker favorites & recents.
 // Backed by the per-project cr-sqlite CRR DB (runtime.db) so the three surfaces
@@ -566,7 +572,7 @@ const TOOL_SPECS: ToolSpec[] = [
         argsList: { type: "array" },
         arg: {},
         callerRoot: { type: "string", description: "Absolute directory the calling daex process stands in. For a daex process with no chat identity, a mac_desktop call made from inside a lane worktree is bound to that lane." },
-        callerRootSource: { type: "string", description: "Where callerRoot came from (e.g. \"cwd\" or \"env ADE_WORKSPACE_ROOT\")." },
+        callerRootSource: { type: "string", description: "Where callerRoot came from (e.g. \"cwd\" or \"env DAEX_WORKSPACE_ROOT\")." },
       }
     }
   },
@@ -583,6 +589,7 @@ const TOOL_SPECS: ToolSpec[] = [
         permissionMode: { type: "string", enum: [...AGENT_CHAT_PERMISSION_MODE_VALUES], default: "default" },
         droidPermissionMode: { type: "string", enum: [...AGENT_CHAT_DROID_PERMISSION_MODE_VALUES] },
         musePermissionMode: { type: "string", enum: [...AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES] },
+        devinPermissionMode: { type: "string", enum: [...AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES], description: "Devin's own terminal mode (Devin CLI sessions only); wins over permissionMode." },
         copilotPermissionMode: { type: "string", enum: ["plan", "ask", "assisted", "auto-edit", "full-auto"] },
         copilotContextTier: { type: "string", enum: ["default", "long_context"] },
         copilotAutoTier: { type: "string", enum: ["efficiency", "balance", "intelligence"] },
@@ -819,7 +826,7 @@ const TOOL_SPECS: ToolSpec[] = [
         toolName: { type: "string" },
         command: { type: "string" },
         callerRoot: { type: "string", description: "Absolute directory that relative input paths are resolved against. Defaults to the agent's workspace root." },
-        callerRootSource: { type: "string", description: "Where callerRoot came from (e.g. \"cwd\" or \"env ADE_WORKSPACE_ROOT\"). Reported back in the authorization error so a caller can see which path was used." },
+        callerRootSource: { type: "string", description: "Where callerRoot came from (e.g. \"cwd\" or \"env DAEX_WORKSPACE_ROOT\"). Reported back in the authorization error so a caller can see which path was used." },
         inputs: {
           type: "array",
           items: {
@@ -1828,7 +1835,7 @@ const SCENE_PREVIEW_KEEP = 20;
 
 /** Write a preview PNG under `.ade/cache/scene-previews/` and prune the oldest. */
 function writeScenePreviewImage(projectRoot: string, bytes: Buffer): string {
-  const dir = path.join(projectRoot, ".ade", "cache", "scene-previews");
+  const dir = path.join(resolveProjectAdeDir(projectRoot), "cache", "scene-previews");
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `scene-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}.png`);
   fs.writeFileSync(file, bytes);
@@ -1850,102 +1857,9 @@ const ALL_TOOL_SPECS: ToolSpec[] = [
   ...CTO_OPERATOR_TOOL_SPECS,
   ...CTO_LINEAR_SYNC_TOOL_SPECS,
 ];
-const READ_ONLY_TOOLS = new Set([
-  "check_conflicts",
-  "preview_scene",
-  "read_remote_caller_capture",
-  // A chat on another machine asking which checkout here holds its work copy.
-  "find_remote_work_copy",
-  "list_ade_actions",
-  "get_ade_action_status",
-  "stream_events",
-  "get_lane_status",
-  "get_lane_conflict_state",
-  "list_lanes",
-  "get_link_ownership",
-  "git_get_sync_status",
-  "git_list_branches",
-  "git_get_user_identity",
-  "prs_list_open",
-  "list_stashes",
-  "get_pr_health",
-  "pr_get_checks",
-  "pr_get_review_comments",
-  "get_cto_state",
-  "readHistory",
-  "searchMemory",
-  "listChats",
-  "getChatStatus",
-  "readChatTranscript",
-  "getLinearQuickView",
-  "getLinearIssuePickerData",
-  "searchLinearIssues",
-  "getLinearIssueComments",
-  "get_environment_info",
-  "list_computer_use_artifacts",
-  "list_broken_computer_use_artifacts",
-  "review_computer_use_artifact",
-  "get_computer_use_backend_status",
-]);
+const READ_ONLY_TOOLS = READ_ONLY_ADE_TOOLS;
 
-const MUTATION_TOOLS = new Set([
-  "remember",
-  "forget",
-  "recallNote",
-  "replyNow",
-  "noReply",
-  "react",
-  "setNeed",
-  // A chat on another machine deleting its own work copy here.
-  "release_remote_work_copy",
-  // A chat on another machine whose turn ended letting go of the devices it holds here.
-  "release_remote_work_devices",
-  // A chat on another machine copying a file into or out of its own work copy here.
-  "work_copy_file",
-  "create_lane",
-  "delete_computer_use_artifacts",
-  "link_computer_use_artifacts_to_pr",
-  "note_demo_step",
-  "prune_broken_computer_use_artifacts",
-  "recover_computer_use_artifact",
-  "run_ade_action",
-  "start_cli_session",
-  "send_to_session",
-  "import_lane",
-  "merge_lane",
-  "git_fetch",
-  "git_pull",
-  "git_push",
-  "git_undo_last_head_change",
-  "git_redo_last_head_change",
-  "git_checkout_branch",
-  "commit_changes",
-  "stash_push",
-  "stash_apply",
-  "stash_pop",
-  "stash_drop",
-  "stash_clear",
-  "run_tests",
-  "create_pr_from_lane",
-  "pr_update_title",
-  "pr_update_body",
-  "pr_add_comment",
-  "rebase_lane",
-  "rebase_continue",
-  "rebase_abort",
-  "pr_rerun_failed_checks",
-  "pr_reply_to_review_thread",
-  "pr_resolve_review_thread",
-  "spawnChat",
-  "sendChatMessage",
-  "interruptChat",
-  "launch_app",
-  "interact_gui",
-  "screenshot_environment",
-  "record_environment",
-  "ingest_computer_use_artifacts",
-  "spawn_agent"
-]);
+const MUTATION_TOOLS = MUTATION_ADE_TOOLS;
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -2397,6 +2311,16 @@ function parseCliSessionMusePermissionMode(value: unknown): AgentChatMusePermiss
   throw new JsonRpcError(
     JsonRpcErrorCode.invalidParams,
     `musePermissionMode must be one of ${AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES.join(", ")}`,
+  );
+}
+
+function parseCliSessionDevinPermissionMode(value: unknown): AgentChatDevinPermissionMode | undefined {
+  const mode = asTrimmedString(value).toLowerCase();
+  if (!mode) return undefined;
+  if ((AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES as readonly string[]).includes(mode)) return mode as AgentChatDevinPermissionMode;
+  throw new JsonRpcError(
+    JsonRpcErrorCode.invalidParams,
+    `devinPermissionMode must be one of ${AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES.join(", ")}`,
   );
 }
 
@@ -3577,14 +3501,19 @@ async function prepareRemoteWorkShell(
 
 /**
  * Remove a `--scratch` run's folder once its shell has ended: now when it
- * already has (or never started), else on its exit.
+ * already has (or never started), else on its exit. Until then its terminal
+ * counts as a scratch one, which never holds the chat's work copy.
  */
 function removeScratchDirWhenShellEnds(runtime: AdeRuntime, scratchDir: string, terminalId: string | null): void {
-  const remove = () => removeRemoteWorkScratchDir(scratchDir, undefined, runtime.logger);
+  const remove = () => {
+    if (terminalId) forgetRemoteWorkScratchTerminal(terminalId);
+    removeRemoteWorkScratchDir(scratchDir, undefined, runtime.logger);
+  };
   if (!terminalId) {
     remove();
     return;
   }
+  noteRemoteWorkScratchTerminal(terminalId);
   const stop = runtime.ptyService.onExit((event) => {
     if (event.sessionId !== terminalId) return;
     stop();
@@ -4659,8 +4588,15 @@ function directParentSessionId(runtime: AdeRuntime, sessionId: string): string |
 function withTrustedAgentProvenance(
   runtime: AdeRuntime,
   session: SessionState,
-  chatArgs: Record<string, unknown>,
+  rawChatArgs: Record<string, unknown>,
 ): Record<string, unknown> {
+  // `sentByUser` says a person typed this. Claude reads a message without it
+  // as not the person's words (auto mode, titles), so only the desktop, which
+  // sends what its person typed, may say it. An agent, a CTO, another brain or
+  // a plain `ade` shell (which may be an agent's) is not believed. The phone
+  // and web client reach the chat over sync, which stamps it itself.
+  const { sentByUser: callerSentByUser, ...chatArgs } = rawChatArgs;
+  if (callerSentByUser === true && mayUseUserOnlyActions(session)) chatArgs.sentByUser = true;
   const callerSessionId = asOptionalTrimmedString(session.identity.chatSessionId);
   const targetSessionId = asOptionalTrimmedString(chatArgs.sessionId);
   const existingMetadata = isRecord(chatArgs.metadata) ? { ...chatArgs.metadata } : {};
@@ -7900,7 +7836,12 @@ async function runTool(args: {
       // capped at its own chat's permission level; the user's clients are not.
       // Positional args would skip the stamp, so a non-user caller must send
       // one object.
-      if (!isUserClient && (argsList || hasScalarArg)) {
+      // A card answer is the person's only from the desktop (the phone and web
+      // reach it over sync, which never sets the flag below). A plain `ade`
+      // shell may be an agent's, as for `sentByUser`: its answer is delivered
+      // but not attributed to the person.
+      const unattributedAnswer = action === "respondToInput" && !mayUseUserOnlyActions(session);
+      if ((!isUserClient || unattributedAnswer) && (argsList || hasScalarArg)) {
         throw new JsonRpcError(
           JsonRpcErrorCode.invalidParams,
           `run_ade_action:chat.${action} takes one object argument.`,
@@ -7908,6 +7849,10 @@ async function runTool(args: {
       }
       const actor = await callerRuntimeActor(runtime, session, isUserClient);
       scopedObjectArgs = stampChatRuntimeActor(action, scopedObjectArgs, actor);
+      if (action === "respondToInput") {
+        const { unattributed: _callerSent, ...answerArgs } = scopedObjectArgs;
+        scopedObjectArgs = unattributedAnswer ? { ...answerArgs, unattributed: true } : answerArgs;
+      }
       if (action === "launchCli" && actor?.kind === "agent") {
         // A terminal agent has no chat record to clamp later, so its
         // permission word (full-auto when omitted) is capped here.
@@ -8065,6 +8010,13 @@ async function runTool(args: {
         "musePermissionMode is only supported for Muse CLI sessions.",
       );
     }
+    const requestedDevinPermissionMode = parseCliSessionDevinPermissionMode(toolArgs.devinPermissionMode);
+    if (requestedDevinPermissionMode && provider !== "devin") {
+      throw new JsonRpcError(
+        JsonRpcErrorCode.invalidParams,
+        "devinPermissionMode is only supported for Devin CLI sessions.",
+      );
+    }
     const orchestrationParentSessionId = toolArgs.orchestrationParentSessionId == null
       ? null
       : assertNonEmptyString(toolArgs.orchestrationParentSessionId, "orchestrationParentSessionId");
@@ -8110,7 +8062,8 @@ async function runTool(args: {
       : null;
     const permissionNamed = Boolean(asOptionalTrimmedString(toolArgs.permissionMode))
       || Boolean(requestedDroidPermissionMode)
-      || Boolean(requestedMusePermissionMode);
+      || Boolean(requestedMusePermissionMode)
+      || Boolean(requestedDevinPermissionMode);
     // Nothing named: the CLI starts where a chat launched the same way would
     // (a full-auto parent's subagent follows it; otherwise the project's
     // default, full access when unconfigured). The ceiling below still caps it.
@@ -8131,6 +8084,11 @@ async function runTool(args: {
       && permissionLevelRank(permissionLevelForMuse(requestedMusePermissionMode)) > permissionLevelRank(cliCeiling)
       ? permissionFieldsForLevel("muse", cliCeiling).musePermissionMode
       : requestedMusePermissionMode;
+    // Same ceiling rule for Devin's own terminal mode.
+    const devinPermissionMode = cliCeiling && requestedDevinPermissionMode
+      && permissionLevelRank(permissionLevelForDevin(requestedDevinPermissionMode)) > permissionLevelRank(cliCeiling)
+      ? permissionFieldsForLevel("devin", cliCeiling).devinPermissionMode
+      : requestedDevinPermissionMode;
     // A parentless CLI launched by a bound agent records who launched it. This
     // is a passive fact: it does not nest the session or wake the launcher.
     // The CTO is not an agent launcher, so it records nothing here.
@@ -8242,6 +8200,7 @@ async function runTool(args: {
         ...(spawnLineage ? { spawnLineage } : {}),
         ...(droidPermissionMode ? { droidPermissionMode } : {}),
         ...(musePermissionMode ? { musePermissionMode } : {}),
+        ...(devinPermissionMode ? { devinPermissionMode } : {}),
         sessionId: preassignedSessionId,
         model,
         reasoningEffort,
@@ -8304,7 +8263,13 @@ async function runTool(args: {
       ...launchFields,
     });
 
-    const initialInputWritten = Boolean(initialInput && isCliProvider(provider));
+    // True only when the prompt rode the launch's command line. A prompt the
+    // terminal types once the CLI's prompt shows has not landed yet when this
+    // returns, and may never (a dialog nobody answers): `initialInputPending`.
+    const initialInputPending = Boolean(
+      initialInput && isCliProvider(provider) && launchFields.initialInput !== undefined,
+    );
+    const initialInputWritten = Boolean(initialInput && isCliProvider(provider)) && !initialInputPending;
 
     const autoTitleApplied = Boolean(initialInputMeta.promptTitle) && title === initialInputMeta.promptTitle;
     if (initialInputMeta.goal || autoTitleApplied) {
@@ -8344,11 +8309,13 @@ async function runTool(args: {
       permissionMode,
       droidPermissionMode: droidPermissionMode ?? null,
       musePermissionMode: musePermissionMode ?? null,
+      ...(provider === "devin" ? { devinPermissionMode: devinPermissionMode ?? null } : {}),
       model: provider === "claude" ? model ?? null : null,
       ptyId: created.ptyId,
       sessionId: created.sessionId,
       startupCommand: launchFields.startupCommand ?? null,
       initialInputWritten,
+      initialInputPending,
       session: enrichedSession ?? null,
     };
   }

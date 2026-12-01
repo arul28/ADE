@@ -190,7 +190,8 @@ extension WorkSessionDestinationView {
             attachments: attachmentRefs.isEmpty ? nil : attachmentRefs,
             includeThreadComments: includeThreadComments,
             compactFirst: compactFirst,
-            cloudFiles: cloudFiles
+            cloudFiles: cloudFiles,
+            clientSendId: echoId
           )
         } catch is CloudChatFilesNeedLiveLink {
           // A sleeping ADE Cloud chat with files whose computer runs an older
@@ -208,7 +209,8 @@ extension WorkSessionDestinationView {
               text: text,
               attachments: liveRefs.isEmpty ? nil : liveRefs,
               includeThreadComments: includeThreadComments,
-              compactFirst: compactFirst
+              compactFirst: compactFirst,
+              clientSendId: echoId
             )
           } catch where workChatErrorIndicatesActiveTurn(error) {
             // The woken computer is mid-turn: steer, as below.
@@ -278,6 +280,7 @@ extension WorkSessionDestinationView {
               // leaves a stale error banner over a send that worked.
               openingDeliveryWarning = nil
               errorMessage = nil
+              noteAdProofSent(echoId)
               return true
             }
           } catch {
@@ -294,6 +297,7 @@ extension WorkSessionDestinationView {
             )
             schedulePostSendReconciliation(reconcileLocalEchoes: false)
             errorMessage = "Couldn’t send immediately. The message is still queued."
+            noteAdProofSent(echoId)
             return true
           }
           updateLocalEchoDeliveryState(echoId: echoId, deliveryState: nil)
@@ -329,6 +333,7 @@ extension WorkSessionDestinationView {
       }
       openingDeliveryWarning = nil
       errorMessage = nil
+      noteAdProofSent(echoId)
       return true
     } catch {
       ADEHaptics.error()
@@ -338,6 +343,37 @@ extension WorkSessionDestinationView {
       errorMessage = error.localizedDescription
       return false
     }
+  }
+
+  /// The chat's deleted ADE Cloud computer was replaced, and the new one
+  /// joined the account holding this chat: route reads and sends to it and
+  /// read its copy, in place. Waits for a send in flight to settle (the
+  /// `sending` change runs it again).
+  @MainActor
+  func followMovedCloudChat() async {
+    guard !sending, chatDestinationVisible else { return }
+    // Its computer was deleted while this screen showed: the saved copy, as
+    // after a restart (the deleted line, and a send that continues the chat).
+    if let deleted = syncService.cloudDeletedChatContext(sessionId: sessionId, fleetKey: sessionCloudMachineKey, from: chatContext) {
+      followedCloudChat = deleted
+      registerChatCommandScope()
+      rebindThreadModelIfNeeded()
+    }
+    guard let moved = syncService.cloudMovedChatContext(sessionId: sessionId, from: chatContext) else { return }
+    followedCloudChat = moved
+    registerChatCommandScope()
+    syncService.retainChatEventSubscription(sessionId: sessionId)
+    rebindThreadModelIfNeeded()
+    _ = try? await syncService.subscribeToChatEvents(sessionId: sessionId, requestSnapshot: true)
+  }
+
+  /// Pricing v3: a person sent this message from the chat's composer, so the
+  /// chat's DAEX Cloud computer (or the cloud iPhone it holds) is in use. The
+  /// computer is this chat's own machine, never the tab's (`sessionCloudMachineKey`).
+  /// Only the composer calls it: never a CLI session, an automation or an outside agent.
+  func noteAdProofSent(_ messageId: String) {
+    let instanceId = personalChat ? nil : syncService.cloudServerInstance(fleetKey: sessionCloudMachineKey)?.id
+    cloudNoteMessageSent(instanceId: instanceId, sessionId: sessionId, messageId: messageId)
   }
 
   /// Runs the post-send refresh cascade (transcript → artifacts → summary →
@@ -1569,8 +1605,8 @@ extension WorkSessionDestinationView {
     let ownership = personalChat
       ? nil
       : syncService.deeplinkOwnership(
-        fleetMachineKey: crossProjectContext?.machineKey,
-        projectId: crossProjectContext?.projectId
+        fleetMachineKey: chatContext?.machineKey,
+        projectId: chatContext?.projectId
       )
     // Another machine's lane is listed under a namespaced id. A link that
     // names its machine names the plain lane, as that machine knows it; one

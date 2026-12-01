@@ -54,10 +54,15 @@ fi
 echo "Building ADE Cloud template \"$name\" (ADE $ade_version)…" >&2
 # The provider's own build log goes straight through; only the build number is
 # read from it. Its CLI version is pinned because this runs with the key in CI.
-{ npx --yes agent37@0.4.1 templates build "$context" --name "$name" 2>&1; echo $? > "$work/status"; } \
+# `|| status=$?` keeps the CLI's exit code: under `set -e` a bare failing
+# command would end the group before the status file is written.
+{ status=0; npx --yes agent37@0.4.1 templates build "$context" --name "$name" 2>&1 || status=$?; echo "$status" > "$work/status"; } \
   | tee "$work/build.log"
-status="$(cat "$work/status")"
-[ "$status" = 0 ] || exit "$status"
+status="$(cat "$work/status" 2>/dev/null || echo unknown)"
+if [ "$status" != 0 ]; then
+  echo "build-template: the provider's CLI (agent37@0.4.1 templates build) failed with exit code $status." >&2
+  case "$status" in ''|*[!0-9]*) exit 1 ;; *) exit "$status" ;; esac
+fi
 revision="$(sed -n 's/^Revision: *\([0-9][0-9]*\)$/\1/p' "$work/build.log" | tail -n 1)"
 if [ -z "$revision" ]; then
   echo "build-template: the build finished but printed no build number." >&2

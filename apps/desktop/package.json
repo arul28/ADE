@@ -19,6 +19,8 @@
     "export:browser-mock-ade": "node ./scripts/export-browser-mock-ade-snapshot.mjs",
     "build": "tsup && vite build",
     "build:desktop-driver": "node ./scripts/build-mac-desktop-driver.mjs",
+    "build:mac-icons": "node ./scripts/build-mac-icons.mjs",
+    "check:mac-icons": "node ./scripts/build-mac-icons.mjs --check",
     "build:mac-native": "npm run build:desktop-driver && npm run build:capture-helper && npm run build:sim-helper && npm run build:ade-media && npm run build:music-host:mac",
     "test:desktop-driver": "swift test --package-path ./native/ADEDesktopDriver",
     "build:capture-helper": "node ./scripts/build-capture-helper.mjs",
@@ -94,16 +96,16 @@
   },
   "//dependencies": "Only packages the PACKAGED runtime resolves from node_modules belong here: electron-builder ships every production dependency into app.asar. main/preload are bundled by tsup (dependencies stay external, so a bare require() in dist/main or dist/preload means the package must ship), the packaged ade-cli resolves its own externals through NODE_PATH into app.asar[.unpacked]/node_modules (see src/main/services/runtime/packagedNodePath.ts), and a few binaries are located by path. Everything the renderer uses is inlined into dist/renderer by Vite and belongs in devDependencies.",
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.321",
-    "@cursor/sdk": "1.3.1",
-    "@factory/droid-sdk": "0.10.0",
-    "@github/copilot-sdk": "1.0.28",
+    "@anthropic-ai/claude-agent-sdk": "0.3.332",
+    "@cursor/sdk": "1.5.2",
+    "@factory/droid-sdk": "0.11.0",
     "@gravity-ai/ui": "0.6.1",
     "@linear/sdk": "^104.0.0",
     "@lobehub/emojilib": "^1.0.0",
+    "@microsoft/copilot-sdk": "2.0.4",
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "@openai/codex": "0.169.0",
-    "@opencode/cli": "2.0.29",
+    "@openai/codex": "0.172.0",
+    "@opencode/cli": "2.4.2",
     "@xterm/addon-serialize": "^0.14.0",
     "@xterm/headless": "^6.0.0",
     "bonjour-service": "^1.3.0",
@@ -130,8 +132,8 @@
     "@lobehub/icons": "^5.2.0",
     "@lobehub/icons-static-svg": "^1.84.0",
     "@lobehub/ui": "^5.6.3",
-    "@muse-code/sdk": "1.4.7",
-    "@opencode/client": "2.0.29",
+    "@muse-code/sdk": "1.4.25",
+    "@opencode/client": "2.4.2",
     "@phosphor-icons/react": "^2.1.10",
     "@pierre/diffs": "^1.1.21",
     "@radix-ui/react-context-menu": "^2.2.16",
@@ -261,14 +263,14 @@
       "!node_modules/@opencode/cli-windows-arm64/**",
       "!node_modules/@opencode/cli-windows-x64/**",
       "!node_modules/@opencode/cli-windows-x64-baseline/**",
-      "!node_modules/@github/copilot-sdk-darwin-arm64/**",
-      "!node_modules/@github/copilot-sdk-darwin-x64/**",
-      "!node_modules/@github/copilot-sdk-linux-arm64/**",
-      "!node_modules/@github/copilot-sdk-linux-x64/**",
-      "!node_modules/@github/copilot-sdk-linuxmusl-arm64/**",
-      "!node_modules/@github/copilot-sdk-linuxmusl-x64/**",
-      "!node_modules/@github/copilot-sdk-win32-arm64/**",
-      "!node_modules/@github/copilot-sdk-win32-x64/**"
+      "!node_modules/@microsoft/copilot-sdk-darwin-arm64/**",
+      "!node_modules/@microsoft/copilot-sdk-darwin-x64/**",
+      "!node_modules/@microsoft/copilot-sdk-linux-arm64/**",
+      "!node_modules/@microsoft/copilot-sdk-linux-x64/**",
+      "!node_modules/@microsoft/copilot-sdk-linuxmusl-arm64/**",
+      "!node_modules/@microsoft/copilot-sdk-linuxmusl-x64/**",
+      "!node_modules/@microsoft/copilot-sdk-win32-arm64/**",
+      "!node_modules/@microsoft/copilot-sdk-win32-x64/**"
     ],
     "asarUnpack": [
       "dist/main/packagedRuntimeSmoke.cjs",
@@ -437,7 +439,7 @@
         }
       ],
       "icon": "build/icon.ico",
-      "artifactName": "ADE-${version}-win-${arch}.${ext}",
+      "artifactName": "DAEX-${version}-win-${arch}.${ext}",
       "extraResources": [
         {
           "from": "scripts/windows-install-setup.ps1",
@@ -545,7 +547,7 @@
         "/Contents/Resources/android/"
       ],
       "x64ArchFiles": "**/{*darwin-arm64*,*darwin-x64*,darwin-arm64,darwin-x64,transcribe-cli}{,/**}",
-      "artifactName": "ADE-${version}-${arch}.${ext}",
+      "artifactName": "DAEX-${version}-${arch}.${ext}",
       "extraResources": [
         {
           "from": "resources/runtime",
@@ -631,7 +633,7 @@
       ],
       "icon": "build/icons",
       "category": "Development",
-      "artifactName": "ADE-${version}-linux-${arch}.${ext}",
+      "artifactName": "DAEX-${version}-linux-${arch}.${ext}",
       "extraResources": [
         {
           "from": "resources/runtime",

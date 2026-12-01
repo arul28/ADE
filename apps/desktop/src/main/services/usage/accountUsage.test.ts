@@ -230,6 +230,29 @@ describe("account usage merge", () => {
       .toEqual([["laptop", "rollup", 315], ["local", "live", 150]]);
   });
 
+  it("merges a peer's raw model id into this machine's row only when the id names that model exactly", () => {
+    // This machine names its rows by display name; a peer's rollup carries the id Copilot logged.
+    const localStats = makeStats();
+    localStats.models = [{
+      provider: "copilot", model: "GPT-5.6 Luna", calls: 0,
+      inputTokens: 100, outputTokens: 50, cachedTokens: 0, totalTokens: 150, costUsd: 1,
+    }];
+    const remote = makeRollup("laptop", [
+      row({ date: TODAY, provider: "copilot", model: "gpt-5.6-luna", inputTokens: 20, outputTokens: 10, totalTokens: 30, costUsd: 0.5 }),
+      row({ date: TODAY, provider: "copilot", model: "some-model-no-registry-knows", totalTokens: 5 }),
+      // `gpt` is an alias of Devin's "GPT (Devin)", another provider's model.
+      row({ date: TODAY, provider: "copilot", model: "gpt", totalTokens: 7 }),
+    ]);
+
+    const merged = mergeAccountUsageStats({ localStats, contributions: [contribution(remote)], nowMs: NOW_MS });
+
+    expect(merged.models.map((entry) => [entry.model, entry.totalTokens])).toEqual([
+      ["GPT-5.6 Luna", 180],
+      ["gpt", 7],
+      ["some-model-no-registry-knows", 5],
+    ]);
+  });
+
   it("carries each machine's live quota as a per-environment side channel, including a failed one", () => {
     const liveWindow = (accountId: string) => ({
       provider: "claude" as const,
@@ -522,6 +545,10 @@ describe("account usage merge", () => {
       today: [sessions: number, commits: number, prs: number];
       yesterdaySessions: number;
       partial: boolean;
+      /** Account active days, when not the default (2 with yesterday's sessions, else 1). */
+      activeDays?: number;
+      /** The account's current streak, when the case is about streaks. */
+      streak?: number;
     };
   };
   const OLD_DAY = localDayKey(NOW_MS - 30 * 86_400_000);
@@ -589,6 +616,23 @@ describe("account usage merge", () => {
       ],
       expected: { chats: 2, shells: 0, today: [2, 0, 0], yesterdaySessions: 0, partial: false },
     },
+    {
+      // Nine days in a row on the laptop, seven of them in the range on show:
+      // the streak counts all nine, active days only the seven.
+      name: "keeps another machine's streak whole when it began before the range",
+      contributions: [
+        contribution(makeRollup("local", tokensToday, { activity: activity({ "db-a": {} }) }), { isLocal: true, origin: "live" }),
+        contribution(makeRollup("laptop", tokensToday, {
+          activity: activity({
+            "db-b": Object.fromEntries(Array.from({ length: 9 }, (_, back) => [
+              localDayKey(NOW_MS - back * 86_400_000),
+              [1, 0, 0, 0] as [number, number, number, number],
+            ])),
+          }),
+        })),
+      ],
+      expected: { chats: 7, shells: 0, today: [1, 0, 0], yesterdaySessions: 1, partial: false, activeDays: 7, streak: 9 },
+    },
   ])("$name", ({ contributions, local, expected }) => {
     const localStats = makeStats();
     if (local) {
@@ -612,8 +656,9 @@ describe("account usage merge", () => {
       today: [today?.sessions, today?.commits, today?.prs],
       yesterdaySessions: yesterday?.sessions,
       partial: merged.summary.sessionCountsPartial === true,
-    }).toEqual(expected);
-    expect(merged.summary.activeDays).toBe(expected.yesterdaySessions > 0 ? 2 : 1);
+    }).toEqual({ chats: expected.chats, shells: expected.shells, today: expected.today, yesterdaySessions: expected.yesterdaySessions, partial: expected.partial });
+    expect(merged.summary.activeDays).toBe(expected.activeDays ?? (expected.yesterdaySessions > 0 ? 2 : 1));
+    if (expected.streak !== undefined) expect(merged.summary.currentStreakDays).toBe(expected.streak);
   });
 });
 

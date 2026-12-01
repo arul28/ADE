@@ -3305,7 +3305,7 @@ describe("ptyService", () => {
         await vi.advanceTimersByTimeAsync(1_000);
         expect(mockPty.write).not.toHaveBeenCalled();
 
-        mockPty._emitter.emit("data", "\x1b[2J\x1b[Hmodel: gpt-5.4 medium\nMCP startup incomplete (failed: linear)\n› ");
+        mockPty._emitter.emit("data", "\x1b[2J\x1b[Hmodel: gpt-5.4 medium\nMCP startup incomplete (failed: linear)\n› \x1b]7501;state=idle:app=codex\x07");
         await vi.advanceTimersByTimeAsync(599);
         expect(mockPty.write).not.toHaveBeenCalled();
 
@@ -3324,6 +3324,54 @@ describe("ptyService", () => {
         await vi.advanceTimersByTimeAsync(180);
         expect(mockPty.write).toHaveBeenCalledTimes(4);
         expect(mockPty.write).toHaveBeenLastCalledWith("\r");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    // Codex on Windows reads a paste key by key; an Enter sent before the
+    // paste lands joins the paste, and the first prompt sits unsent. In a
+    // narrow pane Codex wraps its chip over two rows (0.172.0 at 20 columns).
+    it.each([
+      { cols: 80, chip: "[Pasted Content 1250 chars]" },
+      { cols: 20, chip: "[Pasted Content\r\n  1250 chars]" },
+    ])("sends a long Codex first prompt's Enter only once Codex shows the paste, and again until it clears ($cols columns)", async ({ cols, chip }) => {
+      vi.useFakeTimers();
+      try {
+        const { service, mockPty, logger } = createHarness();
+        const prompt = `DAEX session guidance.\n${"keep changes small. ".repeat(60)}\nUser prompt:\nprint cwd`;
+        const screen = (composer: string) => `\x1b[2J\x1b[HOpenAI Codex\r\nmodel: gpt-5.4 medium\r\n› ${composer}`;
+        const enters = () => vi.mocked(mockPty.write).mock.calls.filter(([data]) => data === "\r").length;
+
+        await service.create({
+          laneId: "lane-1",
+          title: "Codex CLI",
+          cols,
+          rows: 24,
+          toolType: "codex",
+          command: "codex",
+          args: ["--no-alt-screen"],
+          startupCommand: "codex --no-alt-screen",
+          initialInput: prompt,
+        });
+        mockPty._emitter.emit("data", `${screen("Ask Codex to do anything")}\x1b]7501;state=idle:app=codex\x07`);
+        await vi.advanceTimersByTimeAsync(650);
+        expect(mockPty.write).toHaveBeenLastCalledWith(`\x1b[200~${prompt}\x1b[201~`);
+
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(enters(), "no Enter while Codex is still reading the paste").toBe(0);
+
+        mockPty._emitter.emit("data", screen(chip));
+        await vi.advanceTimersByTimeAsync(50);
+        expect(enters()).toBe(1);
+
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(enters(), "the composer still holds the paste: Enter again").toBe(2);
+
+        mockPty._emitter.emit("data", screen("Ask Codex to do anything"));
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(enters()).toBe(2);
+        expect(logger.warn).not.toHaveBeenCalledWith("pty.initial_input_failed", expect.anything());
       } finally {
         vi.useRealTimers();
       }
@@ -3359,7 +3407,7 @@ describe("ptyService", () => {
         const createdSessionId = (sessionService.create as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]?.sessionId;
         expect(createdSessionId).toBeTruthy();
 
-        mockPty._emitter.emit("data", "\x1b[2J\x1b[Hmodel: gpt-5.4 medium\nMCP startup incomplete (failed: linear)\n› ");
+        mockPty._emitter.emit("data", "\x1b[2J\x1b[Hmodel: gpt-5.4 medium\nMCP startup incomplete (failed: linear)\n› \x1b]7501;state=idle:app=codex\x07");
         await vi.advanceTimersByTimeAsync(600);
         // The early CLI title pass is deferred so it can read a slice of output
         // (seed + transcript); advance past that delay before asserting.
@@ -3562,7 +3610,7 @@ describe("ptyService", () => {
 
         mockPty._emitter.emit(
           "data",
-          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› ",
+          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› \x1b]7501;state=idle:app=codex\x07",
         );
         await vi.advanceTimersByTimeAsync(600);
         await vi.advanceTimersByTimeAsync(25);
@@ -3599,7 +3647,7 @@ describe("ptyService", () => {
         service.write({ ptyId: created.ptyId, data: "user draft" });
         mockPty._emitter.emit(
           "data",
-          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› user draft",
+          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› user draft\x1b]7501;state=idle:app=codex\x07",
         );
         await vi.advanceTimersByTimeAsync(700);
 
@@ -3636,7 +3684,7 @@ describe("ptyService", () => {
         service.write({ ptyId: created.ptyId, data: "user draft" });
         mockPty._emitter.emit(
           "data",
-          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› user draft",
+          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› user draft\x1b]7501;state=idle:app=codex\x07",
         );
         await vi.advanceTimersByTimeAsync(1_500);
 
@@ -3671,7 +3719,7 @@ describe("ptyService", () => {
 
         mockPty._emitter.emit(
           "data",
-          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› ",
+          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› \x1b]7501;state=idle:app=codex\x07",
         );
         for (let elapsed = 0; elapsed < 700; elapsed += 100) {
           mockPty._emitter.emit("data", `\x1b]0;Codex startup ${elapsed}\x07`);
@@ -3825,6 +3873,94 @@ describe("ptyService", () => {
       }
     });
 
+    // A typed first message and the person's own keys, in launch order. A key
+    // that answers a launch dialog (Kimi 2.8.1's folder trust) leaves the
+    // message pending until the prompt shows; a message the person submits at
+    // the prompt cancels it for good, even while the CLI then works on theirs
+    // (Codex before its first OSC 7501 report).
+    it.each([
+      {
+        name: "sends it after the person answers Kimi's trust dialog and its prompt shows",
+        toolType: "kimi" as const,
+        steps: [
+          { data: "Trust this folder?\n❯ Trust and continue\n  Exit\n", advanceMs: 2_000 },
+          { write: "\r", data: "\x1b[2J\x1b[HPreparing Kimi Code…\n> \n", advanceMs: 10_000, sentYet: false },
+          { data: "\x1b[2J\x1b[H╭────╮\n│ >  │\n╰────╯\ncontext: 0%\n", advanceMs: 2_000 },
+        ],
+        sent: true,
+      },
+      {
+        name: "never sends it after the person submits their own message at Codex's prompt",
+        toolType: "codex" as const,
+        steps: [
+          { data: "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\n› \n", advanceMs: 1_000 },
+          { write: "my own task\r", data: "\x1b]7501;state=working:app=codex\x07Working (1s)\n", advanceMs: 5_000 },
+          { data: "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\n› \x1b]7501;state=idle:app=codex\x07", advanceMs: 5_000 },
+        ],
+        sent: false,
+        userWrites: ["my own task\r"],
+      },
+      {
+        // Kimi 2.8.1 signed out, launched with `-m`: prints this and exits 0.
+        name: "says it was not sent when Kimi exits before its prompt opens",
+        toolType: "kimi" as const,
+        steps: [
+          { data: "\x1b[91merror: Model \"kimi-code/kimi-for-coding\" is not configured in config.toml.\x1b[39m\n", advanceMs: 1_000, exitCode: 0 },
+        ],
+        sent: false,
+        userWrites: [],
+        notice: "did not send your first message to Kimi",
+      },
+      {
+        // The same Kimi when its folder is trusted: a ready prompt naming the
+        // model, which then refuses the message.
+        name: "says Kimi did not take it when Kimi refuses it",
+        toolType: "kimi" as const,
+        steps: [
+          { data: "\x1b[2J\x1b[H│ > │\nkimi-code/kimi-for-coding\ncontext: 0%\n", advanceMs: 3_000 },
+          { data: "│ > ADE_FIRST_MESSAGE │\nError: Failed to start a session: Model \"kimi-code/kimi-for-coding\" is not configured in config.toml.\n", advanceMs: 1_000 },
+        ],
+        sent: true,
+        notice: "did not take it: Failed to start a session: Model \"kimi-code/kimi-for-coding\" is not configured in config.toml.",
+      },
+    ])("typed first message: $name", async ({ toolType, steps, sent, userWrites, notice }) => {
+      vi.useFakeTimers();
+      try {
+        const { service, mockPty, broadcastData } = createHarness();
+        const created = await service.create({
+          laneId: "lane-1",
+          title: `${toolType} CLI`,
+          cols: 80,
+          rows: 24,
+          toolType,
+          command: toolType,
+          args: [],
+          startupCommand: toolType,
+          initialInput: "ADE_FIRST_MESSAGE",
+          initialInputDelayMs: 750,
+          initialInputReadyTimeoutMs: 20_000,
+        });
+        const writes = () => vi.mocked(mockPty.write).mock.calls.map(([data]) => String(data));
+        const firstMessageWritten = () => writes().some((data) => data.includes("ADE_FIRST_MESSAGE"));
+
+        for (const step of steps as Array<{ data: string; advanceMs: number; write?: string; sentYet?: boolean; exitCode?: number }>) {
+          if (step.write) service.write({ ptyId: created.ptyId, data: step.write });
+          mockPty._emitter.emit("data", step.data);
+          await vi.advanceTimersByTimeAsync(step.advanceMs);
+          if (step.sentYet === false) expect(firstMessageWritten()).toBe(false);
+          if (step.exitCode !== undefined) mockPty._emitter.emit("exit", { exitCode: step.exitCode });
+        }
+        expect(firstMessageWritten()).toBe(sent);
+        // Nothing DAEX writes clears a line the person typed.
+        if (!sent) expect(writes()).toEqual(userWrites);
+        const shown = broadcastData.mock.calls.map(([event]) => String(event.data)).join("");
+        if (notice) expect(shown).toContain(notice);
+        else expect(shown).not.toContain("first message");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("skips Cursor initialInput when the workspace trust prompt never reaches a composer", async () => {
       vi.useFakeTimers();
       try {
@@ -3848,7 +3984,8 @@ describe("ptyService", () => {
           "Do you trust the content of this directory?\n",
           "[a] Trust this workspace\n",
         ].join(""));
-        await vi.advanceTimersByTimeAsync(20_500);
+        // A launch waits up to AGENT_CLI_LAUNCH_READY_TIMEOUT_MS for the first prompt.
+        await vi.advanceTimersByTimeAsync(180_500);
 
         expect(mockPty.write).not.toHaveBeenCalled();
         expect(logger.warn).toHaveBeenCalledWith(
@@ -3890,7 +4027,7 @@ describe("ptyService", () => {
         });
 
         mockPty._emitter.emit("data", "Cursor Agent\nv2026.05.24\n");
-        await vi.advanceTimersByTimeAsync(20_500);
+        await vi.advanceTimersByTimeAsync(180_500);
 
         expect(mockPty.write).not.toHaveBeenCalled();
         expect(logger.warn).toHaveBeenCalledWith(
@@ -4818,6 +4955,17 @@ describe("ptyService", () => {
       const PI_SESSION_ID = "019fd86d-f40d-76c6-a194-d5ba030cbad3";
       const PI_ROOT = "/Users/ade-test/.pi/agent/sessions";
       const PI_FILE = `${PI_ROOT}/encoded/2026-01-01T00-00-00-000Z_${PI_SESSION_ID}.jsonl`;
+      // Pi's home is USERPROFILE before HOME, as on a real Windows machine. These
+      // tests fake a POSIX home through HOME, so a Windows runner's own profile
+      // must not win.
+      const originalUserProfile = process.env.USERPROFILE;
+      beforeEach(() => {
+        delete process.env.USERPROFILE;
+      });
+      afterEach(() => {
+        if (originalUserProfile == null) delete process.env.USERPROFILE;
+        else process.env.USERPROFILE = originalUserProfile;
+      });
 
       /** A native Pi session on disk whose header predates the terminal. */
       function seedOldPiSession(cwd: string) {
@@ -5037,17 +5185,22 @@ describe("ptyService", () => {
       );
     });
 
-    it("sendToSession writes to a live PTY without spawning another runtime", async () => {
+    // Copilot 1.0.117 opens its "Where should this session run?" picker on
+    // Ctrl-E in an empty pre-conversation composer and drops the typed text.
+    it.each([
+      ["codex", "\x05", "\x1b[200~keep going\x1b[201~"],
+      ["copilot", "\x1b[F", "keep going"],
+    ] as const)("sendToSession writes to a live %s PTY without spawning another runtime", async (toolType, endKey, typed) => {
       const { service, mockPty, loadPty } = createHarness();
       const created = await service.create({
         sessionId: "session-live-send",
         allowNewSessionId: true,
         laneId: "lane-1",
-        title: "Codex CLI",
+        title: `${toolType} CLI`,
         cols: 80,
         rows: 24,
-        toolType: "codex",
-        startupCommand: "codex",
+        toolType,
+        startupCommand: toolType,
       });
       (mockPty.write as unknown as { mockClear(): void }).mockClear();
       loadPty.mockClear();
@@ -5063,9 +5216,9 @@ describe("ptyService", () => {
         resumed: false,
         reusedExistingRuntime: true,
       }));
-      expect(mockPty.write).toHaveBeenNthCalledWith(1, "\x05");
+      expect(mockPty.write).toHaveBeenNthCalledWith(1, endKey);
       expect(mockPty.write).toHaveBeenNthCalledWith(2, "\x15");
-      expect(mockPty.write).toHaveBeenNthCalledWith(3, "\x1b[200~keep going\x1b[201~");
+      expect(mockPty.write).toHaveBeenNthCalledWith(3, typed);
       expect(mockPty.write).toHaveBeenNthCalledWith(4, "\r");
       expect(loadPty).not.toHaveBeenCalled();
     });
@@ -5729,7 +5882,7 @@ describe("ptyService", () => {
           text: prompt,
         });
         await vi.advanceTimersByTimeAsync(0);
-        mockPty._emitter.emit("data", "› \ngpt-5.5 xhigh fast · C:\\Projects\\ADE\n");
+        mockPty._emitter.emit("data", "› \ngpt-5.5 xhigh fast · C:\\Projects\\ADE\n\x1b]7501;state=idle:app=codex\x07");
         await vi.advanceTimersByTimeAsync(2_000);
         await pending;
 
@@ -5986,6 +6139,75 @@ describe("ptyService", () => {
       expect(loadPty).not.toHaveBeenCalled();
     });
 
+    // The chats-folder fallback for a Cursor terminal that ended without its
+    // exit line. Terminal A ended; terminal B runs in the same lane folder and
+    // has no id yet (Cursor prints it only on exit), so B's chat is the only one
+    // in A's window. Adopting it gives A the wrong conversation and hides B's.
+    it.each([
+      { name: "A never sent a message", aTranscript: "Cursor Agent\n→ Plan, search, build anything", withB: true, adopts: false },
+      { name: "A never sent a message, alone", aTranscript: "Cursor Agent\n→ Plan, search, build anything", withB: false, adopts: false },
+      { name: "A ran a turn, B overlaps uncaptured", aTranscript: "Cursor Agent\nctrl+c to stop", withB: true, adopts: false },
+      { name: "A ran a turn alone", aTranscript: "Cursor Agent\nctrl+c to stop", withB: false, adopts: true },
+    ])("Cursor chats-folder backfill: $name", async ({ aTranscript, withB, adopts }) => {
+      const home = path.resolve("/cursor-chats-home");
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("USERPROFILE", home);
+      try {
+        const { service, sessionService } = createHarness();
+        const chatId = "6a0b6e3c-1111-4111-8111-111111111111";
+        const bucket = path.join(
+          home,
+          ".cursor",
+          "chats",
+          (await import("node:crypto")).createHash("md5").update(path.resolve("/tmp/test-worktree")).digest("hex"),
+        );
+        mocks.dirEntries.set(bucket, [{ name: chatId, isDirectory: () => true }] as unknown as string[]);
+        mocks.fileContents.set(path.join(bucket, chatId, "meta.json"), JSON.stringify({
+          schemaVersion: 1,
+          createdAtMs: Date.parse("2026-04-09T12:05:00.000Z"),
+          hasConversation: true,
+          cwd: path.resolve("/tmp/test-worktree"),
+        }));
+        sessionService.readTranscriptTail.mockImplementation((async (transcriptPath: string) =>
+          transcriptPath.includes("cursor-a") ? aTranscript : "Cursor Agent\nctrl+c to stop") as never);
+        sessionService.create({
+          sessionId: "session-cursor-a",
+          laneId: "lane-1",
+          ptyId: null,
+          tracked: true,
+          title: "Cursor CLI",
+          startedAt: "2026-04-09T12:00:00.000Z",
+          transcriptPath: "/tmp/transcripts/session-cursor-a.log",
+          toolType: "cursor-cli",
+        });
+        sessionService.end({
+          sessionId: "session-cursor-a",
+          endedAt: "2026-04-09T12:30:00.000Z",
+          exitCode: 0,
+          status: "completed",
+        });
+        if (withB) {
+          sessionService.create({
+            sessionId: "session-cursor-b",
+            laneId: "lane-1",
+            ptyId: null,
+            tracked: true,
+            title: "Cursor CLI",
+            startedAt: "2026-04-09T12:04:00.000Z",
+            transcriptPath: "/tmp/transcripts/session-cursor-b.log",
+            toolType: "cursor-cli",
+          });
+        }
+
+        await service.ensureResumeTargets(["session-cursor-a"]);
+
+        const resumeCommand = sessionService.get("session-cursor-a")?.resumeCommand ?? "";
+        expect(resumeCommand.includes(chatId)).toBe(adopts);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     // The Windows Droid resume runs `powershell.exe -Command <line>`, whose
     // command line reaches a droid.cmd shim truncated at the first newline. The
     // launch builder now withholds the prompt (surfacing it as `initialInput`),
@@ -6100,7 +6322,7 @@ describe("ptyService", () => {
         await new Promise((resolve) => setImmediate(resolve));
       }
       await Promise.resolve();
-      mockPty._emitter.emit("data", "OpenAI Codex\n› ");
+      mockPty._emitter.emit("data", "OpenAI Codex\n› \x1b]7501;state=idle:app=codex\x07");
       const [first, second] = await pending;
 
       expect(first.ptyId).toBe(second.ptyId);
@@ -7060,12 +7282,19 @@ describe("ptyService", () => {
         if (signal !== 0 || (jobAlive && (pid === 56789 || pid === -56789))) return true;
         throw Object.assign(new Error("Process exited"), { code: "ESRCH" });
       });
-      let scans = 0;
+      // Each scan is answered by the fake clock, not by a call count: the async
+      // advances below let a real timer left by an earlier test run a scan of
+      // its own, which would move a counted "second scan" onto the wrong call.
+      const disposedAt = Date.now();
       mocks.execFile.mockImplementation((...args: unknown[]) => {
         const callback = args.at(-1);
-        const rows = scans++ ? "56789 1 56789 45678\n" : "12345 1 12345 45678\n45678 12345 45678 45678\n";
+        const sinceDispose = Date.now() - disposedAt;
+        // Before the 1.5 s force-kill scan: the shell and its job. From then on: a job in a new group.
+        const rows = sinceDispose < 1_500 ? "12345 1 12345 45678\n45678 12345 45678 45678\n" : "56789 1 56789 45678\n";
+        // The force-kill scan times out; the lane read 2 s later retries it.
+        const timedOut = scanTimeout && sinceDispose >= 1_500 && sinceDispose < 3_500;
         if (typeof callback === "function") {
-          callback(scanTimeout && scans === 2 ? new Error("ps timed out") : null, rows, "");
+          callback(timedOut ? new Error("ps timed out") : null, rows, "");
         }
         return { kill: vi.fn() };
       });
@@ -8675,7 +8904,7 @@ describe("ptyService", () => {
       const { service } = createHarness();
       const snapshotPath = path.join(
         "/tmp/test-project",
-        ".ade",
+        ".daex",
         "cache",
         "terminal-snapshots",
         "ended-session.json",

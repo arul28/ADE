@@ -1,4 +1,5 @@
 import { captureWorkerFailure } from "../../sentry/workerFailures";
+import { adeEnvNameFor } from "../../../shared/envAliases";
 import type { ChildProcess } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
 import fs from "node:fs";
@@ -30,6 +31,7 @@ import type {
   CursorSdkWorkerResponse,
 } from "./cursorSdkProtocol";
 import { BRAND } from "../../../shared/brand";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 type PendingRpc = {
   resolve: (value: unknown) => void;
@@ -71,6 +73,13 @@ export type CursorSdkBridge = {
   onCloudArtifact:
     | ((
         artifact: CursorSdkCloudArtifactDescriptor,
+        meta?: CursorSdkRuntimeMeta,
+      ) => void)
+    | null;
+  /** The local agent's transport retry state (worker `connection_state`). */
+  onConnectionState?:
+    | ((
+        event: { state: "connected" | "reconnecting"; attempt?: number },
         meta?: CursorSdkRuntimeMeta,
       ) => void)
     | null;
@@ -155,7 +164,14 @@ export const CURSOR_SDK_REPLACE_WAIT_MS =
 export const MAX_CURSOR_SDK_SOCKET_PATH_BYTES = 100;
 /** Fallback socket root when the platform tmpdir is too deep to bind under. */
 const SHORT_SOCKET_ROOT = "/tmp";
+/**
+ * Stripped from the worker's environment, matched without regard to case.
+ * `@cursor/sdk` (1.4+) reads its key as `GROK_BUILD_API_KEY`, then
+ * `CURSOR_API_KEY`, and matches those names case-insensitively, so a stray
+ * key in any spelling would outrank the user's ADE sign-in.
+ */
 const CURSOR_SDK_WORKER_ENV_DENYLIST = [
+  "GROK_BUILD_API_KEY",
   "CURSOR_API_KEY",
   "CURSOR_AUTH_TOKEN",
   "ADE_HOME",
@@ -175,6 +191,7 @@ const CURSOR_SDK_WORKER_ENV_DENYLIST = [
   "ADE_ALLOW_LOCAL_RELEASE_SERVICE_INSTALL",
   "ELECTRON_RUN_AS_NODE",
 ] as const;
+const CURSOR_SDK_WORKER_ENV_DENYSET: ReadonlySet<string> = new Set(CURSOR_SDK_WORKER_ENV_DENYLIST);
 const moduleDir =
   typeof __dirname === "string"
     ? __dirname
@@ -233,8 +250,11 @@ function socketPathFor(
 
 export function sanitizeCursorSdkWorkerBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env = { ...base };
-  for (const key of CURSOR_SDK_WORKER_ENV_DENYLIST) {
-    delete env[key];
+  for (const key of Object.keys(env)) {
+    // A DAEX_X spelling is denied with its ADE_X (envAliases.ts). DAEX-WINDOW:
+    // list DAEX_* names here instead when the ADE_* reads are renamed.
+    const upper = key.toUpperCase();
+    if (CURSOR_SDK_WORKER_ENV_DENYSET.has(adeEnvNameFor(upper) ?? upper)) delete env[key];
   }
   return env;
 }
@@ -495,7 +515,7 @@ export function buildCursorSdkPaths(args: {
   platform?: NodeJS.Platform;
 }): { userHomeDir: string; cacheRoot: string; stateRoot: string; socketPath: string } {
   const keyHash = hashKey(args.stateKey ?? args.poolKey);
-  const cacheRoot = path.join(args.projectRoot, ".ade", "cache", "cursor-sdk", keyHash);
+  const cacheRoot = path.join(resolveProjectAdeDir(args.projectRoot), "cache", "cursor-sdk", keyHash);
   return {
     userHomeDir: args.userHomeDir?.trim() || resolveCursorSdkUserHome(),
     cacheRoot,
@@ -912,6 +932,13 @@ async function createCursorSdkConnection(args: Parameters<typeof acquireCursorSd
     }
     if (message.type === "hook_abandoned") {
       bridge.onHookAbandoned?.(message.requestId);
+      return;
+    }
+    if (message.type === "connection_state") {
+      bridge.onConnectionState?.(
+        { state: message.state, ...(message.attempt != null ? { attempt: message.attempt } : {}) },
+        { runtime: message.runtime, runId: message.runId, agentId: message.agentId },
+      );
       return;
     }
     if (message.type === "hook_request") {

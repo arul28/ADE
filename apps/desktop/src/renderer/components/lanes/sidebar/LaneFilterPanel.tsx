@@ -4,7 +4,9 @@ import { CaretUpDown, Check } from "@phosphor-icons/react";
 import { cn } from "../../ui/cn";
 import { MENU_CONTENT_CLASS, MENU_ITEM_CLASS, MENU_SEPARATOR_CLASS } from "../../ui/paneMenuTokens";
 import type { LaneMachineFilterEntry } from "../../../state/laneMachineRouting";
+import { formatUpdatedAgo } from "../../../lib/format";
 import { LANES_MACHINE_FILTER_ALL } from "../../../state/laneMachineFilterIds";
+import { useProjectPageShown } from "../../../lib/projectPageShown";
 
 /**
  * The Lanes sidebar's filter panel, opened by the funnel in the search row.
@@ -19,9 +21,6 @@ import { LANES_MACHINE_FILTER_ALL } from "../../../state/laneMachineFilterIds";
  * only lanes no computer holds, and this is the one place to reach them.
  */
 
-/** The panel element's id, so the funnel can name what it controls. */
-export const LANE_FILTER_PANEL_ID = "lanes-filter-panel";
-
 const SECTION_LABEL_CLASS = "text-[9.5px] font-semibold uppercase tracking-[0.08em] text-muted-fg/50";
 const ROW_LABEL_CLASS = "w-[58px] shrink-0 text-[10.5px] text-muted-fg/75";
 const TRIGGER_CLASS = cn(
@@ -34,6 +33,8 @@ const TRIGGER_CLASS = cn(
 const CHECK_CLASS = "flex w-3 shrink-0 justify-center text-[var(--color-accent)]";
 
 export type LaneFilterPanelProps = {
+  /** The panel element's id, unique per page (several Lanes pages stay mounted), so the funnel can name what it controls. */
+  id: string;
   /** `All`, each computer, `ADE Cloud`, then the lanes without a computer. */
   entries: readonly LaneMachineFilterEntry[];
   /** `"all"`, a computer id, ADE Cloud, or the without-a-computer value. */
@@ -42,14 +43,20 @@ export type LaneFilterPanelProps = {
   className?: string;
 };
 
-export function LaneFilterPanel({ entries, value, onChange, className }: LaneFilterPanelProps) {
+export function LaneFilterPanel({ id, entries, value, onChange, className }: LaneFilterPanelProps) {
   // The stored value is already reduced to a listed entry where the list is
   // built; this only keeps the trigger readable if it ever arrives stale.
   const current = entries.find((entry) => entry.id === value) ?? entries[0] ?? null;
   const filtered = value !== LANES_MACHINE_FILTER_ALL;
+  // The menu portals over the window, and a menu is a moment: when the page
+  // goes to the back it closes (as portaled context menus do), so it is not
+  // open again on the next show. Adjusted while rendering, so no effect.
+  const pageShown = useProjectPageShown();
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  if (menuOpen && !pageShown) setMenuOpen(false);
   return (
     <div
-      id={LANE_FILTER_PANEL_ID}
+      id={id}
       data-testid="lane-filter-panel"
       className={cn("ade-chat-drawer-glass ade-lanes-filter-panel mx-2 mb-1.5 mt-1.5 flex flex-col gap-2.5 p-2.5", className)}
     >
@@ -68,7 +75,7 @@ export function LaneFilterPanel({ entries, value, onChange, className }: LaneFil
       <div className="flex min-w-0 items-center gap-2">
         <span className={ROW_LABEL_CLASS}>Computer</span>
         <div className="flex min-w-0 flex-1">
-          <DropdownMenu.Root modal={false}>
+          <DropdownMenu.Root modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
             <DropdownMenu.Trigger asChild>
               <button
                 type="button"
@@ -94,6 +101,13 @@ export function LaneFilterPanel({ entries, value, onChange, className }: LaneFil
                         <DropdownMenu.ItemIndicator><Check size={10} weight="bold" /></DropdownMenu.ItemIndicator>
                       </span>
                       <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                      {/* A list kept from before, not read again yet: how old it is,
+                          worked out when the menu opens (nothing ticks). */}
+                      {entry.staleUpdatedAtMs !== undefined ? (
+                        <span className="shrink-0 pl-2 text-[10px] text-muted-fg/60" data-testid={`lane-filter-entry-updated-${entry.id}`}>
+                          {formatUpdatedAgo(entry.staleUpdatedAtMs)}
+                        </span>
+                      ) : null}
                     </DropdownMenu.RadioItem>
                   ))}
                 </DropdownMenu.RadioGroup>

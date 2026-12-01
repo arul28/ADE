@@ -17,7 +17,7 @@
 // offline:
 //   { "now": "<iso>", "tags": { "v1.2.3": "<sha>" },
 //     "releases": [{ "tag", "draft", "prerelease", "publishedAt", "createdAt" }],
-//     "commits": [{ "sha", "subject", "ciPass", "product": true, "time": "<iso>" }],   // newest first
+//     "commits": [{ "sha", "subject", "body", "ciPass", "product": true, "time": "<iso>" }],   // newest first
 //     "refs": { "my-branch": "<sha>" } }
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -85,9 +85,18 @@ function liveSource() {
       if (!from) return true;
       return run("git", ["diff", "--name-only", `${from}..${to}`, "--", ...PRODUCT_PATHS]).length > 0;
     },
-    subjectsBetween(from, to) {
+    commitsBetween(from, to) {
+      // Subject and body of each first-parent commit, split on ASCII unit and
+      // record separators: a merge commit's PR title is in its body.
       const range = from ? `${from}..${to}` : to;
-      return run("git", ["log", "--first-parent", "--format=%s", "-n", "500", range]).split("\n").filter(Boolean);
+      return run("git", ["log", "--first-parent", "--format=%s%x1f%b%x1e", "-n", "500", range])
+        .split("\x1e")
+        .map((record) => record.replace(/^\s+/, ""))
+        .filter(Boolean)
+        .map((record) => {
+          const [subject, body = ""] = record.split("\x1f");
+          return { subject, body };
+        });
     },
     resolveRef(ref) {
       // Only code that is on a branch of this repository: a preview skips the
@@ -133,7 +142,7 @@ function fixtureSource(file) {
     mainCommits: () => commits.map(({ sha, time }) => ({ sha, time: time ? Date.parse(time) : undefined })),
     ciPassOf: (sha) => commits.find((commit) => commit.sha === sha)?.ciPass ?? null,
     productChanged: (from, to) => !from || between(from, to).some((commit) => commit.product !== false),
-    subjectsBetween: (from, to) => between(from, to).map((commit) => commit.subject ?? ""),
+    commitsBetween: (from, to) => between(from, to).map((commit) => ({ subject: commit.subject ?? "", body: commit.body ?? "" })),
     resolveRef: (ref) => {
       const sha = data.refs?.[ref];
       if (!sha) throw new Error(`Fixture has no ref ${ref}.`);
@@ -159,7 +168,7 @@ export async function resolveBeta(source, { force, previewRef, runNumber }) {
     return {
       skip: false, preview: true, tag, sha, previousTag: stable ?? "",
       reason: `preview of ${previewRef}`,
-      notes: releaseNotes({ subjects: [], previousTag: null, sha, preview: previewRef }),
+      notes: releaseNotes({ commits: [], previousTag: null, sha, preview: previewRef }),
     };
   }
 
@@ -180,7 +189,7 @@ export async function resolveBeta(source, { force, previewRef, runNumber }) {
   }
   const tag = nextBetaTag(knownTags);
   if (!isBetaTag(tag)) throw new Error(`Computed tag ${tag} is not a beta tag.`);
-  const notes = releaseNotes({ subjects: source.subjectsBetween(base?.commit ?? null, sha), previousTag: base?.tag ?? null, sha });
+  const notes = releaseNotes({ commits: source.commitsBetween(base?.commit ?? null, sha), previousTag: base?.tag ?? null, sha });
   return { skip: false, preview: false, reason: `build ${sha.slice(0, 9)} as ${tag}`, tag, sha, previousTag: base?.tag ?? "", notes, checked };
 }
 

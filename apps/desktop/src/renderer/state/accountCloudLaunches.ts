@@ -8,6 +8,8 @@ import {
   type CloudLaunchStartRequest,
 } from "../../shared/accountCloudLaunches";
 import type { CloudLaunchAttachment } from "../../../../account-directory/src/cloud/contract";
+import { CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED } from "../../../../account-directory/src/cloud/contract";
+import { dismissToast, showToast, updateToast } from "../components/app/toast/toastStore";
 import { normalizeGitRemoteIdentity } from "../../shared/crossMachineHandoff";
 import { forwardSignalToSentry } from "../../shared/sentry/logBridge";
 import { createBackoffPoller, type BackoffPoller } from "../lib/backoffPoller";
@@ -390,6 +392,8 @@ export type StartAccountCloudChat = {
   /** Left out, the server picks Small. */
   sizeId?: CloudLaunchStartRequest["sizeId"];
   sizeChoice?: CloudLaunchStartRequest["sizeChoice"];
+  /** `mac`: a DAEX Cloud Mac (the catalog offers one and the person picked it). Left out, Linux. */
+  os?: CloudLaunchStartRequest["os"];
   /** Left out, a new lane named from the first message. */
   lane?: CloudLaunchStartRequest["lane"];
   /** The launch as the app set it up (`cloudLaunchAppArgs`), for `CloudServerLaunchRequest.launch`. */
@@ -456,7 +460,7 @@ export async function startAccountCloudChat(input: StartAccountCloudChat): Promi
     // The server reads the origin from the account's project when there is one.
     project: input.accountProjectId ? { accountProjectId: input.accountProjectId } : { origin: input.origin },
     ...(input.sizeId ? { sizeId: input.sizeId } : {}),
-    ...(input.sizeChoice ? { sizeChoice: input.sizeChoice } : {}),
+    ...(input.os === "mac" ? { os: "mac" as const } : input.sizeChoice ? { sizeChoice: input.sizeChoice } : {}),
     ...(input.lane ? { lane: input.lane } : {}),
     chat: {
       provider: input.provider,
@@ -566,12 +570,88 @@ export async function queueAccountCloudMessage(launchId: string, text: string): 
   poller?.kick();
 }
 
-/** Cancels a launch (deletes its computer before the agent starts). */
-export async function cancelAccountCloudLaunch(launchId: string): Promise<void> {
+/**
+ * Cancels a launch (deletes its computer before the agent starts).
+ * `deleteComputer`: the person saw that someone used the computer and chose to delete that work too; without it,
+ * the server keeps such a computer and the answer says so (`keptComputerId`, its error).
+ */
+export async function cancelAccountCloudLaunch(launchId: string, options: { deleteComputer?: boolean } = {}): Promise<void> {
   const api = bridge();
   if (!api) return;
-  const record = await api.cancel(launchId);
+  let record: Awaited<ReturnType<typeof api.cancel>>;
+  try {
+    record = await api.cancel(launchId, options);
+  } catch (error) {
+    const owed = deleteOwedMessage(error);
+    if (owed == null) throw error;
+    // Cancelled; its computer's delete waits on the provider. The next read shows the launch cancelled.
+    noticeDeleteOwed(launchId, owed);
+    poller?.kick();
+    return;
+  }
+  settleDeleteOwed(launchId);
   patchEntry(launchId, { record });
+}
+
+/**
+ * After each of these waits, a page still open sends the cancel of a launch
+ * whose computer isn't deleted yet again (about 10 minutes in all). The server
+ * tries every minute by itself as well; a cancel sent again tries at once.
+ */
+const DELETE_OWED_RETRY_MS = [30_000, 60_000, 2 * 60_000, 3 * 60_000, 4 * 60_000] as const;
+const deleteOwed = new Map<string, { tries: number; waiting: boolean; closed: boolean }>();
+const deleteOwedNoticeId = (launchId: string) => `cloud-launch-delete-owed:${launchId}`;
+
+/** The server's sentence when a cancel closed the launch but couldn't delete its computer yet, else null. */
+function deleteOwedMessage(error: unknown): string | null {
+  if (!(error instanceof Error)) return null;
+  const code = (error as { code?: unknown }).code;
+  // Through IPC the code can be lost; the sentence is the server's own.
+  if (code === CLOUD_COMPUTER_DELETE_OWED_CODE || error.message.includes(CLOUD_LAUNCH_DELETE_OWED)) return CLOUD_LAUNCH_DELETE_OWED;
+  return null;
+}
+
+/** The notice stays until closed; "Delete it now" sends the cancel again, and so does this page a few times. */
+function noticeDeleteOwed(launchId: string, message: string): void {
+  const state = deleteOwed.get(launchId) ?? { tries: 0, waiting: false, closed: false };
+  deleteOwed.set(launchId, state);
+  if (!state.closed) {
+    showToast({
+      id: deleteOwedNoticeId(launchId),
+      title: "Computer not deleted yet",
+      message,
+      tone: "warning",
+      durationMs: 0,
+      onClose: () => { state.closed = true; },
+      actions: [{ label: "Delete it now", keepOpen: true, onClick: () => void deleteOwedNow(launchId) }],
+    });
+  }
+  if (state.waiting || state.tries >= DELETE_OWED_RETRY_MS.length) return;
+  const wait = DELETE_OWED_RETRY_MS[state.tries]!;
+  state.tries += 1;
+  state.waiting = true;
+  setTimeout(() => {
+    state.waiting = false;
+    if (deleteOwed.get(launchId) === state) void deleteOwedNow(launchId);
+  }, wait);
+}
+
+async function deleteOwedNow(launchId: string): Promise<void> {
+  updateToast(deleteOwedNoticeId(launchId), { message: "Deleting…" });
+  try {
+    await cancelAccountCloudLaunch(launchId);
+  } catch (error) {
+    updateToast(deleteOwedNoticeId(launchId), { message: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/** The cancel answered: its computer is gone. */
+function settleDeleteOwed(launchId: string): void {
+  const state = deleteOwed.get(launchId);
+  if (!state) return;
+  deleteOwed.delete(launchId);
+  dismissToast(deleteOwedNoticeId(launchId));
+  if (!state.closed) showToast({ title: "Computer deleted", message: "The cancelled launch's computer is gone.", tone: "success" });
 }
 
 /**

@@ -46,6 +46,7 @@ import os from "node:os";
 import path from "node:path";
 import type { AdeUsageTranscriptSource } from "../../../shared/types";
 import { pathKey } from "../shared/pathCompare";
+import { pathKeyAcrossDataFolderMove } from "../../../shared/adeDirNames";
 
 /** Marker file name. Dot-prefixed so it stays out of the way of the provider CLIs. */
 export const USAGE_SOURCE_MARKER_FILE = ".ade-usage-source";
@@ -88,7 +89,7 @@ const defaultFs: UsageSourceFsApi = {
  * spellings of one path would stop matching.
  */
 export function transcriptRootDigest(foldedRoot: string): string {
-  return crypto.createHash("sha256").update(foldedRoot).digest("hex").slice(0, 32);
+  return crypto.createHash("sha256").update(pathKeyAcrossDataFolderMove(foldedRoot)).digest("hex").slice(0, 32);
 }
 
 /**

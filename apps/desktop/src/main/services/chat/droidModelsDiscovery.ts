@@ -292,23 +292,29 @@ async function listDroidModelsFromCliInner(droidPath: string): Promise<DroidExec
 
 function canonicalDroidReplacementForAlias(id: string): DroidExecHelpModelRow | null {
   const normalized = id.trim().toLowerCase();
+  // Droid lists Fable 5.1 (`claude-fable-5.1`) and Fable 5 (`claude-fable-5`)
+  // as two models; the Anthropic spelling `claude-fable-5-1` is no Droid id.
+  // Efforts as Droid 1.23.0's model list gives them for both.
+  const fableRow = (fableId: string, displayName: string): DroidExecHelpModelRow => ({
+    id: fableId,
+    displayName,
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    capabilities: CANONICAL_DROID_ANTHROPIC_CAPABILITIES,
+    reasoningTiers: ["off", "low", "medium", "high", "xhigh", "max"],
+    defaultReasoningEffort: "high",
+  });
   if (
-    normalized === "claude-fable-5"
+    normalized === "claude-fable-5.1"
+    || normalized === "claude-fable-5-1"
     || normalized === "fable"
-    || normalized === "fable-5"
-    || normalized === "fable-5.0"
     || normalized === "fable-5.1"
     || normalized === "fable-5-1"
   ) {
-    return {
-      id: `claude-fable-5-1`,
-      displayName: "Fable 5.1",
-      contextWindow: 1_000_000,
-      maxOutputTokens: 128_000,
-      capabilities: CANONICAL_DROID_ANTHROPIC_CAPABILITIES,
-      reasoningTiers: ["low", "medium", "high", "xhigh", "max", "ultracode"],
-      defaultReasoningEffort: "high",
-    };
+    return fableRow("claude-fable-5.1", "Fable 5.1");
+  }
+  if (normalized === "claude-fable-5" || normalized === "fable-5" || normalized === "fable-5.0") {
+    return fableRow("claude-fable-5", "Fable 5");
   }
   if (
     normalized === "claude-sonnet-4-6"

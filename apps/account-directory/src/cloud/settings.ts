@@ -7,7 +7,9 @@ import type { CloudDb } from "./store";
  *
  * A switch with a deploy variable is held under it: the variable is the
  * highest the switch may go (`off` there is a hard off whatever the row
- * says). A switch with no row reads its first value, which is always off.
+ * says). A switch with no row reads its first value, which is always off;
+ * for the numbers (`ad_discount_pct`, `ad_window_minutes`, the `*_minutes`
+ * ones) it is the starting value.
  */
 export const CLOUD_SETTINGS = {
   /** Sponsored cards and the Index (`gravity.ts`); held under `GRAVITY_ADS`. */
@@ -26,6 +28,64 @@ export const CLOUD_SETTINGS = {
    * the arm it was first given (`cloud_sponsored_formats`).
    */
   gravity_format_split: ["70-20-10", "80-15-5", "60-25-15", "50-30-20", "34-33-33"],
+  /**
+   * ADE Free Models (`freeModels.ts`), Gravity's hosted models; held under
+   * `GRAVITY_INFERENCE`. `all` reaches accounts that aren't testers only
+   * while `gravity_live` is in force: no free inference behind test ads.
+   */
+  gravity_inference: ["off", "testers", "all"],
+  /**
+   * Pricing v3 (`adPrice.ts`): the ad price, the credit scale of 10, the
+   * iPhone at 5 credits a minute and ads on every plan. `testers` reaches the
+   * accounts in `cloud_sponsored_testers`. Held under `PRICING_V3` (unset or
+   * `off`: a hard off). At `off` every answer is today's.
+   */
+  pricing_v3: ["off", "testers", "all"],
+  /**
+   * The ad price's discount in percent. Not a switch: the first value is the
+   * start (20), and the ad rates round down to whole shown credits
+   * (`adRateMilli` in `plans.ts`). A change applies from the next minute.
+   */
+  ad_discount_pct: ["20", "0", "5", "10", "15", "25", "30", "35", "40", "45", "50"],
+  /** How long a message sent or a finished reply keeps a computer at the ad price, in minutes. The first value is the start (60). */
+  ad_window_minutes: ["60", "5", "10", "15", "30", "45", "90", "120", "240", "480", "720", "1440"],
+  /**
+   * Timed cards (`sponsoredCards.ts`): a running turn's card, docked above the
+   * prompt box, every `gravity_timed_minutes` while a person is there, only
+   * for a turn whose own card request was sent with its message. `testers`
+   * reaches the accounts in `cloud_sponsored_testers`. At `off` every answer
+   * is today's.
+   */
+  gravity_timed_cards: ["off", "testers", "all"],
+  /**
+   * Routed cards (`sponsoredCards.ts`): a card in the chat that made a lane on
+   * its own cloud computer, for that lane's computer. At `off` every answer is today's.
+   */
+  gravity_routed_cards: ["off", "testers", "all"],
+  /** Minutes between a chat's (and a computer's) timed cards. The first value is the start (15). */
+  gravity_timed_minutes: ["15", "5", "10", "20", "30", "45", "60"],
+  /** Minutes between two timed or routed cards of one account, across its chats and devices. The first value is the start (5). */
+  gravity_card_gap_minutes: ["5", "2", "3", "10", "15", "30"],
+  /**
+   * Timed card requests one account may make a UTC day, their own count
+   * (`card_request`), apart from a reply's. The first value is the start (60).
+   */
+  gravity_card_daily: ["60", "20", "30", "40", "90", "120"],
+  /**
+   * Routed card requests one account may make a UTC day, their own count
+   * (`routed_request`), apart from a reply's and a timed card's. The first
+   * value is the start (96).
+   */
+  gravity_routed_daily: ["96", "24", "48", "72", "120", "144", "192"],
+  /** Minutes since the person's last key or pointer input in the window for a timed or routed card (only those). The first value is the start (5). */
+  gravity_active_minutes: ["5", "2", "3", "10", "15", "30"],
+  /**
+   * The DAEX Cloud Mac (`macSwitch.ts`): nobody, the owner's testers by email
+   * (`cloud_mac_testers`), or everyone. Held under the NoMac key: no key, off.
+   */
+  mac_computers: ["off", "testers", "all"],
+  /** Minutes with no work before a Mac stops (it keeps only its drive). */
+  mac_idle_stop_minutes: ["5", "3", "10", "15"],
 } as const satisfies Record<string, readonly [string, ...string[]]>;
 
 export type CloudSettingKey = keyof typeof CLOUD_SETTINGS;

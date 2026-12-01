@@ -1,10 +1,15 @@
 > **The product is DAEX (formerly ADE, renamed 2026-11-28).** Write "DAEX" in
 > all copy and docs (all caps; "a DAEX chat"), and "DAEX Cloud", "DAEX MCP" and
 > so on for feature names. The CLI is `daex`; `ade` still works as an alias.
-> Code identifiers (`AdeFoo`, `window.ade`), `ADE_*` env vars, `.ade/` folders
-> and `~/.ade`, file and folder names (`apps/ade-cli`, `docs/features/ade-cloud`),
-> bundle IDs and action/IPC names keep the old name on purpose: never rename
-> them. For copy in code, use `BRAND` from `apps/desktop/src/shared/brand.ts`
+> Env vars are `DAEX_*` (code still reads `ADE_*` through
+> `shared/envAliases.ts`), and the data folders are `.daex/` and `~/.daex`.
+> A project whose `.ade/` files are committed keeps `.ade` for good; only
+> local-only projects move (for those, `.ade` is read and linked only during
+> the one-week fallback window after the launch stable; remove each
+> `DAEX-WINDOW:` fallback then, but keep `DAEX-TRACKED-ADE:` code). Code identifiers
+> (`AdeFoo`, `window.ade`), file and folder names (`apps/ade-cli`,
+> `docs/features/ade-cloud`), bundle IDs and action/IPC names keep the old name
+> on purpose: never rename them. For copy in code, use `BRAND` from `apps/desktop/src/shared/brand.ts`
 > (Swift: `Brand` in `apps/ios/ADE/Shared/Brand.swift`). Rules and the frozen
 > list: `docs/brand/README.md`.
 
@@ -63,6 +68,12 @@ session, a lane, a terminal, a sign-in) has to be sent to **that** machine:
    new calls are scoped and how. When something can genuinely only run on this
    computer, guard it with a clear message (as Cursor Cloud launch does), never
    by letting the call misroute.
+5. **A cache of another machine's data belongs to the account.** Register it
+   with `registerAccountOwnedCache`
+   (`apps/desktop/src/renderer/state/accountOwnedCaches.ts`), so a sign-out or
+   a change of account drops it, on screen too. Keep a read's answer only
+   while `isReadStillOwned(copyKey, stamp)` holds for the stamp taken when the
+   read started. Never save one on the hosted web client.
 
 ## Account-wide features live on the account server
 
@@ -96,6 +107,42 @@ phone.
    (ads, the Free rule), use `scripts/cloud-owner.mjs` through
    `daex secrets exec --env CLOUD_OWNER_TOKEN`. It is instant and never
    touches Stripe. Guide: `docs/features/ade-cloud/account-test-tool.md`.
+
+## Ads invariants
+
+Claude Code does not load `AGENTS.md`, so this is a copy of its **Ads
+invariants** section. Keep the two the same.
+
+Read **Ads invariants** in `docs/features/ade-cloud/README.md` before you
+touch `gravity.ts`, `gravityAd.ts`, `adPrice.ts`, `adProof.ts`,
+`sponsoredConsent.ts`, `sponsoredTurns.ts`, `sponsoredSmall.ts`,
+`sponsoredCards.ts`, `sponsoredReport.ts` or `freeModelsMeter.ts` (all in
+`apps/account-directory/src/cloud/`). In short: every proof and every Free
+Models meter reset needs a card request behind it, and a card request backs
+only its own computer or phone (a message counts when its target had one in
+the last 4 hours or a proof just covered it; otherwise it opens one of a
+fixed few windows: 3 per target, 6 per account a day); a kept answer read
+again backs only from its turn's own request and only the targets that
+request named; a Free Models meter starts over once per turn, and once per
+timed slot; a window that was used is never refunded; rows that are no proof
+never count as a person's act; a turn id under a prefix the server writes
+never names a turn; every count an app can raise has a per-account daily
+bound on the server, and every compare-then-write is one statement. Timed
+and routed cards are card requests of their own, behind `GRAVITY_CARDS`,
+Pricing v3, the account's gap and their own daily counts (owner settings with
+defaults), reserved before any proof, and a `limit` keeps no slot: a timed
+card goes only in a turn whose own send request the server kept (one send
+ask, or one the limit refused, opens the turn for 12 hours, up to one card
+per spacing), backs only the targets that request named and buys what a
+reply's-end request buys, its proof before any meter start over; a routed
+card buys one window for one lane from the server's own launch record (never
+the parent's computer; the lane's computer not deleted and awake at the
+proof's write, which comes before the partner is asked), no backing. One
+counted request holds one target about 5 hours at most, by any client choice.
+What the account's token can send (the turn id at the send, a chat's
+`madeBy`, a lane's chat saved by its own computer, a presence report) is the
+app's word, not a check. In `/quality`, name the partner request and the
+server-side daily bound behind each new proof or meter reset.
 
 ## Main checkout
 
@@ -202,6 +249,16 @@ the app from unusable to smooth. Do not let them climb back.
 5. **Report it.** The PR body lists the rows you measured, with before and
    after numbers. If you could not measure (not on macOS, no display), say so
    and give what you did measure; the service benches run anywhere.
+6. **A measurement never calls GitHub and never runs an agent.** A dev app or
+   a brain on the shared home uses the owner's GitHub sign-in and spends the
+   owner's request budget, which every lane shares; a brain on a copy of a
+   project can resume that project's chats. Measure on isolated brains and rig
+   apps, which load `scripts/perf/net/no-github.cjs` and `no-agents.cjs`, and
+   count GitHub requests with
+   `scripts/perf/service/pr-github-requests.bench.mts` and its fake GitHub.
+   When a run does need the shared home, read `gh api rate_limit` (it is free)
+   before and between runs and stop when the budget drops. Rules:
+   `scripts/perf/net/README.md`.
 
 Numbers drift as DAEX grows, and that is expected. A spike is not.
 

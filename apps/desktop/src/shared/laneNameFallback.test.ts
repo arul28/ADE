@@ -27,11 +27,18 @@ describe("automatic lane identity fallback", () => {
     );
   });
 
-  it("recognizes only exact automatic temporary branches", () => {
-    expect(isAutoLaneTemporaryBranch("ade/1a2b3c4d")).toBe(true);
-    expect(isAutoLaneTemporaryBranch("ade/naming-auto-created-lanes")).toBe(false);
-    expect(isAutoLaneTemporaryBranch("feature/1a2b3c4d")).toBe(false);
-    expect(isAutoLaneTemporaryBranch("ade/ABCDEF12")).toBe(false);
+  // Both default prefixes: lanes made before the rename keep `ade/`.
+  it.each([
+    ["ade/1a2b3c4d", true],
+    ["daex/1a2b3c4d", true],
+    ["ade/naming-auto-created-lanes", false],
+    ["daex/naming-auto-created-lanes", false],
+    ["feature/1a2b3c4d", false],
+    ["ade/ABCDEF12", false],
+    ["daex/1a2b3c4d5", false],
+    ["xdaex/1a2b3c4d", false],
+  ])("recognizes only exact automatic temporary branches: %s", (branch, expected) => {
+    expect(isAutoLaneTemporaryBranch(branch)).toBe(expected);
   });
 
   it("keeps a title and derives the branch when AI copies a mentioned lane's fragment", () => {
@@ -91,7 +98,7 @@ describe("automatic lane identity fallback", () => {
       adoptedAiTitle: true,
       aiBranchFragment: "chat-mention-tags",
       identityTitle: "Ok Something Super Weird Happened",
-      occupied: (ref) => ref === "ade/chat-mention-tags",
+      occupied: (ref) => ref === "daex/chat-mention-tags",
     })).toBe("ok-something-super-weird-happened");
   });
 });

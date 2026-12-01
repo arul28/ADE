@@ -336,8 +336,11 @@ creates a session) drives the sidebar dot, dock badge and the phone's
 
 The CTO lives on one machine per project (`cto.homeMachine`). The page asks for
 one (`CtoHomeChooser.tsx`); a DAEX Cloud home is offered on paid plans, on the
-smallest computer (`ctoCloudHomeService.ts`). Turns and routines run only on the
-home.
+smallest computer (`ctoCloudHomeService.ts`). It reuses the repository's earlier
+CTO computer, and makes a new one only when two good reads of the account's
+computers (the second after the server's 5-second kept list) both lack it; a
+failed read makes nothing and the start says to try again. Turns and routines
+run only on the home.
 
 The home writes a copy to the account vault after every change (debounced, and at
 shutdown), naming the revision it read. A new home adopts it once per move
@@ -363,7 +366,12 @@ home, including lanes the copy names (`lanesNamedInText`).
 - **Calm chat** (`presentation.profile === "persistent_identity"`): one
   `CtoWorkingLine` for the live turn, quiet chips for state changes, a
   `cto_learned` row with Undo, spawn rows ("Started a new task", "N background
-  tasks"), reaction badges, and a "Fresh context" hairline.
+  tasks"), reaction badges, and a "Fresh context" hairline. The working line
+  is the CTO's own avatar, shrunk, with one status phrase. A digest line
+  ("N need you · N working") opens Waiting on you. Real warnings (a failed
+  check, a hit rate limit) still show; hook, config and "approaching" notices
+  do not. iOS follows the same rules (`CtoChatChrome.swift`,
+  `CtoWaitingOnYou.swift`).
 
 ### Welcome
 

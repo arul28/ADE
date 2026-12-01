@@ -143,6 +143,7 @@ import { writeClientLayout } from "../ui/clientLayoutStore";
 import { requireChatPin, withChatPin } from "../chat/chatMachinePin";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
+import { markFoundHere } from "../../onboarding/foundFeatures";
 
 const BULK_SESSION_DELETE_CONCURRENCY = 4;
 
@@ -1594,6 +1595,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       targetSessionId: targetId,
       projectKey: projectStateKey,
     }).gridSets);
+    markFoundHere("grid-view");
     work.openSessionTab(draggedId);
     work.setActiveItemId(draggedId);
   });
@@ -1616,6 +1618,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       writeClientLayout("tiling", set.layoutId, tree, projectBinding);
     }
     work.setGridSets(next);
+    markFoundHere("grid-view");
     work.openSessionTab(draggedId);
     work.setActiveItemId(draggedId);
   });
@@ -1643,6 +1646,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
     const layoutId = makeGridLayoutId(projectStateKey, id);
     writeClientLayout("tiling", layoutId, buildWorkSessionTilingTree(ids), projectBinding);
     work.setGridSets([...detached, { id, layoutId, sessionIds: ids }]);
+    markFoundHere("grid-view");
     work.openSessionTab(ids[0]!);
     work.setActiveItemId(ids[0]!);
   }, [projectBinding, projectStateKey, work]);
@@ -2285,7 +2289,10 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
             workFoldBusyLanes={work.workFoldBusyLanes}
             setWorkFoldBusyLanes={work.setWorkFoldBusyLanes}
             workFocusGrid={work.workFocusGrid}
-            setWorkFocusGrid={work.setWorkFocusGrid}
+            setWorkFocusGrid={(enabled: boolean) => {
+              if (enabled) markFoundHere("grid-view");
+              work.setWorkFocusGrid(enabled);
+            }}
             onFocusQueueChange={focus.setQueueItems}
             focusMarks={focus.marks}
             focusPager={focus.pager}
@@ -2293,7 +2300,8 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
             workLaneOrder={work.workLaneOrder}
             reorderWorkLanes={work.reorderWorkLanes}
             handoffJobs={handoffLaunchJobs}
-            crossMachineSyncActive={active}
+            // Held in the sidebar under History too, so other machines' rows stay live there.
+            crossMachineSyncActive={work.listShown}
             firstLoadRetrying={work.firstLoadRetrying}
           />
       </div>

@@ -26,6 +26,7 @@
 import { boundedAgentReason } from "../../../shared/chatErrorPresentation";
 import type { AcpChatProvider } from "../../../shared/types/chat";
 import {
+  acpAgentErrorText,
   AcpRequestTimeoutError,
   AcpRpcError,
   createAcpConnection,
@@ -160,38 +161,58 @@ function loginBlocker(provider: AcpChatProvider): string {
   return `${dialect.displayName} is not signed in. Run \`${dialect.authProbe.loginCommand}\` in a terminal${keyHint}, then refresh AI settings.`;
 }
 
+/**
+ * The last sign-in verdict (`ready` or `auth-failed`) per provider. A runtime
+ * failure is not one, so it never stands in between: ready, a timeout, then
+ * signed out still reads as a sign-in change.
+ */
+const lastSignInVerdict = new Map<AcpChatProvider, "ready" | "auth-failed">();
+
 function publishResult(
   provider: AcpChatProvider,
   result: AcpAuthProbeResult,
   detail?: ProviderRuntimeFailureDetail,
 ): void {
-  // A sign-in that changed state may now be a different account, whose models differ.
-  const before = getProviderRuntimeHealth(provider)?.state ?? null;
-  if (before !== null && before !== result.state && (before === "ready" || result.state === "ready")) {
-    // Loaded on use: model discovery imports this module.
-    void import("../chat/acpHost/acpModelDiscovery")
-      .then((discovery) => discovery.markAcpModelCatalogStale(provider))
-      .catch(() => undefined);
-  }
   switch (result.state) {
     case "ready":
       reportProviderRuntimeReady(provider);
-      return;
+      break;
     case "auth-failed":
       reportProviderRuntimeAuthFailure(provider, result.message);
-      return;
+      break;
     case "runtime-failed":
       reportProviderRuntimeFailure(provider, result.message, detail);
-      return;
+      break;
   }
+  // A sign-in that changed state may now be a different account, whose models
+  // differ. Only a sign-in change counts, compared with the last sign-in
+  // verdict: a runtime failure (a timeout, a slow cold start) and its recovery
+  // are the same account, and marking the list old on each flip started the
+  // agent again every time. A refusal the probe could not name but the health
+  // record reads as a sign-in failure ("authentication failed") counts as one.
+  const verdict: "ready" | "auth-failed" | null = result.state === "runtime-failed"
+    ? (getProviderRuntimeHealth(provider)?.state === "auth-failed" ? "auth-failed" : null)
+    : result.state;
+  if (!verdict) return;
+  const before = lastSignInVerdict.get(provider);
+  lastSignInVerdict.set(provider, verdict);
+  if (before === undefined || before === verdict) return;
+  // Loaded on use: model discovery imports this module.
+  void import("../chat/acpHost/acpModelDiscovery")
+    .then((discovery) => discovery.markAcpModelCatalogStale(provider))
+    .catch(() => undefined);
 }
 
 /** Drop cached verdicts: one provider's after its sign-in changed, or all. */
 export function resetAcpAuthProbeCache(provider?: AcpChatProvider): void {
+  // A sign-in change already marks the list old (`noteProviderModelsChanged`);
+  // the next verdict starts a new comparison.
   if (!provider) {
     probeCache.clear();
+    lastSignInVerdict.clear();
     return;
   }
+  lastSignInVerdict.delete(provider);
   for (const key of [...probeCache.keys()]) {
     if (key.startsWith(`${provider}:`)) probeCache.delete(key);
   }
@@ -383,7 +404,7 @@ export async function probeAcpProviderAuth(
         if (isAcpAuthError(error) || error instanceof AcpRequestTimeoutError) {
           // The agent's own reason (not entitled, key expired) beats a generic hint.
           const reason = !(error instanceof AcpRequestTimeoutError) && error instanceof Error
-            ? boundedAgentReason(error.message)
+            ? boundedAgentReason(acpAgentErrorText(error))
             : "";
           return { state: "auth-failed", message: reason ? `${loginBlocker(provider)} The agent said: ${reason}` : loginBlocker(provider) };
         }

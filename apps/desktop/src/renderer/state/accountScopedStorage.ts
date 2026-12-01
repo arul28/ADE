@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import type { AdeAccountStatus } from "../../shared/types";
 import { accountSessionState, fetchAccountStatus, subscribeAccountStatus } from "../lib/account";
 import { isWebClientMode } from "../lib/webClientMode";
@@ -21,7 +22,7 @@ import { isWebClientMode } from "../lib/webClientMode";
  */
 
 /** The account signed in here: its user id, null while signed out, undefined until a status says. */
-type Scope = string | null | undefined;
+export type AccountScope = string | null | undefined;
 
 type Copy = {
   key: string;
@@ -31,7 +32,7 @@ type Copy = {
   unsaved: { value: unknown } | null;
 };
 
-export type AccountScopedCopy = {
+type AccountScopedCopy = {
   /** Keeps `value` for the account signed in now (never on ADE Web). */
   save(value: unknown): void;
   /** Drops the stored copy (the store keeps its memory). */
@@ -39,13 +40,15 @@ export type AccountScopedCopy = {
 };
 
 const copies: Copy[] = [];
-let scope: Scope = undefined;
+let scope: AccountScope = undefined;
 let watching = false;
 /** Moves on when the account is first known and at each sign-out or change of account (see `accountScopeGeneration`). */
 let generation = 0;
-const changeListeners = new Set<() => void>();
+/** The generation the first answer set; null until the account is first known. */
+let firstAnswerGeneration: number | null = null;
+const scopeListeners = new Set<(next: AccountScope, previous: AccountScope) => void>();
 
-function scopeOf(status: AdeAccountStatus): Scope {
+function scopeOf(status: AdeAccountStatus): AccountScope {
   if (status.signedIn) return status.userId?.trim() || undefined;
   // A session that could not be read is no answer: the same account may still be signed in.
   return accountSessionState(status) === "unreadable" ? undefined : null;
@@ -105,12 +108,13 @@ function settle(copy: Copy): void {
   }
 }
 
-function noteScope(next: Scope): void {
+function noteScope(next: AccountScope): void {
   if (next === undefined || next === scope) return;
   const previous = scope;
   scope = next;
-  // A read still on its way started before this answer: its account is not known.
+  // A read still on its way started under the last account (or before any was known).
   generation += 1;
+  if (previous === undefined) firstAnswerGeneration = generation;
   for (const copy of copies) {
     if (previous === undefined) {
       settle(copy);
@@ -121,9 +125,8 @@ function noteScope(next: Scope): void {
     remove(copy.key);
     copy.forget();
   }
-  if (previous !== undefined) {
-    for (const listener of changeListeners) listener();
-  }
+  // After every copy has settled (a first answer restores them first).
+  for (const listener of scopeListeners) listener(next, previous);
 }
 
 function watch(): void {
@@ -141,6 +144,42 @@ function watch(): void {
 }
 
 /**
+ * The account signed in here, as this module believes it: the user id, `null`
+ * while signed out, `undefined` until a real status says. Only a status that
+ * was read counts: a read that failed ("unreadable") is no answer, and a
+ * made-up "signed out" (a missing bridge, a failed call) is never published.
+ * Nothing account-owned may be read back while it is `undefined`.
+ */
+export function accountScope(): AccountScope {
+  watch();
+  return scope;
+}
+
+/**
+ * Runs when the account becomes known (`previous` undefined), and at each
+ * sign-out or change of account after that, once every account-scoped copy
+ * has settled (so a first answer has already restored them). Answers the
+ * unsubscribe.
+ */
+export function onAccountScope(listener: (next: AccountScope, previous: AccountScope) => void): () => void {
+  scopeListeners.add(listener);
+  watch();
+  return () => scopeListeners.delete(listener);
+}
+
+/**
+ * A storage key that belongs to the account signed in here: `parts` joined
+ * with ":", then "::" and the account (`signed-out` while signed out). Null
+ * while the account is not known: nothing is read or written under a guess.
+ * A value kept under one account's key is never read for another.
+ */
+export function accountScopedKey(...parts: string[]): string | null {
+  const current = accountScope();
+  if (current === undefined) return null;
+  return `${parts.join(":")}::${current === null ? "signed-out" : current}`;
+}
+
+/**
  * Moves on each time the account signed in here changes or signs out. A read
  * that started before a change answers for the last account: its caller
  * compares this before and after, and drops the answer when it moved.
@@ -149,14 +188,51 @@ export function accountScopeGeneration(): number {
   return generation;
 }
 
+/** Which account a read started under: the account then, and its generation. */
+export type AccountReadStamp = { readonly scope: AccountScope; readonly generation: number };
+
+/** Taken when a read starts; `isAccountReadCurrent` says later whether its answer is still this account's. */
+export function accountReadStamp(): AccountReadStamp {
+  watch();
+  return { scope, generation };
+}
+
+/**
+ * Whether the answer to a read stamped `stamp` may still be shown: true until
+ * the account changes after the stamp was taken (a sign-out or another
+ * account). A read stamped while the account was not known yet (at launch,
+ * before the status answers) stays current through that first answer, and
+ * only through it: the first account to be known is the one it was read for.
+ * Saving is stricter: a stamp whose `scope` is undefined names no account,
+ * so nothing is saved for it (`laneCacheOwnerOf` in `persistedLaneCache.ts`).
+ */
+export function isAccountReadCurrent(stamp: AccountReadStamp): boolean {
+  if (stamp.generation === generation) return true;
+  return stamp.scope === undefined && firstAnswerGeneration === generation;
+}
+
+/** Two read stamps of the same account and generation. */
+export function sameReadStamp(a: AccountReadStamp | null | undefined, b: AccountReadStamp | null | undefined): boolean {
+  return a?.generation === b?.generation && a?.scope === b?.scope;
+}
+
+function subscribeAccountScope(onChange: () => void): () => void {
+  return onAccountScope(() => onChange());
+}
+
+/** The account signed in here (`accountScope`), as a React value that follows it. */
+export function useAccountScope(): AccountScope {
+  return useSyncExternalStore(subscribeAccountScope, accountScope, () => undefined);
+}
+
 /**
  * Runs after another account signs in here, or the account signs out, for a
  * store that holds account data in memory only. Answers the unsubscribe.
  */
 export function onAccountScopeChange(listener: () => void): () => void {
-  changeListeners.add(listener);
-  watch();
-  return () => changeListeners.delete(listener);
+  return onAccountScope((_next, previous) => {
+    if (previous !== undefined) listener();
+  });
 }
 
 /**

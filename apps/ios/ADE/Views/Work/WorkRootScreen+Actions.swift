@@ -266,7 +266,9 @@ extension WorkRootListScreen {
   }
 
   @MainActor
-  func resetWorkProjectionForProjectChange(_ projectId: String?) {
+  /// `keepOpenPage`: the project id changed under the same account project,
+  /// so the open chat or launch page stays; the list data still reloads.
+  func resetWorkProjectionForProjectChange(_ projectId: String?, keepOpenPage: Bool = false) {
     guard loadedProjectionProjectId != projectId
       || !sessions.isEmpty
       || !lanes.isEmpty
@@ -287,9 +289,11 @@ extension WorkRootListScreen {
     sessionPresentation = .empty
     selectedSessionIds = []
     isSelecting = false
-    selectedSessionTransitionId = nil
-    path = NavigationPath()
-    cloudLaunchPageOpen = false
+    if !keepOpenPage {
+      selectedSessionTransitionId = nil
+      path = NavigationPath()
+      cloudLaunchPageOpen = false
+    }
     lastWorkProjectionReloadRevision = nil
     lastWorkLocalProjectionReload = .distantPast
     lastCoalescedChatSummaryRefresh = .distantPast

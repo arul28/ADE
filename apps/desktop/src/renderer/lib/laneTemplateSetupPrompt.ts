@@ -34,7 +34,7 @@ export function buildLaneTemplateSetupPrompt(args: {
     "## What you need to know",
     `- A lane is a git worktree of this repo in its own folder. New lanes are plain worktrees: ${BRAND.NAME} does not copy, link or install any packages into them.`,
     "- A lane template says what happens when a lane is created. It can copy env files, install packages, copy paths from the main checkout, and run a setup script. With `injectPrimaryPath: true`, the setup script gets `$PRIMARY_WORKTREE_PATH` (the main checkout).",
-    "- The default template runs for every new lane on that machine. Templates are stored per machine (in that machine's `.ade/local.yaml`) and do not sync.",
+    "- The default template runs for every new lane on that machine. Templates are stored per machine (in that machine's `local.yaml` in the project's data folder, `.daex/` or `.ade/`) and do not sync.",
     `- This chat runs in the main checkout on ${args.machineName}, so a template you save here is for ${args.machineName}.`,
     `- Read \`${BRAND.CLI} help lanes\` and the daex-lanes-git skill for the template commands (\`${BRAND.CLI} lanes templates …\`, \`${BRAND.CLI} lanes deps\`).`,
     "",

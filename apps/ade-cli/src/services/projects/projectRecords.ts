@@ -1,10 +1,12 @@
+import path from "node:path";
 import {
   decodeProjectRecordIcon,
-  decodeProjectRecordName,
+  decideProjectRecordName,
   isSendableProjectRecordValue,
   PROJECT_RECORD_ICON_KEY,
   PROJECT_RECORD_NAME_KEY,
   PROJECT_RECORD_NO_ICON,
+  PROJECT_RECORD_NO_NAME,
   projectRecordScope,
   projectRecordSendOutcome,
   type ProjectRecordIconValue,
@@ -20,6 +22,7 @@ import {
   type ProjectRecordIconDecision,
   type ProjectRecordStore,
 } from "../../../../desktop/src/main/services/projects/projectRecordHost";
+import type { RepositoryKeys } from "../../../../desktop/src/shared/repositoryAliases";
 
 /**
  * The shared project record (`shared/projectRecord.ts`) as the brain reads
@@ -38,6 +41,13 @@ import {
  * desktop keeps. This machine shows the pending value, and the next read or
  * write that reaches the store sends it first. With sync off the stand-in is
  * the store, and nothing is pending.
+ *
+ * The name follows a renamed repository (`repositoryKeys`): it is saved under
+ * the repository's current address when this computer proved it, and read
+ * from every address this computer proved, the current one first. An
+ * address the account list names but this computer did not prove is never
+ * read or written (a new repository can take an old name). The icon is still
+ * filed under the folder's own address.
  */
 
 type RecordLogger = { warn(event: string, data?: Record<string, unknown>): void };
@@ -68,12 +78,36 @@ export function createMachineProjectRecords(args: {
    * stand-in and pending files in its `.ade` folder.
    */
   folderRefused?: (project: ProjectRecordTarget) => boolean;
+  /**
+   * The repository's keys for a folder's own address (`repositoryKeysOnThisComputer`
+   * with the signed-in account). Without it, the own address only.
+   */
+  repositoryKeys?: (own: string) => Pick<RepositoryKeys, "write" | "read">;
   now?: () => number;
 }) {
   const now = args.now ?? Date.now;
   const migrationAttempts = new Map<string, number>();
   let snapshot: { at: number; rows: Map<string, unknown> } | null = null;
   const scopeOf = (project: ProjectRecordTarget): string | null => projectRecordScope(project.gitOriginUrl ?? null);
+  /** Keys by own address, kept a second like the snapshot: a project list asks for each project's. */
+  const keysMemo = new Map<string, { at: number; keys: Pick<RepositoryKeys, "write" | "read"> }>();
+  /** Where the name is written, and read (the first key holding a value decides). */
+  const nameKeysOf = (project: ProjectRecordTarget): Pick<RepositoryKeys, "write" | "read"> | null => {
+    const own = scopeOf(project);
+    if (!own) return null;
+    if (!args.repositoryKeys) return { write: own, read: [own] };
+    const memo = keysMemo.get(own);
+    if (memo && now() - memo.at <= SNAPSHOT_MS) return memo.keys;
+    try {
+      const keys = args.repositoryKeys(own);
+      if (keysMemo.size >= MIGRATION_MEMO_MAX) keysMemo.clear();
+      keysMemo.set(own, { at: now(), keys });
+      return keys;
+    } catch (error) {
+      args.logger.warn("project.record_keys_failed", { error: error instanceof Error ? error.message : String(error) });
+      return { write: own, read: [own] };
+    }
+  };
 
   const accountValue = (store: ProjectRecordAccountStore, scope: string, key: string): unknown => {
     if (!snapshot || now() - snapshot.at > SNAPSHOT_MS) {
@@ -197,10 +231,17 @@ export function createMachineProjectRecords(args: {
       return decideProjectRecordIcon(scope, scope ? read(project, scope, PROJECT_RECORD_ICON_KEY) : undefined);
     },
 
-    /** The shared display name, or null to keep the local one. */
+    /**
+     * The name to show: the shared display name; the folder's name when the
+     * account cleared it (a clear is final, so a name this machine keeps for
+     * the folder doesn't come back); null to keep the local one.
+     */
     name(project: ProjectRecordTarget): string | null {
-      const scope = scopeOf(project);
-      return scope ? decodeProjectRecordName(read(project, scope, PROJECT_RECORD_NAME_KEY)) : null;
+      const keys = nameKeysOf(project);
+      if (!keys) return null;
+      const decision = decideProjectRecordName(keys.read, (scope) => read(project, scope, PROJECT_RECORD_NAME_KEY));
+      if (decision.state === "name") return decision.name;
+      return decision.state === "none" ? path.basename(project.rootPath) : null;
     },
 
     /**
@@ -209,8 +250,24 @@ export function createMachineProjectRecords(args: {
      * on this machine) or it was not stored (logged).
      */
     writeName(project: ProjectRecordTarget, value: ProjectRecordNameValue): boolean {
-      const scope = scopeOf(project);
-      return scope ? write(project, scope, PROJECT_RECORD_NAME_KEY, value) : false;
+      const keys = nameKeysOf(project);
+      return keys ? write(project, keys.write, PROJECT_RECORD_NAME_KEY, value) : false;
+    },
+
+    /**
+     * Clears the shared name: every machine shows its folder's name again.
+     * "No name" goes under every address this computer proved, so a machine
+     * that reads only an older one doesn't keep its old name. False as for
+     * `writeName` (any address not stored).
+     */
+    clearName(project: ProjectRecordTarget): boolean {
+      const keys = nameKeysOf(project);
+      if (!keys) return false;
+      let stored = true;
+      for (const scope of new Set([keys.write, ...keys.read])) {
+        if (!write(project, scope, PROJECT_RECORD_NAME_KEY, PROJECT_RECORD_NO_NAME)) stored = false;
+      }
+      return stored;
     },
 
     /** Stores the icon a user just chose here. False when it was not stored (logged). */

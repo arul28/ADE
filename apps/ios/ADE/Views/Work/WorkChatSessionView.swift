@@ -869,6 +869,12 @@ struct WorkChatSessionView: View {
   @State var isNearBottom = true
   @State var unreadBelowCount = 0
   @State var lastTimelineTailId: String?
+  /// The CTO thread's drawn row ids at the last timeline change: its "new
+  /// messages below" counts only rows it newly draws, not the hidden work
+  /// (and not a page shift that drops an old row as a new one arrives).
+  @State var lastCtoDrawnRowIds: Set<String> = []
+  /// The digest line's height, grown with Dynamic Type like its caption.
+  @ScaledMetric(relativeTo: .caption) var ctoDigestHeight: CGFloat = ctoDigestLineHeight
   @State var scrollViewportHeight: CGFloat = 0
   @State var scrollViewportWidth: CGFloat = 0
   /// The transcript's frame in the chat column's space. It extends under the
@@ -1145,6 +1151,11 @@ struct WorkChatSessionView: View {
   /// The CTO thread's "Waiting on you" card shows (it stands above the pill
   /// row, so the jump-to-latest button keeps a row of its own).
   @State var ctoNeedsShown = false
+  /// The "Waiting on you" card is open (the digest line at the top opens it).
+  @State var ctoNeedsOpen = false
+  /// The digest line ("1 needs you · 2 working") shows at the top.
+  @State var ctoDigestShown = false
+  @State var ctoVisibleEntriesCache = CtoVisibleEntriesCache()
   /// Messages ADE Cloud holds for this chat while its computer is asleep:
   /// drawn after the transcript as the person's own messages, with the
   /// working line while the server moves them. Nil for any other chat.
@@ -1154,6 +1165,13 @@ struct WorkChatSessionView: View {
   /// declined). Nil for a chat on the person's own machines, and wherever
   /// the host doesn't set it. Read through `sponsoredChatInstanceId`.
   var sponsoredInstanceId: String? = nil
+  /// The account's ADE Free Models state, when this chat runs an ADE Free
+  /// Model the person agreed to (on any machine). Nil otherwise, and wherever
+  /// the host doesn't set it. Read through `sponsoredChatFreeModels`.
+  var sponsoredFreeModels: CloudFreeModelsState? = nil
+  /// Pricing v3: this chat holds the live cloud iPhone (`cloudHeldPhoneId`), so
+  /// it shows ads on any machine. False wherever the host doesn't set it.
+  var sponsoredHoldsPhone = false
   /// Where the place under the last reply sits on screen. `@State`, not
   /// observed: only the slot redraws when it moves.
   @State var sponsoredSlot = WorkSponsoredSlotModel()
@@ -1673,15 +1691,14 @@ struct WorkChatSessionView: View {
   var visibleTimelineRenderEntries: [WorkTimelineRenderEntry] {
     let entries = timelinePresentation.renderEntries
     guard ctoLive != nil else { return entries }
-    // The CTO thread hides its plumbing cards: drop them here, not in the row
-    // view, so they leave no empty row (and its spacing) behind.
-    return entries.filter { entry in
-      if case .entry(let timelineEntry) = entry.payload,
-         case .eventCard(let card) = timelineEntry.payload,
-         ctoThreadHidesCard(card) {
-        return false
+    // The CTO thread shows its replies, not its work: drop the rows here, not
+    // in the row view, so they leave no empty row (and its spacing) behind.
+    let activity = turnToolActivity
+    return ctoVisibleEntriesCache.entries(key: frame.map { "\(session.id)#\($0.revision)" }) {
+      entries.filter { entry in
+        guard case .entry(let timelineEntry) = entry.payload else { return true }
+        return !ctoThreadHidesEntry(timelineEntry, activity: activity)
       }
-      return true
     }
   }
 
@@ -1775,9 +1792,10 @@ struct WorkChatSessionView: View {
 
   /// The Chat info pill: shown only while something is going on (a subagent
   /// or background work running, or proof filed), not for every chat that
-  /// ever had a subagent.
+  /// ever had a subagent. Never on the CTO thread: its spawn rows and digest
+  /// line say what runs, and its proof stays in Chat Info (header button).
   var showsComposerChatInfoBadge: Bool {
-    inputLockMessage == nil && chatInfoPill != nil && onOpenChatInfo != nil
+    ctoLive == nil && inputLockMessage == nil && chatInfoPill != nil && onOpenChatInfo != nil
   }
 
   var showsComposerPrBadge: Bool {
@@ -2243,7 +2261,7 @@ struct WorkChatSessionView: View {
               streamingAssistantMessageId: streamingAssistantMessageId,
               maxUserBubbleWidth: maxUserBubbleWidth
             )
-            WorkSponsoredInlineOutlet(sessionId: session.id, turnId: host.turnId, slot: sponsoredSlot)
+            WorkSponsoredInlineOutlet(sessionId: session.id, turnId: host.turnId, slot: sponsoredSlot, freeModels: sponsoredChatFreeModels)
           }
         } else {
           timelineRenderEntryView(
@@ -2260,14 +2278,17 @@ struct WorkChatSessionView: View {
     case .streamingStatus:
       streamingStatusSection
     case .sponsored:
-      if let instanceId = sponsoredChatInstanceId, let turn = sponsoredSlotTurn {
+      if sponsoredChatShowsCards, let turn = sponsoredSlotTurn {
+        // An ADE Free Models chat asks on its own state and names no computer.
+        let freeModels = sponsoredChatFreeModels
         WorkSponsoredReplySlot(
-          instanceId: instanceId,
+          instanceId: freeModels == nil ? sponsoredChatInstanceId : nil,
           sessionId: session.id,
           turn: turn,
           slot: sponsoredSlot,
           dockAvailable: sponsoredDockAvailable,
-          inlineHostRowId: sponsoredSlot.inlineHost?.rowId
+          inlineHostRowId: sponsoredSlot.inlineHost?.rowId,
+          freeModels: freeModels
         )
       }
     case .tail:
@@ -2284,6 +2305,24 @@ struct WorkChatSessionView: View {
     guard let sponsoredInstanceId, !isPersonalChat, chatSummaryContext.isAvailable,
           chatSummaryContext.spawnKind != .subagent, chatSummaryContext.orchestrationParentSessionId == nil else { return nil }
     return sponsoredInstanceId
+  }
+
+  /// The ADE Free Models state of a chat that shows their cards: never a
+  /// subagent's view. Personal chats count: they are on any machine too.
+  var sponsoredChatFreeModels: CloudFreeModelsState? {
+    guard let sponsoredFreeModels, chatSummaryContext.isAvailable,
+          chatSummaryContext.spawnKind != .subagent, chatSummaryContext.orchestrationParentSessionId == nil else { return nil }
+    return sponsoredFreeModels
+  }
+
+  /// A chat that may show sponsored cards: an ADE Cloud Free chat, or one
+  /// running an ADE Free Model.
+  var sponsoredChatShowsCards: Bool { sponsoredChatFreeModels != nil || sponsoredChatInstanceId != nil || sponsoredChatHoldsPhone }
+
+  /// A chat on any machine holding the cloud iPhone shows ads (Pricing v3): never a subagent's view.
+  var sponsoredChatHoldsPhone: Bool {
+    sponsoredHoldsPhone && chatSummaryContext.isAvailable && chatSummaryContext.spawnKind != .subagent
+      && chatSummaryContext.orchestrationParentSessionId == nil && cloudPricing() != nil && cloudChatAdsMayShow()
   }
 
   /// The prompt box is on screen (no sign-in card stands in for it), so a
@@ -2319,8 +2358,8 @@ struct WorkChatSessionView: View {
   /// turns and only in a chat that can show one: nil while a turn streams,
   /// while ADE Cloud holds a message, or after a failed or stopped turn.
   var sponsoredSlotTurn: CloudSponsoredTurn? {
-    guard sponsoredChatInstanceId != nil, !showsStreamingStatus, cloudHeld?.messages.isEmpty ?? true,
-          let turn = cloudSponsoredLastFinishedTurn(transcript), turn.isFresh() else { return nil }
+    guard sponsoredChatShowsCards, !showsStreamingStatus, cloudHeld?.messages.isEmpty ?? true,
+          let turn = cloudSponsoredLastFinishedTurn(transcript, pausedRecovery: sponsoredFreeModels != nil), turn.isFresh() else { return nil }
     return turn
   }
 
@@ -2715,7 +2754,7 @@ struct WorkChatSessionView: View {
 
       if ctoLive != nil {
         // The CTO's children that need the person ("Waiting on you").
-        CtoWaitingOnYouSlot()
+        CtoWaitingOnYouSlot(open: ctoNeedsOpen)
       }
 
       if pillRow.shown {
@@ -2776,12 +2815,17 @@ struct WorkChatSessionView: View {
           // An ADE Cloud chat's sponsored card docked above the prompt box
           // (the `above_prompt` format); takes no room otherwise.
           WorkSponsoredDockSlot(
-            instanceId: sponsoredChatInstanceId,
+            instanceId: sponsoredChatFreeModels == nil ? sponsoredChatInstanceId : nil,
             sessionId: session.id,
             turnActive: showsStreamingStatus,
             turn: sponsoredSlotTurn,
-            slot: sponsoredSlot
+            slot: sponsoredSlot,
+            freeModels: sponsoredChatFreeModels
           )
+          // An ADE Free Models chat whose account is locked or throttled: one calm line.
+          if let freeModels = sponsoredChatFreeModels {
+            WorkFreeModelsChatNotice(state: freeModels)
+          }
           if let upgrade = shownModelUpgradeOffer {
             // A tab on the prompt box, inset from its sides.
             WorkModelUpgradeStrip(
@@ -2884,6 +2928,7 @@ struct WorkChatSessionView: View {
       sessionId: session.id,
       turnActive: isStreamingTurn,
       eventToken: transcript.count,
+      open: ctoNeedsOpen,
       shown: $ctoNeedsShown
     )
     // Whether the sign-in card stands in for the composer before a send.
@@ -3050,7 +3095,7 @@ struct WorkChatSessionView: View {
       contentFitsViewport: geometry.contentFitsViewport
     )
     requestOlderHistoryIfScrolledNearTop(distanceFromTop: geometry.distanceFromTop)
-    if sponsoredChatInstanceId != nil {
+    if sponsoredChatShowsCards {
       sponsoredSlot.update(
         distanceFromBottom: geometry.distanceFromBottom,
         // Below the card: its cell's bottom margin, then the gutter cell with both of its margins.
@@ -3095,7 +3140,7 @@ struct WorkChatSessionView: View {
             LinearGradient(
               stops: [
                 .init(color: .clear, location: 0),
-                .init(color: .clear, location: 0.45),
+                .init(color: .clear, location: transcriptTopMaskClearEnd),
                 .init(color: .black, location: 1),
               ],
               startPoint: .top,
@@ -3140,6 +3185,22 @@ struct WorkChatSessionView: View {
         }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .overlay(alignment: .top) {
+      if let ctoLive {
+        // The CTO thread's digest ("1 needs you · 2 working"), right under the
+        // header; the thread's top inset makes room for it.
+        CtoDigestSlot(
+          live: ctoLive,
+          open: ctoNeedsOpen,
+          onToggle: { withAnimation(.snappy(duration: 0.2)) { ctoNeedsOpen.toggle() } },
+          shown: $ctoDigestShown
+        )
+        // The thread's own leading edge.
+        .padding(.horizontal, 16)
+        .frame(maxWidth: workChatReadableWidth, alignment: .leading)
+        .padding(.top, max(0, transcriptHeaderInset - transcriptSafeInsets.top - 2))
+      }
+    }
     .coordinateSpace(.named(workChatColumnCoordinateSpace))
     .background(workChatCanvasBackground.ignoresSafeArea())
     .adeNavigationGlass()
@@ -3312,6 +3373,19 @@ struct WorkChatSessionView: View {
   /// Band the header covers at the top of the transcript: the status bar and
   /// header the transcript grew under.
   var transcriptTopInset: CGFloat {
+    transcriptHeaderInset + (ctoLive != nil && ctoDigestShown ? ctoDigestHeight : 0)
+  }
+
+  /// Where the top fade turns from clear: under the CTO digest line the
+  /// thread stays clear, so the line never sits over a message.
+  var transcriptTopMaskClearEnd: CGFloat {
+    guard ctoLive != nil, ctoDigestShown, transcriptTopInset > 0 else { return 0.45 }
+    return max(0.45, (transcriptTopInset - 4) / transcriptTopInset)
+  }
+
+  /// The header's part of `transcriptTopInset`; the CTO digest line sits
+  /// right under it.
+  var transcriptHeaderInset: CGFloat {
     // The Duo column's thread starts under a native bar, whose scroll-edge
     // effect softens the first few points; the first message starts clear of it.
     // A phone held landscape reports no top band, yet the header's capsules
@@ -3407,7 +3481,12 @@ struct WorkChatSessionView: View {
           let previousTailId = lastTimelineTailId
           let nextTailId = timelinePresentation.timelineLastId
           lastTimelineTailId = nextTailId
-          let delta = newCount - oldCount
+          var delta = newCount - oldCount
+          if ctoLive != nil {
+            let drawn = Set(visibleTimelineRenderEntries.map(\.id))
+            delta = min(delta, drawn.subtracting(lastCtoDrawnRowIds).count)
+            lastCtoDrawnRowIds = drawn
+          }
           guard delta > 0 else { return }
           // Older-page prepends grow the timeline above the viewport — the
           // newest entry stays put. Don't autoscroll to the bottom or flag
@@ -3701,7 +3780,11 @@ struct WorkChatSessionView: View {
       .environment(\.workChatAttachIssue, onAttachIssue.map(WorkChatAttachIssueAction.init))
       .environment(\.workChatAttachGitHubIssue, onAttachGitHubIssue.map(WorkChatAttachIssueAction.init))
       // Someone watches this ADE Cloud chat: the Index may answer its agent.
-      .background(WorkSponsoredViewerBeacon(instanceId: sponsoredChatInstanceId, slot: sponsoredSlot))
+      .background(WorkSponsoredViewerBeacon(
+        instanceId: sponsoredChatInstanceId,
+        slot: sponsoredSlot,
+        freeModelsChatId: sponsoredChatFreeModels == nil ? nil : session.id
+      ))
       .onReceive(sponsoredSlot.$placed) { placed in
         let key = placed?.key
         if sponsoredPlacedKey != key { sponsoredPlacedKey = key }
@@ -4853,13 +4936,13 @@ private struct WorkChatComposerDraftInput: View {
   @ViewBuilder
   private var stopAndSendSettingsMenu: some View {
     Section {
-      Menu {
+      ADEMenu {
         // Written bottom-up: the menu opens upward from the composer and iOS
         // lays items out nearest-first, so this reads Send, then Stop, each
         // listing its modes in table order.
         // Buttons, not a Picker: a mode the provider cannot honour is listed
         // disabled with the reason under it, as on desktop.
-        Menu {
+        ADEMenu {
           let current = stopAndSendSettingsCurrentStopMode
           let childCount = activeChildChatCount
           ForEach(stopAndSendSettingsStopModes.reversed(), id: \.self) { mode in

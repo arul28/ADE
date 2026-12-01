@@ -71,7 +71,10 @@ export function takeUnbilledOpenCodeChildCost(state: Pick<OpenCodeChildSessions,
 
 /** Remember a parent `subagent` call, so the child it launches carries its description. */
 export function rememberOpenCodeSubagentCall(state: OpenCodeChildSessions, callId: string, input: unknown): void {
-  const record = input && typeof input === "object" ? input as { description?: unknown; agent?: unknown } : {};
+  const record = input && typeof input === "object" ? input as { description?: unknown; agent?: unknown; sessionID?: unknown } : {};
+  // A follow-up to an existing child (`sessionID`) starts no new session, so
+  // a call left waiting here would label and link the next new child.
+  if (typeof record.sessionID === "string" && record.sessionID.trim()) return;
   const description = typeof record.description === "string" && record.description.trim()
     ? record.description.trim()
     : typeof record.agent === "string" ? `${record.agent} subagent` : "Subagent";

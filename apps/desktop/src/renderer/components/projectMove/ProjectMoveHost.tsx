@@ -17,7 +17,7 @@ const MoveProjectDialog = lazy(() => import("./MoveProjectDialog").then((module)
  * move reopens the project from its new folder, which remounts the page that
  * opened the dialog, and the Done step has to survive that.
  */
-type DialogTarget = { projectRoot: string; projectName: string } | null;
+type DialogTarget = { projectRoot: string; projectName: string; mode?: "move" | "rename" } | null;
 
 let dialogTarget: DialogTarget = null;
 const listeners = new Set<() => void>();
@@ -87,7 +87,8 @@ export function ProjectMoveHost() {
   const projectRoot = useAppStore((s) => (s.projectBinding?.kind === "remote" ? null : s.project?.rootPath ?? null));
   const record = target || !projectRoot
     ? null
-    : attention.find((entry) => arePathsEqual(entry.destinationRoot, projectRoot)) ?? null;
+    // Where the project is now: it may have moved on since (A → B → A).
+    : attention.find((entry) => arePathsEqual(entry.projectRootNow ?? entry.destinationRoot, projectRoot)) ?? null;
 
   useAppBanner(
     record && {
@@ -116,6 +117,7 @@ export function ProjectMoveHost() {
         }}
         projectRoot={target.projectRoot}
         projectName={target.projectName}
+        mode={target.mode ?? "move"}
       />
     </Suspense>
   );

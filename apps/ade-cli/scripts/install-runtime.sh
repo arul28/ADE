@@ -440,8 +440,6 @@ target="$(detect_target)"
 # `cpu` used to be re-derived here for the desktop-app upsell's manifest match.
 # That moved into `ade setup`, which reads the architecture from its own
 # process, so nothing in this script needs it any more.
-binary_name="ade-$target"
-archive_name="$binary_name.native.tar.gz"
 dest_dir="$(choose_install_dir)"
 runtime_dir="$ade_home/runtime/$target"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/ade-install.XXXXXX")"
@@ -453,13 +451,27 @@ install_started_at="$(date +%s)"
 print_banner
 printf '  Installing DAEX to %s\n\n' "$ade_home" >&2
 
+# The checksums first: they name the assets this release published. Releases
+# publish the runtime as daex-<target>; one published before the DAEX names has
+# only ade-<target> (a --version install of an older release).
+# DAEX-OLD-RELEASES: keep the ade-* branch while --version installs of releases
+# from before the rename are supported; not a window-end deletion.
+if ! download "$(asset_url "SHA256SUMS")" "$tmp_dir/SHA256SUMS"; then
+  [ "$version" = "latest" ] && die "could not download the DAEX runtime."
+  die "could not download DAEX $version. Check that it is a published release: https://github.com/$repo/releases"
+fi
+binary_name="daex-$target"
+if ! checksum_for_asset "$binary_name" >/dev/null 2>&1 \
+  && checksum_for_asset "ade-$target" >/dev/null 2>&1; then
+  binary_name="ade-$target"
+fi
+archive_name="$binary_name.native.tar.gz"
 if ! download_with_progress "$(asset_url "$binary_name")" "$tmp_dir/ade" "DAEX runtime"; then
   [ "$version" = "latest" ] && die "could not download the DAEX runtime."
   die "could not download DAEX $version. Check that it is a published release: https://github.com/$repo/releases"
 fi
 download_with_progress "$(asset_url "$archive_name")" "$tmp_dir/native.tar.gz" \
   "Native dependencies"
-download "$(asset_url "SHA256SUMS")" "$tmp_dir/SHA256SUMS"
 verify_asset_checksum "$binary_name" "$tmp_dir/ade"
 verify_asset_checksum "$archive_name" "$tmp_dir/native.tar.gz"
 downloaded_bytes="$((
@@ -726,8 +738,26 @@ elif [ ! -e "$dest_dir/daex" ]; then
 fi
 if [ "$daex_is_ours" = 1 ]; then
   rm -f "$dest_dir/daex" 2>/dev/null || true
-  ln -s ade "$dest_dir/daex" 2>/dev/null \
-    || printf 'ade install: could not create %s; use %s instead.\n' "$dest_dir/daex" "$dest_dir/ade" >&2
+  if ln -s ade "$dest_dir/daex" 2>/dev/null; then
+    # A release from before the DAEX names reads the link's name as a command
+    # ("Unknown command '.../daex'"). Keep the link only when the binary
+    # answers under it with a version line.
+    # DAEX-OLD-RELEASES: drop this check once --version installs of releases
+    # older than 1.2.138 no longer matter.
+    daex_version="$("$dest_dir/daex" --version 2>/dev/null || true)"
+    case "$daex_version" in
+      "ade "[0-9]* | "daex "[0-9]*) ;;
+      *)
+        rm -f "$dest_dir/daex" 2>/dev/null || true
+        # The version goes in the line: a 1.2.138+ install without `daex` is a
+        # regression, and a bug report must show it.
+        printf 'ade install: %s does not answer to `daex` yet; use `ade` (the `daex` command comes with the next release).\n' \
+          "$("$dest_dir/ade" --version 2>/dev/null | head -n 1)" >&2
+        ;;
+    esac
+  else
+    printf 'ade install: could not create %s; use %s instead.\n' "$dest_dir/daex" "$dest_dir/ade" >&2
+  fi
 else
   printf 'ade install: left the existing %s alone (it is not ours); use %s instead.\n' "$dest_dir/daex" "$dest_dir/ade" >&2
 fi

@@ -334,6 +334,17 @@ func isSyncCloudMoveRefusal(_ error: Error) -> Bool {
   (error as NSError).userInfo["ADEErrorCode"] as? String == syncCloudComputerMovingCode
 }
 
+/// An ADE Cloud computer that is going to sleep (its rest save is done)
+/// refuses new work with this code (`CLOUD_COMPUTER_SLEEPING_CODE`), before
+/// anything runs, and then drops its link. A send goes to the account's queue,
+/// which wakes it; a launch wakes it and starts again with the same launch id.
+/// The sentence travels as the message, so an older phone shows it as it is.
+let syncCloudComputerSleepingCode = "computer_sleeping"
+
+func isSyncCloudSleepRefusal(_ error: Error) -> Bool {
+  (error as NSError).userInfo["ADEErrorCode"] as? String == syncCloudComputerSleepingCode
+}
+
 /// A refused send with files or comments during a move: the account's queue
 /// can't take what is already on the old computer, so they stay in the
 /// composer. The desktop's line (`CHAT_MOVE_HOLDS_FILES_MESSAGE`).
@@ -375,6 +386,13 @@ func isSyncHostUnavailableError(_ error: Error) -> Bool {
 func isSyncRequestTimeoutError(_ error: Error) -> Bool {
   let nsError = error as NSError
   return nsError.domain == "ADE" && nsError.code == 23
+}
+
+/// Whether a request failed because its connection was torn down before an
+/// answer came (`teardownSocket` fails every pending request with code 26).
+func isSyncConnectionRetiredError(_ error: Error) -> Bool {
+  let nsError = error as NSError
+  return nsError.domain == "ADE" && nsError.code == 26
 }
 
 /// Whether a failed project-host repair lost its transport instead of being
@@ -1238,6 +1256,25 @@ struct SyncProjectOpenFailure: Equatable, Identifiable {
 /// Why adding a machine next to the primary failed; shown on that machine's row.
 struct SyncPairAlongsideFailure: Error, Equatable {
   let message: String
+}
+
+/// One run at a time per key. A caller that finds a run in flight for its key
+/// waits for it and gets its result (`joined`), so two pairings of one
+/// computer make one dial: the relay lets one dial per computer through, and
+/// the second would time out while the first succeeds.
+@MainActor
+final class KeyedSingleFlight<Value> {
+  private var running: [String: Task<Value, Never>] = [:]
+
+  func run(_ key: String, _ operation: @escaping @MainActor () async -> Value) async -> (value: Value, joined: Bool) {
+    if let task = running[key] { return (await task.value, true) }
+    let task = Task { @MainActor in await operation() }
+    running[key] = task
+    // The caller that started the run owns it: its cancellation ends the run.
+    let value = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    if running[key] == task { running[key] = nil }
+    return (value, false)
+  }
 }
 
 /// Why the most recent user-initiated attempt failed. Separate from `lastError`
@@ -3035,11 +3072,19 @@ func syncShouldRestoreProjectRoute(
 /// Restore a work-chat pane only when it belongs to the same still-valid
 /// project route. Keeping this decision beside the project marker prevents a
 /// stale session id from being opened under a different active project.
+///
+/// The restore opens the chat on the machine the app reconnects to. A chat that
+/// lives on another machine (a DAEX Cloud computer's chat opened from another
+/// focused machine) would be read from the wrong one and show as deleted, so it
+/// is not restored. A marker from before the machine was saved has none and
+/// keeps the old behavior.
 func syncRestoredWorkSessionId(
   savedSessionId: String?,
   savedProjectId: String?,
   activeProjectId: String?,
   savedAt: Date?,
+  savedMachineKey: String? = nil,
+  launchMachineKey: String? = nil,
   now: Date = Date()
 ) -> String? {
   guard syncShouldRestoreProjectRoute(
@@ -3048,6 +3093,9 @@ func syncRestoredWorkSessionId(
     savedAt: savedAt,
     now: now
   ) else { return nil }
+  let trim = { (key: String?) in key?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+  let owner = trim(savedMachineKey)
+  if !owner.isEmpty, owner != trim(launchMachineKey) { return nil }
   let sessionId = savedSessionId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
   return sessionId.isEmpty ? nil : sessionId
 }
@@ -3204,6 +3252,11 @@ enum SyncUserFacingError {
     }
     if isSyncResultTooLargeError(error) {
       return syncResultTooLargeMessage(for: error)
+    }
+    // A read the computer gave up on (its own budget). The connection is fine
+    // and a retry runs the read again; the host's text names the action.
+    if (nsError.userInfo["ADEErrorCode"] as? String) == "command_timeout" {
+      return "This computer took too long to answer. Try again."
     }
     if let friendly = syncHelloErrorFriendlyMessage(
       code: nsError.userInfo["ADEErrorCode"] as? String,
@@ -4716,6 +4769,7 @@ final class SyncService: ObservableObject {
   @Published var projectHubPresented = true {
     didSet {
       guard projectHubPresented != oldValue else { return }
+      syncConnectLog.info("project_hub presented=\(self.projectHubPresented, privacy: .public)")
       persistProjectRouteMarker()
     }
   }
@@ -4928,6 +4982,8 @@ final class SyncService: ObservableObject {
   private let lastProjectRouteIdKey = "ade.sync.lastProjectRoute.projectId"
   private let lastProjectRouteSavedAtKey = "ade.sync.lastProjectRoute.savedAt"
   private let lastProjectRouteWorkSessionIdKey = "ade.sync.lastProjectRoute.workSessionId"
+  /// The machine that open chat lives on, so a launch restores it only there.
+  private let lastProjectRouteWorkSessionMachineKey = "ade.sync.lastProjectRoute.workSessionMachine"
   private let activeProjectIdKey = "ade.sync.activeProjectId"
   private let activeProjectRootPathKey = "ade.sync.activeProjectRootPath"
   private let activeProjectHostIdentityKey = "ade.sync.activeProjectHostIdentity"
@@ -5039,6 +5095,13 @@ final class SyncService: ObservableObject {
   /// The saved copies of the ADE Cloud computers' chats, from the account
   /// server: the rows a sleeping computer shows (`restingCloudMachines`).
   var cloudSavedChats: [CloudSavedChatRow] = []
+  /// Fleet key -> account machine key of the ADE Cloud computers seen this
+  /// run, so a computer that just left the account (deleted) still names its
+  /// saved chats until its screens move to them (`cloudAccountMachineKey`).
+  var cloudAccountKeyByFleetKey: [String: String] = [:]
+  /// Machine keys of computers that joined since the account's machine list
+  /// was read, for which that list was read again once (`readCloudServer`).
+  var cloudJoinedKeysAsked: Set<String> = []
   /// Lanes this phone deleted, each with the tick of its delete
   /// (`noteCloudLaneDeleted`): a saved-chats read that started before a
   /// delete leaves that lane out, and one that started after it decides.
@@ -5215,7 +5278,16 @@ final class SyncService: ObservableObject {
   private var projectSwitchTimingStartedAt: TimeInterval?
   private var projectSwitchTimingLastPhaseAt: TimeInterval?
   private var lastInboundMessageAt: TimeInterval?
-  private var allowAutoReconnect = true
+  /// Account pairings in flight, by account machine key (`pairAccountMachineAlongsidePrimary`).
+  let accountPairings = KeyedSingleFlight<Result<String, SyncPairAlongsideFailure>>()
+  private var allowAutoReconnect = true {
+    // Each change starts or ends an attempt: an earlier refusal no longer says what is in flight.
+    didSet { automaticReconnectRefused = false }
+  }
+  /// An automatic reconnect was refused (`allowAutoReconnect` off) since the
+  /// last change of it: the state may read "connecting", but nothing is
+  /// dialing. A person's request then dials (`dialFocusedLinkForPerson`).
+  private(set) var automaticReconnectRefused = false
   /// User-initiated disconnects should stay disconnected until the user explicitly reconnects or pairs again.
   private var autoReconnectPausedByUser = false
   /// When a saved pairing exists but discovery has not resolved the host yet, wait
@@ -5571,6 +5643,29 @@ final class SyncService: ObservableObject {
     refreshCloudServerIfStale()
   }
 
+  /// The account project the Hub matched the last opened computer project to
+  /// (`selectProject`). A deleted computer's folder keeps no owner, name or
+  /// origin, so only the Hub's match through another machine's copy names its
+  /// account project; kept across launches for the restored project.
+  private static let hubAccountMatchKey = "ade.sync.hubAccountMatch"
+
+  func noteHubAccountProject(_ accountProjectId: String?, forCheckout checkoutId: String, onMachine machineKey: String?) {
+    // A match names one folder on one machine, so an open with none (a
+    // retry, another screen) keeps it.
+    guard let accountProjectId else { return }
+    UserDefaults.standard.set(
+      ["checkout": checkoutId, "machine": machineKey ?? "", "account": accountProjectId],
+      forKey: Self.hubAccountMatchKey
+    )
+  }
+
+  func hubAccountProjectId(forCheckout checkoutId: String, onMachine machineKey: String?) -> String? {
+    guard let match = UserDefaults.standard.dictionary(forKey: Self.hubAccountMatchKey) as? [String: String],
+          match["checkout"] == checkoutId, match["machine"] == (machineKey ?? "")
+    else { return nil }
+    return match["account"]
+  }
+
   /// Leaves the account project scope (a computer's project opened, sign-out).
   func clearAccountProjectScope() {
     guard activeAccountProjectId != nil else { return }
@@ -5616,6 +5711,7 @@ final class SyncService: ObservableObject {
       defaults.removeObject(forKey: lastProjectRouteIdKey)
       defaults.removeObject(forKey: lastProjectRouteSavedAtKey)
       defaults.removeObject(forKey: lastProjectRouteWorkSessionIdKey)
+      defaults.removeObject(forKey: lastProjectRouteWorkSessionMachineKey)
       return
     }
     defaults.set(activeProjectId, forKey: lastProjectRouteIdKey)
@@ -5630,11 +5726,19 @@ final class SyncService: ObservableObject {
 
   /// Persist the open Work chat as part of the recent project route. The
   /// session id is an opaque local navigation key; no transcript or prompt
-  /// content enters preferences.
-  func persistOpenWorkSessionRoute(sessionId: String) {
+  /// content enters preferences. `machineKey` is the chat's own machine when it
+  /// is not the focused one (another computer's chat); the launch restore
+  /// reopens the chat only when it reconnects to that machine.
+  func persistOpenWorkSessionRoute(sessionId: String, machineKey: String? = nil) {
     let trimmed = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, !projectHubPresented, activeProjectId != nil else { return }
-    UserDefaults.standard.set(trimmed, forKey: lastProjectRouteWorkSessionIdKey)
+    let defaults = UserDefaults.standard
+    defaults.set(trimmed, forKey: lastProjectRouteWorkSessionIdKey)
+    if let owner = syncNonEmpty(machineKey) ?? focusedMachineKey {
+      defaults.set(owner, forKey: lastProjectRouteWorkSessionMachineKey)
+    } else {
+      defaults.removeObject(forKey: lastProjectRouteWorkSessionMachineKey)
+    }
     persistProjectRouteMarker()
   }
 
@@ -5642,6 +5746,7 @@ final class SyncService: ObservableObject {
   /// process reclaim must not reopen a pane the user explicitly closed.
   func clearOpenWorkSessionRoute() {
     UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionIdKey)
+    UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionMachineKey)
     persistProjectRouteMarker()
   }
 
@@ -6058,9 +6163,12 @@ final class SyncService: ObservableObject {
     await reconnectIfPossible(userInitiated: true)
   }
 
-  func selectProject(_ project: MobileProjectSummary) {
+  /// `accountProjectId`: the account project the Hub matched this card to,
+  /// kept for a folder that cannot name it itself (`hubAccountProjectId`).
+  func selectProject(_ project: MobileProjectSummary, accountProjectId: String? = nil) {
     let selectionGeneration = beginProjectSelection()
     unhideProject(project)
+    noteHubAccountProject(accountProjectId, forCheckout: project.id, onMachine: focusedMachineKey)
 
     if isActiveProject(project) {
       projectHubPresented = false
@@ -6070,7 +6178,8 @@ final class SyncService: ObservableObject {
       // otherwise its chats render blank until a manual reconnect.
       if canSendLiveRequests() {
         let workPhase = domainStatuses[.work]?.phase
-        if workPhase == .failed || workPhase == .disconnected {
+        let waitingForData = SyncHydrationMessaging.isWait(domainStatuses[.work]?.lastError)
+        if workPhase == .failed || workPhase == .disconnected || waitingForData {
           startInitialHydrationTask(for: connectionGeneration)
         }
       }
@@ -7038,7 +7147,7 @@ final class SyncService: ObservableObject {
     let raw: Any
     do {
       raw = try await sendProjectSwitchRequest(project, rootPath: rootPath)
-    } catch let error as NSError where error.domain == "ADE" && error.code == 26 {
+    } catch let error where isSyncConnectionRetiredError(error) {
       // The socket closed under the request. A machine whose project host was
       // still starting closes the phone's socket once that host is ready, and
       // the phone reconnects to it by itself: ask once more on that connection,
@@ -7310,7 +7419,11 @@ final class SyncService: ObservableObject {
     return false
   }
 
-  private func beginProjectSelection() -> UInt64 {
+  private func beginProjectSelection(file: StaticString = #fileID, line: UInt = #line) -> UInt64 {
+    if projectSelectionTask != nil {
+      // A newer selection cancels the switch in flight: name who asked.
+      syncConnectLog.notice("ADE_SYNC_TRACE project_switch superseded from=\(String(describing: file), privacy: .public):\(line, privacy: .public)")
+    }
     projectSelectionTask?.cancel()
     projectSelectionTask = nil
     projectSwitchInFlightRootPath = nil
@@ -7354,6 +7467,7 @@ final class SyncService: ObservableObject {
       // A pane belongs to the old project. Callers that intentionally open a
       // chat after the switch record the new session once activation lands.
       UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionIdKey)
+      UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionMachineKey)
     }
     activeProjectId = projectId
     activeProjectRootPath = nextRootPath
@@ -7690,6 +7804,9 @@ final class SyncService: ObservableObject {
     let savedProjectRouteWorkSessionId = UserDefaults.standard.string(
       forKey: lastProjectRouteWorkSessionIdKey
     )
+    let savedProjectRouteWorkSessionMachine = UserDefaults.standard.string(
+      forKey: lastProjectRouteWorkSessionMachineKey
+    )
     activeProjectId = UserDefaults.standard.string(forKey: activeProjectIdKey)
     activeProjectRootPath = normalizedProjectRoot(UserDefaults.standard.string(forKey: activeProjectRootPathKey))
     activeProjectHostIdentity = UserDefaults.standard.string(forKey: activeProjectHostIdentityKey)
@@ -7729,12 +7846,19 @@ final class SyncService: ObservableObject {
         savedSessionId: savedProjectRouteWorkSessionId,
         savedProjectId: savedProjectRouteId,
         activeProjectId: activeProjectId,
-        savedAt: savedProjectRouteAt
+        savedAt: savedProjectRouteAt,
+        savedMachineKey: savedProjectRouteWorkSessionMachine,
+        launchMachineKey: focusedMachineKey
       ) {
         requestedWorkSessionNavigation = WorkSessionNavigationRequest(
           sessionId: restoredSessionId
         )
         persistOpenWorkSessionRoute(sessionId: restoredSessionId)
+      } else {
+        // A chat of another machine (or a stale one) is not reopened, so its
+        // marker goes too: the next launch must not try it again.
+        UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionIdKey)
+        UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionMachineKey)
       }
     }
     pendingOperationCount = loadPendingOperations().count
@@ -8141,12 +8265,31 @@ final class SyncService: ObservableObject {
       return migrated
     }
 
-    if let fallback = mostRecentSavedProfileWithCredentials() {
+    // An ADE Cloud computer is never made the primary this way: a pairing
+    // saved for a launch (a fleet machine) would turn into the focused
+    // machine, the fleet would drop its link, and its chats would list only
+    // from an open project.
+    if let fallback = mostRecentSavedProfileWithCredentials(where: { !self.isCloudPairing($0) }) {
       saveProfile(fallback)
       syncConnectLog.info("Selected most recent saved ADE machine for automatic reconnect: \(syncLogProfileSummary(fallback), privacy: .public)")
       return fallback
     }
     return nil
+  }
+
+  /// A saved pairing of an ADE Cloud computer: its key is one of the account's
+  /// cloud computers (or was, by this phone's seen record), or its relay
+  /// route or host name carries a cloud lane's label. The labels and the seen
+  /// record survive a sign-out, which clears the cloud key set.
+  private func isCloudPairing(_ profile: HostConnectionProfile) -> Bool {
+    if let key = profileStorageKey(profile) {
+      if isCloudFleetKey(key) { return true }
+      let seen = UserDefaults.standard.stringArray(forKey: Self.seenCloudFleetKeysDefaultsKey) ?? []
+      if seen.contains(key) { return true }
+    }
+    let relayKeys = ([profile.lastSuccessfulAddress] + profile.savedAddressCandidates + (profile.savedRelayCandidates ?? []))
+      .compactMap { $0.flatMap(syncRelayMachineKey(from:))?.split(separator: "/").last.map { $0.lowercased() } }
+    return ([nil] + relayKeys).contains { CloudLaneComputerLabels.label(machineKey: $0, hostName: profile.hostName) != nil }
   }
 
   private func profileStorageKey(_ profile: HostConnectionProfile) -> String? {
@@ -8395,9 +8538,11 @@ final class SyncService: ObservableObject {
     }
   }
 
-  private func mostRecentSavedProfileWithCredentials() -> HostConnectionProfile? {
+  private func mostRecentSavedProfileWithCredentials(
+    where include: (HostConnectionProfile) -> Bool = { _ in true }
+  ) -> HostConnectionProfile? {
     loadSavedProfilesRaw().values
-      .filter { storedTokenForSavedProfile($0) != nil }
+      .filter { include($0) && storedTokenForSavedProfile($0) != nil }
       .sorted { shouldPreferProfile($0, over: $1) }
       .first
   }
@@ -10190,6 +10335,16 @@ final class SyncService: ObservableObject {
     return result
   }
 
+  /// True when the phone is attached to this account machine now (the check
+  /// a navigation makes before it pairs).
+  func isAccountMachineCurrent(_ machine: AccountMachine) -> Bool {
+    syncAccountMachineNavigationIsCurrent(
+      targetDeviceId: syncNonEmpty(machine.deviceId),
+      activeHostIdentity: syncNonEmpty(activeHostProfile?.hostIdentity ?? activeHostProfile?.lastHostDeviceId),
+      connectionState: connectionState
+    )
+  }
+
   private func performAccountMachineNavigation(
     _ machineKey: String,
     promptToWake: Bool
@@ -10497,6 +10652,7 @@ final class SyncService: ObservableObject {
     }
     guard userInitiated || allowAutoReconnect else {
       syncConnectLog.info("reconnect skipped: automatic reconnect disabled")
+      automaticReconnectRefused = true
       return
     }
     guard userInitiated || !autoReconnectPausedByUser else {
@@ -10987,9 +11143,7 @@ final class SyncService: ObservableObject {
       // but stop treating it as proven. The probe runs alongside the refreshes
       // and tears the session down if nothing answers.
       if resumeAction == .probeSession {
-        verifyTransportAliveAfterSilence(
-          syncTransportSilenceRecoveryError(),
-          trigger: "foreground_resume"
+        verifyTransportAliveAfterSilence(trigger: "foreground_resume"
         )
       }
       lastError = nil
@@ -11364,7 +11518,14 @@ final class SyncService: ObservableObject {
   /// - Parameter suspendAutoReconnect: pass `true` only when the USER asked to
   ///   stop connecting. It persists across relaunches, so it must never be used
   ///   to mean "this attempt failed".
-  func disconnect(clearCredentials: Bool = false, suspendAutoReconnect: Bool = true) {
+  func disconnect(
+    clearCredentials: Bool = false,
+    suspendAutoReconnect: Bool = true,
+    file: StaticString = #fileID,
+    line: UInt = #line
+  ) {
+    // Turns automatic reconnects off until the next connect: name who asked.
+    syncConnectLog.notice("ADE_SYNC_TRACE disconnect from=\(String(describing: file), privacy: .public):\(line, privacy: .public) suspend=\(suspendAutoReconnect, privacy: .public) clear=\(clearCredentials, privacy: .public) state=\(self.connectionState.rawValue, privacy: .public)")
     beginConnectAttempt()
     clearConnectTimingMetrics()
     // The attempt is over. Leaving its target set would let a later background
@@ -11441,7 +11602,11 @@ final class SyncService: ObservableObject {
   /// rather than the active connection. If the removed row IS the active /
   /// last-used profile, this also tears down the live connection and clears the
   /// active pairing so the header drops to "no paired machine".
-  func removeSavedHost(_ host: DiscoveredSyncHost) {
+  /// - Parameter suspendAutoReconnect: `true` only for the user's own Forget.
+  ///   An automatic removal (a deleted cloud computer's pairing) must not leave
+  ///   the phone "disconnected by you": nothing would reconnect the next
+  ///   computer until the person pressed Reconnect.
+  func removeSavedHost(_ host: DiscoveredSyncHost, suspendAutoReconnect: Bool = true) {
     let profiles = loadSavedProfilesRaw()
     let matchedKey = profiles.first { _, profile in
       savedProfileMatchesDiscoveredHost(host, profile: profile)
@@ -11459,7 +11624,7 @@ final class SyncService: ObservableObject {
       // Tear down the live socket and clear the active pairing before pruning the
       // store entry so we don't leave a dangling active profile pointing at a
       // removed machine.
-      disconnect(clearCredentials: true)
+      disconnect(clearCredentials: true, suspendAutoReconnect: suspendAutoReconnect)
       remoteProjectCatalog = []
       refreshProjectCatalog()
       lastError = nil
@@ -11800,6 +11965,7 @@ final class SyncService: ObservableObject {
     UserDefaults.standard.removeObject(forKey: lastProjectRouteIdKey)
     UserDefaults.standard.removeObject(forKey: lastProjectRouteSavedAtKey)
     UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionIdKey)
+    UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionMachineKey)
     refreshProjectCatalog()
     refreshActiveSessionsAndSnapshot()
     reloadRosterForActiveHost()
@@ -13541,7 +13707,8 @@ final class SyncService: ObservableObject {
     return pendingAttentionClearStates.apply(to: pendingSessionSettleStates.apply(to: sessions))
   }
 
-  private func localSession(id sessionId: String) -> TerminalSessionSummary? {
+  /// The session in the focused computer's open project (the local database).
+  func localSession(id sessionId: String) -> TerminalSessionSummary? {
     guard let row = database.fetchSession(id: sessionId) else { return nil }
     let session = applySessionParentIdentityKey(to: row)
     guard !pendingSessionOverlaysAreEmpty else { return session }
@@ -17585,7 +17752,8 @@ final class SyncService: ObservableObject {
     targetProjectRootPath: String? = nil,
     includeThreadComments: Bool = false,
     compactFirst: Bool? = nil,
-    cloudFiles: [CloudQueuedFile] = []
+    cloudFiles: [CloudQueuedFile] = [],
+    clientSendId: String? = nil
   ) async throws -> SyncChatMessageDelivery {
     // Auto-route to the session's foreign project (cross-project "quick look")
     // unless the caller already named a target explicitly (e.g. the hub
@@ -17593,8 +17761,11 @@ final class SyncService: ObservableObject {
     let scope = chatCommandScope(for: sessionId)
     // One id per send (`AgentChatSendArgs.clientSendId`): if this command is
     // delivered twice (the offline queue replaying it after a reconnect), the
-    // host writes the message once. Older hosts ignore the key.
-    var args: [String: Any] = ["sessionId": sessionId, "text": text, "clientSendId": UUID().uuidString]
+    // host writes the message once. Older hosts ignore the key. The composer
+    // passes its own: the account queue and Pricing v3's proof of the same
+    // message (`cloudNoteMessageSent`) must name it alike, or the server
+    // counts it twice.
+    var args: [String: Any] = ["sessionId": sessionId, "text": text, "clientSendId": clientSendId ?? UUID().uuidString]
     // The Chats page is one of ADE's own surfaces: a personal chat written
     // before profiles existed becomes an assistant chat when used from here
     // (`PersonalChatAssistantClaim` on the host). Project chats never carry it.
@@ -17696,9 +17867,11 @@ final class SyncService: ObservableObject {
       } else {
         response = try await sendDirect()
       }
-    } catch where isSyncCloudMoveRefusal(error) && targetProjectId == nil && targetProjectRootPath == nil {
-      // A move holds the chat's ADE Cloud computer: the account's queue takes
-      // the message. A caller that named the project (a new chat's first
+    } catch where (isSyncCloudMoveRefusal(error) || isSyncCloudSleepRefusal(error))
+      && targetProjectId == nil && targetProjectRootPath == nil {
+      // A move holds the chat's ADE Cloud computer, or it is going to sleep:
+      // the account's queue takes the message (and wakes it). The same
+      // clientSendId goes, so the computer never sends it twice. A caller that named the project (a new chat's first
       // message from the Hub or New chat) keeps the computer's sentence, as
       // the desktop's new chat does: its chat may not be known here by its
       // machine yet, and the queue must go to that machine's account key.
@@ -17834,6 +18007,9 @@ final class SyncService: ObservableObject {
           let accountKey = cloudAccountMachineKey(fleetKey: key.machineKey)
     else { throw refusal }
     if carriesFilesOrComments {
+      // Going to sleep: the computer's own sentence ("Send again in a
+      // moment…"), and the text stays in the composer.
+      if isSyncCloudSleepRefusal(refusal) { throw refusal }
       throw NSError(domain: "ADE", code: 17, userInfo: [
         NSLocalizedDescriptionKey: syncChatMoveHoldsFilesMessage,
         "ADEErrorCode": syncCloudComputerMovingCode,
@@ -22576,6 +22752,34 @@ final class SyncService: ObservableObject {
     }
   }
 
+  /// A wake this app asked for: the ADE Cloud computer the phone is focused on
+  /// is on its way up, so the reconnect ladder starts again from its first
+  /// quick try instead of waiting out a backoff earned while it slept (up to
+  /// five minutes, during which the reply already came).
+  func noteCloudWakeRequested(accountMachineKey: String) {
+    guard connectionState != .connected,
+          let focused = focusedMachineKey, isCloudFleetKey(focused),
+          cloudAccountMachineKey(fleetKey: focused)?.lowercased() == accountMachineKey.lowercased()
+    else { return }
+    reconnectFlapTracker.reset()
+    Task { await reconnectIfPossible(replaceSuspendedSession: true) }
+  }
+
+  /// A write waiting out its ADE Cloud computer's sleep freeze (the brain
+  /// pauses its relay link while the computer still lists awake; the desktop's
+  /// `waitOutCloudFreeze`) tries the link again each round, without the
+  /// backoff and never on top of an attempt already out. A freeze that ends in
+  /// a refusal brings the link back; one that ends in the sleep is woken by
+  /// the round's wake through the account.
+  func retryCloudLinkDuringFreeze(fleetKey: String, accountMachineKey: String) async {
+    if fleetKey == focusedMachineKey {
+      guard !reconnectConnectInFlight else { return }
+      noteCloudWakeRequested(accountMachineKey: accountMachineKey)
+    } else if let fleet = machineFleet, !fleet.isLive(fleetKey) {
+      _ = await fleet.connect(machineKey: fleetKey, timeout: .seconds(4), wake: false)
+    }
+  }
+
   private func reconnectDelay() -> UInt64 {
     syncJitteredReconnectDelayNanoseconds(
       base: reconnectState.nextDelayNanoseconds(),
@@ -24229,20 +24433,12 @@ final class SyncService: ObservableObject {
     return completed
   }
 
-  func completeTransportProbeForTesting(
-    heardInboundTraffic: Bool,
-    error: NSError = NSError(
-      domain: NSURLErrorDomain,
-      code: NSURLErrorTimedOut,
-      userInfo: [NSLocalizedDescriptionKey: "Transport probe timed out."]
-    )
-  ) {
+  func completeTransportProbeForTesting(heardInboundTraffic: Bool) {
     transportProbeTask?.cancel()
     transportProbeTask = nil
     let probeStartedAt = ProcessInfo.processInfo.systemUptime
     lastInboundMessageAt = heardInboundTraffic ? probeStartedAt + 1 : nil
     finishTransportProbe(
-      recoveryError: error,
       trigger: "test",
       generation: connectionGeneration,
       probeStartedAt: probeStartedAt
@@ -25321,9 +25517,7 @@ final class SyncService: ObservableObject {
           isExpensive: path?.isExpensive == true,
           isConstrained: path?.isConstrained == true
         ) {
-          self.verifyTransportAliveAfterSilence(
-            syncTransportSilenceRecoveryError(),
-            trigger: "heartbeat_silence"
+          self.verifyTransportAliveAfterSilence(trigger: "heartbeat_silence"
           )
           continue
         }
@@ -25889,6 +26083,7 @@ final class SyncService: ObservableObject {
     completedWhileOpening: Bool = false,
     closeCodeRawValue: Int? = nil
   ) {
+    syncConnectLog.notice("ADE_SYNC_TRACE socket_closed code=\(closeCodeRawValue ?? -1, privacy: .public) whileOpening=\(completedWhileOpening, privacy: .public) reason=\(task.closeReason.flatMap { String(data: $0, encoding: .utf8) } ?? "", privacy: .public) error=\(syncLogErrorSummary(error), privacy: .public)")
     ScrollDiagnostics.shared.event("sync.socketFailure", [
       "error": String(String(describing: error).prefix(400)),
       "closeCode": closeCodeRawValue ?? -1,
@@ -25965,7 +26160,14 @@ final class SyncService: ObservableObject {
     )
   }
 
-  private func teardownSocket(closeCode: URLSessionWebSocketTask.CloseCode = .goingAway, reason: String? = nil) {
+  private func teardownSocket(
+    closeCode: URLSessionWebSocketTask.CloseCode = .goingAway,
+    reason: String? = nil,
+    caller: StaticString = #function
+  ) {
+    if socket != nil {
+      syncConnectLog.info("ADE_SYNC_TRACE socket_teardown by=\(String(describing: caller), privacy: .public) code=\(closeCode.rawValue, privacy: .public) reason=\(reason ?? "", privacy: .public)")
+    }
     ScrollDiagnostics.shared.event("sync.teardown", [
       "reason": reason ?? "",
       "hadSocket": socket != nil,
@@ -26128,7 +26330,7 @@ final class SyncService: ObservableObject {
       syncChatLog.notice(
         "request_timeout_probe_scheduled requestId=\(requestId, privacy: .public) state=\(self.connectionState.rawValue, privacy: .public) generation=\(self.connectionGeneration, privacy: .public) lastInbound=\(self.lastInboundMessageAt ?? -1, privacy: .public)"
       )
-      verifyTransportAliveAfterSilence(policy.error, trigger: "request_timeout")
+      verifyTransportAliveAfterSilence(trigger: "request_timeout")
     } else {
       // One slow request is local failure evidence, not socket failure
       // evidence. The neutral timeout copy stays honest whether recent inbound
@@ -26142,7 +26344,7 @@ final class SyncService: ObservableObject {
       // request times out. Probe the link, and read the account server for
       // the computer's state.
       if isCloudFleetKey(focusedMachineKey) {
-        verifyTransportAliveAfterSilence(policy.error, trigger: "cloud_request_timeout")
+        verifyTransportAliveAfterSilence(trigger: "cloud_request_timeout")
         refreshCloudServerIfStale()
       }
       resolve(requestId: requestId, result: .failure(policy.error))
@@ -26165,9 +26367,7 @@ final class SyncService: ObservableObject {
     guard connectionState == .connected, let focusedKey = focusedMachineKey else { return }
     let rests = cloudMachineFleetKeys.contains(focusedKey) && cloudServerInstance(fleetKey: focusedKey)?.isResting == true
     guard rests || focusedIsDeletedCloudComputer else { return }
-    verifyTransportAliveAfterSilence(
-      syncTransportSilenceRecoveryError(),
-      trigger: rests ? "cloud_computer_resting" : "cloud_computer_deleted"
+    verifyTransportAliveAfterSilence(trigger: rests ? "cloud_computer_resting" : "cloud_computer_deleted"
     )
   }
 
@@ -26175,7 +26375,7 @@ final class SyncService: ObservableObject {
   /// traffic (the pong, a changeset, a status ping) proves the transport works;
   /// total silence enters the single automatic recovery owner. One probe at a
   /// time, guarded by the connection generation.
-  private func verifyTransportAliveAfterSilence(_ recoveryError: NSError, trigger: String) {
+  private func verifyTransportAliveAfterSilence(trigger: String) {
     guard transportProbeTask == nil, canSendLiveRequests() else {
       syncChatLog.notice(
         "transport_probe_skipped trigger=\(trigger, privacy: .public) probeInFlight=\((self.transportProbeTask != nil), privacy: .public) liveRequests=\(self.canSendLiveRequests(), privacy: .public) state=\(self.connectionState.rawValue, privacy: .public) generation=\(self.connectionGeneration, privacy: .public)"
@@ -26202,7 +26402,6 @@ final class SyncService: ObservableObject {
       self.transportProbeTask = nil
       guard !Task.isCancelled else { return }
       self.finishTransportProbe(
-        recoveryError: recoveryError,
         trigger: trigger,
         generation: generation,
         probeStartedAt: probeStartedAt
@@ -26211,7 +26410,6 @@ final class SyncService: ObservableObject {
   }
 
   private func finishTransportProbe(
-    recoveryError: NSError,
     trigger: String,
     generation: UInt64,
     probeStartedAt: TimeInterval
@@ -26226,7 +26424,10 @@ final class SyncService: ObservableObject {
     syncChatLog.notice(
       "transport_probe_failed trigger=\(trigger, privacy: .public) generation=\(generation, privacy: .public) lastInbound=\(self.lastInboundMessageAt ?? -1, privacy: .public) probeStartedAt=\(probeStartedAt, privacy: .public)"
     )
-    beginAutomaticTransportRecovery(recoveryError)
+    // The link is dead, not one request: every pending request fails with the
+    // link's words, never with the words of whichever request timed out first
+    // (a relay re-authorization's timeout read as a chat launch's failure).
+    beginAutomaticTransportRecovery(syncTransportSilenceRecoveryError())
   }
 
   private func makeRequestId() -> String {
@@ -26736,7 +26937,7 @@ final class SyncService: ObservableObject {
           connectionState = .error
         }
         if isSyncRequestTimeoutError(error) {
-          verifyTransportAliveAfterSilence(error as NSError, trigger: "request_timeout")
+          verifyTransportAliveAfterSilence(trigger: "request_timeout")
           return stillLive
         }
         return false
@@ -26912,7 +27113,7 @@ final class SyncService: ObservableObject {
             fallbackToActiveProjectScope: fallbackToActiveProjectScope
           )
           if stillLive, isSyncRequestTimeoutError(error) {
-            verifyTransportAliveAfterSilence(error as NSError, trigger: "request_timeout")
+            verifyTransportAliveAfterSilence(trigger: "request_timeout")
           }
           // Carry the queue entry's id so a caller holding optimistic state can
           // bind it to this exact operation and resolve it on the replay.
@@ -27451,7 +27652,10 @@ final class SyncService: ObservableObject {
     basedOn current: SyncDomainStatus?
   ) -> SyncDomainStatus {
     var next = current ?? .disconnected
-    next.phase = phase
+    // "Waiting for the machine to sync project data" is a wait, not a
+    // failure: the project or its rows have not arrived yet. The tab shows
+    // its waiting state; "Couldn't load" is kept for a real failure.
+    next.phase = phase == .failed && SyncHydrationMessaging.isWait(error) ? .syncingInitialData : phase
     next.lastError = error
     if phase == .ready {
       next.lastHydratedAt = Date()
@@ -27566,6 +27770,7 @@ extension SyncService {
   func setProductAnalyticsClientEnabled(_ enabled: Bool) async -> Bool {
     let action = "analytics.setClientEnabled"
     guard canSendLiveRequests(), supportsRemoteAction(action) else { return true }
+    let sentOnGeneration = connectionGeneration
     do {
       _ = try await performCommandRequest(
         action: action,
@@ -27574,9 +27779,12 @@ extension SyncService {
       )
       return true
     } catch {
-      if !enabled {
-        // Removing the socket removes the host's peer-scoped consent. A later
-        // reconnect begins fail-closed and reasserts this phone preference.
+      // Removing the socket removes the host's peer-scoped consent. A later
+      // reconnect begins fail-closed and reasserts this phone preference. A
+      // socket already gone (a project switch replaces it right after its
+      // hello) took the consent with it: closing its replacement would cancel
+      // the switch and turn automatic reconnects off.
+      if !enabled, connectionGeneration == sentOnGeneration, canSendLiveRequests() {
         disconnect(clearCredentials: false, suspendAutoReconnect: false)
       }
       return false
@@ -27735,7 +27943,7 @@ extension SyncService {
         ) {
           try enqueueOperation(kind: "command", action: action, args: args, id: commandId)
           if stillLive, isSyncRequestTimeoutError(error) {
-            verifyTransportAliveAfterSilence(error as NSError, trigger: "request_timeout")
+            verifyTransportAliveAfterSilence(trigger: "request_timeout")
           }
           // `commandId` lets a caller tie local optimistic state to the exact
           // queued operation, so the replay's outcome resolves that state and
@@ -30481,6 +30689,13 @@ extension SyncService {
       }
   }
 
+  /// A device-bound pairing with a credential is saved for this fleet key.
+  func hasSavedFleetPairing(_ fleetKey: String) -> Bool {
+    loadSavedProfilesRaw().values.contains { profile in
+      profile.authKind == "paired" && profileStorageKey(profile) == fleetKey && tokenForProfile(profile) != nil
+    }
+  }
+
   func fleetToken(for profile: HostConnectionProfile) -> String? {
     tokenForProfile(profile)
   }
@@ -31110,7 +31325,7 @@ extension SyncService {
       guard knownCloud else { continue }
       cloudServerLog.notice("cloud_server deleted_computer_pairing=forgotten")
       machineFleet?.stopKeepingLive(machineKey: key)
-      if let host = discoveredHost(fromSavedProfile: profile) { removeSavedHost(host) }
+      if let host = discoveredHost(fromSavedProfile: profile) { removeSavedHost(host, suspendAutoReconnect: false) }
     }
   }
 
@@ -31143,10 +31358,27 @@ extension SyncService {
   /// are not touched either way).
   /// `keepConnected` false pairs it without adding it to the user's connected
   /// set: the open project keeps it live while it is open (auto-pairing).
+  /// One pairing per computer at a time: the project's auto-pairing and a
+  /// launch's pairing of the same new computer share one dial and one answer.
   func pairAccountMachineAlongsidePrimary(
     _ machine: AccountMachine,
     authorization: AccountPairingAuthorization,
     keepConnected: Bool = true
+  ) async -> Result<String, SyncPairAlongsideFailure> {
+    let (result, joined) = await accountPairings.run(machine.machineKey.lowercased()) {
+      await self.pairAccountMachineAlongsidePrimaryNow(machine, authorization: authorization, keepConnected: keepConnected)
+    }
+    if joined {
+      cloudServerLog.notice("ADE_SYNC_TRACE cloud_pair joined=in_flight")
+      if keepConnected, case .success(let key) = result { machineFleet?.keepLive(machineKey: key) }
+    }
+    return result
+  }
+
+  private func pairAccountMachineAlongsidePrimaryNow(
+    _ machine: AccountMachine,
+    authorization: AccountPairingAuthorization,
+    keepConnected: Bool
   ) async -> Result<String, SyncPairAlongsideFailure> {
     func fail(_ message: String) -> Result<String, SyncPairAlongsideFailure> {
       ProductAnalytics.shared.captureMachineAdoptionOutcome(.failed)
@@ -31719,6 +31951,17 @@ extension SyncService {
     routedRemoteMachineChat(sessionId.trimmingCharacters(in: .whitespacesAndNewlines))?.machineKey
   }
 
+  /// The person asked for the focused computer (a launch, a send, a wake):
+  /// dial it unless a connect is really out. A link that reads "connecting"
+  /// while its automatic retries are refused (automatic reconnects off for
+  /// this session, after a pairing or a deleted computer) is not one. A
+  /// user-initiated dial turns automatic retries back on.
+  func dialFocusedLinkForPerson() async {
+    guard connectionState != .connected,
+          connectionState != .connecting || automaticReconnectRefused else { return }
+    await reconnectIfPossible(userInitiated: true)
+  }
+
   /// The focused computer is an ADE Cloud computer that is asleep: wake it
   /// through another connected computer, then wait for the focused link to
   /// answer. False when it is not one, the wake could not be sent, the user
@@ -31734,7 +31977,10 @@ extension SyncService {
     // not start a reconnect that would supersede that pick.
     guard choiceBefore == userConnectionChoiceGeneration, focusedMachineKey == key,
           !Task.isCancelled else { return false }
-    await reconnectIfPossible()
+    // Every wake is the person's (Retry, Wake, a send, a move): an automatic
+    // reconnect turned off for this session would leave the computer awake
+    // and the phone never dialing it.
+    await dialFocusedLinkForPerson()
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: Self.cloudWakeConnectTimeout)
     var nextAccountRead = clock.now.advanced(by: .seconds(3))

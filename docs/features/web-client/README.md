@@ -268,6 +268,19 @@ Project reads are live round-trips to the binding's machine.
 - **Browser storage** holds only UI state, pairings and the catalog paint cache
   (8 machines, 24 projects each, pruned by owner at boot), plus browser-only
   preferences (`adapter/infra/localState.ts`).
+- **No saved lane lists.** A browser can be shared, so the web client saves no
+  tab's lane list (`state/persistedLaneCache.ts`) and no copy of other
+  machines' lanes (`state/crossMachineLaneMemory.ts`), and drops any an older
+  build left. Account copies made through `accountScopedCopy` live in memory
+  only here. On a sign-out or a change of account the in-memory caches of
+  other machines' data are dropped as on the desktop
+  (`state/accountOwnedCaches.ts`).
+- **A project switch shows only the front project.** The desktop keeps parked
+  project surfaces and their Lanes and PRs pages mounted; the web client
+  renders only the project in front (`App.tsx`), so a switch back mounts the
+  page again and paints from the in-memory caches. A switch starts at once
+  from the catalog the page already holds; an answer to an older switch binds
+  nothing (`adapter/project.ts`).
 - Sub-protocols: `command`, `file_request`, `chat_subscribe`,
   `terminal_subscribe`, `project_catalog` / `project_switch_request`, and
   personal chats with `chatScope: "personal"`.
@@ -339,6 +352,16 @@ repository's DAEX Cloud tab, which moves to the copy when the computer is back
   `shell/ownedLinkResolution.ts`: find the machine, connect, match the project,
   open it, check the chat or lane exists (`OWNED_LINK_CHECK_MS`, 3 s; no answer
   opens anyway), navigate. Failures show one banner (`WebOwnedLinkBanner.tsx`).
+  A chat link takes the shared saved-chat route (`resolveChatLink` →
+  `openOnMachineOrSavedCopy`), as Activity rows do: a machine the account
+  doesn't list online is asked of the account first, so a deleted computer's
+  chat opens from its saved copy on the repository's DAEX Cloud tab, and with
+  no copy the banner says the computer is gone (never "isn't in your
+  account"). A failed account read says DAEX couldn't check the computer, with
+  Try again. The saved copy opens through the app's own account-project route
+  (`adapter/savedChatOnWeb.ts`, `adapter/appNavigation.ts`, which holds a route
+  asked before the app listens), with its toast and Retry when the copy never
+  lists.
 - **DAEX Cloud plan links**: `/?cloudPlan=<free|plus|pro|max>` and Stripe's
   `/?cloudReturn=…` open Settings › DAEX Cloud at Plans. A paid plan starts
   checkout only when `GET /cloud/access` admits the account and it has no paid

@@ -778,13 +778,13 @@ export class Thread implements DaexThread {
             },
           });
           void this.chats.interrupt(this.id).catch((error: unknown) => {
-            this.logger(`ade sdk: could not interrupt thread "${this.key}" after its budget was exceeded: ${String(error)}`);
+            this.logger(`daex sdk: could not interrupt thread "${this.key}" after its budget was exceeded: ${String(error)}`);
           });
         }
       }
     }).catch((error: unknown) => {
       this.usageInitializationError = error instanceof Error ? error : new Error(String(error));
-      this.logger(`ade sdk: could not load usage history for thread "${this.key}": ${this.usageInitializationError.message}`);
+      this.logger(`daex sdk: could not load usage history for thread "${this.key}": ${this.usageInitializationError.message}`);
     });
     await this.usageInitialization;
   }
@@ -829,7 +829,7 @@ export class Thread implements DaexThread {
       });
       if (type !== "done" && type !== "status" && this.currentTurnId) {
         void this.chats.interrupt(this.id).catch((error: unknown) => {
-          this.logger(`ade sdk: could not interrupt thread "${this.key}" after its budget was exceeded: ${String(error)}`);
+          this.logger(`daex sdk: could not interrupt thread "${this.key}" after its budget was exceeded: ${String(error)}`);
         });
       }
     }
@@ -1209,7 +1209,7 @@ export class Thread implements DaexThread {
       if (problem === this.lastMcpRefreshProblem) return;
       this.lastMcpRefreshProblem = problem;
       this.logger(
-        `ade sdk: thread "${this.key}" could not refresh its MCP headers before the turn: ${problem}. ` +
+        `daex sdk: thread "${this.key}" could not refresh its MCP headers before the turn: ${problem}. ` +
           `The turn runs with the headers the session already has.`,
       );
     }
@@ -1316,7 +1316,7 @@ export class Thread implements DaexThread {
       if (!this.warnedAboutDerivedApprovals) {
         this.warnedAboutDerivedApprovals = true;
         this.logger(
-          `ade sdk: this runtime has no pendingInputs action, so pendingApprovals() for "${this.key}" ` +
+          `daex sdk: this runtime has no pendingInputs action, so pendingApprovals() for "${this.key}" ` +
             `is derived from the events this client observed; approvals raised before it connected are not listed`,
         );
       }
@@ -1501,7 +1501,7 @@ export class Thread implements DaexThread {
         if (this.warnedAboutHistoryPage) return;
         this.warnedAboutHistoryPage = true;
         this.logger(
-          `ade sdk: this runtime has no getEventHistoryPage action, so historyPage() for "${this.key}" ` +
+          `daex sdk: this runtime has no getEventHistoryPage action, so historyPage() for "${this.key}" ` +
             `can only return the newest page; older pages come back empty`,
         );
       },

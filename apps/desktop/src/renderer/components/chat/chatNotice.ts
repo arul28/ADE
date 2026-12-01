@@ -72,8 +72,12 @@ export function chatNoticeReducer(current: ChatNotice | null, action: ChatNotice
   return action;
 }
 
-/** The paired transport's words for a machine it cannot reach: "Can't reach <name> — it may be asleep…". */
-const MACHINE_UNREACHABLE = /^Can't reach (.+?)\s*[—-]+\s*it may be asleep/i;
+/**
+ * The paired transport's words for a machine it cannot reach: "Can't reach
+ * <name>. It may be asleep…", or "Can't reach <name> — it may be asleep…" from
+ * a machine on an older build.
+ */
+const MACHINE_UNREACHABLE = /^Can't reach (.+?)(?:\s*[—-]+\s*|\.\s+)it may be asleep/i;
 
 /** An ADE Cloud computer's raw instance id ("ccgojg7vw5"), as a machine name the person never chose. */
 const CLOUD_INSTANCE_ID = /^[a-z0-9]{8,12}$/;

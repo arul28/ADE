@@ -125,7 +125,7 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
 
   Flags:
     --lane, --lane-id <id>   Required; defaults to $ADE_LANE_ID.
-    --chat-session <id>      Owner chat session; defaults to $ADE_CHAT_SESSION_ID.
+    --chat-session <id>      Owner chat session; defaults to $DAEX_CHAT_SESSION_ID.
     --ignore-ownership       Take a session another chat owns, deliberately. No
                              teardown: the session, its helper capture and the
                              launch lock all stay up, only the owner changes.
@@ -141,7 +141,7 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
   The device stays on. To power the lane's device off, use "apple stop".
   Aliases: teardown, end, end-session.
 
-  Shutdown carries the caller's chat session ($ADE_CHAT_SESSION_ID or
+  Shutdown carries the caller's chat session ($DAEX_CHAT_SESSION_ID or
   --chat-session). Releasing a session owned by a different chat is refused.
   The check is cooperative — it stops accidents, not determined callers:
   --force gets through, so does --ignore-ownership (the bypass without the
@@ -157,7 +157,7 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
                            the launch lock and the helper's capture with it.
     --ignore-ownership     Release a session owned by another chat without the
                            hard reset: no capture teardown, no launch-lock reset.
-    --chat-session <id>    Caller chat session; defaults to $ADE_CHAT_SESSION_ID.
+    --chat-session <id>    Caller chat session; defaults to $DAEX_CHAT_SESSION_ID.
 `,
   actions: `${ADE_BANNER}
   iOS Simulator: actions
@@ -426,9 +426,9 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
 
   Types text into the active launched app. Alias: text.
 
-    $ "$ADE_CLI_PATH" apple type "hello" --text
-    $ "$ADE_CLI_PATH" apple type "reddit" --submit --text
-    $ "$ADE_CLI_PATH" apple type --value "hello" --text
+    $ "$DAEX_CLI_PATH" apple type "hello" --text
+    $ "$DAEX_CLI_PATH" apple type "reddit" --submit --text
+    $ "$DAEX_CLI_PATH" apple type --value "hello" --text
 
   Flags:
     --value, --message <v> Text to type. --text <value> is also accepted for
@@ -442,10 +442,10 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
 
   Presses one key as a hardware keyboard would, with modifiers held around it.
 
-    $ "$ADE_CLI_PATH" apple key return --text
-    $ "$ADE_CLI_PATH" apple key escape --text
-    $ "$ADE_CLI_PATH" apple key right --cmd --text
-    $ "$ADE_CLI_PATH" apple key f --cmd --text
+    $ "$DAEX_CLI_PATH" apple key return --text
+    $ "$DAEX_CLI_PATH" apple key escape --text
+    $ "$DAEX_CLI_PATH" apple key right --cmd --text
+    $ "$DAEX_CLI_PATH" apple key f --cmd --text
 
   Keys: return (enter), escape (esc), delete (backspace), forward-delete, tab,
   space, up, down, left, right, home, end, page-up, page-down, or one letter
@@ -493,7 +493,7 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
 
   Flags:
     --device, --udid <id>  Simulator device.
-    --chat-session <id>    Caller chat session; defaults to $ADE_CHAT_SESSION_ID.
+    --chat-session <id>    Caller chat session; defaults to $DAEX_CHAT_SESSION_ID.
     --force, -f            Release a session another chat owns, and shut the
                            device down even when another chat runs an app there.
     --ignore-ownership     Skip the device-session owner check in your own name.
@@ -688,7 +688,7 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
 
   Flags:
     --bundle-id <id>       Required app to remove.
-    --chat-session <id>    The chat asking. Defaults to $ADE_CHAT_SESSION_ID.
+    --chat-session <id>    The chat asking. Defaults to $DAEX_CHAT_SESSION_ID.
     --force                Uninstall even when another chat holds the device.
     --device, --udid <id>  Simulator device.
 `,
@@ -750,7 +750,7 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
                            (an app that logs as com.acme.app while its bundle
                            id is com.acme.app.dev).
     --process <name>       Keep this process instead of the app's executable.
-    --chat-session <id>    Caller chat session; defaults to $ADE_CHAT_SESSION_ID.
+    --chat-session <id>    Caller chat session; defaults to $DAEX_CHAT_SESSION_ID.
 
   print() never reaches the device log; use Logger or NSLog. When no app line
   arrives, "apple log" says so and names the filter.
@@ -769,7 +769,7 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
     $ daex --socket apple log-stop --text
 
   Flags:
-    --chat-session <id>    Caller chat session; defaults to $ADE_CHAT_SESSION_ID.
+    --chat-session <id>    Caller chat session; defaults to $DAEX_CHAT_SESSION_ID.
     --force, -f            Stop a log another chat started.
 `,
   log: `${ADE_BANNER}
@@ -922,7 +922,7 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
     $ daex --socket apple device-create --extra --device-type "iPad Air 11-inch (M4)" --text
 
   --extra makes a SECOND device beside the lane's own (an iPad next to an
-  iPhone Duo; at most 2, APPLE_EXTRA_DEVICE_LIMIT, or ADE_APPLE_LANE_EXTRA_DEVICES
+  iPhone Duo; at most 2, APPLE_EXTRA_DEVICE_LIMIT, or DAEX_APPLE_LANE_EXTRA_DEVICES
   in ${BRAND.NAME}'s environment, up to 8). It comes up booted, and
   any command reaches it with --device <udid|name>; without --device every
   command still drives the lane's own device. It is deleted with the lane,
@@ -946,7 +946,7 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
   user's own simulators are never touched. Alias: cleanup.
 
   Idle ${BRAND.NAME} devices are powered off after 30 minutes with no use
-  (ADE_APPLE_IDLE_POWER_OFF_MINUTES; 0 turns it off). --power-off-idle
+  (DAEX_APPLE_IDLE_POWER_OFF_MINUTES; 0 turns it off). --power-off-idle
   powers off every ${BRAND.NAME} device nothing is using now.
 
     $ daex --socket apple device-cleanup --text
@@ -956,7 +956,8 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
   Apple device: test
 
   Runs "xcodebuild test" on this lane's own device. DerivedData goes to the
-  lane's cache (<worktree>/.ade/cache/ios-simulator/DerivedData), which ${BRAND.NAME}
+  lane's cache (<worktree>/.daex/cache/ios-simulator/DerivedData, or .ade in a
+  project that keeps it), which ${BRAND.NAME}
   deletes with the lane. Parallel testing is off, and one test run goes at a
   time on this Mac (APPLE_TEST_RUN_BUSY). A failing test is a result, not an
   error: the output says passed: false with the failures and the log path.
@@ -1048,7 +1049,7 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
 
   Flags:
     --udid, --device <id>  Power off this simulator instead of the lane's.
-    --chat-session <id>    Caller chat session; defaults to $ADE_CHAT_SESSION_ID.
+    --chat-session <id>    Caller chat session; defaults to $DAEX_CHAT_SESSION_ID.
     --force, -f            Also release a session another chat owns.
     --ignore-ownership     Stop without the owner check, in your own name.
     --lane, --lane-id <id> Lane whose device to stop.
@@ -1079,7 +1080,7 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
     --force, -f            Detach a device another chat is driving as well.
     --ignore-ownership     Detach without the owner check. Ask first.
     --keep                 A DAEX-made device stays as a free simulator (the user asked).
-    --chat-session <id>    Caller chat session; defaults to $ADE_CHAT_SESSION_ID.
+    --chat-session <id>    Caller chat session; defaults to $DAEX_CHAT_SESSION_ID.
     --lane, --lane-id <id> Lane whose device to detach.
 `,
   "device-promote": `${ADE_BANNER}
@@ -1100,7 +1101,7 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
   Flags:
     --device, --udid <id>  The extra device to promote (udid or name).
     --ignore-ownership     Promote even while another chat drives the lane's device. Ask first.
-    --chat-session <id>    Caller chat session; defaults to $ADE_CHAT_SESSION_ID.
+    --chat-session <id>    Caller chat session; defaults to $DAEX_CHAT_SESSION_ID.
     --lane, --lane-id <id> Lane whose devices to swap.
 `,
   "device-delete": `${ADE_BANNER}
@@ -1120,7 +1121,7 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
     --device, --udid <id>  One of the lane's extra devices (device-create --extra).
     --force, -f            Detach an attached device instead of refusing.
     --ignore-ownership     Delete even while another chat is driving it. Ask first.
-    --chat-session <id>    Caller chat session; defaults to $ADE_CHAT_SESSION_ID.
+    --chat-session <id>    Caller chat session; defaults to $DAEX_CHAT_SESSION_ID.
     --lane, --lane-id <id> Lane whose device to delete.
 `,
   "record-start": `${ADE_BANNER}
@@ -1241,7 +1242,7 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
 
   Flags:
     --floating             Show the floating player instead of the pane.
-    --session <id>         Chat to show it in. Defaults to ADE_CHAT_SESSION_ID.
+    --session <id>         Chat to show it in. Defaults to DAEX_CHAT_SESSION_ID.
 `,
   rotate: `${ADE_BANNER}
   Apple device: rotate

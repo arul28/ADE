@@ -156,7 +156,7 @@ struct ProviderAccountsMachinePicker: View {
 
   var body: some View {
     if machines.count > 1 {
-      Menu {
+      ADEMenu {
         ForEach(machines) { machine in
           Button {
             selectedId = machine.id
@@ -296,7 +296,7 @@ struct ProviderAccountsScreen: View {
                 .tint(ADEColor.warning)
             }
           }
-          .contextMenu { contextMenu(account) }
+          .adeContextMenu { contextMenu(account) }
         }
         if canChange, store.loaded {
           // No name to type: the account shows as the email it signs in with.

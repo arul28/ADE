@@ -610,6 +610,57 @@ final class ChatLaunchTests: XCTestCase {
     }
   }
 
+  /// A launch command its ADE Cloud computer refused while going to sleep
+  /// waits for the wake and sends again. A Delete during that wait must win:
+  /// nothing is sent after it, and a send that lands (or may have landed)
+  /// after it is deleted on the computer that woke, or that computer runs the
+  /// turn the person deleted.
+  func testADeleteDuringTheCloudWakeWaitNeverLetsTheLaunchRun() async throws {
+    enum DeleteAt { case never, duringPause, whileSending, afterUnansweredSend }
+    struct Row {
+      let name: String
+      let deleteAt: DeleteAt
+      let sends: Int
+      let cancels: Int
+      let returnsResponse: Bool
+    }
+    let sleeping = NSError(domain: "ADE", code: 17, userInfo: [NSLocalizedDescriptionKey: "Going to sleep.", "ADEErrorCode": "computer_sleeping"])
+    let timeout = NSError(domain: "ADE", code: 23, userInfo: [NSLocalizedDescriptionKey: "No answer."])
+    let rows = [
+      Row(name: "no delete: the resend's answer comes back", deleteAt: .never, sends: 1, cancels: 0, returnsResponse: true),
+      Row(name: "deleted during the pause: nothing more is sent", deleteAt: .duringPause, sends: 0, cancels: 0, returnsResponse: false),
+      Row(name: "deleted while the resend was on the wire: deleted where it landed", deleteAt: .whileSending, sends: 1, cancels: 1, returnsResponse: false),
+      Row(name: "deleted after a resend that got no answer: it may have landed, so deleted", deleteAt: .afterUnansweredSend, sends: 1, cancels: 1, returnsResponse: false),
+    ]
+    for row in rows {
+      var deleted = false
+      var pauses = 0
+      var sends = 0
+      var cancels = 0
+      let response = try await syncLaunchCommandAfterCloudWake(
+        refusal: sleeping,
+        deadline: Date().addingTimeInterval(60),
+        wake: { nil },
+        pause: {
+          pauses += 1
+          if row.deleteAt == .duringPause || (row.deleteAt == .afterUnansweredSend && pauses == 2) { deleted = true }
+        },
+        cancelled: { deleted },
+        send: {
+          sends += 1
+          if row.deleteAt == .whileSending { deleted = true }
+          if row.deleteAt == .afterUnansweredSend { throw timeout }
+          return ["launchId": "launch-1"]
+        },
+        cancelWhereItLanded: { cancels += 1 },
+        notAwakeMessage: "not awake"
+      )
+      XCTAssertEqual(sends, row.sends, "\(row.name): sends")
+      XCTAssertEqual(cancels, row.cancels, "\(row.name): cancels on the computer")
+      XCTAssertEqual(response != nil, row.returnsResponse, "\(row.name): answer")
+    }
+  }
+
   // MARK: - List projection
 
   func testWorkOverlayAddsPendingRowThenDefersToRealRow() {
@@ -644,6 +695,15 @@ final class ChatLaunchTests: XCTestCase {
     let afterStart = workOverlayChatLaunches(sessions: [real], lanes: [], launches: [started])
     XCTAssertNil(afterStart.sessions.first?.statusNote)
     XCTAssertNil(afterStart.sessions.first?.launchRail)
+
+    // A failed setup groups as Failed, never Working: no turn ever started,
+    // whether the row is the stand-in or the host's own row.
+    var failed = entry
+    failed.snapshot.phase = .failed
+    for sessions in [[], [real]] {
+      let row = workOverlayChatLaunches(sessions: sessions, lanes: [], launches: [failed]).sessions.first
+      XCTAssertEqual(row.map { workCanonicalSessionState(session: $0, summary: nil).phase }, .failed)
+    }
   }
 
   // MARK: - Transcript card (lane_setup ade_card)

@@ -8,6 +8,7 @@ import {
 import { CheckCircle } from "@phosphor-icons/react";
 import { COLORS, LABEL_STYLE, MONO_FONT, SANS_FONT, primaryButton } from "../lanes/laneDesignTokens";
 import { extractError } from "../../lib/format";
+import { stripElectronErrorWrapper } from "../../../shared/codedError";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import type { RemoteRuntimeParsedPairingInput } from "../../../shared/types";
 import { BRAND } from "../../../shared/brand";
@@ -26,10 +27,7 @@ const fieldStyle: CSSProperties = {
 };
 
 function friendlyPairError(error: unknown): string {
-  const message = extractError(error)
-    .replace(/^Error invoking remote method '[^']+':\s*/i, "")
-    .replace(/^Error:\s*/i, "")
-    .trim();
+  const message = stripElectronErrorWrapper(extractError(error));
   if (/pin|unauthor|forbidden|401|403|invalid code/i.test(message)) {
     return "That code didn't work. Check the six digits shown on the other computer and try again.";
   }
@@ -91,7 +89,7 @@ export function PairMachineForm({
         if (cancelled) return;
         setParsed(null);
         setParseError(
-          extractError(err).replace(/^Error:\s*/i, "").trim() ||
+          stripElectronErrorWrapper(extractError(err)) ||
             "That doesn't look like a valid pairing target.",
         );
       } finally {

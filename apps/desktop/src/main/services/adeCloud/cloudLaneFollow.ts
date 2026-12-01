@@ -58,7 +58,8 @@ export type LaneFollowerDeps = {
 
 export type LaneFollower = {
   /** Every good read of the account's computers. */
-  note(instances: readonly CloudInstance[]): void;
+  /** `unconfirmed`: computers a read left out that nobody confirmed gone yet; their lanes keep them. */
+  note(instances: readonly CloudInstance[], unconfirmed?: ReadonlySet<string>): void;
   /** The lane's computer now, or null when no computer holds the lane. */
   laneComputer(laneId: string): Promise<LaneComputer | null>;
   /** The lane's computer and an address for it (pairing and connecting, which wakes it). */
@@ -188,7 +189,7 @@ export function createLaneFollower(deps: LaneFollowerDeps): LaneFollower {
     }
   };
 
-  const note = (instances: readonly CloudInstance[]): void => {
+  const note = (instances: readonly CloudInstance[], unconfirmed: ReadonlySet<string> = new Set()): void => {
     const live = instances.filter((instance) => instance.status !== "deleted");
     const liveInstanceIds = new Set(live.filter((instance) => cloudMachineState(instance.status) !== "deleting").map((instance) => instance.id));
     const computers = laneComputersOf(live.map(laneComputerSourceOf));
@@ -196,10 +197,12 @@ export function createLaneFollower(deps: LaneFollowerDeps): LaneFollower {
     const at = new Date(now()).toISOString();
     const moves = laneComputerMoves(previous, computers, at);
     // Lanes a read left out keep their last computer: one read that missed a
-    // lane must not turn its next appearance into a move from nowhere.
+    // lane must not turn its next appearance into a move from nowhere. So does
+    // a lane whose computer the read left out, until it is confirmed gone.
     const listedLanes = new Set(computers.map((computer) => computer.laneId));
     const listedInstances = new Set(instances.map((instance) => instance.id));
-    const kept = previous.filter((computer) => !listedLanes.has(computer.laneId) && listedInstances.has(computer.instanceId));
+    const kept = previous.filter((computer) => !listedLanes.has(computer.laneId)
+      && (listedInstances.has(computer.instanceId) || unconfirmed.has(computer.instanceId)));
     known = [...computers, ...kept];
     lastNoteAtMs = now();
     save(known);

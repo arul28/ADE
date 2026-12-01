@@ -229,52 +229,33 @@ struct ContentView: View {
   }
 
   private var presentedRootContent: some View {
-    rootContent
-    // Global capture popup. Sits just below the notch on every tab, stays in
-    // sync with the composer's pill (both observe the same global
-    // DictationController), and lets you Done/Cancel from anywhere.
-      .safeAreaInset(edge: .top, spacing: 0) {
-        GlobalDictationPill()
-      }
+    // The update and privacy prompts sit above the app in its flow while they show, so
+    // every page (its navigation bar, and a chat's floating header that reaches into the
+    // top safe area) starts below them instead of under them.
+    VStack(spacing: 0) {
+      topPrompts
+      rootContent
+      // Global capture popup. Sits just below the notch on every tab, stays in
+      // sync with the composer's pill (both observe the same global
+      // DictationController), and lets you Done/Cancel from anywhere.
+        .safeAreaInset(edge: .top, spacing: 0) {
+          GlobalDictationPill()
+        }
+    }
       .tint(adeAccent)
       .adeScreenBackground()
       .adeNavigationGlass()
       .adeInspectorHost()
       .overlay(alignment: .top) {
+        // A toast that goes by itself: drawn over the page.
         VStack(spacing: 8) {
           if let label = syncService.accountConnectSuccessLabel {
             AccountConnectStatusToast(label: label)
               .transition(.move(edge: .top).combined(with: .opacity))
           }
-
-          if let version = appUpdateAdvisor.availableVersion,
-             !appUpdateAdvisor.isAvailableUpdateDismissed {
-            AppUpdateBanner(
-              version: version,
-              canUpdate: appUpdateAdvisor.updateURL != nil,
-              onUpdate: openAppUpdate,
-              onLater: appUpdateAdvisor.dismissAvailableUpdate
-            )
-            .transition(.move(edge: .top).combined(with: .opacity))
-          }
-
-          if showsPrivacyNotice {
-            PrivacyPolicyNoticeBanner(
-              onRead: {
-                UIApplication.shared.open(PrivacyPolicyNotice.changesURL)
-                closePrivacyNotice()
-              },
-              onClose: closePrivacyNotice
-            )
-            .transition(.move(edge: .top).combined(with: .opacity))
-          }
         }
         .padding(.horizontal, 20)
         .padding(.top, 12)
-        // One key, on the banner container rather than the root: every value
-        // that mounts any banner is folded into `topBannerKey`, so every
-        // transition still runs, and a banner appearing no longer drags an
-        // unrelated root change (a tab switch, a sheet) into the same spring.
         .animation(topBannerAnimation, value: topBannerKey)
       }
       .preferredColorScheme(colorSchemeChoice.preferredColorScheme)
@@ -286,6 +267,40 @@ struct ContentView: View {
       // through every view: a pane can either read this environment object or
       // call `DuoShellChrome.shared` directly.
       .environmentObject(DuoShellChrome.shared)
+  }
+
+  /// The update banner, then the privacy notice, in the page's flow.
+  @ViewBuilder
+  private var topPrompts: some View {
+    let showsUpdate = appUpdateAdvisor.availableVersion != nil && !appUpdateAdvisor.isAvailableUpdateDismissed
+    VStack(spacing: 8) {
+      if showsUpdate, let version = appUpdateAdvisor.availableVersion {
+        AppUpdateBanner(
+          version: version,
+          canUpdate: appUpdateAdvisor.updateURL != nil,
+          onUpdate: openAppUpdate,
+          onLater: appUpdateAdvisor.dismissAvailableUpdate
+        )
+        .transition(.move(edge: .top).combined(with: .opacity))
+      }
+
+      if showsPrivacyNotice {
+        PrivacyPolicyNoticeBanner(
+          onRead: {
+            UIApplication.shared.open(PrivacyPolicyNotice.changesURL)
+            closePrivacyNotice()
+          },
+          onClose: closePrivacyNotice
+        )
+        .transition(.move(edge: .top).combined(with: .opacity))
+      }
+    }
+    .padding(.horizontal, 20)
+    .padding(.top, showsUpdate || showsPrivacyNotice ? 8 : 0)
+    .padding(.bottom, showsUpdate || showsPrivacyNotice ? 8 : 0)
+    // One key for every value that mounts a prompt, so each transition runs and a
+    // prompt appearing doesn't drag an unrelated root change into the same spring.
+    .animation(topBannerAnimation, value: topBannerKey)
   }
 
   private var observedRootContent: some View {
@@ -510,7 +525,7 @@ struct AccountConnectStatusToast: View {
 /// `PRIVACY_POLICY_VERSION` (`apps/desktop/src/shared/legalLinks.ts`) so the
 /// notice shows once again. Per device: a notice, not a consent.
 enum PrivacyPolicyNotice {
-  static let version = "2026-11-25"
+  static let version = "2026-11-28"
   static let changesURL = URL(string: "https://ade-app.dev/privacy#changes")!
   static let seenVersionKey = "ade.privacyPolicyNotice.seenVersion"
 

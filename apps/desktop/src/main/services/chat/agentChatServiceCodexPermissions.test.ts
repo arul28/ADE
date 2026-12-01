@@ -144,6 +144,32 @@ describe("createAgentChatService", () => {
       expect(raised.codexSandbox).toBe("danger-full-access");
       expect(raised.codexApprovalPolicy).toBe("never");
     });
+
+    // Devin reads its mode from its own field, then the ACP value, then the
+    // generic word (where `default` is Code, which edits). The ceiling must
+    // judge the mode Devin will run, by every route an agent has.
+    it.each([
+      { route: "update", request: { acpPermissionMode: "yolo" } },
+      { route: "update", request: { devinPermissionMode: "bypass" } },
+      { route: "update", request: { permissionMode: "edit" } },
+      { route: "create", request: { permissionMode: "default" } },
+      { route: "create", request: { acpPermissionMode: "yolo" } },
+    ] as const)("holds an Ask agent to Ask on a Devin chat $route with $request", async ({ route, request }) => {
+      const { service } = createService();
+      const parent = await service.createSession({
+        laneId: "lane-1", provider: "claude", model: "sonnet", claudePermissionMode: "default",
+      });
+      const actor = { kind: "agent" as const, chatSessionId: parent.id };
+      const devin = { laneId: "lane-1", provider: "devin" as const, model: "adaptive", modelId: "devin/adaptive" };
+      if (route === "update") {
+        const chat = await service.createSession({ ...devin, devinPermissionMode: "plan" });
+        await expect(service.updateSession({ sessionId: chat.id, ...request, runtimeActor: actor }))
+          .rejects.toThrow(/more access/i);
+      } else {
+        const chat = await service.createSession({ ...devin, ...request, runtimeActor: actor });
+        expect(chat.devinPermissionMode).toBe("ask");
+      }
+    });
   });
 
   describe("Codex permissions and reasoning", () => {

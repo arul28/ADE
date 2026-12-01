@@ -7,6 +7,7 @@ import { runAfterLaunchQuiet } from "../shared/launchQuiet";
 import { getErrorMessage, isRecord } from "../shared/utils";
 import { customTokenPrice } from "./usagePriceOverrides";
 import type { UsageSpeed } from "../../../shared/types/usage";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 export type TokenRates = {
   input: number;
@@ -65,7 +66,7 @@ const PRICING_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
  * and prices fall back to the registry (and model manifest) rates.
  */
 const PRICING_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-const ADE_PRICING_CACHE_PATH = path.join(os.homedir(), ".ade", "models-dev-pricing.json");
+const ADE_PRICING_CACHE_PATH = path.join(resolveDefaultAdeHome(null), "models-dev-pricing.json");
 /**
  * The on-disk cache format. Version 1 had no version field, no long-context
  * tiers, and the old cache-write fill. Version 2 had no service-tier modes. A cache with any other version is

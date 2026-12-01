@@ -5,6 +5,7 @@ import path from "node:path";
 import { CLOUD_COMPUTER_ID_DOMAIN, CLOUD_COMPUTER_UNREADABLE } from "../../../../account-directory/src/cloud/contract";
 import { resolveTrustedWindowsTool } from "../../lib/trustedWindowsTools";
 import { canonicalWindowsPath } from "../projects/machineLayout";
+import { ADE_ALPHA_HOME_NAME, ADE_DIR_NAME } from "../../../../desktop/src/shared/adeDirNames";
 
 /**
  * The one piece of machine identity a reinstall cannot destroy.
@@ -354,6 +355,29 @@ export function readHardwareAnchorUuid(): string | null {
  */
 const canonicalHomeByInput = new Map<string, string>();
 
+/**
+ * The home path with its last segment written under the pre-rename name: a
+ * home that moved from `~/.ade` to `~/.daex` is the same install and must keep
+ * its anchor. Only a last segment named `.daex` or `.daex-alpha` changes
+ * (folded to `.ade`, `.ade-alpha`), whether the home is the default one or a
+ * custom `ADE_HOME`; every other path is hashed exactly as before. Kept apart
+ * from `pathKeyAcrossDataFolderMove` (which folds every segment) so the anchor
+ * recipe stays byte-identical for every home that was registered with it. Not
+ * a fallback: it stays after the rename window.
+ */
+function withPreRenameHomeName(home: string, platform: NodeJS.Platform): string {
+  const lib = platform === "win32" ? path.win32 : path.posix;
+  const base = lib.basename(home);
+  const lower = base.toLowerCase();
+  const legacy = lower === ADE_DIR_NAME
+    ? ".ade"
+    : lower === ADE_ALPHA_HOME_NAME
+      ? ".ade-alpha"
+      : null;
+  if (!legacy || (platform !== "win32" && base !== lower)) return home;
+  return lib.join(lib.dirname(home), legacy);
+}
+
 export function canonicalAdeHomePath(
   adeHomePath: string,
   platform: NodeJS.Platform = process.platform,
@@ -361,9 +385,10 @@ export function canonicalAdeHomePath(
   const cacheKey = `${platform}:${adeHomePath}`;
   const cached = canonicalHomeByInput.get(cacheKey);
   if (cached !== undefined) return cached;
-  const canonical = platform === "win32"
+  const resolved = platform === "win32"
     ? canonicalWindowsPath(adeHomePath).toLowerCase()
     : path.resolve(adeHomePath);
+  const canonical = withPreRenameHomeName(resolved, platform);
   canonicalHomeByInput.set(cacheKey, canonical);
   return canonical;
 }

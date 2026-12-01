@@ -18,6 +18,7 @@ import { markExpected } from "../../../../desktop/src/shared/expectedError";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { ADE_CLI_COMMAND_NAMES, ADE_CLI_NAME_SOURCE } from "../../../../desktop/src/shared/cliCommandNames";
 import { PRODUCT_NAME_PATTERN } from "../../../../desktop/src/shared/brandNames";
+import { isSameHomeAcrossRename } from "../../../../desktop/src/shared/adeDirNames";
 const LOCK_VERSION = 1;
 
 export type SyncHostSingletonOwner = {
@@ -460,6 +461,7 @@ function normalizedChannel(value: string | null | undefined): string | null {
  * command stops its own service, not Stable's.
  */
 const COMMAND_LINE_CHANNELS = [
+  // The retired Beta channel's home kept its old name; it was never renamed.
   { channel: "beta", pattern: /ADE Beta\.app|ade-beta|\bADE Beta\b/i, appName: BRAND.BETA_NAME, adeHome: () => path.join(os.homedir(), ".ade-beta") },
   { channel: "alpha", pattern: /ADE Alpha\.app|ade-alpha|\bADE Alpha\b/i, appName: `${BRAND.NAME} Alpha`, adeHome: () => adeHomeForChannel("alpha") },
 ] as const;
@@ -1033,11 +1035,6 @@ export function assertNoSyncHostSingletonConflict(deps: SyncHostSingletonDeps = 
  * may stop a runtime, so a false "different channel" hides the Fix button.
  * Never lowercase unconditionally: that would make two real Linux homes equal.
  */
-function adeHomeComparisonKey(value: string, platform: NodeJS.Platform = process.platform): string {
-  const resolved = path.resolve(value);
-  return platform === "win32" || platform === "darwin" ? resolved.toLowerCase() : resolved;
-}
-
 export function isSameChannelSyncHostOwner(
   owner: SyncHostSingletonOwner,
   env: NodeJS.ProcessEnv = process.env,
@@ -1046,7 +1043,8 @@ export function isSameChannelSyncHostOwner(
   const currentChannel = liveChannelFromEnv(env.ADE_PACKAGE_CHANNEL);
   const currentAdeHome = env.ADE_HOME?.trim() || adeHomeForChannel(currentChannel);
   if (owner.adeHome) {
-    return adeHomeComparisonKey(owner.adeHome) === adeHomeComparisonKey(currentAdeHome);
+    // The same default home under its old or new name counts (DAEX-WINDOW).
+    return isSameHomeAcrossRename(owner.adeHome, currentAdeHome);
   }
   const currentServiceName = env.ADE_RUNTIME_SERVICE_NAME?.trim()
     || (currentChannel ? `com.ade.runtime.${currentChannel}` : "com.ade.runtime");

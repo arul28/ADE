@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { CLOUD_COMPUTER_SLEEPING_CODE } from "../../account-directory/src/cloud/contract";
+import { CLOUD_COMPUTER_SLEEPING_SENTENCE } from "./services/power/cloudDeleteFreeze";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -286,6 +288,7 @@ export function extractMachineTargeting(parsed: ParsedCli): ParsedCli {
   let projectAlias: string | null = null;
   let machineClone = false;
   let cloudSize: string | null = null;
+  let cloudOs: string | null = null;
   let workCopySync: "none" | "discard" | null = null;
   let scratch = false;
   let terminatorArgs: string[] | null = null;
@@ -345,6 +348,8 @@ export function extractMachineTargeting(parsed: ParsedCli): ParsedCli {
     if (flag === "--no-code" && inline == null && workCopyVerb && primary === "shell") { scratch = true; continue; }
     // The size of a new ADE Cloud computer (`--machine cloud`); no chat or lane verb has a --size of its own.
     if (flag === "--size" && MACHINE_PROJECT_ALIAS_PRIMARIES.has(primary)) { cloudSize = takeValue(); continue; }
+    // Linux or a DAEX Cloud Mac for the new computer; without it, Linux (a saved Mac default is the app's, for a person's own picks).
+    if (flag === "--os" && MACHINE_PROJECT_ALIAS_PRIMARIES.has(primary)) { cloudOs = takeValue().toLowerCase(); continue; }
     if (flag === "--code" && workCopyVerb) {
       const value = takeValue();
       const sync = workCopySyncFromCode(value);
@@ -391,6 +396,11 @@ export function extractMachineTargeting(parsed: ParsedCli): ParsedCli {
   if (cloudSize !== null && !cloudLane) {
     throw new CliUsageError(`--size picks the size of a new ${BRAND.CLOUD_NAME} computer: add --machine cloud.`);
   }
+  if (cloudOs !== null && !cloudLane) {
+    throw new CliUsageError(`--os picks Linux or a Mac for a new ${BRAND.CLOUD_NAME} computer: add --machine cloud.`);
+  }
+  if (cloudOs !== null && cloudOs !== "linux" && cloudOs !== "mac") throw new CliUsageError("--os must be linux or mac.");
+  if (cloudOs === "mac" && cloudSize !== null) throw new CliUsageError(`A ${BRAND.CLOUD_NAME} Mac has one size: leave out --size.`);
   const sizeId = cloudSize === null ? null : cloudSize.toLowerCase().replace(/[\s-]+/g, "");
   if (sizeId !== null && !isCloudTierId(sizeId)) {
     throw new CliUsageError(`--size must be one of: ${CLOUD_TIER_IDS.join(", ")}.`);
@@ -422,7 +432,7 @@ export function extractMachineTargeting(parsed: ParsedCli): ParsedCli {
       machineProject: machineProject ?? projectAlias,
       machineClone,
       // No --size stays null: the brain picks the person's saved size for new lanes.
-      ...(cloudLane ? { cloudSize: sizeId } : {}),
+      ...(cloudLane ? { cloudSize: sizeId, ...(cloudOs === "mac" ? { cloudOs: "mac" as const } : {}) } : {}),
       ...(usesWorkCopy
         ? {
             machineWorkCopy: {
@@ -1123,11 +1133,13 @@ export async function createMachineRemoteConnection(
       }
       if (method === "ade/actions/call" && params?.name === "run_ade_action" && isRecord(params.arguments) && params.arguments.domain === "mac_desktop") {
         // The screen there is this chat's work copy's (Mac, Windows or Linux Desktop).
-        const screenParams = withRemoteScreenArgs(params, roots.workspaceRoot);
+        const { params: screenCall, copyTo } = takeScreenScreenshotOut(params);
+        const screenParams = withRemoteScreenArgs(screenCall, roots.workspaceRoot);
         if (recordingStopFiledAsProof(method, screenParams)) {
           return await fileRemoteRecordingHere(screenParams, { backendName: MAC_DESKTOP_PROOF_BACKEND_NAME, toolName: "desktop record", label: "Desktop screen" });
         }
-        return await callRemote(method, screenParams);
+        const answer = await callRemote(method, screenParams);
+        return copyTo ? await bringRemoteScreenshotHere(answer, copyTo) : answer;
       }
       if (method === "ade/actions/call" && params?.name === "run_ade_action" && isRecord(params.arguments) && params.arguments.domain === "app_control") {
         const appControlParams = withRemoteAppControlArgs(params, roots.workspaceRoot, options.machineWorkCopy ?? null);
@@ -1161,6 +1173,11 @@ export async function createMachineRemoteConnection(
  */
 function machineRefusal(error: unknown, machine: string): unknown {
   if (!(error instanceof JsonRpcError)) return error;
+  // A DAEX Cloud computer going to sleep (`cloudDeleteFreeze.ts`) refused the call before it ran: one line, not the wrapped code.
+  const data = isRecord(error.data) ? error.data : null;
+  if (data?.code === CLOUD_COMPUTER_SLEEPING_CODE || error.message.includes(`${CLOUD_COMPUTER_SLEEPING_CODE}: `)) {
+    return new CliToolError(CLOUD_COMPUTER_SLEEPING_SENTENCE, { machine, code: CLOUD_COMPUTER_SLEEPING_CODE });
+  }
   return new CliToolError(error.message, { machine, ...(error.data !== undefined ? { data: error.data as JsonObject } : {}) });
 }
 
@@ -1209,6 +1226,21 @@ function takeScreenshotCopyTarget(params: JsonObject): { params: JsonObject; cop
   const { copyToCallerPath, ...rest } = args;
   const copyTo = toolArgs.action === "screenshot" ? asString(copyToCallerPath) : null;
   return { params: { ...params, arguments: { ...toolArgs, args: rest } }, copyTo };
+}
+
+/**
+ * `ade screen screenshot --out <path> --machine …` names a path HERE. Sent on,
+ * the other machine wrote the shot under its own work copy at that path glued
+ * on (`…/remote-work/…/C:/Users/…`). It is taken off the call, so the shot is
+ * taken where that machine keeps them, and kept for the copy back.
+ */
+function takeScreenScreenshotOut(params: JsonObject): { params: JsonObject; copyTo: string | null } {
+  const toolArgs = isRecord(params.arguments) ? params.arguments : null;
+  const args = toolArgs && isRecord(toolArgs.args) ? toolArgs.args : null;
+  const out = args ? asString(args.out) : null;
+  if (!toolArgs || !args || toolArgs.action !== "screenshot" || !out) return { params, copyTo: null };
+  const { out: _out, ...rest } = args;
+  return { params: { ...params, arguments: { ...toolArgs, args: rest } }, copyTo: path.resolve(out) };
 }
 
 /** The action's own record in an `ade/actions/call` answer: `{ structuredContent: { domain, action, result } }` or a bare one. */
@@ -1536,7 +1568,7 @@ function withChatCreateLane(params: JsonObject, laneId: string): JsonObject {
 }
 
 /* ──────────────────────────────────────────────────────────────────────────
-   ADE CLOUD LANES: `--machine cloud [--size <size>]`.
+   ADE CLOUD LANES: `--machine cloud [--size <size> | --os mac]`.
 
    One new ADE Cloud computer for one new lane, the repository there, and the
    chat started there. This machine's brain owns the launch (`cloud.lane_launch`
@@ -1708,7 +1740,9 @@ export async function runCloudLaneLaunch(launchArgs: JsonObject, options: Global
   const launchId = asString(launchArgs.launchId) ?? randomUUID();
   // No --size: the brain uses the size the person saved for new lanes (Small when none).
   const sizeId = options.cloudSize ?? null;
-  const launch: JsonObject = { ...launchArgs, launchId, cloud: sizeId ? { sizeId } : {} };
+  // A Mac only with --os mac on this command.
+  const mac = options.cloudOs === "mac";
+  const launch: JsonObject = { ...launchArgs, launchId, cloud: mac ? { os: "mac" } : sizeId ? { sizeId } : {} };
   const say = (line: string) => {
     if (!options.json) process.stderr.write(`daex: ${line}\n`);
   };
@@ -1732,7 +1766,7 @@ export async function runCloudLaneLaunch(launchArgs: JsonObject, options: Global
         throw new CliUsageError(`This computer's ${BRAND.NAME} has no ${BRAND.CLOUD_NAME} lane launch ${launchId}. To start a new one, pass --prompt.`);
       }
       // Always, --json too (stderr), before the launch waits: the id is what follows or resumes it.
-      const sizeText = held ? "the size it started with" : (sizeId ?? "your default size");
+      const sizeText = held ? "the size it started with" : mac ? "a Mac" : (sizeId ?? "your default size");
       process.stderr.write(`daex: ${held ? "going on with" : "starting"} a lane on ${BRAND.CLOUD_NAME} (${sizeText}). Launch id ${launchId}.\n`);
       let lastLine = "";
       const { outcome, status, answer } = await followCloudLaneLaunch({
@@ -1792,9 +1826,9 @@ function cloudLaneRetryCommand(launchId: string, launch: JsonObject, laneName: s
 /** `--machine cloud` on an execute plan: `chat create`, or a launch's status or cancel. */
 async function executePlanOnCloudLane(plan: CliPlan & { kind: "execute" }, options: GlobalOptions): Promise<unknown> {
   if (plan.cloudLaneCall) {
-    const { action, launchId } = plan.cloudLaneCall;
+    const { action, launchId, deleteComputer } = plan.cloudLaneCall;
     const roots = resolveRoots(options);
-    const status = await withCloudActions(options, roots.projectRoot, (call) => call(action, { launchId }));
+    const status = await withCloudActions(options, roots.projectRoot, (call) => call(action, { launchId, ...(deleteComputer ? { deleteComputer: true } : {}) }));
     if (!isRecord(status)) throw new CliExecutionError(`This computer's ${BRAND.NAME} has no ${BRAND.CLOUD_NAME} lane launch with that id.`, { launchId });
     return cloudLaneResult(status);
   }

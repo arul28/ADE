@@ -6,11 +6,11 @@ durable named threads. The runtime is a guest: sync is off, it has no machine
 brain authority, and it dies with the host. This is how a *different* app embeds
 DAEX chat; DAEX's own surfaces stay first-party.
 
-Packages are `@daex-dev/sdk` and `@daex-dev/chat-ui` (0.7.1). The old
+Packages are `@daex-dev/sdk` and `@daex-dev/chat-ui` (0.8.0). The old
 `@ade-dev/*` names and every `Ade*` export (`createAdeChat`, `AdeError`, …) are
-deprecated aliases of the `Daex*` names. The runtime platform packages keep
-their `@ade-dev/runtime*` names (the SDK resolves them by that name). See
-`packages/MIGRATING-TO-DAEX-DEV.md`.
+deprecated aliases of the `Daex*` names. The runtime platform packages are
+`@daex-dev/runtime*`; the SDK still finds an installed `@ade-dev/runtime*`
+package (deprecated). See `packages/MIGRATING-TO-DAEX-DEV.md`.
 
 ## Source file map
 
@@ -39,6 +39,7 @@ their `@ade-dev/runtime*` names (the SDK resolves them by that name). See
 | `apps/desktop/src/main/services/ai/providerStatusProbe.ts` (+ `providerBinaryResolvers.ts`, `providerAuthResolvers.ts`, `providerProbeSeams.ts`, `providerStatusDetails.ts`), `apps/desktop/src/shared/providerRemediation.ts` | The `providers.status` probe and the shared install/login/docs table. |
 | `apps/ade-cli/scripts/build-runtime-npm-packages.mjs`, `verify-runtime-package-contents.mjs`, `.github/workflows/publish-runtime-packages.yml` | Build, verify and publish the `@ade-dev/runtime*` packages on `release.published`. |
 | `scripts/check-package-licenses.mjs` | License consistency check for published packages. |
+| `packages/sdk/src/connect/**`, `packages/sdk/examples/connect/` | `@daex-dev/sdk/connect` (+ `/connect/browser`): another app's users sign in with their own ChatGPT or Cursor plan and its server makes AI calls with it. No runtime. See [connect.md](connect.md). |
 
 ## Gotchas / fragile areas
 
@@ -88,7 +89,7 @@ package builds (they tripled the packed size).
 ```
 host process
   └─ @daex-dev/sdk  createDaexChat({ home })
-        ├─ resolve runtime: binaryPath → @ade-dev/runtime-<target> → home cache → PATH → download
+        ├─ resolve runtime: binaryPath → @daex-dev/runtime-<target> (or @ade-dev/…) → home cache → PATH → download
         │    (download verifies SHA256SUMS, fails closed; allowDownload:false throws runtime_unavailable)
         ├─ reclaim <home>/runtime.pid if a dead host left a live child
         └─ spawn: daex runtime run --socket <path> --profile embedded
@@ -110,9 +111,9 @@ host process
 ### Bundled runtime
 
 A signed, notarized app cannot download an executable at first run, so each
-release also publishes five `@ade-dev/runtime-<target>` packages (`bin/ade[.exe]`
+release also publishes five `@daex-dev/runtime-<target>` packages (`bin/ade[.exe]`
 plus the embedded-profile `native/` tree, `LICENSE`,
-`RUNTIME-EMBEDDING-EXCEPTION.md`) and the `@ade-dev/runtime` meta package that
+`RUNTIME-EMBEDDING-EXCEPTION.md`) and the `@daex-dev/runtime` meta package that
 lists them as `optionalDependencies`. The embedded tree omits UI-only packages,
 `@linear/sdk` and cr-sqlite.
 
@@ -412,6 +413,7 @@ on PATH discovery.
 
 - Public docs: pages under `sdk/*.mdx` (nav in `docs.json`). Keep them in step
   with this page.
+- [Connect](connect.md): bring-your-own-plan sign-in and AI calls for other apps.
 - [Chat](../chat/README.md#caller-injected-mcp): engine-side injection.
 - [Personal chats](../personal-chats/README.md): the RPC the sidecar calls.
 - [ARCHITECTURE.md](../../ARCHITECTURE.md) §2.1: embedded profile and watchdog.
@@ -426,4 +428,4 @@ per-artifact decision; update it first. `scripts/check-package-licenses.mjs`
 (run in the `packages` CI job with `--require-pack`) asserts each published
 package's SPDX field, `LICENSE`, tarball list and README section agree. The
 runtime package builder copies `LICENSE` and the exception into each
-`@ade-dev/runtime-*` package.
+`@daex-dev/runtime-*` package.

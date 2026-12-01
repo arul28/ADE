@@ -43,7 +43,7 @@ files are listed in the provider docs; renderer chat files in
 | `main/services/chat/chatAutoResumeCoordinator.ts`, `shared/chatAutoResume.ts` | Auto-resume after a usage limit. |
 | `main/services/chat/chatWaitRegistry.ts`, `chatWebhookRegistry.ts` | Event-driven waits; chat webhooks. |
 | `main/services/chat/draftService.ts`, `draftDelivery.ts`, `draftScheduler.ts` | Drafts and scheduled sends ([doc](drafts-and-scheduled-send.md)). |
-| `main/services/chat/sessionNaming.ts`, `sessionMetadataService.ts` | Titles, lane names, status lines. |
+| `main/services/chat/sessionNaming.ts`, `sessionMetadataService.ts`, `selfHostedModel.ts` | Titles, lane names, status lines; no automatic call on a self-hosted model. |
 | `main/services/chat/chatMentionService.ts`, `shared/chatMentions.ts`, `shared/chips.ts` | `@` mentions and chips. |
 | `main/services/chat/slashCommandPromptExpansion.ts`, `markdownSlashCommandDiscovery.ts`, `claudeSlashCommandDiscovery.ts`, `cursorSlashCommandDiscovery.ts` | Slash command discovery and the one pre-expansion path. |
 | `shared/mcpRegistry.ts`, `main/services/chat/mcpRegistryLaunch.ts`, `shared/callerMcpServers.ts` | The MCP registry; caller-injected MCP and per-provider support. |
@@ -64,7 +64,8 @@ files are listed in the provider docs; renderer chat files in
 | `main/services/chat/claudeInputPump.ts`, `buildClaudeV2Message.ts`, `claudeSdkCompat.ts`, `claudeSubprocessReaper.ts`, `claudeMcpConfigFile.ts`, `claudeOutputStyles.ts` | Claude runtime pieces. |
 | `main/services/chat/codexAppServerPool.ts`, `codexPlanHandoff.ts`, `codexErrorPresentation.ts`, `codexThreadSample.ts` | Codex runtime pieces. |
 | `main/services/chat/cursorSdk*.ts`, `cursorCloud*.ts`, `cloudAgentsService.ts` | Cursor adapter, Cursor Cloud, cloud agents. |
-| `main/services/chat/droidSdk*.ts`, `piSdk*.ts`, `piSession*.ts`, `copilotSdk*.ts`, `museSdkHost.ts`, `acpHost/`, `main/services/opencode/*` | Other provider adapters (see provider docs). |
+| `main/services/chat/droidSdk*.ts`, `piSdk*.ts`, `piSession*.ts`, `copilotSdk*.ts`, `acpHost/`, `main/services/opencode/*` | Other provider adapters (see provider docs). |
+| `main/services/chat/museSdkHost.ts`, `museSdkEventMapper.ts` | Muse adapter. Chat renames reach Muse only when the host grants `sessionRename` (Windows hosts do not). The mapper tells narration from the answer by `messagePhase` and shows Muse's settled-only kinds (`systemNotice`, `earlierHistory`, `backgroundTerminalCompletion`) as quiet notices or as updates to the row they belong to. |
 | `main/services/chat/sdkWorkerProcess.ts`, `workerAttachmentImages.ts`, `main/services/shared/processOrphans.ts` | Forked SDK workers, worker image IPC, orphan sweeps. |
 | `main/services/ai/pinnedProviderTools.ts`, `shared/pinnedToolSpawnEnv.ts`, `main/services/ai/providerFallForward.ts` | Pinned provider binaries and fall-forward. |
 | `main/services/chat/providerInlineImage.ts`, `attachmentInlineGuard.ts`, `clipboardImageEncoding.ts`, `claudeInlineDocument.ts`, `shared/chatAttachmentStagingFs.ts` | Attachment fitting and staging. |
@@ -547,6 +548,9 @@ armed for restart.
   an ended CLI resumes first. Untracked shells are not targets.
 - One-shots go `scheduled` → `fired` → `completed`; crons record `lastRunAt`
   and re-arm. Terminal rows keep ≤ 7 days / newest 200.
+- Recurring Claude crons expire when Claude says they end: `CronCreate`'s
+  `maxAgeMs` (0 means never), else 30 days (Claude Code's lifetime since
+  2.1.330). Action crons expire after seven days.
 
 ### Schedule controls and summaries
 
@@ -697,7 +701,7 @@ turn with a credit posts `reset_credit_available` with **Use reset**.
 
 ## Codex models and runtime
 
-DAEX pins Codex app-server 0.169.0 (`@openai/codex` in
+DAEX pins Codex app-server 0.172.0 (`@openai/codex` in
 `apps/desktop/package.json`) for chats and terminals. New Codex chats default to
 the model the manifest names (`defaults.providers.codex` in
 `shared/model-manifest.json`). The registry records a model's maximum context;
@@ -1035,7 +1039,10 @@ and [agent routing › Pi](agent-routing.md#pi).
 
 **Extensions** load by default (`ai.chat.piExtensionsEnabled`) on DAEX's
 `ExtensionUIContext` (`select`/`confirm`/`input`/`editor` → cards;
-`notify`/`setStatus` → notices; TUI-only surfaces do nothing). Boundaries:
+`notify`/`setStatus` → notices; TUI-only surfaces do nothing). A `confirm` is
+an approval card (the request sets `approval: true`) unless the extension
+passes a `blockedKind` other than `"permission"`, Pi's default for `confirm`
+since 1.6.1; "allow for this chat" on it allows that one call. Boundaries:
 
 - **Repository code never loads:** `SettingsManager` with `projectTrusted:
   false`, so only `~/.pi/agent/extensions` loads, never a checkout's `.pi/`.

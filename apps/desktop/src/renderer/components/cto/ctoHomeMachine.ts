@@ -27,6 +27,7 @@
 import type { AdeCloudIndexState } from "../../state/adeCloudLaneIndex";
 import { isAdeCloudProjectMachine, type ProjectMachine } from "../../state/projectMachines";
 import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
+import { isAccountAnsweredPin, isAdeCloudTargetId } from "../../../shared/adeCloud/binding";
 import { savedChatsMachineKey } from "../../../shared/cloudSavedChats";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import type { OpenProjectBinding } from "../../../shared/types";
@@ -46,7 +47,11 @@ export { CTO_HOME_SETTING_KEY, isCtoHomeMachineRecord, type CtoHomeMachineRecord
  * - a cloud computer's saved chats (`cloud-saved:<key>`), a stand-in that
  *   answers only for those chats;
  * - any ADE Cloud computer (a lane's, or one made for a CTO): ADE Cloud as a
- *   home is its own row, never a computer by name.
+ *   home is its own row, never a computer by name;
+ * - the DAEX Cloud tab binding (`__ade_cloud__`): the account answers it, not
+ *   a computer, and its id is the cloud row's own. A tab falls back to it when
+ *   none of the person's computers has the repo online, so offering it would
+ *   draw a second, already-checked "DAEX Cloud" row that buys a computer.
  */
 export function ctoHomeCandidates(
   machines: readonly ProjectMachine[],
@@ -54,6 +59,7 @@ export function ctoHomeCandidates(
   cloudIndex: Pick<AdeCloudIndexState, "computers" | "cloudComputers">,
 ): ProjectMachine[] {
   return machines.filter((machine) => (machine.hasRepo || machine.isThisMachine)
+    && !isAdeCloudTargetId(machine.machineId)
     && (machine.machineId === currentMachineId
       || (savedChatsMachineKey(machine.machineId) == null && !isAdeCloudProjectMachine(machine, cloudIndex))));
 }
@@ -116,10 +122,27 @@ export function writeLocalCtoHome(localKey: string | null, record: CtoHomeMachin
  */
 export async function readAccountCtoHome(
   accountScope: string | null,
+  pin: OpenProjectBinding | null,
   options?: { syncFirst?: boolean },
 ): Promise<{ available: boolean; value: CtoHomeMachineRecord | null }> {
+  if (!accountScope) return { available: false, value: null };
+  const cto = typeof window === "undefined" ? null : window.ade?.cto;
+  // The machine that holds the checkout reads it: it proves the repository's
+  // addresses itself (a rename keeps the choice; an old address another
+  // repository took never answers). The renderer never joins addresses. A
+  // pin the account answers (a DAEX Cloud tab) refuses that call, so the
+  // account store is read directly: the choice belongs to the account.
+  if (cto?.getHomeMachine && pin && !isAccountAnsweredPin(pin)) {
+    try {
+      return await cto.getHomeMachine({ syncFirst: options?.syncFirst === true }, pin);
+    } catch {
+      return { available: false, value: null };
+    }
+  }
+  // A client without that call (the hosted web client), or a pin the account
+  // answers: this address only.
   const api = typeof window === "undefined" ? null : window.ade?.accountSettings;
-  if (!accountScope || !api?.get) return { available: false, value: null };
+  if (!api?.get) return { available: false, value: null };
   try {
     if (options?.syncFirst && api.sync) await api.sync().catch(() => null);
     const result = await api.get({ scope: accountScope, key: CTO_HOME_SETTING_KEY });
@@ -133,12 +156,25 @@ export async function readAccountCtoHome(
 /** Write the choice everywhere it is kept. Local first, so it sticks offline. */
 export async function persistCtoHome(args: {
   accountScope: string | null;
+  /** The checkout's machine: it writes the choice under the repository's current address, as it proved it. */
+  pin: OpenProjectBinding | null;
   localKey: string | null;
   record: CtoHomeMachineRecord;
 }): Promise<{ synced: boolean }> {
   writeLocalCtoHome(args.localKey, args.record);
+  if (!args.accountScope) return { synced: false };
+  const cto = typeof window === "undefined" ? null : window.ade?.cto;
+  if (cto?.setHomeMachine && args.pin && !isAccountAnsweredPin(args.pin)) {
+    try {
+      return await cto.setHomeMachine({ record: args.record }, args.pin);
+    } catch {
+      return { synced: false };
+    }
+  }
+  // A client without that call (the hosted web client), or a pin the account
+  // answers: this address only.
   const api = typeof window === "undefined" ? null : window.ade?.accountSettings;
-  if (!args.accountScope || !api?.set) return { synced: false };
+  if (!api?.set) return { synced: false };
   try {
     const result = await api.set({
       scope: args.accountScope,

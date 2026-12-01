@@ -373,6 +373,8 @@ describe("createAgentChatService", () => {
       const spawnEnv = (spawnCall?.[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env ?? {};
       expect(spawnEnv.ADE_CHAT_SESSION_ID).toBeUndefined();
       expect(spawnEnv.ADE_LANE_ID).toBeUndefined();
+      expect(spawnEnv.DAEX_CHAT_SESSION_ID).toBeUndefined();
+      expect(spawnEnv.DAEX_LANE_ID).toBeUndefined();
       const threadStart = mockState.codexRequestPayloads.find((payload) => payload.method === "thread/start");
       const threadShellEnv = (threadStart?.params as { config?: { shell_environment_policy?: { set?: Record<string, string> } } } | undefined)
         ?.config?.shell_environment_policy?.set;
@@ -380,6 +382,8 @@ describe("createAgentChatService", () => {
         ADE_CHAT_SESSION_ID: session.id,
         ADE_LANE_ID: "lane-2",
         ADE_WORKSPACE_ROOT: fs.realpathSync(laneRootPath),
+        DAEX_CHAT_SESSION_ID: session.id,
+        DAEX_LANE_ID: "lane-2",
       }));
       expect(spawnArgs).not.toContain("--disable");
       expect(spawnArgs).not.toContain("browser_use");

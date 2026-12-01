@@ -7,9 +7,11 @@ import {
   getChatLaunchEntry,
   getChatLaunchLocalRecord,
   markChatLaunchStartFailed,
+  noteChatLaunchCancelHere,
   removeChatLaunch,
   removeOptimisticQueuedMessage,
   resetChatLaunchStartFailure,
+  setChatLaunchWakeWait,
 } from "../../../state/chatLaunchStore";
 import {
   isUnavailableOnConnectedHostMessage,
@@ -19,6 +21,8 @@ import {
 } from "../../../../shared/codedError";
 import { toQueuedMessage } from "../../../../shared/chatLaunch";
 import { newClientSendId } from "../../../../shared/adeCloud/chatQueue";
+import { showToast } from "../../app/toast/toastStore";
+import { forgetCloudLaneComputer } from "../../../state/adeCloudLaneIndex";
 import { extractError } from "../../../lib/format";
 import {
   announceChatLaunchClosed,
@@ -28,6 +32,10 @@ import {
   type ChatLaunchDraftRestoreRequest,
 } from "./chatLaunchDraftRestore";
 import { requireChatPin } from "../chatMachinePin";
+import { CLOUD_COMPUTER_SLEEPING_CODE } from "../../../../../../account-directory/src/cloud/contract";
+import { CLOUD_WAKE_WAIT_MS } from "../../../../shared/adeCloud";
+import { BRAND } from "../../../../shared/brand";
+import type { ChatLaunchLocalRecord } from "../../../state/chatLaunchStore";
 
 /**
  * Every button a launch surface offers (thread card, slide-out, sidebar) goes
@@ -67,6 +75,95 @@ export function isChatLaunchUnsupportedError(error: unknown): boolean {
 
 export type StartChatLaunchOutcome = "started" | "failed" | "unsupported";
 
+/** The computer refused the start because it is going to sleep (`computer_sleeping`): nothing was made there. */
+function refusedForSleep(error: unknown): boolean {
+  return parseCodedErrorMessage(error).code === CLOUD_COMPUTER_SLEEPING_CODE;
+}
+
+const SLEEPING_LAUNCH_RETRY_MS = 4_000;
+/**
+ * How long a start refused for the sleep keeps trying. A Linux computer wakes
+ * in seconds once it slept; a DAEX Cloud Mac first saves its drive and ends its
+ * session, then starts a new one ("in a minute or two"), so the wait covers that.
+ */
+const SLEEPING_LAUNCH_WAIT_MS = Math.max(CLOUD_WAKE_WAIT_MS, 5 * 60_000);
+
+/**
+ * A start a DAEX Cloud computer refused because it is going to sleep: wait for
+ * the sleep (on a Mac, the stop) to end and the computer to wake through the
+ * account, which the reconnect asks for, then send the same start again,
+ * until it lands or `SLEEPING_LAUNCH_WAIT_MS` runs out. The wake does not stop
+ * the sleep that is under way: the server sleeps the computer, and the start
+ * lands after its wake. Out of time, the launch fails with a sentence that says
+ * so, and its card keeps Retry. The launch id is the same in every start,
+ * and the computer answers a start whose launch it already holds with that
+ * launch (`chatLaunchService.start`): a start that did land, a Retry, or
+ * another window's start never makes a second chat or lane.
+ */
+async function startAfterCloudWake(
+  launchId: string,
+  record: ChatLaunchLocalRecord,
+  api: NonNullable<typeof window.ade.chatLaunch>,
+  firstError: unknown,
+): Promise<ChatLaunchSnapshot> {
+  // Loaded on use: a static import closes an import cycle through the saved chats.
+  const [{ isCloudPin, cloudConnectionMachineKey }, { projectPinOnMachine }] = await Promise.all([
+    import("../../../state/cloudSavedChats"),
+    import("../../../lib/machineConnect"),
+  ]);
+  const pin = record.pin;
+  const machineKey = isCloudPin(pin) ? cloudConnectionMachineKey(pin.targetId) : null;
+  if (!isCloudPin(pin) || !machineKey) throw firstError;
+  const name = pin.runtimeName || BRAND.CLOUD_NAME;
+  showToast({ title: `Waking ${name}…`, message: "It was going to sleep. The launch starts once it is awake. Cancel the launch to stop waiting.", tone: "info" });
+  // The card says so too, and its Cancel stops this wait (`cancelChatLaunch`).
+  setChatLaunchWakeWait(launchId, `Waking ${name}…`);
+  const cancelled = (): boolean => {
+    const entry = getChatLaunchEntry(launchId);
+    return !entry || entry.snapshot.phase === "cancelled";
+  };
+  const deadline = Date.now() + SLEEPING_LAUNCH_WAIT_MS;
+  let lastError = firstError;
+  try {
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, SLEEPING_LAUNCH_RETRY_MS));
+      if (cancelled()) throw new Error("The launch was cancelled.");
+      let woken: OpenProjectBinding | null;
+      try {
+        woken = (await projectPinOnMachine(machineKey, { projectId: pin.projectId, rootPath: pin.rootPath, originUrl: pin.gitOriginUrl ?? null })).pin;
+      } catch (error) {
+        // Still going to sleep, or waking: the link is closed meanwhile.
+        lastError = error;
+        continue;
+      }
+      if (!woken) throw firstError;
+      // Cancelled while the computer woke: nothing goes to it.
+      if (cancelled()) throw new Error("The launch was cancelled.");
+      let started: ChatLaunchSnapshot;
+      try {
+        started = await api.start(record.args, woken);
+      } catch (error) {
+        // A start that failed may still have landed (a timeout): a cancel meanwhile goes to the woken computer too.
+        if (cancelled()) await api.cancel({ launchId }, woken).catch(() => undefined);
+        if (!refusedForSleep(error)) throw error;
+        lastError = error;
+        continue;
+      }
+      // Cancelled while the start was out: the card's cancel went to the sleeping computer,
+      // so the woken one, which took the start, gets it now (the same launch id).
+      if (cancelled()) {
+        await api.cancel({ launchId }, woken).catch(() => undefined);
+        throw new Error("The launch was cancelled.");
+      }
+      return started;
+    }
+  } finally {
+    setChatLaunchWakeWait(launchId, null);
+  }
+  const reason = lastError instanceof Error && lastError.message && !refusedForSleep(lastError) ? ` (${lastError.message})` : "";
+  throw new Error(`${name} went to sleep before this launch could start, and it is not awake yet${reason}. Nothing was started. Retry once it is awake.`);
+}
+
 /**
  * Send (or re-send) this window's `start` for a launch it registered. Never
  * awaited by the launching composer: the UI has already moved on. With
@@ -99,13 +196,16 @@ export function startChatLaunch(
   } catch (error) {
     return Promise.resolve(fail(error));
   }
-  return Promise.resolve(request).then(
-    (snapshot): StartChatLaunchOutcome => {
-      applyResult(launchId, snapshot);
-      return "started";
-    },
-    fail,
-  );
+  return Promise.resolve(request)
+    // Refused by a computer going to sleep: the launch waits for its wake, it does not fail.
+    .catch((error: unknown) => (refusedForSleep(error) ? startAfterCloudWake(launchId, record, api, error) : Promise.reject(error)))
+    .then(
+      (snapshot): StartChatLaunchOutcome => {
+        applyResult(launchId, snapshot);
+        return "started";
+      },
+      fail,
+    );
 }
 
 export async function retryChatLaunch(launchId: string): Promise<void> {
@@ -150,7 +250,7 @@ function cancelWasRefused(error: unknown): boolean {
  * lane it made — worktree, local and remote branch — and the chat. The tab
  * closes, Work shows the draft again, and the prompt goes back into it.
  */
-export async function cancelChatLaunch(launchId: string, options: { restorePrompt?: boolean } = {}): Promise<void> {
+export async function cancelChatLaunch(launchId: string, options: { restorePrompt?: boolean; deleteComputer?: boolean } = {}): Promise<void> {
   const entry = getChatLaunchEntry(launchId);
   if (!entry) return;
   const snapshot = entry.snapshot;
@@ -163,7 +263,8 @@ export async function cancelChatLaunch(launchId: string, options: { restorePromp
   if (restore) queueChatLaunchDraftRestore(restore);
   const closeTab = () => announceChatLaunchClosed(closedNoticeFor(snapshot), restore);
   try {
-    if (!entry.hostSeen && entry.startError != null) {
+    // Waiting here for a sleeping DAEX Cloud computer (`startAfterCloudWake`): the host never took it either.
+    if (!entry.hostSeen && (entry.startError != null || entry.waitingForWake)) {
       // The host never accepted it. Cancel anyway in case a timed-out start did
       // land, but never let that block removing the card.
       if (entry.binding) void window.ade?.chatLaunch?.cancel({ launchId }, entry.binding).catch(() => undefined);
@@ -171,9 +272,20 @@ export async function cancelChatLaunch(launchId: string, options: { restorePromp
       closeTab();
       return;
     }
-    applyResult(launchId, await window.ade.chatLaunch.cancel({ launchId }, requireChatPin(entry.binding)));
+    // The host's cancelled snapshot can land before this call answers: it is this window's cancel, not another device's.
+    noteChatLaunchCancelHere(launchId);
+    // `deleteComputer` only after the person saw that someone used its DAEX Cloud computer: without it, such a computer stays.
+    const cancelled = await window.ade.chatLaunch.cancel({ launchId, ...(options.deleteComputer ? { deleteComputer: true } : {}) }, requireChatPin(entry.binding));
+    applyResult(launchId, cancelled);
     closeTab();
+    // Its DAEX Cloud computer is deleted with it: the machine lists stop naming it now. One the cancel kept
+    // (someone used it) is still named on the answer, and stays listed.
+    if (snapshot.cloud?.instanceId && !cancelled?.cloud?.instanceId) forgetCloudLaneComputer(snapshot.cloud.instanceId, snapshot.cloud.machineKey ?? null);
+    // The card goes with the cancel: what a sign-in wait cost (the server's end note) shows here instead.
+    const endNote = cancelled?.cloud?.endNote?.trim();
+    if (endNote) showToast({ title: snapshot.kind === "lane" ? "Lane cancelled" : "Chat cancelled", message: endNote, tone: "info" });
   } catch (error) {
+    noteChatLaunchCancelHere(launchId, true);
     if (cancelWasRefused(error)) consumeChatLaunchDraftRestore(launchId);
     throw error;
   } finally {

@@ -25,6 +25,32 @@ func workCloudLaunchId(routeSessionId: String) -> String? {
   return id.isEmpty ? nil : id
 }
 
+/// `CLOUD_LAUNCH_IN_USE_CANCEL_NOTE`: a cancel of a launch whose computer someone used.
+let workCloudLaunchInUseCancelNote = "Another chat or terminal was used on this computer; that work is deleted too."
+
+/// The cancel confirm of a launch, on its card and its row.
+func workCloudLaunchCancelTitle(_ entry: AccountCloudLaunchStore.Entry) -> String {
+  entry.isLane ? "Stop making this computer?" : "Cancel this chat?"
+}
+
+func workCloudLaunchCancelButton(_ entry: AccountCloudLaunchStore.Entry) -> String {
+  entry.isLane ? "Stop it" : "Cancel chat"
+}
+
+/// The cancel's warning says the work done on the computer goes too (`computerInUse`):
+/// its confirm is the person's yes to delete that computer.
+func workCloudLaunchCancelDeletesUsedWork(_ entry: AccountCloudLaunchStore.Entry) -> Bool {
+  entry.record?.computerInUse == true
+}
+
+/// What a cancel deletes; with the server's `computerInUse`, the work done on it too.
+func workCloudLaunchCancelMessage(_ entry: AccountCloudLaunchStore.Entry) -> String {
+  let base = entry.isLane
+    ? "\(Brand.cloudName) deletes the new computer. The lane stays."
+    : "\(Brand.cloudName) deletes the new computer. Your messages are not sent."
+  return workCloudLaunchCancelDeletesUsedWork(entry) ? "\(base) \(workCloudLaunchInUseCancelNote)" : base
+}
+
 /// The row and page title: the first line of the message, else the lane.
 func workCloudLaunchTitle(_ entry: AccountCloudLaunchStore.Entry) -> String {
   let firstLine = entry.prompt
@@ -50,7 +76,8 @@ func workCloudLaunchProviderLabel(_ entry: AccountCloudLaunchStore.Entry, catalo
 
 /// The launch's setup steps; a start that failed failed at the computer.
 func workCloudLaunchSteps(_ entry: AccountCloudLaunchStore.Entry) -> CloudSetupStepStates {
-  var states = cloudSetupStepStates(entry.record)
+  // Following a lost answer (a Retry too): a fresh start, not the old record's steps.
+  var states = cloudSetupStepStates(entry.answerLost == nil ? entry.record : nil)
   if entry.startError != nil { states.computer = .failed }
   return states
 }
@@ -58,17 +85,25 @@ func workCloudLaunchSteps(_ entry: AccountCloudLaunchStore.Entry) -> CloudSetupS
 /// The step a launch is at, in the words of the row's status line.
 func workCloudLaunchStatusLine(_ entry: AccountCloudLaunchStore.Entry, providerLabel: String) -> String {
   let record = entry.record
-  if entry.cancelled { return entry.isLane ? "Stopped" : "Cancelled" }
+  if entry.cancelled {
+    let ended = entry.isLane ? "Stopped" : "Cancelled"
+    return entry.deleteOwed == nil ? ended : "\(ended) · \(Brand.cloudName) deletes its computer soon"
+  }
   if entry.failed { return "Couldn't start" }
   if record?.state == "needs_approval" { return "Confirm the computer's sign-in" }
   if record?.state == "waiting_for_sign_in" { return "Sign in to \(providerLabel)" }
   let steps = workCloudLaunchSteps(entry)
+  // A Mac waits for a free one, then starts: its own words while it is made.
+  let startingWords: String = {
+    guard record?.os == "mac" else { return "Starting the computer" }
+    return record?.mac?.state == "queued" ? CloudMacPhase.queued.label : "Starting the Mac"
+  }()
   if entry.isLane {
     if record?.reachedRunning == true { return "Lane ready" }
-    return steps.computer == .done ? "Checking out the branch" : "Starting the computer"
+    return steps.computer == .done ? "Checking out the branch" : startingWords
   }
   if record?.sessionId != nil || steps.send == .done { return "Opening the chat" }
-  if steps.computer != .done { return "Starting the computer" }
+  if steps.computer != .done { return startingWords }
   if steps.repo != .done { return "Cloning the repo" }
   return "Starting the agent"
 }
@@ -119,6 +154,8 @@ struct WorkCloudLaunchRow: View {
   let onOpen: () -> Void
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   @ObservedObject private var launches = AccountCloudLaunchStore.shared
+  /// Cancel asks first when someone used the computer (its work goes too).
+  @State private var cancelConfirmationPresented = false
   private var syncService: SyncService { syncPublishes.service }
 
   private var waitsForPerson: Bool { entry.record?.waitsForPerson == true }
@@ -133,7 +170,7 @@ struct WorkCloudLaunchRow: View {
     Button(action: onOpen) {
       HStack(alignment: .top, spacing: 10) {
         WorkProviderBareLogo(
-          provider: entry.provider ?? entry.record?.provider,
+          provider: entry.shownProvider,
           fallbackSymbol: entry.isLane ? "cloud" : "bubble.left.and.bubble.right",
           tint: ADEColor.accent,
           size: 20
@@ -159,8 +196,9 @@ struct WorkCloudLaunchRow: View {
             .foregroundStyle(ADEColor.textMuted)
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 4) {
-              if entry.failed || waitsForPerson {
-                Image(systemName: entry.failed ? "exclamationmark.triangle.fill" : "hand.raised.fill")
+              if entry.failed || entry.cancelled || waitsForPerson {
+                // A cancel is the person's choice: the card header's "minus", never a warning.
+                Image(systemName: entry.cancelled ? "minus" : entry.failed ? "exclamationmark.triangle.fill" : "hand.raised.fill")
                   .font(.caption2)
               } else {
                 ProgressView().controlSize(.mini)
@@ -169,7 +207,7 @@ struct WorkCloudLaunchRow: View {
                 .font(.caption2.weight(.semibold))
                 .lineLimit(1)
             }
-            .foregroundStyle(entry.failed || waitsForPerson ? ADEColor.warning : ADEColor.textSecondary)
+            .foregroundStyle((entry.failed && !entry.cancelled) || waitsForPerson ? ADEColor.warning : ADEColor.textSecondary)
             .fixedSize()
           }
           if !entry.failed {
@@ -187,7 +225,7 @@ struct WorkCloudLaunchRow: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .contextMenu {
+    .adeContextMenu {
       if entry.failed {
         if !entry.cancelled {
           Button {
@@ -210,11 +248,25 @@ struct WorkCloudLaunchRow: View {
         }
       } else if entry.record != nil {
         Button(role: .destructive) {
-          Task { _ = await launches.cancel(entry.launchId, using: syncService) }
+          if workCloudLaunchCancelDeletesUsedWork(entry) {
+            cancelConfirmationPresented = true
+          } else {
+            Task { _ = await launches.cancel(entry.launchId, using: syncService) }
+          }
         } label: {
           Label("Cancel", systemImage: "xmark.circle")
         }
       }
+    }
+    .confirmationDialog(workCloudLaunchCancelTitle(entry), isPresented: $cancelConfirmationPresented, titleVisibility: .visible) {
+      Button(workCloudLaunchCancelButton(entry), role: .destructive) {
+        // The warning on screen named the used computer's work: this yes deletes it.
+        let deleteComputer = workCloudLaunchCancelDeletesUsedWork(entry)
+        Task { _ = await launches.cancel(entry.launchId, deleteComputer: deleteComputer, using: syncService) }
+      }
+      Button("Keep", role: .cancel) {}
+    } message: {
+      Text(workCloudLaunchCancelMessage(entry))
     }
     .accessibilityElement(children: .combine)
     .accessibilityLabel("\(workCloudLaunchTitle(entry)), \(Brand.cloudName), \(laneName), \(statusLine)")
@@ -235,8 +287,9 @@ struct WorkCloudLaunchPendingScreen: View {
   var navigationChrome: WorkSessionNavigationChrome = .pushedDetail
   /// The Duo's column: Back clears the column's selection.
   var onBack: (() -> Void)? = nil
-  /// Opens the running chat on its computer. False when it is not listed yet.
-  let onChatReady: @MainActor (String) async -> Bool
+  /// Opens the running chat on its computer (`wake`: the person tapped
+  /// Wake), and says how the open ended when it could not.
+  let onChatReady: @MainActor (_ chatId: String, _ wake: Bool) async -> CloudLaunchConnectOutcome
 
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   @ObservedObject private var launches = AccountCloudLaunchStore.shared
@@ -248,7 +301,8 @@ struct WorkCloudLaunchPendingScreen: View {
   @State private var composerFocused = false
   @State private var errorMessage: String?
   @State private var opening = false
-  @State private var openFailed = false
+  /// Why the last open did not open the chat; nil while it runs or after it opened.
+  @State private var openProblem: CloudLaunchConnectOutcome?
 
   private var entry: AccountCloudLaunchStore.Entry? { launches.entries.first { $0.launchId == launchId } }
   /// The chat to open: a chat launch the computer runs.
@@ -275,8 +329,9 @@ struct WorkCloudLaunchPendingScreen: View {
     )
     .task(id: readyChatId) { await openChat() }
     // The messages again when the launch moves on (the computer claims them).
+    // Not before the start returns: the server has no launch to read yet.
     .task(id: "\(launchId)|\(entry?.record?.state ?? "")|\(entry?.record?.stages.count ?? 0)") {
-      guard entry?.isLane == false else { return }
+      guard entry?.isLane == false, entry?.record != nil else { return }
       await launches.loadMessages(launchId, using: syncService)
     }
     // Hide, here or on the launch's row: the page goes with it.
@@ -326,15 +381,13 @@ struct WorkCloudLaunchPendingScreen: View {
               }
             }
           }
-          WorkCloudLaunchSetupCard(entry: entry, opening: opening) {
+          // A problem row carries its own buttons, so the card's Open chat steps aside.
+          WorkCloudLaunchSetupCard(entry: entry, opening: opening, showsOpen: openProblem == nil) {
             Task { await openChat() }
           }
           .id("cloud-launch-card")
-          if openFailed {
-            Text("The chat runs on \(Brand.cloudName), but this phone can't reach its computer yet. Tap Open chat to try again.")
-              .font(.caption)
-              .foregroundStyle(ADEColor.warning)
-              .fixedSize(horizontal: false, vertical: true)
+          if let openProblem {
+            openProblemRow(openProblem, entry: entry)
           }
           if let errorMessage {
             Text(errorMessage)
@@ -359,8 +412,8 @@ struct WorkCloudLaunchPendingScreen: View {
       }
     }
     .adeScreenBackground()
-    .environment(\.workChatProvider, entry.provider ?? entry.record?.provider)
-    .environment(\.workChatModelId, entry.modelId ?? entry.record?.modelId)
+    .environment(\.workChatProvider, entry.shownProvider)
+    .environment(\.workChatModelId, entry.shownModelId)
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if !entry.isLane {
         WorkChatLaunchQueueComposer(
@@ -380,7 +433,15 @@ struct WorkCloudLaunchPendingScreen: View {
   private func composerHint(_ entry: AccountCloudLaunchStore.Entry) -> String {
     if entry.cancelled { return "This chat was cancelled." }
     if entry.failed { return "Setup failed. Retry it to send your messages." }
-    if entry.record?.sessionId != nil { return "The chat is running. It opens in a moment." }
+    if entry.record?.sessionId != nil {
+      switch launches.connectPhases[launchId] {
+      case .reading?: return "Finding the chat's computer…"
+      case .pairing?: return "Connecting this phone to the chat's computer…"
+      case .connecting?: return "Waiting for the chat's computer to answer…"
+      case .listing?: return "Connected. Waiting for the chat to list…"
+      case nil: return opening ? "Opening the chat…" : "The chat is running."
+      }
+    }
     return "Messages you send now are queued and go out once the agent starts. You can close the app."
   }
 
@@ -405,26 +466,82 @@ struct WorkCloudLaunchPendingScreen: View {
   }
 
   /// Opens the running chat. A message still in the composer goes with it:
-  /// the chat's composer starts with it, as its own saved draft.
+  /// the chat's composer starts with it, as its own saved draft. `wake`: the
+  /// person tapped Wake.
   @MainActor
-  private func openChat() async {
+  private func openChat(wake: Bool = false) async {
     // A send still out may hand its text back: the send opens the chat after it.
     guard let chatId = readyChatId, !opening, !sending else { return }
     opening = true
-    openFailed = false
+    openProblem = nil
     let unsent = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     let chatDraftKey = WorkComposerDraftStore.chatKey(sessionId: chatId)
     if !unsent.isEmpty { WorkComposerDraftStore.save(draft, for: chatDraftKey) }
-    let opened = await onChatReady(chatId)
+    let outcome = await onChatReady(chatId, wake)
+    let opened = outcome == .ready
     if !unsent.isEmpty {
       if opened { draft = "" } else { WorkComposerDraftStore.clear(chatDraftKey) }
     }
-    guard !Task.isCancelled else {
-      opening = false
-      return
-    }
     opening = false
-    openFailed = !opened
+    // A cancelled open says so too: the page never sits waiting with no way on.
+    openProblem = opened ? nil : (Task.isCancelled ? .cancelled : outcome)
+  }
+
+  private func leavePage() {
+    if let onBack { onBack() } else { dismiss() }
+  }
+
+  /// Why the chat did not open, and the way on.
+  private func openProblemRow(_ problem: CloudLaunchConnectOutcome, entry: AccountCloudLaunchStore.Entry) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text(openProblemMessage(problem))
+        .font(.caption)
+        .foregroundStyle(ADEColor.warning)
+        .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 6) {
+        Spacer(minLength: 0)
+        switch problem {
+        case .computerGone:
+          WorkChatLaunchCapsuleButton(title: "Back to Work", symbol: "chevron.left", primary: true) { leavePage() }
+        case .otherProject(let project):
+          WorkChatLaunchCapsuleButton(title: "Open \(project.name)", symbol: "folder", primary: true) {
+            guard let instanceId = nonEmptyTrimmed(entry.record?.instanceId) else { return }
+            syncService.openProjectOfLaunchedChat(accountProjectId: project.accountProjectId, instanceId: instanceId)
+            Task { await openChat() }
+          }
+        case .notAnswering:
+          WorkChatLaunchCapsuleButton(title: "Wake", symbol: "power") { Task { await openChat(wake: true) } }
+          WorkChatLaunchCapsuleButton(title: "Try again", symbol: "arrow.clockwise", primary: true) { Task { await openChat() } }
+        case .notListed:
+          WorkChatLaunchCapsuleButton(title: "Show in Work", symbol: "list.bullet") { leavePage() }
+          WorkChatLaunchCapsuleButton(title: "Try again", symbol: "arrow.clockwise", primary: true) { Task { await openChat() } }
+        case .ready, .accountUnread, .answersAsAnother, .pairingFailed, .cancelled:
+          WorkChatLaunchCapsuleButton(title: "Try again", symbol: "arrow.clockwise", primary: true) { Task { await openChat() } }
+        }
+      }
+    }
+  }
+
+  private func openProblemMessage(_ problem: CloudLaunchConnectOutcome) -> String {
+    switch problem {
+    case .ready: return ""
+    case .accountUnread:
+      return "Couldn't read your \(Brand.cloudName) computers. Check your connection, then try again."
+    case .computerGone:
+      return "This chat's computer was deleted on \(Brand.cloudName), so the chat can't open here. Its lane and saved chats stay in Work."
+    case .answersAsAnother:
+      return "This chat's computer answers as another computer, so this phone can't open the chat on it."
+    case .pairingFailed(let reason):
+      return "Couldn't connect this phone to the chat's computer. \(reason)"
+    case .notAnswering:
+      return "The chat's computer isn't answering yet. If it's resting, wake it."
+    case .notListed:
+      return "Connected to the chat's computer, but the chat hasn't listed yet."
+    case .otherProject(let project):
+      return "This chat is in \(project.name). Open that project to see it."
+    case .cancelled:
+      return "The chat didn't open. Try again to open it."
+    }
   }
 }
 
@@ -439,6 +556,8 @@ struct WorkCloudLaunchPendingScreen: View {
 struct WorkCloudLaunchSetupCard: View {
   let entry: AccountCloudLaunchStore.Entry
   var opening = false
+  /// False while the launch page shows why the chat did not open, with its own buttons.
+  var showsOpen = true
   var onOpenChat: () -> Void = {}
 
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
@@ -488,7 +607,7 @@ struct WorkCloudLaunchSetupCard: View {
           stepLine("person.badge.key", "Sign in to \(providerLabel)", steps.signIn,
                    detail: steps.signIn == .waiting ? "Waiting for you" : nil)
           if steps.signIn == .waiting, let signIn = record?.signIn {
-            CloudSignInStepDetail(signIn: signIn, instanceId: record?.instanceId) {
+            CloudSignInStepDetail(signIn: signIn, instanceId: record?.instanceId, launchId: entry.launchId) {
               await launches.refresh(entry.launchId, using: syncService)
             }
             .padding(.leading, 32)
@@ -505,6 +624,22 @@ struct WorkCloudLaunchSetupCard: View {
           .fixedSize(horizontal: false, vertical: true)
           .textSelection(.enabled)
           .padding(.top, 8)
+      }
+      if entry.deleteOwed != nil {
+        // A cancel sent again tries the delete at once.
+        Button {
+          busy = "cancel"
+          cancelError = nil
+          Task {
+            cancelError = await launches.cancel(entry.launchId, deleteComputer: workCloudLaunchCancelDeletesUsedWork(entry), using: syncService)
+            busy = nil
+          }
+        } label: {
+          Label("Delete it now", systemImage: "trash")
+        }
+        .buttonStyle(ADEKitButtonStyle())
+        .disabled(busy != nil)
+        .padding(.top, 8)
       }
       if let cancelError {
         Text("\(entry.isLane ? "The computer wasn't stopped." : "The chat wasn't cancelled.") \(cancelError)")
@@ -526,23 +661,22 @@ struct WorkCloudLaunchSetupCard: View {
     }
     .animation(ADEMotion.quick(reduceMotion: reduceMotion), value: record)
     .confirmationDialog(
-      entry.isLane ? "Stop making this computer?" : "Cancel this chat?",
+      workCloudLaunchCancelTitle(entry),
       isPresented: $cancelConfirmationPresented,
       titleVisibility: .visible
     ) {
-      Button(entry.isLane ? "Stop it" : "Cancel chat", role: .destructive) {
+      Button(workCloudLaunchCancelButton(entry), role: .destructive) {
         busy = "cancel"
         cancelError = nil
+        let deleteComputer = workCloudLaunchCancelDeletesUsedWork(entry)
         Task {
-          cancelError = await launches.cancel(entry.launchId, using: syncService)
+          cancelError = await launches.cancel(entry.launchId, deleteComputer: deleteComputer, using: syncService)
           busy = nil
         }
       }
       Button("Keep", role: .cancel) {}
     } message: {
-      Text(entry.isLane
-        ? "\(Brand.cloudName) deletes the new computer. The lane stays."
-        : "\(Brand.cloudName) deletes the new computer. Your messages are not sent.")
+      Text(workCloudLaunchCancelMessage(entry))
     }
     .accessibilityElement(children: .contain)
   }
@@ -550,10 +684,16 @@ struct WorkCloudLaunchSetupCard: View {
   /// The line under the steps: why it failed or stopped, else what happens
   /// next on a lane launch (a chat launch says it above its composer).
   private var note: String? {
+    // The server's note after a wait in the sign-in step ("Nothing was charged for the wait.").
+    let endNote = record?.endNote.map { " \($0)" } ?? ""
     if entry.cancelled {
-      return entry.isLane ? "Making this computer was stopped." : "This chat was cancelled. Its messages were not sent."
+      // Its computer's delete waits; the server tries again by itself.
+      if let owed = entry.deleteOwed { return owed + endNote }
+      // Someone used its computer, so the cancel kept it: the server's sentence says so.
+      if record?.keptComputerId != nil, let kept = record?.error.flatMap({ nonEmptyTrimmed($0) }) { return kept + endNote }
+      return (entry.isLane ? "Making this computer was stopped." : "This chat was cancelled. Its messages were not sent.") + endNote
     }
-    if entry.failed { return entry.startError ?? record?.error ?? "\(Brand.cloudName) didn't say why." }
+    if entry.failed { return (entry.startError ?? record?.error ?? "\(Brand.cloudName) didn't say why.") + (entry.startError == nil ? endNote : "") }
     guard entry.isLane else { return nil }
     return running
       ? "It lists with your lanes again, on the same branch."
@@ -580,7 +720,7 @@ struct WorkCloudLaunchSetupCard: View {
     if entry.failed { return "Couldn't start the chat" }
     if record?.sessionId != nil { return "Opening the chat" }
     if record?.state == "needs_approval" { return "Confirm the computer" }
-    if record?.state == "waiting_for_sign_in" { return "Sign in to \(providerLabel) to go on" }
+    if record?.state == "waiting_for_sign_in" { return "Sign in to \(providerLabel) to start the chat" }
     return "Setting up \(Brand.cloudName)"
   }
 
@@ -643,7 +783,7 @@ struct WorkCloudLaunchSetupCard: View {
   private var footer: some View {
     let canCancel = !entry.failed && !running && record != nil
     let canRetry = entry.failed && !entry.cancelled
-    let canOpen = running && !entry.isLane && record?.sessionId != nil
+    let canOpen = showsOpen && running && !entry.isLane && record?.sessionId != nil
     let canHide = entry.failed || (running && entry.isLane)
     if canCancel || canRetry || canOpen || canHide {
       VStack(alignment: .leading, spacing: 0) {
@@ -687,5 +827,71 @@ struct WorkCloudLaunchSetupCard: View {
         .padding(.top, 6)
       }
     }
+  }
+}
+
+/// What a send on DAEX Cloud starts, before it starts: the Linux / Mac pick
+/// while the account is offered a Mac, and one line with where it runs, its
+/// size and its price. Every number is the server's catalog's: the Mac offer,
+/// and for Linux the size a new lane gets when the phone names none
+/// (`cloudDefaultStartSizeId`). Nothing shows before the catalog is read.
+struct CloudOsPick: View {
+  /// Nil: the account is offered no Mac, so no pick shows, only the Linux line.
+  let offer: CloudMacOffer?
+  /// The catalog's size for a Linux start.
+  let linux: CloudPhoneTier?
+  @Binding var mac: Bool
+  let words: CloudBalanceWords
+  let refusal: String?
+  /// Both prices under Pricing v3, as the DAEX Cloud page and the Mac's page read them.
+  let ad: CloudAdPriceWords?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      if offer != nil {
+        Picker("Runs on", selection: $mac) {
+          Text("Linux").tag(false)
+          Text("Mac").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .frame(maxWidth: 200)
+        .accessibilityLabel("Runs on")
+      }
+      if let line {
+        Text(line)
+          .font(.caption)
+          .foregroundStyle(showsRefusal ? ADEColor.warning : ADEColor.textSecondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .adeInspectable("Cloud.StartLine")
+      }
+    }
+    .adeInspectable("Cloud.OsPick")
+  }
+
+  private var onMac: CloudMacOffer? { mac ? offer : nil }
+  private var showsRefusal: Bool { onMac != nil && refusal != nil }
+
+  private var line: String? {
+    if let offer = onMac {
+      return refusal ?? CloudStartWords.mac(offer, words: words, ad: ad)
+    }
+    return linux.map { CloudStartWords.linux($0, words: words, ad: ad) }
+  }
+}
+
+/// The start line's words (`CloudOsPick`): where the computer runs, its size,
+/// its price as every price on the phone reads it, the Mac's by the minute and
+/// a size's by the hour (the catalog's units).
+enum CloudStartWords {
+  /// "DAEX Cloud Mac · 6 CPU · 8 GB · 20 GB drive · 4 credits a minute with ads · 5 with no ads · starts in a minute or two".
+  static func mac(_ offer: CloudMacOffer, words: CloudBalanceWords, ad: CloudAdPriceWords?) -> String {
+    "\(CloudMacWords.name) · \(CloudMacWords.shapeText(offer)) · \(CloudMacWords.rateText(offer, words: words, ad: ad)) · starts \(CloudMacWords.startWords)"
+  }
+
+  /// "DAEX Cloud Linux · Small · 2 CPU · 4 GB · Free with ads · 1 credit an hour with no ads".
+  static func linux(_ tier: CloudPhoneTier, words: CloudBalanceWords, ad: CloudAdPriceWords?) -> String {
+    let price = ad?.rate(tier.ratePair) ?? (tier.usesHours ? words.hourly(milli: tier.multiplierMilli) : "Free")
+    return "\(Brand.cloudName) Linux · \(tier.label) · \(tier.cpu) CPU · \(cloudGbText(tier.memoryGb)) GB · \(price)"
   }
 }

@@ -19,10 +19,14 @@ import {
 } from "../../../shared/modelRegistry";
 import { openCodeProviderDisplayName } from "../../../shared/opencodeProviders";
 import { stableStringify } from "../shared/utils";
-import { openCodeAuthMethodsFromIntegrations, type OpenCodeIntegrationInfo } from "./openCodeAuthMethods";
+import {
+  OPENCODE_UNOFFERED_INTEGRATION_IDS,
+  openCodeAuthMethodsFromIntegrations,
+  type OpenCodeIntegrationInfo,
+} from "./openCodeAuthMethods";
 import { resolveOpenCodeBinaryPath } from "./openCodeBinaryManager";
 import { buildOpenCodeConfig, type DiscoveredLocalModelEntry, sharedOpenCodeProfileFor } from "./openCodeConfig";
-import { acquireOpenCodeServer } from "./openCodeServer";
+import { acquireOpenCodeServer, waitForOpenCodeCatalog } from "./openCodeServer";
 
 /**
  * OpenCode's model and provider inventory, for the model picker and settings.
@@ -38,10 +42,20 @@ import { acquireOpenCodeServer } from "./openCodeServer";
 /** A probe result stays good this long without a config or key change. */
 const TTL_MS = 6 * 60 * 60_000;
 const CATALOG_RETRY_DELAY_MS = 750;
+/**
+ * A server younger than this has not had its startup models.dev refresh land
+ * (measured on 2.4.2: about 0.6 s after the plugins, 1.3-1.5 s after start).
+ * OpenCode announces a refresh only when the catalog changed, so silence is no
+ * signal; the server's age is.
+ */
+const CATALOG_YOUNG_SERVER_MS = 3_000;
+/** How long a probe keeps re-listing a young catalog before it gives up on settling. */
+const CATALOG_SETTLE_BOUND_MS = 6_000;
 /** A failed probe is not retried sooner, so a broken binary is not relaunched per picker open. */
 const ERROR_TTL_MS = 60_000;
 // 3: sign-in methods include cloud logins (OpenCode `external` methods).
-const PERSISTED_INVENTORY_VERSION = 3;
+// 4: descriptors carry `openCodeSelfDefined`; an older cache would hide it.
+const PERSISTED_INVENTORY_VERSION = 4;
 
 /** Metadata for an OpenCode provider (integration) in settings. */
 export type OpenCodeProviderInfo = OpenCodeProviderSummary;
@@ -691,6 +705,13 @@ function buildInventory(args: {
   // picker lists one row per model and Fast becomes that row's toggle.
   const fastSiblings: Array<{ providerId: string; baseModelId: string; descriptor: ModelDescriptor; preferredDuplicateSource: boolean }> = [];
 
+  // OpenCode's integrations are its catalog; a provider outside it exists only
+  // in the user's own config. A provider joined to an integration under
+  // another id is a catalog one too.
+  const catalogProviderIds = new Set(args.integrations.map((integration) => integration.id));
+  for (const provider of args.providers) {
+    if (provider.integrationID) catalogProviderIds.add(provider.id);
+  }
   const modelsByProvider = new Map<string, OpenCodeModelInfo[]>();
   for (const model of args.models) {
     if (model.enabled === false || !model.id?.trim() || !model.providerID?.trim()) continue;
@@ -737,6 +758,10 @@ function buildInventory(args: {
       descriptor.providerModelId = `${providerId}/${mid}`;
       if (Object.keys(variants.variantKeys).length) descriptor.openCodeVariantKeys = variants.variantKeys;
       if (fastRoutes) descriptor.openCodeFast = fastRoutes;
+      // No catalog read means no way to tell a config-only provider apart.
+      if (args.integrations.length && !catalogProviderIds.has(providerId) && !model.cost?.length) {
+        descriptor.openCodeSelfDefined = true;
+      }
       const baseModelId = openCodeFastSiblingBaseId(model, listedModelIds);
       if (baseModelId) {
         fastSiblings.push({ providerId, baseModelId, descriptor, preferredDuplicateSource: normalizedModel.preferredDuplicateSource });
@@ -796,6 +821,7 @@ function buildInventory(args: {
   // Integrations are the catalog (every provider a user can connect); a
   // provider only in config (a custom or local one) is added after them.
   for (const integration of args.integrations) {
+    if (OPENCODE_UNOFFERED_INTEGRATION_IDS.has(integration.id)) continue;
     const envVars = [...new Set(integration.methods.flatMap((method) => (
       method.type === "env" ? method.names.map((name) => name.trim()).filter(Boolean) : []
     )))];
@@ -806,6 +832,19 @@ function buildInventory(args: {
   }
 
   return { modelIds, providers: providerInfos, descriptors, registryDescriptors: [...descriptors, ...unlistedDescriptors] };
+}
+
+/** What a catalog lists, to tell two lists apart: ids, and which integrations are connected. */
+function openCodeCatalogSignature(
+  integrations: ReadonlyArray<{ id: string; connections?: readonly unknown[] }>,
+  models: ReadonlyArray<{ id: string; providerID?: string }>,
+  providers: ReadonlyArray<{ id: string }>,
+): string {
+  return JSON.stringify([
+    integrations.map((integration) => `${integration.id}:${integration.connections?.length ?? 0}`).sort(),
+    models.map((model) => `${model.providerID ?? ""}/${model.id}`).sort(),
+    providers.map((provider) => provider.id).sort(),
+  ]);
 }
 
 /**
@@ -884,22 +923,38 @@ export async function probeOpenCodeProviderInventory(args: {
         logger: args.logger,
       });
       let listed: Parameters<typeof buildInventory>[0];
+      let settled: boolean;
       try {
         const location = { directory: args.projectRoot };
-        // A server that just started answers `model.list` with nothing until
-        // its catalog loads; `integration.list` waits for that load (verified
-        // on 2.0.18), so it goes first. One short retry covers a slower load.
-        const integrations = await lease.client.integration.list({ location });
-        let [models, providers] = await Promise.all([
+        // A server that just started answers these lists with only what has
+        // loaded (verified on 2.4.2: 10 of 88 models), so the probe waits for
+        // the location's plugins. A young server's list is then read again
+        // until two lists in a row agree and the server is old enough for the
+        // first models.dev refresh to have landed. That holds whether this wait
+        // or the server's start saw the plugins arrive. A warm server is one
+        // read, and a list that never settles is not persisted.
+        const catalog = await waitForOpenCodeCatalog(lease.client, location);
+        settled = catalog.settled;
+        const listCatalog = () => Promise.all([
+          lease.client.integration.list({ location }),
           lease.client.model.list({ location }),
           lease.client.provider.list({ location }),
         ]);
-        if (!models.data.length) {
-          await new Promise((resolve) => setTimeout(resolve, CATALOG_RETRY_DELAY_MS));
-          [models, providers] = await Promise.all([
-            lease.client.model.list({ location }),
-            lease.client.provider.list({ location }),
-          ]);
+        let [integrations, models, providers] = await listCatalog();
+        const serverAgeMs = () => Date.now() - lease.startedAt;
+        if (catalog.waited || serverAgeMs() < CATALOG_YOUNG_SERVER_MS) {
+          settled = false;
+          const deadline = Date.now() + CATALOG_SETTLE_BOUND_MS;
+          while (Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, CATALOG_RETRY_DELAY_MS));
+            const before = openCodeCatalogSignature(integrations.data, models.data, providers.data);
+            [integrations, models, providers] = await listCatalog();
+            const same = openCodeCatalogSignature(integrations.data, models.data, providers.data) === before;
+            if (same && !(serverAgeMs() < CATALOG_YOUNG_SERVER_MS)) {
+              settled = catalog.settled;
+              break;
+            }
+          }
         }
         listed = {
           projectConfig: args.projectConfig,
@@ -918,14 +973,16 @@ export async function probeOpenCodeProviderInventory(args: {
         projectRoot: args.projectRoot,
         configFingerprint: fp,
         passiveConfigFingerprint: passiveFp,
-        stale: false,
+        // An unsettled list answers this call only; the next read probes again.
+        stale: !settled,
         modelIds: inventory.modelIds,
         providers: inventory.providers,
         registryDescriptors: inventory.registryDescriptors,
         authMethods: openCodeAuthMethodsFromIntegrations(listed.integrations),
         error: null,
       };
-      persistEntry(inventoryCache);
+      if (settled) persistEntry(inventoryCache);
+      else args.logger.warn("opencode.inventory_catalog_unsettled", { modelCount: listed.models.length });
       return { modelIds: inventory.modelIds, providers: inventory.providers, error: null, descriptors: inventory.descriptors };
     } catch (err) {
       const message = openCodeErrorMessage(err);

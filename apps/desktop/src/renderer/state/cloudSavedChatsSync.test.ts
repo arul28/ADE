@@ -7,6 +7,8 @@ import { useAppStore } from "./appStore";
 import { SAVED_CHATS_MACHINE_PREFIX } from "../../shared/cloudSavedChats";
 import { markCloudWakeForSend, noteCloudSavedChatsDeleted, refreshCloudSavedChats, sendWithCloudWakeMark } from "./cloudSavedChatsSync";
 import { noteCloudLaneMachines } from "./adeCloudLaneIndex";
+import { act, renderHook } from "@testing-library/react";
+import { useCloudMachines, watchedCloudMachines } from "../components/remoteTargets/useCloudMachines";
 
 const originalAde = globalThis.window.ade;
 
@@ -206,15 +208,28 @@ describe("the server's answer for a saved chat's computer", () => {
   const DELETED = { state: "deleted", deletedAt: 1, reason: "idle" };
   const EXISTS = { state: "exists" };
 
-  // No connection on this desktop and no computer list open: only the server's answer (or, without one, a
-  // fresh lane index) decides. A computer the server says exists stays live, so its rows never jump.
-  it.each<[string, unknown[], boolean, boolean]>([
+  // No connection on this desktop: the server's answer, then the open computer list (or, without either, a
+  // fresh lane index) decides. A computer the server says exists stays live, so its rows never jump, and a
+  // computer list that lacks it (a short or kept read) never sends its next message to a new computer.
+  it.each<[string, unknown[], boolean, boolean, boolean?]>([
     ["a deleted computer is gone, even with no fresh lane index", [told("chat-1", 2, DELETED)], false, true],
     ["a computer that exists is not gone, though a fresh index lists no lane computer for it", [told("chat-1", 2, EXISTS)], true, false],
     ["one row that says it exists outweighs a newer row that says deleted", [told("chat-1", 3, DELETED), told("chat-2", 2, EXISTS)], true, false],
-  ])("%s", async (_label, chats, indexFresh, gone) => {
+    ["a computer that exists is not gone, though the open computer list lacks it", [told("chat-1", 2, EXISTS)], true, false, true],
+    ["a deleted computer the open computer list lacks is gone", [told("chat-1", 2, DELETED)], true, true, true],
+    ["with no answer from the server, the open computer list that lacks it decides", [told("chat-1", 2, undefined)], true, true, true],
+  ])("%s", async (_label, chats, indexFresh, gone, listOpen = false) => {
     if (!indexFresh) vi.setSystemTime(Date.now() + 11 * 60_000);
-    window.ade = { cloud: { savedChats: { list: async () => ({ nextCursor: null, chats }) } } } as unknown as typeof window.ade;
+    window.ade = {
+      cloud: {
+        savedChats: { list: async () => ({ nextCursor: null, chats }) },
+        listMachines: async () => ({ state: "ok", machines: [], instanceCount: 0, runningCount: 0, account: null, message: null }),
+      },
+    } as unknown as typeof window.ade;
+    // A surface keeps the account's computer list current (`watchedCloudMachines`); it lacks this computer.
+    const watching = listOpen ? renderHook(() => useCloudMachines(true)) : null;
+    if (watching) await act(async () => {});
+    expect(watchedCloudMachines()?.machines ?? null).toEqual(listOpen ? [] : null);
 
     await refreshCloudSavedChats({ projectKey: "repo-key", isActive: () => true, connections: [] as never });
 
@@ -222,6 +237,7 @@ describe("the server's answer for a saved chat's computer", () => {
     expect(slice, "the saved chats get a slice").toBeTruthy();
     expect(slice!.computerGone === true).toBe(gone);
     expect(slice!.sessions.map((session) => session.id).sort()).toEqual(chats.map((chat) => (chat as { chatId: string }).chatId).sort());
+    watching?.unmount();
   });
 
   it("lists nowhere a copy no ADE Cloud computer saved, chat or CLI: it moved to the person's own machine with its lane", async () => {

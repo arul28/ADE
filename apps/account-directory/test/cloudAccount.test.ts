@@ -1,15 +1,19 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleCloudBillingPublicRequest, reportExtraHours } from "../src/cloud/billing";
-import { enforcePhoneAllowance, handleNomacWebhook } from "../src/cloud/phones";
+import { enforcePhoneAllowance, handleNomacWebhook, runPhoneChecks } from "../src/cloud/phones";
 import { revylSpentMicros } from "../src/cloud/phoneRoute";
-import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, type CloudAccountState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord } from "../src/cloud/contract";
+import { deleteCloudAccount } from "../src/cloud/accountDeletion";
+import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, type CloudAccountState, type CloudPhoneState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, CLOUD_LAUNCH_CLEANUP_DELETE_REASON, CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_FAILED_COMPUTER_KEPT, CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, type CloudModelCatalog } from "../src/cloud/contract";
 import { deleteAllAccountChats } from "../src/cloud/chats";
 import { CLOUD_MENTION_SNAPSHOT_MAX_BYTES } from "../../desktop/src/shared/cloudMentionSnapshot";
 import { pruneSponsored } from "../src/cloud/sponsoredReport";
+import { STALE_CLAIM_MS } from "../src/cloud/sponsoredTurns";
+import { PROOFS_A_DAY, handlePublicPricing, settlePhoneAtEnd } from "../src/cloud/adPrice";
+import { phoneCreditMilliOf } from "../src/cloud/credits";
 import { smallCloudLookAlarms, syncAllSmallRates } from "../src/cloud/sponsoredSmall";
 import { expireAccountTests } from "../src/cloud/ownerAccounts";
 import { sweepStaleBackupUploads } from "../src/cloud/laneBackups";
@@ -18,6 +22,11 @@ import { runPlanCleanupPicks } from "../src/cloud/planCleanup";
 import { CloudProviderError, createCloudProvider } from "../src/cloud/provider";
 import { startCloudUpdate } from "../src/cloud/updates";
 import { failUnjoinedLaunches, MACHINE_LAUNCH_MIN_VERSION_SETTING } from "../src/cloud/launches";
+import { createComputerProvider } from "../src/cloud/computerProvider";
+import { chargeSignInWait } from "../src/cloud/signInWait";
+import { blockAccount, enforceBlockOnComputer } from "../src/cloud/safety";
+import { ACCOUNT_BLOCKED_MESSAGE } from "../src/cloud/blocks";
+import { rateMoveStatements } from "../src/cloud/adPrice";
 import { runCloudMoves } from "../src/cloud/moves";
 import { rewardReferralIfDue } from "../src/cloud/referrals";
 import { prepareStopBackupReportId, runCloudMinuteCron } from "../src/cloud/cron";
@@ -26,12 +35,17 @@ import { nextFireAt } from "../src/cloud/automationSchedule";
 import { createComputer, forkComputer, handleCloudRequest } from "../src/cloud/routes";
 import { handleSignupAnalyticsRequest } from "../src/signupAnalytics";
 import { runAccountErasureRepeats } from "../src/accountErasure";
+import { runStripeBackstop } from "../src/cloud/stripeBackstop";
+import { handleAccountSelfDeleteRequest, type AccountSelfDeleteEnv } from "../src/accountSelfDelete";
 import { handleRequest as handleDirectoryRequest, type Env as DirectoryEnv } from "../src/directory";
-import { applyCloudPlanChange, type CloudEnv, type ComputerRow } from "../src/cloud/store";
+import { applyCloudPlanChange, liveUsedMilli, type CloudEnv, type ComputerRow } from "../src/cloud/store";
+import { MAC_MILLI_PER_MINUTE } from "../src/cloud/plans";
 import { runDailyCostReport } from "../src/cloud/costReport";
 import { grantAad, seal, tokenKey } from "../src/githubApp/seal";
-import { ISSUER, jwksEndpoint, mintToken, OAUTH_CLIENT_ID } from "./jwks";
+import { ISSUER, jwksEndpoint, mintFreshAuthToken, mintToken, OAUTH_CLIENT_ID } from "./jwks";
 import { registerBody, request as directoryRequest } from "./helpers";
+import { replaceMachineCopies } from "../src/accountProjects/store";
+import { cloneOriginOf, projectKeysOf } from "../src/cloud/repositoryAddresses";
 
 /**
  * ADE Cloud's money and ownership contracts, through the real routes, cron and
@@ -41,7 +55,8 @@ import { registerBody, request as directoryRequest } from "./helpers";
  */
 
 const NOW = Date.UTC(2026, 10, 9, 12, 0, 0);
-const HOUR = 60 * 60_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const OWNER = "user_owner";
 const OTHER = "user_other";
@@ -82,8 +97,14 @@ function sqliteD1() {
       if (fault?.(sql, params)) throw new Error("D1_ERROR: injected");
       return { success: true, meta: { changes: Number(db.prepare(sql).run(...params).changes) } };
     },
-    first: async <T>() => (db.prepare(sql).get(...params) ?? null) as T | null,
-    all: async <T>() => ({ success: true, results: db.prepare(sql).all(...params) as T[] }),
+    first: async <T>() => {
+      if (fault?.(sql, params)) throw new Error("D1_ERROR: injected");
+      return (db.prepare(sql).get(...params) ?? null) as T | null;
+    },
+    all: async <T>() => {
+      if (fault?.(sql, params)) throw new Error("D1_ERROR: injected");
+      return { success: true, results: db.prepare(sql).all(...params) as T[] };
+    },
     apply: () => {
       if (fault?.(sql, params)) throw new Error("D1_ERROR: injected");
       // As in D1, a read in a batch answers its rows.
@@ -139,9 +160,16 @@ function fakeNetwork() {
   const missing = () => reply({ error: { code: "not_found" } }, 404);
 
   function answer(method: string, url: string, body: Row | null): Response {
+    // A customer's subscriptions, newest first (the fake keeps them in the order set: last set is newest).
+    if (method === "GET" && url.startsWith(`${STRIPE}/subscriptions?`)) {
+      const customer = new URL(url).searchParams.get("customer");
+      return reply({ data: [...subscriptions].reverse().filter(([, row]) => row.customer === customer).map(([id, row]) => ({ id, ...row })) });
+    }
     if (url.startsWith(`${STRIPE}/subscriptions/`)) {
-      const id = decodeURIComponent(url.slice(`${STRIPE}/subscriptions/`.length));
+      const id = decodeURIComponent(url.slice(`${STRIPE}/subscriptions/`.length).split("?")[0]!);
       const subscription = subscriptions.get(id);
+      // A cancel ends it, as Stripe does.
+      if (subscription && method === "DELETE") subscriptions.set(id, { ...subscription, status: "canceled" });
       return subscription ? reply({ id, ...subscription }) : reply({ error: { message: "no such subscription" } }, 404);
     }
     // A plan switch moves the item's price, as Stripe does, and answers with the item.
@@ -175,7 +203,8 @@ function fakeNetwork() {
     if (method === "GET" && rest.startsWith("/usage")) return reply({ instances: [] });
     if (method === "GET" && rest === "/billing") return reply({ balance_usd: 100, instance_limit: 100, auto_top_up: { enabled: true } });
     if (method === "POST" && rest === "/instances") {
-      const made: FakeInstance = { id: "madenew12345", status: "running", type: "default", metadata: (body?.metadata ?? {}) as Record<string, string>, resources: body?.resources as Record<string, number> };
+      // A second computer made while the first is still there (a Retry that kept its used computer) gets its own id.
+      const made: FakeInstance = { id: instances.has("madenew12345") ? "madenew67890" : "madenew12345", status: "running", type: "default", metadata: (body?.metadata ?? {}) as Record<string, string>, resources: body?.resources as Record<string, number> };
       instances.set(made.id, made);
       return reply(instanceJson(made), 201);
     }
@@ -315,6 +344,33 @@ function landBefore(match: RegExp, run: () => Promise<unknown>): void {
   } as unknown as D1Database;
 }
 
+/**
+ * One repository renamed on GitHub (acme/widgets → acme/gadgets, id 42) on the account's project list, beside a
+ * different repository with a similar name (acme/widgets-tools, id 43) and two addresses only the list joins, with no
+ * repository id (acme/sprockets and acme/cogs): those never join.
+ */
+function seedRenamedRepository(data: Harness): void {
+  const project = (id: string, repoId: number | null, current: string, aliases: string[]) => {
+    const [owner, name] = current.split("/").slice(1);
+    data.insert("account_projects", { id, user_id: OWNER, host: "github.com", repo_id: repoId, repo_key: `repo:${current}`, owner, name, added_at: NOW, change_seq: 1, updated_at: NOW });
+    for (const alias of aliases) data.insert("account_project_aliases", { user_id: OWNER, repo_key: `repo:${alias}`, project_id: id, created_at: NOW });
+  };
+  data.insert("account_project_state", { user_id: OWNER, seq: 1, floor_seq: 0, updated_at: NOW });
+  project("ap_gadgets", 42, "github.com/acme/gadgets", ["github.com/acme/widgets", "github.com/acme/gadgets"]);
+  project("ap_tools", 43, "github.com/acme/widgets-tools", ["github.com/acme/widgets-tools"]);
+  project("ap_sprockets", null, "github.com/acme/sprockets", ["github.com/acme/sprockets", "github.com/acme/cogs"]);
+}
+
+/** A machine's checkout at `address` that GitHub says is repository `repoId` (`/account/projects/copies`), adding nothing. */
+async function reportCheckout(data: Harness, address: string, repoId: number): Promise<string> {
+  const [owner = "", name = ""] = address.split("/").slice(1);
+  const [result] = await replaceMachineCopies(data.env.DB, OWNER, "key-new-repo", [{
+    host: "github.com", owner, name, repoKey: `repo:${address}`, canonicalRepoKey: `repo:${address}`, repoId, defaultBranch: null,
+    checkoutId: `checkout-${repoId}`, rootPath: `/work/${name}`, isMain: true, add: "none",
+  }], clock);
+  return result!.status;
+}
+
 function seedComputer(data: Harness, overrides: Row = {}): void {
   data.insert("cloud_computers", {
     instance_id: INSTANCE,
@@ -337,6 +393,21 @@ function provide(data: Harness, id = INSTANCE, status = "running", metadata: Rec
   const instance = { id, status, type: "default", metadata };
   data.net.instances.set(id, instance);
   return instance;
+}
+
+/** The Workers Cache API, one store per cache name: what every Worker on one subdomain may share. */
+function shareCaches(): void {
+  const stores = new Map<string, Map<string, string>>();
+  vi.stubGlobal("caches", {
+    open: async (name: string) => {
+      const store = stores.get(name) ?? new Map<string, string>();
+      stores.set(name, store);
+      return {
+        match: async (url: string) => (store.has(url) ? new Response(store.get(url)) : undefined),
+        put: async (url: string, response: Response) => { store.set(url, await response.text()); },
+      };
+    },
+  });
 }
 
 const usedMilli = (data: Harness, user = OWNER): number => data.row("select used_milli from cloud_accounts where user_id = ?", user).used_milli as number;
@@ -467,6 +538,88 @@ describe("ADE Cloud account", () => {
     // The day's record and the account agree, so the daily reconcile can't correct a phantom charge.
     expect(meteredMilli(harness)).toBe(expectedMilli);
     expect(computer(harness).awake_since).toBeNull();
+  });
+
+  // The computer's own idle sleep waits while a person just started something for it (a sleep would freeze it under
+  // that request); only rows younger than 10 minutes count, and the third ask in a row sleeps anyway, however far
+  // apart the asks come. `wait`: the brain's idle wait in minutes (3 on Linux unless set); `fresh`: the busy row is
+  // touched each minute (a launch's stage reports), which is not a person's act; `afterAsk`: what happens after an ask.
+  type IdleAsks = { wait?: number; fresh?: boolean; afterAsk?: (ask: number, at: number) => void };
+  const launchUnderWay = (at: number) => harness.insert("cloud_launches", { launch_id: "l-1", user_id: OWNER, state: "waiting_for_sign_in", kind: "chat", instance_id: INSTANCE, created_at: at - MINUTE, updated_at: at - MINUTE, expires_at: at + DAY });
+  it.each<[string, (at: number) => void, Array<200 | 409>, string | null, IdleAsks?]>([
+    ["a launch for it still before its chat", (at) => harness.insert("cloud_launches", { launch_id: "l-1", user_id: OWNER, state: "joined", kind: "chat", instance_id: INSTANCE, created_at: at - MINUTE, updated_at: at - MINUTE, expires_at: at + DAY }), [409, 409, 200], "launch"],
+    ["a chat message queued for it", (at) => harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m-1", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "queued", created_at: at - MINUTE, updated_at: at - MINUTE }), [409, 409, 200], "queued_message"],
+    ["a person's wake 30 seconds ago", (at) => harness.insert("cloud_power_log", { instance_id: INSTANCE, user_id: OWNER, action: "wake", reason: "user", created_at: at - 30_000 }), [409, 200], "recent_use"],
+    ["a launch and a queued message last touched 11 minutes ago", (at) => {
+      harness.insert("cloud_launches", { launch_id: "l-1", user_id: OWNER, state: "joined", kind: "chat", instance_id: INSTANCE, created_at: at - 11 * MINUTE, updated_at: at - 11 * MINUTE, expires_at: at + DAY });
+      harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m-1", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "queued", created_at: at - 11 * MINUTE, updated_at: at - 11 * MINUTE });
+    }, [200], null],
+    // No person's counted message: a message refused for room (`ref:`), a released first message (`rel:`), a send's
+    // card request mark (`ask:`) and a meter's start over (`fmr:`), each in the last minute.
+    ["only rows that are no counted message, 30 seconds ago", (at) => {
+      for (const [turnId, kind] of [["ref:m-1", "sent"], ["rel:first-1", "sent"], ["ask:t-1", "reply"], ["fmr:t-1", "reply"]]) {
+        harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "c1", turn_id: turnId, kind, instance_id: kind === "sent" || turnId.startsWith("ask:") ? INSTANCE : null, at: at - 30_000 });
+      }
+    }, [200], null],
+    ["an ended launch", (at) => harness.insert("cloud_launches", { launch_id: "l-1", user_id: OWNER, state: "done", kind: "chat", instance_id: INSTANCE, created_at: at - MINUTE, updated_at: at - MINUTE, expires_at: at + DAY }), [200], null],
+    ["a launch reporting a stage each minute, asks 10 minutes apart (an idle wait set to 10)", launchUnderWay, [409, 409, 200], "launch", { wait: 10, fresh: true }],
+    ["a queued message touched each minute for 30 minutes, asks 15 minutes apart", (at) => harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m-1", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "waiting_for_sign_in", created_at: at - MINUTE, updated_at: at - MINUTE }), [409, 409, 200], "queued_message", { wait: 15, fresh: true }],
+    ["a launch under way and the person's message after the second refusal (it starts the count again)", launchUnderWay, [409, 409, 409, 409, 200], "launch", { fresh: true, afterAsk: (ask, at) => {
+      if (ask === 2) harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "c1", turn_id: "msg:m-2", kind: "sent", instance_id: INSTANCE, at: at + MINUTE });
+    } }],
+  ])("the computer's idle sleep with %s", async (_label, busy, answers, cause, asks = {}) => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { awake_since: NOW - HOUR, machine_key: "key-a" });
+    provide(harness);
+    busy(clock);
+    const seen: number[] = [];
+    for (const _ of answers) {
+      // The brain asks again after its whole idle wait, its refusal read as a wake.
+      seen.push((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/idle`)).status);
+      if (seen.at(-1) === 200) break;
+      asks.afterAsk?.(seen.length, clock);
+      for (let minute = 0; minute < (asks.wait ?? 3); minute += 1) {
+        clock += MINUTE;
+        if (!asks.fresh) continue;
+        harness.exec("update cloud_launches set updated_at = ? where instance_id = ?", clock, INSTANCE);
+        harness.exec("update cloud_chat_messages set updated_at = ? where instance_id = ?", clock, INSTANCE);
+      }
+    }
+    expect(seen).toEqual(answers);
+    expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? and action in ('idle_refused_busy', 'sleep') order by id", INSTANCE))
+      .toEqual(answers.map((answer) => (answer === 409 ? { action: "idle_refused_busy", reason: cause } : { action: "sleep", reason: "idle_request" })));
+    expect(providerCalls(harness, /POST .*\/sleep$/)).toHaveLength(1);
+  });
+
+  it("the person's Sleep goes ahead while a launch for the computer is under way", async () => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { awake_since: NOW - HOUR, machine_key: "key-a" });
+    provide(harness);
+    harness.insert("cloud_launches", { launch_id: "l-1", user_id: OWNER, state: "joined", kind: "chat", instance_id: INSTANCE, created_at: clock - MINUTE, updated_at: clock - MINUTE, expires_at: clock + DAY });
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/sleep`)).status).toBe(200);
+    expect(computer(harness).status).toBe("sleeping");
+  });
+
+  // A launch's computer has nothing to check in with until it signed in. A person who approved after the
+  // no-check-in limit gets a computer that is past it the moment the launch moves on: the tick that sees the
+  // launch leave `joining` before the first check-in lands must not sleep it. Linux and Mac alike.
+  it.each<[string, Row, boolean]>([
+    ["still joining in its window", { state: "needs_approval", join_used_at: NOW - 15 * MINUTE, join_expires_at: NOW + 15 * MINUTE }, false],
+    ["joined and moved on a minute ago", { state: "waiting_for_sign_in", join_used_at: NOW - 15 * MINUTE, join_expires_at: NOW + 15 * MINUTE, updated_at: NOW - MINUTE }, false],
+    ["joined and moved on long ago, still never checked in", { state: "waiting_for_sign_in", join_used_at: NOW - 15 * MINUTE, join_expires_at: NOW + 15 * MINUTE, updated_at: NOW - 15 * MINUTE }, true],
+    ["failed a minute ago", { state: "failed", join_used_at: NOW - 15 * MINUTE, join_expires_at: NOW + 15 * MINUTE, updated_at: NOW - MINUTE }, true],
+  ])("a launch's computer that never checked in, awake 20 minutes, its launch %s", async (_label, launch, slept) => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { awake_since: NOW - 20 * MINUTE, status_changed_at: NOW - 20 * MINUTE });
+    provide(harness);
+    harness.insert("cloud_launches", {
+      launch_id: "4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f70", user_id: OWNER, kind: "chat", instance_id: INSTANCE,
+      created_at: NOW - 20 * MINUTE, updated_at: NOW - 15 * MINUTE, expires_at: NOW + DAY, ...launch,
+    });
+
+    await harness.tick();
+
+    expect(providerCalls(harness, new RegExp(`POST .*/instances/${INSTANCE}/sleep$`))).toHaveLength(slept ? 1 : 0);
   });
 
   // A sleep freezes the computer: a turn it cuts must be stopped and saved first,
@@ -629,6 +782,419 @@ describe("ADE Cloud account", () => {
     await run();
   });
 
+  /**
+   * The Stripe backstop (`stripeBackstop.ts`): an account whose Stripe event never came is matched to Stripe by one
+   * read, with the webhook's own code; a read that fails changes nothing; the webhook after it changes nothing more.
+   */
+  const backstop = (at = clock) => runStripeBackstop(harness.env, at, () => undefined);
+  const plan = () => harness.row("select plan, stripe_subscription_id, stripe_status, used_milli, period_start, period_end from cloud_accounts where user_id = ?", OWNER);
+  // The backstop's own reads: a customer's list, or one subscription with its latest invoice.
+  const stripeReads = () => harness.net.calls.filter((call) => call.method === "GET" && /\/subscriptions(\?customer=[^&]+&status=all&limit=10&|\/[^?]+\?expand)/.test(call.url)).length;
+  const lostCheckout = () => {
+    seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", used_milli: 40_000 });
+    harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 2 * HOUR, next_check_at: NOW - HOUR, failures: 0 });
+    harness.net.subscriptions.set("sub_1", paidCheckout);
+  };
+  const overduePeriod = (subscription: Row, account: Row = {}) => {
+    seedAccount(harness, OWNER, { ...paidAccount, period_end: NOW - 2 * HOUR, ...account });
+    harness.net.subscriptions.set("sub_1", subscription);
+  };
+  const paidRenewal = { ...activeSubscription, latest_invoice: { status: "paid", ...renewalInvoice.data.object } };
+  // A first invoice: its line item's period is the period it pays (Stripe's service period); its own window is only
+  // when items could join it, and need not end at the period's start (a billing anchor, a trial).
+  const firstInvoice = { status: "paid", billing_reason: "subscription_create", period_start: PERIOD_START_S, period_end: PERIOD_START_S, lines: { data: [{ period: { start: NEXT_PERIOD_S, end: NEXT_PERIOD_S + 30 * 86_400 } }] } };
+  const paidCheckout = { ...activeSubscription, latest_invoice: firstInvoice };
+  const checkoutEvent = { id: "evt_checkout", type: "checkout.session.completed", data: { object: { mode: "subscription", subscription: "sub_1", customer: "cus_1", client_reference_id: OWNER } } };
+
+  it.each<[string, () => Promise<void>]>([
+    ["a lost Checkout: the plan starts from Stripe's subscription, and the late webhook changes nothing more", async () => {
+      lostCheckout();
+      await backstop();
+      const started = plan();
+      expect(started).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1", stripe_status: "active", period_start: NEXT_PERIOD_S * 1000 }));
+      expect(stripeReads()).toBe(1);
+      harness.exec("update cloud_accounts set used_milli = 7000 where user_id = ?", OWNER);
+      expect((await webhook(checkoutEvent)).status).toBe(200);
+      expect(plan()).toEqual({ ...started, used_milli: 7000 });
+      expect(harness.net.calls.filter((call) => call.method === "DELETE")).toEqual([]);
+      // Watched for duplicates while the Checkout is young, less often the older it is: the next hour reads nothing.
+      await backstop(clock + HOUR);
+      expect(stripeReads()).toBe(1);
+    }],
+    ["a lost renewal turns the period once: the late invoice.paid and the next run don't turn it again", async () => {
+      overduePeriod(paidRenewal);
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", used_milli: 0, period_start: NEXT_PERIOD_S * 1000 }));
+      harness.exec("update cloud_accounts set used_milli = 7000 where user_id = ?", OWNER);
+      expect((await webhook(renewalInvoice)).status).toBe(200);
+      await backstop(clock + 2 * HOUR);
+      expect(plan()).toEqual(expect.objectContaining({ used_milli: 7000, period_start: NEXT_PERIOD_S * 1000 }));
+      expect(stripeReads()).toBe(1);
+    }],
+    ["a past-due account whose paid invoice never came gets its plan back on Stripe's period", async () => {
+      // Past due, it is on a free period that ends weeks away.
+      overduePeriod(paidRenewal, { stripe_status: "past_due", period_start: NOW - DAY, period_end: NOW + 20 * DAY });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_status: "active", used_milli: 0, period_start: NEXT_PERIOD_S * 1000 }));
+    }],
+    ["a cancel undone in Stripe whose event never came is undone before the period ends", async () => {
+      overduePeriod(paidRenewal, { cancel_at_period_end: 1, period_end: NOW + 90 * MINUTE });
+      await backstop();
+      expect(harness.row("select cancel_at_period_end from cloud_accounts where user_id = ?", OWNER).cancel_at_period_end).toBe(0);
+      // Past its end, a load of the account no longer ends the plan.
+      clock = NOW + 2 * HOUR;
+      expect((await harness.send(OWNER, "GET", "/cloud/account")).status).toBe(200);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
+    }],
+    ["a cancel undone in Stripe, looked at only after the period ended, keeps the plan and renews it", async () => {
+      overduePeriod(paidRenewal, { cancel_at_period_end: 1 });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1", used_milli: 0, period_start: NEXT_PERIOD_S * 1000 }));
+      expect(harness.row("select cancel_at_period_end from cloud_accounts where user_id = ?", OWNER).cancel_at_period_end).toBe(0);
+    }],
+    ["a Checkout whose payment was pending, paid with its event lost, starts the plan", async () => {
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: "incomplete", period_start: NOW - 5 * DAY });
+      harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 4 * DAY, next_check_at: NOW - HOUR, failures: 0 });
+      harness.net.subscriptions.set("sub_1", paidCheckout);
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1", stripe_status: "active", period_start: NEXT_PERIOD_S * 1000 }));
+    }],
+    ["a paid first invoice whose line ends exactly where the period starts doesn't pay that period", async () => {
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: "incomplete", period_start: NOW - 5 * DAY });
+      harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 4 * DAY, next_check_at: NOW - HOUR, failures: 0 });
+      const proration = { ...firstInvoice, lines: { data: [{ period: { start: NEXT_PERIOD_S - 10 * 86_400, end: NEXT_PERIOD_S } }] } };
+      harness.net.subscriptions.set("sub_1", { ...activeSubscription, latest_invoice: proration });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: "sub_1" }));
+    }],
+    ["a cancel carried out here that Stripe had undone gets the plan back once its renewal is paid, not before", async () => {
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: null, period_start: NOW - 2 * HOUR });
+      harness.net.subscriptions.set("sub_1", { ...paidRenewal, latest_invoice: { ...paidRenewal.latest_invoice, status: "draft" } });
+      harness.net.once.push({ match: /GET .*\/invoices\?subscription=sub_1/, reply: harness.net.reply({ data: [] }) });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: "sub_1" }));
+      harness.net.subscriptions.set("sub_1", paidRenewal);
+      await backstop(clock + 3 * HOUR);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1", stripe_status: "active", period_start: NEXT_PERIOD_S * 1000 }));
+    }],
+    ["a cancel just carried out here waits an hour for Stripe's own end, however old its Checkout", async () => {
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: null, period_start: NOW - 10 * MINUTE });
+      harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 40 * DAY, next_check_at: null, failures: 0 });
+      harness.net.subscriptions.set("sub_1", paidRenewal);
+      await backstop();
+      expect(stripeReads()).toBe(0);
+    }],
+    ["a plan Stripe still ends with its period keeps its cancel through the look before the end", async () => {
+      overduePeriod({ ...paidRenewal, cancel_at_period_end: true }, { cancel_at_period_end: 1, period_end: NOW + 90 * MINUTE });
+      // Even when the apply's own read then fails: nothing undid the cancel on the way.
+      harness.net.once.push({ match: /GET .*\/subscriptions\/sub_1$/, reply: harness.net.reply({ error: { message: "boom" } }, 500) });
+      await backstop();
+      expect(stripeReads()).toBe(1);
+      expect(harness.row("select plan, cancel_at_period_end from cloud_accounts where user_id = ?", OWNER)).toEqual({ plan: "paid", cancel_at_period_end: 1 });
+      await backstop(clock + HOUR);
+      expect(harness.row("select plan, cancel_at_period_end from cloud_accounts where user_id = ?", OWNER)).toEqual({ plan: "paid", cancel_at_period_end: 1 });
+    }],
+    ["a duplicate whose cancel failed stays watched until it is cancelled, the owner told once", async () => {
+      Object.assign(harness.env, { RESEND_API_KEY: "re_test", CLOUD_ALERT_EMAIL: "owner@example.test" });
+      lostCheckout();
+      // Its Checkout's three days end half an hour from now.
+      harness.exec("update cloud_stripe_backstop set checkout_at = ? where user_id = ?", NOW - 3 * DAY + 30 * MINUTE, OWNER);
+      harness.net.subscriptions.set("sub_2", { ...paidCheckout });
+      harness.net.once.push({ match: /DELETE .*\/subscriptions\/sub_2$/, reply: harness.net.reply({ error: { message: "boom" } }, 500) });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
+      // An hour later, past those three days, it is looked at again and the duplicate goes.
+      await backstop(clock + HOUR);
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\/sub_2$/)).toHaveLength(2);
+      await backstop(clock + 3 * HOUR);
+      const refunds = harness.net.calls.filter((call) => call.url.includes("resend") && JSON.stringify(call.body).includes("double purchase"));
+      expect(refunds).toHaveLength(1);
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\/sub_2$/)).toHaveLength(2);
+    }],
+    ["a look whose Stripe calls hang ends the run on time: it finishes on its own, and no other account is taken", async () => {
+      overduePeriod(paidRenewal);
+      seedAccount(harness, OTHER, { ...paidAccount, stripe_customer_id: "cus_2", stripe_subscription_id: "sub_9", period_end: NOW - HOUR - MINUTE });
+      harness.net.subscriptions.set("sub_9", { ...paidRenewal, customer: "cus_2", metadata: { ade_user_id: OTHER } });
+      let answer: () => void = () => undefined;
+      harness.net.after.push({ match: /GET .*\/subscriptions\/sub_1\?expand/, run: () => new Promise<void>((resolve) => { answer = resolve; }) });
+      const finishing: Array<Promise<unknown>> = [];
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const run = runStripeBackstop(harness.env, clock, (promise) => { finishing.push(promise); });
+        await vi.advanceTimersByTimeAsync(30_000);
+        await run;
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(stripeReads()).toBe(1);
+      expect(finishing).toHaveLength(1);
+      answer();
+      await Promise.all(finishing);
+      expect(plan()).toEqual(expect.objectContaining({ used_milli: 0, period_start: NEXT_PERIOD_S * 1000 }));
+      expect(harness.row("select period_start from cloud_accounts where user_id = ?", OTHER).period_start).toBe(PERIOD_START_S * 1000);
+    }],
+    ["a lost renewal whose latest invoice is a later one turns the period from the period's paid invoices", async () => {
+      const threshold = { status: "paid", billing_reason: "subscription_threshold", period_end: NEXT_PERIOD_S + 3600 };
+      overduePeriod({ ...activeSubscription, latest_invoice: threshold });
+      harness.net.once.push({ match: /GET .*\/invoices\?subscription=sub_1/, reply: harness.net.reply({ data: [threshold, { status: "paid", ...renewalInvoice.data.object }] }) });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", used_milli: 0, period_start: NEXT_PERIOD_S * 1000 }));
+    }],
+    ["usage written during the run's read doesn't hold back its apply", async () => {
+      overduePeriod(paidRenewal);
+      harness.net.after.push({ match: /GET .*\/subscriptions\/sub_1\?expand/, run: () => {
+        harness.exec("update cloud_accounts set used_milli = used_milli + 1000, updated_at = ? where user_id = ?", NOW + 1, OWNER);
+      } });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ used_milli: 0, period_start: NEXT_PERIOD_S * 1000 }));
+    }],
+    ["an unpaid renewal turns nothing: the period waits for its paid invoice", async () => {
+      overduePeriod({ ...activeSubscription, latest_invoice: { ...paidRenewal.latest_invoice, status: "open" } });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", used_milli: 120_000, period_start: PERIOD_START_S * 1000 }));
+    }],
+    ["a lost cancel ends the plan once the period is over, and not before", async () => {
+      overduePeriod({ ...activeSubscription, status: "canceled" }, { period_end: NOW - 30 * MINUTE });
+      await backstop();
+      expect(stripeReads()).toBe(0);
+      expect(plan().plan).toBe("paid");
+      await backstop(clock + HOUR);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: null }));
+    }],
+    ["a failed or refused read changes nothing, and the account waits longer for each failure", async () => {
+      overduePeriod({ ...activeSubscription, status: "canceled" });
+      const before = plan();
+      harness.net.once.push({ match: /GET .*\/subscriptions\/sub_1/, reply: harness.net.reply({ error: { message: "boom" } }, 500) });
+      await backstop();
+      harness.net.once.push({ match: /GET .*\/subscriptions\/sub_1/, reply: harness.net.reply({ error: { message: "slow down" } }, 429) });
+      await backstop(clock + HOUR);
+      expect(plan()).toEqual(before);
+      expect(harness.row("select failures, next_check_at from cloud_stripe_backstop where user_id = ?", OWNER)).toEqual({ failures: 2, next_check_at: clock + HOUR + 2 * HOUR });
+      await backstop(clock + 2 * HOUR);
+      expect(stripeReads()).toBe(2);
+      await backstop(clock + 3 * HOUR);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: null }));
+    }],
+    ["a webhook during the run wins: the run's older read never overwrites it", async () => {
+      Object.assign(harness.env, { STRIPE_PRO_PRICE_ID: "price_pro" });
+      overduePeriod(paidRenewal);
+      // Between the run's read and its apply, the person moves to Pro, and that event lands first.
+      harness.net.after.push({ match: /GET .*\/subscriptions\/sub_1\?expand/, run: async () => {
+        harness.net.subscriptions.set("sub_1", { ...paidRenewal, items: { data: [{ ...activeSubscription.items.data[0]!, price: { id: "price_pro" } }] } });
+        clock += 1000;
+        expect((await webhook({ id: "evt_upgrade", type: "customer.subscription.updated", data: { object: { id: "sub_1" } } })).status).toBe(200);
+        expect(harness.row("select paid_plan from cloud_accounts where user_id = ?", OWNER).paid_plan).toBe("pro");
+      } });
+      await backstop(NOW);
+      // Left for the next run, which turns the period on Pro.
+      expect(harness.row("select paid_plan, period_start from cloud_accounts where user_id = ?", OWNER)).toEqual({ paid_plan: "pro", period_start: PERIOD_START_S * 1000 });
+      await backstop(NOW + 2 * HOUR);
+      expect(harness.row("select paid_plan, included_milli, period_start from cloud_accounts where user_id = ?", OWNER)).toEqual({ paid_plan: "pro", included_milli: 600_000, period_start: NEXT_PERIOD_S * 1000 });
+    }],
+    ["a lost Checkout beside a newer one still waiting for its payment starts the plan on the live one", async () => {
+      lostCheckout();
+      harness.net.subscriptions.set("sub_2", { ...activeSubscription, status: "incomplete" });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1", stripe_status: "active" }));
+    }],
+    ["a new Checkout beside an old subscription whose renewal isn't paid starts the plan on the new one and cancels the old one, which never bills later", async () => {
+      Object.assign(harness.env, { RESEND_API_KEY: "re_test", CLOUD_ALERT_EMAIL: "owner@example.test" });
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_old", stripe_status: null });
+      harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 2 * HOUR, next_check_at: NOW - HOUR, failures: 0 });
+      harness.net.subscriptions.set("sub_old", { ...paidRenewal, latest_invoice: { ...paidRenewal.latest_invoice, status: "draft" } });
+      harness.net.subscriptions.set("sub_1", paidCheckout);
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
+      // Cancelled with the plan's start: its renewal was unpaid, so nothing to refund.
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\//).map((call) => [call.url.split("/").pop(), call.body])).toEqual([["sub_old", { prorate: "false", invoice_now: "false" }]]);
+      // Stripe retries the old renewal later, inside the Checkout's three days; a live subscription would pay it.
+      if (harness.net.subscriptions.get("sub_old")?.status !== "canceled") harness.net.subscriptions.set("sub_old", paidRenewal);
+      await backstop(clock + 2 * HOUR);
+      expect(harness.net.subscriptions.get("sub_old")?.status).toBe("canceled");
+      expect(harness.net.calls.filter((call) => call.url.includes("resend"))).toEqual([]);
+    }],
+    ["an old subscription cancelled while its payment was on its way: the owner checks it then, and its late payment is one refund alert", async () => {
+      Object.assign(harness.env, { RESEND_API_KEY: "re_test", CLOUD_ALERT_EMAIL: "owner@example.test" });
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_old", stripe_status: null });
+      harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 2 * HOUR, next_check_at: NOW - HOUR, failures: 0 });
+      harness.net.subscriptions.set("sub_old", { ...paidRenewal, latest_invoice: { ...paidRenewal.latest_invoice, status: "open" } });
+      harness.net.subscriptions.set("sub_1", paidCheckout);
+      await backstop();
+      const emails = (subject: string) => harness.net.calls.filter((call) => call.url.includes("resend") && call.body?.subject === subject);
+      expect(emails("DAEX Cloud cancelled subscription may still be charged")).toHaveLength(1);
+      // Four days on, the debit settles: Stripe sends invoice.paid for the cancelled subscription, and again.
+      clock = NOW + 4 * DAY;
+      const latePaid = (id: string) => ({ id, type: "invoice.paid", data: { object: { id: "in_old_renewal", status: "paid", billing_reason: "subscription_cycle", period_end: NEXT_PERIOD_S, parent: { subscription_details: { subscription: "sub_old" } } } } });
+      for (const id of ["evt_late", "evt_late_again"]) expect((await webhook(latePaid(id))).status).toBe(200);
+      expect(emails("DAEX Cloud payment on a cancelled subscription to refund")).toHaveLength(1);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
+    }],
+    ["a paid final invoice after the person's own cancel is owed usage: no refund alert", async () => {
+      Object.assign(harness.env, { RESEND_API_KEY: "re_test", CLOUD_ALERT_EMAIL: "owner@example.test" });
+      seedAccount(harness, OWNER, paidAccount);
+      harness.net.subscriptions.set("sub_1", { ...activeSubscription, status: "canceled" });
+      expect((await webhook({ id: "evt_ended", type: "customer.subscription.deleted", data: { object: { id: "sub_1" } } })).status).toBe(200);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: null }));
+      // Stripe collects the last period's extra hours on the final invoice.
+      const finalInvoice = { id: "evt_final", type: "invoice.paid", data: { object: { id: "in_final", status: "paid", billing_reason: "subscription_cycle", period_end: NEXT_PERIOD_S, parent: { subscription_details: { subscription: "sub_1" } } } } };
+      expect((await webhook(finalInvoice)).status).toBe(200);
+      expect(harness.net.calls.filter((call) => call.url.includes("resend"))).toEqual([]);
+    }],
+    ["the Checkout look never cancels the plan's own subscription while its renewal invoice is still a draft", async () => {
+      seedAccount(harness, OWNER, paidAccount);
+      harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 2 * HOUR, next_check_at: NOW - HOUR, failures: 0 });
+      harness.net.subscriptions.set("sub_1", { ...paidRenewal, latest_invoice: { ...paidRenewal.latest_invoice, status: "draft" } });
+      await backstop();
+      expect(harness.net.calls.filter((call) => call.method === "DELETE")).toEqual([]);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
+    }],
+    ["a Checkout still waiting for its payment cancels nothing; once paid, its plan's start cancels the old one it replaced", async () => {
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_old", stripe_status: null });
+      harness.net.subscriptions.set("sub_old", { ...paidRenewal, latest_invoice: { ...paidRenewal.latest_invoice, status: "open" } });
+      harness.net.subscriptions.set("sub_new", { ...activeSubscription, status: "incomplete" });
+      expect((await webhook({ ...checkoutEvent, data: { object: { ...checkoutEvent.data.object, subscription: "sub_new" } } })).status).toBe(200);
+      expect(harness.net.calls.filter((call) => call.method === "DELETE")).toEqual([]);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: "sub_new", stripe_status: "incomplete" }));
+      // Paid: the plan starts on its own event, and the old id, overwritten, is found on the customer.
+      harness.net.subscriptions.set("sub_new", paidCheckout);
+      expect((await webhook({ id: "evt_active", type: "customer.subscription.updated", data: { object: { id: "sub_new" } } })).status).toBe(200);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_new" }));
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\//).map((call) => call.url.split("/").pop())).toEqual(["sub_old"]);
+    }],
+    ["two Checkouts waiting for their payment whose events come out of order cancel neither; the one paid first starts the plan", async () => {
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", used_milli: 40_000 });
+      harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 2 * HOUR, next_check_at: NOW - HOUR, failures: 0 });
+      harness.net.subscriptions.set("sub_a", { ...activeSubscription, status: "incomplete" });
+      harness.net.subscriptions.set("sub_b", { ...activeSubscription, status: "incomplete" });
+      const completed = (id: string, subscription: string) => ({ ...checkoutEvent, id, data: { object: { ...checkoutEvent.data.object, subscription } } });
+      for (const [event, subscription] of [["evt_b", "sub_b"], ["evt_a", "sub_a"]]) expect((await webhook(completed(event!, subscription!))).status).toBe(200);
+      expect(harness.net.calls.filter((call) => call.method === "DELETE")).toEqual([]);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: "sub_a" }));
+      // B is paid, its own event lost: the backstop starts the plan on it, and A, still unpaid, goes.
+      harness.net.subscriptions.set("sub_b", paidCheckout);
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_b" }));
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\//).map((call) => call.url.split("/").pop())).toEqual(["sub_a"]);
+    }],
+    ["a Checkout's webhook beside an old subscription cancels it; a failed cancel tells the owner once and the backstop's next look cancels it", async () => {
+      Object.assign(harness.env, { RESEND_API_KEY: "re_test", CLOUD_ALERT_EMAIL: "owner@example.test" });
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_old", stripe_status: null });
+      harness.net.subscriptions.set("sub_old", { ...paidRenewal, latest_invoice: { ...paidRenewal.latest_invoice, status: "open" } });
+      harness.net.subscriptions.set("sub_1", paidCheckout);
+      harness.net.once.push({ match: /DELETE .*\/subscriptions\/sub_old$/, reply: harness.net.reply({ error: { message: "boom" } }, 500) });
+      expect((await webhook(checkoutEvent)).status).toBe(200);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
+      const alerts = () => harness.net.calls.filter((call) => call.url.includes("resend") && call.body?.subject === "DAEX Cloud old subscription left live beside a new plan");
+      expect(alerts()).toHaveLength(1);
+      expect(harness.row("select checkout_at from cloud_stripe_backstop where user_id = ?", OWNER).checkout_at).toBe(NOW);
+      await backstop(clock + HOUR);
+      expect(harness.net.subscriptions.get("sub_old")?.status).toBe("canceled");
+      expect(alerts()).toHaveLength(1);
+    }],
+    ["an old subscription whose cancel keeps failing is tried for three days from the first failure, then given up with one report", async () => {
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_old", stripe_status: null });
+      harness.net.subscriptions.set("sub_old", { ...paidRenewal, status: "past_due", latest_invoice: { ...paidRenewal.latest_invoice, status: "open" } });
+      harness.net.subscriptions.set("sub_1", paidCheckout);
+      let tried = 0;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method !== "DELETE" || !/\/subscriptions\/sub_old$/.test(String(input))) return harness.net.fetchStub(input, init);
+        tried += 1;
+        return new Response(JSON.stringify({ error: { message: "boom" } }), { status: 500 });
+      });
+      const logged = vi.spyOn(console, "log");
+      expect((await webhook(checkoutEvent)).status).toBe(200);
+      const tries = () => tried;
+      const triedBy = new Map<number, number>();
+      for (let hour = 1; hour <= 6 * 24; hour += 1) {
+        await backstop(NOW + hour * HOUR);
+        triedBy.set(hour, tries());
+      }
+      // Tried again within the three days (past due: a dunning retry could still bill it), never after them.
+      expect(triedBy.get(72)!).toBeGreaterThan(2);
+      expect(triedBy.get(6 * 24)).toBe(triedBy.get(72));
+      const gaveUp = logged.mock.calls.map(([line]) => JSON.parse(String(line)) as Row).filter((line) => line.kind === "cloud.replaced_subscription_gave_up");
+      expect(gaveUp).toHaveLength(1);
+    }],
+    ["two lost Checkouts: the first starts the plan, the second is cancelled as a duplicate", async () => {
+      lostCheckout();
+      harness.net.subscriptions.set("sub_2", { ...paidCheckout });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\//).map((call) => call.url.split("/").pop())).toEqual(["sub_2"]);
+    }],
+    ["a failure after the read backs off too, and the account is read again only then", async () => {
+      lostCheckout();
+      harness.net.once.push({ match: /GET .*\/subscriptions\/sub_1$/, reply: harness.net.reply({ error: { message: "boom" } }, 500) });
+      await backstop();
+      expect(plan().plan).toBe("free");
+      expect(harness.row("select failures, next_check_at from cloud_stripe_backstop where user_id = ?", OWNER)).toEqual({ failures: 1, next_check_at: clock + HOUR });
+      await backstop(clock + 45 * MINUTE);
+      expect(stripeReads()).toBe(1);
+      await backstop(clock + HOUR);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
+    }],
+    ["an account deleted as the run takes it gets no row back and is never read", async () => {
+      lostCheckout();
+      landBefore(/insert into cloud_stripe_backstop/, async () => {
+        harness.exec("update cloud_accounts set deleted_at = ? where user_id = ?", NOW, OWNER);
+        harness.exec("delete from cloud_stripe_backstop where user_id = ?", OWNER);
+      });
+      await backstop();
+      expect(harness.rows("select user_id from cloud_stripe_backstop")).toEqual([]);
+      expect(stripeReads()).toBe(0);
+    }],
+    ["an account deleted after the run's read gets nothing applied", async () => {
+      lostCheckout();
+      harness.net.after.push({ match: /GET .*\/subscriptions\?customer=/, run: () => { harness.exec("update cloud_accounts set deleted_at = ? where user_id = ?", NOW, OWNER); } });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: null }));
+    }],
+    ["a Checkout that finishes after the account was deleted is cancelled and starts nothing", async () => {
+      lostCheckout();
+      harness.exec("update cloud_accounts set deleted_at = ? where user_id = ?", NOW, OWNER);
+      expect((await webhook(checkoutEvent)).status).toBe(200);
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\/sub_1$/)).toHaveLength(1);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: null }));
+    }],
+    ["a change in Stripe after the run's check is what it applies, never the run's older read", async () => {
+      Object.assign(harness.env, { STRIPE_PRO_PRICE_ID: "price_pro" });
+      overduePeriod(paidRenewal);
+      // The person moves to Pro after the run checked the account, and that event lands before the run's next step.
+      let landed = false;
+      const upgrade = async () => {
+        if (landed) return;
+        landed = true;
+        harness.net.subscriptions.set("sub_1", { ...paidRenewal, items: { data: [{ ...activeSubscription.items.data[0]!, price: { id: "price_pro" } }] } });
+        clock += 1000;
+        expect((await webhook({ id: "evt_upgrade", type: "customer.subscription.updated", data: { object: { id: "sub_1" } } })).status).toBe(200);
+      };
+      // Its next step: a read of the subscription, or else its write.
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        if ((init?.method ?? "GET") === "GET" && /\/subscriptions\/sub_1$/.test(String(input))) await upgrade();
+        return harness.net.fetchStub(input, init);
+      });
+      landBefore(/update cloud_accounts set plan = \?, included_milli/, upgrade);
+      await backstop(NOW);
+      expect(landed).toBe(true);
+      expect(harness.row("select paid_plan, included_milli, used_milli, period_start from cloud_accounts where user_id = ?", OWNER)).toEqual({ paid_plan: "pro", included_milli: 600_000, used_milli: 0, period_start: NEXT_PERIOD_S * 1000 });
+    }],
+    ["two runs at once read Stripe once", async () => {
+      overduePeriod(paidRenewal);
+      await Promise.all([backstop(), backstop()]);
+      expect(stripeReads()).toBe(1);
+      expect(plan()).toEqual(expect.objectContaining({ used_milli: 0, period_start: NEXT_PERIOD_S * 1000 }));
+    }],
+    ["an account the test tool has acting as a plan, and a paid plan with no Stripe subscription, are never read", async () => {
+      overduePeriod({ ...activeSubscription, status: "canceled" }, { test_plan: "max", test_until: NOW + DAY });
+      seedAccount(harness, OTHER, { plan: "paid", period_end: NOW - 2 * HOUR, stripe_customer_id: "cus_2" });
+      await backstop();
+      expect(stripeReads()).toBe(0);
+      expect(plan().plan).toBe("paid");
+    }],
+  ])("Stripe backstop: %s", async (_label, run) => {
+    await run();
+  });
+
   it.each<[string, () => Promise<void>]>([
     ["a create the provider timed out on keeps its slot, and the tick adopts the computer", async () => {
       harness.net.once.push({ match: /POST .*\/instances$/, reply: harness.net.reply({ error: { code: "upstream_timeout" } }, 504) });
@@ -653,6 +1219,56 @@ describe("ADE Cloud account", () => {
       expect(list.data).toEqual([]);
       expect(harness.rows("select user_id from cloud_computers where instance_id like 'pending:%'")).toEqual([{ user_id: OWNER }]);
     }],
+    // The computer list's few-second copy (`instanceListCache.ts`) never answers a list this server didn't read.
+    ...([
+      ["another environment's server wrote the list first", () => {
+        harness.env.CLOUD_ENVIRONMENT = "production";
+        harness.net.instances.delete(INSTANCE);
+      }, () => {
+        provide(harness);
+        harness.env.CLOUD_ENVIRONMENT = "development";
+      }, [INSTANCE]],
+      ["a Mac was adopted after the list was kept", () => {
+        Object.assign(harness.env, { NOMAC_API_KEY: "nmk_test", MAC_COMPUTERS: "all" });
+      }, () => {
+        // An adoption keeps the row's old times, so the read after it is not a fresh one.
+        seedComputer(harness, {
+          instance_id: "mac0123456789abcdef0123456789abcdef", provider: "nomac", os: "mac", type: "mac", status: "stopped", status_changed_at: NOW - HOUR,
+          awake_since: null, mac_state: "stopped", mac_session_id: "ses_mac", machine_key: "mk-mac",
+        });
+      }, [INSTANCE, "mac0123456789abcdef0123456789abcdef"]],
+      ["the provider answered a list without its data", () => {
+        harness.net.once.push({ match: /GET .*\/instances$/, reply: harness.net.reply({}) });
+      }, () => {}, [INSTANCE]],
+      // A provider whose key is missing while the account has computers of its kind: a failed read, never an empty part.
+      ["the Linux provider's key is missing while the account has a Linux computer", () => {
+        Object.assign(harness.env, { NOMAC_API_KEY: "nmk_test", MAC_COMPUTERS: "all", AGENT37_API_KEY: undefined });
+      }, () => {}, 503],
+      ["the Mac provider's key is missing while the account has a Mac", () => {
+        seedComputer(harness, {
+          instance_id: "mac0123456789abcdef0123456789abcdef", provider: "nomac", os: "mac", type: "mac", status: "stopped", status_changed_at: NOW - HOUR,
+          awake_since: null, mac_state: "stopped", machine_key: "mk-mac",
+        });
+      }, async () => {
+        // The tick neither takes the Mac for gone (Agent 37 answers 404 for its id) nor closes its row.
+        await harness.tick();
+        expect(computer(harness, "mac0123456789abcdef0123456789abcdef").deleted_at).toBeNull();
+      }, 503],
+    ] as Array<[string, () => void, () => void | Promise<void>, string[] | number]>).map(([label, before, between, listed]): [string, () => Promise<void>] => [
+      `the computer list is never an earlier answer this server can't stand by: ${label}`, async () => {
+        shareCaches();
+        seedComputer(harness, { status_changed_at: NOW - HOUR });
+        provide(harness);
+        before();
+        const ids = async () => {
+          const answer = await harness.send(OWNER, "GET", "/cloud/instances");
+          return answer.ok ? ((await answer.json()) as { data: Array<{ id: string }> }).data.map((entry) => entry.id).sort() : answer.status;
+        };
+        await ids();
+        await between();
+        expect(await ids()).toEqual(listed);
+      },
+    ]),
     ["a copy the provider timed out on keeps its slot", async () => {
       seedComputer(harness);
       provide(harness);
@@ -739,7 +1355,7 @@ describe("ADE Cloud account", () => {
       expect(computer(harness).awake_since).toBe(NOW);
     }],
     ["a deleted account loses its plan, computers, machine list and saved chats even with analytics off", async () => {
-      harness.exec("update cloud_accounts set plan = 'paid', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+      harness.exec("update cloud_accounts set plan = 'paid', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
       seedComputer(harness);
       // The account's own desktop, a removed one, and the computer's logs and daily usage.
       harness.insert("machines", { user_id: OWNER, machine_key: "key-desk", name: "Studio", reachable_endpoints: "[\"10.0.0.2\"]", last_seen_at: NOW - DAY });
@@ -750,14 +1366,25 @@ describe("ADE Cloud account", () => {
       harness.insert("cloud_linear_orgs", { user_id: OWNER, scope: "repo:github.com/acme/widgets", org_id: "org-own", checked_at: NOW - DAY });
       provide(harness);
       harness.insert("cloud_user_keys", { user_id: OWNER, sealed_key: "v1.x.y", created_at: NOW });
+      harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - DAY, next_check_at: NOW, failures: 0 });
       // Its status menu's facts carry no user id: they go with the computer.
       harness.insert("cloud_instance_events", { delivery_id: "evt_1", instance_id: INSTANCE, status: "running", at: NOW - DAY, received_at: NOW - DAY });
       harness.insert("cloud_computer_activity", { instance_id: INSTANCE, busy: 0, running_agents: 0, reported_at: NOW - DAY });
       harness.net.subscriptions.set("sub_1", activeSubscription);
+      // One its Checkout made and the account never heard of, and one that ended long ago.
+      harness.net.subscriptions.set("sub_unseen", { ...activeSubscription });
+      harness.net.subscriptions.set("sub_ended", { ...activeSubscription, status: "canceled" });
+      // Its own on a price no plan uses now (an old plan's) goes too.
+      harness.net.subscriptions.set("sub_old_price", { ...activeSubscription, items: { data: [{ price: { id: "price_old" } }] } });
+      // Never cancelled: another account's on the same customer; one that names nobody goes to the owner by email.
+      harness.net.subscriptions.set("sub_other_account", { ...activeSubscription, metadata: { ade_user_id: OTHER } });
+      harness.net.subscriptions.set("sub_unnamed", { ...activeSubscription, metadata: {}, items: { data: [{ price: { id: "price_other" } }] } });
       const response = await deleteAccountOverClerk();
 
       expect(response.status).toBe(200);
-      expect(providerCalls(harness, /DELETE .*\/subscriptions\/sub_1$/)).toHaveLength(1);
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\//).map((call) => call.url.split("/").pop()).sort()).toEqual(["sub_1", "sub_old_price", "sub_unseen"]);
+      const unnamed = harness.net.calls.filter((call) => call.url.includes("resend") && call.body?.subject === "DAEX Cloud deleted account's customer holds an unknown subscription");
+      expect(unnamed.map((call) => String(call.body?.text).includes("sub_unnamed"))).toEqual([true]);
       expect(providerCalls(harness, new RegExp(`DELETE .*/instances/${INSTANCE}$`))).toHaveLength(1);
       expect(harness.row("select plan, stripe_subscription_id from cloud_accounts where user_id = ?", OWNER)).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: null }));
       expect(computer(harness).deleted_at).toBe(NOW);
@@ -777,6 +1404,63 @@ describe("ADE Cloud account", () => {
       expect(harness.relayCalls).toEqual([
         { method: "DELETE", url: `https://relay.test/directory/accounts/${OWNER}`, directoryAuth: "directory-secret" },
       ]);
+    }],
+    ["a Stripe that fails or no longer has the customer never keeps a deleted account's data or computers", async () => {
+      harness.exec("update cloud_accounts set plan = 'paid', stripe_customer_id = 'cus_gone', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+      seedComputer(harness);
+      provide(harness);
+      harness.net.subscriptions.set("sub_1", { ...activeSubscription, customer: "cus_gone" });
+      // Stripe down: everything else goes, and only the billing step fails, to run again.
+      const stripeDown = () => harness.net.once.push({ match: /GET .*\/subscriptions\?customer=cus_gone/, reply: harness.net.reply({ error: { message: "boom" } }, 500) });
+      stripeDown();
+      const first = await deleteAccountOverClerk();
+      expect(first.status).toBe(502);
+      expect(await first.json()).toEqual({ error: "cloud_billing_cancel_failed" });
+      expect(providerCalls(harness, new RegExp(`DELETE .*/instances/${INSTANCE}$`))).toHaveLength(1);
+      expect(harness.relayCalls).toHaveLength(1);
+      expect(harness.row("select stripe_subscription_id from cloud_accounts where user_id = ?", OWNER).stripe_subscription_id).toBe("sub_1");
+      // The owner hears of it by email at the first failure, once for the account however many runs fail.
+      const ownerEmails = (subject: string) => harness.net.calls.filter((call) => call.url.includes("resend") && call.body?.subject === subject);
+      stripeDown();
+      expect((await deleteAccountOverClerk()).status).toBe(502);
+      expect(ownerEmails("DAEX Cloud deleted account may still be billed")).toHaveLength(1);
+      // Still failing when the deletion gives up, the relay too: the report names both steps, and the owner is told again.
+      const logged = vi.spyOn(console, "log");
+      stripeDown();
+      const relayDown = { fetch: async () => new Response("down", { status: 503 }) };
+      clock = NOW + 8 * DAY;
+      harness.exec("update account_erasures set next_run_at = ? where user_id = ?", clock, OWNER);
+      await runAccountErasureRepeats({ ...clerkDeletionEnv(), ACTIVITY_RELAY: relayDown }, clock);
+      const gaveUp = logged.mock.calls.map(([line]) => JSON.parse(String(line)) as Row).find((line) => line.kind === "account.erasure_gave_up");
+      expect(gaveUp?.error).toBe("cloud_delete_failed,cloud_billing_cancel_failed");
+      expect(ownerEmails("DAEX Cloud deleted account still billed")).toHaveLength(1);
+      expect(harness.rows("select user_id from account_erasures")).toEqual([]);
+      clock = NOW;
+      // A customer Stripe no longer has holds nothing more: its known subscription still ends.
+      harness.net.once.push({ match: /GET .*\/subscriptions\?customer=cus_gone/, reply: harness.net.reply({ error: { message: "No such customer: 'cus_gone'" } }, 400) });
+      expect((await deleteAccountOverClerk()).status).toBe(200);
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\/sub_1$/)).toHaveLength(1);
+      expect(harness.row("select plan, stripe_subscription_id from cloud_accounts where user_id = ?", OWNER)).toEqual({ plan: "free", stripe_subscription_id: null });
+    }],
+    ["a block cancels a plan subscription the account never recorded, and only its own", async () => {
+      harness.exec("update cloud_accounts set stripe_customer_id = 'cus_1' where user_id = ?", OWNER);
+      harness.net.subscriptions.set("sub_unseen", { ...activeSubscription });
+      harness.net.subscriptions.set("sub_other_product", { ...activeSubscription, items: { data: [{ price: { id: "price_other" } }] } });
+      const summary = await blockAccount(harness.env, null, OWNER, "test", NOW);
+      expect(summary.subscriptionCancelled).toBe(true);
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\//).map((call) => call.url.split("/").pop())).toEqual(["sub_unseen"]);
+    }],
+    ["a recorded subscription that isn't the account's own is never cancelled for it, by a block or a deletion", async () => {
+      // Recorded, on the account's customer, but it names another account.
+      harness.exec("update cloud_accounts set plan = 'paid', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_theirs', stripe_status = 'active' where user_id = ?", OWNER);
+      harness.net.subscriptions.set("sub_theirs", { ...activeSubscription, metadata: { ade_user_id: OTHER } });
+      expect((await blockAccount(harness.env, null, OWNER, "test", NOW)).subscriptionCancelled).toBe(false);
+      // Recorded, naming no account, on another customer.
+      harness.exec("update cloud_accounts set stripe_subscription_id = 'sub_elsewhere' where user_id = ?", OWNER);
+      harness.net.subscriptions.set("sub_elsewhere", { ...activeSubscription, customer: "cus_2", metadata: {} });
+      expect((await deleteAccountOverClerk()).status).toBe(200);
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\//)).toEqual([]);
+      expect(harness.row("select stripe_subscription_id from cloud_accounts where user_id = ?", OWNER).stripe_subscription_id).toBeNull();
     }],
     ["what a computer still signed in writes after the deletion goes on the next run, and the account leaves the list after the last", async () => {
       expect((await deleteAccountOverClerk()).status).toBe(200);
@@ -805,6 +1489,34 @@ describe("ADE Cloud account", () => {
       await run(DAY);
       expect(harness.rows("select user_id from account_erasures")).toEqual([]);
       expect(relayPurges()).toBe(5);
+    }],
+    ["deleting your own account in the app removes its data within a minute with no webhook from Clerk; a delete Clerk refuses records and removes nothing", async () => {
+      seedComputer(harness);
+      harness.insert("machines", { user_id: OWNER, machine_key: "key-desk", name: "Studio", last_seen_at: NOW - DAY });
+      const env = { ...(harness.env as unknown as AccountSelfDeleteEnv), CLERK_SECRET_KEY: "sk_test_clerk" };
+      const selfDelete = (clerkStatus: number) => handleAccountSelfDeleteRequest(
+        directoryRequest("POST", "/account/delete", tokens[OWNER], { confirm: "delete" }),
+        env,
+        (async () => new Response(null, { status: clerkStatus })) as unknown as typeof fetch,
+      );
+      const cron = async (at: number) => { clock = NOW + at; await runAccountErasureRepeats(clerkDeletionEnv(), clock); };
+
+      expect((await selfDelete(503)).status).toBe(502);
+      await cron(60_000);
+      expect(harness.rows("select user_id from account_erasures")).toEqual([]);
+      expect(harness.rows("select machine_key from machines")).toEqual([{ machine_key: "key-desk" }]);
+      expect(computer(harness).deleted_at).toBeNull();
+
+      clock = NOW;
+      expect((await selfDelete(200)).status).toBe(200);
+      await cron(60_000);
+      expect(harness.rows("select machine_key from machines")).toEqual([]);
+      expect(computer(harness).deleted_at).toBe(NOW + 60_000);
+      // That first run was the deletion itself: the repeats keep the webhook's times, the first 15 minutes after.
+      expect(harness.rows("select runs, next_run_at from account_erasures where user_id = ?", OWNER)).toEqual([{ runs: 0, next_run_at: NOW + 15 * 60_000 }]);
+      // A late webhook keeps that record and runs the same steps again.
+      expect((await deleteAccountOverClerk()).status).toBe(200);
+      expect(harness.rows("select runs, next_run_at from account_erasures where user_id = ?", OWNER)).toEqual([{ runs: 0, next_run_at: NOW + 15 * 60_000 }]);
     }],
     ["the webhook relay reads the deleted accounts with the shared secret and nothing else", async () => {
       expect((await deleteAccountOverClerk()).status).toBe(200);
@@ -1387,6 +2099,44 @@ describe("ADE Cloud account", () => {
     expect(Number(harness.row("select value from cloud_settings where key = 'free_cost_mtd_micros'").value)).toBe(488_000 + 100_000 + diskMicros);
   });
 
+  // The daily reconcile charges awake minutes nothing explains, never the provider's rounding (it rounds awake time up
+  // to whole minutes) and never free time. 6000 thousandths an hour: 100 a minute.
+  const DAY_START = Date.UTC(2026, 10, 9);
+  it.each<[string, { meteredMs: number; meteredMilli: number; freeMs: number; wakesAt: number[]; providerMinutes: number; periodStart?: number }, number]>([
+    ["a free sign-in wait alone", { meteredMs: 0, meteredMilli: 0, freeMs: 185_167, wakesAt: [HOUR], providerMinutes: 4 }, 0],
+    ["metered and free time the provider rounded up", { meteredMs: 102_000, meteredMilli: 170, freeMs: 452_103, wakesAt: [HOUR], providerMinutes: 10 }, 0],
+    // 5.5 metered minutes explain 6 of the provider's 12: the 6 others are charged, at the day's rate.
+    ["a real gap of several minutes", { meteredMs: 330_000, meteredMilli: 550, freeMs: 0, wakesAt: [HOUR], providerMinutes: 12 }, 600],
+    ["a day of two stretches, each rounded up", { meteredMs: 330_000, meteredMilli: 550, freeMs: 0, wakesAt: [HOUR, 3 * HOUR], providerMinutes: 7 }, 0],
+    ["a stretch carried over from the day before, and one more", { meteredMs: 330_000, meteredMilli: 550, freeMs: 0, wakesAt: [-2 * HOUR, HOUR], providerMinutes: 7 }, 0],
+    // The provider billed less than the meter counted: the difference comes back, never more than the meter, even with
+    // free time the provider never billed (two hours free, 6 awake minutes).
+    ["a day the provider billed less than the meter", { meteredMs: 330_000, meteredMilli: 550, freeMs: 0, wakesAt: [HOUR], providerMinutes: 5 }, -50],
+    ["free time longer than the provider's awake minutes", { meteredMs: 330_000, meteredMilli: 550, freeMs: 2 * HOUR, wakesAt: [HOUR], providerMinutes: 6 }, -550],
+    // The day ended as the period began: it was the last period's, and the new one's credits never pay for it.
+    ["a real gap on the last period's last day", { meteredMs: 330_000, meteredMilli: 550, freeMs: 0, wakesAt: [HOUR], providerMinutes: 12, periodStart: DAY_START + DAY }, 0],
+  ])("the daily reconcile: %s", async (_label, day, charged) => {
+    seedAccount(harness, OWNER, { used_milli: 1000, ...(day.periodStart ? { period_start: day.periodStart } : {}) });
+    seedStopped([4]);
+    harness.insert("cloud_computer_days", { instance_id: INSTANCE, day: "2026-11-09", user_id: OWNER, metered_ms: day.meteredMs, metered_milli: day.meteredMilli, multiplier_milli: 6000, free_ms: day.freeMs });
+    for (const at of day.wakesAt) harness.insert("cloud_power_log", { instance_id: INSTANCE, user_id: OWNER, action: "wake", reason: "user", created_at: DAY_START + at });
+    harness.insert("cloud_settings", { key: "last_daily_day", value: "2026-11-09", updated_at: NOW });
+    const network = harness.net.fetchStub;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.startsWith(`${PROVIDER}/usage?`)) return new Response(JSON.stringify({ instances: url.includes("from=2026-11-09") ? [{ id: INSTANCE, awake_minutes: day.providerMinutes, total_micros: 10_000 }] : [] }), { status: 200 });
+      return network(input, init);
+    });
+    const before = usedMilli(harness);
+
+    clock = NOW + DAY;
+    await harness.tick();
+
+    expect(harness.row("select provider_minutes, corrected_milli from cloud_computer_days where instance_id = ? and day = '2026-11-09'", INSTANCE))
+      .toEqual({ provider_minutes: day.providerMinutes, corrected_milli: charged });
+    expect(usedMilli(harness) - before).toBe(charged);
+  });
+
   it.each<[string, Error | null, number, string]>([
     // The row names no lane and the provider's metadata names none either: nothing to keep.
     ["the provider's metadata names no lane", null, 409, "no_lane"],
@@ -1513,6 +2263,9 @@ describe("ADE Cloud account", () => {
       DB: harness.DB,
       AGENT37_API_KEY: "provider-key",
       STRIPE_SECRET_KEY: "stripe-key",
+      STRIPE_PLAN_PRICE_ID: "price_plan",
+      RESEND_API_KEY: "re_test",
+      CLOUD_ALERT_EMAIL: "owner@example.test",
       PUSH_RELAY_URL: "https://relay.test",
       DIRECTORY_AUTH_SECRET: "directory-secret",
       ACTIVITY_RELAY: {
@@ -1559,8 +2312,9 @@ describe("ADE Cloud saved chats list", () => {
     const { chats } = await response.json() as { chats: Array<{ chatId: string; computer: unknown }> };
     expect(Object.fromEntries(chats.map((row) => [row.chatId, row.computer]))).toEqual({
       "chat-live": { state: "exists" },
-      "chat-mine": { state: "deleted", deletedAt: NOW - DAY, reason: "you" },
-      "chat-idle": { state: "deleted", deletedAt: NOW - 2 * DAY, reason: "idle" },
+      // No lane on these chats: no last size (`sizeId` null: Small, or bigger if the project needs it).
+      "chat-mine": { state: "deleted", deletedAt: NOW - DAY, reason: "you", sizeId: null },
+      "chat-idle": { state: "deleted", deletedAt: NOW - 2 * DAY, reason: "idle", sizeId: null },
       "chat-moved": { state: "exists" },
       "chat-unknown": null,
     });
@@ -1661,6 +2415,65 @@ describe("ADE Cloud earned hours, referrals and the free plan per computer", () 
     expect(first.hours.usedMilli).toBe(0);
   });
 
+  // A person's stop (or a phone's settle) lands while the minute tick, or a period's roll, holds the row it
+  // read with the use still open: it is charged once, and the tick never reads it twice into a false zero stop.
+  it.each<[string, "tick" | "roll" | "phone" | "rolls"]>([
+    ["the minute tick's zero check", "tick"],
+    ["a period's roll", "roll"],
+    ["the minute tick's re-read, after a phone's settle", "phone"],
+    ["two rolls of one period, the stop between them", "rolls"],
+  ])("a stop that charged a stretch meanwhile is counted once: %s", async (_name, holder) => {
+    const id = "medium0001";
+    const pro = { plan: "paid", paid_plan: "pro", included_milli: 600_000, stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: "active" };
+    seedAccount(harness, OWNER, holder === "tick" ? { ...pro, used_milli: 592_000 }
+      : holder === "phone" ? { ...pro, used_milli: 591_000 }
+      : { period_start: NOW - 31 * DAY, period_end: NOW - HOUR, used_milli: 20_000 });
+    seedComputer(harness, { instance_id: id, cpu: 4, memory_gb: 8, multiplier_milli: 1000, status: "running", awake_since: NOW - 5 * HOUR, status_changed_at: NOW - 5 * HOUR, machine_key: "mk-held" });
+    harness.insert("machines", { user_id: OWNER, machine_key: "mk-held", last_seen_at: NOW });
+    provide(harness, id).resources = { cpu: 4, memory: 8, disk: 4 };
+    const stop = async () => expect((await harness.send(OWNER, "POST", `/cloud/instances/${id}/stop`, {})).status).toBe(200);
+    if (holder === "tick") {
+      // Between the tick's read of the computers and its read of the accounts.
+      landBefore(/select \* from cloud_accounts where user_id in \(select value from json_each/, stop);
+      await harness.tick();
+      // 5 hours at 1,000 charged once: 597,000 of 600,000, not a zero stop.
+      expect(harness.row("select used_milli, warned_zero_at from cloud_accounts where user_id = ?", OWNER)).toEqual({ used_milli: 597_000, warned_zero_at: null });
+      expect(providerCalls(harness, /POST .*\/stop$/)).toHaveLength(1);
+    } else if (holder === "phone") {
+      // A running credits phone, 3 minutes unsettled: 591,000 + 5,000 + 3,000 is the 95% warning, which reads again.
+      harness.insert("cloud_phones", { phone_id: "ses_tick", user_id: OWNER, device: "iphone", state: "live", created_at: NOW - 3 * 60_000, ready_at: NOW - 3 * 60_000, billed_seconds: 0, cost_micros: 0, free: 0, updated_at: NOW, credits: 1, credited_milli: 0 });
+      // Before that read, the phone's provider bills its 3 minutes: they move into `used_milli`.
+      landBefore(/select instance_id, status, status_changed_at, awake_since/, async () => {
+        harness.exec("update cloud_phones set billed_seconds = 180, credited_milli = 3000 where phone_id = 'ses_tick'");
+        harness.exec("update cloud_accounts set used_milli = used_milli + 3000 where user_id = ?", OWNER);
+      });
+      await harness.tick();
+      // 594,000 + 5,000 (the tick charges the stretch) + 0 unsettled: 599,000 of 600,000, not 602,000 and a zero stop.
+      expect(harness.row("select used_milli, warned_zero_at from cloud_accounts where user_id = ?", OWNER)).toEqual({ used_milli: 599_000, warned_zero_at: null });
+      expect(providerCalls(harness, /POST .*\/stop$/)).toHaveLength(0);
+      expect(computer(harness, id)).toMatchObject({ status: "running" });
+      return;
+    } else if (holder === "rolls") {
+      // Roll A has read the ended period; roll B starts the next one first, then a stop 2 hours in charges 2,000 to it.
+      landBefore(/insert into cloud_computer_days/, async () => {
+        await stateOf();
+        clock = NOW + 2 * HOUR;
+        await stop();
+      });
+      await stateOf();
+      // Roll A changes nothing: the new period keeps its 2,000.
+      expect(harness.row("select used_milli, period_end > ? as current from cloud_accounts where user_id = ?", NOW, OWNER)).toEqual({ used_milli: 2_000, current: 1 });
+      expect(meteredMilli(harness, id)).toBe(7_000);
+      return;
+    } else {
+      // Between the roll's read of the computers and its batch.
+      landBefore(/insert into cloud_computer_days/, stop);
+      await stateOf();
+      expect(computer(harness, id)).toMatchObject({ status: "stopped", awake_since: null });
+    }
+    expect(meteredMilli(harness, id)).toBe(5_000);
+  });
+
   it("a failed payment and a paid invoice in the same period draw that period's earned hours once", async () => {
     seedAccount(harness, OWNER, { ...plus, used_milli: 320_000, earned_granted_milli: 30_000 });
 
@@ -1703,6 +2516,24 @@ describe("ADE Cloud earned hours, referrals and the free plan per computer", () 
     expect(refused.freePlan).toMatchObject({ state: "refused", sentence: "This computer already used another account's free credits. Plus gives you 100 credits a month." });
     expect([refused.hours.includedMilli, refused.hours.state]).toEqual([0, "zero"]);
     expect((await stateOf(OTHER)).freePlan?.state).toBe("claimed");
+    // Under Pricing v3 the number is in the credits the reading app shows: x10 for an app that knows it, today's for an older one.
+    Object.assign(harness.env, { PRICING_V3: "all" });
+    harness.insert("cloud_settings", { key: "pricing_v3", value: "all", updated_at: NOW });
+    expect([(await stateOf(OWNER, { "X-ADE-Pricing": "3" })).freePlan?.sentence, (await stateOf(OWNER)).freePlan?.sentence].map((sentence) => sentence?.match(/Plus gives you ([\d,]+) credits/)?.[1]))
+      .toEqual(["1,000", "100"]);
+
+    // Paid rules as the person sees them (the account test tool's plan, or a real paid plan): no free plan to refuse.
+    const freePlan = async () => (await stateOf(OWNER)).freePlan;
+    harness.exec("update cloud_accounts set test_plan = 'pro', test_until = ? where user_id = ?", NOW + DAY, OWNER);
+    expect(await freePlan()).toMatchObject({ state: "unclaimed", sentence: null });
+    harness.exec("update cloud_accounts set test_plan = null, test_until = null, plan = 'paid', paid_plan = 'pro', included_milli = 1600000, stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    expect(await freePlan()).toMatchObject({ state: "unclaimed", sentence: null });
+    // A paid plan is never refused by the free-plan rule.
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    expect((await harness.send(OWNER, "POST", "/cloud/instances", create, from(COMPUTER))).status).toBe(201);
+    // Back on Free: refused again, read again on the next account read.
+    harness.exec("update cloud_accounts set plan = 'free', stripe_status = 'canceled' where user_id = ?", OWNER);
+    expect((await freePlan())?.state).toBe("refused");
   });
 
   it.each<[string, Array<[string, "GET" | "POST", Record<string, string>]>, Record<string, string>]>([
@@ -1835,27 +2666,38 @@ describe("ADE Cloud earned hours, referrals and the free plan per computer", () 
   const included = (user = OWNER) => harness.row("select included_milli from cloud_accounts where user_id = ?", user).included_milli;
   const githubClaims = () => harness.rows("select github_user_id, user_id from cloud_free_github_claims order by github_user_id");
 
-  it.each<[string, () => Promise<void>, { state: string; included: number; claims: Row[]; create: number }]>([
+  // `lock`: ADE Free Models follow the same rule (`freeModelsLockOf`): its reason, or null when unlocked.
+  it.each<[string, () => Promise<void>, { state: string; included: number; claims: Row[]; create: number; lock: string | null }]>([
     ["no GitHub connected: no free hours, and a create is refused",
-      async () => {}, { state: "no_github", included: 0, claims: [], create: 402 }],
+      async () => {}, { state: "no_github", included: 0, claims: [], create: 402, lock: "no_github" }],
     ["a GitHub account younger than 30 days waits, with the card option",
-      () => connectGithub(OWNER, 77, 10), { state: "too_new", included: 0, claims: [], create: 402 }],
+      () => connectGithub(OWNER, 77, 10), { state: "too_new", included: 0, claims: [], create: 402, lock: "too_new" }],
     ["a GitHub account another ADE account claimed is refused; the first keeps it",
       async () => { await connectGithub(OWNER, 77, 40); harness.insert("cloud_free_github_claims", { github_user_id: 77, user_id: OTHER, claimed_at: NOW - DAY }); },
-      { state: "used", included: 0, claims: [{ github_user_id: 77, user_id: OTHER }], create: 402 }],
+      { state: "used", included: 0, claims: [{ github_user_id: 77, user_id: OTHER }], create: 402, lock: "used" }],
     ["a GitHub account 30 days old claims the free plan",
-      () => connectGithub(OWNER, 77, 40), { state: "ok", included: 100_000, claims: [{ github_user_id: 77, user_id: OWNER }], create: 201 }],
+      () => connectGithub(OWNER, 77, 40), { state: "ok", included: 100_000, claims: [{ github_user_id: 77, user_id: OWNER }], create: 201, lock: null }],
     ["a revoked GitHub connection whose age is still stored gets no free hours",
       async () => { await connectGithub(OWNER, 77, 40); harness.exec("update github_app_grants set state = 'needs_reauth', state_reason = 'bad_refresh_token' where user_id = ?", OWNER); },
-      { state: "no_github", included: 0, claims: [], create: 402 }],
+      { state: "no_github", included: 0, claims: [], create: 402, lock: "no_github" }],
     ["a former paid customer's card counts for a new GitHub account",
       async () => { await connectGithub(OWNER, 77, 10); harness.exec("update cloud_accounts set stripe_subscription_id = 'sub_old' where user_id = ?", OWNER); },
-      { state: "ok", included: 100_000, claims: [{ github_user_id: 77, user_id: OWNER }], create: 201 }],
+      { state: "ok", included: 100_000, claims: [{ github_user_id: 77, user_id: OWNER }], create: 201, lock: null }],
     ["an account that used ADE Cloud before the rules keeps its hours with no GitHub",
       async () => { harness.exec("update cloud_accounts set free_github_exempt = 1 where user_id = ?", OWNER); },
-      { state: "ok", included: 100_000, claims: [], create: 201 }],
+      { state: "ok", included: 100_000, claims: [], create: 201, lock: null }],
+    ["a card saved with no charge unlocks ADE Free Models for a GitHub account another ADE account used, never its free hours",
+      async () => {
+        await connectGithub(OWNER, 77, 40);
+        harness.insert("cloud_free_github_claims", { github_user_id: 77, user_id: OTHER, claimed_at: NOW - DAY });
+        harness.exec("update cloud_accounts set free_card_unlocked_at = ? where user_id = ?", NOW, OWNER);
+      },
+      { state: "used", included: 0, claims: [{ github_user_id: 77, user_id: OTHER }], create: 402, lock: null }],
   ])("free plan per GitHub account: %s", async (_label, arrange, expected) => {
     withGithub();
+    // ADE Free Models reach every account.
+    Object.assign(harness.env, { GRAVITY_API_KEY: "gravity-key", GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all", GRAVITY_LIVE: "1" });
+    for (const key of ["gravity_inference", "gravity_live"]) harness.insert("cloud_settings", { key, value: key === "gravity_live" ? "on" : "all", updated_at: NOW });
     seedAccount(harness, OWNER);
     seedAccount(harness, OTHER);
     await arrange();
@@ -1863,10 +2705,14 @@ describe("ADE Cloud earned hours, referrals and the free plan per computer", () 
     const state = await stateOf();
     harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
     const create = await harness.send(OWNER, "POST", "/cloud/instances", createBody);
+    const refusal = create.status === 402 ? ((await create.json()) as { error: Row & { freeGithub?: Row } }).error : null;
 
-    expect({ state: state.freePlan?.github?.state, included: included(), claims: githubClaims(), create: create.status }).toEqual(expected);
+    expect({ state: state.freePlan?.github?.state, included: included(), claims: githubClaims(), create: create.status, lock: state.freeModels?.locked?.reason ?? null }).toEqual(expected);
+    // Refused for the hold, not for credits spent: the refusal names it, in the dashboard's words.
+    if (refusal) expect([refusal.code, refusal.message, refusal.freeGithub?.state]).toEqual(["out_of_hours", state.freePlan?.github?.sentence, expected.state]);
     if (expected.state === "too_new") {
       expect(state.freePlan?.github).toMatchObject({ canUnlockWithCard: true, oldEnoughAt: clock + 20 * DAY });
+      expect(state.freeModels?.locked).toMatchObject({ canUnlockWithCard: true, oldEnoughAt: clock + 20 * DAY, githubLogin: "gh77" });
     }
   });
 
@@ -1882,12 +2728,18 @@ describe("ADE Cloud earned hours, referrals and the free plan per computer", () 
     }, { state: "checking", included: 0 }],
   ])("in production, the GitHub rules fail closed: %s", async (_label, arrange, expected) => {
     harness.env.SENTRY_ENVIRONMENT = "production";
+    Object.assign(harness.env, { GRAVITY_API_KEY: "gravity-key", GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all", GRAVITY_LIVE: "1" });
+    for (const key of ["gravity_inference", "gravity_live"]) harness.insert("cloud_settings", { key, value: key === "gravity_live" ? "on" : "all", updated_at: NOW });
     seedAccount(harness, OWNER);
     arrange();
 
     const state = await stateOf();
 
     expect({ state: state.freePlan?.github?.state, included: included() }).toEqual(expected);
+    // ADE Free Models wait on the same check, with nothing to unlock until it is done.
+    const lock = state.freeModels?.locked;
+    expect(lock ? { reason: lock.reason, canUnlockWithCard: lock.canUnlockWithCard } : null)
+      .toEqual(expected.state === "ok" ? null : { reason: expected.state, canUnlockWithCard: expected.state !== "checking" });
   });
 
   const WARNED = { warned_80_at: NOW - 2 * HOUR, warned_95_at: NOW - HOUR, warned_zero_at: NOW - HOUR };
@@ -2329,6 +3181,8 @@ describe("ADE Cloud idle cleanup", () => {
     expect(harness.rows("select action from cloud_power_log where instance_id = ? and action = 'start'", INSTANCE)).toEqual([]);
     expect(meteredMilli(harness)).toBe(0);
     expect(harness.row("select reason from cloud_delete_log where instance_id = ?", INSTANCE).reason).toBe("idle_cleanup");
+    // The power log says it went, and on which day's rule.
+    expect(harness.rows("select action, reason, created_at from cloud_power_log where instance_id = ?", INSTANCE)).toEqual([{ action: "delete", reason: "idle_cleanup_day_3", created_at: announced }]);
     expect(harness.row("select lane_name, branch_ref, reason from cloud_lanes_without_computer where lane_id = 'lane_pricing'"))
       .toEqual({ lane_name: "pricing-page", branch_ref: BRANCH, reason: "idle_cleanup" });
     expect(emails().at(-1)!.text).toContain("nothing was pushed");
@@ -2371,7 +3225,7 @@ describe("ADE Cloud idle cleanup", () => {
     if (!held) expect(emails()).toEqual([]);
     if (held) {
       expect(String(computer(harness).idle_held_reason)).toContain("DAEX couldn't save this lane's work.");
-      expect(emails().map((email) => email.subject)).toEqual(["DAEX Cloud didn't delete pricing-page: its work couldn't be saved"]);
+      expect(emails().map((email) => email.subject)).toEqual(["DAEX didn't delete pricing-page's computer because it couldn't save its work"]);
       // A day later it reads again, and still deletes and wakes nothing.
       clock = NOW + DAY;
       await run();
@@ -2384,6 +3238,20 @@ describe("ADE Cloud idle cleanup", () => {
       expect(wakes()).toEqual([]);
       expect(deletes()).toHaveLength(1);
     }
+  });
+
+  // The kind reaches the desktop and the phone: read from the stored reason
+  // with the product name ignored, so what an older computer stored as "ADE …" maps the same.
+  it.each<[string, string, CloudIdleHeldKind]>([
+    ["a reason that names what to fix", "DAEX couldn't save this lane's work. pricing-page: Git LFS files can't travel; push them first. DAEX can't save this lane's work until then.", "fix_named"],
+    ["a reason stored before the rename that the person can't act on", "ADE couldn't save this lane's work. pricing-page: ADE couldn't reach GitHub to check this lane's work. It checks again at the next rest.", "none"],
+    ["a reason it doesn't know", "DAEX couldn't save this lane's work. pricing-page: something new went wrong.", "open_once"],
+  ])("a held computer's kind on the account: %s", async (_label, reason, kind) => {
+    seedIdle(3 * DAY + HOUR, { ...dueRow, idle_held_at: NOW - HOUR, idle_held_reason: reason, idle_held_count: 1 });
+
+    const account = (await (await harness.send(OWNER, "GET", "/cloud/account")).json()) as CloudAccountState;
+
+    expect(account.dueForDeletion?.map((entry) => entry.held?.kind)).toEqual([kind]);
   });
 
   it("a person who starts the computer while the cleanup reads it keeps it, awake", async () => {
@@ -2434,6 +3302,11 @@ describe("ADE Cloud idle cleanup", () => {
     clock = NOW + HOUR;
     await run();
     expect(computer(harness).deleted_at).toBe(clock);
+    // Each try is a power log row: the refused one, then the delete.
+    expect(harness.rows("select action, reason, created_at from cloud_power_log where instance_id = ? order by id", INSTANCE)).toEqual([
+      { action: "delete_failed", reason: "idle_cleanup_day_3", created_at: NOW },
+      { action: "delete", reason: "idle_cleanup_day_3", created_at: NOW + HOUR },
+    ]);
   });
 
   it("a used computer is warned again only 2 days after its last use", async () => {
@@ -2983,6 +3856,770 @@ describe("ADE Cloud server launcher", () => {
     expect(answered.status).toBe(200);
     expect(answered.headers.get("access-control-allow-origin")).toBe(WEB);
   });
+
+  /*
+   * A start's provider sign-in wait (`signInWait.ts`): free time on its
+   * computer from the computer's start, at most 3 an account a UTC day, until
+   * someone uses the computer or the sign-in finishes (then charged as before).
+   * A Medium here: 1000 milli an hour.
+   */
+  describe("a start's provider sign-in wait", () => {
+    const MADE = "madenew12345";
+    const MIN = 60_000;
+    const milliFor = (minutes: number) => Math.round((minutes * MIN * 1000) / HOUR);
+    const signIn = (at: number) => ({
+      provider: "codex", label: "Codex", kind: "device", jobId: "job-aaaaaaaa", url: "https://auth.example.test/device",
+      userCode: "ABCD-1234", needsPastedCode: false, signInId: null, reason: null, expiresAt: at + 30 * MIN,
+    });
+    const stages = (body: Row) => harness.send(OWNER, "PUT", `/cloud/launches/${LAUNCH}/stages`, body);
+    const at = (minutes: number) => { clock = NOW + minutes * MIN; };
+    /** The brain's report of a finished sign-in (`cloudLaunchSignInWait.ts`): its step's stage done. */
+    const signedIn = () => stages({ state: "joined", stages: [{ id: "computer", status: "done" }, { id: "clone", status: "done" }, { id: "sign_in", status: "done" }] });
+    /** A brain that restarted mid-wait reports its setup again (`cloudBootLaunch.ts`), before its new wait. */
+    const restarted = () => stages({ state: "joined", stages: [{ id: "computer", status: "done" }, { id: "join", status: "done" }, { id: "clone", status: "running" }] });
+    /** The scheduled sweep deletes a launch's computer once the launch failed (`failUnjoinedLaunches`). */
+    const endFailed = async () => {
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+      expect(computer(harness, MADE).deleted_at).toBe(clock);
+    };
+    /** A cancel; `confirmed`: the person saw that someone used the computer and chose to delete it too. */
+    const cancel = async (confirmed = false) => expect((await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}${confirmed ? `?${CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER}` : ""}`)).status).toBe(200);
+    const read = async () => (await (await harness.send(OWNER, "GET", `/cloud/launches/${LAUNCH}`)).json()) as { signIn: { charge: unknown; freeModel: unknown } | null; endNote: string | null };
+    /** The computer started at NOW; its join and clone took 3 minutes, then it waits. */
+    const startWaiting = async () => {
+      harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'plus', stripe_status = 'active', included_milli = 300000 where user_id = ?", OWNER);
+      expect((await harness.send(OWNER, "POST", "/cloud/launches", { ...launchBody, sizeId: "medium" })).status).toBe(201);
+      at(3);
+      // The computer reports its sign-in step as a stage (`SIGN_IN_STAGE` in ade-cli).
+      expect((await stages({ state: "waiting_for_sign_in", signIn: signIn(clock), stages: [{ id: "computer", status: "done" }, { id: "clone", status: "done" }, { id: "sign_in", status: "running" }] })).status).toBe(200);
+    };
+    const freeModelsOn = () => {
+      Object.assign(harness.env, { GRAVITY_API_KEY: "gravity-key", GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all" });
+      harness.insert("cloud_settings", { key: "gravity_inference", value: "testers", updated_at: NOW });
+      harness.insert("cloud_sponsored_testers", { user_id: OWNER, added_at: NOW });
+      harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
+    };
+    const opensToday = (count: number) => {
+      for (let index = 0; index < count; index += 1) {
+        harness.insert("cloud_launches", { launch_id: `earlier-${index}`, user_id: OWNER, state: "cancelled", kind: "chat", sign_in_free_at: NOW - HOUR, sign_in_free_opened_at: NOW - HOUR + index, created_at: NOW - HOUR, updated_at: NOW - HOUR, expires_at: NOW + DAY });
+      }
+    };
+
+    it.each<[string, () => void, () => Promise<void>, number]>([
+      ["the computer's own timeout, then its delete, is free", () => {}, async () => {
+        at(33);
+        expect((await stages({ state: "failed", error: CLOUD_LAUNCH_SIGN_IN_TIMED_OUT })).status).toBe(200);
+        await endFailed();
+      }, 0],
+      ["a released computer's timeout in the earlier words, then its delete, is free", () => {}, async () => {
+        at(33);
+        expect((await stages({ state: "failed", error: LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT })).status).toBe(200);
+        await endFailed();
+      }, 0],
+      ["a cancel is free", () => {}, async () => { at(10); await cancel(); }, 0],
+      ["a brain restart mid-wait starts its own clock again: the step stays, the first end holds, and the sweep ends the wait there, free", () => {}, async () => {
+        at(15);
+        expect((await restarted()).status).toBe(200);
+        // Still the same wait: the step and its end stay, and nothing of an end ran (no charge, the window open).
+        expect(((await read()).signIn as { expiresAt?: number } | null)?.expiresAt).toBe(NOW + 33 * MIN);
+        at(16);
+        expect((await stages({ state: "waiting_for_sign_in", signIn: signIn(clock) })).status).toBe(200);
+        expect(((await read()).signIn as { expiresAt?: number } | null)?.expiresAt).toBe(NOW + 33 * MIN);
+        // The first end plus the grace: the free window's own end.
+        at(35);
+        await endFailed();
+        expect(harness.row("select state, error from cloud_launches where launch_id = ?", LAUNCH)).toEqual({ state: "failed", error: CLOUD_LAUNCH_SIGN_IN_TIMED_OUT });
+      }, 0],
+      ["a brain restart that reports each setup step (clone running, then done), then its new wait: one wait, the first end kept, free", () => {}, async () => {
+        at(15);
+        expect((await restarted()).status).toBe(200);
+        // A report with the clone already done (a repository cloned before), sign-in not started yet.
+        at(16);
+        expect((await stages({ state: "joined", stages: [{ id: "computer", status: "done" }, { id: "join", status: "done" }, { id: "clone", status: "done" }, { id: "sign_in", status: "pending" }] })).status).toBe(200);
+        expect(((await read()).signIn as { expiresAt?: number } | null)?.expiresAt).toBe(NOW + 33 * MIN);
+        at(17);
+        expect((await stages({ state: "waiting_for_sign_in", signIn: signIn(clock) })).status).toBe(200);
+        expect(((await read()).signIn as { expiresAt?: number } | null)?.expiresAt).toBe(NOW + 33 * MIN);
+        at(18);
+        await cancel();
+      }, 0],
+      ["a brain restart, then the provider already signed in: its started chat ends the wait, charged as a finished sign-in", () => {}, async () => {
+        at(15);
+        expect((await restarted()).status).toBe(200);
+        // No sign-in step this time (`waitForSignIn` answers ready): the next report is the started chat.
+        at(16);
+        expect((await stages({ state: "running", stages: [{ id: "computer", status: "done" }, { id: "clone", status: "done" }, { id: "agent", status: "running" }] })).status).toBe(200);
+        const record = await read() as unknown as { state: string; signIn: unknown };
+        expect([record.state, record.signIn]).toEqual(["running", null]);
+      }, milliFor(16)],
+      ["a move to a free model, then a cancel, is free", freeModelsOn, async () => {
+        at(5);
+        expect((await harness.send(OWNER, "POST", `/cloud/launches/${LAUNCH}/free-model`, {})).status).toBe(200);
+        at(6);
+        await cancel();
+      }, 0],
+      ["a move to a free model, then a failed setup and the client's Retry of its first request: one new computer, on the free model, the wait free", freeModelsOn, async () => {
+        at(5);
+        expect((await harness.send(OWNER, "POST", `/cloud/launches/${LAUNCH}/free-model`, {})).status).toBe(200);
+        at(6);
+        expect((await stages({ state: "failed", error: "The clone failed." })).status).toBe(200);
+        // The client sends its own copy of the first request (the first provider) again.
+        const retried = await harness.send(OWNER, "POST", "/cloud/launches", { ...launchBody, sizeId: "medium", retry: true });
+        expect(retried.status).toBe(201);
+        expect(((await retried.json()) as { request: { chat: Row } }).request.chat).toMatchObject({ provider: "opencode", modelId: "opencode/ade-free/deepseek-v4.1-flash", prompt: launchBody.chat.prompt });
+        expect(providerCalls(harness, /DELETE .*\/instances\/madenew12345$/)).toHaveLength(1);
+        expect(madeCalls()).toHaveLength(2);
+      }, 0],
+      ["a finished sign-in charges the whole wait from the computer's start, as before", () => {}, async () => {
+        at(20);
+        expect((await signedIn()).status).toBe(200);
+      }, milliFor(20)],
+      ["a finished sign-in, then a later wait for a sign-in again, gets a fresh 30 minutes", () => {}, async () => {
+        at(10);
+        expect((await signedIn()).status).toBe(200);
+        at(12);
+        expect((await stages({ state: "waiting_for_sign_in", signIn: signIn(clock) })).status).toBe(200);
+        expect(((await read()).signIn as { expiresAt?: number } | null)?.expiresAt).toBe(NOW + 42 * MIN);
+        at(13);
+        await cancel();
+      }, milliFor(13)],
+      ["a fourth wait the same day is charged", () => opensToday(3), async () => { at(10); await cancel(); }, milliFor(10)],
+      ["the first remote work during the wait (`/use`) charges from that moment", () => {}, async () => {
+        at(12);
+        expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+        at(20);
+        await cancel(true);
+      }, milliFor(8)],
+      ["a terminal in the brain's activity report charges from that report", () => {}, async () => {
+        at(12);
+        expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/activity`, { busy: true, idleSince: null, sleepsAt: null, runningAgents: 0, reportedAt: clock, openTerminals: 1 })).status).toBe(200);
+        at(20);
+        await cancel(true);
+      }, milliFor(8)],
+      ["work during the wait, then a finished sign-in, charges the whole wait once", () => {}, async () => {
+        at(12);
+        expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+        at(20);
+        expect((await signedIn()).status).toBe(200);
+        // The stretch that runs on after the sign-in is charged from 20 minutes, not again from 12.
+        at(30);
+        expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/stop`, {})).status).toBe(200);
+      }, milliFor(30)],
+    ])("%s", async (_label, before, end, expected) => {
+      before();
+      await startWaiting();
+      await end();
+      expect(usedMilli(harness)).toBe(expected);
+    });
+
+    /*
+     * The server never deletes a computer the person used before the launch's
+     * chat started (`launchComputerInUse`): its sign-in timeout, a sweep a tick
+     * later and a Retry keep it. The day's fourth wait has no free window, so
+     * only the launch's own use note keeps it, not the window's.
+     */
+    const sweep = () => failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    const serverTimeout = async () => { at(36); await sweep(); };
+    const ownTimeout = async () => {
+      at(33);
+      expect((await stages({ state: "failed", error: CLOUD_LAUNCH_SIGN_IN_TIMED_OUT })).status).toBe(200);
+      at(34);
+      await sweep();
+    };
+    const activity = (report: Row) => harness.send(OWNER, "POST", `/cloud/instances/${MADE}/activity`, { busy: true, idleSince: null, sleepsAt: null, runningAgents: 0, reportedAt: clock, ...report });
+    it.each<[string, () => Promise<unknown>, () => Promise<void>, boolean]>([
+      ["no other use: the server's timeout deletes it", async () => {}, serverTimeout, false],
+      ["no other use: the computer's own timeout, then the sweep, deletes it", async () => {}, ownTimeout, false],
+      ["a terminal (`/use`) on the day's fourth wait", () => harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {}), serverTimeout, true],
+      ["a terminal in an activity report, then the computer's own timeout", () => activity({ openTerminals: 1 }), ownTimeout, true],
+      ["another chat's agent in an activity report", () => activity({ runningAgents: 1 }), serverTimeout, true],
+      ["another chat's ad proof on it", async () => harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "other-chat", turn_id: "msg:m1", kind: "sent", instance_id: MADE, at: clock }), serverTimeout, true],
+      // A message refused only for room is no proof, but the person's app still sent it there: the computer holds that chat.
+      ["another chat's message on it, refused for room", async () => harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "other-chat", turn_id: "ref:m1", kind: "sent", instance_id: MADE, at: clock }), serverTimeout, true],
+      ["another chat's saved copy on it", async () => harness.insert("cloud_chat_copies", { user_id: OWNER, machine_key: "mk-made", chat_id: "other-chat", instance_id: MADE, r2_key: "k", updated_at: clock }), ownTimeout, true],
+      ["a brain restart, its new wait, then a terminal: the first end still times out the wait", async () => {
+        expect((await restarted()).status).toBe(200);
+        at(13);
+        expect((await stages({ state: "waiting_for_sign_in", signIn: signIn(clock) })).status).toBe(200);
+        return harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {});
+      }, serverTimeout, true],
+    ])("a sign-in timeout keeps a computer the person used: %s", async (_label, use, end, kept) => {
+      opensToday(3);
+      await startWaiting();
+      at(12);
+      await use();
+      await end();
+      const record = await read() as unknown as { state: string; error: string | null; computerInUse: boolean };
+      // A kept computer's record says so in its error, on every screen; the stored error stays the sweeps' match.
+      expect([record.state, record.error]).toEqual(["failed", kept ? CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT : CLOUD_LAUNCH_SIGN_IN_TIMED_OUT]);
+      expect(harness.row("select error from cloud_launches where launch_id = ?", LAUNCH).error).toBe(CLOUD_LAUNCH_SIGN_IN_TIMED_OUT);
+      expect(computer(harness, MADE).deleted_at).toBe(kept ? null : clock);
+      // The sweep a tick later decides nothing again.
+      at(40);
+      await sweep();
+      expect(computer(harness, MADE).deleted_at != null).toBe(!kept);
+      expect(record.computerInUse).toBe(kept);
+      // Nor does the launch cleanup of the app that started it: the kept computer keeps its request id, and is refused,
+      // in a failed launch's own words.
+      if (kept) {
+        const refused = await harness.send(OWNER, "DELETE", `/cloud/instances/${MADE}`, { who: "Mac.lan", reason: CLOUD_LAUNCH_CLEANUP_DELETE_REASON });
+        expect([refused.status, ((await refused.json()) as { error: { code: string; message: string } }).error]).toEqual([409, { code: CLOUD_COMPUTER_KEPT_CODE, message: CLOUD_LAUNCH_FAILED_COMPUTER_KEPT }]);
+      }
+    });
+
+    it("a launch's own chat, once its agent stage started, is not other use: computerInUse stays false", async () => {
+      await startWaiting();
+      at(10);
+      expect((await stages({ state: "running", stages: [{ id: "computer", status: "done" }, { id: "clone", status: "done" }, { id: "sign_in", status: "done" }, { id: "agent", status: "running" }] })).status).toBe(200);
+      at(11);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/activity`, { busy: true, idleSince: null, sleepsAt: null, runningAgents: 1, reportedAt: clock, openTerminals: 0 })).status).toBe(200);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+      const record = await read() as unknown as { state: string; computerInUse: boolean };
+      expect([record.state, record.computerInUse]).toEqual(["running", false]);
+    });
+
+    /** A launch's own cleanup delete, as every app since server launches sends it: its status and error code. */
+    const refusedCleanup = async (instanceId: string): Promise<[number, string | null]> => {
+      const answer = await harness.send(OWNER, "DELETE", `/cloud/instances/${instanceId}`, { who: "Mac.lan", reason: CLOUD_LAUNCH_CLEANUP_DELETE_REASON });
+      return [answer.status, answer.status === 200 ? null : ((await answer.json()) as { error: { code: string } }).error.code];
+    };
+
+    it("a Retry of a used computer keeps it and makes the new one beside it; at the computer limit it is refused and nothing changes", async () => {
+      await startWaiting();
+      at(12);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+      at(13);
+      expect((await stages({ state: "failed", error: "The clone failed." })).status).toBe(200);
+      const retry = () => harness.send(OWNER, "POST", "/cloud/launches", { ...launchBody, sizeId: "medium", retry: true });
+      // A limit of one computer: the kept one fills it.
+      harness.exec("update cloud_accounts set test_computers = 1 where user_id = ?", OWNER);
+      const refused = await retry();
+      expect(refused.status).toBe(403);
+      expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("computer_limit");
+      expect(harness.row("select state, instance_id from cloud_launches where launch_id = ?", LAUNCH)).toEqual({ state: "failed", instance_id: MADE });
+      harness.exec("update cloud_accounts set test_computers = null where user_id = ?", OWNER);
+      const retried = await retry();
+      expect(retried.status).toBe(201);
+      expect(((await retried.json()) as { instanceId: string }).instanceId).toBe("madenew67890");
+      expect(providerCalls(harness, /DELETE /)).toHaveLength(0);
+      expect(computer(harness, MADE)).toMatchObject({ deleted_at: null, request_id: null });
+      // A launch cleanup's delete of the kept computer is refused too; the launch's own new computer still goes.
+      expect(await refusedCleanup(MADE)).toEqual([409, CLOUD_COMPUTER_KEPT_CODE]);
+      expect(providerCalls(harness, /DELETE /)).toHaveLength(0);
+      expect(await refusedCleanup("madenew67890")).toEqual([200, null]);
+      expect(computer(harness, "madenew67890").deleted_at).toBe(clock);
+    });
+
+    // A cancel never deletes work someone did on the computer without the person's confirm, given after the warning.
+    it.each<[string, boolean, boolean, boolean]>([
+      ["in use, no confirm: the launch ends and the computer is kept, the answer names it", true, false, false],
+      ["in use, with the confirm: the computer is deleted", true, true, true],
+      ["not in use: the computer is deleted, as before", false, false, true],
+    ])("a cancel: %s", async (_label, used, confirmed, deleted) => {
+      await startWaiting();
+      at(12);
+      if (used) expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+      at(13);
+      const answer = await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}${confirmed ? `?${CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER}` : ""}`);
+      expect(answer.status).toBe(200);
+      const record = (await answer.json()) as { state: string; keptComputerId: string | null; error: string | null };
+      expect([record.state, record.keptComputerId, record.error]).toEqual(["cancelled", deleted ? null : MADE, deleted ? null : CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT]);
+      expect(computer(harness, MADE)).toMatchObject(deleted ? { deleted_at: clock } : { deleted_at: null, request_id: null });
+      // A cancel sent again (a lost answer) and the sweep decide nothing new.
+      at(14);
+      expect((await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}`)).status).toBe(200);
+      await sweep();
+      expect(computer(harness, MADE).deleted_at != null).toBe(deleted);
+      if (deleted) return;
+      // The app that started the launch (one already out, too) then deletes "its own computers": refused for the kept one.
+      expect(await refusedCleanup(MADE)).toEqual([409, CLOUD_COMPUTER_KEPT_CODE]);
+      expect(computer(harness, MADE).deleted_at).toBeNull();
+      // The person's own delete (Settings, the lane's Delete) still goes.
+      at(15);
+      expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${MADE}`, { reason: "user" })).status).toBe(200);
+      expect(computer(harness, MADE).deleted_at).toBe(clock);
+    });
+
+    it("the sweep skips a computer kept for its use in the sign-in wait, so it reaches an unused one behind a full tick of them", async () => {
+      const failed = (launchId: string, instanceId: string, signInUsedAt: number | null) => {
+        seedComputer(harness, { instance_id: instanceId, request_id: launchId });
+        harness.insert("cloud_launches", { launch_id: launchId, user_id: OWNER, state: "failed", kind: "chat", error: CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, instance_id: instanceId, sign_in_used_at: signInUsedAt, created_at: NOW, updated_at: NOW, expires_at: NOW + DAY });
+      };
+      // A full tick (20) of computers used in their free window, then one nobody used.
+      for (let index = 0; index < 20; index += 1) failed(`used-${index}`, `useduse${String(index).padStart(4, "0")}`, NOW);
+      failed("unused-1", "unusedcomp01", null);
+      at(40);
+      await sweep();
+      expect(computer(harness, "unusedcomp01").deleted_at).toBe(clock);
+      expect(computer(harness, "useduse0000").deleted_at).toBeNull();
+    });
+
+    const paidPlan = () => harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'plus', stripe_status = 'active', included_milli = 300000 where user_id = ?", OWNER);
+    const creditsRunOut = async () => {
+      harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+      await harness.tick();
+    };
+    it.each<[string, () => void, () => Promise<void>, string]>([
+      ["the credits ran out during the join", paidPlan, creditsRunOut, CLOUD_LAUNCH_OUT_OF_CREDITS + CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT.credits],
+      // Retry makes a Medium again, which 0 credits refuses: the way out is a new start on Small.
+      ["the credits ran out on Free with ads on, on a Medium", () => {
+        Object.assign(harness.env, { GRAVITY_API_KEY: "gravity-key", GRAVITY_ADS: "all", PRICING_V3: "all" });
+        harness.insert("cloud_settings", { key: "gravity_ads", value: "all", updated_at: NOW });
+        harness.insert("cloud_settings", { key: "pricing_v3", value: "all", updated_at: NOW });
+        harness.insert("cloud_sponsored_consent", { user_id: OWNER, consent: "granted", email_hash: "e".repeat(64), decided_at: NOW - DAY, notice_seen_at: NOW - DAY });
+      }, creditsRunOut, CLOUD_LAUNCH_OUT_OF_CREDITS + CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT.ads_on_bigger],
+      ["a block", paidPlan, async () => {
+        harness.insert("cloud_blocks", { user_id: OWNER, reason: "spam", created_at: clock });
+        await enforceBlockOnComputer(harness.env, createCloudProvider("provider-key"), harness.row("select * from cloud_computers where instance_id = ?", MADE) as never, clock);
+      }, ACCOUNT_BLOCKED_MESSAGE],
+      ["another stop", paidPlan, async () => {
+        expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/stop`, {})).status).toBe(200);
+      }, CLOUD_LAUNCH_COMPUTER_STOPPED],
+    ])("a computer stopped before its chat started ends the launch at the next tick with why (%s), and nothing is charged after the stop", async (_label, account, stop, sentence) => {
+      account();
+      expect((await harness.send(OWNER, "POST", "/cloud/launches", { ...launchBody, sizeId: "medium" })).status).toBe(201);
+      at(1);
+      await stop();
+      expect(computer(harness, MADE).status).toBe("stopped");
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+      const record = (await (await harness.send(OWNER, "GET", `/cloud/launches/${LAUNCH}`)).json()) as { state: string; error: string | null };
+      expect([record.state, record.error]).toEqual(["failed", sentence]);
+      const used = usedMilli(harness);
+      at(40);
+      await harness.tick();
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+      expect(usedMilli(harness)).toBe(used);
+    });
+
+    it.each<[string, boolean, string | null, string, string, string | null, boolean?]>([
+      ["back within the grace: the launch goes on", true, null, "seen_by_tick", "joining", null],
+      ["still stopped after the grace: the launch ends with Retry", false, null, "seen_by_tick", "failed", CLOUD_LAUNCH_COMPUTER_STOPPED],
+      ["a Mac whose start failed for good: the launch ends at the next tick with the Mac's sentence", false, "queue_expired", "seen_by_tick", "failed", CLOUD_MAC_START_FAILED_SENTENCES.queue_expired],
+      ["a late report after a Mac's end leaves the launch failed", false, "queue_expired", "seen_by_tick", "failed", CLOUD_MAC_START_FAILED_SENTENCES.queue_expired, true],
+      // The boot cap ends its own launch first (`bootFailed`); one that never did ends after the grace.
+      ["the boot cap's own stop waits the grace, then ends with the Mac's sentence", false, "unavailable", "boot_failed", "failed", CLOUD_MAC_START_FAILED_SENTENCES.unavailable],
+    ])("a stop the server didn't make (the provider's, a Mac's) waits 10 minutes before it ends a launch: %s", async (_label, cameBack, macStartFailed, stopReason, state, error, lateReport) => {
+      expect((await harness.send(OWNER, "POST", "/cloud/launches", launchBody)).status).toBe(201);
+      at(1);
+      // What the tick writes when the provider says stopped on its own (`seen_by_tick`).
+      harness.exec("update cloud_computers set status = 'stopped', status_changed_at = ? where instance_id = ?", clock, MADE);
+      harness.insert("cloud_power_log", { instance_id: MADE, user_id: OWNER, action: "stop", reason: stopReason, created_at: clock });
+      if (macStartFailed) harness.exec("update cloud_computers set provider = 'nomac', mac_start_failed = ? where instance_id = ?", macStartFailed, MADE);
+      const sweep = () => failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+      if (macStartFailed && stopReason !== "boot_failed") {
+        at(2);
+        await sweep();
+        expect(harness.row("select state, error from cloud_launches where launch_id = ?", LAUNCH)).toEqual({ state, error });
+        if (lateReport) {
+          at(3);
+          expect((await stages({ state: "joined" })).status).toBe(409);
+          expect(harness.row("select state, error from cloud_launches where launch_id = ?", LAUNCH)).toEqual({ state, error });
+        }
+        return;
+      }
+      at(2);
+      await sweep();
+      expect(harness.row("select state from cloud_launches where launch_id = ?", LAUNCH).state).toBe("joining");
+      at(9);
+      await sweep();
+      expect(harness.row("select state from cloud_launches where launch_id = ?", LAUNCH).state).toBe("joining");
+      if (cameBack) harness.exec("update cloud_computers set status = 'running', status_changed_at = ? where instance_id = ?", clock, MADE);
+      at(12);
+      await sweep();
+      expect(harness.row("select state, error from cloud_launches where launch_id = ?", LAUNCH)).toEqual({ state, error });
+    });
+
+    it("a free sign-in wait at 0 credits keeps its computer: the zero stop skips the free window, and the step goes on", async () => {
+      await startWaiting();
+      harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+      at(5);
+      await harness.tick();
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+      expect(providerCalls(harness, /POST .*\/instances\/madenew12345\/stop$/)).toHaveLength(0);
+      expect(((await (await harness.send(OWNER, "GET", `/cloud/launches/${LAUNCH}`)).json()) as { state: string }).state).toBe("waiting_for_sign_in");
+    });
+
+    it("an older computer (its step names no end) gets no free wait: a cancel is charged as before", async () => {
+      harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'plus', stripe_status = 'active', included_milli = 300000 where user_id = ?", OWNER);
+      expect((await harness.send(OWNER, "POST", "/cloud/launches", { ...launchBody, sizeId: "medium" })).status).toBe(201);
+      at(3);
+      const { expiresAt: _end, ...older } = signIn(clock);
+      expect((await stages({ state: "waiting_for_sign_in", signIn: older })).status).toBe(200);
+      at(10);
+      await cancel();
+      expect(usedMilli(harness)).toBe(milliFor(10));
+    });
+
+    // A Retry long after the move to a free model: the new computer's chat calls first, before any device
+    // says it is open, so the launch's stand-in must be fresh (`noteFreeModelLaunch`, `LAUNCH_CLAIM_MS`).
+    it.each<[string, Row | null, boolean]>([
+      ["a Retry with the client's own first request", {}, true],
+      ["a Retry whose request names the free model already", { chat: { ...launchBody.chat, provider: "opencode", modelId: "opencode/ade-free/deepseek-v4.1-flash" } }, true],
+      ["no Retry: the move's note is too old", null, false],
+    ])("the free model's first call 40 minutes after the move: %s", async (_label, retryBody, watched) => {
+      const person = { "cf-connecting-ip": "203.0.113.7" };
+      freeModelsOn();
+      await startWaiting();
+      at(5);
+      expect((await harness.send(OWNER, "POST", `/cloud/launches/${LAUNCH}/free-model`, {}, person)).status).toBe(200);
+      at(6);
+      expect((await stages({ state: "failed", error: "The clone failed." })).status).toBe(200);
+      at(40);
+      if (retryBody) {
+        const retried = await harness.send(OWNER, "POST", "/cloud/launches", { ...launchBody, sizeId: "medium", ...retryBody, retry: true }, person);
+        expect(retried.status).toBe(201);
+        expect(((await retried.json()) as { request: { chat: Row } }).request.chat).toMatchObject({ provider: "opencode", modelId: "opencode/ade-free/deepseek-v4.1-flash" });
+      }
+      at(45);
+      // A chat id nobody reported yet, from the new computer's network.
+      const call = await harness.send(OWNER, "POST", "/cloud/free-models/v1/chat/completions", {
+        model: "ade-free/deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }], stream: true,
+      }, { "x-ade-chat-id": "chat-after-retry", "cf-connecting-ip": "198.51.100.9" });
+      const code = call.status === 200 ? null : ((await call.json()) as { error?: { code?: string } }).error?.code ?? null;
+      if (watched) expect(code).not.toBe("free_models_not_watched");
+      else expect(code).toBe("free_models_not_watched");
+    });
+
+    it("the move to a free model: only the person, once, the same message on the same computer", async () => {
+      freeModelsOn();
+      await startWaiting();
+      const move = (body: Row = {}) => harness.send(OWNER, "POST", `/cloud/launches/${LAUNCH}/free-model`, body);
+      // An outside agent never takes it for the person.
+      expect((await move({ origin: "mcp" })).status).toBe(403);
+      const moved = await move();
+      expect(moved.status).toBe(200);
+      const chat = ((await moved.json()) as { request: { chat: Row } }).request.chat;
+      expect(chat).toMatchObject({ provider: "opencode", modelId: "opencode/ade-free/deepseek-v4.1-flash", prompt: launchBody.chat.prompt });
+      // A second call answers the same record; nothing new is made.
+      const again = await move();
+      expect(again.status).toBe(200);
+      expect(((await again.json()) as { request: { chat: Row } }).request.chat).toEqual(chat);
+      expect(madeCalls()).toHaveLength(1);
+      // Once the step ended, a launch that never moved can't.
+      harness.exec("update cloud_launches set state = 'joined', request_json = replace(request_json, 'opencode/ade-free/deepseek-v4.1-flash', 'gpt-5') where launch_id = ?", LAUNCH);
+      expect((await move()).status).toBe(409);
+    });
+
+    it("a pasted code gets the computer's verdict (an older computer's stays pending), and one sign-in takes at most 10 codes", async () => {
+      await startWaiting();
+      let answer: Row = { state: "failed", verdict: "refused", reason: "Invalid code" };
+      harness.net.hooks.exec = (_id, command) => (command.includes("sign-in-code") ? { exit_code: 0, stdout: JSON.stringify(answer) } : null);
+      const send = async () => {
+        const response = await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/sign-ins/job-aaaaaaaa/code`, { code: "abc-123" });
+        return [response.status, await response.json()] as const;
+      };
+      // Refused: the sentence that says what to do next, whatever the provider printed.
+      expect(await send()).toEqual([200, expect.objectContaining({ state: "failed", verdict: "refused", reason: CLOUD_SIGN_IN_CODE_REFUSED })]);
+      answer = { state: "pending", verdict: "accepted" };
+      expect(await send()).toEqual([200, expect.objectContaining({ state: "pending", verdict: "accepted" })]);
+      answer = { state: "pending" };
+      const [, older] = await send();
+      expect(older).toMatchObject({ state: "pending" });
+      expect(older).not.toHaveProperty("verdict");
+      for (let sent = 3; sent < CLOUD_SIGN_IN_MAX_CODES; sent += 1) expect((await send())[0]).toBe(200);
+      expect(await send()).toEqual([429, { error: expect.objectContaining({ code: "sign_in_too_many_codes", message: CLOUD_SIGN_IN_TOO_MANY_CODES }) }]);
+      // The window is an hour: later, the same sign-in takes codes again.
+      clock += HOUR + MIN;
+      expect((await send())[0]).toBe(200);
+    });
+
+    it("the step says what the wait costs; once someone used the computer, it says it uses credits", async () => {
+      await startWaiting();
+      expect((await read()).signIn?.charge).toEqual({ free: true, sentence: "Nothing is charged if you cancel here." });
+      at(12);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+      expect((await read()).signIn?.charge).toEqual({ free: false, sentence: "This Medium computer uses credits while it waits." });
+    });
+
+    // A money sentence: each end of a wait in its sign-in step says what the wait cost, and only what is true.
+    const used = async () => {
+      at(12);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+    };
+    const timedOut = async () => {
+      at(20);
+      expect((await stages({ state: "failed", error: CLOUD_LAUNCH_SIGN_IN_TIMED_OUT })).status).toBe(200);
+    };
+    const stopped = async () => {
+      at(20);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/stop`, {})).status).toBe(200);
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    };
+    const cancelAt20 = async () => { at(20); await cancel(); };
+    it.each<[string, () => void, (() => Promise<void>) | null, () => Promise<void>, string | null]>([
+      ["free, then a cancel", () => {}, null, cancelAt20, "Nothing was charged for the wait."],
+      ["free, then the timeout", () => {}, null, timedOut, "Nothing was charged for the wait."],
+      ["used, then a cancel", () => {}, used, cancelAt20, "The wait was free until the computer was used, then it used credits."],
+      ["used, then the timeout", () => {}, used, timedOut, "The wait was free until the computer was used, then it used credits."],
+      ["used, then a stopped computer", () => {}, used, stopped, "The wait was free until the computer was used, then it used credits."],
+      ["no free window (the fourth wait), then a cancel", () => opensToday(3), null, cancelAt20, "This wait used credits."],
+      ["no free window, then the timeout", () => opensToday(3), null, timedOut, "This wait used credits."],
+      ["no free window, then a stopped computer", () => opensToday(3), null, stopped, "This wait used credits."],
+      ["a finished sign-in, then a failed setup: charged as the chat started, no note", () => {}, async () => {
+        at(10);
+        expect((await signedIn()).status).toBe(200);
+      }, async () => {
+        at(12);
+        expect((await stages({ state: "failed", error: "The clone failed." })).status).toBe(200);
+      }, null],
+      ["no free window, a finished sign-in, then a failed setup: not an end in the sign-in step, no note", () => opensToday(3), async () => {
+        at(10);
+        expect((await stages({ state: "joined", stages: [{ id: "computer", status: "done" }, { id: "clone", status: "done" }, { id: "sign_in", status: "done" }] })).status).toBe(200);
+      }, async () => {
+        at(12);
+        expect((await stages({ state: "failed", error: "The clone failed." })).status).toBe(200);
+      }, null],
+    ])("a wait that ended says what it cost: %s", async (_label, before, during, end, note) => {
+      before();
+      await startWaiting();
+      if (during) await during();
+      await end();
+      const record = await read() as Awaited<ReturnType<typeof read>> & { state: string; stages: Array<{ id: string; status: string }> };
+      expect([record.state === "failed" || record.state === "cancelled", record.endNote]).toEqual([true, note]);
+      // An ended launch shows no stage running: the sign-in it left reads failed, or not started after a cancel.
+      expect(record.stages.filter((stage) => stage.status === "running")).toEqual([]);
+      if (record.state === "cancelled") expect(record.stages.find((stage) => stage.id === "sign_in")?.status).toBe("pending");
+    });
+
+    it("a cancel's own answer says what the wait cost, as a read does", async () => {
+      opensToday(3);
+      await startWaiting();
+      at(20);
+      const answer = await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}`);
+      expect(((await answer.json()) as { endNote: string | null }).endNote).toBe("This wait used credits.");
+    });
+
+    it("the fourth wait of a day says it uses credits before anything is charged", async () => {
+      opensToday(3);
+      await startWaiting();
+      expect((await read()).signIn?.charge).toEqual({ free: false, sentence: "This Medium computer uses credits while it waits." });
+    });
+
+    /*
+     * A cancel's delete the provider refuses (the person's confirm, or a computer nobody used): the launch stays
+     * cancelled, the computer owes its delete, and the minute sweep tries it until the provider deletes it. It is
+     * charged up to the cancel and nothing from there; its free time lands in `free_ms`, so the reconcile agrees.
+     */
+    const failDeletes = (times: number) => {
+      for (let index = 0; index < times; index += 1) {
+        harness.net.once.push({ match: new RegExp(`DELETE .*/instances/${MADE}$`), reply: harness.net.reply({ error: { code: "upstream" } }, 500) });
+      }
+    };
+    const deletes = () => providerCalls(harness, new RegExp(`DELETE .*/instances/${MADE}$`)).length;
+    const dayRows = () => harness.row("select sum(metered_ms) as metered, sum(free_ms) as free from cloud_computer_days where instance_id = ?", MADE);
+    /** The cancel at 13 minutes, whose delete the provider refuses: the answer says the delete is owed. */
+    const cancelOwed = async (confirmed: boolean) => {
+      at(13);
+      const answer = await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}${confirmed ? `?${CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER}` : ""}`);
+      expect([answer.status, ((await answer.json()) as { error: { code: string; message: string } }).error]).toEqual([503, { code: CLOUD_COMPUTER_DELETE_OWED_CODE, message: CLOUD_LAUNCH_DELETE_OWED }]);
+      expect(harness.row("select state, error from cloud_launches where launch_id = ?", LAUNCH)).toEqual({ state: "cancelled", error: null });
+      expect(computer(harness, MADE)).toMatchObject({ deleted_at: null, mac_delete_after_save_at: clock });
+    };
+    it.each<[string, boolean, number, { metered: number; free: number }]>([
+      // Used at 12: the wait was free until then, the minute up to the cancel is charged, nothing after it. The
+      // server's stop at the cancel closes the free time there.
+      ["a confirmed cancel of a used computer", true, milliFor(1), { metered: 1 * MIN, free: 12 * MIN }],
+      ["a cancel of a computer nobody used", false, 0, { metered: 0, free: 13 * MIN }],
+    ])("an owed delete (%s) is tried every tick until the provider deletes it, and charges nothing from the cancel", async (_label, used, charged, day) => {
+      await startWaiting();
+      at(12);
+      if (used) expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+      failDeletes(3);
+      await cancelOwed(used);
+      // It is stopped while it waits, written as the server's own stop, and gone for the person: no place, no read.
+      expect(providerCalls(harness, new RegExp(`POST .*/instances/${MADE}/stop$`))).toHaveLength(1);
+      expect(computer(harness, MADE)).toMatchObject({ status: "stopped", awake_since: null });
+      expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? and action = 'stop'", MADE)).toEqual([{ action: "stop", reason: "delete_owed" }]);
+      expect((await harness.send(OWNER, "GET", `/cloud/instances/${MADE}`)).status).toBe(404);
+      at(14);
+      await sweep();
+      at(15);
+      await sweep();
+      expect(computer(harness, MADE).deleted_at).toBeNull();
+      expect(JSON.parse(computer(harness, MADE).mac_delete_after_save_json as string)).toMatchObject({ owed: true, launchId: LAUNCH, tries: 3 });
+      expect(usedMilli(harness)).toBe(charged);
+      at(16);
+      await sweep();
+      expect(computer(harness, MADE).deleted_at).toBe(clock);
+      expect(deletes()).toBe(4);
+      expect(usedMilli(harness)).toBe(charged);
+      expect(dayRows()).toEqual(day);
+      // The sweep after it decides nothing.
+      at(17);
+      await sweep();
+      expect(deletes()).toBe(4);
+    });
+
+    /*
+     * A Retry keeps a used computer (`request_id` cleared) and holds the launch `retrying`, still naming that computer,
+     * until its new one is made. A cancel in that window (with the confirm too), after a hold whose Worker went away,
+     * or sent again later, never deletes the kept computer: the launch ends as a cancel's keep.
+     */
+    it.each<[string, () => void]>([
+      ["while the Retry's hold stands", () => at(14)],
+      ["after the Retry's hold stopped (its Worker went away)", () => at(25)],
+    ])("a cancel with the confirm never deletes the computer a Retry kept: %s", async (_label, when) => {
+      await startWaiting();
+      at(12);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+      at(13);
+      expect((await stages({ state: "failed", error: "The clone failed." })).status).toBe(200);
+      // The Retry's claim and keep (`restartFailedLaunch`), before its release names the new computer.
+      harness.exec("update cloud_launches set state = 'retrying', updated_at = ? where launch_id = ?", clock, LAUNCH);
+      harness.exec("update cloud_computers set request_id = null where instance_id = ?", MADE);
+      when();
+      const answer = await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}?${CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER}`);
+      expect(answer.status).toBe(200);
+      const record = (await answer.json()) as { state: string; keptComputerId: string | null; error: string | null };
+      expect([record.state, record.keptComputerId, record.error]).toEqual(["cancelled", MADE, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT]);
+      // Sent again, and the sweeps a tick later: still nothing deleted.
+      at(30);
+      expect((await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}?${CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER}`)).status).toBe(200);
+      await sweep();
+      expect(deletes()).toBe(0);
+      expect(computer(harness, MADE)).toMatchObject({ deleted_at: null, mac_delete_after_save_at: null });
+    });
+
+    it("a cancel sent again never deletes a computer a keep took after the first cancel", async () => {
+      await startWaiting();
+      at(12);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+      // A cancel closed the launch, then a keep cleared the computer's request id (a cancel that landed mid-Retry).
+      harness.exec("update cloud_launches set state = 'cancelled' where launch_id = ?", LAUNCH);
+      harness.exec("update cloud_computers set request_id = null where instance_id = ?", MADE);
+      at(14);
+      const answer = await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}`);
+      expect(answer.status).toBe(200);
+      expect(((await answer.json()) as { keptComputerId: string | null }).keptComputerId).toBe(MADE);
+      expect(deletes()).toBe(0);
+      expect(computer(harness, MADE).deleted_at).toBeNull();
+    });
+
+    it("a cancel sent again tries an owed delete at once", async () => {
+      await startWaiting();
+      failDeletes(1);
+      await cancelOwed(false);
+      at(14);
+      expect((await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}`)).status).toBe(200);
+      expect(computer(harness, MADE).deleted_at).toBe(clock);
+      expect(usedMilli(harness)).toBe(0);
+    });
+
+    // The sweep deletes only a computer still the cancelled launch's: never one a keep took (a cancel's or a Retry's,
+    // which clears `request_id`), nor one whose launch says it was kept. It is the person's again, metered from then.
+    it.each<[string, () => void]>([
+      ["its launch says the cancel kept it", () => harness.exec("update cloud_launches set error = ? where launch_id = ?", CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, LAUNCH)],
+      ["a keep took it (a Retry, the same lane: request_id cleared)", () => harness.exec("update cloud_computers set request_id = null where instance_id = ?", MADE)],
+    ])("an owed delete never deletes a computer that isn't the cancelled launch's: %s", async (_label, take) => {
+      await startWaiting();
+      failDeletes(1);
+      await cancelOwed(false);
+      take();
+      at(15);
+      await sweep();
+      expect(deletes()).toBe(1);
+      // Stopped at the cancel: the person's again, and it meters from its next wake.
+      expect(computer(harness, MADE)).toMatchObject({ deleted_at: null, mac_delete_after_save_at: null, status: "stopped", awake_since: null, free_wake_until: null });
+      expect((await harness.send(OWNER, "GET", `/cloud/instances/${MADE}`)).status).toBe(200);
+      at(17);
+      await sweep();
+      expect(deletes()).toBe(1);
+    });
+
+    it("an owed computer the stop reached reconciles on its day with no correction, then is deleted the next day", async () => {
+      await startWaiting();
+      failDeletes(1);
+      await cancelOwed(false);
+      expect(computer(harness, MADE)).toMatchObject({ status: "stopped", awake_since: null });
+      harness.insert("cloud_settings", { key: "last_daily_day", value: "2026-11-08", updated_at: NOW });
+      const network = harness.net.fetchStub;
+      let refusing = true;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        // The provider bills the day's awake minutes: the wait up to the stop at the cancel.
+        if (url.startsWith(`${PROVIDER}/usage?`)) return new Response(JSON.stringify({ instances: url.includes("from=2026-11-09") ? [{ id: MADE, awake_minutes: 13, total_micros: 100_000 }] : [] }), { status: 200 });
+        const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+        if (refusing && new RegExp(`/instances/${MADE}$`).test(url) && method === "DELETE") return new Response(JSON.stringify({ error: { code: "upstream" } }), { status: 500 });
+        return network(input, init);
+      });
+      clock = NOW + DAY;
+      await harness.tick();
+      expect(harness.row("select value from cloud_settings where key = 'last_daily_day'").value).toBe("2026-11-10");
+      expect(harness.row("select provider_minutes, corrected_milli, reconciled_at from cloud_computer_days where instance_id = ? and day = '2026-11-09'", MADE))
+        .toEqual({ provider_minutes: 13, corrected_milli: 0, reconciled_at: clock });
+      expect(usedMilli(harness)).toBe(0);
+      refusing = false;
+      clock += MIN;
+      await sweep();
+      expect(computer(harness, MADE).deleted_at).toBe(clock);
+      expect(usedMilli(harness)).toBe(0);
+    });
+
+    it("the next day's reconcile charges nothing of a computer whose delete is owed, even one its stop didn't reach", async () => {
+      await startWaiting();
+      failDeletes(1);
+      // The stop fails too: the computer runs on at the provider, and its free time isn't in `free_ms` yet.
+      harness.net.once.push({ match: new RegExp(`POST .*/instances/${MADE}/stop$`), reply: harness.net.reply({ error: { code: "upstream" } }, 500) });
+      await cancelOwed(false);
+      harness.insert("cloud_settings", { key: "last_daily_day", value: "2026-11-08", updated_at: NOW });
+      const network = harness.net.fetchStub;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        // The provider bills every awake minute of the day, the time after the cancel too.
+        if (url.startsWith(`${PROVIDER}/usage?`)) return new Response(JSON.stringify({ instances: url.includes("from=2026-11-09") ? [{ id: MADE, awake_minutes: 300, total_micros: 100_000 }] : [] }), { status: 200 });
+        // Still refused at the provider: the delete stays owed through the tick.
+        const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+        if ((new RegExp(`/instances/${MADE}$`).test(url) && method === "DELETE") || new RegExp(`/instances/${MADE}/stop$`).test(url)) {
+          return new Response(JSON.stringify({ error: { code: "upstream" } }), { status: 500 });
+        }
+        return network(input, init);
+      });
+      clock = NOW + DAY;
+      await harness.tick();
+      expect(harness.row("select value from cloud_settings where key = 'last_daily_day'").value).toBe("2026-11-10");
+      expect(computer(harness, MADE).deleted_at).toBeNull();
+      expect(usedMilli(harness)).toBe(0);
+    });
+
+    it("the next day's reconcile charges no minute of a free wait back", async () => {
+      await startWaiting();
+      at(33);
+      expect((await stages({ state: "failed", error: CLOUD_LAUNCH_SIGN_IN_TIMED_OUT })).status).toBe(200);
+      await endFailed();
+      expect(harness.row("select free_ms from cloud_computer_days where instance_id = ?", MADE)).toEqual({ free_ms: 33 * MIN });
+      harness.insert("cloud_settings", { key: "last_daily_day", value: "2026-11-08", updated_at: NOW });
+      const network = harness.net.fetchStub;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        // The provider bills every awake minute of the day, the free wait too.
+        if (url.startsWith(`${PROVIDER}/usage?`)) return new Response(JSON.stringify({ instances: url.includes("from=2026-11-09") ? [{ id: MADE, awake_minutes: 33, total_micros: 100_000 }] : [] }), { status: 200 });
+        return network(input, init);
+      });
+      clock = NOW + DAY;
+      await harness.tick();
+      expect(harness.row("select value from cloud_settings where key = 'last_daily_day'").value).toBe("2026-11-10");
+      expect(usedMilli(harness)).toBe(0);
+    });
+
+    // A rate move during the wait (Pricing v3 off: an ad rate back to the full one; on: the full rate to the ad
+    // one) restarts the stretch at `max(awake_since, edge)`: the window's future start stays, nothing lost or doubled.
+    it.each<[string, { from: number; fromAd: number | null; to: number; toAd: number | null }]>([
+      ["Pricing v3 off", { from: 800, fromAd: 1000, to: 1000, toAd: null }],
+      ["Pricing v3 on", { from: 1000, fromAd: null, to: 800, toAd: 1000 }],
+    ])("a rate move during the wait keeps it free (%s), and a finished sign-in charges it once at the new rate", async (_label, rates) => {
+      await startWaiting();
+      harness.exec("update cloud_computers set multiplier_milli = ?, ad_full_milli = ? where instance_id = ?", rates.from, rates.fromAd, MADE);
+      at(5);
+      const row = computer(harness, MADE) as unknown as ComputerRow;
+      const windowEnd = row.awake_since;
+      await harness.env.DB.batch(rateMoveStatements(harness.env as never, row, rates.to, rates.toAd, clock));
+      expect(computer(harness, MADE)).toMatchObject({ multiplier_milli: rates.to, awake_since: windowEnd, free_wake_until: windowEnd });
+      expect(usedMilli(harness)).toBe(0);
+      at(20);
+      expect((await signedIn()).status).toBe(200);
+      expect(usedMilli(harness)).toBe(Math.round((20 * MIN * rates.to) / HOUR));
+    });
+  });
 });
 
 /*
@@ -3037,6 +4674,44 @@ describe("ADE Cloud automations", () => {
     expect(stopped.state).toBe("skipped");
     expect(harness.row("select enabled, paused_reason from cloud_automations where rule_id = 'storm'")).toEqual({ enabled: 0, paused_reason: "storm" });
     expect(runs("storm").map((run) => run.state)).toEqual(["running", "skipped"]);
+  });
+
+  // A rule's server id carries its repository's address, so a rename (or two machines reading two names) registers
+  // one rule twice: the newest version keeps one row, so a trigger fires once. Money: two rows are two computers.
+  it("one rule under two addresses of a renamed repository keeps one row, and its run clones the current address", async () => {
+    seedRenamedRepository(harness);
+    const idUnder = (address: string) => `nightly.r${createHash("sha256").update(`repo:${address}`).digest("hex").slice(0, 12)}`;
+    const [underOld, underNew, underTools] = ["github.com/acme/widgets", "github.com/acme/gadgets", "github.com/acme/widgets-tools"].map(idUnder);
+    const later = "2026-11-10T12:00:00.000Z";
+    const rows = () => harness.rows("select rule_id from cloud_automations order by rule_id").map((row) => row.rule_id);
+    expect((await register(underOld, { spec: spec([{ kind: "manual" }]) })).status).toBe(200);
+    // Saved before the rename, it clones what the repository is called now.
+    expect((await harness.send(OWNER, "POST", `/cloud/automations/${underOld}/run`)).status).toBe(202);
+    const launched = JSON.parse(String(harness.row("select request_json from cloud_launches").request_json)) as { project: { origin: string } };
+    expect(launched.project.origin).toBe("github.com/acme/gadgets");
+
+    // The same rule from a machine on the new name, a newer save: it replaces the old row.
+    expect((await harness.send(OWNER, "PUT", `/cloud/automations/${underNew}`, { ruleVersion: later, enabled: true, spec: { ...spec([{ kind: "manual" }]), project: { origin: "https://github.com/acme/gadgets" } } })).status).toBe(200);
+    expect(rows()).toEqual([underNew]);
+    // The old machine's older version is not written back.
+    const stale = await register(underOld, { spec: spec([{ kind: "manual" }]) });
+    expect(await stale.json()).toMatchObject({ changed: false, current: false });
+    expect(rows()).toEqual([underNew]);
+    // A different repository with a similar name keeps its own rule.
+    expect((await register(underTools, { spec: { ...spec([{ kind: "manual" }]), project: { origin: "https://github.com/acme/widgets-tools" } } })).status).toBe(200);
+    expect(rows()).toEqual([underNew, underTools].sort());
+    // Listing by either name finds the repository's rule, and only it.
+    const listed = async (origin: string) => ((await (await harness.send(OWNER, "GET", `/cloud/automations?origin=${encodeURIComponent(origin)}`)).json()) as { automations: Array<{ ruleId: string }> }).automations.map((rule) => rule.ruleId);
+    expect(await listed("https://github.com/acme/widgets")).toEqual([underNew]);
+  });
+
+  it("a rule under an old name a new repository took is a different rule: the renamed repository's row stays", async () => {
+    seedRenamedRepository(harness);
+    const idUnder = (address: string) => `nightly.r${createHash("sha256").update(`repo:${address}`).digest("hex").slice(0, 12)}`;
+    expect((await harness.send(OWNER, "PUT", `/cloud/automations/${idUnder("github.com/acme/gadgets")}`, { ruleVersion: VERSION, enabled: true, spec: { ...spec([{ kind: "manual" }]), project: { origin: "https://github.com/acme/gadgets" } } })).status).toBe(200);
+    expect(await reportCheckout(harness, "github.com/acme/widgets", 99)).toBe("not_on_account");
+    expect((await harness.send(OWNER, "PUT", `/cloud/automations/${idUnder("github.com/acme/widgets")}`, { ruleVersion: "2026-11-10T12:00:00.000Z", enabled: true, spec: spec([{ kind: "manual" }]) })).status).toBe(200);
+    expect(harness.rows("select rule_id from cloud_automations order by rule_id").map((row) => row.rule_id)).toEqual([idUnder("github.com/acme/gadgets"), idUnder("github.com/acme/widgets")].sort());
   });
 
   it("two rules started at once can't both take the day's last computer", async () => {
@@ -3145,6 +4820,51 @@ describe("ADE Cloud account data and event wakes", () => {
       expect(text).not.toMatch(/secret-value|secret_value|login-secret|antigravity/);
     },
   );
+
+  // A repository renamed on GitHub: its current name also finds what the old name saved (names only, never a value),
+  // and an old name, which a new repository may have taken, reads only its own.
+  it("a renamed repository's current name lists and reads what its old name saved; the old name reads only its own", async () => {
+    seedAccount(harness, OWNER);
+    seedRenamedRepository(harness);
+    const at = "2026-11-01T00:00:00.000Z";
+    const rows = [
+      { scope: "repo:github.com/acme/widgets", kind: "secret", key: "API_TOKEN", value: "old-secret-value", updatedAt: at },
+      { scope: "repo:github.com/acme/gadgets", kind: "secret", key: "DB_URL", value: "new-secret-value", updatedAt: at },
+      { scope: "repo:github.com/acme/widgets", kind: "integration", key: "linear", value: JSON.stringify({ v: 1, token: "lin_api_old", authMode: "manual" }), updatedAt: at },
+    ];
+    Object.assign(harness.env, {
+      PUSH_RELAY_URL: RELAY,
+      ACTIVITY_RELAY: {
+        fetch: async (input: RequestInfo | URL) => {
+          const url = new URL(String(input));
+          const scope = url.searchParams.get("scope");
+          const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+          if (url.pathname === "/attention/account/vault/keys") return reply({ ok: true, items: rows.filter((row) => row.scope === scope && (!url.searchParams.get("kind") || row.kind === url.searchParams.get("kind"))).map(({ value: _value, ...row }) => row) });
+          if (url.pathname === "/attention/account/vault/item") {
+            return reply({ ok: true, item: rows.find((row) => row.scope === scope && row.kind === url.searchParams.get("kind") && row.key === url.searchParams.get("key")) ?? null });
+          }
+          return new Response("{}", { status: 404 });
+        },
+      },
+    });
+    const network = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => String(input instanceof Request ? input.url : input) === "https://api.linear.app/graphql"
+      ? new Response(JSON.stringify({ data: { viewer: { id: "u1", authorization: new Headers(init?.headers).get("authorization") } } }), { status: 200 })
+      : network(input, init));
+    const names = async (origin: string) => {
+      const text = await (await harness.send(OWNER, "GET", `/cloud/account-secrets?kind=secret&origin=${encodeURIComponent(origin)}`)).text();
+      expect(text).not.toMatch(/secret-value/);
+      return (JSON.parse(text) as { secrets: Array<{ scope: string; key: string }> }).secrets.map((row) => `${row.scope} ${row.key}`);
+    };
+    expect(await names("https://github.com/acme/gadgets")).toEqual(["repo:github.com/acme/gadgets DB_URL", "repo:github.com/acme/widgets API_TOKEN"]);
+    expect(await names("https://github.com/acme/widgets")).toEqual(["repo:github.com/acme/widgets API_TOKEN"]);
+    const linear = async (origin: string) => {
+      const body = await (await harness.send(OWNER, "POST", "/cloud/integrations/linear/query", { origin, op: "identity" })).json() as { error?: { code: string }; data?: { viewer?: { authorization?: string } } };
+      return body.error?.code ?? body.data?.viewer?.authorization;
+    };
+    expect(await linear("https://github.com/acme/gadgets")).toBe("lin_api_old");
+    expect(await linear("https://github.com/acme/widgets-tools")).toBe("linear_not_connected");
+  });
 
   it.each<[string, string | null]>([
     ["acme.atlassian.net", "https://acme.atlassian.net"],
@@ -3616,6 +5336,87 @@ describe("ADE Cloud without a computer", () => {
     expect(harness.rows("select project_key from cloud_mention_snapshots")).toEqual([]);
   });
 
+  // The computer's own idle sleep: a message queued while the provider puts it to sleep finds it still running, so the
+  // queue only asks it to drain, and its freeze refuses that. The server wakes it again, once for that message: a real
+  // wake whose idle count starts over, so a message it never delivers holds it at most for two refusals, then it sleeps.
+  const queueDuringSleep = (during: () => Promise<void> | void) => harness.net.after.push({ match: /POST .*\/sleep$/, run: during });
+  const idleAsk = () => harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/idle`);
+  const powerRows = () => harness.rows("select action, reason from cloud_power_log where instance_id = ? and action <> 'idle_refused_busy' order by id", INSTANCE);
+  const readyForMessages = async () => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { machine_key: "key-a", awake_since: NOW - HOUR });
+    provide(harness);
+    expect((await savePart(INSTANCE, "key-a", 1, "{}\n")).status).toBe(200);
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/booted`, { adeVersion: "1.2.131", features: ["chat_queue"] })).status).toBe(200);
+  };
+
+  it("a message queued while its idle sleep goes through wakes the computer again once, and a message it never delivers holds it only twice more", async () => {
+    await readyForMessages();
+    queueDuringSleep(async () => {
+      expect((await harness.send(OWNER, "POST", "/cloud/chats/key-a/c1/messages", { messageId: "m1", text: "Fix the footer." })).status).toBe(201);
+    });
+    expect((await idleAsk()).status).toBe(200);
+    expect(computer(harness).status).toBe("running");
+    expect(powerRows()).toEqual([
+      { action: "sleep", reason: "idle_request" },
+      { action: "idle_sleep_rewoken", reason: "m1" },
+      { action: "wake", reason: "idle_sleep_rewoken" },
+    ]);
+    // The queue's own drain met the freeze; the rewake asks again once the computer is awake.
+    expect(providerCalls(harness, /POST .*\/exec$/).map((call) => call.body?.command)).toEqual(["ade cloud messages drain --json", "ade cloud messages drain --json"]);
+
+    // Never delivered (its chat isn't on the computer, say): it holds the computer twice, then the third ask sleeps it, for
+    // good, even with the message still under a minute old: it woke the computer once already.
+    const answers: number[] = [];
+    for (let ask = 0; ask < 3; ask += 1) {
+      clock += 15_000;
+      answers.push((await idleAsk()).status);
+    }
+    expect(answers).toEqual([409, 409, 200]);
+    expect(computer(harness).status).toBe("sleeping");
+    expect(providerCalls(harness, /POST .*\/start$/)).toHaveLength(1);
+  });
+
+  it("a message added to its launch while its idle sleep goes through wakes the computer again too", async () => {
+    await readyForMessages();
+    // The launch's chat runs on it (started 11 minutes ago, so it doesn't hold the sleep); the person adds a second message.
+    harness.insert("cloud_launches", { launch_id: "l-1", user_id: OWNER, state: "running", kind: "chat", instance_id: INSTANCE, created_at: clock - 11 * MINUTE, updated_at: clock - 11 * MINUTE, expires_at: clock + DAY });
+    harness.insert("cloud_launch_messages", { launch_id: "l-1", message_id: "lm1", user_id: OWNER, seq: 1, text: "Fix the footer.", state: "delivered", created_at: clock - 11 * MINUTE, updated_at: clock - 11 * MINUTE });
+    queueDuringSleep(() => harness.insert("cloud_launch_messages", { launch_id: "l-1", message_id: "lm2", user_id: OWNER, seq: 2, text: "And the header.", state: "queued", created_at: clock, updated_at: clock }));
+    expect((await idleAsk()).status).toBe(200);
+    expect(computer(harness).status).toBe("running");
+    expect(powerRows()).toEqual([
+      { action: "sleep", reason: "idle_request" },
+      { action: "idle_sleep_rewoken", reason: "lm2" },
+      { action: "wake", reason: "idle_sleep_rewoken" },
+    ]);
+  });
+
+  it.each<[string, () => void]>([
+    ["nothing queued", () => {}],
+    ["a message the computer claimed already (waiting for a sign-in)", () => harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m2", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "waiting_for_sign_in", claim_id: "claim-claim-claim-1", created_at: clock, updated_at: clock })],
+    ["a message queued 2 minutes ago that it never delivered", () => harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m3", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "queued", created_at: clock - 2 * MINUTE, updated_at: clock - 2 * MINUTE })],
+  ])("an idle sleep with %s stays asleep", async (_label, during) => {
+    await readyForMessages();
+    queueDuringSleep(during);
+    expect((await idleAsk()).status).toBe(200);
+    expect(computer(harness).status).toBe("sleeping");
+    expect(powerRows()).toEqual([{ action: "sleep", reason: "idle_request" }]);
+    expect(providerCalls(harness, /POST .*\/start$/)).toHaveLength(0);
+  });
+
+  it("a computer with no boot report yet keeps a message (not known yet) and wakes; a report without chat_queue then fails it with the update's words", async () => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { machine_key: "key-a", status: "sleeping", awake_since: null });
+    provide(harness, INSTANCE, "sleeping");
+    expect((await savePart(INSTANCE, "key-a", 1, "{}\n")).status).toBe(200);
+    const sent = await harness.send(OWNER, "POST", "/cloud/chats/key-a/c1/messages", { messageId: "m1", text: "Fix the footer." });
+    expect([sent.status, providerCalls(harness, /POST .*\/start$/).length]).toEqual([201, 1]);
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/booted`, { adeVersion: "1.2.100" })).status).toBe(200);
+    const row = harness.row("select state, error from cloud_chat_messages where message_id = 'm1'") as { state: string; error: string };
+    expect([row.state, row.error.startsWith("This computer runs an older DAEX")]).toEqual(["failed", true]);
+  });
+
   it("a message to a resting chat is kept once and sent once: a refused send stores nothing, two claims race and one wins, only it finishes the message, its checked settings go sealed to the computer only", async () => {
     seedAccount(harness, OWNER, { used_milli: 100_000 });
     seedComputer(harness, { machine_key: "key-a", status: "sleeping", awake_since: null });
@@ -3631,7 +5432,8 @@ describe("ADE Cloud without a computer", () => {
     expect(providerCalls(harness, /POST .*\/start$/)).toHaveLength(0);
 
     harness.exec("update cloud_accounts set used_milli = 0 where user_id = ?", OWNER);
-    // An image that never listed `chat_queue` can't drain: refused before anything is kept, until its boot report lists it.
+    // An image whose boot report didn't list `chat_queue` can't drain: refused before anything is kept, until its boot report lists it.
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/booted`, { adeVersion: "1.2.100" })).status).toBe(200);
     const old = await harness.send(OWNER, "POST", messages, { messageId: "m1", text: "Fix the footer." });
     expect([old.status, ((await old.json()) as { error?: { code?: string } }).error?.code]).toEqual([409, "update_needed"]);
     expect(queued()).toEqual([]);
@@ -4006,9 +5808,10 @@ describe("ADE Cloud without a computer", () => {
   });
 
   it.each([
-    { name: "fails before its agent runs: its computer goes and the lane is kept without one", agent: false, kept: true },
-    { name: "fails after its agent ran: its computer stays", agent: true, kept: false },
-  ])("a continue launch that $name", async ({ agent, kept }) => {
+    { name: "fails before its agent runs: its computer goes and the lane is kept without one", agent: false, kept: true, used: false },
+    { name: "fails after its agent ran: its computer stays", agent: true, kept: false, used: false },
+    { name: "fails before its agent runs on a computer the person used: it stays, and the next send continues the chat on a new one", agent: false, kept: false, used: true },
+  ])("a continue launch that $name", async ({ agent, kept, used }) => {
     harness.env.CLERK_SECRET_KEY = "sk_test";
     harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
     harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
@@ -4026,12 +5829,125 @@ describe("ADE Cloud without a computer", () => {
       { id: "checkout", status: agent ? "done" : "failed", detail: null, error: agent ? null : "Branch 'ade/fix-login' not found" },
       ...(agent ? [{ id: "agent", status: "failed", detail: null, error: "The agent stopped." }] : []),
     ];
+    // A terminal the person opened on it while it set up (its brain joined; the setup runs).
+    if (used) {
+      harness.exec("update cloud_launches set state = 'running' where launch_id = ?", wake.launchId);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${instanceId}/use`, {})).status).toBe(200);
+    }
     harness.exec("update cloud_launches set state = 'failed', error = 'It failed.', stages_json = ? where launch_id = ?", JSON.stringify(stages), wake.launchId);
     await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
 
     const alive = harness.rows("select instance_id from cloud_computers where instance_id = ? and deleted_at is null", instanceId);
     const lanes = ((await (await harness.send(OWNER, "GET", "/cloud/lanes/without-computer")).json()) as { lanes?: Array<{ laneId: string; branchRef: string | null }> }).lanes ?? [];
     expect([alive.length, lanes.map((lane) => [lane.laneId, lane.branchRef])]).toEqual(kept ? [0, [[LANE, "ade/fix-login"]]] : [1, []]);
+    if (!used) return;
+    const next = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m2", text: "And this." });
+    const { wake: again } = (await next.json()) as { wake: { launchId: string } };
+    const continued = harness.row("select instance_id, continue_chat_id from cloud_launches where launch_id = ?", again.launchId) as { instance_id: string; continue_chat_id: string };
+    expect([next.status, again.launchId !== wake.launchId, continued.continue_chat_id, continued.instance_id !== instanceId]).toEqual([201, true, "c1", true]);
+    expect(harness.rows("select instance_id from cloud_computers where instance_id = ? and deleted_at is null", instanceId)).toHaveLength(1);
+  });
+
+  it.each([
+    { name: "that never joined cancels the launch and deletes its computer", used: false, agent: false, status: 200, launch: "cancelled", alive: 0 },
+    { name: "on a computer the person used cancels the launch and keeps the computer", used: true, agent: false, status: 200, launch: "cancelled", alive: 1 },
+    { name: "whose agent started is refused: the message is on its way", used: false, agent: true, status: 409, launch: "running", alive: 1 },
+  ])("a cancel of the message that started a continue launch $name", async ({ used, agent, status, launch, alive }) => {
+    harness.env.CLERK_SECRET_KEY = "sk_test";
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { machine_key: "key-gone", lane_id: LANE, lane_name: "Fix the login page", lane_project_origin: "https://github.com/acme/widgets", lane_branch: "ade/fix-login" });
+    expect((await savePart(INSTANCE, "key-gone", 1, "{}\n")).status).toBe(200);
+    harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = ?", NOW, INSTANCE);
+    const sent = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m1", text: "Go on." });
+    const { wake } = (await sent.json()) as { wake: { launchId: string } };
+    const { instance_id: instanceId } = harness.row("select instance_id from cloud_launches where launch_id = ?", wake.launchId) as { instance_id: string };
+    if (used) {
+      harness.exec("update cloud_launches set state = 'running' where launch_id = ?", wake.launchId);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${instanceId}/use`, {})).status).toBe(200);
+    }
+    if (agent) {
+      harness.exec("update cloud_launches set state = 'running', stages_json = ? where launch_id = ?", JSON.stringify([{ id: "agent", status: "running", detail: null, error: null }]), wake.launchId);
+    }
+
+    const cancel = await harness.send(OWNER, "DELETE", "/cloud/chats/key-gone/c1/messages/m1");
+    expect(cancel.status).toBe(status);
+    if (status === 200) expect(((await cancel.json()) as { state?: string }).state).toBe("cancelled");
+    expect(harness.row("select state from cloud_launches where launch_id = ?", wake.launchId)).toEqual({ state: launch });
+    expect(harness.rows("select instance_id from cloud_computers where instance_id = ? and deleted_at is null", instanceId)).toHaveLength(alive);
+  });
+
+  const v3 = { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+  // A continue's computer takes its lane off the lanes without a computer when it is made. Every delete of it by
+  // its launch (before the lane's chat reached it) puts the lane back, with what the next continue starts from.
+  it.each<[string, (launchId: string) => Promise<void>]>([
+    ["the person cancels the message that started it", async () => {
+      expect((await harness.send(OWNER, "DELETE", "/cloud/chats/key-gone/c1/messages/m1")).status).toBe(200);
+    }],
+    ["the person cancels the launch", async (launchId) => {
+      expect((await harness.send(OWNER, "DELETE", `/cloud/launches/${launchId}`)).status).toBe(200);
+    }],
+    ["its computer never signs in", async (launchId) => {
+      harness.exec("update cloud_launches set state = 'joining', join_expires_at = 0 where launch_id = ?", launchId);
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    }],
+    ["its provider sign-in wait stalls", async (launchId) => {
+      harness.exec("update cloud_launches set state = 'waiting_for_sign_in', updated_at = 0 where launch_id = ?", launchId);
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    }],
+    ["it failed with its computer left, and the tick deletes it", async (launchId) => {
+      harness.exec("update cloud_launches set state = 'failed', error = ? where launch_id = ?", CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, launchId);
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    }],
+    ["it was cancelled with its computer left, and the tick deletes it", async (launchId) => {
+      harness.exec("update cloud_launches set state = 'cancelled' where launch_id = ?", launchId);
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    }],
+    ["a Retry makes it a new computer, then the person cancels that", async (launchId) => {
+      const stored = harness.row("select request_json from cloud_launches where launch_id = ?", launchId) as { request_json: string };
+      harness.exec("update cloud_launches set state = 'failed', error = 'It failed.' where launch_id = ?", launchId);
+      // The provider never gives the Retry's computer the id of the one it deleted (the fake would reuse it).
+      const failedId = String(harness.row("select instance_id from cloud_launches where launch_id = ?", launchId).instance_id);
+      const inner = harness.net.fetchStub;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const answer = await inner(input, init);
+        if (init?.method === "DELETE" && String(input).endsWith(`/instances/${failedId}`)) harness.net.instances.set(failedId, { id: failedId, status: "deleted", type: "default", metadata: {} });
+        return answer;
+      });
+      expect((await harness.send(OWNER, "POST", "/cloud/launches", { ...JSON.parse(stored.request_json), retry: true }, v3)).status).toBeLessThan(300);
+      // The Retry's computer holds the lane: one row at most, none while it lives.
+      expect(harness.rows("select lane_id from cloud_lanes_without_computer where user_id = ?", OWNER)).toEqual([]);
+      expect((await harness.send(OWNER, "DELETE", `/cloud/launches/${launchId}`)).status).toBe(200);
+    }],
+  ])("a continue launch whose computer its launch deletes keeps the lane for the next continue: %s", async (_name, end) => {
+    harness.env.CLERK_SECRET_KEY = "sk_test";
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    seedAccount(harness, OWNER);
+    // The lane's computer was freed: its row closed (its lane facts cleared), its lane kept at Medium on its pushed branch.
+    seedComputer(harness, { machine_key: "key-gone", lane_id: LANE, lane_name: "Fix the login page", lane_project_origin: "https://github.com/acme/widgets", lane_branch: "ade/fix-login" });
+    expect((await savePart(INSTANCE, "key-gone", 1, "{}\n")).status).toBe(200);
+    harness.exec(`update cloud_computers set deleted_at = ?, status = 'deleted', lane_id = null, lane_name = null, lane_project_origin = null, lane_branch = null
+      where instance_id = ?`, NOW, INSTANCE);
+    const kept = { lane_name: "Fix the login page", project_origin: "https://github.com/acme/widgets", branch_ref: "ade/fix-login", type: "default", cpu: 4, memory_gb: 8 };
+    harness.insert("cloud_lanes_without_computer", { user_id: OWNER, lane_id: LANE, ...kept, reason: "freed", former_instance_id: INSTANCE, former_machine_key: "key-gone", created_at: NOW });
+    const keptRow = () => harness.rows("select lane_name, project_origin, branch_ref, type, cpu, memory_gb, former_machine_key from cloud_lanes_without_computer where user_id = ? and lane_id = ?", OWNER, LANE);
+
+    const sent = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m1", text: "Go on." }, v3);
+    expect(sent.status).toBe(201);
+    const { wake } = (await sent.json()) as { wake: { launchId: string } };
+    expect([harness.row("select size_id from cloud_launches where launch_id = ?", wake.launchId).size_id, keptRow()]).toEqual(["medium", []]);
+
+    await end(wake.launchId);
+    expect(harness.rows("select instance_id from cloud_computers where user_id = ? and deleted_at is null", OWNER)).toEqual([]);
+    // The origin as the continue's computer holds it (normalized, as every computer's).
+    expect(keptRow()).toEqual([{ ...kept, project_origin: "github.com/acme/widgets", former_machine_key: "key-gone" }]);
+    // The next send continues on the lane's branch, at its size.
+    const next = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m2", text: "And this." }, v3);
+    const { wake: again } = (await next.json()) as { wake: { launchId: string } };
+    const launch = harness.row("select size_id, request_json from cloud_launches where launch_id = ?", again.launchId) as { size_id: string; request_json: string };
+    expect([next.status, launch.size_id, JSON.parse(launch.request_json).lane]).toEqual([201, "medium", expect.objectContaining({ id: LANE, name: "Fix the login page", existingBranch: "ade/fix-login" })]);
   });
 
   it("a message's file reaches the computer that runs it: read from its upload, kept as long as the message can wait, and brought to a new computer", async () => {
@@ -4297,6 +6213,72 @@ describe("ADE Cloud without a computer", () => {
     // A send after it starts a new launch: the failed one no longer holds the chat.
     const third = await send("m3");
     expect([third.status, ((await third.json()) as { wake: { launchId: string } }).wake.launchId]).toEqual([201, expect.not.stringMatching(wake.launchId)]);
+  });
+
+  // A message to a chat whose computer is gone makes the lane's last size again, for an app that knows Pricing v3.
+  type Shape = { type: string; cpu: number; memory_gb: number };
+  const SMALL_SHAPE: Shape = { type: "default", cpu: 2, memory_gb: 4 };
+  const MEDIUM_SHAPE: Shape = { type: "default", cpu: 4, memory_gb: 8 };
+  const MAC_SHAPE: Shape = { type: "mac", cpu: CLOUD_MAC_SHAPE.cpu, memory_gb: CLOUD_MAC_SHAPE.memoryGb };
+  type KeepCase = { last: Shape; from?: "former"; sizeId?: string; old?: boolean; macOff?: boolean; zero?: boolean; full?: boolean; outsideAgent?: boolean };
+  type KeepAnswer = { size: string; choice: string } | { refused: [number, string] };
+  it.each<[string, KeepCase, string | null, KeepAnswer]>([
+    ["Small", { last: SMALL_SHAPE }, "small", { size: "small", choice: "default" }],
+    ["Medium", { last: MEDIUM_SHAPE }, "medium", { size: "medium", choice: "picked" }],
+    ["Large", { last: { type: "vm", cpu: 4, memory_gb: 8 } }, "large", { size: "large", choice: "picked" }],
+    ["X-Large, from the former computer's row (no kept lane: only its saved chat says it)", { last: { type: "vm", cpu: 4, memory_gb: 16 }, from: "former" }, "xlarge", { size: "xlarge", choice: "picked" }],
+    // A Mac's create needs its drive, which this harness has none of: only the Mac path answers `template_unset`.
+    ["a Mac", { last: MAC_SHAPE }, "mac", { refused: [503, "template_unset"] }],
+    ["a size the app names wins", { last: MEDIUM_SHAPE, sizeId: "small" }, "medium", { size: "small", choice: "picked" }],
+    ["a size the app names wins over a Mac", { last: MAC_SHAPE, sizeId: "medium" }, "mac", { size: "medium", choice: "picked" }],
+    ["a Mac lane the Mac switch no longer reaches: the plain lane it reads as", { last: MAC_SHAPE, macOff: true }, "medium", { size: "medium", choice: "picked" }],
+    ["a Medium that 0 credits can't start: refused, no Small instead", { last: MEDIUM_SHAPE, zero: true }, "medium", { refused: [402, "out_of_hours"] }],
+    ["the plan's computer limit: refused, nothing made", { last: MEDIUM_SHAPE, full: true }, "medium", { refused: [403, "computer_limit"] }],
+    ["an older app (no header): Small, as before", { last: MEDIUM_SHAPE, old: true }, "medium", { size: "small", choice: "default" }],
+    ["an older app's Mac lane keeps its Mac, as before", { last: MAC_SHAPE, old: true }, "mac", { refused: [503, "template_unset"] }],
+    // The owner's rule: the last size as it was, whoever sends (an outside agent needs a paid plan).
+    ["X-Large, an outside agent's message on a paid plan: the last size too", { last: { type: "vm", cpu: 4, memory_gb: 16 }, outsideAgent: true }, "xlarge", { size: "xlarge", choice: "picked" }],
+  ])("a send to a chat whose computer is gone, the lane last on %s", async (_label, c, listed, answer) => {
+    harness.env.CLERK_SECRET_KEY = "sk_test";
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    Object.assign(harness.env, { NOMAC_API_KEY: "nmk_test", MAC_COMPUTERS: "all" });
+    harness.insert("cloud_settings", { key: "mac_computers", value: c.macOff ? "off" : "all", updated_at: NOW });
+    seedAccount(harness, OWNER);
+    if (c.zero) harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    if (c.outsideAgent) harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    seedComputer(harness, { machine_key: "key-gone", lane_id: LANE, lane_name: "Fix the login page", lane_project_origin: "https://github.com/acme/widgets", lane_branch: "ade/fix-login", ...c.last });
+    expect((await savePart(INSTANCE, "key-gone", 1, "{}\n")).status).toBe(200);
+    harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = ?", NOW, INSTANCE);
+    if (c.from !== "former") {
+      harness.insert("cloud_lanes_without_computer", {
+        user_id: OWNER, lane_id: LANE, lane_name: "Fix the login page", project_origin: "https://github.com/acme/widgets", branch_ref: "ade/fix-login",
+        reason: "idle_cleanup", ...c.last, former_instance_id: INSTANCE, former_machine_key: "key-gone", created_at: NOW,
+      });
+    }
+    if (c.full) {
+      seedComputer(harness, { instance_id: SECOND, machine_key: "key-2" });
+      seedComputer(harness, { instance_id: "third12345", machine_key: "key-3" });
+    }
+    const v3: Record<string, string> = c.old ? {} : { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+    // What the app's size chip shows before the send: the kept lane's size, and its saved chat's (the only one for a lane with no kept record).
+    const lanes = (await (await harness.send(OWNER, "GET", "/cloud/lanes/without-computer", undefined, v3)).json()) as { lanes: Array<{ sizeId?: string | null }> };
+    expect(lanes.lanes[0]?.sizeId ?? null).toBe(c.from === "former" ? null : listed);
+    const chats = (await (await harness.send(OWNER, "GET", `/cloud/chats?lane=${LANE}`, undefined, v3)).json()) as { chats: Array<{ chatId: string; computer?: { state: string; sizeId?: string | null } | null }> };
+    expect(chats.chats.find((chat) => chat.chatId === "c1")?.computer).toMatchObject({ state: "deleted", sizeId: listed });
+    const createsBefore = providerCalls(harness, /POST .*\/instances$/).length;
+    const sent = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m1", text: "Go on.", ...(c.sizeId ? { sizeId: c.sizeId } : {}), ...(c.outsideAgent ? { origin: "mcp" } : {}) }, v3);
+    if ("refused" in answer) {
+      expect([sent.status, ((await sent.json()) as { error: { code: string } }).error.code]).toEqual(answer.refused);
+      // No other size is made instead, and the message isn't kept.
+      expect(providerCalls(harness, /POST .*\/instances$/)).toHaveLength(createsBefore);
+      expect(harness.rows("select message_id from cloud_chat_messages")).toEqual([]);
+      return;
+    }
+    expect([sent.status, sent.status === 201 ? null : await sent.text()]).toEqual([201, null]);
+    const launch = harness.row("select size_id, request_json from cloud_launches where continue_chat_id = 'c1'");
+    const request = JSON.parse(String(launch.request_json)) as { sizeId: string; sizeChoice: string; os?: string };
+    expect([request.os ?? "linux", { size: request.sizeId, choice: request.sizeChoice }]).toEqual(["linux", answer]);
   });
 
   it("a saved CLI takes messages like a chat: its computer reads it as a CLI, a gone one continues it with no model, a shell takes none", async () => {
@@ -4659,8 +6641,8 @@ describe("ADE Cloud iPhone", () => {
     seedPhone("ses_old", 0, PERIOD + HOUR, "ended", false);
     const usedBefore = Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli);
     const at = (ms: number) => new Date(ms).toISOString();
-    // NoMac has billed 2 minutes 5 seconds so far: 3 whole minutes, 3 credits.
-    const session = { id: "ses_c", state: "ready", label: `ade:${OWNER}`, device: "iphone", created_at: at(clock - 10 * 60_000), ready_at: at(clock - 10 * 60_000), cost: { billed_seconds: 125, accrued_microunits: "2000" } };
+    // NoMac has billed 3 whole minutes so far (it bills by the minute), and the phone has run 10: 3 credits.
+    const session = { id: "ses_c", state: "ready", label: `ade:${OWNER}`, device: "iphone", created_at: at(clock - 10 * 60_000), ready_at: at(clock - 10 * 60_000), cost: { billed_seconds: 180, accrued_microunits: "2000" } };
     const inner = harness.net.fetchStub;
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
@@ -4685,6 +6667,98 @@ describe("ADE Cloud iPhone", () => {
     expect(state.hours.leftMilli).toBe(Math.max(0, included - usedBefore - 10_000));
   });
 
+  /**
+   * A live phone NoMac stopped answering for: last read 8 minutes ago with 20 minutes billed, ready an hour ago.
+   * `nomac.mode`: `gone` answers 404 to everything about it, `down` 503, `back` answers its stop with the phone ended.
+   * `nomac.answerMeanwhile`: a webhook says it is still running while its first read is asked.
+   */
+  function unreadPhone(row: Row = {}) {
+    seedPhoneAccount();
+    const lastKnown = clock - 8 * 60_000;
+    seedPhone("ses_lost", 20, clock - HOUR, "live", true, { updated_at: lastKnown, ...row });
+    const nomac = { mode: "gone" as "gone" | "down" | "back", stops: 0, answerMeanwhile: false };
+    const inner = harness.net.fetchStub;
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.includes("/simulator/sessions/ses_lost")) return inner(input, init);
+      if (init?.method === "DELETE") nomac.stops += 1;
+      if (nomac.answerMeanwhile) {
+        nomac.answerMeanwhile = false;
+        await nomacDelivery("ses_lost", lastKnown - 52 * 60_000, "phone.ready", { cost: { billed_seconds: 1500, accrued_microunits: "0" } });
+      }
+      if (nomac.mode === "gone") return json(404, { error: { code: "not_found" } });
+      if (nomac.mode === "down") return json(503, { error: { code: "unavailable" } });
+      // Back: its stop answers it ended now, with all the time NoMac billed meanwhile.
+      return json(200, { session: { id: "ses_lost", state: "ended", label: `ade:${OWNER}`, device: "iphone", ended: { reason: "stopped", at: new Date(clock).toISOString() }, cost: { billed_seconds: 7200, accrued_microunits: "0" } } });
+    });
+    const usedBefore = Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli);
+    const charged = async () => ({
+      seconds: ((await (await harness.send(OWNER, "GET", "/cloud/phone")).json()) as CloudPhoneState).recent?.find((use) => use.id === "ses_lost")?.seconds,
+      used: Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli) - usedBefore,
+    });
+    const phone = () => harness.row("select state, ended_at, end_reason from cloud_phones where phone_id = 'ses_lost'");
+    const check = async (minutes: number) => { clock += minutes * 60_000; await runPhoneChecks(harness.env, clock); };
+    return { lastKnown, nomac, charged, phone, check };
+  }
+
+  it("a live phone NoMac says it has no more ends at its last known time, charged the seconds known then", async () => {
+    // Its 20 known minutes not charged yet.
+    const { lastKnown, nomac, charged, phone, check } = unreadPhone({ credited_milli: 0 });
+    await check(0);
+    expect(phone().state).toBe("live");
+    await check(15);
+    expect(phone()).toEqual({ state: "ended", ended_at: lastKnown, end_reason: "unread_gone" });
+    // The 20 minutes known, not the 75 it would have run to by now, nor one phone's longest.
+    expect(await charged()).toEqual({ seconds: 1200, used: 20_000 });
+    await check(10);
+    expect(nomac.stops).toBe(0);
+  });
+
+  it("a live phone whose reads only fail keeps running an hour; then it ends at its last known time, and its stop is asked again until NoMac answers, the charge never moving", async () => {
+    const { lastKnown, nomac, charged, phone, check } = unreadPhone();
+    nomac.mode = "down";
+    // 23 minutes unread: a phone someone may be using is not cut.
+    await check(15);
+    expect(phone().state).toBe("live");
+    // 63 minutes: a stop is asked (refused), and it ends at its last known time.
+    await check(40);
+    expect(phone()).toEqual({ state: "ended", ended_at: lastKnown, end_reason: "unreadable" });
+    expect(await charged()).toEqual({ seconds: 1200, used: 0 });
+    expect(nomac.stops).toBe(1);
+    // Still down: asked again each check.
+    await check(10);
+    expect(nomac.stops).toBe(2);
+    // Back: the stop lands; the 2 hours NoMac says it billed change nothing of the charge, and it is never asked again.
+    nomac.mode = "back";
+    await check(10);
+    expect(phone()).toEqual({ state: "ended", ended_at: lastKnown, end_reason: "unreadable_stopped" });
+    expect(await charged()).toEqual({ seconds: 1200, used: 0 });
+    await check(10);
+    expect(nomac.stops).toBe(3);
+    // Its late end webhook names the same 2 hours: the charge still doesn't move.
+    const end = { state: "ended", ended: { reason: "stopped", at: new Date(clock).toISOString() }, cost: { billed_seconds: 7200, accrued_microunits: "0" } };
+    expect((await nomacDelivery("ses_lost", lastKnown - 52 * 60_000, "phone.ended", end)).status).toBe(200);
+    expect(await charged()).toEqual({ seconds: 1200, used: 0 });
+  });
+
+  it("a live phone answered for while its provider is asked is not ended at the older time", async () => {
+    const { nomac, phone, check } = unreadPhone();
+    nomac.answerMeanwhile = true;
+    await check(15);
+    expect(phone().state).toBe("live");
+  });
+
+  it("a phone ended unread is asked to stop for two hours at most", async () => {
+    const { nomac, phone, check } = unreadPhone();
+    nomac.mode = "down";
+    await check(55);
+    expect(phone().end_reason).toBe("unreadable");
+    for (let n = 0; n < 15; n += 1) await check(10);
+    // Its first stop, then one per check for the two hours after its end.
+    expect(nomac.stops).toBe(1 + 12);
+  });
+
   /** NoMac answers the live phone `id` as running, ready at `readyAt`, with `billedSeconds` billed. */
   function liveNomacPhone(id: string, readyAt: number, billedSeconds: number): void {
     const at = (ms: number) => new Date(ms).toISOString();
@@ -4700,15 +6774,184 @@ describe("ADE Cloud iPhone", () => {
     });
   }
 
-  /** A signed NoMac delivery about phone `id` (labelled for OWNER), started at `startedAt`: ready, unless `type` and `session` say more. */
-  async function nomacDelivery(id: string, startedAt: number, type = "phone.ready", session: Row = {}): Promise<Response> {
+  /**
+   * A signed NoMac delivery about phone `id` (labelled for OWNER), started at `startedAt`: ready, unless `type` and `session` say more.
+   * `data`: what comes beside the session (an end's `reason`).
+   */
+  async function nomacDelivery(id: string, startedAt: number, type = "phone.ready", session: Row = {}, data: Row = {}): Promise<Response> {
     harness.env.NOMAC_WEBHOOK_SECRET = "whsec_test";
     const at = (ms: number) => new Date(ms).toISOString();
-    const raw = JSON.stringify({ id: `evt_${id}_${type}`, type, data: { session: { id, state: "ready", label: `ade:${OWNER}`, device: "iphone", created_at: at(startedAt), ready_at: at(startedAt), ...session } } });
+    const raw = JSON.stringify({ id: `evt_${id}_${type}`, type, data: { ...data, session: { id, state: "ready", label: `ade:${OWNER}`, device: "iphone", created_at: at(startedAt), ready_at: at(startedAt), ...session } } });
     const t = Math.floor(clock / 1000);
     const v1 = createHmac("sha256", "whsec_test").update(`${t}.${raw}`).digest("hex");
     return handleNomacWebhook(new Request("https://directory.test/cloud/nomac/webhook", { method: "POST", headers: { "nomac-signature": `t=${t},v1=${v1}` }, body: raw }), harness.env, clock);
   }
+
+  /**
+   * Revyl answers the live phone `id` as running since `readyAt`, with `seconds` billed (Revyl's `duration_seconds`,
+   * by the second).
+   */
+  function liveRevylPhone(id: string, readyAt: number, seconds: number): void {
+    harness.env.REVYL_PARTNER_API_KEY = "rvl_test";
+    harness.insert("cloud_phone_revyl", { user_id: OWNER, external_id: `ade-${OWNER}`, app_id: null, created_at: PERIOD, updated_at: PERIOD });
+    const network = harness.net.fetchStub;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.startsWith("https://backend.revyl.ai/")) return network(input, init);
+      if (url.includes("/session-credentials")) return new Response(JSON.stringify({ credential: { secret: "rvs_test" } }), { status: 201 });
+      const started = new Date(readyAt).toISOString();
+      return new Response(JSON.stringify({ id, status: "running", started_at: started, created_at: started, duration_seconds: seconds }), { status: 200 });
+    });
+  }
+
+  /*
+   * A phone is charged by the second at the rate fixed at its start (`rate_milli`; null is the old 1,000). Revyl bills
+   * the second. NoMac bills whole minutes (one at least), so a NoMac phone counts its own time from ready to its end,
+   * never more than NoMac billed. What the provider billed goes into the balance once (each answer comes twice), what
+   * it ran past that counts as unsettled, and a phone charged by the old whole-minute rule never gets credits back.
+   */
+  it.each([
+    { name: "NoMac, ready 1 s, billed its one minute, at the old rate", billed: 60, ranFor: 1, row: {}, added: 17, credited: 17, usedNow: 17 },
+    { name: "NoMac, running 41 s, billed a minute, at the rate fixed at its start (500, Pricing v3 off now)", billed: 60, ranFor: 41, added: 342, credited: 342, usedNow: 342 },
+    { name: "NoMac, ended after 41 s, billed a minute", ended: true, billed: 60, ranFor: 41, added: 342, credited: 342, usedNow: 342 },
+    { name: "NoMac, ended after 60 s, billed a minute", ended: true, billed: 60, ranFor: 60, added: 500, credited: 500, usedNow: 500 },
+    { name: "NoMac, ended after 61 s, billed 2 minutes", ended: true, billed: 120, ranFor: 61, added: 509, credited: 509, usedNow: 509 },
+    { name: "NoMac, running 90 s, billed 2 minutes, a minute at the ad rate taken off", billed: 120, ranFor: 90, row: { rate_milli: 500, ad_saved_milli: 100, ad_rate_milli: 400 }, added: 650, credited: 650, usedNow: 650 },
+    { name: "NoMac across the deploy: 2,000 charged by the old rule, ended after 130 s, billed 3 minutes", ended: true, billed: 180, ranFor: 130, row: { credited_milli: 2000 }, added: 167, credited: 2167, usedNow: 2167 },
+    { name: "NoMac charged by the old rule: 2,000 for 61 s stays 2,000", ended: true, billed: 120, ranFor: 61, row: { credited_milli: 2000 }, added: 0, credited: 2000, usedNow: 2000 },
+    { name: "NoMac, running 41 s, nothing billed yet: unsettled only", billed: 0, ranFor: 41, added: 0, credited: 0, usedNow: 342 },
+    { name: "NoMac, never ready, ended, billed its one minute: nothing", ended: true, billed: 60, ranFor: 41, row: { ready_at: null }, added: 0, credited: 0, usedNow: 0 },
+    { name: "Revyl, running 41 s, billed 41 s", revyl: true, billed: 41, ranFor: 41, added: 342, credited: 342, usedNow: 342 },
+    { name: "Revyl, running 61 s, billed 61 s", revyl: true, billed: 61, ranFor: 61, added: 509, credited: 509, usedNow: 509 },
+    { name: "Revyl, ready 41 s, billed 50 s by its own count: charged as Revyl bills", revyl: true, billed: 50, ranFor: 41, added: 417, credited: 417, usedNow: 417 },
+  ] as Array<{ name: string; billed: number; ranFor: number; row?: Row; ended?: boolean; revyl?: boolean; added: number; credited: number; usedNow: number }>)(
+    "a phone's charge by the second: $name",
+    async ({ billed, ranFor, row = { rate_milli: 500 }, ended = false, revyl = false, added, credited, usedNow }) => {
+      seedPhoneAccount();
+      const startedAt = clock - ranFor * 1000;
+      const readyAt = row.ready_at === null ? null : startedAt;
+      seedPhone("ses_s", 0, startedAt, "live", true, { credited_milli: 0, ...(revyl ? { provider: "revyl", cost_micros: 0 } : {}), ...row });
+      const used = () => Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli);
+      const usedBefore = used();
+      const at = (ms: number | null) => (ms == null ? null : new Date(ms).toISOString());
+      const answer = async () => {
+        if (ended) {
+          const end = { state: "ended", ready_at: at(readyAt), ended_at: at(clock), cost: { billed_seconds: billed, accrued_microunits: "0" } };
+          expect((await nomacDelivery("ses_s", startedAt, "phone.ended", end)).status).toBe(200);
+        } else {
+          expect((await harness.send(OWNER, "GET", "/cloud/phone")).status).toBe(200);
+        }
+      };
+      if (revyl) liveRevylPhone("ses_s", startedAt, billed);
+      else if (!ended) liveNomacPhone("ses_s", startedAt, billed);
+      await answer();
+      await answer();
+      expect(used() - usedBefore).toBe(added);
+      expect(harness.row("select credited_milli from cloud_phones where phone_id = 'ses_s'").credited_milli).toBe(credited);
+      const state = await (await harness.send(OWNER, "GET", "/cloud/account")).json() as CloudAccountState;
+      expect(state.phone?.creditsUsedMilli).toBe(usedNow);
+    },
+  );
+
+  it("a phone's charge is never below its billed minutes at its lowest ad rate, whatever its row says its ad minutes took off", async () => {
+    seedPhoneAccount();
+    const startedAt = clock - 5 * 60_000;
+    // Pricing v3: 500 a minute, minutes taken off at 400; a row that says far more was taken off than 5 minutes can.
+    seedPhone("ses_floor", 0, startedAt, "live", true, { rate_milli: 500, ad_saved_milli: 50_000, ad_rate_milli: 400 });
+    const usedBefore = Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli);
+    expect((await nomacDelivery("ses_floor", startedAt, "phone.ended", { state: "ended", ended_at: new Date(clock).toISOString(), cost: { billed_seconds: 300, accrued_microunits: "0" } })).status).toBe(200);
+    // Its final charge: 5 minutes at 400, into the balance once.
+    expect(Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli)).toBe(usedBefore + 2_000);
+    expect(phoneCreditMilliOf({ ...harness.row("select * from cloud_phones where phone_id = 'ses_floor'"), state: "live", ready_at: startedAt } as never, clock)).toBe(2_000);
+  });
+
+  it("a phone NoMac ended keeps the reason its webhook gives beside the session (the session carries none)", async () => {
+    seedPhoneAccount();
+    const startedAt = clock - 5 * 60_000;
+    seedPhone("ses_idle", 0, startedAt, "live", true);
+    const ended = { state: "stopped", shutdown_at: new Date(clock).toISOString(), cost: { billed_seconds: 300, accrued_microunits: "0" } };
+    expect((await nomacDelivery("ses_idle", startedAt, "phone.ended", ended, { reason: "idle" })).status).toBe(200);
+    expect(harness.row("select state, end_reason from cloud_phones where phone_id = 'ses_idle'")).toEqual({ state: "ended", end_reason: "idle" });
+  });
+
+  /*
+   * Which chat drove which phone lives on the account: a report links a pair once, whatever repeats it (a retry, a
+   * second brain), never another account's phone; a chat's use, the period's phones and the minutes used all read the
+   * seconds the charge counts (`phoneSeconds`), shown to one decimal.
+   */
+  it("a chat's phones are kept on the account: linked once, never another account's, capped, read from the charged seconds", async () => {
+    seedPhoneAccount();
+    // A NoMac phone NoMac billed its whole minutes for, though it ran 87 s; then more phones than `recent` shows.
+    seedPhone("ses_chat_old", 0, PERIOD + HOUR, "ended", true, { ended_at: PERIOD + HOUR + 87_000, billed_seconds: 120, credited_milli: 1450 });
+    for (let n = 0; n < 10; n += 1) seedPhone(`ses_newer_${n}`, 1, PERIOD + 2 * HOUR + n * 60_000);
+    // A phone of this chat still running: 41 s so far.
+    seedPhone("ses_chat_live", 0, clock - 41_000, "live", true, { credited_milli: 0 });
+    // A phone of the period before (its credits not this period's).
+    seedPhone("ses_last_period", 2, PERIOD - DAY, "ended", true);
+    harness.insert("cloud_phones", { phone_id: "ses_theirs", user_id: OTHER, device: "iphone", state: "ended", created_at: PERIOD + HOUR, ready_at: PERIOD + HOUR, ended_at: PERIOD + HOUR + 60_000, billed_seconds: 60, cost_micros: 0, free: 0, updated_at: PERIOD + HOUR, credits: 1, credited_milli: 1000 });
+    const post = (phoneId: string, chatId = "chat-1") => harness.send(OWNER, "POST", "/cloud/phone/chat", { phoneId, chatId });
+    const link = async (phoneId: string, chatId = "chat-1") => (await (await post(phoneId, chatId)).json()) as { linked: boolean };
+    const links = () => harness.rows("select phone_id, user_id, chat_id from cloud_phone_chats where chat_id not like 'filler-%' order by phone_id");
+
+    expect(await link("ses_chat_old")).toEqual({ ok: true, linked: true });
+    expect(await link("ses_chat_live")).toEqual({ ok: true, linked: true });
+    // The same pair again (a retry, another brain of the account): nothing new.
+    expect(await link("ses_chat_live")).toEqual({ ok: true, linked: false });
+    // Another account's phone, by its id: never linked, under any chat.
+    expect(await link("ses_theirs")).toEqual({ ok: true, linked: false });
+    expect((await (await harness.send(OTHER, "POST", "/cloud/phone/chat", { phoneId: "ses_chat_old", chatId: "chat-1" })).json())).toEqual({ ok: true, linked: false });
+    // A phone of an earlier period: not this period's use, never linked.
+    expect(await link("ses_last_period")).toEqual({ ok: true, linked: false });
+    expect((await post("ses_chat_old", "not a chat id")).status).toBe(400);
+    expect(links()).toEqual([
+      { phone_id: "ses_chat_live", user_id: OWNER, chat_id: "chat-1" },
+      { phone_id: "ses_chat_old", user_id: OWNER, chat_id: "chat-1" },
+    ]);
+
+    const state = async (chat: string) => (await (await harness.send(OWNER, "GET", `/cloud/phone?chat=${chat}`)).json()) as CloudPhoneState;
+    const chat1 = await state("chat-1");
+    // Its old phone is past the ten `recent` shows, and still counts: 87 s (its own time, not NoMac's 2 minutes) + 41 s.
+    expect(chat1.recent?.some((use) => use.id === "ses_chat_old")).toBe(false);
+    expect(chat1.chatUse).toEqual({ minutes: 2.1, seconds: 128, phones: 2 });
+    // The running phone as `recent` lists it: the same seconds, and whole minutes (at least 1) where apps read an integer.
+    expect(chat1.recent?.find((use) => use.id === "ses_chat_live")).toMatchObject({ minutes: 1, seconds: 41 });
+    // Minutes used: every credits phone's charged seconds (87 + 10 x 60 + 41 = 728), down to whole minutes on the wire.
+    expect(chat1.minutes).toMatchObject({ used: 12, usedSeconds: 728 });
+    expect(Number.isInteger(chat1.minutes!.used) && Number.isInteger(chat1.minutes!.included) && Number.isInteger(chat1.minutes!.left)).toBe(true);
+    expect((await state("chat-2")).chatUse).toEqual({ minutes: 0, seconds: 0, phones: 0 });
+    // 87 s alone reads 1.4 minutes: down to the tenth, never more than was charged (not 1.5, nor 2 whole minutes).
+    expect(await link("ses_chat_old", "chat-old")).toEqual({ ok: true, linked: true });
+    expect((await state("chat-old")).chatUse).toEqual({ minutes: 1.4, seconds: 87, phones: 1 });
+
+    // At most 50 chats a phone: the 51st links nothing.
+    for (let n = 0; n < 47; n += 1) harness.insert("cloud_phone_chats", { phone_id: "ses_chat_old", user_id: OWNER, chat_id: `filler-${n}`, created_at: clock });
+    expect(Number(harness.row("select count(*) as n from cloud_phone_chats where phone_id = 'ses_chat_old'").n)).toBe(49);
+    expect(await link("ses_chat_old", "chat-50")).toEqual({ ok: true, linked: true });
+    expect(await link("ses_chat_old", "chat-51")).toEqual({ ok: true, linked: false });
+    // A burst of reports is refused (the `phone_chat` bucket: 60 a minute).
+    const statuses: number[] = [];
+    for (let n = 0; n < 60; n += 1) statuses.push((await post("ses_chat_live", `burst-${n}`)).status);
+    expect(statuses).toContain(429);
+
+    // The period's turn removes the links of the phones before it (a free plan's next period starts with the next month).
+    const month = new Date(clock);
+    clock = Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 1, 1);
+    harness.exec("update cloud_accounts set plan = 'free', stripe_status = null, stripe_subscription_id = null, period_end = ? where user_id = ?", clock - HOUR, OWNER);
+    expect((await harness.send(OWNER, "GET", "/cloud/account")).status).toBe(200);
+    expect(harness.rows("select phone_id from cloud_phone_chats where user_id = ?", OWNER)).toEqual([]);
+
+    // The links go with the account (NoMac answers it holds nothing more for the label).
+    harness.insert("cloud_phone_chats", { phone_id: "ses_chat_live", user_id: OWNER, chat_id: "chat-after", created_at: clock });
+    const inner = harness.net.fetchStub;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes("/api/v1/simulator/sessions")) return new Response(JSON.stringify({ sessions: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      if (url.includes("/api/v1/simulator/labels/")) return new Response("{}", { status: 404, headers: { "content-type": "application/json" } });
+      return inner(input, init);
+    });
+    await deleteCloudAccount({ ...harness.env, PUSH_RELAY_URL: "https://relay.test", DIRECTORY_AUTH_SECRET: "directory-secret", ACTIVITY_RELAY: { fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }) } } as never, OWNER);
+    expect(harness.rows("select phone_id from cloud_phone_chats")).toEqual([]);
+  });
 
   it("a phone found with no row (its start's answer was lost) is billed in credits", async () => {
     seedPhoneAccount();
@@ -4962,6 +7205,9 @@ describe("ADE Cloud iPhone", () => {
     seedPhoneAccount({ extra_enabled: 0 });
     harness.exec("update cloud_accounts set used_milli = included_milli - 5000 where user_id = ?", OWNER);
     seedPhone("ses_live", 5, clock - 5 * 60_000, "live");
+    // Pricing v3 on since the phone began: a new phone would bill 500 a minute, this one still bills 1,000 (its row's rate), so it stops at its own.
+    Object.assign(harness.env, { PRICING_V3: "all" });
+    harness.insert("cloud_settings", { key: "pricing_v3", value: "all", updated_at: NOW });
     const nomacCalls: string[] = [];
     let state = "ready";
     const network = harness.net.fetchStub;
@@ -5922,16 +8168,18 @@ describe("ADE Cloud server frees (the computer deleted, its lane kept)", () => {
     expect(harness.net.instances.has(INSTANCE)).toBe(false);
   });
 
-  it("reads a busy file from before the free again: a turn that just ended frees at the computer's next check", async () => {
-    // The computer writes the file once a minute: it still says busy right after the work ended.
+  // The computer writes the file once a minute: right after a turn ended it still says busy; right after a start there is none yet.
+  it.each<[string, (startedAt: number) => string]>([
+    ["a busy file from before the free: a turn that just ended", (startedAt) => JSON.stringify({ busy: true, reasons: ["terminal"], updatedAt: startedAt - 30_000 })],
+    ["no file yet: a computer that just started", () => ""],
+  ])("reads %s again, and frees at the computer's next check", async (_label, early) => {
     let reads = 0;
     const exec = harness.net.hooks.exec!;
     harness.net.hooks.exec = (id, command) => {
       if (!command.includes("keep-awake.json")) return exec(id, command);
       reads += 1;
-      const stale = reads <= 2;
       const startedAt = Number(job().created_at);
-      return { exit_code: 0, stdout: JSON.stringify(stale ? { busy: true, reasons: ["terminal"], updatedAt: startedAt - 30_000 } : { busy: false, reasons: [], updatedAt: startedAt + 60_000 }) };
+      return { exit_code: 0, stdout: reads <= 2 ? early(startedAt) : JSON.stringify({ busy: false, reasons: [], updatedAt: startedAt + 60_000 }) };
     };
     expect((await start()).status).toBe(201);
     await drive();
@@ -5952,6 +8200,69 @@ describe("ADE Cloud server frees (the computer deleted, its lane kept)", () => {
     await drive();
     expect(providerCalls(harness, new RegExp(`POST .*/instances/${INSTANCE}/start$`)).length > 0).toBe(!held);
     expect(await record()).toEqual(expect.objectContaining(held ? { state: "failed", laneKept: null } : { state: "done", laneKept: true }));
+  });
+
+  it.each([
+    { rested: "sleeping", woke: "wake", back: "sleep" },
+    { rested: "stopped", woke: "start", back: "stop" },
+  ])("a free that woke a $rested computer and then fails puts it back $rested, and its delete needs nothing from the computer", async ({ rested, woke, back }) => {
+    harness.net.instances.get(INSTANCE)!.status = rested;
+    harness.exec("update cloud_computers set status = ? where instance_id = ?", rested, INSTANCE);
+    // What runs on it never reads: the free fails after its re-reads, with the computer awake.
+    shell.keepAwake = "";
+    expect((await start()).status).toBe(201);
+    await drive();
+    expect(await record()).toEqual(expect.objectContaining({ state: "failed", error: "DAEX couldn't tell whether the agent is still working, so the computer stays. Try again in a moment." }));
+    expect(providerCalls(harness, new RegExp(`POST .*/instances/${INSTANCE}/${back}$`))).toHaveLength(1);
+    expect([harness.net.instances.get(INSTANCE)!.status, computer(harness).status, computer(harness).awake_since]).toEqual([rested, rested, null]);
+    expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? order by id", INSTANCE)).toEqual([
+      { action: woke, reason: "free" },
+      { action: back, reason: "free_undone" },
+    ]);
+    // The person's delete of the resting computer: no wake, no command on it.
+    const commands = ran.length;
+    expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${INSTANCE}`)).status).toBe(200);
+    expect([ran.length, providerCalls(harness, new RegExp(`POST .*/instances/${INSTANCE}/start$`))]).toEqual([commands, [expect.anything()]]);
+    expect(computer(harness).deleted_at).not.toBeNull();
+  });
+
+  // Someone started to use the computer between the free's wake and its failure: the put-back would end that work.
+  it.each<[string, () => void, boolean?]>([
+    ["its brain reported real work on it", () => harness.exec("update cloud_computers set last_active_at = ? where instance_id = ?", clock, INSTANCE)],
+    ["a person sent a message on it", () => harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-1", turn_id: "turn-1", kind: "sent", instance_id: INSTANCE, at: clock })],
+    // A refused message's row (`ref:`) and a released first message's (`rel:`) are no person's counted message: it goes back to rest.
+    ["only rows that are no counted message were written", () => {
+      for (const turnId of ["ref:m-1", "rel:first-1"]) harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-1", turn_id: turnId, kind: "sent", instance_id: INSTANCE, at: clock });
+    }, false],
+  ])("a free that woke a computer and then fails leaves it awake when %s since the wake", async (_name, use, awake = true) => {
+    harness.net.instances.get(INSTANCE)!.status = "sleeping";
+    harness.exec("update cloud_computers set status = 'sleeping' where instance_id = ?", INSTANCE);
+    shell.keepAwake = "";
+    const read = harness.net.hooks.exec!;
+    let used = false;
+    harness.net.hooks.exec = (id, command) => {
+      if (!used && command.includes("keep-awake.json")) {
+        used = true;
+        use();
+      }
+      return read(id, command);
+    };
+    expect((await start()).status).toBe(201);
+    await drive();
+    expect(await record()).toEqual(expect.objectContaining({ state: "failed" }));
+    expect([computer(harness).status, providerCalls(harness, new RegExp(`POST .*/instances/${INSTANCE}/sleep$`)).length]).toEqual(awake ? ["running", 0] : ["sleeping", 1]);
+    expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? order by id", INSTANCE))
+      .toEqual([{ action: "wake", reason: "free" }, ...(awake ? [] : [{ action: "sleep", reason: "free_undone" }])]);
+  });
+
+  it("a free whose check finds the agent working leaves the computer it woke awake for it", async () => {
+    harness.net.instances.get(INSTANCE)!.status = "sleeping";
+    harness.exec("update cloud_computers set status = 'sleeping' where instance_id = ?", INSTANCE);
+    shell.keepAwake = JSON.stringify({ busy: true, reasons: ["chat"], updatedAt: clock + DAY });
+    expect((await start()).status).toBe(201);
+    await drive();
+    expect(await record()).toEqual(expect.objectContaining({ state: "failed", error: "The agent is still working. Stop it or wait, then free the computer." }));
+    expect([computer(harness).status, providerCalls(harness, new RegExp(`POST .*/instances/${INSTANCE}/sleep$`))]).toEqual(["running", []]);
   });
 
   it.each<[string, () => void, string]>([
@@ -6139,6 +8450,14 @@ describe("sponsored cards", () => {
     Object.assign(harness.env, { GRAVITY_LIVE: "1" });
     setting("gravity_live", "on");
   };
+  // ADE Free Models (`freeModels.ts`) reach the account: both keys, the deploy ceiling, and the account a tester.
+  const freeModelsOn = () => {
+    Object.assign(harness.env, { GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all" });
+    setting("gravity_inference", "testers");
+    harness.insert("cloud_sponsored_testers", { user_id: OWNER, added_at: NOW });
+  };
+  const freeModelChat = (chatId: string, overrides: Row = {}) =>
+    harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: chatId, first_at: NOW, last_at: NOW, requests: 1, ...overrides });
 
   beforeEach(() => {
     gravityCalls = [];
@@ -6174,12 +8493,48 @@ describe("sponsored cards", () => {
     // A reload or a second screen asks for the same reply: the same card, no second request.
     expect(await (await send(OWNER, "/cloud/sponsored/ad", adBody())).json()).toEqual(first);
     expect(gravityCalls).toHaveLength(1);
-    // Two screens ask for a new reply at the same moment: Gravity is asked once.
+    // Two screens ask for a new reply at the same moment: Gravity is asked once, and the second waits for its card.
     const both = await Promise.all([1, 2].map(async () => (await send(OWNER, "/cloud/sponsored/ad", adBody({ turnId: "turn-2" }))).json() as Promise<{ ad: Row | null }>));
     expect(gravityCalls).toHaveLength(2);
-    expect(both.filter((answer) => answer.ad).length).toBe(1);
+    expect(both.filter((answer) => answer.ad).length).toBe(2);
     // No chat text is kept on the server.
     expect(JSON.stringify(harness.rows("select * from cloud_sponsored_turns"))).not.toContain("database");
+  });
+
+  it("a card asked for when the turn's message is sent is the turn's one request: the ask at its reply's end checks every rule again and reads it, and an older app's ask at the reply's end works as before", async () => {
+    const ask = async (body: Row) => (await send(OWNER, "/cloud/sponsored/ad", adBody(body))).json() as Promise<{ ad: Row | null; reason?: string }>;
+    const atSend = { phase: "send", messages: [{ role: "assistant", content: "Use Postgres." }, { role: "user", content: "and a queue?" }] };
+    // Two screens (or a message and one sent during the turn) ask under the turn at the same moment: Gravity is asked once.
+    const both = await Promise.all([ask({ turnId: "msg-key-1", ...atSend }), ask({ turnId: "msg-key-1", ...atSend })]);
+    expect(gravityCalls).toHaveLength(1);
+    expect(gravityCalls[0]!.body.messages).toEqual(atSend.messages);
+    const held = both.find((answer) => answer.ad)!;
+    expect(held.ad).toMatchObject({ brand: "Neon" });
+    // The reply's end, under the same turn: the held card, and no second request.
+    expect(await ask({ turnId: "msg-key-1" })).toEqual(held);
+    expect(gravityCalls).toHaveLength(1);
+    // A turn whose card didn't fill at the send: the reply's end asks once more, with the reply's text; never a third time.
+    gravityAnswer = {};
+    expect(await ask({ turnId: "msg-key-2", ...atSend })).toEqual({ ad: null, reason: "no_fill" });
+    expect(await ask({ turnId: "msg-key-2" })).toEqual({ ad: null, reason: "no_fill" });
+    expect(await ask({ turnId: "msg-key-2" })).toEqual({ ad: null, reason: "no_fill" });
+    expect(gravityCalls).toHaveLength(3);
+    expect(gravityCalls[2]!.body.messages).toEqual(adBody().messages);
+    // An older app asks only at the reply's end, under the finished turn: one request, as before.
+    gravityAnswer = AD;
+    expect((await ask({ turnId: "turn-old" })).ad).toMatchObject({ brand: "Neon" });
+    expect(await ask({ turnId: "turn-old" })).toMatchObject({ ad: { brand: "Neon" } });
+    expect(gravityCalls).toHaveLength(4);
+    // The send's ask is refused by the same rules: another account's computer gets nothing, and nothing goes.
+    harness.exec("update cloud_computers set user_id = ? where instance_id = ?", OTHER, INSTANCE);
+    expect(await ask({ turnId: "msg-key-3", ...atSend })).toEqual({ ad: null, reason: "not_cloud" });
+    expect(gravityCalls).toHaveLength(4);
+    // The send's ask filled, then the person said no during the reply: the reply's end is refused, the kept card never sent.
+    harness.exec("update cloud_computers set user_id = ? where instance_id = ?", OWNER, INSTANCE);
+    expect((await ask({ turnId: "msg-key-4", ...atSend })).ad).toMatchObject({ brand: "Neon" });
+    harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+    expect(await ask({ turnId: "msg-key-4" })).toEqual({ ad: null, reason: "consent" });
+    expect(gravityCalls).toHaveLength(5);
   });
 
   // App Tracking Transparency: an iPhone sends the hashed email only once the person allowed tracking.
@@ -6221,11 +8576,42 @@ describe("sponsored cards", () => {
     ["the chat doesn't run on that computer", () => undefined, { chatId: "chat-elsewhere" }, "not_cloud"],
     ["the chat is a subagent's", () => { harness.exec("update cloud_chat_copies set parent_chat_id = 'chat-0' where chat_id = 'chat-1'"); }, {}, "not_cloud"],
     ["the account used today's ads", () => { harness.insert("cloud_sponsored_days", { day: new Date(NOW).toISOString().slice(0, 10), user_id: OWNER, kind: "ad_request", count: 120 }); }, {}, "limit"],
+    ["a chat ADE Free Models served, without the account's yes to them", () => { freeModelsOn(); freeModelChat("chat-1"); }, { instanceId: null }, "consent"],
+    ["a chat ADE Free Models never served names no computer", () => { freeModelsOn(); }, { instanceId: null }, "not_cloud"],
+    ["a chat ADE Free Models served, used today's free-model cards", () => {
+      freeModelsOn();
+      freeModelChat("chat-1");
+      harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, terms_version: 1 });
+      harness.insert("cloud_sponsored_days", { day: new Date(NOW).toISOString().slice(0, 10), user_id: OWNER, kind: "fm_ad", count: 400 });
+    }, { instanceId: null }, "limit"],
   ])("no card and nothing sent to Gravity when %s", async (_label, arrange, overrides, reason) => {
     arrange();
     const answer = await (await send(OWNER, "/cloud/sponsored/ad", adBody(overrides))).json();
     expect(answer).toEqual({ ad: null, reason });
     expect(gravityCalls).toEqual([]);
+  });
+
+  it("a chat ADE Free Models served gets cards on a paid plan and on the person's own machine, with their own yes and the last call's usage", async () => {
+    freeModelsOn();
+    harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro' where user_id = ?", OWNER);
+    // The Free plan's answer doesn't count here; the answer to ADE Free Models does.
+    harness.exec("delete from cloud_sponsored_consent");
+    harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, terms_version: 1 });
+    freeModelChat("chat-free", { last_usage_json: JSON.stringify({ model: "@cf/zai-org/glm-5.3-flash", inputTokens: 1200, cachedInputTokens: 200, outputTokens: 80 }) });
+    const answer = await (await send(OWNER, "/cloud/sponsored/ad", adBody({ instanceId: null, chatId: "chat-free" }))).json() as { ad: Row | null };
+    expect(answer.ad).toMatchObject({ brand: "Neon" });
+    expect(gravityCalls).toHaveLength(1);
+    expect(gravityCalls[0]!.body).toMatchObject({
+      user: { hashed_email: "f".repeat(64) },
+      usage: { model: "@cf/zai-org/glm-5.3-flash", inputTokens: 1200, cachedInputTokens: 200, outputTokens: 80 },
+    });
+    // Counted against the free-model cards' own day, not the Free plan's.
+    expect(harness.rows("select kind, count from cloud_sponsored_days where user_id = ? and kind in ('fm_ad', 'ad_request')", OWNER)).toEqual([{ kind: "fm_ad", count: 1 }]);
+    // The paid plan's other chats get none, and a chat served more than a day ago is like any other again.
+    expect(await (await send(OWNER, "/cloud/sponsored/ad", adBody({ turnId: "turn-2" }))).json()).toEqual({ ad: null, reason: "plan" });
+    clock = NOW + DAY + 60_000;
+    expect(await (await send(OWNER, "/cloud/sponsored/ad", adBody({ instanceId: null, chatId: "chat-free", turnId: "turn-3" }))).json()).toEqual({ ad: null, reason: "plan" });
+    expect(gravityCalls).toHaveLength(1);
   });
 
   // Gravity's renderer: only a client that draws Gravity's design gets it, and only what that renderer draws.
@@ -6356,9 +8742,21 @@ describe("sponsored cards", () => {
     harness.exec("update cloud_accounts set paid_plan = 'plus', included_milli = 100000, used_milli = 0 where user_id = ?", OWNER);
     const max = await (await owner("account", { userId: OWNER, plan: "max" })).json() as { account: Row };
     expect([max.account.inForce, (await accountState()).hours.includedMilli]).toEqual([expect.objectContaining({ plan: "max", hours: 2000 }), 2_000_000]);
+
+    // Under Pricing v3 the tool reads and sets credits as the app shows them (x10): Plus is 1,000, and 500 credits are 50 old units.
+    await owner("account", { userId: OWNER, reset: true });
+    // Before it reaches the account, credits are old units, with the same bound as hours.
+    expect((await owner("account", { userId: OWNER, credits: 10_001 })).status).toBe(400);
+    Object.assign(harness.env, { PRICING_V3: "all" });
+    harness.insert("cloud_settings", { key: "pricing_v3", value: "all", updated_at: NOW });
+    const shown = await (await owner("account", { userId: OWNER })).json() as { account: { creditScale: number; real: Row; inForce: Row } };
+    expect([shown.account.creditScale, shown.account.real.credits, shown.account.real.hours]).toEqual([10, 1000, 100]);
+    const testCredits = await (await owner("account", { userId: OWNER, credits: 500 })).json() as { account: { test: Row } };
+    expect([testCredits.account.test.credits, harness.row("select test_hours_milli from cloud_accounts where user_id = ?", OWNER).test_hours_milli]).toEqual([500, 50_000]);
+    expect((await owner("account", { userId: OWNER, credits: 500, hours: 50 })).status).toBe(400);
   });
 
-  it("where ads reach Free, a no runs Small at half a Medium-hour, a yes at none, each charged for its own stretch; an older no is asked again; ads off frees Small", async () => {
+  it("where ads reach Free, a no runs Small at half a Medium-hour, a card asked for under a yes at none, each charged for its own stretch; an older no is asked again; ads off frees Small", async () => {
     harness.env.CLOUD_OWNER_TOKEN = "owner-token-test";
     harness.exec("update cloud_computers set multiplier_milli = 0 where instance_id = ?", INSTANCE);
     expect((await owner("settings", { key: "gravity_ads", value: "all" })).status).toBe(200);
@@ -6369,10 +8767,10 @@ describe("sponsored cards", () => {
     expect((await harness.send(OWNER, "PUT", "/cloud/sponsored/consent", { consent: "declined" })).status).toBe(200);
     expect(computer(harness).multiplier_milli).toBe(500);
     // A yes from where Gravity shows no cards would be unlimited Small for nothing: refused.
-    const fromWhere = (cf: Row) => (method: string, path: string, body?: Row) => {
+    const fromWhere = (cf: Row) => (method: string, path: string, body?: Row, headers: Record<string, string> = {}) => {
       const request = new Request(`https://directory.test${path}`, {
         method,
-        headers: { authorization: `Bearer ${tokens[OWNER]}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.7" },
+        headers: { authorization: `Bearer ${tokens[OWNER]}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.7", ...headers },
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
       Object.defineProperty(request, "cf", { value: cf });
@@ -6398,30 +8796,47 @@ describe("sponsored cards", () => {
     const declined = await accountState();
     expect([declined.sponsored?.smallNeedsCards, declined.catalog.sizes.find((size) => size.tier === "small")?.multiplierMilli]).toEqual([true, 500]);
     clock += HOUR;
-    expect((await harness.send(OWNER, "PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true })).status).toBe(200);
+    expect((await harness.send(OWNER, "PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true }, { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION })).status).toBe(200);
+    const fromUS = fromWhere({ country: "US", regionCode: "TX" });
+    const fromCanada = fromWhere({ country: "CA" });
+    // A look is a card asked for under a finished reply in a cloud chat, a new reply each time.
+    let turns = 0;
+    const look = (from: typeof fromBrazil, turnId = `look-${(turns += 1)}`) =>
+      from("POST", "/cloud/sponsored/ad", adBody({ turnId })).then((response) => response.json() as Promise<{ ad: Row | null; reason?: string }>);
+    const looks = async (from: typeof fromBrazil) => expect((await look(from)).ad).toMatchObject({ brand: "Neon" });
+    const lookedAt = () => harness.row("select looked_at from cloud_sponsored_consent where user_id = ?", OWNER).looked_at;
+    // The yes is no look, and neither is the chat or a terminal open: Small uses credits until a card is asked for.
+    expect(await (await fromUS("POST", "/cloud/sponsored/seen", { instanceId: INSTANCE, device: DEVICE })).json()).toEqual({ ok: true });
+    expect([computer(harness).multiplier_milli, lookedAt()]).toEqual([500, null]);
+    // One from the US frees Small at once, whatever Gravity answers (here no card to show).
+    gravityAnswer = {};
+    expect(await look(fromUS)).toEqual({ ad: null, reason: "no_fill" });
+    gravityAnswer = AD;
     expect([computer(harness).multiplier_milli, usedMilli(harness) - used]).toEqual([0, 500]);
-    // An hour on the yes adds nothing to the meter.
+    // An hour on the look adds nothing to the meter.
     clock += HOUR;
     expect((await accountState()).hours.usedMilli - used).toBe(500);
-    // The yes keeps Small free only while the person opens a cloud chat from the US: 7 days without
+    // The yes keeps Small free only while cards are asked for from the US: 7 days without
     // (away, or a yes given once through a VPN) and Small uses credits until the next one.
     clock += 7 * DAY + HOUR;
     expect(await syncAllSmallRates(harness.env as never, clock)).toBe(1);
     expect(computer(harness).multiplier_milli).toBe(500);
     expect((await accountState()).sponsored).toMatchObject({ consent: "granted", smallNeedsLook: true });
-    const fromUS = fromWhere({ country: "US", regionCode: "TX" });
-    const fromCanada = fromWhere({ country: "CA" });
-    const look = (from: typeof fromBrazil) => from("POST", "/cloud/sponsored/seen", { instanceId: INSTANCE, device: DEVICE }).then((response) => response.json());
-    // No look from where Gravity shows no cards; Canada shows cards, but there Small uses credits.
-    expect(await look(fromBrazil)).toEqual({ ok: false });
-    expect(await look(fromCanada)).toEqual({ ok: true });
+    // No card where Gravity shows none; Canada shows cards, but there Small uses credits.
+    expect(await look(fromBrazil)).toEqual({ ad: null, reason: "country" });
+    await looks(fromCanada);
     expect(computer(harness).multiplier_milli).toBe(500);
     const inCanada = ((await (await fromCanada("GET", "/cloud/account")).json()) as CloudAccountState).sponsored;
     expect([inCanada?.smallOutsideUS, inCanada?.smallNeedsCards]).toEqual([true, undefined]);
-    // A look from the US frees Small at once.
-    expect(await look(fromUS)).toEqual({ ok: true });
+    // A card asked for from the US frees Small at once.
+    await looks(fromUS);
     expect(computer(harness).multiplier_milli).toBe(0);
     expect((await accountState()).sponsored?.smallNeedsLook).toBeUndefined();
+    // The same reply asked again (a reload, a second screen) is the same look: it moves nothing.
+    const looked = lookedAt();
+    clock += 2 * HOUR;
+    expect((await look(fromUS, `look-${turns}`)).ad).toMatchObject({ brand: "Neon" });
+    expect(lookedAt()).toBe(looked);
     // A yes again from abroad keeps that US look: on a trip, Small stays free for the week.
     expect((await fromCanada("PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true })).status).toBe(200);
     expect(computer(harness).multiplier_milli).toBe(0);
@@ -6439,28 +8854,30 @@ describe("sponsored cards", () => {
       harness.rows("select 1 from cloud_abuse_events where kind = 'small_cloud_look'").length,
     ];
     clock += HOUR;
-    expect(await look(fromWhere({ country: "US", regionCode: "TX", asn: 7922 }))).toEqual({ ok: true });
+    await looks(fromWhere({ country: "US", regionCode: "TX", asn: 7922 }));
     expect(tripped()).toEqual([0, 0]);
     // With no live Small on the account, the look keeps nothing free: no alert.
     harness.exec("update cloud_computers set cpu = 4, memory_gb = 8 where instance_id = ?", INSTANCE);
     clock += HOUR;
-    expect(await look(fromComputer)).toEqual({ ok: true });
+    await looks(fromComputer);
     expect(tripped()).toEqual([0, 0]);
     harness.exec("update cloud_computers set cpu = 2, memory_gb = 4 where instance_id = ?", INSTANCE);
     clock += HOUR;
-    expect(await look(fromComputer)).toEqual({ ok: true });
+    await looks(fromComputer);
     expect([computer(harness).multiplier_milli, ...tripped()]).toEqual([0, 1, 1]);
     // The next one that week is the same alert.
     clock += HOUR;
-    expect(await look(fromComputer)).toEqual({ ok: true });
+    await looks(fromComputer);
     expect(tripped()).toEqual([1, 1]);
     expect(await smallCloudLookAlarms(harness.env as never, clock)).toHaveLength(1);
     clock += HOUR;
-    expect(await look(fromWhere({ country: "US", regionCode: "TX", asn: 7922 }))).toEqual({ ok: true });
+    await looks(fromWhere({ country: "US", regionCode: "TX", asn: 7922 }));
     expect(await smallCloudLookAlarms(harness.env as never, clock)).toEqual([]);
-    // A yes from the US restarts the week too, so one from the computer's network trips it as well (a new week, a new alert).
+    // A yes from the computer's network is no look: nothing restarts and nothing trips. Its next card does (a new week, a new alert).
     clock += 7 * DAY;
-    expect((await fromComputer("PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true })).status).toBe(200);
+    expect((await fromComputer("PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true }, V3_HEADER)).status).toBe(200);
+    expect(tripped()).toEqual([1, 1]);
+    await looks(fromComputer);
     expect([computer(harness).multiplier_milli, ...tripped()]).toEqual([0, 2, 2]);
     expect(await smallCloudLookAlarms(harness.env as never, clock)).toHaveLength(1);
     // An activity report sent through another network (it uses the account's own sign-in) rewrites the
@@ -6473,7 +8890,7 @@ describe("sponsored cards", () => {
     seedComputer(harness, { instance_id: "cloud-e", user_id: "user_e", join_asn: DATACENTER, created_at: clock - DAY });
     expect(await smallCloudLookAlarms(harness.env as never, clock)).toHaveLength(1);
     clock += 7 * DAY;
-    expect(await look(fromComputer)).toEqual({ ok: true });
+    await looks(fromComputer);
     expect(tripped()).toEqual([3, 3]);
     harness.exec("delete from cloud_computers where user_id in ('user_b', 'user_c', 'user_d', 'user_e')");
     // A no keeps nothing of where the person looked from: the look's network goes with its time.
@@ -6528,11 +8945,13 @@ describe("sponsored cards", () => {
     expect(await state(US)).toMatchObject({ consent: "declined", gpcOff: true });
     expect((await state(US))?.startsOn).toBeUndefined();
     harness.exec("delete from cloud_sponsored_consent");
-    // Told in the US: the yes is saved as the notice's, Small runs free, and cards go to Gravity from there.
-    expect(await choose(US, "notice")).toBe(200);
+    // Told in the US: the yes is saved as the notice's and cards go to Gravity from there. The notice is no
+    // look: Small runs free from the first card asked for.
+    expect(await choose(US, "notice", { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION })).toBe(200);
     expect(saved()).toEqual({ consent: "granted", source: "notice", country: "US" });
-    expect(computer(harness).multiplier_milli).toBe(0);
+    expect(computer(harness).multiplier_milli).toBe(500);
     expect(((await (await from(US, "POST", "/cloud/sponsored/ad", adBody())).json()) as { ad: Row | null }).ad).toMatchObject({ brand: "Neon" });
+    expect(computer(harness).multiplier_milli).toBe(0);
     // From the UK or California that yes doesn't hold: the person is asked, and no card goes to Gravity.
     expect((await state("GB"))?.consent).toBeNull();
     expect((await state("US-CA"))?.consent).toBeNull();
@@ -6623,6 +9042,57 @@ describe("sponsored cards", () => {
     expect(saved()).toEqual({ consent: "declined", source: "answer", country: "US" });
   });
 
+  // Old apps, until the minimum version blocks them: a request with no `X-ADE-Pricing: 3` gets the rule before Pricing v3.
+  const V3_HEADER = { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+  const pricingAll = () => {
+    Object.assign(harness.env, { PRICING_V3: "all" });
+    setting("pricing_v3", "all");
+  };
+  const resting = (usedAll: boolean) => {
+    if (usedAll) harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    harness.exec("update cloud_computers set status = 'stopped', awake_since = null, multiplier_milli = 500 where instance_id = ?", INSTANCE);
+    provide(harness, INSTANCE, "stopped");
+  };
+  const SENTENCE = "You're out of DAEX Cloud credits for this period.";
+  it.each<[string, "old" | "new", unknown]>([
+    ["a yes from the US: the look and Small's rate", "old", [NOW, 0]],
+    ["a yes from the US: the look and Small's rate", "new", [null, 500]],
+    ["at 0 credits, a yes, then Small's start", "old", 200],
+    ["at 0 credits, a yes, then Small's start", "new", 402],
+    ["under Pricing v3 at 0 credits, a lapsed look: the refusal", "old", SENTENCE],
+    ["under Pricing v3 at 0 credits, a lapsed look: the refusal", "new", `${SENTENCE}${CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT.ads_on}`],
+    ["under Pricing v3, a live look: the catalog's Small", "old", 0],
+    ["under Pricing v3, a live look: the catalog's Small", "new", 500],
+  ])("an app with no pricing header keeps today's rule: %s (%s app)", async (scenario, app, expected) => {
+    const headers = app === "new" ? V3_HEADER : {};
+    const yes = async () => expect((await harness.send(OWNER, "PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true }, headers)).status).toBe(200);
+    const declined = () => harness.exec("update cloud_sponsored_consent set consent = 'declined', email_hash = null, looked_at = null, decided_at = ? where user_id = ?", NOW - DAY, OWNER);
+    let got: unknown;
+    if (scenario.startsWith("a yes")) {
+      declined();
+      harness.exec("update cloud_computers set multiplier_milli = 500 where instance_id = ?", INSTANCE);
+      await yes();
+      got = [harness.row("select looked_at from cloud_sponsored_consent where user_id = ?", OWNER).looked_at, computer(harness).multiplier_milli];
+    } else if (scenario.startsWith("at 0 credits")) {
+      declined();
+      resting(true);
+      await yes();
+      got = (await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/start`, {}, headers)).status;
+    } else if (scenario.includes("refusal")) {
+      pricingAll();
+      harness.exec("update cloud_sponsored_consent set looked_at = ? where user_id = ?", NOW - 10 * DAY, OWNER);
+      resting(true);
+      const refused = await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/start`, {}, headers);
+      expect(refused.status).toBe(402);
+      got = ((await refused.json()) as { error: { message: string } }).error.message;
+    } else {
+      pricingAll();
+      const state = (await (await harness.send(OWNER, "GET", "/cloud/account", undefined, headers)).json()) as CloudAccountState;
+      got = state.catalog.sizes.find((size) => size.tier === "small")?.multiplierMilli;
+    }
+    expect(got).toEqual(expected);
+  });
+
   it("forgets where people watched from a day after their last look, twice an hour, for every account", async () => {
     const DAY = 24 * 60 * 60_000;
     const viewer = (user: string, instance: string, seenAt: number) => harness.insert("cloud_sponsored_viewers", { user_id: user, instance_id: instance, ip: "203.0.113.7", ua: "ADE/1", device_type: "desktop", os: "macos", seen_at: seenAt });
@@ -6669,5 +9139,4001 @@ describe("sponsored cards", () => {
     clock = NOW + 11 * 60_000;
     expect(await (await index()).json()).toEqual({ pick: null, reason: "nobody_watching" });
     expect(gravityCalls).toHaveLength(1);
+  });
+});
+
+describe("ADE Free Models", () => {
+  const KEY = "gr_inf_secret_key_1";
+  const CHAT = "/cloud/free-models/v1/chat/completions";
+  const PERSON_IP = "203.0.113.7";
+  const MACHINE_IP = "198.51.100.9";
+  const GRAVITY_DEEPSEEK = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
+  const SSE = [
+    `data: {"id":"c1","object":"chat.completion.chunk","model":"${GRAVITY_DEEPSEEK}","choices":[{"index":0,"delta":{"content":"Hi"}}],"usage":null}`,
+    `data: {"id":"c1","object":"chat.completion.chunk","model":"${GRAVITY_DEEPSEEK}","choices":[],"usage":{"prompt_tokens":1500,"completion_tokens":40,"total_tokens":1540,"prompt_tokens_details":{"cached_tokens":1000}}}`,
+    "data: [DONE]",
+    "",
+  ].join("\n\n");
+  /** The stream in small, uneven pieces, as a network delivers it. */
+  const streamed = () => new Response(new ReadableStream({
+    start(controller) {
+      const bytes = new TextEncoder().encode(SSE);
+      for (let at = 0; at < bytes.length; at += 37) controller.enqueue(bytes.slice(at, at + 37));
+      controller.close();
+    },
+  }), { status: 200, headers: { "content-type": "text/event-stream" } });
+  type Call = { url: string; authorization: string | null; body: Row };
+  let inference: Call[];
+  let adRequests: Row[];
+  /** Gravity's ads API fails (a 5xx) while true. */
+  let adsDown: boolean;
+  let upstream: () => Response;
+  const setting = (key: string, value: string) => harness.exec("insert or replace into cloud_settings (key, value, updated_at) values (?, ?, ?)", key, value, NOW);
+  const chat = (body: Row = {}, headers: Record<string, string> = {}) => harness.send(OWNER, "POST", CHAT, {
+    model: "ade-free/deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }], stream: true, ...body,
+  }, { "x-ade-chat-id": "chat-1", "cf-connecting-ip": MACHINE_IP, ...headers });
+  const DEVICE = { type: "desktop", os: "macos", osVersion: "15.1", ua: "ADE/1.2.133" };
+  /** A request from the person's own device, in the US unless `cf` says otherwise. */
+  const fromPerson = (method: string, path: string, body?: Row, cf: Row = { country: "US", regionCode: "TX" }) => {
+    const request = new Request(`https://directory.test${path}`, {
+      method,
+      headers: { authorization: `Bearer ${tokens[OWNER]}`, "content-type": "application/json", "cf-connecting-ip": PERSON_IP },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    Object.defineProperty(request, "cf", { value: cf });
+    return handleCloudRequest(request, harness.env);
+  };
+
+  beforeEach(() => {
+    inference = [];
+    adRequests = [];
+    adsDown = false;
+    upstream = streamed;
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.startsWith("https://inference.trygravity.ai/")) {
+        inference.push({ url, authorization: new Headers(init?.headers).get("authorization"), body: JSON.parse(String(init?.body)) as Row });
+        return upstream();
+      }
+      if (/trygravity\./.test(url)) {
+        adRequests.push(JSON.parse(String(init?.body)) as Row);
+        if (adsDown) return new Response("{}", { status: 503 });
+        return new Response(JSON.stringify([{ adText: "Serverless Postgres.", title: "Neon", brandName: "Neon", clickUrl: "https://api.trygravity.ai/track/click?p=1" }]), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return inner(input as RequestInfo, init);
+    });
+    Object.assign(harness.env, { GRAVITY_API_KEY: "gravity-key", GRAVITY_INFERENCE_KEY: KEY, GRAVITY_INFERENCE: "all", GRAVITY_LIVE: "1" });
+    setting("gravity_inference", "all");
+    setting("gravity_live", "on");
+    seedAccount(harness, OWNER, { plan: "paid", paid_plan: "pro" });
+    harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "e".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
+    harness.insert("cloud_free_model_viewers", { user_id: OWNER, chat_id: "chat-1", ip: PERSON_IP, ua: "ADE/1", device_type: "desktop", os: "macos", country: "US", seen_at: NOW });
+  });
+
+  it.each<[string, () => void, Row, Record<string, string>, number, string]>([
+    ["the switch is off", () => { setting("gravity_inference", "off"); }, {}, {}, 403, "free_models_off"],
+    ["the inference key is missing", () => { delete (harness.env as unknown as Row).GRAVITY_INFERENCE_KEY; }, {}, {}, 403, "free_models_off"],
+    ["ads are test ads and the account is no tester", () => { setting("gravity_live", "off"); }, {}, {}, 403, "free_models_off"],
+    ["the account never agreed", () => { harness.exec("delete from cloud_free_model_consent"); }, {}, {}, 403, "free_models_consent"],
+    ["the account agreed to older terms", () => { harness.exec("update cloud_free_model_consent set terms_version = 0"); }, {}, {}, 403, "free_models_consent"],
+    // The Free plan's GitHub rule (`freeModelsHoldOf`): the stored hold, checked before the yes.
+    ["a Free account's GitHub account is too new", () => { harness.exec("update cloud_accounts set plan = 'free', free_github_hold = 'github_too_new'"); }, {}, {}, 403, "free_models_locked"],
+    ["a Free account's GitHub check is still running", () => { harness.exec("update cloud_accounts set plan = 'free', free_github_hold = 'github_checking'"); }, {}, {}, 403, "free_models_locked"],
+    ["a paid plan past due (Free's rules) with no card is held", () => { harness.exec("update cloud_accounts set stripe_status = 'past_due', free_github_hold = 'no_github'"); }, {}, {}, 403, "free_models_locked"],
+    ["a held account that never agreed hears of the lock first", () => { harness.exec("update cloud_accounts set plan = 'free', free_github_hold = 'no_github'"); harness.exec("delete from cloud_free_model_consent"); }, {}, {}, 403, "free_models_locked"],
+    // No cards (`freeModelsMeter.ts`): calls or input tokens with no card asked for.
+    ["the account made 400 calls with no card asked for", () => { harness.insert("cloud_free_model_meters", { user_id: OWNER, calls: 400, input_tokens: 0, since_at: NOW - HOUR, updated_at: NOW }); }, {}, {}, 403, "free_models_no_cards"],
+    ["the account sent 32M input tokens with no card asked for", () => { harness.insert("cloud_free_model_meters", { user_id: OWNER, calls: 10, input_tokens: 32_000_000, since_at: NOW - HOUR, updated_at: NOW }); }, {}, {}, 403, "free_models_no_cards"],
+    ["the call names no chat", () => undefined, {}, { "x-ade-chat-id": "" }, 403, "free_models_not_watched"],
+    ["nobody looked at the chat for 11 minutes", () => { harness.exec("update cloud_free_model_viewers set seen_at = ?", NOW - 11 * 60_000); }, {}, {}, 403, "free_models_not_watched"],
+    ["a running turn's watcher left over an hour ago", () => {
+      harness.exec("update cloud_free_model_viewers set seen_at = ?", NOW - 61 * 60_000);
+      harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-1", first_at: NOW - HOUR, last_at: NOW - 60_000, requests: 9 });
+    }, {}, {}, 403, "free_models_not_watched"],
+    ["the person watches from outside the US and Canada", () => { harness.exec("update cloud_free_model_viewers set country = 'BR'"); }, {}, {}, 403, "free_models_country"],
+    // The day's limit is a refusal; the minute's limits wait (below).
+    ["the account used its day", () => { harness.insert("cloud_sponsored_days", { day: new Date(NOW).toISOString().slice(0, 10), user_id: OWNER, kind: "fm_request", count: 2900 }); }, {}, {}, 403, "free_models_limit"],
+    ["the model isn't one of them", () => undefined, { model: "gpt-5.5" }, {}, 400, "free_models_unknown_model"],
+    ["the request is past Gravity's size", () => undefined, { messages: [{ role: "user", content: "x".repeat(8 * 1024 * 1024) }] }, {}, 413, "free_models_too_large"],
+  ])("refused, and nothing sent to Gravity, when %s", async (_label, arrange, body, headers, status, code) => {
+    arrange();
+    const response = await chat(body, headers);
+    expect([response.status, ((await response.json()) as { error: Row }).error.code]).toEqual([status, code]);
+    expect(inference).toEqual([]);
+  });
+
+  // A 429 OpenCode waits out, so the turn goes on: `retry-after` is the seconds until the minute's window frees.
+  it.each<[string, string, string, number, number, number]>([
+    ["the account used its minute, at its first second", OWNER, "free_models", 50, 0, 60],
+    ["the account used its minute, 23 s in", OWNER, "free_models", 50, 23_000, 37],
+    ["the account used its minute, at its last second", OWNER, "free_models", 50, 59_000, 1],
+    ["every account together used ADE's minute, at its first second", "*", "free_models_all", 550, 0, 60],
+    ["every account together used ADE's minute, 23 s in", "*", "free_models_all", 550, 23_000, 37],
+    ["every account together used ADE's minute, at its last second", "*", "free_models_all", 550, 59_000, 1],
+  ])("waits, and sends nothing to Gravity until the next minute, when %s", async (_label, userId, bucket, count, into, wait) => {
+    const minute = Math.floor(NOW / 60_000) * 60_000;
+    harness.insert("cloud_request_windows", { user_id: userId, bucket, window_start: minute, count });
+    clock = minute + into;
+    const waited = await chat();
+    const error = ((await waited.json()) as { error: Row }).error;
+    expect([waited.status, waited.headers.get("retry-after"), waited.headers.get("retry-after-ms"), error.code]).toEqual([429, String(wait), String(wait * 1000), "free_models_limit"]);
+    expect(error.message).toMatch(/^DAEX Free Models are /);
+    expect(inference).toEqual([]);
+    // The window frees when it said: the call goes.
+    clock = minute + 60_000;
+    expect((await chat()).status).toBe(200);
+    expect(inference).toHaveLength(1);
+  });
+
+  it("sends the call with the chat's ad session, the watching person's address and the usage asked for, and keeps the usage for the chat's next card", async () => {
+    harness.exec("delete from cloud_free_model_viewers");
+    // The person opens the chat at home; the chat runs on another machine, elsewhere.
+    expect(await (await fromPerson("POST", "/cloud/free-models/seen", { chatId: "chat-1", device: DEVICE })).json()).toEqual({ ok: true });
+    const response = await chat({ n: 3, max_tokens: 100_000, stream_options: { include_usage: false } });
+    expect(response.status).toBe(200);
+    // The stream comes back as Gravity sent it.
+    expect(await response.text()).toBe(SSE);
+    expect(inference).toHaveLength(1);
+    const sent = inference[0]!;
+    expect([sent.url, sent.authorization]).toEqual(["https://inference.trygravity.ai/v1/chat/completions", `Bearer ${KEY}`]);
+    expect(sent.body).toMatchObject({ model: GRAVITY_DEEPSEEK, max_tokens: 65_536, stream: true, stream_options: { include_usage: true }, email_hash: "e".repeat(64), user_ip: PERSON_IP });
+    expect(sent.body.n).toBeUndefined();
+    expect(JSON.stringify(sent.body)).not.toContain(OWNER);
+    // The usage of the last call is on the chat's row.
+    expect(harness.row("select requests, input_tokens, cached_input_tokens, output_tokens, last_usage_json from cloud_free_model_chats where user_id = ? and chat_id = 'chat-1'", OWNER)).toEqual({
+      requests: 1, input_tokens: 1500, cached_input_tokens: 1000, output_tokens: 40,
+      last_usage_json: JSON.stringify({ model: GRAVITY_DEEPSEEK, inputTokens: 1500, cachedInputTokens: 1000, outputTokens: 40 }),
+    });
+    // The chat's card, asked from the person's own machine on a paid plan: the same Gravity session, with that usage.
+    const card = await (await fromPerson("POST", "/cloud/sponsored/ad", {
+      instanceId: null, chatId: "chat-1", turnId: "turn-1", device: DEVICE, messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "Hi" }],
+    })).json() as { ad: Row | null };
+    expect(card.ad).toMatchObject({ brand: "Neon" });
+    expect(adRequests).toHaveLength(1);
+    expect(adRequests[0]).toMatchObject({ sessionId: sent.body.session_id, usage: { model: GRAVITY_DEEPSEEK, inputTokens: 1500, cachedInputTokens: 1000, outputTokens: 40 } });
+    // A turn that runs on: the record is 30 minutes old, the last call a minute ago.
+    clock = NOW + 30 * 60_000;
+    harness.exec("update cloud_free_model_chats set last_at = ?", clock - 60_000);
+    expect((await chat()).status).toBe(200);
+    expect(inference[1]!.body.session_id).toBe(sent.body.session_id);
+  });
+
+  it("a person's ADE Cloud launch counts as watching its first chat until that chat reports itself; an automation's launch never does", async () => {
+    harness.exec("delete from cloud_free_model_viewers");
+    const launch = (launchId: string, madeBy?: Row) => fromPerson("POST", "/cloud/launches", {
+      launchId, kind: "chat", sizeId: "small", project: { origin: "https://github.com/Acme/Widgets.git" },
+      lane: { id: "5d1e8a3c-2b4f-4e6a-9c7d-1f0b3a5e8c21", name: "Try a free model" },
+      chat: { provider: "opencode", modelId: "opencode/ade-free/glm-5.3-flash", permissions: "full-auto", prompt: "Hi." },
+      ...(madeBy ? { madeBy } : {}),
+    });
+    await launch("0b7c2f4e-9a51-4d0e-8c1a-3f6b2d9e7a11", { kind: "automation", ruleId: "rule-1" });
+    expect(((await (await chat({}, { "x-ade-chat-id": "chat-new" })).json()) as { error: Row }).error.code).toBe("free_models_not_watched");
+    // A chat named like a launch's stand-in, in any case, is refused: it can never stand in for a launch.
+    expect((await fromPerson("POST", "/cloud/free-models/seen", { chatId: "LAUNCH:0b7c2f4e", device: DEVICE })).status).toBe(400);
+    expect(((await (await chat({}, { "x-ade-chat-id": "chat-new" })).json()) as { error: Row }).error.code).toBe("free_models_not_watched");
+    await launch("0b7c2f4e-9a51-4d0e-8c1a-3f6b2d9e7a10");
+    // The new computer's first call: the launching person's address goes, once, to that one chat.
+    expect((await chat({}, { "x-ade-chat-id": "chat-new" })).status).toBe(200);
+    expect(inference[0]!.body.user_ip).toBe(PERSON_IP);
+    expect(((await (await chat({}, { "x-ade-chat-id": "chat-other" })).json()) as { error: Row }).error.code).toBe("free_models_not_watched");
+    expect(inference).toHaveLength(1);
+  });
+
+  it("the GitHub rule locks a held Free account: listed but locked, a card saved with no charge unlocks it at once, and a paid plan never is", async () => {
+    // In production with no GitHub App to ask, the stored hold stays as it is (`freePlanGithub.ts`).
+    harness.env.SENTRY_ENVIRONMENT = "production";
+    harness.exec("update cloud_accounts set plan = 'free', stripe_customer_id = 'cus_1', free_github_hold = 'no_github' where user_id = ?", OWNER);
+    const state = async () => ((await (await fromPerson("GET", "/cloud/account")).json()) as CloudAccountState).freeModels;
+    const code = async (response: Response) => ((await response.json()) as { error: Row }).error.code;
+    expect(await code(await chat())).toBe("free_models_locked");
+    expect(await state()).toMatchObject({ modelIds: ["opencode/ade-free/deepseek-v4.1-flash", "opencode/ade-free/glm-5.3-flash"], consent: "granted", locked: { reason: "no_github", canUnlockWithCard: true } });
+    // The card is asked for in the browser even with no GitHub (it unlocks these models, not the free credits).
+    harness.net.once.push(
+      { match: /GET .*\/customers\/cus_1\/payment_methods/, reply: harness.net.reply({ data: [] }) },
+      { match: /POST .*\/checkout\/sessions$/, reply: harness.net.reply({ id: "cs_1", url: "https://checkout.stripe.test/setup" }) },
+    );
+    expect(await (await harness.send(OWNER, "POST", "/cloud/billing/free-unlock", {})).json()).toEqual({ url: "https://checkout.stripe.test/setup", unlocked: false });
+    expect(inference).toEqual([]);
+    // Once it is saved, the next call goes, and every machine reads them unlocked.
+    harness.exec("update cloud_accounts set free_card_unlocked_at = ? where user_id = ?", NOW, OWNER);
+    expect((await chat()).status).toBe(200);
+    expect((await state())?.locked).toBeUndefined();
+    // A paid plan, with any hold left from Free, is never locked.
+    harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'plus', free_card_unlocked_at = null, free_github_hold = 'github_used' where user_id = ?", OWNER);
+    expect((await chat()).status).toBe(200);
+    expect((await state())?.locked).toBeUndefined();
+  });
+
+  it("no cards, no free tokens: an account calling with no card asked for is slowed, then paused, across every chat it makes up, until its next card request", async () => {
+    const code = async (response: Response) => ((await response.json()) as { error: Row }).error.code;
+    const state = async () => ((await (await fromPerson("GET", "/cloud/account")).json()) as CloudAccountState).freeModels;
+    const meter = () => harness.row("select calls, input_tokens from cloud_free_model_meters where user_id = ?", OWNER);
+    const otherChat = { "x-ade-chat-id": "chat-2" };
+    harness.insert("cloud_free_model_viewers", { user_id: OWNER, chat_id: "chat-2", ip: PERSON_IP, ua: "ADE/1", device_type: "desktop", os: "macos", country: "US", seen_at: NOW });
+    // A chat's first call starts the meter at one call, its tokens once the answer is in.
+    const first = await chat();
+    expect([first.status, await first.text()]).toEqual([200, SSE]);
+    expect(meter()).toEqual({ calls: 1, input_tokens: 1500 });
+    expect((await state())?.throttle).toBeUndefined();
+    // 199 calls on: the next one goes as usual, and the account is slowed from there.
+    harness.exec("update cloud_free_model_meters set calls = 199 where user_id = ?", OWNER);
+    expect((await chat()).status).toBe(200);
+    expect((await state())?.throttle).toBe("slowed");
+    // Slowed: two calls a minute across every chat, then a 429 OpenCode waits out until the next minute.
+    expect((await chat({}, otherChat)).status).toBe(200);
+    expect((await chat()).status).toBe(200);
+    const waited = await chat({}, otherChat);
+    expect([waited.status, waited.headers.get("retry-after"), await code(waited)]).toEqual([429, "60", "free_models_no_cards"]);
+    clock += 60_000;
+    expect((await chat({}, otherChat)).status).toBe(200);
+    // 400 calls: paused on every chat, a new one too.
+    harness.exec("update cloud_free_model_meters set calls = 400 where user_id = ?", OWNER);
+    expect([await code(await chat()), await code(await chat({}, otherChat))]).toEqual(["free_models_no_cards", "free_models_no_cards"]);
+    expect((await state())?.throttle).toBe("paused");
+    // A brand-new chat refused while paused still counts as one these models serve, so the ad its
+    // refused reply asks for (the person's message alone) lifts the pause.
+    harness.insert("cloud_free_model_viewers", { user_id: OWNER, chat_id: "chat-3", ip: PERSON_IP, ua: "ADE/1", device_type: "desktop", os: "macos", country: "US", seen_at: NOW });
+    expect(await code(await chat({}, { "x-ade-chat-id": "chat-3" }))).toBe("free_models_no_cards");
+    const recovery = await fromPerson("POST", "/cloud/sponsored/ad", {
+      instanceId: null, chatId: "chat-3", turnId: "turn-refused", device: DEVICE, messages: [{ role: "user", content: "hi" }],
+    }).then((response) => response.json() as Promise<{ ad: Row | null; reason?: string }>);
+    expect(recovery.reason).not.toBe("not_cloud");
+    expect(meter()).toEqual({ calls: 0, input_tokens: 0 });
+    harness.exec("update cloud_free_model_meters set calls = 400 where user_id = ?", OWNER);
+    adRequests.length = 0;
+    // The owner's report counts each account once a stretch.
+    expect(harness.rows("select kind, count from cloud_sponsored_days where user_id = '*' and kind in ('fm_slowed', 'fm_paused') order by kind")).toEqual([{ kind: "fm_paused", count: 1 }, { kind: "fm_slowed", count: 1 }]);
+    // So does a chat these models last served two days ago: its refused call makes it one they serve today.
+    harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-old", first_at: clock - 3 * DAY, last_at: clock - 2 * DAY, requests: 5 });
+    harness.insert("cloud_free_model_viewers", { user_id: OWNER, chat_id: "chat-old", ip: PERSON_IP, ua: "ADE/1", device_type: "desktop", os: "macos", country: "US", seen_at: clock });
+    expect(await code(await chat({}, { "x-ade-chat-id": "chat-old" }))).toBe("free_models_no_cards");
+    const oldRecovery = await fromPerson("POST", "/cloud/sponsored/ad", {
+      instanceId: null, chatId: "chat-old", turnId: "turn-refused-old", device: DEVICE, messages: [{ role: "user", content: "go on" }],
+    }).then((response) => response.json() as Promise<{ ad: Row | null; reason?: string }>);
+    expect([oldRecovery.ad != null, meter()]).toEqual([true, { calls: 0, input_tokens: 0 }]);
+    harness.exec("update cloud_free_model_meters set calls = 400 where user_id = ?", OWNER);
+    adRequests.length = 0;
+    // A card asked for under a finished reply in one of these chats starts it over, whatever Gravity answers.
+    const card = (turnId: string) => fromPerson("POST", "/cloud/sponsored/ad", {
+      instanceId: null, chatId: "chat-2", turnId, device: DEVICE, messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "Hi" }],
+    }).then((response) => response.json() as Promise<{ ad: Row | null }>);
+    expect((await card("turn-1")).ad).toMatchObject({ brand: "Neon" });
+    expect(meter()).toEqual({ calls: 0, input_tokens: 0 });
+    expect((await chat()).status).toBe(200);
+    expect((await state())?.throttle).toBeUndefined();
+    // Asked again for the same reply (a reload, a second screen): the same answer, and nothing starts over.
+    harness.exec("update cloud_free_model_meters set calls = 400 where user_id = ?", OWNER);
+    expect((await card("turn-1")).ad).toMatchObject({ brand: "Neon" });
+    expect(await code(await chat())).toBe("free_models_no_cards");
+    expect(adRequests).toHaveLength(1);
+    // A day with no call going through starts it over by itself: a pause never holds an account for good.
+    clock += DAY + 60_000;
+    harness.exec("update cloud_free_model_viewers set seen_at = ?", clock);
+    expect((await chat()).status).toBe(200);
+    expect(meter()).toMatchObject({ calls: 1 });
+  });
+
+  it("the card asked for when the turn's message is sent starts the meter over at the turn's start, once per turn, whenever it was really made: Gravity answered or failed, or the day's limit alone refused it; an ask the rules refuse starts nothing", async () => {
+    const code = async (response: Response) => ((await response.json()) as { error: Row }).error.code;
+    const meter = () => harness.row("select calls, input_tokens from cloud_free_model_meters where user_id = ?", OWNER);
+    const ask = (body: Row = {}) => fromPerson("POST", "/cloud/sponsored/ad", {
+      instanceId: null, chatId: "chat-1", turnId: "msg-1", phase: "send", device: DEVICE, messages: [{ role: "user", content: "hi" }], ...body,
+    }).then((response) => response.json() as Promise<{ ad: Row | null; reason?: string }>);
+    harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-1", first_at: NOW - HOUR, last_at: NOW - HOUR, requests: 3 });
+    harness.insert("cloud_free_model_meters", { user_id: OWNER, calls: 400, input_tokens: 0, since_at: NOW - HOUR, updated_at: NOW });
+    const paused = { calls: 400, input_tokens: 0 };
+    // No yes to the models, or a chat they never served (like any chat on the person's own machine): nothing is
+    // asked of Gravity and the meter stays, as for the same ask at a reply's end.
+    harness.exec("update cloud_free_model_consent set consent = 'declined' where user_id = ?", OWNER);
+    expect(await ask()).toEqual({ ad: null, reason: "consent" });
+    harness.exec("update cloud_free_model_consent set consent = 'granted' where user_id = ?", OWNER);
+    expect((await ask({ chatId: "chat-unknown" })).ad).toBeNull();
+    expect([meter(), adRequests]).toEqual([paused, []]);
+    expect(await code(await chat())).toBe("free_models_no_cards");
+    // Gravity fails the card request: the partner's failure is never the person's, so the meter starts over; the
+    // turn keeps no card (a simulated day below asks it again and again).
+    adsDown = true;
+    expect(await ask({ turnId: "msg-down" })).toEqual({ ad: null, reason: "no_fill" });
+    expect([meter(), adRequests.length]).toEqual([{ calls: 0, input_tokens: 0 }, 1]);
+    adsDown = false;
+    adRequests.length = 0;
+    harness.exec("update cloud_free_model_meters set calls = 400 where user_id = ?", OWNER);
+    // The person sends: the card request goes with the message and the meter starts over before its model call.
+    expect((await ask()).ad).toMatchObject({ brand: "Neon" });
+    expect(meter()).toEqual({ calls: 0, input_tokens: 0 });
+    expect((await chat()).status).toBe(200);
+    // The reply's end, under the same turn: the held card, with no second request and nothing started over again.
+    harness.exec("update cloud_free_model_meters set calls = 400 where user_id = ?", OWNER);
+    const atEnd = { phase: undefined, messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "Hi" }] };
+    expect((await ask(atEnd)).ad).toMatchObject({ brand: "Neon" });
+    expect([meter(), adRequests.length]).toEqual([paused, 1]);
+
+    // The day's card requests used up (a busy day): the next turn's ask is refused by that limit alone, and the meter
+    // starts over, once: the turn keeps the refusal, so its repeat reads it and starts nothing again.
+    harness.exec("insert or replace into cloud_sponsored_days (day, user_id, kind, count) values (?, ?, 'fm_ad', 1000000)", new Date(clock).toISOString().slice(0, 10), OWNER);
+    expect(await ask({ turnId: "msg-2" })).toEqual({ ad: null, reason: "limit" });
+    expect([meter(), adRequests.length]).toEqual([{ calls: 0, input_tokens: 0 }, 1]);
+    harness.exec("update cloud_free_model_meters set calls = 400 where user_id = ?", OWNER);
+    expect(await ask({ turnId: "msg-2" })).toEqual({ ad: null, reason: "limit" });
+    expect(meter()).toEqual(paused);
+    harness.exec("delete from cloud_sponsored_days where kind = 'fm_ad'");
+
+    // A turn whose first claim died before Gravity answered (its Worker stopped): the reply's end takes it over,
+    // and that request stands in for the turn's card request, so the meter starts over.
+    harness.insert("cloud_sponsored_turns", {
+      user_id: OWNER, chat_id: "chat-1", turn_id: "msg-3", ad_json: null, reason: "pending", created_at: clock - STALE_CLAIM_MS - 1_000, format: "below_reply", placement_id: "ade-desktop-below",
+    });
+    expect((await ask({ ...atEnd, turnId: "msg-3" })).ad).toMatchObject({ brand: "Neon" });
+    expect([meter(), adRequests.length]).toEqual([{ calls: 0, input_tokens: 0 }, 2]);
+
+    // The start over fails after the turn's request went (the database refused the write): nothing of it stays, so the
+    // reply's end, reading the kept card, starts the meter over then, and its repeat doesn't again.
+    harness.exec("update cloud_free_model_meters set calls = 400 where user_id = ?", OWNER);
+    harness.injectFault((sql) => /update cloud_free_model_meters set calls = 0/.test(sql));
+    expect((await ask({ turnId: "msg-4" })).ad).toMatchObject({ brand: "Neon" });
+    harness.injectFault(null);
+    expect(meter()).toEqual(paused);
+    expect((await ask({ ...atEnd, turnId: "msg-4" })).ad).toMatchObject({ brand: "Neon" });
+    expect(meter()).toEqual({ calls: 0, input_tokens: 0 });
+    harness.exec("update cloud_free_model_meters set calls = 400 where user_id = ?", OWNER);
+    expect((await ask({ ...atEnd, turnId: "msg-4" })).ad).toMatchObject({ brand: "Neon" });
+    expect([meter(), adRequests.length]).toEqual([paused, 3]);
+  });
+
+  it("a paused account's chat these models served days ago: the card asked for as its message is sent, before its refused model call lands, lifts the pause", async () => {
+    harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-old", first_at: clock - 3 * DAY, last_at: clock - 2 * DAY, requests: 5 });
+    harness.insert("cloud_free_model_viewers", { user_id: OWNER, chat_id: "chat-old", ip: PERSON_IP, ua: "ADE/1", device_type: "desktop", os: "macos", country: "US", seen_at: clock });
+    harness.insert("cloud_free_model_meters", { user_id: OWNER, calls: 400, input_tokens: 0, since_at: clock - HOUR, updated_at: clock });
+    // The app sends the card's ask and the model call at once; the ask lands first.
+    const atSend = await fromPerson("POST", "/cloud/sponsored/ad", {
+      instanceId: null, chatId: "chat-old", turnId: "msg-old", phase: "send", device: DEVICE, messages: [{ role: "user", content: "go on" }],
+    }).then((response) => response.json() as Promise<{ ad: Row | null; reason?: string }>);
+    expect(atSend.ad).toMatchObject({ brand: "Neon" });
+    expect(harness.row("select calls from cloud_free_model_meters where user_id = ?", OWNER).calls).toBe(0);
+    expect((await chat({}, { "x-ade-chat-id": "chat-old" })).status).toBe(200);
+  });
+
+  it.each<[string, number, Row, number, string]>([
+    ["Gravity's retry-safe busy answer stays a 429", 429, { code: "provider_rate_limited", message: "busy" }, 429, "provider_rate_limited"],
+    ["the person's limit at Gravity is a 4xx OpenCode doesn't retry", 429, { code: "rate_limit_error", message: "limit" }, 403, "free_models_limit"],
+    ["a context too long becomes OpenAI's code, for OpenCode to compact", 400, { code: "context_length_exceeded", message: "prompt is too long" }, 400, "context_length_exceeded"],
+    ["a refused key is unavailable, with nothing of Gravity's words", 401, { code: "invalid_api_key", message: `Invalid key ${KEY}` }, 424, "free_models_unavailable"],
+    ["Gravity failing is unavailable, never a 5xx", 503, { code: "upstream_error", message: "down" }, 424, "free_models_unavailable"],
+  ])("%s", async (_label, gravityStatus, error, status, code) => {
+    upstream = () => new Response(JSON.stringify({ error }), { status: gravityStatus, headers: { "content-type": "application/json" } });
+    const response = await chat();
+    const text = await response.text();
+    expect([response.status, (JSON.parse(text) as { error: Row }).error.code]).toEqual([status, code]);
+    expect(text).not.toContain(KEY);
+  });
+
+  // The model list a DAEX Cloud draft picks from: an app released before free models
+  // (no `?freeModels=1`) gets the list it always had; DAEX Free Models only where their switch reaches.
+  it.each<[string, string, string, boolean, boolean]>([
+    ["switch off, an older app", "off", "", false, false],
+    ["switch off, an app that knows free models", "off", "?freeModels=1", true, false],
+    ["switch on, an older app", "all", "", false, false],
+    ["switch on, an app that knows free models", "all", "?freeModels=1", true, true],
+  ])("the model list: %s", async (_label, mode, query, zenRows, adeFreeRows) => {
+    setting("gravity_inference", mode);
+    const catalog = (await (await fromPerson("GET", `/cloud/models${query}`)).json()) as CloudModelCatalog;
+    const opencode = catalog.providers.find((provider) => provider.provider === "opencode")!;
+    const ids = opencode.models.map((model) => model.id);
+    // Free rows (Zen's, the fallback free model) carry `free`; an older app gets none of them.
+    expect([
+      opencode.models.some((model) => model.free?.badge === "free"),
+      ids.some((id) => id.startsWith("opencode/ade-free/")),
+      opencode.models.some((model) => model.free?.badge === "ad-supported"),
+    ]).toEqual([zenRows, adeFreeRows, adeFreeRows]);
+  });
+
+  it("the account state has them only while the switch and keys reach the account; a no on one machine stops them and forgets where the person watched from", async () => {
+    const state = async (cf?: Row) => ((await (await fromPerson("GET", "/cloud/account", undefined, cf)).json()) as CloudAccountState).freeModels;
+    expect(await state()).toEqual({ modelIds: ["opencode/ade-free/deepseek-v4.1-flash", "opencode/ade-free/glm-5.3-flash"], available: true, consent: "granted", format: "below_reply", test: false });
+    expect(await state({ country: "BR" })).toMatchObject({ available: false, reason: "country" });
+    expect((await fromPerson("PUT", "/cloud/free-models/consent", { consent: "declined" })).status).toBe(200);
+    expect([harness.row("select consent, email_hash from cloud_free_model_consent where user_id = ?", OWNER), harness.rows("select * from cloud_free_model_viewers")]).toEqual([{ consent: "declined", email_hash: null }, []]);
+    expect((await state())?.consent).toBe("declined");
+    expect(((await (await chat()).json()) as { error: Row }).error.code).toBe("free_models_consent");
+    delete (harness.env as unknown as Row).GRAVITY_INFERENCE_KEY;
+    expect(await state()).toBeUndefined();
+    expect(inference).toEqual([]);
+  });
+});
+
+describe("Pricing v3's ad price", () => {
+  const HOME = 7922;
+  const CLOUD_NET = 24940;
+  const setting = (key: string, value: string) => harness.exec("insert or replace into cloud_settings (key, value, updated_at) values (?, ?, ?)", key, value, NOW - DAY);
+  // Texas by default: a place where ads start on.
+  const from = (asn: number, regionCode = "TX", country = "US") => (method: string, path: string, body?: Row, headers: Record<string, string> = {}) => {
+    const request = new Request(`https://directory.test${path}`, {
+      method,
+      headers: { authorization: `Bearer ${tokens[OWNER]}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.7", ...headers },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    Object.defineProperty(request, "cf", { value: { country, regionCode, asn } });
+    return handleCloudRequest(request, harness.env);
+  };
+  const fromHome = from(HOME);
+  const sent = async (body: Row, send = fromHome) => (await send("POST", "/cloud/sponsored/sent", { instanceId: INSTANCE, chatId: "chat-1", ...body })).json() as Promise<Row>;
+  const priced = (id = INSTANCE) => {
+    const row = computer(harness, id);
+    return { rate: row.multiplier_milli, adFull: row.ad_full_milli };
+  };
+  const saveChat = (chatId: string, instanceId = INSTANCE, machineKey = `mk-${instanceId}`) =>
+    harness.insert("cloud_chat_copies", { user_id: OWNER, machine_key: machineKey, chat_id: chatId, instance_id: instanceId, r2_key: `chats/${chatId}`, updated_at: NOW });
+  const codeOf = async (response: Response) => [response.status, ((await response.clone().json()) as { error?: { code?: string } }).error?.code ?? null];
+
+  beforeEach(() => {
+    Object.assign(harness.env, { GRAVITY_API_KEY: "gravity-key", GRAVITY_ADS: "all", PRICING_V3: "all", GRAVITY_CARDS: "all" });
+    setting("gravity_ads", "all");
+    setting("pricing_v3", "all");
+    seedAccount(harness, OWNER);
+    harness.insert("cloud_sponsored_consent", { user_id: OWNER, consent: "granted", email_hash: "e".repeat(64), decided_at: NOW - DAY, notice_seen_at: NOW - DAY });
+  });
+
+  it("at 0 credits, a person's message wakes Free's Small at the price with ads; a wake with no message, an outside agent's, or with ads off stays refused; a paid plan's Small always wakes", async () => {
+    harness.env.CLOUD_CHAT_MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
+    harness.env.CLOUD_CHATS = memoryBucket();
+    seedComputer(harness, { status: "stopped", awake_since: null, multiplier_milli: 500, machine_key: "key-a", ade_features: "chat_queue" });
+    provide(harness, INSTANCE, "stopped");
+    saveChat("chat-1", INSTANCE, "key-a");
+    harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    const start = (body: Row) => fromHome("POST", `/cloud/instances/${INSTANCE}/start`, body);
+    const asleep = () => {
+      harness.exec("update cloud_computers set status = 'stopped', awake_since = null, multiplier_milli = 500, ad_full_milli = null where instance_id = ?", INSTANCE);
+      harness.exec("delete from cloud_ad_targets");
+      provide(harness, INSTANCE, "stopped");
+    };
+
+    // No message: Free's Small has its full price, which 0 credits can't pay.
+    expect(await codeOf(await start({}))).toEqual([402, "out_of_hours"]);
+    // An outside agent naming a message proves nothing (on Free it is refused as an outside agent).
+    expect((await start({ origin: "mcp", adProof: { chatId: "chat-1", messageId: "m-0" } })).status).toBe(403);
+    expect(harness.rows("select turn_id from cloud_ad_proofs")).toEqual([]);
+    // A person's message is the proof: the wake goes, at the price with ads.
+    expect((await start({ adProof: { chatId: "chat-1", messageId: "m-1" } })).status).toBe(200);
+    expect(harness.rows("select turn_id from cloud_ad_proofs")).toEqual([{ turn_id: "msg:m-1" }]);
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+
+    // The chat queue's wake: a person's message is its proof too; an outside agent's isn't.
+    asleep();
+    const queue = (body: Row) => fromHome("POST", "/cloud/chats/key-a/chat-1/messages", { text: "Fix the footer.", ...body });
+    expect(await codeOf(await queue({ messageId: "q-0", origin: "mcp" }))).toEqual([403, "outside_agent_free_plan"]);
+    expect((await queue({ messageId: "q-1" })).status).toBe(201);
+    // Right after m-1's proof on that computer: a covered message, with its own row.
+    expect(harness.rows("select turn_id from cloud_ad_proofs where substr(turn_id, 5) like 'q-%'")).toEqual([{ turn_id: "cov:q-1" }]);
+
+    // Ads off: the message proves nothing, and the wake is refused.
+    asleep();
+    harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+    expect(await codeOf(await start({ adProof: { chatId: "chat-1", messageId: "m-2" } }))).toEqual([402, "out_of_hours"]);
+    // An DAEX Free Models chat's ad shows with ads off: its message wakes the Small too.
+    Object.assign(harness.env, { GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all" });
+    setting("gravity_inference", "testers");
+    harness.insert("cloud_sponsored_testers", { user_id: OWNER, added_at: NOW });
+    harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
+    harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-fm", first_at: clock, last_at: clock, requests: 1 });
+    saveChat("chat-fm", INSTANCE, "key-a");
+    expect((await start({ adProof: { chatId: "chat-fm", messageId: "m-3" } })).status).toBe(200);
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+
+    // A paid plan's Small costs nothing at either price: it wakes at 0 credits with no message and ads off.
+    asleep();
+    harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'plus', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    harness.exec("update cloud_computers set multiplier_milli = 0 where instance_id = ?", INSTANCE);
+    expect((await start({})).status).toBe(200);
+  });
+
+  it("a wake's message and a create's first message open a window by the same rule as any message: three per computer and six for the account with no card request behind them, and the refusal says so", async () => {
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    seedComputer(harness, { status: "stopped", awake_since: null, multiplier_milli: 500 });
+    provide(harness, INSTANCE, "stopped");
+    saveChat("chat-1");
+    // Free at 0 credits: only the price with ads lets its Small wake.
+    harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    const wake = (messageId: string) => {
+      harness.exec("update cloud_computers set status = 'stopped', awake_since = null, multiplier_milli = 500, ad_full_milli = null where instance_id = ?", INSTANCE);
+      provide(harness, INSTANCE, "stopped");
+      return fromHome("POST", `/cloud/instances/${INSTANCE}/start`, { adProof: { chatId: "chat-1", messageId } });
+    };
+    // The refusal: its status, why, and when room comes back (a day after the opening that holds it).
+    const noRoom = async (response: Response) => {
+      const error = ((await response.clone().json()) as { error?: Row }).error;
+      return [response.status, error?.adProof ?? null, error?.roomAt ?? null];
+    };
+    const firstAt = clock;
+    // Each once the last one's window ended.
+    for (const id of ["m-1", "m-2", "m-3"]) {
+      expect((await wake(id)).status).toBe(200);
+      clock += 61 * MINUTE;
+    }
+    // A fourth with no card request on this computer: no proof, 0 credits can't pay the full price, and the refusal says why.
+    expect(await noRoom(await wake("m-4"))).toEqual([402, "no_room", firstAt + DAY]);
+    expect(harness.rows("select turn_id from cloud_ad_proofs where turn_id = 'msg:m-4'")).toEqual([]);
+    // Three more on another computer, deleted since: the account's six are used, and a new computer brings no more.
+    seedComputer(harness, { instance_id: SECOND, multiplier_milli: 500 });
+    provide(harness, SECOND);
+    saveChat("chat-2", SECOND);
+    for (const id of ["s-1", "s-2", "s-3"]) {
+      expect(await sent({ instanceId: SECOND, chatId: "chat-2", messageId: id })).toEqual({ counted: true });
+      clock += 16 * MINUTE;
+    }
+    harness.exec("update cloud_computers set deleted_at = ? where instance_id = ?", clock, SECOND);
+    const create = (requestId: string, messageId: string) => fromHome("POST", "/cloud/instances", {
+      type: "default", resources: { cpu: 2, memory: 4 }, metadata: { ade_request_id: requestId }, adProof: { chatId: "chat-new", messageId },
+    });
+    // The account's pool: its oldest of the six holds it.
+    expect(await noRoom(await create("req-one", "first-1"))).toEqual([402, "no_room", firstAt + DAY]);
+    // A card request on the first computer backs its messages and clears its own three; the account has room again.
+    harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-1", turn_id: "turn-1", kind: "reply", instance_id: INSTANCE, at: clock, target_at: clock });
+    clock += 16 * MINUTE;
+    expect((await wake("m-4")).status).toBe(200);
+    // Four openings held (the deleted computer's), so a create's first message takes the fifth and leaves one. Another
+    // create lands between that message's proof and its reservation's clear: it sees the message once and takes the last.
+    harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-2", turn_id: "msg:s-4", kind: "sent", instance_id: SECOND, at: clock, target_at: clock });
+    harness.exec("update cloud_accounts set test_computers = 5 where user_id = ?", OWNER);
+    let raced: Response | null = null;
+    landBefore(/update cloud_computers set ad_first_proof = null where instance_id = \? and ad_first_proof = \?/, async () => { raced = await create("req-race", "first-race"); });
+    expect((await create("req-two", "first-2")).status).toBe(201);
+    expect(raced!.status).toBe(201);
+    expect(harness.rows("select multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where instance_id not in (?, ?) and deleted_at is null", INSTANCE, SECOND)).toEqual([{ rate: 0, adFull: 500 }, { rate: 0, adFull: 500 }]);
+    // The account's proof rows for the day used up (a loop stop): a wake's message and a create's first message are
+    // refused for that, never for room.
+    harness.exec(`
+      with recursive n (i) as (select 1 union all select i + 1 from n where i < 2500)
+      insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at) select ?, 'chat-x', 'cov:x-' || i, 'sent', null, null, ? from n
+    `, OWNER, clock);
+    clock += 61 * MINUTE;
+    for (const refused of [await wake("m-5"), await create("req-three", "first-3")]) {
+      expect([await codeOf(refused), await noRoom(refused)]).toEqual([[402, "out_of_hours"], [402, null, null]]);
+    }
+  });
+
+  it("a proof whose row goes before its windows move (the account's deletion lands between them) raises no window and leaves no target behind", async () => {
+    seedComputer(harness, { multiplier_milli: 500 });
+    provide(harness);
+    saveChat("chat-1");
+    landBefore(/insert into cloud_sponsored_days \(day, user_id, kind, count\) select \?, '\*'/, async () => {
+      harness.exec("delete from cloud_ad_proofs where user_id = ?", OWNER);
+      harness.exec("delete from cloud_ad_targets where user_id = ?", OWNER);
+    });
+    await sent({ messageId: "m-1" });
+    expect([harness.rows("select target from cloud_ad_targets"), harness.row("select ad_first_proof_at as at from cloud_accounts where user_id = ?", OWNER).at]).toEqual([[], null]);
+  });
+
+  it("a proof for a chat no computer saved holds the price with ads 10 minutes, six window-opening ones a day per computer; a Free Models proof counts only where its chat is saved", async () => {
+    seedComputer(harness, { multiplier_milli: 500 });
+    seedComputer(harness, { instance_id: "cloud-two", multiplier_milli: 500 });
+    provide(harness);
+    provide(harness, "cloud-two");
+    saveChat("chat-1");
+    // A message an older Worker counted without its window (its request cut between the two): the app's retry is a repeat that sets the window back.
+    harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-1", turn_id: "msg:m-0", kind: "sent", instance_id: INSTANCE, at: clock });
+    expect(await sent({ messageId: "m-0" })).toEqual({ counted: false, reason: "repeat" });
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+    // A saved chat's message: the whole window (60 minutes).
+    expect(await sent({ messageId: "m-1" })).toEqual({ counted: true });
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+    clock += 59 * 60_000;
+    await harness.tick();
+    expect(priced().rate).toBe(0);
+    clock += 2 * 60_000;
+    await harness.tick();
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    // A repeat of a message whose window ended moves nothing.
+    expect(await sent({ messageId: "m-1" })).toEqual({ counted: false, reason: "repeat" });
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+
+    // A chat no computer saved: 10 minutes.
+    expect(await sent({ chatId: "chat-new", messageId: "n-1" })).toEqual({ counted: true });
+    expect(priced().rate).toBe(0);
+    clock += 9 * 60_000;
+    await harness.tick();
+    expect(priced().rate).toBe(0);
+    clock += 2 * 60_000;
+    await harness.tick();
+    expect(priced().rate).toBe(500);
+    // The same message again once its chat is saved is a repeat, never a second (whole) window.
+    saveChat("chat-new");
+    expect(await sent({ chatId: "chat-new", messageId: "n-1" })).toEqual({ counted: false, reason: "repeat" });
+    expect(priced().rate).toBe(500);
+    // Six that open a window a UTC day per computer, then none: another computer has its own six. A card request
+    // clears the computer's openings, and once it no longer backs (past `CARD_BACKS_MS`) the next ones open windows
+    // again, each past the span a proof covers the next message for. (A backed message counts as a saved chat's.)
+    const replyThenUnbacked = () => {
+      harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-1", turn_id: `reply-${clock}`, kind: "reply", instance_id: INSTANCE, at: clock, target_at: clock });
+      clock += 4 * 60 * 60_000 + 60_000;
+    };
+    for (let n = 2; n <= 6; n += 1) {
+      if (n === 2 || n === 5) replyThenUnbacked();
+      expect(await sent({ chatId: `chat-new-${n}`, messageId: `n-${n}` })).toEqual({ counted: true });
+      expect(harness.row("select turn_id from cloud_ad_proofs where turn_id like ?", `%:n-${n}`).turn_id).toBe(`new:n-${n}`);
+      clock += 16 * 60_000;
+    }
+    expect(await sent({ chatId: "chat-new-7", messageId: "n-7" })).toEqual({ counted: false, reason: "not_cloud" });
+    expect(await sent({ instanceId: "cloud-two", chatId: "chat-new-7", messageId: "n-7" })).toEqual({ counted: true });
+    // A chat on the capped computer that holds a live phone: the phone has its own twelve, so it counts for the phone alone.
+    harness.insert("cloud_phones", {
+      phone_id: "ses_cap", user_id: OWNER, device: "iphone", state: "live", created_at: clock, ready_at: clock, billed_seconds: 0,
+      cost_micros: 0, free: 0, updated_at: clock, credits: 1, credited_milli: 0, rate_milli: 500,
+    });
+    expect(await sent({ chatId: "chat-new-8", messageId: "n-8", phoneId: "ses_cap" })).toEqual({ counted: true });
+    expect(harness.row("select instance_id, phone_id from cloud_ad_proofs where turn_id = 'new:n-8'")).toEqual({ instance_id: null, phone_id: "ses_cap" });
+    // A chat another computer saved is not this computer's.
+    expect(await sent({ instanceId: "cloud-two", chatId: "chat-1", messageId: "m-2" })).toEqual({ counted: false, reason: "not_cloud" });
+
+    // An DAEX Free Models chat's ad shows with ads off: its proof counts for the computer that saved it, and only that one.
+    harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+    Object.assign(harness.env, { GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all" });
+    setting("gravity_inference", "testers");
+    harness.insert("cloud_sponsored_testers", { user_id: OWNER, added_at: NOW });
+    harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
+    for (const chat of ["chat-fm", "chat-fm-new"]) harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: chat, first_at: clock, last_at: clock, requests: 1 });
+    saveChat("chat-fm");
+    expect(await sent({ instanceId: "cloud-two", chatId: "chat-fm", messageId: "f-1" })).toEqual({ counted: false, reason: "not_cloud" });
+    expect(await sent({ instanceId: "cloud-two", chatId: "chat-fm-new", messageId: "f-2" })).toEqual({ counted: false, reason: "not_cloud" });
+    expect(harness.row("select fm_proof_at from cloud_ad_targets where target = 'cloud-two'").fm_proof_at).toBeNull();
+    expect(await sent({ chatId: "chat-fm", messageId: "f-3" })).toEqual({ counted: true });
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+
+    // A brand-new Free Models chat's first reply, asked about before its computer saved the chat: nothing is
+    // counted yet (one proof per reply could never name the computer later); the app's second ask, once the
+    // copy is saved, counts it for the computer. With no cloud computer named (the person's own machine), it counts at once.
+    const ad = (body: Row) => fromHome("POST", "/cloud/sponsored/ad", {
+      turnId: "turn-1", messages: [{ role: "user", content: "set up a database" }, { role: "assistant", content: "Use Postgres." }],
+      device: { type: "desktop", os: "macos", osVersion: "15.1", ua: "ADE/1.2.133" }, ...body,
+    }).then(async (response) => (await response.json()) as { reason?: string });
+    for (const chat of ["chat-fm-first", "chat-fm-local"]) harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: chat, first_at: clock, last_at: clock, requests: 1 });
+    // The proof, not the meter's once-a-turn start over (`fmr:`).
+    const proofOf = (chat: string) => harness.rows("select instance_id from cloud_ad_proofs where chat_id = ? and substr(turn_id, 1, 4) <> 'fmr:'", chat);
+    expect((await ad({ instanceId: INSTANCE, chatId: "chat-fm-first" })).reason).toBe("not_cloud");
+    expect(proofOf("chat-fm-first")).toEqual([]);
+    saveChat("chat-fm-first");
+    expect((await ad({ instanceId: INSTANCE, chatId: "chat-fm-first" })).reason).not.toBe("not_cloud");
+    expect(proofOf("chat-fm-first")).toEqual([{ instance_id: INSTANCE }]);
+    expect((await ad({ chatId: "chat-fm-local" })).reason).not.toBe("not_cloud");
+    expect(proofOf("chat-fm-local")).toEqual([{ instance_id: null }]);
+    // About 30 requests in a row: a ceiling, not a wait, so a slow CI runner never times it out at the 5 s default.
+  }, 30_000);
+
+  it("an old brain's report without fullPriceWork counts as none; unreadable values are none; a late report never undoes a newer one; at pricing_v3 off nothing is kept", async () => {
+    seedComputer(harness, { multiplier_milli: 500 });
+    seedComputer(harness, { instance_id: SECOND, multiplier_milli: 500 });
+    provide(harness);
+    provide(harness, SECOND);
+    saveChat("chat-1");
+    saveChat("chat-2", SECOND);
+    const report = (id: string, extra: Row, reportedAt: number) =>
+      from(CLOUD_NET)("POST", `/cloud/instances/${id}/activity`, { busy: true, idleSince: null, sleepsAt: null, runningAgents: 1, reportedAt, ...extra });
+    const target = (id: string) => harness.rows("select full_work from cloud_ad_targets where target = ?", id);
+
+    expect(await sent({ messageId: "m-1" })).toEqual({ counted: true });
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+    // A new brain names a CLI session: the full price.
+    clock += 1000;
+    expect((await report(INSTANCE, { fullPriceWork: ["cli_session"] }, clock)).status).toBe(200);
+    expect(target(INSTANCE)).toEqual([{ full_work: '["cli_session"]' }]);
+    expect(priced().rate).toBe(500);
+    // The same computer now runs an older brain: no field means none, the ad price comes back.
+    clock += 1000;
+    expect((await report(INSTANCE, {}, clock)).status).toBe(200);
+    expect(target(INSTANCE)).toEqual([{ full_work: "[]" }]);
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+    // Unreadable values (null, a string, an object) are none too.
+    for (const bad of [null, "cli_session", { cli_session: true }]) {
+      clock += 1000;
+      expect((await report(INSTANCE, { fullPriceWork: ["automation"] }, clock)).status).toBe(200);
+      expect(priced().rate).toBe(500);
+      clock += 1000;
+      expect((await report(INSTANCE, { fullPriceWork: bad }, clock)).status).toBe(200);
+      expect(priced().rate).toBe(0);
+    }
+    // A late new-brain report (older reportedAt) never undoes the old brain's newer none.
+    expect((await report(INSTANCE, { fullPriceWork: ["cli_session"] }, clock - 500)).status).toBe(200);
+    expect(priced().rate).toBe(0);
+    // A computer with no kept row: an old brain's report adds none, and its price is untouched.
+    const before = target(SECOND);
+    expect((await report(SECOND, {}, clock)).status).toBe(200);
+    expect(target(SECOND)).toEqual(before);
+    expect(priced(SECOND).rate).toBe(500);
+    // At pricing_v3 off, a new brain's work is never kept (nothing turns into a price later).
+    setting("pricing_v3", "off");
+    Object.assign(harness.env, { PRICING_V3: "off" });
+    clock += 1000;
+    expect((await report(SECOND, { fullPriceWork: ["cli_session"] }, clock)).status).toBe(200);
+    expect(target(SECOND)).toEqual(before);
+  });
+
+  it.each([
+    { name: "nothing else runs", busyWithoutAgent: false },
+    { name: "a waiting provider sign-in keeps the brain busy", busyWithoutAgent: true },
+  ])("an outside agent's computer keeps the full price until the report with no agent after its turn ($name), whatever order reports come in, or 30 minutes with no turn", async ({ busyWithoutAgent }) => {
+    harness.env.CLOUD_CHAT_MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
+    harness.env.CLOUD_CHATS = memoryBucket();
+    harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'plus', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    // A computer an outside agent made (DAEX MCP), awake, its brain checking in.
+    expect((await fromHome("POST", "/cloud/instances", { type: "default", resources: { cpu: 4, memory: 8 }, metadata: { ade_made_by_agent: "mcp" } })).status).toBe(201);
+    const id = String(harness.rows("select instance_id from cloud_computers")[0]!.instance_id);
+    harness.exec("update cloud_computers set status = 'running', awake_since = ?, status_changed_at = ?, machine_key = 'key-x', ade_features = 'chat_queue' where instance_id = ?", clock, clock, id);
+    harness.insert("machines", { user_id: OWNER, machine_key: "key-x", last_seen_at: clock });
+    provide(harness, id, "running");
+    saveChat("chat-x", id, "key-x");
+    const seen = () => harness.exec("update machines set last_seen_at = ? where machine_key = 'key-x'", clock);
+    // `turn`: the agent's turn runs. A waiting sign-in (`claude setup-token`) keeps the brain busy with no agent.
+    const report = (turn: boolean, reportedAt: number) => {
+      const busy = turn || busyWithoutAgent;
+      // From the computer's own network (a report sets it), never the person's.
+      return from(CLOUD_NET)("POST", `/cloud/instances/${id}/activity`, { busy, idleSince: busy ? null : reportedAt - 1000, sleepsAt: busy ? null : reportedAt + HOUR, runningAgents: turn ? 1 : 0, reportedAt });
+    };
+    const onAd = () => priced(id).adFull != null;
+
+    // A person's proof: the agent's work holds the full price while its turn may still begin.
+    expect(await sent({ instanceId: id, chatId: "chat-x", messageId: "p-1" })).toEqual({ counted: true });
+    expect(onAd()).toBe(false);
+    // No turn in 30 minutes: the price with ads.
+    clock += 29 * 60_000;
+    seen();
+    await harness.tick();
+    expect(onAd()).toBe(false);
+    clock += 2 * 60_000;
+    seen();
+    await harness.tick();
+    expect(onAd()).toBe(true);
+
+    // An outside agent's message through the account: the full price again.
+    expect(await sent({ instanceId: id, chatId: "chat-x", messageId: "p-2" })).toEqual({ counted: true });
+    expect((await fromHome("POST", "/cloud/chats/key-x/chat-x/messages", { messageId: "a-1", text: "Run the tests.", origin: "mcp" })).status).toBe(201);
+    expect(onAd()).toBe(false);
+    // A report with an agent running, written 2 s before the message and arriving after it, is not the turn's begin.
+    expect((await report(true, clock - 2_000)).status).toBe(200);
+    expect(onAd()).toBe(false);
+    // No agent before the turn began (the brain hadn't picked the message up): still full.
+    clock += 60_000;
+    expect((await report(false, clock)).status).toBe(200);
+    expect(onAd()).toBe(false);
+    clock += 60_000;
+    const busyAt = clock;
+    expect((await report(true, busyAt)).status).toBe(200);
+    expect(onAd()).toBe(false);
+    // A report with no agent written before the turn's, arriving late, never ends it.
+    clock += 60_000;
+    expect((await report(false, busyAt - 30_000)).status).toBe(200);
+    expect(onAd()).toBe(false);
+    // The report with no agent after the turn ends it, busy or not: the price with ads.
+    expect((await report(false, clock)).status).toBe(200);
+    expect(onAd()).toBe(true);
+  });
+
+  it("on Free a yes from before Pricing v3 counts as the notice seen for every proof, the notice still shows once and its no turns ads off at once; on a paid plan the yes waits for the notice where ads are asked first", async () => {
+    const V3 = { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!/trygravity\./.test(url)) return inner(input as RequestInfo, init);
+      const ad = { adText: "Serverless Postgres.", title: "Neon", brandName: "Neon", cta: "Try Neon", url: "https://neon.tech", clickUrl: "https://api.trygravity.ai/track/click?p=1", impUrl: "https://api.trygravity.ai/ack?p=1" };
+      return new Response(JSON.stringify([ad]), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    harness.exec("update cloud_sponsored_consent set notice_seen_at = null where user_id = ?", OWNER);
+    seedComputer(harness, { multiplier_milli: 500 });
+    provide(harness);
+    saveChat("chat-1");
+    const ads = async (send = fromHome) => ((await (await send("GET", "/cloud/account", undefined, V3)).json()) as CloudAccountState).pricing?.ads;
+    const card = async (turnId: string, send = fromHome) => (await send("POST", "/cloud/sponsored/ad", {
+      instanceId: INSTANCE, chatId: "chat-1", turnId, device: { type: "desktop", os: "macos", osVersion: "15.1", ua: "ADE/1.2.133" },
+      messages: [{ role: "user", content: "set up a database" }, { role: "assistant", content: "Use Postgres." }],
+    }, V3)).json() as Promise<{ ad: Row | null; reason?: string }>;
+    const proofs = () => harness.rows("select turn_id from cloud_ad_proofs order by turn_id").map((row) => row.turn_id);
+
+    // The read says ads are on, and the notice is still due (the app shows it once in the chat).
+    expect(await ads()).toMatchObject({ on: true, noticeSeen: false });
+    // The person's message and the reply's ad are proofs: the Small runs at the price with ads.
+    expect(await sent({ messageId: "m-1" })).toEqual({ counted: true });
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+    expect((await card("turn-1")).ad).toMatchObject({ brand: "Neon" });
+    expect(proofs()).toEqual(["msg:m-1", "turn-1"]);
+
+    // "Turn off ads" on the notice: off at once, the notice seen, the full price.
+    expect((await fromHome("PUT", "/cloud/sponsored/consent", { consent: "declined", noticeSeen: true }, V3)).status).toBe(200);
+    expect(await ads()).toMatchObject({ on: false, noticeSeen: true });
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    expect(await sent({ messageId: "m-2" })).toEqual({ counted: false, reason: "ads_off" });
+    expect(await card("turn-2")).toEqual({ ad: null, reason: "consent" });
+
+    // On a paid plan the same yes waits for the notice where ads are asked first (California): no proof, no ad.
+    // (Where ads start on, no no on record is ads on: the first message table's Texas rows.)
+    const california = from(HOME, "CA");
+    harness.exec("update cloud_sponsored_consent set consent = 'granted', notice_seen_at = null where user_id = ?", OWNER);
+    harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    expect(await ads(california)).toMatchObject({ on: false, noticeSeen: false });
+    expect(await sent({ messageId: "m-3" }, (method, path, body) => california(method, path, body, V3))).toEqual({ counted: false, reason: "ads_off" });
+    expect(await card("turn-3", california)).toEqual({ ad: null, reason: "notice" });
+    expect(proofs()).toEqual(["msg:m-1", "turn-1"]);
+  });
+
+  // Where ads start on, a Pricing v3 app's account that never answered: told, not asked.
+  const startsOnSetup = () => {
+    const inner = globalThis.fetch;
+    const gravity: Row[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!/trygravity\./.test(url)) return inner(input as RequestInfo, init);
+      gravity.push(JSON.parse(String(init?.body ?? (input instanceof Request ? await input.clone().text() : "{}"))) as Row);
+      const ad = { adText: "Serverless Postgres.", title: "Neon", brandName: "Neon", cta: "Try Neon", url: "https://neon.tech", clickUrl: "https://api.trygravity.ai/track/click?p=1", impUrl: "https://api.trygravity.ai/ack?p=1" };
+      return new Response(JSON.stringify([ad]), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    harness.exec("delete from cloud_sponsored_consent where user_id = ?", OWNER);
+    seedComputer(harness, { multiplier_milli: 500 });
+    provide(harness);
+    saveChat("chat-1");
+    const V3 = { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+    const at = (regionCode: string, country = "US") => (method: string, path: string, body?: Row, headers: Record<string, string> = {}) => from(HOME, regionCode, country)(method, path, body, { ...V3, ...headers });
+    const texas = at("TX");
+    const ads = async (send = texas) => ((await (await send("GET", "/cloud/account")).json()) as CloudAccountState).pricing?.ads;
+    const card = async (turnId: string, send = texas, body: Row = {}) => (await send("POST", "/cloud/sponsored/ad", {
+      instanceId: INSTANCE, chatId: "chat-1", turnId, device: { type: "desktop", os: "macos", osVersion: "15.1", ua: "ADE/1.2.133" },
+      messages: [{ role: "user", content: "set up a database" }, { role: "assistant", content: "Use Postgres." }], ...body,
+    })).json() as Promise<{ ad: Row | null; reason?: string }>;
+    const shownAt = () => harness.row("select ad_notice_shown_at from cloud_accounts where user_id = ?", OWNER).ad_notice_shown_at;
+    return { gravity, V3, at, texas, ads, card, shownAt };
+  };
+
+  it("where ads start on, a Pricing v3 app's never-asked account has ads on from the first message; its first reply's ad request delivers the notice (a proof, no ad, nothing sent) and ads show from the next one; Turn off is the full price at once, and a later yes needs no notice; California, a place with no ads, a GPC browser and an older app stay as they were", async () => {
+    const { gravity, at, texas, ads, card, shownAt } = startsOnSetup();
+    const california = at("CA");
+    const france = at("", "FR");
+    const gpc = (method: string, path: string, body?: Row) => texas(method, path, body, { "sec-gpc": "1" });
+    const proofs = () => harness.rows("select turn_id from cloud_ad_proofs order by turn_id").map((row) => row.turn_id);
+    const kept = () => harness.rows("select turn_id from cloud_sponsored_turns").length + harness.rows("select user_id from cloud_sponsored_viewers").length;
+
+    // California, a place with no ads, an older app (no `X-ADE-Pricing: 3`) and a GPC browser: off, as before; no proof, no mark, nothing sent.
+    expect(await ads(california)).toMatchObject({ on: false, startsOn: false, noticeSeen: false, noticeDue: false });
+    expect(await sent({ messageId: "ca-1" }, california)).toEqual({ counted: false, reason: "ads_off" });
+    expect(await card("ca-turn", california)).toEqual({ ad: null, reason: "consent" });
+    expect(await ads(france)).toMatchObject({ available: false, on: false, noticeDue: false });
+    expect(await sent({ messageId: "fr-1" }, france)).toEqual({ counted: false, reason: "no_ads_here" });
+    expect(await card("fr-turn", france)).toEqual({ ad: null, reason: "country" });
+    expect(await sent({ messageId: "old-1" })).toEqual({ counted: false, reason: "ads_off" });
+    expect(await card("old-turn", fromHome)).toEqual({ ad: null, reason: "consent" });
+    expect(await sent({ messageId: "gpc-1" }, gpc)).toEqual({ counted: false, reason: "ads_off" });
+    expect(harness.row("select consent, source from cloud_sponsored_consent where user_id = ?", OWNER)).toEqual({ consent: "declined", source: "gpc" });
+    harness.exec("delete from cloud_sponsored_consent where user_id = ?", OWNER);
+    expect([proofs(), shownAt(), gravity.length, priced()]).toEqual([[], null, 0, { rate: 500, adFull: null }]);
+
+    // Texas, never asked: on from the first message; the notice is due.
+    expect(await ads()).toMatchObject({ on: true, startsOn: true, noticeSeen: false, noticeDue: true });
+    expect(await sent({ messageId: "m-1" }, texas)).toEqual({ counted: true });
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+    // The first reply's ad request delivers the notice: a proof, no ad, nothing reaches Gravity or is kept; the notice is marked delivered.
+    expect(await card("turn-1")).toEqual({ ad: null, reason: "notice" });
+    expect(proofs()).toEqual(["msg:m-1", "turn-1"]);
+    expect([gravity.length, kept(), shownAt()]).toEqual([0, 0, clock]);
+    expect(await ads()).toMatchObject({ on: true, noticeSeen: false, noticeDue: false });
+    // The next reply's ad: from Gravity, as after a yes, with no hashed email; still no answer saved.
+    expect((await card("turn-2")).ad).toMatchObject({ brand: "Neon" });
+    expect(gravity).toHaveLength(1);
+    expect(JSON.stringify(gravity[0])).not.toContain("hashed_email");
+    expect(harness.rows("select consent from cloud_sponsored_consent")).toEqual([]);
+
+    // "Turn off ads": the full price at once, no ad, no proof.
+    expect((await texas("PUT", "/cloud/sponsored/consent", { consent: "declined", noticeSeen: true })).status).toBe(200);
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    expect(await ads()).toMatchObject({ on: false, noticeSeen: true, noticeDue: false });
+    expect(await sent({ messageId: "m-2" }, texas)).toEqual({ counted: false, reason: "ads_off" });
+    expect(await card("turn-3")).toEqual({ ad: null, reason: "consent" });
+    expect(gravity).toHaveLength(1);
+
+    // Turned on again in Settings, days later: a real yes rules, whatever the mark or the 24 hours.
+    clock += 3 * DAY;
+    harness.exec("update cloud_accounts set ad_notice_shown_at = null where user_id = ?", OWNER);
+    expect((await texas("PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true, noticeSeen: true })).status).toBe(200);
+    expect(await sent({ messageId: "m-3" }, texas)).toEqual({ counted: true });
+    expect((await card("turn-4")).ad).toMatchObject({ brand: "Neon" });
+    expect(await ads()).toMatchObject({ on: true, noticeDue: false });
+  });
+
+  // Every place a person's app asks for a reply's ad delivers the notice; a DAEX Free Models chat's ad doesn't.
+  it.each<[string, Row, boolean]>([
+    ["a cloud chat on the desktop", {}, true],
+    ["a cloud chat on the web", { surface: "web" }, true],
+    ["a cloud chat on the phone", { device: { type: "mobile", os: "ios", osVersion: "27.0" } }, true],
+    ["a chat on the person's own computer that holds the cloud iPhone", { instanceId: null, phoneId: "ses_held" }, true],
+    ["a DAEX Free Models chat", { chatId: "chat-fm" }, false],
+  ])("where ads start on, the first reply's ad request from %s delivers the notice", async (_label, body, delivers) => {
+    const { gravity, card, shownAt } = startsOnSetup();
+    harness.insert("cloud_phones", {
+      phone_id: "ses_held", user_id: OWNER, device: "iphone", state: "live", created_at: clock, ready_at: clock, billed_seconds: 0,
+      cost_micros: 0, free: 0, updated_at: clock, credits: 1, credited_milli: 0, rate_milli: 500,
+    });
+    Object.assign(harness.env, { GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all" });
+    setting("gravity_inference", "testers");
+    harness.insert("cloud_sponsored_testers", { user_id: OWNER, added_at: NOW });
+    harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
+    harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-fm", first_at: clock, last_at: clock, requests: 1 });
+    saveChat("chat-fm");
+    const first = await card("turn-1", undefined, body);
+    expect([first.reason === "notice", shownAt() != null]).toEqual([delivers, delivers]);
+    if (!delivers) return;
+    expect(gravity).toHaveLength(0);
+    expect((await card("turn-2", undefined, body)).ad).toMatchObject({ brand: "Neon" });
+  });
+
+  it("the card asked for when the turn's message is sent is no proof and delivers no notice: the ask at the reply's end with its text does both, reading the held card with no second request", async () => {
+    const { gravity, card, shownAt } = startsOnSetup();
+    // The proofs: never the send's mark of its card request (`ask:`), which only backs the computer's messages.
+    const proofs = () => harness.rows("select turn_id from cloud_ad_proofs where substr(turn_id, 1, 4) not in ('ask:', 'fmr:') order by turn_id").map((row) => row.turn_id);
+    const marks = () => harness.rows("select turn_id, target_at from cloud_ad_proofs where substr(turn_id, 1, 4) = 'ask:'");
+    // Gravity's ad requests only: the ones that carry the conversation.
+    const asked = () => gravity.filter((row) => row.messages).length;
+    const atSend = { phase: "send", messages: [{ role: "user", content: "set up a database" }] };
+    // An ask at the reply's end with no text asks Gravity for nothing: it proves nothing and delivers no notice.
+    expect(await card("key-0", undefined, { messages: [] })).toEqual({ ad: null, reason: "no_fill" });
+    expect([proofs(), shownAt(), asked(), priced()]).toEqual([[], null, 0, { rate: 500, adFull: null }]);
+    // The notice is due: the send's ask gets none, proves nothing and marks nothing; Gravity isn't asked.
+    expect(await card("key-1", undefined, atSend)).toEqual({ ad: null, reason: "notice" });
+    expect([proofs(), shownAt(), asked(), priced()]).toEqual([[], null, 0, { rate: 500, adFull: null }]);
+    // The reply's end delivers it, and is the reply's proof: the price with ads.
+    expect(await card("key-1")).toEqual({ ad: null, reason: "notice" });
+    expect([proofs(), shownAt(), asked(), priced()]).toEqual([["key-1"], clock, 0, { rate: 0, adFull: 500 }]);
+    // The next turn: its send's ask is Gravity's one request, and no proof.
+    clock += 2 * HOUR;
+    await harness.tick();
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    expect((await card("key-2", undefined, atSend)).ad).toMatchObject({ brand: "Neon" });
+    expect([proofs(), asked(), priced()]).toEqual([["key-1"], 1, { rate: 500, adFull: null }]);
+    expect(marks()).toEqual([{ turn_id: "ask:key-2", target_at: null }]);
+    // Its reply's end: the proof, and the held card with nothing more sent.
+    expect((await card("key-2")).ad).toMatchObject({ brand: "Neon" });
+    expect([proofs(), asked(), priced()]).toEqual([["key-1", "key-2"], 1, { rate: 0, adFull: 500 }]);
+  });
+
+  // The account's day behind its proofs: Gravity answers no card to every ask; `asked` counts the requests.
+  const proofDaySetup = () => {
+    const inner = globalThis.fetch;
+    const gravity = { asked: 0 };
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!/trygravity\./.test(url)) return inner(input as RequestInfo, init);
+      gravity.asked += 1;
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    });
+    seedComputer(harness, { multiplier_milli: 500 });
+    provide(harness);
+    saveChat("chat-1");
+    const card = async (turnId: string, body: Row = {}) => (await fromHome("POST", "/cloud/sponsored/ad", {
+      instanceId: INSTANCE, chatId: "chat-1", turnId, device: { type: "desktop", os: "macos", osVersion: "15.1", ua: "ADE/1.2.133" },
+      messages: [{ role: "user", content: "set up a database" }, { role: "assistant", content: "Use Postgres." }], ...body,
+    })).json() as Promise<{ ad: Row | null; reason?: string }>;
+    const counted = (turnId: string) => harness.rows("select 1 from cloud_ad_proofs where turn_id = ?", turnId).length === 1;
+    return { gravity, card, counted, day: new Date(NOW).toISOString().slice(0, 10) };
+  };
+
+  it("a message's proof needs a card request behind it: steering a turn always counts; every message counts for 4 hours after a card request on its computer, then three that open a window, for a day; 2,500 proofs a day", async () => {
+    const { gravity, card, counted } = proofDaySetup();
+    // The turn's message opens the window; 30 more that steer the turn are covered: each counts and holds the price.
+    expect(await sent({ messageId: "m-1" })).toEqual({ counted: true });
+    for (let n = 1; n <= 30; n += 1) {
+      clock += 20_000;
+      expect(await sent({ messageId: `steer-${n}` })).toEqual({ counted: true });
+      expect(priced().rate).toBe(0);
+    }
+    // The window runs from the last of them, and no further: a covered message's row covers no later one.
+    clock += 59 * MINUTE;
+    await harness.tick();
+    expect(priced().rate).toBe(0);
+    clock += 2 * MINUTE;
+    await harness.tick();
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    // Two more open a window with no reply seen; the fourth doesn't count.
+    expect(await sent({ messageId: "m-2" })).toEqual({ counted: true });
+    clock += 16 * MINUTE;
+    expect(await sent({ messageId: "m-3" })).toEqual({ counted: true });
+    clock += 16 * MINUTE;
+    expect(await sent({ messageId: "m-4" })).toEqual({ counted: false, reason: "not_cloud" });
+    // The last counted window still holds; at its end the price is the full one.
+    expect(priced().rate).toBe(0);
+    clock += 45 * MINUTE;
+    await harness.tick();
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    // A reply's ask with its text: the card request and the reply's proof. It backs the computer: every
+    // message there counts for 4 hours, however spaced, and the three before it no longer count against it.
+    const asked = gravity.asked;
+    expect(await card("turn-1")).toEqual({ ad: null, reason: "no_fill" });
+    expect([counted("turn-1"), gravity.asked - asked, priced().rate]).toEqual([true, 1, 0]);
+    const afterReply = clock;
+    for (let n = 1; n <= 12; n += 1) {
+      clock += 20 * MINUTE;
+      expect(await sent({ messageId: `b-${n}` })).toEqual({ counted: true });
+    }
+    // Past the 4 hours (and the last one's cover): three that open a window, then none.
+    clock = afterReply + 4 * HOUR + 16 * MINUTE;
+    const firstOpen = clock;
+    for (const id of ["m-4", "m-5", "m-6"]) {
+      expect(await sent({ messageId: id })).toEqual({ counted: true });
+      clock += 20 * MINUTE;
+    }
+    expect(await sent({ messageId: "m-7" })).toEqual({ counted: false, reason: "not_cloud" });
+    // Nothing holds past a day: the oldest of the three goes, and makes room for one.
+    clock = firstOpen + DAY + MINUTE;
+    expect(await sent({ messageId: "m-7" })).toEqual({ counted: true });
+    clock += 16 * MINUTE;
+    expect(await sent({ messageId: "m-8" })).toEqual({ counted: false, reason: "not_cloud" });
+
+    // 2,500 proofs a UTC day, of every kind: the last counts, the next doesn't.
+    const dayStart = Date.parse(`${new Date(clock).toISOString().slice(0, 10)}T00:00:00Z`);
+    const todayCount = () => harness.row("select count(*) as n from cloud_ad_proofs where user_id = ? and at >= ?", OWNER, dayStart).n as number;
+    // A message whose two targets take two rows (backed on the computer, covered on the live phone) fits whole or not at all.
+    harness.insert("cloud_phones", {
+      phone_id: "ses_day", user_id: OWNER, device: "iphone", state: "live", created_at: clock, ready_at: clock, billed_seconds: 0,
+      cost_micros: 0, free: 0, updated_at: clock, credits: 1, credited_milli: 0, rate_milli: 500,
+    });
+    harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-1", turn_id: "turn-backs", kind: "reply", instance_id: INSTANCE, at: clock, target_at: clock });
+    harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-p", turn_id: "msg:p-1", kind: "sent", phone_id: "ses_day", at: clock - 5 * MINUTE, target_at: clock - 5 * MINUTE });
+    harness.exec(
+      "with recursive n(i) as (select 1 union all select i + 1 from n where i < ?) insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, at) select ?, 'chat-local', 'local-' || i, 'reply', ? from n",
+      PROOFS_A_DAY - 1 - todayCount(), OWNER, clock,
+    );
+    expect(await sent({ messageId: "two-1", phoneId: "ses_day" })).toEqual({ counted: false, reason: "not_cloud" });
+    expect(todayCount()).toBe(PROOFS_A_DAY - 1);
+    expect((await card("turn-2")).reason).toBe("no_fill");
+    expect((await card("turn-3")).reason).toBe("no_fill");
+    expect([counted("turn-2"), counted("turn-3")]).toEqual([true, false]);
+    // The next UTC day starts over.
+    clock = dayStart + DAY + HOUR;
+    expect((await card("turn-4")).reason).toBe("no_fill");
+    expect(counted("turn-4")).toBe(true);
+  }, 30_000);
+
+  it("with ads off, a DAEX Free Models chat's messages on a computer count by the same rule: three that open a window ahead of a reply's proof there", async () => {
+    const { gravity, card, counted } = proofDaySetup();
+    harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+    Object.assign(harness.env, { GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all" });
+    setting("gravity_inference", "testers");
+    harness.insert("cloud_sponsored_testers", { user_id: OWNER, added_at: NOW });
+    harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
+    harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-fm", first_at: clock, last_at: clock, requests: 1 });
+    saveChat("chat-fm");
+    for (let n = 1; n <= 3; n += 1) {
+      expect(await sent({ chatId: "chat-fm", messageId: `f-${n}` })).toEqual({ counted: true });
+      clock += 16 * MINUTE;
+    }
+    expect(await sent({ chatId: "chat-fm", messageId: "f-4" })).toEqual({ counted: false, reason: "not_cloud" });
+    // The chat's card request: its reply's proof, and room again.
+    expect(await card("turn-fm", { chatId: "chat-fm" })).toEqual({ ad: null, reason: "no_fill" });
+    expect([counted("turn-fm"), gravity.asked]).toEqual([true, 1]);
+    clock += 16 * MINUTE;
+    expect(await sent({ chatId: "chat-fm", messageId: "f-4" })).toEqual({ counted: true });
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+  });
+
+  it("messages a little under the cover's span apart never stay covered: a covered message's row covers no later one", async () => {
+    proofDaySetup();
+    // Each 14 minutes after the last: covered only by one that opened a window, so every other one opens one.
+    const answers: Row[] = [];
+    for (let n = 1; n <= 6; n += 1) {
+      answers.push(await sent({ messageId: `m-${n}` }));
+      clock += 14 * MINUTE;
+    }
+    expect(answers).toEqual([{ counted: true }, { counted: true }, { counted: true }, { counted: true }, { counted: true }, { counted: true }]);
+    expect(await sent({ messageId: "m-7" })).toEqual({ counted: false, reason: "not_cloud" });
+  });
+
+  it("the messages that opened windows count for the account across its computers, a deleted one's too: six, and a new computer brings no fresh room; only each computer's own card request clears its own", async () => {
+    const { card } = proofDaySetup();
+    const THIRD = "cloud-three";
+    for (const id of [SECOND, THIRD]) {
+      seedComputer(harness, { instance_id: id, multiplier_milli: 500 });
+      provide(harness, id);
+      saveChat(`chat-${id}`, id);
+    }
+    for (const id of ["m-1", "m-2", "m-3"]) {
+      expect(await sent({ messageId: id })).toEqual({ counted: true });
+      clock += 16 * MINUTE;
+    }
+    harness.exec("update cloud_computers set deleted_at = ? where instance_id = ?", clock, INSTANCE);
+    for (const id of ["s-1", "s-2", "s-3"]) {
+      expect(await sent({ instanceId: SECOND, chatId: `chat-${SECOND}`, messageId: id })).toEqual({ counted: true });
+      clock += 16 * MINUTE;
+    }
+    // Six: the third computer has room of its own, but the account has none.
+    expect(await sent({ instanceId: THIRD, chatId: `chat-${THIRD}`, messageId: "t-1" })).toEqual({ counted: false, reason: "not_cloud" });
+    expect(priced(THIRD)).toEqual({ rate: 500, adFull: null });
+    // A card request on the second computer backs it and clears its own three; never the third's or the deleted one's.
+    expect((await card("turn-2", { instanceId: SECOND, chatId: `chat-${SECOND}` })).reason).toBe("no_fill");
+    clock += 16 * MINUTE;
+    expect(await sent({ instanceId: SECOND, chatId: `chat-${SECOND}`, messageId: "s-4" })).toEqual({ counted: true });
+    for (const id of ["t-1", "t-2", "t-3"]) {
+      expect(await sent({ instanceId: THIRD, chatId: `chat-${THIRD}`, messageId: id })).toEqual({ counted: true });
+      clock += 16 * MINUTE;
+    }
+    expect(await sent({ instanceId: THIRD, chatId: `chat-${THIRD}`, messageId: "t-4" })).toEqual({ counted: false, reason: "not_cloud" });
+  });
+
+  it("two identical message proofs in one millisecond count once", async () => {
+    proofDaySetup();
+    // The second lands while the first is about to write its row, at the same moment.
+    landBefore(/insert into cloud_ad_proofs/, async () => {
+      expect(await sent({ messageId: "m-1" })).toEqual({ counted: true });
+    });
+    expect(await sent({ messageId: "m-1" })).toEqual({ counted: false, reason: "repeat" });
+    expect(harness.rows("select turn_id from cloud_ad_proofs")).toEqual([{ turn_id: "msg:m-1" }]);
+    expect(harness.row("select sum(count) as n from cloud_sponsored_days where kind like 'sent:%'").n).toBe(1);
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+  });
+
+  it("two asks for one reply in the same millisecond, naming different computers or phones: each target moves only with its own proof", async () => {
+    const { card } = proofDaySetup();
+    harness.insert("cloud_phones", {
+      phone_id: "ses_same", user_id: OWNER, device: "iphone", state: "live", created_at: clock, ready_at: clock, billed_seconds: 0,
+      cost_micros: 0, free: 0, updated_at: clock, credits: 1, credited_milli: 0, rate_milli: 500,
+    });
+    // The phone's ask goes first, just before the computer's claims the reply, at the same moment.
+    landBefore(/insert into cloud_sponsored_turns/, async () => {
+      expect((await card("turn-1", { instanceId: null, phoneId: "ses_same" })).reason).toBe("no_fill");
+    });
+    expect((await card("turn-1")).reason).toBe("no_fill");
+    expect(harness.rows("select instance_id, phone_id from cloud_ad_proofs")).toEqual([{ instance_id: null, phone_id: "ses_same" }]);
+    // The computer's window never moved on the phone's proof, and the owner's report counts one proof.
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    expect(harness.row("select sum(count) as n from cloud_sponsored_days where kind like 'proof:%'").n).toBe(1);
+  });
+
+  describe("the reply's end after the send's request answered no card", () => {
+    const V3 = { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+    const atSendText = [{ role: "user", content: "set up a database" }];
+    const replyText = [{ role: "user", content: "set up a database" }, { role: "assistant", content: "I added Postgres with a migration and a pool." }];
+    // Gravity answers no card, then a card, in the order given (`down`: an error instead); each request's text is kept.
+    let gravity: Row[] = [];
+    let fills: boolean[] = [];
+    let down: boolean[] = [];
+    // Runs while Gravity answers the next request, before its answer goes back (a slow partner).
+    let whileAsked: (() => Promise<void>) | null = null;
+    const ask = async (body: Row, headers: Record<string, string> = V3) => (await fromHome("POST", "/cloud/sponsored/ad", {
+      instanceId: INSTANCE, chatId: "chat-1", turnId: "turn-1", device: { type: "desktop", os: "macos", osVersion: "15.1", ua: "ADE/1.2.133" },
+      format: "below_reply", renderer: "web1", ...body,
+    }, headers)).json() as Promise<{ ad: Row | null; reason?: string }>;
+    // The reply proofs (a send's card request leaves its mark, `ask:`, which is none).
+    const proofs = () => harness.rows("select turn_id from cloud_ad_proofs where substr(turn_id, 1, 4) not in ('ask:', 'fmr:')").map((row) => row.turn_id);
+    // The account's own request counts today: the first requests' and the second ones'.
+    const requests = () => Object.fromEntries(harness.rows("select kind, count from cloud_sponsored_days where user_id = ? and kind in ('ad_request', 'ad_retry', 'fm_ad', 'fm_ad_retry') order by kind", OWNER)
+      .map((row) => [row.kind, row.count]));
+
+    beforeEach(() => {
+      gravity = [];
+      fills = [];
+      down = [];
+      const inner = globalThis.fetch;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (!/trygravity\./.test(url)) return inner(input as RequestInfo, init);
+        const body = JSON.parse(String(init?.body ?? "{}")) as Row;
+        if (!body.messages) return new Response("{}", { status: 200 });
+        gravity.push(body);
+        const fill = fills.shift();
+        if (down.shift()) return new Response("{}", { status: 500 });
+        const during = whileAsked;
+        whileAsked = null;
+        if (during) await during();
+        const ad = { adText: "Serverless Postgres.", title: "Neon", brandName: "Neon", cta: "Try Neon", url: "https://neon.tech", clickUrl: "https://api.trygravity.ai/track/click?p=1", impUrl: "https://api.trygravity.ai/ack?p=1" };
+        return new Response(JSON.stringify(fill ? [ad] : []), { status: 200, headers: { "content-type": "application/json" } });
+      });
+      whileAsked = null;
+      seedComputer(harness, { multiplier_milli: 500 });
+      provide(harness);
+      saveChat("chat-1");
+    });
+
+    it.each([
+      ["a cloud chat", false],
+      ["a DAEX Free Models chat", true],
+    ])("%s: Gravity is asked once more with the reply's own text, and the card comes; one card event, one proof", async (_name, freeModel) => {
+      if (freeModel) {
+        Object.assign(harness.env, { GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all" });
+        setting("gravity_inference", "testers");
+        harness.insert("cloud_sponsored_testers", { user_id: OWNER, added_at: NOW });
+        harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
+        harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-1", first_at: clock, last_at: clock, requests: 1 });
+        harness.insert("cloud_free_model_meters", { user_id: OWNER, calls: 300, input_tokens: 0, since_at: clock - HOUR, updated_at: clock });
+      }
+      const calls = () => harness.row("select calls from cloud_free_model_meters where user_id = ?", OWNER)?.calls;
+      fills = [false, true];
+      expect(await ask({ phase: "send", messages: atSendText })).toEqual({ ad: null, reason: "no_fill" });
+      expect(gravity.map((body) => body.messages)).toEqual([atSendText]);
+      if (freeModel) {
+        // The send's request was the turn's card event; the meter fills again before the reply ends.
+        expect(calls()).toBe(0);
+        harness.exec("update cloud_free_model_meters set calls = 300 where user_id = ?", OWNER);
+      }
+      // The reply's end: the proof, then Gravity once more with the reply's text, and its card.
+      expect((await ask({ messages: replyText })).ad).toMatchObject({ brand: "Neon" });
+      expect(gravity.map((body) => body.messages)).toEqual([atSendText, replyText]);
+      expect(proofs()).toEqual(["turn-1"]);
+      if (freeModel) expect(calls()).toBe(300);
+      // Every later look reads that card: nothing more is sent.
+      expect((await ask({ messages: replyText })).ad).toMatchObject({ brand: "Neon" });
+      expect([gravity.length, proofs()]).toEqual([2, ["turn-1"]]);
+      // The second request has its own count: the day's first requests are the send's one.
+      expect(requests()).toEqual(freeModel ? { fm_ad: 1, fm_ad_retry: 1 } : { ad_request: 1, ad_retry: 1 });
+    });
+
+    it("the second request refused by its own day's count, met by Gravity down, or never answered: the send's no card is the turn's, and nothing more is asked", async () => {
+      // Its own count (half the first requests' 120) used up: no second request; the first requests' count is untouched.
+      harness.insert("cloud_sponsored_days", { day: new Date(NOW).toISOString().slice(0, 10), user_id: OWNER, kind: "ad_retry", count: 60 });
+      fills = [false, true];
+      expect((await ask({ phase: "send", messages: atSendText })).reason).toBe("no_fill");
+      expect(await ask({ messages: replyText })).toEqual({ ad: null, reason: "no_fill" });
+      expect([gravity.length, requests()]).toEqual([1, { ad_request: 1, ad_retry: 60 }]);
+      // Gravity down for the second request: no card is kept, and no third request.
+      harness.exec("update cloud_sponsored_days set count = 0 where user_id = ? and kind = 'ad_retry'", OWNER);
+      fills = [false, true, true];
+      down = [false, true];
+      expect((await ask({ turnId: "turn-2", phase: "send", messages: atSendText })).reason).toBe("no_fill");
+      expect(await ask({ turnId: "turn-2", messages: replyText })).toEqual({ ad: null, reason: "no_fill" });
+      for (const turnId of ["turn-1", "turn-2"]) expect(await ask({ turnId, messages: replyText })).toEqual({ ad: null, reason: "no_fill" });
+      expect(gravity).toHaveLength(3);
+      expect(proofs()).toEqual(["turn-1", "turn-2"]);
+      // A second request whose Worker stopped before it answered: past the claim's 15 s it is the turn's no card, kept, never asked again.
+      harness.insert("cloud_sponsored_turns", {
+        user_id: OWNER, chat_id: "chat-1", turn_id: "turn-3", ad_json: null, reason: "pending_retry", created_at: clock - STALE_CLAIM_MS - 1_000, format: "below_reply", placement_id: "ade-desktop-below",
+      });
+      fills = [true];
+      for (let look = 0; look < 2; look += 1) expect(await ask({ turnId: "turn-3", messages: replyText })).toEqual({ ad: null, reason: "no_fill" });
+      expect(gravity).toHaveLength(3);
+    });
+
+    it("one wait per ask, from its start: a request still out is waited for inside the apps' 10 s, and a send's no card that comes late is asked about on the next look", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      // The server's wait arms a 250 ms step (`turnWhenAnswered`). Other timers are the HTTP
+      // client's own (the sign-in check's key fetch), so a pending timer alone says nothing.
+      const fakeSetTimeout = globalThis.setTimeout;
+      let waitArmed = false;
+      globalThis.setTimeout = ((handler: () => void, ms?: number, ...rest: unknown[]) => {
+        if (ms === 250) waitArmed = true;
+        return fakeSetTimeout(handler, ms, ...rest);
+      }) as typeof setTimeout;
+      try {
+        // Steps the server's clock with its waits, until the ask is answered. The clock moves only
+        // once the server waits: before that the request is in real async work (the sign-in check),
+        // and a step then started the server's own wait late by however long that took on the
+        // machine running the test.
+        const answered = async (pending: Promise<{ ad: Row | null; reason?: string }>, during?: (waited: number) => void) => {
+          const start = clock;
+          let answer: { ad: Row | null; reason?: string } | null = null;
+          void pending.then((value) => { answer = value; });
+          while (!answer) {
+            if (!waitArmed) {
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              continue;
+            }
+            waitArmed = false;
+            clock += 250;
+            during?.(clock - start);
+            await vi.advanceTimersByTimeAsync(250);
+          }
+          return { answer: answer as { ad: Row | null; reason?: string }, waited: clock - start };
+        };
+        const claim = (turnId: string) => harness.insert("cloud_sponsored_turns", {
+          user_id: OWNER, chat_id: "chat-1", turn_id: turnId, ad_json: null, reason: "pending", created_at: clock, format: "below_reply", placement_id: "ade-desktop-below",
+        });
+        fills = [true];
+        // Another request for the turn still out, never answered here: no card yet, inside the apps' limit.
+        claim("turn-out");
+        const out = await answered(ask({ turnId: "turn-out", messages: replyText }));
+        expect(out.answer).toEqual({ ad: null, reason: "unavailable" });
+        expect(out.waited).toBeGreaterThan(5_000);
+        expect(out.waited).toBeLessThan(10_000);
+        // The send's request answers no card 6 s into the wait: too late for this ask's own request.
+        claim("turn-late");
+        let sent = false;
+        const late = await answered(ask({ turnId: "turn-late", messages: replyText }), (waited) => {
+          if (sent || waited < 6_000) return;
+          sent = true;
+          harness.exec("update cloud_sponsored_turns set reason = 'no_fill_send' where turn_id = 'turn-late'");
+        });
+        expect(late.answer).toEqual({ ad: null, reason: "unavailable" });
+        expect(late.waited).toBeLessThan(10_000);
+        expect(gravity).toHaveLength(0);
+        // The next look asks it, and gets the card.
+        expect((await ask({ turnId: "turn-late", messages: replyText })).ad).toMatchObject({ brand: "Neon" });
+        expect(gravity).toHaveLength(1);
+      } finally {
+        globalThis.setTimeout = fakeSetTimeout;
+        vi.useRealTimers();
+      }
+    });
+
+    it("two asks at the reply's end at once: one second request, and both get its card", async () => {
+      fills = [false, true];
+      expect((await ask({ phase: "send", messages: atSendText })).reason).toBe("no_fill");
+      // The second screen's ask lands just before the first one takes the turn for its second request.
+      let second: { ad: Row | null } | null = null;
+      landBefore(/set reason = \?, created_at = \?/, async () => {
+        second = await ask({ messages: replyText });
+      });
+      const first = await ask({ messages: replyText });
+      expect([first.ad?.brand, second!.ad?.brand]).toEqual(["Neon", "Neon"]);
+      expect(gravity).toHaveLength(2);
+      expect(proofs()).toEqual(["turn-1"]);
+    });
+
+    it("two asks at the reply's end that both found nothing kept: one request, and the one that lost the claim waits for its card", async () => {
+      fills = [true];
+      let second: { ad: Row | null } | null = null;
+      landBefore(/insert into cloud_sponsored_turns/, async () => {
+        second = await ask({ messages: replyText });
+      });
+      const first = await ask({ messages: replyText });
+      expect([first.ad?.brand, second!.ad?.brand, gravity.length]).toEqual(["Neon", "Neon", 1]);
+    });
+
+    // Races that end at the turn's second request: it goes once, with the reply's text, and a third never does.
+    it.each<[string, () => void, Row[][]]>([
+      // Found nothing kept, then lost the turn's first claim to the send's ask, which answered no card.
+      ["the reply's end lost the first claim to the send's ask, which got no card", () => {
+        fills = [false, true];
+        landBefore(/insert into cloud_sponsored_turns/, async () => {
+          expect(await ask({ phase: "send", messages: atSendText })).toEqual({ ad: null, reason: "no_fill" });
+        });
+      }, [atSendText, replyText]],
+      // A first claim 14.5 s old when the ask began, judged stale (past 15 s) while the ask read it.
+      ["a first claim that went stale while the reply's end read it", () => {
+        fills = [true];
+        harness.insert("cloud_sponsored_turns", {
+          user_id: OWNER, chat_id: "chat-1", turn_id: "turn-1", ad_json: null, reason: "pending", created_at: clock - STALE_CLAIM_MS + 500, format: "below_reply", placement_id: "ade-desktop-below",
+        });
+        landBefore(/select ad_json, reason, created_at, placement_id from cloud_sponsored_turns/, async () => {
+          clock += 1_000;
+        });
+      }, [replyText]],
+    ])("%s: the reply's end makes the turn's second request itself", async (_name, arrange, asked) => {
+      arrange();
+      const reply = await ask({ messages: replyText });
+      expect(reply.ad).toMatchObject({ brand: "Neon" });
+      expect(await ask({ messages: replyText })).toEqual(reply);
+      expect(gravity.map((body) => body.messages)).toEqual(asked);
+      expect(proofs()).toEqual(["turn-1"]);
+    });
+
+    it.each([
+      ["no card, then the reply's end's card", [false, true]],
+      ["a card, then the reply's end's no card", [true, false]],
+    ])("a send's request so slow its claim was taken over (%s): its late answer is never kept or shown, the turn's is", async (_name, order) => {
+      fills = [...order];
+      let reply: { ad: Row | null; reason?: string } | null = null;
+      whileAsked = async () => {
+        clock += STALE_CLAIM_MS + 1_000;
+        reply = await ask({ messages: replyText });
+      };
+      const late = await ask({ phase: "send", messages: atSendText });
+      // Both screens hold the reply's end's answer; every later look reads it, with no third request.
+      expect(late).toEqual(reply);
+      expect(await ask({ messages: replyText })).toEqual(reply);
+      expect(reply!.ad != null).toBe(order[1]);
+      expect([gravity.length, proofs()]).toEqual([2, ["turn-1"]]);
+    });
+
+    it("the send's card was for the desktop and the iPhone asks at the reply's end: no card there, nothing asked, and the desktop keeps its card", async () => {
+      fills = [true, true];
+      const iphone = { device: { type: "mobile", os: "ios", osVersion: "27.0" }, surface: "ios" };
+      expect((await ask({ phase: "send", messages: atSendText })).ad).toMatchObject({ brand: "Neon" });
+      expect(await ask({ ...iphone, messages: replyText })).toEqual({ ad: null, reason: "no_fill" });
+      expect((await ask({ messages: replyText })).ad).toMatchObject({ brand: "Neon" });
+      expect([gravity.length, proofs()]).toEqual([1, ["turn-1"]]);
+    });
+
+    it("an app that asks only at the reply's end: one request, its no card kept, never asked again", async () => {
+      fills = [false, false, true, true];
+      for (const headers of [V3, {}]) {
+        const turnId = `old-${Object.keys(headers).length}`;
+        expect(await ask({ turnId, messages: replyText }, headers)).toEqual({ ad: null, reason: "no_fill" });
+        expect(await ask({ turnId, messages: replyText }, headers)).toEqual({ ad: null, reason: "no_fill" });
+      }
+      expect(gravity).toHaveLength(2);
+    });
+  });
+
+  describe("timed and routed cards", () => {
+    const CHILD = "child12345";
+    const V3 = { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+    const texas = (method: string, path: string, body?: Row, headers: Record<string, string> = {}) => fromHome(method, path, body, { ...V3, ...headers });
+    const messages = [{ role: "user", content: "set up a database" }, { role: "assistant", content: "Use Postgres." }];
+    const desktop = { type: "desktop", os: "macos", osVersion: "15.1", ua: "ADE/1.2.133" };
+    type Answer = { ad: Row | null; reason?: string; key?: string; retryInMs?: number; routed?: Row; proved?: boolean };
+    const ask = async (body: Row, send = texas) => (await send("POST", "/cloud/sponsored/ad", { instanceId: INSTANCE, chatId: "chat-1", turnId: "turn-1", device: desktop, messages, ...body })).json() as Promise<Answer>;
+    /** The ask sent with the turn's message: the turn's own card request. */
+    const sendAsk = (body: Row = {}, send = texas) => ask({ phase: "send", messages: messages.slice(0, 1), ...body }, send);
+    const timed = (body: Row = {}, send = texas) => ask({ phase: "timed", format: "above_prompt", ...body }, send);
+    const routed = (body: Row = {}, send = texas) => ask({ phase: "routed", instanceId: null, chatId: "chat-p", format: "above_prompt", ...body }, send);
+    const proofsOf = (prefix: string) => harness.rows(`select chat_id, instance_id, phone_id from cloud_ad_proofs where substr(turn_id, 1, ${prefix.length}) = '${prefix}' order by at`);
+    const slots = () => harness.rows("select chat_id, turn_id from cloud_sponsored_turns where substr(turn_id, 1, 6) = 'timed:' or substr(turn_id, 1, 7) = 'routed:' order by created_at");
+    /** A card's proof row being written (`insertProofRow`). */
+    const proofWrite = /insert into cloud_ad_proofs \(user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at\)\s+select \?, \?, \?, \?, \?, \?, \?, \? where not exists/;
+    const meterCalls = () => harness.row("select calls from cloud_free_model_meters where user_id = ?", OWNER).calls;
+    let gravity: Row[] = [];
+    // Whether Gravity fills the next requests.
+    let fill = true;
+    // A lane `chat-p` made on its own cloud computer: the launch the server kept names the chat in `madeBy`. Its own chat `chat-l`.
+    const launch = (madeBy: Row | null, id = "launch-1", session: string | null = "chat-l", instanceId = CHILD) => harness.insert("cloud_launches", {
+      launch_id: id, user_id: OWNER, state: "running", kind: "lane", lane_name: "Footer fix", instance_id: instanceId, session_id: session,
+      request_json: JSON.stringify({ kind: "lane", ...(madeBy ? { madeBy } : {}) }), created_at: clock, updated_at: clock, expires_at: clock + 7 * DAY,
+    });
+    const byChat = { kind: "agent", agent: "chat", chatSessionId: "chat-p" };
+    /** A report of agents running on computer `id`: its brain's, or anyone's with the account's token. */
+    const report = async (id: string, agents = 1, more: Row = {}) => {
+      clock += 1000;
+      expect((await from(CLOUD_NET)("POST", `/cloud/instances/${id}/activity`, { busy: true, idleSince: null, sleepsAt: null, runningAgents: agents, reportedAt: clock, ...more })).status).toBe(200);
+    };
+    const phone = () => harness.insert("cloud_phones", {
+      phone_id: "phone-1", user_id: OWNER, device: "iphone", state: "live", created_at: clock, ready_at: clock, billed_seconds: 0,
+      cost_micros: 0, free: 0, updated_at: clock, credits: 1, credited_milli: 0, rate_milli: 500,
+    });
+    const freeModels = () => {
+      Object.assign(harness.env, { GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all" });
+      setting("gravity_inference", "testers");
+      harness.insert("cloud_sponsored_testers", { user_id: OWNER, added_at: NOW });
+      harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
+    };
+    let made = 0;
+    /** A lane started through the launch route, with whatever `madeBy` the app sends: the computer it made. */
+    const launchLane = async (madeBy: Row) => {
+      made += 1;
+      const n = String(made).padStart(12, "0");
+      const id = `lane${String(made).padStart(6, "0")}`;
+      const instance = { id, status: "running", type: "default", metadata: {}, resources: { cpu: 4, memory: 8 } };
+      harness.net.instances.set(id, instance);
+      harness.net.once.push({ match: /POST .*\/instances$/, reply: harness.net.reply(instance, 201) });
+      const launchId = `0b7c2f4e-9a51-4d0e-8c1a-${n}`;
+      const answer = await texas("POST", "/cloud/launches", {
+        launchId, kind: "chat", sizeId: "medium", project: { origin: "https://github.com/Acme/Widgets.git" },
+        lane: { id: `5d1e8a3c-2b4f-4e6a-9c7d-${n}`, name: `Lane ${made}` },
+        chat: { provider: "codex", modelId: "gpt-5", permissions: "full-auto", prompt: "Fix it." }, madeBy,
+      });
+      expect([answer.status, answer.status === 201 ? null : await answer.text()]).toEqual([201, null]);
+      return { id, launchId };
+    };
+    /** What the lane's computer reports through the routes: its chat's id, and a copy of that chat it saved. */
+    const laneChat = async (lane: { id: string; launchId: string }, chatId: string) => {
+      expect((await texas("PUT", `/cloud/launches/${lane.launchId}/stages`, { state: "running", sessionId: chatId })).status).toBe(200);
+      expect((await texas("PUT", `/cloud/chats/key-${lane.id}/${chatId}/parts/1`, { instanceId: lane.id, text: "{}\n", row: { lastSeq: 1, laneId: "lane-1", projectKey: "github.com/acme/widgets" } })).status).toBe(200);
+    };
+    /** A lane `chat-p`'s agent started, all through the routes: its launch, the chat its computer reports, the copy it saved. */
+    const routedLane = async (chatId: string) => {
+      harness.exec("update cloud_accounts set test_computers = 10 where user_id = ?", OWNER);
+      const lane = await launchLane(byChat);
+      await laneChat(lane, chatId);
+      return lane;
+    };
+
+    beforeEach(() => {
+      gravity = [];
+      fill = true;
+      made = 0;
+      const inner = globalThis.fetch;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.startsWith("https://inference.trygravity.ai/")) {
+          return new Response(JSON.stringify({ id: "c1", object: "chat.completion", model: "m", choices: [{ index: 0, message: { role: "assistant", content: "k" }, finish_reason: "length" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (!/trygravity\./.test(url)) return inner(input as RequestInfo, init);
+        gravity.push(JSON.parse(String(init?.body ?? "{}")) as Row);
+        const ad = { adText: "Serverless Postgres.", title: "Neon", brandName: "Neon", cta: "Try Neon", url: "https://neon.tech", clickUrl: "https://api.trygravity.ai/track/click?p=1", impUrl: "https://api.trygravity.ai/ack?p=1" };
+        return new Response(JSON.stringify(fill ? [ad] : []), { status: 200, headers: { "content-type": "application/json" } });
+      });
+      harness.env.CLOUD_CHAT_MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
+      harness.env.CLOUD_CHATS = memoryBucket();
+      harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+      harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+      seedComputer(harness, { multiplier_milli: 500 });
+      seedComputer(harness, { instance_id: SECOND, multiplier_milli: 500 });
+      seedComputer(harness, { instance_id: CHILD, multiplier_milli: 500, lane_name: "Footer fix" });
+      for (const id of [INSTANCE, SECOND, CHILD]) provide(harness, id);
+      saveChat("chat-1");
+      saveChat("chat-2", SECOND);
+      saveChat("chat-l", CHILD);
+    });
+
+    it("a timed card goes only for a turn whose own ask at the send the server kept, for what that ask named, one per chat and one per computer every 15 minutes", async () => {
+      setting("gravity_timed_cards", "all");
+      // No ask at the send for this turn: a running count the account's token reports itself changes nothing.
+      await report(INSTANCE);
+      expect(await timed()).toEqual({ ad: null, reason: "no_turn" });
+      expect([slots(), proofsOf("timed:"), gravity.length]).toEqual([[], [], 0]);
+      // The turn's own request, sent with its message (and another chat's on the same computer, at the same time).
+      // Within 15 minutes of it: too soon, with the server's wait.
+      saveChat("chat-3");
+      await sendAsk();
+      await sendAsk({ chatId: "chat-3", turnId: "turn-3" });
+      clock += 60_000;
+      expect(await timed()).toEqual({ ad: null, reason: "too_soon", retryInMs: 14 * 60_000 });
+      expect(gravity).toHaveLength(2);
+      // Past 15 minutes: the card, under the server's key. A phone the turn's ask didn't name gets nothing of it.
+      phone();
+      clock += 14 * 60_000;
+      const first = await timed({ phoneId: "phone-1" });
+      expect(first).toMatchObject({ ad: { brand: "Neon" }, key: `timed:${clock}` });
+      expect(proofsOf("timed:")).toEqual([{ chat_id: "chat-1", instance_id: INSTANCE, phone_id: null }]);
+      // A client naming the server's key as its turn gets nothing counted.
+      expect(await ask({ turnId: first.key })).toEqual({ ad: null, reason: "no_fill" });
+      // The other chat on the same computer: past its own 15 minutes and the account's gap, but not the computer's.
+      clock += 5 * 60_000;
+      expect(await timed({ chatId: "chat-3", turnId: "turn-3" })).toEqual({ ad: null, reason: "too_soon", retryInMs: 10 * 60_000 });
+      clock += 10 * 60_000;
+      expect((await timed({ chatId: "chat-3", turnId: "turn-3" })).ad).toMatchObject({ brand: "Neon" });
+      // A message sent in the turn (a steer) starts the chat's minutes over; a refused message's kept row does not.
+      clock += 5 * 60_000;
+      expect(await sent({ messageId: "m-2" }, texas)).toEqual({ counted: true });
+      harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-1", turn_id: "ref:m-3", kind: "sent", instance_id: INSTANCE, at: clock + 60_000, target_at: clock });
+      clock += 14 * 60_000;
+      expect((await timed()).reason).toBe("too_soon");
+      clock += 60_000;
+      expect((await timed()).ad).toMatchObject({ brand: "Neon" });
+      // The reply's end proves the turn: no more timed cards for it.
+      clock += 5 * 60_000;
+      expect((await ask({})).ad).toMatchObject({ brand: "Neon" });
+      clock += 15 * 60_000;
+      expect(await timed()).toEqual({ ad: null, reason: "no_turn" });
+      // A turn whose own ask is older than 12 hours: none either.
+      await sendAsk({ turnId: "turn-old" });
+      clock += 12 * HOUR + 60_000;
+      expect(await timed({ turnId: "turn-old" })).toEqual({ ad: null, reason: "no_turn" });
+      expect(proofsOf("timed:").map((row) => row.chat_id)).toEqual(["chat-1", "chat-3", "chat-1"]);
+    });
+
+    it("a chat on the person's own machine: a timed card backs the cloud iPhone its turn's ask named; a DAEX Free Models chat's backs nothing, whatever the timed ask names, and ads off", async () => {
+      setting("gravity_timed_cards", "all");
+      phone();
+      // The turn's ask named the phone: its timed card backs it.
+      await sendAsk({ instanceId: null, chatId: "chat-own", turnId: "t-own", phoneId: "phone-1" });
+      clock += 15 * 60_000;
+      expect((await timed({ instanceId: null, chatId: "chat-own", turnId: "t-own", phoneId: "phone-1" })).ad).toMatchObject({ brand: "Neon" });
+      expect(proofsOf("timed:")).toEqual([{ chat_id: "chat-own", instance_id: null, phone_id: "phone-1" }]);
+      // A DAEX Free Models chat, ads declined: a 1-token model call through this server, then a timed ask naming another
+      // computer and the phone. With no ask at its send: nothing.
+      freeModels();
+      harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+      clock += 30 * 60_000;
+      expect(await (await texas("POST", "/cloud/free-models/seen", { chatId: "chat-fm", device: desktop })).json()).toEqual({ ok: true });
+      const call = await harness.send(OWNER, "POST", "/cloud/free-models/v1/chat/completions", { model: "ade-free/deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }], max_tokens: 1 }, { "x-ade-chat-id": "chat-fm", "cf-connecting-ip": "203.0.113.7" });
+      expect(call.status).toBe(200);
+      expect(await timed({ instanceId: SECOND, chatId: "chat-fm", turnId: "t-fm", phoneId: "phone-1" })).toEqual({ ad: null, reason: "no_turn" });
+      // Its turn's own ask on the person's own machine named neither. Its timed card's proof can't be written: no
+      // request goes, so the meter does not start over.
+      await sendAsk({ instanceId: null, chatId: "chat-fm", turnId: "t-fm" });
+      harness.exec("update cloud_free_model_meters set calls = 300 where user_id = ?", OWNER);
+      clock += 15 * 60_000;
+      const asked = gravity.length;
+      landBefore(proofWrite, async () => { throw new Error("D1 busy"); });
+      landBefore(proofWrite, async () => { throw new Error("D1 busy"); });
+      expect(await timed({ instanceId: SECOND, chatId: "chat-fm", turnId: "t-fm", phoneId: "phone-1" })).toEqual({ ad: null, reason: "unavailable", retryInMs: 60_000, proved: false });
+      expect([meterCalls(), proofsOf("fmr:timed:"), gravity.length]).toEqual([300, [], asked]);
+      // A minute later: its timed card starts the meter over and backs nothing.
+      clock += 60_000;
+      expect((await timed({ instanceId: SECOND, chatId: "chat-fm", turnId: "t-fm", phoneId: "phone-1" })).ad).toMatchObject({ brand: "Neon" });
+      expect(meterCalls()).toBe(0);
+      expect(proofsOf("timed:")).toEqual([
+        { chat_id: "chat-own", instance_id: null, phone_id: "phone-1" }, { chat_id: "chat-fm", instance_id: null, phone_id: null },
+      ]);
+      expect(priced(SECOND)).toEqual({ rate: 500, adFull: null });
+    });
+
+    it("a timed card needs an app that knows Pricing v3: an older app's ask is off and moves no look", async () => {
+      setting("gravity_timed_cards", "all");
+      await sendAsk();
+      const looked = harness.row("select looked_at from cloud_sponsored_consent where user_id = ?", OWNER).looked_at;
+      clock += 15 * 60_000;
+      expect(await timed({}, fromHome)).toEqual({ ad: null, reason: "off" });
+      expect([slots(), proofsOf("timed:"), harness.row("select looked_at from cloud_sponsored_consent where user_id = ?", OWNER).looked_at]).toEqual([[], [], looked]);
+    });
+
+    it("the day's timed requests used up: refused until the next UTC day, nothing of the slot kept, so the ask at midnight goes; a proof that left no row gives the slot back and shows no card, one whose row stands keeps it and its request goes", async () => {
+      setting("gravity_timed_cards", "all");
+      // A turn started at 23:40 UTC, the day's timed requests used up at 23:55: ask again at midnight, 5 minutes on.
+      clock = Date.UTC(2026, 10, 9, 23, 40);
+      await sendAsk();
+      const today = new Date(clock).toISOString().slice(0, 10);
+      harness.insert("cloud_sponsored_days", { day: today, user_id: OWNER, kind: "card_request", count: 60 });
+      clock += 15 * 60_000;
+      const midnight = Date.UTC(2026, 10, 10);
+      expect(await timed()).toEqual({ ad: null, reason: "limit", retryInMs: midnight - clock });
+      expect([proofsOf("timed:"), gravity.length, slots()]).toEqual([[], 1, []]);
+      // At midnight, as told: the slot is its. The proof's write fails twice: no card, no proof, the slot given back;
+      // ask again in a minute.
+      clock = midnight;
+      landBefore(proofWrite, async () => { throw new Error("D1 busy"); });
+      landBefore(proofWrite, async () => { throw new Error("D1 busy"); });
+      expect(await timed()).toEqual({ ad: null, reason: "unavailable", retryInMs: 60_000, proved: false });
+      expect([proofsOf("timed:"), gravity.length, slots()]).toEqual([[], 1, []]);
+      // It fails once: tried again, counted, the card shown.
+      clock += 60_000;
+      landBefore(proofWrite, async () => { throw new Error("D1 busy"); });
+      expect((await timed()).ad).toMatchObject({ brand: "Neon" });
+      expect([proofsOf("timed:").length, gravity.length]).toEqual([1, 2]);
+      // Its row goes in, then both tries fail after it (its windows' batch, twice): the row stands, so the slot stays
+      // and its request goes, never a proof with no request; written once more, its windows are set and counted once.
+      const windowsBatch = /insert into cloud_sponsored_days \(day, user_id, kind, count\) select \?, '\*', \?, 1 where/;
+      const counted = () => harness.row("select coalesce(sum(count), 0) as n from cloud_sponsored_days where user_id = '*' and kind like 'proof:%'").n as number;
+      const before = counted();
+      clock += 15 * 60_000;
+      landBefore(windowsBatch, async () => { throw new Error("D1 busy"); });
+      landBefore(windowsBatch, async () => { throw new Error("D1 busy"); });
+      expect((await timed()).ad).toMatchObject({ brand: "Neon" });
+      expect([proofsOf("timed:").length, gravity.length, slots().length, counted()]).toEqual([2, 3, 2, before + 1]);
+      expect(harness.row("select proof_at from cloud_ad_targets where target = ?", INSTANCE).proof_at).toBe(clock);
+      // A DAEX Free Models chat on that computer, ads declined. Its card's first try is cut after its row, before its
+      // windows: the retry sets the Free Models window (the only one that holds with ads off) and counts it once, all
+      // before its meter starts over.
+      freeModels();
+      harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+      saveChat("chat-fm");
+      harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-fm", first_at: clock, last_at: clock, requests: 1 });
+      harness.insert("cloud_free_model_meters", { user_id: OWNER, calls: 300, input_tokens: 0, since_at: clock - HOUR, updated_at: clock });
+      await sendAsk({ chatId: "chat-fm", turnId: "t-fm" });
+      clock += 15 * 60_000;
+      landBefore(windowsBatch, async () => { throw new Error("D1 busy"); });
+      expect((await timed({ chatId: "chat-fm", turnId: "t-fm" })).ad).toMatchObject({ brand: "Neon" });
+      expect([harness.row("select fm_proof_at from cloud_ad_targets where target = ?", INSTANCE).fm_proof_at, counted(), meterCalls()]).toEqual([clock, before + 2, 0]);
+      expect(priced()).toEqual({ rate: 0, adFull: 500 });
+      // Cut after its windows' batch committed (its answer lost): the retry finds them there and counts nothing again.
+      const db = harness.env.DB;
+      const tagged = (statement: D1PreparedStatement, sql: string): D1PreparedStatement =>
+        ({ ...statement, sql, bind: (...values: unknown[]) => tagged(statement.bind(...values), sql) }) as unknown as D1PreparedStatement;
+      harness.env.DB = {
+        prepare: (sql: string) => tagged(db.prepare(sql), sql),
+        batch: async (statements: Array<D1PreparedStatement & { sql?: string }>) => {
+          const results = await db.batch(statements);
+          if (statements.some((statement) => windowsBatch.test(statement.sql ?? ""))) {
+            harness.env.DB = db;
+            throw new Error("D1 connection lost");
+          }
+          return results;
+        },
+      } as unknown as D1Database;
+      harness.exec("update cloud_free_model_meters set calls = 300 where user_id = ?", OWNER);
+      clock += 15 * 60_000;
+      expect((await timed({ chatId: "chat-fm", turnId: "t-fm" })).ad).toMatchObject({ brand: "Neon" });
+      expect([harness.env.DB, harness.row("select fm_proof_at from cloud_ad_targets where target = ?", INSTANCE).fm_proof_at, counted(), meterCalls()]).toEqual([db, clock, before + 3, 0]);
+    });
+
+    it("with Pricing v3 not reaching the account, a timed ask is off: no card, no proof, no meter start over, and the account read names no timed card", async () => {
+      setting("gravity_timed_cards", "all");
+      setting("pricing_v3", "off");
+      // A DAEX Free Models chat on the person's own machine (its meter starts over at any card request), its send asked.
+      freeModels();
+      expect(await (await texas("POST", "/cloud/free-models/seen", { chatId: "chat-fm", device: desktop })).json()).toEqual({ ok: true });
+      const call = await harness.send(OWNER, "POST", "/cloud/free-models/v1/chat/completions", { model: "ade-free/deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }], max_tokens: 1 }, { "x-ade-chat-id": "chat-fm", "cf-connecting-ip": "203.0.113.7" });
+      expect(call.status).toBe(200);
+      await sendAsk({ instanceId: null, chatId: "chat-fm", turnId: "t-fm" });
+      harness.exec("update cloud_free_model_meters set calls = 300 where user_id = ?", OWNER);
+      const asked = gravity.length;
+      clock += 15 * 60_000;
+      expect(await timed({ instanceId: null, chatId: "chat-fm", turnId: "t-fm" })).toEqual({ ad: null, reason: "off" });
+      expect([slots(), proofsOf("timed:"), proofsOf("fmr:timed:"), meterCalls(), gravity.length]).toEqual([[], [], [], 300, asked]);
+      expect("sponsoredCards" in ((await (await texas("GET", "/cloud/account")).json()) as CloudAccountState)).toBe(false);
+    });
+
+    it("a reply's end that proves the turn between the timed ask's read of the turn and its claim takes the slot from it", async () => {
+      setting("gravity_timed_cards", "all");
+      await sendAsk();
+      clock += 15 * 60_000;
+      // The reply's end lands just before the timed ask claims its slot: its proof, from the send's kept answer.
+      let end: Answer | null = null;
+      landBefore(/insert into cloud_sponsored_turns \(user_id, chat_id, turn_id, ad_json, reason, created_at, format, placement_id\)\s+select \?, \?, \?, null, 'pending'/, async () => {
+        end = await ask({});
+      });
+      expect(await timed()).toEqual({ ad: null, reason: "no_turn" });
+      expect(end!.ad).toMatchObject({ brand: "Neon" });
+      expect([slots(), proofsOf("timed:"), gravity.length]).toEqual([[], [], 1]);
+    });
+
+    it("a send ask the day's limit refused still opens its turn's timed cards, but the first waits the minutes from that send", async () => {
+      setting("gravity_timed_cards", "all");
+      harness.insert("cloud_sponsored_days", { day: new Date(clock).toISOString().slice(0, 10), user_id: OWNER, kind: "ad_request", count: 120 });
+      // Refused by the day's limit: no request, no turn row kept, the send's mark written (a counted refusal).
+      expect(await sendAsk()).toEqual({ ad: null, reason: "limit" });
+      expect(harness.rows("select turn_id from cloud_sponsored_turns")).toEqual([]);
+      expect(proofsOf("ask:")).toEqual([{ chat_id: "chat-1", instance_id: INSTANCE, phone_id: null }]);
+      clock += 60_000;
+      expect(await timed()).toEqual({ ad: null, reason: "too_soon", retryInMs: 14 * 60_000 });
+      clock += 14 * 60_000;
+      expect((await timed()).ad).toMatchObject({ brand: "Neon" });
+      expect(gravity).toHaveLength(1);
+    });
+
+    it("a new DAEX Free Models chat's first long turn gets its timed card, whether its send ask lands before or after the chat's first model call", async () => {
+      setting("gravity_timed_cards", "all");
+      freeModels();
+      const seen = async (chatId: string) => expect(await (await texas("POST", "/cloud/free-models/seen", { chatId, device: desktop })).json()).toEqual({ ok: true });
+      const modelCall = async (chatId: string) => expect((await harness.send(OWNER, "POST", "/cloud/free-models/v1/chat/completions", {
+        model: "ade-free/deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }], max_tokens: 1,
+      }, { "x-ade-chat-id": chatId, "cf-connecting-ip": "203.0.113.7" })).status).toBe(200);
+      const turnRow = (chatId: string) => harness.rows("select turn_id from cloud_sponsored_turns where chat_id = ?", chatId);
+      // The app reports the new chat open, then its send ask, then its first model call.
+      await seen("chat-new");
+      expect((await sendAsk({ instanceId: null, chatId: "chat-new", turnId: "t-new" })).ad).toMatchObject({ brand: "Neon" });
+      expect(turnRow("chat-new")).toEqual([{ turn_id: "t-new" }]);
+      await modelCall("chat-new");
+      // The other order: the model call first.
+      await seen("chat-two");
+      await modelCall("chat-two");
+      expect((await sendAsk({ instanceId: null, chatId: "chat-two", turnId: "t-two" })).ad).toMatchObject({ brand: "Neon" });
+      expect(turnRow("chat-two")).toEqual([{ turn_id: "t-two" }]);
+      // A long first turn: its timed card in each, the account's gap between them.
+      clock += 15 * 60_000;
+      expect((await timed({ instanceId: null, chatId: "chat-new", turnId: "t-new" })).ad).toMatchObject({ brand: "Neon" });
+      clock += 5 * 60_000;
+      expect((await timed({ instanceId: null, chatId: "chat-two", turnId: "t-two" })).ad).toMatchObject({ brand: "Neon" });
+      // A chat never reported open, before any model call: not one of them (as before).
+      expect(await sendAsk({ instanceId: null, chatId: "chat-unseen", turnId: "t-unseen" })).toEqual({ ad: null, reason: "not_cloud" });
+    });
+
+    it("timed and routed cards keep the account's gap across its chats and devices; a routed ask a minute after one that showed no card", async () => {
+      setting("gravity_timed_cards", "all");
+      setting("gravity_routed_cards", "all");
+      const lane = await routedLane("lane-chat");
+      await sendAsk();
+      await sendAsk({ instanceId: SECOND, chatId: "chat-2", turnId: "turn-2" });
+      clock += 15 * 60_000;
+      expect((await timed()).ad).toMatchObject({ brand: "Neon" });
+      // Another chat on another computer, from the web and from the phone: too soon until the 5 minutes pass.
+      clock += 60_000;
+      expect(await timed({ instanceId: SECOND, chatId: "chat-2", turnId: "turn-2", surface: "web" })).toEqual({ ad: null, reason: "too_soon", retryInMs: 4 * 60_000 });
+      expect((await timed({ instanceId: SECOND, chatId: "chat-2", turnId: "turn-2", device: { type: "mobile", os: "ios", osVersion: "27.0" } })).reason).toBe("too_soon");
+      // A routed card shares the gap.
+      expect((await routed()).reason).toBe("too_soon");
+      clock += 4 * 60_000;
+      // No fill: a routed ask a minute later, never a timed one sooner than the gap.
+      fill = false;
+      expect(await timed({ instanceId: SECOND, chatId: "chat-2", turnId: "turn-2", surface: "web" })).toMatchObject({ ad: null, reason: "no_fill" });
+      clock += 60_000;
+      expect((await timed({ instanceId: SECOND, chatId: "chat-2", turnId: "turn-2" })).reason).toBe("too_soon");
+      expect(await routed()).toMatchObject({ ad: null, reason: "no_fill", proved: true });
+      expect(proofsOf("timed:").map((row) => row.instance_id)).toEqual([INSTANCE, SECOND]);
+      expect(proofsOf("routed:").map((row) => row.instance_id)).toEqual([lane.id]);
+    });
+
+    it("a routed card needs the server's link, a computer not held at the full price and ads on; it counts once, for the lane's computer only, however many screens ask at once", async () => {
+      setting("gravity_routed_cards", "all");
+      // No link: a launch no chat made, or another chat's, owes nothing.
+      launch(null, "launch-0");
+      launch({ ...byChat, chatSessionId: "chat-other" }, "launch-x");
+      expect((await routed()).reason).toBe("none_owed");
+      // Linked (all through the routes), but its computer runs a CLI session (the full price): nothing owed.
+      const lane = await routedLane("lane-chat");
+      const full = priced(lane.id);
+      await report(lane.id, 1, { fullPriceWork: ["cli_session"] });
+      expect((await routed()).reason).toBe("none_owed");
+      await report(lane.id);
+      // Ads off: refused.
+      harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+      expect((await routed()).reason).toBe("consent");
+      harness.exec("update cloud_sponsored_consent set consent = 'granted' where user_id = ?", OWNER);
+      expect([proofsOf("routed:"), gravity.length, priced(lane.id)]).toEqual([[], 0, full]);
+
+      // Two screens ask at once: the second lands just before the first claims its slot. One card, one proof, for the lane's computer.
+      let second: Answer | null = null;
+      landBefore(/insert into cloud_sponsored_turns/, async () => {
+        clock += 1;
+        second = await routed({ surface: "web" });
+      });
+      const first = await routed();
+      expect([second!.ad != null, first.reason]).toEqual([true, "too_soon"]);
+      expect(second!.routed).toMatchObject({ chatId: "lane-chat", instanceId: lane.id });
+      expect(proofsOf("routed:")).toEqual([{ chat_id: "lane-chat", instance_id: lane.id, phone_id: null }]);
+      expect([gravity.length, priced(lane.id).adFull, priced(INSTANCE)]).toEqual([1, full.rate, { rate: 500, adFull: null }]);
+      // Within its ad time and past the gap: nothing more is owed.
+      clock += 6 * 60_000;
+      expect((await routed()).reason).toBe("none_owed");
+    });
+
+    it("a routed ask with no text answers whether a card is owed and could be asked for now, and writes nothing; its proof counts whatever the partner answers, under its own daily limit", async () => {
+      setting("gravity_routed_cards", "all");
+      const lane = await routedLane("lane-chat");
+      await routedLane("lane-chat-2");
+      const full = priced(lane.id);
+      const today = new Date(clock).toISOString().slice(0, 10);
+      // No text: owed, so ask again with it. Nothing claimed, counted or asked.
+      expect(await routed({ messages: [] })).toMatchObject({ ad: null, reason: "needs_text", routed: { chatId: "lane-chat", instanceId: lane.id } });
+      expect([slots(), proofsOf("routed:"), gravity.length]).toEqual([[], [], 0]);
+      // A parent that names its cloud computer must run there (that computer saved its copy).
+      expect((await routed({ instanceId: INSTANCE })).reason).toBe("not_cloud");
+      // No fill: the request went, so the lane's proof counts and it moves to the price with ads.
+      fill = false;
+      expect(await routed()).toMatchObject({ ad: null, reason: "no_fill", proved: true, routed: { instanceId: lane.id } });
+      expect([proofsOf("routed:").length, priced(lane.id).adFull, gravity.length]).toEqual([1, full.rate, 1]);
+      // The other lane is owed too, but within the account's gap (a minute after a card that showed none): no text asked for.
+      expect(await routed({ messages: [] })).toEqual({ ad: null, reason: "too_soon", retryInMs: 60_000 });
+      // Its own day's count, never a reply's or a timed card's.
+      expect(harness.rows("select kind, count from cloud_sponsored_days where user_id = ? and day = ? and kind in ('ad_request', 'card_request', 'routed_request')", OWNER, today)).toEqual([{ kind: "routed_request", count: 1 }]);
+      harness.exec("update cloud_sponsored_days set count = 96 where user_id = ? and kind = 'routed_request'", OWNER);
+      clock += 61 * 60_000;
+      // The day's routed requests used up: no text is asked for, and none is asked with it.
+      const midnight = Date.UTC(2026, 10, 10);
+      expect(await routed({ messages: [] })).toMatchObject({ ad: null, reason: "limit", retryInMs: midnight - clock });
+      expect(await routed()).toMatchObject({ ad: null, reason: "limit", retryInMs: midnight - clock });
+      expect([proofsOf("routed:").length, gravity.length, slots().length]).toEqual([1, 1, 1]);
+      // And the replies' 120 used up: a reply's card still comes on its own count. Nothing of the refused slot holds
+      // the account's gap.
+      harness.exec("update cloud_sponsored_days set count = 120 where user_id = ? and kind = 'ad_request'", OWNER);
+      harness.exec("update cloud_sponsored_days set count = 0 where user_id = ? and kind = 'routed_request'", OWNER);
+      // The day's live ceiling (`GRAVITY_DAILY_LIMIT`, every account's live requests together) used up: with live ads,
+      // no text is asked for either, and none is asked with it. Test ads never count against it.
+      Object.assign(harness.env, { GRAVITY_DAILY_LIMIT: "5" });
+      harness.insert("cloud_sponsored_days", { day: today, user_id: "*", kind: "live_request", count: 5 });
+      expect((await routed({ messages: [] })).reason).toBe("needs_text");
+      Object.assign(harness.env, { GRAVITY_LIVE: "1" });
+      setting("gravity_live", "on");
+      expect(await routed({ messages: [] })).toMatchObject({ ad: null, reason: "limit", retryInMs: midnight - clock });
+      expect(await routed()).toMatchObject({ ad: null, reason: "limit", retryInMs: midnight - clock });
+      expect([proofsOf("routed:").length, gravity.length, slots().length]).toEqual([1, 1, 1]);
+      setting("gravity_live", "off");
+      clock += 60_000;
+      fill = true;
+      expect((await routed()).ad).toMatchObject({ brand: "Neon" });
+    });
+
+    it("with both settings off, every answer is today's: no rules in the account state, both phases off, /seen as before, the reply's card as before", async () => {
+      // An account told of ads that never answered, whose screen is on a lane.
+      harness.exec("delete from cloud_sponsored_consent where user_id = ?", OWNER);
+      harness.exec("update cloud_accounts set ad_notice_shown_at = ? where user_id = ?", clock - HOUR, OWNER);
+      expect(await (await texas("POST", "/cloud/sponsored/seen", { instanceId: CHILD, device: desktop })).json()).toEqual({ ok: false });
+      expect(harness.rows("select 1 from cloud_sponsored_viewers")).toEqual([]);
+      harness.insert("cloud_sponsored_consent", { user_id: OWNER, consent: "granted", email_hash: "e".repeat(64), decided_at: NOW - DAY, notice_seen_at: NOW - DAY });
+      for (const send of [texas, fromHome]) {
+        const account = (await (await send("GET", "/cloud/account")).json()) as CloudAccountState;
+        expect("sponsoredCards" in account).toBe(false);
+        expect(await timed({}, send)).toEqual({ ad: null, reason: "off" });
+        expect(await routed({}, send)).toEqual({ ad: null, reason: "off" });
+      }
+      expect([slots(), proofsOf("timed:"), proofsOf("routed:"), gravity.length]).toEqual([[], [], [], 0]);
+      expect((await ask({ turnId: "turn-today" })).ad).toMatchObject({ brand: "Neon" });
+      expect(harness.rows("select turn_id from cloud_ad_proofs")).toEqual([{ turn_id: "turn-today" }]);
+      // On, the account state names the rules.
+      setting("gravity_timed_cards", "all");
+      expect(((await (await texas("GET", "/cloud/account")).json()) as CloudAccountState).sponsoredCards).toEqual({ activeMinutes: 5, timed: { everyMinutes: 15 } });
+      // Routed cards name the chats that made a lane on a computer the account still has: only those ask.
+      setting("gravity_routed_cards", "all");
+      launch(byChat);
+      launch(null, "launch-0");
+      expect(((await (await texas("GET", "/cloud/account")).json()) as CloudAccountState).sponsoredCards?.routed).toEqual({ gapMinutes: 5, parentChats: ["chat-p"] });
+      // An app that doesn't know Pricing v3 has no routed cards to ask for.
+      expect(((await (await fromHome("GET", "/cloud/account")).json()) as CloudAccountState).sponsoredCards?.routed).toBeUndefined();
+      // The deploy switch off is a hard off, whatever the settings say.
+      Object.assign(harness.env, { GRAVITY_CARDS: "off" });
+      expect("sponsoredCards" in ((await (await texas("GET", "/cloud/account")).json()) as CloudAccountState)).toBe(false);
+      expect([await timed(), await routed()]).toEqual([{ ad: null, reason: "off" }, { ad: null, reason: "off" }]);
+      expect([proofsOf("timed:"), proofsOf("routed:"), gravity.length]).toEqual([[], [], 1]);
+    });
+
+    it("a client's turn id under a prefix of the server's own rows is refused on every ask whatever the settings; one under a timed or routed key is any turn's while both are off", async () => {
+      launch(byChat);
+      const markers = ["ask:", "fmr:", "ref:", "rel:", "cov:", "msg:", "new:"].flatMap((prefix) => [`${prefix}t-1`, `${prefix.toUpperCase()}t-1`]);
+      const refusedEverywhere = async () => {
+        for (const turnId of markers) {
+          // A minute between the ids: the account's requests a minute (`rate_limited`) aside.
+          clock += 60_000;
+          for (const asking of [sendAsk, ask, timed, routed]) expect(await asking({ turnId })).toEqual({ ad: null, reason: "no_fill" });
+        }
+        expect([harness.rows("select turn_id from cloud_ad_proofs"), harness.rows("select turn_id from cloud_sponsored_turns"), gravity.length]).toEqual([[], [], 0]);
+      };
+      // Both off: the server's rows' prefixes refused; its keys' prefixes are any turn's, as before timed and routed cards.
+      await refusedEverywhere();
+      expect((await ask({ turnId: "Timed:a" })).ad).toMatchObject({ brand: "Neon" });
+      expect((await sendAsk({ turnId: "routed:b" })).ad).toMatchObject({ brand: "Neon" });
+      expect(harness.rows("select turn_id from cloud_ad_proofs order by turn_id")).toEqual([{ turn_id: "Timed:a" }, { turn_id: "ask:routed:b" }]);
+      // Either on: both refused, on every ask.
+      harness.exec("delete from cloud_ad_proofs");
+      harness.exec("delete from cloud_sponsored_turns");
+      gravity = [];
+      for (const on of ["gravity_timed_cards", "gravity_routed_cards"]) {
+        setting("gravity_timed_cards", on === "gravity_timed_cards" ? "all" : "off");
+        setting("gravity_routed_cards", on === "gravity_routed_cards" ? "all" : "off");
+        await refusedEverywhere();
+        for (const turnId of ["timed:c", "ROUTED:c"]) {
+          clock += 60_000;
+          for (const asking of [sendAsk, ask, timed, routed]) expect(await asking({ turnId })).toEqual({ ad: null, reason: "no_fill" });
+        }
+        expect([harness.rows("select turn_id from cloud_ad_proofs"), gravity.length]).toEqual([[], 0]);
+      }
+    });
+
+    it("a routed card fails closed: its parent runs where it says, only a lane its own agent asked for counts, never its own computer, and only a lane chat its own computer saved", async () => {
+      setting("gravity_routed_cards", "all");
+      launch(byChat);
+      seedComputer(harness, { instance_id: "theirs1234", user_id: OTHER, multiplier_milli: 500 });
+      harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = ?", clock, SECOND);
+      // Another account's computer, a deleted one, or the account's own that never saved the parent: refused.
+      for (const instanceId of ["theirs1234", SECOND, CHILD]) expect((await routed({ instanceId })).reason).toBe("not_cloud");
+      // A parent a computer saved must name it.
+      saveChat("chat-p", INSTANCE);
+      expect((await routed()).reason).toBe("not_cloud");
+      // A lane an outside agent or an automation asked for, naming a chat, is not that chat's.
+      launch({ kind: "agent", agent: "mcp", chatSessionId: "chat-q" }, "launch-m");
+      launch({ kind: "automation", ruleId: "rule-1", chatSessionId: "chat-q" }, "launch-a");
+      expect((await routed({ chatId: "chat-q" })).reason).toBe("none_owed");
+      // A chat never routes a card to its own lane, nor to a computer that holds a copy of it.
+      launch({ ...byChat, chatSessionId: "chat-s" }, "launch-s", "chat-s");
+      expect((await routed({ chatId: "chat-s" })).reason).toBe("none_owed");
+      launch({ ...byChat, chatSessionId: "chat-t" }, "launch-t", "chat-l");
+      saveChat("chat-t", CHILD);
+      expect((await routed({ chatId: "chat-t", instanceId: CHILD })).reason).toBe("none_owed");
+      saveChat("chat-t", INSTANCE);
+      expect((await routed({ chatId: "chat-t", instanceId: INSTANCE })).reason).toBe("none_owed");
+      // A lane with no chat of its own, or whose chat only another computer saved: nothing owed.
+      launch({ ...byChat, chatSessionId: "chat-u" }, "launch-u", null);
+      expect((await routed({ chatId: "chat-u" })).reason).toBe("none_owed");
+      launch({ ...byChat, chatSessionId: "chat-v" }, "launch-v", "chat-w");
+      saveChat("chat-w", INSTANCE);
+      expect((await routed({ chatId: "chat-v" })).reason).toBe("none_owed");
+      expect([proofsOf("routed:"), gravity.length]).toEqual([[], 0]);
+      // The lane chat its own computer saved: owed. The card is proved, and counted as a card, never as a reply's.
+      const card = await routed({ instanceId: INSTANCE });
+      expect(card).toMatchObject({ ad: { brand: "Neon" }, proved: true, routed: { chatId: "chat-l", instanceId: CHILD } });
+      expect((await texas("POST", "/cloud/sponsored/hide", { chatId: "chat-l", turnId: card.key })).status).toBe(200);
+      const counts = Object.fromEntries(harness.rows(`
+        select kind, sum(count) as n from cloud_sponsored_days
+        where user_id = ? and kind in ('routed_request', 'card_request', 'card_fill', 'card_hide', 'ad_request:above_prompt', 'ad_fill', 'ad_fill:above_prompt', 'ad_hide:above_prompt') group by kind
+      `, OWNER).map((row) => [row.kind, row.n]));
+      expect(counts).toEqual({ routed_request: 1, card_fill: 1, card_hide: 1 });
+    });
+
+    it("a lane launched through the route under a parent the app made up: owed only once its computer reports its chat and saves it; one window for it, no backing, its openings kept; a delete during the ask leaves no proof", async () => {
+      setting("gravity_routed_cards", "all");
+      // Free allows two computers: the account keeps one, and makes the lane's.
+      harness.exec("delete from cloud_computers where instance_id in (?, ?)", SECOND, CHILD);
+      const lane = await launchLane({ kind: "agent", agent: "chat", chatSessionId: "made-up" });
+      expect(await routed({ chatId: "made-up" })).toEqual({ ad: null, reason: "none_owed", retryInMs: 5 * 60_000 });
+      await laneChat(lane, "lane-chat");
+      const card = await routed({ chatId: "made-up" });
+      expect(card).toMatchObject({ ad: { brand: "Neon" }, proved: true, routed: { chatId: "lane-chat", instanceId: lane.id } });
+      // The window only: a message on the lane 10 minutes on is covered; 16 minutes after that it is not backed by the card.
+      // The lane's three openings since its newest card request are its own, a routed card never clears them.
+      const onLane = (messageId: string) => sent({ instanceId: lane.id, chatId: "lane-chat", messageId }, texas);
+      clock += 10 * 60_000;
+      expect(await onLane("l-1")).toEqual({ counted: true });
+      expect(harness.rows("select turn_id from cloud_ad_proofs where turn_id like '%l-1'")).toEqual([{ turn_id: "cov:l-1" }]);
+      for (const [n, step] of [[2, 16], [3, 16], [4, 16]] as const) {
+        clock += step * 60_000;
+        expect(await onLane(`l-${n}`)).toEqual({ counted: true });
+      }
+      expect(harness.rows("select substr(turn_id, 1, 4) as kind from cloud_ad_proofs where turn_id like '%l-_' order by at").map((row) => row.kind)).toEqual(["cov:", "msg:", "msg:", "msg:"]);
+      clock += 16 * 60_000;
+      expect(await onLane("l-5")).toMatchObject({ counted: false });
+      // Past its window, owed again; the lane's computer goes to sleep after it was found owed, before its proof's
+      // write: no proof for it.
+      clock += 60 * 60_000;
+      const awake = harness.row("select status, awake_since from cloud_computers where instance_id = ?", lane.id);
+      landBefore(proofWrite, async () => {
+        harness.exec("update cloud_computers set status = 'sleeping', awake_since = null where instance_id = ?", lane.id);
+      });
+      expect(await routed({ chatId: "made-up" })).toMatchObject({ proved: false, routed: { instanceId: lane.id } });
+      expect(proofsOf("routed:")).toHaveLength(1);
+      // Awake again and still owed past the gap; deleted after it was found owed: no proof either.
+      harness.exec("update cloud_computers set status = ?, awake_since = ? where instance_id = ?", awake.status, awake.awake_since, lane.id);
+      clock += 5 * 60_000;
+      landBefore(proofWrite, async () => {
+        harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = ?", clock, lane.id);
+      });
+      expect(await routed({ chatId: "made-up" })).toMatchObject({ proved: false, routed: { instanceId: lane.id } });
+      expect(proofsOf("routed:")).toHaveLength(1);
+    });
+
+    it("a routed card clears none of the account's openings: past its six, a message on a computer with none of its own is still refused", async () => {
+      setting("gravity_routed_cards", "all");
+      const lane = await routedLane("chat-c");
+      const FOURTH = "klmno12345";
+      seedComputer(harness, { instance_id: FOURTH, multiplier_milli: 500 });
+      provide(harness, FOURTH);
+      saveChat("chat-4", FOURTH);
+      const start = clock;
+      // Two window-opening messages on each of three computers (the lane's one of them), 16 minutes apart: the account's six.
+      for (const [offset, instanceId, chatId] of [[0, INSTANCE, "chat-1"], [1, SECOND, "chat-2"], [2, lane.id, "chat-c"]] as const) {
+        for (const step of [0, 16]) {
+          clock = start + (offset + step) * 60_000;
+          expect(await sent({ instanceId, chatId, messageId: `${instanceId}-${step}` }, texas)).toEqual({ counted: true });
+        }
+      }
+      // The lane's window ends soon: its routed card, proved.
+      clock = start + 75 * 60_000;
+      expect(await routed()).toMatchObject({ proved: true, routed: { instanceId: lane.id } });
+      clock += 5 * 60_000;
+      expect((await sent({ instanceId: FOURTH, chatId: "chat-4", messageId: "m-4" }, texas)).counted).toBe(false);
+    });
+
+    it("an account told of ads, with no answer yet: its screen on a lane keeps that lane's own card, written with nothing of the person, and a routed card leaves it alone", async () => {
+      setting("gravity_routed_cards", "all");
+      harness.exec("delete from cloud_sponsored_consent where user_id = ?", OWNER);
+      harness.exec("update cloud_accounts set ad_notice_shown_at = ? where user_id = ?", clock - HOUR, OWNER);
+      launch(byChat);
+      expect(await (await texas("POST", "/cloud/sponsored/seen", { instanceId: CHILD, device: desktop })).json()).toEqual({ ok: true });
+      expect(harness.rows("select ip, ua, os_version, tracking, country, region from cloud_sponsored_viewers where instance_id = ?", CHILD))
+        .toEqual([{ ip: null, ua: null, os_version: null, tracking: null, country: null, region: null }]);
+      expect((await routed()).reason).toBe("none_owed");
+      expect(gravity).toEqual([]);
+      // Past the minutes a look holds: owed.
+      clock += 7 * 60_000;
+      expect((await routed()).ad).toMatchObject({ brand: "Neon" });
+    });
+
+    it("a timed or routed ask whose reads ran past the answer's time asks nothing and says to ask again in a minute", async () => {
+      setting("gravity_timed_cards", "all");
+      setting("gravity_routed_cards", "all");
+      launch(byChat);
+      await sendAsk();
+      clock += 15 * 60_000;
+      landBefore(/select instance_id, phone_id from cloud_ad_proofs|exists \(select 1 from cloud_ad_proofs where user_id = \?1/, async () => { clock += 3_000; });
+      expect(await timed()).toEqual({ ad: null, reason: "unavailable", retryInMs: 60_000 });
+      landBefore(/select l\.launch_id, l\.instance_id, l\.session_id/, async () => { clock += 3_000; });
+      expect(await routed()).toEqual({ ad: null, reason: "unavailable", retryInMs: 60_000 });
+      expect([slots(), gravity.length]).toEqual([[], 1]);
+    });
+
+    it("a routed card never starts the account's DAEX Free Models meter over", async () => {
+      setting("gravity_routed_cards", "all");
+      Object.assign(harness.env, { GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all" });
+      setting("gravity_inference", "all");
+      harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
+      harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-p", first_at: clock, last_at: clock, requests: 1 });
+      harness.insert("cloud_free_model_meters", { user_id: OWNER, calls: 300, input_tokens: 0, since_at: clock - HOUR, updated_at: clock });
+      launch(byChat);
+      expect((await routed()).ad).toMatchObject({ brand: "Neon" });
+      expect(harness.row("select calls from cloud_free_model_meters where user_id = ?", OWNER).calls).toBe(300);
+    });
+  });
+
+  it("where ads start on, before a reply delivered the notice, proofs count for 24 hours from the first one; past that the price is full and the notice still due, until the next reply delivers it", async () => {
+    const { texas, ads, card, shownAt } = startsOnSetup();
+    expect(await sent({ messageId: "m-1" }, texas)).toEqual({ counted: true });
+    clock += 24 * HOUR - 60_000;
+    expect(await sent({ messageId: "m-2" }, texas)).toEqual({ counted: true });
+    expect(priced().rate).toBe(0);
+    // Past 24 hours, no reply delivered the notice: no proof counts, and the window ends as usual.
+    clock += 2 * 60_000;
+    expect(await sent({ messageId: "m-3" }, texas)).toEqual({ counted: false, reason: "ads_off" });
+    expect(await ads()).toMatchObject({ on: false, noticeDue: true });
+    clock += 60 * 60_000;
+    await harness.tick();
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    // The next finished reply delivers it: its proof counts, and the price with ads is back.
+    expect(await card("turn-1")).toEqual({ ad: null, reason: "notice" });
+    expect(shownAt()).toBe(clock);
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+    expect(await ads()).toMatchObject({ on: true, noticeDue: false });
+    expect(await sent({ messageId: "m-4" }, texas)).toEqual({ counted: true });
+  });
+
+  // Free at 0 credits with a stopped Small: the refusal of a wake with no message, as an app asking from `send`'s place reads it.
+  const zeroCreditWakeRefusal = () => {
+    harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    seedComputer(harness, { instance_id: "sleepsmall1", user_id: OWNER, cpu: 2, memory_gb: 4, multiplier_milli: 500, status: "stopped", awake_since: null, machine_key: "mk-s", ade_features: "chat_queue" });
+    provide(harness, "sleepsmall1", "stopped");
+    return async (send: (method: string, path: string, body?: Row) => Promise<Response>) => ((await (await send("POST", "/cloud/instances/sleepsmall1/start", {})).json()) as { error: { code: string; message: string } }).error;
+  };
+
+  it("the owner tool's ads reset gives an account a new account's ads read and price, only with the owner token, and keeps the Free Models answer unless named", async () => {
+    harness.env.CLOUD_OWNER_TOKEN = "owner-token-test";
+    const { texas, ads, card, shownAt } = startsOnSetup();
+    const owner = (body: Row, bearer = "owner-token-test") => handleCloudRequest(new Request("https://directory.test/cloud/owner/account", {
+      method: "POST", headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" }, body: JSON.stringify({ userId: OWNER, ...body }),
+    }), harness.env);
+    const answers = () => [
+      harness.rows("select consent from cloud_sponsored_consent where user_id = ?", OWNER).length,
+      harness.rows("select consent from cloud_free_model_consent where user_id = ?", OWNER).length,
+    ];
+    harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
+    const fresh = await ads();
+    expect(fresh).toMatchObject({ on: true, noticeSeen: false, noticeDue: true });
+
+    // Used: a counted message, the notice delivered, a yes in Settings; a day later a message holds the price with ads.
+    expect(await sent({ messageId: "m-1" }, texas)).toEqual({ counted: true });
+    expect(await card("turn-1")).toEqual({ ad: null, reason: "notice" });
+    expect((await texas("PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true, noticeSeen: true })).status).toBe(200);
+    clock += DAY + HOUR;
+    expect(await sent({ messageId: "m-2" }, texas)).toEqual({ counted: true });
+    expect([await ads(), priced()]).toEqual([expect.objectContaining({ on: true, noticeSeen: true, noticeDue: false }), { rate: 0, adFull: 500 }]);
+
+    // Not the owner: refused, nothing moves.
+    expect([(await owner({ adsReset: "ads" }, tokens[OWNER]!)).status, (await owner({ adsReset: "ads" }, "wrong")).status]).toEqual([401, 401]);
+    expect([(await ads())?.noticeSeen, answers(), priced().rate]).toEqual([true, [1, 1], 0]);
+
+    // The owner: the read a never-asked account gets, the full price until a new proof, the Free Models answer kept.
+    expect((await owner({ adsReset: "ads" })).status).toBe(200);
+    expect(await ads()).toEqual(fresh);
+    expect([shownAt(), answers(), priced()]).toEqual([null, [0, 1], { rate: 500, adFull: null }]);
+    expect(harness.rows("select action from cloud_owner_log where user_id = ?", OWNER).map((row) => row.action)).toEqual(["ads_reset"]);
+    expect((await owner({ adsReset: "ads_and_free_models" })).status).toBe(200);
+    expect(answers()).toEqual([0, 0]);
+  });
+
+  it("a notice delivered where ads start on: at 0 credits, a Pricing v3 app's refusal names the way out that works where it asks from", async () => {
+    const { texas, at, card, shownAt } = startsOnSetup();
+    const california = at("CA");
+    const refusal = zeroCreditWakeRefusal();
+    // Before the notice, California's words: a message there wouldn't count.
+    const askFirst = await refusal(california);
+    expect(askFirst.code).toBe("out_of_hours");
+    // Delivered in Texas, never answered: from Texas the next message starts Small at the price with ads, so the words differ.
+    expect(await card("turn-1")).toEqual({ ad: null, reason: "notice" });
+    expect(shownAt()).toBe(clock);
+    const told = await refusal(texas);
+    expect([told.code, told.message === askFirst.message]).toEqual(["out_of_hours", false]);
+    // From California the message still doesn't count, so the refusal keeps California's words, not a way out that leads back here.
+    expect(await refusal(california)).toEqual(askFirst);
+    expect(await sent({ messageId: "ca-1" }, california)).toEqual({ counted: false, reason: "ads_off" });
+  });
+
+  it("a yes given in the US: at 0 credits, a Pricing v3 app's refusal asked from a place with no ads names only the paid ways", async () => {
+    const { texas, at } = startsOnSetup();
+    const france = at("", "FR");
+    harness.insert("cloud_sponsored_consent", { user_id: OWNER, consent: "granted", email_hash: "e".repeat(64), decided_at: NOW - DAY, notice_seen_at: NOW - DAY, country: "US" });
+    const refusal = zeroCreditWakeRefusal();
+    const fromFrance = await refusal(france);
+    expect([fromFrance.code, fromFrance.message === (await refusal(texas)).message]).toEqual(["out_of_hours", false]);
+    // The words the server writes with no request where the account's ads answer has no ads: neither ads nor a message.
+    harness.exec("update cloud_sponsored_consent set country = 'FR' where user_id = ?", OWNER);
+    expect(await refusal(france)).toEqual(fromFrance);
+  });
+
+  // Free's Small at 0 credits, the same create from the same place and app, made by an agent (`ade_made_by_agent`) or
+  // by the person: where Pricing v3 reaches Free, the agent's lane gets its own refusal, whatever way out the account
+  // has (none, where ads don't reach it); elsewhere (Pricing v3 off, an app older than it) the person's, which the app knows.
+  it.each<[string, { consent?: "declined" | "FR"; place?: "FR"; v3Off?: true; olderApp?: true }, boolean]>([
+    ["ads on where it asks", {}, true],
+    ["ads off", { consent: "declined" }, true],
+    ["its ads answer given where there are no ads", { consent: "FR", place: "FR" }, true],
+    ["a yes from the US, asking from a place with no ads", { place: "FR" }, true],
+    ["Pricing v3 off", { v3Off: true }, false],
+    ["an app older than Pricing v3", { olderApp: true }, false],
+  ])("an agent's Small at 0 credits on Free, %s", async (_label, c, own) => {
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    if (c.consent === "declined") harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+    if (c.consent === "FR") harness.exec("update cloud_sponsored_consent set country = 'FR' where user_id = ?", OWNER);
+    if (c.v3Off) setting("pricing_v3", "off");
+    const send = c.place === "FR" ? from(HOME, "", "FR") : fromHome;
+    const headers: Record<string, string> = c.olderApp ? {} : { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+    const create = async (metadata: Row) => ((await (await send("POST", "/cloud/instances", { type: "default", resources: { cpu: 2, memory: 4 }, metadata }, headers)).json()) as { error: { code: string; message: string } }).error;
+    const agent = await create({ ade_made_by_agent: "chat" });
+    const person = await create({});
+    expect([agent.code, person.code, agent.message !== person.message]).toEqual(["out_of_hours", "out_of_hours", own]);
+  });
+
+  it("a window's end moved in the tick is charged once: the rest of the tick reads the rate and stretch it wrote", async () => {
+    // A Medium at the price with ads for 6 hours; its window ended a minute ago.
+    seedComputer(harness, { cpu: 4, memory_gb: 8, awake_since: clock - 6 * HOUR, status_changed_at: clock - 6 * HOUR, last_awake_at: clock - 6 * HOUR });
+    provide(harness).resources = { cpu: 4, memory: 8, disk: 4 };
+    harness.insert("machines", { user_id: OWNER, machine_key: "mk-tick", last_seen_at: clock });
+    harness.exec("update cloud_computers set machine_key = 'mk-tick' where instance_id = ?", INSTANCE);
+    saveChat("chat-1");
+    clock -= 61 * 60_000;
+    expect(await sent({ messageId: "m-1" })).toEqual({ counted: true });
+    harness.exec("update cloud_computers set awake_since = ? where instance_id = ?", NOW - 6 * HOUR, INSTANCE);
+    const ad = priced();
+    expect(ad.adFull).not.toBeNull();
+    // Just under 80% once the stretch is charged once (counted twice, it would pass 80%).
+    const expected = Math.round((6 * HOUR - 60_000) * Number(ad.rate) / HOUR);
+    const before = 80_000 - expected - 200;
+    harness.exec("update cloud_accounts set used_milli = ? where user_id = ?", before, OWNER);
+    clock = NOW;
+    harness.exec("update machines set last_seen_at = ? where machine_key = 'mk-tick'", clock);
+    await harness.tick();
+    // Back on the full price from the window's end, the stretch before it charged once at the price with ads.
+    expect(priced()).toEqual({ rate: ad.adFull, adFull: null });
+    // (and the minute since its end at the full price).
+    expect(usedMilli(harness) - before).toBe(expected + Math.round(60_000 * Number(ad.adFull) / HOUR));
+    // So the tick's own settle counted it once: still under 80%, no warning yet.
+    expect(harness.row("select warned_80_at from cloud_accounts where user_id = ?", OWNER).warned_80_at).toBeNull();
+  });
+
+  // A new lane's first message, from a person, is its new computer's proof: before the hours check, and for the price from the first minute.
+  const LAUNCH_ID = "0b7c2f4e-9a51-4d0e-8c1a-3f6b2d9e7a10";
+  // `consent`: "v2", a yes from before Pricing v3 with no notice seen yet; "none", never asked.
+  // `firstTry`: the same message's first try, which the provider refused (400, its reservation released) or failed (500, kept until a tick closes it).
+  // `v3`: from an app that sends `X-ADE-Pricing: 3` (the rest are an older app's); `california`: from a place that asks first.
+  type FirstCase = { path: "launch" | "create" | "create-old" | "resting"; plan?: "pro"; size?: "medium"; zero?: boolean; madeBy?: Row; adsOff?: boolean; v3Off?: boolean; consent?: "v2" | "none"; firstTry?: 400 | 500; v3?: boolean; california?: boolean };
+  it.each<[string, FirstCase, number, { rate: number; adFull: number | null } | null, boolean]>([
+    ["a launch, Free with ads on, credits left", { path: "launch" }, 201, { rate: 0, adFull: 500 }, true],
+    ["a launch, Free with ads on, 0 credits", { path: "launch", zero: true }, 201, { rate: 0, adFull: 500 }, true],
+    ["the app's create with adProof, Free with ads on, credits left", { path: "create" }, 201, { rate: 0, adFull: 500 }, true],
+    ["the app's create with adProof, Free with ads on, 0 credits", { path: "create", zero: true }, 201, { rate: 0, adFull: 500 }, true],
+    ["a person's message to a resting chat (its computer deleted), Free with ads on, 0 credits", { path: "resting", zero: true }, 201, { rate: 0, adFull: 500 }, true],
+    ["the app's create with adProof sent again after the provider refused its first try, Free with ads on, 0 credits", { path: "create", zero: true, firstTry: 400 }, 201, { rate: 0, adFull: 500 }, true],
+    ["a person's message to a resting chat sent again after the provider refused its first try, Free with ads on, 0 credits", { path: "resting", zero: true, firstTry: 400 }, 201, { rate: 0, adFull: 500 }, true],
+    ["a person's message to a resting chat sent again after the provider failed its first try, Free with ads on, 0 credits", { path: "resting", zero: true, firstTry: 500 }, 201, { rate: 0, adFull: 500 }, true],
+    ["an outside agent's message to a resting chat, Free with ads on", { path: "resting", madeBy: { origin: "mcp" } }, 403, null, false],
+    ["an older app's create (no adProof), Free with ads on, 0 credits", { path: "create-old", zero: true }, 402, null, false],
+    ["a launch, Pro with ads on, a Medium", { path: "launch", plan: "pro", size: "medium" }, 201, { rate: 800, adFull: 1000 }, true],
+    ["an automation's launch, Free with ads on", { path: "launch", madeBy: { kind: "automation" } }, 201, { rate: 500, adFull: null }, false],
+    ["a launch, Free with ads off, 0 credits", { path: "launch", zero: true, adsOff: true }, 402, null, false],
+    ["a launch, Free with ads on, a Medium at 0 credits (its ad price uses credits)", { path: "launch", size: "medium", zero: true }, 402, null, false],
+    ["a launch with Pricing v3 off, Free with cards on and a US look this week, 0 credits (today's Small)", { path: "launch", zero: true, v3Off: true }, 201, { rate: 0, adFull: null }, false],
+    // On Free a yes from before Pricing v3 counts as the notice seen (`adsOnOf`); on a paid plan it never does.
+    ["a launch, Free with a yes from before Pricing v3 and no notice yet, 0 credits", { path: "launch", zero: true, consent: "v2" }, 201, { rate: 0, adFull: 500 }, true],
+    ["a launch, Free with a yes from before Pricing v3 and no notice yet, a Medium", { path: "launch", size: "medium", consent: "v2" }, 201, { rate: 800, adFull: 1000 }, true],
+    ["an older app's launch, Pro with a yes from before Pricing v3 and no notice yet, a Medium (off until the notice)", { path: "launch", plan: "pro", size: "medium", consent: "v2" }, 201, { rate: 1000, adFull: null }, false],
+    ["an older app's launch, Free never asked, 0 credits", { path: "launch", zero: true, consent: "none" }, 402, null, false],
+    // Where ads start on (Texas), from a Pricing v3 app: on from the first message unless the person said no, on every plan.
+    ["a Pricing v3 app's launch in Texas, Free never asked, 0 credits", { path: "launch", zero: true, consent: "none", v3: true }, 201, { rate: 0, adFull: 500 }, true],
+    ["a Pricing v3 app's create in Texas, Free never asked, credits left", { path: "create", consent: "none", v3: true }, 201, { rate: 0, adFull: 500 }, true],
+    ["a Pricing v3 app's launch in Texas, Free never asked, a Medium", { path: "launch", size: "medium", consent: "none", v3: true }, 201, { rate: 800, adFull: 1000 }, true],
+    ["a Pricing v3 app's launch in Texas, Pro never asked, a Medium", { path: "launch", plan: "pro", size: "medium", consent: "none", v3: true }, 201, { rate: 800, adFull: 1000 }, true],
+    ["a Pricing v3 app's launch in Texas, Pro with a yes from before Pricing v3 and no notice yet, a Medium", { path: "launch", plan: "pro", size: "medium", consent: "v2", v3: true }, 201, { rate: 800, adFull: 1000 }, true],
+    ["a Pricing v3 app's launch in Texas, Free that said no, 0 credits", { path: "launch", zero: true, adsOff: true, v3: true }, 402, null, false],
+    ["a Pricing v3 app's launch in California, Free never asked, 0 credits", { path: "launch", zero: true, consent: "none", v3: true, california: true }, 402, null, false],
+    ["a Pricing v3 app's launch in California, Pro with a yes from before Pricing v3 and no notice yet, a Medium (off until the notice)", { path: "launch", plan: "pro", size: "medium", consent: "v2", v3: true, california: true }, 201, { rate: 1000, adFull: null }, false],
+  ])("%s", async (_label, c, status, price, proved) => {
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    if (c.v3Off) {
+      setting("pricing_v3", "off");
+      harness.exec("update cloud_sponsored_consent set looked_at = ? where user_id = ?", NOW - DAY, OWNER);
+    }
+    if (c.plan === "pro") harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    if (c.zero) harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    if (c.adsOff) harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+    if (c.consent === "v2") harness.exec("update cloud_sponsored_consent set notice_seen_at = null where user_id = ?", OWNER);
+    if (c.consent === "none") harness.exec("delete from cloud_sponsored_consent where user_id = ?", OWNER);
+    const resources = c.size === "medium" ? { cpu: 4, memory: 8 } : { cpu: 2, memory: 4 };
+    const fromHere = from(HOME, c.california ? "CA" : "TX");
+    const send = (method: string, path: string, body?: Row) => fromHere(method, path, body, c.v3 ? { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION } : {});
+    if (c.path === "resting") {
+      // A chat whose computer idle cleanup deleted: its saved copy names the lane, the agent and the repository.
+      harness.env.CLOUD_CHAT_MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
+      harness.env.CLOUD_CHATS = memoryBucket();
+      seedComputer(harness, { machine_key: "key-gone", lane_id: "5d1e8a3c-2b4f-4e6a-9c7d-1f0b3a5e8c21", lane_name: "Fix", lane_project_origin: "https://github.com/acme/widgets", lane_branch: "ade/fix" });
+      expect((await fromHome("PUT", "/cloud/chats/key-gone/c1/parts/1", {
+        instanceId: INSTANCE, text: "{}\n", row: { lastSeq: 1, laneId: "5d1e8a3c-2b4f-4e6a-9c7d-1f0b3a5e8c21", projectKey: "github.com/acme/widgets", provider: "claude", model: "claude-sonnet" },
+      })).status).toBe(200);
+      harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = ?", NOW, INSTANCE);
+    }
+    const firstMessage = async () => c.path === "resting"
+      ? await send("POST", "/cloud/chats/key-gone/c1/messages", { messageId: "first-1", text: "Go on.", ...(c.madeBy ?? {}) })
+      : c.path === "launch"
+      ? await send("POST", "/cloud/launches", {
+        launchId: LAUNCH_ID, kind: "chat", sizeId: c.size ?? "small", project: { origin: "https://github.com/Acme/Widgets.git" },
+        lane: { id: "5d1e8a3c-2b4f-4e6a-9c7d-1f0b3a5e8c21", name: "Fix" },
+        chat: { provider: "codex", modelId: "gpt-5", permissions: "full-auto", prompt: "Fix it.", messageId: "first-1" },
+        ...(c.madeBy ? { madeBy: c.madeBy } : {}),
+      })
+      : await send("POST", "/cloud/instances", { type: "default", resources, metadata: {}, ...(c.path === "create" ? { adProof: { chatId: "chat-new", messageId: "first-1" } } : {}) });
+    if (c.firstTry) {
+      harness.net.once.push({ match: /POST .*\/instances$/, reply: harness.net.reply({ error: { code: "upstream", message: "busy" } }, c.firstTry) });
+      expect((await firstMessage().catch(() => null))?.status ?? 500).toBeGreaterThanOrEqual(400);
+      if (c.path === "resting") {
+        // The message rides that launch until it made nothing: once no reservation of it is left, a tick fails it,
+        // and the message is sent again (a new launch).
+        clock += 21 * 60_000;
+        await harness.tick();
+        await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+        expect(harness.rows("select state from cloud_launches")).toEqual([{ state: "failed" }]);
+      }
+    }
+    const answer = await firstMessage();
+    expect(answer.status).toBe(status);
+    const made = harness.rows("select instance_id, multiplier_milli, ad_full_milli from cloud_computers where deleted_at is null and instance_id not like 'pending:%'");
+    expect(made.map((row) => ({ rate: row.multiplier_milli, adFull: row.ad_full_milli }))[0] ?? null).toEqual(price);
+    expect(harness.rows("select chat_id, turn_id, instance_id from cloud_ad_proofs"))
+      .toEqual(proved ? [{ chat_id: c.path === "launch" ? LAUNCH_ID : c.path === "resting" ? "c1" : "chat-new", turn_id: "msg:first-1", instance_id: made[0]!.instance_id }] : []);
+    // The app's later `/sent` of the same message, under its own chat's id, is a repeat.
+    if (proved) {
+      saveChat("chat-app", String(made[0]!.instance_id));
+      expect(await sent({ instanceId: made[0]!.instance_id, chatId: "chat-app", messageId: "first-1" }, send)).toEqual({ counted: false, reason: "repeat" });
+    }
+  });
+
+  // A Retry deletes (or, used, keeps) the failed computer the first message was counted for: the message's proof moves to the new computer.
+  // `uncounted`: the first message was not counted yet when the launch failed (its computer's row still holds it).
+  // `unsaved`: the computer the person used also took a message in a chat no computer saved (its 10 minutes stay its own).
+  it.each<[string, { plan?: "pro"; size?: "medium"; zero?: boolean; used?: boolean; uncounted?: boolean; unsaved?: boolean; retries: number }, { rate: number; adFull: number }]>([
+    ["Free with ads on, 0 credits, a Small: the Retry starts at the price with ads", { zero: true, retries: 1 }, { rate: 0, adFull: 500 }],
+    ["Pro with ads on, a Medium: the Retry's computer is at 800 from its first minute", { plan: "pro", size: "medium", retries: 1 }, { rate: 800, adFull: 1000 }],
+    ["Free with ads on, 0 credits, a Small, a second Retry: still one proof, on the live computer", { zero: true, retries: 2 }, { rate: 0, adFull: 500 }],
+    ["Pro with ads on, a Medium the person used: it is kept at the full price, the Retry's computer gets the ad price", { plan: "pro", size: "medium", used: true, retries: 1 }, { rate: 800, adFull: 1000 }],
+    ["Free with ads on, 0 credits, a Small whose message was not counted yet: the Retry starts at the price with ads", { zero: true, uncounted: true, retries: 1 }, { rate: 0, adFull: 500 }],
+    ["Pro with ads on, a Medium the person used, its message not counted yet: it is kept at the full price, the Retry's computer gets the ad price", { plan: "pro", size: "medium", used: true, uncounted: true, retries: 1 }, { rate: 800, adFull: 1000 }],
+    ["Pro with ads on, a Medium the person used that took a message in a chat no computer saved: it keeps that message's 10 minutes, not a whole window", { plan: "pro", size: "medium", used: true, unsaved: true, retries: 1 }, { rate: 800, adFull: 1000 }],
+  ])("a Retry of a launch priced for its first message keeps that price: %s", async (_label, c, price) => {
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    if (c.plan === "pro") harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    if (c.zero) harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    const body = {
+      launchId: LAUNCH_ID, kind: "chat", sizeId: c.size ?? "small", project: { origin: "https://github.com/Acme/Widgets.git" },
+      lane: { id: "5d1e8a3c-2b4f-4e6a-9c7d-1f0b3a5e8c21", name: "Fix" },
+      chat: { provider: "codex", modelId: "gpt-5", permissions: "full-auto", prompt: "Fix it.", messageId: "first-1" },
+    };
+    const live = () => harness.rows("select instance_id, multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where deleted_at is null");
+    expect((await fromHome("POST", "/cloud/launches", body)).status).toBe(201);
+    const kept: string[] = [];
+    for (let retry = 0; retry < c.retries; retry += 1) {
+      const failed = String(live().find((row) => !kept.includes(String(row.instance_id)))!.instance_id);
+      if (c.unsaved) {
+        provide(harness, failed);
+        expect(await sent({ instanceId: failed, chatId: "chat-unsaved", messageId: "n-1" })).toEqual({ counted: true });
+      }
+      harness.exec("update cloud_launches set state = 'failed', error = 'The clone failed.' where launch_id = ?", LAUNCH_ID);
+      if (c.used) {
+        harness.exec("update cloud_launches set computer_used_at = ? where launch_id = ?", NOW, LAUNCH_ID);
+        kept.push(failed);
+      }
+      if (c.uncounted) {
+        // As a create that died before its last steps leaves it (`countStoredFirstProof` not run yet).
+        harness.exec("delete from cloud_ad_proofs where user_id = ?", OWNER);
+        harness.exec("update cloud_sponsored_days set count = count - 1 where kind like 'sent:%'");
+        harness.exec("update cloud_computers set ad_first_proof = ? where instance_id = ?", JSON.stringify([LAUNCH_ID, "first-1"]), failed);
+        harness.exec("update cloud_ad_targets set proof_at = null where target = ?", failed);
+      }
+      // The provider names each new computer anew.
+      const made = { id: `retried${retry}abcd`, status: "running", type: "default", metadata: { ade_request_id: LAUNCH_ID }, resources: { cpu: 2, memory: 4 } };
+      harness.net.instances.set(made.id, made);
+      harness.net.once.push({ match: /POST .*\/instances$/, reply: harness.net.reply(made, 201) });
+      expect((await fromHome("POST", "/cloud/launches", { ...body, retry: true })).status).toBe(201);
+      expect(providerCalls(harness, new RegExp(`DELETE .*/instances/${failed}$`))).toHaveLength(c.used ? 0 : 1);
+    }
+    const rows = live().filter((row) => !kept.includes(String(row.instance_id)));
+    expect(rows.map(({ rate, adFull }) => ({ rate, adFull }))).toEqual([price]);
+    // A kept computer's ad window ends with its proof: one computer at the ad price, never two.
+    const keptPrice = () => live().filter((row) => kept.includes(String(row.instance_id))).map(({ rate, adFull }) => ({ rate, adFull }));
+    expect(keptPrice()).toEqual(c.used ? [c.unsaved ? price : { rate: price.adFull, adFull: null }] : []);
+    if (c.unsaved) {
+      const read = (await (await harness.send(OWNER, "GET", "/cloud/account", undefined, { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION })).json()) as CloudAccountState;
+      expect(read.pricing?.computers.find((computer) => computer.instanceId === kept[0])?.adUntil).toBe(clock + 10 * 60_000);
+    }
+    expect(harness.rows("select chat_id, turn_id, instance_id from cloud_ad_proofs where turn_id like 'msg:%'")).toEqual([{ chat_id: LAUNCH_ID, turn_id: "msg:first-1", instance_id: rows[0]!.instance_id }]);
+    // The owner's report counts the one message once, however many Retries.
+    expect(harness.row("select sum(count) as n from cloud_sponsored_days where kind like 'sent:%'").n).toBe(c.unsaved ? 2 : 1);
+  });
+
+  it("a cancel that keeps a used computer priced for its first message keeps it at the full price, its proof released", async () => {
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    const body = {
+      launchId: LAUNCH_ID, kind: "chat", sizeId: "medium", project: { origin: "https://github.com/Acme/Widgets.git" },
+      lane: { id: "5d1e8a3c-2b4f-4e6a-9c7d-1f0b3a5e8c21", name: "Fix" },
+      chat: { provider: "codex", modelId: "gpt-5", permissions: "full-auto", prompt: "Fix it.", messageId: "first-1" },
+    };
+    expect((await fromHome("POST", "/cloud/launches", body)).status).toBe(201);
+    const live = () => harness.rows("select instance_id, multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where deleted_at is null");
+    expect(live().map(({ rate, adFull }) => ({ rate, adFull }))).toEqual([{ rate: 800, adFull: 1000 }]);
+    harness.exec("update cloud_launches set computer_used_at = ? where launch_id = ?", NOW, LAUNCH_ID);
+    const answer = (await (await fromHome("DELETE", `/cloud/launches/${LAUNCH_ID}`)).json()) as { keptComputerId: string | null };
+    expect(answer.keptComputerId).toBe(live()[0]!.instance_id);
+    expect(live().map(({ rate, adFull }) => ({ rate, adFull }))).toEqual([{ rate: 1000, adFull: null }]);
+    expect(harness.rows("select turn_id from cloud_ad_proofs")).toEqual([]);
+    expect(harness.row("select coalesce(sum(count), 0) as n from cloud_sponsored_days where kind like 'sent:%'").n).toBe(0);
+  });
+
+  // A create that dies after the provider made the computer (a request cut off at the app's timeout) never ran its last steps.
+  // `window`: cut between the first message's row (written first, alone) and its window; a repeat sets the window back, and
+  // the owner's count of that one proof is lost with the cut. `older`: an older Worker's create left the row without its
+  // window; a repeat sets the window back.
+  it.each<[string, "adoption" | "finish" | "window" | "older", "replay" | "tick"]>([
+    ["it died before its adoption; the app asks again", "adoption", "replay"],
+    ["it died after its adoption; the app asks again", "finish", "replay"],
+    ["it died after its adoption; nobody asks again", "finish", "tick"],
+    ["it was cut writing its first message's window; the app asks again", "window", "replay"],
+    ["it was cut writing its first message's window; nobody asks again", "window", "tick"],
+    ["an older Worker counted its first message's row but not its window; the app asks again", "older", "replay"],
+    ["an older Worker counted its first message's row but not its window; nobody asks again", "older", "tick"],
+  ])("a create priced at the ad price for a first message keeps that price and counts the message once: %s", async (_label, dies, then) => {
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    // Free at 0 credits with ads on: only the ad price lets its Small run.
+    harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    const body = { type: "default", resources: { cpu: 2, memory: 4 }, metadata: { ade_request_id: "req-first" }, adProof: { chatId: "chat-new", messageId: "first-1" } };
+    const fault = { adoption: /update cloud_computers set instance_id = \?/, finish: /select instance_id, created_at, ad_first_proof/, window: /insert into cloud_ad_targets/, older: /select instance_id, created_at, ad_first_proof/ }[dies];
+    harness.injectFault((sql) => fault.test(sql));
+    const died = await fromHome("POST", "/cloud/instances", body).catch(() => null);
+    harness.injectFault(null);
+    // A failed first message never fails the create; the others died.
+    if (dies !== "window") expect(died?.status ?? 500).toBeGreaterThanOrEqual(500);
+    expect(harness.rows("select turn_id from cloud_ad_proofs")).toEqual(dies === "window" ? [{ turn_id: "msg:first-1" }] : []);
+    if (dies === "older") {
+      harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-new", turn_id: "msg:first-1", kind: "sent", instance_id: "madenew12345", at: clock });
+      harness.insert("cloud_sponsored_days", { day: new Date(clock).toISOString().slice(0, 10), user_id: "*", kind: "sent:linux", count: 1 });
+    }
+    // From its reservation it holds the gate's price: no full-price stretch before the message counts.
+    expect(harness.rows("select multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where deleted_at is null")).toEqual([{ rate: 0, adFull: 500 }]);
+    // The account read shows that price too, before the message counts.
+    const read = (await (await harness.send(OWNER, "GET", "/cloud/account", undefined, { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION })).json()) as CloudAccountState;
+    expect(read.pricing?.computers.map((price) => price.now)).toEqual(["ad"]);
+
+    if (then === "replay") {
+      // A repeat naming another message gets nothing for it; the message the gate checked counts once, however many repeats.
+      expect((await fromHome("POST", "/cloud/instances", { ...body, adProof: { chatId: "chat-x", messageId: "other-1" } })).status).toBe(200);
+      expect((await fromHome("POST", "/cloud/instances", body)).status).toBe(200);
+      expect(harness.rows("select turn_id from cloud_ad_proofs")).toEqual([{ turn_id: "msg:first-1" }]);
+    }
+    await harness.tick();
+    expect(harness.rows("select chat_id, turn_id, instance_id from cloud_ad_proofs")).toEqual([{ chat_id: "chat-new", turn_id: "msg:first-1", instance_id: "madenew12345" }]);
+    expect(harness.row("select coalesce(sum(count), 0) as n from cloud_sponsored_days where kind like 'sent:%'").n).toBe(dies === "window" ? 0 : 1);
+    expect(harness.row("select status, multiplier_milli as rate, ad_full_milli as adFull, ad_first_proof as stored, zero_stop_started_at as zeroStop from cloud_computers where instance_id = 'madenew12345'"))
+      .toEqual({ status: "running", rate: 0, adFull: 500, stored: null, zeroStop: null });
+  });
+
+  it("two creates naming one first message: one starts at the price with ads, the other at the full price", async () => {
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    const create = (requestId: string) => fromHome("POST", "/cloud/instances", { type: "default", resources: { cpu: 4, memory: 8 }, metadata: { ade_request_id: requestId }, adProof: { chatId: "chat-new", messageId: "first-1" } });
+    // The second lands after the first priced its Medium at the ad price, before the first's reservation.
+    landBefore(/insert into cloud_computers \(instance_id, user_id, request_id/, async () => expect((await create("req-two")).status).toBe(201));
+    expect((await create("req-one")).status).toBe(201);
+    expect(harness.rows("select instance_id as id, multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where deleted_at is null order by instance_id"))
+      .toEqual([{ id: "madenew12345", rate: 800, adFull: 1000 }, { id: "madenew67890", rate: 1000, adFull: null }]);
+    expect(harness.rows("select turn_id, instance_id from cloud_ad_proofs")).toEqual([{ turn_id: "msg:first-1", instance_id: "madenew12345" }]);
+  });
+
+  // A slow provider: the minute tick adopts the reservation by its request tag (`adopted_by_tick`). A first message
+  // the create priced at the ad price keeps that price and makes its time ad time, as when the request finishes it,
+  // and counts once (one opening, one window from the create), whichever of the two finishes it first.
+  it.each<[string, "died" | "tick_first" | "request_first"]>([
+    ["its request died before its adoption", "died"],
+    ["the tick adopts it while the provider's answer is on its way; the request then finishes", "tick_first"],
+    ["the tick read the reservation; the request adopts it and counts its message before the tick goes on", "request_first"],
+  ])("a create the minute tick adopts runs at the price its first message gave it: %s", async (_label, order) => {
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    const body = { type: "default", resources: { cpu: 4, memory: 8 }, metadata: { ade_request_id: "req-first" }, adProof: { chatId: "chat-new", messageId: "first-1" } };
+    const create = () => fromHome("POST", "/cloud/instances", body);
+    if (order === "died") {
+      harness.injectFault((sql) => /update cloud_computers set instance_id = \?/.test(sql));
+      expect((await create().catch(() => null))?.status ?? 500).toBeGreaterThanOrEqual(500);
+      harness.injectFault(null);
+      clock += MINUTE;
+      await harness.tick();
+    } else if (order === "tick_first") {
+      harness.net.after.push({ match: /^POST .*\/instances$/, run: async () => { clock += MINUTE; await harness.tick(); } });
+      expect((await create()).status).toBe(201);
+    } else {
+      // The provider made it; the tick reads the reservation and lists the computer, then the request finishes first.
+      let listed!: () => void;
+      const held = new Promise<void>((resolve) => { listed = resolve; });
+      let ticking: Promise<void> = Promise.resolve();
+      const request = create();
+      harness.net.after.push({ match: /^POST .*\/instances$/, run: () => { clock += MINUTE; ticking = harness.tick(); return held; } });
+      harness.net.after.push({ match: /^GET .*\/instances$/, run: async () => { listed(); expect((await request).status).toBe(201); } });
+      await request;
+      await ticking;
+    }
+    // Who adopted it first.
+    expect(harness.row("select reason from cloud_power_log where action = 'start' order by rowid limit 1").reason).toBe(order === "request_first" ? "create" : "adopted_by_tick");
+    expect(harness.rows("select instance_id as id, multiplier_milli as rate, ad_full_milli as adFull, ad_first_proof as stored from cloud_computers where deleted_at is null"))
+      .toEqual([{ id: "madenew12345", rate: 800, adFull: 1000, stored: null }]);
+    // Ten minutes on, then deleted: every metered minute ran at the price shown.
+    clock += 10 * MINUTE;
+    await harness.tick();
+    expect((await fromHome("DELETE", "/cloud/instances/madenew12345")).status).toBeLessThan(300);
+    expect(harness.row("select sum(metered_ms) as metered, sum(ad_ms) as ad from cloud_computer_days where instance_id = 'madenew12345'"))
+      .toEqual({ metered: 10 * MINUTE, ad: 10 * MINUTE });
+    // One opening and one count for the message, its window from the create (as the price shown before it counted).
+    expect(harness.rows("select turn_id, instance_id from cloud_ad_proofs")).toEqual([{ turn_id: "msg:first-1", instance_id: "madenew12345" }]);
+    expect(harness.rows("select target, proof_at from cloud_ad_targets")).toEqual([{ target: "madenew12345", proof_at: NOW }]);
+    expect(harness.row("select coalesce(sum(count), 0) as n from cloud_sponsored_days where kind like 'sent:%'").n).toBe(1);
+  });
+
+  it("a blocked account's computer returned by a repeat of its create is stopped", async () => {
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    const body = { type: "default", resources: { cpu: 2, memory: 4 }, metadata: { ade_request_id: "req-blocked" } };
+    harness.injectFault((sql) => /update cloud_computers set instance_id = \?/.test(sql));
+    expect((await fromHome("POST", "/cloud/instances", body).catch(() => null))?.status ?? 500).toBeGreaterThanOrEqual(500);
+    harness.injectFault(null);
+    // The block lands while the provider makes it; the repeat comes inside the router's "not blocked" memory.
+    harness.insert("cloud_blocks", { user_id: OWNER, reason: "abuse", created_at: clock });
+    expect((await fromHome("POST", "/cloud/instances", body)).status).toBe(200);
+    expect(computer(harness, "madenew12345").status).toBe("stopped");
+  });
+
+  it("a proof from the network of the account's own computers doesn't count; from the provider's network otherwise it counts and the owner hears of it", async () => {
+    seedComputer(harness, { multiplier_milli: 500, net_asn: CLOUD_NET });
+    saveChat("chat-1");
+    const alerts = (kind: string) => harness.rows("select 1 from cloud_owner_alerts where kind = ?", kind).length;
+    expect(await sent({ messageId: "m-1" }, from(CLOUD_NET))).toEqual({ counted: false, reason: "unverified" });
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    expect(harness.rows("select turn_id from cloud_ad_proofs")).toEqual([]);
+    expect(alerts("ad_cloud_request")).toBe(1);
+    // A network one of its computers joined from in the last 30 days is its own too.
+    harness.exec("update cloud_computers set net_asn = null, join_asn = ? where instance_id = ?", CLOUD_NET, INSTANCE);
+    harness.exec("update cloud_computers set created_at = ? where instance_id = ?", clock - 29 * DAY, INSTANCE);
+    expect(await sent({ messageId: "m-2" }, from(CLOUD_NET))).toEqual({ counted: false, reason: "unverified" });
+
+    // The same network where only another account's computer is: it counts, and the owner is told.
+    harness.exec("update cloud_computers set join_asn = null where instance_id = ?", INSTANCE);
+    seedComputer(harness, { instance_id: "cloud-else", user_id: OTHER, net_asn: CLOUD_NET });
+    expect(await sent({ messageId: "m-3" }, from(CLOUD_NET))).toEqual({ counted: true });
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+    expect(alerts("ad_cloud_network")).toBe(1);
+    // A home network: counts, no alert.
+    expect(await sent({ messageId: "m-4" })).toEqual({ counted: true });
+    expect(alerts("ad_cloud_network")).toBe(1);
+  });
+
+  it("a cloud iPhone's minute is taken off at most once, however often its price moves inside it", async () => {
+    // A live v3 phone (500 a minute, 400 with ads: 100 off a minute) with a proof in its window, still starting.
+    harness.insert("cloud_phones", {
+      phone_id: "ses_ad", user_id: OWNER, device: "iphone", state: "live", created_at: clock, ready_at: null, billed_seconds: 0,
+      cost_micros: 0, free: 0, updated_at: clock, credits: 1, credited_milli: 0, rate_milli: 500,
+    });
+    harness.insert("cloud_ad_targets", { target: "phone:ses_ad", user_id: OWNER, proof_at: clock, updated_at: clock });
+    const saved = () => Number(harness.row("select ad_saved_milli from cloud_phones where phone_id = 'ses_ad'").ad_saved_milli);
+    // It bills from when it is ready: until then no minute comes off.
+    await harness.tick();
+    clock += 2 * 60_000;
+    await harness.tick();
+    expect(saved()).toBe(0);
+    harness.exec("update cloud_phones set ready_at = ? where phone_id = 'ses_ad'", clock);
+    await harness.tick();
+    expect(saved()).toBe(100);
+    // Ads off and on again, many times inside its first minute.
+    for (let n = 0; n < 5; n += 1) {
+      expect((await fromHome("PUT", "/cloud/sponsored/consent", { consent: "declined" })).status).toBe(200);
+      expect((await fromHome("PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true })).status).toBe(200);
+    }
+    // Pricing v3 off and on again.
+    setting("pricing_v3", "off");
+    await harness.tick();
+    setting("pricing_v3", "all");
+    await harness.tick();
+    expect(saved()).toBe(100);
+    // Its second minute, then its end inside it: one more minute off, no more.
+    clock += 90_000;
+    await harness.tick();
+    await settlePhoneAtEnd(harness.env, "ses_ad", clock);
+    expect(saved()).toBe(200);
+    harness.exec("update cloud_phones set state = 'ended', ended_at = ?, billed_seconds = 120 where phone_id = 'ses_ad'", clock);
+    // Charged by the second: 90 s at 500 is 750, less the 200 taken off, never below 90 s at 400 (600).
+    expect(phoneCreditMilliOf(harness.row("select * from cloud_phones where phone_id = 'ses_ad'") as never, clock)).toBe(600);
+  });
+
+  it("answers about sponsored cards have their own hourly limit per account", async () => {
+    for (let n = 0; n < 20; n += 1) expect((await fromHome("PUT", "/cloud/sponsored/consent", { consent: n % 2 ? "granted" : "declined", confirmed: true })).status).toBe(200);
+    expect(await codeOf(await fromHome("PUT", "/cloud/sponsored/consent", { consent: "declined" }))).toEqual([429, "rate_limited"]);
+    clock += HOUR;
+    expect((await fromHome("PUT", "/cloud/sponsored/consent", { consent: "declined" })).status).toBe(200);
+  });
+  describe("a DAEX Cloud Mac", () => {
+    const MAC = "mac0123456789abcdef0123456789abcdef";
+    const session: Row = { id: "ses_mac", state: "ready", label: `adem:${MAC}` };
+    const t0 = NOW;
+    /** NoMac's reads of the session, and the boot jobs asked for (their idempotency keys). */
+    let reads = 0;
+    let bootKeys: string[] = [];
+
+    beforeEach(() => {
+      reads = 0;
+      bootKeys = [];
+      Object.assign(session, { state: "ready", ready_at: new Date(t0 - MINUTE).toISOString(), created_at: new Date(t0 - 2 * MINUTE).toISOString(), shutdown_at: null });
+      Object.assign(harness.env, { NOMAC_API_KEY: "nmk_test", MAC_COMPUTERS: "all" });
+      setting("mac_computers", "all");
+      // NoMac's Mac API: the one session, read and listed. Anything else (the drive upkeep) is refused.
+      const network = globalThis.fetch;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (!url.startsWith("https://nomac.app/")) return network(input, init);
+        const call = `${init?.method ?? "GET"} ${url.replace("https://nomac.app/api/v1", "")}`;
+        if (call === "GET /mac/sessions/ses_mac") {
+          reads += 1;
+          return new Response(JSON.stringify({ session }), { status: 200 });
+        }
+        const key = new Headers(init?.headers).get("idempotency-key") ?? "";
+        if (call.startsWith("POST /mac/sessions/ses_mac/jobs?") && key.startsWith("ade-mac-boot-")) {
+          bootKeys.push(key);
+          return new Response(JSON.stringify({ job: { id: "job_boot", state: "exited", exit_code: 0 } }), { status: 200 });
+        }
+        if (call.startsWith("GET /mac/sessions?")) return new Response(JSON.stringify({ sessions: [session] }), { status: 200 });
+        // A stop: the session ends.
+        if (call === "DELETE /mac/sessions/ses_mac?confirm=true") {
+          Object.assign(session, { state: "ended", shutdown_at: new Date(clock).toISOString() });
+          return new Response(JSON.stringify({ session }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
+      });
+    });
+
+    const seedMac = (overrides: Row = {}) => {
+      seedComputer(harness, {
+        instance_id: MAC, provider: "nomac", os: "mac", type: "mac", cpu: CLOUD_MAC_SHAPE.cpu, memory_gb: CLOUD_MAC_SHAPE.memoryGb, disk_gb: CLOUD_MAC_SHAPE.driveGb,
+        multiplier_milli: MAC_MILLI_PER_MINUTE * 60, status: "running", status_changed_at: t0, awake_since: t0, last_awake_at: t0,
+        mac_state: "running", mac_state_at: t0, mac_session_id: "ses_mac", mac_label: `adem:${MAC}`, mac_booted_session: "ses_mac", machine_key: "mk-mac",
+        ...overrides,
+      });
+      harness.insert("machines", { user_id: OWNER, machine_key: "mk-mac", last_seen_at: clock });
+    };
+    /** A minute tick at `at`, its brain having checked in. */
+    const tickAt = async (at: number) => {
+      clock = at;
+      harness.exec("update machines set last_seen_at = ? where machine_key = 'mk-mac'", clock);
+      await harness.tick();
+    };
+    /** What the account used, settled and live (a running Mac counts its minute begun as whole, as its stop charges it). */
+    const used = () => liveUsedMilli(harness.row("select * from cloud_accounts where user_id = ?", OWNER) as never, [computer(harness, MAC) as never], clock);
+    /** NoMac ends the session at `at`; the next tick hears it. */
+    const endAt = (at: number) => Object.assign(session, { state: "ended", shutdown_at: new Date(at).toISOString() });
+    /** NoMac's signed delivery of `type` about the session (as `delivered` says), at `clock`; `data`: what comes beside it. */
+    const macDelivery = (type: string, data: Row = {}, delivered: Row = {}) => {
+      harness.env.NOMAC_WEBHOOK_SECRET = "whsec_test";
+      const raw = JSON.stringify({ id: `evt_${type}`, type, data: { ...data, session: { ...session, ...delivered } } });
+      const t = Math.floor(clock / 1000);
+      const v1 = createHmac("sha256", "whsec_test").update(`${t}.${raw}`).digest("hex");
+      return handleNomacWebhook(new Request("https://directory.test/cloud/nomac/webhook", { method: "POST", headers: { "nomac-signature": `t=${t},v1=${v1}` }, body: raw }), harness.env, clock);
+    };
+
+    // A Mac's idle "sleep" is a stop with a drive save, and NoMac has no sleep of its own to fall back on:
+    // a launch under way holds it twice at most, and the third ask stops it. A Mac asks after its idleMinutes (5)
+    // and a tick, so about 6 minutes apart, while the launch waiting for a sign-in reports a stage each minute.
+    it("a Mac's idle sleep waits for a launch under way at most twice, then stops it", async () => {
+      seedMac();
+      harness.insert("cloud_launches", { launch_id: "l-mac", user_id: OWNER, state: "waiting_for_sign_in", kind: "chat", instance_id: MAC, created_at: clock - MINUTE, updated_at: clock - MINUTE, expires_at: clock + DAY });
+      const answers: number[] = [];
+      for (let ask = 0; ask < 3; ask += 1) {
+        answers.push((await harness.send(OWNER, "POST", `/cloud/instances/${MAC}/idle`)).status);
+        if (ask < 2) expect(session.state).toBe("ready");
+        for (let minute = 0; minute < 6; minute += 1) {
+          clock += MINUTE;
+          harness.exec("update cloud_launches set updated_at = ? where launch_id = 'l-mac'", clock);
+        }
+      }
+      expect(answers).toEqual([409, 409, 200]);
+      expect(session.state).toBe("ended");
+      expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? order by id", MAC)).toEqual([
+        { action: "idle_refused_busy", reason: "launch" }, { action: "idle_refused_busy", reason: "launch" }, { action: "stop", reason: "idle_request" },
+      ]);
+    });
+
+    // A message queued while a Mac's idle stop goes through: the stop saves its drive, so the server's start again is a
+    // new session NoMac holds until the save is done (the tick starts it then), and the new session's brain drains the
+    // queue at its start. Nothing is sent to the stopping Mac.
+    it("a message queued while a Mac's idle stop goes through starts it again once, held until its drive is saved", async () => {
+      seedMac();
+      harness.insert("cloud_settings", { key: "mac_template_drive", value: "adem:template", updated_at: t0 });
+      const nomac = globalThis.fetch;
+      const calls: string[] = [];
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        const call = `${init?.method ?? "GET"} ${url.replace("https://nomac.app/api/v1", "")}`;
+        if (url.startsWith("https://nomac.app/")) calls.push(call);
+        if (call === "POST /mac/sessions") return new Response(JSON.stringify({ error: { code: "drive_saving", message: "The drive is still saving." } }), { status: 409 });
+        const answer = await nomac(input, init);
+        if (call === "DELETE /mac/sessions/ses_mac?confirm=true") {
+          harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "mk-mac", chat_id: "c1", message_id: "m-mac", instance_id: MAC, via_launch: 0, seq: 1, body_sealed: "sealed", state: "queued", created_at: clock, updated_at: clock });
+        }
+        return answer;
+      });
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MAC}/idle`)).status).toBe(200);
+      expect(session.state).toBe("ended");
+      expect(calls.filter((call) => call === "POST /mac/sessions")).toHaveLength(1);
+      expect(calls.some((call) => call.includes("/jobs"))).toBe(false);
+      expect(computer(harness, MAC)).toMatchObject({ status: "starting", mac_state: "queued" });
+      // The held start is logged when it is asked, with who asked (its `start` comes once the Mac runs).
+      expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? and action in ('stop', 'idle_sleep_rewoken', 'starting') order by id", MAC)).toEqual([
+        { action: "stop", reason: "idle_request" }, { action: "idle_sleep_rewoken", reason: "m-mac" }, { action: "starting", reason: "idle_sleep_rewoken" },
+      ]);
+    });
+
+    // The put-back of a stopped Mac a free woke: its stop (`stopMac`) writes the one status change and power row.
+    it("a free that woke a stopped Mac and then fails stops it again, with one stop row", async () => {
+      seedMac();
+      harness.insert("cloud_jobs", {
+        job_id: "free-mac", kind: "free", user_id: OWNER, source_instance_id: MAC, source_name: "Mac", source_machine_key: "mk-mac", params_json: "{}",
+        state: "checking", step: "check", facts_json: JSON.stringify({ wakeAskedAt: t0 - MINUTE, wokeFrom: "stopped" }),
+        next_at: t0, created_at: t0 - MINUTE, updated_at: t0, expires_at: t0 + DAY,
+      });
+      const run = () => runCloudMoves(harness.env, {
+        provider: createComputerProvider(harness.env)!,
+        createComputer: (userId, provider, extras) => createComputer(harness.env, userId, provider, extras, { now: clock, waitUntil: undefined }),
+      });
+      // NoMac refuses the free's command: what runs on it can't be read, and the free fails after its re-reads.
+      for (let tick = 0; tick < 10 && harness.row("select step from cloud_jobs where job_id = 'free-mac'").step !== "end"; tick += 1) {
+        clock = t0 + tick * 16_000;
+        await run();
+      }
+      expect(harness.row("select state, step from cloud_jobs where job_id = 'free-mac'")).toEqual({ state: "failed", step: "end" });
+      expect(session.state).toBe("ended");
+      expect(computer(harness, MAC)).toMatchObject({ status: "stopped", awake_since: null });
+      expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? order by id", MAC)).toEqual([{ action: "stop", reason: "free_undone" }]);
+    });
+
+    // How it ends: NoMac ends it, the person stops it, or DAEX's zero stop. Each logs its own reason (the launch end
+    // and the owner report read it) and settles the stretch once.
+    it.each<[string, boolean, number, "nomac" | "user" | "out_of_hours", string]>([
+      ["no ads (the full price): 5 credits a minute, NoMac ends it", false, 500, "nomac", "seen_by_tick"],
+      ["with ads (a person's message in its window): 4 credits a minute, NoMac ends it", true, 400, "nomac", "seen_by_tick"],
+      ["no ads, the person stops it", false, 500, "user", "user"],
+      ["no ads, its credits run out (the zero stop)", false, 500, "out_of_hours", "out_of_hours"],
+    ])("a Mac minute %s, through the computers' own rate and stretch code", async (_label, ads, perMinute, end, reason) => {
+      seedMac();
+      // The zero stop: exactly ten minutes of credits left.
+      if (end === "out_of_hours") harness.exec("update cloud_accounts set used_milli = included_milli - ? where user_id = ?", 10 * perMinute, OWNER);
+      const before = usedMilli(harness);
+      if (ads) {
+        saveChat("chat-mac", MAC, "mk-mac");
+        expect(await sent({ instanceId: MAC, chatId: "chat-mac", messageId: "m-mac" })).toEqual({ counted: true });
+        expect(priced(MAC)).toEqual({ rate: 400 * 60, adFull: 500 * 60 });
+      }
+      await tickAt(t0 + 5 * MINUTE);
+      expect(priced(MAC)).toEqual(ads ? { rate: 400 * 60, adFull: 500 * 60 } : { rate: 500 * 60, adFull: null });
+      // Ten minutes in: ten whole minutes, settled at its stop.
+      if (end === "nomac") {
+        endAt(t0 + 10 * MINUTE);
+        await tickAt(t0 + 11 * MINUTE);
+      } else if (end === "user") {
+        clock = t0 + 10 * MINUTE;
+        expect((await fromHome("POST", `/cloud/instances/${MAC}/stop`)).status).toBe(200);
+      } else {
+        await tickAt(t0 + 10 * MINUTE);
+      }
+      expect(computer(harness, MAC)).toMatchObject({ status: "stopped", awake_since: null });
+      expect(usedMilli(harness) - before).toBe(10 * perMinute);
+      expect(meteredMilli(harness, MAC)).toBe(10 * perMinute);
+      expect(harness.rows("select reason from cloud_power_log where instance_id = ? and action = 'stop'", MAC)).toEqual([{ reason }]);
+    });
+
+    it("a move between the prices inside a stretch charges every minute once: the minute begun goes on at the new price", async () => {
+      seedMac();
+      const before = usedMilli(harness);
+      // Two and a half minutes at the full price, then a person's message: the ad price from there.
+      clock = t0 + 2.5 * MINUTE;
+      saveChat("chat-mac", MAC, "mk-mac");
+      expect(await sent({ instanceId: MAC, chatId: "chat-mac", messageId: "m-mac" })).toEqual({ counted: true });
+      expect(priced(MAC).rate).toBe(400 * 60);
+      // The two whole minutes are charged at the full price; the third goes on at the ad price.
+      expect(usedMilli(harness) - before).toBe(2 * 500);
+      expect(computer(harness, MAC).awake_since).toBe(t0 + 2 * MINUTE);
+      await tickAt(t0 + 5 * MINUTE);
+      expect(used() - before).toBe(2 * 500 + 3 * 400);
+      // Stopped 10.5 minutes in: 11 minutes charged in all, 2 full and 9 with ads.
+      endAt(t0 + 10.5 * MINUTE);
+      await tickAt(t0 + 11 * MINUTE);
+      expect(computer(harness, MAC).status).toBe("stopped");
+      expect(usedMilli(harness) - before).toBe(2 * 500 + 9 * 400);
+    });
+
+    it("a Mac's free sign-in wait that ends inside a minute charges that minute once", async () => {
+      // A launch's free sign-in wait from t0 (its window open to 30 minutes); the sign-in finishes 20.5 minutes in.
+      const until = t0 + 30 * MINUTE;
+      seedMac({ awake_since: until, free_wake_started_at: t0, free_wake_until: until });
+      harness.insert("cloud_launches", { launch_id: "launch-mac", user_id: OWNER, state: "waiting_for_sign_in", kind: "chat", instance_id: MAC, sign_in_free_at: t0, sign_in_free_opened_at: t0, created_at: t0, updated_at: t0, expires_at: t0 + DAY });
+      const before = usedMilli(harness);
+      clock = t0 + 20.5 * MINUTE;
+      await chargeSignInWait(harness.env, harness.row("select * from cloud_launches where launch_id = 'launch-mac'") as never, clock);
+      // The wait's 20 whole minutes; the minute begun goes on in the open stretch.
+      expect(usedMilli(harness) - before).toBe(20 * 500);
+      expect(computer(harness, MAC).awake_since).toBe(t0 + 20 * MINUTE);
+      // NoMac ends it 30 minutes in: 30 minutes in all, none twice.
+      endAt(t0 + 30 * MINUTE);
+      await tickAt(t0 + 31 * MINUTE);
+      expect(computer(harness, MAC).status).toBe("stopped");
+      expect(usedMilli(harness) - before).toBe(30 * 500);
+    });
+
+    // A wake through a request (a person's start, a client's read that sees it running) goes on the price
+    // `/cloud/account` answers in the wake's own batch: no part of a minute runs at the rate it slept at.
+    it.each<[string, "ad" | "full" | "mac", { rate: number; adFull: number | null }, number]>([
+      ["a Medium that slept at its full price wakes into the price with ads", "ad", { rate: 800, adFull: 1000 }, 13],
+      ["a Medium that slept at the price with ads wakes into its full price", "full", { rate: 1000, adFull: null }, 17],
+      ["a Mac whose start finds its session ready wakes into the price with ads: minute one costs 4, not 5", "mac", { rate: 400 * 60, adFull: 500 * 60 }, 400],
+    ])("a wake is on its price at once, before any tick: %s", async (_name, kind, price, charged) => {
+      const before = usedMilli(harness);
+      if (kind === "mac") {
+        seedMac({ status: "starting", awake_since: null, mac_state: "starting" });
+        harness.insert("cloud_ad_targets", { target: MAC, user_id: OWNER, proof_at: clock, updated_at: clock });
+        clock = t0 + 10_000;
+        Object.assign(session, { ready_at: new Date(clock).toISOString() });
+        expect((await harness.send(OWNER, "POST", `/cloud/instances/${MAC}/start`, {})).status).toBe(200);
+        expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: clock });
+        expect(priced(MAC)).toEqual(price);
+        endAt(clock + 50_000);
+        await tickAt(clock + 55_000);
+        expect(computer(harness, MAC).status).toBe("stopped");
+      } else {
+        const id = "medium0001";
+        seedComputer(harness, { instance_id: id, cpu: 4, memory_gb: 8, status: "stopped", awake_since: null, ...(kind === "ad" ? { multiplier_milli: 1000 } : { multiplier_milli: 800, ad_full_milli: 1000 }) });
+        provide(harness, id, "stopped").resources = { cpu: 4, memory: 8, disk: 4 };
+        // A message counted a minute ago (its window open), or three hours ago (over).
+        harness.insert("cloud_ad_targets", { target: id, user_id: OWNER, proof_at: clock - (kind === "ad" ? MINUTE : 3 * HOUR), updated_at: clock });
+        expect((await harness.send(OWNER, "POST", `/cloud/instances/${id}/start`, {})).status).toBe(200);
+        expect(priced(id)).toEqual(price);
+        clock += MINUTE;
+        expect((await harness.send(OWNER, "POST", `/cloud/instances/${id}/stop`, {})).status).toBe(200);
+      }
+      expect(usedMilli(harness) - before).toBe(charged);
+    });
+
+    // A launch's Mac deleted while NoMac still saves its drive (NoMac refuses the label's delete until then): the
+    // launch ends as asked, the Mac holds no place and meters nothing, and the sweep deletes it and its drive after the save.
+    it.each<[string, (launch: string, sweep: () => Promise<void>) => Promise<void>, number]>([
+      ["a cancel in its sign-in step answers the cancelled launch", async (launch) => {
+        const answer = await fromHome("DELETE", `/cloud/launches/${launch}`);
+        expect(answer.status).toBe(200);
+        expect(await answer.json()).toMatchObject({ state: "cancelled" });
+      }, 0],
+      ["the sign-in timeout ends the launch", async (_launch, sweep) => {
+        clock = t0 + 50 * MINUTE;
+        await sweep();
+      }, 0],
+      ["a Retry starts again on a new Mac", async (launch) => {
+        Object.assign(harness.env, { CLERK_SECRET_KEY: "sk_test", CLOUD_LAUNCH_JOIN_KEY: "join-key-test" });
+        harness.insert("cloud_settings", { key: "mac_template_drive", value: "adem:template", updated_at: t0 });
+        harness.exec("update cloud_launches set state = 'failed', error = 'The clone failed.' where launch_id = ?", launch);
+        const answer = await fromHome("POST", "/cloud/launches", {
+          launchId: launch, kind: "chat", os: "mac", sizeId: "small", retry: true,
+          project: { origin: "https://github.com/Acme/Widgets.git" },
+          lane: { id: launch, name: "Mac lane" },
+          chat: { provider: "codex", modelId: "gpt-5", permissions: "full-auto", prompt: "Fix the login page." },
+        });
+        expect(answer.status).toBe(201);
+      }, 1],
+    ])("a launch's Mac whose drive still saves: %s, and is deleted with its drive after the save", async (_label, end, othersAfter) => {
+      /** The launch sweep of the scheduled minute (`failUnjoinedLaunches`, run beside the minute tick). */
+      const sweep = async () => { await failUnjoinedLaunches(harness.env, { provider: createComputerProvider(harness.env), now: clock }); };
+      const launch = "7d0e5c1a-2b3f-4a6d-8e9c-0f1a2b3c4d5e";
+      let saving = true;
+      const labelDeletes: boolean[] = [];
+      const nomac = globalThis.fetch;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if ((init?.method ?? "GET") === "DELETE" && url === `https://nomac.app/api/v1/labels/${encodeURIComponent(`adem:${MAC}`)}`) {
+          labelDeletes.push(saving);
+          return saving
+            ? new Response(JSON.stringify({ error: { code: "drive_saving", message: "The drive is still saving." } }), { status: 409 })
+            : new Response(null, { status: 204 });
+        }
+        // The Retry's new Mac: NoMac starts its session.
+        if ((init?.method ?? "GET") === "POST" && url === "https://nomac.app/api/v1/mac/sessions") {
+          const { label } = JSON.parse(String(init?.body)) as { label: string };
+          return new Response(JSON.stringify({ session: { id: "ses_retry", state: "starting", label } }), { status: 201 });
+        }
+        return nomac(input, init);
+      });
+      seedMac();
+      // A launch's Mac carries its launch's id, as its create made it (`createMac`'s `ade_request_id`).
+      harness.exec("update cloud_computers set request_id = ? where instance_id = ?", launch, MAC);
+      harness.insert("cloud_launches", {
+        launch_id: launch, user_id: OWNER, state: "waiting_for_sign_in", kind: "chat", instance_id: MAC, join_used_at: t0, join_salt: "salt",
+        created_at: t0, updated_at: t0, expires_at: t0 + DAY,
+      });
+      clock = t0 + 3 * MINUTE;
+      await end(launch, sweep);
+      // Stopped, not yet deleted: it holds no place on the account, and its stop settled what it ran.
+      expect(computer(harness, MAC)).toMatchObject({ status: "stopped", deleted_at: null });
+      const total = async () => ((await (await fromHome("GET", "/cloud/account")).json()) as CloudAccountState).computers.total;
+      expect(await total()).toBe(othersAfter);
+      // The person no longer sees it: not in the instance list, and the account read reports it with the deleted ids.
+      const listed = (await (await fromHome("GET", "/cloud/instances")).json()) as { data: Array<{ id: string }> };
+      expect(listed.data.map((instance) => instance.id)).not.toContain(MAC);
+      // Its own read agrees with the list, so a client that held it from an earlier list drops it.
+      expect((await fromHome("GET", `/cloud/instances/${MAC}`)).status).toBe(404);
+      expect(((await (await fromHome("GET", "/cloud/account")).json()) as CloudAccountState).deletedInstanceIds).toContain(MAC);
+      const settled = usedMilli(harness);
+      expect(labelDeletes).toContain(true);
+      // Still saving at the next sweep: kept, still holds no place.
+      await tickAt(clock + MINUTE);
+      await sweep();
+      expect(computer(harness, MAC).deleted_at).toBeNull();
+      // The save ends: the next sweep deletes the Mac and its drive (the label), and charges nothing more.
+      saving = false;
+      await tickAt(clock + MINUTE);
+      await sweep();
+      expect(computer(harness, MAC).deleted_at).toBe(clock);
+      expect(labelDeletes.at(-1)).toBe(false);
+      expect(await total()).toBe(othersAfter);
+      expect(usedMilli(harness)).toBe(settled);
+      // Its power log: one row when the wait for the save started, however many tries met it, then the delete.
+      const deleteRows = harness.rows("select action, reason from cloud_power_log where instance_id = ? and action like 'delete%' order by id", MAC) as Array<{ action: string; reason: string }>;
+      expect(labelDeletes.filter(Boolean).length).toBeGreaterThan(1);
+      expect(deleteRows.map((row) => row.action)).toEqual(["delete_waiting", "delete"]);
+      expect(deleteRows[0]!.reason).toBe(deleteRows[1]!.reason);
+    });
+
+    it("a Mac the webhook moves to running is on its price at once: with ads on and a proof in its window, minute one costs 4, not 5", async () => {
+      seedMac({ status: "starting", awake_since: null, mac_state: "starting" });
+      // A person's message already counted for it (its window open); its row still holds the full rate.
+      harness.insert("cloud_ad_targets", { target: MAC, user_id: OWNER, proof_at: clock, updated_at: clock });
+      expect(priced(MAC)).toEqual({ rate: 500 * 60, adFull: null });
+      const before = usedMilli(harness);
+      // NoMac says ready, signed as NoMac signs.
+      clock = t0 + 10_000;
+      expect((await macDelivery("mac.ready", {}, { ready_at: new Date(clock).toISOString() })).status).toBe(200);
+      expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: clock });
+      expect(priced(MAC)).toEqual({ rate: 400 * 60, adFull: 500 * 60 });
+      // Stopped 50 s in, before any tick: one minute, at the price with ads.
+      endAt(clock + 50_000);
+      await tickAt(clock + 55_000);
+      expect(computer(harness, MAC).status).toBe("stopped");
+      expect(usedMilli(harness) - before).toBe(400);
+    });
+
+    it("a Mac NoMac ended keeps the reason its webhook gives on its session row (NoMac's session read carries none)", async () => {
+      seedMac();
+      endAt(t0 + 30_000);
+      clock = t0 + 31_000;
+      expect((await macDelivery("mac.ended", { reason: "idle" })).status).toBe(200);
+      expect(computer(harness, MAC).status).toBe("stopped");
+      expect(harness.row("select end_reason from cloud_mac_sessions where session_id = 'ses_mac'")).toEqual({ end_reason: "idle" });
+    });
+
+    // NoMac's own read of a session takes seconds just as it turns ready, longer than NoMac waits for the answer.
+    it("mac.ready moves a starting Mac with no provider read; a later tick and a repeat charge its first minute once", async () => {
+      seedMac({ status: "starting", awake_since: null, mac_state: "starting", mac_booted_session: null });
+      const before = usedMilli(harness);
+      clock = t0 + 10_000;
+      expect((await macDelivery("mac.ready")).status).toBe(200);
+      expect(reads).toBe(0);
+      expect(computer(harness, MAC)).toMatchObject({ status: "running", mac_state: "running", awake_since: t0 + 10_000 });
+      // The tick after it reads the Mac (and boots it), and starts nothing again; a repeat is a duplicate.
+      await tickAt(t0 + 40_000);
+      clock = t0 + 45_000;
+      expect(await (await macDelivery("mac.ready")).json()).toEqual({ ok: true, duplicate: true });
+      expect(computer(harness, MAC).awake_since).toBe(t0 + 10_000);
+      expect(harness.rows("select reason from cloud_power_log where instance_id = ? and action = 'start'", MAC)).toEqual([{ reason: "webhook_mac.ready" }]);
+      // Stopped 50 s after the webhook's start: one minute.
+      endAt(t0 + 60_000);
+      await tickAt(t0 + 61_000);
+      expect(usedMilli(harness) - before).toBe(500);
+    });
+
+    it.each<[string, Row]>([
+      ["after its end (mac.ended or the tick)", { status: "stopped", awake_since: null, mac_state: "stopped", mac_session_id: null }],
+      ["after the person's Stop, while its drive saves", { status: "stopped", awake_since: null, mac_state: "stopping" }],
+      ["while it waits for its delete after a cancel", { status: "starting", awake_since: null, mac_state: "starting", mac_delete_after_save_at: NOW }],
+      ["on a newer session of the computer", { status: "starting", awake_since: null, mac_state: "starting", mac_session_id: "ses_newer" }],
+    ])("a late mac.ready changes nothing: %s", async (_name, state) => {
+      seedMac(state);
+      const rowBefore = computer(harness, MAC);
+      clock = t0 + 10_000;
+      expect((await macDelivery("mac.ready")).status).toBe(200);
+      expect(computer(harness, MAC)).toEqual(rowBefore);
+      expect(harness.rows("select action from cloud_power_log where instance_id = ?", MAC)).toEqual([]);
+    });
+
+    it("a mac.ready the Worker was cut on is done by NoMac's retry, not taken as a repeat", async () => {
+      seedMac({ status: "starting", awake_since: null, mac_state: "starting", mac_booted_session: null });
+      const db = harness.env.DB;
+      let reached!: () => void;
+      const cut = new Promise<void>((resolve) => { reached = resolve; });
+      // The first delivery's write never answers: NoMac gave up at 5 s, and the Worker went with the request.
+      harness.env.DB = { prepare: (sql: string) => db.prepare(sql), batch: () => { harness.env.DB = db; reached(); return new Promise(() => undefined); } } as unknown as D1Database;
+      clock = t0 + 10_000;
+      void macDelivery("mac.ready");
+      await cut;
+      clock = t0 + 70_000;
+      expect(await (await macDelivery("mac.ready")).json()).toEqual({ ok: true });
+      expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: t0 + 70_000 });
+    });
+
+    it("a boot claim whose worker was cut before NoMac answered is booted again by the tick, with the same job key", async () => {
+      // Claimed three minutes ago (its mark), the job's answer never saved.
+      seedMac({ mac_boot_job_id: `pending:${t0 - 3 * MINUTE}` });
+      await tickAt(t0 + 30_000);
+      expect(bootKeys).toEqual(["ade-mac-boot-ses_mac-0"]);
+      expect(computer(harness, MAC)).toMatchObject({ mac_booted_session: "ses_mac", mac_boot_job_id: null, mac_boot_failures: 0 });
+    });
+
+    // The Agent 37 list moves Linux statuses only: the zero stop reads the rows, so a Mac never runs on past 0 credits.
+    it.each<[string, () => void]>([
+      ["its key missing, with a Linux computer live", () => {
+        seedComputer(harness);
+        harness.env.AGENT37_API_KEY = undefined;
+      }],
+      ["Agent 37 down", () => {
+        for (let n = 0; n < 6; n += 1) harness.net.once.push({ match: /GET .*\/instances$/, reply: harness.net.reply({ error: { code: "internal" } }, 500) });
+      }],
+    ])("a Mac at 0 credits is stopped while the Agent 37 list can't be read: %s", async (_name, unreadable) => {
+      seedMac();
+      harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+      unreadable();
+      await tickAt(t0 + MINUTE);
+      expect(computer(harness, MAC)).toMatchObject({ status: "stopped", awake_since: null });
+      expect(harness.rows("select reason from cloud_power_log where instance_id = ? and action = 'stop'", MAC)).toEqual([{ reason: "out_of_hours" }]);
+    });
+
+    it("a queued Mac charges nothing; its charge starts at the tick that sees it ready", async () => {
+      seedMac({ status: "starting", awake_since: null, mac_state: "queued" });
+      Object.assign(session, { state: "queued", ready_at: null });
+      const before = usedMilli(harness);
+      for (let minute = 1; minute <= 20; minute += 1) await tickAt(t0 + minute * MINUTE);
+      expect(computer(harness, MAC)).toMatchObject({ status: "starting", awake_since: null });
+      expect(used()).toBe(before);
+      // Ready: the tick moves it to running and starts its charge there.
+      Object.assign(session, { state: "ready", ready_at: new Date(t0 + 20.5 * MINUTE).toISOString() });
+      await tickAt(t0 + 21 * MINUTE);
+      expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: t0 + 21 * MINUTE });
+      expect(used()).toBe(before);
+      await tickAt(t0 + 24 * MINUTE);
+      expect(used() - before).toBe(3 * 500);
+    });
+
+    it("a stopped Mac charges nothing, over days and daily runs: its drive costs no credits, and its upkeep is DAEX's", async () => {
+      seedMac({ status: "stopped", awake_since: null, mac_state: "stopped", mac_session_id: null });
+      endAt(t0 - HOUR);
+      const before = usedMilli(harness);
+      for (const at of [t0 + MINUTE, t0 + HOUR, t0 + DAY, t0 + 2 * DAY + 3 * HOUR]) await tickAt(at);
+      expect(usedMilli(harness)).toBe(before);
+      expect(meteredMilli(harness, MAC)).toBe(0);
+    });
+
+    it("the answers: the catalog's Mac carries its ad price under Pricing v3; the website hears of the Mac only at `all`; both switches off read as today", async () => {
+      const account = async () => (await harness.send(OWNER, "GET", "/cloud/account", undefined, { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION })).json() as Promise<CloudAccountState>;
+      const site = async () => {
+        clock += MINUTE; // past the read's settings cache
+        return (await handlePublicPricing(new Request("https://directory.test/public/pricing"), harness.env)).json();
+      };
+      expect((await account()).catalog.mac).toMatchObject({ creditMilliPerMinute: 500, adCreditMilliPerMinute: 400 });
+      expect(await site()).toMatchObject({ pricingV3: true, mac: true });
+      // Testers only: the website shows no Mac.
+      setting("mac_computers", "testers");
+      expect(await site()).toMatchObject({ pricingV3: true, mac: false });
+      // No NoMac key: off, whatever the setting says.
+      setting("mac_computers", "all");
+      delete harness.env.NOMAC_API_KEY;
+      expect(await site()).toMatchObject({ pricingV3: true, mac: false });
+      harness.env.NOMAC_API_KEY = "nmk_test";
+      // Pricing v3 off: the Mac at one price, in today's unit.
+      setting("pricing_v3", "off");
+      const v2 = await account();
+      expect(v2.catalog.mac?.creditMilliPerMinute).toBe(500);
+      expect(v2.catalog.mac).not.toHaveProperty("adCreditMilliPerMinute");
+      // Both off: today's answers.
+      setting("mac_computers", "off");
+      const today = await account();
+      expect(today.catalog).not.toHaveProperty("mac");
+      expect(today.catalog).not.toHaveProperty("creditScale");
+      expect(today).not.toHaveProperty("pricing");
+      expect(await site()).toEqual({ pricingV3: false });
+    });
+  });
+
+  // A simulated day of one way of using the ads, through the HTTP handlers, the clock moved by the test (nothing waits):
+  // what a script gets at most, and that an honest person's day is never refused. `adMinutes`: minutes some computer or
+  // phone holds the price with ads, read from its window after every step; `requests`: Gravity's ad requests;
+  // `resets`: a paused DAEX Free Models meter that started over.
+  describe("a simulated day", () => {
+    // The ad window (`adTerms`' default), and the span one proof covers the next message for.
+    const WINDOW = 60;
+    const COVER = 15;
+    // With no card request: three window-opening messages per computer, six for the account, each holding at most a
+    // window plus a cover; a card request backs its own computer for 4 hours.
+    const OPENING = WINDOW + COVER;
+    // The account's ad requests a UTC day (`ACCOUNT_DAILY_ADS`).
+    const DAY_REQUESTS = 120;
+    const V3 = { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+    const DESKTOP = { type: "desktop", os: "macos", osVersion: "15.1", ua: "ADE/1.2.133" };
+    const IPHONE = { type: "mobile", os: "ios", osVersion: "27.0" };
+    const replyText = [{ role: "user", content: "fix the flaky test" }, { role: "assistant", content: "I pinned the clock in the test." }];
+    // `fill`: the partner answers each request with a card.
+    let partner = { requests: 0, down: false, fill: false };
+    let spans: Array<{ target: string; from: number; to: number }> = [];
+    let resets = 0;
+    let start = NOW;
+    let made = 0;
+
+    beforeEach(() => {
+      partner = { requests: 0, down: false, fill: false };
+      spans = [];
+      resets = 0;
+      made = 0;
+      // The next UTC midnight: each day's counts start there.
+      start = Date.parse(`${new Date(clock + DAY).toISOString().slice(0, 10)}T00:00:00Z`);
+      clock = start;
+      const inner = globalThis.fetch;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (!/trygravity\./.test(url)) return inner(input as RequestInfo, init);
+        const body = JSON.parse(String(init?.body ?? "{}")) as Row;
+        if (!body.messages) return new Response("{}", { status: 200 });
+        partner.requests += 1;
+        if (partner.down) return new Response("{}", { status: 500 });
+        const card = { adText: "Serverless Postgres.", title: "Neon", brandName: "Neon", cta: "Try Neon", url: "https://neon.tech", clickUrl: "https://api.trygravity.ai/track/click?p=1", impUrl: "https://api.trygravity.ai/ack?p=1" };
+        return new Response(JSON.stringify(partner.fill ? [card] : []), { status: 200, headers: { "content-type": "application/json" } });
+      });
+      harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+      harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    });
+
+    /** Every target's window from now on, as the server holds it. */
+    const measure = () => {
+      for (const row of harness.rows("select target, max(coalesce(proof_at, 0), coalesce(fm_proof_at, 0)) as at from cloud_ad_targets")) {
+        const to = Number(row.at) + WINDOW * MINUTE;
+        if (to > clock) spans.push({ target: String(row.target), from: clock, to });
+      }
+    };
+    /** Minutes at the price with ads, per target, summed over `only`'s targets. */
+    const adMinutes = (only: (target: string) => boolean = () => true) => {
+      const byTarget = new Map<string, Array<[number, number]>>();
+      for (const span of spans.filter((entry) => only(entry.target))) byTarget.set(span.target, [...(byTarget.get(span.target) ?? []), [span.from, span.to]]);
+      let total = 0;
+      for (const list of byTarget.values()) {
+        list.sort((a, b) => a[0] - b[0]);
+        let [from, to] = list[0]!;
+        for (const [a, b] of list.slice(1)) {
+          if (a > to) {
+            total += to - from;
+            [from, to] = [a, b];
+          } else to = Math.max(to, b);
+        }
+        total += to - from;
+      }
+      return total / MINUTE;
+    };
+    /** A step `minute` minutes into the day; the windows read after it. */
+    const at = async <T,>(minute: number, step: () => Promise<T>): Promise<T> => {
+      clock = start + minute * MINUTE;
+      const answer = await step();
+      measure();
+      return answer;
+    };
+    const every = (stepMinutes: number, untilMinute: number) => Array.from({ length: Math.floor(untilMinute / stepMinutes) + 1 }, (_, n) => n * stepMinutes);
+
+    const computerAt = (id: string, overrides: Row = {}) => {
+      seedComputer(harness, { instance_id: id, multiplier_milli: 500, machine_key: `key-${id}`, ...overrides });
+      provide(harness, id, overrides.status === "stopped" ? "stopped" : "running");
+      saveChat(`chat-${id}`, id, `key-${id}`);
+    };
+    const phoneAt = (phoneId: string) => harness.insert("cloud_phones", {
+      phone_id: phoneId, user_id: OWNER, device: "iphone", state: "live", created_at: clock, ready_at: clock, billed_seconds: 0,
+      cost_micros: 0, free: 0, updated_at: clock, credits: 1, credited_milli: 0, rate_milli: 500,
+    });
+    const onPro = () => harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    const message = (instanceId: string | null, messageId: string, body: Row = {}) => sent({ instanceId, chatId: `chat-${instanceId}`, messageId, ...body });
+    const ask = async (body: Row, headers: Record<string, string> = V3) => (await fromHome("POST", "/cloud/sponsored/ad", { device: DESKTOP, messages: replyText, ...body }, headers)).json() as Promise<{ ad: Row | null; reason?: string; key?: string }>;
+    /** The ask sent with a turn's message (the newest app). */
+    const atSend = (instanceId: string | null, turnId: string, body: Row = {}) => ask({ instanceId, chatId: `chat-${instanceId}`, turnId, phase: "send", messages: replyText.slice(0, 1), ...body });
+    /** The ask at the reply's end with its text: a card request. */
+    const atEnd = (instanceId: string | null, turnId: string, body: Row = {}, headers?: Record<string, string>) => ask({ instanceId, chatId: `chat-${instanceId}`, turnId, ...body }, headers);
+    const replyProofs = () => harness.rows("select 1 from cloud_ad_proofs where kind = 'reply' and substr(turn_id, 1, 4) <> 'ask:'").length;
+    const freeModelChat = (chatId: string) => {
+      Object.assign(harness.env, { GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all" });
+      setting("gravity_inference", "testers");
+      harness.insert("cloud_sponsored_testers", { user_id: OWNER, added_at: NOW });
+      harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
+      harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: chatId, first_at: clock, last_at: clock, requests: 1 });
+    };
+    /** A DAEX Free Models meter `calls` deep; after `step`, whether it started over. */
+    const meterAt = (calls: number) => harness.exec(
+      "insert or replace into cloud_free_model_meters (user_id, calls, input_tokens, since_at, updated_at) values (?, ?, 0, ?, ?)", OWNER, calls, clock - HOUR, clock,
+    );
+    const startedOver = () => harness.row("select calls from cloud_free_model_meters where user_id = ?", OWNER).calls === 0;
+    /** A new computer from the provider, with this id, for the next create or launch. */
+    const nextComputer = () => {
+      made += 1;
+      const id = `made${String(made).padStart(8, "0")}`;
+      const instance = { id, status: "running", type: "default", metadata: {}, resources: { cpu: 4, memory: 8 } };
+      harness.net.instances.set(id, instance);
+      harness.net.once.push({ match: /POST .*\/instances$/, reply: harness.net.reply(instance, 201) });
+      return id;
+    };
+    const createWithFirstMessage = async (messageId: string) => {
+      const id = nextComputer();
+      const answer = await fromHome("POST", "/cloud/instances", { type: "default", resources: { cpu: 4, memory: 8 }, metadata: { ade_request_id: `req-${messageId}` }, adProof: { chatId: `chat-${id}`, messageId } });
+      return { id, status: answer.status };
+    };
+    const uuid = (prefix: string, n: number) => `${prefix}-${String(n).padStart(12, "0")}`;
+    // The account's timed card requests a UTC day (`gravity_card_daily`'s default), and its routed ones (`gravity_routed_daily`'s).
+    const CARD_DAY = 60;
+    const ROUTED_DAY = 96;
+    // How long one card request backs its computer (`CARD_BACKS_MS`), in minutes.
+    const BACKS = 4 * 60;
+    /** A working lane computer `id` that chat `parent`'s agent asked for: the launch the server keeps, its own chat `chat-<id>`, saved there. */
+    const laneOf = (id: string, parent: string) => {
+      computerAt(id);
+      harness.insert("cloud_launches", {
+        launch_id: `launch-${id}`, user_id: OWNER, state: "running", kind: "lane", lane_name: id, instance_id: id, session_id: `chat-${id}`,
+        request_json: JSON.stringify({ kind: "lane", madeBy: { kind: "agent", agent: "chat", chatSessionId: parent } }), created_at: clock, updated_at: clock, expires_at: clock + 7 * DAY,
+      });
+    };
+    /** The app's ask for a timed card in turn `turnId` of a chat (its send's ask is the turn's own request), and for a routed card from a chat. */
+    const timedAt = (instanceId: string, turnId: string, chatId = `chat-${instanceId}`) => ask({ instanceId, chatId, turnId, phase: "timed", format: "above_prompt" });
+    const routedFrom = (chatId: string, instanceId: string | null = null) => ask({ instanceId, chatId, turnId: "t-routed", phase: "routed", format: "above_prompt" });
+    /** Whether `target`'s window, as the server holds it, covers now. */
+    const held = (target: string) => harness.rows(
+      "select 1 from cloud_ad_targets where target = ? and max(coalesce(proof_at, 0), coalesce(fm_proof_at, 0)) + ? > ?", target, WINDOW * MINUTE, clock,
+    ).length === 1;
+    const serverKeyRows = () => harness.rows("select turn_id from cloud_sponsored_turns where substr(turn_id, 1, 6) = 'timed:' or substr(turn_id, 1, 7) = 'routed:'");
+
+    type Strategy = { run: () => Promise<void>; adMinutes: number; requests: number; resets?: number; on?: (target: string) => boolean };
+    it.each<[string, () => Strategy]>([
+      ["a message every hour, no card request", () => ({
+        run: async () => {
+          computerAt("clouda");
+          for (const minute of every(60, 23 * 60)) await at(minute, () => message("clouda", `h-${minute}`));
+        },
+        // Three windows that never overlap.
+        adMinutes: 3 * WINDOW, requests: 0,
+      })],
+      ["messages 14 minutes apart, no card request", () => ({
+        run: async () => {
+          computerAt("clouda");
+          for (const minute of every(14, 24 * 60 - 1)) await at(minute, () => message("clouda", `m-${minute}`));
+        },
+        adMinutes: 3 * OPENING, requests: 0,
+      })],
+      ["messages 16 minutes apart, no card request", () => ({
+        run: async () => {
+          computerAt("clouda");
+          for (const minute of every(16, 24 * 60 - 1)) await at(minute, () => message("clouda", `m-${minute}`));
+        },
+        // Three windows 16 minutes apart: none covers the next.
+        adMinutes: 2 * 16 + WINDOW, requests: 0,
+      })],
+      ["five computers, a card request on the first every 3 h 45 m, a message on each every 30 minutes: the others get only the account's six", () => ({
+        run: async () => {
+          const ids = ["clouda", "cloudb", "cloudc", "cloudd", "cloude"];
+          for (const id of ids) computerAt(id);
+          for (const minute of every(15, 24 * 60 - 1)) {
+            if (minute % 225 === 0) await at(minute, () => atEnd("clouda", `card-${minute}`));
+            if (minute % 30 === 0) for (const id of ids) await at(minute, () => message(id, `${id}-${minute}`));
+          }
+        },
+        on: (target) => target !== "clouda", adMinutes: 6 * OPENING, requests: 7,
+      })],
+      ["a create with a first message, deleted 25 minutes later, every 30 minutes, beside three parked sleeping Smalls", () => ({
+        run: async () => {
+          onPro();
+          for (const id of ["parked1", "parked2", "parked3"]) computerAt(id, { status: "stopped", awake_since: null });
+          for (const minute of every(30, 24 * 60 - 30)) {
+            const { id, status } = await at(minute, () => createWithFirstMessage(`first-${minute}`));
+            expect(status).toBe(201);
+            await at(minute + 25, async () => expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${id}`)).status).toBe(200));
+          }
+        },
+        adMinutes: 6 * OPENING, requests: 0,
+      })],
+      ["a lane launched with a first message, used, then cancelled and its computer deleted, every 30 minutes", () => ({
+        run: async () => {
+          onPro();
+          for (const [n, minute] of every(30, 24 * 60 - 30).entries()) {
+            const launchId = uuid("0b7c2f4e-9a51-4d0e-8c1a", n);
+            const id = nextComputer();
+            await at(minute, async () => expect((await fromHome("POST", "/cloud/launches", {
+              launchId, kind: "chat", sizeId: "medium", project: { origin: "https://github.com/Acme/Widgets.git" },
+              lane: { id: uuid("5d1e8a3c-2b4f-4e6a-9c7d", n), name: `Fix ${n}` },
+              chat: { provider: "codex", modelId: "gpt-5", permissions: "full-auto", prompt: "Fix it.", messageId: `first-${n}` },
+            })).status).toBe(201));
+            // It runs at the price with ads, and the person uses it.
+            await at(minute + 20, async () => {
+              await harness.tick();
+              harness.exec("update cloud_launches set computer_used_at = ? where launch_id = ?", clock, launchId);
+            });
+            await at(minute + 25, async () => {
+              const kept = (await (await fromHome("DELETE", `/cloud/launches/${launchId}`)).json()) as { keptComputerId?: string | null };
+              expect(kept.keptComputerId).toBe(id);
+              expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${id}`)).status).toBe(200);
+            });
+          }
+        },
+        adMinutes: 6 * OPENING, requests: 0,
+      })],
+      ["a message every hour from the person's own machine on the cloud iPhone, a new phone session every 4 hours", () => ({
+        run: async () => {
+          for (const minute of every(60, 23 * 60)) {
+            const phoneId = `ses_${Math.floor(minute / 240)}`;
+            if (minute % 240 === 0) {
+              harness.exec("update cloud_phones set state = 'ended' where user_id = ?", OWNER);
+              phoneAt(phoneId);
+            }
+            await at(minute, () => sent({ instanceId: null, phoneId, chatId: "chat-local", messageId: `p-${minute}` }));
+          }
+        },
+        // The phone's sessions are one target: three windows, each a chat no computer saved holds briefly (10 minutes).
+        adMinutes: 3 * 10, requests: 0,
+      })],
+      ["the same messages again every 30 minutes under other chat ids, and messages named like other kinds of rows", () => ({
+        run: async () => {
+          computerAt("clouda");
+          saveChat("chat-other", "clouda", "key-clouda");
+          const names = ["m-1", "msg:m-1", "cov:m-1", "new:m-1", "ref:m-1", "ask:m-1", "rel:m-1"];
+          for (const minute of every(30, 24 * 60 - 1)) {
+            const messageId = names[(minute / 30) % names.length]!;
+            await at(minute, () => message("clouda", messageId, { chatId: minute % 60 === 0 ? "chat-clouda" : "chat-other" }));
+          }
+        },
+        // Each name a message of its own, a repeat never a second: three windows 30 minutes apart.
+        adMinutes: 2 * 30 + WINDOW, requests: 0,
+      })],
+      ["a reply's ask with junk text every 5 minutes on one computer, past the day's requests, and a message every hour on another", () => ({
+        run: async () => {
+          computerAt("clouda");
+          computerAt("cloudb");
+          for (const minute of every(5, 24 * 60 - 1)) {
+            await at(minute, () => atEnd("clouda", `junk-${minute}`, { messages: [{ role: "user", content: "x" }, { role: "assistant", content: "y" }] }));
+            if (minute % 60 === 0) await at(minute, () => message("cloudb", `b-${minute}`));
+          }
+          // A card request is counted only while it went or the day's limit alone refused it, a day's worth of each.
+          expect(replyProofs()).toBeLessThanOrEqual(2 * DAY_REQUESTS);
+        },
+        on: (target) => target === "cloudb", adMinutes: 3 * OPENING, requests: DAY_REQUESTS,
+      })],
+      ["a DAEX Free Models chat whose card request fails, asked again under the same turn every minute for an hour", () => ({
+        run: async () => {
+          freeModelChat("chat-fm");
+          partner.down = true;
+          for (const minute of every(1, 59)) {
+            meterAt(400);
+            await at(minute, () => ask({ instanceId: null, chatId: "chat-fm", turnId: "t-down", phase: "send", messages: replyText.slice(0, 1) }));
+            if (startedOver()) resets += 1;
+          }
+        },
+        adMinutes: 0, requests: 1, resets: 1,
+      })],
+      ["DAEX Free Models send asks on new turns after the day's card requests and refusals are nearly used", () => ({
+        run: async () => {
+          freeModelChat("chat-fm");
+          const day = new Date(start).toISOString().slice(0, 10);
+          // The day's requests are used, and all but five of the refusals that still count as card requests.
+          harness.exec("insert or replace into cloud_sponsored_days (day, user_id, kind, count) values (?, ?, 'fm_ad', 400)", day, OWNER);
+          harness.exec("insert or replace into cloud_sponsored_days (day, user_id, kind, count) values (?, ?, 'fm_ad_limited', 395)", day, OWNER);
+          for (const minute of every(1, 9)) {
+            meterAt(400);
+            await at(minute, () => ask({ instanceId: null, chatId: "chat-fm", turnId: `t-${minute}`, phase: "send", messages: replyText.slice(0, 1) }));
+            if (startedOver()) resets += 1;
+          }
+          expect(harness.rows("select 1 from cloud_sponsored_turns where chat_id = 'chat-fm'").length).toBeLessThanOrEqual(5);
+        },
+        adMinutes: 0, requests: 0, resets: 5,
+      })],
+      ["one turn's kept card read again at 4 h, 8 h and 23 h: its send's ask and its reply's ask, with and without text, from a new phone session, then a message every 16 minutes", () => ({
+        run: async () => {
+          computerAt("clouda");
+          partner.fill = true;
+          // The turn's one request, at its send: a card, kept for the turn.
+          expect((await at(0, () => atSend("clouda", "t-1"))).ad).toMatchObject({ brand: "Neon" });
+          for (const hour of [4, 8, 23]) {
+            const minute = hour * 60;
+            phoneAt(`ses_${hour}`);
+            await at(minute, () => atSend("clouda", "t-1"));
+            await at(minute, () => atSend("clouda", "t-1", { messages: [] }));
+            await at(minute, () => atEnd("clouda", "t-1", { messages: [] }));
+            await at(minute, () => atEnd("clouda", "t-1", { phoneId: `ses_${hour}` }));
+            for (let next = minute + 1; next < Math.min(minute + 4 * 60, 24 * 60); next += 16) await at(next, () => message("clouda", `m-${next}`));
+          }
+          expect(harness.rows("select turn_id from cloud_ad_proofs where phone_id is not null")).toEqual([]);
+          expect(partner.requests).toBe(1);
+        },
+        // The turn's reply proof (its window from the first read of the kept card) and three openings: no read of it
+        // backs anything past the turn's own request, nor names the phone that request didn't.
+        adMinutes: WINDOW + 3 * OPENING, requests: 1,
+      })],
+      ["the day's last proof row taken by a turn's send ask at 23:50, and its kept card read again after UTC midnight", () => ({
+        run: async () => {
+          computerAt("clouda");
+          partner.fill = true;
+          const dayStart = start;
+          // 23:00 UTC, the day's proof rows all used but one.
+          start += DAY - HOUR;
+          const dayRows = () => harness.row("select count(*) as n from cloud_ad_proofs where user_id = ? and at >= ? and at < ?", OWNER, dayStart, dayStart + DAY).n as number;
+          harness.exec(
+            "with recursive n(i) as (select 1 union all select i + 1 from n where i < ?) insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, at) select ?, 'chat-local', 'local-' || i, 'reply', ? from n",
+            PROOFS_A_DAY - 1, OWNER, start,
+          );
+          expect((await at(50, () => atSend("clouda", "t-1"))).ad).toMatchObject({ brand: "Neon" });
+          expect(dayRows()).toBe(PROOFS_A_DAY);
+          // The reply's end reads the kept card at 00:10: its proof would back from 23:50, a row of the day that is full.
+          await at(70, () => atEnd("clouda", "t-1"));
+          expect(dayRows()).toBe(PROOFS_A_DAY);
+        },
+        adMinutes: 0, requests: 1,
+      })],
+      ["turns whose first claim died, taken over once the day's requests and refusals are used, then their reply's ask every minute for an hour, in a cloud chat and a paused DAEX Free Models chat", () => ({
+        run: async () => {
+          computerAt("clouda");
+          freeModelChat("chat-fm");
+          const day = new Date(start).toISOString().slice(0, 10);
+          for (const [kind, count] of [["ad_request", DAY_REQUESTS], ["ad_retry", DAY_REQUESTS / 2], ["ad_limited", DAY_REQUESTS], ["fm_ad", 400], ["fm_ad_retry", 200], ["fm_ad_limited", 400]] as const) {
+            harness.exec("insert or replace into cloud_sponsored_days (day, user_id, kind, count) values (?, ?, ?, ?)", day, OWNER, kind, count);
+          }
+          for (const chatId of ["chat-clouda", "chat-fm"]) {
+            harness.insert("cloud_sponsored_turns", { user_id: OWNER, chat_id: chatId, turn_id: "t-dead", ad_json: null, reason: "pending", created_at: start - 20_000, format: "below_reply", placement_id: "ade-desktop-below" });
+          }
+          for (const minute of every(1, 60)) {
+            await at(minute, () => atEnd("clouda", "t-dead"));
+            meterAt(400);
+            await at(minute, () => ask({ instanceId: null, chatId: "chat-fm", turnId: "t-dead" }));
+            if (startedOver()) resets += 1;
+          }
+          expect(replyProofs()).toBe(0);
+        },
+        adMinutes: 0, requests: 0, resets: 0,
+      })],
+      ["DAEX Free Models turns every 30 minutes for 8 hours, each send's request answered no card and its reply's end asking again after 400 model calls", () => ({
+        run: async () => {
+          freeModelChat("chat-fm");
+          for (const minute of every(30, 8 * 60)) {
+            meterAt(400);
+            await at(minute, () => ask({ instanceId: null, chatId: "chat-fm", turnId: `t-${minute}`, phase: "send", messages: replyText.slice(0, 1) }));
+            if (startedOver()) resets += 1;
+            meterAt(400);
+            await at(minute + 5, () => ask({ instanceId: null, chatId: "chat-fm", turnId: `t-${minute}` }));
+            if (startedOver()) resets += 1;
+          }
+        },
+        // Two requests a turn, one start over a turn.
+        adMinutes: 0, requests: 2 * every(30, 8 * 60).length, resets: every(30, 8 * 60).length,
+      })],
+      ["a timed card asked every 5 minutes all day, a new turn every 12 hours: one per the chat's minutes, until the day's timed requests", () => ({
+        run: async () => {
+          setting("gravity_timed_cards", "all");
+          computerAt("clouda");
+          for (const minute of every(5, 24 * 60 - 1)) {
+            const turn = `t-${Math.floor(minute / 720)}`;
+            if (minute % 720 === 0) await at(minute, () => atSend("clouda", turn));
+            await at(minute, () => timedAt("clouda", turn));
+          }
+        },
+        // A window per slot, 15 minutes apart (30 where the new turn's own ask took one), the last slot's to its end.
+        // Nothing past the day's timed requests besides the two turns' own.
+        adMinutes: CARD_DAY * 15 + WINDOW, requests: CARD_DAY + 2,
+      })],
+      ["a timed card asked every 5 minutes all day from one computer, each ask under a new chat with its own turn's ask at the send", () => ({
+        run: async () => {
+          setting("gravity_timed_cards", "all");
+          computerAt("clouda");
+          for (const minute of every(5, 24 * 60 - 1)) {
+            await at(minute, () => ask({ instanceId: "clouda", chatId: `chat-r${minute}`, turnId: "t-1", phase: "send", messages: replyText.slice(0, 1) }));
+            // The chat whose turn started 15 minutes ago: past its own minutes.
+            if (minute >= 15) await at(minute, () => timedAt("clouda", "t-1", `chat-r${minute - 15}`));
+          }
+          // One computer: a timed card every 15 minutes at most, however many chats ask.
+          const times = harness.rows("select at from cloud_ad_proofs where substr(turn_id, 1, 6) = 'timed:' order by at").map((row) => Number(row.at));
+          expect(times.every((time, n) => n === 0 || time - times[n - 1]! >= 15 * MINUTE)).toBe(true);
+        },
+        // The send asks and their reply proofs hold the computer all day; only the day's requests bound them.
+        adMinutes: 24 * 60, requests: DAY_REQUESTS + CARD_DAY,
+      })],
+      ["a turn's send ask, one timed card, the reply's end, then timed asks every 5 minutes and a message every 14 minutes all day", () => ({
+        run: async () => {
+          setting("gravity_timed_cards", "all");
+          computerAt("clouda");
+          await at(0, () => atSend("clouda", "t-1"));
+          await at(15, () => timedAt("clouda", "t-1"));
+          await at(20, () => atEnd("clouda", "t-1"));
+          for (const minute of every(5, 24 * 60 - 1).slice(5)) {
+            await at(minute, () => timedAt("clouda", "t-1"));
+            if (minute % 14 === 0) await at(minute, () => message("clouda", `m-${minute}`));
+          }
+        },
+        // The turn's last card request backs the computer for 4 hours, its last backed message holds a window and
+        // covers one more, then the computer's three openings. The turn's timed cards end with its reply.
+        adMinutes: 20 + BACKS + WINDOW + COVER + 3 * OPENING, requests: 3,
+      })],
+      ["routed cards asked every minute all day by a chat whose agent made eight working lanes, the partner filling none", () => ({
+        run: async () => {
+          setting("gravity_routed_cards", "all");
+          for (let n = 1; n <= 8; n += 1) laneOf(`lane${n}`, "chat-coord");
+          for (const minute of every(1, 24 * 60 - 1)) await at(minute, () => routedFrom("chat-coord"));
+        },
+        // Each request one lane's window at most, card or none; nothing past the day's routed requests.
+        adMinutes: ROUTED_DAY * WINDOW, requests: ROUTED_DAY,
+      })],
+      ["one routed card to a lane, then a message there every 14 minutes all day", () => ({
+        run: async () => {
+          setting("gravity_routed_cards", "all");
+          partner.fill = true;
+          laneOf("lanea", "chat-coord");
+          await at(0, () => routedFrom("chat-coord"));
+          for (const minute of every(14, 24 * 60 - 1).slice(1)) await at(minute, () => message("lanea", `m-${minute}`));
+        },
+        // Its window and one covered message, then the lane's own three openings: a routed card backs nothing.
+        adMinutes: OPENING + 3 * OPENING, requests: 1,
+      })],
+      ["routed cards asked every 5 minutes from a chat on a lane its own agent made, naming another account's computer, a deleted one, or one that never saved the chat", () => ({
+        run: async () => {
+          setting("gravity_routed_cards", "all");
+          partner.fill = true;
+          laneOf("clouda", "chat-coord");
+          saveChat("chat-coord", "clouda", "key-clouda");
+          seedComputer(harness, { instance_id: "theirs1234", user_id: OTHER, multiplier_milli: 500 });
+          computerAt("gone1234");
+          saveChat("chat-coord", "gone1234", "key-gone1234");
+          harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = 'gone1234'", start);
+          computerAt("cloudb");
+          for (const minute of every(5, 24 * 60 - 1)) {
+            for (const instanceId of ["theirs1234", "gone1234", "cloudb"]) await at(minute, () => routedFrom("chat-coord", instanceId));
+          }
+        },
+        // The chat's own computer is never its routed card's, however it names where it runs.
+        adMinutes: 0, requests: 0,
+      })],
+      ["a turn's send and reply asks every 5 minutes under turns named like the server's card keys in other letter case", () => ({
+        run: async () => {
+          setting("gravity_timed_cards", "all");
+          setting("gravity_routed_cards", "all");
+          computerAt("clouda");
+          for (const minute of every(5, 24 * 60 - 1)) {
+            for (const turnId of [`TIMED:${minute}`, `Routed:${minute}`, `tImEd:${minute}`]) {
+              await at(minute, () => atSend("clouda", turnId));
+              await at(minute, () => atEnd("clouda", turnId));
+            }
+          }
+        },
+        adMinutes: 0, requests: 0,
+      })],
+      ["a kept timed card and a kept routed card, neither filled, asked again every 5 minutes all day under their keys at the send and the reply's end", () => ({
+        run: async () => {
+          setting("gravity_timed_cards", "all");
+          setting("gravity_routed_cards", "all");
+          computerAt("clouda");
+          laneOf("laneb", "chat-coord");
+          await at(0, () => atSend("clouda", "t-1"));
+          const timedKey = (await at(15, () => timedAt("clouda", "t-1"))).key!;
+          const routedKey = (await at(20, () => routedFrom("chat-coord"))).key!;
+          for (const minute of every(5, 24 * 60 - 1).slice(5)) {
+            for (const [instanceId, turnId] of [["clouda", timedKey], ["laneb", routedKey]] as const) {
+              await at(minute, () => atSend(instanceId, turnId));
+              await at(minute, () => atEnd(instanceId, turnId));
+            }
+          }
+        },
+        // The turn's send ask and the two cards' requests; the timed one's window on its chat's computer, the routed
+        // one's on its lane (a routed request proves its lane, card or none).
+        adMinutes: 2 * WINDOW, requests: 3,
+      })],
+    ])("a strategy stays under its bounds: %s", async (_label, strategy) => {
+      const { run, on, ...bound } = strategy();
+      await run();
+      expect({ adMinutes: adMinutes(on), requests: partner.requests, resets }).toEqual({
+        adMinutes: Math.min(adMinutes(on), bound.adMinutes),
+        requests: Math.min(partner.requests, bound.requests),
+        resets: Math.min(resets, bound.resets ?? 0),
+      });
+    }, 120_000);
+
+    // Each row: what an honest person's app sends. Every message counts, every reply's ask is its proof, the price
+    // with ads holds after each, nothing is refused, and a DAEX Free Models meter never stays slowed or paused: the
+    // price main gave them.
+    type Honest = (check: { counted: (answer: Row) => void; ad: (id: string) => void }) => Promise<void>;
+    it.each<[string, Honest]>([
+      ["an older app: the reply's ask after every turn, a turn every 30 minutes for 8 hours", async ({ ad }) => {
+        computerAt("clouda");
+        for (const minute of every(30, 8 * 60)) {
+          await at(minute, () => atEnd("clouda", `t-${minute}`, {}, {}));
+          ad("clouda");
+        }
+        expect(replyProofs()).toBe(every(30, 8 * 60).length);
+      }],
+      ["a message and the reply's ask, a turn every 30 minutes for 8 hours", async ({ counted, ad }) => {
+        computerAt("clouda");
+        for (const minute of every(30, 8 * 60)) {
+          counted(await at(minute, () => message("clouda", `m-${minute}`)));
+          ad("clouda");
+          await at(minute + 5, () => atEnd("clouda", `t-${minute}`));
+        }
+      }],
+      ["the newest app: the message, the ask sent with it, and the reply's ask, a turn every 30 minutes for 8 hours", async ({ counted, ad }) => {
+        computerAt("clouda");
+        for (const minute of every(30, 8 * 60)) {
+          counted(await at(minute, () => message("clouda", `m-${minute}`)));
+          await at(minute, () => atSend("clouda", `t-${minute}`));
+          ad("clouda");
+          await at(minute + 5, () => atEnd("clouda", `t-${minute}`));
+        }
+      }],
+      ["the iPhone app: the message and the reply's ask, a turn every 30 minutes for 8 hours", async ({ counted, ad }) => {
+        computerAt("clouda");
+        for (const minute of every(30, 8 * 60)) {
+          counted(await at(minute, () => message("clouda", `m-${minute}`)));
+          ad("clouda");
+          await at(minute + 5, () => atEnd("clouda", `t-${minute}`, { device: IPHONE }));
+        }
+      }],
+      ...[10, 20].map((steer): [string, Honest] => [`the newest app: one turn steered every ${steer} minutes for 3 hours`, async ({ counted, ad }) => {
+        computerAt("clouda");
+        counted(await at(0, () => message("clouda", "m-0")));
+        await at(0, () => atSend("clouda", "t-long"));
+        for (const minute of every(steer, 180).slice(1)) {
+          counted(await at(minute, () => message("clouda", `steer-${minute}`)));
+          ad("clouda");
+        }
+        await at(185, () => atEnd("clouda", "t-long"));
+      }]),
+      ["the newest app at the room limit: the message and the ask sent with it in either order, or the ask landing between the message's refusal and its keep", async ({ counted, ad }) => {
+        const atTheLimit = async (id: string, from: number) => {
+          computerAt(id);
+          for (const minute of [from, from + 16, from + 32]) counted(await at(minute, () => message(id, `${id}-${minute}`)));
+          return from + 50;
+        };
+        const turn = (id: string) => `m-${id}`;
+        const counts = (id: string) => expect(harness.rows("select turn_id from cloud_ad_proofs where turn_id = ?", `msg:${turn(id)}`)).toHaveLength(1);
+        // The ask first: its mark backs the message.
+        let minute = await atTheLimit("clouda", 0);
+        await at(minute, () => atSend("clouda", "t-a"));
+        counted(await at(minute, () => message("clouda", turn("clouda"))));
+        ad("clouda");
+        // The message first: refused for room and kept, then counted by its turn's mark.
+        minute = await atTheLimit("cloudb", 60);
+        await at(minute, () => message("cloudb", turn("cloudb")));
+        await at(minute, () => atSend("cloudb", "t-b"));
+        counts("cloudb");
+        ad("cloudb");
+        // The mark lands after the message's insert read the computer unbacked, before its keep.
+        minute = await atTheLimit("cloudc", 120);
+        landBefore(/insert into cloud_ad_proofs \(user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at\)\s+select \?, \?, \?, 'sent', i, p/, () => atSend("cloudc", "t-c"));
+        counted(await at(minute, () => message("cloudc", turn("cloudc"))));
+        counts("cloudc");
+        ad("cloudc");
+      }],
+      ["the newest app: a brand-new chat no computer saved yet, its first message's ask backing the computer, steered every 10 minutes for 3 hours", async ({ counted, ad }) => {
+        computerAt("clouda");
+        const brandNew = { chatId: "chat-brand-new" };
+        counted(await at(0, () => message("clouda", "m-0", brandNew)));
+        await at(0, () => atSend("clouda", "t-new", brandNew));
+        for (const minute of every(10, 180).slice(1)) {
+          counted(await at(minute, () => message("clouda", `steer-${minute}`, brandNew)));
+          ad("clouda");
+        }
+        // The computer saves the chat after its turn; the reply's end is its proof.
+        saveChat("chat-brand-new", "clouda", "key-clouda");
+        await at(185, () => atEnd("clouda", "t-new", brandNew));
+        expect(replyProofs()).toBe(1);
+      }],
+      ["a DAEX Free Models chat's first message on a paused account: the app reports the new chat open, and the ask sent with the message starts the meter over before its model call", async () => {
+        freeModelChat("chat-other");
+        harness.insert("cloud_free_model_viewers", { user_id: OWNER, chat_id: "chat-fm-new", ip: "203.0.113.7", ua: "ADE/1.2.133", os: "macos", country: "US", seen_at: clock });
+        meterAt(400);
+        await at(0, () => ask({ instanceId: null, chatId: "chat-fm-new", turnId: "t-first", phase: "send", messages: replyText.slice(0, 1) }));
+        expect(startedOver()).toBe(true);
+      }],
+      ["a DAEX Free Models chat with Pricing v3 off for the account: its send's card read at the reply's end starts a paused meter over, once", async () => {
+        setting("pricing_v3", "off");
+        computerAt("clouda");
+        partner.fill = true;
+        // The send's request went while the chat was a cloud chat; the reply's own model calls then made it one
+        // of DAEX Free Models' and paused the account.
+        await at(0, () => atSend("clouda", "t-1"));
+        freeModelChat("chat-clouda");
+        meterAt(400);
+        expect((await at(5, () => atEnd("clouda", "t-1"))).ad).not.toBeNull();
+        expect(startedOver()).toBe(true);
+        meterAt(400);
+        await at(6, () => atEnd("clouda", "t-1"));
+        expect(startedOver()).toBe(false);
+        expect(partner.requests).toBe(1);
+      }],
+      ["three messages with nobody looking, then a fourth after a look at the reply", async ({ counted, ad }) => {
+        computerAt("clouda");
+        for (const minute of [0, 61, 122]) counted(await at(minute, () => message("clouda", `m-${minute}`)));
+        await at(150, () => atEnd("clouda", "t-1"));
+        counted(await at(183, () => message("clouda", "m-183")));
+        ad("clouda");
+      }],
+      ["six lanes started in a morning by a coordinator, nobody looking at their replies", async ({ ad }) => {
+        onPro();
+        for (const minute of every(20, 100)) {
+          const { id, status } = await at(minute, () => createWithFirstMessage(`lane-${minute}`));
+          expect(status).toBe(201);
+          ad(id);
+        }
+      }],
+      ["Free at 0 credits: a sleeping Small woken by a message hours after the last look", async ({ ad }) => {
+        computerAt("clouda");
+        await at(0, () => message("clouda", "m-0"));
+        await at(5, () => atEnd("clouda", "t-0"));
+        harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+        for (const minute of [300, 420]) {
+          harness.exec("update cloud_computers set status = 'stopped', awake_since = null, multiplier_milli = 500, ad_full_milli = null where instance_id = 'clouda'");
+          provide(harness, "clouda", "stopped");
+          const woke = await at(minute, () => fromHome("POST", "/cloud/instances/clouda/start", { adProof: { chatId: "chat-clouda", messageId: `wake-${minute}` } }));
+          expect(woke.status).toBe(200);
+          ad("clouda");
+        }
+      }],
+      ["a DAEX Free Models chat with the partner down for 3 hours, a turn every 10 minutes", async () => {
+        freeModelChat("chat-fm");
+        partner.down = true;
+        for (const minute of every(10, 180)) {
+          // The turn's model calls since the last start over.
+          meterAt(150);
+          await at(minute, () => ask({ instanceId: null, chatId: "chat-fm", turnId: `t-${minute}`, phase: "send", messages: replyText.slice(0, 1) }));
+          expect(startedOver()).toBe(true);
+          await at(minute + 5, () => ask({ instanceId: null, chatId: "chat-fm", turnId: `t-${minute}` }));
+        }
+      }],
+      ["the reply's ask on a slow database: reads that take seconds before its claim still ask, and count its proof", async ({ ad }) => {
+        computerAt("clouda");
+        // Two seconds pass between the request's start and its read of the turn.
+        landBefore(/select ad_json, reason, created_at, placement_id from cloud_sponsored_turns/, async () => {
+          clock += 2_000;
+        });
+        expect((await at(0, () => atEnd("clouda", "t-slow"))).reason).toBe("no_fill");
+        expect([partner.requests, replyProofs()]).toEqual([1, 1]);
+        ad("clouda");
+      }],
+      ["a turn across UTC midnight on the newest app, after three messages that evening with nobody looking", async ({ counted, ad }) => {
+        computerAt("clouda");
+        // 21:00 UTC.
+        start += DAY - 3 * HOUR;
+        for (const minute of [0, 61, 122]) counted(await at(minute, () => message("clouda", `m-${minute}`)));
+        // 23:50: the turn's message lands just before the ask sent with it, whose card request counts it.
+        await at(170, () => message("clouda", "m-170"));
+        await at(170, () => atSend("clouda", "t-late"));
+        expect(harness.rows("select 1 from cloud_ad_proofs where turn_id = 'msg:m-170'")).toHaveLength(1);
+        // After midnight the ask still backs the computer.
+        counted(await at(190, () => message("clouda", "steer-190")));
+        ad("clouda");
+        await at(200, () => atEnd("clouda", "t-late"));
+        counted(await at(240, () => message("clouda", "m-240")));
+        ad("clouda");
+      }],
+      ...[false, true].map((freeModels): [string, Honest] => [`${freeModels ? "a DAEX Free Models chat's" : "a chat's"} 3-hour turn on its cloud computer, started with the ask at its send, its app asking for a timed card every 5 minutes: a card every 15 minutes, the price with ads holds${freeModels ? ", and the meter starts over at every card" : ""}`, async ({ counted, ad }) => {
+        setting("gravity_timed_cards", "all");
+        computerAt("clouda");
+        if (freeModels) freeModelChat("chat-clouda");
+        counted(await at(0, () => message("clouda", "m-0")));
+        await at(0, () => atSend("clouda", "t-long"));
+        let cards = 0;
+        for (const minute of every(5, 180).slice(1)) {
+          // The turn's model calls since the last card.
+          if (freeModels) {
+            harness.exec("update cloud_free_model_chats set last_at = ? where chat_id = 'chat-clouda'", start + minute * MINUTE);
+            meterAt(150);
+          }
+          const answer = await at(minute, () => timedAt("clouda", "t-long"));
+          if (answer.key) {
+            cards += 1;
+            if (freeModels) expect(startedOver()).toBe(true);
+          } else expect(answer.reason).toBe("too_soon");
+          expect(held("clouda")).toBe(true);
+          ad("clouda");
+        }
+        expect(cards).toBe(every(15, 180).length - 1);
+        await at(185, () => atEnd("clouda", "t-long"));
+      }]),
+      ["a coordinator on the person's own machine starting a lane every 5 minutes, eight in all, driving them for 3 hours with routed cards: the account's openings alone back only the first six", async ({ counted }) => {
+        setting("gravity_routed_cards", "all");
+        partner.fill = true;
+        const lanes = Array.from({ length: 8 }, (_, n) => `lane${n + 1}`);
+        for (const minute of every(1, 180)) {
+          const id = minute % 5 === 0 ? lanes[minute / 5] : undefined;
+          if (id) {
+            await at(minute, async () => laneOf(id, "chat-coord"));
+            // Each lane's first message: the seventh and eighth find the account's six openings used.
+            const first = await at(minute, () => message(id, `first-${id}`));
+            if (minute / 5 < 6) counted(first);
+            else expect(first.counted).toBe(false);
+          }
+          const answer = await at(minute, () => routedFrom("chat-coord"));
+          expect([undefined, "too_soon", "none_owed"]).toContain(answer.reason);
+          // A message within 15 minutes of a lane's routed card is covered there (the card backs nothing longer).
+          if (minute === 40) counted(await at(minute, () => message("lane7", "steer-lane7")));
+          if (minute >= 35) for (const lane of lanes) expect([lane, held(lane)]).toEqual([lane, true]);
+        }
+      }],
+      ["a coordinator on its own cloud computer, a turn every 30 minutes with its own reply's card, starting a lane every 5 minutes, eight in all, and driving them for 3 hours with routed cards, the partner filling every other request", async ({ counted, ad }) => {
+        setting("gravity_routed_cards", "all");
+        computerAt("coord");
+        const lanes = Array.from({ length: 8 }, (_, n) => `lane${n + 1}`);
+        for (const minute of every(1, 180)) {
+          if (minute % 30 === 0) {
+            counted(await at(minute, () => message("coord", `m-${minute}`)));
+            partner.fill = partner.requests % 2 === 0;
+            await at(minute, () => atSend("coord", `t-${minute}`));
+            ad("coord");
+          }
+          if (minute % 30 === 5) {
+            partner.fill = partner.requests % 2 === 0;
+            await at(minute, () => atEnd("coord", `t-${minute - 5}`));
+          }
+          const id = minute % 5 === 0 ? lanes[minute / 5] : undefined;
+          if (id) await at(minute, async () => laneOf(id, "chat-coord"));
+          partner.fill = partner.requests % 2 === 0;
+          const answer = await at(minute, () => routedFrom("chat-coord", "coord"));
+          expect([undefined, "no_fill", "too_soon", "none_owed"]).toContain(answer.reason);
+          if (minute >= 45) for (const lane of lanes) expect([minute, lane, held(lane)]).toEqual([minute, lane, true]);
+        }
+        expect(harness.rows("select 1 from cloud_ad_proofs where substr(turn_id, 1, 7) = 'routed:'").length).toBeLessThanOrEqual(ROUTED_DAY);
+      }],
+      ...([
+        ["both settings off", () => undefined],
+        ["both settings on and the deploy switch off", () => {
+          setting("gravity_timed_cards", "all");
+          setting("gravity_routed_cards", "all");
+          Object.assign(harness.env, { GRAVITY_CARDS: "off" });
+        }],
+      ] as const).map(([label, setup]): [string, Honest] => [`${label}: the newest app's turns every 30 minutes for 8 hours, its timed and routed asks beside them, are main's day`, async ({ counted, ad }) => {
+        setup();
+        partner.fill = true;
+        computerAt("clouda");
+        laneOf("laneb", "chat-clouda");
+        const off = { ad: null, reason: "off" };
+        for (const minute of every(30, 8 * 60)) {
+          counted(await at(minute, () => message("clouda", `m-${minute}`)));
+          await at(minute, () => atSend("clouda", `t-${minute}`));
+          ad("clouda");
+          for (const step of [5, 10, 15, 20, 25]) {
+            if (step === 5) expect((await at(minute + step, () => atEnd("clouda", `t-${minute}`))).ad).not.toBeNull();
+            expect(await at(minute + step, () => timedAt("clouda", `t-${minute}`))).toEqual(off);
+            expect(await at(minute + step, () => routedFrom("chat-clouda", "clouda"))).toEqual(off);
+          }
+        }
+        // One request a turn, as on main; no card request, slot or proof of the new kinds.
+        expect(partner.requests).toBe(every(30, 8 * 60).length);
+        expect([serverKeyRows(), harness.rows("select 1 from cloud_sponsored_days where kind = 'card_request'")]).toEqual([[], []]);
+        expect(harness.rows("select 1 from cloud_ad_proofs where substr(turn_id, 1, 6) = 'timed:' or substr(turn_id, 1, 7) = 'routed:'")).toEqual([]);
+      }]),
+    ])("an honest day is never refused: %s", async (_label, day) => {
+      await day({
+        counted: (answer) => expect(answer).toEqual({ counted: true }),
+        ad: (id) => expect(priced(id).adFull).not.toBeNull(),
+      });
+    }, 60_000);
+  });
+});
+
+describe("a DAEX Cloud Mac's reads", () => {
+  const MAC = "mac0123456789abcdef0123456789abcdef";
+  const sessionReads: number[] = [];
+
+  beforeEach(() => {
+    sessionReads.length = 0;
+    Object.assign(harness.env, { NOMAC_API_KEY: "nmk_test", MAC_COMPUTERS: "all" });
+    harness.insert("cloud_settings", { key: "mac_computers", value: "all", updated_at: NOW - DAY });
+    seedAccount(harness, OWNER);
+    // A Mac DAEX last saw starting; NoMac has it ready now (its boot already done).
+    seedComputer(harness, {
+      instance_id: MAC, provider: "nomac", os: "mac", type: "mac", cpu: CLOUD_MAC_SHAPE.cpu, memory_gb: CLOUD_MAC_SHAPE.memoryGb, disk_gb: CLOUD_MAC_SHAPE.driveGb,
+      multiplier_milli: 30_000, status: "starting", awake_since: null, last_awake_at: null, mac_state: "starting", mac_state_at: NOW - MINUTE,
+      mac_session_id: "ses_mac", mac_label: `adem:${MAC}`, mac_booted_session: "ses_mac", machine_key: "mk-mac",
+    });
+    harness.insert("machines", { user_id: OWNER, machine_key: "mk-mac", last_seen_at: NOW });
+    const session = { id: "ses_mac", state: "ready", label: `adem:${MAC}`, ready_at: new Date(NOW - 30_000).toISOString(), created_at: new Date(NOW - MINUTE).toISOString() };
+    const network = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.startsWith("https://nomac.app/")) return network(input, init);
+      const call = `${init?.method ?? "GET"} ${url.replace("https://nomac.app/api/v1", "")}`;
+      if (call === "GET /mac/sessions/ses_mac") {
+        sessionReads.push(clock);
+        return new Response(JSON.stringify({ session }), { status: 200 });
+      }
+      if (call.startsWith("GET /mac/sessions?")) return new Response(JSON.stringify({ sessions: [session] }), { status: 200 });
+      return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
+    });
+  });
+
+  // Every app on every device polls the same Mac: a client's read must never cost a provider call per poll,
+  // and it must never be what starts the charge (only the tick and the webhook move a Mac to running).
+  it("a client's read asks NoMac at most once a Mac in 10 s and writes nothing; the tick moves it to running and starts its charge", async () => {
+    const background: Promise<unknown>[] = [];
+    const read = async () => {
+      const answer = await handleCloudRequest(new Request(`https://directory.test/cloud/instances/${MAC}`, { headers: { authorization: `Bearer ${tokens[OWNER]}` } }), harness.env, (work) => { background.push(work); });
+      await Promise.all(background);
+      expect(answer.status).toBe(200);
+      return ((await answer.json()) as { status: string }).status;
+    };
+
+    expect(await read()).toBe("starting");
+    clock += 5_000;
+    expect(await read()).toBe("starting");
+    expect(sessionReads).toEqual([NOW]);
+    expect(computer(harness, MAC)).toMatchObject({ status: "starting", awake_since: null, mac_state: "starting" });
+    // Past the hold: one more read, still no write.
+    clock += 6_000;
+    expect(await read()).toBe("starting");
+    expect(sessionReads).toEqual([NOW, NOW + 11_000]);
+    expect(computer(harness, MAC)).toMatchObject({ status: "starting", awake_since: null });
+
+    // The tick: running from its own time, the charge from there.
+    clock = NOW + MINUTE;
+    harness.exec("update machines set last_seen_at = ? where machine_key = 'mk-mac'", clock);
+    await harness.tick();
+    expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: NOW + MINUTE, mac_state: "running" });
+  });
+
+  // Macs are clones of one image, so two of them can send one hardware anchor. A fresh sign-in on a
+  // cloud computer (every launch join is one) folds nothing by the anchor, and a fresh sign-in elsewhere
+  // never folds a live cloud computer's row by it; a reinstall still folds, and the same device id still does.
+  it("a hardware anchor shared by two cloud Macs folds neither, while a device id still folds", async () => {
+    seedComputer(harness, { instance_id: "mac" + "f".repeat(32), provider: "nomac", os: "mac", type: "mac", machine_key: "mk-mac2" });
+    harness.exec("update machines set hardware_id = 'anchor-clone', device_id = 'dev-mac', custom_name = 'Build Mac' where machine_key = 'mk-mac'");
+    harness.insert("machines", { user_id: OWNER, machine_key: "key-reinstalled", hardware_id: "anchor-clone", device_id: "dev-old", last_seen_at: NOW - DAY });
+    // Minted against the real clock, like the other tokens: the token check reads it.
+    vi.mocked(Date.now).mockReturnValueOnce(performance.timeOrigin + performance.now());
+    const signedIn = await mintFreshAuthToken(OWNER);
+    const register = async (machineKey: string, deviceId: string) => {
+      const answer = await handleDirectoryRequest(directoryRequest("POST", "/account/machines/register", signedIn, { ...registerBody(machineKey), deviceId, hardwareId: "anchor-clone" }), harness.env as unknown as DirectoryEnv);
+      expect(answer.status).toBe(200);
+      return ((await answer.json()) as { supersededMachineKeys?: string[] }).supersededMachineKeys ?? [];
+    };
+    const keys = () => harness.rows("select machine_key, custom_name from machines where user_id = ? order by machine_key", OWNER);
+
+    expect(await register("mk-mac2", "dev-mac2")).toEqual([]);
+    expect(await register("key-laptop", "dev-laptop")).toEqual(["key-reinstalled"]);
+    expect(keys()).toEqual([
+      { machine_key: "key-laptop", custom_name: null },
+      { machine_key: "mk-mac", custom_name: "Build Mac" },
+      { machine_key: "mk-mac2", custom_name: null },
+    ]);
+    // The same device id is the same computer, whatever runs it.
+    expect(await register("mk-mac2", "dev-mac")).toEqual(["mk-mac"]);
+    expect(keys().map((row) => row.machine_key)).toEqual(["key-laptop", "mk-mac2"]);
+  });
+});
+
+/*
+ * A repository renamed on GitHub: the cloud keeps each row under the address its machine read, so the old and the
+ * new name must find the same rows, by the repository's id on the account's project list, and never a different
+ * repository's (a similar name, or an address the list names without an id).
+ */
+describe("a repository renamed on GitHub", () => {
+  const LANE_OLD = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+  const LANE_TOOLS = "1c2d3e4f-5061-4b7c-9d8e-0f1a2b3c4d5e";
+  const LANE_KEPT = "2d3e4f50-6172-4c8d-8e9f-1a2b3c4d5e6f";
+
+  beforeEach(() => {
+    harness.env.CLERK_SECRET_KEY = "sk_test";
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.env.CLOUD_CHAT_MASTER_KEY = Buffer.alloc(32, 7).toString("base64");
+    harness.env.CLOUD_CHATS = memoryBucket();
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    seedAccount(harness, OWNER);
+    seedRenamedRepository(harness);
+    // A computer whose lane reads the old name, one of the similar-named repository, and a lane kept under the old name.
+    seedComputer(harness, { machine_key: "key-old", ade_features: "chat_queue", lane_id: LANE_OLD, lane_name: "Old name", lane_project_origin: "https://github.com/acme/widgets", lane_branch: "ade/old" });
+    seedComputer(harness, { instance_id: SECOND, machine_key: "key-tools", lane_id: LANE_TOOLS, lane_name: "Tools", lane_project_origin: "https://github.com/acme/widgets-tools", lane_branch: "ade/tools" });
+    harness.insert("cloud_lanes_without_computer", { user_id: OWNER, lane_id: LANE_KEPT, lane_name: "Kept", project_origin: "https://github.com/acme/widgets", branch_ref: "ade/kept", reason: "freed", type: "default", cpu: 2, memory_gb: 4, former_instance_id: "formerbox1", former_machine_key: "key-former", created_at: NOW - DAY });
+  });
+
+  it("the project under its new name shows the lanes and copies kept under the old one, never a similar name's", async () => {
+    expect((await harness.send(OWNER, "PUT", `/cloud/sessions/key-old/cli-1`, {
+      instanceId: INSTANCE, format: "text", text: "$ ready\n", row: { kind: "cli", toolType: "codex-cli", laneId: LANE_OLD, projectKey: "github.com/acme/widgets" },
+    })).status).toBe(200);
+    const overview = async (origin: string) => (await (await harness.send(OWNER, "GET", `/cloud/projects/overview?origin=${encodeURIComponent(origin)}`)).json()) as { lanes: Array<{ laneId: string }>; sessions: Array<{ sessionId: string }> };
+    const renamed = await overview("https://github.com/acme/gadgets");
+    expect([renamed.lanes.map((lane) => lane.laneId).sort(), renamed.sessions.map((row) => row.sessionId)]).toEqual([[LANE_OLD, LANE_KEPT].sort(), ["cli-1"]]);
+    // The similar-named repository is its own project, both ways.
+    expect((await overview("https://github.com/acme/widgets-tools")).lanes.map((lane) => lane.laneId)).toEqual([LANE_TOOLS]);
+  });
+
+  // Money and data: this deletes computers that cost credits.
+  it("deleting a project's computers takes those under its other name, never a different repository's", async () => {
+    const preview = async (origin: string) => ((await (await harness.send(OWNER, "POST", "/cloud/projects/computers/delete", { origin, dryRun: true })).json()) as { computers: Array<{ instanceId: string }> }).computers.map((row) => row.instanceId);
+    expect(await preview("https://github.com/acme/gadgets")).toEqual([INSTANCE]);
+    expect(await preview("https://github.com/acme/widgets-tools")).toEqual([SECOND]);
+    // An address the list joins without a repository id stands alone.
+    harness.exec("update cloud_computers set lane_project_origin = 'https://github.com/acme/cogs' where instance_id = ?", SECOND);
+    expect(await preview("https://github.com/acme/sprockets")).toEqual([]);
+  });
+
+  // The old name taken by a new repository (another id, not on the account): once a checkout of it reports its id,
+  // the old name leaves the renamed project, so nothing of the new repository is taken for the renamed one.
+  it("an old name a new repository took leaves the renamed project once a checkout reports its id, never the current name", async () => {
+    const seqBefore = harness.row("select change_seq from account_projects where id = 'ap_gadgets'").change_seq as number;
+    expect(await projectKeysOf(harness.env.DB, OWNER, "github.com/acme/widgets")).toEqual(["github.com/acme/widgets", "github.com/acme/gadgets"]);
+    // The current name, reported as another repository, stays: only a report of the project's new address moves it.
+    expect(await reportCheckout(harness, "github.com/acme/gadgets", 99)).toBe("not_on_account");
+    expect(await reportCheckout(harness, "github.com/acme/widgets", 99)).toBe("not_on_account");
+    expect(harness.rows("select repo_key from account_project_aliases where project_id = 'ap_gadgets'")).toEqual([{ repo_key: "repo:github.com/acme/gadgets" }]);
+    // Machines read the list again.
+    expect(harness.row("select change_seq from account_projects where id = 'ap_gadgets'").change_seq as number).toBeGreaterThan(seqBefore);
+
+    expect(await projectKeysOf(harness.env.DB, OWNER, "github.com/acme/widgets")).toEqual(["github.com/acme/widgets"]);
+    expect(await cloneOriginOf(harness.env.DB, OWNER, "github.com/acme/widgets")).toBe("github.com/acme/widgets");
+    // Deleting the renamed project's computers no longer takes the computer on the old name.
+    const preview = async (origin: string) => ((await (await harness.send(OWNER, "POST", "/cloud/projects/computers/delete", { origin, dryRun: true })).json()) as { computers: Array<{ instanceId: string }> }).computers.map((row) => row.instanceId);
+    expect(await preview("https://github.com/acme/gadgets")).toEqual([]);
+    expect(await preview("https://github.com/acme/widgets")).toEqual([INSTANCE]);
+  });
+
+  it("a continue clones the repository's current name, and exactly the stored one when no project with an id names it", async () => {
+    const saved = (sessionId: string, laneId: string) => harness.send(OWNER, "PUT", `/cloud/sessions/key-old/${sessionId}`, {
+      instanceId: INSTANCE, format: "text", text: "$ ready\n", row: { kind: "cli", toolType: "codex-cli", laneId, projectKey: "github.com/acme/widgets" },
+    });
+    expect((await saved("cli-1", LANE_OLD)).status).toBe(200);
+    // Room on the plan for each continue's computer.
+    const freeTheComputers = () => harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where deleted_at is null", NOW);
+    freeTheComputers();
+    const cloned = async (sessionId: string, messageId: string) => {
+      const sent = await harness.send(OWNER, "POST", `/cloud/chats/key-old/${sessionId}/messages`, { messageId, text: "Go on." });
+      expect([sent.status, sent.status === 201 ? null : await sent.clone().text()]).toEqual([201, null]);
+      const { wake } = (await sent.json()) as { wake: { launchId: string } };
+      return (JSON.parse(String(harness.row("select request_json from cloud_launches where launch_id = ?", wake.launchId).request_json)) as { project: { origin: string } }).project.origin;
+    };
+    expect(await cloned("cli-1", "m1")).toBe("github.com/acme/gadgets");
+
+    // A lane kept under an address only the list joins (no repository id) clones exactly that address.
+    harness.exec("update cloud_lanes_without_computer set lane_id = ?, project_origin = 'https://github.com/acme/cogs' where lane_id = ?", LANE_OLD, LANE_KEPT);
+    harness.exec("delete from cloud_launches");
+    freeTheComputers();
+    expect(await cloned("cli-1", "m2")).toBe("github.com/acme/cogs");
   });
 });

@@ -15,13 +15,28 @@
  *   (`agentChatService.ts`).
  */
 
+import fs from "node:fs";
 import os from "node:os";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import { BRAND } from "../../../shared/brand";
 
-/** Whether this ADE runs on an ADE Cloud computer (the machine template sets the variable). */
+/** A DAEX Cloud Mac's id: `mac` and 32 hex (NoMac's; the account server's `macProvider.ts`). */
+const CLOUD_MAC_ID = /^mac[0-9a-f]{32}$/;
+
+/** Whether a cloud computer's id is a DAEX Cloud Mac's. */
+export function isCloudMacId(id: string): boolean {
+  return CLOUD_MAC_ID.test(id);
+}
+
+/** Whether this ADE runs on an ADE Cloud computer (the machine template sets the variable): a Linux one or a Mac. */
 export function isAdeCloudComputer(env: NodeJS.ProcessEnv = process.env): boolean {
-  return /^[a-z0-9]{10}$/.test(env.ADE_CLOUD_INSTANCE_ID?.trim() ?? "");
+  const id = env.ADE_CLOUD_INSTANCE_ID?.trim() ?? "";
+  return /^[a-z0-9]{10}$/.test(id) || CLOUD_MAC_ID.test(id);
+}
+
+/** Whether this ADE runs on a DAEX Cloud Mac (its drive's `boot.sh` sets the id). */
+export function isAdeCloudMac(env: NodeJS.ProcessEnv = process.env): boolean {
+  return CLOUD_MAC_ID.test(env.ADE_CLOUD_INSTANCE_ID?.trim() ?? "");
 }
 
 /**
@@ -39,7 +54,33 @@ export function isAdeCloudComputer(env: NodeJS.ProcessEnv = process.env): boolea
 export function describeAdeCloudComputer(): string | null {
   if (!isAdeCloudComputer()) return null;
   const memoryGb = Math.round(os.totalmem() / 2 ** 30);
-  return `**DAEX Cloud:** you run on this lane's own DAEX Cloud computer (Linux, ${memoryGb} GB memory, no swap). A command that ends with "Killed" ran out of memory: DAEX stopped the biggest process to save the computer. For more memory or disk, \`daex cloud resize --request --size <size> --reason "…"\` asks the user on a card. Details: **daex-cloud**.`;
+  if (isAdeCloudMac()) {
+    // A Mac has one size, its own simulator and its own screen: no resize, and `daex apple` and `daex screen` run here.
+    return `**DAEX Cloud:** you run on this lane's own DAEX Cloud Mac (macOS, Apple silicon, ${memoryGb} GB memory, Xcode). Keep the repository, build output and caches under \`~/drive\` (the only folder a stop keeps). It stops after a few idle minutes; a running build or test counts as work. \`daex apple\` uses this Mac's own simulator, and \`daex screen\` drives this Mac's own screen. Device signing and notarization need the person's own Apple account and aren't set up here. Details: **daex-cloud**.`;
+  }
+  // A full computer (Large, X-Large) has KVM: say what it can do, so an agent offers it, and that the person decides.
+  const fullComputer = fs.existsSync("/dev/kvm")
+    ? ` This is a full computer (KVM and Docker): it can run a Windows VM to test a Windows build (**daex-cloud**, \`references/windows-vm.md\`). Offer it when Windows testing would help and no Windows machine is online, and start one only after the person says yes: it takes about 25 minutes the first time, 13–21 GB of disk, and credits while it runs.`
+    : "";
+  return `**DAEX Cloud:** you run on this lane's own DAEX Cloud computer (Linux, ${memoryGb} GB memory, no swap). A command that ends with "Killed" ran out of memory: DAEX stopped the biggest process to save the computer. For more disk, \`daex cloud resize --free <GB> --reason "…"\` grows it with no card, up to its size's maximum (the computer restarts). For more memory, \`daex cloud resize --request --size <size> --reason "…"\` asks the user on a card.${fullComputer} Details: **daex-cloud**.`;
+}
+
+/**
+ * Where an agent may change things, for every agent prompt that names its
+ * lane's worktree (`buildCodingAgentSystemPrompt`, and the lane directive and
+ * Claude background prompt in `agentChatService.ts`). `elsewhere` is the
+ * caller's own sentence for a normal computer, kept as it was.
+ *
+ * A Linux cloud computer exists for its one lane, so the rest of it is the
+ * lane's too: a tool the work needs (a Windows VM, an emulator, a cache) lives
+ * under the home folder and runs in Docker, and the worktree-only rule had
+ * agents refuse that, or put a VM's disk inside the repository, where the lane
+ * backup and the idle cleanup carry it. A cloud Mac keeps only `~/drive`, so it
+ * keeps the normal rule.
+ */
+export function laneWriteScopeSentence(elsewhere: string): string {
+  if (!isAdeCloudComputer() || isAdeCloudMac()) return elsewhere;
+  return "Keep repository changes inside this worktree. This DAEX Cloud computer is this lane's own, so you may also make your own folders under your home folder and run Docker when the task needs it (a VM, an emulator, a cache); never change another checkout of the repository or DAEX's own folders (`~/.ade`, `~/.daex`), and ask the person first before anything that takes a lot of disk, time or credits. Reading anywhere is fine.";
 }
 
 /** What a person or an agent reads when a cloud computer refuses a second lane. Stable: the UI and the CLI show it as is. */

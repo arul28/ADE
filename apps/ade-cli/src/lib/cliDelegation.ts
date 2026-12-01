@@ -236,12 +236,13 @@ export function parseAdeCmdShim(text: string): AdeCmdShimLaunch | null {
       cacheLines |= 2;
     } else if (line === "set ELECTRON_RUN_AS_NODE=1") {
       runtimeFlag = true;
-    } else if (set && set[1] === "ADE_CLI_VIA_CMD") {
+    } else if (set && (set[1] === "ADE_CLI_VIA_CMD" || set[1] === "DAEX_CLI_VIA_CMD")) {
       // The cmd.exe marker; delegation starts the entry directly, so it is not carried.
     } else if (
       line !== ":ade_run"
-      && line !== "if defined ADE_HOME goto ade_run"
-      && line !== "if defined ADE_RUNTIME_SOCKET_PATH goto ade_run"
+      // Shims from before and after the DAEX env names. DAEX-WINDOW: drop the
+      // `ADE_*` lines when envAliases.ts goes.
+      && !/^if defined (?:ADE|DAEX)_(?:HOME|RUNTIME_SOCKET_PATH) goto ade_run$/.test(line)
     ) {
       return null;
     }
@@ -284,9 +285,13 @@ function resolveDelegatedInvocation(args: {
   if (shouldUseWindowsCmdWrapper(args.command, args.platform)) {
     const shim = parseAdeCmdShim(args.fsLike.readHead(args.command, SHIM_SCAN_BYTES) ?? "");
     if (shim) {
-      const callerPicked = Boolean(args.env.ADE_HOME || args.env.ADE_RUNTIME_SOCKET_PATH);
+      // A brain the caller picked under either name wins over the shim's
+      // defaults, as the shim itself decides (DAEX-WINDOW: drop the `ADE_*` reads with envAliases.ts).
+      const callerPicked = Boolean(
+        args.env.ADE_HOME || args.env.ADE_RUNTIME_SOCKET_PATH || args.env.DAEX_HOME || args.env.DAEX_RUNTIME_SOCKET_PATH,
+      );
       const defaults = callerPicked ? {} : Object.fromEntries(shim.defaults);
-      const home = args.env.ADE_HOME || defaults.ADE_HOME;
+      const home = args.env.DAEX_HOME || args.env.ADE_HOME || defaults.ADE_HOME;
       const compileCache = shim.compileCache && !args.env.NODE_COMPILE_CACHE && !args.env.NODE_DISABLE_COMPILE_CACHE
         ? { NODE_COMPILE_CACHE: home ? path.win32.join(home, "cache", "node-compile") : `${args.env.USERPROFILE ?? ""}\\.ade\\cache\\node-compile` }
         : {};

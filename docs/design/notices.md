@@ -43,6 +43,13 @@ reports something that happened and then goes away. If the user must answer
 before anything else can happen, use a dialog.
 Never call `window.confirm`, `window.prompt`, or `alert` in the renderer.
 
+A `Dialog` on a project page hides while that page is parked behind another
+project, and the state held inside its body is dropped then, because the
+dialog library keeps a dialog it keeps mounted but closed modal (scroll lock,
+blocked clicks, the rest of the window hidden from screen readers). Keep a
+typed draft, a search text or a step in the component that owns the dialog's
+open flag, so the dialog comes back as it was left.
+
 ```tsx
 import { APP_BANNER_PRIORITY, Banner, useAppBanner } from "../ui/notice";
 
@@ -242,6 +249,7 @@ clicks ×. It does not run on auto-dismiss.
 | Ordinary event | omit it: the 6 s default |
 | Worth reading: PR checks failed, review requested, a multi-line message | `READABLE_TOAST_DURATION_MS` (18 s, from `toastStore`) |
 | Represents live state or needs an answer: a progress list, "N sessions idle" | `0` (sticky; dismiss or update it yourself) |
+| A failure at the end of a job that ran for minutes (a cloud lane's delete, free or push): the person has often looked away by then | `0` (sticky, closed by the person) |
 
 Hovering a toast pauses its timer. Pass a stable `id` to replace a toast in
 place instead of stacking a new one, and use `updateToast(id, patch)` for

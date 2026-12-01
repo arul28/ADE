@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { ClockCounterClockwise, DownloadSimple, GitBranch, Trash } from "@phosphor-icons/react";
 import type { CloudLaneBackup } from "../../../../../account-directory/src/cloud/contract";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
+import { sameRepositoryNow } from "../../state/useRepositoryCopies";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
 import { fetchAccountStatus, subscribeAccountStatus } from "../../lib/account";
 import { ipcErrorMessage } from "../../lib/format";
@@ -121,7 +122,8 @@ function useSavedWorkActions(backup: CloudLaneBackup, name: string) {
   const cloud = window.ade?.cloud;
   // Only a clone of the same repository on this computer can take the work as a lane.
   const here = binding?.kind === "local" ? normalizeGitRemoteIdentity(binding.gitOriginUrl ?? null) : null;
-  const canOpenHere = Boolean(cloud?.laneBackupToBranch && binding?.kind === "local" && (!backup.projectKey || here === backup.projectKey));
+  // An earlier address of the same repository (a rename) counts as the same one.
+  const canOpenHere = Boolean(cloud?.laneBackupToBranch && binding?.kind === "local" && (!backup.projectKey || sameRepositoryNow(here, backup.projectKey)));
   const canDownload = Boolean(cloud?.saveLaneBackupPatch && backup.patchParts > 0);
 
   const run = async (what: Exclude<SavedWorkBusy, null>, work: () => Promise<void>, failTitle: string) => {
@@ -225,11 +227,15 @@ function savedLaneName(backup: Pick<CloudLaneBackup, "laneName">): string | null
 
 /**
  * Settings › ADE Cloud: saved lane work that no lane row on the page shows
- * (`shownLaneIds`), such as the lanes of a project whose computers were
- * deleted. Hidden when there is none.
+ * (`shownLaneIds`) and whose computer is gone (`liveMachineKeys`, null when
+ * the computers weren't read), such as the lanes of a project whose computers
+ * were deleted. A computer that still exists keeps its own work, so its save
+ * at rest (a Mac's stop, a Linux computer's sleep) is not listed as lost.
+ * Hidden when there is none.
  */
-export function CloudSavedLaneWorkCard({ shownLaneIds }: { shownLaneIds: ReadonlySet<string> }) {
-  const rows = newestPerLane(useLaneBackups()).filter((backup) => !shownLaneIds.has(backup.laneId));
+export function CloudSavedLaneWorkCard({ shownLaneIds, liveMachineKeys }: { shownLaneIds: ReadonlySet<string>; liveMachineKeys: ReadonlySet<string> | null }) {
+  const rows = newestPerLane(useLaneBackups())
+    .filter((backup) => !shownLaneIds.has(backup.laneId) && !liveMachineKeys?.has(backup.machineKey.toLowerCase()));
   if (rows.length === 0) return null;
   return (
     <section className="kit-card adecd-card" aria-label="Saved lane work" data-cloud-saved-lane-work>

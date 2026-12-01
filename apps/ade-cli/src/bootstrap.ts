@@ -1,3 +1,7 @@
+// First: folds DAEX_* env vars into the ADE_* names the code reads
+// (shared/envAliases.ts). A no-op when cli.ts already did it.
+import "../../desktop/src/shared/envAliasesInit";
+import { describeDaexEnvAliasConflicts, takeDaexEnvAliasConflicts } from "../../desktop/src/shared/envAliases";
 import "./lib/packagedRuntimeFlag";
 import type { PasswordService } from "./services/passwords/passwordService";
 import { resolveSelectedUpdateTrack } from "./services/runtime/updateTrackStore";
@@ -111,6 +115,7 @@ import { createDiskPressureMonitor } from "../../desktop/src/main/services/stora
 import { isAdeCloudComputer } from "../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { fallbackCommitIdentity } from "./services/github/cloudGitIdentity";
 import { registerRemoteWorkShellCheck } from "../../desktop/src/main/services/remoteWork/remoteWorkCopyService";
+import { isRemoteWorkScratchTerminal } from "../../desktop/src/main/services/remoteWork/remoteWorkScratch";
 import { createStorageInsightsService } from "../../desktop/src/main/services/storage/storageInsightsService";
 import {
   createProjectHealthService,
@@ -121,6 +126,7 @@ import { resolveAdeLayout } from "../../desktop/src/shared/adeLayout";
 import { createAgentChatService, flushAllQueuedTranscriptWrites, listMachineProviderAccountChatLoad, writeSessionLinearIssueContextFile } from "../../desktop/src/main/services/chat/agentChatService";
 import { createLaneRuntimeEnvResolver, createSessionLinearEnvResolver } from "../../desktop/src/main/services/pty/terminalSessionEnv";
 import { createChatRuntimeBudget } from "../../desktop/src/main/services/chat/chatRuntimeBudget";
+import { freeModelsRelayDepsFor, processFreeModelsRelay } from "../../desktop/src/main/services/freeModels/freeModelsRelay";
 import { trackedCliIdentity } from "../../desktop/src/main/services/chat/cliSessionLifecycle";
 import { borrowSharedMachinePowerSource } from "./services/power/sharedMachinePowerMonitor";
 import type { BrainKeepAwakeService } from "./services/power/brainKeepAwakeService";
@@ -143,6 +149,8 @@ import { createCtoAccountCopyService, type CtoAccountCopyService } from "../../d
 import { reportCtoHomeMove, reportCtoMessageReaction } from "../../desktop/src/main/services/analytics/ctoHomeProductAnalytics";
 import { reportCtoWorkAutoClosed } from "../../desktop/src/main/services/analytics/ctoLearningProductAnalytics";
 import { accountRepoScopeKey } from "../../desktop/src/shared/accountSettingsScope";
+import type { RepositoryKeys } from "../../desktop/src/shared/repositoryAliases";
+import { accountProjectsOnThisComputer, repositoryKeysOnThisComputer } from "./services/projects/accountProjectAliases";
 import type { createLinearCredentialService } from "../../desktop/src/main/services/cto/linearCredentialService";
 import { createLinearOAuthService } from "../../desktop/src/main/services/cto/linearOAuthService";
 import type { createLinearIssueTracker } from "../../desktop/src/main/services/cto/linearIssueTracker";
@@ -227,6 +235,8 @@ import {
   captureAgentTurnSettledAnalytics,
   captureChatAutoResumeAnalytics,
   captureChatCompactionAnalytics,
+  captureChatHandoffReplayAnalytics,
+  captureChatSideChatAnalytics,
   captureAppControlAnalytics,
   captureMacDesktopAnalytics,
   captureAppleDeviceAnalytics,
@@ -239,6 +249,7 @@ import {
   captureRemoteWorkAnalytics,
   captureSessionMetadataRegeneratedAnalytics,
 } from "../../desktop/src/main/services/analytics/agentTurnProductAnalytics";
+import { addFeatureFoundSink, createFeatureFoundRecorder } from "../../desktop/src/main/services/onboarding/featureFound";
 import {
   captureAutomationRunOnChangedAnalytics,
   captureChatAccountSwitchedAnalytics,
@@ -334,10 +345,15 @@ import {
   brainLogPath,
   installedAdeHomes,
   isAdoptableAdeHome,
+  resolveMachineAdeDir,
   resolveMachineAdeLayout,
   resolveMachineEndpointNames,
   resolveReachableMachineDesktopBridgeSocketPath,
 } from "./services/projects/machineLayout";
+import { migrateProjectAdeDirAtOpen } from "./services/projects/adeDirMigrationGuards";
+import { repointMovedDataFolders } from "./services/projects/dataFolderRepoint";
+import { captureProblem } from "../../desktop/src/shared/sentry/capture";
+import { resolveDefaultAdeHome, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
 import { redactSecrets, sha256Hex } from "../../desktop/src/main/services/shared/utils";
 import { cloudChatStoppedForRest, createCloudChatUploader } from "./services/cloudChats/cloudChatUploader";
 import { cloudDeleteFreezeRefusal } from "./services/power/cloudDeleteFreeze";
@@ -379,7 +395,7 @@ import type { createFileService } from "../../desktop/src/main/services/files/fi
 import type { AppNavigationRequest, AppNavigationResult, PortLease, SyncRoleSnapshot, PrSummary } from "../../desktop/src/shared/types";
 import type { PrEventPayload } from "../../desktop/src/shared/types/prs";
 import type { AndroidEmulatorServiceApi } from "../../desktop/src/shared/types/androidEmulator";
-import { createAutomationService } from "../../desktop/src/main/services/automations/automationService";
+import { createAutomationService, dispatchLaneAutomation } from "../../desktop/src/main/services/automations/automationService";
 import { createAutomationPlannerService } from "../../desktop/src/main/services/automations/automationPlannerService";
 import {
   createAutomationAdeActionLookup,
@@ -457,14 +473,14 @@ const CLOUD_TURN_SIGN_IN_WAIT_MS = 30_000;
  * `CLOUD_TURN_SIGN_IN_WAIT_MS`. Signed in, or a provider ADE can't tell,
  * costs one local check.
  */
-function ensureCloudTurnSignIn(vault: AccountVaultStore | null): (provider: string) => Promise<void> {
+function ensureCloudTurnSignIn(vault: AccountVaultStore | null): (provider: string, modelId?: string | null) => Promise<void> {
   let providerReady: import("./services/account/cloudLaunchSignInWait").ProviderReady | null = null;
-  return async (provider) => {
+  return async (provider, modelId) => {
     if (!providerReady) {
       const { createProviderReady } = await import("./services/account/cloudLaunchSignInWait");
       providerReady = createProviderReady(async (options) => (await import("../../desktop/src/main/services/ai/authDetector")).detectAllAuth(undefined, options));
     }
-    if ((await providerReady(provider)) !== "missing") return;
+    if ((await providerReady(provider, { model: modelId ?? null })) !== "missing") return;
     const pull = (async () => {
       await vault?.sync();
       const { providerLoginSync } = await import("../../desktop/src/main/services/providerLogins/providerLoginSync");
@@ -962,12 +978,12 @@ let adeCodeHomeLeftoversRemoved = false;
 function removeAdeCodeLeftovers(projectRoot: string, logger: Logger): void {
   if (process.env.VITEST) return;
   const targets = [
-    path.join(projectRoot, ".ade", "cache", "ade-code"),
-    path.join(projectRoot, ".ade", "cache", "ade-code-clipboard"),
+    path.join(resolveProjectAdeDir(projectRoot), "cache", "ade-code"),
+    path.join(resolveProjectAdeDir(projectRoot), "cache", "ade-code-clipboard"),
   ];
   if (!adeCodeHomeLeftoversRemoved) {
     adeCodeHomeLeftoversRemoved = true;
-    const homeAde = path.join(os.homedir(), ".ade");
+    const homeAde = resolveDefaultAdeHome(null);
     targets.push(path.join(homeAde, "ade-code-state.json"), path.join(homeAde, "ade-code-state.json.lock"));
   }
   for (const target of targets) {
@@ -1195,8 +1211,32 @@ export async function createAdeRuntime(args: {
     throw error;
   }
   enterBootPhase("base_ref");
+  // DAEX-WINDOW: `.ade` becomes `.daex` here, before anything below opens a
+  // file in it, unless a brain on another home has the project open. An
+  // embedded runtime is a guest and never moves the host's folders.
+  // The project's log file lives in the folder that may move, so lines are
+  // kept until the logger below opens; problems go to an error report now.
+  const migrationLines: Array<{ level: "info" | "warn" | "error"; event: string; data: Record<string, unknown> }> = [];
+  const migrationLogger = {
+    info: (event: string, data: Record<string, unknown>) => migrationLines.push({ level: "info", event, data }),
+    warn: (event: string, data: Record<string, unknown>) => migrationLines.push({ level: "warn", event, data }),
+    error: (event: string, data: Record<string, unknown>) => {
+      migrationLines.push({ level: "error", event, data });
+      captureProblem(event, { extra: { projectRoot, ...data }, tags: { component: "daex_dir_migration" } });
+    },
+  };
+  let dataFolderMigration: Awaited<ReturnType<typeof migrateProjectAdeDirAtOpen>> = null;
+  if (!embeddedRuntime) {
+    try {
+      dataFolderMigration = await migrateProjectAdeDirAtOpen({ projectRoot, ownHome: resolveMachineAdeDir(), logger: migrationLogger });
+    } catch (error) {
+      // A thrown error is a defect in the move itself, not a refused rename.
+      migrationLogger.error("daex_dir.migration_threw", { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
   assertLocalProjectDataAvailable(projectRoot);
-  const hadAdeDb = fs.existsSync(path.join(projectRoot, ".ade", "ade.db"));
+  const projectAdeDir = resolveProjectAdeDir(projectRoot);
+  const hadAdeDb = fs.existsSync(path.join(projectAdeDir, "ade.db"));
   // On Windows each project's credential store is sealed with its own DPAPI
   // key, decrypted in a PowerShell child on first read. Linear's status checks
   // below read it synchronously, blocking the brain's event loop 440-690 ms
@@ -1206,7 +1246,7 @@ export async function createAdeRuntime(args: {
   const [baseRef] = await Promise.all([
     detectDefaultBaseRef(projectRoot),
     process.platform === "win32"
-      ? readExistingOsBoundKeyMaterialAsync(path.join(projectRoot, ".ade", "secrets")).catch(() => null)
+      ? readExistingOsBoundKeyMaterialAsync(path.join(projectAdeDir, "secrets")).catch(() => null)
       : null,
   ]);
   enterBootPhase("db_open");
@@ -1220,6 +1260,12 @@ export async function createAdeRuntime(args: {
   const servesMachineEndpoint = servesMachineRuntimeEndpoint(runtimeSocketPath, machineRuntimeEndpointNames);
   const sessionActivityReportingEnabled = !embeddedRuntime && Boolean(runtimeSocketPath);
   const logger = createFileLogger(path.join(paths.logsDir, "ade-cli.jsonl"));
+  const envAliasConflicts = describeDaexEnvAliasConflicts(takeDaexEnvAliasConflicts());
+  if (envAliasConflicts) logger.warn("env.daex_alias_conflict", { detail: envAliasConflicts });
+  if (dataFolderMigration && dataFolderMigration.action !== "fresh" && dataFolderMigration.action !== "current") {
+    logger.info("runtime.daex_dir_migration", { projectRoot, ...dataFolderMigration });
+  }
+  for (const entry of migrationLines) logger[entry.level](entry.event, { projectRoot, ...entry.data });
   if (!embeddedRuntime) removeAdeCodeLeftovers(projectRoot, logger);
   // On an ADE Cloud computer the guard follows the computer's own small,
   // growing disk and names it in its refusal (`cloudDiskGuard.ts`).
@@ -1259,6 +1305,22 @@ export async function createAdeRuntime(args: {
     // The app and the brain's project scope record it too, so a project used
     // only from the CLI is protected the same way as one opened in the app.
     recordLocalProjectDatabaseIdentity(projectRoot, logger);
+    // DAEX-WINDOW: stored paths under a moved data folder (lane worktrees,
+    // transcripts, a moved home's paths) now name `.daex`, and each agent's
+    // per-folder history follows the lanes (`dataFolderRepoint.ts`). Before
+    // any service reads a lane. A failure is logged and retried next open.
+    if (!embeddedRuntime) {
+      const openDb = db;
+      try {
+        repointMovedDataFolders({
+          db: { all: (sql, params) => openDb.all(sql, params), run: (sql, params) => openDb.runChanged(sql, params) },
+          projectRoot,
+          logger,
+        });
+      } catch (error) {
+        logger.warn("daex_dir.paths_repoint_failed", { projectRoot, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
     enterBootPhase("services");
   } catch (error) {
     // The path corroborates a bare errno: SQLite failures often carry no
@@ -1439,6 +1501,8 @@ export async function createAdeRuntime(args: {
     const cloudLaneNameSyncRef: { current: CloudLaneNameSync | null } = { current: null };
     // The account lane index (accountLaneIndexPublisher.ts): set once the lane and PR services exist.
     const accountLanesRef: { note: (() => void) | null } = { note: null };
+    // Lane automations (lane.created / lane.archived): set once the automation service exists.
+    const laneAutomationsRef: { current: Pick<ReturnType<typeof createAutomationService>, "onLaneCreated" | "onLaneArchived"> | null } = { current: null };
     let linearIssueTrackerRef: ReturnType<typeof createLinearIssueTracker> | null = null;
     let githubServiceRef: ReturnType<typeof createGithubService> | null = null;
     let jiraServiceRef: ReturnType<typeof createJiraService> | null = null;
@@ -1490,6 +1554,7 @@ export async function createAdeRuntime(args: {
         // them in every browser, and close none.
         if (event.type === "lane-deleted" && event.laneId) cloudChatUploaderRef.current?.noteLaneDeleted(event.laneId);
         accountLanesRef.note?.();
+        dispatchLaneAutomation(laneAutomationsRef.current, event);
         // Lane sharing: an archived lane pauses its shares (guests are closed
         // and refused until it is unarchived); a deleted lane ends them. Shares
         // key on the lane id, so a rename or a branch change only tells the
@@ -1741,6 +1806,16 @@ export async function createAdeRuntime(args: {
       accountVaultStore,
       passwordService,
     } = accountRuntimeLifecycle;
+    if (accountSettingsStore) {
+      // Features this machine's actions find go on the account under its own key.
+      teardown.push(addFeatureFoundSink(createFeatureFoundRecorder({
+        store: accountSettingsStore,
+        getDeviceId: accountRuntimeLifecycle.getAccountDeviceId,
+        getAccountUserId: accountRuntimeLifecycle.getAccountUserId,
+        onFound: () => pushEvent("runtime", { type: "account_settings_changed" }),
+        logger,
+      })));
+    }
     // The registry's secret values for the tracked agent CLIs this brain
     // starts (`trackedCliUserMcp.ts`): one account vault per brain process.
     if (accountVaultStore) {
@@ -2187,11 +2262,12 @@ export async function createAdeRuntime(args: {
     // A chat on another machine runs commands in a work copy here; its shells
     // are this runtime's terminals (remoteWorkCopyService.ts).
     // A row still marked running after its PTY ended does not count: only a live PTY does.
+    // Neither does a `--no-code` command: it runs in a scratch folder, never in the copy.
     teardown.push(registerRemoteWorkShellCheck(
       projectRoot,
       (owner, ignoring) =>
         ptyService.list({ chatSessionId: owner, status: "running", limit: null })
-          .some((row) => !ignoring.has(row.id) && ptyService.hasLivePty(row.id)),
+          .some((row) => !ignoring.has(row.id) && !isRemoteWorkScratchTerminal(row.id) && ptyService.hasLivePty(row.id)),
       // Its chat was archived or deleted on its own machine: every shell it runs here stops.
       (owner) => {
         for (const row of ptyService.list({ chatSessionId: owner, status: "running", limit: null })) {
@@ -2338,6 +2414,7 @@ export async function createAdeRuntime(args: {
         getLocalActionCaller: getCtoLocalActionCaller,
         getAccess: () => ctoStateService.getCrossMachineAccess(),
         getLinkedRemoteChats: () => ctoMemoryService.listLinkedRemoteChats(),
+        accountProjects: () => accountProjectsOnThisComputer(accountAuthService.getStatus().userId ?? null),
       });
       return ctoCrossMachine;
     };
@@ -3345,6 +3422,14 @@ export async function createAdeRuntime(args: {
         // message does (`cloudChatMessageQueue.ts`). A wake fired seconds after a start used to fail
         // with "couldn't sign in" while the Claude pass was still on its way.
         ...(isAdeCloudComputer() ? { ensureTurnSignIn: ensureCloudTurnSignIn(accountVaultStore ?? null) } : {}),
+        // ADE Free Models: one relay for every project scope of this brain. On
+        // an ADE Cloud computer the account is `ADE_ACCOUNT_TOKEN`, refreshed as
+        // it nears expiry.
+        freeModelsRelay: processFreeModelsRelay(() => freeModelsRelayDepsFor({
+          account: () => accountAuthService,
+          baseUrl: () => getSharedAccountDirectoryBaseUrl() || null,
+          logger,
+        })),
         // Sleep is a machine fact, so every chat in this brain reads the one
         // monitor. Borrowed: the chat service must not be able to dispose it out
         // from under the account publisher, or vice versa.
@@ -3554,6 +3639,16 @@ export async function createAdeRuntime(args: {
           projectId,
           event,
         }),
+        onChatHandoffReplay: (event) => captureChatHandoffReplayAnalytics({
+          analytics: productAnalyticsService,
+          projectId,
+          event,
+        }),
+        onSideChatOutcome: (event) => captureChatSideChatAnalytics({
+          analytics: productAnalyticsService,
+          projectId,
+          event,
+        }),
         onCtoMessageReaction: () => reportCtoMessageReaction(productAnalyticsService),
         onAutoResumeOutcome: (properties) => captureChatAutoResumeAnalytics({
           analytics: productAnalyticsService,
@@ -3605,8 +3700,11 @@ export async function createAdeRuntime(args: {
     }
     // The CTO's account copy: written here while this machine is the CTO's
     // home, and what a new home restores it from (ctoAccountCopyService.ts).
-    let ctoOriginCache: { at: number; scope: string | null } | null = null;
-    const ctoRepoScope = (): string | null => {
+    // The repository's keys (`repositoryKeys`): written to its current
+    // address, read from every address this computer proved, so a rename
+    // keeps the CTO's home and copy.
+    let ctoOriginCache: { at: number; keys: RepositoryKeys | null } | null = null;
+    const ctoRepoKeys = (): RepositoryKeys | null => {
       if (!ctoOriginCache || Date.now() - ctoOriginCache.at > 60_000) {
         let origin: string | null = null;
         try {
@@ -3614,15 +3712,18 @@ export async function createAdeRuntime(args: {
         } catch {
           origin = null;
         }
-        ctoOriginCache = { at: Date.now(), scope: accountRepoScopeKey(origin) };
+        const own = accountRepoScopeKey(origin);
+        ctoOriginCache = { at: Date.now(), keys: own ? repositoryKeysOnThisComputer(own, accountAuthService.getStatus().userId ?? null) : null };
       }
-      return ctoOriginCache.scope;
+      return ctoOriginCache.keys;
     };
+    const ctoRepoScope = (): string | null => ctoRepoKeys()?.write ?? null;
     const chatServiceForCtoCopy = agentChatService;
     const ctoAccountCopy: CtoAccountCopyService | null = chatServiceForCtoCopy && accountVaultStore
       ? createCtoAccountCopyService({
           adeDir: paths.adeDir,
           repoScope: ctoRepoScope,
+          readScopes: () => ctoRepoKeys()?.read ?? [],
           vault: accountVaultStore,
           settings: accountSettingsStore
             ? {
@@ -3863,6 +3964,7 @@ export async function createAdeRuntime(args: {
       })
       : null;
     automationServiceRef = automationService;
+    laneAutomationsRef.current = automationService;
     if (automationService) {
       // A rule edited, added, deleted or re-homed on another computer reaches
       // this one through the account store; reschedule and tell the editor.

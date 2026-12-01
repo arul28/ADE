@@ -74,6 +74,8 @@ struct HubInlineComposer: View {
   // the provider/model onChange handlers don't reset runtimeMode on first
   // layout — same gotcha the in-project new-chat screen guards against).
   @State private var provider: String = "claude"
+  /// Mac picked for a new cloud lane (`CloudOsPick`); Linux each time the drawer opens.
+  @State private var cloudMac = false
   @State private var modelId: String = "claude-sonnet-5"
   @State private var runtimeMode: String = "default"
   @State private var reasoningEffort: String = ""
@@ -277,6 +279,18 @@ struct HubInlineComposer: View {
       if isExpanded {
         destinationControl
           .transition(.move(edge: .bottom).combined(with: .opacity))
+        if pickedAccountCloud && isAutoCreateLane {
+          CloudOsPick(
+            offer: cloudMacOffer,
+            linux: cloudLinuxStartTier(cloudStore.account),
+            mac: $cloudMac,
+            words: CloudBalanceWords(cloudStore.account),
+            refusal: cloudMacRefusal,
+            ad: CloudAdPriceWords(cloudStore.account)
+          )
+            .padding(.horizontal, 4)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
         if !isDictating {
           WorkSessionTypeSwitcher(selection: $sessionMode, onUserSelect: { mode in
             WorkNewSessionModePreferences.save(mode, projectId: pickedProjectId)
@@ -1166,6 +1180,10 @@ struct HubInlineComposer: View {
       }
       WorkComposerPreferences.save(composerSelection)
       saveLastDestination(projectId: targetProjectId, laneId: workAutoCreateLaneSentinelId)
+      // Pricing v3: the opener is that chat's proof on a DAEX Cloud computer, as on Work's new chat.
+      if sessionMode == .chat {
+        cloudNoteOpeningMessageSent(machineKey: pickedMachineKey ?? syncService.focusedMachineKey, chatId: snapshot.chatSessionId, sync: syncService)
+      }
       ADEHaptics.success()
       busy = false
       collapse()
@@ -1295,6 +1313,7 @@ struct HubInlineComposer: View {
           targetProjectId: targetProjectId,
           targetProjectRootPath: targetProjectRootPath
         )
+        cloudNoteOpeningMessageSent(machineKey: pickedMachineKey ?? syncService.focusedMachineKey, chatId: summary.sessionId, sync: syncService)
       }
 
       // Persist the composer + destination so the next New Chat restores both.
@@ -1407,11 +1426,12 @@ struct HubInlineComposer: View {
   /// the picked project's scope since the hub can launch into a project other
   /// than the active one (same envelope routing as createLane above).
   /// A chat on ADE Cloud through the account server (as the Work screen
-  /// starts one): a new cloud lane, or an existing one. Its launch card then
-  /// shows in the project's Work tab, which opens.
+  /// starts one): a new cloud lane, or an existing one. The project's Work
+  /// tab opens on the launch's page as soon as the launch has its id.
   @MainActor
   private func submitOnCloud(opener: String, rawText: String, attachments: [WorkChatInputAttachment]) async -> Bool {
-    if let refusal = cloudStore.doingRefusal {
+    // A Mac always uses credits; otherwise the server picks the size and refuses one that needs credits itself.
+    if let refusal = cloudStore.startRefusal(cloudMac && cloudMacOffer != nil ? .usesCredits : .unknown) {
       errorMessage = refusal
       return false
     }
@@ -1443,6 +1463,11 @@ struct HubInlineComposer: View {
       errorMessage = "Pick a lane."
       return false
     }
+    let onMac = cloudMac && cloudMacOffer != nil
+    if onMac, let refusal = cloudMacRefusal {
+      errorMessage = refusal
+      return false
+    }
     WorkComposerPreferences.save(composerSelection)
     busy = true
     errorMessage = nil
@@ -1459,16 +1484,22 @@ struct HubInlineComposer: View {
       newLaneName: existingLane == nil
         ? workDeterministicAutoLaneName(from: rawText, genericSuffix: workAutoLaneGenericSuffix())
         : nil,
-      using: syncService
+      os: onMac ? "mac" : nil,
+      using: syncService,
+      onCreated: { launchId in
+        // The launch's page opens at once, in the project's Work tab: the
+        // start can take a minute, and the page shows it, then the chat. A
+        // start that fails says so there, with Retry.
+        syncService.openAccountProjectScope(project.id)
+        cloudLaunches.requestPage(launchId, accountProjectId: project.id)
+      }
     )
     busy = false
-    if let failure = cloudLaunches.entries.first(where: { $0.launchId == launchId })?.startError {
-      errorMessage = failure
-      return false
+    if cloudLaunches.entries.first(where: { $0.launchId == launchId })?.startError == nil {
+      ADEHaptics.success()
+    } else {
+      ADEHaptics.error()
     }
-    ADEHaptics.success()
-    // The launch card (setup steps, then the chat) lives in the project's Work tab.
-    syncService.openAccountProjectScope(project.id)
     return true
   }
 
@@ -1566,6 +1597,18 @@ struct HubInlineComposer: View {
   /// ADE Cloud through the account server: `pickedProjectId` is then the
   /// account project's id.
   private var pickedAccountCloud: Bool { pickedMachineKey == ADECloudMachine.id }
+
+  /// The account's Mac offer while a new cloud lane is picked; nil shows no Mac.
+  private var cloudMacOffer: CloudMacOffer? {
+    pickedAccountCloud && isAutoCreateLane ? cloudStore.account?.macOffer : nil
+  }
+
+  /// Why the picked model can't run on a Mac, while Mac is picked.
+  private var cloudMacRefusal: String? {
+    guard cloudMac, let offer = cloudMacOffer else { return nil }
+    let label = cloudLaunches.catalog?.providers.first(where: { $0.provider == provider })?.label
+    return CloudMacWords.providerRefusal(offer, provider: provider, cli: sessionMode == .cli, label: label)
+  }
 
   private var accountCloudProject: AccountProject? {
     guard pickedAccountCloud else { return nil }

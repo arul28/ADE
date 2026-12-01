@@ -16,6 +16,7 @@ import type {
   BuiltInBrowserAgentLaneGrant,
   BuiltInBrowserSettingsPersisted,
 } from "../../../shared/types/builtInBrowser";
+import { adeCloudAccountProjectId, adeCloudBindingRoot, isAdeCloudTargetId } from "../../../shared/adeCloud/binding";
 import { projectRefStateKey } from "../../../shared/projectIdentity";
 import type { SavedWindowRepositoryTabs } from "../../../shared/windowRepositoryTabs";
 import { sanitizePortableGitRemote } from "../../../shared/crossMachineHandoff";
@@ -211,7 +212,40 @@ export function readGlobalStateForUpdate(filePath: string): GlobalState {
     throw error;
   }
   const parsed = JSON.parse(raw) as GlobalState;
-  return parsed && typeof parsed === "object" ? parsed : {};
+  return parsed && typeof parsed === "object" ? withHealedAdeCloudRecents(parsed) : {};
+}
+
+/**
+ * An older build opened a DAEX Cloud tab under a doubled id, and its recent
+ * kept the binding prefix in the project id (Home listed it as a broken
+ * "remote:remote:__ade_cloud__:ap_…" row). It reads as the account project
+ * it names; where that project is already listed, the first entry stays and
+ * keeps a pin either had. The next write stores the healed list.
+ */
+function withHealedAdeCloudRecents(state: GlobalState): GlobalState {
+  const recents = state.recentProjects;
+  const prefixed = (entry: RecentProject) => entry.remote != null
+    && isAdeCloudTargetId(entry.remote.targetId)
+    && adeCloudAccountProjectId(entry.remote.projectId) !== entry.remote.projectId;
+  if (!Array.isArray(recents) || !recents.some(prefixed)) return state;
+  const healed: RecentProject[] = [];
+  const indexByKey = new Map<string, number>();
+  for (const entry of recents) {
+    let next = entry;
+    if (prefixed(entry) && entry.remote) {
+      const projectId = adeCloudAccountProjectId(entry.remote.projectId);
+      next = { ...entry, rootPath: adeCloudBindingRoot(projectId), remote: { ...entry.remote, projectId } };
+    }
+    const key = recentProjectKey(next);
+    const at = indexByKey.get(key);
+    if (at == null) {
+      indexByKey.set(key, healed.length);
+      healed.push(next);
+    } else if (next.pinned && !healed[at]!.pinned) {
+      healed[at] = { ...healed[at]!, pinned: true };
+    }
+  }
+  return { ...state, recentProjects: healed };
 }
 
 export function writeGlobalState(filePath: string, state: GlobalState): void {

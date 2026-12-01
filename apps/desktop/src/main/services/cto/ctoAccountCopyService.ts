@@ -101,8 +101,14 @@ export type CtoHomeGate =
 
 export type CtoAccountCopyServiceArgs = {
   adeDir: string;
-  /** `repo:<origin>` for this project, or null when it has no origin to share. */
+  /** Where the home and the copy are written: the repository's current address (`RepositoryKeys.write`), or null with no origin to share. */
   repoScope: () => string | null;
+  /**
+   * Where they are read: every address of the repository this computer
+   * proved (`RepositoryKeys.read`; a rename keeps the old one). Without it,
+   * `repoScope` only.
+   */
+  readScopes?: () => readonly string[];
   vault: CtoAccountCopyVault | null;
   settings: CtoAccountCopySettings | null;
   /** This machine's sync device id; null before it signed in. */
@@ -311,12 +317,21 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
   const me = (): string | null => args.deviceId()?.trim() || null;
   const myName = (): string => args.deviceName()?.trim() || os.hostname();
 
+  const scopesToRead = (scope: string): readonly string[] => {
+    const read = args.readScopes?.() ?? [];
+    return read.includes(scope) ? read : [scope, ...read];
+  };
+
+  /** The home record: the first proved address holding one, the current address first. */
   const readHome = (): CtoHomeMachineRecord | null => {
     const scope = args.repoScope();
     if (!scope || !args.settings) return null;
     try {
-      const value = args.settings.get(scope, CTO_HOME_SETTING_KEY);
-      return isCtoHomeMachineRecord(value) ? value : null;
+      for (const candidate of scopesToRead(scope)) {
+        const value = args.settings.get(candidate, CTO_HOME_SETTING_KEY);
+        if (isCtoHomeMachineRecord(value)) return value;
+      }
+      return null;
     } catch {
       return null;
     }
@@ -334,15 +349,28 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
     return sameDevice(record.deviceId, self);
   };
 
+  /**
+   * The newest copy across the repository's proved addresses (a rename keeps
+   * the old one), and the revision of the row at the current address, which
+   * a write there must name.
+   */
   const readCopyRow = (): { copy: CtoAccountCopy | null; revision: string | null } => {
     const scope = args.repoScope();
     if (!scope || !args.vault) return { copy: null, revision: null };
+    const vault = args.vault;
     try {
-      // A removed copy still has a revision, and a write must name it.
-      const row = args.vault.list(scope).find((item) =>
-        item.kind === CTO_ACCOUNT_COPY_VAULT_KIND && item.key === CTO_ACCOUNT_COPY_VAULT_KEY);
-      const value = row && !row.deleted ? args.vault.get(scope, CTO_ACCOUNT_COPY_VAULT_KIND, CTO_ACCOUNT_COPY_VAULT_KEY) : null;
-      return { copy: decodeCtoAccountCopy(value), revision: row?.revision ?? null };
+      let copy: CtoAccountCopy | null = null;
+      let revision: string | null = null;
+      for (const candidate of scopesToRead(scope)) {
+        // A removed copy still has a revision, and a write must name it.
+        const row = vault.list(candidate).find((item) =>
+          item.kind === CTO_ACCOUNT_COPY_VAULT_KIND && item.key === CTO_ACCOUNT_COPY_VAULT_KEY);
+        if (candidate === scope) revision = row?.revision ?? null;
+        const value = row && !row.deleted ? vault.get(candidate, CTO_ACCOUNT_COPY_VAULT_KIND, CTO_ACCOUNT_COPY_VAULT_KEY) : null;
+        const found = decodeCtoAccountCopy(value);
+        if (found && (!copy || found.savedAt > copy.savedAt)) copy = found;
+      }
+      return { copy, revision };
     } catch (error) {
       logger.warn("cto.account_copy_read_failed", { error: error instanceof Error ? error.message : String(error) });
       return { copy: null, revision: null };

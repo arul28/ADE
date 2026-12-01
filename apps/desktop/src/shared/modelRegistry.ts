@@ -2,6 +2,7 @@
 // Model Registry — single source of truth for all AI models
 // ---------------------------------------------------------------------------
 
+import { ADE_FREE_OPENCODE_PROVIDER_ID, adeFreeModelByAlias } from "./adeFreeModels";
 import type { CodexAccessProgram } from "./codexDaybreak";
 import bundledModelManifestJson from "./model-manifest.json";
 import { compareTextInsensitive } from "./formatting";
@@ -140,6 +141,13 @@ export type ModelDescriptor = {
    * such as `high-fast`. Read it through `resolveOpenCodeFastEffortSelection`.
    */
   openCodeFast?: OpenCodeFastRoutes;
+  /**
+   * OpenCode lists this model under a provider that exists only in the
+   * user's own OpenCode config (not OpenCode's catalog), with no price. That
+   * is a model the user serves themselves, such as LM Studio on another
+   * computer, whose address DAEX cannot read.
+   */
+  openCodeSelfDefined?: boolean;
   /**
    * The stored API credential this row is reachable through.
    *
@@ -3049,8 +3057,8 @@ function normalizeDroidEffortLabel(value: string): string {
 }
 
 const KNOWN_DROID_COMPACT_DISPLAY_NAMES: Record<string, string> = {
-  "claude-fable-5-2": "Fable 5.2",
-  "claude-fable-5-1": "Fable 5.1",
+  "claude-fable-5.2": "Fable 5.2",
+  "claude-fable-5.1": "Fable 5.1",
   "claude-fable-5": "Fable 5",
   "claude-opus-5-5": "Opus 5.5",
   "claude-opus-5": "Opus 5",
@@ -3135,9 +3143,16 @@ export function createDynamicDroidCliModelDescriptor(
     capabilities?: Partial<ModelCapabilities>;
   },
 ): ModelDescriptor {
-  const rawProviderModelId = providerModelId.trim();
-  const canonicalDroid = normalizeAnthropicRuntimeAlias(rawProviderModelId);
-  const trimmedProviderModelId = canonicalDroid?.modelId ?? rawProviderModelId;
+  // Droid runs Fable 5 and Fable 5.1 as two models and spells the point
+  // (`claude-fable-5.1`). Anthropic's `claude-fable-5-1` is no Droid id:
+  // 1.23.0 starts its default model on it. So a Fable id takes Droid's
+  // spelling and borrows only the Anthropic row's limits, never its id.
+  const rawProviderModelId = providerModelId.trim().replace(/^(claude-fable-\d+)-(\d+)$/i, "$1.$2");
+  const droidFable = /^claude-fable-\d/i.test(rawProviderModelId);
+  const canonicalDroid = normalizeAnthropicRuntimeAlias(
+    droidFable ? rawProviderModelId.replace(".", "-") : rawProviderModelId,
+  );
+  const trimmedProviderModelId = droidFable ? rawProviderModelId : canonicalDroid?.modelId ?? rawProviderModelId;
   const id = `droid/${trimmedProviderModelId}`;
   const knownCompact = KNOWN_DROID_COMPACT_DISPLAY_NAMES[trimmedProviderModelId.toLowerCase()];
   const display =
@@ -3269,9 +3284,22 @@ function constructDynamicModelDescriptor(normalized: string): ModelDescriptor | 
   }
   const openCodeDecoded = decodeOpenCodeRegistryId(normalized);
   if (openCodeDecoded) {
+    // ADE Free Models: OpenCode never lists them (ADE adds their provider at
+    // launch), so their name and window come from ADE's own table.
+    const adeFree = openCodeDecoded.openCodeProviderId === ADE_FREE_OPENCODE_PROVIDER_ID
+      ? adeFreeModelByAlias(openCodeDecoded.openCodeModelId)
+      : null;
     return createDynamicOpenCodeModelDescriptor("", {
       openCodeProviderId: openCodeDecoded.openCodeProviderId,
       openCodeModelId: openCodeDecoded.openCodeModelId,
+      ...(adeFree
+        ? {
+          displayName: adeFree.displayName,
+          contextWindow: adeFree.contextWindow,
+          maxOutputTokens: adeFree.maxOutputTokens,
+          capabilities: adeFree.capabilities,
+        }
+        : {}),
     });
   }
   const local = parseDynamicLocalModelRef(normalized);
@@ -3290,12 +3318,20 @@ function constructDynamicModelDescriptor(normalized: string): ModelDescriptor | 
       return createDynamicMuseModelDescriptor(providerModelId);
     }
   }
-  // A Copilot SDK model this process has no live list for: the renderer (the
-  // catalog crosses IPC as rows, not descriptors), a restart, a remote host.
-  // Without this the id became an unknown placeholder and the chat ran as OpenCode.
-  if (normalized.toLowerCase().startsWith("github-copilot/")) {
-    const providerModelId = normalized.slice("github-copilot/".length).trim();
-    if (providerModelId) return createDynamicAcpModelDescriptor("copilot", providerModelId);
+  // A Copilot SDK or ACP model this process has no live list for: the renderer
+  // (the catalog crosses IPC as rows, not descriptors), a restart, a remote
+  // host. Without this the id became an unknown placeholder: the picker filed
+  // `devin/swe-2-flash-medium` under OpenRouter, judged it by OpenRouter's
+  // sign-in, and the chat ran as OpenCode. A live spelling of a curated model
+  // (`xai/grok-4.5` for `xai/grok-4-5`) resolves only while a live list names it.
+  const lower = normalized.toLowerCase();
+  for (const provider of ["copilot", ...ACP_MODEL_PROVIDER_GROUPS] as const) {
+    const prefix = `${ACP_GROUP_METADATA[provider].family}/`;
+    if (!lower.startsWith(prefix)) continue;
+    const providerModelId = normalized.slice(prefix.length).trim();
+    if (!providerModelId) return undefined;
+    if (provider !== "copilot" && curatedAcpRowForLiveModel(provider, { id: normalized, providerModelId })) return undefined;
+    return createDynamicAcpModelDescriptor(provider, providerModelId);
   }
   return undefined;
 }

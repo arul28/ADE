@@ -61,10 +61,40 @@ commands newer phones feature-detect; they must never join the required set.
 Each entry's comment says what the phone does without it. Change a command DAEX
 Mobile uses → update that file and the iOS tests together.
 
+### Command budgets
+
+Each command has a budget (`apps/ade-cli/src/services/sync/syncCommandBudget.ts`,
+`handleCommandEnvelope` in `syncHostService.ts`): 60 s by default (the host's
+message timeout), or the `budgetMs` on its registration. `prs.refresh` and
+`prs.getGitHubSnapshot` have 110 s. The budget is host-side only and never on
+the wire.
+
+- **A read past its budget** (a concurrent-read command,
+  `isConcurrentReadEnvelope`) is aborted and answered
+  `command_timeout` ("<action> took longer than N s on this computer. Try
+  again.") for that request only. Its ledger record is dropped, so a resend runs
+  the read again instead of replaying the timeout. A late result after the
+  timeout is not sent.
+- **A write is never failed for time.** It holds its peer's queue until it
+  settles or its budget lapses, whichever comes first, so one peer's writes run
+  in order inside the budget. Past the budget the queue moves on, the write
+  keeps running (`sync_host.command_still_running`), and its real result is
+  sent when it lands, to this request and to every resend of its command id.
+- **The socket is not closed for a command.** A close would fail every other
+  request on the connection while the slow command goes on. Other envelope
+  types keep the single message timeout, which still closes the socket with
+  `4002`.
+- **Every command is answered exactly once** (`bindCommandAnswer`), lane-share
+  guests included (`laneShareGuestGates.ts`).
+
+Set `budgetMs` for a read whose clients wait longer than 60 s: at or above the
+read's own inner bound, and under every client's own wait.
+
 ## Registry
 
 `register(action, policy, handler, scope = "project")` fills a `Map` at
-construction. Handlers return a result or throw; a throw becomes
+construction. The policy may also carry `observesAbort` and `budgetMs` (see
+[Command budgets](#command-budgets)). Handlers return a result or throw; a throw becomes
 `command_result.error`. A missing optional service throws `"<service> not
 available."` at call time (`requireService`), so a narrow runtime still starts.
 Lane presence (`lanes.presence.*`) uses synthetic descriptors in
@@ -255,3 +285,6 @@ vault via `PUT /cloud/sign-ins/:id`). DAEX Cloud pins never reach `CommandCaller
 - **The phone can edit files** (`mobileReadOnly` gates nothing); external
   desktop file workspaces are never visible to mobile.
 - **Registered does not mean callable**: `requireService` throws on first call.
+- **Never close the socket to end a slow command.** Answer the one request
+  (`command_timeout` for a read) and let a write finish; see
+  [Command budgets](#command-budgets).

@@ -44,7 +44,7 @@ one-shots, terminals):
 - `apps/ade-cli/src/commands/tools.ts`: `daex tools`.
 - `apps/desktop/src/main/services/tools/agentToolDemand.ts`: which tools a
   machine fetches at startup. `agentToolsCacheService.ts`: the desktop launch
-  pass.
+  pass. `agentToolSignInFetch.ts`: the same rule after a sign-in.
 - `apps/desktop/src/main/services/ai/pinnedProviderTools.ts`: provider → tool
   map, the blocker sentence, `requirePinnedProviderExecutable`.
 - `apps/desktop/src/main/services/ai/claudeFallForward.ts`,
@@ -66,7 +66,7 @@ Node (Pi's terminal runtime only) and Muse. Versions are in the manifest.
 Still bundled: `@cursor/sdk` (Cursor chats; small, reached by bare `import()`),
 `@factory/droid-sdk` (pure JS), and the JS launcher/SDK halves of the npm tools
 (`@anthropic-ai/claude-agent-sdk`, `@openai/codex`, `@opencode/client`,
-`@github/copilot-sdk`). Only their native platform siblings move to the cache.
+`@microsoft/copilot-sdk`). Only their native platform siblings move to the cache.
 
 ## The manifest
 
@@ -75,7 +75,7 @@ Still bundled: `@cursor/sdk` (Cursor chats; small, reached by bare `import()`),
 | Input | Tools |
 |---|---|
 | `apps/ade-cli/package-lock.json` | `codex`, `claude-code`, `opencode` |
-| `apps/desktop/package-lock.json` | `copilot` (paired with `@github/copilot-sdk`, a desktop dependency; an SDK bump alone fails `tools:manifest:check`) |
+| `apps/desktop/package-lock.json` | `copilot` (paired with `@microsoft/copilot-sdk`, a desktop dependency; an SDK bump alone fails `tools:manifest:check`) |
 | `apps/ade-cli/scripts/muse-release.json` | `muse` (generation fails when its `sdkVersion` is not the locked `@muse-code/sdk`) |
 | `apps/ade-cli/scripts/pins/<tool>.json` | `droid`, `grok`, `qwen`, `kimi`, `devin`, `antigravity`, `pi`, `copilot-cli`, `cursor-cli`, `node` |
 
@@ -117,7 +117,9 @@ with the same atomic rename. The disk preflight uses the pinned size plus
 
 `npm run tools:muse-pin` is the only network step: it reads the locked
 `@muse-code/sdk`, picks the paired binary build (`<sdk version>-R…`), and writes
-`muse-release.json` from Meta's manifest. Settings › Providers › Muse Code can
+`muse-release.json` from Meta's manifest. It warns when the MSP schema
+fingerprint differs from the SDK's (read from the SDK's
+`fingerprint.stamped.js`, or `fingerprint.js` on older SDKs). Settings › Providers › Muse Code can
 start the download on the page's machine (`ai.ensureMuseBinary`, returns at
 once) and poll it (`ai.museBinaryStatus`), because 350+ MB must not hold a
 remote action open.
@@ -222,8 +224,10 @@ Every spawn of a pinned copy applies `shared/pinnedToolSpawnEnv.ts` (env vars,
 or a flag where the tool has no env switch: Codex
 `-c check_for_update_on_startup=false`, Cursor `--disable-auto-update`). Qwen's
 switch lives in DAEX's own system-defaults file; the user's
-`~/.qwen/settings.json` is never written. Devin and Muse have none. A pin bump
-must re-check that the switch still exists.
+`~/.qwen/settings.json` is never written. Devin and Muse have none (Devin
+3000.15.14 has a user-config `auto_update` key and no env var, and its docs say
+the background updater runs only for its own curl install, a `current` symlink
+swap). A pin bump must re-check that the switch still exists.
 
 ### Claude fall-forward
 
@@ -329,6 +333,13 @@ sign. OpenCode is also fetched when no agent is set up, since its free models
 are the only chat such a person can start. `ADE_TOOLS_PREFETCH` narrows it:
 `signals` (default), `used` (recent use only, for a DAEX Cloud computer whose
 sign-ins were all copied in) or `off`.
+
+A sign-in after launch runs the same rule (`agentToolSignInFetch.ts`, 1 s
+debounce): a login change, a key saved for Muse, Devin or Antigravity, or a
+provider status read (one scan at most every 30 s). This covers a CLI-only
+machine that had no sign-ins at startup. A status-read scan never restarts a
+tool whose last download failed; only that provider's own sign-in or the
+user's Retry does.
 
 ### Downloading on demand
 
@@ -454,12 +465,21 @@ A bump is a product change: run the new version in DAEX before it merges.
 
 - **Lockfile tools**: edit the version in `apps/ade-cli/package.json`,
   reinstall, run `npm run tools:manifest` in `apps/ade-cli`, commit manifest and
-  lockfile together. `@github/copilot-sdk` is bumped in `apps/desktop` first;
+  lockfile together. `@microsoft/copilot-sdk` is bumped in `apps/desktop` first;
   `@muse-code/sdk` in both apps, then `npm run tools:muse-pin`.
 - **Vendor pins**: `npm run tools:pin -- <tool> [version]` (newest stable by
   default; `--latest-version` prints it). Set `GITHUB_TOKEN` for `qwen` and
-  `kimi`. A Pi bump also re-checks its CLI path and the SDK surface
-  `piSdkWorker.ts` uses.
+  `kimi`. `tools:pin -- devin <v>` works only for Devin's current `<v>`
+  (`static.devin.ai` answers 403 for every older build; checked 2026-11-28 for
+  3000.11.3 and 3000.12.0 to 3000.15.13), so a Devin pin on `main` relies on
+  the [fall-forward](#devin-fall-forward-deleted-pin) once Devin ships again.
+  A Pi bump also re-checks its CLI path and the SDK surface `piSdkWorker.ts`
+  uses. DAEX is built against Pi 1.7; two changes since 1.4 needed worker code:
+  Pi 1.5.1 made `cacheWarming` default to `"idle"` (billed cache refreshes
+  between turns), and DAEX keeps `"streaming"` unless the user's own
+  `settings.json` names a mode (`keepPiCacheWarmingDuringRuns`); Pi 1.5.1 also
+  waits for OAuth refreshes on exit, so the worker awaits
+  `ModelRuntime.settleCredentialWrites()` before it exits.
 - **Daily workflow** `.github/workflows/agent-tool-pins.yml` opens one
   `pins/<item>` PR per tool or SDK with the bump and regenerated manifest, and
   dispatches `ci.yml` on it. It closes the PR when main catches up.

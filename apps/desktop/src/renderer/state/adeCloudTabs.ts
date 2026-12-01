@@ -9,12 +9,19 @@
  */
 
 import { useEffect, useRef } from "react";
-import type { AccountProjectView } from "../../shared/accountProject";
-import { isAdeCloudBinding, type AdeCloudBindingProject } from "../../shared/adeCloud/binding";
+import { githubRepoIdentityFromOrigin, type AccountProjectView } from "../../shared/accountProject";
+import {
+  adeCloudAccountProjectId,
+  adeCloudBinding,
+  isAdeCloudBinding,
+  oneAdeCloudTabPerRepository,
+  type AdeCloudBindingProject,
+} from "../../shared/adeCloud/binding";
 import { captureError } from "../../shared/sentry/capture";
+import type { OpenProjectBinding, RemoteOpenProjectBinding } from "../../shared/types";
 import { useAppStore } from "./appStore";
 import { useActiveRepositoryCopies } from "./repositoryScope";
-import { readAccountProjectList } from "./useRepositoryCopies";
+import { readAccountProjectList, useAccountProjectList } from "./useRepositoryCopies";
 
 /** The GitHub address of an account project. */
 function accountProjectOrigin(project: Pick<AccountProjectView, "host" | "owner" | "name">): string {
@@ -33,17 +40,95 @@ export function adeCloudProjectOf(project: Pick<AccountProjectView, "id" | "host
 /**
  * The ADE Cloud tab of a repository tab id: an account project id (`ap_…`),
  * or `repo:<host>/<owner>/<name>` before the account knows the repository.
+ * A caller that knows the repository (`repositoryKey`, `host/owner/name`)
+ * passes it, so the tab has its origin before the account list is read: a
+ * tab with no origin lists no saved chats.
  */
-export function adeCloudProjectForTabId(tabId: string, displayName: string): AdeCloudBindingProject {
+export function adeCloudProjectForTabId(tabId: string, displayName: string, repositoryKey?: string | null): AdeCloudBindingProject {
+  const id = adeCloudAccountProjectId(tabId);
   const list = readAccountProjectList();
-  const project = list.state === "ready" ? list.projects.find((entry) => entry.id === tabId) : undefined;
+  const project = list.state === "ready" ? list.projects.find((entry) => entry.id === id) : undefined;
   if (project) return adeCloudProjectOf(project, displayName);
-  const address = tabId.startsWith("repo:") ? tabId.slice("repo:".length) : null;
+  const address = id.startsWith("repo:") ? id.slice("repo:".length) : null;
+  const named = repositoryKey ? githubRepoIdentityFromOrigin(repositoryKey) : null;
   return {
-    accountProjectId: tabId,
+    accountProjectId: id,
     displayName,
-    gitOriginUrl: address ? `https://${address}` : null,
+    gitOriginUrl: address ? `https://${address}` : named ? accountProjectOrigin(named) : null,
   };
+}
+
+/**
+ * A DAEX Cloud binding as a window saved it, healed: a doubled id loses its
+ * extra prefix, and one saved with no origin takes it from the account list
+ * when the list already names its project. Anything else comes back as it is.
+ */
+export function healedAdeCloudBinding(binding: RemoteOpenProjectBinding): RemoteOpenProjectBinding {
+  if (!isAdeCloudBinding(binding)) return binding;
+  const fromTab = adeCloudProjectForTabId(binding.projectId, binding.displayName);
+  const healed = adeCloudBinding({
+    ...fromTab,
+    gitOriginUrl: binding.gitOriginUrl?.trim() || fromTab.gitOriginUrl,
+    iconDataUrl: binding.iconDataUrl ?? null,
+  });
+  return healed.key === binding.key && healed.gitOriginUrl === (binding.gitOriginUrl ?? null) ? binding : healed;
+}
+
+const lacksOrigin = (binding: OpenProjectBinding | null): boolean => isAdeCloudBinding(binding) && !binding.gitOriginUrl?.trim();
+
+/**
+ * A DAEX Cloud tab built before the account list was read has no origin, so
+ * it lists no saved chats. Once the list names its project, the tab takes
+ * the project's origin. Nothing runs while every DAEX Cloud tab has one.
+ */
+export function useAdeCloudTabsTakeTheirOrigin(): void {
+  const list = useAccountProjectList();
+  const needed = useAppStore((state) => lacksOrigin(state.projectBinding) || state.openRemoteProjectTabs.some(lacksOrigin));
+  useEffect(() => {
+    if (!needed || list.state !== "ready") return;
+    const originOf = (binding: OpenProjectBinding | null): string | null => {
+      if (!binding || !lacksOrigin(binding) || binding.kind !== "remote") return null;
+      const project = list.projects.find((entry) => entry.id === binding.projectId);
+      return project ? accountProjectOrigin(project) : null;
+    };
+    useAppStore.setState((prev) => {
+      let changed = false;
+      const openRemoteProjectTabs = prev.openRemoteProjectTabs.map((entry) => {
+        const origin = originOf(entry);
+        if (!origin) return entry;
+        changed = true;
+        return { ...entry, gitOriginUrl: origin };
+      });
+      const bindingOrigin = originOf(prev.projectBinding);
+      if (!changed && !bindingOrigin) return {};
+      return {
+        openRemoteProjectTabs: changed ? openRemoteProjectTabs : prev.openRemoteProjectTabs,
+        ...(bindingOrigin && prev.projectBinding ? { projectBinding: { ...prev.projectBinding, gitOriginUrl: bindingOrigin } } : {}),
+      };
+    });
+  }, [list, needed]);
+}
+
+/**
+ * One DAEX Cloud tab per repository. A tab saved as `repo:<address>` before
+ * the account knew the repository and its account project's tab are the
+ * same repository: whenever both are open (a window restored with both, or
+ * an older build opened the second), the one in front stays and the other
+ * closes. Two account projects' tabs never join (see
+ * `oneAdeCloudTabPerRepository`). Runs only when the open tabs change.
+ */
+export function useOneAdeCloudTabPerRepository(): void {
+  const tabs = useAppStore((state) => state.openRemoteProjectTabs);
+  const frontKey = useAppStore((state) => state.projectBinding?.key ?? null);
+  useEffect(() => {
+    const kept = oneAdeCloudTabPerRepository(tabs, frontKey);
+    if (kept.length === tabs.length) return;
+    const store = useAppStore.getState();
+    const keptKeys = new Set(kept.map((entry) => entry.key));
+    const dropped = tabs.filter((entry) => !keptKeys.has(entry.key)).map((entry) => entry.key);
+    store.setOpenRemoteProjectTabs((current) => current.filter((entry) => !dropped.includes(entry.key)));
+    for (const key of dropped) store.evictProjectState(key);
+  }, [frontKey, tabs]);
 }
 
 /**

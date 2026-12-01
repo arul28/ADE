@@ -28,7 +28,7 @@ import type {
   ComputerUseEventPayload,
 } from "../../../shared/types";
 import { createArtifactDisplayCopies, type ArtifactDisplayCopies } from "./artifactDisplayCopy";
-import { PROOF_LISTING_ARTIFACT_FILTER } from "../../../shared/types/computerUseArtifacts";
+import { PROOF_LISTING_ARTIFACT_FILTER, SCENE_STILL_METADATA_KIND } from "../../../shared/types/computerUseArtifacts";
 import { resolveAdeLayout } from "../../../shared/adeLayout";
 import { pathsEqual } from "../shared/pathCompare";
 import { normalizeComputerUseArtifactKind } from "../../../shared/proofArtifacts";
@@ -62,6 +62,7 @@ import {
   type ContentFingerprint,
 } from "./proofFingerprint";
 import { BRAND } from "../../../shared/brand";
+import { markFeatureFound } from "../onboarding/featureFound";
 
 type StoredArtifactRow = {
   id: string;
@@ -281,7 +282,8 @@ async function readArtifactRangeChunk(args: {
       { allowMissing: true },
     );
   } catch {
-    throw new Error("Artifact path must resolve within .ade/artifacts.");
+    // Names the project's own data folder: `.daex`, or `.ade` until it moves.
+    throw new Error(`Artifact path must resolve within ${path.basename(path.dirname(args.artifactsDir))}/artifacts.`);
   }
   if (!isStreamableArtifactFile(resolved)) throw new Error("This artifact type cannot be streamed.");
   // A paired desktop asks for the display copy of a picture to show it in a
@@ -1518,6 +1520,10 @@ export function createComputerUseArtifactBrokerService(args: {
         emit({ type: "artifact-linked", artifactId: record.id, at: nowIso(), owner });
       }
       emit({ type: "artifact-ingested", artifactId: record.id, at: nowIso(), owner: owners[0] ?? null });
+    }
+    // A proof was filed; a scene still shares this table but is only an index.
+    if (artifacts.some((artifact) => !(isRecord(artifact.metadata) && artifact.metadata.kind === SCENE_STILL_METADATA_KIND))) {
+      markFeatureFound("proof");
     }
     return {
       artifacts,

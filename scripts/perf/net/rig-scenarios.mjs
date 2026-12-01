@@ -8,7 +8,8 @@
 //   chats  A real mouse press on a Work row, then the time to the first frame showing that chat's rows
 //          (press-to-paint's method: CDP mouse input, a MutationObserver + rAF frame clock, quiet 150 ms),
 //          for each chat in --chats, round-robin; and the bytes each proxy carried during the switch.
-// --machines: {"mac":{"ids":[...]},"studio":{"ids":[...],"proxyPid":123,"proxyLog":"…"},"win":{…}}
+// --machines: {"mac":{"ids":[...]},"studio":{"ids":[...],"proxyPid":123,"proxyLog":"…","proxyControl":"http://127.0.0.1:…"},"win":{…}}
+// (written by rig.sh up or rig.mjs up; with proxyControl the bytes are read over the proxy's control port)
 // Env: CDP_PORT (9470), HOVER_MS (250), HOLD_MS (90), GAP_MS (900).
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -43,7 +44,16 @@ const mouse = (type, x, y, extra = {}) => { void send("Input.dispatchMouseEvent"
 async function proxyTotals() {
   const totals = {};
   for (const [name, m] of Object.entries(machines)) {
-    if (!m.proxyPid) continue;
+    if (!m.proxyPid && !m.proxyControl) continue;
+    // rig.mjs gives each proxy a control port: read the totals over it (any OS, no signal).
+    if (m.proxyControl) {
+      try {
+        totals[name] = await (await fetch(`${m.proxyControl}/stats`, { signal: AbortSignal.timeout(2_000) })).json();
+      } catch {
+        totals[name] = null;
+      }
+      continue;
+    }
     const before = fs.statSync(m.proxyLog).size;
     // SIGUSR2's default action ends a process: signal the pid only while it is still the rig's slow proxy.
     let command = "";

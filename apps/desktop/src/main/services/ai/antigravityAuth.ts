@@ -35,6 +35,7 @@ import {
   type AntigravityAgentPlatformConfig,
 } from "../../../shared/types/config";
 import { getApiCredentialKey } from "./apiKeyStore";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 /**
  * Credential and routing variables the agent reads. ADE removes all of them
@@ -165,7 +166,7 @@ export function readAntigravitySettings(_env: NodeJS.ProcessEnv = process.env): 
  * Lives under ADE's home on the machine that runs the agent.
  */
 function adeAntigravityConfigPath(env: NodeJS.ProcessEnv = process.env): string {
-  const adeHome = env.ADE_HOME?.trim() ? path.resolve(env.ADE_HOME.trim()) : path.join(homedir(), ".ade");
+  const adeHome = env.ADE_HOME?.trim() ? path.resolve(env.ADE_HOME.trim()) : resolveDefaultAdeHome(null, homedir());
   return path.join(adeHome, "providers", "antigravity.json");
 }
 

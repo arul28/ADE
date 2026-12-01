@@ -130,6 +130,7 @@ vi.mock("./useProviderAuthStatus", () => ({
       loaded: true,
     };
   },
+  revalidateProviderAuthStatus: () => undefined,
 }));
 
 type SearchItem = {
@@ -155,6 +156,7 @@ vi.mock("./modelOrdering", () => ({
 }));
 
 import { composeModelPickerTriggerLabel, ModelPicker } from "./ModelPicker";
+import { deriveConfiguredModelIds } from "../../../lib/modelOptions";
 import { cursorProviderAvailable } from "../../../lib/platform";
 import {
   rememberRuntimeCatalog,
@@ -2412,13 +2414,12 @@ describe("ModelPicker", () => {
       const railKeys = Array.from(document.querySelectorAll("[data-rail-selection]"))
         .map((entry) => entry.getAttribute("data-rail-selection"));
       const expectedRailKeys = [
-        // Harnesses leads the rail: a saved preset is a whole launch
-        // configuration, so it sits above the model-level views.
+        // Free models lead the rail (`shared/freeModels.ts`), then Harnesses
+        // (a saved preset is a whole launch configuration) and the model views.
+        "free",
         "harnesses",
         "favorites",
         "recents",
-        // Every free model, under Recents (`shared/freeModels.ts`).
-        "free",
         "provider:anthropic",
         "provider:openai",
         "provider:muse",
@@ -2449,7 +2450,7 @@ describe("ModelPicker", () => {
       const railKeys = Array.from(document.querySelectorAll("[data-rail-selection]"))
         .map((entry) => entry.getAttribute("data-rail-selection"));
       expect(railKeys).not.toContain("harnesses");
-      expect(railKeys[0]).toBe("favorites");
+      expect(railKeys.slice(0, 2)).toEqual(["free", "favorites"]);
       expect(screen.queryByRole("tab", { name: /^Harnesses$/i })).toBeNull();
     });
 
@@ -2518,6 +2519,38 @@ describe("ModelPicker", () => {
       });
       expect(await findModelRow("qwen/gpt-5.5")).toBeTruthy();
       expect(document.querySelector('[data-model-id="qwen/qwen3-coder-plus"]')).toBeNull();
+    });
+
+    // Shapes from a signed-in Devin 3000.15.14 (2026-11-28): `ai.getStatus` lists
+    // Devin's live ids and reports Devin ready, and the host's chat catalog had
+    // no Devin rows. The ids alone must still read as Devin's and be selectable.
+    it("offers Devin's live models under Devin when only the status lists them", async () => {
+      const user = userEvent.setup();
+      Object.defineProperty(window, "ade", {
+        configurable: true,
+        writable: true,
+        value: { agentChat: { modelCatalog: vi.fn(async () => ({ groups: [], fetchedAt: "2026-11-28T20:13:32.107Z", stale: false })) } },
+      });
+      const status = {
+        detectedAuth: [{ type: "cli-subscription", cli: "devin", authenticated: true }],
+        availableModelIds: ["devin/adaptive", "devin/swe-2-flash-medium", "devin/swe-1-6-slow", "devin/claude-fable-5-2-medium"],
+      } as unknown as Parameters<typeof deriveConfiguredModelIds>[0];
+      const { onChange } = renderPicker({
+        value: "",
+        models: [],
+        availableModelIds: deriveConfiguredModelIds(status),
+        providerAuthStatus: { anthropic: "ok", devin: "ok" },
+        allowCliOnlyModels: true,
+        onOpenSignIn: vi.fn(),
+      });
+      await user.click(screen.getByRole("button", { name: /Select model/i }));
+      await user.click(screen.getByRole("tab", { name: /^Devin$/i }));
+
+      const row = await findModelRow("devin/swe-2-flash-medium");
+      expect(row.getAttribute("aria-disabled")).toBeNull();
+      expect(within(row).queryByRole("button", { name: /Sign in/i })).toBeNull();
+      await user.click(row);
+      expect(onChange.mock.calls.at(-1)?.[0]).toBe("devin/swe-2-flash-medium");
     });
 
     it("refreshes the ACP catalog when an ACP rail is selected", async () => {

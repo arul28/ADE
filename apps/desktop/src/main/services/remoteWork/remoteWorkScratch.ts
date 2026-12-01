@@ -17,6 +17,29 @@ const REMOTE_WORK_SCRATCH_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 /** Scratch folders made by this process whose shell has not ended yet; the sweep leaves them. */
 const liveScratchDirs = new Set<string>();
 
+/**
+ * Terminals running a `--no-code` command in a scratch folder. They never run
+ * in the chat's work copy, so they don't hold it: a long one (a keep-awake
+ * loop, a log follow) must not refuse the chat's screen, Apple or App Control
+ * calls, which make or sync the copy.
+ */
+const scratchTerminalIds = new Set<string>();
+
+/** Note a scratch command's terminal, until its shell ends. */
+export function noteRemoteWorkScratchTerminal(terminalId: string): void {
+  scratchTerminalIds.add(terminalId);
+}
+
+/** Its shell ended: it is no longer a running scratch terminal. */
+export function forgetRemoteWorkScratchTerminal(terminalId: string): void {
+  scratchTerminalIds.delete(terminalId);
+}
+
+/** Whether a terminal runs a `--no-code` command in a scratch folder (not in a work copy). */
+export function isRemoteWorkScratchTerminal(terminalId: string): boolean {
+  return scratchTerminalIds.has(terminalId);
+}
+
 function scratchRoot(adeHome: string): string {
   return path.join(adeHome, "remote-work", "scratch");
 }

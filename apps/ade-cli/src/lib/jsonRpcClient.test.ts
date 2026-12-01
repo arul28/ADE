@@ -4,14 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { JsonRpcClient } from "./jsonRpcClient";
-
-let nextTestPipeId = 0;
-
-function localTestSocketPath(tmpDir: string, fileName: string): string {
-  if (process.platform !== "win32") return path.join(tmpDir, fileName);
-  const stem = fileName.replace(/[^a-zA-Z0-9_-]+/g, "-");
-  return `\\\\.\\pipe\\ade-jsonrpc-${process.pid}-${nextTestPipeId++}-${stem}`;
-}
+import { localTestSocketPath } from "../test/localSocket";
 
 function listenRpc(server: net.Server, socketPath: string): Promise<void> {
   return new Promise((resolve, reject) => {

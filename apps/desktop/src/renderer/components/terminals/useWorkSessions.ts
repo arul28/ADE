@@ -19,6 +19,7 @@ import {
 } from "./importSessions/contract";
 import {
   createDefaultWorkProjectViewState,
+  rootAppStoreApi,
   selectActiveProjectStateKey,
   selectActiveProjectRoot,
   useAppStore,
@@ -262,7 +263,9 @@ export type WorkBoardBuckets = Record<WorkBoardColumn, TerminalSessionSummary[]>
 import type { WorkBoardWaitingReason } from "../../../shared/types/chat";
 import { lanePrWaitingReason } from "../../../shared/sessionCanonicalState";
 import { useTabCopyPin } from "../../state/repositoryScope";
-import { useRemoteTargetReconnecting } from "../../state/projectMachines";
+import { accountReadStamp } from "../../state/accountScopedStorage";
+import { isReadStillOwned, useAccountOwnedReadEpoch, useOnAccountOwnedDrop } from "../../state/accountOwnedCaches";
+import { useRemoteTargetPhase } from "../../state/projectMachines";
 import { noChatMachineError } from "../chat/chatMachinePin";
 import { laneDisplayName, sessionLaneDisplayName } from "../../../shared/laneDisplayName";
 
@@ -814,7 +817,8 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   const tabCopyPinRef = useRef(tabCopyPin);
   tabCopyPinRef.current = tabCopyPin;
   // The tab's machine dropped and ADE is dialing it again: its last rows stay.
-  const tabMachineReconnecting = useRemoteTargetReconnecting(remoteTargetId);
+  // Only `redialing` keeps rows: a `held` link still answers calls.
+  const tabMachineReconnecting = useRemoteTargetPhase(remoteTargetId) === "redialing";
   const tabMachineReconnectingRef = useRef(tabMachineReconnecting);
   tabMachineReconnectingRef.current = tabMachineReconnecting;
   const tabCopyPinKey = tabCopyPin?.key ?? null;
@@ -971,12 +975,29 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   /** Blocks mirror/prune while `sessions` still reflects the previous project after `projectRoot` changes. */
   const pendingProjectSwitchRef = useRef<string | null>(null);
   const projectRootRef = useRef<string | null>(projectRoot);
+  // The project the rows belong to by its state key: the binding key on a tab
+  // on another machine, so two copies of one repository never share rows.
+  const projectStateKeyRef = useRef<string | null>(projectStateKey);
+  /** The project whose rows `hostSessions` holds (set where they are seeded). */
+  const hostSessionsKeyRef = useRef<string | null>(null);
   const laneRecoveryRefreshKeyRef = useRef<string | null>(null);
   const isWorkRoute = active && (location.pathname === "/work" || location.pathname.startsWith("/work/"));
+  // Held under CTO or History, the list is on screen in the sidebar even though
+  // Work is not.
+  const sidebarHeld = useProjectSidebarHeld();
+  // These reads go to whichever project the window shows, so a parked tab that
+  // kept loading would fill itself with the visible project's chats.
+  const isVisibleProject = useRootAppStore((s) => selectActiveProjectStateKey(s) === projectStateKey);
+  // The list is on screen: on Work, or held in the sidebar. It follows the
+  // tab's changes in both, or a chat the CTO starts stays out of it.
+  const listShown = isWorkRoute || (sidebarHeld && isVisibleProject);
 
   useEffect(() => {
     projectRootRef.current = projectRoot;
   }, [projectRoot]);
+  useEffect(() => {
+    projectStateKeyRef.current = projectStateKey;
+  }, [projectStateKey]);
 
   /**
    * A `?laneId=`/`?status=` deeplink retargets the view for one navigation. It
@@ -1909,28 +1930,38 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
     const requestedProjectRoot = projectRootRef.current;
     if (!requestedProjectRoot) {
       setHostSessions([]);
+      setLoading(false);
       hasLoadedOnceRef.current = false;
       hasAuthoritativeSessionsRef.current = false;
       return;
     }
     const hostPin = tabCopyPinRef.current;
     if (!hostPin) {
-      // No address for the tab's computer (it is offline, or the tab is just
-      // coming back to the front): an empty list here is not the computer's
-      // answer, so it must not close the chats the tab has open.
+      // No address for the tab's computer. A short "not connected" keeps the
+      // address (the pin hold in `useTabCopyPin`), so a null pin here means the
+      // machine cannot be read: an empty list is not its answer either, so the
+      // chats the tab has open stay open.
       hasAuthoritativeSessionsRef.current = false;
       if (tabMachineReconnectingRef.current && hasLoadedOnceRef.current) {
-        // A dropped link that ADE is bringing back: the rows it last sent stay
-        // on screen, and nothing asks the machine until its address returns
-        // (the pin change refreshes the list then). A Disconnect or a removed
-        // machine is not "reconnecting" and clears below.
+        // A dropped link ADE is bringing back: the rows it last sent stay on
+        // screen, read-only under the "Reconnecting" line, and nothing asks
+        // the machine until its address returns (the pin change refreshes the
+        // list then).
         setLoading(false);
         return;
       }
+      // A Disconnect, or a machine that is off or removed: its rows cannot be
+      // read, so they go and the list shows "No computer connected" with Connect.
       setHostSessions([]);
       setLoading(false);
       return;
     }
+    // The copy this read is for. Two bindings can share a root (one repository
+    // on two machines): only the state key and the pin tell their rows apart.
+    const requestedStateKey = projectStateKeyRef.current;
+    const requestedPinKey = hostPin.key;
+    // Another machine's rows belong to the account they were read under.
+    const requestedAccount = accountReadStamp();
     const showLoading = options.showLoading ?? true;
     if (refreshInFlightRef.current) {
       if (refreshQueuedRef.current) {
@@ -1971,8 +2002,19 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
           hostPin,
         )
       ).filter((session) => !session.archivedAt);
-      if (projectRootRef.current !== requestedProjectRoot) {
+      if (
+        projectRootRef.current !== requestedProjectRoot
+        || projectStateKeyRef.current !== requestedStateKey
+        || (tabCopyPinRef.current?.key ?? null) !== requestedPinKey
+      ) {
         return;
+      }
+      // Read through another machine's copy before an account change: that
+      // account's rows are not shown. This is no answer, so the list is read
+      // again (queued behind this read) and the caller awaits that read: a
+      // first load never takes the dropped read for an empty list.
+      if (!isReadStillOwned(requestedPinKey, requestedAccount)) {
+        return refresh(options);
       }
       // Counted before the optimistic rows below join `rows`: only what the host listed counts.
       if (awaitingHostRow) noteChatLaunchSourceRead(bindingKey, readStartedAtMs, new Set(rows.map((session) => session.id)));
@@ -2056,7 +2098,10 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
       setHostSessions((prev) => reconcileRowsById(prev, rows));
       hasLoadedOnceRef.current = true;
       hasAuthoritativeSessionsRef.current = true;
-      if (pendingProjectSwitchRef.current === requestedProjectRoot) {
+      // The guard holds a state key, not a root: on a tab on another machine
+      // the two differ (`remote:<target>:<project>`), and only the key lowers
+      // it, so the rows are mirrored into the project's cache.
+      if (pendingProjectSwitchRef.current != null && pendingProjectSwitchRef.current === projectStateKeyRef.current) {
         pendingProjectSwitchRef.current = null;
       }
     } finally {
@@ -2093,7 +2138,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   }, []);
 
   const scheduleBackgroundRefresh = useCallback((delayMs = 450) => {
-    if (!isWorkRoute) return;
+    if (!listShown) return;
     if (backgroundRefreshTimerRef.current != null) return;
     backgroundRefreshTimerRef.current = window.setTimeout(() => {
       backgroundRefreshTimerRef.current = null;
@@ -2103,7 +2148,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
       }
       void refresh({ showLoading: false }).catch(() => {});
     }, delayMs);
-  }, [isWorkRoute, refresh]);
+  }, [listShown, refresh]);
 
   const markSessionListDirtyOrRefresh = useCallback((delayMs: number) => {
     invalidateSessionListCache();
@@ -2131,14 +2176,25 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
     // couple seconds" the user sees. The underlying IPC cache
     // (sessionListCache) is already keyed per project, so DON'T invalidate it
     // either — leave each project's hot cache alone.
+    //
+    // The rows on screen are already this project's (the effect ran again for
+    // the same project: a new store object for its surface): nothing to reset.
+    // Seeding again from a store that has not mirrored them yet emptied a warm
+    // tab's list and refilled it from the next read, every card mounted anew.
+    if (projectStateKey != null && hostSessionsKeyRef.current === projectStateKey) return;
+    hostSessionsKeyRef.current = projectStateKey;
     const cachedSessions =
       (projectStateKey
         ? appStore.getState().sessionsCacheByProject[projectStateKey]
+          // A surface made again (LRU) starts from what the root kept of it.
+          ?? rootAppStoreApi.getState().sessionsCacheByProject[projectStateKey]
         : undefined) ?? null;
     pendingProjectSwitchRef.current = projectStateKey;
     hasAuthoritativeSessionsRef.current = false;
     setHostSessions(cachedSessions ?? []);
-    setLoading(false);
+    // No rows kept for this project: the list has not answered yet, so it reads
+    // as loading (not "No chats yet") until the first read lands.
+    setLoading(cachedSessions == null);
     if (refreshQueuedRef.current) {
       refreshQueuedRef.current.deferred.reject(new Error("projectRoot changed"));
       refreshQueuedRef.current = null;
@@ -2180,7 +2236,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   }, [appStore, hostSessions, projectStateKey]);
 
   useEffect(() => {
-    if (!projectRoot || !isWorkRoute) return;
+    if (!projectRoot || !listShown) return;
     if (pendingProjectSwitchRef.current != null) return;
     if (!missingSessionLaneIdsSignature) {
       laneRecoveryRefreshKeyRef.current = null;
@@ -2189,18 +2245,31 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
     const recoveryKey = `${projectStateKey}:${missingSessionLaneIdsSignature}`;
     if (laneRecoveryRefreshKeyRef.current === recoveryKey) return;
     laneRecoveryRefreshKeyRef.current = recoveryKey;
+    // Fresh: this runs once per missing set, and a read already on its way
+    // may predate the lane (a CTO spawn makes the lane, then its chat).
     void refreshLanes({
       includeStatus: false,
       includeSnapshots: false,
       includeConflictStatus: false,
+      fresh: true,
     }).catch(() => {});
   }, [
-    isWorkRoute,
+    listShown,
     missingSessionLaneIdsSignature,
     projectRoot,
     projectStateKey,
     refreshLanes,
   ]);
+
+  // A sign-out or another account: another machine's rows on screen go (its
+  // cached rows went with `accountOwnedCaches.ts`), and the list below reads
+  // that copy again under the new account, as a first load.
+  const accountDropEpoch = useAccountOwnedReadEpoch(projectStateKey);
+  useOnAccountOwnedDrop(projectStateKey, () => {
+    hasLoadedOnceRef.current = false;
+    hasAuthoritativeSessionsRef.current = false;
+    setHostSessions([]);
+  });
 
   useEffect(() => {
     if (!projectRoot || !projectStateKey || !isWorkRoute) return;
@@ -2215,15 +2284,10 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
       load: (attempt) => refresh({ showLoading: attempt === 1 && isInitialLoad, force: isInitialLoad || attempt > 1 }),
       onRetryingChange: setFirstLoadRetrying,
     });
-  }, [isWorkRoute, projectRoot, projectStateKey, refresh, remoteTargetId, tabCopyPinKey, tabMachineReconnecting]);
+  }, [accountDropEpoch, isWorkRoute, projectRoot, projectStateKey, refresh, remoteTargetId, tabCopyPinKey, tabMachineReconnecting]);
 
-  // Held under CTO or History, the list is on screen in the sidebar even though
-  // Work is not: load it once, or it reads "No sessions" when the app opens
-  // straight onto CTO.
-  const sidebarHeld = useProjectSidebarHeld();
-  // These reads go to whichever project the window shows, so a parked tab that
-  // kept loading would fill itself with the visible project's chats.
-  const isVisibleProject = useRootAppStore((s) => selectActiveProjectStateKey(s) === projectStateKey);
+  // Held in the sidebar: load it once, or it reads "No sessions" when the app
+  // opens straight onto CTO.
   useEffect(() => {
     if (!projectRoot || !projectStateKey || isWorkRoute || !sidebarHeld || !isVisibleProject) return;
     if (hasLoadedOnceRef.current) return;
@@ -2236,11 +2300,11 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   }, [isVisibleProject, isWorkRoute, projectRoot, projectStateKey, refresh, remoteTargetId, sidebarHeld]);
 
   useEffect(() => {
-    if (isWorkRoute) return;
+    if (listShown) return;
     if (backgroundRefreshTimerRef.current == null) return;
     window.clearTimeout(backgroundRefreshTimerRef.current);
     backgroundRefreshTimerRef.current = null;
-  }, [isWorkRoute]);
+  }, [listShown]);
 
   useEffect(() => {
     // Refresh scheduling is active-binding-only; foreign slices have their own
@@ -2391,7 +2455,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
 
   useEffect(() => {
     const hostPin = tabCopyPinRef.current;
-    if (!isWorkRoute || !hostPin) return;
+    if (!listShown || !hostPin) return;
     const unsubExit = window.ade.pty.onExit((event) => {
       const currentProjectRoot = projectRootRef.current;
       if (event.projectRoot && event.projectRoot !== currentProjectRoot) return;
@@ -2413,26 +2477,26 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
       }
       clearInterval(t);
     };
-  }, [isRemoteProject, isWorkRoute, markSessionListDirtyOrRefresh, projectRoot, scheduleBackgroundRefresh, tabCopyPinKey]);
+  }, [isRemoteProject, listShown, markSessionListDirtyOrRefresh, projectRoot, scheduleBackgroundRefresh, tabCopyPinKey]);
 
   useEffect(() => {
     const hostPin = tabCopyPinRef.current;
-    if (!isWorkRoute || !hostPin) return;
+    if (!listShown || !hostPin) return;
     const unsubscribe = window.ade.agentChat.onEvent((payload) => {
       if (!shouldRefreshSessionListForChatEvent(payload)) return;
       markSessionListDirtyOrRefresh(220);
     }, hostPin);
     return unsubscribe;
-  }, [isWorkRoute, markSessionListDirtyOrRefresh, tabCopyPinKey]);
+  }, [listShown, markSessionListDirtyOrRefresh, tabCopyPinKey]);
 
   useEffect(() => {
     const hostPin = tabCopyPinRef.current;
-    if (!isWorkRoute || !hostPin) return;
+    if (!listShown || !hostPin) return;
     const unsubscribe = window.ade.sessions.onChanged(() => {
       markSessionListDirtyOrRefresh(80);
     }, hostPin);
     return unsubscribe;
-  }, [isWorkRoute, markSessionListDirtyOrRefresh, tabCopyPinKey]);
+  }, [listShown, markSessionListDirtyOrRefresh, tabCopyPinKey]);
 
   useEffect(() => {
     return () => {
@@ -2443,7 +2507,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   }, []);
 
   useEffect(() => {
-    if (!isWorkRoute) return;
+    if (!listShown) return;
     const refreshVisibleWork = () => {
       if (document.visibilityState !== "visible") return;
       const hadHiddenChanges = pendingHiddenSessionRefreshRef.current;
@@ -2458,7 +2522,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
       window.removeEventListener("focus", refreshVisibleWork);
       document.removeEventListener("visibilitychange", refreshVisibleWork);
     };
-  }, [isRemoteProject, isWorkRoute, scheduleBackgroundRefresh]);
+  }, [isRemoteProject, listShown, scheduleBackgroundRefresh]);
 
   // Cancel/Delete (or a fallback to the legacy launch path) removed a launch:
   // close its tab and, if it was on screen, go back to the draft of that kind so
@@ -3184,6 +3248,8 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   );
 
   return {
+    /** The list is on screen: on Work, or held in the sidebar under CTO or History. */
+    listShown,
     // Raw active-binding inventory; SessionListPane layers foreign rows from
     // the cross-machine store rather than treating them as local refresh data.
     sessions,

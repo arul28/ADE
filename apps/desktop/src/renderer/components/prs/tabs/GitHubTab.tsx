@@ -14,6 +14,7 @@ import { selectActiveProjectRoot, useAppStore, useAppStoreApi } from "../../../s
 import type { UnmappedAffordance } from "../detail/PrDetailPane";
 import { usePrs } from "../state/PrsContext";
 import {
+  prRouteCoordinatesKey,
   prRouteCoordinatesMatch,
   type PrDetailRouteTab,
   type PrRouteSelectionTarget,
@@ -30,6 +31,7 @@ import {
   githubCoordKey,
   selectionTargetForItem,
   formatGitHubSnapshotError,
+  type GitHubReadNotice,
   initialGitHubFilterSelections,
   matchesFilter,
   normalizeGitHubFilter,
@@ -134,7 +136,10 @@ export function GitHubTab({
     () => initialWarmCacheRef.current?.snapshot ?? null,
   );
   const [loading, setLoading] = React.useState(() => !initialWarmCacheRef.current?.snapshot);
-  const [error, setError] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<GitHubReadNotice | null>(null);
+  const handleRowActionError = React.useCallback((message: string) => {
+    setError({ text: message, kind: "failure" });
+  }, []);
   const [filter, setFilter] = React.useState<GitHubFilter>(() => normalizeGitHubFilter(initialWarmCacheRef.current?.filter));
   const [sort, setSort] = React.useState<GitHubTabSort>(
     () => normalizeGitHubTabSort(selectedSort ?? initialWarmCacheRef.current?.sort),
@@ -428,6 +433,19 @@ export function GitHubTab({
     return unsubscribe;
   }, [active, currentHistoryPageLimit, loadSnapshot]);
 
+  // A hot refresh armed just before the page was parked does not fire behind
+  // another project. It stays due: the revisit read below runs it on the next
+  // show even when the copy is younger than the revisit window, since it was
+  // armed for a change that copy does not have.
+  const hotRefreshDueRef = React.useRef(false);
+  React.useEffect(() => {
+    if (active || hotRefreshTimerRef.current == null) return;
+    window.clearTimeout(hotRefreshTimerRef.current);
+    hotRefreshTimerRef.current = null;
+    hotRefreshUntilRef.current = 0;
+    hotRefreshDueRef.current = true;
+  }, [active]);
+
   // Shown again after a while away: read once if the copy is older than the
   // revisit window, the same rule a fresh mount follows.
   const wasActiveRef = React.useRef(active);
@@ -435,11 +453,14 @@ export function GitHubTab({
     const wasActive = wasActiveRef.current;
     wasActiveRef.current = active;
     if (!active || wasActive) return;
-    if (Date.now() - lastSnapshotLoadedAtRef.current < GITHUB_TAB_REVISIT_CACHE_TTL_MS) return;
+    const hotRefreshDue = hotRefreshDueRef.current;
+    hotRefreshDueRef.current = false;
+    if (!hotRefreshDue && Date.now() - lastSnapshotLoadedAtRef.current < GITHUB_TAB_REVISIT_CACHE_TTL_MS) return;
     const includeExternalClosed =
       externalHistoryLoadedRef.current || filterRef.current !== "open";
     void loadSnapshot({
       silent: snapshotRef.current != null,
+      ...(hotRefreshDue ? { force: true, automaticRefresh: true } : {}),
       ...(includeExternalClosed ? { includeExternalClosed: true, historyPageLimit: currentHistoryPageLimit() } : {}),
     });
   }, [active, currentHistoryPageLimit, loadSnapshot]);
@@ -574,7 +595,10 @@ export function GitHubTab({
     }
     if (missingLinkedPrHydrationRef.current === missingLinkedPrId) return;
     missingLinkedPrHydrationRef.current = missingLinkedPrId;
-    void onRefreshAll({ prId: missingLinkedPrId }).catch(() => {});
+    void onRefreshAll({ prId: missingLinkedPrId }).catch(() => {
+      // A failed read stays due: the next run of this effect asks again.
+      if (missingLinkedPrHydrationRef.current === missingLinkedPrId) missingLinkedPrHydrationRef.current = null;
+    });
   }, [missingLinkedPrId, onRefreshAll]);
 
   const syntheticUnmappedId = selectedIsUnmapped && selectedItem
@@ -955,7 +979,7 @@ export function GitHubTab({
         list={{
           parentRef: listRef,
           onRowActionDone: handleRowActionDone,
-          onRowActionError: setError,
+          onRowActionError: handleRowActionError,
           filter,
           filterCounts,
           sort,
@@ -981,6 +1005,15 @@ export function GitHubTab({
           selectedStack,
           displayedItems,
           paneProps: detailPaneProps,
+          paneKey: detailPaneProps
+            // The repository reader's machine, not the lane owner's: a row whose
+            // lane is on another machine is the same PR on the same list.
+            ? `${readerPinKey ?? ""}|${prRouteCoordinatesKey({
+              prNumber: detailPaneProps.pr.githubPrNumber,
+              repoOwner: detailPaneProps.pr.repoOwner,
+              repoName: detailPaneProps.pr.repoName,
+            })}`
+            : null,
           onSelect: handleSelectItem,
           onSync: () => { void handleSync(); },
           onAddStackPullRequests: handleAddStackPullRequests,

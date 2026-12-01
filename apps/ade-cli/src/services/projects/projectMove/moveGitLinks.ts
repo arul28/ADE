@@ -84,7 +84,10 @@ export function relativeToRoot(candidate: string, spellings: string[]): string |
     const same = ignoresCase(root) ? head.toLowerCase() === root.toLowerCase() : head === root;
     if (!same) continue;
     if (candidate.length === root.length) return "";
-    if (candidate[root.length] === "/") return candidate.slice(root.length + 1);
+    // Windows paths may use either separator.
+    if (candidate[root.length] === "/" || (process.platform === "win32" && candidate[root.length] === "\\")) {
+      return candidate.slice(root.length + 1);
+    }
   }
   return null;
 }

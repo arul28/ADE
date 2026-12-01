@@ -77,6 +77,7 @@ export const CROSS_MACHINE_PERMISSION_FIELDS = [
   "opencodePermissionMode",
   "droidPermissionMode",
   "acpPermissionMode",
+  "devinPermissionMode",
   "cursorModeId",
   "cursorConfigValues",
 ] as const satisfies ReadonlyArray<keyof AgentChatCrossMachineTargetConfig>;
@@ -101,6 +102,7 @@ const CROSS_MACHINE_TARGET_CONFIG_FIELDS: Record<keyof AgentChatCrossMachineTarg
   copilotContextTier: true,
   copilotAutoTier: true,
   musePermissionMode: true,
+  devinPermissionMode: true,
   permissionMode: true,
   cursorModeId: true,
   cursorConfigValues: true,
@@ -297,6 +299,17 @@ export function normalizeGitRemoteIdentity(value: string | null | undefined): st
   } catch {
     return trimmed.replace(/[?#].*$/, "").replace(/\.git$/i, "").toLowerCase();
   }
+}
+
+/**
+ * True for a normalized origin (`normalizeGitRemoteIdentity`) that names a
+ * hosted repository (`github.com/owner/name`). A folder path normalizes too
+ * ("C:\x" reads as `c/\x`, "https://C:\x" as `c/x`), and nothing can clone it.
+ */
+export function isHostedRepositoryOrigin(origin: string | null | undefined): origin is string {
+  if (!origin || /[\\\s]/.test(origin)) return false;
+  const [host = "", ...path] = origin.split("/");
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?$/i.test(host) && path.filter(Boolean).length >= 2;
 }
 
 /** The fields of a registered project that say which checkout is the one in use. */

@@ -67,6 +67,11 @@ Measured with `route-sweep.mjs` (idle phase), `gpu-trace.mjs`, and
 | Settings › Passwords & Secrets (Logins with a login selected that has an authenticator code, so the live code counts down), idle after load: main-thread work and page elements | 2.4–2.8 ms/s, 1,083 elements (2026-11-13, `ade/passwords`) | 1.5–1.9 ms/s (Settings › Integrations in the same session 0.2–2.6 ms/s), about one layout per second from the code countdown (by design; the code is fetched again only when it runs out, every 30 s), 1,042–1,055 elements, no long task on opening. The redesign (one status bar instead of the switch and danger-zone cards) is lighter (`route-sweep.mjs` with `CDP_PORT`, against the Vite renderer preview in headless Chrome, not the Electron dev build, Mac Studio M4 Max, 2026-11-14, branch `ade/passwords-and-secrets`) | 30 ms/s; 3k elements |
 | Settings › Deleted & Archived › Recently deleted (was Storage & cleanup › Recently deleted; 39-chat list with a conversation preview), idle after load: main-thread work and page elements; list and reopen latency | — | 2026-11-26, after the split into Deleted & Archived and Disk space (one list for every online machine, grouped by day, a lane's chats under its row, search): 0.1 ms/s idle (Settings › General 0.3 ms/s and Disk space 0.3 ms/s in the same pass), 2,116 page elements with the Settings frame (General 2,408, Disk space 2,299), no long task on opening, 0 IPC/min idle. Small list only: 2 deleted lanes and no deleted chats, one machine (sync off) (`route-sweep.mjs`, second pass, Mac Studio M4 Max dev build, branch `ade/storage-cleanup-usage-mismatch` on `dacd62c29c`, load average ~6 from other agents, not the baseline machine). Earlier: 0.7–3.4 ms/s, 1,204–1,207 elements, no long task on opening, no animation, 0 IPC/min idle; `chat.listDeletedChats` adds no measurable time over an empty action (551–573 ms vs 552–561 ms CLI round trip); a 48 MB Claude conversation previews in ~1.4 s and reopens in ~1.0–1.4 s (`route-sweep.mjs`, Mac Studio M4 Max dev build, 2026-11-05, branch `ade/recently-deleted-chats-ef31f148` on `aa6f998f1`, sync off, not the baseline machine) | 30 ms/s; 3k elements |
 | Settings › Account (profile banner: avatar float + mesh), idle after 30 s: frames drawn, GPU swap, main-thread work | float looped forever: 240 frames/s, 54 ms/s GPU swap, 12.9 style recalcs/s, 7.9 ms/s | float stops after 3 cycles (18 s) and the mesh freezes at 20 s: 0 frames/s, 0.1 style recalcs/s, 6.6 ms/s; the first 18 s draw at the display rate like any CSS animation (Mac Studio M4 Max dev build, 2026-10-29, load average ~8 from other agents, not the baseline machine) | 0 frames/s after 30 s idle; 30 ms/s |
+| Settings › DAEX Cloud (the page remake, ADE-270): time from the nav click to page content (the credits hero), first visit and second visit, and layout shift after it shows | 832–845 ms on both visits: the status read and the computers read ran one after the other and nothing was kept between visits | first visit 28–30 ms, second 18–43 ms: the two reads start together and the page opens at once from the last known state, then the fresh read lands with no shift inside the page (0.011–0.052 total, all from the Settings sidebar). A first-ever open shows a skeleton the size of the page until the account is read (`measure-load.mjs` with a 400 ms mock read per call, 3 runs, against the Vite renderer preview in headless Chrome, not the Electron dev build, Mac Studio M4 Max, 2026-11-28, branch `ade/ad-price-desktop-and-web`, load average 20–40 from other agents, not the baseline machine) | 100 ms with a last known state |
+| Work and Settings › DAEX Cloud after the Mac settle re-reads and the chat queue's re-read (`ade/mac-surface-fixes`), with no Mac settling and no chat waiting: idle main-thread work, IPC, page elements, cloud reads while idle | Work 0.4–3.0 ms/s, 48–57 IPC/min, 747 elements; Settings › DAEX Cloud 1.8–2.2 ms/s, 25–39 IPC/min, 1,562 elements (base `8af73f005d`) | Work 1.4–1.7 ms/s, 46–54 IPC/min, 718–747 elements; Settings › DAEX Cloud 2.0–2.3 ms/s, 36–43 IPC/min, 1,562 elements: the same within noise. Zero `cloud.listMachines` and zero `adeCloud.chatMessages.list` while idle on both builds; each runs once when its page opens. While one Mac settles (queued, starting, saving its drive) and a surface that shows it is open: one list read every 4 s for the first minute, then every 15 s, none after 5 minutes (at most 31). A Stop now or Start click adds at most 3 reads in 15 s. A chat whose message waits for its sleeping computer: reads at 5, 15, 35 s, then every 30 s, 11 in 5 minutes, then none (`route-sweep.mjs` in a perf run with no chat streaming, 2 passes plus 2 Settings passes of 45 s per build, Mac Studio M4 Max dev build, 2026-11-28, sync off, dev account with one stopped Mac, load average 5–10 from other agents, not the baseline machine) | 30 ms/s; 0 cloud reads while idle |
+| Work with the header Activity popover closed, then open on a deleted DAEX Cloud computer's rows (the "computer deleted, chats saved" label and its 5-minute re-ask, `ade/activity-opens-resting-cloud-chat`): idle main-thread work, page elements, saved-chats reads while idle | closed 2.95–3.02 ms/s, open 1.44–1.48 ms/s; 875 / 964 elements (the trial's Activity files, `21d42784ee`) | closed 2.81–3.08 ms/s, open 1.52–1.60 ms/s; 875 / 964 elements: the same within noise. 0 saved-chats reads in each 30 s window. The re-ask runs only while an Activity surface (header popover, Activity pane, detail sheet) is open and shows an offline machine's rows: one timer for the oldest ask, then one `limit: 1` saved-chats read per machine every 5 minutes; with the surface closed or no such rows, no timer (`useDeletedCloudComputers.test.ts` checks both) (a CDP script on `Performance.getMetrics` like `route-sweep.mjs`'s idle phase, 6 s settle and 30 s idle, 2 passes per build, against the Vite renderer preview with `mockDeletedCloudActivity=1` in headless Chrome, not the Electron dev build, Mac Studio M4 Max, 2026-11-28, load average 7–10 from other agents, not the baseline machine) | 30 ms/s; 0 saved-chats reads while idle |
+| A chat's queued message waking its stopped DAEX Cloud computer (`ade/queue-wake-follows-list`): computer-list reads during one wake and while idle after it, desktop and DAEX Web | the list was read once at the send, before the server moved the computer, so the header stayed Waiting for a Mac (desktop) until a window focus | desktop: 62.6 IPC/min during one Mac wake (send to On, about 1.5 minutes), 16 list reads, most of them the settle re-reads every 4 s once the list shows the Mac queued or starting; the header followed Waiting for a Mac → Starting → On 8 s after the server marked the Mac on. DAEX Web, one run: 16 list reads in the 90 s from the send to On, header On 15 s after the server (the slow settle gap). After On: 0 list reads on both (the queue re-reads go on while the message waits, at most 5 minutes). Idle after the wake, Settings › DAEX Cloud 26.7–29.3 IPC/min with 0 list reads beyond the read on opening; Work with the stopped Mac's chat open 26.7–45.3 IPC/min, all its list reads from the existing rest watch for a dropped cloud connection (`crossMachineLanes.ts`, every 4 s for a minute, then the gap doubles to 30 s; not this change) (`route-sweep.mjs` in a perf run, 2 passes of 45 s, Mac Studio M4 Max dev build, and a counting proxy for DAEX Web, 2026-11-28, sync off, dev account with one Mac, load average 5–10 from other agents, not the baseline machine) | 30 ms/s; 0 list reads after On |
+| A DAEX Cloud computer the server stops with no click here (its own idle sleep, no credits left, another device), its chat on screen (`ade/header-follows-server-stop`): computer-list reads while it is On and idle, and how soon the chat header follows the stop, desktop and DAEX Web | desktop with its link up: no reads while idle; the header followed only when the link dropped, 33 s after the server's idle sleep. DAEX Web: the relay held the link open and the header said Awake for 105 s after the stop | one list read a minute per window while a cloud computer is On and shown (a connected one with nothing running: the cloud watch in `crossMachineLanes.ts`; one with no link at all: `cloudLaneAwakeWatch.ts`), 0 while the window is hidden (170 s hidden with the computer awake: 0 reads). Desktop idle with the link up: 60.0 IPC/min over 4 minutes, route-sweep 52 / 65.3 IPC/min against 65.3 / 88 before (noise: the link's stream events dominate), +1 list read a minute. DAEX Web: 6.25 requests/min against 6.0 (one list read is 2 requests). Desktop with no link: 42.7 IPC/min, the same one read a minute. The header followed the server's stop in 17 s (desktop) and 29 s (DAEX Web); at most a minute plus the read (`route-sweep.mjs` in a perf run, 2 passes of 45 s, plus the perf run's IPC log and a counting proxy for DAEX Web over 4 idle minutes, the server's stop times from the power log, 2026-11-29, Mac Studio M4 Max dev build, sync off, dev account with one Linux Small computer, load average 5–10 from other agents, not the baseline machine) | 30 ms/s; at most 1 list read a minute per window while idle, 0 while hidden |
 | PRs with running checks (3 spinners): frames drawn | 63/s | 30/s | 40/s |
 | PRs with running checks: GPU swap time | 118 ms/s | 57 ms/s | 80 ms/s |
 | Chat list cards: re-renders | ~15/s | 0 | 0 |
@@ -215,7 +220,7 @@ Run without the app (`scripts/perf/service/`).
 | Settings › MCP servers: scan of the provider CLI configs (169 KB `~/.claude.json`, 17 KB Codex `config.toml`; runs in Electron main, twice per page open) | one-off `tsx` loop over `scanProviderMcpConfigs`, 20 runs (no bench file yet) | — | 4–6 ms, 18 ms cold | 25 ms |
 | MCP App: file one app with the chat (218 KB page, its record, and the prune of a 40-app chat; `mcpAppStore.write`, runs in the brain once per tool call that has a page) | one-off `tsx` loop, 60 runs (no bench file yet) | — | 0.9–1.7 ms; reading one back 0.1 ms | 10 ms |
 | MCP App: tool result to transcript card (list lookup, `resources/read` through the live session, file, emit), 6 KB page | timestamps of the `tool_result` and `ade_card` events in a dev-brain transcript, Claude ×4 and Codex ×2 | — | 2–10 ms (Claude, first call of a session reads the tool list); 2 ms (Codex) | 100 ms |
-| Antigravity session logs (agy 1.5 SQLite, `antigravitySessionLog.ts`): the import list of agy conversations (`discoverAntigravitySessions`, limit 200), and the background watcher's reads (idle tick: two `stat` calls every 2 s while a subagent, background tool or held tool is open; a read after a change; the read at each turn's end; one preview page) | one-off bundle of the real modules run with ADE.app's Electron as Node over 252 real agy 1.4.7 logs; MacBook Pro M3 Pro, 18 GB, load average ~4, 2026-11-12, branch `ade/antigravity-agy-cli` (not the baseline machine) | list: 560-605 ms cold, longest event-loop block 86 ms; 247 ms warm (every open read every log twice) | list: 250-440 ms cold, longest block 22-32 ms (yields every 10 reads); 1.8-2.1 ms warm (each log's read and record kept while its mtime and size hold). Watcher: idle tick 2.8 µs; read after a change 0.35 ms median, 1.1 ms max; turn-end read 0.37 ms median, 2.8 ms max; preview page 0.41 ms median, 2.4 ms max | list warm 10 ms, cold block 50 ms (approved by the owner 2026-11-12) |
+| Antigravity session logs (agy 1.5 SQLite, `antigravitySessionLog.ts`): the import list of agy conversations (`discoverAntigravitySessions`, limit 200), and the background watcher's reads (idle tick: two `stat` calls every 2 s while a subagent or a daemon command is open, and for 90 s after one settles; a read after a change, plus a one-row status read per open daemon command; the read at each turn's end; one preview page) | one-off bundle of the real modules run with ADE.app's Electron as Node over 252 real agy 1.4.7 logs; MacBook Pro M3 Pro, 18 GB, load average ~4, 2026-11-12, branch `ade/antigravity-agy-cli` (not the baseline machine) | list: 560-605 ms cold, longest event-loop block 86 ms; 247 ms warm (every open read every log twice) | list: 250-440 ms cold, longest block 22-32 ms (yields every 10 reads); 1.8-2.1 ms warm (each log's read and record kept while its mtime and size hold). Watcher: idle tick 2.8 µs; read after a change 0.35 ms median, 1.1 ms max; turn-end read 0.37 ms median, 2.8 ms max; preview page 0.41 ms median, 2.4 ms max | list warm 10 ms, cold block 50 ms (approved by the owner 2026-11-12) |
 | Chat search across 37 registered projects (2,000 chat docs each, every doc a hit) | `search-fanout.bench.mts` | not from #1560: until 2026-10-13 the search loaded every project and blocked the brain past its 30 s watchdog | 325–341 ms, longest event-loop block 10 ms | 800 ms, block 50 ms |
 | Apple stream relay, one viewer, 2.5 Mb/s 60 fps stream, second half of a 30 s run: delay from the relay's send to the viewer (p50 / p90 / p99), frames delivered per second, and delta frames delivered ahead of a keyframe (checked by sequence number). 1 Mb/s 40 ms link, plus a fast Wi-Fi link that stalls 250 ms every 2 s | `apple-stream-pacing.bench.mts` | not paced (no acks, as before): 1 Mb/s 34.9 s / 43.9 s / 45.8 s, still growing; Wi-Fi stalls 9 / 70 / 239 ms, 57 fps | paced (the viewer acks): 1 Mb/s 52 / 73 / 240 ms, 58 fps, cap 2500 → 540–675 kb/s; Wi-Fi stalls 8 / 43 / 236 ms, 60 fps, 2 frames skipped; 0 undecodable throughout (also 600 kb/s 120 ms: 133 / 319 / 392 ms; 5 Mb/s 20 ms: 30 / 31 / 162 ms, no skips) | proposed, needs approval: p50 100 ms, p90 350 ms, ≥ 50 fps, 0 undecodable |
 | Apple pane, 3D view of an iPhone Duo (inner display, 2007×2853 frame), the simulator scrolling continuously (an agent drag every ~0.5 s), 20 s average: dev Electron renderer / GPU process CPU. The screen texture now follows the pane's size up to 1,600 px on its long side (was a fixed 512 wide, soft on Retina and in renders) | `ps` sampling (`%cpu` of the worktree's `--type=renderer` and `--type=gpu-process`), same window, same pane size, back to back; the chat UI was live in both runs (idle reads 24–28% / 50–61%) | 512: 36.6% / 64.4% | 1,600: 45.0% / 75.1% (Mac Studio M4 Max dev build, 2026-10-22, not the baseline machine) | not set yet; needs approval |
@@ -624,6 +629,14 @@ vs 1.3 s / 17 KB.
   on 3G (2.0 / 5.3 / 7.5 s; on the owner's 29 ms link 0.16 / 0.28 / 0.34 s; no
   target).
 
+Not measured on macOS: the dead-link rows (`desktop-remote.bench.mts
+deadlink`), the reads after a reconnect (`reconnect-reads`), a slow command on
+a phone connection (`phone-sync.bench.mts slow-command`), the two-brain rig
+rows (a warm switch to another machine's tab, session changes from another
+machine) and the GitHub request counts (`pr-github-requests`). They were
+measured on Windows: `docs/perf/windows-baseline.md`, **Project switch, other
+machines and GitHub reads**.
+
 ### Open items (measured, over budget or unbudgeted)
 
 - **Files tab switch:** 0–295 ms. The profile shows the kept-alive Work tab
@@ -780,6 +793,47 @@ you add a poll, a timer, a spawn, a read or a background job.
   chat title, must not load project instructions, settings or hooks.
 - **Never block the first usable frame on the brain.** Show the cached state
   first, then hand over to the live state.
+- **One effect follows the URL.** A page that writes its selection into the
+  URL and also reads the URL into its selection must not let the two overwrite
+  each other: they loop until the browser's navigation guard stops them, and
+  each turn reloads what the URL names. Found: a deep link to a PR with no
+  local row made 397 navigations and 198 detail loads in 20 s (renderer
+  browser mock, Windows). The PRs page now has one URL reader, which reads the
+  page's own router location, and a writer that never runs in a render where
+  the URL moved: 1 navigation and 1 detail load.
+- **A fallback poll does not re-read what an event feed already delivers.**
+  While the feed is proven healthy, the poll reads only what the feed cannot
+  carry, and the whole list rarely. Found: the cross-machine union read every
+  other machine's whole session list every 10 s; one printing shell on another
+  machine cost 85.3 KB down per 40 s, and a new session took 9.8 s to show.
+  Session events now trigger a narrow read of the named sessions, and the 10 s
+  tick reads only running rows while the feed is healthy, with the full list
+  once a minute: 46-62 KB per 40 s, a new session in 0.33 s (two-brain rig,
+  Windows).
+- **A read cache shares the read in flight, per key.** A cache that only keeps
+  finished answers lets every caller that arrives before the first answer send
+  its own request, so a caller storm becomes a request storm. Found: one PR
+  opened 190 times in 10 s sent 898 GitHub requests (120 counted against the
+  quota). The brain now joins a PR's read in flight and reuses it for 5 s
+  (`prGithubReadCache.ts`), and the renderer runs one live detail load per PR
+  (`prDetailLiveLoad.ts`): 22 requests, 17 counted (`pr-github-requests`
+  bench, Windows).
+- **A refusal is not retried on another credential of the same user.** GitHub
+  counts the quota per user, so a second token of the same user is refused the
+  same way. Found: with three credentials of one user and the quota spent, one
+  PR open met 12 refusals and 20 opens in 1 s met 119. After a spent quota
+  `githubService.ts` now tries only a credential known to be a different user
+  (`knownDifferentGithubUsers`): 2 and 9.
+- **A liveness check has a timeout of its own.** A link can go silent with no
+  close (a machine asleep, a Wi-Fi switch), and a check with no timeout of its
+  own waits as long as the link stays silent. It must also use only the open
+  connection: a check that dials wakes a sleeping DAEX Cloud computer. Found: a silent link was not noticed
+  within 45 s by the maintenance check (0 of 5 runs), and a read waiting on it
+  failed only after 46.0 s. `remoteLinkLiveness.ts` now pings with its own 8 s
+  wait and one 6 s retry, counts anything received as proof of life, and starts
+  the check when a call has waited 8 s with nothing received: noticed in
+  14.0 s, the read fails in 22.0 s, and a 10 s host stall or a busy 3G link is
+  still not taken for dead (`desktop-remote.bench.mts deadlink`, Windows).
 
 For each new poll, timer or spawn, state in the PR what it costs while the app
 is idle, and measure it with `process-cpu.sh` and `spawn-trace.cjs` (see
@@ -836,8 +890,10 @@ UI, against a running dev app (`scripts/perf/ui/`). The packaged app works too: 
 | `gpu-trace.mjs <secs>` | Frames drawn, GPU swap time and rendering phases, for the whole browser |
 | `render-count.mjs <secs> reload` | React commits and which components re-render, and why (changed props or hooks) |
 | `chat-switch.mjs [rounds]` | Clicks through the chat list; time until each transcript settles, and long tasks |
+| `interaction.mjs lanes [rounds]` | The Lanes list from a switch: first row, first other-machine row, last PR chip, rows that changed State group, and whether a loading or empty message showed; for Work → Lanes, project A → B → A and a reload. `CAP_MS` sets the longest watch (8000 by default) |
 | `interaction.mjs tabs\|chats\|projects\|pickers [rounds]` | Per tab, chat or project switch, or composer picker open (`pickers`; `SCREENCAST=1` for a covered window): time to the first frame that shows a change, time until the page stops changing (`settled`, every DOM change), and long frames in between. `content settled` ignores decoration and tickers (`data-perf-ignore`, `aria-hidden` inside `<main>`), and `content ready` is when the page's `<main>` first has new text. The rules are in `scripts/perf/ui/settle.mjs`. Finer than long tasks, which miss every frame under 50 ms |
 | `press-to-paint.mjs chats\|tabs\|projects [rounds]` | The same switches from the hand: real mouse input (move, press, a held button, release) and the time from the press to the first frame that shows the new chat, page or project. `interaction.mjs` starts its clock in the click handler and cannot see the time the button is held |
+| `press-to-paint.mjs projects [rounds] --route <route>` | Parks every open project on one route (`lanes`, `prs`, `files`, `settings`, `work`, …), scrolls its biggest scroller to 40%, then presses the project tabs round-robin and watches the shown page for 4 s (`WATCH_MS`): time until the page is back to 90% of the elements and text it had when it was left, whether it is the same DOM node (a remount), whether its scroll was kept, and its last change. This is what a person sees as "the page reloaded" |
 | `press-to-paint.mjs rapid [runs]` | Presses several chat rows a fixed interval apart: time from the last press to the last chat's content, which earlier chats painted on the way, and the main-thread work of the whole burst |
 | `typing.mjs <keys>` | Types into the composer; keystroke events slower than 16 ms |
 | `composer-typing-renders.mjs --port <cdp> --transcript <chat .jsonl>` | Browser mock: component renders while 20 keys are typed into a real chat's composer, median and worst of 3, the top components, and with `--detail` which component started each render and which props changed |
@@ -858,8 +914,11 @@ Brain and services, no app needed (`scripts/perf/service/`, run from
 wall time and synced row changes), `db-reads <ade.db>` (the heaviest reads
 on a copy of a project database), `tree-watcher` (plus `tree-watcher-parity.mts`, a
 comparison and not a timing), `codex-app-server` (macOS: Codex app-server
-memory and thread start, one process per chat vs one shared). They read temp
-copies of state and never write to `~/.ade`.
+memory and thread start, one process per chat vs one shared),
+`pr-github-requests` (the real PR service against a fake GitHub that answers
+ETags: requests sent and requests counted against the quota for a PR open, a
+burst of opens, 15 PRs, a rate limit and a change of GitHub user; nothing goes
+to the network). They read temp copies of state and never write to `~/.ade`.
 `chat-transcript` is the chat renderer's own pipeline (live merge, display
 filter, row builder) run on real transcripts: one full pass as a chat opens,
 then 500 events one at a time as a turn streams.
@@ -869,13 +928,37 @@ landed page, reported per page (`--synthetic N` builds a transcript instead of
 reading one).
 
 Network and phone, no app needed (`scripts/perf/net/`, see its README):
-`slow-proxy.mjs` (3G/LTE/LAN shaping), `phone-sync.bench.mts` (headless
-phone, cold and reconnect), `replica-catchup.bench.mts` (a phone's first
-replica on a copy of any project database), `desktop-remote.bench.mts`
-(remote desktop connect), `make-synthetic-project.mts` (the seeded
-1,000-chat project), `measure-brain.mjs` (an isolated sync-ON brain; read
-the README before starting one: a bare sync brain binds 8787 first, scans
-and reaps other listeners, and edits `tailscale serve`).
+`slow-proxy.mjs` (3G/LTE/LAN shaping; faults `blackhole`, `--loss`,
+`reset`, `drop`, a profile change mid-run, `--schedule`, and a `--control`
+HTTP port for Windows), `phone-sync.bench.mts` (headless phone, cold and
+reconnect; `slow-command`: one command past the host's 60 s budget with
+neighbour requests on the same socket, with `slow-git.cjs` in the brain),
+`replica-catchup.bench.mts` (a phone's first replica on a copy of any project
+database), `desktop-remote.bench.mts` (remote desktop connect; `deadlink`
+with `--liveness current|pending|probe|legacy`: how long a dead link takes to
+notice, and that a stall or a busy link is not taken for dead;
+`reconnect-reads`: bytes and time of the first reads after a redial;
+`pty-stream`: what a hidden shell's output costs), `make-synthetic-project.mts`
+(the seeded 1,000-chat project), `measure-brain.mjs` (an isolated sync-ON
+brain; read the README before starting one: a bare sync brain binds 8787
+first, scans and reaps other listeners, and edits `tailscale serve`),
+`rig.mjs` (the rig's `up`/`down`/`reset`/`status` in Node, for Windows, macOS
+and Linux; no bash), and the guards every measurement brain and rig app loads:
+`no-github.cjs`, `no-agents.cjs` (with `rig-guard-kit.cjs`, checked by
+`guard-self-check.cjs`), `scratch-path-guard.cjs` (where a script may delete
+and write) and `process-identity.mjs` (stop only a pid whose start time and
+command line still match).
+
+Two rules every measurement follows, enforced by those guards:
+
+- **A measurement never calls GitHub.** A dev app or brain on the shared home
+  uses the owner's `gh` sign-in and spends the owner's GitHub budget; one
+  spent all of it. Measure GitHub traffic with the `pr-github-requests`
+  service bench and its fake GitHub.
+- **A measurement never runs an agent.** No bench, rig brain or rig app starts
+  a turn, spends a provider's usage or reaches a model.
+
+Details and the proof each run leaves: `scripts/perf/net/README.md`.
 
 Production-build chat streaming and typing:
 `scripts/perf-chat-stream.mjs` (headless Chromium against `vite preview`).
@@ -908,8 +991,10 @@ one 8.7 MB chat) and on a three-machine setup. To repeat or extend them:
    `lan`) in front of the brain, then `phone-sync.bench.mts`, or
    `run-phone-matrix.sh` for every profile. Each connect opens a fresh
    connection.
-5. **Several machines:** `rig.sh up`, then `rig-scenarios.mjs`, then always
-   `rig.sh down`, all inside one lock (see the header of `rig.sh`).
+5. **Several machines:** `rig.sh up` (or `node scripts/perf/net/rig.mjs up`
+   on any OS), then `rig-scenarios.mjs`, then always `rig.sh down` (or
+   `rig.mjs down`), all inside one lock (see the header of `rig.sh`). The rig's
+   brains and app load `no-github.cjs` and `no-agents.cjs`.
 6. **Desktop:** the UI scripts above against a dev app on the copy, and the
    service benches (`db-reads`, `chat-transcript`, `chat-backfill`) on it.
 7. **How a number counts.** Measure before and after on the same machine,
@@ -2419,6 +2504,11 @@ CPU and no page faults: a sleeping wait, which is what this lock wait is
 (25 ms sleeps until the holder, often an `ade` CLI call, lets go).
 
 ## Mac Studio (M4 Max): project switch and launch (2026-10-26)
+
+The kept Lanes and PRs pages (a parked project keeps its page mounted) and
+the per-route switch rows (`press-to-paint.mjs projects --route <r>`) were
+measured on Windows only, not on macOS: see `docs/perf/windows-baseline.md`,
+**Project switch, other machines and GitHub reads**.
 
 Lane `ade/perf-p3-switch-startup`, before is main at `e2f42f44c`. Not the
 baseline machine; other lanes' agents and benches were running (1-minute load

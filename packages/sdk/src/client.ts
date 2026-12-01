@@ -218,7 +218,7 @@ export async function createDaexChat(
   const recordError = (scope: string, error: unknown): void => {
     recentErrors.push({ at: new Date().toISOString(), scope, message: errorMessage(error) });
     while (recentErrors.length > MAX_RECENT_ERRORS) recentErrors.shift();
-    logger(`ade sdk: ${scope} failed: ${errorMessage(error)}`);
+    logger(`daex sdk: ${scope} failed: ${errorMessage(error)}`);
   };
 
   let disposed = false;
@@ -234,7 +234,7 @@ export async function createDaexChat(
       try {
         (listener as (value: DaexClientEventMap[E]) => void)(payload);
       } catch (error) {
-        logger(`ade sdk: a "${event}" listener threw: ${errorMessage(error)}`);
+        logger(`daex sdk: a "${event}" listener threw: ${errorMessage(error)}`);
       }
     }
   };
@@ -489,7 +489,7 @@ export async function createDaexChat(
         }
         if (refresh.mcpServers) {
           await existing.updateMcpServers(refresh.mcpServers).catch((error: unknown) => {
-            logger(`ade sdk: thread "${trimmedKey}" could not apply refresh.mcpServers: ${errorMessage(error)}`);
+            logger(`daex sdk: thread "${trimmedKey}" could not apply refresh.mcpServers: ${errorMessage(error)}`);
           });
         }
         return existing;
@@ -575,7 +575,7 @@ export async function createDaexChat(
               try {
                 listener(models);
               } catch (error) {
-                logger(`ade sdk: a models.onChange listener threw: ${errorMessage(error)}`);
+                logger(`daex sdk: a models.onChange listener threw: ${errorMessage(error)}`);
               }
             }
           })
@@ -823,7 +823,7 @@ export async function createDaexChat(
       clientListeners.clear();
       await runtime.dispose();
       hub.clear();
-      logger("ade sdk: disposed");
+      logger("daex sdk: disposed");
     },
   };
 

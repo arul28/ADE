@@ -121,6 +121,7 @@ import { createLaneShareAgentRate, createLaneShareHostService } from "./laneShar
 import { createLaneShareMoveService } from "./laneShareMoveService";
 import { createLaneShareRightsStore } from "../../../../desktop/src/main/services/lanes/laneShareRightsStore";
 import { ACCOUNT_SCOPE_ALL, accountRepoScopeKey } from "../../../../desktop/src/shared/accountSettingsScope";
+import { repositoryKeysOnThisComputer } from "../projects/accountProjectAliases";
 import { LANE_SHARE_DEFAULT_RIGHTS_KEY } from "../../../../desktop/src/shared/laneShareRights";
 import { readGitOriginUrl } from "../../../../desktop/src/main/services/projects/recentProjectSummary";
 import type { LaneShareHostEvent } from "./syncHostService";
@@ -716,12 +717,26 @@ export function createSyncService(args: SyncServiceArgs) {
   // The rights and counters of each share this machine serves: a local table
   // of this project's database, never synced.
   const laneShareRights = createLaneShareRightsStore({ db: args.db });
-  let laneShareRepoKey: { value: string | null } | null = null;
+  let laneShareOwnKey: { value: string | null } | null = null;
   // Read once: the origin of a project does not change while it is open.
-  const readLaneShareRepoKey = (): string | null => {
-    laneShareRepoKey ??= { value: accountRepoScopeKey(readGitOriginUrl(args.projectRoot)) };
-    return laneShareRepoKey.value;
+  const ownLaneShareKey = (): string | null => {
+    laneShareOwnKey ??= { value: accountRepoScopeKey(readGitOriginUrl(args.projectRoot)) };
+    return laneShareOwnKey.value;
   };
+  /**
+   * This project's repository keys for the signed-in account (`repositoryKeys`):
+   * a share names the repository's current address, and a grant or a move
+   * under any address this computer proved is this repository's. Only this
+   * account's own list and lookups decide: the other person's never do.
+   */
+  const laneShareKeys = () => {
+    const own = ownLaneShareKey();
+    if (!own) return null;
+    const status = accountAuthService.getStatus();
+    return repositoryKeysOnThisComputer(own, status.signedIn ? status.userId ?? null : null);
+  };
+  const readLaneShareRepoKey = (): string | null => laneShareKeys()?.write ?? null;
+  const isLaneShareRepoKey = (key: string): boolean => laneShareKeys()?.read.includes(key) ?? false;
   const laneShareService = createLaneShareHostService({
     access: {
       getAccessToken: (tokenOptions) => requireSignedInAccountAccessToken(accountAuthService, tokenOptions),
@@ -732,6 +747,7 @@ export function createSyncService(args: SyncServiceArgs) {
     store: laneShareRights,
     getHost: () => laneShareServingHost(),
     getRepoKey: readLaneShareRepoKey,
+    isOwnRepoKey: isLaneShareRepoKey,
     getProjectLabel: () => path.basename(args.projectRoot) || null,
     getLaneLabel: (laneId) => args.laneService.findLaneIdentity(laneId)?.name ?? null,
     refreshGrants: () => laneShareGrants.refresh(),
@@ -776,6 +792,7 @@ export function createSyncService(args: SyncServiceArgs) {
       },
     }),
     getRepoKey: readLaneShareRepoKey,
+    isOwnRepoKey: isLaneShareRepoKey,
     getAccountEmail: () => accountAuthService.getStatus().email?.trim() || null,
     notifyGuests: (grantId) => laneShareServingHost()?.notifyLaneShareGuestState(grantId),
     onEvent: (event) => args.onLaneShareEvent?.(event),
@@ -1387,6 +1404,7 @@ export function createSyncService(args: SyncServiceArgs) {
     laneShareGrants,
     laneShareRights,
     getLaneShareRepoKey: readLaneShareRepoKey,
+    isLaneShareRepoKey,
     laneShareMoves,
     onLaneShareEvent: args.onLaneShareEvent,
     getAccountAttestationConfig: args.getAccountAttestationConfig ?? (() =>

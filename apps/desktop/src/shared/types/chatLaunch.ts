@@ -153,6 +153,8 @@ export type ChatLaunchCloudState = {
   sizeId: string;
   /** How the size was chosen (`CloudLaunchSizeChoice`); absent is `picked`. */
   sizeChoice?: "default" | "picked" | "capped";
+  /** A DAEX Cloud Mac (`CloudServerLaunchRequest.os`); absent is Linux. */
+  os?: "linux" | "mac";
   /** Why the computer is bigger than the size asked for, in plain words ("Medium: this repo's setup needed more than 4 GB before."). */
   sizeNote?: string | null;
   /** The repository the lane clones, `github.com/owner/repo`: which project's views show this launch. */
@@ -181,6 +183,20 @@ export type ChatLaunchCloudState = {
    * without asking the computer.
    */
   computerGone?: boolean;
+  /** The server's note on a launch cancelled in its sign-in step: what the wait cost (`CloudLaunchRecord.endNote`). */
+  endNote?: string | null;
+  /**
+   * A cancelled launch whose computer isn't deleted yet (the provider refused
+   * the delete): `error` says so and who keeps trying. A cancel sent again
+   * ("Delete it now") tries the delete at once; false again once it's gone.
+   */
+  computerLeft?: boolean;
+  /**
+   * Someone used the launch's computer before its chat started (a terminal,
+   * another chat): a cancel deletes that work too, so its confirm says so
+   * (`CloudLaunchRecord.computerInUse`).
+   */
+  computerInUse?: boolean;
   /**
    * What the start's GitHub check (contract C4) could not settle, in plain
    * words: GitHub didn't answer whether the repository is public, and the
@@ -210,6 +226,16 @@ export type ChatLaunchCloudState = {
     jobId?: string | null;
     /** The provider shows a code after sign-in that goes back to the computer (Claude). */
     needsPastedCode?: boolean;
+    /** The chat's provider id (`claude`, `codex`, …), for the step's words. */
+    provider?: string | null;
+    /** When the computer stops waiting (ms since epoch); the card says how many minutes are left. */
+    expiresAt?: number | null;
+    /** The free model "Start with … instead" moves this launch to, while the account can use DAEX Free Models; null otherwise. */
+    freeModel?: { modelId: string; label: string } | null;
+    /** The account has a computer of its own: the card names Share my sign-ins. */
+    ownComputer?: boolean;
+    /** What the wait costs, in the server's words (free: "Nothing is charged…"); null on a size that uses no credits. */
+    charge?: { free: boolean; sentence: string } | null;
   };
 };
 
@@ -320,6 +346,7 @@ export type ChatLaunchChatSettings = Pick<
   | "droidPermissionMode"
   | "copilotPermissionMode"
   | "musePermissionMode"
+  | "devinPermissionMode"
   | "cursorModeId"
 >;
 
@@ -436,6 +463,12 @@ export type ChatLaunchCloudTarget = {
    */
   sizeChoice?: "default" | "picked" | "capped";
   /**
+   * `mac`: a DAEX Cloud Mac, only when a person picked it for this start or a
+   * caller asked for it by name (a saved default never makes a Mac for an
+   * agent). Absent is Linux. `sizeId` is still sent and ignored on a Mac.
+   */
+  os?: "linux" | "mac";
+  /**
    * The project's git origin as the launching window knows it (the one its
    * composer checked before Send), so main clones the same repository the
    * composer allowed. Absent: main reads the project's origin itself.
@@ -444,6 +477,14 @@ export type ChatLaunchCloudTarget = {
 };
 
 export type ChatLaunchIdArgs = { launchId: string };
+
+/**
+ * A cancel. `deleteComputer`: a DAEX Cloud launch whose computer someone used
+ * (`ChatLaunchCloudState.computerInUse`), cancelled after the person saw that
+ * warning and chose to delete that work too. Without it, the server keeps
+ * such a computer and only the launch ends.
+ */
+export type ChatLaunchCancelArgs = ChatLaunchIdArgs & { deleteComputer?: boolean };
 
 export type ChatLaunchQueueMessageArgs = {
   launchId: string;

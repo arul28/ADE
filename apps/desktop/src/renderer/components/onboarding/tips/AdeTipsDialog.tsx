@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
-import { Sparkle, X, type Icon } from "@phosphor-icons/react";
+import { Check, Sparkle, X, type Icon } from "@phosphor-icons/react";
 import { Dialog } from "../../ui/dialog";
 import { useAppStore } from "../../../state/appStore";
 import {
   ADE_TIP_GROUPS,
   ADE_TIPS,
+  adeTipGroup,
+  foundProgress,
   runTipAction,
   tipActionAvailable,
+  tipCanBeFound,
   tipsInGroup,
   type AdeTip,
   type AdeTipGroupId,
@@ -22,6 +25,8 @@ import {
 import { AdeTourCursorArt } from "../tour/AdeTourCursorArt";
 import { useGoTo } from "../spotlight/useGoTo";
 import { markTipTried, setTipCardsOff, tipCardsOff, useSuggestionRulesVersion } from "../../../onboarding/situationalSuggestions";
+import { useFoundFeatures } from "../../../onboarding/foundFeatures";
+import { foundAt, type FoundFeatures } from "../../../../shared/foundFeatures";
 import "./adeTips.css";
 import { BRAND } from "../../../../shared/brand";
 
@@ -39,7 +44,16 @@ import { BRAND } from "../../../../shared/brand";
 const SUGGESTED_ID = "suggested";
 
 type SectionId = AdeTipGroupId | typeof SUGGESTED_ID;
-type Section = { id: SectionId; label: string; blurb: string; icon: Icon; hue: string; count: number };
+type Section = {
+  id: SectionId;
+  label: string;
+  blurb: string;
+  icon: Icon;
+  hue: string;
+  count: number;
+  /** Of the group's tips DAEX can tell were used: how many were, of how many. */
+  progress?: { found: number; total: number };
+};
 
 /** The violet of ADE's cursor and accent, for the "For you" group. */
 const SUGGESTED_HUE = "#a78bfa";
@@ -59,6 +73,7 @@ export function AdeTipsDialog({
   const goTo = useGoTo();
   const hasProject = useAppStore((state) => state.project != null);
   const postponed = usePostponedSuggestions();
+  const found = useFoundFeatures();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef(new Map<SectionId, HTMLButtonElement>());
   /** Focus lands on the open group's chip, not the close button. */
@@ -82,8 +97,9 @@ export function AdeTipsDialog({
       icon: group.icon,
       hue: group.hue,
       count: tipsInGroup(group.id).length,
+      progress: foundProgress(found, group.id),
     })),
-  ], [postponed.length]);
+  ], [found, postponed.length]);
 
   const [picked, setPicked] = useState<SectionId | null>(() => {
     const focused = focusTipId ? ADE_TIPS.find((tip) => tip.id === focusTipId) : undefined;
@@ -152,10 +168,11 @@ export function AdeTipsDialog({
               Things worth <em>knowing</em>
             </h2>
             <p className="ade-tips-lede">
-              Optional. &ldquo;Try it&rdquo; jumps to the spot.
+              Optional. &ldquo;Try it&rdquo; jumps to the spot; a check means you have used it.
             </p>
             <TipCardsSwitch />
           </div>
+          <FoundDial found={found} />
           <button type="button" className="kit-icon-btn ade-tips-close" aria-label={`Close ${BRAND.NAME} Tips`} title="Close" onClick={close}>
             <X size={14} />
           </button>
@@ -187,6 +204,7 @@ export function AdeTipsDialog({
                 <SectionIcon size={14} weight={selected ? "fill" : "regular"} aria-hidden />
                 <span>{section.label}</span>
                 <span className="ade-tips-chip-count">{section.count}</span>
+                {section.progress && section.progress.total > 0 ? <ChipRing progress={section.progress} /> : null}
               </button>
             );
           })}
@@ -220,7 +238,10 @@ export function AdeTipsDialog({
                 <span className="ade-tips-intro-glyph" aria-hidden><ActiveIcon size={22} weight="fill" /></span>
                 <h3 className="ade-tips-intro-title">{active.label}</h3>
                 <p className="ade-tips-intro-blurb">{active.blurb}</p>
-                <span className="ade-tips-intro-count">{active.count} {active.count === 1 ? "tip" : "tips"}</span>
+                <span className="ade-tips-intro-count">
+                  {active.count} {active.count === 1 ? "tip" : "tips"}
+                  {active.progress && active.progress.total > 0 ? ` · ${active.progress.found} of ${active.progress.total} found` : ""}
+                </span>
               </article>
               {tiles.map((tip, index) => (
                 <TipTile
@@ -229,6 +250,7 @@ export function AdeTipsDialog({
                   index={index + 1}
                   focused={tip.id === focusTipId}
                   canTry={tipActionAvailable(tip.action)}
+                  foundAt={foundAt(found, tip.id) ?? null}
                   onTry={() => tryTip(tip)}
                 />
               ))}
@@ -247,16 +269,20 @@ function TipTile({
   index,
   focused,
   canTry,
+  foundAt,
   onTry,
 }: {
   tip: AdeTip;
   index: number;
   focused: boolean;
   canTry: boolean;
+  /** When the account first used this feature; null when not yet, or when DAEX cannot tell. */
+  foundAt: number | null;
   onTry: () => void;
 }) {
   const TipIcon = tip.icon;
   const { shot } = tip;
+  const foundMark = foundAt != null ? <FoundMark at={foundAt} /> : null;
   const tryButton = canTry ? (
     <button type="button" className="ade-tips-try" onClick={onTry} aria-label={`Try ${tip.title}`}>
       <span className="ade-tips-try-cursor" aria-hidden><AdeTourCursorArt /></span>
@@ -271,11 +297,13 @@ function TipTile({
         data-tip-id={tip.id}
         data-focused={focused || undefined}
         data-can-try={canTry || undefined}
+        data-found={foundAt != null || undefined}
         style={staggerStyle(index)}
       >
         <div className="ade-tips-tile-top">
           <span className="ade-tips-tile-icon" aria-hidden><TipIcon size={18} weight="duotone" /></span>
           <h4 className="ade-tips-tile-name">{tip.title}</h4>
+          {foundMark}
           {tryButton}
         </div>
         <p className="ade-tips-tile-headline">{tip.sentence}</p>
@@ -293,10 +321,12 @@ function TipTile({
       data-tip-id={tip.id}
       data-focused={focused || undefined}
       data-can-try={canTry || undefined}
+      data-found={foundAt != null || undefined}
       style={staggerStyle(index)}
     >
       <div className="ade-tips-tile-top">
         <span className="ade-tips-tile-icon" data-large="true" aria-hidden><TipIcon size={26} weight="duotone" /></span>
+        {foundMark}
         {tryButton}
       </div>
       <div className="ade-tips-tile-text">
@@ -309,6 +339,113 @@ function TipTile({
         </div>
       ) : null}
     </article>
+  );
+}
+
+const FOUND_DATE = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+/** "Found Nov 30": a used feature, quiet; Try it still takes you there. */
+function FoundMark({ at }: { at: number }) {
+  const date = FOUND_DATE.format(new Date(at));
+  return (
+    <span className="ade-tips-found" title={`You first used this on ${new Date(at).toLocaleDateString()}`}>
+      <Check size={11} weight="bold" aria-hidden />
+      <span>Found {date}</span>
+    </span>
+  );
+}
+
+/** The found dial's size, ring width and the gap between segments, in px. */
+const DIAL_SIZE = 76;
+const DIAL_STROKE = 6;
+const DIAL_GAP = 2.2;
+
+/** Every feature DAEX can tell you used, one segment each in its group's colour, lit once found. */
+function FoundDial({ found }: { found: FoundFeatures }) {
+  const segments = useMemo(() => ADE_TIPS.filter((tip) => tipCanBeFound(tip.id)), []);
+  const { found: count, total } = foundProgress(found);
+  if (total === 0) return null;
+  const radius = (DIAL_SIZE - DIAL_STROKE) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const step = circumference / total;
+  // Round ends reach half a stroke past each dash; past a couple of dozen
+  // features they would run together, so small segments get square ends.
+  const round = step >= DIAL_STROKE + DIAL_GAP * 2;
+  const gap = round ? DIAL_GAP : Math.min(DIAL_GAP, step * 0.3);
+  const length = Math.max(step - (round ? DIAL_GAP + DIAL_STROKE : gap), 0.5);
+  const complete = count === total;
+  return (
+    <div
+      className="ade-tips-dial"
+      data-complete={complete || undefined}
+      role="img"
+      aria-label={`${count} of ${total} features found`}
+      title={complete ? "You have found every feature DAEX can spot." : `${count} of ${total} features found. A feature counts the first time you use it, on any computer or your phone.`}
+    >
+      <svg width={DIAL_SIZE} height={DIAL_SIZE} viewBox={`0 0 ${DIAL_SIZE} ${DIAL_SIZE}`} aria-hidden>
+        <g transform={`rotate(-90 ${DIAL_SIZE / 2} ${DIAL_SIZE / 2})`}>
+          {segments.map((tip, index) => {
+            const lit = foundAt(found, tip.id) !== undefined;
+            return (
+              <circle
+                key={tip.id}
+                className="ade-tips-dial-seg"
+                data-lit={lit || undefined}
+                cx={DIAL_SIZE / 2}
+                cy={DIAL_SIZE / 2}
+                r={radius}
+                fill="none"
+                strokeWidth={DIAL_STROKE}
+                strokeLinecap={round ? "round" : "butt"}
+                strokeDasharray={`${length} ${circumference - length}`}
+                strokeDashoffset={-(index * step + (step - length) / 2)}
+                style={hueStyle(adeTipGroup(tip.group).hue)}
+              />
+            );
+          })}
+        </g>
+      </svg>
+      <span className="ade-tips-dial-text">
+        <span className="ade-tips-dial-count">{count}</span>
+        <span className="ade-tips-dial-total">of {total}</span>
+      </span>
+      <span className="ade-tips-dial-label">found</span>
+    </div>
+  );
+}
+
+/** A chip's share of found features, as a small ring. */
+function ChipRing({ progress }: { progress: { found: number; total: number } }) {
+  const size = 13;
+  const stroke = 2;
+  const radius = (size - stroke) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const share = progress.total ? progress.found / progress.total : 0;
+  return (
+    <svg
+      className="ade-tips-chip-ring"
+      data-complete={progress.found === progress.total || undefined}
+      width={size}
+      height={size}
+      viewBox={`0 0 ${size} ${size}`}
+      role="img"
+      aria-label={`${progress.found} of ${progress.total} found`}
+    >
+      <circle cx={size / 2} cy={size / 2} r={radius} fill="none" strokeWidth={stroke} className="ade-tips-chip-ring-track" />
+      {share > 0 ? (
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          strokeWidth={stroke}
+          strokeLinecap="round"
+          className="ade-tips-chip-ring-fill"
+          strokeDasharray={`${share * circumference} ${circumference}`}
+          transform={`rotate(-90 ${size / 2} ${size / 2})`}
+        />
+      ) : null}
+    </svg>
   );
 }
 
@@ -390,7 +527,7 @@ function TipCardsSwitch() {
   const off = tipCardsOff();
   return (
     <p className="ade-tips-cards-switch">
-      {off ? "Tips stay here." : "Now and then, one you haven't tried shows in the corner."}
+      {off ? "Tips stay here." : "Now and then, one you haven't tried shows in the corner, or a note when you find one."}
       <button type="button" className="ade-tips-cards-switch-btn" onClick={() => setTipCardsOff(!off)}>
         {off ? "Show them now and then" : "Turn off"}
       </button>

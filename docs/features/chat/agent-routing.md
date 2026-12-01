@@ -75,7 +75,7 @@ status comes from `main/services/pty/cliTurnSignals.ts`: Claude Code hooks
 | `opencode` | Pinned OpenCode server ([opencode-integration.md](opencode-integration.md)) | `services/opencode/*`, `agentChatService.ts` |
 | `pi` | Pinned Pi package loaded as a library in a forked worker | `piSdk*.ts` |
 | `muse` | `muse serve` over the Muse Session Protocol (`@muse-code/sdk` framing) | `museSdkHost.ts` |
-| `copilot` | `@github/copilot-sdk` on the pinned Copilot runtime ([copilot-sdk-provider.md](copilot-sdk-provider.md)) | `copilotSdk*.ts` |
+| `copilot` | `@microsoft/copilot-sdk` on the pinned Copilot runtime ([copilot-sdk-provider.md](copilot-sdk-provider.md)) | `copilotSdk*.ts` |
 | `qwen`, `kimi`, `grok`, `devin` | Pinned CLIs on the shared ACP host ([acp-providers-spec.md](acp-providers-spec.md)); Devin Cloud via `devin acp --cloud` | `acpHost/`, `acpHost/acpDialects/` |
 | `antigravity` | `agy acp` on the ACP host ([antigravity-provider.md](antigravity-provider.md)) | `acpDialects/antigravity*.ts` |
 
@@ -518,8 +518,9 @@ config-toml`) → native via `permissionMapping.ts`: Claude
 `claudePermissionMode`; Codex policy + sandbox; OpenCode
 `opencodePermissionMode`; Cursor `cursorModeId` (derived only for `full-auto` and
 `plan`, so a derived `agent` is never saved); Droid `droidPermissionMode` or
-absent; Pi uses the abstract field directly. The abstract field is saved beside
-the native ones.
+absent; Devin `devinPermissionMode` (Devin's own modes; Ask and Plan read as
+`plan`, see [acp-providers-spec.md](acp-providers-spec.md)); Pi uses the
+abstract field directly. The abstract field is saved beside the native ones.
 
 ### Interaction mode
 
@@ -622,6 +623,14 @@ vendors (`shared/backgroundUtilityModel.ts`, `sessionNaming.ts`):
 - One-shots for Qwen, Kimi, Grok, Droid, Devin, Pi, Antigravity and Copilot are
   text only.
 - Helpers run as the chat's own provider account.
+- No automatic call runs on a self-hosted model (`chat/selfHostedModel.ts`):
+  LM Studio, Ollama, a local Pi provider, a DAEX custom provider on a private
+  or local address, or an `opencode.json`-only provider with no price
+  (`openCodeSelfDefined` from the OpenCode inventory). Such a server often
+  holds one model at a time, and a late title or status call reloads the old
+  model over the next chat's (#2712). The chat keeps a title from its words and
+  the agent's own `daex chat note`; the automatic status line, the auto title,
+  and CLI auto titles are skipped. A rename the user asks for still runs.
 - DAEX chats wait ~8 s for a native title, then name a still-default one. Cursor
   Cloud names stay Cursor's. `manuallyNamed: true` stops auto-titles.
   `daex chat generate-names` regenerates.

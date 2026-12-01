@@ -5,6 +5,7 @@ import type {
   ListLanesArgs,
   OpenProjectBinding,
 } from "../../shared/types";
+import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 /**
  * Where a lane read goes. `pin` names the copy (machine) whose lanes are read;
@@ -112,3 +113,10 @@ export function invalidateLaneReadCache(): void {
   laneSnapshotInFlight.clear();
   laneReadGeneration += 1;
 }
+
+/** A sign-out or another account: a lane read on its way is not joined by a read made after it. */
+registerAccountOwnedCache("laneReadCache", () => {
+  laneListInFlight.clear();
+  laneSnapshotInFlight.clear();
+  keybindingsInFlight.clear();
+});

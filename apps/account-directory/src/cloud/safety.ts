@@ -1,10 +1,13 @@
+import { OWNER_MAC_TESTERS_PATH, handleOwnerMacTesters } from "./macSwitch";
+import { OWNER_MAC_TEMPLATE_PATH, handleOwnerMacTemplate } from "./macDrives";
+import { stopAccountMacs } from "./macProvider";
 import { captureCloudSafety, type CloudWaitUntil } from "./analytics";
 import { cancelAccountSubscription, savedCardFingerprints } from "./billing";
 import { blockedUsersAmong, forgetNotBlocked, isCloudBlocked } from "./blocks";
 import { constantTimeEqual } from "../githubApp/seal";
 import { sha256Hex } from "../sinkUtils";
 import { fail, json, readJson } from "./http";
-import { OWNER_AB_PATH, OWNER_ACCOUNT_PATH, OWNER_SETTINGS_PATH, handleOwnerAb, handleOwnerAccount, handleOwnerSettings } from "./ownerAccounts";
+import { OWNER_AB_PATH, OWNER_ACCOUNT_PATH, OWNER_AD_PRICE_PATH, OWNER_SETTINGS_PATH, handleOwnerAb, handleOwnerAccount, handleOwnerAdPrice, handleOwnerSettings } from "./ownerAccounts";
 import { OWNER_PHONE_BETA_PATH, handleOwnerPhoneBeta } from "./phoneBeta";
 import { stopAccountPhones } from "./phones";
 import { CloudProviderError, TRY_AGAIN_CODE, type CloudProvider } from "./provider";
@@ -90,7 +93,7 @@ export async function enforceBlockOnComputer(env: CloudEnv, provider: CloudProvi
   if (computer.status === "stopped") return;
   let status: string;
   try {
-    status = await provider.stopInstance(computer.instance_id);
+    status = await provider.stopInstance(computer.instance_id, "blocked");
   } catch (error) {
     // Gone already: nothing left to stop.
     if (error instanceof CloudProviderError && error.status === 404) return;
@@ -250,15 +253,25 @@ export async function blockAccount(env: CloudEnv, provider: CloudProvider | null
     reportCloudFailure("cloud.block_phone_stop_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
   });
 
-  const account = await env.DB.prepare("select user_id, stripe_subscription_id from cloud_accounts where user_id = ?")
-    .bind(userId).first<Pick<AccountRow, "user_id" | "stripe_subscription_id">>();
-  const subscriptionCancelled = Boolean(account?.stripe_subscription_id);
+  const account = await env.DB.prepare("select user_id, stripe_subscription_id, stripe_customer_id from cloud_accounts where user_id = ?")
+    .bind(userId).first<Pick<AccountRow, "user_id" | "stripe_subscription_id" | "stripe_customer_id">>();
+  // Its plan subscriptions end (every one its customer holds for it). A Stripe failure is thrown after the report,
+  // and the block sent again only retries the cancel.
+  let cancelled = 0;
+  let billingFailure: unknown = null;
+  if (account) {
+    try {
+      cancelled = await cancelAccountSubscription(env, account, now, "blocked_account");
+    } catch (error) {
+      billingFailure = error;
+    }
+  }
+  const subscriptionCancelled = cancelled > 0;
   if (!alreadyBlocked) {
-    await reportCloudAbuse(env, "account_blocked", userId, { reason, computers: computers.length, stopped, failed, subscriptionCancelled }, now);
+    await reportCloudAbuse(env, "account_blocked", userId, { reason, computers: computers.length, stopped, failed, subscriptionCancelled, billingFailed: billingFailure != null }, now);
     captureCloudSafety(env, waitUntil, userId, "blocked", "block", now);
   }
-  // Last: a Stripe failure throws, and the block sent again only retries the cancel.
-  if (account) await cancelAccountSubscription(env, account, now, "blocked_account");
+  if (billingFailure) throw billingFailure;
   return { computers: computers.length, stopped, failed, subscriptionCancelled, alreadyBlocked };
 }
 
@@ -283,7 +296,7 @@ export async function unblockAccount(env: CloudEnv, provider: CloudProvider | nu
 /* ---- The owner routes ---- */
 
 export const isCloudOwnerRequest = (path: string): boolean =>
-  path === OWNER_BLOCK_PATH || path === OWNER_UNBLOCK_PATH || path === OWNER_PHONE_BETA_PATH || path === OWNER_ACCOUNT_PATH || path === OWNER_SETTINGS_PATH || path === OWNER_AB_PATH;
+  path === OWNER_BLOCK_PATH || path === OWNER_UNBLOCK_PATH || path === OWNER_PHONE_BETA_PATH || path === OWNER_ACCOUNT_PATH || path === OWNER_SETTINGS_PATH || path === OWNER_AB_PATH || path === OWNER_AD_PRICE_PATH || path === OWNER_MAC_TESTERS_PATH || path === OWNER_MAC_TEMPLATE_PATH;
 
 /** Compares the bearer with `CLOUD_OWNER_TOKEN` in constant time (both hashed first, so length leaks nothing). */
 async function ownerTokenMatches(env: Pick<CloudEnv, "CLOUD_OWNER_TOKEN">, request: Request): Promise<boolean | null> {
@@ -333,6 +346,11 @@ export async function handleCloudOwnerRequest(request: Request, env: CloudEnv, p
   if (path === OWNER_ACCOUNT_PATH) return handleOwnerAccount(env, body, deps.now);
   if (path === OWNER_SETTINGS_PATH) return handleOwnerSettings(env, body, deps.now);
   if (path === OWNER_AB_PATH) return handleOwnerAb(env, body, deps.now);
+  if (path === OWNER_AD_PRICE_PATH) return handleOwnerAdPrice(env, body, deps.now);
+  // The DAEX Cloud Mac's testers (`macSwitch.ts`): one taken off has their Macs stopped, their drives kept.
+  if (path === OWNER_MAC_TESTERS_PATH) return handleOwnerMacTesters(env, body, deps.now, (userId) => stopAccountMacs(env, userId, deps.now));
+  // The Mac's template drive and DAEX release per channel (`infra/ade-cloud-mac/`).
+  if (path === OWNER_MAC_TEMPLATE_PATH) return handleOwnerMacTemplate(env as CloudEnv, body, deps.now);
   const userId = textField(body.userId, 200);
   const githubUserId = typeof body.githubUserId === "number" && Number.isSafeInteger(body.githubUserId) && body.githubUserId > 0 ? body.githubUserId : null;
   const cardFingerprint = textField(body.cardFingerprint, 100);

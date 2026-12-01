@@ -475,7 +475,9 @@ export function mapDroidSdkMessageToChatEvents(
       out.push({
         type: "activity",
         activity: "working",
-        detail: `Droid ${state}`,
+        // `authenticating` (SDK 0.11 `DroidWorkingState`) is Droid checking its
+        // Factory sign-in before the turn, not the model working.
+        detail: state === "authenticating" ? "Droid is checking its sign-in" : `Droid ${state}`,
         turnId,
       });
       return out;

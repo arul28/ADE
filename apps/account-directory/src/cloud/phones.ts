@@ -37,8 +37,13 @@
  * never pays for a minute nobody pays for.
  */
 
+import { handleMacWebhook } from "./macProvider";
 import { isCloudBlocked, sendOwnerAlert } from "./blocks";
-import { PHONE_CREDIT_MILLI_PER_MINUTE, accountWithUnsettledPhones, phoneCreditMilliOf, unsettledPhoneMilli } from "./credits";
+import { PHONE_CREDIT_MILLI_PER_MINUTE, accountWithUnsettledPhones, phoneBilledSecondsSql, phoneChargeSql, phoneCreditMilliOf, phoneSeconds, shownPhoneMinutes, unsettledPhoneMilli, wholePhoneMinutes } from "./credits";
+import { PHONE_MILLI_PER_MINUTE_V3 } from "./plans";
+import { settlePhoneAtEnd } from "./adPrice";
+import type { GravityEnv } from "./gravity";
+import { pricingV3Mode, pricingV3Reaches } from "./sponsoredSwitch";
 import { captureCloudPhone, type CloudWaitUntil } from "./analytics";
 import { freeCapRefuses } from "./costReport";
 import { readComputerSignal, settleFreePlanComputer } from "./freePlan";
@@ -50,6 +55,8 @@ import {
   CLOUD_PHONE_DEVICES,
   CLOUD_PHONE_PROVIDER_ABILITIES,
   CLOUD_PHONE_PROVIDERS,
+  CLOUD_PHONE_CHAT_ID_PATTERN,
+  CLOUD_PHONE_CHATS_PER_PHONE,
   CLOUD_PHONE_RECENT_SHOWN,
   cloudPhoneAbilitiesOf,
   cloudPhoneBuildNeedsOf,
@@ -59,6 +66,7 @@ import {
   isCloudPhoneProvider,
   type CloudAccountPhone,
   type CloudPhoneAccess,
+  type CloudPhoneChatUse,
   type CloudPhoneDevice,
   type CloudPhoneMinutes,
   type CloudPhoneProvider,
@@ -73,7 +81,7 @@ import {
 } from "./contract";
 import { readBoundedBody, sha256Hex } from "../sinkUtils";
 import { CLOUD_PLANS } from "./plans";
-import { forgetNomacLabel, nomacSignatureValid, phoneLabelFor, sessionOf, userIdOfLabel } from "./phoneNomac";
+import { forgetNomacLabel, nomacSignatureValid, phoneLabelFor, sessionOf, userIdOfLabel, webhookEndReason } from "./phoneNomac";
 import { LIVE_STATES, isoMs, sentryCode, type PhoneRead, type PhoneSession, type PhoneWhere } from "./phoneProvider";
 import { forgetRevylAccount } from "./phoneRevyl";
 import { isRevylBuildAction, routeRevylBuild, type RevylBuildEnd } from "./phoneRevylBuild";
@@ -132,6 +140,16 @@ export type PhoneRow = {
   credits: number;
   /** How much of its billed minutes is already in `used_milli` (thousandths of a credit). */
   credited_milli: number;
+  /** Pricing v3 (migration 0073): its full rate a minute (500), or null for 1,000, the rate before. */
+  rate_milli?: number | null;
+  /** Pricing v3: what its minutes at the ad price took off its credits (`adPrice.ts`). */
+  ad_saved_milli?: number;
+  /** Pricing v3: the start of its running ad minutes, or null on the full price. */
+  ad_mark_at?: number | null;
+  /** Pricing v3 (migration 0075): where the minutes taken off end, kept on the full price; only grows. */
+  ad_paid_until?: number | null;
+  /** Pricing v3: the lowest ad rate a minute any minute was taken off at; its charge's floor (`credits.ts`). */
+  ad_rate_milli?: number | null;
 };
 
 /**
@@ -179,39 +197,50 @@ function phoneFacts(session: PhoneSession, now: number) {
 }
 
 /** How a known row takes a newer answer: an ended phone never goes back to live, billed time and cost only grow. */
+/**
+ * End reasons of a phone ended at its last known time because its provider stopped answering (`checkUnreadPhone`):
+ * the provider said it has no such phone, its reads only failed, or they failed and a later stop landed. Its charge
+ * stays the seconds known at that end: a later answer (a webhook, a stop) never adds billed seconds to it.
+ */
+type EndedUnreadReason = "unread_gone" | "unreadable" | "unreadable_stopped";
+const ENDED_UNREAD_SQL = "('unread_gone', 'unreadable', 'unreadable_stopped')";
+
 const PHONE_MERGE_SQL = `
   state = case when cloud_phones.state = 'ended' then 'ended' else excluded.state end,
   device = coalesce(excluded.device, cloud_phones.device),
   ready_at = coalesce(cloud_phones.ready_at, excluded.ready_at),
   ended_at = coalesce(cloud_phones.ended_at, excluded.ended_at),
-  billed_seconds = max(cloud_phones.billed_seconds, excluded.billed_seconds),
+  billed_seconds = case when cloud_phones.end_reason in ${ENDED_UNREAD_SQL} then cloud_phones.billed_seconds
+    else max(cloud_phones.billed_seconds, excluded.billed_seconds) end,
   cost_micros = max(cloud_phones.cost_micros, excluded.cost_micros),
   end_reason = coalesce(cloud_phones.end_reason, excluded.end_reason),
   free = max(cloud_phones.free, excluded.free),
   provider_ref = coalesce(cloud_phones.provider_ref, excluded.provider_ref),
   updated_at = excluded.updated_at`;
 
-/** A credits phone's billed minutes in thousandths of a credit, as SQL on its `cloud_phones` row. */
-const BILLED_CREDIT_MILLI_SQL = `(((billed_seconds + 59) / 60) * ${PHONE_CREDIT_MILLI_PER_MINUTE})`;
+/** A credits phone's billed seconds at `now` in thousandths of a credit, as SQL on its `cloud_phones` row (`phoneBilledSeconds`). */
+const billedCreditMilliSql = (now: number): string => phoneChargeSql(phoneBilledSecondsSql(now));
 
 /**
- * A credits phone's newly billed minutes into its account's credits
- * (`used_milli`): what its billed minutes add past what was already counted
- * (`credited_milli`), so a repeated answer adds nothing. Only for a phone
+ * A credits phone's newly billed seconds into its account's credits
+ * (`used_milli`): what its billed seconds add past what was already counted
+ * (`credited_milli`), so a repeated answer adds nothing, and a phone charged
+ * by the old whole-minute rule (`credits.ts`) never gets credits back. Only for a phone
  * started in the account's current period: one that ran across the turn had
  * its time so far charged to the ending period by the turn
  * (`startFreshPeriod`), and its later minutes are not charged to the new one.
  * Statements for the save's own batch, after its upsert.
  */
 function phoneCreditStatements(db: D1Database, phoneId: string, now: number): D1PreparedStatement[] {
-  const newMilli = `(select max(0, ${BILLED_CREDIT_MILLI_SQL} - credited_milli) from cloud_phones
+  const billed = billedCreditMilliSql(now);
+  const newMilli = `(select max(0, ${billed} - credited_milli) from cloud_phones
     where phone_id = ? and credits = 1 and created_at >= cloud_accounts.period_start)`;
   return [
     db.prepare(`update cloud_accounts set used_milli = used_milli + ${newMilli}, updated_at = ?
       where user_id = (select user_id from cloud_phones where phone_id = ? and credits = 1) and coalesce(${newMilli}, 0) > 0`)
       .bind(phoneId, now, phoneId, phoneId),
-    db.prepare(`update cloud_phones set credited_milli = ${BILLED_CREDIT_MILLI_SQL}
-      where phone_id = ? and credits = 1 and credited_milli < ${BILLED_CREDIT_MILLI_SQL}`).bind(phoneId),
+    db.prepare(`update cloud_phones set credited_milli = ${billed}
+      where phone_id = ? and credits = 1 and credited_milli < ${billed}`).bind(phoneId),
   ];
 }
 
@@ -223,24 +252,26 @@ function phoneCreditStatements(db: D1Database, phoneId: string, now: number): D1
  * account's credits in the same write.
  */
 async function savePhone(
-  env: Pick<CloudEnv, "DB">,
+  env: CloudEnv,
   userId: string,
   session: PhoneSession,
   now: number,
-  { free = false, onlyLiveAccount = false }: { free?: boolean; onlyLiveAccount?: boolean } = {},
+  { free = false, onlyLiveAccount = false, rateMilli = null }: { free?: boolean; onlyLiveAccount?: boolean; rateMilli?: number | null } = {},
 ): Promise<boolean> {
   const facts = phoneFacts(session, now);
+  // Pricing v3: its last minutes at the ad price go in before its final charge (`adPrice.ts`).
+  if (facts.ended) await settlePhoneAtEnd(env as GravityEnv, session.id, Math.min(facts.endedAt ?? now, now));
   // `onlyLiveAccount`: a new row only while the account exists, checked in this write, so a deletion
   // that re-keyed its phones meanwhile never gets a row under the person's id back.
   const [saved] = await env.DB.batch([
     env.DB.prepare(`
-      insert into cloud_phones (phone_id, user_id, device, state, created_at, ready_at, ended_at, billed_seconds, cost_micros, end_reason, free, updated_at, provider, provider_ref, credits)
-      select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1
+      insert into cloud_phones (phone_id, user_id, device, state, created_at, ready_at, ended_at, billed_seconds, cost_micros, end_reason, free, updated_at, provider, provider_ref, credits, rate_milli)
+      select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?
       where ? = 0 or exists (select 1 from cloud_accounts where user_id = ? and deleted_at is null)
       on conflict(phone_id) do update set ${PHONE_MERGE_SQL}
     `).bind(
       session.id, userId, facts.device, facts.state, isoMs(session.created_at) ?? now, facts.readyAt, facts.endedAt,
-      facts.billedSeconds, facts.costMicros, facts.endReason, free ? 1 : 0, now, session.provider ?? "nomac", session.ref ?? null,
+      facts.billedSeconds, facts.costMicros, facts.endReason, free ? 1 : 0, now, session.provider ?? "nomac", session.ref ?? null, rateMilli,
       onlyLiveAccount ? 1 : 0, userId,
     ),
     ...phoneCreditStatements(env.DB, session.id, now),
@@ -267,7 +298,7 @@ async function updatePhone(env: CloudEnv, session: PhoneSession, now: number): P
       .bind(userId).first<Pick<AccountRow, "plan" | "stripe_status">>()
     : null;
   if (!userId || !account) return null;
-  if (!(await savePhone(env, userId, session, now, { free: accountRules(account) === "free", onlyLiveAccount: true }))) return null;
+  if (!(await savePhone(env, userId, session, now, { free: accountRules(account) === "free", onlyLiveAccount: true, rateMilli: await phoneStartRate(env, userId) }))) return null;
   logCloud("cloud.phone_recovered", { userId, phoneId: session.id });
   return { userId, wasEnded: false };
 }
@@ -279,17 +310,40 @@ export async function periodPhones(env: Pick<CloudEnv, "DB">, userId: string, si
   return rows.results ?? [];
 }
 
+
 /**
- * One phone's minutes: its provider's billed minutes, or for one running now
- * its time so far (whole minutes, up; never past one phone's longest, so a
- * row stuck as live can't grow without end).
+ * What the period's phones that one chat drove used (`CloudPhoneState.chatUse`):
+ * every one, not only the newest shown in `recent`, by the account's links.
  */
-function rowMinutes(row: PhoneRow, now: number): number {
-  const billed = Math.ceil(row.billed_seconds / 60);
-  const running = row.state === "live" && row.ready_at != null
-    ? Math.min(CLOUD_PHONE_MAX_MINUTES, Math.ceil(Math.max(0, now - row.ready_at) / 60_000))
-    : 0;
-  return Math.max(billed, running);
+async function chatUseOf(env: Pick<CloudEnv, "DB">, userId: string, chatId: string, rows: readonly PhoneRow[], now: number): Promise<CloudPhoneChatUse> {
+  const linked = await env.DB.prepare("select phone_id from cloud_phone_chats where user_id = ? and chat_id = ?").bind(userId, chatId).all<{ phone_id: string }>();
+  const ids = new Set((linked.results ?? []).map((row) => row.phone_id));
+  const used = rows.filter((row) => ids.has(row.phone_id));
+  const seconds = used.reduce((sum, row) => sum + phoneSeconds(row, now), 0);
+  return { minutes: shownPhoneMinutes(seconds), seconds, phones: used.length };
+}
+
+/**
+ * `POST /cloud/phone/chat`: links a chat to a phone of this account, in one
+ * write that holds only for the account's own phone of its current period
+ * (another account's phone id, or an older phone, links nothing), and for at
+ * most `CLOUD_PHONE_CHATS_PER_PHONE` chats a phone. A repeat changes nothing.
+ * The period's turn removes the links of the phones before it
+ * (`startFreshPeriod`), so the table holds one period's phones at most.
+ */
+async function linkPhoneChat(request: Request, env: CloudEnv, userId: string, now: number): Promise<Response> {
+  const body = await readJson(request);
+  const phoneId = typeof body?.phoneId === "string" ? body.phoneId : "";
+  const chatId = typeof body?.chatId === "string" ? body.chatId : "";
+  if (!phoneId || phoneId.length > 200 || !CLOUD_PHONE_CHAT_ID_PATTERN.test(chatId)) return fail("bad_request", "phoneId and chatId are the phone's id and the chat's id.", 400);
+  const saved = await env.DB.prepare(`
+    insert into cloud_phone_chats (phone_id, user_id, chat_id, created_at)
+    select p.phone_id, p.user_id, ?, ? from cloud_phones p join cloud_accounts a on a.user_id = p.user_id
+    where p.phone_id = ? and p.user_id = ? and p.created_at >= a.period_start
+      and (select count(*) from cloud_phone_chats where phone_id = p.phone_id) < ?
+    on conflict (phone_id, chat_id) do nothing
+  `).bind(chatId, now, phoneId, userId, CLOUD_PHONE_CHATS_PER_PHONE).run();
+  return json({ ok: true, linked: (saved.meta?.changes ?? 0) > 0 });
 }
 
 /** The period's phones as a person reads where the minutes went (rows are newest first). */
@@ -298,7 +352,8 @@ function recentPhonesOf(rows: readonly PhoneRow[], now: number): CloudPhoneUse[]
     id: row.phone_id,
     startedAt: row.created_at,
     endedAt: row.state === "live" ? null : row.ended_at,
-    minutes: rowMinutes(row, now),
+    minutes: wholePhoneMinutes(phoneSeconds(row, now)),
+    seconds: phoneSeconds(row, now),
     device: row.device,
     ended: row.state === "live" ? null : row.end_reason ?? "on_its_own",
   }));
@@ -317,6 +372,7 @@ async function stopPhone(env: CloudEnv, userId: string, phoneId: string, now: nu
   }
   if (stopped.after) await savePhone(env, userId, stopped.after.session, now);
   else if (stopped.status === 404) {
+    await settlePhoneAtEnd(env as GravityEnv, phoneId, now);
     await env.DB.prepare("update cloud_phones set state = 'ended', ended_at = coalesce(ended_at, ?), end_reason = coalesce(end_reason, 'gone'), updated_at = ? where phone_id = ?")
       .bind(now, now, phoneId).run();
   }
@@ -383,28 +439,42 @@ async function setProviderChoice(request: Request, env: CloudEnv, userId: string
 }
 
 type PhoneUsage = {
-  /** Minutes the period's phones used (credits phones only), a running one's time so far included. */
+  /** Whole minutes the period's phones used (credits phones only, `wholePhoneMinutes`), a running one's time so far included. */
   used: number;
+  /** The seconds `used` comes from, as their charge counts them (`phoneSeconds`). */
+  usedSeconds: number;
   /** Minutes the account's credits still run a phone for (the plan's, then earned ones), at one credit a minute. */
   left: number;
   /** Extra credits are on: a phone keeps going past `left`, each minute an extra credit. */
   extraOn: boolean;
 };
 
-/** The account's hours used now: computers' running stretches and running phones' unsettled minutes included. */
-export type PhoneCredits = { liveUsedMilli: number };
+/**
+ * The account's hours used now: computers' running stretches and running
+ * phones' unsettled minutes included; and what a minute of a new phone costs
+ * it (`phoneRateMilli`: 500 under Pricing v3, else one credit).
+ */
+export type PhoneCredits = { liveUsedMilli: number; phoneRateMilli?: number };
+
+/** A new phone's full rate a minute: 500 under Pricing v3 (`adPrice.ts`), else null (one credit, the rate before). */
+export async function phoneStartRate(env: CloudEnv, userId: string): Promise<number | null> {
+  return (await pricingV3Reaches(env, userId, await pricingV3Mode(env))) ? PHONE_MILLI_PER_MINUTE_V3 : null;
+}
 
 /**
  * The account's `PhoneCredits`. `reload`: read the account again (a phone's
  * save since `account` was read may have added to `used_milli`), in one read
- * with the phones' settled marks.
+ * with the phones' settled marks. `live`: the live phone's own rate (its
+ * `rate_milli`, null: 1,000), which its minutes left and its stop time
+ * follow, whatever the switch says now; with none, a new phone's.
  */
-export async function phoneCreditsFor(env: CloudEnv, account: AccountRow, now: number, { reload = false }: { reload?: boolean } = {}): Promise<PhoneCredits> {
+export async function phoneCreditsFor(env: CloudEnv, account: AccountRow, now: number, { reload = false, live }: { reload?: boolean; live?: { rateMilli: number | null } } = {}): Promise<PhoneCredits> {
+  const phoneRateMilli = live ? live.rateMilli ?? PHONE_CREDIT_MILLI_PER_MINUTE : (await phoneStartRate(env, account.user_id)) ?? PHONE_CREDIT_MILLI_PER_MINUTE;
   if (reload) {
     const read = await accountWithUnsettledPhones(env, account.user_id, now);
-    if (read.liveUsedMilli != null) return { liveUsedMilli: read.liveUsedMilli };
+    if (read.liveUsedMilli != null) return { liveUsedMilli: read.liveUsedMilli, phoneRateMilli };
   }
-  return { liveUsedMilli: liveUsedMilli(account, await listComputers(env, account.user_id), now) + await unsettledPhoneMilli(env, account, now) };
+  return { liveUsedMilli: liveUsedMilli(account, await listComputers(env, account.user_id), now) + await unsettledPhoneMilli(env, account, now), phoneRateMilli };
 }
 
 /**
@@ -417,16 +487,16 @@ export function phoneUsageOf(account: AccountRow, rows: readonly PhoneRow[], now
   // The hours used now, the running phone's time its provider hasn't billed yet included.
   const live = credits.liveUsedMilli;
   const leftMilli = Math.max(0, includedMilliOf(account) - live) + Math.max(0, earnedLeftForLimits(account, live));
-  let used = 0;
-  for (const row of rows) if (row.credits === 1) used += rowMinutes(row, now);
-  return { used, left: Math.floor(leftMilli / PHONE_CREDIT_MILLI_PER_MINUTE), extraOn: extraActiveForLimits(account) };
+  let usedSeconds = 0;
+  for (const row of rows) if (row.credits === 1) usedSeconds += phoneSeconds(row, now);
+  return { used: wholePhoneMinutes(usedSeconds), usedSeconds, left: Math.floor(leftMilli / (credits.phoneRateMilli ?? PHONE_CREDIT_MILLI_PER_MINUTE)), extraOn: extraActiveForLimits(account) };
 }
 
 /** Minutes a phone may still run for the account: the credits left, then (extra credits on) one phone's longest. */
 const allowedMinutes = (usage: PhoneUsage): number => usage.left + (usage.extraOn ? CLOUD_PHONE_MAX_MINUTES : 0);
 
 /** The minutes the credits run the phone for. `included` is used plus left, so an older client's "left of included" reads right. */
-const minutesOf = (usage: PhoneUsage): CloudPhoneMinutes => ({ included: usage.used + usage.left, used: usage.used, left: usage.left });
+const minutesOf = (usage: PhoneUsage): CloudPhoneMinutes => ({ included: usage.used + usage.left, used: usage.used, left: usage.left, usedSeconds: usage.usedSeconds });
 
 /** Kept for desktop builds before 1.2.135, which read `phone.extra.available` unguarded; remove after. */
 const LEGACY_PHONE_EXTRA: CloudAccountPhone["extra"] = { available: false, enabled: false, centsPerMinute: null, monthlyLimitCents: null, usedMinutes: 0, usedCents: 0 };
@@ -435,12 +505,15 @@ const LEGACY_PHONE_EXTRA: CloudAccountPhone["extra"] = { available: false, enabl
 export async function phoneAccountState(env: CloudEnv, account: AccountRow, now: number, credits: PhoneCredits): Promise<CloudAccountPhone> {
   const { access, choice } = await phoneAccess(env, account.user_id);
   const rows = access === "on" ? await periodPhones(env, account.user_id, account.period_start) : [];
+  // A running phone's minutes left follow the rate it bills at (`rate_milli`, null: 1,000), not a new phone's.
+  const liveRow = rows.find((row) => row.state === "live" && row.credits === 1);
+  const rated = liveRow ? { ...credits, phoneRateMilli: liveRow.rate_milli ?? PHONE_CREDIT_MILLI_PER_MINUTE } : credits;
   return {
     access,
     ...(choice ? { providerChoice: choice.provider } : {}),
     creditsUsedMilli: access === "on" ? phoneCreditsUsedOf(rows, now) : 0,
     // Kept for CLI and desktop builds before 1.2.135 (`ade cloud status` reads it here); remove after.
-    ...(access === "on" ? { minutes: minutesOf(phoneUsageOf(account, rows, now, credits)) } : {}),
+    ...(access === "on" ? { minutes: minutesOf(phoneUsageOf(account, rows, now, rated)) } : {}),
     extra: LEGACY_PHONE_EXTRA,
   };
 }
@@ -505,7 +578,7 @@ async function phoneContext(env: CloudEnv, userId: string, now: number): Promise
   }
   const newest = await env.DB.prepare("select phone_id from cloud_phones where user_id = ? order by created_at desc limit 1").bind(userId).first<{ phone_id: string }>();
   // Read after the live phone's save: its new minutes are in the credits by then.
-  const credits = await phoneCreditsFor(env, account, now, { reload: liveRow != null });
+  const credits = await phoneCreditsFor(env, account, now, { reload: liveRow != null, live: liveRow ? { rateMilli: liveRow.rate_milli ?? null } : undefined });
   return { account, label, usage: phoneUsageOf(account, rows, now, credits), live, lastPhoneId: newest?.phone_id ?? null, liveRowId: unreadLiveRowId, rows };
 }
 
@@ -608,7 +681,8 @@ function startRefusal(context: PhoneContext): { code: string; message: string } 
   const next = accountRules(account) === "free"
     ? "Pick a plan in Settings › DAEX Cloud for more"
     : "Turn on extra credits in Settings › DAEX Cloud to keep going";
-  return { code: "phone_credits_out", message: `Your DAEX Cloud credits are used up, and the iPhone uses one a minute. ${next}, or wait until ${formatDay(account.period_end)}.` };
+  // No rate in the words: it is a credit a minute before Pricing v3, and 5 shown credits (half an old one) under it.
+  return { code: "phone_credits_out", message: `Your DAEX Cloud credits are used up, so the iPhone can't start. ${next}, or wait until ${formatDay(account.period_end)}.` };
 }
 
 /**
@@ -631,17 +705,22 @@ async function newPhoneRefusal(env: CloudEnv, context: PhoneContext, now: number
  * caller (`routes.ts` checked the sign-in and the owner's block first).
  */
 export async function routePhone(request: Request, path: string, env: CloudEnv, userId: string, now: number, waitUntil?: CloudWaitUntil): Promise<Response | null> {
-  if (path !== CLOUD_PATHS.phone && path !== CLOUD_PATHS.phoneView && path !== CLOUD_PATHS.phoneCall && path !== CLOUD_PATHS.phoneProvider) return null;
+  if (path !== CLOUD_PATHS.phone && path !== CLOUD_PATHS.phoneView && path !== CLOUD_PATHS.phoneCall && path !== CLOUD_PATHS.phoneProvider && path !== CLOUD_PATHS.phoneChat) return null;
   const { access, choice } = await phoneAccess(env, userId);
   const picked = choice?.picked ?? null;
   if (path === CLOUD_PATHS.phoneProvider) {
     return request.method === "POST" ? setProviderChoice(request, env, userId) : fail("not_found", "DAEX Cloud has no such route.", 404);
+  }
+  // A link only names a phone the account already has, whatever the access says now (its minutes were counted).
+  if (path === CLOUD_PATHS.phoneChat) {
+    return request.method === "POST" ? linkPhoneChat(request, env, userId, now) : fail("not_found", "DAEX Cloud has no such route.", 404);
   }
 
   if (path === CLOUD_PATHS.phone && request.method === "GET") {
     if (access !== "on") return json({ access, minutes: null, phone: null } satisfies CloudPhoneState);
     const context = await phoneContext(env, userId, now);
     if (context instanceof Response) return context;
+    const chat = new URL(request.url).searchParams.get("chat");
     return json({
       access,
       minutes: minutesOf(context.usage),
@@ -649,6 +728,7 @@ export async function routePhone(request: Request, path: string, env: CloudEnv, 
       recent: recentPhonesOf(context.rows, now),
       abilities: context.live ? [...CLOUD_PHONE_PROVIDER_ABILITIES[context.live.where.provider]] : nextAbilities(env, picked),
       toolchains: await toolchainsOf(env, context, picked, now),
+      ...(chat && CLOUD_PHONE_CHAT_ID_PATTERN.test(chat) ? { chatUse: await chatUseOf(env, userId, chat, context.rows, now) } : {}),
     } satisfies CloudPhoneState);
   }
 
@@ -872,7 +952,7 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
       begun = await startOnRoute(env, route, userId, { userId, label: context.label, device, minutes, lastPhoneId: context.lastPhoneId, now });
       // The account was deleted while the provider started it: no row comes back under the person's id,
       // and the phone stops rather than run unbilled.
-      if (!(begun instanceof Response) && !(await savePhone(env, userId, begun.started.session, now, { free: accountRules(context.account) === "free", onlyLiveAccount: true }))) {
+      if (!(begun instanceof Response) && !(await savePhone(env, userId, begun.started.session, now, { free: accountRules(context.account) === "free", onlyLiveAccount: true, rateMilli: await phoneStartRate(env, userId) }))) {
         const { provider: gone, started: { session: orphan } } = begun;
         const stopped = await PHONE_PROVIDERS[gone].stop(env, userId, orphan.id, { provider: gone, ref: orphan.ref ?? null, device: orphan.device ?? null })
           .catch((): { ok: false } => ({ ok: false }));
@@ -1037,9 +1117,10 @@ export const isNomacWebhookRequest = (path: string, method: string): boolean => 
 /**
  * `POST /cloud/nomac/webhook`: NoMac's signed deliveries. A phone's ready and
  * end settle its row (an end with its billed minutes and cost), for phones
- * this Worker started only; low credit alerts the owner. Each delivery id is
- * taken once, and given back when its work fails so NoMac's retry is done.
- * Answers 2xx quickly: NoMac retries anything else for an hour.
+ * this Worker started only; low credit alerts the owner. A delivery id is
+ * counted once its work is done, so a retry of one that failed or was cut
+ * does the work, and one after a success does nothing. Answers within NoMac's
+ * 5 s (no slow provider call first): NoMac retries anything else.
  */
 export async function handleNomacWebhook(request: Request, env: CloudEnv, now: number, waitUntil?: CloudWaitUntil): Promise<Response> {
   const secret = env.NOMAC_WEBHOOK_SECRET?.trim();
@@ -1055,7 +1136,7 @@ export async function handleNomacWebhook(request: Request, env: CloudEnv, now: n
     logCloud("cloud.nomac_webhook_refused", {});
     return fail("unauthorized", "That signature isn't valid.", 401);
   }
-  type Delivery = { id?: unknown; type?: unknown; data?: { session?: unknown } };
+  type Delivery = { id?: unknown; type?: unknown; data?: { session?: unknown } & Record<string, unknown> };
   const event = ((): Delivery | null => {
     try {
       const parsed = JSON.parse(raw) as unknown;
@@ -1068,12 +1149,16 @@ export async function handleNomacWebhook(request: Request, env: CloudEnv, now: n
   const id = typeof event?.id === "string" && event.id ? event.id : request.headers.get("nomac-delivery");
   const type = typeof event?.type === "string" ? event.type : "";
   if (!id) return fail("bad_request", "That delivery has no id.", 400);
-  const taken = await env.DB.prepare("insert or ignore into cloud_nomac_deliveries (id, received_at) values (?, ?)").bind(id, now).run();
-  if ((taken.meta?.changes ?? 0) !== 1) return json({ ok: true, duplicate: true });
+  // Counted only once its work is done (below): a delivery cut part way, or one that failed, is done again
+  // when NoMac sends it again. Every handler below is safe to run twice.
+  if (await env.DB.prepare("select 1 as hit from cloud_nomac_deliveries where id = ?").bind(id).first()) return json({ ok: true, duplicate: true });
 
   try {
     if (type.startsWith("phone.")) {
-      const session = sessionOf(event?.data?.session);
+      const given = sessionOf(event?.data?.session);
+      // The end's reason comes beside the session (`data.reason`), never in it: the row and the analytics keep it.
+      const reason = type === "phone.ended" ? webhookEndReason(event.data) : null;
+      const session = given && reason && !given.ended?.reason ? { ...given, ended: { ...given.ended, reason } } : given;
       const known = session ? await updatePhone(env, session, now) : null;
       if (session && known && type === "phone.ended" && !known.wasEnded) {
         const account = await env.DB.prepare("select plan, paid_plan, stripe_status from cloud_accounts where user_id = ?")
@@ -1086,6 +1171,10 @@ export async function handleNomacWebhook(request: Request, env: CloudEnv, now: n
           billedMinutes: Math.ceil(Number(session.cost?.billed_seconds ?? 0) / 60),
         }, session.id, now);
       }
+    } else if (type.startsWith("mac.") || type.startsWith("drive.")) {
+      // The DAEX Cloud Mac (`macProvider.ts`): an unknown or stale session is nothing; the tick is the backstop.
+      const data = event.data && typeof event.data === "object" ? event.data as Record<string, unknown> : null;
+      await handleMacWebhook(env, type, data, now, waitUntil);
     } else if (type === "credit.low") {
       const day = new Date(now).toISOString().slice(0, 10);
       await sendOwnerAlert(env, {
@@ -1097,15 +1186,93 @@ export async function handleNomacWebhook(request: Request, env: CloudEnv, now: n
       }, now, waitUntil);
     }
   } catch (error) {
-    // Given back, so NoMac's retry of this delivery is done rather than taken as a repeat.
-    await env.DB.prepare("delete from cloud_nomac_deliveries where id = ?").bind(id).run().catch(() => undefined);
+    // Not counted, so NoMac's retry of this delivery is done rather than taken as a repeat.
     reportCloudFailure("cloud.nomac_webhook_failed", { type, message: error instanceof Error ? error.message : "unknown" });
     return fail("unavailable", "That delivery could not be saved. Send it again.", 503);
   }
+  await env.DB.prepare("insert or ignore into cloud_nomac_deliveries (id, received_at) values (?, ?)").bind(id, now).run();
   return json({ ok: true });
 }
 
 /* ---- The ten-minute check (`cron.ts`) ---- */
+
+/**
+ * A live phone its provider hasn't answered for (each read in the ten-minute checks fails) is ended after this long
+ * when the provider says it has no such phone (`gone`: nothing there to cut)...
+ */
+const GONE_END_MS = 20 * 60_000;
+/**
+ * ...and after this long when its reads only fail (a 5xx or a timeout): the phone may still run there, so a short
+ * outage of the provider's API never ends a phone someone is using.
+ */
+const UNREADABLE_END_MS = 60 * 60_000;
+/** A phone ended unread (`unreadable`) is asked to stop again on each check this long, until the provider answers. */
+const UNREADABLE_STOP_RETRY_MS = 2 * 60 * 60_000;
+
+type CheckedPhone = Pick<PhoneRow, "phone_id" | "user_id" | "updated_at" | "provider" | "provider_ref" | "device">;
+
+/**
+ * A live phone its provider didn't answer for in this check. Its last known time is its row's `updated_at`, which
+ * moves with the provider's answers (a read, a webhook, a start, a stop, and the credit limit written after a read
+ * that found it live). It ends at that time, charged the seconds known then (`phoneBilledSeconds` with that end,
+ * never the running estimate toward one phone's longest):
+ * - once the provider says it has no such phone (`gone`) and `GONE_END_MS` passed: end reason `unread_gone`;
+ * - once `UNREADABLE_END_MS` passed with reads that only fail: a stop is asked first, and its answer, when it names
+ *   the phone, is the end. Otherwise end reason `unreadable`, and the later checks ask the stop again
+ *   (`retryUnreadableStops`).
+ * Either way its charge stays the seconds known at that end (`EndedUnreadReason`).
+ */
+async function checkUnreadPhone(env: CloudEnv, row: CheckedPhone, now: number): Promise<void> {
+  const unread = now - row.updated_at;
+  if (unread < GONE_END_MS) return;
+  const where = whereOfRow(row);
+  const provider = PHONE_PROVIDERS[where.provider];
+  if (await provider.gone(env, row.user_id, row.phone_id, where)) return endAtLastKnown(env, row, now, "unread_gone");
+  if (unread < UNREADABLE_END_MS) return;
+  const stopped = await provider.stop(env, row.user_id, row.phone_id, where).catch(() => null);
+  if (stopped?.ok && stopped.after) {
+    await savePhone(env, row.user_id, stopped.after.session, now);
+    return;
+  }
+  await endAtLastKnown(env, row, now, stopped?.ok ? "unread_gone" : "unreadable");
+}
+
+async function endAtLastKnown(env: CloudEnv, row: CheckedPhone, now: number, reason: EndedUnreadReason): Promise<void> {
+  const lastKnown = row.updated_at;
+  // Only the row this check read: an answer that came while the provider was asked moved `updated_at`, and the next
+  // check reads it again.
+  const ended = await env.DB.prepare("update cloud_phones set state = 'ended', ended_at = coalesce(ended_at, ?), end_reason = coalesce(end_reason, ?), updated_at = ? where phone_id = ? and state = 'live' and updated_at = ?")
+    .bind(lastKnown, reason, now, row.phone_id, lastKnown).run();
+  if (!ended.meta.changes) return;
+  // The ad minutes settle before the charge reads them, as at any end.
+  await settlePhoneAtEnd(env as GravityEnv, row.phone_id, lastKnown);
+  await env.DB.batch(phoneCreditStatements(env.DB, row.phone_id, now));
+  reportCloudFailure("cloud.phone_ended_unread", { userId: row.user_id, phoneId: row.phone_id, provider: row.provider ?? "nomac", reason, unreadForMinutes: Math.round((now - lastKnown) / 60_000) }, "cloud-phone");
+}
+
+/**
+ * Phones ended unread (`unreadable`) in the last `UNREADABLE_STOP_RETRY_MS`: the provider may still run one, so each
+ * check asks its stop again until the provider answers (the phone stopped, or a 404: gone), then the end reason says
+ * which. The charge never changes here: the person was charged the seconds known at its end, and a later answer
+ * of the provider's is not read into it (DAEX pays the provider for any time past that).
+ */
+async function retryUnreadableStops(env: CloudEnv, now: number): Promise<void> {
+  const rows = await env.DB.prepare("select phone_id, user_id, updated_at, provider, provider_ref, device from cloud_phones where state = 'ended' and end_reason = 'unreadable' and updated_at >= ? limit ?")
+    .bind(now - UNREADABLE_STOP_RETRY_MS, CHECK_BATCH).all<CheckedPhone>();
+  for (const row of rows.results ?? []) {
+    if (isDeletedAccount(row.user_id)) continue;
+    try {
+      const where = whereOfRow(row);
+      const stopped = await PHONE_PROVIDERS[where.provider].stop(env, row.user_id, row.phone_id, where).catch(() => null);
+      if (!stopped?.ok) continue;
+      await env.DB.prepare("update cloud_phones set end_reason = ? where phone_id = ? and end_reason = 'unreadable'")
+        .bind(stopped.status === 404 ? "unread_gone" : "unreadable_stopped", row.phone_id).run();
+      logCloud("cloud.phone_unreadable_stopped", { userId: row.user_id, phoneId: row.phone_id, status: stopped.status });
+    } catch (error) {
+      reportCloudFailure("cloud.phone_unreadable_stop_failed", { message: error instanceof Error ? error.message : "unknown" });
+    }
+  }
+}
 
 /** A deleted account's rows keep its hash for the cost report; nothing acts for it. */
 const isDeletedAccount = (userId: string): boolean => userId.startsWith(CLOUD_DELETED_ACCOUNT_PREFIX);
@@ -1118,6 +1285,8 @@ const isDeletedAccount = (userId: string): boolean => userId.startsWith(CLOUD_DE
  */
 export async function runPhoneChecks(env: CloudEnv, now: number): Promise<void> {
   if (!anyProviderKey(env)) return;
+  // Before the live phones, so a phone this check ends unread waits for the next one to be asked again.
+  await retryUnreadableStops(env, now);
   const live = await env.DB.prepare("select phone_id, user_id, created_at, updated_at, provider, provider_ref, device from cloud_phones where state = 'live' order by updated_at limit ?")
     .bind(CHECK_BATCH).all<Pick<PhoneRow, "phone_id" | "user_id" | "created_at" | "updated_at" | "provider" | "provider_ref" | "device">>();
   for (const row of live.results ?? []) {
@@ -1127,6 +1296,8 @@ export async function runPhoneChecks(env: CloudEnv, now: number): Promise<void> 
     try {
       const read = await readPhone(env, row.user_id, row.phone_id, whereOfRow(row));
       if (read) await savePhone(env, row.user_id, read.session, now);
+      // Its provider didn't answer for it: after a while it ends at the last time it was known (`checkUnreadPhone`).
+      else await checkUnreadPhone(env, row, now);
     } catch (error) {
       reportCloudFailure("cloud.phone_check_read_failed", { message: error instanceof Error ? error.message : "unknown" });
     }

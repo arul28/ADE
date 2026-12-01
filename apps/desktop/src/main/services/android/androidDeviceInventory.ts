@@ -269,7 +269,7 @@ export function createAndroidDeviceInventory<S extends AndroidInventoryLaneState
           "ANDROID_EXTRA_DEVICE_LIMIT",
           `This lane already holds ${held.length} extra device${held.length === 1 ? "" : "s"} (${held.map((row) => row.avdName).join(", ")}), its limit. `
             + "Each one holds 2 to 5 GB of RAM while it runs. Remove one with ade android device-detach --device <avd>, "
-            + `or raise ADE_ANDROID_LANE_EXTRA_DEVICES in ${BRAND.NAME}'s environment.`,
+            + `or raise DAEX_ANDROID_LANE_EXTRA_DEVICES in ${BRAND.NAME}'s environment.`,
         );
       }
       return createLocked(laneId, profileId, { systemImage: args.systemImage?.trim() || null, displayName: args.displayName ?? null, look, asExtra: true });

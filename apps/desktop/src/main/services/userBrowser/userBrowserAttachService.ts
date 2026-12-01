@@ -74,7 +74,8 @@ const IDLE_TIMEOUT_MS = 30 * 60_000;
 const NAVIGATION_TIMEOUT_MS = 15_000;
 const TAB_CLOSE_SETTLE_MS = 500;
 const MAX_PENDING_REQUESTS = 500;
-const OBSERVATION_CACHE_DIR = path.join(".ade", "cache", "user-browser-observations");
+/** Relative to the project's data folder (`resolveProjectAdeDir`). */
+const OBSERVATION_CACHE_DIR = path.join("cache", "user-browser-observations");
 
 export type UserBrowserTab = { targetId: string; title: string; url: string };
 

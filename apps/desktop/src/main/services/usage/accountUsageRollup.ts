@@ -47,14 +47,67 @@ import type {
   UsageWindow,
 } from "../../../shared/types";
 import { poolLiveQuota } from "../../../shared/usageLiveQuota";
-import { localDayKey, localDayOrdinal } from "./localDay";
+import { calculateStreaks, localDayKey, localDayOrdinal } from "./localDay";
 import { isSameTranscriptSource } from "./accountUsageSource";
 import { addCostSplit, emptyCostSplit, finalizeCostSplit, parseCostSplit } from "../../../shared/usageCostSplit";
 import { BRAND } from "../../../shared/brand";
+import {
+  getModelById,
+  resolveModelAlias,
+  shorthandModelNameRefusal,
+  type ProviderFamily,
+} from "../../../shared/modelRegistry";
 
 // The pooling rule is shared with the renderer's environment filter, so the
 // account-scope merge and the filtered view can never disagree about one number.
 export { poolLiveQuota };
+
+/**
+ * The model makers whose models each usage provider's ledger reports. Copilot
+ * serves several makers' models under their own ids. A provider not listed
+ * here never has a peer's row renamed.
+ */
+const USAGE_PROVIDER_MODEL_FAMILIES: Readonly<Record<string, readonly ProviderFamily[]>> = {
+  claude: ["anthropic"],
+  codex: ["openai"],
+  copilot: ["github-copilot", "anthropic", "openai", "google", "xai"],
+  gemini: ["google"],
+  grok: ["xai"],
+  qwen: ["qwen"],
+  devin: ["devin"],
+};
+
+/**
+ * The name a peer machine's rollup row merges under. This machine names its
+ * own rows by display name (`gpt-5.6-luna` → "GPT-5.6 Luna"), while rollups
+ * carry the raw ids each machine logged. Usage rows hold tokens and dollars, so
+ * a wrong merge is worse than a duplicate row, and a raw id is renamed only
+ * when all of these hold:
+ *
+ * - the registry entry this machine would name it by has that exact string as
+ *   its id, its provider model id or one of its own aliases;
+ * - the string is not a short name that moves or can mean several models
+ *   (`opus`, `sonnet`: {@link shorthandModelNameRefusal});
+ * - that entry is a model of the row's own provider (`gpt` is Devin's model,
+ *   so a Codex or Copilot row named `gpt` stays `gpt`).
+ *
+ * It then takes the display name this machine gives that entry. Anything else
+ * keeps its raw id and its own row.
+ */
+function peerRowModelName(provider: string, model: string): string {
+  const raw = model.trim();
+  const families = USAGE_PROVIDER_MODEL_FAMILIES[provider];
+  if (!raw || !families || shorthandModelNameRefusal(raw) !== null) return model;
+  // The same lookup this machine's own rows are named by (`displayModelName`).
+  const descriptor = getModelById(raw) ?? resolveModelAlias(raw);
+  if (!descriptor || !families.includes(descriptor.family)) return model;
+  const lower = raw.toLowerCase();
+  const exact = descriptor.id.toLowerCase() === lower
+    || descriptor.providerModelId.toLowerCase() === lower
+    || (descriptor.aliases ?? []).some((alias) => alias.trim().toLowerCase() === lower);
+  if (!exact) return model;
+  return descriptor.displayName || descriptor.providerModelId || descriptor.id;
+}
 
 /** A rollup older than this is still counted, but flagged so the UI can say it lags. */
 export const ACCOUNT_ROLLUP_STALE_AFTER_MS = 6 * 60 * 60 * 1000;
@@ -432,7 +485,8 @@ export function foldRollupsIntoStats(
         providerSummary.last30dCostUsd += inRangeCost;
       }
 
-      const model = row.model || "unknown";
+      // Named as this machine names that exact model, so it merges into one row.
+      const model = peerRowModelName(provider, row.model || "unknown");
       const modelKey = `${provider}\x00${model}`;
       let modelSummary = modelByKey.get(modelKey);
       if (!modelSummary) {
@@ -832,6 +886,27 @@ export function mergeAccountUsageStats({
   }
   for (const day of activity.activeDates) activeDates.add(day);
   stats.summary.activeDays = Math.max(stats.summary.activeDays ?? 0, activeDates.size);
+  // Streaks too: a day on any machine keeps the run going, whatever range is
+  // on show, so other machines' days before the range count as well. The
+  // local streak reads every day this database ever saw; the larger wins.
+  const toUntil: RangeBounds = { since: null, until: bounds.until };
+  const streakDates = new Set(activeDates);
+  for (const entry of accepted) {
+    if (entry.isLocal || !entry.rollup) continue;
+    for (const row of entry.rollup.rows) {
+      if (row.totalTokens > 0 && dateInBounds(row.date, toUntil)) streakDates.add(row.date);
+    }
+  }
+  for (const entry of contributions) {
+    for (const database of entry.rollup?.activity?.dbs ?? []) {
+      for (const [day, counts] of Object.entries(database.days)) {
+        if (counts.some((count) => count > 0) && dateInBounds(day, toUntil)) streakDates.add(day);
+      }
+    }
+  }
+  const streaks = calculateStreaks(streakDates, localStats.range.until);
+  stats.summary.currentStreakDays = Math.max(stats.summary.currentStreakDays ?? 0, streaks.current);
+  stats.summary.longestStreakDays = Math.max(stats.summary.longestStreakDays ?? 0, streaks.longest);
 
   // Live quota pools across every machine that reported it, local first. Live
   // readings do not depend on the historical rollup being ready, so this reads

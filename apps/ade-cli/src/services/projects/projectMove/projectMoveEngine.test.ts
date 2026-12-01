@@ -13,9 +13,9 @@ import { carryCodexTrust } from "./moveAgentHistory";
 import { rewritePathsInDatabase } from "./moveDatabase";
 import { relativeToRoot } from "./moveGitLinks";
 import { previousProjectRoots } from "./movePreviousRoots";
-import { currentBootMinute, isMoveProcessAlive, listMoveRecords, markMoveActive, readMovedMarker, writeMovedMarker, writeMoveRecord } from "./moveJournal";
-import { deleteParkedOriginal, recoverInterruptedMoves, runProjectMove } from "./projectMoveEngine";
-import { copyLocation } from "./projectMovePreflight";
+import { currentBootMinute, isMoveProcessAlive, listMoveRecords, markMoveActive, movedMarkerPath, readMovedMarker, writeMovedMarker, writeMoveRecord } from "./moveJournal";
+import { changesInParkedOriginal, deleteParkedOriginal, recoverInterruptedMoves, runProjectMove } from "./projectMoveEngine";
+import { copyLocation, preflightProjectMove, type ProjectActivity } from "./projectMovePreflight";
 
 const logger = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} } as never;
 const hooks = { closeProject: async () => {}, onProgress: () => {} };
@@ -26,12 +26,22 @@ beforeEach(() => {
   // realpath: on macOS the temp dir is reached through /var → /private/var.
   tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ade-project-move-")));
   fs.mkdirSync(path.join(tmp, "home"));
+  const home = path.join(tmp, "home");
   vi.stubEnv("ADE_HOME", path.join(tmp, "ade-home"));
-  vi.stubEnv("HOME", path.join(tmp, "home"));
-  // Never the developer's own Codex config, even when CODEX_HOME is set.
-  vi.stubEnv("CODEX_HOME", path.join(tmp, "home", ".codex"));
+  vi.stubEnv("HOME", home);
+  // A test thread's HOME doesn't reach `os.homedir()`, which the move reads
+  // for the agents' own files: never the developer's.
+  vi.spyOn(os, "homedir").mockReturnValue(home);
+  // Never the developer's own agent config, even when these are set.
+  vi.stubEnv("CODEX_HOME", path.join(home, ".codex"));
+  vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(home, ".claude"));
+  vi.stubEnv("COPILOT_HOME", path.join(home, ".copilot"));
+  vi.stubEnv("FACTORY_HOME_OVERRIDE", home);
+  vi.stubEnv("QWEN_HOME", path.join(home, ".qwen"));
+  vi.stubEnv("PI_CODING_AGENT_DIR", path.join(home, ".pi", "agent"));
   vi.stubEnv("ADE_OPENCODE_XDG_ROOT", "");
-  vi.stubEnv("XDG_DATA_HOME", "");
+  vi.stubEnv("XDG_DATA_HOME", path.join(home, ".local", "share"));
+  vi.stubEnv("XDG_CONFIG_HOME", path.join(home, ".config"));
 });
 
 function writeCodexConfig(content: string): string {
@@ -43,6 +53,7 @@ function writeCodexConfig(content: string): string {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -130,6 +141,53 @@ async function makeProject(root: string): Promise<{ insideLane: string; outsideL
 function commonDir(checkout: string): string {
   return fs.realpathSync(path.resolve(checkout, git(checkout, ["rev-parse", "--git-common-dir"])));
 }
+
+/** Whether the temp drive treats `a` and `A` as one name (macOS's default APFS does). */
+function tmpIgnoresCase(): boolean {
+  const probe = fs.mkdtempSync(path.join(os.tmpdir(), "ade-case-probe-"));
+  try {
+    fs.mkdirSync(path.join(probe, "a"));
+    return fs.existsSync(path.join(probe, "A"));
+  } finally {
+    fs.rmSync(probe, { recursive: true, force: true });
+  }
+}
+
+// DARWIN-GATE: the preflight reads the drives with macOS `diskutil` and `du`.
+describe.skipIf(process.platform !== "darwin")("preflightProjectMove for a rename in place", () => {
+  const quiet = { runningChats: [], openTerminals: [] };
+  const destinationCheck = async (name: string, activity: ProjectActivity = quiet) => {
+    const preflight = await preflightProjectMove({ sourceRoot: path.join(tmp, "Proj"), destinationRoot: path.join(tmp, name), activity });
+    return { destination: preflight.checks.find((check) => check.id === "destination")!, preflight };
+  };
+
+  beforeEach(() => {
+    fs.mkdirSync(path.join(tmp, "Proj"));
+    fs.writeFileSync(path.join(tmp, "Proj", "a.txt"), "hi\n");
+    fs.mkdirSync(path.join(tmp, "Taken"));
+  });
+
+  it.each([
+    ["a sibling that already exists", "Taken", "There is already a folder at"],
+    ["the name it already has", "Proj", "That is already the folder's name."],
+    ["a name with a colon", "a:b", "can't contain :"],
+    ["the engine's own copy suffix", "Site.ade-moving", "can't end with .ade-moving"],
+  ])("refuses %s", async (_label, name, problem) => {
+    const { destination, preflight } = await destinationCheck(name);
+    expect(destination.status).toBe("blocked");
+    expect(destination.detail).toContain(problem);
+    expect(preflight.canMove).toBe(false);
+  });
+
+  it("accepts a free name, and waits while an agent is working", async () => {
+    const free = await destinationCheck("Site");
+    expect(free.destination).toMatchObject({ status: "ok", title: "New name: Site" });
+
+    const busy = await destinationCheck("Site", { runningChats: ["Fix the build"], openTerminals: [] });
+    expect(busy.preflight.checks.find((check) => check.id === "quiet")).toMatchObject({ status: "blocked", items: ["Fix the build"] });
+    expect(busy.preflight.canMove).toBe(false);
+  });
+});
 
 // DARWIN-GATE: the copy is made with macOS `ditto`/`mkbom` (the feature is macOS
 // only), and no macOS runner executes the ade-cli vitest suites.
@@ -248,6 +306,70 @@ describe.skipIf(process.platform !== "darwin")("runProjectMove", () => {
     expect(lanes.map((lane) => lane.worktree_path)).toEqual([movedLane, outsideLane, second]);
   });
 
+  it("renames the folder in place and back: lanes, data and the project list follow, and only a name the person chose stays", async () => {
+    const source = path.join(tmp, "Proj");
+    const { outsideLane } = await makeProject(source);
+    const renamed = path.join(tmp, "Site");
+    const registry = new ProjectRegistry();
+    const firstId = registry.findByRootPath(source)!.projectId;
+
+    const record = await runProjectMove({ sourceRoot: source, destinationRoot: renamed, moveAgentHistory: false, hooks });
+
+    expect(record.state, record.error).toBe("done");
+    const movedLane = path.join(renamed, ".ade", "worktrees", "alpha");
+    expect(git(movedLane, ["status", "--porcelain"]).split("\n").sort()).toEqual([" M a.txt", "?? untracked.txt"]);
+    expect(commonDir(movedLane)).toBe(path.join(renamed, ".git"));
+    expect(commonDir(outsideLane)).toBe(path.join(renamed, ".git"));
+    expect(git(renamed, ["worktree", "list", "--porcelain"]).split("\n").filter((line) => line.startsWith("worktree ")).sort())
+      .toEqual([`worktree ${outsideLane}`, `worktree ${renamed}`, `worktree ${movedLane}`].sort());
+    const lanes = queryDb<{ worktree_path: string }>(path.join(renamed, ".ade", "ade.db"), "select worktree_path from lanes order by id");
+    expect(lanes.map((lane) => lane.worktree_path)).toEqual([movedLane, outsideLane, renamed]);
+    // The original waits beside the new name, labelled with it.
+    expect(record.originalParkedAt).toBe(`${source} (renamed to Site)`);
+    expect(fs.existsSync(source)).toBe(false);
+    // A name that was only the folder's follows the folder; links to the old id still find it.
+    const afterRename = registry.findByRootPath(renamed)!;
+    expect(afterRename.displayName).toBe("Site");
+    expect(registry.resolveMovedProjectId(firstId)).toBe(afterRename.projectId);
+
+    registry.setDisplayName(afterRename.projectId, "My app");
+    const back = await runProjectMove({ sourceRoot: renamed, destinationRoot: source, moveAgentHistory: false, hooks });
+
+    expect(back.state, back.error).toBe("done");
+    expect(commonDir(path.join(source, ".ade", "worktrees", "alpha"))).toBe(path.join(source, ".git"));
+    // The name the person chose stays, and both earlier ids lead to the project's id now.
+    const afterBack = registry.findByRootPath(source)!;
+    expect(afterBack.displayName).toBe("My app");
+    expect(registry.resolveMovedProjectId(firstId) ?? firstId).toBe(afterBack.projectId);
+    expect(registry.resolveMovedProjectId(afterRename.projectId)).toBe(afterBack.projectId);
+  });
+
+  it.runIf(tmpIgnoresCase())("renames a folder to another case of its own name on a drive that ignores case", async () => {
+    const source = path.join(tmp, "proj");
+    await makeProject(source);
+    const destination = path.join(tmp, "Proj");
+    // Claude Code's chats for the folder, in a folder named after its path.
+    const claudeProjects = path.join(tmp, "home", ".claude", "projects");
+    const slug = (cwd: string) => cwd.replace(/[^A-Za-z0-9]/gu, "-");
+    fs.mkdirSync(path.join(claudeProjects, slug(source)), { recursive: true });
+    fs.writeFileSync(path.join(claudeProjects, slug(source), "chat.jsonl"), `${JSON.stringify({ cwd: source })}\n`);
+
+    const preflight = await preflightProjectMove({ sourceRoot: source, destinationRoot: destination, activity: { runningChats: [], openTerminals: [] } });
+    expect(preflight.checks.find((check) => check.id === "destination")).toMatchObject({ status: "ok", title: "New name: Proj" });
+
+    const record = await runProjectMove({ sourceRoot: source, destinationRoot: destination, moveAgentHistory: true, hooks });
+
+    expect(record.state, record.error).toBe("done");
+    expect(fs.readdirSync(tmp)).toContain("Proj");
+    expect(fs.readdirSync(tmp)).not.toContain("proj");
+    // The chats' folder takes the new case: one folder, not a clash with itself.
+    expect(record.problems).toEqual([]);
+    expect(fs.readdirSync(claudeProjects)).toEqual([slug(destination)]);
+    expect(fs.existsSync(path.join(claudeProjects, slug(destination), "chat.jsonl"))).toBe(true);
+    expect(commonDir(path.join(destination, ".ade", "worktrees", "alpha"))).toBe(path.join(destination, ".git"));
+    expect(new ProjectRegistry().findByRootPath(destination)?.rootPath).toBe(destination);
+  });
+
   it("never removes a folder at the copy's place that ADE didn't create", async () => {
     const source = path.join(tmp, "Proj");
     await makeProject(source);
@@ -317,31 +439,98 @@ function cleanupRecord(parked: string, destination: string): ProjectMoveRecord {
 
 // DARWIN-GATE: project move is macOS-only; its Settings entry and engine are disabled elsewhere.
 describe.skipIf(process.platform !== "darwin")("deleteParkedOriginal", () => {
-  it.each(["parked project root", "parked .ade directory"])("refuses a symlinked %s without touching its target", async (kind) => {
+  it.each([
+    { kind: "parked project root", legacyDataFolder: false },
+    { kind: "parked data folder", legacyDataFolder: false },
+    // A project whose `.ade` files are committed keeps the old name for its data folder.
+    { kind: "parked legacy .ade data folder", legacyDataFolder: true },
+  ])("refuses a symlinked $kind without touching its target", async ({ kind, legacyDataFolder }) => {
     const destination = path.join(tmp, "drive", "new-project");
     const parked = path.join(tmp, "drive", "old-project");
     const outside = path.join(tmp, "outside-original");
     fs.mkdirSync(destination, { recursive: true });
     fs.mkdirSync(outside, { recursive: true });
+    if (legacyDataFolder) fs.mkdirSync(path.join(outside, ".ade"));
     writeMovedMarker(outside, { movedTo: destination, moveId: "move_cleanup" });
+    // The data folder the marker went into: `.daex`, or `.ade` where that one is already there.
+    const dataFolder = path.basename(path.dirname(movedMarkerPath(outside)));
+    expect(dataFolder).toBe(legacyDataFolder ? ".ade" : ".daex");
 
-    const protectedPath = kind === "parked project root"
-      ? path.join(outside, "keep.txt")
-      : path.join(outside, ".ade", "keep.txt");
+    const rootLinked = kind === "parked project root";
+    const protectedPath = rootLinked ? path.join(outside, "keep.txt") : path.join(outside, dataFolder, "keep.txt");
     fs.writeFileSync(protectedPath, "preserve this data\n");
     fs.mkdirSync(path.dirname(parked), { recursive: true });
-    if (kind === "parked project root") {
+    if (rootLinked) {
       fs.symlinkSync(outside, parked, "dir");
     } else {
       fs.mkdirSync(parked);
-      fs.symlinkSync(path.join(outside, ".ade"), path.join(parked, ".ade"), "dir");
+      fs.symlinkSync(path.join(outside, dataFolder), path.join(parked, dataFolder), "dir");
     }
 
-    await expect(deleteParkedOriginal(cleanupRecord(parked, destination))).rejects.toThrow();
+    await expect(deleteParkedOriginal(cleanupRecord(parked, destination))).rejects.toThrow(/isn't a directory it can safely remove/u);
     expect(fs.readFileSync(protectedPath, "utf8")).toBe("preserve this data\n");
     expect(readMovedMarker(parked)).toMatchObject({ movedTo: destination, moveId: "move_cleanup" });
-    expect(fs.lstatSync(kind === "parked project root" ? parked : path.join(parked, ".ade")).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(rootLinked ? parked : path.join(parked, dataFolder)).isSymbolicLink()).toBe(true);
   });
+
+  it("deletes files changed in the old copy after the switch only while the confirmation covers them", async () => {
+    const destination = path.join(tmp, "drive", "new-project");
+    const parked = path.join(tmp, "drive", "old-project (moved to drive)");
+    fs.mkdirSync(destination, { recursive: true });
+    fs.mkdirSync(path.join(parked, "src"), { recursive: true });
+    fs.writeFileSync(path.join(parked, "src", "before.ts"), "copied\n");
+    writeMovedMarker(parked, { movedTo: destination, moveId: "move_cleanup" });
+    const switchedAt = fs.statSync(path.join(parked, "src", "before.ts")).ctimeMs;
+    // The move finished later (its post-switch work, or a recovery at the next start).
+    const record = { ...cleanupRecord(parked, destination), switchedAt, finishedAt: Date.now() + 60_000 };
+    // An editor that still had the old folder open saved two files after the switch,
+    // one by a tool that keeps the old modified time.
+    fs.writeFileSync(path.join(parked, "src", "edited.ts"), "not in the moved project\n");
+    const old = new Date(switchedAt - 60_000);
+    fs.utimesSync(path.join(parked, "src", "edited.ts"), old, old);
+    fs.writeFileSync(path.join(parked, ".DS_Store"), "finder\n");
+    fs.mkdirSync(path.join(parked, "node_modules", "pkg"), { recursive: true });
+    fs.writeFileSync(path.join(parked, "node_modules", "pkg", "index.js"), "reinstalled\n");
+    fs.writeFileSync(path.join(parked, "notes.md"), "also not\n");
+
+    await expect(deleteParkedOriginal(record)).rejects.toThrow(/2 files in the old copy changed after the move.*The newest is notes\.md/u);
+    const seen = await changesInParkedOriginal(record);
+    expect(seen).toMatchObject({ count: 2, complete: true, newest: { path: "notes.md" } });
+    const confirmed = { count: 2, newestAt: seen.newest!.modifiedAt, incomplete: false };
+    await expect(deleteParkedOriginal(record, { confirmedChanges: { ...confirmed, count: 1 } })).rejects.toThrow(/2 files/u);
+    // Written again after the person looked: newer than anything they agreed to lose.
+    fs.writeFileSync(path.join(parked, "notes.md"), "edited once more\n");
+    await expect(deleteParkedOriginal(record, { confirmedChanges: confirmed })).rejects.toThrow(/2 files/u);
+    expect(fs.readFileSync(path.join(parked, "notes.md"), "utf8")).toBe("edited once more\n");
+
+    const now = await changesInParkedOriginal(record);
+    await expect(deleteParkedOriginal(record, { confirmedChanges: { count: now.count, newestAt: now.newest!.modifiedAt, incomplete: false } })).resolves.toBeUndefined();
+    expect(fs.existsSync(parked)).toBe(false);
+    expect(fs.existsSync(destination)).toBe(true);
+  });
+
+  it("deletes an old copy too big to look at in full only once that is confirmed", async () => {
+    const destination = path.join(tmp, "drive", "new-project");
+    const parked = path.join(tmp, "drive", "old-project (moved to drive)");
+    fs.mkdirSync(destination, { recursive: true });
+    fs.mkdirSync(parked, { recursive: true });
+    git(parked, ["init", "-q", "-b", "main"]);
+    writeMovedMarker(parked, { movedTo: destination, moveId: "move_cleanup" });
+    const switchedAt = fs.statSync(path.join(parked, ".git", "HEAD")).ctimeMs;
+    // More tracked files than the look's budget (git's list only: the files needn't exist).
+    const emptyBlob = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+    const entries = Array.from({ length: 200_001 }, (_, index) => `100644 ${emptyBlob} 0\tsrc/${index % 500}/f${index}.ts`).join("\n");
+    execFileSync("git", ["update-index", "--add", "--index-info"], { cwd: parked, input: `${entries}\n` });
+    fs.writeFileSync(path.join(parked, "edited-after.ts"), "past the budget\n");
+    const record = { ...cleanupRecord(parked, destination), switchedAt, finishedAt: switchedAt };
+
+    await expect(changesInParkedOriginal(record)).resolves.toMatchObject({ count: 0, complete: false });
+    await expect(deleteParkedOriginal(record)).rejects.toThrow(/couldn't look at every file in the old copy/u);
+    expect(fs.existsSync(path.join(parked, "edited-after.ts"))).toBe(true);
+
+    await expect(deleteParkedOriginal(record, { confirmedChanges: { count: 0, newestAt: null, incomplete: true } })).resolves.toBeUndefined();
+    expect(fs.existsSync(parked)).toBe(false);
+  }, 60_000);
 
   it("treats a missing folder as deleted only while its parent still exists", async () => {
     const destination = path.join(tmp, "drive", "new-project");
@@ -503,10 +692,13 @@ describe("recoverInterruptedMoves", () => {
     expect(readMovedMarker(parked)).toMatchObject({ movedTo: destination, moveId: "move_switched" });
   });
 
-  it("puts the original back and removes the partial copy of a move that hadn't switched", async () => {
+  it.each([
+    ["a move to another drive", path.join("drive", "Proj"), "Proj (moved to Dev)"],
+    ["a rename in place", "Site", "Proj (renamed to Site)"],
+  ])("puts the original back and removes the partial copy of %s that hadn't switched", async (_label, to, parkedName) => {
     const source = path.join(tmp, "Proj");
-    const parked = path.join(tmp, "Proj (moved to Dev)");
-    const destination = path.join(tmp, "drive", "Proj");
+    const parked = path.join(tmp, parkedName);
+    const destination = path.join(tmp, to);
     fs.mkdirSync(parked, { recursive: true });
     fs.writeFileSync(path.join(parked, "a.txt"), "original\n");
     fs.mkdirSync(copyLocation(destination), { recursive: true });
@@ -517,7 +709,9 @@ describe("recoverInterruptedMoves", () => {
 
     expect(settled.map((record) => record.state)).toEqual(["failed"]);
     expect(fs.readFileSync(path.join(source, "a.txt"), "utf8")).toBe("original\n");
-    expect(fs.readdirSync(path.dirname(destination))).toEqual([]);
+    expect(fs.existsSync(parked)).toBe(false);
+    expect(fs.existsSync(copyLocation(destination))).toBe(false);
+    expect(fs.existsSync(destination)).toBe(false);
   });
 
   it("leaves a folder at the copy's place alone when the move never created it", async () => {
@@ -597,6 +791,19 @@ describe("previousProjectRoots", () => {
     expect(previousProjectRoots(y!)).toEqual([b, x]);
     expect(previousProjectRoots(b!)).toEqual([z]);
     expect(previousProjectRoots(x!)).toEqual([]);
+  });
+
+  it("never lists the project's own folder after it moved away and back", () => {
+    const [c, a, b] = ["c", "a", "b"].map((name) => path.join(tmp, name));
+    fs.mkdirSync(a!);
+    const done = (moveId: string, sourceRoot: string, destinationRoot: string, finishedAt: number) =>
+      writeMoveRecord(moveRecord({ moveId, sourceRoot, destinationRoot, state: "done", finishedAt }));
+    // c → a, a → b, b → a: the paths under a are current again, b and c are old.
+    done("m1", c!, a!, 1_000);
+    done("m2", a!, b!, 2_000);
+    done("m3", b!, a!, 3_000);
+
+    expect(previousProjectRoots(a!)).toEqual([b, c]);
   });
 });
 

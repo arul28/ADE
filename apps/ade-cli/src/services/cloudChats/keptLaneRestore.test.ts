@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CloudApiError } from "../../../../desktop/src/shared/cloudApiClient";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { repositoryKeysOnThisComputer } from "../projects/accountProjectAliases";
 import { createKeptLaneRestores, type KeptLaneRestoreProject } from "./keptLaneRestore";
 
 /**
@@ -24,7 +28,16 @@ describe("kept lane restore", () => {
    * `olderServer`: a server that doesn't say it honors `onlyIfSaved`, so it would delete the computer anyway.
    */
   type Asleep = { saved: boolean; refuse?: string; olderServer?: boolean };
-  const setup = (options: { laneFails?: boolean; chatFailsOnce?: string; alsoOnAnotherMachine?: boolean; asleep?: Asleep } = {}) => {
+  /**
+   * `cliOn`: one CLI's copy, uploaded by a computer (`CLI_BOX`) the account's list leaves out;
+   * the value is what that computer's own read answers.
+   */
+  type CliBox = "not found" | "deleted" | "still there" | "a failed read";
+  const CLI_BOX = "boxid12345";
+  const setup = (options: {
+    laneFails?: boolean; chatFailsOnce?: string; alsoOnAnotherMachine?: boolean; asleep?: Asleep; cliOn?: CliBox;
+    originUrl?: string; keptOrigin?: string; provedRepositoryKeys?: (own: string) => readonly string[];
+  } = {}) => {
     const steps: string[] = [];
     const here = new Set<string>();
     const asleep = options.asleep ?? null;
@@ -41,8 +54,15 @@ describe("kept lane restore", () => {
         computer: machineKey === "key-old" ? { state: "deleted", deletedAt: 1, reason: "idle" } : null,
       };
     };
+    const cliCopy = { sessionId: "cli-1", laneId: LANE, kind: "cli", toolType: "claude-code", title: "cli-1", machineKey: "key-box", instanceId: CLI_BOX, updatedAt: 15 };
     const api = {
-      computer: async (instanceId: string) => ({
+      listComputers: async () => [],
+      savedSession: async (machineKey: string, sessionId: string) => (options.cliOn && machineKey === cliCopy.machineKey && sessionId === cliCopy.sessionId ? { session: cliCopy } : null),
+      moveSavedSession: async (_from: string, sessionId: string) => {
+        steps.push(`move ${sessionId}`);
+        return {};
+      },
+      computer: async (instanceId: string) => (instanceId === CLI_BOX ? cliBoxRead(options.cliOn) : {
         id: instanceId, status: "sleeping", type: "default", resources: { cpu: 2, memory: 4 },
         backups: { saved: asleep?.saved === true, problems: [] },
         ...(asleep?.olderServer ? {} : { deleteOnlyIfSaved: true }),
@@ -58,10 +78,10 @@ describe("kept lane restore", () => {
         keptOnServer = true;
         return {};
       },
-      lanesWithoutComputer: async () => (keptOnServer ? [kept] : []),
+      lanesWithoutComputer: async () => (keptOnServer ? [{ ...kept, projectOrigin: options.keptOrigin ?? kept.projectOrigin }] : []),
       laneBackups: async () => [],
       savedChats: async () => ({ chats: [...copies.keys()].map(row), nextCursor: null }),
-      savedSessions: async () => ({ sessions: [], nextCursor: null }),
+      savedSessions: async () => ({ sessions: options.cliOn ? [cliCopy] : [], nextCursor: null }),
       savedChat: async ({ machineKey, chatId }: { machineKey: string; chatId: string }) => (copies.has(`${machineKey}/${chatId}`)
         ? { chat: row(`${machineKey}/${chatId}`), parts: [{ seq: 1, text: "" }], hasMore: false, nextBefore: null }
         : null),
@@ -81,7 +101,7 @@ describe("kept lane restore", () => {
     };
     const project: KeptLaneRestoreProject = {
       projectRoot: "/work/widgets",
-      originUrl: "git@github.com:acme/widgets.git",
+      originUrl: options.originUrl ?? "git@github.com:acme/widgets.git",
       restoreLane: async () => {
         steps.push("lane");
         if (options.laneFails) throw new Error("This computer can't get the commits the lane's saved work builds on from GitHub.");
@@ -97,8 +117,10 @@ describe("kept lane restore", () => {
         here.add(args.sessionId);
         return { sessionId: args.sessionId, restoredWith: "replay" };
       },
-      restoreCli: async () => {
-        throw new Error("no CLI in this lane");
+      restoreCli: async (args) => {
+        if (!options.cliOn) throw new Error("no CLI in this lane");
+        steps.push(`restore ${args.sessionId}`);
+        return { sessionId: args.sessionId, restoredWith: "fresh" };
       },
       adopt: async () => false,
       hold: () => {},
@@ -108,6 +130,7 @@ describe("kept lane restore", () => {
       api: async () => api as never,
       machineKey: () => MINE,
       logger: { info: () => {}, warn: () => {} },
+      provedRepositoryKeys: options.provedRepositoryKeys,
     });
     // The job runs on after `start` answers; every fake answers at once, so a few turns of the loop end it.
     const finished = async (restoreId: string) => {
@@ -118,6 +141,30 @@ describe("kept lane restore", () => {
     };
     return { steps, store, project, finished, keptOnServer: () => keptOnServer, computerDeleted: () => computerDeleted };
   };
+
+  const cliBoxRead = async (answer: CliBox | undefined) => {
+    if (answer === "not found") throw new CloudApiError("Not found.", "not_found", 404);
+    if (answer === "a failed read") throw new CloudApiError("DAEX Cloud didn't answer.", "provider_unavailable", 503);
+    return { id: CLI_BOX, status: answer === "deleted" ? "deleted" : "sleeping", type: "default", resources: { cpu: 2, memory: 4 }, metadata: {} };
+  };
+
+  it.each<[CliBox, boolean]>([
+    ["not found", true],
+    ["deleted", true],
+    ["still there", false],
+    ["a failed read", false],
+  ])("a CLI copy whose computer one list leaves out moves here only when that computer's own read answers gone: %s", async (answer, moves) => {
+    const { steps, store, project, finished, keptOnServer } = setup({ cliOn: answer });
+    const record = await finished((await store.start(project, { laneId: LANE })).restoreId);
+    expect(steps.includes("move cli-1")).toBe(moves);
+    expect(steps.includes("restore cli-1")).toBe(moves);
+    // A copy left where it is keeps the kept lane (its forget would delete that copy); the lane's other chats still come.
+    if (!moves) {
+      expect([record.state, keptOnServer()]).toEqual(["failed", true]);
+      expect(record.chats.map((chat) => [chat.chatId, chat.state])).toEqual([["c1", "restored"], ["cli-1", "failed"], ["c2", "restored"]]);
+    }
+    else expect(record.chats.find((chat) => chat.chatId === "cli-1")?.state).toBe("restored");
+  });
 
   it("forgets the kept lane only after the lane and every chat are here; a failed chat keeps it and a new start goes on", async () => {
     const { steps, store, project, finished, keptOnServer } = setup({ chatFailsOnce: "c2" });
@@ -146,6 +193,38 @@ describe("kept lane restore", () => {
     expect(record.state).toBe("failed");
     expect(record.chats.map((chat) => [chat.chatId, chat.state])).toEqual([["c1", "restored"], ["c2", "restored"], ["c3", "failed"]]);
     expect([steps.filter((step) => step.startsWith("forget")), keptOnServer()]).toEqual([[], true]);
+  });
+
+  // acme/widgets became acme/gadgets (id 42): the account's list holds both
+  // addresses. Only this machine's own GitHub lookup of a checkout's address
+  // proves it; a new repository (id 77) can take the old name.
+  it.each([
+    { label: "a checkout of the renamed repository takes a lane kept under the old address", keptOrigin: "https://github.com/acme/widgets.git", originUrl: "git@github.com:acme/gadgets.git", lookups: { WIDGETS: 42, GADGETS: 42 }, comes: true },
+    { label: "a new repository that took the old address is refused a lane kept under the current one", keptOrigin: "https://github.com/acme/gadgets.git", originUrl: "git@github.com:acme/widgets.git", lookups: { WIDGETS: 77 }, comes: false },
+    { label: "a fork with the same name is refused", keptOrigin: "https://github.com/acme/widgets.git", originUrl: "git@github.com:someone/widgets.git", lookups: { FORK: 99 }, comes: false },
+  ])("$label", async ({ keptOrigin, originUrl, lookups, comes }) => {
+    const keyOf: Record<string, string> = { WIDGETS: "repo:github.com/acme/widgets", GADGETS: "repo:github.com/acme/gadgets", FORK: "repo:github.com/someone/widgets" };
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ade-kept-lane-renamed-"));
+    const found = (repoId: number) => ({ status: "found", repoId, checkedAt: Date.now() - 60_000, foundAt: Date.now() - 60_000, failures: 0, nextAt: Date.now() + 3_600_000 });
+    fs.writeFileSync(path.join(home, "account-projects.json"), JSON.stringify({
+      version: 1, userId: "user-1", cursor: 1,
+      projects: { ap_1: {
+        id: "ap_1", host: "github.com", repoId: 42, repoKey: keyOf.GADGETS, owner: "acme", name: "gadgets", defaultBranch: null, addedAt: 0,
+        removedAt: null, mergedInto: null, aliases: [keyOf.WIDGETS, keyOf.GADGETS], copies: [],
+      } },
+      firstFill: null, fills: {}, published: null, publishFailures: null, mainCheckouts: [],
+      repoLookups: Object.fromEntries(Object.entries(lookups).map(([name, id]) => [keyOf[name]!, found(id)])),
+    }));
+    vi.stubEnv("ADE_HOME", home);
+    try {
+      const { store, project, finished } = setup({ originUrl, keptOrigin, provedRepositoryKeys: (own) => repositoryKeysOnThisComputer(own, "user-1").read });
+      expect((await store.preview(project, { laneId: LANE })).hasRepository).toBe(comes);
+      if (comes) expect((await finished((await store.start(project, { laneId: LANE })).restoreId)).state).toBe("completed");
+      else await expect(store.start(project, { laneId: LANE })).rejects.toThrow(/isn't the lane's repository/);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("restores no chat and forgets nothing when the lane can't come in", async () => {

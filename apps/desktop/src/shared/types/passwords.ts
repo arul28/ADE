@@ -121,8 +121,12 @@ export type PasswordSecretSaveInput = {
   deviceOnly?: boolean;
 };
 
-/** A project on this computer a secret can be for, by the key its secrets are saved under. */
-export type PasswordsProject = { scope: string; name: string; rootPath: string };
+/**
+ * A project on this computer a secret can be for, by the key its secrets are
+ * saved under. `aliases`: the other keys its secrets are read from (its
+ * repository's earlier addresses, from the account's project list).
+ */
+export type PasswordsProject = { scope: string; name: string; rootPath: string; aliases?: string[] };
 
 /** Secrets from a `.env` file, for one project (or every project when null). */
 export type PasswordSecretsImportInput = {

@@ -59,3 +59,13 @@ export function classifyCodexResumeFailure(
 
   return { kind: "unknown", rolloutFileFound, detail };
 }
+
+/**
+ * Codex refused the thread because another process has it loaded: it keeps a
+ * per-thread writer lock (an OS file lock under `<CODEX_HOME>/thread-writer-locks`)
+ * for as long as an app-server or CLI has the thread open, and the lock goes
+ * when that process unloads the thread or exits. The thread itself is intact.
+ */
+export function isCodexThreadWriterLockedMessage(text: string | null | undefined): boolean {
+  return typeof text === "string" && /already has an active writer/iu.test(text);
+}

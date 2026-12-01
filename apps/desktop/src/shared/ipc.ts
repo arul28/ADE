@@ -60,6 +60,10 @@ export const IPC = {
   appAdoptProjectTab: "ade.app.adoptProjectTab",
   appCloseWindow: "ade.app.closeWindow",
   appNavigate: "ade.app.navigate",
+  /** main -> one window: a link's open is waiting on the account ("Opening…"), or no longer. */
+  appNavigationPending: "ade.app.navigationPending",
+  /** main -> one window: a link could not open; show why as a notice. */
+  appNavigationFailed: "ade.app.navigationFailed",
   appOpenOwnedDeeplink: "ade.app.openOwnedDeeplink",
   /**
    * Every native-menu command main offers the renderer, on one channel:
@@ -134,6 +138,8 @@ export const IPC = {
   projectResolveIcon: "ade.project.resolveIcon",
   projectChooseIcon: "ade.project.chooseIcon",
   projectRemoveIcon: "ade.project.removeIcon",
+  projectReadDisplayNames: "ade.project.readDisplayNames",
+  projectSetDisplayName: "ade.project.setDisplayName",
   projectOpenAdeFolder: "ade.project.openAdeFolder",
   projectClearLocalData: "ade.project.clearLocalData",
   projectListRecent: "ade.project.listRecent",
@@ -175,6 +181,8 @@ export const IPC = {
   projectMoveAttention: "ade.projectMove.attention",
   /** Delete the kept original, remind later, or keep it. */
   projectMoveCleanup: "ade.projectMove.cleanup",
+  /** Files in a kept original written after the move, shown before it is deleted. */
+  projectMoveOldCopyChanges: "ade.projectMove.oldCopyChanges",
   /** Show a move's kept original (or the moved project) in Finder. */
   projectMoveReveal: "ade.projectMove.reveal",
   /** Pick a folder to move a project into. */
@@ -1244,10 +1252,16 @@ export const IPC = {
   /** Sponsored cards (account level, no pin): the answer to the one-time question, a viewer's presence, one card per finished reply. */
   cloudSponsoredConsent: "ade.cloud.sponsoredConsent",
   cloudSponsoredSeen: "ade.cloud.sponsoredSeen",
+  cloudPhoneAccountState: "ade.cloud.phoneAccountState",
+  cloudPhoneAccountStop: "ade.cloud.phoneAccountStop",
   cloudSponsoredHide: "ade.cloud.sponsoredHide",
   cloudSponsoredAd: "ade.cloud.sponsoredAd",
+  cloudSponsoredSent: "ade.cloud.sponsoredSent",
   /** Reports a card's view to Gravity once half of it was on screen (the page itself may not reach outside hosts). */
   cloudSponsoredViewed: "ade.cloud.sponsoredViewed",
+  /** ADE Free Models (account level, no pin): the answer to the one-time sheet, and a person's look at a chat that uses them. */
+  cloudFreeModelsConsent: "ade.cloud.freeModelsConsent",
+  cloudFreeModelsSeen: "ade.cloud.freeModelsSeen",
   cloudOpenCheckout: "ade.cloud.openCheckout",
   cloudSetPhoneProvider: "ade.cloud.setPhoneProvider",
   cloudPickPlanCleanup: "ade.cloud.pickPlanCleanup",
@@ -1287,13 +1301,14 @@ export const IPC = {
   /** C4: can a new cloud computer clone this repository with the account's GitHub sign-in? Account-level, no pin. The launch runs the same check itself; no renderer surface calls this yet. */
   cloudGitPreflight: "ade.cloud.gitPreflight",
   cloudLaunchSignInCode: "ade.cloud.launchSignInCode",
+  cloudLaunchFreeModel: "ade.cloud.launchFreeModel",
   /** A message for an existing ADE Cloud chat, through the account's queue (`POST /cloud/chats/:m/:c/messages`). Account-level, no pin. */
   cloudChatMessageSend: "ade.cloud.chatMessageSend",
   /** One server launch's record (`GET /cloud/launches/:id`), for a launch the queue started. Account-level, no pin. */
   cloudServerLaunchStatus: "ade.cloud.serverLaunchStatus",
   /** Which provider sign-ins the account carries to ADE Cloud (`GET /cloud/sign-ins` `carried`). Account-level, no pin. */
   cloudCarriedSignIns: "ade.cloud.carriedSignIns",
-  /** The models a chat on ADE Cloud can run (`GET /cloud/models`), the same for every account. Account-level, no pin. */
+  /** The models a chat on ADE Cloud can run (`GET /cloud/models`); DAEX Free Models only where their switch reaches the account. Account-level, no pin. */
   cloudModelCatalog: "ade.cloud.modelCatalog",
   /** Sign-ins for cloud machines: the person's provider sign-ins, given to every new cloud machine. */
   cloudSignInStatus: "ade.cloud.cloudSignInStatus",

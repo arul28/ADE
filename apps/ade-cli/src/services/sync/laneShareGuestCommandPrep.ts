@@ -55,6 +55,8 @@ import type { SyncRemoteCommandExecutionContext } from "./syncRemoteCommandServi
 const LANE_SHARE_SESSION_WIDE_OPTION_VALUES = new Set([
   "allow_session",
   "approve-for-session",
+  // Copilot's "Allow *.example.com for this session".
+  "approve-parent-domain",
   "allow_always",
   "always",
   "yes_always",

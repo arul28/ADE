@@ -1,5 +1,12 @@
 import type { GitHubRepoRef } from "./types/git";
 
+/**
+ * Why a PR list read was refused when git could not read the project's origin
+ * just now (`GitHubStatus.originUnknown`). The renderer recognizes it, keeps
+ * the list it has and says so.
+ */
+export const GITHUB_ORIGIN_UNKNOWN_MESSAGE = "Could not read this repository's git remote just now.";
+
 export type GithubRepoSlug = {
   owner: string;
   repo: string;

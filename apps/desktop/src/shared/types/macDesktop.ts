@@ -1938,7 +1938,8 @@ export const MAC_DESKTOP_IDLE_STREAM_AFTER_MS = 5_000;
 export const MAC_DESKTOP_OBSERVATION_ELEMENT_LIMIT = 200;
 
 /**
- * Where observation frames are written, relative to the project root.
+ * Where observation frames are written, relative to the project's data folder
+ * (`.daex`, or `.ade` until it moves; `resolveProjectAdeDir`).
  *
  * Segments rather than a joined path because this file is imported by both the
  * runtime service that writes the frames and the Work tools aggregator that
@@ -1946,7 +1947,6 @@ export const MAC_DESKTOP_OBSERVATION_ELEMENT_LIMIT = 200;
  * Named once: a reader that disagrees with the writer serves nothing.
  */
 export const MAC_DESKTOP_OBSERVATION_CACHE_SEGMENTS: readonly string[] = [
-  ".ade",
   "cache",
   "mac-desktop-observations",
 ];

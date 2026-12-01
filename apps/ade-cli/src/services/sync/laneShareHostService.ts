@@ -40,6 +40,7 @@ import {
 } from "./laneShareGrantService";
 import type { LaneShareCloseResult } from "./syncHostService";
 import { carryExpected, markExpected } from "../../../../desktop/src/shared/expectedError";
+import { markFeatureFound } from "../../../../desktop/src/main/services/onboarding/featureFound";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 
 /**
@@ -256,6 +257,11 @@ export function createLaneShareHostService(options: {
   /** The running sync host, or null when this machine hosts no sync now. */
   getHost: () => HostControls | null;
   getRepoKey: () => string | null;
+  /**
+   * Whether a grant's repository key is this project's: its current address
+   * or one this computer proved for it (a rename). Without it, `getRepoKey` only.
+   */
+  isOwnRepoKey?: (key: string) => boolean;
   getProjectLabel: () => string | null;
   getLaneLabel: (laneId: string) => string | null;
   /** True on an ADE Cloud computer: its lanes cannot be shared yet (a guest would wake it on the owner's hours). */
@@ -397,8 +403,10 @@ export function createLaneShareHostService(options: {
    * project on this machine is not "needs rights" here. A grant with no repo
    * key (a directory older than repo keys) is read as this project's.
    */
-  const isOwnGrant = (grant: Record<string, unknown>, machineKey: string, repoKey: string | null): boolean =>
-    grant.machineKey === machineKey && (typeof grant.repoKey !== "string" || grant.repoKey === repoKey);
+  const ownsRepoKey = (key: unknown): boolean => typeof key === "string"
+    && (options.isOwnRepoKey ? options.isOwnRepoKey(key) : key === options.getRepoKey());
+  const isOwnGrant = (grant: Record<string, unknown>, machineKey: string, _repoKey: string | null): boolean =>
+    grant.machineKey === machineKey && (typeof grant.repoKey !== "string" || ownsRepoKey(grant.repoKey));
 
   /** The directory's given grants of this machine and project, as raw records. */
   const givenGrants = async (): Promise<Record<string, unknown>[]> => {
@@ -489,6 +497,7 @@ export function createLaneShareHostService(options: {
         const { grantId, body } = made;
         const record = options.store.put({ grantId, laneId, receiverEmail, rights, createdBy });
         options.logger?.info("lane_share.host_created", { grantId, risk: risk.level, createdBy });
+        markFeatureFound("share-lane");
         refresh();
         changed(grantId, laneId);
         return { grantId, rights: record.rights, risk, createdBy: record.createdBy, directory: body };
@@ -710,7 +719,8 @@ export function createLaneShareHostService(options: {
       const role = opened && typeof opened === "object" ? (opened as { role?: unknown }).role : null;
       const grant = opened && typeof opened === "object" ? (opened as { grant?: Record<string, unknown> }).grant : null;
       if (role !== "invitee" || !grant || grant.state !== "pending") return;
-      if (grant.giverUserId !== args.giverUserId || grant.repoKey !== options.getRepoKey()) {
+      // This account's own proof of the address decides, never the other person's.
+      if (grant.giverUserId !== args.giverUserId || !ownsRepoKey(grant.repoKey)) {
         options.logger?.warn("lane_share.share_back_mismatch", { grantId });
         return;
       }
