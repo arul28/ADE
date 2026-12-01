@@ -35,6 +35,8 @@ export type SessionToolHold = {
   machineName?: string | null;
   machinePlatform?: string | null;
   desktopKind?: SessionToolUseDesktopKind | null;
+  /** The held device's name, when the source knows it. */
+  target?: string | null;
   /** When the hold began (ISO), when the source knows. */
   since?: string | null;
 };
@@ -77,6 +79,19 @@ export function createSessionToolUseRecord(args: {
   let holdSnapshot = new Map<string, string>();
   /** The keys each session's last read showed, so a use that adds a key pushes the row. */
   const shownKeys = new Map<string, string>();
+  /** True for a session whose stamped calls may come from another session (`setCallerGuard`). */
+  let callerGuard: ((sessionId: string) => boolean) | null = null;
+
+  /** A session the record cannot tell apart from another shows nothing: no mark beats a wrong one. */
+  const callerIsAmbiguous = (sessionId: string): boolean => {
+    if (!callerGuard) return false;
+    try {
+      return callerGuard(sessionId);
+    } catch (error) {
+      args.logger?.warn("session_tool_use.caller_guard_failed", { error: error instanceof Error ? error.message : String(error) });
+      return true;
+    }
+  };
 
   const readHolds = (): Map<string, SessionToolHold[]> => {
     const bySession = new Map<string, SessionToolHold[]>();
@@ -119,6 +134,11 @@ export function createSessionToolUseRecord(args: {
       shownKeys.delete(row.id);
       return [];
     }
+    // Skipped, not deleted: the next read decides again once the doubt is gone.
+    if (callerIsAmbiguous(row.id)) {
+      shownKeys.set(row.id, "");
+      return [];
+    }
     const merged = new Map<string, SessionToolUse>();
     // A use that is not live now is skipped, never deleted: a read whose turn
     // state is a guess (a chat with no summary reads idle) must not erase the
@@ -134,6 +154,7 @@ export function createSessionToolUseRecord(args: {
         tool: hold.tool,
         ...(hold.machineKey ? { machineKey: hold.machineKey, machineName: hold.machineName ?? null, machinePlatform: hold.machinePlatform ?? null } : {}),
         ...(hold.desktopKind ?? used?.desktopKind ? { desktopKind: hold.desktopKind ?? used?.desktopKind ?? null } : {}),
+        ...(hold.target?.trim() ? { target: hold.target.trim() } : {}),
         since,
         lastUsedAt: used?.lastUsedAt ?? since,
         held: true,
@@ -155,6 +176,7 @@ export function createSessionToolUseRecord(args: {
       if (!sessionId) return noUndo;
       const machineKey = note.machine?.key?.trim() || null;
       if (note.tool === "machine" && !machineKey) return noUndo;
+      if (callerIsAmbiguous(sessionId)) return noUndo;
       const at = new Date(now()).toISOString();
       let sessionUses = uses.get(sessionId);
       if (!sessionUses) {
@@ -195,6 +217,15 @@ export function createSessionToolUseRecord(args: {
         shownKeys.set(sessionId, (shownKeys.get(sessionId) ?? "").split("|").filter((entry) => entry && entry !== key).join("|"));
         notify([sessionId]);
       };
+    },
+
+    /**
+     * Says which sessions' stamped calls may really come from another session
+     * (a shared agent process). Those show no marks and note no uses. `null`
+     * removes it.
+     */
+    setCallerGuard(guard: ((sessionId: string) => boolean) | null): void {
+      callerGuard = guard;
     },
 
     /** A service that holds tools for sessions. `null` removes it. */

@@ -42,6 +42,8 @@ export type SessionToolUse = {
   machinePlatform?: string | null;
   /** `desktop` only: which desktop it was. */
   desktopKind?: SessionToolUseDesktopKind | null;
+  /** The device a held lease is on, as people name it ("iPhone 17 Pro"); absent when not known. */
+  target?: string | null;
   /** First use in this record (ISO). */
   since: string;
   /** Latest use (ISO). */

@@ -396,6 +396,7 @@ import { navigateToSpawnedChat } from "./spawnNavigation";
 import { requestChatActionsPane, takeChatActionsPaneRequest } from "./chatActionsPaneRequests";
 import { SessionToolUseMarks } from "../terminals/SessionToolUseMarks";
 import { chatToolUseTurn } from "../../../shared/sessionToolUse";
+import { sessionToolUseOf } from "../../../shared/chatRemoteWork";
 import { SideChatHeaderButton } from "./SideChatBadge";
 import {
   noteSideChat,
@@ -12215,7 +12216,8 @@ export function AgentChatPane({
           summaryPatch.subagentTakeoverPromptShownAt = meta.subagentTakeoverPromptShownAt;
         }
         if (meta.remoteWork !== undefined) summaryPatch.remoteWork = meta.remoteWork;
-        if (meta.toolUse !== undefined) summaryPatch.toolUse = meta.toolUse.length ? meta.toolUse : undefined;
+        // Kept even when empty: a summary with no `toolUse` is an older brain's (`sessionToolUseOf`).
+        if (meta.toolUse !== undefined) summaryPatch.toolUse = meta.toolUse;
         if (Object.keys(summaryPatch).length > 0) {
           patchSessionSummary(envelope.sessionId, summaryPatch);
         }
@@ -22162,6 +22164,7 @@ export function AgentChatPane({
   const showsSurfaceHeader = !(compactShell || hideSurfaceHeader);
   // A chat whose computer was deleted has its own banner and no computer to wake: no cloud button.
   const headerCloudLaneId = showsSurfaceHeader && !chatComputerDeleted ? selectedSession?.laneId ?? laneId ?? null : null;
+  const headerToolUse = sessionToolUseOf(selectedSession, "chatSummary");
   const chatActionsToggle = cachedForRender(headerSlotCacheRef.current, "actions", [
     selectedSessionId,
     headerCloudLaneId,
@@ -22197,10 +22200,10 @@ export function AgentChatPane({
       {!forceDraft ? <LaneShareHeaderButton pin={chatRuntimePin} laneId={composerDriftLaneId ?? null} laneName={laneDisplayLabel ?? null} sessionId={selectedSessionId ?? null} /> : null}
       {/* The tools this chat uses now, from its own record: a click opens the tool. */}
       <SessionToolUseMarks
-        session={selectedSession?.toolUse?.length ? {
+        session={headerToolUse?.length && selectedSession ? {
           id: selectedSession.sessionId,
           title: selectedSession.title ?? null,
-          toolUse: selectedSession.toolUse,
+          toolUse: [...headerToolUse],
           remoteWork: selectedSession.remoteWork ?? null,
           ...chatToolUseTurn(selectedSession),
         } : null}

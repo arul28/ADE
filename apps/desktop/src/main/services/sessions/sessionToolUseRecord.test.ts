@@ -38,8 +38,11 @@ describe("sessionToolUseRecord: a session's marks", () => {
     { name: "an ended session's hold", useAt: IN_TURN, hold: true, row: running, ended: true, marks: [] },
     // A read that guessed idle (a chat with no summary) must not erase the running turn's marks.
     { name: "a use read once as idle, then in its running turn", useAt: IN_TURN, hold: false, row: running, ended: false, readFirst: idle, marks: ["browser:false"] },
-  ])("$name", ({ useAt, hold, row, ended, tool, readFirst, marks }) => {
+    // A shared agent process stamps every chat's calls with one chat's id: no mark beats a wrong one.
+    { name: "a use and a hold of a chat whose calls may be another chat's", useAt: IN_TURN, hold: true, row: running, ended: false, ambiguous: true, marks: [] },
+  ])("$name", ({ useAt, hold, row, ended, tool, readFirst, ambiguous, marks }) => {
     const h = harness();
+    if (ambiguous) h.record.setCallerGuard((sessionId) => sessionId === "s1");
     if (useAt != null) {
       h.at(useAt);
       h.record.noteUse({ sessionId: "s1", tool: tool ?? "browser" });

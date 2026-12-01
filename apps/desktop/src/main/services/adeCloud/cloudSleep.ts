@@ -145,7 +145,7 @@ export function cloudInstanceForMachine(
 export async function wakeCloudMachineForUse(
   client: CloudProvider,
   machine: { machineKey: string; hostname?: string | null },
-  options: { logger?: CloudLogger; now?: () => number; adProof?: CloudWakeAdProof | null } = {},
+  options: { logger?: CloudLogger; now?: () => number; adProof?: CloudWakeAdProof | null; cause?: "machine_call" } = {},
 ): Promise<CloudWakeForUseResult> {
   const now = options.now ?? (() => Date.now());
   // Bounded: this sits in front of a connect, which must not wait on a slow provider.
@@ -175,7 +175,7 @@ export async function wakeCloudMachineForUse(
   }
   const started = now();
   try {
-    await wakeThroughTransition(client, instance.id, now, options.adProof);
+    await wakeThroughTransition(client, instance.id, now, { adProof: options.adProof ?? undefined, cause: options.cause });
   } catch (error) {
     // Hours, disk, a block, too many awake, a delete under way: every refusal
     // carries the server's code and sentence, and the caller shows the sentence.

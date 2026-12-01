@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
-import { AndroidLogo, DeviceMobile, Monitor, WindowsLogo } from "@phosphor-icons/react";
+import { AppWindow, CloudArrowUp, Globe, Monitor } from "@phosphor-icons/react";
 import type { AgentChatRemoteWorkUse } from "../../../shared/types/chat";
 import type { WorkSidebarTab } from "../../state/appStore";
 import {
@@ -10,18 +10,17 @@ import {
 } from "../../../shared/sessionToolUse";
 import { remoteWorkUseKey } from "../../../shared/chatRemoteWork";
 import { BRAND } from "../../../shared/brand";
-import { AppleLogo } from "../ui/appleIcons";
 import { AnchoredMenu } from "../ui/AnchoredMenu";
 import { PaneTooltip } from "../ui/PaneTooltip";
 import { cn } from "../ui/cn";
 import { MENU_ITEM_CLASS, MENU_MIN_WIDTH_CLASS, MENU_SCROLL_CLASS, MENU_SURFACE_CLASS } from "../ui/paneMenuTokens";
 import { WORK_HEADER_ICON_BUTTON_CLASS } from "../work/WorkHeaderPaneToggles";
-import { MachinePlatformLogo } from "../remoteTargets/MachineIdentity";
 import { RemoteWorkMachine } from "../chat/RemoteWorkMarks";
 import { CloudIphoneSheet, useCloudIphoneSheetAnchor } from "../app/CloudIphoneSheet";
 import { useCloudPhoneMarkOnScreen } from "../../state/cloudPhoneLive";
 import { useTabCopyPin } from "../../state/repositoryScope";
 import { workToolDefinition } from "./workTools";
+import { BrandMark, osBrandForPlatform } from "./workToolBrandMarks";
 
 /**
  * The tools a session uses now, as small marks: on its Work row, in the chat
@@ -47,6 +46,7 @@ export type SessionToolUseMarksSession = SessionToolUseTurn & {
 /** Marks shown on a row before the rest fold into "+N". */
 const ROW_MARKS = 3;
 const HEADER_MARKS = 5;
+const ROW_MARK_SIZE = 13;
 
 /** The tools pane tab a mark opens. */
 function toolTab(use: SessionToolUse): WorkSidebarTab | null {
@@ -62,48 +62,51 @@ function toolTab(use: SessionToolUse): WorkSidebarTab | null {
 
 function toolName(use: SessionToolUse): string {
   switch (use.tool) {
-    case "ios-simulator": return "the iOS Simulator";
-    case "android-emulator": return "the Android emulator";
-    case "desktop": return use.desktopKind === "windows" ? "the Windows desktop" : use.desktopKind === "linux" ? "the Linux desktop" : "the Mac desktop";
+    case "ios-simulator": return "iOS Simulator";
+    case "android-emulator": return "Android emulator";
+    case "desktop": return use.desktopKind === "windows" ? "Windows desktop" : use.desktopKind === "linux" ? "Linux desktop" : "Mac desktop";
     case "app-control": return "App Control";
-    case "browser": return "the browser";
-    case "cloud-iphone": return `the ${BRAND.CLOUD_NAME} iPhone`;
-    case "machine": return use.machineName ?? "another machine";
+    case "browser": return "Browser";
+    case "cloud-iphone": return `${BRAND.CLOUD_NAME} iPhone`;
+    case "machine": return use.machineName ?? "Another machine";
   }
 }
 
-/** "Using the iOS Simulator on Studio Mac", "Working on Studio Mac". */
+/**
+ * The tool, then what it is on: "iOS Simulator · iPhone 17 Pro",
+ * "Browser · Studio Mac", "Studio Mac" (work on another machine).
+ */
 export function sessionToolUseLabel(use: SessionToolUse): string {
-  if (use.tool === "machine") return `Working on ${toolName(use)}`;
-  const where = use.machineKey ? ` on ${use.machineName ?? "another machine"}` : "";
-  return `Using ${toolName(use)}${where}`;
+  if (use.tool === "machine") return toolName(use);
+  const parts = [toolName(use)];
+  if (use.target?.trim()) parts.push(use.target.trim());
+  if (use.machineKey) parts.push(use.machineName ?? "another machine");
+  return parts.join(" · ");
 }
 
-function ToolGlyph({ use, size, tinted }: { use: SessionToolUse; size: number; tinted: boolean }) {
+/**
+ * A mark's glyph: the same in the row, the headers and the "+N" menu. A tool
+ * that is a brand shows that brand's real mark (`workToolBrandMarks.tsx`, as
+ * the tools pane does): Apple for the iOS Simulator and a Mac, Android, Windows,
+ * Tux. ADE's own tools use the tools pane's duotone icons in their tool colour.
+ * `plain` (the header) draws a monochrome mark and ADE's icons in the text
+ * colour, as the header's other buttons are.
+ */
+function ToolGlyph({ use, size, plain }: { use: SessionToolUse; size: number; plain: boolean }) {
   const tab = toolTab(use);
-  const color = tinted && tab ? workToolDefinition(tab)?.color : undefined;
-  const style = color ? { color } : undefined;
-  const weight = size > 12 ? "bold" : "regular";
+  const toolColor = !plain && tab ? workToolDefinition(tab)?.color : undefined;
   switch (use.tool) {
-    case "ios-simulator": return <AppleLogo size={size} aria-hidden className="shrink-0" style={style} />;
-    case "android-emulator": return <AndroidLogo size={size} weight="fill" aria-hidden className="shrink-0" style={style} />;
-    case "desktop": {
-      const Icon = use.desktopKind === "windows" ? WindowsLogo : Monitor;
-      return <Icon size={size} weight={weight} aria-hidden className="shrink-0" style={style} />;
+    case "ios-simulator": return <BrandMark brand="apple" size={size} />;
+    case "android-emulator": return <BrandMark brand="android" size={size} />;
+    case "desktop":
+      return <BrandMark brand={use.desktopKind === "windows" ? "windows" : use.desktopKind === "linux" ? "linux" : "apple"} size={size} />;
+    case "app-control": return <AppWindow size={size} weight="duotone" aria-hidden className="shrink-0" style={toolColor ? { color: toolColor } : undefined} />;
+    case "browser": return <Globe size={size} weight="duotone" aria-hidden className="shrink-0" style={toolColor ? { color: toolColor } : undefined} />;
+    case "cloud-iphone": return <CloudArrowUp size={size} weight="bold" aria-hidden className={cn("shrink-0", !plain && "text-sky-400")} />;
+    case "machine": {
+      const os = osBrandForPlatform(use.machinePlatform);
+      return os ? <BrandMark brand={os} size={size} /> : <Monitor size={size} weight="duotone" aria-hidden className="shrink-0" />;
     }
-    case "app-control":
-    case "browser": {
-      const Icon = tab ? workToolDefinition(tab)?.icon : null;
-      return Icon ? <Icon size={size} weight={weight} aria-hidden className="shrink-0" style={style} /> : null;
-    }
-    case "cloud-iphone":
-      return <DeviceMobile size={size} weight={weight} aria-hidden className={cn("shrink-0", tinted && "text-sky-400")} />;
-    case "machine":
-      return (
-        <span className={cn("inline-flex shrink-0", tinted && "text-muted-fg/80")}>
-          <MachinePlatformLogo platform={use.machinePlatform} size={size} weight="bold" fallback />
-        </span>
-      );
   }
 }
 
@@ -147,7 +150,7 @@ export function SessionToolUseMarks({
     <span
       data-testid="session-tool-use-marks"
       data-variant={variant}
-      className={cn("inline-flex shrink-0 items-center", header ? "gap-0.5" : "gap-1")}
+      className={cn("inline-flex shrink-0 items-center", header ? "gap-0.5" : "gap-1.5 text-fg/90")}
     >
       {shown.map((use) => (
         <ToolUseMark
@@ -167,7 +170,7 @@ export function SessionToolUseMarks({
             role="img"
             aria-label={folded.map(sessionToolUseLabel).join(", ")}
             data-session-tool-use-more={folded.length}
-            className="inline-flex shrink-0 items-center rounded px-0.5 text-[9.5px] font-semibold leading-[14px] tabular-nums text-muted-fg/80"
+            className="inline-flex shrink-0 items-center rounded px-0.5 text-[11px] font-semibold leading-4 tabular-nums text-muted-fg"
           >
             +{folded.length}
           </span>
@@ -191,8 +194,9 @@ function ToolUseMark({
   onOpenTool?: (tab: WorkSidebarTab) => void;
 }) {
   const label = sessionToolUseLabel(use);
-  const size = header ? 16 : 11;
-  const glyph = <ToolGlyph use={use} size={size} tinted={!header} />;
+  // The row's line-1 icon size (the provider logo, the lane), so a mark reads as one of them.
+  const size = header ? 16 : ROW_MARK_SIZE;
+  const glyph = <ToolGlyph use={use} size={size} plain={header} />;
   const data = { "data-session-tool-use": use.tool, "data-session-tool-use-held": use.held ? "true" : "false" };
   if (use.tool === "cloud-iphone") return <CloudIphoneMark label={label} glyph={glyph} header={header} inUseBy={inUseBy} data={data} />;
   if (header && use.tool === "machine") {
@@ -255,7 +259,7 @@ function FoldedHeaderMarks({
               return machineEntries.map((entry) => <RemoteWorkMachine key={remoteWorkUseKey(entry)} use={entry} active={open} />);
             }
             const tab = toolTab(use);
-            const glyph = <ToolGlyph use={use} size={12} tinted />;
+            const glyph = <ToolGlyph use={use} size={14} plain={false} />;
             return tab && onOpenTool ? (
               <button
                 key={sessionToolUseKey(use)}

@@ -143,7 +143,7 @@ import { isRuntimeTransportTimeoutError, REMOTE_CONNECT_STOPPED_NOTICE } from ".
 import { findMachineProject } from "../../../shared/projectIdentity";
 import { isMachineScopeOlderBrainError, MACHINE_SCOPE_PROJECT_ID, machineScopeDomainAnswered, machineScopeUpdateMessage } from "../../../shared/machineScope";
 // How long a woken machine gets to come back online before the call fails as usual.
-import { WOKEN_MACHINE_CONNECT_WAIT_MS } from "../../../shared/wokenMachine";
+import { WOKEN_MAC_CONNECT_WAIT_MS, WOKEN_MACHINE_CONNECT_WAIT_MS, type WokeForUse } from "../../../shared/wokenMachine";
 import { BRAND } from "../../../shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
 import { checkLinkAlive, LINK_PING_TIMEOUT_MS } from "./remoteLinkLiveness";
@@ -199,7 +199,7 @@ type RemoteConnectionServiceOptions = {
    * an explicit Connect and for a call that changes something: background
    * reads never wake a box, or an open window would keep it awake forever.
    */
-  wakeForUse?: (target: RemoteRuntimeTarget, use?: { adProof?: { chatId: string; messageId: string } | null }) => Promise<boolean>;
+  wakeForUse?: (target: RemoteRuntimeTarget, use?: { adProof?: { chatId: string; messageId: string } | null }) => Promise<WokeForUse>;
   /**
    * Whether a cloud computer is asleep or stopped. Asked when a call to it
    * fails the way a sleeping computer fails (its relay tunnel looks open until
@@ -1491,7 +1491,7 @@ export class RemoteConnectionService {
       // projects), so it may start the machine's brain. Unattended
       // reconnects, the event pump and autoconnect dial as "background".
       const result = woke
-        ? await this.connectWokenMachine(target)
+        ? await this.connectWokenMachine(target, woke)
         : explicit
           ? await this.pool.connect(target, { bypassFailureBackoff: true, initiatedBy: unattended ? "background" : "user" })
           // A fast redial is the one dial per interval; the pool's own
@@ -2235,9 +2235,10 @@ export class RemoteConnectionService {
         }
         if (this.isManuallyDisconnected(sleeping)) throw new Error(REMOTE_RUNTIME_MANUALLY_DISCONNECTED_MESSAGE);
       }
-      if (sleeping && await this.wakeForUse(sleeping, { via: "action", action: `${request.domain}.${request.action}` }, personMessageOf(request))) {
+      const woke = sleeping ? await this.wakeForUse(sleeping, { via: "action", action: `${request.domain}.${request.action}` }, personMessageOf(request)) : false;
+      if (sleeping && woke) {
         this.clearAutomaticReconnectState(targetId);
-        wokenProjects = this.noteWokenProjects(targetId, await this.connectWokenMachine(sleeping));
+        wokenProjects = this.noteWokenProjects(targetId, await this.connectWokenMachine(sleeping, woke));
       } else if (sleeping && this.asleepChecks.isResting(targetId)) {
         // Not woken by this app: another device woke it, or the provider
         // already says "running" while ADE there is still starting. Its link
@@ -2259,8 +2260,9 @@ export class RemoteConnectionService {
         // person's retry reaches the woken machine.
         if (!wakes) throw error;
         const cause = { via: "action_retry", action: `${request.domain}.${request.action}` } as const;
-        if (await this.wakeForUse(target, cause, personMessageOf(request))) {
-          wokenProjects = this.noteWokenProjects(targetId, await this.connectWokenMachine(target));
+        const woke = await this.wakeForUse(target, cause, personMessageOf(request));
+        if (woke) {
+          wokenProjects = this.noteWokenProjects(targetId, await this.connectWokenMachine(target, woke));
         } else {
           const reconnected = await this.waitOutCloudFreeze(target, cause, personMessageOf(request));
           if (!reconnected) throw error;
@@ -3042,10 +3044,10 @@ export class RemoteConnectionService {
     target: RemoteRuntimeTarget,
     cause: { via: "connect" | "action" | "action_retry"; action?: string },
     adProof: { chatId: string; messageId: string } | null = null,
-  ): Promise<boolean> {
+  ): Promise<WokeForUse> {
     if (!this.options.wakeForUse) return false;
     const woke = await this.options.wakeForUse(target, adProof ? { adProof } : undefined);
-    if (woke) this.options.logger?.info("remote.cloud_woken_for_use", { targetId: target.id, via: cause.via, action: cause.action ?? null });
+    if (woke) this.options.logger?.info("remote.cloud_woken_for_use", { targetId: target.id, via: cause.via, action: cause.action ?? null, mac: woke !== true });
     return woke;
   }
 
@@ -3080,22 +3082,37 @@ export class RemoteConnectionService {
       } catch (error) {
         if (error instanceof PairedRuntimeRelayAuthRequiredError || this.pool.needsUserAction(target.id)) throw error;
       }
-      if (await this.wakeForUse(target, cause, adProof)) return await this.connectWokenMachine(target);
+      const woke = await this.wakeForUse(target, cause, adProof);
+      if (woke) return await this.connectWokenMachine(target, woke);
     }
     this.options.logger?.info("remote.cloud_freeze_wait_ran_out", { targetId: target.id, action: cause.action });
     return null;
   }
 
-  /** Connects a machine that is waking: its relay route comes back a few seconds after the wake. */
-  private async connectWokenMachine(target: RemoteRuntimeTarget): Promise<RemoteRuntimeConnectResult> {
-    const deadline = Date.now() + WOKEN_MACHINE_CONNECT_WAIT_MS;
+  /**
+   * Connects a machine that is waking: its relay route comes back a few
+   * seconds after a Linux computer's wake, minutes after a Mac's start
+   * (`woke`: what the wake started). One that a wake here started and that
+   * never answers in time says so: it was started, and nothing was run.
+   */
+  private async connectWokenMachine(target: RemoteRuntimeTarget, woke: WokeForUse = true): Promise<RemoteRuntimeConnectResult> {
+    const mac = woke !== true && woke !== false && woke.mac;
+    const waitMs = mac ? WOKEN_MAC_CONNECT_WAIT_MS : WOKEN_MACHINE_CONNECT_WAIT_MS;
+    const deadline = Date.now() + waitMs;
     for (;;) {
       try {
         return await this.pool.connect(target, { bypassFailureBackoff: true, initiatedBy: "user" });
       } catch (error) {
         // Waiting fixes a relay that isn't up yet, not a sign-in or a pairing.
         if (error instanceof PairedRuntimeRelayAuthRequiredError || this.pool.needsUserAction(target.id)) throw error;
-        if (Date.now() + WOKEN_MACHINE_RETRY_MS > deadline) throw error;
+        if (Date.now() + WOKEN_MACHINE_RETRY_MS > deadline) {
+          if (!mac) throw error;
+          this.options.logger?.info("remote.cloud_woken_connect_timed_out", { targetId: target.id, waitMs, error: errorMessage(error) });
+          throw new AdeExpectedError(
+            `${BRAND.NAME} started ${target.name}, but it didn't answer within ${Math.round(waitMs / 60_000)} minutes, so nothing was run there. A Mac can take several minutes to start; try again in a minute.`,
+            "user",
+          );
+        }
         await new Promise((resolve) => setTimeout(resolve, WOKEN_MACHINE_RETRY_MS));
       }
     }

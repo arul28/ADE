@@ -41,9 +41,19 @@ type ChatProjectionServices = {
   };
 };
 
-/** Every row with the tools it uses now (`toolUse`): chat and CLI rows alike, after their own projection. */
+/**
+ * Every row with the tools it uses now (`toolUse`): chat and CLI rows alike,
+ * after their own projection. A row whose marks name other machines also
+ * carries `remoteWorkActiveMachineKeys`, the field apps older than the record
+ * read for their other-machine badge.
+ */
 function withSessionToolUse<T extends TerminalSessionSummary>(services: ChatProjectionServices, rows: T[]): T[] {
-  return services.sessionToolUse ? services.sessionToolUse.withToolUse(rows) : rows;
+  if (!services.sessionToolUse) return rows;
+  return services.sessionToolUse.withToolUse(rows).map((row) => {
+    const machineKeys = [...new Set((row.toolUse ?? []).flatMap((use) => (use.tool === "machine" && use.machineKey ? [use.machineKey] : [])))];
+    if (!machineKeys.length) return row;
+    return { ...row, remoteWorkActiveMachineKeys: machineKeys };
+  });
 }
 
 function sessionNeedsResumeTargetHydration(session: TerminalSessionSummary): boolean {
