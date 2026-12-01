@@ -11,6 +11,31 @@ import { BRAND } from "./brand";
 export const MACHINE_WIPE_MARKER_FILE = "machine-wiped.json";
 
 /**
+ * The desktop app's own record of its one cleanup attempt, beside the
+ * brain's marker. Two writers never share one file: the brain alone writes
+ * the marker, the desktop alone writes this.
+ */
+export const MACHINE_WIPE_DESKTOP_FILE = "machine-wiped-desktop.json";
+
+export type MachineWipeDesktopRecord = {
+  version: 1;
+  /** The wipe this attempt belongs to (the marker's nonce). */
+  nonce: string;
+  /** That attempt cleared everything (storage, caches, the in-app browser's sign-ins). */
+  cleared: boolean;
+};
+
+/** The desktop's record for this wipe, or null when it has not tried yet. */
+export function readMachineWipeDesktopRecord(adeHome: string, nonce: string, readFile: (file: string) => string): MachineWipeDesktopRecord | null {
+  try {
+    const parsed = JSON.parse(readFile(`${adeHome.replace(/[\\/]+$/, "")}/${MACHINE_WIPE_DESKTOP_FILE}`)) as MachineWipeDesktopRecord;
+    return parsed?.version === 1 && parsed.nonce === nonce ? { version: 1, nonce, cleared: parsed.cleared === true } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * What a wipe could not remove, reported with the receipt so the account
  * never claims a clean wipe it did not do. Codes only, never paths.
  */
@@ -70,12 +95,11 @@ export type MachineWipeMarker = {
   claudeKeychainServices: string[];
   /** The keychain was cleared (once; never again). */
   keychainDone: boolean;
-  /** This home had a desktop app (`runtime/desktop-app.json`): the receipt waits for its one attempt. */
+  /**
+   * This home had a desktop app (`runtime/desktop-app.json`): the receipt
+   * waits for its one attempt, recorded in `MACHINE_WIPE_DESKTOP_FILE`.
+   */
   desktopRequired: boolean;
-  /** The desktop app tried, once, to clear its window data. */
-  desktopAttempted: boolean;
-  /** That attempt cleared everything (storage, caches, the in-app browser's sign-ins). */
-  desktopCleared: boolean;
 };
 
 /** What the confirm dialog says is wiped, and what is left. One list for every client. */

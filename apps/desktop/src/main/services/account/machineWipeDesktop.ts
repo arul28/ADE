@@ -1,6 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { MACHINE_WIPE_MARKER_FILE, type MachineWipeMarker } from "../../../shared/machineWipe";
+import {
+  MACHINE_WIPE_DESKTOP_FILE,
+  MACHINE_WIPE_MARKER_FILE,
+  readMachineWipeDesktopRecord,
+  type MachineWipeDesktopRecord,
+  type MachineWipeMarker,
+} from "../../../shared/machineWipe";
 import { writeTextAtomic } from "../shared/utils";
 
 /**
@@ -44,7 +50,7 @@ export function startMachineWipeWatch(args: {
   const handle = async (): Promise<void> => {
     if (handling || attempted || disposed) return;
     const marker = readMarker();
-    if (!marker || marker.desktopAttempted) return;
+    if (!marker || readMachineWipeDesktopRecord(args.adeHome, marker.nonce, (file) => fs.readFileSync(file, "utf8"))) return;
     handling = true;
     attempted = true;
     args.logger.warn("desktop.machine_wipe_clearing", { wipedAt: marker.wipedAt });
@@ -56,10 +62,11 @@ export function startMachineWipeWatch(args: {
       cleared = false;
       args.logger.warn("desktop.machine_wipe_clear_failed", { error: error instanceof Error ? error.message : String(error) });
     }
-    // Re-read: the brain may have rewritten the marker (its receipt) meanwhile.
-    const latest = readMarker() ?? marker;
+    // Its own file: the brain's marker is never written here, so its progress
+    // (`finalSweepDone`) can never be overwritten by this one.
+    const record: MachineWipeDesktopRecord = { version: 1, nonce: marker.nonce, cleared };
     try {
-      writeTextAtomic(markerPath, `${JSON.stringify({ ...latest, desktopAttempted: true, desktopCleared: cleared }, null, 2)}\n`, { mode: 0o600 });
+      writeTextAtomic(path.join(args.adeHome, MACHINE_WIPE_DESKTOP_FILE), `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
     } catch (error) {
       // Cleared, but unrecorded: relaunching would clear and relaunch forever.
       args.logger.warn("desktop.machine_wipe_marker_write_failed", { error: error instanceof Error ? error.message : String(error) });

@@ -283,15 +283,18 @@ describe("runMachineWipe and the first start after it", () => {
     expect(receipts).toEqual([]);
 
     const markerPath = path.join(home, "machine-wiped.json");
-    fs.writeFileSync(markerPath, JSON.stringify({ ...JSON.parse(read(markerPath)), desktopAttempted: true, desktopCleared: false }));
+    // The desktop app records its attempt in its own file.
+    write(path.join(home, "machine-wiped-desktop.json"), JSON.stringify({ version: 1, nonce: "n0nce", cleared: false }));
     expect(await finishMachineWipe(deps)).toBe("finished");
     expect(receipts[0]!.gaps).toContain("desktop_window_data");
 
     // A later wipe of this computer starts its own desktop attempt.
     write(path.join(home, "secrets/again"));
+    write(path.join(home, "runtime/desktop-app.json"), "{}");
     const { deps: next } = wipeDeps({ home, userHome, projects: [project], privateKey });
     await runMachineWipe(next, { ...WIPE, nonce: "n0nce-2" });
-    expect(JSON.parse(read(markerPath))).toMatchObject({ nonce: "n0nce-2", desktopAttempted: false });
+    expect(JSON.parse(read(markerPath))).toMatchObject({ nonce: "n0nce-2", desktopRequired: true });
+    expect(await finishMachineWipe(next)).toBe("pending");
   });
 
   it("blocks DAEX while the project list cannot be read, then sweeps once it can", async () => {
@@ -428,9 +431,9 @@ describe("runMachineWipe and the first start after it", () => {
     const stop = watchMachineWipeReceipt(home, () => finishMachineWipe(watched), quiet);
     try {
       // The desktop app records its one attempt the way it does: a temp file, then a rename.
-      const markerPath = path.join(home, "machine-wiped.json");
-      fs.writeFileSync(`${markerPath}.tmp`, JSON.stringify({ ...JSON.parse(read(markerPath)), desktopAttempted: true, desktopCleared: true }));
-      fs.renameSync(`${markerPath}.tmp`, markerPath);
+      const recordPath = path.join(home, "machine-wiped-desktop.json");
+      fs.writeFileSync(`${recordPath}.tmp`, JSON.stringify({ version: 1, nonce: "n0nce", cleared: true }));
+      fs.renameSync(`${recordPath}.tmp`, recordPath);
       // A ceiling, not a sleep: the receipt resolves the wait as soon as it is sent.
       await Promise.race([sent, new Promise((_, reject) => setTimeout(() => reject(new Error("no receipt")), 10_000))]);
     } finally {

@@ -5,7 +5,9 @@ import path from "node:path";
 import { ADE_DIR_NAMES, machineAdeHomeHoldsState } from "../../../../desktop/src/shared/adeDirNames";
 import { DESKTOP_APP_RECORD_FILE } from "../../../../desktop/src/main/services/native/nativeHelperPaths";
 import {
+  MACHINE_WIPE_DESKTOP_FILE,
   MACHINE_WIPE_MARKER_FILE,
+  readMachineWipeDesktopRecord,
   type MachineWipeGap,
   type MachineWipeMarker,
 } from "../../../../desktop/src/shared/machineWipe";
@@ -84,7 +86,7 @@ function isNeverCommittedFile(key: string): boolean {
 }
 
 /** Machine-home entries a wipe keeps: installed program files and lane code, not data. */
-const KEPT_HOME_ENTRIES = [MACHINE_WIPE_MARKER_FILE, "tools", "bin", "sock", "worktrees"];
+const KEPT_HOME_ENTRIES = [MACHINE_WIPE_MARKER_FILE, MACHINE_WIPE_DESKTOP_FILE, "tools", "bin", "sock", "worktrees"];
 /** Kept inside `<home>/runtime`: the running brain's own lock. */
 const KEPT_RUNTIME_ENTRIES = ["brain-run"];
 
@@ -558,16 +560,11 @@ function readMarker(adeHome: string): MachineWipeMarker | null {
 }
 
 /**
- * Saves the brain's progress. The desktop app writes its own fields
- * (`desktopAttempted`, `desktopCleared`) into the same file; a save of the
- * same wipe never takes them back, and a new wipe never inherits them.
+ * Saves the brain's progress. The brain is the marker's only writer; the
+ * desktop app records its attempt in a file of its own
+ * (`MACHINE_WIPE_DESKTOP_FILE`), so neither can overwrite the other's state.
  */
 function writeMarker(adeHome: string, marker: MachineWipeMarker, logger: MachineWipeDeps["logger"]): boolean {
-  const onDisk = readMarker(adeHome);
-  if (onDisk && onDisk.nonce === marker.nonce) {
-    marker.desktopAttempted = marker.desktopAttempted || onDisk.desktopAttempted;
-    marker.desktopCleared = marker.desktopCleared || onDisk.desktopCleared;
-  }
   try {
     writeTextAtomic(path.join(adeHome, MACHINE_WIPE_MARKER_FILE), `${JSON.stringify(marker, null, 2)}\n`, { mode: 0o600 });
     return true;
@@ -581,10 +578,20 @@ function addGaps(marker: MachineWipeMarker, gaps: Iterable<MachineWipeGap>): voi
   marker.gaps = [...new Set([...marker.gaps, ...gaps])];
 }
 
+/** The desktop app's attempt for this wipe, or null before it tried. */
+function desktopAttempt(adeHome: string, marker: MachineWipeMarker): { cleared: boolean } | null {
+  return readMachineWipeDesktopRecord(adeHome, marker.nonce, (file) => fs.readFileSync(file, "utf8"));
+}
+
+/** Whether the receipt still waits for the desktop app's one attempt. */
+function waitsForDesktop(adeHome: string, marker: MachineWipeMarker): boolean {
+  return marker.desktopRequired && desktopAttempt(adeHome, marker) === null;
+}
+
 /** The gaps the receipt reports, including the desktop's when its cleanup failed. */
-function receiptGaps(marker: MachineWipeMarker): MachineWipeGap[] {
+function receiptGaps(adeHome: string, marker: MachineWipeMarker): MachineWipeGap[] {
   const gaps = new Set(marker.gaps);
-  if (marker.desktopRequired && marker.desktopAttempted && !marker.desktopCleared) gaps.add("desktop_window_data");
+  if (marker.desktopRequired && desktopAttempt(adeHome, marker)?.cleared === false) gaps.add("desktop_window_data");
   return [...gaps];
 }
 
@@ -640,8 +647,8 @@ export async function runMachineWipe(
   const earlier = readMarker(deps.adeHome);
   if (earlier && earlier.nonce === wipe.nonce) {
     deps.logger.info("account.machine_wipe_redelivered", { finalSweepDone: earlier.finalSweepDone });
-    if (earlier.finalSweepDone && earlier.receipt && !(earlier.desktopRequired && !earlier.desktopAttempted)
-      && await deps.sendReceipt(earlier.receipt, receiptGaps(earlier)).catch(() => false)) {
+    if (earlier.finalSweepDone && earlier.receipt && !waitsForDesktop(deps.adeHome, earlier)
+      && await deps.sendReceipt(earlier.receipt, receiptGaps(deps.adeHome, earlier)).catch(() => false)) {
       earlier.receipt = null;
       writeMarker(deps.adeHome, earlier, deps.logger);
     }
@@ -689,8 +696,6 @@ export async function runMachineWipe(
     claudeKeychainServices: claudeServices,
     keychainDone: false,
     desktopRequired: fs.existsSync(path.join(deps.adeHome, "runtime", DESKTOP_APP_RECORD_FILE)),
-    desktopAttempted: false,
-    desktopCleared: false,
   };
   if (!writeMarker(deps.adeHome, marker, deps.logger)) {
     deps.logger.warn("account.machine_wipe_aborted", { reason: "marker_unwritable" });
@@ -786,8 +791,8 @@ async function resumeMachineWipe(deps: FinishMachineWipeDeps): Promise<MachineWi
   // From here on nothing is deleted. The receipt waits for the desktop app's
   // one attempt to clear its window data, on a home it uses.
   if (!marker.receipt) return "finished";
-  if (marker.desktopRequired && !marker.desktopAttempted) return "pending";
-  if (await deps.sendReceipt(marker.receipt, receiptGaps(marker)).catch(() => false)) {
+  if (waitsForDesktop(deps.adeHome, marker)) return "pending";
+  if (await deps.sendReceipt(marker.receipt, receiptGaps(deps.adeHome, marker)).catch(() => false)) {
     marker.receipt = null;
     writeMarker(deps.adeHome, marker, deps.logger);
     return "finished";
