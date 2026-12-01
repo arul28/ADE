@@ -327,6 +327,7 @@ struct AccountMachineWipe: Codable, Equatable, Identifiable, Hashable {
     "nested_git": "a git repository inside a \(Brand.name) folder",
     "unverified_project_files": "CTO memory git could not confirm was uncommitted",
     "unsafe_project_root": "a project at the home or disk root",
+    "unreachable_project": "projects on a drive or folder it could not reach",
     "home_not_recognised": "a \(Brand.name) home it did not recognise",
     "carried_sign_ins": "provider sign-ins copied from your account",
     "keychain": "keychain items",

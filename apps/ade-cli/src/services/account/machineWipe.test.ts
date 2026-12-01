@@ -443,6 +443,15 @@ describe("runMachineWipe and the first start after it", () => {
     expect(receipts[0]!.gaps).toEqual([]);
   });
 
+  it("reports a project folder it cannot reach (an unplugged drive) instead of a clean wipe", async () => {
+    const { root, userHome, home, project, privateKey } = fixture();
+    const unplugged = path.join(root, "Volumes", "External", "big-repo");
+    const { deps, receipts } = wipeDeps({ home, userHome, projects: [project, unplugged], privateKey });
+    await runMachineWipe(deps, WIPE);
+    expect(await finishMachineWipe(deps)).toBe("finished");
+    expect(receipts[0]!.gaps).toContain("unreachable_project");
+  });
+
   // Re-audit E: custom homes are found; a home outside the user's home is unsure.
   it("finds custom DAEX homes in the user's home, and is unsure about a home outside it", () => {
     const { root, userHome, home } = fixture();

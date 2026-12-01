@@ -394,6 +394,13 @@ function sweepProjects(roots: readonly string[], deps: Pick<MachineWipeDeps, "pl
       sweep.gaps.add("unsafe_project_root");
       continue;
     }
+    // A project folder that is not there (an unplugged drive, a network
+    // share) may still hold DAEX data somewhere: report it, never claim it.
+    const rootStat = lstatOrNull(root);
+    if (rootStat === null || rootStat === "unreadable") {
+      sweep.gaps.add("unreachable_project");
+      continue;
+    }
     for (const name of ADE_DIR_NAMES) sweepProjectAdeDir(root, name, deps.platform, sweep);
   }
 }
