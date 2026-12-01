@@ -1,8 +1,6 @@
 import {
-  capitalizeCloudPhrase,
   cloudCatalogOf,
   cloudHoursLeftMilli,
-  formatCloudHoursRate,
   type CloudAccountState,
   type CloudComputerStatus,
   type CloudMachineState,
@@ -34,7 +32,7 @@ import {
   isCloudMacMachine,
   type CloudMacPhase,
 } from "../../../shared/cloudMac";
-import { cloudTierOfMachine, cloudTierRateLabel, cloudTiers } from "../../../shared/cloudTiers";
+import { cloudTierOfMachine, cloudTiers } from "../../../shared/cloudTiers";
 import { formatAgo } from "../../lib/format";
 import { usageLeftLevel } from "../usage/usageDesign";
 import { heroPeriodChip } from "../settings/cloudDashboard/cloudDashboardModel";
@@ -181,8 +179,8 @@ export type CloudLaneStatusModel = {
   details: CloudLaneStatusLine[];
 };
 
-/** "On, it uses 4 credits a minute with ads · 5 with no ads". */
-const whenOnText = (rate: string) => `On, it uses ${rate.charAt(0).toLowerCase()}${rate.slice(1)}`;
+/** "When on: 4 credits a minute with ads · 5 with no ads", "When on: Free": a label before the rate, never an edit of it. */
+const whenOnText = (rate: string) => `When on: ${rate}`;
 
 const minutesWords = (minutes: number) => (minutes === 1 ? "1 minute" : `${minutes} minutes`);
 
@@ -297,12 +295,13 @@ export function cloudLaneStatusModel(input: {
       })()
     : null;
 
-  // What it costs when on, both prices: the catalog's, for a computer that isn't on now.
+  // What it costs when on, from the catalog's prices (both under Pricing v3), for a computer that isn't on now:
+  // "4 credits a minute with ads · 5 with no ads", "Free with ads · 5 credits an hour with no ads", "Free", "2.5 credits an hour".
   const rateWhenOn = isMac
-    ? (macOffer ? cloudMacRateText(macOffer, words, view) : null)
+    ? (macOffer ? cloudMacRateText(macOffer, words, priced ? view : null) : null)
     : tier
-    ? (priced ? cloudRateText(cloudTierRatePair(tier), view, words) : capitalizeCloudPhrase(cloudTierRateLabel(tier, words)))
-    : box?.hoursRate != null ? capitalizeCloudPhrase(formatCloudHoursRate(box.hoursRate, words)) : null;
+    ? cloudRateText(cloudTierRatePair(tier), priced ? view : null, words)
+    : box?.hoursRate != null ? cloudRateText({ fullMilli: Math.round(box.hoursRate * 1000), adMilli: null }, null, words) : null;
 
   // Stopped or asleep with nothing wrong: four short lines at most.
   const resting = power === "asleep" && !box?.unavailable;
@@ -350,7 +349,7 @@ export function cloudLaneStatusModel(input: {
     // A Mac costs something only while it is on: waiting, starting, stopping or a failed start say so.
     const idlePhase = power === "waking" ? (macPhase === "queued" ? "queued" : "starting") : macPhase === "running" ? "stopping" : macPhase;
     const idle = cloudMacIdlePriceText(idlePhase);
-    if (idle) price = { text: idle, other: null, why: rateWhenOn ? `${whenOnText(rateWhenOn)}.` : null, reduced: null };
+    if (idle) price = { text: idle, other: null, why: rateWhenOn ? whenOnText(rateWhenOn) : null, reduced: null };
   }
 
   const facts: CloudLaneStatusFact[] = [];
