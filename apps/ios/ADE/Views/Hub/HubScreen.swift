@@ -328,12 +328,18 @@ struct HubScreen: View {
 
   private func openCreated(_ created: HubCreatedChat) {
     dismissToast()
-    guard let project = syncService.projects.first(where: { $0.id == created.projectId }) else { return }
     let chat = RemoteRosterChat(
       id: created.sessionId, laneId: "", chatSessionId: nil, title: nil, provider: created.provider, model: nil,
       toolType: created.stubToolType,
       status: .running, awaitingInput: nil, pinned: nil, archived: nil, lastActivityAt: nil, preview: nil
     )
+    // A chat on another machine (a cloud lane's computer) opens through that machine.
+    if let machineKey = created.machineKey {
+      guard let project = machineFleet.machine(for: machineKey)?.projects.first(where: { $0.projectId == created.projectId }) else { return }
+      openChatTarget = HubChatTarget(project: project.asRemoteMachineProjectSummary, lane: nil, chat: chat, machineKey: machineKey)
+      return
+    }
+    guard let project = syncService.projects.first(where: { $0.id == created.projectId }) else { return }
     openChatTarget = HubChatTarget(project: project, lane: nil, chat: chat)
   }
 

@@ -2210,6 +2210,16 @@ function parseAgentChatLaunchCliArgs(value: Record<string, unknown>): AgentChatL
     ...(fastMode !== undefined ? { fastMode } : {}),
     ...(value.fastTier === "ultrafast" ? { fastTier: "ultrafast" as const } : {}),
     ...(permissionMode ? { permissionMode: permissionMode as AgentChatLaunchCliArgs["permissionMode"] } : {}),
+    // A provider's own mode; `launchAgentChatCli` keeps it only when it is one.
+    ...(asTrimmedString(value.droidPermissionMode)
+      ? { droidPermissionMode: asTrimmedString(value.droidPermissionMode) as AgentChatLaunchCliArgs["droidPermissionMode"] }
+      : {}),
+    ...(asTrimmedString(value.musePermissionMode)
+      ? { musePermissionMode: asTrimmedString(value.musePermissionMode) as AgentChatLaunchCliArgs["musePermissionMode"] }
+      : {}),
+    ...(asTrimmedString(value.devinPermissionMode)
+      ? { devinPermissionMode: asTrimmedString(value.devinPermissionMode) as AgentChatLaunchCliArgs["devinPermissionMode"] }
+      : {}),
     ...(asTrimmedString(value.instanceId) ? { instanceId: asTrimmedString(value.instanceId) } : {}),
     ...(asTrimmedString(value.presetId) ? { presetId: asTrimmedString(value.presetId) } : {}),
     ...(asTrimmedString(value.credentialId) ? { credentialId: asTrimmedString(value.credentialId) } : {}),

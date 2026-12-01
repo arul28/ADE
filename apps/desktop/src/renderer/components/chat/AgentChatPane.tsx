@@ -2706,6 +2706,9 @@ function cliPermissionModeFromNativeControls(provider: CliProvider, controls: Na
   if (provider === "devin") {
     return legacyPermissionModeFromDevinPermissionMode(devinModeFromControls(controls, "cli")) ?? "default";
   }
+  // AGI rides `droidPermissionMode` on the launch; the word keeps the narrower
+  // rung it always had for any reader of the word alone.
+  if (provider === "droid" && controls.droidPermissionMode === "agi") return "default";
   return summarizeNativeLaunchControls(provider, controls).permissionMode ?? "default";
 }
 
@@ -15056,6 +15059,10 @@ export function AgentChatPane({
         runtimeCliLaunch: {
           provider,
           permissionMode: cliPermissionModeFromNativeControls(provider, prepared.nativeControls),
+          // Droid's own level, so AGI reaches the terminal as picked.
+          ...(provider === "droid" && prepared.nativeControls.droidPermissionMode
+            ? { droidPermissionMode: prepared.nativeControls.droidPermissionMode }
+            : {}),
           ...(cliSessionId ? { sessionId: cliSessionId } : {}),
           model: launchTarget.launchModelId,
           reasoningEffort,
@@ -15099,6 +15106,10 @@ export function AgentChatPane({
         permissionMode,
         // Devin's own terminal mode, so Normal, Ask and Smart reach the CLI as picked.
         ...(provider === "devin" ? { devinPermissionMode: devinModeFromControls(prepared.nativeControls, "cli") } : {}),
+        // Droid's own level, so AGI reaches the terminal as picked.
+        ...(provider === "droid" && prepared.nativeControls.droidPermissionMode
+          ? { droidPermissionMode: prepared.nativeControls.droidPermissionMode }
+          : {}),
         ...(cliSessionId ? { sessionId: cliSessionId } : {}),
         model: launchModel,
         reasoningEffort: prepared.reasoningEffort,
@@ -15223,8 +15234,9 @@ export function AgentChatPane({
     const files = prepared.selectedAttachments
       .filter((file) => file.type !== "image-url")
       .map((file) => ({ name: file.path.split(/[\\/]/).pop() || "file", read: () => readMachineFile(file.path, filesPin) }));
-    void startAccountCloudChat({
-      ...buildAccountCloudDraftStart({
+    let start: ReturnType<typeof buildAccountCloudDraftStart>;
+    try {
+      start = buildAccountCloudDraftStart({
         prepared,
         chat: { create: built.createArgs, message: buildDraftChatMessageArgs(prepared, built.provider, prepared.interactionMode) },
         origin: `https://${origin}`,
@@ -15234,7 +15246,13 @@ export function AgentChatPane({
         sizeId: cloud.sizeId,
         sizeChoice: cloud.sizeChoice,
         os: cloud.os,
-      }),
+      });
+    } catch (startError) {
+      setError({ message: errorMessage(startError), kind: "status" });
+      return false;
+    }
+    void startAccountCloudChat({
+      ...start,
       ...(files.length ? { files } : {}),
     })
       .then(() => sentPromptHistory.record(snapshot.text))

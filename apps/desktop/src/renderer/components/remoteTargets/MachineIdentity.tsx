@@ -1,6 +1,7 @@
 import "./machines.css";
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from "react";
-import { AppleLogo as PhosphorAppleLogo, Desktop, LinuxLogo, WindowsLogo } from "@phosphor-icons/react";
+import { AppleLogo as PhosphorAppleLogo, Desktop, WindowsLogo } from "@phosphor-icons/react";
+import { BrandMark } from "../terminals/workToolBrandMarks";
 import { COLORS, SANS_FONT } from "../lanes/laneDesignTokens";
 import { AnchoredMenu } from "../ui/AnchoredMenu";
 import { Z_LAYERS } from "../ui/zLayers";
@@ -151,7 +152,8 @@ export function MachinePlatformLogo({
   const kind = machinePlatform(platform);
   if (kind === "mac") return <PhosphorAppleLogo {...props} />;
   if (kind === "windows") return <WindowsLogo {...props} />;
-  if (kind === "linux") return <LinuxLogo {...props} />;
+  // Tux, the real Linux mark (Phosphor's LinuxLogo is not it).
+  if (kind === "linux") return <BrandMark brand="linux" size={size} />;
   return fallback ? <Desktop {...props} /> : null;
 }
 

@@ -160,7 +160,7 @@ struct LinearLaunchScreen: View {
           modelId = option.id
           modelName = option.displayName
           provider = sessionType == .cli
-            ? workResolveCliProvider(for: option.id, provider: runtimeProvider)
+            ? workResolveCliProvider(for: option.id, provider: runtimeProvider) ?? runtimeProvider
             : runtimeProvider
           let nextReasoning = pickedReasoning ?? ""
           if nextReasoning != reasoningEffort { reasoningEffort = nextReasoning }
@@ -318,13 +318,14 @@ struct LinearLaunchScreen: View {
           copilotPermissionMode: wire.copilotPermissionMode,
           copilotContextTier: wire.copilotContextTier,
           copilotAutoTier: wire.copilotAutoTier,
+          devinPermissionMode: wire.devinPermissionMode,
           cursorModeId: wire.cursorModeId,
           pendingDisplayName: cfg.kickoff
         )
         return summary.sessionId
       },
       launchCli: { laneId, cfg in
-        let cliProvider = workResolveCliProvider(for: cfg.modelId, provider: cfg.provider)
+        let cliProvider = try workCliProviderForStart(modelId: cfg.modelId, provider: cfg.provider)
         let wire = workRuntimeWireFields(provider: cliProvider, mode: cfg.runtimeMode)
         let result = try await sync.startCliSession(
           laneId: laneId,

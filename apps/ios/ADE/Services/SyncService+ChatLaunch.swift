@@ -138,6 +138,7 @@ extension SyncService {
       copilotPermissionMode: request.chat.copilotPermissionMode,
       copilotContextTier: request.chat.copilotContextTier,
       copilotAutoTier: request.chat.copilotAutoTier,
+      devinPermissionMode: request.chat.devinPermissionMode,
       cursorModeId: request.chat.cursorModeId,
       cursorConfigValues: nil,
       computerUse: nil,

@@ -144,8 +144,10 @@ final class ChatLaunchStore: ObservableObject {
   /// The launch whose chat runs under `sessionId`. For a chat launch the
   /// session id is the launch id, so the direct lookup is the common case.
   func entry(sessionId: String) -> ChatLaunchEntry? {
-    if let direct = entries[sessionId], direct.snapshot.kind == .chat { return direct }
-    return entries.values.first { $0.snapshot.kind == .chat && $0.sessionId == sessionId }
+    // A CLI start the phone runs opens on its launch's page too.
+    func opensPage(_ entry: ChatLaunchEntry) -> Bool { entry.snapshot.kind == .chat || entry.snapshot.runByPhone }
+    if let direct = entries[sessionId], opensPage(direct) { return direct }
+    return entries.values.first { opensPage($0) && $0.sessionId == sessionId }
   }
 
   func snapshot(launchId: String) -> ChatLaunchSnapshot? {
@@ -278,6 +280,17 @@ final class ChatLaunchStore: ObservableObject {
         provider: existing?.provider,
         hostAccepted: true
       )
+    }
+    commit(next)
+  }
+
+  /// Drops every start this phone runs itself (the account left): they name
+  /// the account's machines, lanes and chats.
+  func removePhoneRunLaunches() {
+    let next = entries.filter { !$0.value.snapshot.runByPhone }
+    for launchId in entries.keys where next[launchId] == nil {
+      localStates.removeValue(forKey: launchId)
+      sendFailures.removeValue(forKey: launchId)
     }
     commit(next)
   }

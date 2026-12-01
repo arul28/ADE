@@ -5,7 +5,7 @@ import { isAdeFreeModelId } from "../../../shared/adeFreeModels";
 import { isChatLaunchCloudStageId } from "../../../shared/chatLaunch";
 import { cloudTier, type CloudTier } from "../../../shared/cloudTiers";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
-import { cloudLaunchAppArgs, cloudLaunchLaneFields } from "../../../shared/cloudLaneLaunch";
+import { CLOUD_LAUNCH_TOO_BIG_MESSAGE, cloudLaunchAppArgs, cloudLaunchLaneFields } from "../../../shared/cloudLaneLaunch";
 import { createCloudApiClient, CloudApiError } from "../../../shared/cloudApiClient";
 import type {
   AgentChatFileRef,
@@ -236,7 +236,11 @@ export function createCloudLaneComputerStages(
     const madeByChat = record.madeByChat ?? null;
     const madeByAgent = record.madeByAgent ?? (madeByChat ? "chat" : null);
     const appArgs = cloudLaunchAppArgs(launch);
-    if (!appArgs) logger.warn("cloud_lane_launch.app_args_too_big", { launchId: snapshot.launchId });
+    // Started from the facts alone, the chat would lose its issue or run looser than the pick.
+    if (!appArgs) {
+      logger.warn("cloud_lane_launch.app_args_too_big", { launchId: snapshot.launchId });
+      throw new LaunchStepError(CLOUD_LAUNCH_TOO_BIG_MESSAGE);
+    }
     return {
       launchId: snapshot.launchId,
       // A CLI launch goes as the lane (`cli` stays in `launch.kind`): a server or computer before it runs the lane alone.
@@ -263,7 +267,7 @@ export function createCloudLaneComputerStages(
         : {}),
       madeBy: madeByAgent ? { kind: "agent", agent: madeByAgent, chatSessionId: madeByChat } : { kind: "person" },
       channel: deps.updateChannel?.() === "beta" ? "beta" : "stable",
-      ...(appArgs ? { launch: appArgs } : {}),
+      launch: appArgs,
       ...(retry ? { retry: true } : {}),
     };
   };

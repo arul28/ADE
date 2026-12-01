@@ -26,6 +26,10 @@ struct WorkLanePickerDropdown: View {
 
   @State private var menuPresented = false
   @State private var searchQuery = ""
+  /// The trigger's text and icons follow the text size, up to about 1.6x.
+  @ScaledMetric(relativeTo: .subheadline) private var scaledText: CGFloat = 13
+  private var scale: CGFloat { min(scaledText, 21) / 13 }
+  private func scaled(_ size: CGFloat) -> CGFloat { (size * scale).rounded() }
 
   private var isAutoCreateSelected: Bool {
     selectedLaneId == workAutoCreateLaneSentinelId
@@ -134,7 +138,7 @@ struct WorkLanePickerDropdown: View {
       HStack(spacing: 0) {
         Spacer(minLength: 0)
         Image(systemName: "chevron.up.chevron.down")
-          .font(.system(size: 10, weight: .bold))
+          .font(.system(size: scaled(10), weight: .bold))
           .foregroundStyle(ADEColor.textMuted.opacity(0.6))
           .padding(.trailing, 10)
       }
@@ -153,41 +157,41 @@ struct WorkLanePickerDropdown: View {
       floatingTriggerContent(showsBranch: true)
       floatingTriggerContent(showsBranch: false)
     }
-    .padding(.horizontal, 12)
-    .frame(height: 34)
+    .padding(.horizontal, scaled(12))
+    .frame(height: scaled(34))
     // Solid kit surface, as the Hub composer's destination control: the lane's
     // colour stays on its mark.
     .adeKitPill()
     // Leading: the pill sits right after the machine pill, never centred in
     // the room it was offered.
-    .frame(maxWidth: 300, alignment: .leading)
+    .frame(maxWidth: 300 * scale, alignment: .leading)
     .fixedSize(horizontal: false, vertical: true)
     .contentShape(Capsule(style: .continuous))
   }
 
   private func floatingTriggerContent(showsBranch: Bool) -> some View {
-    HStack(spacing: 6) {
+    HStack(spacing: scaled(6)) {
       if isAutoCreateSelected {
         Image(systemName: "sparkles")
-          .font(.system(size: 11, weight: .semibold))
+          .font(.system(size: scaled(11), weight: .semibold))
           .foregroundStyle(ADEColor.textSecondary)
       } else if let triggerLaneColor {
-        WorkLaneLogoMark(color: triggerLaneColor, laneIcon: selectedLane?.icon, emoji: selectedLane?.emoji, size: 11)
+        WorkLaneLogoMark(color: triggerLaneColor, laneIcon: selectedLane?.icon, emoji: selectedLane?.emoji, size: scaled(11))
       }
       Text(triggerTitle)
-        .font(.system(size: 13, weight: .semibold))
+        .font(.system(size: scaled(13), weight: .semibold))
         .foregroundStyle(ADEColor.textPrimary)
         .lineLimit(1)
         .layoutPriority(1)
       if showsBranch, let branch = triggerBranchLabel {
         Text(branch)
-          .font(.adeMono(11))
+          .font(.adeMono(scaled(11)))
           .foregroundStyle(ADEColor.textMuted)
           .lineLimit(1)
           .fixedSize()
       }
       Image(systemName: "chevron.up.chevron.down")
-        .font(.system(size: 9, weight: .semibold))
+        .font(.system(size: scaled(9), weight: .semibold))
         .foregroundStyle(ADEColor.textMuted)
     }
   }
@@ -199,10 +203,10 @@ struct WorkLanePickerDropdown: View {
         triggerTitleRow
         HStack(spacing: 4) {
           Image(systemName: "arrow.branch")
-            .font(.system(size: 10, weight: .regular))
+            .font(.system(size: scaled(10), weight: .regular))
             .foregroundStyle(ADEColor.textMuted.opacity(0.55))
           Text(branch)
-            .font(.system(size: 11))
+            .font(.system(size: scaled(11)))
             .foregroundStyle(ADEColor.textMuted.opacity(0.92))
             .lineLimit(1)
         }
@@ -219,14 +223,14 @@ struct WorkLanePickerDropdown: View {
   private var triggerTitleRow: some View {
     HStack(spacing: 6) {
       if let triggerLaneColor, !isAutoCreateSelected {
-        WorkLaneLogoMark(color: triggerLaneColor, laneIcon: selectedLane?.icon, emoji: selectedLane?.emoji, size: 13)
+        WorkLaneLogoMark(color: triggerLaneColor, laneIcon: selectedLane?.icon, emoji: selectedLane?.emoji, size: scaled(13))
       } else if isAutoCreateSelected {
         Image(systemName: "sparkles")
-          .font(.system(size: 13, weight: .semibold))
+          .font(.system(size: scaled(13), weight: .semibold))
           .foregroundStyle(ADEColor.textSecondary)
       }
       Text(triggerTitle)
-        .font(.system(size: 14, weight: .semibold))
+        .font(.system(size: scaled(14), weight: .semibold))
         .foregroundStyle(ADEColor.textPrimary)
         .lineLimit(1)
     }

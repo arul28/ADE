@@ -8,6 +8,7 @@ import type {
   AgentChatCodexConfigSource,
   AgentChatCodexSandbox,
   AgentChatCursorConfigValue,
+  AgentChatDevinPermissionMode,
   AgentChatDroidPermissionMode,
   AgentChatInteractionMode,
   AgentChatOpenCodePermissionMode,
@@ -45,6 +46,7 @@ import {
   buildChatLaunchNativePayload,
   cliPermissionModeFromNativeControls,
   defaultNativeControls,
+  devinModeFromControls,
 } from "./nativeLaunchControls";
 
 /** Whether an issue launches the in-process chat SDK or a tracked CLI agent. */
@@ -525,6 +527,8 @@ export type BatchLaunchDeps = {
     reasoningEffort: string | null;
     fastMode?: boolean;
     permissionMode?: AgentChatPermissionMode | null;
+    droidPermissionMode?: AgentChatDroidPermissionMode;
+    devinPermissionMode?: AgentChatDevinPermissionMode;
     kickoffPrompt: string;
     linearIssues?: LaneLinearIssue[];
     presetId?: string;
@@ -748,6 +752,14 @@ export async function runBatchLaunch(
           reasoningEffort: config.reasoningEffort,
           ...(batchLaunchSupportsFastMode(config.modelId) ? { fastMode: config.fastMode } : {}),
           permissionMode: config.permissionMode ?? cliPermissionModeFromNativeControls(config.modelId, nativeControls),
+          // The provider's own mode, as the Work CLI launch sends it: the word
+          // alone starts Droid AGI as auto-medium and Devin Ask as Plan.
+          ...(config.permissionMode == null && provider === "droid" && nativeControls.droidPermissionMode
+            ? { droidPermissionMode: nativeControls.droidPermissionMode }
+            : {}),
+          ...(config.permissionMode == null && provider === "devin"
+            ? { devinPermissionMode: devinModeFromControls(nativeControls, "cli") }
+            : {}),
           kickoffPrompt: cliIssueKickoffPrompt(issue, config.kickoffPrompt),
           ...("linearIssue" in issue.createLaneLink ? { linearIssues: [issue.createLaneLink.linearIssue] } : {}),
           ...(presetId ? { presetId } : {}),

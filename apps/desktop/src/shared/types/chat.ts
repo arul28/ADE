@@ -4915,6 +4915,12 @@ export type AgentChatLaunchCliArgs = {
   /** @deprecated Use fastMode. Accepted for older renderer/IPC callers. */
   codexFastMode?: boolean | null;
   permissionMode?: AgentChatPermissionMode;
+  /** Droid's own level; wins over `permissionMode` (the word cannot carry AGI). */
+  droidPermissionMode?: AgentChatDroidPermissionMode | null;
+  /** Muse's own approval mode; wins over `permissionMode`. */
+  musePermissionMode?: AgentChatMusePermissionMode | null;
+  /** Devin's own terminal mode; wins over `permissionMode` (the word cannot carry Ask). */
+  devinPermissionMode?: AgentChatDevinPermissionMode | null;
   /** Prompt submitted to the CLI agent once it starts. */
   kickoffPrompt: string;
   /** Linear issues to attach to the new session before spawn. */

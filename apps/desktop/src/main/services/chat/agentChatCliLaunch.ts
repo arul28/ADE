@@ -3,12 +3,15 @@ import {
   buildCliIdentityResumeMetadata,
   buildTrackedCliLaunchCommand,
   isLaunchProfile,
+  isMusePermissionMode,
   LAUNCH_PROFILE_TITLE,
   LAUNCH_PROFILE_TOOL_TYPE,
 } from "../../../shared/cliLaunch";
-import type {
-  AgentChatLaunchCliArgs,
-  AgentChatLaunchCliResult,
+import {
+  isAgentChatDevinPermissionMode,
+  isAgentChatDroidPermissionMode,
+  type AgentChatLaunchCliArgs,
+  type AgentChatLaunchCliResult,
 } from "../../../shared/types/chat";
 import type { createLaneService } from "../lanes/laneService";
 import type { createPtyService } from "../pty/ptyService";
@@ -105,6 +108,19 @@ export async function launchAgentChatCli(
   // the CLI `--session-id` so resume stays consistent.
   const sessionId = randomUUID();
   const permissionMode = arg.permissionMode ?? "full-auto";
+  // A provider's own mode, when the caller picked one the word cannot carry
+  // (Droid AGI, Devin Ask). Raw action args are checked here, not trusted.
+  const nativeModes = {
+    ...(provider === "droid" && isAgentChatDroidPermissionMode(arg.droidPermissionMode)
+      ? { droidPermissionMode: arg.droidPermissionMode }
+      : {}),
+    ...(provider === "muse" && isMusePermissionMode(arg.musePermissionMode)
+      ? { musePermissionMode: arg.musePermissionMode }
+      : {}),
+    ...(provider === "devin" && isAgentChatDevinPermissionMode(arg.devinPermissionMode)
+      ? { devinPermissionMode: arg.devinPermissionMode }
+      : {}),
+  };
 
   await prepareHarnessLaunch({
     provider: providerKey,
@@ -156,6 +172,7 @@ export async function launchAgentChatCli(
   const launch = buildTrackedCliLaunchCommand({
     provider,
     permissionMode,
+    ...nativeModes,
     sessionActivityReportingEnabled: deps.sessionActivityReportingEnabled,
     ...(provider === "claude" ? { sessionId } : {}),
     model: trackedPreset?.model || arg.model || null,
@@ -200,6 +217,7 @@ export async function launchAgentChatCli(
     provider,
     targetId: provider === "claude" ? sessionId : null,
     permissionMode,
+    ...nativeModes,
     model: trackedPreset?.model || arg.model || null,
     reasoningEffort,
     fastMode: arg.fastMode ?? arg.codexFastMode ?? null,

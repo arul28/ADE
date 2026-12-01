@@ -12,6 +12,21 @@ import UIKit
 // buttons DO; only the chrome and the fold live here, so the surfaces cannot
 // drift apart again.
 
+/// The largest text size the prompt box follows. Past it the field filled the
+/// screen and pushed the model off its row; the box stays at this size, as the
+/// machine and lane pills stop at theirs.
+let workComposerMaxDynamicType: DynamicTypeSize = .accessibility1
+
+/// The prompt's body font, capped as `workComposerMaxDynamicType` (UIKit's
+/// `accessibilityMedium` is SwiftUI's `accessibility1`). The field sets it
+/// itself, so its text, pills, placeholder and line heights all agree.
+@MainActor
+func workComposerBodyFont(_ traits: UITraitCollection? = nil) -> UIFont {
+  let category = traits?.preferredContentSizeCategory ?? UIApplication.shared.preferredContentSizeCategory
+  let capped = category == .unspecified ? UIContentSizeCategory.large : min(category, .accessibilityMedium)
+  return UIFont.preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: capped))
+}
+
 /// Layout + fold + glass. Callers supply the pieces; `collapsed` is theirs
 /// because some (the chat thread) drive it from their own draft state.
 struct ADEGlassComposerCard<Accessory: View, Field: View, Menu: View, Controls: View, Trailing: View>: View {
@@ -76,6 +91,7 @@ struct ADEGlassComposerCard<Accessory: View, Field: View, Menu: View, Controls: 
     .padding(.leading, collapsed ? 4 : 12)
     .padding(.trailing, collapsed ? 8 : 12)
     .padding(.vertical, collapsed ? 2 : 10)
+    .dynamicTypeSize(...workComposerMaxDynamicType)
     .workChatGlass(in: shape)
     // The gesture covers the card's chrome, not just the field, so the swipe
     // works from the padding and the controls row too.
@@ -123,7 +139,7 @@ struct ADEPlainGlassComposer<Menu: View, Controls: View>: View {
   @StateObject private var dictationCoordinator = DictationInsertionCoordinator()
 
   private var foldedHeight: CGFloat {
-    workComposerFoldedFieldHeight(lineHeight: UIFont.preferredFont(forTextStyle: .body).lineHeight)
+    workComposerFoldedFieldHeight(lineHeight: workComposerBodyFont().lineHeight)
   }
 
   var body: some View {

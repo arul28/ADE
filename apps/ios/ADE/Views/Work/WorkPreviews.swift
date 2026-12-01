@@ -603,7 +603,7 @@ func workPreviewChatSessionView(
     onDispatchSteerInline: nil,
     onDispatchSteerInterrupt: nil,
     onMoveSteer: nil,
-    onSelectModel: { _ in true },
+    onSelectModel: { _, _ in true },
     onSelectRuntimeMode: { _ in true },
     onSelectEffort: { _ in },
     onSelectCodexFastMode: { _ in true },
@@ -1549,6 +1549,18 @@ enum ADEPreviewScreen: String, CaseIterable {
   /// The New Chat page remembered on Fable 5.1 on a machine that lists 5.2:
   /// it opens on 5.2 with the "newer version" notice (ADE-300).
   case newChatModelUpgrade = "new-chat-model-upgrade"
+  /// The real New Chat page with a Pro DAEX Cloud account seeded (its sizes,
+  /// the Mac offered, credits, the cloud model list): pick DAEX Cloud in the
+  /// machine menu for the joined pill and the computer sheet.
+  case newChatCloud = "new-chat-cloud"
+  /// The real Work tab whose New chat sends to a fake, slow machine
+  /// (`WorkPhoneLaunchPreviewMachine`): Send opens the start's page at once,
+  /// its steps move about once a second, then the chat shows in place.
+  /// `-fail` fails the agent step once (Retry then works); `-cli` starts a
+  /// CLI on this phone's own machine.
+  case newChatLaunch = "new-chat-launch"
+  case newChatLaunchFail = "new-chat-launch-fail"
+  case newChatLaunchCli = "new-chat-launch-cli"
   /// The real chat on Sonnet 5 on a machine that lists Sonnet 5.5: the
   /// composer offers the switch (ADE-300).
   case chatModelUpgrade = "chat-model-upgrade"
@@ -1570,6 +1582,11 @@ enum ADEPreviewScreen: String, CaseIterable {
   /// The Hub's glass composer over a scrolling list; `-adePreviewFocusComposer`
   /// opens it. See `HubComposerPreviewHost` in `WorkNewChatScreen.swift`.
   case hubComposer = "hub-composer"
+  /// The real new personal chat page (its machine pill and model button in
+  /// the shared prompt box), with no machine behind it.
+  case personalNewChat = "personal-new-chat"
+  /// The real "Schedule send" sheet over a blank page, with its machine pill.
+  case draftSchedule = "draft-schedule"
   /// The Chat Info sheet built from a real transcript file
   /// (`-adeBenchTranscript <path>`). See `WorkChatInfoPreviewHost`.
   case chatInfo = "chat-info"
@@ -1936,6 +1953,14 @@ struct ADEPreviewScreenHost: View {
       WorkNewChatPreviewHost(usesGatewayModelFixture: true)
     case .newChatModelUpgrade:
       WorkNewChatPreviewHost(modelUpgradeFixture: true)
+    case .newChatCloud:
+      WorkNewChatPreviewHost(cloudAccountFixture: true)
+    case .newChatLaunch:
+      WorkPhoneLaunchPreviewHost(onAnotherMachine: true, failsAt: nil)
+    case .newChatLaunchFail:
+      WorkPhoneLaunchPreviewHost(onAnotherMachine: true, failsAt: .agent)
+    case .newChatLaunchCli:
+      WorkPhoneLaunchPreviewHost(onAnotherMachine: false, failsAt: nil)
     case .chatModelUpgrade:
       NavigationStack {
         workPreviewChatSessionView(
@@ -1956,6 +1981,10 @@ struct ADEPreviewScreenHost: View {
       WorkFreeModelsSignInPreviewHost()
     case .hubComposer:
       HubComposerPreviewHost()
+    case .personalNewChat:
+      NavigationStack { PersonalChatNewScreen() }
+    case .draftSchedule:
+      WorkDraftSchedulePreviewHost()
     case .handoffSheet:
       WorkCrossMachineHandoffSheet(
         target: WorkCrossMachineHandoffPreviewData.target,
@@ -2485,6 +2514,28 @@ private enum WorkModelPickerPreviewData {
 
 /// Backdrop that opens `WorkQueuedSteerDetailSheet` on appear, so the fixture
 /// screenshot shows the sheet as the phone presents it.
+private struct WorkDraftSchedulePreviewHost: View {
+  @State private var presented = false
+
+  var body: some View {
+    ADEColor.surfaceBackground
+      .ignoresSafeArea()
+      .onAppear { presented = true }
+      .sheet(isPresented: $presented) {
+        WorkDraftScheduleSheet(
+          scope: WorkDraftScope(),
+          text: "Check the release notes before Friday",
+          attachments: [],
+          provider: "claude",
+          modelId: "claude-sonnet-5",
+          runtimeMode: "default",
+          onScheduled: { _ in }
+        )
+        .presentationDetents([.large])
+      }
+  }
+}
+
 private struct WorkQueuedSteerPreviewHost: View {
   @State private var presented = false
 
@@ -3703,6 +3754,149 @@ struct WorkThreadCommentsPreviewHost: View {
       ))
     }
     return NavigationStack { view }
+  }
+}
+
+// MARK: - Phone-run launch fixture (`-adePreviewScreen new-chat-launch[-fail|-cli]`)
+
+struct WorkPhoneLaunchPreviewMachineKey: EnvironmentKey {
+  static let defaultValue: WorkPhoneLaunchPreviewMachine? = nil
+}
+
+extension EnvironmentValues {
+  /// The launch fixture's fake machine. `WorkNewChatScreen` sends to it in
+  /// place of the sync service; nil everywhere else.
+  var workPhoneLaunchPreviewMachine: WorkPhoneLaunchPreviewMachine? {
+    get { self[WorkPhoneLaunchPreviewMachineKey.self] }
+    set { self[WorkPhoneLaunchPreviewMachineKey.self] = newValue }
+  }
+}
+
+/// A slow machine that answers each step of a start after about a second,
+/// with made-up lanes, chats and terminals. `failsAt` fails that step once;
+/// a Retry then goes through.
+@MainActor
+final class WorkPhoneLaunchPreviewMachine {
+  let remoteRepo: WorkRemoteMachineRepo?
+  let failsAt: ChatLaunchStageId?
+  private var failed = false
+
+  init(remoteRepo: WorkRemoteMachineRepo?, failsAt: ChatLaunchStageId?) {
+    self.remoteRepo = remoteRepo
+    self.failsAt = failsAt
+  }
+
+  func machine(_ plan: WorkPhoneLaunchPlan) -> WorkPhoneLaunchMachine {
+    let now = ISO8601DateFormatter().string(from: Date())
+    return WorkPhoneLaunchMachine(
+      wake: nil,
+      createLane: { [self] run in
+        try await step(.lane)
+        var lane = WorkListPreviewData.hub
+        lane.id = "phone-preview-lane-\(run.launchId.prefix(8))"
+        lane.name = run.plan.newLaneName
+        lane.branchRef = "ade/\(run.plan.newLaneName.lowercased().replacingOccurrences(of: " ", with: "-"))"
+        return lane
+      },
+      deleteLane: { _, _ in },
+      saveFiles: { [self] run in
+        try await step(.files)
+        return workCloudLaunchShownFiles(run.plan.files)
+      },
+      createChat: { [self] run in
+        try await step(.agent)
+        var chat = WorkPreviewData.chatSummary
+        chat.sessionId = "phone-preview-chat-\(run.launchId.prefix(8))"
+        chat.laneId = run.laneId ?? ""
+        chat.provider = run.plan.provider
+        chat.model = run.plan.modelId
+        chat.modelId = run.plan.modelId
+        chat.title = String(run.plan.displayText.prefix(60))
+        chat.startedAt = now
+        chat.lastActivityAt = now
+        chat.lastOutputPreview = nil
+        chat.summary = nil
+        return chat
+      },
+      linkIssues: { _, _ in true },
+      send: { [self] _, _ in
+        try await step(.send)
+        return nil
+      },
+      startCli: { [self] run in
+        try await step(.agent)
+        var session = WorkPreviewData.terminalSession
+        session.id = "phone-preview-cli-\(run.launchId.prefix(8))"
+        session.laneId = run.laneId ?? ""
+        session.laneName = run.laneName
+        session.toolType = workCliToolType(provider: run.plan.provider)
+        session.title = run.plan.displayText
+        session.status = "running"
+        session.startedAt = now
+        session.lastOutputPreview = nil
+        session.summary = nil
+        return session
+      },
+      afterStart: { _ in }
+    )
+  }
+
+  private func step(_ stage: ChatLaunchStageId) async throws {
+    try await Task.sleep(nanoseconds: 1_100_000_000)
+    if stage == failsAt, !failed {
+      failed = true
+      throw NSError(domain: "ADE", code: 1, userInfo: [NSLocalizedDescriptionKey: "Claude didn't start on Arul’s Mac Studio."])
+    }
+  }
+}
+
+/// Mounts the real `WorkRootScreen` over the Work list fixture with the fake
+/// machine in its environment, so New chat → Send runs the real page, the
+/// real setup card and the real chat or terminal destination.
+struct WorkPhoneLaunchPreviewHost: View {
+  @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
+  private var syncService: SyncService { syncPublishes.service }
+  @StateObject private var drawer = ActivityDrawerModel()
+  @State private var seeded = false
+  @State private var machine: WorkPhoneLaunchPreviewMachine
+
+  init(onAnotherMachine: Bool, failsAt: ChatLaunchStageId?) {
+    let repo = onAnotherMachine
+      ? WorkRemoteMachineRepo(
+          machineKey: "studio-preview",
+          machineName: "Arul’s Mac Studio",
+          projectId: WorkListPreviewData.projectId,
+          rootPath: "/Users/arul/Projects/ADE",
+          lanes: [],
+          chats: []
+        )
+      : nil
+    _machine = State(initialValue: WorkPhoneLaunchPreviewMachine(remoteRepo: repo, failsAt: failsAt))
+  }
+
+  var body: some View {
+    Group {
+      if seeded {
+        WorkRootScreen(isTabActive: true)
+      } else {
+        Color.clear
+      }
+    }
+    .environment(\.workPhoneLaunchPreviewMachine, machine)
+    .environmentObject(drawer)
+    .onAppear(perform: seed)
+    .onReceive(syncService.$activeProjectId) { projectId in
+      guard seeded, projectId != WorkListPreviewData.projectId else { return }
+      syncService.setActiveProjectForTesting(projectId: WorkListPreviewData.projectId, rootPath: nil)
+    }
+  }
+
+  private func seed() {
+    guard !seeded else { return }
+    syncService.pinActiveProjectForPreview(projectId: WorkListPreviewData.projectId)
+    WorkRootPreviewFixture.active = WorkListPreviewData.fixture()
+    WorkSeenStore.stamp(WorkListPreviewData.seenSessionIds)
+    seeded = true
   }
 }
 

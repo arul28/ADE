@@ -11853,6 +11853,8 @@ final class SyncService: ObservableObject {
     rosterPersistTask?.cancel()
     rosterPersistTask = nil
     forgetAccountAutoPairAttempts()
+    // Starts this phone runs name the account's machines, lanes and chats.
+    WorkPhoneLaunches.shared.removeAll(store: chatLaunchStore)
     remoteCursorProfilePersistTask?.cancel()
     remoteCursorProfilePersistTask = nil
     pendingRemoteProfileDbVersion = nil
@@ -12957,7 +12959,8 @@ final class SyncService: ObservableObject {
     var issues: [LinearIssueAttachPayload]
   }
 
-  private struct LinearIssueAttachPayload: Encodable {
+  /// The lane-link shape of a Linear issue (`LaneLinearIssue`); a cloud start sends it as issue context too.
+  struct LinearIssueAttachPayload: Encodable {
     var id: String
     var identifier: String
     var title: String
@@ -17180,6 +17183,7 @@ final class SyncService: ObservableObject {
     copilotPermissionMode: String? = nil,
     copilotContextTier: String? = nil,
     copilotAutoTier: String? = nil,
+    devinPermissionMode: String? = nil,
     cursorModeId: String? = nil,
     cursorConfigValues: [String: RemoteJSONValue]? = nil,
     computerUse: RemoteJSONValue? = nil,
@@ -17212,6 +17216,7 @@ final class SyncService: ObservableObject {
       copilotPermissionMode: copilotPermissionMode,
       copilotContextTier: copilotContextTier,
       copilotAutoTier: copilotAutoTier,
+      devinPermissionMode: devinPermissionMode,
       cursorModeId: cursorModeId,
       cursorConfigValues: cursorConfigValues,
       computerUse: computerUse,
@@ -17283,6 +17288,7 @@ final class SyncService: ObservableObject {
     copilotPermissionMode: String? = nil,
     copilotContextTier: String? = nil,
     copilotAutoTier: String? = nil,
+    devinPermissionMode: String? = nil,
     cursorModeId: String? = nil,
     cursorConfigValues: [String: RemoteJSONValue]? = nil,
     computerUse: RemoteJSONValue? = nil,
@@ -17314,6 +17320,7 @@ final class SyncService: ObservableObject {
       copilotPermissionMode: copilotPermissionMode,
       copilotContextTier: copilotContextTier,
       copilotAutoTier: copilotAutoTier,
+      devinPermissionMode: devinPermissionMode,
       cursorModeId: cursorModeId,
       cursorConfigValues: cursorConfigValues,
       computerUse: computerUse,
@@ -17381,6 +17388,7 @@ final class SyncService: ObservableObject {
     copilotPermissionMode: String? = nil,
     copilotContextTier: String? = nil,
     copilotAutoTier: String? = nil,
+    devinPermissionMode: String? = nil,
     cursorModeId: String?,
     cursorConfigValues: [String: RemoteJSONValue]?,
     computerUse: RemoteJSONValue?,
@@ -17425,6 +17433,11 @@ final class SyncService: ObservableObject {
     }
     if let permissionMode, !permissionMode.isEmpty {
       args["permissionMode"] = permissionMode
+    } else if providerFamilyKey(provider) == "copilot", let word = workCopilotPermissionWord(copilotPermissionMode) {
+      // A host older than `copilotPermissionMode` drops the level and, with no
+      // word either, starts the chat at full-auto. The word keeps it at the
+      // pick or stricter; a newer host runs the level itself.
+      args["permissionMode"] = word
     }
     if let interactionMode, !interactionMode.isEmpty {
       args["interactionMode"] = interactionMode
@@ -17458,6 +17471,9 @@ final class SyncService: ObservableObject {
     }
     if let copilotAutoTier, !copilotAutoTier.isEmpty {
       args["copilotAutoTier"] = copilotAutoTier
+    }
+    if let devinPermissionMode, !devinPermissionMode.isEmpty {
+      args["devinPermissionMode"] = devinPermissionMode
     }
     if let cursorModeId, !cursorModeId.isEmpty {
       args["cursorModeId"] = cursorModeId
@@ -17760,6 +17776,7 @@ final class SyncService: ObservableObject {
     includeThreadComments: Bool = false,
     compactFirst: Bool? = nil,
     cloudFiles: [CloudQueuedFile] = [],
+    cloudPicks: CloudChatPicks? = nil,
     clientSendId: String? = nil
   ) async throws -> SyncChatMessageDelivery {
     // Auto-route to the session's foreign project (cross-project "quick look")
@@ -17804,13 +17821,14 @@ final class SyncService: ObservableObject {
        let key = chatThreadKey(for: sessionId),
        let accountKey = savedCloudChatAccountKey(forThreadKey: key) {
       let messageId = (args["clientSendId"] as? String) ?? UUID().uuidString
-      switch await AccountCloudStore.shared.queueSend(machineKey: accountKey, chatId: key.sessionId, messageId: messageId, text: text, files: cloudFiles, compactFirst: compactFirst, using: self) {
+      switch await AccountCloudStore.shared.queueSend(machineKey: accountKey, chatId: key.sessionId, messageId: messageId, text: text, files: cloudFiles, compactFirst: compactFirst, picks: cloudPicks, using: self) {
       case .queued:
         return .heldByServer
       case .refused(let message), .failed(let message):
         throw NSError(domain: "ADE", code: 46, userInfo: [NSLocalizedDescriptionKey: message])
       case .routeMissing:
         await wakeSavedCloudChatComputer(key)
+        try await applyCloudChatPicksAfterWake(sessionId: sessionId, key: key, picks: cloudPicks)
         // An older computer with no queue: the caller uploads the files over
         // its now-live link and sends again.
         if !cloudFiles.isEmpty { throw CloudChatFilesNeedLiveLink() }
@@ -17827,6 +17845,7 @@ final class SyncService: ObservableObject {
             ?? "This chat's \(Brand.cloudName) computer didn't wake. Your message is still here; try again.",
         ])
       }
+      try await applyCloudChatPicksAfterWake(sessionId: sessionId, key: key, picks: cloudPicks)
     }
     // Files read for the queue, but the computer came back meanwhile: the
     // caller uploads them over the live link instead of sending text alone.
@@ -18986,6 +19005,7 @@ final class SyncService: ObservableObject {
     copilotPermissionMode: String? = nil,
     copilotContextTier: String? = nil,
     copilotAutoTier: String? = nil,
+    devinPermissionMode: String? = nil,
     cursorModeId: String? = nil,
     cursorConfigValues: [String: RemoteJSONValue]? = nil,
     unifiedPermissionMode: String? = nil,
@@ -19016,6 +19036,7 @@ final class SyncService: ObservableObject {
         copilotPermissionMode: copilotPermissionMode,
         copilotContextTier: copilotContextTier,
         copilotAutoTier: copilotAutoTier,
+        devinPermissionMode: devinPermissionMode,
         cursorModeId: cursorModeId,
         cursorConfigValues: cursorConfigValues,
         unifiedPermissionMode: unifiedPermissionMode,
@@ -30211,6 +30232,7 @@ extension SyncService {
     copilotPermissionMode: String? = nil,
     copilotContextTier: String? = nil,
     copilotAutoTier: String? = nil,
+    devinPermissionMode: String? = nil,
     cursorModeId: String? = nil,
     machineKey: String? = nil
   ) async throws -> AgentChatSessionSummary {
@@ -30242,6 +30264,7 @@ extension SyncService {
     if let copilotPermissionMode, !copilotPermissionMode.isEmpty { args["copilotPermissionMode"] = copilotPermissionMode }
     if let copilotContextTier, !copilotContextTier.isEmpty { args["copilotContextTier"] = copilotContextTier }
     if let copilotAutoTier, !copilotAutoTier.isEmpty { args["copilotAutoTier"] = copilotAutoTier }
+    if let devinPermissionMode, !devinPermissionMode.isEmpty { args["devinPermissionMode"] = devinPermissionMode }
     if let cursorModeId, !cursorModeId.isEmpty { args["cursorModeId"] = cursorModeId }
 
     let summary: AgentChatSessionSummary
@@ -30450,6 +30473,19 @@ extension SyncService: ChatThreadTransport {
     } else {
       _ = await machineFleet?.connect(machineKey: key.machineKey, timeout: Self.cloudWakeConnectTimeout)
     }
+  }
+
+  /// A send that woke the chat's computer and goes over its live link: the
+  /// picks the queue would have carried go to the chat first, as the
+  /// desktop's direct send does. A refusal stops the send.
+  func applyCloudChatPicksAfterWake(sessionId: String, key: ChatThreadKey, picks: CloudChatPicks?) async throws {
+    guard let picks, !picks.isEmpty, savedCloudChatAccountKey(forThreadKey: key) == nil else { return }
+    _ = try await updateChatSession(
+      sessionId: sessionId,
+      modelId: picks.modelId,
+      reasoningEffort: picks.reasoningEffort,
+      codexFastMode: picks.fastMode
+    )
   }
 
   func chatThreadRequestSnapshot(_ key: ChatThreadKey, reason: String) {

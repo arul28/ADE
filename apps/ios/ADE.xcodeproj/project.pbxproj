@@ -65,6 +65,7 @@
 		CA1A00000000000000000015 /* ChatLaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1A00000000000000000005 /* ChatLaunchTests.swift */; };
 		CA1A0000000000000000001B /* WorkLaunchIssuePromptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1A0000000000000000000B /* WorkLaunchIssuePromptTests.swift */; };
 		CA1A00000000000000000014 /* WorkChatLaunchViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1A00000000000000000004 /* WorkChatLaunchViews.swift */; };
+		CA1A0000000000000000A1A2 /* WorkPhoneLaunch.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1A0000000000000000A1A1 /* WorkPhoneLaunch.swift */; };
 		CA1A00000000000000000013 /* WorkChatLaunchPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1A00000000000000000003 /* WorkChatLaunchPresentation.swift */; };
 		CA1A00000000000000000012 /* ChatLaunchStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1A00000000000000000002 /* ChatLaunchStore.swift */; };
 		CA1A00000000000000000011 /* ChatLaunchModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1A00000000000000000001 /* ChatLaunchModels.swift */; };
@@ -694,6 +695,7 @@
 		CA1A00000000000000000005 /* ChatLaunchTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ChatLaunchTests.swift; path = ADETests/ChatLaunchTests.swift; sourceTree = "<group>"; };
 		CA1A0000000000000000000B /* WorkLaunchIssuePromptTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkLaunchIssuePromptTests.swift; path = ADETests/WorkLaunchIssuePromptTests.swift; sourceTree = "<group>"; };
 		CA1A00000000000000000004 /* WorkChatLaunchViews.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkChatLaunchViews.swift; path = ADE/Views/Work/WorkChatLaunchViews.swift; sourceTree = "<group>"; };
+		CA1A0000000000000000A1A1 /* WorkPhoneLaunch.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkPhoneLaunch.swift; path = ADE/Views/Work/WorkPhoneLaunch.swift; sourceTree = "<group>"; };
 		CA1A00000000000000000003 /* WorkChatLaunchPresentation.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkChatLaunchPresentation.swift; path = ADE/Views/Work/WorkChatLaunchPresentation.swift; sourceTree = "<group>"; };
 		CA1A00000000000000000002 /* ChatLaunchStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ChatLaunchStore.swift; path = ADE/Services/ChatLaunchStore.swift; sourceTree = "<group>"; };
 		CA1A00000000000000000001 /* ChatLaunchModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ChatLaunchModels.swift; path = ADE/Models/ChatLaunchModels.swift; sourceTree = "<group>"; };
@@ -1635,6 +1637,7 @@
 				D30000000000000000000042 /* WorkUsageLimitsModule.swift */,
 				D3000000000000000051DE01 /* WorkSideChat.swift */,
 				CA1A00000000000000000004 /* WorkChatLaunchViews.swift */,
+				CA1A0000000000000000A1A1 /* WorkPhoneLaunch.swift */,
 				CA1A00000000000000000003 /* WorkChatLaunchPresentation.swift */,
 				CA1A0000000000000000000A /* WorkChatLaunchListProjection.swift */,
 				CA1A00000000000000000009 /* WorkLaneSetupTranscriptCard.swift */,
@@ -2776,6 +2779,7 @@
 				E30000000000000000000042 /* WorkUsageLimitsModule.swift in Sources */,
 				E3000000000000000051DE01 /* WorkSideChat.swift in Sources */,
 				CA1A00000000000000000014 /* WorkChatLaunchViews.swift in Sources */,
+				CA1A0000000000000000A1A2 /* WorkPhoneLaunch.swift in Sources */,
 				CA1A00000000000000000013 /* WorkChatLaunchPresentation.swift in Sources */,
 				CA1A0000000000000000001A /* WorkChatLaunchListProjection.swift in Sources */,
 				CA1A00000000000000000019 /* WorkLaneSetupTranscriptCard.swift in Sources */,

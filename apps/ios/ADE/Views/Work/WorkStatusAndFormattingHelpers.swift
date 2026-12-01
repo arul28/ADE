@@ -1147,8 +1147,40 @@ func workRuntimeModeOptions(provider: String) -> [WorkRuntimeModeOption] {
       WorkRuntimeModeOption(id: "edit", title: "Edit access"),
       WorkRuntimeModeOption(id: "full-auto", title: "Full access"),
     ]
+  // The ACP providers take the desktop's OpenCode picker
+  // (`OPENCODE_PERMISSION_OPTIONS`), sent as the generic word.
+  case "qwen", "kimi", "grok", "antigravity":
+    return [
+      WorkRuntimeModeOption(id: "plan", title: "Plan"),
+      WorkRuntimeModeOption(id: "edit", title: "Edit"),
+      WorkRuntimeModeOption(id: "full-auto", title: "Full auto"),
+      WorkRuntimeModeOption(id: "config-toml", title: "Config"),
+    ]
+  // Devin's chat modes under Devin's names (`DEVIN_CHAT_PERMISSION_OPTIONS`).
+  case "devin":
+    return [
+      WorkRuntimeModeOption(id: "accept-edits", title: "Code"),
+      WorkRuntimeModeOption(id: "smart", title: "Smart"),
+      WorkRuntimeModeOption(id: "ask", title: "Ask"),
+      WorkRuntimeModeOption(id: "plan", title: "Plan"),
+      WorkRuntimeModeOption(id: "bypass", title: "Bypass Permissions"),
+    ]
   default:
     return []
+  }
+}
+
+/// A Devin chat mode from a picked or stored value. A chat has no `normal`
+/// (the terminal's), which reads as read-only Ask (`devinChatPermissionMode`);
+/// a generic word reads as the mode it always ran as
+/// (`devinPermissionModeFromLegacyPermissionMode`, chat surface).
+func workDevinChatPermissionMode(_ mode: String?) -> String {
+  switch mode {
+  case "accept-edits", "smart", "ask", "plan", "bypass": return mode ?? "accept-edits"
+  case "normal": return "ask"
+  case "auto": return "smart"
+  case "full-auto": return "bypass"
+  default: return "accept-edits"
   }
 }
 
@@ -1217,6 +1249,21 @@ func workRuntimeModeLabel(provider: String, mode: String) -> String {
     case "plan", "read-only": return "Read-only"
     default: return "Ask first"
     }
+  case "qwen", "kimi", "grok", "antigravity":
+    switch workNormalizedOpenCodeRuntimeMode(mode) {
+    case "plan": return "Plan"
+    case "full-auto": return "Full auto"
+    case "config-toml": return "Config"
+    default: return "Edit"
+    }
+  case "devin":
+    switch workDevinChatPermissionMode(mode) {
+    case "smart": return "Smart"
+    case "ask": return "Ask"
+    case "plan": return "Plan"
+    case "bypass": return "Bypass"
+    default: return "Code"
+    }
   default:
     return mode.isEmpty ? "Access" : mode.capitalized
   }
@@ -1280,6 +1327,20 @@ func workRuntimeModeTint(provider: String, mode: String) -> Color {
     case "plan", "read-only": return ADEColor.purpleAccent
     default: return ADEColor.success
     }
+  case "qwen", "kimi", "grok", "antigravity":
+    switch workNormalizedOpenCodeRuntimeMode(mode) {
+    case "plan": return ADEColor.purpleAccent
+    case "full-auto": return ADEColor.danger
+    case "config-toml": return ADEColor.textSecondary
+    default: return ADEColor.warning
+    }
+  case "devin":
+    switch workDevinChatPermissionMode(mode) {
+    case "plan": return ADEColor.purpleAccent
+    case "bypass": return ADEColor.danger
+    case "accept-edits", "smart": return ADEColor.warning
+    default: return ADEColor.success
+    }
   default:
     return workRuntimeModeTint(mode)
   }
@@ -1304,9 +1365,10 @@ func workRuntimeModeTint(_ mode: String) -> Color {
 /// still offers every narrower mode, and a saved choice wins over this.
 func workDefaultRuntimeMode(provider: String) -> String {
   switch provider.lowercased() {
-  case "claude", "codex", "pi", "opencode", "cursor", "copilot": return "full-auto"
+  case "claude", "codex", "pi", "opencode", "cursor", "copilot", "qwen", "kimi", "grok", "antigravity": return "full-auto"
   case "droid", "factory": return "auto-high"
   case "muse": return "allowAll"
+  case "devin": return "bypass"
   default: return ""
   }
 }
@@ -1325,7 +1387,25 @@ struct WorkRuntimeWireFields {
   var copilotPermissionMode: String?
   var copilotContextTier: String?
   var copilotAutoTier: String?
+  var devinPermissionMode: String?
   var cursorModeId: String?
+}
+
+/// A new chat's wire fields from a composer: the access pick, and Copilot's
+/// context and Auto tiers, which the pick does not carry. Every start (Work,
+/// the Hub, a host-owned launch) reads Copilot's tiers from here.
+func workRuntimeWireFields(
+  provider: String,
+  mode: String,
+  copilotContextTier: String?,
+  copilotAutoTier: String?
+) -> WorkRuntimeWireFields {
+  var fields = workRuntimeWireFields(provider: provider, mode: mode)
+  if providerFamilyKey(provider) == "copilot" {
+    fields.copilotContextTier = copilotContextTier.flatMap { nonEmptyTrimmed($0) }
+    fields.copilotAutoTier = copilotAutoTier.flatMap { nonEmptyTrimmed($0) }
+  }
+  return fields
 }
 
 func workRuntimeWireFields(provider: String, mode: String) -> WorkRuntimeWireFields {
@@ -1416,8 +1496,11 @@ func workRuntimeWireFields(provider: String, mode: String) -> WorkRuntimeWireFie
       fields.droidPermissionMode = "auto-high"
       fields.permissionMode = "full-auto"
     case "agi":
+      // The host reads a generic `plan` as plan mode, and AGI is Droid's
+      // widest level: its word is `full-auto` (`nativePermissionToCliMode`).
+      // Never left out, or a chat leaving read-only keeps its old `plan`.
       fields.droidPermissionMode = "agi"
-      fields.permissionMode = "plan"
+      fields.permissionMode = "full-auto"
     default:
       fields.droidPermissionMode = "auto-low"
       fields.permissionMode = "edit"
@@ -1429,7 +1512,10 @@ func workRuntimeWireFields(provider: String, mode: String) -> WorkRuntimeWireFie
   case "muse":
     // Mirrors `musePermissionModeFromLegacyPermissionMode` in
     // shared/modelPermissions.ts, and plan rides interactionMode the way the
-    // desktop composer sends it.
+    // desktop composer sends it (`summarizeNativeControls`). Read-only says
+    // `plan` too, with interactionMode `default` beside it: a host that keeps
+    // the Muse field runs Read-only, and one that drops it runs plan mode,
+    // never the looser `onRequest` a `default` word reads as.
     switch mode {
     case "plan":
       fields.interactionMode = "plan"
@@ -1465,6 +1551,32 @@ func workRuntimeWireFields(provider: String, mode: String) -> WorkRuntimeWireFie
       // permission field so older hosts can apply the same policy without a
       // provider-specific iOS wire field.
       fields.permissionMode = "default"
+    }
+  case "qwen", "kimi", "grok", "antigravity":
+    // As the desktop sends them: the OpenCode field and the same word, which
+    // the host maps onto the ACP ladder (`acpPermissionModeFromLegacyPermissionMode`).
+    let normalizedMode = workNormalizedOpenCodeRuntimeMode(mode)
+    fields.opencodePermissionMode = normalizedMode
+    fields.permissionMode = normalizedMode
+  case "devin":
+    // `summarizeNativeControls` for Devin: its own mode, plus the OpenCode
+    // field and the generic word an older host reads. Ask is read-only, so
+    // its word is `plan`.
+    let devinMode = workDevinChatPermissionMode(mode)
+    fields.devinPermissionMode = devinMode
+    switch devinMode {
+    case "plan", "ask":
+      fields.opencodePermissionMode = "plan"
+      fields.permissionMode = "plan"
+    case "smart":
+      fields.opencodePermissionMode = "edit"
+      fields.permissionMode = "auto"
+    case "bypass":
+      fields.opencodePermissionMode = "full-auto"
+      fields.permissionMode = "full-auto"
+    default:
+      fields.opencodePermissionMode = "edit"
+      fields.permissionMode = "edit"
     }
   default:
     break
@@ -1509,7 +1621,8 @@ func workInitialRuntimeMode(_ summary: AgentChatSessionSummary) -> String {
       : (summary.cursorModeId ?? workCursorCurrentModeId(summary.cursorModeSnapshot)),
     droidPermissionMode: summary.droidPermissionMode,
     musePermissionMode: summary.musePermissionMode,
-    copilotPermissionMode: summary.copilotPermissionMode
+    copilotPermissionMode: summary.copilotPermissionMode,
+    devinPermissionMode: summary.devinPermissionMode
   )
 }
 
@@ -1527,7 +1640,8 @@ func workRuntimeMode(
   cursorModeId: String?,
   droidPermissionMode: String?,
   musePermissionMode: String? = nil,
-  copilotPermissionMode: String? = nil
+  copilotPermissionMode: String? = nil,
+  devinPermissionMode: String? = nil
 ) -> String {
   switch providerFamilyKey(provider) {
   case "claude":
@@ -1596,6 +1710,10 @@ func workRuntimeMode(
     case "plan", "read-only": return "plan"
     default: return "default"
     }
+  case "qwen", "kimi", "grok", "antigravity":
+    return workNormalizedOpenCodeRuntimeMode(opencodePermissionMode ?? permissionMode)
+  case "devin":
+    return workDevinChatPermissionMode(devinPermissionMode ?? permissionMode)
   default:
     return ""
   }
@@ -1607,6 +1725,20 @@ func workNormalizedOpenCodeRuntimeMode(_ mode: String?) -> String {
     return mode ?? "edit"
   default:
     return "edit"
+  }
+}
+
+/// Copilot's level as ADE's generic word, for a host that reads only the word
+/// (one older than `copilotPermissionMode`, or a cloud start's facts). Never
+/// looser than the level: Assisted reads as `default` (Ask on the host), as
+/// a host maps the word back (`createSessionInternal`).
+func workCopilotPermissionWord(_ level: String?) -> String? {
+  switch level {
+  case "plan": return "plan"
+  case "auto-edit": return "edit"
+  case "full-auto": return "full-auto"
+  case "ask", "assisted": return "default"
+  default: return nil
   }
 }
 

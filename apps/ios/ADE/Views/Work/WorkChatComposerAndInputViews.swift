@@ -505,14 +505,17 @@ struct WorkComposerControlsRow: View {
           .font(.caption.weight(.semibold))
           .foregroundStyle(ADEColor.textPrimary)
           .lineLimit(1)
+          .truncationMode(.tail)
         if let reasoningLabel {
           Text("·")
             .font(.caption2)
             .foregroundStyle(ADEColor.textMuted.opacity(0.5))
+          // Short ("High"): the model name gives way first.
           Text(reasoningLabel)
             .font(.system(size: 10, weight: .medium))
             .foregroundStyle(ADEColor.textMuted)
             .lineLimit(1)
+            .fixedSize()
         }
         if fastModeEnabled {
           Image(systemName: "bolt.fill")
@@ -747,13 +750,12 @@ struct WorkComposerChipStrip: View {
 
   var body: some View {
     // Its own width when it fits, so the controls after it (the computer
-    // tag) get the free room on a wide composer; it scrolls only when narrow.
+    // tag) get the free room on a wide composer. When narrow (or at a large
+    // text size) the model name ends in "…" instead of scrolling out of view.
     ViewThatFits(in: .horizontal) {
       chips.fixedSize(horizontal: true, vertical: false)
-      ScrollView(.horizontal, showsIndicators: false) {
-        chips
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
+      chips
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
     .disabled(settingsMutationInFlight)
     .opacity(settingsMutationInFlight ? 0.72 : 1)

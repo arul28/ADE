@@ -461,9 +461,7 @@ struct CloudMachineSizeCard: View {
     let sameKind = tier.type == current.type
     return Button { ask = tier } label: {
       HStack(spacing: 12) {
-        Image(systemName: tier.symbol)
-          .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(CloudBrandColor.mark)
+        CloudSizeIcon(tierId: tier.id, height: 11)
           .frame(width: 28, height: 28)
           .background(CloudBrandColor.violet.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         VStack(alignment: .leading, spacing: 2) {
@@ -522,6 +520,10 @@ struct CloudMachineControls: View {
   @State private var confirmFree = false
   @State private var confirmDeleteHeld = false
   @State private var confirmDeleteUnsaved = false
+  /// Sleep's question while work runs there (desktop's `confirmCloudSleep`).
+  @State private var sleepAsk: CloudSleepQuestion?
+  /// Sleep reads what runs on the computer before it asks: its button waits.
+  @State private var checkingSleep = false
 
   private var working: Bool { store.busy.contains(machine.instanceId) }
   private var busy: Bool { working || machine.isMoving || store.isMoving(machine.instanceId) }
@@ -587,11 +589,11 @@ struct CloudMachineControls: View {
           // A Mac starts and stops (its stop keeps only the drive); one the server
           // can't wake now, or whose drive is gone, offers no start.
           if machine.isAwake {
-            Button { ADEHaptics.light(); Task { await store.sleep(machine) } } label: {
+            Button { ADEHaptics.light(); Task { await askSleep() } } label: {
               Label(machine.isMac ? "Stop now" : "Sleep now", systemImage: machine.isMac ? "stop.circle" : "moon")
             }
               .buttonStyle(ADEKitButtonStyle())
-              .disabled(busy)
+              .disabled(busy || checkingSleep)
           } else if machine.isAsleep, machine.unavailable == nil, machine.macPhase != .driveLost, machine.macPhase != .stopping {
             Button { ADEHaptics.light(); Task { await store.wake(machine) } } label: {
               Label(machine.isMac ? "Start" : "Wake", systemImage: machine.isMac ? "play.circle" : "sun.max")
@@ -662,6 +664,12 @@ struct CloudMachineControls: View {
           .fixedSize(horizontal: false, vertical: true)
       }
     }
+    .alert(sleepAsk?.title ?? "", isPresented: Binding(get: { sleepAsk != nil }, set: { if !$0 { sleepAsk = nil } }), presenting: sleepAsk) { ask in
+      Button(ask.confirmLabel) { Task { await store.sleep(machine) } }
+      Button("Cancel", role: .cancel) {}
+    } message: { ask in
+      Text(ask.message)
+    }
     .confirmationDialog("Delete \(machine.displayName)?", isPresented: $confirmDelete, titleVisibility: .visible) {
       Button("Delete it", role: .destructive) { Task { await store.deleteComputer(machine) } }
     } message: {
@@ -699,6 +707,24 @@ struct CloudMachineControls: View {
       } else {
         Text("\(Brand.name) pushes its work to GitHub, then removes the computer. The lane and its chats stay. Your next message makes a new computer.")
       }
+    }
+  }
+
+  /// Sleep (a Mac: Stop now) asks first while chats run there, as every
+  /// Sleep does. What runs comes from the computer's status read (an account
+  /// call that never wakes it); with no answer it asks anyway.
+  private func askSleep() async {
+    guard !checkingSleep else { return }
+    checkingSleep = true
+    defer { checkingSleep = false }
+    var running: Int?
+    if let client = await store.syncService.cloudServerClient() {
+      running = cloudRunningCount(try? await client.computerStatus(instanceId: machine.instanceId))
+    }
+    if let question = cloudSleepQuestion(running: running, mac: machine.isMac) {
+      sleepAsk = question
+    } else {
+      await store.sleep(machine)
     }
   }
 }

@@ -464,6 +464,18 @@ Muse approval modes map from the ladder (`MUSE_BY_LEVEL`): plan →
 `denyUnmatched` (plus DAEX plan guidance), ask → `promptUnmatched`, auto-edit →
 `onRequest`, full-auto → `allowAll`.
 
+Plan mode for Droid and Muse is read from the provider's own fields, not from
+the generic `permissionMode` beside them (`droidSessionInPlanMode`,
+`museSessionInPlanMode`). Droid plans exactly when its level is `read-only`;
+`agi` never plans (its word is `full-auto`). Muse plans when `interactionMode`
+is `plan`; Read-only travels as `interactionMode: default` +
+`denyUnmatched` + `plan` (the desktop) or `default` (newer phones), and both
+stay Read-only. The `default` form needs a brain whose create parser keeps
+`musePermissionMode` (`chatLaunchArgs.ts`); an older brain drops it and runs
+`default` as `onRequest`. When the fields disagree, the narrower mode wins. An update
+that sends only the native field rebuilds the stored word first
+(`syncPermissionWordAfterNativeUpdate`), so a stale `plan` never comes back.
+
 ### The permission ladder
 
 `shared/permissionLadder.ts` maps four levels onto every family so a family

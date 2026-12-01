@@ -76,6 +76,7 @@ extension WorkSessionSettingsSheet {
     var copilotPermissionMode: String?
     var copilotContextTier: String?
     var copilotAutoTier: String?
+    var devinPermissionMode: String?
     var cursorModeId: String?
     var runtimeChanged = false
 
@@ -138,6 +139,14 @@ extension WorkSessionSettingsSheet {
         let wire = workRuntimeWireFields(provider: summary.provider, mode: selectedRuntimeMode)
         permissionMode = wire.permissionMode
       }
+    case "qwen", "kimi", "grok", "antigravity", "devin":
+      if selectedRuntimeMode != initialRuntimeMode {
+        runtimeChanged = true
+        let wire = workRuntimeWireFields(provider: summary.provider, mode: selectedRuntimeMode)
+        opencodePermissionMode = wire.opencodePermissionMode
+        devinPermissionMode = wire.devinPermissionMode
+        permissionMode = wire.permissionMode
+      }
     default:
       break
     }
@@ -167,6 +176,7 @@ extension WorkSessionSettingsSheet {
         copilotPermissionMode: copilotPermissionMode,
         copilotContextTier: copilotContextTier,
         copilotAutoTier: copilotAutoTier,
+        devinPermissionMode: devinPermissionMode,
         cursorModeId: cursorModeId,
         manuallyNamed: titleChanged ? true : nil
       )

@@ -14,13 +14,13 @@ struct WorkDraftLaneOption: Identifiable, Equatable {
 @MainActor
 func workDraftLaneOptions(syncService: SyncService, machineKey: String?) async throws -> [WorkDraftLaneOption] {
   guard let machineKey else {
-    return try await syncService.fetchLanes().map { WorkDraftLaneOption(id: $0.id, name: $0.name) }
+    return try await syncService.fetchLanes().map { WorkDraftLaneOption(id: $0.id, name: $0.displayName) }
   }
   let repo = try syncService.requireRemoteLaneRepo(machineKey: machineKey)
   let snapshots = try await syncService.fetchRemoteLaneSnapshots(repo: repo, timeoutNanoseconds: 8_000_000_000)
   return snapshots.map { snapshot in
     let rawId = workParseRemoteLaneId(snapshot.lane.id)?.laneId ?? snapshot.lane.id
-    return WorkDraftLaneOption(id: rawId, name: snapshot.lane.name)
+    return WorkDraftLaneOption(id: rawId, name: snapshot.lane.displayName)
   }
 }
 

@@ -146,8 +146,11 @@ struct CloudNewComputerSizeMenu: View {
       }
     } label: {
       HStack(spacing: 5) {
-        Image(systemName: currentId == cloudMacSizeId ? "apple.logo" : current?.symbol ?? "square")
-          .font(.system(size: 11, weight: .semibold))
+        if currentId == cloudMacSizeId {
+          CloudKindLogo(mac: true, size: 11)
+        } else {
+          CloudSizeIcon(tierId: current?.id, height: 9)
+        }
         Text(currentLabel)
           .font(.caption.weight(.semibold))
         Image(systemName: "chevron.up.chevron.down")

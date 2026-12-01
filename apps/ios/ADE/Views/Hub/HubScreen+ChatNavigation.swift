@@ -272,20 +272,25 @@ private struct HubChatCover: View {
           HubChatOpeningPlaceholder(projectName: target.project.displayName, onClose: onClose)
         case .activated(let sessionStub):
           // A chat still being launched into a new lane shows its setup
-          // first, then hands over to the chat for the same session id.
-          WorkChatLaunchGate(sessionId: target.chat.id) {
+          // first, then hands over to the chat for the same session id. A
+          // start this phone ran hands over to the chat it made, in place.
+          WorkChatLaunchGate(sessionId: target.chat.id) { handOver in
           WorkSessionDestinationView(
-            sessionId: target.chat.id,
-            initialOpeningPrompt: nil,
+            sessionId: handOver?.sessionId ?? target.chat.id,
+            initialOpeningPrompt: handOver?.openingPrompt,
+            // The start sent the first message itself.
+            initialOpeningPromptDispatchHandled: handOver != nil,
+            initialOpeningDeliveryState: handOver?.deliveryState,
+            initialOpeningAttachments: handOver?.attachments ?? [],
             // A chat roster row is authoritative enough to render and
             // subscribe before CRR catches up. CLI rows intentionally pass nil
             // here so the destination hydrates their real PTY-backed row.
-            initialSession: sessionStub,
+            initialSession: handOver == nil ? sessionStub : nil,
             // A chat on another machine has no host summary on this phone;
             // its roster row names the provider and model the composer shows.
-            initialChatSummary: hubChatTargetIsOnOtherMachine(target, focusedMachineKey: syncService.focusedMachineKey)
+            initialChatSummary: handOver?.chat ?? (hubChatTargetIsOnOtherMachine(target, focusedMachineKey: syncService.focusedMachineKey)
               ? target.chat.rosterChatSummary
-              : nil,
+              : nil),
             transitionNamespace: nil,
             isLive: true,
             navigationChrome: .pushedDetail,

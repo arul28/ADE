@@ -449,6 +449,8 @@ struct CloudPhoneTier: Identifiable, Equatable {
   /// "a Medium", "an X-Large".
   var withArticle: String { "\(cloudSizeArticle(label)) \(label)" }
 
+  /// An SF Symbol for the size, only where a native menu item draws the
+  /// icon (it takes no SwiftUI view). Everywhere else: `CloudSizeIcon`.
   var symbol: String {
     switch id {
     case "small": return "square"
@@ -500,6 +502,11 @@ private let cloudTierOrder: [(id: String, label: String, type: String, cpu: Int,
   ("large", "Large", "vm", 4, 8),
   ("xlarge", "X-Large", "vm", 4, 16),
 ]
+
+/// A size's name by its id ("X-Large"), fixed for the four sizes; nil for another id.
+func cloudPhoneTierLabel(id: String) -> String? {
+  cloudTierOrder.first { $0.id == id }?.label
+}
 
 /// A size's kind by its id (`default` standard, `vm` full), fixed for the four sizes; nil for another id.
 func cloudPhoneTierType(id: String) -> String? {
@@ -1209,7 +1216,7 @@ enum CloudMacWords {
 
   /// A Mac's price now from the server's row, which carries it an hour (its minute rate times 60), per minute.
   static func pricePerMinute(_ price: CloudPricingState.Price) -> CloudPricingState.Price {
-    CloudPricingState.Price(now: price.now, reason: price.reason, rateMilli: price.rateMilli / 60, otherRateMilli: price.otherRateMilli / 60, instanceId: price.instanceId, phoneId: price.phoneId)
+    CloudPricingState.Price(now: price.now, reason: price.reason, rateMilli: price.rateMilli / 60, otherRateMilli: price.otherRateMilli / 60, instanceId: price.instanceId, phoneId: price.phoneId, adUntil: price.adUntil)
   }
 
   /// Why `provider` can't start on a Mac (`cloudMacProviderRefusal`), or nil.

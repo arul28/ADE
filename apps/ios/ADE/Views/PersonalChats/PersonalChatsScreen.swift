@@ -862,6 +862,7 @@ struct PersonalChatNewScreen: View {
         copilotPermissionMode: wire.copilotPermissionMode,
         copilotContextTier: wire.copilotContextTier,
         copilotAutoTier: wire.copilotAutoTier,
+        devinPermissionMode: wire.devinPermissionMode,
         cursorModeId: wire.cursorModeId,
         machineKey: selectedMachineKey
       )

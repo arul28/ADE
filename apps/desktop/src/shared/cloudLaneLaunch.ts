@@ -99,14 +99,72 @@ const linksOnly = (list: AgentChatFileRef[] | undefined): AgentChatFileRef[] | u
 /** Bytes as the server counts them (UTF-8), not UTF-16 string length. */
 const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
 
+/** What ends an issue's text that was cut to fit a DAEX Cloud request. The phone writes the same words (`cloudLaunchCutMark`). */
+export const CLOUD_LAUNCH_CUT_MARK = "\n\n[Cut to fit the size limit.]";
+/** A start whose own settings alone are over the cap. The phone says the same (`cloudLaunchTooBigMessage`). */
+export const CLOUD_LAUNCH_TOO_BIG_MESSAGE = `This chat's settings are too big for ${BRAND.CLOUD_NAME}.`;
+/** A text is never cut shorter than this many characters. */
+const CLOUD_LAUNCH_CUT_FLOOR = 256;
+
+/** Every text inside an issue: its description, comments and so on. */
+function issueTextSlots(value: unknown, out: Array<{ owner: Record<string, unknown> | unknown[]; key: string | number; text: string }>): void {
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => {
+      if (typeof item === "string") out.push({ owner: value, key: index, text: item });
+      else issueTextSlots(item, out);
+    });
+  } else if (value && typeof value === "object") {
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof item === "string") out.push({ owner: value as Record<string, unknown>, key, text: item });
+      else issueTextSlots(item, out);
+    }
+  }
+}
+
+/**
+ * Cuts the longest issue text, then the next, until `appArgs` fits or no
+ * text is longer than the floor. The issue keeps its title, id and link; a
+ * cut text ends with `CLOUD_LAUNCH_CUT_MARK`. Mutates the (copied) issues.
+ */
+function cutIssueTexts(appArgs: Record<string, unknown>, issues: unknown[]): void {
+  const markBytes = jsonBytes(CLOUD_LAUNCH_CUT_MARK) - 2;
+  for (let round = 0; round < 64; round += 1) {
+    const over = jsonBytes(appArgs) - CLOUD_LAUNCH_MAX_ARGS_BYTES;
+    if (over <= 0) return;
+    const slots: Array<{ owner: Record<string, unknown> | unknown[]; key: string | number; text: string }> = [];
+    for (const issue of issues) issueTextSlots(issue, slots);
+    const body = (text: string) => (text.endsWith(CLOUD_LAUNCH_CUT_MARK) ? text.slice(0, -CLOUD_LAUNCH_CUT_MARK.length) : text);
+    const longest = slots
+      .filter((slot) => body(slot.text).length > CLOUD_LAUNCH_CUT_FLOOR)
+      .sort((a, b) => body(b.text).length - body(a.text).length)[0];
+    if (!longest) return;
+    const text = body(longest.text);
+    // The JSON bytes one unit of this text costs (an emoji or a quote costs more than one).
+    const perUnit = (jsonBytes(text) - 2) / text.length;
+    let keep = Math.max(CLOUD_LAUNCH_CUT_FLOOR, text.length - Math.ceil((over + markBytes) / perUnit));
+    // Never split a surrogate pair.
+    const last = text.charCodeAt(keep - 1);
+    if (last >= 0xd800 && last <= 0xdbff) keep -= 1;
+    const cut = `${text.slice(0, keep)}${CLOUD_LAUNCH_CUT_MARK}`;
+    if (Array.isArray(longest.owner)) longest.owner[longest.key as number] = cut;
+    else longest.owner[longest.key as string] = cut;
+  }
+}
+
 /**
  * The launch as the person set it up in the app (`CloudServerLaunchRequest.launch`),
  * so the computer starts with what the request's facts leave out: a
  * provider's own permission modes, a harness preset or account, plan mode, a
- * lane template. The desktop's main process and the web app both send it.
- * A chat's first message travels once, in `chat.prompt`, so its text is left
- * out here. Null when it is still over `CLOUD_LAUNCH_MAX_ARGS_BYTES` without
- * its display text: the computer then starts from the facts alone.
+ * lane template, the issues. The desktop's main process and the web app both
+ * send it. A chat's first message travels once, in `chat.prompt`, so its text
+ * is left out here.
+ *
+ * Over `CLOUD_LAUNCH_MAX_ARGS_BYTES`, it gets lighter in one order (the phone's
+ * `cloudLaunchAppArgs` keeps the same): without the display text; then the
+ * issues' long texts cut to fit (title, id and link stay); then without the
+ * attachments. The chat's settings (mode, model, effort, Fast) are never
+ * dropped. Null when even that is over: the caller refuses the send, as a
+ * chat started from the facts alone would run looser or lose its issue.
  */
 export function cloudLaunchAppArgs(launch: Omit<ChatLaunchArgs, "cloud" | "priorStages">): Record<string, unknown> | null {
   const chatFacts = launch.kind === "chat" && Boolean(launch.chat?.create);
@@ -119,11 +177,51 @@ export function cloudLaunchAppArgs(launch: Omit<ChatLaunchArgs, "cloud" | "prior
       : {}),
     laneConfig: cloudLaneConfig(launch.laneConfig),
   };
-  if (jsonBytes(appArgs) > CLOUD_LAUNCH_MAX_ARGS_BYTES) {
-    // A long display text is the only big part left: without it the computer shows the message itself.
+  if (jsonBytes(appArgs) <= CLOUD_LAUNCH_MAX_ARGS_BYTES) return appArgs;
+
+  // b. Without the display text: the computer shows the message itself.
+  {
     const { displayPrompt: _displayPrompt, ...lighter } = appArgs;
     const chat = lighter.chat as { message?: Record<string, unknown> } | undefined;
     appArgs = chat?.message ? { ...lighter, chat: { ...chat, message: { ...chat.message, displayText: null } } } : lighter;
+  }
+  if (jsonBytes(appArgs) <= CLOUD_LAUNCH_MAX_ARGS_BYTES) return appArgs;
+
+  // c. The issues stay attached, their long texts cut to fit.
+  {
+    const chat = appArgs.chat as { message?: Record<string, unknown> } | undefined;
+    const contextAttachments = chat?.message?.contextAttachments;
+    const laneConfig = appArgs.laneConfig as Record<string, unknown> | undefined;
+    const issues: unknown[] = [];
+    if (chat?.message && Array.isArray(contextAttachments)) {
+      const copied = structuredClone(contextAttachments) as unknown[];
+      appArgs = { ...appArgs, chat: { ...chat, message: { ...chat.message, contextAttachments: copied } } };
+      issues.push(...copied);
+    }
+    if (laneConfig) {
+      const copiedLane = { ...laneConfig };
+      for (const key of ["linearIssue", "githubIssue", "jiraIssue"] as const) {
+        if (copiedLane[key] && typeof copiedLane[key] === "object") {
+          copiedLane[key] = structuredClone(copiedLane[key]);
+          issues.push(copiedLane[key]);
+        }
+      }
+      appArgs = { ...appArgs, laneConfig: copiedLane };
+    }
+    cutIssueTexts(appArgs, issues);
+  }
+  if (jsonBytes(appArgs) <= CLOUD_LAUNCH_MAX_ARGS_BYTES) return appArgs;
+
+  // d. Without the attachments (issues and links). The create fields stay.
+  {
+    const { attachments: _attachments, ...lighter } = appArgs;
+    const chat = lighter.chat as { message?: Record<string, unknown> } | undefined;
+    if (chat?.message) {
+      const { contextAttachments: _context, attachments: _links, ...message } = chat.message;
+      appArgs = { ...lighter, chat: { ...chat, message } };
+    } else {
+      appArgs = lighter;
+    }
   }
   return jsonBytes(appArgs) <= CLOUD_LAUNCH_MAX_ARGS_BYTES ? appArgs : null;
 }

@@ -46,6 +46,15 @@ struct CloudLaunchMessage: Decodable, Equatable, Identifiable {
 
   private enum CodingKeys: String, CodingKey { case messageId, seq, text, state, error, createdAt }
 
+  init(messageId: String, seq: Int, text: String, state: String, error: String? = nil, createdAt: Double?) {
+    self.messageId = messageId
+    self.seq = seq
+    self.text = text
+    self.state = state
+    self.error = error
+    self.createdAt = createdAt
+  }
+
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     messageId = try c.decode(String.self, forKey: .messageId)
@@ -140,6 +149,9 @@ struct CloudLaunchRecord: Decodable, Equatable {
   let provider: String?
   let modelId: String?
   let prompt: String?
+  /// The first message's files by name, as the start sent them: what its
+  /// bubble shows on a device that holds no copy of them.
+  let requestFiles: [AgentChatFileRef]
   /// The start as the server keeps it: a Retry from any device sends it again.
   let request: RemoteJSONValue?
   /// `needs_approval`: the page that confirms the computer's sign-in to the account.
@@ -159,17 +171,24 @@ struct CloudLaunchRecord: Decodable, Equatable {
   /// A cancel kept the computer because someone used it (`error` says so);
   /// nil when it was deleted, and from an older server.
   let keptComputerId: String?
+  /// The size its computer is now (`small`, `medium`, ...): a Medium once the
+  /// server started a default Small bigger (`autoSize`). Nil from an older server.
+  let sizeId: String?
+  /// Why the computer is bigger than the size the start asked for; nil when it isn't.
+  let autoSize: CloudLaunchAutoSize?
 
   private enum CodingKeys: String, CodingKey {
     case launchId, state, kind, projectOrigin, laneId, laneName, instanceId, stages, sessionId, error, signIn, provider, modelId, request, approval, createdAt, endNote, computerInUse, keptComputerId
-    case os, mac
+    case os, mac, sizeId, autoSize
   }
   private struct Approval: Decodable { let url: String? }
   private struct Request: Decodable {
     struct Chat: Decodable {
+      struct File: Decodable { let name: String? }
       let provider: String?
       let modelId: String?
       let prompt: String?
+      let attachments: [File]?
     }
     let chat: Chat?
   }
@@ -192,6 +211,9 @@ struct CloudLaunchRecord: Decodable, Equatable {
     provider = c.lenient(String.self, forKey: .provider) ?? chatRequest?.chat?.provider
     modelId = c.lenient(String.self, forKey: .modelId) ?? chatRequest?.chat?.modelId
     prompt = chatRequest?.chat?.prompt
+    requestFiles = (chatRequest?.chat?.attachments ?? []).compactMap { file in
+      file.name.flatMap { nonEmptyTrimmed($0) }.map { AgentChatFileRef(path: $0, type: "file") }
+    }
     request = c.lenient(RemoteJSONValue.self, forKey: .request)
     approvalUrl = c.lenient(Approval.self, forKey: .approval)?.url
     createdAt = c.lenient(Double.self, forKey: .createdAt)
@@ -200,6 +222,8 @@ struct CloudLaunchRecord: Decodable, Equatable {
     keptComputerId = c.lenient(String.self, forKey: .keptComputerId).flatMap { nonEmptyTrimmed($0) }
     os = c.lenient(String.self, forKey: .os)
     mac = os == "mac" ? c.lenient(CloudMacState.self, forKey: .mac) : nil
+    sizeId = c.lenient(String.self, forKey: .sizeId).flatMap { nonEmptyTrimmed($0) }
+    autoSize = c.lenient(CloudLaunchAutoSize.self, forKey: .autoSize)
   }
 
   /// Still on its way to a running chat.
@@ -217,6 +241,35 @@ struct CloudLaunchRecord: Decodable, Equatable {
   /// chat yet, and the launch is open.
   var takesMessages: Bool {
     sessionId == nil && !["draft", "done", "failed", "cancelled", "retrying"].contains(state)
+  }
+}
+
+/// Why a launch's computer is bigger than the size it asked for
+/// (`CloudLaunchAutoSize` in contract.ts).
+struct CloudLaunchAutoSize: Decodable, Equatable {
+  let from: String
+  let to: String
+  /// `remembered`: this repo's setup needed more memory before. `setup_memory`: this launch's setup did.
+  let why: String
+
+  /// The server's own words for it (`cloudAutoSizeSentence`; change both together).
+  var sentence: String { cloudAutoSizeSentence(why) }
+}
+
+/// `CLOUD_AUTO_SIZE`: the one step a default-size launch takes on its own.
+private let cloudAutoSizeFromMemoryGb = 4
+private let cloudAutoSizeToLabel = "Medium"
+
+/// `cloudAutoSizeSentence` in contract.ts: the same words on the server, the
+/// computer, the CLI and the apps. `checking` and `moving` are a setup that
+/// is moving it now.
+func cloudAutoSizeSentence(_ why: String) -> String {
+  let gb = cloudAutoSizeFromMemoryGb, to = cloudAutoSizeToLabel
+  switch why {
+  case "remembered": return "\(to): this repo's setup needed more than \(gb) GB before."
+  case "checking": return "Setup needed more than this computer's memory. \(Brand.name) is checking whether it can move it to \(to)…"
+  case "moving": return "Setup needed more than \(gb) GB, so \(Brand.name) is moving this computer to \(to), which uses credits. It restarts for a moment, then setup runs again."
+  default: return "Setup needed more than \(gb) GB, so \(Brand.name) moved this computer to \(to), which uses credits."
   }
 }
 
@@ -459,6 +512,186 @@ func cloudServerFailureMessage(_ error: Error) -> String {
   }
 }
 
+// MARK: - Permission mode
+
+/// The launch args' cap (`CLOUD_LAUNCH_MAX_ARGS_BYTES`), in UTF-8 bytes of their JSON.
+let cloudLaunchMaxArgsBytes = 96 * 1024
+
+/// The first message's cap (`CLOUD_LAUNCH_MAX_PROMPT_CHARS`), counted as the
+/// server counts it: UTF-16 units.
+let cloudLaunchMaxPromptChars = 100_000
+
+/// Why the server would refuse this first message, with its own sentence, or
+/// nil. Checked before a start, so nothing is made for a message it refuses.
+func cloudLaunchPromptRefusal(_ prompt: String) -> String? {
+  prompt.utf16.count > cloudLaunchMaxPromptChars ? "The first message is too long." : nil
+}
+
+/// The app's launch args as the server measures them (`JSON.stringify`, UTF-8):
+/// Swift's encoder writes `\/` for a slash, which the server's JSON does not.
+func cloudLaunchArgsBytes(_ value: RemoteJSONValue) -> Int {
+  let encoder = JSONEncoder()
+  encoder.outputFormatting = [.withoutEscapingSlashes]
+  return (try? encoder.encode(value).count) ?? Int.max
+}
+
+/// What ends an issue's text that was cut to fit (`CLOUD_LAUNCH_CUT_MARK`).
+let cloudLaunchCutMark = "\n\n[Cut to fit the size limit.]"
+
+/// A start whose own settings alone are over the cap (`CLOUD_LAUNCH_TOO_BIG_MESSAGE`).
+let cloudLaunchTooBigMessage = "This chat's settings are too big for \(Brand.cloudName)."
+
+/// A text is never cut shorter than this many UTF-16 units (`CLOUD_LAUNCH_CUT_FLOOR`).
+private let cloudLaunchCutFloor = 256
+
+private func cloudCutBody(_ text: String) -> String {
+  text.hasSuffix(cloudLaunchCutMark) ? String(text.dropLast(cloudLaunchCutMark.count)) : text
+}
+
+/// The longest text inside a value (its body, without an end mark), by UTF-16 units.
+private func cloudLongestText(_ value: RemoteJSONValue) -> String? {
+  switch value {
+  case .string(let text): return cloudCutBody(text)
+  case .array(let items): return items.compactMap(cloudLongestText).max { $0.utf16.count < $1.utf16.count }
+  case .object(let fields): return fields.values.compactMap(cloudLongestText).max { $0.utf16.count < $1.utf16.count }
+  default: return nil
+  }
+}
+
+/// Cuts the first text whose body is `length` units long to `keep` units and
+/// the end mark, never inside a character's UTF-16 pair. True when it cut one.
+private func cloudCutText(_ value: inout RemoteJSONValue, length: Int, keep: Int) -> Bool {
+  switch value {
+  case .string(let text):
+    let body = cloudCutBody(text)
+    guard body.utf16.count == length else { return false }
+    var kept = String.UnicodeScalarView()
+    var used = 0
+    for scalar in body.unicodeScalars {
+      let width = scalar.utf16.count
+      if used + width > keep { break }
+      kept.append(scalar)
+      used += width
+    }
+    value = .string(String(kept) + cloudLaunchCutMark)
+    return true
+  case .array(var items):
+    for index in items.indices where cloudCutText(&items[index], length: length, keep: keep) {
+      value = .array(items)
+      return true
+    }
+    return false
+  case .object(var fields):
+    for key in fields.keys.sorted() {
+      guard var field = fields[key] else { continue }
+      if cloudCutText(&field, length: length, keep: keep) {
+        fields[key] = field
+        value = .object(fields)
+        return true
+      }
+    }
+    return false
+  default:
+    return false
+  }
+}
+
+/// The desktop's `cloudLaunchAppArgs` order: a. the args as set up; over the
+/// cap, b. without the shown text (`displayText: null`, so the chat shows the
+/// message itself); c. the issues' long texts cut to fit, longest first, each
+/// ending with `cloudLaunchCutMark` (title, id and link stay); d. without the
+/// attachments (issues and links). e. The create fields (mode, model, effort,
+/// Fast) are never dropped: nil when even they are over, and the start is
+/// refused with `cloudLaunchTooBigMessage`.
+func cloudLaunchAppArgs(create: [String: RemoteJSONValue], message: [String: RemoteJSONValue]) -> RemoteJSONValue? {
+  func args(_ message: [String: RemoteJSONValue]) -> RemoteJSONValue {
+    .object([
+      "kind": .string("chat"),
+      "chat": .object(["create": .object(create), "message": .object(message)]),
+    ])
+  }
+  func fits(_ message: [String: RemoteJSONValue]) -> Bool {
+    cloudLaunchArgsBytes(args(message)) <= cloudLaunchMaxArgsBytes
+  }
+  if fits(message) { return args(message) }
+
+  var lighter = message
+  lighter["displayText"] = .null
+  if fits(lighter) { return args(lighter) }
+
+  if var issues = lighter["contextAttachments"] {
+    let markBytes = cloudLaunchArgsBytes(.string(cloudLaunchCutMark)) - 2
+    for _ in 0..<64 {
+      let over = cloudLaunchArgsBytes(args(lighter)) - cloudLaunchMaxArgsBytes
+      if over <= 0 { break }
+      guard let text = cloudLongestText(issues) else { break }
+      let longest = text.utf16.count
+      guard longest > cloudLaunchCutFloor else { break }
+      // The JSON bytes one unit of this text costs (an emoji or a quote costs more than one).
+      let perUnit = Double(cloudLaunchArgsBytes(.string(text)) - 2) / Double(longest)
+      let cut = Int((Double(over + markBytes) / perUnit).rounded(.up))
+      let keep = max(cloudLaunchCutFloor, longest - cut)
+      guard cloudCutText(&issues, length: longest, keep: keep) else { break }
+      lighter["contextAttachments"] = issues
+    }
+    if fits(lighter) { return args(lighter) }
+  }
+
+  lighter["contextAttachments"] = nil
+  lighter["attachments"] = nil
+  return fits(lighter) ? args(lighter) : nil
+}
+
+/// The words `chat.permissions` takes (`CHAT_PERMISSION_MODES` in launches.ts).
+private let cloudLaunchPermissionWords: Set<String> = ["default", "auto", "plan", "edit", "full-auto", "config-toml"]
+
+/// A cloud chat start's permission mode from the composer's access pick
+/// (`runtimeMode`), as the desktop's start carries it: `chat.permissions` is
+/// the generic word (`create.permissionMode`), and the provider's own fields
+/// ride the app's launch args (`launch.chat.create`), which the computer's
+/// brain lays under the facts (`launchPayloadOf` in cloudBootLaunch.ts).
+/// The generic word stands alone on a computer too old to read the args, so
+/// it is the closest one the brain maps back to the same mode.
+func cloudLaunchPermissionFields(
+  provider: String,
+  runtimeMode: String,
+  copilotContextTier: String? = nil,
+  copilotAutoTier: String? = nil
+) -> (permissions: String, create: [String: RemoteJSONValue]) {
+  let family = provider.lowercased()
+  let wire = workRuntimeWireFields(provider: provider, mode: runtimeMode)
+  var create: [String: RemoteJSONValue] = [:]
+  func put(_ key: String, _ value: String?) {
+    if let value = value.flatMap({ nonEmptyTrimmed($0) }) { create[key] = .string(value) }
+  }
+  put("interactionMode", wire.interactionMode)
+  put("claudePermissionMode", wire.claudePermissionMode)
+  put("codexApprovalPolicy", wire.codexApprovalPolicy)
+  put("codexSandbox", wire.codexSandbox)
+  put("codexConfigSource", wire.codexConfigSource)
+  put("opencodePermissionMode", wire.opencodePermissionMode)
+  put("droidPermissionMode", wire.droidPermissionMode)
+  put("musePermissionMode", wire.musePermissionMode)
+  put("copilotPermissionMode", wire.copilotPermissionMode)
+  put("devinPermissionMode", wire.devinPermissionMode)
+  put("cursorModeId", wire.cursorModeId)
+  if family == "copilot" {
+    put("copilotContextTier", copilotContextTier)
+    put("copilotAutoTier", copilotAutoTier)
+  }
+  let permissions: String? = {
+    switch family {
+    case "copilot":
+      // The brain reads the same ladder from the generic word (`createSessionInternal`).
+      return workCopilotPermissionWord(wire.copilotPermissionMode) ?? "default"
+    default:
+      return wire.permissionMode
+    }
+  }()
+  let word = permissions.flatMap { cloudLaunchPermissionWords.contains($0) ? $0 : nil } ?? "default"
+  return (word, create)
+}
+
 // MARK: - Setup steps
 
 enum CloudSetupStepState: Equatable {
@@ -473,9 +706,13 @@ struct CloudSetupStepStates: Equatable {
 }
 
 /// Pure: the setup card's four steps from a launch record, the same rules as
-/// the web card (`cloudSetupStepStates` in `CloudSetupCard.tsx`). A launch the
-/// person cancelled marks no step failed: its running or waiting steps read as
-/// not done.
+/// the desktop and web card (`cloudSetupStepStates` in `CloudSetupCard.tsx`).
+/// The computer's boot reports `computer`, `join`, `clone` and `sign_in`; its
+/// brain then reports the lane's own (`fetch`, `checkout`, `environment`,
+/// `agent`). `environment` is the lane's setup script, part of getting the
+/// repo ready. A failure shows on its own step; one no step claims shows on
+/// the first step not done, never on the sign-in. A launch the person
+/// cancelled marks no step failed: its running or waiting steps read as not done.
 func cloudSetupStepStates(_ record: CloudLaunchRecord?) -> CloudSetupStepStates {
   guard let record else { return CloudSetupStepStates(computer: .running, repo: .todo, signIn: .todo, send: .todo) }
   func stagesState(_ ids: [String]) -> CloudSetupStepState? {
@@ -487,32 +724,55 @@ func cloudSetupStepStates(_ record: CloudLaunchRecord?) -> CloudSetupStepStates 
     return .todo
   }
   let afterJoin: Set<String> = ["joined", "waiting_for_sign_in", "running", "done"]
-  // Only a launch that failed: a cancel is not a failure (`record.failed` counts both).
-  let failed = record.state == "failed"
-  let computer = stagesState(["computer", "join"])
-    ?? (afterJoin.contains(record.state) ? .done : record.state == "needs_approval" ? .waiting : failed ? .failed : .running)
+  // Stages only the computer's brain reports: it has the launch, so the sign-in is behind it.
+  let handedOffStages: Set<String> = ["fetch", "checkout", "environment", "agent"]
   let agent = record.stages.first { $0.id == "agent" }?.status
   let agentStarted = agent == "running" || agent == "done" || record.state == "running" || record.state == "done"
-  let repo = stagesState(["clone", "fetch", "checkout"])
-    ?? (agentStarted || record.state == "waiting_for_sign_in" ? .done : computer == .done ? .running : .todo)
+  let handedOff = agentStarted || record.stages.contains { handedOffStages.contains($0.id) }
+  let computer = stagesState(["computer", "join"])
+    ?? (afterJoin.contains(record.state) ? .done : record.state == "needs_approval" ? .waiting : .running)
+  let repo = stagesState(["clone", "fetch", "checkout", "environment"])
+    ?? (handedOff || record.state == "waiting_for_sign_in" ? .done : computer == .done ? .running : .todo)
+  let signInStage = stagesState(["sign_in"])
   let signIn: CloudSetupStepState = record.state == "waiting_for_sign_in"
     ? .waiting
-    : agentStarted ? .done : (failed && repo == .done ? .failed : .todo)
+    : signInStage == .failed
+      ? .failed
+      : signInStage == .done || handedOff
+        ? .done
+        : signInStage == .running ? .running : .todo
+  // A failed `agent` stage is a failed send.
   let send: CloudSetupStepState = record.sessionId != nil || record.state == "done" || agent == "done"
     ? .done
-    : agentStarted ? .running : (failed && signIn == .done ? .failed : .todo)
-  let steps = CloudSetupStepStates(
-    computer: failed && computer != .done ? .failed : computer,
-    repo: failed && computer == .done && repo != .done ? .failed : repo,
-    signIn: signIn,
-    send: send
-  )
-  guard record.cancelled else { return steps }
-  // The person cancelled it: nothing failed, and nothing runs any more.
-  func stopped(_ step: CloudSetupStepState) -> CloudSetupStepState {
-    step == .running || step == .waiting ? .todo : step
+    : agent == "failed" ? .failed : agentStarted ? .running : .todo
+  var steps = CloudSetupStepStates(computer: computer, repo: repo, signIn: signIn, send: send)
+  let order: [WritableKeyPath<CloudSetupStepStates, CloudSetupStepState>] = [\.computer, \.repo, \.signIn, \.send]
+  func stopsRunning(after index: Int) {
+    for key in order.dropFirst(index + 1) where steps[keyPath: key] == .running || steps[keyPath: key] == .waiting {
+      steps[keyPath: key] = .todo
+    }
   }
-  return CloudSetupStepStates(computer: stopped(steps.computer), repo: stopped(steps.repo), signIn: stopped(steps.signIn), send: stopped(steps.send))
+  // The person cancelled it: nothing failed, and nothing runs any more.
+  if record.state == "cancelled" {
+    for key in order where steps[keyPath: key] == .running || steps[keyPath: key] == .waiting {
+      steps[keyPath: key] = .todo
+    }
+    return steps
+  }
+  guard record.state == "failed" else { return steps }
+  // Nothing after a failed step still runs.
+  if let failedIndex = order.firstIndex(where: { steps[keyPath: $0] == .failed }) {
+    stopsRunning(after: failedIndex)
+    return steps
+  }
+  // A failure no step claims lands on the first step not done; never on the
+  // sign-in unless it was running or waiting.
+  guard let index = order.firstIndex(where: { key in
+    steps[keyPath: key] != .done && (key != \.signIn || steps[keyPath: key] == .running || steps[keyPath: key] == .waiting)
+  }) else { return steps }
+  steps[keyPath: order[index]] = .failed
+  stopsRunning(after: index)
+  return steps
 }
 
 // MARK: - Store
@@ -561,6 +821,11 @@ final class AccountCloudLaunchStore: ObservableObject {
     /// This phone started it (not read from the account's list): its new
     /// computer connects on its own once it runs (`connectWhenReady`).
     var startedHere = false
+    /// The files sent with the first message, as its bubble shows them on
+    /// this phone (`workCloudLaunchShownFiles`): an image by its thumbnail, a
+    /// file by its name. A launch read from another device uses the names in
+    /// its record's request (`requestFiles`).
+    var shownFiles: [AgentChatFileRef] = []
 
     var isLane: Bool { kind == "lane" }
     /// The model the chat answers with: the server's record once it names a
@@ -612,8 +877,12 @@ final class AccountCloudLaunchStore: ObservableObject {
   /// response, a timeout): the launch may exist on ADE Cloud, so a later
   /// refusal never makes it discardable.
   private var startsMaybeMade: Set<String> = []
-  /// Finished or failed launches the person hid on this phone (until the account changes).
+  /// Finished or failed launches the person hid on this phone, kept per
+  /// account for two weeks (the server lists a failure for a day), as the
+  /// desktop keeps them (`accountCloudLaunches.ts`). Never shared between accounts.
   @Published private var hiddenIds: Set<String> = []
+  /// The account whose hidden ids `hiddenIds` holds; nil before the first read.
+  private var hiddenIdsUserId: String?
   /// Launches this app run already connected on its own (`connectWhenReady`).
   private var autoConnectedLaunchIds: Set<String> = []
   /// The connect of a launch's new computer still out: the automatic one and
@@ -653,27 +922,61 @@ final class AccountCloudLaunchStore: ObservableObject {
   private var activeReadAt: Date?
   private static let lastModelKey = "ade.cloudChat.lastModel.v1"
 
-  func entries(forOrigin origin: String) -> [Entry] {
+  func entries(forOrigin origin: String, instances: [CloudServerInstance] = []) -> [Entry] {
     let key = origin.lowercased()
-    return entries.filter { $0.origin == key && $0.record?.state != "cancelled" && !hiddenIds.contains($0.launchId) }
+    return entries.filter {
+      $0.origin == key && $0.record?.state != "cancelled" && !hiddenIds.contains($0.launchId)
+        && !isReplaced($0.launchId, instances: instances)
+    }
+  }
+
+  /// A failed launch whose lane runs on another computer now: a later launch
+  /// replaced it, so it is nothing to retry (a Retry would give the lane a
+  /// second computer). The web's rule (`WebCloudSetupCards`).
+  func isReplaced(_ launchId: String, instances: [CloudServerInstance]) -> Bool {
+    guard let record = entries.first(where: { $0.launchId == launchId })?.record,
+          record.state == "failed",
+          let laneId = record.laneId.flatMap({ nonEmptyTrimmed($0) }) else { return false }
+    return instances.contains { instance in
+      instance.laneId == laneId && instance.id != record.instanceId && !instance.isGone && instance.status != "deleting"
+    }
   }
 
   /// Hide: a finished or failed launch's card leaves this phone's project page.
   func hide(_ launchId: String) {
+    loadHiddenIfNeeded()
     hiddenIds.insert(launchId)
+    guard let userId = hiddenIdsUserId else { return }
+    var saved = Self.savedHidden(userId)
+    saved[launchId] = Date().timeIntervalSince1970
+    let kept = saved.sorted { $0.value > $1.value }.prefix(Self.hiddenMax)
+    UserDefaults.standard.set(Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) }), forKey: Self.hiddenKey(userId))
+  }
+
+  private static let hiddenKeepSeconds: TimeInterval = 14 * 24 * 60 * 60
+  private static let hiddenMax = 200
+
+  private static func hiddenKey(_ userId: String) -> String {
+    "ade.cloudLaunches.hidden.v1.\(userId)"
+  }
+
+  /// The account's hidden launch ids with when each was hidden, the old ones left out.
+  private static func savedHidden(_ userId: String) -> [String: Double] {
+    let raw = UserDefaults.standard.dictionary(forKey: hiddenKey(userId)) ?? [:]
+    let now = Date().timeIntervalSince1970
+    return raw.compactMapValues { $0 as? Double }.filter { now - $0.value < hiddenKeepSeconds }
+  }
+
+  /// Reads the signed-in account's hidden ids once per account.
+  private func loadHiddenIfNeeded() {
+    let userId = AccountService.shared.identity?.userId
+    guard userId != hiddenIdsUserId else { return }
+    hiddenIdsUserId = userId
+    hiddenIds = userId.map { Set(Self.savedHidden($0).keys) } ?? []
   }
 
   func isHidden(_ launchId: String) -> Bool {
     hiddenIds.contains(launchId)
-  }
-
-  /// A start that failed before ADE Cloud kept it: the new-chat page keeps
-  /// the message and says why, so the launch leaves this phone.
-  func discardFailedStart(_ launchId: String) {
-    guard let entry = entries.first(where: { $0.launchId == launchId }),
-          entry.startNeverReached, entry.record == nil else { return }
-    entries.removeAll { $0.launchId == launchId }
-    pendingFiles[launchId] = nil
   }
 
   func loadCatalogIfNeeded(using sync: SyncService) async {
@@ -728,6 +1031,8 @@ final class AccountCloudLaunchStore: ObservableObject {
 
   /// Reads the account's active launches, at most every 20 s unless forced.
   func refreshActive(using sync: SyncService, force: Bool = false) async {
+    // Before the first list shows: a launch hidden on an earlier run stays off the page.
+    loadHiddenIfNeeded()
     if !force, let at = activeReadAt, Date().timeIntervalSince(at) < 20 { return }
     activeReadAt = Date()
     let generation = accountGeneration
@@ -790,20 +1095,34 @@ final class AccountCloudLaunchStore: ObservableObject {
     modelId: String,
     effort: String? = nil,
     fast: Bool = false,
+    runtimeMode: String? = nil,
+    copilotContextTier: String? = nil,
+    copilotAutoTier: String? = nil,
+    displayText: String? = nil,
+    contextAttachments: [RemoteJSONValue] = [],
     files: [(name: String, contentType: String, data: Data)] = [],
     existingLane: (id: String, name: String)? = nil,
+    existingBranch: String? = nil,
     newLaneName: String? = nil,
     os: String? = nil,
+    sizeId: String? = nil,
+    sizeChoice: String? = nil,
+    shownFiles: [AgentChatFileRef] = [],
     using sync: SyncService,
     onCreated: (@MainActor (String) -> Void)? = nil
   ) async -> String {
     UserDefaults.standard.set(["provider": provider, "modelId": modelId], forKey: Self.lastModelKey)
     let launchId = UUID().uuidString.lowercased()
     let messageId = Self.newMessageId()
+    // The access mode the composer shows, never a fixed `default` (a Bypass
+    // pick started a chat that asked for every edit).
+    let permission = runtimeMode.map {
+      cloudLaunchPermissionFields(provider: provider, runtimeMode: $0, copilotContextTier: copilotContextTier, copilotAutoTier: copilotAutoTier)
+    } ?? (permissions: "default", create: [:])
     var chat: [String: RemoteJSONValue] = [
       "provider": .string(provider),
       "modelId": .string(modelId),
-      "permissions": .string("default"),
+      "permissions": .string(permission.permissions),
       "prompt": .string(prompt),
       "messageId": .string(messageId),
     ]
@@ -832,10 +1151,55 @@ final class AccountCloudLaunchStore: ObservableObject {
       "chat": .object(chat),
       "madeBy": .object(["kind": .string("person")]),
     ]
+    // The app's launch args (`cloudLaunchAppArgs`), which the computer lays
+    // under the facts above (`launchPayloadOf`): the provider's own access
+    // fields and the message's shown text. The first message's text travels
+    // once, in `chat.prompt`. Ids into one machine's stores (a provider
+    // account, a preset, a stored key) stay out, as on the web.
+    var message: [String: RemoteJSONValue] = ["text": .string("")]
+    if let displayText = displayText.flatMap({ nonEmptyTrimmed($0) }), displayText != prompt.trimmingCharacters(in: .whitespacesAndNewlines) {
+      message["displayText"] = .string(displayText)
+    }
+    // Issues ride the message as the desktop sends them: the computer adds
+    // them to the prompt and links them to the chat.
+    if !contextAttachments.isEmpty { message["contextAttachments"] = .array(contextAttachments) }
+    // Kept within the server's cap, so a long issue or shown text never
+    // refuses the whole start; Retry sends this same body. Without them the
+    // chat would lose its issue or run looser than the pick, so a start
+    // whose own settings are over the cap is refused here, never sent bare.
+    guard let appArgs = cloudLaunchAppArgs(create: permission.create, message: message) else {
+      pendingFiles[launchId] = nil
+      entries.insert(Entry(
+        launchId: launchId,
+        origin: origin.lowercased(),
+        prompt: prompt,
+        provider: provider,
+        modelId: modelId,
+        startError: cloudLaunchTooBigMessage,
+        startNeverReached: true,
+        startedHere: true,
+        shownFiles: shownFiles
+      ), at: 0)
+      onCreated?(launchId)
+      return launchId
+    }
+    fields["launch"] = appArgs
     // A DAEX Cloud Mac, only for a new lane the person picked it for (Linux is left out).
     if os == "mac", existingLane == nil { fields["os"] = .string("mac") }
+    // A new Linux lane's size, as the desktop sends it: `picked` when the
+    // person chose it, `default` (the server may start a bigger one when
+    // this project's setup needed it before) when the phone kept its default.
+    if os != "mac", existingLane == nil, let sizeId = sizeId.flatMap({ nonEmptyTrimmed($0) }) {
+      fields["sizeId"] = .string(sizeId)
+      if let sizeChoice { fields["sizeChoice"] = .string(sizeChoice) }
+    }
     if let existingLane {
-      fields["lane"] = .object(["id": .string(existingLane.id), "name": .string(existingLane.name)])
+      // Only a lane whose computer was deleted starts here (a lane with a
+      // computer starts its chat on that computer): its new computer checks
+      // out the lane's branch, not a fresh one from the default branch.
+      var lane: [String: RemoteJSONValue] = ["id": .string(existingLane.id), "name": .string(existingLane.name)]
+      if let existingBranch = existingBranch.flatMap({ nonEmptyTrimmed($0) }) { lane["existingBranch"] = .string(existingBranch) }
+      fields["lane"] = .object(lane)
     } else {
       // A new lane's color: the first one no lane the phone lists for this
       // project uses (its computer holds only this lane, so it can't tell).
@@ -857,7 +1221,8 @@ final class AccountCloudLaunchStore: ObservableObject {
       provider: provider,
       modelId: modelId,
       body: body,
-      startedHere: true
+      startedHere: true,
+      shownFiles: shownFiles
     ), at: 0)
     // The launch is listed from here on, so its page can show the start itself.
     onCreated?(launchId)
@@ -950,6 +1315,8 @@ final class AccountCloudLaunchStore: ObservableObject {
   /// Starts again a launch whose start failed, or whose computer failed
   /// before its agent started (the same id, `retry`).
   func retry(_ launchId: String, using sync: SyncService) async {
+    // A launch another computer replaced never starts again.
+    guard !isReplaced(launchId, instances: sync.cloudServerInstances) else { return }
     guard let index = entries.firstIndex(where: { $0.launchId == launchId }),
           case .object(var fields)? = entries[index].body ?? entries[index].record?.request else { return }
     if entries[index].record != nil { fields["retry"] = .bool(true) }
@@ -1189,7 +1556,11 @@ final class AccountCloudLaunchStore: ObservableObject {
       patch(launchId) { $0.prompt = first.text }
     }
     guard messageSends[launchId, default: 0] == sendsBefore else { return }
-    let later = messages.filter { $0.seq > 1 }.sorted { $0.seq < $1.seq }
+    var later = messages.filter { $0.seq > 1 }.sorted { $0.seq < $1.seq }
+    // A message still on its way stays at the end until its send answers.
+    later += (laterMessages[launchId] ?? []).filter { optimistic in
+      optimistic.state == Self.sendingState && !later.contains { $0.messageId == optimistic.messageId }
+    }
     if laterMessages[launchId] != later { laterMessages[launchId] = later }
   }
 
@@ -1201,18 +1572,32 @@ final class AccountCloudLaunchStore: ObservableObject {
     guard let client = await sync.cloudServerClient() else { return "Sign in to \(Brand.name) to send this message." }
     let messageId = unconfirmedMessages[launchId].flatMap { $0.text == text ? $0.messageId : nil } ?? Self.newMessageId()
     unconfirmedMessages[launchId] = (text, messageId)
+    // Shown at once as "Sending", as the desktop does; the server's row replaces it.
+    var shown = laterMessages[launchId] ?? []
+    if !shown.contains(where: { $0.messageId == messageId }) {
+      shown.append(CloudLaunchMessage(
+        messageId: messageId,
+        seq: (shown.map(\.seq).max() ?? 1) + 1,
+        text: text,
+        state: Self.sendingState,
+        createdAt: Date().timeIntervalSince1970 * 1000
+      ))
+      laterMessages[launchId] = shown
+    }
     do {
       let message = try await client.addLaunchMessage(launchId, messageId: messageId, text: text)
       guard generation == accountGeneration else { return nil }
       unconfirmedMessages[launchId] = nil
       messageSends[launchId, default: 0] += 1
-      var later = laterMessages[launchId] ?? []
-      if !later.contains(where: { $0.messageId == message.messageId }) {
-        later.append(message)
-        laterMessages[launchId] = later.sorted { $0.seq < $1.seq }
-      }
+      var later = (laterMessages[launchId] ?? []).filter { $0.messageId != message.messageId }
+      later.append(message)
+      laterMessages[launchId] = later.sorted { $0.seq < $1.seq }
       return nil
     } catch {
+      // The draft gets the text back: the bubble goes.
+      if generation == accountGeneration {
+        laterMessages[launchId]?.removeAll { $0.messageId == messageId && $0.state == Self.sendingState }
+      }
       cloudLaunchLog.warning("cloud_launch message=add failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
       CrashReporting.breadcrumb("cloud_launch", message: "message_add_failed", data: [:])
       guard generation == accountGeneration else { return cloudServerFailureMessage(error) }
@@ -1228,6 +1613,9 @@ final class AccountCloudLaunchStore: ObservableObject {
       return cloudServerFailureMessage(error)
     }
   }
+
+  /// The state of a message shown before its send answered (never a server state).
+  static let sendingState = "phone_sending"
 
   /// A launch message id the server takes (`^[A-Za-z0-9_-]{1,64}$`).
   private static func newMessageId() -> String {
@@ -1378,7 +1766,9 @@ final class AccountCloudLaunchStore: ObservableObject {
     accountGeneration += 1
     entries = []
     pendingFiles = [:]
+    // The next account reads its own on its first look.
     hiddenIds = []
+    hiddenIdsUserId = nil
     autoConnectedLaunchIds = []
     startsMaybeMade = []
     connectTasks = [:]

@@ -514,6 +514,10 @@ struct WorkSessionDestinationView: View {
   /// Tools menus (phone ⋯, Duo rail, iPad toolbar).
   @StateObject var toolsRelay = WorkChatToolsRelay()
   @State var localEchoMessages: [WorkLocalEchoMessage] = []
+  /// A model picked while a turn ran, held on the phone as the desktop holds
+  /// it: the composer shows it, and the next send that starts a turn writes
+  /// it first. Writing it during the turn would stop the turn on most providers.
+  @State var heldModelPick: WorkHeldModelPick?
   /// Post-send reconciliation runs behind the composer rather than in front of
   /// it, so `sending` can drop the moment the host accepts the message. Chained
   /// rather than fire-and-forget: two quick sends must not interleave two
@@ -969,6 +973,12 @@ struct WorkSessionDestinationView: View {
     return "\(laneId)|\(syncService.prsProjectionRevision)|\(githubKey)"
   }
 
+  /// This chat's turn runs now: the header's Sleep asks first without
+  /// waiting on the computer's status read.
+  var chatTurnRunsForSleep: Bool {
+    shouldSteerActiveTurn || liveTurnActiveHint == true
+  }
+
   /// Trailing nav-bar overflow menu for chat sessions: proof drawer plus lane
   /// shortcuts when the session is lane-backed.
   @ViewBuilder
@@ -976,7 +986,7 @@ struct WorkSessionDestinationView: View {
     HStack(spacing: 8) {
       // An ADE Cloud chat's computer: asleep, waking or awake. Shown before
       // the chat's row loads too (an asleep chat with nothing cached).
-      CloudLaneHeaderStateButton(fleetKey: sessionCloudMachineKey)
+      CloudLaneHeaderStateButton(fleetKey: sessionCloudMachineKey, turnRunning: chatTurnRunsForSleep)
       if let session, isChatSession(session) {
         if currentSideChatSessionId != nil {
           WorkSideChatHeaderButton { openSideChatPanel() }
@@ -989,7 +999,7 @@ struct WorkSessionDestinationView: View {
   /// The same three parts as the ⋯, as rail buttons (the Duo's outer display).
   @ViewBuilder
   var sessionRailControls: some View {
-    CloudLaneHeaderStateButton(fleetKey: sessionCloudMachineKey, inToolbar: true)
+    CloudLaneHeaderStateButton(fleetKey: sessionCloudMachineKey, inToolbar: true, turnRunning: chatTurnRunsForSleep)
     if let session, isChatSession(session) {
       WorkChatRailButtons(
         model: headerMenuModel(session),
@@ -2710,7 +2720,7 @@ struct WorkSessionDestinationView: View {
       restoreCancelledQueueAction = nil
     }
     var summaryContext = WorkChatSummaryRenderContext(
-      composerChatSummary,
+      workSummaryShowingHeldPick(composerChatSummary, heldModelPick(for: sessionId)),
       parentTitle: composerChatSummary?.orchestrationParentSessionId.flatMap { parentId in
         syncService.chatSummaryCache[parentId]?.title
       }

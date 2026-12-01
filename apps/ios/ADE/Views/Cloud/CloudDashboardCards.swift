@@ -870,9 +870,15 @@ struct CloudMachineRow: View {
 
   var body: some View {
     HStack(spacing: 12) {
-      Image(systemName: machine.isMac ? "apple.logo" : tier?.symbol ?? "cloud")
-        .font(.system(size: 13, weight: .medium))
-        .foregroundStyle(ADEColor.textSecondary)
+      Group {
+        if machine.isMac {
+          CloudKindLogo(mac: true, size: 14).foregroundStyle(ADEColor.textSecondary)
+        } else if let tier {
+          CloudSizeIcon(tierId: tier.id, height: 11)
+        } else {
+          CloudKindLogo(mac: false, size: 14).foregroundStyle(ADEColor.textSecondary)
+        }
+      }
         .frame(width: 28, height: 28)
         .background(ADEKit.track, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
       VStack(alignment: .leading, spacing: 3) {
@@ -1057,9 +1063,7 @@ struct CloudSizesCard: View {
 
   private func row(_ tier: CloudPhoneTier) -> some View {
     HStack(alignment: .center, spacing: 12) {
-      Image(systemName: tier.symbol)
-        .font(.system(size: 13, weight: .medium))
-        .foregroundStyle(CloudBrandColor.mark)
+      CloudSizeIcon(tierId: tier.id, height: 11)
         .frame(width: 28, height: 28)
         .background(CloudBrandColor.violet.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
       VStack(alignment: .leading, spacing: 3) {

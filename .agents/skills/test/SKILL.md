@@ -396,6 +396,12 @@ After the test-suite work above, the parity passes keep docs, iOS, the CLI, the 
 - **A small or obvious check** (one README line, one type field, one renamed flag) → do it yourself in the main loop. Do not start an agent.
 - **Real parity work** → start one agent for that pass with the prompt below.
 
+**Pass 5 is never skipped as "small" when a shared flow changed.** When
+`/quality`'s **Shared-flow parity** table has a row whose iPhone or web column
+is **changed**, or the diff touches `apps/ios/` or
+`apps/desktop/src/renderer/webclient/`, Pass 5 runs with its proof step, by an
+agent or by you.
+
 A diff that changes only skills, docs, or tests usually needs no parity agent. A UI-only renderer change usually needs only Pass 4. Start agents only for the passes that need one. When you start several, use **TeamCreate** or parallel `Agent` calls in one round. Per the global git-worktrees policy, do not pass worktree isolation.
 
 ---
@@ -508,11 +514,39 @@ Step 5: Validate what you touched
   build/test run is unavailable.
 - Prefer an iOS build/test when the local simulator/runtime environment supports it.
 
+Step 6: Judge the screen, then prove it (required for every new or changed
+iPhone screen, sheet, menu, card or dialog on this branch)
+- Read the `frontend-design` and `iphone-duo-design-review` skills first.
+- Compare each one with the desktop screen that does the same job. The phone
+  must show the same facts and offer the same choices (sizes, prices, states,
+  actions), in native controls. List anything desktop shows that the phone
+  does not, with the reason (no data source, no flow) or fix it.
+- Judge the craft, not only the function: the product's logos and icons where
+  desktop has them, a clear selected state, motion that responds, short copy
+  (a label and a value, not a sentence; no paragraph in a dialog), nothing
+  cut at phone width or at a large text size, nothing in the Duo fold.
+- Run it on the lane's simulator with `daex apple` (skill `daex-apple`), on
+  debug fixtures or test data; never a real account's computers. Take a
+  screenshot of each changed screen and attach it to the proof drawer
+  (`daex proof attach`). Look at each image yourself before you attach it and
+  fix what is wrong.
+- Do the same for a changed web-client screen with the `ade-web` and
+  `daex-browser` skills.
+- A screen you could not reach is reported as NOT PROVEN with the reason. It
+  is never reported as done.
+
 Report:
 - iOS files changed, or "No iOS changes required"
 - Why each desktop/shared change was applicable or not applicable to mobile
+- Per changed screen: the proof id of its screenshot, what desktop shows that
+  the phone does not (with the reason), or "NOT PROVEN — <reason>"
 - Validation run and any environment limitations
 ```
+
+**Proof gate.** `/test` does not report Mobile as PASS while a changed iPhone
+or web screen has no screenshot in the proof drawer. "NOT PROVEN" rows go to
+the summary as **blocked**, and `/ship` does not merge over them unless the
+user accepts each one by name.
 
 ---
 
@@ -869,6 +903,7 @@ Parity:
 - Logging/PostHog: <instrumentation/docs/dashboard changes, or explicit not-applicable reason> — privacy + cost gate PASS / blocked
 - Docs: <files updated, or "none required"> — validation PASS / blocked
 - Mobile: <iOS files changed, or "none required"> — validation PASS / blocked
+- Mobile and web screens: <screen — proof id> per changed screen, or "none changed"; NOT PROVEN: <screen — reason> — PASS / blocked
 - CLI: <apps/ade-cli files changed, or "none required"> — typecheck + tests PASS / blocked
 - DAEX MCP: <typed tools / views / routing / budget changes, or "nothing needed — <reason>"> — PASS / listed for user
 - SDK: <packages/sdk + packages/chat-ui files changed + version bump, or "no mirrored surface touched", with any "not mirrored — out of SDK scope" items listed> — typecheck + tests + preflight PASS / blocked

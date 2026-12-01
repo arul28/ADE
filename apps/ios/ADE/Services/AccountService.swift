@@ -874,8 +874,11 @@ final class AccountService: ObservableObject {
   @Published private(set) var forgottenMachines: [AccountForgottenMachine] = []
 
 #if DEBUG
-  func seedPreviewMachines(_ previewMachines: [AccountMachine]) {
+  /// `loaded`: the list reads as loaded, as after a good read (the cloud
+  /// computer keys resolve only then).
+  func seedPreviewMachines(_ previewMachines: [AccountMachine], loaded: Bool = false) {
     machines = previewMachines
+    if loaded { machinesState = .loaded }
   }
 
   /// A fixture screen's signed-in account. Clerk is never configured there,

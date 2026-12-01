@@ -1,4 +1,7 @@
+import OSLog
 import SwiftUI
+
+private let workLaunchIssueLinkLog = Logger(subsystem: "com.ade.ios", category: "WorkLaunch")
 
 /// An issue the next launch starts with, picked from the composer's ⋯ menu.
 ///
@@ -83,6 +86,31 @@ enum WorkLaunchIssue: Identifiable, Equatable {
       createdAt: issue.createdAt ?? now,
       updatedAt: issue.updatedAt ?? now
     )
+  }
+}
+
+extension WorkLaunchIssue {
+  /// The issue as a message's context attachment (`AgentChatContextAttachment`,
+  /// the desktop's shape). A DAEX Cloud start sends it with the first message:
+  /// the computer adds the issue to the prompt and links it to the chat.
+  var contextAttachment: RemoteJSONValue? {
+    let type: String
+    let encoded: Data?
+    switch self {
+    case .linear(let issue):
+      type = "linear_issue"
+      encoded = try? JSONEncoder().encode(SyncService.LinearIssueAttachPayload(issue: issue))
+    case .github:
+      type = "github_issue"
+      encoded = githubIssuePayload.flatMap { try? JSONEncoder().encode($0) }
+    }
+    guard let encoded, let issue = try? JSONDecoder().decode(RemoteJSONValue.self, from: encoded) else { return nil }
+    return .object([
+      "type": .string(type),
+      "issue": issue,
+      "source": .string("manual"),
+      "attachedAt": .string(Date().ISO8601Format()),
+    ])
   }
 }
 
@@ -182,6 +210,78 @@ func workLaunchChatOpener(_ text: String, issues: [WorkLaunchIssue]) -> String {
   let block = workLaunchIssuePromptBlock(issues)
   let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
   return [trimmed, block].filter { !$0.isEmpty }.joined(separator: "\n\n")
+}
+
+/// Records the picked issues on a new chat (and its lane) the way desktop's
+/// attach does: the lane's linked issues and a PR's "Closes" references. The
+/// calls follow the chat's own scope (`chatCommandScope`), so a chat on
+/// another machine takes its links there. A failed link never costs the
+/// chat; false makes the start's step warn.
+@MainActor
+func workLinkLaunchIssues(_ issues: [WorkLaunchIssue], sessionId: String, syncService: SyncService) async -> Bool {
+  var linkedAll = true
+  for issue in issues {
+    do {
+      switch issue {
+      case .linear(let linear):
+        try await syncService.attachLinearIssueToChat(chatSessionId: sessionId, issue: linear)
+      case .github:
+        if let payload = issue.githubIssuePayload {
+          try await syncService.attachGitHubIssueToChat(chatSessionId: sessionId, issues: [payload])
+        }
+      }
+    } catch {
+      linkedAll = false
+      workLaunchIssueLinkLog.warning("issue_link_failed provider=\(issue.providerLabel, privacy: .public) id=\(issue.identifier, privacy: .public) error=\(String(describing: error), privacy: .private)")
+    }
+  }
+  return linkedAll
+}
+
+/// The ⋯ menu's "Issue context" section, shared by Work's new chat and the
+/// Hub: the two pickers, the line saying why GitHub is not offered, and a
+/// Remove row per picked issue.
+struct WorkLaunchIssueMenuSection: View {
+  let linearAvailable: Bool
+  let githubAvailable: Bool
+  /// GitHub issues read through a computer of yours with the project; with
+  /// none, one short line says so instead of an empty list or a spinner.
+  let githubNeedsComputer: Bool
+  @Binding var issues: [WorkLaunchIssue]
+  let identifierPrefix: String
+  let onPickLinear: () -> Void
+  let onPickGitHub: () -> Void
+
+  static let githubNeedsComputerLine = "GitHub issues need your computer online."
+
+  var body: some View {
+    if linearAvailable || githubAvailable || githubNeedsComputer || !issues.isEmpty {
+      Section("Issue context") {
+        if linearAvailable {
+          Button(action: onPickLinear) {
+            Label("Linear issue…", systemImage: "circle.dashed")
+          }
+          .accessibilityIdentifier("\(identifierPrefix).LinearIssue")
+        }
+        if githubAvailable {
+          Button(action: onPickGitHub) {
+            Label("GitHub issue…", systemImage: "smallcircle.filled.circle")
+          }
+          .accessibilityIdentifier("\(identifierPrefix).GitHubIssue")
+        }
+        if githubNeedsComputer {
+          Text(Self.githubNeedsComputerLine)
+        }
+        ForEach(issues) { issue in
+          Button(role: .destructive) {
+            issues.removeAll { $0.id == issue.id }
+          } label: {
+            Label("Remove \(issue.identifier)", systemImage: "xmark")
+          }
+        }
+      }
+    }
+  }
 }
 
 /// The Linear issue list in pick mode: tapping an issue adds it to the launch

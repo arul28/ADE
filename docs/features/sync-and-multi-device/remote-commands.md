@@ -194,6 +194,18 @@ controller. Chat field parsers live in
 `apps/desktop/src/main/services/chat/chatLaunchArgs.ts`. The handoff parsers check
 shape only; the service validates the capsule.
 
+The create parser (`parseAgentChatCreateFields`, used by `chat.create`,
+`chat.launch`, `chat.startLaunch` and a DAEX Cloud computer's launch) keeps
+each provider's own mode beside the generic `permissionMode`:
+`musePermissionMode`, `copilotPermissionMode`, `copilotContextTier`,
+`copilotAutoTier`, `acpPermissionMode` and `devinPermissionMode`, each checked
+against its own value list (anything else is left out, and the chat reads its
+mode from the generic word). Beside a generic `plan`, only a Copilot, ACP or
+Devin mode whose word is `plan` is kept (Devin's Ask is one), so plan wins on
+every provider; Muse and Droid
+settle that in `createSession`. Preset, credential and stored-key ids are not
+part of this list.
+
 ## Handler bodies
 
 - **`lanes.create`** fills omitted start choices from account and repository

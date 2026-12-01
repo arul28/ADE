@@ -114,6 +114,16 @@ extension WorkSessionDestinationView {
     syncThreadOverlays()
     sending = true
 
+    // A model picked during a turn goes to the chat now, before the message
+    // that starts the next turn, as the desktop's Send does. A message sent
+    // into a running turn leaves it held.
+    if !useSteer, !(await writeHeldModelPickBeforeSend()) {
+      sending = false
+      WorkPendingUploadPreviewStore.shared.release(pendingUploadRefs)
+      localEchoMessages.removeAll { $0.id == echoId }
+      return false
+    }
+
     let attachmentRefs: [AgentChatFileRef]
     // A chat on a sleeping ADE Cloud computer: its files go to the account
     // with the held message (the computer has no live link to upload to).
@@ -184,6 +194,7 @@ extension WorkSessionDestinationView {
         }
       } else {
         do {
+          let carriedPick = sendsThroughCloudAccount ? heldModelPick(for: sessionId) : nil
           delivery = try await syncService.sendChatMessage(
             sessionId: sessionId,
             text: text,
@@ -191,8 +202,11 @@ extension WorkSessionDestinationView {
             includeThreadComments: includeThreadComments,
             compactFirst: compactFirst,
             cloudFiles: cloudFiles,
+            cloudPicks: carriedPick.map { cloudPicksForSend($0) },
             clientSendId: echoId
           )
+          // The queue (or the woken computer) took the picks with the message.
+          if let carriedPick, heldModelPick == carriedPick { heldModelPick = nil }
         } catch is CloudChatFilesNeedLiveLink {
           // A sleeping ADE Cloud chat with files whose computer runs an older
           // ADE with no queue: it was just woken. Upload the files over its
@@ -866,10 +880,119 @@ extension WorkSessionDestinationView {
     }
   }
 
-  /// True when the chat now runs on the model.
+  /// A model pick waits on the phone while a turn runs, as on the desktop
+  /// (`AgentChatPane`'s `turnActive` guard): on most providers the machine
+  /// restarts the chat's runtime on a model change, which stops the turn. A
+  /// chat stopped at a usage limit takes the pick at once, since the switch is
+  /// what sends its held queue on.
+  var holdsModelPicks: Bool {
+    // A resting cloud chat holds every pick for its next send, which carries
+    // them: a pick never wakes the computer on its own.
+    if picksRideCloudSend { return true }
+    let turnRuns = shouldSteerActiveTurn || liveTurnActiveHint == true
+    guard turnRuns else { return false }
+    return composerChatSummary.map { workUsageLimitResumeModel(for: $0) == nil } ?? true
+  }
+
+  /// The chat runs on a resting cloud computer: its next send goes to the
+  /// account's queue, which carries the held picks.
+  var picksRideCloudSend: Bool {
+    !personalChat && syncService.chatSendsThroughCloudAccount(sessionId: sessionId)
+  }
+
+  /// The held pick of this chat; nil when there is none (or it was another chat's).
+  func heldModelPick(for sessionId: String) -> WorkHeldModelPick? {
+    heldModelPick?.sessionId == sessionId ? heldModelPick : nil
+  }
+
+  /// The held pick as a queued message carries it. The provider is the held
+  /// model's own: the one the picker named at the pick, else DAEX Cloud's
+  /// list, else the model id, so the computer waits on that provider's
+  /// sign-in; with no new model, the chat's own.
+  func cloudPicksForSend(_ pick: WorkHeldModelPick) -> CloudChatPicks {
+    let current = composerChatSummary?.provider
+    let provider = pick.modelId.flatMap { modelId in
+      nonEmptyTrimmed(
+        pick.provider
+          ?? AccountCloudLaunchStore.shared.catalog?.providers.first { $0.models.contains { $0.id == modelId } }?.provider
+          ?? workComposerRuntimeProvider(forModelId: modelId, currentProvider: current ?? "")
+      )
+    } ?? current
+    return CloudChatPicks(
+      provider: provider,
+      modelId: pick.modelId,
+      reasoningEffort: pick.reasoningEffort,
+      fastMode: pick.fastMode
+    )
+  }
+
+  /// Writes the held pick before a send that starts a turn, to the chat's
+  /// own machine like every chat update. Answers false when the machine
+  /// refused it: the pick stays held and the message is not sent.
+  @MainActor
+  func writeHeldModelPickBeforeSend() async -> Bool {
+    guard let pick = heldModelPick(for: sessionId) else { return true }
+    // The account's queue carries it with the message (`cloudPicksForSend`).
+    if picksRideCloudSend { return true }
+    let summary = composerChatSummary
+    let modelChanged = pick.modelId.map { !workModelIdsEquivalent($0, summary?.modelId ?? summary?.model) } ?? false
+    let effortChanged = pick.reasoningEffort.map { $0 != (summary?.reasoningEffort ?? "") } ?? false
+    let fastChanged = pick.fastMode.map { $0 != summary?.effectiveFastMode } ?? false
+    guard modelChanged || effortChanged || fastChanged else {
+      heldModelPick = nil
+      return true
+    }
+    do {
+      _ = try await syncService.updateChatSession(
+        sessionId: sessionId,
+        modelId: modelChanged ? pick.modelId : nil,
+        reasoningEffort: effortChanged ? pick.reasoningEffort : nil,
+        codexFastMode: fastChanged ? pick.fastMode : nil
+      )
+      if heldModelPick == pick { heldModelPick = nil }
+      return true
+    } catch {
+      ADEHaptics.error()
+      errorMessage = error.localizedDescription
+      return false
+    }
+  }
+
+  /// True when the chat now runs on the model, or holds it for the next send.
   @MainActor
   @discardableResult
-  func selectModel(_ modelId: String) async -> Bool {
+  func selectModel(_ modelId: String, provider pickedProvider: String? = nil) async -> Bool {
+    let pickedProvider = pickedProvider.flatMap { nonEmptyTrimmed($0) }
+    if holdsModelPicks {
+      let current = composerChatSummary.map { $0.modelId ?? $0.model }
+      if workModelIdsEquivalent(modelId, current) {
+        // Back to the model the chat runs on: no model waits any more. A
+        // resting cloud chat keeps a level or Fast picked on its own.
+        if picksRideCloudSend, var pick = heldModelPick(for: sessionId), pick.reasoningEffort != nil || pick.fastMode != nil {
+          pick.modelId = nil
+          pick.provider = nil
+          heldModelPick = pick
+        } else {
+          heldModelPick = nil
+        }
+      } else {
+        heldModelPick = WorkHeldModelPick(sessionId: sessionId, modelId: modelId, provider: pickedProvider)
+      }
+      errorMessage = nil
+      if let summary = chatSummary {
+        WorkComposerPreferences.save(
+          provider: pickedProvider ?? workComposerRuntimeProvider(forModelId: modelId, currentProvider: summary.provider),
+          modelId: modelId,
+          runtimeMode: workInitialRuntimeMode(summary),
+          reasoningEffort: summary.reasoningEffort ?? "",
+          codexFastMode: summary.effectiveFastMode
+        )
+      }
+      ADEHaptics.light()
+      return true
+    }
+    // A pick made while no turn runs replaces any held one.
+    heldModelPick = nil
     do {
       _ = try await syncService.updateChatSession(sessionId: sessionId, modelId: modelId)
       await refreshChatStateAfterAction(forceRemote: true)
@@ -881,7 +1004,7 @@ extension WorkSessionDestinationView {
       // mismatched provider/model pair the New Chat init does not reconcile.
       // Keep the independent composer settings when the model changes provider.
       if let summary = chatSummary {
-        let resolvedProvider = workComposerRuntimeProvider(forModelId: modelId, currentProvider: summary.provider)
+        let resolvedProvider = pickedProvider ?? workComposerRuntimeProvider(forModelId: modelId, currentProvider: summary.provider)
         WorkComposerPreferences.save(
           provider: resolvedProvider,
           modelId: modelId,
@@ -948,6 +1071,20 @@ extension WorkSessionDestinationView {
   @MainActor
   func selectReasoningEffort(_ effort: String) async {
     let trimmed = effort.trimmingCharacters(in: .whitespacesAndNewlines)
+    // A level for a held model waits with it: it belongs to that model, and
+    // the chat still runs the old one.
+    if var pick = heldModelPick(for: sessionId) {
+      pick.reasoningEffort = trimmed
+      heldModelPick = pick
+      ADEHaptics.light()
+      return
+    }
+    // A resting cloud chat: the level waits for the next send, which carries it.
+    if picksRideCloudSend {
+      heldModelPick = WorkHeldModelPick(sessionId: sessionId, modelId: nil, reasoningEffort: trimmed)
+      ADEHaptics.light()
+      return
+    }
     do {
       _ = try await syncService.updateChatSession(sessionId: sessionId, reasoningEffort: trimmed)
       await refreshChatStateAfterAction(forceRemote: true)
@@ -995,6 +1132,19 @@ extension WorkSessionDestinationView {
   }
 
   func selectCodexFastMode(_ enabled: Bool) async -> Bool {
+    // Fast for a held model waits with it, as the level does.
+    if var pick = heldModelPick(for: sessionId) {
+      pick.fastMode = enabled
+      heldModelPick = pick
+      ADEHaptics.light()
+      return true
+    }
+    // A resting cloud chat: Fast waits for the next send, which carries it.
+    if picksRideCloudSend {
+      heldModelPick = WorkHeldModelPick(sessionId: sessionId, modelId: nil, fastMode: enabled)
+      ADEHaptics.light()
+      return true
+    }
     do {
       _ = try await syncService.updateChatSession(sessionId: sessionId, codexFastMode: enabled)
       await refreshChatStateAfterAction(forceRemote: true)
@@ -1034,6 +1184,7 @@ extension WorkSessionDestinationView {
       || wire.droidPermissionMode != nil
       || wire.musePermissionMode != nil
       || wire.copilotPermissionMode != nil
+      || wire.devinPermissionMode != nil
       || wire.copilotContextTier != nil
       || wire.copilotAutoTier != nil
       || wire.cursorModeId != nil
@@ -1054,6 +1205,7 @@ extension WorkSessionDestinationView {
         copilotPermissionMode: wire.copilotPermissionMode,
         copilotContextTier: wire.copilotContextTier,
         copilotAutoTier: wire.copilotAutoTier,
+        devinPermissionMode: wire.devinPermissionMode,
         cursorModeId: wire.cursorModeId
       )
       await refreshChatStateAfterAction(forceRemote: true)
@@ -2406,4 +2558,35 @@ extension WorkSessionDestinationView {
       if current != chatSummary { chatSummary = current }
     }
   }
+}
+
+/// A model picked while the chat's turn ran (`heldModelPick`), with the level
+/// and Fast picked for it after. Nil fields were not picked: the chat keeps its own.
+struct WorkHeldModelPick: Equatable {
+  let sessionId: String
+  /// Nil: only a level or Fast waits (a resting cloud chat holds those too).
+  var modelId: String?
+  /// The held model's provider as the picker knew it at the pick, so a send
+  /// never guesses it from the id. Nil when the pick came from elsewhere
+  /// (an upgrade offer, a free model): then the list, then the id, decide.
+  var provider: String?
+  var reasoningEffort: String?
+  var fastMode: Bool?
+}
+
+/// The summary the composer shows while a pick is held: the held model,
+/// level and Fast in place of the ones the chat runs now.
+func workSummaryShowingHeldPick(_ summary: AgentChatSessionSummary?, _ pick: WorkHeldModelPick?) -> AgentChatSessionSummary? {
+  guard var summary, let pick else { return summary }
+  if let modelId = pick.modelId {
+    summary.provider = pick.provider ?? workComposerRuntimeProvider(forModelId: modelId, currentProvider: summary.provider)
+    summary.modelId = modelId
+    summary.model = modelId
+  }
+  if let effort = pick.reasoningEffort { summary.reasoningEffort = effort }
+  if let fast = pick.fastMode {
+    summary.fastMode = fast
+    summary.codexFastMode = fast
+  }
+  return summary
 }

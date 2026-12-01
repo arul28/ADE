@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { AppleLogo, Desktop, LinuxLogo, SpinnerGap, Trash, Warning, WindowsLogo } from "@phosphor-icons/react";
+import { AppleLogo, Desktop, SpinnerGap, Trash, Warning, WindowsLogo } from "@phosphor-icons/react";
+import { BrandMark } from "../terminals/workToolBrandMarks";
 import type { PendingInputRequest } from "../../../shared/types";
 import {
   MACHINE_REMOVAL_EFFECT,
@@ -34,7 +35,7 @@ function PlatformMark({ platform }: { platform: string | null }) {
   const value = platform?.toLowerCase() ?? "";
   if (value.includes("mac") || value.includes("darwin")) return <AppleLogo size={17} weight="fill" />;
   if (value.includes("win")) return <WindowsLogo size={17} weight="fill" />;
-  if (value.includes("linux")) return <LinuxLogo size={17} weight="fill" />;
+  if (value.includes("linux")) return <BrandMark brand="linux" size={17} />;
   return <Desktop size={17} weight="duotone" />;
 }
 

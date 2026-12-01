@@ -4,7 +4,6 @@ import SwiftUI
 import os
 
 private let workAutoLaneNamingLog = Logger(subsystem: "com.ade.ios", category: "AutoLaneNaming")
-private let workLaunchIssueLog = Logger(subsystem: "com.ade.ios", category: "WorkLaunch")
 
 struct WorkAutoLaneNameSuggestion {
   let name: String
@@ -644,6 +643,19 @@ struct WorkNewChatScreen: View {
   var syncService: SyncService { syncPublishes.service }
   @EnvironmentObject private var machineFleet: MachineFleet
   @Environment(\.dismiss) private var dismiss
+  #if DEBUG
+  /// The launch fixture's fake, slow machine (`WorkPhoneLaunchPreviewMachine`
+  /// in `WorkPreviews.swift`). Never set outside a DEBUG fixture.
+  @Environment(\.workPhoneLaunchPreviewMachine) private var previewLaunchMachine
+  #endif
+
+  private var usesPreviewMachine: Bool {
+    #if DEBUG
+    previewLaunchMachine != nil
+    #else
+    false
+    #endif
+  }
 
   let lanes: [LaneSummary]
   let preferredLaneId: String?
@@ -663,14 +675,23 @@ struct WorkNewChatScreen: View {
   /// A chat started on ADE Cloud: open its page (its launch id), which shows
   /// the setup steps and becomes the chat once its computer runs it.
   let onCloudLaunchStarted: @MainActor (String) async -> Void
+  /// Whether this page is still what the person sees. A start that ends
+  /// after they left it sends its opener here, since no chat page opens to
+  /// send it.
+  let pageShows: @MainActor () -> Bool
 
   @State private var selectedLaneId: String = ""
   @ObservedObject private var cloudLaunches = AccountCloudLaunchStore.shared
   @ObservedObject private var cloudStore = AccountCloudStore.shared
   /// The machine the chat starts on. Nil = the primary (focused) machine.
   @State private var selectedMachineKey: String?
-  /// Mac picked for a new cloud lane (`CloudOsPick`); Linux each time the screen opens.
+  /// Mac picked for a new cloud lane (`CloudComputerSegment`); Linux each time the screen opens.
   @State private var cloudMac = false
+  /// The Linux size a new cloud lane asks for (`CloudComputerSegment`), Small each time the screen opens.
+  @State private var cloudSizeId = cloudDefaultStartSizeId
+  /// The person chose `cloudSizeId` in the menu: the start says `picked`, so
+  /// the server keeps it as chosen.
+  @State private var cloudSizePicked = false
   /// That machine's lanes (namespaced ids), when it is not the primary one.
   @State private var remoteLanes: [LaneSummary] = []
   @State private var remoteLanesLoading = false
@@ -785,7 +806,8 @@ struct WorkNewChatScreen: View {
     onRefreshLanes: @escaping @MainActor () async -> Void,
     onLaunchStarted: @escaping @MainActor (ChatLaunchSnapshot) async -> Void = { _ in },
     // Required: a host that drops it would clear the composer and open nothing.
-    onCloudLaunchStarted: @escaping @MainActor (String) async -> Void
+    onCloudLaunchStarted: @escaping @MainActor (String) async -> Void,
+    pageShows: @escaping @MainActor () -> Bool = { true }
   ) {
     self.lanes = lanes
     self.preferredLaneId = preferredLaneId
@@ -797,6 +819,7 @@ struct WorkNewChatScreen: View {
     self.onRefreshLanes = onRefreshLanes
     self.onLaunchStarted = onLaunchStarted
     self.onCloudLaunchStarted = onCloudLaunchStarted
+    self.pageShows = pageShows
     // Restore the last-used model + access mode so a fresh New Chat screen opens
     // on the user's most recent choices. Seeding the @State initial values here
     // (rather than assigning in onAppear) avoids the provider/model onChange
@@ -873,7 +896,8 @@ struct WorkNewChatScreen: View {
       cursorModeId: defaults.cursorModeId,
       droidPermissionMode: defaults.droidPermissionMode,
       musePermissionMode: defaults.musePermissionMode,
-      copilotPermissionMode: defaults.copilotPermissionMode
+      copilotPermissionMode: defaults.copilotPermissionMode,
+      devinPermissionMode: defaults.devinPermissionMode
     )
     runtimeMode = mode.isEmpty ? workDefaultRuntimeMode(provider: provider) : mode
     checkModelOnMachine()
@@ -906,6 +930,25 @@ struct WorkNewChatScreen: View {
     isCloudSelected && isAutoCreateLane ? cloudStore.account?.macOffer : nil
   }
 
+  /// The computer a new DAEX Cloud lane starts (`CloudComputerSegment` and its
+  /// line); nil unless DAEX Cloud is the machine and the lane is new.
+  private var cloudChoice: CloudComputerChoice? {
+    guard isCloudSelected && isAutoCreateLane else { return nil }
+    let account = cloudStore.account
+    return CloudComputerChoice(
+      offer: cloudMacOffer,
+      tiers: cloudPhoneTiers(account?.catalog),
+      mac: $cloudMac,
+      sizeId: $cloudSizeId,
+      sizePicked: $cloudSizePicked,
+      words: CloudBalanceWords(account),
+      leftMilli: account?.hoursLeftMilli,
+      refusal: cloudMacRefusal,
+      ad: CloudAdPriceWords(account),
+      loading: account == nil
+    )
+  }
+
   /// Why the picked model can't run on a Mac, while Mac is picked.
   private var cloudMacRefusal: String? {
     guard cloudMac, let offer = cloudMacOffer else { return nil }
@@ -920,7 +963,70 @@ struct WorkNewChatScreen: View {
   /// What this start runs on: a Mac always uses credits; otherwise the
   /// server picks the size (a new lane's default, or the lane's computer).
   private var cloudStartSize: CloudStartSize {
-    cloudMac && cloudMacOffer != nil ? .usesCredits : .unknown
+    if cloudMac && cloudMacOffer != nil { return .usesCredits }
+    // A size picked for a new lane is known; the default may still start
+    // bigger on the server (`startSizeOf`), so it stays the server's.
+    guard isAutoCreateLane, cloudSizePicked else { return .unknown }
+    return CloudStartSize(tierId: cloudSizeId)
+  }
+
+  /// Connects the picked cloud lane's computer for the new chat (the
+  /// desktop's `resolveAdeCloudLaneBinding`), saying on the page what it
+  /// waits on. The checkout it answers is the pin of the whole start.
+  @MainActor
+  /// Where a chat on this cloud lane starts, when that is known without a
+  /// wake; nil when its computer must wake first (the start's page does it).
+  private func cloudLaneRouteWithoutWake(_ lane: LaneSummary) -> CloudLaneChatRoute? {
+    let parsed = workParseRemoteLaneId(lane.id)
+    return syncService.routeNewChatToCloudLaneWithoutWake(
+      fleetKey: parsed?.machineKey,
+      laneId: parsed?.laneId ?? lane.id,
+      laneName: lane.name,
+      origin: cloudLaneOrigin
+    )
+  }
+
+  /// Wakes the cloud lane's computer and answers its checkout; the first
+  /// step of a start on a sleeping cloud lane.
+  private func wakeCloudLaneComputer(_ lane: LaneSummary) -> @MainActor () async -> CloudLaneChatRoute {
+    let parsed = workParseRemoteLaneId(lane.id)
+    let origin = cloudLaneOrigin
+    let syncService = syncService
+    return {
+      await syncService.routeNewChatToCloudLane(
+        fleetKey: parsed?.machineKey,
+        laneId: parsed?.laneId ?? lane.id,
+        laneName: lane.name,
+        origin: origin,
+        onWaking: {}
+      )
+    }
+  }
+
+  private var cloudLaneOrigin: String? {
+    syncService.activeAccountProjectForCloud.map { "\($0.host)/\($0.owner)/\($0.name)".lowercased() }
+  }
+
+  /// Why Send is off while ADE Cloud is picked, as the web's label above the
+  /// prompt box says it (`useAdeCloudDraft`): a CLI session needs a terminal
+  /// on the computer, and a sign-in that runs only on the desktop that has
+  /// not reached the account yet would leave the computer waiting on it
+  /// until it gives up.
+  private var cloudSendRefusal: String? {
+    guard isCloudSelected else { return nil }
+    if sessionMode == .cli {
+      return "A CLI session on \(Brand.cloudName) starts from the \(Brand.name) desktop app. Send a chat here, or pick one of your computers."
+    }
+    if let entry = cloudProviderEntry, entry.remoteSignIn == "desktop", cloudLaunches.carriedSignIns[entry.provider] != true {
+      return cloudDesktopSignInSentence(label: entry.label)
+    }
+    return nil
+  }
+
+  /// Fast on ADE Cloud is the catalog model's own flag, never this
+  /// computer's Fast setting: the cloud computer runs it, not this one.
+  private var cloudModelRunsFast: Bool {
+    cloudProviderEntry?.models.contains { $0.id == modelId && $0.fast } == true
   }
 
   /// The footnote under the composer while ADE Cloud is picked: why it
@@ -929,12 +1035,10 @@ struct WorkNewChatScreen: View {
   private var cloudFootnote: (text: String, warns: Bool)? {
     guard isCloudSelected else { return nil }
     if let refusal = cloudStore.startRefusal(cloudStartSize) { return (refusal, true) }
+    if let refusal = cloudSendRefusal { return (refusal, true) }
     if let entry = cloudProviderEntry, entry.remoteSignIn == "desktop" {
       // The desktop's sign-in already reached ADE Cloud: nothing to do.
-      if cloudLaunches.carriedSignIns[entry.provider] == true {
-        return ("Uses your \(entry.label) sign-in from \(Brand.name) desktop.", false)
-      }
-      return (cloudDesktopSignInSentence(label: entry.label), false)
+      return ("Uses your \(entry.label) sign-in from \(Brand.name) desktop.", false)
     }
     if cloudLaunches.catalog != nil, cloudProviderEntry?.models.contains(where: { $0.id == modelId }) != true {
       return ("Pick a model \(Brand.cloudName) runs.", false)
@@ -1040,8 +1144,8 @@ struct WorkNewChatScreen: View {
   /// proof, like a message from its composer (`noteAdProofSent`), when the
   /// chat runs on a DAEX Cloud computer. Only where this screen sends the
   /// opener itself: an opener left for the chat screen counts there.
-  private func noteOpeningMessageSent(chatId: String) {
-    cloudNoteOpeningMessageSent(machineKey: selectedMachineKey ?? syncService.focusedMachineKey, chatId: chatId, sync: syncService)
+  private func noteOpeningMessageSent(chatId: String, machineKey: String? = nil) {
+    cloudNoteOpeningMessageSent(machineKey: machineKey ?? selectedMachineKey ?? syncService.focusedMachineKey, chatId: chatId, sync: syncService)
   }
 
   private var screenBody: some View {
@@ -1097,16 +1201,11 @@ struct WorkNewChatScreen: View {
         laneSelector
           .padding(.horizontal, 10)
 
-        if isCloudSelected && isAutoCreateLane {
-          CloudOsPick(
-            offer: cloudMacOffer,
-            linux: cloudLinuxStartTier(cloudStore.account),
-            mac: $cloudMac,
-            words: CloudBalanceWords(cloudStore.account),
-            refusal: cloudMacRefusal,
-            ad: CloudAdPriceWords(cloudStore.account)
-          )
+        if let cloudChoice {
+          CloudComputerLine(choice: cloudChoice)
             .padding(.horizontal, 14)
+            .animation(.snappy(duration: 0.2), value: cloudSizeId)
+            .animation(.snappy(duration: 0.2), value: cloudMac)
         }
 
         if let cloudFootnote {
@@ -1296,7 +1395,8 @@ struct WorkNewChatScreen: View {
         currentProvider: provider,
         currentReasoningEffort: reasoningEffort,
         currentCodexFastMode: codexFastMode,
-        fastModeAllowed: fastModeAllowed,
+        // On ADE Cloud the catalog's flag decides at the start, not this computer's setting.
+        fastModeAllowed: isCloudSelected ? true : fastModeAllowed,
         cursorAvailabilityMode: sessionMode == .cli ? .cli : .chat,
         lanes: visibleLanes,
         // Custom harnesses are the connected host's own; another machine's list
@@ -1343,7 +1443,7 @@ struct WorkNewChatScreen: View {
           modelId = option.id
           provider = sessionMode == .chat
             ? workNormalizedChatProvider(runtimeProvider)
-            : workResolveCliProvider(for: option.id, provider: runtimeProvider)
+            : workResolveCliProvider(for: option.id, provider: runtimeProvider) ?? runtimeProvider
           let nextReasoning = pickedReasoning ?? ""
           if nextReasoning != reasoningEffort { reasoningEffort = nextReasoning }
           if pickedFastMode != codexFastMode { codexFastMode = pickedFastMode }
@@ -1621,20 +1721,22 @@ struct WorkNewChatScreen: View {
   @ViewBuilder
   private var laneSelector: some View {
     VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 8) {
-        // Neither pill may be `fixedSize()`: the machine name and the lane name
-        // + branch are user data, and an ideal width larger than the screen
-        // made the whole page — usage card and composer included — lay out
-        // wider than the viewport until some later interaction forced a
-        // relayout. The machine pill keeps its width; the lane pill absorbs the
-        // squeeze and its own label truncates.
+      // Neither pill may be `fixedSize()`: the machine name and the lane name
+      // + branch are user data, and an ideal width larger than the screen
+      // made the whole page — usage card and composer included — lay out
+      // wider than the viewport until some later interaction forced a
+      // relayout. The machine pill keeps its width; the lane pill absorbs the
+      // squeeze and its own label truncates, or (large text) starts a row of
+      // its own. A new lane on DAEX Cloud joins the computer to the machine
+      // pill (`WorkNewChatMachineDropdown`'s `computer`).
+      WorkPillWrapLayout {
         WorkNewChatMachineDropdown(
           options: machineOptions,
           selected: selectedMachineOption,
-          onSelect: selectMachine
+          onSelect: selectMachine,
+          computer: cloudChoice
         )
         .disabled(busy)
-        .layoutPriority(1)
         if remoteLanesLoading {
           ProgressView().controlSize(.small)
         } else {
@@ -1645,7 +1747,6 @@ struct WorkNewChatScreen: View {
             floatingGlass: true
           )
         }
-        Spacer(minLength: 0)
       }
       // A hard clamp: however wide the pills' ideal sizes are, the row reports
       // the container's width, so nothing above it can grow.
@@ -1789,7 +1890,8 @@ struct WorkNewChatScreen: View {
   /// to pick.
   private var launchAccountProvider: ProviderAccountProvider? {
     guard selectedPreset == nil else { return nil }
-    return ProviderAccountProvider(rawValue: workResolveCliProvider(for: modelId, provider: provider).lowercased())
+    guard let cliProvider = workResolveCliProvider(for: modelId, provider: provider) else { return nil }
+    return ProviderAccountProvider(rawValue: cliProvider.lowercased())
   }
 
   /// The signed-in accounts the chosen machine can run this model on. The
@@ -1862,15 +1964,26 @@ struct WorkNewChatScreen: View {
   /// A new-chat issue row calls a host attach command, not just the tracker
   /// reader. An older host that can list Linear/GitHub cannot record the link,
   /// so the row must be absent rather than silently pretend it worked.
+  /// On DAEX Cloud the issues ride the first message
+  /// (`contextAttachments`), and the chat's computer links them; Linear reads
+  /// through the account when no computer answers for the project.
   private var canAttachLinearLaunchIssue: Bool {
-    selectedMachineKey == nil
+    if isCloudSelected { return true }
+    return selectedMachineKey == nil
       && syncService.canInvokeRemoteAction("lanes.attachLinearIssueToSession")
   }
 
   private var canAttachGitHubLaunchIssue: Bool {
-    selectedMachineKey == nil
-      && sessionMode == .chat
+    guard sessionMode == .chat else { return false }
+    if isCloudSelected { return true }
+    return selectedMachineKey == nil
       && syncService.canInvokeRemoteAction("lanes.attachGitHubIssueToSession")
+  }
+
+  /// GitHub issues are read through this phone's computer for the project:
+  /// on DAEX Cloud with none online, the menu says so.
+  private var cloudGitHubIssuesNeedComputer: Bool {
+    isCloudSelected && sessionMode == .chat && !githubIssuesAvailable
   }
 
   private var githubIssuesAvailable: Bool {
@@ -1977,35 +2090,15 @@ struct WorkNewChatScreen: View {
   @ViewBuilder
   private var launchOptionsMenu: some View {
     launchAccountMenu
-    if (canAttachLinearLaunchIssue && syncService.linearConnected)
-        || githubIssuesAvailable
-        || !launchIssues.isEmpty {
-      Section("Issue context") {
-        if canAttachLinearLaunchIssue && syncService.linearConnected {
-          Button {
-            linearIssuePickerPresented = true
-          } label: {
-            Label("Linear issue…", systemImage: "circle.dashed")
-          }
-          .accessibilityIdentifier("Work.NewChat.LinearIssue")
-        }
-        if githubIssuesAvailable {
-          Button {
-            githubIssuePickerPresented = true
-          } label: {
-            Label("GitHub issue…", systemImage: "smallcircle.filled.circle")
-          }
-          .accessibilityIdentifier("Work.NewChat.GitHubIssue")
-        }
-        ForEach(launchIssues) { issue in
-          Button(role: .destructive) {
-            launchIssues.removeAll { $0.id == issue.id }
-          } label: {
-            Label("Remove \(issue.identifier)", systemImage: "xmark")
-          }
-        }
-      }
-    }
+    WorkLaunchIssueMenuSection(
+      linearAvailable: canAttachLinearLaunchIssue && syncService.linearConnected,
+      githubAvailable: githubIssuesAvailable,
+      githubNeedsComputer: cloudGitHubIssuesNeedComputer,
+      issues: $launchIssues,
+      identifierPrefix: "Work.NewChat",
+      onPickLinear: { linearIssuePickerPresented = true },
+      onPickGitHub: { githubIssuePickerPresented = true }
+    )
   }
 
   @ViewBuilder
@@ -2229,13 +2322,14 @@ struct WorkNewChatScreen: View {
       modelBrandKey: modelBrandKey,
       preset: selectedPreset,
       busy: busy,
-      canStart: !busy && !shellLaunchBusy && (isAutoCreateLane || !selectedLaneId.isEmpty) && !modelId.isEmpty,
+      // Send stays off while ADE Cloud can't take this start (the web's rule).
+      canStart: !busy && !shellLaunchBusy && (isAutoCreateLane || !selectedLaneId.isEmpty) && !modelId.isEmpty && cloudSendRefusal == nil,
       attachmentsAvailable: attachmentsAvailable,
       canUploadAttachments: canUploadAttachments,
       runtimeMode: $runtimeMode,
       reasoningEffort: $reasoningEffort,
       codexFastMode: $codexFastMode,
-      fastModeAllowed: fastModeAllowed,
+      fastModeAllowed: isCloudSelected ? cloudModelRunsFast : fastModeAllowed,
       composerFocused: $composerFocused,
       onOpenModelPicker: {
         modelPickerPresented = true
@@ -2339,13 +2433,21 @@ struct WorkNewChatScreen: View {
   /// lane, or on the picked cloud lane (with or without a computer). Its page
   /// opens at once, as a launch on a computer of your own does: the message,
   /// the setup steps (with Retry when the start fails), then the chat.
-  private func submitOnCloud(opener: String, rawText: String, attachments: [WorkChatInputAttachment]) async -> Bool {
+  private func submitOnCloud(
+    opener: String,
+    displayText: String,
+    rawText: String,
+    attachments: [WorkChatInputAttachment],
+    issues: [RemoteJSONValue] = [],
+    existingBranch: String? = nil
+  ) async -> Bool {
     if let refusal = cloudStore.startRefusal(cloudStartSize) {
       errorMessage = refusal
       return false
     }
-    guard sessionMode == .chat else {
-      errorMessage = "\(Brand.cloudName) starts chats from the phone. Switch to Chat."
+    // Before anything starts: a CLI, or a sign-in only the desktop can make.
+    if let refusal = cloudSendRefusal ?? cloudLaunchPromptRefusal(opener) {
+      errorMessage = refusal
       return false
     }
     // The files go up with the launch, from the bytes on this phone. A file
@@ -2378,6 +2480,12 @@ struct WorkNewChatScreen: View {
       errorMessage = "Pick a lane."
       return false
     }
+    // A lane's new computer must check out the lane's branch; with none known
+    // it would make the lane again from the default branch.
+    if existingLane != nil, existingBranch == nil {
+      errorMessage = "\(Brand.name) doesn't know this lane's branch. Open the lane in Lanes and start it on a new computer there."
+      return false
+    }
     let onMac = cloudMac && cloudMacOffer != nil
     if onMac, let refusal = cloudMacRefusal {
       errorMessage = refusal
@@ -2386,6 +2494,11 @@ struct WorkNewChatScreen: View {
     busy = true
     errorMessage = nil
     if !isOnFreeDefault { WorkComposerPreferences.save(composerSelection) }
+    // The page opens as soon as the launch is listed, as on desktop and in
+    // the Hub: the server answers the start only once it made the computer,
+    // which can take minutes. A start that fails says so there, with Retry.
+    // Opening the page later would also pull the person back from wherever
+    // they went meanwhile.
     let launchId = await cloudLaunches.start(
       accountProjectId: project.id,
       origin: "\(project.host)/\(project.owner)/\(project.name)",
@@ -2394,27 +2507,32 @@ struct WorkNewChatScreen: View {
       modelId: modelId,
       effort: reasoningEffort,
       // Only a model ADE Cloud runs fast; the saved preference stays.
-      fast: codexFastMode && fastModeAllowed && entry.models.contains { $0.id == modelId && $0.fast },
+      fast: codexFastMode && cloudModelRunsFast,
+      runtimeMode: runtimeMode,
+      copilotContextTier: providerFamilyKey(provider) == "copilot" ? copilotContextTier : nil,
+      copilotAutoTier: providerFamilyKey(provider) == "copilot" ? copilotAutoTier : nil,
+      // The person's own words when the sent text adds the picked issues.
+      displayText: displayText,
+      contextAttachments: issues,
       files: files,
       existingLane: existingLane,
+      existingBranch: existingBranch,
       newLaneName: existingLane == nil ? autoCreatedLaneName(opener: rawText) : nil,
       os: onMac ? "mac" : nil,
-      using: syncService
+      sizeId: onMac || existingLane != nil ? nil : cloudSizeId,
+      sizeChoice: onMac || existingLane != nil ? nil : (cloudSizePicked ? "picked" : "default"),
+      shownFiles: workCloudLaunchShownFiles(attachments),
+      using: syncService,
+      onCreated: { launchId in
+        busy = false
+        ADEHaptics.success()
+        Task { @MainActor in await onCloudLaunchStarted(launchId) }
+      }
     )
     busy = false
-    let launch = cloudLaunches.entries.first { $0.launchId == launchId }
-    if let startError = launch?.startError, launch?.startNeverReached == true, launch?.record == nil {
-      // ADE Cloud surely kept nothing: the message stays here (false
-      // restores the draft), with the reason, for a send again. A start with
-      // no answer may run: its page opens with Retry under the same id.
+    if cloudLaunches.entries.first(where: { $0.launchId == launchId })?.startError != nil {
       ADEHaptics.error()
-      cloudLaunches.discardFailedStart(launchId)
-      errorMessage = startError
-      return false
     }
-    ADEHaptics.success()
-    // A start ADE Cloud kept opens its page; a later failure shows there with Retry.
-    await onCloudLaunchStarted(launchId)
     return true
   }
 
@@ -2435,6 +2553,12 @@ struct WorkNewChatScreen: View {
         : "This model is available for CLI only. Choose a chat-capable model."
       return false
     }
+    // ADE Cloud's refusal comes before the CLI price question, which would
+    // otherwise ask about a start that can't happen here.
+    if let refusal = cloudSendRefusal {
+      errorMessage = refusal
+      return false
+    }
     // Pricing v3: every time a person starts an agent CLI on a cloud computer while ads are on.
     if let notice = cliPriceNoticeText {
       let choice = await withCheckedContinuation { (continuation: CheckedContinuation<WorkNewSessionMode?, Never>) in
@@ -2451,8 +2575,41 @@ struct WorkNewChatScreen: View {
         sessionMode = .chat
       }
     }
+    // A cloud lane the project has: its chat starts on that lane's computer,
+    // as on any other machine below. Only a new lane, or a lane whose
+    // computer was deleted, starts through the account.
+    var cloudLaneRepo: WorkRemoteMachineRepo?
+    // A cloud lane whose computer must wake first: the wake is the first
+    // step of the start's page, not a wait on this one.
+    var cloudLaneToWake: LaneSummary?
+    // A start through the account sends the issues with the message, in the
+    // desktop's shape; one that can't be built stays in the text.
+    let cloudIssueAttachments = launchIssues.compactMap(\.contextAttachment)
+    let cloudOpener = workLaunchChatOpener(opener, issues: launchIssues.filter { $0.contextAttachment == nil })
     if isCloudSelected {
-      return await submitOnCloud(opener: chatOpener, rawText: rawText, attachments: readyAttachments)
+      guard !isAutoCreateLane, let lane = visibleLanes.first(where: { $0.id == selectedLaneId }) else {
+        return await submitOnCloud(opener: cloudOpener, displayText: opener, rawText: rawText, attachments: readyAttachments, issues: cloudIssueAttachments)
+      }
+      // A computer that must wake wakes on the start's page (its first step).
+      switch cloudLaneRouteWithoutWake(lane) {
+      case nil:
+        cloudLaneToWake = lane
+      case .computer(let repo):
+        cloudLaneRepo = repo
+      case .noComputer:
+        return await submitOnCloud(
+          opener: cloudOpener,
+          displayText: opener,
+          rawText: rawText,
+          attachments: readyAttachments,
+          issues: cloudIssueAttachments,
+          existingBranch: cloudLaneExistingBranchRef(lane.branchRef)
+        )
+      case .refused(let sentence):
+        ADEHaptics.error()
+        errorMessage = sentence
+        return false
+      }
     }
     guard readyAttachments.isEmpty || canUploadAttachments else {
       errorMessage = "Reconnect to attach images."
@@ -2461,8 +2618,12 @@ struct WorkNewChatScreen: View {
     // Another machine: its checkout of this project. Chats and CLI sessions
     // both start there, scoped to that checkout and sent over that machine's
     // own connection.
-    let remoteRepo = selectedRemoteRepo
-    if selectedMachineKey != nil {
+    var remoteRepo = cloudLaneToWake != nil ? nil : (cloudLaneRepo ?? selectedRemoteRepo)
+    #if DEBUG
+    // The launch fixture's fake machine stands in for another computer.
+    if let previewRepo = previewLaunchMachine?.remoteRepo { remoteRepo = previewRepo }
+    #endif
+    if selectedMachineKey != nil, cloudLaneToWake == nil {
       guard remoteRepo != nil else {
         errorMessage = "That machine has no checkout of this project."
         return false
@@ -2486,7 +2647,12 @@ struct WorkNewChatScreen: View {
     if !isOnFreeDefault { WorkComposerPreferences.save(composerSelection) }
     busy = true
     errorMessage = nil
-    let wire = workRuntimeWireFields(provider: provider, mode: runtimeMode)
+    let wire = workRuntimeWireFields(
+      provider: provider,
+      mode: runtimeMode,
+      copilotContextTier: copilotContextTier,
+      copilotAutoTier: copilotAutoTier
+    )
     let piMetadata = workResolvedPiModelMetadata(
       modelId: modelId,
       profileId: selectedModelOption?.piProfileId,
@@ -2518,7 +2684,8 @@ struct WorkNewChatScreen: View {
       cursorCloudMode: false,
       // Issue links need the chained flow's post-create attach; the host-owned
       // launch has no issue-link field. Account selection travels on both.
-      hostCanStartLaunch: launchRemoteRepo == nil && syncService.canStartChatLaunch && launchIssuesSnapshot.isEmpty,
+      hostCanStartLaunch: launchRemoteRepo == nil && cloudLaneToWake == nil
+        && syncService.canStartChatLaunch && launchIssuesSnapshot.isEmpty && !usesPreviewMachine,
       instanceId: launchAccountId
     ) {
       let syncService = syncService
@@ -2538,6 +2705,73 @@ struct WorkNewChatScreen: View {
       ADEHaptics.success()
       busy = false
       if launchSessionMode == .chat { noteOpeningMessageSent(chatId: snapshot.launchId) }
+      await onLaunchStarted(snapshot)
+      return true
+    }
+
+    // Every other start the host can reach now: this phone runs it step by
+    // step behind the same page, which opens at once (`WorkPhoneLaunch.swift`).
+    // A machine that can't be reached now keeps the chained flow below, which
+    // queues or refuses on this page as before.
+    let targetReachable = cloudLaneToWake != nil
+      || usesPreviewMachine
+      || launchRemoteRepo.map { machineFleet.isLive($0.machineKey) } ?? syncService.canSendLiveRequests()
+    if targetReachable {
+      let existingLane = launchIsAutoCreateLane ? nil : visibleLanes.first { $0.id == launchLaneId }
+      if !launchIsAutoCreateLane, existingLane == nil {
+        errorMessage = "Pick a lane."
+        busy = false
+        return false
+      }
+      let cliProvider: String?
+      if launchSessionMode == .cli {
+        do {
+          cliProvider = try workCliProviderForStart(modelId: modelId, provider: provider)
+        } catch {
+          ADEHaptics.error()
+          errorMessage = error.localizedDescription
+          busy = false
+          return false
+        }
+      } else {
+        cliProvider = nil
+      }
+      let plan = WorkPhoneLaunchPlan(
+        kind: launchSessionMode == .cli ? .cli : .chat,
+        displayText: opener,
+        sentText: chatOpener,
+        files: readyAttachments,
+        issues: launchIssuesSnapshot.compactMap(\.contextAttachment).compactMap { value in
+          if case .object(let raw) = value { return ChatLaunchIssueContext(raw: raw) }
+          return nil
+        },
+        linksIssues: launchSessionMode == .chat,
+        provider: provider,
+        modelId: modelId,
+        existingLane: existingLane,
+        newLaneName: autoCreatedLaneName(opener: opener),
+        remoteRepo: launchRemoteRepo,
+        wakeName: cloudLaneToWake?.name,
+        machineName: launchRemoteRepo?.machineName,
+        projectId: activeProjectId,
+        projectRootPath: activeProjectRootPath,
+        originClientId: syncService.pairingDeviceId
+      )
+      let machine = phoneLaunchMachine(
+        plan: plan,
+        cliProvider: cliProvider,
+        cloudLaneToWake: cloudLaneToWake,
+        presetId: launchPresetId,
+        accountId: launchAccountId,
+        issues: launchIssuesSnapshot,
+        wire: wire,
+        piMetadata: piMetadata,
+        reasoning: normalizedReasoning,
+        rawText: rawText
+      )
+      let snapshot = WorkPhoneLaunches.shared.begin(plan, machine: machine, store: syncService.chatLaunchStore)
+      ADEHaptics.success()
+      busy = false
       await onLaunchStarted(snapshot)
       return true
     }
@@ -2592,9 +2826,12 @@ struct WorkNewChatScreen: View {
       .map { workShellProjectScope(for: $0, projects: syncService.projects) }
       ?? WorkProjectCommandScope(projectId: nil, projectRootPath: nil)
 
-    // Lane is ready; the naming/creating banner is done — the composer + nav
-    // spinner carry the remaining "starting session" state.
-    autoCreateStatus = nil
+    // Lane is ready. Each step that follows says what it waits on: this
+    // chained flow can take a while (another machine, a woken computer).
+    let machineSuffix = launchRemoteRepo.map { " on \($0.machineName)" } ?? ""
+    // Every way out of the steps below ends their line.
+    defer { autoCreateStatus = nil }
+    autoCreateStatus = readyAttachments.isEmpty ? nil : "Uploading files\(machineSuffix)…"
     var createdChatSummary: AgentChatSessionSummary?
     var createdChatAttachments: [AgentChatFileRef] = []
     var namingAttachmentRefs: [AgentChatFileRef] = []
@@ -2607,8 +2844,9 @@ struct WorkNewChatScreen: View {
         targetProjectRootPath: targetScope.projectRootPath
       )
       namingAttachmentRefs = attachmentRefs
+      autoCreateStatus = launchSessionMode == .cli ? "Starting the CLI\(machineSuffix)…" : "Starting the chat\(machineSuffix)…"
       if launchSessionMode == .cli {
-        let cliProvider = workResolveCliProvider(for: modelId, provider: provider)
+        let cliProvider = try workCliProviderForStart(modelId: modelId, provider: provider)
         let cliReasoningEffort = workCliSupportsReasoningSelection(provider: cliProvider) && !normalizedReasoning.isEmpty
           ? normalizedReasoning
           : nil
@@ -2688,8 +2926,9 @@ struct WorkNewChatScreen: View {
         droidPermissionMode: wire.droidPermissionMode,
         musePermissionMode: wire.musePermissionMode,
         copilotPermissionMode: wire.copilotPermissionMode,
-        copilotContextTier: providerFamilyKey(provider) == "copilot" ? copilotContextTier : nil,
-        copilotAutoTier: providerFamilyKey(provider) == "copilot" ? copilotAutoTier : nil,
+        copilotContextTier: wire.copilotContextTier,
+        copilotAutoTier: wire.copilotAutoTier,
+        devinPermissionMode: wire.devinPermissionMode,
         cursorModeId: wire.cursorModeId,
         targetProjectId: targetScope.projectId,
         targetProjectRootPath: targetScope.projectRootPath,
@@ -2714,23 +2953,14 @@ struct WorkNewChatScreen: View {
       // another machine takes its links there. The first message already names
       // them; a failed link must not cost the person their chat, but it must
       // not disappear either.
-      for issue in launchIssuesSnapshot {
-        do {
-          switch issue {
-          case .linear(let linear):
-            try await syncService.attachLinearIssueToChat(chatSessionId: summary.sessionId, issue: linear)
-          case .github:
-            if let payload = issue.githubIssuePayload {
-              try await syncService.attachGitHubIssueToChat(chatSessionId: summary.sessionId, issues: [payload])
-            }
-          }
-        } catch {
-          workLaunchIssueLog.warning("issue_link_failed provider=\(issue.providerLabel, privacy: .public) id=\(issue.identifier, privacy: .public) error=\(String(describing: error), privacy: .private)")
-        }
-      }
-      if attachmentRefs.isEmpty {
+      if !launchIssuesSnapshot.isEmpty { autoCreateStatus = "Linking issues…" }
+      _ = await workLinkLaunchIssues(launchIssuesSnapshot, sessionId: summary.sessionId, syncService: syncService)
+      // The chat page sends a plain opener; when the person left this page
+      // meanwhile no chat page opens, so it goes from here.
+      if attachmentRefs.isEmpty && pageShows() {
         await onStarted(summary, chatOpener, false, nil, [])
       } else {
+        autoCreateStatus = "Sending the first message\(machineSuffix)…"
         let delivery = try await syncService.sendChatMessage(
           sessionId: summary.sessionId,
           text: chatOpener,
@@ -2749,7 +2979,7 @@ struct WorkNewChatScreen: View {
           // switch exhaustive.
           deliveryState = nil
         }
-        noteOpeningMessageSent(chatId: summary.sessionId)
+        noteOpeningMessageSent(chatId: summary.sessionId, machineKey: launchRemoteRepo?.machineKey)
         await onStarted(summary, chatOpener, true, deliveryState, attachmentRefs)
       }
       if let createdLaneId, let autoCreatedFallbackName {
@@ -2827,6 +3057,204 @@ struct WorkNewChatScreen: View {
     }
   }
 
+  /// The calls a start this screen hands to `WorkPhoneLaunches` makes, the
+  /// chained flow's own: every value is captured at Send, and each call is
+  /// scoped to the start's machine (`scope`), so a Retry or a step that runs
+  /// after this page closed goes to the same machine and project.
+  private func phoneLaunchMachine(
+    plan: WorkPhoneLaunchPlan,
+    cliProvider: String?,
+    cloudLaneToWake: LaneSummary?,
+    presetId: String?,
+    accountId: String?,
+    issues: [WorkLaunchIssue],
+    wire: WorkRuntimeWireFields,
+    piMetadata: WorkPiModelMetadata?,
+    reasoning: String,
+    rawText: String
+  ) -> WorkPhoneLaunchMachine {
+    #if DEBUG
+    if let previewLaunchMachine { return previewLaunchMachine.machine(plan) }
+    #endif
+    let syncService = syncService
+    let onRefreshLanes = onRefreshLanes
+    let provider = provider
+    let modelId = modelId
+    let codexFastMode = codexFastMode
+    let fastMode: Bool? = fastModeSupported ? codexFastMode : nil
+    let runtimeMode = runtimeMode
+    let noteMachineKey = selectedMachineKey ?? syncService.focusedMachineKey
+    let opener = plan.displayText
+    // Another machine's checkout (its marked project id routes the call to
+    // that machine's link), else the lane's own project on the focused one.
+    func scope(_ run: WorkPhoneLaunchRun) -> WorkProjectCommandScope {
+      if let repo = run.remoteRepo {
+        return WorkProjectCommandScope(projectId: repo.markedProjectId, projectRootPath: repo.rootPath)
+      }
+      return (run.createdLane ?? run.plan.existingLane)
+        .map { workShellProjectScope(for: $0, projects: syncService.projects) }
+        ?? WorkProjectCommandScope(projectId: nil, projectRootPath: nil)
+    }
+    return WorkPhoneLaunchMachine(
+      wake: cloudLaneToWake.map(wakeCloudLaneComputer),
+      createLane: { run in
+        let lane = try await syncService.createLane(
+          name: run.plan.newLaneName,
+          description: opener.isEmpty ? "" : String(opener.prefix(280)),
+          autoNamedBranch: true,
+          targetProjectId: run.remoteRepo?.markedProjectId,
+          targetProjectRootPath: run.remoteRepo?.rootPath,
+          setUpLane: true
+        )
+        await onRefreshLanes()
+        return lane
+      },
+      deleteLane: { _, laneId in
+        // Another machine's lane id names its machine, so the delete goes there.
+        try? await syncService.deleteLane(laneId)
+        await onRefreshLanes()
+      },
+      saveFiles: { run in
+        let target = scope(run)
+        return try await workChatSaveInputAttachments(
+          run.plan.files,
+          syncService: syncService,
+          targetProjectId: target.projectId,
+          targetProjectRootPath: target.projectRootPath
+        )
+      },
+      createChat: { run in
+        let target = scope(run)
+        let summary = try await syncService.createChatSession(
+          laneId: run.laneId ?? "",
+          provider: provider,
+          model: modelId,
+          reasoningEffort: reasoning.isEmpty ? nil : reasoning,
+          codexFastMode: codexFastMode,
+          piProfileId: piMetadata?.profileId,
+          piProviderId: piMetadata?.providerId,
+          piModelId: piMetadata?.modelId,
+          permissionMode: wire.permissionMode,
+          interactionMode: wire.interactionMode,
+          claudePermissionMode: wire.claudePermissionMode,
+          codexApprovalPolicy: wire.codexApprovalPolicy,
+          codexSandbox: wire.codexSandbox,
+          codexConfigSource: wire.codexConfigSource,
+          opencodePermissionMode: wire.opencodePermissionMode,
+          droidPermissionMode: wire.droidPermissionMode,
+          musePermissionMode: wire.musePermissionMode,
+          copilotPermissionMode: wire.copilotPermissionMode,
+          copilotContextTier: wire.copilotContextTier,
+          copilotAutoTier: wire.copilotAutoTier,
+          devinPermissionMode: wire.devinPermissionMode,
+          cursorModeId: wire.cursorModeId,
+          targetProjectId: target.projectId,
+          targetProjectRootPath: target.projectRootPath,
+          pendingDisplayName: opener,
+          presetId: presetId,
+          instanceId: accountId
+        )
+        if let repo = run.remoteRepo {
+          // The chat lives on that machine: its reads, sends and stream go there.
+          syncService.setRemoteMachineChatScope(
+            sessionId: summary.sessionId,
+            machineKey: repo.machineKey,
+            projectId: repo.projectId,
+            projectRootPath: repo.rootPath
+          )
+        }
+        return summary
+      },
+      linkIssues: { _, sessionId in
+        await workLinkLaunchIssues(issues, sessionId: sessionId, syncService: syncService)
+      },
+      send: { run, sessionId in
+        let target = scope(run)
+        let delivery = try await syncService.sendChatMessage(
+          sessionId: sessionId,
+          text: run.plan.sentText,
+          attachments: run.refs,
+          targetProjectId: target.projectId,
+          targetProjectRootPath: target.projectRootPath,
+          clientSendId: run.clientSendId
+        )
+        cloudNoteOpeningMessageSent(machineKey: run.remoteRepo?.machineKey ?? noteMachineKey, chatId: sessionId, sync: syncService)
+        if case .queued = delivery { return "queued" }
+        return nil
+      },
+      startCli: { run in
+        let target = scope(run)
+        let cliProvider = cliProvider ?? provider
+        let laneId = run.laneId ?? ""
+        let title = workCliInitialSessionTitle(provider: cliProvider, opener: opener)
+        let result = try await syncService.startCliSession(
+          laneId: laneId,
+          provider: cliProvider,
+          permissionMode: workCliPermissionMode(provider: cliProvider, runtimeMode: runtimeMode),
+          title: title,
+          initialInput: workLaunchCliInitialInput(text: rawText, attachments: run.refs, issues: issues),
+          modelId: modelId,
+          reasoningEffort: workCliSupportsReasoningSelection(provider: cliProvider) && !reasoning.isEmpty ? reasoning : nil,
+          fastMode: fastMode,
+          presetId: presetId,
+          instanceId: accountId,
+          linearIssues: issues.compactMap(\.linearIssue),
+          cols: 48,
+          rows: 24,
+          // Same scope as a chat: another machine's checkout routes the start
+          // (and the reply's lane ids) through that machine.
+          targetProjectId: target.projectId,
+          targetProjectRootPath: target.projectRootPath
+        )
+        return result.session ?? TerminalSessionSummary(
+          id: result.sessionId,
+          laneId: laneId,
+          laneName: run.laneName,
+          ptyId: result.ptyId,
+          tracked: true,
+          pinned: false,
+          manuallyNamed: nil,
+          goal: opener.isEmpty ? nil : opener,
+          toolType: workCliToolType(provider: cliProvider),
+          title: title,
+          status: "running",
+          startedAt: workDateFormatter.string(from: Date()),
+          endedAt: nil,
+          exitCode: nil,
+          transcriptPath: "",
+          headShaStart: nil,
+          headShaEnd: nil,
+          lastOutputPreview: nil,
+          summary: nil,
+          runtimeState: "running",
+          resumeCommand: nil,
+          resumeMetadata: nil,
+          chatIdleSinceAt: nil
+        )
+      },
+      afterStart: { run in
+        if let lane = run.createdLane {
+          // Desktop-parity naming: the fallback name now, the AI's later.
+          let refs = run.refs
+          Task {
+            await workRunAutoLaneAiRename(
+              laneId: lane.id,
+              opener: opener,
+              fallbackName: run.plan.newLaneName,
+              modelId: modelId,
+              temporaryBranch: lane.branchRef,
+              attachments: refs,
+              syncService: syncService,
+              surface: .workNewChat,
+              refreshLanes: onRefreshLanes
+            )
+          }
+        }
+        await onRefreshLanes()
+      }
+    )
+  }
+
   /// Builds the desktop-parity deterministic fallback name for an auto-created
   /// lane. The host can still replace this through the best-effort naming call.
   private func autoCreatedLaneName(opener: String) -> String {
@@ -2896,22 +3324,26 @@ func workCliPermissionMode(provider: String, runtimeMode: String) -> String? {
   return permissionMode
 }
 
-private func workCliToolType(provider: String) -> String {
+/// `LAUNCH_PROFILE_TOOL_TYPE` (apps/desktop/src/shared/cliLaunch.ts): the
+/// terminal's tool type for each launch profile. The provider comes from
+/// `workCliProviderForStart`, so it is always one of them.
+func workCliToolType(provider: String) -> String {
   switch providerFamilyKey(provider) {
   case "claude": return "claude"
   case "codex": return "codex"
   case "cursor": return "cursor-cli"
+  case "droid": return "droid"
   case "opencode": return "opencode"
   case "pi": return "pi"
   case "muse": return "muse"
-  case "droid": return "droid"
   case "qwen": return "qwen"
   case "kimi": return "kimi"
   case "grok": return "grok"
   case "copilot": return "copilot"
+  case "devin": return "devin"
   case "antigravity": return "antigravity"
   case "shell": return "shell"
-  default: return "opencode"
+  default: return provider
   }
 }
 
@@ -3026,23 +3458,22 @@ private struct WorkNewChatComposerBar: View {
         )
       },
       controls: {
-        ScrollView(.horizontal, showsIndicators: false) {
-          WorkComposerControlsRow(
-            provider: provider,
-            modelDisplayName: modelName,
-            modelBrandKey: modelBrandKey,
-            preset: preset,
-            reasoningEffort: reasoningEffort,
-            currentMode: runtimeMode,
-            modeOptions: runtimeOptions,
-            modeLabel: workRuntimeModeLabel(provider: provider, mode: runtimeMode),
-            fastModeEnabled: codexFastMode,
-            fastModeAllowed: fastModeAllowed,
-            onOpenModelPicker: onOpenModelPicker,
-            onSelectMode: { runtimeMode = $0 }
-          )
-          .padding(.trailing, 4)
-        }
+        // No scroll: a long model name ends in "…" beside Send, never cut.
+        WorkComposerControlsRow(
+          provider: provider,
+          modelDisplayName: modelName,
+          modelBrandKey: modelBrandKey,
+          preset: preset,
+          reasoningEffort: reasoningEffort,
+          currentMode: runtimeMode,
+          modeOptions: runtimeOptions,
+          modeLabel: workRuntimeModeLabel(provider: provider, mode: runtimeMode),
+          fastModeEnabled: codexFastMode,
+          fastModeAllowed: fastModeAllowed,
+          onOpenModelPicker: onOpenModelPicker,
+          onSelectMode: { runtimeMode = $0 }
+        )
+        .layoutPriority(-1)
       }
     )
     .padding(.horizontal, 10)
@@ -3130,8 +3561,14 @@ struct WorkNewChatPreviewHost: View {
   /// layout fixes are about, provable with no pairing.
   let usesGatewayModelFixture: Bool
 
-  init(usesGatewayModelFixture: Bool = false, freeModelsFixture: Bool = false, modelUpgradeFixture: Bool = false) {
+  init(usesGatewayModelFixture: Bool = false, freeModelsFixture: Bool = false, modelUpgradeFixture: Bool = false, cloudAccountFixture: Bool = false) {
     self.usesGatewayModelFixture = usesGatewayModelFixture
+    if cloudAccountFixture {
+      // `new-chat-cloud`: a Pro account offered the Mac, with ads on (both
+      // prices), and the server's cloud model list, read from no server.
+      _ = CloudPreviews.view("duo-cloud-v3-pro-on-sizes-mac")
+      AccountCloudLaunchStore.shared.seedPreview(catalog: CloudNoComputerFixtureData.catalog, catalogError: nil, entries: [])
+    }
     if modelUpgradeFixture {
       // `new-chat-model-upgrade`: remembered on Fable 5.1 while the machine
       // also lists Fable 5.2, so the page suggests 5.2.
