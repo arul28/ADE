@@ -1,13 +1,13 @@
 ---
 title: "v1.2.83"
-description: "Release notes for ADE v1.2.83 - September 30, 2026"
+description: "Release notes for DAEX v1.2.83, September 30, 2026"
 ---
 
 ADE 1.2.83 ships SDK 0.5.0 with the host-side fixes integrators asked for, a quieter embedded runtime, and the Linear, model, and provider work from the last day.
 
 ## SDK 0.5
 
-`@ade-dev/sdk` and `@ade-dev/chat-ui` are **0.5.0**, and support `@ade-dev/runtime` **>=1.2.82 <2.0.0**. The lower bound did not move: nothing in 0.5.0 needs a new wire, so an app on runtime 1.2.82 keeps working.
+`@ade-dev/sdk` and `@ade-dev/chat-ui` are **0.5.0**, and support `@ade-dev/runtime` **`>=1.2.82 <2.0.0`**. The lower bound did not move: nothing in 0.5.0 needs a new wire, so an app on runtime 1.2.82 keeps working.
 
 - A host hook for removals: `registerAdeIpc({ onThreadRemoved })` fires once for every delete and archive the served client reports, whoever made it. Refusing a bridge method stays `authorize`'s job.
 - A cost preference for new chats: `models.defaultModel({ prefer })` and `pickDefaultModel(models, { prefer })` rank a provider's models yourself, so a host can start on the cheapest capable model instead of the provider's default.

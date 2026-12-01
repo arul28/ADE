@@ -1,48 +1,68 @@
 ---
 title: "Key concepts"
-description: "The DAEX vocabulary in two minutes: machines, lanes, work sessions, agents, tools, and subagents."
+description: "The DAEX vocabulary in two minutes: machines and DAEX Cloud, lanes, chats and CLI sessions, agents and models, and proof."
 icon: "lightbulb"
 ---
 
-DAEX has a small set of ideas. Learn these six and the rest of the product follows. Each one has a page of its own; this page is the map.
+DAEX has a small set of ideas. Learn these and the rest of the product follows. Each one has a page of its own; this page is the map.
 
-<CardGroup cols={2}>
-  <Card title="Machines and clients" icon="server" href="/concepts/machines-and-clients">
-    DAEX Cloud plus your own computers run the work. The desktop app, terminal, web, and phone show all of them.
-  </Card>
-  <Card title="Lanes" icon="code-branch" href="/concepts/lanes">
-    One git worktree and branch per task — the unit of parallel work.
-  </Card>
-  <Card title="Work sessions" icon="rectangle-terminal" href="/concepts/work-sessions">
-    Agent chats, terminals, and CLI sessions, all scoped to a lane.
-  </Card>
-  <Card title="Agents and models" icon="robot" href="/concepts/agents-and-models">
-    Thirteen provider runtimes, a model chosen per session, credentials you already have.
-  </Card>
-  <Card title="Tools" icon="toolbox" href="/concepts/tools">
-    What every chat can do: universal tools, DAEX's CLI surfaces, and provider-native extras.
-  </Card>
-  <Card title="Subagents" icon="users" href="/concepts/subagents">
-    Delegate inside one provider, or hand work to a different one.
-  </Card>
-</CardGroup>
+## Machines and clients
 
-## The rest of the vocabulary
+A **machine** is a computer that runs the work: it holds your projects, lanes, chats, terminals and Git state, in an always-on engine DAEX calls the **brain**. A **client** is a screen that drives machines: the desktop app, the web at [app.ade-app.dev](https://app.ade-app.dev), the iPhone app, and the `daex` CLI.
 
-These are areas rather than foundations. You will meet them as you work.
+- **DAEX Cloud** is one machine every account has. Each cloud lane gets its own Linux computer that sleeps when its work stops and wakes when you send it work. Reading a cloud lane never wakes it.
+- **Your own computers** (Mac, Windows, Linux, or a headless Linux server) join your account when you sign in or run `daex connect`.
+
+One window shows every machine at once: Work lists chats, CLIs and shells from all of them, and each runs on its own machine. [Machines and clients](/concepts/machines-and-clients) · [DAEX Cloud](/cloud/overview)
+
+## Lanes
+
+A **lane** is one task: its own branch and working copy, with its own chats and terminals. Lanes are how several agents work in parallel without colliding. On your own computer a lane is a Git worktree; on DAEX Cloud it also gets its own computer.
+
+Your repository's own folder is the **main checkout**. It always exists, and agent work stays out of it until you merge. [Lanes](/concepts/lanes)
+
+<Frame caption="A lane in the Lanes tab: its branch, pull request and checks, the chat that made it, and the files it changed.">
+  <img src="/media/current/lanes.jpg" alt="DAEX's Lanes tab with the checkout-fix lane selected" />
+</Frame>
+
+## Chats and CLI sessions
+
+Work happens in **sessions**, each inside a lane:
+
+| | What it is | What DAEX sees |
+|---|---|---|
+| **Chat** | DAEX drives the agent directly and draws the transcript itself | Turns, tool calls, diffs, subagents and approvals, as typed events |
+| **CLI session** | The agent's own terminal program, running in a DAEX terminal | The screen, plus whatever status that CLI reports |
+| **Shell** | A plain terminal in the lane | The screen |
+
+Chats get the richest view (live diffs, approval cards, proof, moving between accounts). CLI sessions give you the agent's own interface exactly as you know it. [Work sessions](/concepts/work-sessions)
+
+## Agents, providers and models
+
+DAEX runs **13 coding agents**: Claude, Codex, Cursor, Droid, OpenCode, Pi, Muse, Qwen, Kimi, Grok, Copilot, Devin and Antigravity. Each one is a **provider** you sign in to with the subscription or API key you already have. Each chat picks a **model** from what that provider offers, and through OpenCode you can reach 200+ model providers.
+
+Your sign-ins and keys belong to your account, so DAEX Cloud computers can use them too. [Agents and models](/concepts/agents-and-models) · [Connect a provider](/getting-started/connect-provider)
+
+## Proof
+
+**Proof** is evidence an agent attaches to its work: screenshots, recordings and test output, tied to a chat, lane, PR or issue. You check the result without rerunning it. [Proof](/computer-use/proofs)
+
+## More of the vocabulary
 
 | Term | What it means |
 |---|---|
-| **CTO** | A persistent project-level agent with durable memory, used for planning and delegation. [CTO](/cto/overview) |
-| **Proof** | Intentional evidence — screenshots, recordings, traces — tied to a chat, lane, PR, or issue. [Proof](/computer-use/proofs) |
+| **Tools** | What every chat can do: DAEX's own tools and CLI, plus each provider's extras. [Tools](/concepts/tools) |
+| **Subagents** | An agent hands part of a task to another agent, in the same provider or a different one. [Subagents](/concepts/subagents) |
+| **CTO** | A persistent project-level agent with durable memory, for planning and handing out work. [CTO](/cto/overview) |
 | **PR flow** | A lane linked to its GitHub pull request: diff, CI, comments, merge. [Pull requests](/tools/pull-requests) |
-| **History** | The searchable project record of sessions, commits, PR events, and checkpoints. [History](/tools/history) |
-| **Automations** | Event- or schedule-triggered rules that start work without you. [Automations](/tools/automations) |
+| **History** | The searchable record of sessions, commits, PR events and checkpoints. [History](/tools/history) |
+| **Automations** | Rules that start work on a schedule or an event, with nobody watching. [Automations](/tools/automations) |
+| **Credits** | What bigger DAEX Cloud computers use per hour. Small computers have no time limit. [Plans and pricing](/cloud/pricing) |
 
-## Project state
+## Where your data lives
 
-Your DAEX account keeps your projects, settings, keys and saved DAEX Cloud work, so you can read them with no computer on. On each machine, DAEX stores project data in `.ade/` inside your repository — the local database, worktrees, artifacts, caches, and machine-specific state. Keep it out of Git unless a page explicitly says a file is safe to share.
+Your DAEX account keeps your projects list, settings, keys and saved DAEX Cloud work, so you can read them with no computer on. On each of your own machines, DAEX keeps project data in a `.daex/` folder inside the repository (older projects may still use `.ade/`): the local database, lane worktrees, proof, caches and machine-specific state. Keep it out of Git.
 
 <Tip>
-If you only read one more page, read [Lanes](/concepts/lanes). Almost every surprise in DAEX is really a question about which worktree you are in.
+If you read only one more page, read [Lanes](/concepts/lanes). Almost every surprise in DAEX is really a question about which lane, and which machine, you are in.
 </Tip>

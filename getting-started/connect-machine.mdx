@@ -1,16 +1,20 @@
 ---
 title: "Connect a machine"
-description: "Run daex connect to put a machine on your DAEX account — then reach it from desktop, the web, and iOS. Includes running the DAEX brain headless on a Linux server."
+description: "Run daex connect to put a machine on your DAEX account, then reach it from the desktop app, the web and the iPhone. Includes running the DAEX brain headless on a Linux server."
 icon: "server"
 ---
 
-DAEX's engine is the **brain** — an always-on, machine-owned process that holds your projects, lanes, agent chats, and Git state. The desktop app, the web client, and the iOS app are all *clients* of a brain.
+DAEX's engine is the **brain**: an always-on process on each machine that holds your projects, lanes, agent chats and Git state. The desktop app, the web app, the iPhone app and the `daex` CLI are all *clients* of a brain.
 
 That split is what makes this possible: install the brain on a machine, connect it to your account, and drive it from anywhere. A Linux build server with 64 cores can be the machine that runs your agents while you review diffs from your phone.
 
 <Note>
 You don't need to connect a machine to use DAEX. Every account has [DAEX Cloud](/cloud/overview), which runs each cloud lane on its own computer. Your own machines show next to it.
 </Note>
+
+<Frame caption="Settings › Machines lists every machine on your account, DAEX Cloud included.">
+  <img src="/media/current/settings-machines.jpg" alt="Settings › Machines with four machines: this computer, a Mac, an offline Windows PC and DAEX Cloud" />
+</Frame>
 
 ## `daex connect`
 
@@ -21,10 +25,10 @@ You don't need to connect a machine to use DAEX. Every account has [DAEX Cloud](
     Reuses a valid session, or signs you in. A machine with a browser opens it, and also prints a QR code, a link, and a short code, so you can finish on your phone or on a different computer instead. SSH sessions and display-less hosts print only the QR code, the link, and the code.
   </Step>
   <Step title="Service">
-    Installs and starts this platform's login service if it is not already running — launchd on macOS, a systemd user service on Linux, a per-user startup entry on Windows. None of them need an elevated shell.
+    Installs and starts this platform's login service if it is not already running: launchd on macOS, a systemd user service on Linux, a per-user startup entry on Windows. None of them need an elevated shell.
   </Step>
   <Step title="Machine">
-    Waits for this machine's row to reach your account directory. Once it lands, the machine is reachable from DAEX desktop, the [web client](https://app.ade-app.dev), and iOS.
+    Waits for this machine's row to reach your account directory. Once it lands, the machine is reachable from the DAEX desktop app, the [web](https://app.ade-app.dev) and the iPhone app.
   </Step>
 </Steps>
 
@@ -32,8 +36,8 @@ You don't need to connect a machine to use DAEX. Every account has [DAEX Cloud](
 daex connect                  # sign in, install the service, publish this machine
 daex connect --status --text  # report the three steps, change nothing
 daex connect --headless       # sign in from another device only: QR code, link, and code
-daex connect --no-login       # service only — stay local and LAN-only
-daex connect --no-service     # account only — do not install the login service
+daex connect --no-login       # service only: stay local and LAN-only
+daex connect --no-service     # account only: do not install the login service
 daex connect --timeout 120    # seconds to wait for the machine row (default 60)
 ```
 
@@ -44,7 +48,7 @@ Output is JSON by default so scripts and agents can consume it. Add `--text` for
 </Note>
 
 <Warning>
-The brain is what publishes the machine and keeps it reachable — it re-registers every 60 seconds while running. If you skip the service step with `--no-service`, or stop the brain, the machine goes offline in the directory. The account directory marks a machine `online` only within a 150-second window of its last heartbeat. A DAEX Cloud computer that sleeps reads as asleep, not offline.
+The brain is what publishes the machine and keeps it reachable: it re-registers every 60 seconds while running. If you skip the service step with `--no-service`, or stop the brain, the machine goes offline in the directory. The account directory marks a machine `online` only within a 150-second window of its last heartbeat. A DAEX Cloud computer that sleeps reads as asleep, not offline.
 </Warning>
 
 ## The brain on a Linux server
@@ -59,7 +63,7 @@ Linux can run the DAEX desktop app or a standalone brain that you control from a
     curl -fsSL https://ade-app.dev/install.sh | sh
     ```
 
-    The script downloads a self-contained runtime binary, verifies it against the published checksums, and installs it under `~/.ade`. There is no Node or npm prerequisite. Add `~/.ade/bin` to your `PATH` — the installer prints the line but does not edit your shell profile.
+    The script downloads a self-contained runtime binary, verifies it against the published checksums, and installs it under `~/.ade`. There is no Node or npm prerequisite. The `daex` command lives in `~/.ade/bin`; the installer asks before it adds that folder to your shell profile, and over a session with no terminal it prints the line instead.
 
     The systemd user service is registered only when a systemd user session is available. On a box without one, start the brain yourself and keep it running.
   </Step>
@@ -70,7 +74,7 @@ Linux can run the DAEX desktop app or a standalone brain that you control from a
     daex connect --headless
     ```
 
-    The CLI prints a QR code, a verification URL, and a short code. Scan the QR code with your phone, or open the URL in a browser on any device and enter the code. The server signs in when you finish, and your password is never typed on the server. If DAEX Mobile is on the phone and signed in, the scan opens the app: tap **Approve**, then **Allow**.
+    The CLI prints a QR code, a verification URL, and a short code. Scan the QR code with your phone, or open the URL in a browser on any device and enter the code. The server signs in when you finish, and your password is never typed on the server. If the DAEX iPhone app is installed and signed in, the scan opens the app: tap **Approve**, then **Allow**.
   </Step>
   <Step title="Open a project on it">
     Register a repository that lives on that box:
@@ -81,7 +85,7 @@ Linux can run the DAEX desktop app or a standalone brain that you control from a
     ```
   </Step>
   <Step title="Drive it from anywhere">
-    The machine now appears in DAEX desktop, at [app.ade-app.dev](https://app.ade-app.dev), and in the iOS app. Create lanes, run agents, review diffs, and merge PRs from any of them — the work executes on the Linux box, against its filesystem and its own GitHub, Linear, and provider credentials.
+    The machine now appears in the DAEX desktop app, at [app.ade-app.dev](https://app.ade-app.dev), and in the iPhone app. Create lanes, run agents, review diffs and merge PRs from any of them; the work runs on the Linux box, against its filesystem and its own GitHub, Linear, and provider credentials.
   </Step>
 </Steps>
 
@@ -93,22 +97,22 @@ For CI and unattended agents, do the interactive sign-in once on a machine that 
 daex account token create
 ```
 
-Store the result in your secret manager and expose it as `ADE_ACCOUNT_TOKEN` to the DAEX brain or runtime on the target machine. DAEX never logs this value.
+Store the result in your secret manager and expose it as `DAEX_ACCOUNT_TOKEN` (the older `ADE_ACCOUNT_TOKEN` also works) to the DAEX brain or runtime on the target machine. DAEX never logs this value.
 
 The install scripts detect that no terminal is attached and skip their prompts, printing the follow-up commands instead. Set `ADE_INSTALL_NO_PROMPT=1` (or pass `-NoPrompt` to `install.ps1`) to opt out explicitly.
 
 ## Undoing it
 
 ```bash
-daex logout                      # sign out — undoes the account half of connect
+daex logout                      # sign out: undoes the account half of connect
 daex runtime uninstall-service   # remove the login service
 ```
 
-The desktop app, the web client, and the iOS app need an account. The brain does not: local `daex` CLI, project, and lane workflows keep working on the machine while it is signed out, and `daex connect --no-login` installs the service with no account.
+The desktop app, the web and the iPhone app need an account. The brain does not: local `daex` CLI, project, and lane workflows keep working on the machine while it is signed out, and `daex connect --no-login` installs the service with no account.
 
 ## Remote machines over SSH, instead
 
-`daex connect` publishes a machine to your account so any client can reach it. If you would rather not involve an account at all, a desktop window can bind directly to a brain on another machine over SSH — DAEX bootstraps the runtime on the far side on first connect.
+`daex connect` publishes a machine to your account so any client can reach it. If you would rather not involve an account at all, a desktop window can bind directly to a brain on another machine over SSH, and DAEX sets up the runtime on the far side on first connect.
 
 <CardGroup cols={2}>
   <Card title="Remote machines" icon="server" href="/tools/remote-machines">

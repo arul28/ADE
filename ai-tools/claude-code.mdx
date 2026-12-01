@@ -1,70 +1,75 @@
 ---
 title: "Claude Code"
-description: "Claude Code runs inside DAEX through the bundled Claude Agent SDK — scoped to a lane, with permission modes and transcripts handled for you."
+description: "Run Anthropic's Claude Code in DAEX as a chat or as its own CLI, with your Claude plan or an Anthropic API key, scoped to a lane."
 icon: "robot"
 ---
 
-<Frame>
-  <div style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: "1rem 0.5rem" }}>
-    <img src="/media/logos/models/claude-color.svg" alt="Claude" style={{ height: "48px", background: "#fff", borderRadius: "12px", padding: "10px 16px" }} />
-  </div>
+Claude Code is Anthropic's coding agent. DAEX runs it through the Claude Agent SDK on DAEX's own tested copy of Claude Code, downloaded for each machine the first time it is needed. There is no `claude` CLI to install.
+
+<Frame caption="Claude Code in Settings › Providers: its sign-in, status and models on this machine.">
+  <img src="/media/current/provider-claude.jpg" alt="The Claude Code page in DAEX Settings › Providers" />
 </Frame>
 
-Claude Code runs inside DAEX through the **bundled Claude Agent SDK** and DAEX's own copy of Claude Code, downloaded for each machine the first time it is needed — there's no separate `claude` CLI to install, and your existing `claude` sign-in is reused. DAEX keeps its copy at a tested version and turns Claude Code's self-update off. Pick a Claude model in any chat and DAEX starts the session in the selected lane's worktree, applies your permission mode, streams tool calls live, and records the transcript to History.
-
-## Setup
+## Connect
 
 <Steps>
-  <Step title="Connect Claude in Settings → AI">
-    Sign in with a Claude subscription or paste an Anthropic API key. A green status means Claude is ready.
+  <Step title="Open Settings › Providers › Claude Code">
+    The machine picker at the top says which computer you are signing in on. A sign-in you already have in your own `claude` CLI on that machine is reused.
   </Step>
-  <Step title="Pick a Claude model in chat">
-    Open the model picker in the chat header and choose a Claude model. That session now runs on Claude.
+  <Step title="Sign in or add a key">
+    Sign in with a Claude Pro or Max plan, or add an Anthropic API key (`ANTHROPIC_API_KEY`) in the page's **API keys** panel.
+  </Step>
+  <Step title="Pick a Claude model in a chat">
+    The model picker now shows Claude's models as ready.
   </Step>
 </Steps>
 
-## What DAEX handles for you
+- **Several accounts.** One machine can hold several Claude logins. Use **Add account** on the page. Turn on smart balance (off by default) to use the account with the most room left.
+- **DAEX Cloud.** DAEX never copies Claude's own login. Instead you sign in once in the browser and DAEX keeps the long-lived token Claude Code makes for headless machines (a "Claude pass"). Set it up on the DAEX Cloud side of **Settings › Providers**.
+- **A chat on another machine.** If Claude is signed out there, the chat shows a sign-in card that signs in on that chat's machine.
 
-<CardGroup cols={2}>
-  <Card title="Lane-scoped worktree" icon="code-branch">
-    Every session runs in the active lane's worktree, so Claude edits and runs commands against that task's isolated checkout.
-  </Card>
-  <Card title="Live transcripts" icon="comments">
-    Tool calls, thinking, and diffs stream into chat and are saved to History.
-  </Card>
-  <Card title="Permission gates" icon="shield-halved">
-    A native permission mode decides what Claude can do without asking.
-  </Card>
-  <Card title="In-context links" icon="link">
-    Changes attribute to Files and Git, and link out to PRs, Linear issues, and proof when used.
-  </Card>
-</CardGroup>
+## Chat and CLI
+
+| Surface | How DAEX runs it | What DAEX sees |
+|---|---|---|
+| **Chat** | The Claude Agent SDK, driving DAEX's copy of Claude Code in the lane's worktree. | Typed events: turns, tool calls, thinking, subagents, approvals, usage. |
+| **CLI** | The `claude` program in a DAEX terminal (Work tab, new CLI session). | The screen, plus Claude Code hooks DAEX adds to the launch, so turn start, end and "waiting on you" are exact. |
 
 ## Permission modes
 
-Claude Code uses Claude's native permission model. Pick a stricter mode when exploring an unfamiliar repo, and a more permissive one only when you trust the lane and task.
+| Mode | What it does | Chat | CLI |
+|---|---|:-:|:-:|
+| **Manual** | Asks before edits, shell commands and risky tools. | Yes | Yes |
+| **Auto** | A safety model approves each tool call instead of asking you. | Yes | Yes |
+| **Accept edits** | File edits run without asking; shell commands still ask. | Yes | Yes |
+| **Plan mode** | Read-only: Claude reads and plans, then asks you to approve the plan. | Yes | Yes |
+| **Bypass** | Never asks. Use only in a lane you can throw away. | Yes | Yes |
+
+You can change the mode mid-chat. See [Permissions](/configuration/permissions) for how modes line up across agents.
+
+## Models
+
+The picker lists Claude's models with their reasoning-effort levels. Models that support Fast mode show a Fast chip once Fast mode is allowed in **Settings › Chat**.
+
+## Troubleshooting
 
 <AccordionGroup>
-  <Accordion title="The Claude permission modes" icon="shield-halved">
-    | Mode | Behavior |
-    |------|----------|
-    | `default` | Claude's built-in permission flow — asks before risky operations. |
-    | `plan` | Read-only. Writing and executing are blocked until you approve a plan. |
-    | `acceptEdits` | File writes allowed; shell commands still require approval. |
-    | `bypassPermissions` | Proceeds without asking. |
-
-    The mode can change mid-session from the permission picker. See [Permissions](/configuration/permissions) for how modes map across providers.
+  <Accordion title="Claude shows as not signed in">
+    Sign in again from the provider page. The sign-in uses DAEX's copy of Claude Code and shares the login with your own `claude` CLI. Then choose **Refresh**.
   </Accordion>
-  <Accordion title="Where Claude runs" icon="terminal">
-    Claude is also one of the providers you can launch as a CLI session in the Work tab, and as a CTO worker backend. Wherever it runs, it's the same bundled Claude Agent SDK against the same lane worktree — desktop, the web client, and your phone all see the session.
+  <Accordion title="A Claude CLI session's status looks guessed">
+    The exact status comes from Claude Code hooks. If no hook arrives for a few seconds (for example after a local slash command), DAEX falls back to reading the screen until the next hook.
+  </Accordion>
+  <Accordion title="Claude works on my computer but not on DAEX Cloud">
+    Your computer's Claude login never travels. Add a Claude pass on the DAEX Cloud side of **Settings › Providers**.
   </Accordion>
 </AccordionGroup>
 
 <CardGroup cols={2}>
   <Card title="AI providers" icon="brain" href="/configuration/ai-providers">
-    Connect each agent and set defaults.
+    Sign-ins, API keys, custom providers and free models.
   </Card>
-  <Card title="Agent chat" icon="comments" href="/chat/overview">
-    Run Claude in a lane and watch tool calls stream.
+  <Card title="Agents and models" icon="robot" href="/concepts/agents-and-models">
+    All 13 agents, chats vs CLI sessions, and the model picker.
   </Card>
 </CardGroup>

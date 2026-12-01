@@ -17,9 +17,7 @@
     "href": "https://ade-app.dev"
   },
   "seo": {
-    "metatags": {
-      "canonical": "https://ade-app.dev/docs"
-    }
+    "indexing": "all"
   },
   "search": {
     "prompt": "Search DAEX docs..."
@@ -42,11 +40,32 @@
             ]
           },
           {
+            "group": "Guides",
+            "icon": "map",
+            "expanded": true,
+            "pages": [
+              "guides/multi-agent-setup",
+              "guides/claude-code-in-the-cloud-free",
+              "guides/codespaces-alternative-for-coding-agents",
+              "guides/run-coding-agents-with-laptop-closed",
+              "guides/daex-vs-t3-code"
+            ]
+          },
+          {
+            "group": "DAEX Cloud",
+            "icon": "cloud",
+            "pages": [
+              "cloud/overview",
+              "cloud/pricing",
+              "getting-started/web"
+            ]
+          },
+          {
             "group": "Set up DAEX",
             "icon": "flag-checkered",
             "pages": [
               "getting-started/install",
-              "getting-started/ade-beta",
+              "getting-started/daex-beta",
               "getting-started/connect-machine",
               "getting-started/connect-provider",
               "getting-started/open-project",
@@ -60,9 +79,27 @@
             "pages": [
               "lanes/overview",
               "lanes/creating",
-              "lanes/environment",
-              "cloud/overview",
-              "guides/multi-agent-setup"
+              "lanes/environment"
+            ]
+          },
+          {
+            "group": "Agents",
+            "icon": "brain",
+            "pages": [
+              "configuration/ai-providers",
+              "ai-tools/claude-code",
+              "ai-tools/codex",
+              "ai-tools/cursor",
+              "ai-tools/droid",
+              "ai-tools/opencode",
+              "ai-tools/pi",
+              "ai-tools/muse",
+              "ai-tools/qwen",
+              "ai-tools/kimi",
+              "ai-tools/grok",
+              "ai-tools/copilot",
+              "ai-tools/devin",
+              "ai-tools/antigravity"
             ]
           },
           {
@@ -123,11 +160,7 @@
             "pages": [
               "configuration/overview",
               "configuration/settings",
-              "configuration/permissions",
-              "configuration/ai-providers",
-              "ai-tools/claude-code",
-              "ai-tools/cursor",
-              "ai-tools/windsurf"
+              "configuration/permissions"
             ]
           },
           {
@@ -241,7 +274,12 @@
     }
   },
   "navbar": {
-    "links": [],
+    "links": [
+      {
+        "label": "Open in browser",
+        "href": "https://app.ade-app.dev"
+      }
+    ],
     "primary": {
       "type": "button",
       "label": "Download",
@@ -261,7 +299,7 @@
   },
   "footer": {
     "socials": {
-      "x": "https://x.com/ade_dev",
+      "x": "https://x.com/daex_dev",
       "github": "https://github.com/arul28/DAEX"
     },
     "links": [
@@ -319,8 +357,8 @@
             "href": "https://github.com/arul28/DAEX"
           },
           {
-            "label": "Twitter",
-            "href": "https://x.com/ade_dev"
+            "label": "X",
+            "href": "https://x.com/daex_dev"
           }
         ]
       }
@@ -354,6 +392,14 @@
     {
       "source": "/getting-started/first-agent",
       "destination": "/getting-started/first-task"
+    },
+    {
+      "source": "/getting-started/ade-beta",
+      "destination": "/getting-started/daex-beta"
+    },
+    {
+      "source": "/ai-tools/windsurf",
+      "destination": "/ai-tools/opencode"
     }
   ]
 }

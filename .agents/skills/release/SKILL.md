@@ -124,6 +124,10 @@ lists months, not versions, so also add the release to `changelog/<YYYY-MM>.mdx`
 for the release month (create that page if this is the month's first release).
 Update the "Latest release" card in `changelog/index.mdx`, and add the `## [<V>]`
 section plus compare links to `CHANGELOG.md`.
+Copy the shape, not the name: pages from before 2026-11-28 say "ADE". New
+notes say "DAEX" (description `"Release notes for DAEX v<V>, <Month D, YYYY>"`,
+first line `DAEX <V> ...`, feature names like "DAEX Cloud"), link
+`github.com/arul28/DAEX`, and use no em or en dashes.
 
 Then check the product docs, not just the changelog:
 

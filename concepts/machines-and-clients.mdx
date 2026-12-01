@@ -42,7 +42,16 @@ A client never owns a chat. Sessions live on the machine's runtime, so the same 
 
 ## Account and pairing
 
-Signing in with the same account links your machines into one list, with DAEX Cloud always in it. `daex connect` adds a machine; a machine with no browser shows a QR code you scan from the phone. An own computer that is offline is hidden until it is back. You can also skip the account and use one machine locally — you just cannot reach it from anywhere else, and you have no DAEX Cloud.
+Signing in with the same account links your machines into one list, with DAEX Cloud always in it. `daex connect` adds a machine; a machine with no browser shows a QR code you scan from the phone. An own computer that is offline is hidden until it is back. You can also skip the account and use one machine locally; you just cannot reach it from anywhere else, and you have no DAEX Cloud.
+
+### Removing a computer from the list
+
+Each computer in the list (on the desktop, the web and the iPhone) has two ways off it:
+
+- **Remove from account…** signs that computer out of DAEX and takes it off the list on every device. Its chats, terminals and files stay on it. To use it with DAEX again, someone signs in on it. An offline computer is signed out as soon as it connects.
+- **Forget…** only hides it from the list on every device. It stays signed in. To see it again, choose **Show again** under **Forgotten computers**, or reconnect it from that computer.
+
+On the computer you are using, the desktop offers **Sign out and remove…** instead. DAEX Cloud's lane computers have neither: freeing or deleting the lane removes its computer, which also signs it out.
 
 ## Where state lives
 
