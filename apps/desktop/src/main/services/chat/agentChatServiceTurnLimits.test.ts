@@ -815,6 +815,64 @@ describe("createAgentChatService", () => {
             && /no fallback model is left\. Stopped at the limit\./.test(event.event.message))).toBe(true);
         });
 
+        // The whole move, through the real switch: the same chat leaves Codex
+        // for Cursor with its conversation, continues there, and when Cursor
+        // runs out too the chain's end decides.
+        it.each(["stop", "wait"] as const)("moves the chat to its backup on another provider, continues there, then applies the %s end", async (end) => {
+          const previousCursorKey = process.env.CURSOR_API_KEY;
+          process.env.CURSOR_API_KEY = "cursor-test-key";
+          try {
+            const scheduledWork = createScheduledWorkDb();
+            const { service, session, events } = await codexChat(scheduledWork);
+            service.setFallbackChain({
+              sessionId: session.id,
+              chain: { steps: [{ modelId: "cursor/composer-2" }], end },
+            });
+            // Cursor is out of usage too: the continuation turn hits its limit.
+            mockState.cursorSendPromptError = new Error(
+              "Cursor SDK send failed: Cursor rate limited this request: [internal] Stream closed with error code NGHTTP2_ENHANCE_YOUR_CALM",
+            );
+
+            await failTurnAtUsageLimit(service, session.id, `turn-chain-move-${end}`, new Date(Date.now() + 30 * 60_000).toISOString());
+
+            await vi.waitFor(() => {
+              expect(mockState.cursorSdkSendCalls.some((call) => String(call.promptText ?? "").includes("Continue where you stopped. The last turn ended at Codex GPT-5.4's usage limit"))).toBe(true);
+            }, { timeout: 10_000, interval: 25 });
+            const continued = mockState.cursorSdkSendCalls.find((call) => String(call.promptText ?? "").includes("Continue where you stopped. The last turn ended at Codex GPT-5.4's usage limit"));
+            expect(String(continued?.promptText)).toContain("this chat now runs on Cursor");
+            // The conversation came along: the limited turn's own prompt is replayed to Cursor.
+            expect(String(continued?.promptText)).toContain("Ship the fix.");
+            expect(events.some((event) => event.sessionId === session.id && event.event.type === "system_notice"
+              && /^Codex ran out\. Continued on Cursor/.test(event.event.message))).toBe(true);
+
+            await vi.waitFor(async () => {
+              const summary = await service.getSessionSummary(session.id);
+              expect(summary?.fallbackChainState?.lastMove).toMatchObject({ outcome: end, toStepIndex: null });
+              expect(summary?.usageLimitResume?.state).toBeDefined();
+            }, { timeout: 10_000, interval: 25 });
+            const summary = await service.getSessionSummary(session.id);
+            // Same chat, now on the backup, which keeps its place and the model it left.
+            expect(summary).toMatchObject({ provider: "cursor", modelId: "cursor/composer-2" });
+            expect(summary?.fallbackChain?.steps).toHaveLength(1);
+            expect(summary?.fallbackChainState).toMatchObject({
+              stepIndex: 0,
+              origin: expect.objectContaining({ provider: "codex", modelId: "openai/gpt-5.4" }),
+              pendingMove: null,
+              limited: expect.arrayContaining([
+                expect.objectContaining({ provider: "codex", resetKnown: true }),
+                expect.objectContaining({ provider: "cursor" }),
+              ]),
+            });
+            // Stop arms nothing; wait leaves the ordinary resume path in charge.
+            if (end === "stop") expect(summary?.usageLimitResume?.state).toBe("opted_out");
+            else expect(summary?.usageLimitResume?.state).not.toBe("opted_out");
+          } finally {
+            mockState.cursorSendPromptError = null;
+            if (previousCursorKey === undefined) delete process.env.CURSOR_API_KEY;
+            else process.env.CURSOR_API_KEY = previousCursorKey;
+          }
+        });
+
         it("is removed by a model change, and kept by an effort-only change", async () => {
           const scheduledWork = createScheduledWorkDb();
           const { service, session } = await codexChat(scheduledWork);

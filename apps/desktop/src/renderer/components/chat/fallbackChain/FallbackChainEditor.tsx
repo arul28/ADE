@@ -246,6 +246,15 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
   const homeProvider = onBackup && origin ? origin.provider : view?.provider ?? null;
   const homeModelId = onBackup && origin ? origin.modelId : view?.modelId ?? null;
   const homeLabel = onBackup && origin ? origin.label : view ? fallbackModelLabel(view.provider, view.modelId) : "";
+  // On its own model and stopped at a live limit (no chain yet, or a chain
+  // that has not moved): it is not running.
+  const homeLimitedNow = !onBackup && view?.limitedNow ? view.limitedNow : null;
+  const homeLimitedTime = homeLimitedNow?.resetAt ? fallbackShortTime(homeLimitedNow.resetAt) : null;
+  const homeStatus = onBackup
+    ? spentLine(chainState, homeProvider, origin?.instanceId ?? null)
+    : homeLimitedNow
+      ? homeLimitedTime ? `Ran out · resets ${homeLimitedTime}` : "Ran out"
+      : "Running now";
   const homeFalls = onBackup
     ? providerReportsUsageLimit(homeProvider)
     : view ? view.canFallFromCurrent && providerReportsUsageLimit(view.provider) : true;
@@ -292,6 +301,22 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
 
   const incomplete = steps.some((step) => !step.modelId || missingAccountEmail(step) != null);
   const hadChain = Boolean(view?.fallbackChain?.steps.length);
+  // Save only when the draft differs from what the host holds: an empty
+  // editor, or one opened and left as it was, has nothing to save.
+  const chainSignature = (
+    rows: ReadonlyArray<{ modelId: string; reasoningEffort?: string | null; account?: AgentChatFallbackAccountRule | null }>,
+    chainEnd: AgentChatFallbackChainEnd,
+    chainReturns: boolean,
+  ): string => JSON.stringify([
+    rows.map((row) => [row.modelId, row.reasoningEffort ?? null, accountRuleValue(row.account ?? null)]),
+    rows.length ? chainEnd : null,
+    rows.length ? chainReturns : null,
+  ]);
+  const dirty = Boolean(view) && chainSignature(steps, end, returnWhenReset) !== chainSignature(
+    view?.fallbackChain?.steps ?? [],
+    view?.fallbackChain?.end ?? "wait",
+    view?.fallbackChain?.returnWhenReset === true,
+  );
 
   const write = async (mode: "save" | "remove") => {
     if (saving) return;
@@ -328,7 +353,7 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
         label: saving === "save" ? "Saving…" : "Save",
         onClick: () => { void write("save"); },
         variant: "solid" as const,
-        disabled: Boolean(saving) || incomplete || (!hadChain && steps.length === 0),
+        disabled: Boolean(saving) || incomplete || !dirty,
         busy: saving === "save",
       },
     ];
@@ -380,16 +405,14 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
               {/* The chat's own model: the top of the chain, fixed. */}
               <RailNode
                 kind="home"
-                state={onBackup ? "spent" : "current"}
+                state={onBackup || homeLimitedNow ? "spent" : "current"}
                 accent={accentFor(homeProvider)}
                 glyph={<ProviderLogo family={logoFamily(homeModelId, pinKey, homeProvider)} size={13} />}
                 testId="fallback-chain-current"
               >
                 <div className="fc-eyebrow">
                   <span>This chat's model</span>
-                  <span className="fc-status">
-                    {onBackup ? spentLine(chainState, homeProvider, origin?.instanceId ?? null) : "Running now"}
-                  </span>
+                  <span className="fc-status">{homeStatus}</span>
                 </div>
                 <div className="fc-title truncate">{homeLabel}</div>
                 {onBackup && chainState?.returnAt && returnWhenReset ? (

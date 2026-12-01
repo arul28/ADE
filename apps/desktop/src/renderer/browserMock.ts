@@ -4241,6 +4241,10 @@ function mockFallbackChainView(sessionId: string, notes: string[] = []): any {
     fallbackChainState: stored?.state ?? null,
     supported: true,
     canFallFromCurrent: providerReportsUsageLimit(summary?.provider),
+    limitedNow: (() => {
+      const limit = mockUsageLimitResume(sessionId);
+      return limit ? { resetAt: limit.resetAt } : null;
+    })(),
     notes,
   };
 }

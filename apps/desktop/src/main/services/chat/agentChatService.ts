@@ -24801,6 +24801,12 @@ export function createAgentChatService(args: {
 
   /** Arm what `recoverDetachedChatAfterRestart` asked for. */
   const armRestartRecovery = (managed: ManagedChatSession, arm: RestartRecoveryArm): void => {
+    // A turn cut off at a usage limit with a fallback move waiting: the move
+    // (run on load) continues the task on the next model. A restart continue
+    // as well would send a second one, first into the limited model.
+    const chainMove = managed.session.fallbackChainState?.pendingMove;
+    if (arm === "resume" && chainMove && fallbackChainApplies(managed)
+      && chainMove.limitedModelKey === sessionFallbackModelKey(managed)) return;
     if (arm === "resume") armRestartResume(managed);
     else if (arm === "lost_work_wake") {
       armRestartResume(managed, {
@@ -26320,12 +26326,21 @@ export function createAgentChatService(args: {
     const sessionId = managed.session.id;
     const onChainSet = options.trigger === "chain_set";
     const compactOnly = compactOnlyTurns.has(turnId ?? lastTurnIdBySession.get(sessionId) ?? "");
-    if (!onChainSet) setFallbackPendingMove(managed, null);
+    // The persisted pending move stays until the move settles (the moved or
+    // ended state below drops it), so a brain that stops mid-move runs it
+    // again on load (`resumePersistedFallbackChainMove`).
+    const settlePending = (): void => {
+      if (!onChainSet) setFallbackPendingMove(managed, null);
+    };
     // A person or an agent changed the model while the move waited: that
     // switch already released the limit, and removed the chain.
-    if (limitedModelKey && limitedModelKey !== sessionFallbackModelKey(managed)) return;
+    if (limitedModelKey && limitedModelKey !== sessionFallbackModelKey(managed)) {
+      settlePending();
+      return;
+    }
     const chain = managed.session.fallbackChain;
     if (!chain?.steps.length || !fallbackChainApplies(managed)) {
+      settlePending();
       if (!compactOnly && !onChainSet) {
         const alternate = readUsageLimitAlternate(managed);
         publishUsageLimitResumeArm(managed, turnId, alternate ? { instanceId: alternate.instanceId, label: alternate.label } : null);
@@ -26364,9 +26379,13 @@ export function createAgentChatService(args: {
       const resolved = await resolveFallbackStep(step, index, limitedKey, fromModelKey, working, nowMs);
       if (!chainStillOwnsMove()) {
         logger.info("agent_chat.fallback_chain_move_superseded", { sessionId });
-        if (sessionFallbackModelKey(managed) === fromModelKey && !compactOnly && !onChainSet) {
-          publishUsageLimitResumeArm(managed, turnId, null);
+        // Same model, new or cleared chain (a save from the editor or the CLI
+        // while this move ran; its own move start refused, this one is in
+        // flight): the limit is still live, so start over on what is saved now.
+        if (sessionFallbackModelKey(managed) === fromModelKey) {
+          return moveDownFallbackChain(managed, turnId, limitedModelKey, options);
         }
+        settlePending();
         return;
       }
       if (!resolved.ok) {
@@ -26582,6 +26601,10 @@ export function createAgentChatService(args: {
 
   const fallbackChainView = (managed: ManagedChatSession, notes: string[] = []): AgentChatFallbackChainView => {
     const unsupported = fallbackChainUnsupportedReason(managed);
+    const liveLimit = resolveUsageLimitResumeState(managed.usageLimitResume ?? null);
+    const limitedNow = liveLimit && liveLimit.state !== "resuming" && liveLimit.provider === managed.session.provider
+      ? { resetAt: liveLimit.resetAt ?? null }
+      : null;
     return {
       sessionId: managed.session.id,
       provider: managed.session.provider,
@@ -26591,6 +26614,7 @@ export function createAgentChatService(args: {
       supported: !unsupported,
       ...(unsupported ? { unsupportedReason: unsupported } : {}),
       canFallFromCurrent: providerReportsUsageLimit(managed.session.provider),
+      limitedNow,
       notes,
     };
   };

@@ -161,6 +161,12 @@ export type AgentChatFallbackChainView = {
   unsupportedReason?: string;
   /** Whether the chat's current provider reports usage limits, so the chain can start from it. */
   canFallFromCurrent: boolean;
+  /**
+   * The chat's own model is stopped at a live usage limit now (its reset when
+   * the provider published one); null while it runs. With no chain yet there
+   * is no chain state to say so.
+   */
+  limitedNow?: { resetAt: string | null } | null;
   /** Plain sentences about the chain (steps that cannot fall further, a top that cannot fall). */
   notes: string[];
 };
