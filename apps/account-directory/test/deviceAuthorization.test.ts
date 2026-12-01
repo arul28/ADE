@@ -129,6 +129,7 @@ describe("device authorization bridge", () => {
       expires_in: 3594,
       oauth_issuer: ISSUER,
       oauth_client_id: OAUTH_CLIENT_ID,
+      grant_stored: false,
     });
     expect(env.DB.deviceRows[0]).toMatchObject({
       status: "consumed",
@@ -160,11 +161,15 @@ describe("device authorization bridge", () => {
     expect(env.DB.deviceRows[0]?.status).toBe("consumed");
   });
 
-  it("keeps a machine's new grant only after its one-time redemption is won", async () => {
+  it.each<[string, () => Promise<boolean>, boolean]>([
+    ["stored", async () => true, true],
+    ["not stored", async () => false, false],
+    ["failing", async () => { throw new Error("D1 unavailable"); }, false],
+  ])("keeps a machine's new grant only after its one-time redemption is won (%s), and says whether it did", async (_label, store, grantStored) => {
     const env = makeEnv();
     const now = Date.parse("2026-07-14T12:00:00.000Z");
     const deviceSecret = "daemon-device-secret-with-at-least-32-bytes";
-    const escrowGrant = vi.fn(async (_args: { accessToken: string; refreshToken: string; machineKey: string }) => {});
+    const escrowGrant = vi.fn(async (_args: { accessToken: string; refreshToken: string; machineKey: string }) => store());
     const created = await handleRequest(
       request("POST", "/device/code", undefined, { device_secret: deviceSecret, machine_key: "machine-a" }),
       env,
@@ -193,6 +198,9 @@ describe("device authorization bridge", () => {
     );
     const raced = await Promise.all([redeem(), redeem()]);
     expect(raced.map((response) => response.status).sort()).toEqual([200, 401]);
+    // The machine skips its own upload only when the server says it kept the grant.
+    const won = raced.find((response) => response.status === 200)!;
+    expect(await won.json()).toMatchObject({ access_token: "approved-access-token", grant_stored: grantStored });
     expect(escrowGrant).toHaveBeenCalledTimes(1);
     expect(escrowGrant).toHaveBeenCalledWith({
       accessToken: "approved-access-token",

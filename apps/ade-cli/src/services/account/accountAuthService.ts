@@ -2618,8 +2618,10 @@ export function createAccountAuthService(args: {
       ? { ...baseRecord, suppressEnvCredential: true }
       : baseRecord;
     persistSession(record, "device_login_completed");
-    // The account server kept this sign-in's grant itself at /device/token.
-    writeGrantEscrowMarker({ userId: record.userId, via: "device" });
+    // The account server kept this sign-in's grant itself at /device/token
+    // only when it says so; otherwise (a failed store, an older server) the
+    // marker goes and the publisher uploads this grant.
+    writeGrantEscrowMarker(payload.grant_stored === true ? { userId: record.userId, via: "device" } : null);
     writeSignedInAt();
     authEpoch += 1;
     endOtherSignIns(normalizedSessionId);

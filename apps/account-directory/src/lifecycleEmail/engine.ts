@@ -42,11 +42,12 @@ import {
   LIFECYCLE_CAMPAIGN_IDS,
   LIFECYCLE_CAMPAIGNS,
   lifecycleCampaignOf,
-  RETRY_AFTER_MS,
+  retryAfterOf,
   type LifecycleCampaign,
   type LifecycleCandidate,
 } from "./campaigns";
 import { renderLifecycleEmail } from "./render";
+import { EMAIL_CAP_LONG_MAX, EMAIL_CAP_LONG_MS, EMAIL_CAP_SHORT_MS } from "./categories";
 
 export type LifecycleEmailEnv = WelcomeEmailEnv & {
   /** `0` stops every lifecycle send (the owner's switches stay as they are). */
@@ -54,12 +55,11 @@ export type LifecycleEmailEnv = WelcomeEmailEnv & {
   CLOUD_OWNER_TOKEN?: string;
 };
 
-const DAY_MS = 24 * 60 * 60_000;
 /** The share of each campaign's eligible accounts held out. */
 export const HOLDOUT_SHARE = 0.1;
-const CAP_SHORT_MS = 3 * DAY_MS;
-const CAP_LONG_MS = 7 * DAY_MS;
-const CAP_LONG_MAX = 2;
+const CAP_SHORT_MS = EMAIL_CAP_SHORT_MS;
+const CAP_LONG_MS = EMAIL_CAP_LONG_MS;
+const CAP_LONG_MAX = EMAIL_CAP_LONG_MAX;
 const RUN_MINUTE = 7;
 const CRON_BATCH = 20;
 const CRON_TICK_MAX = 40;
@@ -102,16 +102,17 @@ async function readSwitches(db: D1Database): Promise<Set<string>> {
 const OPEN_ROW_UPDATE = `(lifecycle_email_log.outcome in ('failed', 'skipped_cap') and lifecycle_email_log.claimed_at < ?8 and lifecycle_email_log.attempts < 3)
   or (lifecycle_email_log.outcome = 'sending' and lifecycle_email_log.claimed_at < ?9)`;
 
-/** SQL: emails (lifecycle claims and sends, the welcome email) to account ?1 since ?N, other than this campaign occurrence (?2, ?3). */
+/** SQL: emails (lifecycle claims and sends, the welcome email sent or being sent) to account ?1 since ?N, other than this campaign occurrence (?2, ?3). */
 const sentSince = (param: string) => `(
   (select count(*) from lifecycle_email_log c where c.user_id = ?1 and c.outcome in ('sending', 'sent') and c.claimed_at > ${param}
     and not (c.campaign_id = ?2 and c.occurrence = ?3))
-  + (select count(*) from welcome_emails w where w.user_id = ?1 and w.outcome = 'sent' and w.finished_at > ${param}))`;
+  + (select count(*) from welcome_emails w where w.user_id = ?1
+    and ((w.outcome = 'sent' and w.finished_at > ${param}) or (w.finished_at is null and w.claimed_at > ${param}))))`;
 const CAP_OK = `${sentSince("?6")} = 0 and ${sentSince("?7")} < ${CAP_LONG_MAX}`;
 
 type Binds = [string, string, string, string, number, number, number, number, number];
 const binds = (campaign: LifecycleCampaign, candidate: LifecycleCandidate, outcome: string, now: number): Binds => [
-  candidate.userId, campaign.id, candidate.occurrence, outcome, now, now - CAP_SHORT_MS, now - CAP_LONG_MS, now - RETRY_AFTER_MS, now - CLAIM_TIMEOUT_MS,
+  candidate.userId, campaign.id, candidate.occurrence, outcome, now, now - CAP_SHORT_MS, now - CAP_LONG_MS, now - retryAfterOf(campaign), now - CLAIM_TIMEOUT_MS,
 ];
 
 /**
@@ -130,7 +131,7 @@ async function claim(db: D1Database, campaign: LifecycleCampaign, candidate: Lif
   return (result.meta?.changes ?? 0) === 1;
 }
 
-/** A skip that settles the occurrence (or, for `skipped_cap`, holds it for a day). Never overwrites a settled row. */
+/** A skip that settles the occurrence (or, for `skipped_cap`, holds it for the campaign's retry wait). Never overwrites a settled row. */
 async function recordSkip(db: D1Database, campaign: LifecycleCampaign, candidate: LifecycleCandidate, reason: string, now: number): Promise<void> {
   await db.prepare(`
     insert into lifecycle_email_log (user_id, campaign_id, occurrence, outcome, claimed_at, attempts)
@@ -154,7 +155,7 @@ async function settledOutcome(db: D1Database, campaign: LifecycleCampaign, candi
     select outcome, claimed_at, attempts from lifecycle_email_log where user_id = ? and campaign_id = ? and occurrence = ?
   `).bind(candidate.userId, campaign.id, candidate.occurrence).first<{ outcome: string; claimed_at: number; attempts: number }>();
   if (!row) return null;
-  const retryable = (["failed", "skipped_cap"].includes(row.outcome) && row.claimed_at < now - RETRY_AFTER_MS && row.attempts < 3)
+  const retryable = (["failed", "skipped_cap"].includes(row.outcome) && row.claimed_at < now - retryAfterOf(campaign) && row.attempts < 3)
     || (row.outcome === "sending" && row.claimed_at < now - CLAIM_TIMEOUT_MS);
   return retryable ? null : row.outcome;
 }

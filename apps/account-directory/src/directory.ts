@@ -864,9 +864,37 @@ async function upsertMachine(
   env: Env,
   args: { userId: string; input: RegisterInput; nowMs: number },
 ): Promise<boolean> {
-  const { input } = args;
   if (await touchUnchangedMachine(env, args)) return true;
-  const result = await env.DB.prepare(`
+  const result = await upsertMachineStatement(env, args).run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+/**
+ * A forgotten computer's deliberate reconnect: the row and the end of its
+ * forgotten marker in one batch, as Forget writes them, so it is never in both
+ * tables. The marker goes only when the row went in (the cap can refuse it).
+ */
+async function upsertForgottenMachine(
+  env: Env,
+  args: { userId: string; input: RegisterInput; nowMs: number },
+): Promise<boolean> {
+  const [upserted] = await env.DB.batch([
+    upsertMachineStatement(env, args),
+    env.DB.prepare(`
+      delete from forgotten_machines
+       where user_id = ? and machine_key = ?
+         and exists (select 1 from machines where user_id = ? and machine_key = ?)
+    `).bind(args.userId, args.input.machineKey, args.userId, args.input.machineKey),
+  ]);
+  return (upserted?.meta?.changes ?? 0) > 0;
+}
+
+function upsertMachineStatement(
+  env: Env,
+  args: { userId: string; input: RegisterInput; nowMs: number },
+): D1PreparedStatement {
+  const { input } = args;
+  return env.DB.prepare(`
     insert into machines (
       user_id, machine_key, device_id, name, platform, device_type, pubkey,
       reachable_endpoints, power, sleep_state, sleep_state_at,
@@ -953,8 +981,7 @@ async function upsertMachine(
     args.userId,
     MAX_MACHINES_PER_ACCOUNT,
     input.retainRelayEndpoints ? 1 : 0,
-  ).run();
-  return (result.meta?.changes ?? 0) > 0;
+  );
 }
 
 /**
@@ -1162,17 +1189,15 @@ async function handleRegister(
     });
   }
 
-  if (!(await upsertMachine(env, { userId, input, nowMs }))) {
+  const upserted = gate.forgottenAt !== null
+    ? await upsertForgottenMachine(env, { userId, input, nowMs })
+    : await upsertMachine(env, { userId, input, nowMs });
+  if (!upserted) {
     // Another machine took the last slot after the gate looked. The revocation
     // still stands, and the grant goes back for the retry.
     if (gate.repair) await pairingProof.release();
     refuse("directory.register_refused", "too_many_machines", "account machine cap reached");
     return tooManyMachinesResponse();
-  }
-  if (gate.forgottenAt !== null) {
-    await env.DB.prepare("delete from forgotten_machines where user_id = ? and machine_key = ?")
-      .bind(userId, input.machineKey)
-      .run();
   }
   if (gate.repair) {
     const failed = await completeRepair(request, env, {
@@ -1483,26 +1508,29 @@ async function handleForget(
       from machines
      where user_id = ? and machine_key = ?
   `).bind(userId, machineKey).first<MachineRow>();
+  let forgottenAt: number;
   if (!existing) {
-    // Already forgotten answers as it did the first time (a retry).
+    // Already forgotten: a retry keeps the first time and finishes the
+    // cleanup below again (both steps are idempotent).
     const marker = await env.DB.prepare("select forgotten_at from forgotten_machines where user_id = ? and machine_key = ?")
       .bind(userId, machineKey)
       .first<{ forgotten_at: number }>();
-    if (marker) return json({ ok: true, machineKey, forgottenAt: marker.forgotten_at });
-    return json({ error: "machine not found", code: "not_found" }, { status: 404 });
+    if (!marker) return json({ error: "machine not found", code: "not_found" }, { status: 404 });
+    forgottenAt = marker.forgotten_at;
+  } else {
+    forgottenAt = Date.now();
+    // One batch: a marker without the row delete would list it anyway, a
+    // delete without the marker would bring it back on the next heartbeat.
+    await env.DB.batch([
+      env.DB.prepare(`
+        insert into forgotten_machines (user_id, machine_key, device_id, name, forgotten_at)
+        values (?, ?, ?, ?, ?)
+        on conflict (user_id, machine_key) do update set
+          device_id = excluded.device_id, name = excluded.name, forgotten_at = excluded.forgotten_at
+      `).bind(userId, machineKey, existing.device_id, existing.custom_name ?? existing.name, forgottenAt),
+      env.DB.prepare("delete from machines where user_id = ? and machine_key = ?").bind(userId, machineKey),
+    ]);
   }
-  const forgottenAt = Date.now();
-  // One batch: a marker without the row delete would list it anyway, a delete
-  // without the marker would bring it back on the next heartbeat.
-  await env.DB.batch([
-    env.DB.prepare(`
-      insert into forgotten_machines (user_id, machine_key, device_id, name, forgotten_at)
-      values (?, ?, ?, ?, ?)
-      on conflict (user_id, machine_key) do update set
-        device_id = excluded.device_id, name = excluded.name, forgotten_at = excluded.forgotten_at
-    `).bind(userId, machineKey, existing.device_id, existing.custom_name ?? existing.name, forgottenAt),
-    env.DB.prepare("delete from machines where user_id = ? and machine_key = ?").bind(userId, machineKey),
-  ]);
   await dropAccountProjectCopies(userId, [machineKey], env);
   const purged = await callActivityRelay(request, env, {
     operation: "forget",
@@ -1511,7 +1539,30 @@ async function handleForget(
     options: relayOptions,
   });
   logCloud("directory.machine_forgotten", { correlationId, activityPurged: purged.ok });
-  return json({ ok: true, machineKey, forgottenAt, ...(purged.ok ? {} : { activityPurged: false }) });
+  if (!purged.ok) {
+    // Hidden, but its Activity is still there: answer like Remove does, so the
+    // client retries and the retry purges again.
+    logDirectoryRefusal({
+      event: "directory.forget_refused",
+      userId,
+      machineKey,
+      deviceId: existing?.device_id ?? null,
+      code: "activity_purge_failed",
+      correlationId,
+      reason: purged.reason,
+    });
+    return json({
+      ok: false,
+      error: "activity purge failed",
+      code: "activity_purge_failed",
+      machineKey,
+      machineForgotten: true,
+      forgottenAt,
+      activityPurged: false,
+      detail: purged.reason,
+    }, { status: 502 });
+  }
+  return json({ ok: true, machineKey, forgottenAt });
 }
 
 /**

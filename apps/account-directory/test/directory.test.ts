@@ -1340,7 +1340,8 @@ describe("Remove signs the computer out, Forget hides it", () => {
       CLERK_SECRET_KEY: "sk_test_daex",
       CLERK_OAUTH_APPLICATION_ID: "oa_daex",
     }) as unknown as Env;
-    const relay = activityRelayStub();
+    let relayStatus = 200;
+    const relay = activityRelayStub(() => new Response(JSON.stringify({ ok: relayStatus === 200 }), { status: relayStatus }));
     // Clerk is faked at the network boundary; everything else (the JWKS
     // server) still goes out.
     const revoked: string[] = [];
@@ -1368,6 +1369,7 @@ describe("Remove signs the computer out, Forget hides it", () => {
       revoked,
       send,
       clerk: (status: (token: string) => number) => { clerkStatus = status; },
+      relayAnswers: (status: number) => { relayStatus = status; },
       registerAs: (token: string, machineKey: string, extra: Record<string, unknown> = {}) =>
         send("POST", "/account/machines/register", token, { ...registerBody(machineKey), ...extra }),
       keep: (token: string, machineKey: string, refreshToken: string) =>
@@ -1553,6 +1555,35 @@ describe("Remove signs the computer out, Forget hides it", () => {
     expect((await h.send("DELETE", "/account/machines/machine-a", token)).status).toBe(200);
     expect(h.data.rows("select machine_key from forgotten_machines")).toEqual([]);
     expect(h.data.rows("select reason, sign_out from revoked_machines")).toEqual([{ reason: "removed", sign_out: 1 }]);
+  });
+
+  it("answers a Forget whose Activity purge failed with 502 until a retry purges, and lists a reconnect in one write", async () => {
+    const h = signOutHarness();
+    const token = await mintToken({ sub: "user_1" });
+    expect((await h.registerAs(token, "machine-a")).status).toBe(200);
+
+    h.relayAnswers(503);
+    const failed = await h.send("POST", "/account/machines/machine-a/forget", token);
+    expect(failed.status).toBe(502);
+    expect(await failed.json()).toMatchObject({ code: "activity_purge_failed", machineForgotten: true, activityPurged: false });
+    expect(h.machineKeys()).toEqual([]);
+
+    // The retry finds the marker and still asks the relay to purge.
+    h.relayAnswers(200);
+    const before = h.relay.calls.length;
+    const retried = await h.send("POST", "/account/machines/machine-a/forget", token);
+    expect(retried.status).toBe(200);
+    expect(h.relay.calls.slice(before).map((call) => call.url)).toEqual([`${RELAY_URL}/attention/account/machines/machine-a?revoke=0`]);
+
+    // A reconnect whose marker delete fails lists nothing: never in both tables.
+    h.data.exec("create trigger keep_forgotten before delete on forgotten_machines begin select raise(abort, 'unavailable'); end");
+    await h.registerAs(token, "machine-a", { pairing: true }).catch(() => null);
+    expect(h.machineKeys()).toEqual([]);
+    expect(h.data.rows("select machine_key from forgotten_machines")).toEqual([{ machine_key: "machine-a" }]);
+    h.data.exec("drop trigger keep_forgotten");
+    expect((await h.registerAs(token, "machine-a", { pairing: true })).status).toBe(200);
+    expect(h.machineKeys()).toEqual(["machine-a"]);
+    expect(h.data.rows("select machine_key from forgotten_machines")).toEqual([]);
   });
 
   it("offers neither Remove nor Forget for a DAEX Cloud computer that still exists", async () => {

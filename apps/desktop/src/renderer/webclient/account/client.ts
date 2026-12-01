@@ -1598,6 +1598,12 @@ export class BrowserAccountClient {
         await response.body?.cancel().catch(() => undefined);
         throw new Error(`That computer is no longer in your ${BRAND.NAME} account.`);
       }
+      if (response.status === 502 && method === "POST") {
+        // The machine is hidden; only clearing its Activity failed. Forget is
+        // done (a later Forget retries the cleanup), so the caller reads the body.
+        const parsed: unknown = await response.clone().json().catch(() => null);
+        if (isRecord(parsed) && parsed.machineForgotten === true) return response;
+      }
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
         throw new Error(method === "POST"

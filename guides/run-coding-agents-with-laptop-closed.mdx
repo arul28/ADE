@@ -84,7 +84,7 @@ A chat waiting on your approval counts as idle, so the computer may sleep while 
 
 ## When a lane sits unused for days
 
-A cloud computer nobody uses is cleaned up after a while: 3 days idle on the Free plan, 10 days on a paid plan. DAEX warns you first, in the lane's chats, with **Keep it**. Before the computer goes, DAEX pushes the lane's work to its branch and saves each chat. The lane stays, and the next message (or **New computer**) makes a new computer on the same branch that continues the same chat.
+A cloud computer nobody uses is cleaned up after a while: 3 days idle on the Free plan, 10 days on a paid plan. DAEX warns you first, in the lane's chats and by email, with **Keep it**. Before the computer goes, DAEX saves the work that isn't on GitHub in DAEX Cloud; it never commits or pushes for you. Files git ignores, such as `.env` or a local database, are not kept, and the warning lists them. The lane and its chats stay, and the next message (or **New computer**) makes a new computer from the lane's branch with that work back on it.
 
 ## What it costs
 

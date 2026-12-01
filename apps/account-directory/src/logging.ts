@@ -61,7 +61,7 @@ const CLIENT_STATE_REGISTER_REFUSALS: ReadonlySet<string> = new Set([
  * bounds a burst.
  */
 export function logDirectoryRefusal(args: {
-  event: "directory.register_refused" | "directory.remove_refused" | "directory.supersede_refused";
+  event: "directory.register_refused" | "directory.remove_refused" | "directory.forget_refused" | "directory.supersede_refused";
   userId: string;
   machineKey: string;
   deviceId: string | null;

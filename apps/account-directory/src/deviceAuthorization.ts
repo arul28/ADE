@@ -64,13 +64,14 @@ export type DeviceAuthorizationRequestOptions = {
    * bound) whose token exchange returned a refresh token: the server keeps
    * that grant so a later "Remove from account" can end it
    * (`machineGrants.ts`). Injected for the same reason as `mintPairingGrant`.
-   * A failure never fails the sign-in.
+   * True once the grant is stored. A failure never fails the sign-in; the
+   * answer says `grant_stored: false` so the machine uploads the grant itself.
    */
   escrowGrant?: (args: {
     accessToken: string;
     refreshToken: string;
     machineKey: string;
-  }) => Promise<void>;
+  }) => Promise<boolean>;
 };
 
 export type DeviceAuthorizationRow = {
@@ -800,14 +801,19 @@ async function handleDeviceToken(
     : null;
   // Kept on the same terms: only once the consume is won, so a racing second
   // redemption stores nothing, and never at the cost of the sign-in.
-  if (row.machine_key && approvedToken.refresh_token && options.escrowGrant) {
-    await options.escrowGrant({
+  const grantStored = row.machine_key && approvedToken.refresh_token && options.escrowGrant
+    ? await options.escrowGrant({
       accessToken: approvedToken.access_token,
       refreshToken: approvedToken.refresh_token,
       machineKey: row.machine_key,
-    }).catch(() => {});
-  }
-  return json(pairingGrant ? { ...approvedToken, pairing_grant: pairingGrant } : approvedToken);
+    }).catch(() => false)
+    : false;
+  return json({
+    ...approvedToken,
+    ...(pairingGrant ? { pairing_grant: pairingGrant } : {}),
+    // The machine uploads the grant itself (`PUT .../grant`) unless this is true.
+    grant_stored: grantStored === true,
+  });
 }
 
 /** The request options with their production defaults filled in. */

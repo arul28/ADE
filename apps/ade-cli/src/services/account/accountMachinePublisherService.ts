@@ -71,6 +71,7 @@ import {
 import { trackBrainLoopWatchdogCommand } from "../runtime/brainLoopWatchdog";
 import { createEpisodeAnalytics } from "./episodeAnalytics";
 import { setLocalMachineForgottenAt, signOutRemovedComputer } from "./accountMachineSignOut";
+import { resendAccountLanes } from "./accountLaneIndexPublisher";
 import { readAccountHardwareId } from "./hardwareAnchor";
 import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { BRAND } from "../../../../desktop/src/shared/brand";
@@ -2381,7 +2382,12 @@ export function createBrainAccountMachinePublisherService(options: {
       );
     },
     // The Activity publisher reads this: a forgotten computer publishes none.
-    onForgottenChanged: (forgottenAt) => setLocalMachineForgottenAt(forgottenAt),
+    // Listed again ("Show again" or a reconnect): Forget dropped its lanes
+    // from the account index, so they go up again even if none changed.
+    onForgottenChanged: (forgottenAt) => {
+      setLocalMachineForgottenAt(forgottenAt);
+      if (forgottenAt == null) resendAccountLanes();
+    },
     // The only identity input that does not come out of `secretsDir`, which is
     // the entire point: everything else in this composition is destroyed by the
     // `~/.ade` wipe this anchor exists to survive. Cached for the process, so

@@ -505,12 +505,16 @@ export class AccountMachineDirectoryService {
         `That computer is no longer in your ${BRAND.NAME} account.`,
       );
     }
-    if (!response.ok) {
+    // 502 with machineForgotten: the machine is hidden and only clearing its
+    // Activity failed; Forget is done, and a later Forget retries the cleanup.
+    const body = response.ok || response.status === 502
+      ? await readBoundedAccountDirectoryJson(response).catch(() => null)
+      : null;
+    const record = body && typeof body === "object" ? body as Record<string, unknown> : {};
+    if (!response.ok && !(response.status === 502 && record.machineForgotten === true)) {
       await response.body?.cancel().catch(() => {});
       throw new Error(`Machine directory returned ${response.status}.`);
     }
-    const body = await readBoundedAccountDirectoryJson(response).catch(() => null);
-    const record = body && typeof body === "object" ? body as Record<string, unknown> : {};
     const forgottenAt = typeof record.forgottenAt === "number" && Number.isFinite(record.forgottenAt)
       ? record.forgottenAt
       : Date.now();

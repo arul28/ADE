@@ -84,9 +84,9 @@ describe("lifecycle email guards", () => {
   it("a dry run and an off campaign send nothing; confirm sends once, and only to accounts every guard passes", async () => {
     const data = sqliteD1();
     const env = environment(data.DB);
-    const [ok, optedOut, categoryOut, gone, erased, team, welcomed, busy] = await pickIds("a", false, 8);
+    const [ok, optedOut, categoryOut, gone, erased, team, welcomed, busy, welcoming] = await pickIds("a", false, 9);
     const [held] = await pickIds("h", true, 1);
-    const all = [ok, optedOut, categoryOut, gone, erased, team, welcomed, busy, held] as string[];
+    const all = [ok, optedOut, categoryOut, gone, erased, team, welcomed, busy, welcoming, held] as string[];
     data.exec("insert into email_opt_outs (user_id, opted_out_at) values (?, ?)", optedOut, NOW - DAY);
     data.exec("insert into email_category_opt_outs (user_id, category, opted_out_at) values (?, 'winback', ?)", categoryOut, NOW - DAY);
     data.exec("insert into account_erasures (user_id, deleted_at) values (?, ?)", erased, NOW - 60_000);
@@ -94,6 +94,8 @@ describe("lifecycle email guards", () => {
     clerk[team!] = { internal: true };
     // The day-2 welcome email a day ago: inside the 3-day cap.
     data.exec("insert into welcome_emails (user_id, signed_up_at, due_at, finished_at, outcome) values (?, ?, ?, ?, 'sent')", welcomed, NOW - 3 * DAY, NOW - 2 * DAY, NOW - DAY);
+    // The welcome email being sent right now (claimed, not finished): counts too.
+    data.exec("insert into welcome_emails (user_id, signed_up_at, due_at, claimed_at, attempts) values (?, ?, ?, ?, 1)", welcoming, NOW - DAY, NOW, NOW - 60_000);
     // Two other lifecycle emails this week, neither in the last 3 days: the 7-day cap of 2.
     data.exec("insert into lifecycle_email_log (user_id, campaign_id, occurrence, outcome, claimed_at, sent_at) values (?, 'weekly_digest', '2026-W47', 'sent', ?, ?)", busy, NOW - 6 * DAY, NOW - 6 * DAY);
     data.exec("insert into lifecycle_email_log (user_id, campaign_id, occurrence, outcome, claimed_at, sent_at) values (?, 'no_computer_day3', '', 'sent', ?, ?)", busy, NOW - 4 * DAY, NOW - 4 * DAY);
@@ -114,6 +116,7 @@ describe("lifecycle email guards", () => {
       [team!]: "skipped:internal",
       [welcomed!]: "skipped:frequency_cap",
       [busy!]: "skipped:frequency_cap",
+      [welcoming!]: "skipped:frequency_cap",
       [held!]: "would_hold_out",
     });
     expect(resendTo).toEqual([]);

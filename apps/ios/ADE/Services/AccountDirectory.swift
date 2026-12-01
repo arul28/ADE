@@ -749,6 +749,10 @@ extension AccountDirectoryClient {
     case 200...299:
       let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
       return (payload?["forgottenAt"] as? NSNumber)?.doubleValue
+    case 502 where ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["machineForgotten"] as? Bool == true:
+      // Hidden; only clearing its Activity failed. A later Forget retries that.
+      let payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+      return (payload?["forgottenAt"] as? NSNumber)?.doubleValue
     case 401, 403:
       throw DirectoryError.unauthorized
     case 404:

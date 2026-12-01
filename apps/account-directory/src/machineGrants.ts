@@ -167,15 +167,16 @@ export async function storeMachineGrant(
 export async function escrowDeviceGrant(
   env: MachineGrantEnv,
   args: { accessToken: string; refreshToken: string; machineKey: string; nowMs: number },
-): Promise<void> {
+): Promise<boolean> {
   let userId: string;
   try {
     userId = await verifyCallerToken(args.accessToken, env);
   } catch {
-    return;
+    return false;
   }
   const outcome = await storeMachineGrant(env, { userId, machineKey: args.machineKey, refreshToken: args.refreshToken, nowMs: args.nowMs, revokeOlder: true });
   if (outcome !== "stored") logCloud("directory.grant_not_kept", { outcome, machineKeyPrefix: args.machineKey.slice(0, 8) });
+  return outcome === "stored";
 }
 
 /** Hand one refresh token to Clerk's revoke endpoint. True once Clerk says the grant is gone. */

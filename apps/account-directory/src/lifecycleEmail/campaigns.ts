@@ -69,6 +69,8 @@ export type LifecycleCampaign = {
   idempotencyKey: (userId: string, occurrence: string) => Promise<string>;
   /** Cron campaigns: whether the tick at `scheduledMs` (UTC) runs this campaign. */
   runsAt?: (scheduledMs: number) => boolean;
+  /** How long a failed or capped try waits before the next (default `RETRY_AFTER_MS`); shorter for a campaign whose window is shorter than a day. */
+  retryAfterMs?: number;
   /** Cron campaigns: up to `limit` accounts due now that have no settled row for that occurrence (`openRowSql`). */
   candidates?: (db: D1Database, now: number, limit: number) => Promise<LifecycleCandidate[]>;
   /** At send time, after suppression: re-checks what the account server knows and builds the copy, or skips. */
@@ -77,9 +79,10 @@ export type LifecycleCampaign = {
 
 /**
  * SQL: `alias.user_id` has no row of this campaign's occurrence that settles
- * it. A failed try or a cap skip a day old may run again (up to 3 tries), and
- * a claim 10 minutes old is a send that died. Binds: campaign id, then
- * `openRowBinds(now)`. The engine's claim takes over exactly these rows.
+ * it. A failed try or a cap skip a day old (the campaign's `retryAfterMs`)
+ * may run again (up to 3 tries), and a claim 10 minutes old is a send that
+ * died. Binds: campaign id, then `openRowBinds(now, retryAfterMs)`. The
+ * engine's claim takes over exactly these rows.
  */
 export function openRowSql(alias: string, occurrenceSql: string): string {
   return `not exists (select 1 from lifecycle_email_log l where l.user_id = ${alias}.user_id and l.campaign_id = ? and l.occurrence = ${occurrenceSql}
@@ -87,7 +90,8 @@ export function openRowSql(alias: string, occurrenceSql: string): string {
 }
 export const RETRY_AFTER_MS = DAY_MS;
 export const CLAIM_TIMEOUT_MS = 10 * 60_000;
-export const openRowBinds = (now: number): [number, number] => [now - RETRY_AFTER_MS, now - CLAIM_TIMEOUT_MS];
+export const retryAfterOf = (campaign: Pick<LifecycleCampaign, "retryAfterMs">): number => campaign.retryAfterMs ?? RETRY_AFTER_MS;
+export const openRowBinds = (now: number, retryAfterMs = RETRY_AFTER_MS): [number, number] => [now - retryAfterMs, now - CLAIM_TIMEOUT_MS];
 
 const idempotencyFor = (prefix: string, campaign: LifecycleCampaignId) => async (userId: string, occurrence: string) =>
   `${prefix}/${await uuidFromSeed(`ade-lifecycle-email-v1:${campaign}:${userId}:${occurrence}`)}`;
@@ -185,6 +189,7 @@ const noComputerDay3: LifecycleCampaign = {
       select w.user_id from welcome_emails w
       where w.signed_up_at <= ? and w.signed_up_at > ?
         and not exists (select 1 from machines m where m.user_id = w.user_id)
+        and not exists (select 1 from forgotten_machines f where f.user_id = w.user_id)
         and not exists (select 1 from cloud_computers c where c.user_id = w.user_id)
         and ${openRowSql("w", "''")}
       order by w.signed_up_at limit ?
@@ -195,6 +200,7 @@ const noComputerDay3: LifecycleCampaign = {
     const row = await db.prepare(`
       select w.signed_up_at,
         exists (select 1 from machines where user_id = w.user_id)
+          or exists (select 1 from forgotten_machines where user_id = w.user_id)
           or exists (select 1 from cloud_computers where user_id = w.user_id) as has_computer
       from welcome_emails w where w.user_id = ?
     `).bind(userId).first<{ signed_up_at: number; has_computer: number }>();
@@ -228,6 +234,8 @@ const noComputerDay3: LifecycleCampaign = {
 // with activity, computers signed in that week, and lanes with a pull request.
 
 const DIGEST_UTM = "weekly_digest";
+/** A failed try runs again within the same Monday's window (a day later, the week has moved on). */
+const DIGEST_RETRY_AFTER_MS = 60 * 60_000;
 
 /** Monday 00:00 UTC of the week before `now`, and its ISO-week key (`2026-W48`). */
 export function previousWeek(now: number): { startMs: number; endMs: number; key: string } {
@@ -252,6 +260,7 @@ const weeklyDigest: LifecycleCampaign = {
   from: SUPPORT_FROM,
   idempotencyKey: idempotencyFor("lifecycle-weekly-digest", "weekly_digest"),
   runsAt: (ms) => new Date(ms).getUTCDay() === 1 && utcHour(ms) >= 15 && utcHour(ms) <= 20,
+  retryAfterMs: DIGEST_RETRY_AFTER_MS,
   async candidates(db, now, limit) {
     const week = previousWeek(now);
     const { results } = await db.prepare(`
@@ -261,7 +270,7 @@ const weeklyDigest: LifecycleCampaign = {
       ) a
       where ${openRowSql("a", "?")}
       limit ?
-    `).bind(utcDay(week.startMs), utcDay(week.endMs), week.startMs, week.endMs, "weekly_digest", week.key, ...openRowBinds(now), limit)
+    `).bind(utcDay(week.startMs), utcDay(week.endMs), week.startMs, week.endMs, "weekly_digest", week.key, ...openRowBinds(now, DIGEST_RETRY_AFTER_MS), limit)
       .all<{ user_id: string }>();
     return results.map((row) => ({ userId: row.user_id, occurrence: week.key }));
   },

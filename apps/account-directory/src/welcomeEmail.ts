@@ -57,7 +57,14 @@ import {
 import { logCloud, reportCloudFailure, warnCloud } from "./cloud/store";
 import { accountDistinctId, uuidFromSeed } from "./sinkUtils";
 import { trustedHttpsOrigin } from "./trustedOrigin";
-import { CATEGORY_LABELS, lifecycleCategoryOf, type LifecycleCategory } from "./lifecycleEmail/categories";
+import {
+  CATEGORY_LABELS,
+  EMAIL_CAP_LONG_MAX,
+  EMAIL_CAP_LONG_MS,
+  EMAIL_CAP_SHORT_MS,
+  lifecycleCategoryOf,
+  type LifecycleCategory,
+} from "./lifecycleEmail/categories";
 
 export type WelcomeEmailEnv = {
   DB?: D1Database;
@@ -96,6 +103,7 @@ type Outcome =
   | "failed"
   | "skipped_stale"
   | "skipped_opted_out"
+  | "skipped_cap"
   | "skipped_no_account"
   | "skipped_internal"
   | "skipped_no_address";
@@ -216,8 +224,23 @@ async function sendOne(env: WelcomeEmailEnv, db: D1Database, row: DueRow, sender
     await db.prepare("update welcome_emails set claimed_at = null where user_id = ? and finished_at is null").bind(row.user_id).run();
   };
 
-  const optedOut = await db.prepare("select 1 as found from email_opt_outs where user_id = ?").bind(row.user_id).first<{ found: number }>();
+  // Stopping all tips, or only getting-started emails (its lifecycle category), stops this one.
+  const optedOut = await db.prepare(`
+    select 1 as found from email_opt_outs where user_id = ?1
+    union all select 1 from email_category_opt_outs where user_id = ?1 and category = 'onboarding'
+    limit 1
+  `).bind(row.user_id).first<{ found: number }>();
   if (optedOut) return finish(db, row.user_id, "skipped_opted_out");
+  // The lifecycle emails' cap holds for this one too. Read after the claim,
+  // which a lifecycle claim counts, so the two never both go.
+  const recent = await db.prepare(`
+    select
+      (select count(*) from lifecycle_email_log where user_id = ?1 and outcome in ('sending', 'sent') and claimed_at > ?2) as short,
+      (select count(*) from lifecycle_email_log where user_id = ?1 and outcome in ('sending', 'sent') and claimed_at > ?3) as long
+  `).bind(row.user_id, claimedAt - EMAIL_CAP_SHORT_MS, claimedAt - EMAIL_CAP_LONG_MS).first<{ short: number; long: number }>();
+  if (Number(recent?.short ?? 0) > 0 || Number(recent?.long ?? 0) >= EMAIL_CAP_LONG_MAX) {
+    return finish(db, row.user_id, "skipped_cap");
+  }
 
   let lookup: ClerkUserLookup;
   try {
