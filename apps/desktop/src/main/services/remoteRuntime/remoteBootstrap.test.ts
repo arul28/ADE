@@ -366,7 +366,7 @@ describe("buildRemoteRuntimeEnvironmentPrefix", () => {
 });
 
 describe("validateRemoteRuntimeInitializeResult", () => {
-  it("accepts a multi-project runtime with the expected version and keeps the removeCopy capability", () => {
+  it("accepts a multi-project runtime with the expected version and keeps the optional capabilities it reports", () => {
     const info = validateRemoteRuntimeInitializeResult({
       expectedVersion: "1.0.0",
       result: {
@@ -382,12 +382,14 @@ describe("validateRemoteRuntimeInitializeResult", () => {
             clone: true,
             listMyGitHubRepos: true,
             removeCopy: true,
+            copySize: true,
           },
         },
       },
     });
-    // An optional capability the brain reports must reach the desktop, or a remote folder delete is refused.
-    expect(info.capabilities.machineProjects.removeCopy).toBe(true);
+    // An optional capability the brain reports must reach the desktop, or a
+    // remote folder delete is refused and a remote copy's size reads "Update".
+    expect(info.capabilities.machineProjects).toMatchObject({ removeCopy: true, copySize: true });
   });
 
   it("reads the far brain's update facts onto this computer's clock, and ignores sleep-blind uptime", () => {
