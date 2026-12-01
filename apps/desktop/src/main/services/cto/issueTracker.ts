@@ -23,6 +23,7 @@ import type {
   LinearIssueOrdering,
   NormalizedLinearIssue,
 } from "../../../shared/types";
+import type { LinearIssueImagesResult } from "./linearImages";
 
 export type IssueTrackerCandidateQuery = {
   projectSlugs: string[];
@@ -115,6 +116,22 @@ export type IssueTrackerFollowUpResult =
   | { created: true; issue: NormalizedLinearIssue; relation: string | null }
   | { created: false; reason: "duplicate"; duplicateOf: Pick<NormalizedLinearIssue, "id" | "identifier" | "title" | "url" | "stateName"> };
 
+/** What a lifecycle change did: the issue, whether it changed, and one line that says how to undo it. */
+export type IssueTrackerLifecycleResult = {
+  changed: boolean;
+  issue: Pick<NormalizedLinearIssue, "id" | "identifier" | "title" | "url" | "stateName"> | null;
+  message: string;
+};
+
+export type IssueTrackerCommentDeleteResult = {
+  deleted: true;
+  commentId: string;
+  issueIdentifier: string | null;
+  /** The comment's text: Linear cannot bring a deleted comment back, so posting this again is the undo. */
+  previousBody: string;
+  message: string;
+};
+
 export type IssueTracker = {
   runGraphQL(args: {
     query: string;
@@ -182,6 +199,22 @@ export type IssueTracker = {
    * so an issue that is already completed or canceled is left as it is.
    */
   cancelIssue(issueId: string): Promise<{ canceled: boolean; issue: NormalizedLinearIssue | null }>;
+  /** Archives an issue; `restoreIssue` undoes it. */
+  archiveIssue(issueId: string): Promise<IssueTrackerLifecycleResult>;
+  /** Brings back an archived issue or one in Linear's trash. */
+  restoreIssue(issueId: string): Promise<IssueTrackerLifecycleResult>;
+  /** Moves an issue to Linear's trash (never a permanent delete); `restoreIssue` undoes it. */
+  deleteIssue(issueId: string): Promise<IssueTrackerLifecycleResult>;
+  /** Moves a completed or canceled issue back to its team's first open state. */
+  reopenIssue(issueId: string): Promise<IssueTrackerLifecycleResult>;
+  /** Links the issue as a duplicate of another and moves it to its team's Duplicate (or Canceled) state. */
+  markIssueDuplicate(args: { issueId: string; duplicateOfId: string }): Promise<IssueTrackerLifecycleResult & { relationId: string | null }>;
+  deleteComment(commentId: string): Promise<IssueTrackerCommentDeleteResult>;
+  /**
+   * Downloads the Linear-hosted pictures of an issue (its description, its
+   * comments, or both) into `<cacheDir>/linear/<issue>/` (`linearImages.ts`).
+   */
+  fetchIssueImages(args: { issueId: string; cacheDir: string; scope?: "issue" | "comments" | "all" }): Promise<LinearIssueImagesResult>;
   listNotifications(args?: { first?: number; includeRead?: boolean }): Promise<LinearInboxNotification[]>;
   markNotification(args: { notificationId: string; action: "read" | "archive" }): Promise<void>;
   createProjectUpdate(args: { projectId: string; body: string; health?: "onTrack" | "atRisk" | "offTrack" | null }): Promise<{ id: string; url: string | null }>;

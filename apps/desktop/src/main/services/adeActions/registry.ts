@@ -379,6 +379,7 @@ import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/pro
 import { machineSecretTempFiles } from "../secrets/secretTempFiles";
 import { isClaudePromptCacheTtl } from "../../../shared/claudePromptCache";
 import { BRAND } from "../../../shared/brand";
+import { resolveAdeLayout } from "../../../shared/adeLayout";
 
 export { ADE_ACTION_DOMAIN_NAMES } from "./domains";
 export type { AdeActionDomain } from "./domains";
@@ -3910,6 +3911,22 @@ function buildLinearIssueTrackerDomainService(runtime: AdeRuntime): OpaqueServic
     },
     async getIssuePickerData() {
       return await tracker.getIssuePickerData();
+    },
+    // The pictures go into this project's cache on this machine, never a
+    // folder the caller names.
+    async fetchIssueImages(args?: unknown) {
+      const actionArgs = asActionRecord(args);
+      const issueId = typeof actionArgs.issueId === "string" ? actionArgs.issueId.trim() : "";
+      if (!issueId) throw new Error("fetchIssueImages requires issueId.");
+      const scope = actionArgs.scope === "issue" || actionArgs.scope === "comments" ? actionArgs.scope : "all";
+      return await tracker.fetchIssueImages({ issueId, scope, cacheDir: resolveAdeLayout(runtime.projectRoot).cacheDir });
+    },
+    async markIssueDuplicate(args?: unknown) {
+      const actionArgs = asActionRecord(args);
+      const issueId = typeof actionArgs.issueId === "string" ? actionArgs.issueId.trim() : "";
+      const duplicateOfId = typeof actionArgs.duplicateOfId === "string" ? actionArgs.duplicateOfId.trim() : "";
+      if (!issueId || !duplicateOfId) throw new Error("markIssueDuplicate requires issueId and duplicateOfId.");
+      return await tracker.markIssueDuplicate({ issueId, duplicateOfId });
     },
   };
 }

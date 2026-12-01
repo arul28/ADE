@@ -26,30 +26,41 @@ export function createRunSlots(limits: { max: number; perConnection: number; wai
   /**
    * A run slot for one call: at once when one is free, else after waiting in
    * line up to `waitMs`. Null once the call holds a slot; otherwise the cap
-   * that kept it out. A waiter is woken by a release, never by a poll, and its
-   * one timer is cleared when it is. The timer does not keep the process alive.
+   * that kept it out, or "cancelled" when `signal` aborted first (the app
+   * cancelled the call), which leaves the line at once. A waiter is woken by a
+   * release, never by a poll, and its one timer is cleared when it is. The
+   * timer does not keep the process alive.
    */
-  const take = async (connectionId: string): Promise<FullCap | null> => {
+  const take = async (connectionId: string, signal?: AbortSignal): Promise<FullCap | "cancelled" | null> => {
+    if (signal?.aborted) return "cancelled";
     if (freeFor(connectionId)) {
       hold(connectionId);
       return null;
     }
     if (waiters.length >= limits.maxWaiters) return fullCap();
-    return await new Promise<FullCap | null>((resolve) => {
-      const timer = setTimeout(() => {
+    return await new Promise<FullCap | "cancelled" | null>((resolve) => {
+      const leave = (answer: FullCap | "cancelled") => {
         const index = waiters.indexOf(waiter);
         if (index >= 0) waiters.splice(index, 1);
-        resolve(fullCap());
-      }, limits.waitMs);
+        signal?.removeEventListener("abort", onAbort);
+        resolve(answer);
+      };
+      const onAbort = () => {
+        clearTimeout(timer);
+        leave("cancelled");
+      };
+      const timer = setTimeout(() => leave(fullCap()), limits.waitMs);
       timer.unref?.();
       const waiter = {
         connectionId,
         grant: () => {
           clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
           resolve(null);
         },
       };
       waiters.push(waiter);
+      signal?.addEventListener("abort", onAbort, { once: true });
     });
   };
 

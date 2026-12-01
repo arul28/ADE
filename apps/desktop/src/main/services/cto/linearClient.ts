@@ -804,6 +804,73 @@ export function createLinearClient(args: LinearClientArgs) {
     });
   };
 
+  /** Runs one lifecycle mutation that answers `{ success }`, and fails when Linear says it did not. */
+  const runSuccessMutation = async (name: string, query: string, id: string): Promise<void> => {
+    const data = await request<Record<string, { success?: boolean } | undefined>>({
+      query,
+      variables: { id },
+      maxRetries: 1,
+    });
+    if (data[name]?.success !== true) throw new Error(`Linear did not report success for ${name}.`);
+  };
+
+  /** Archives an issue. `issueUnarchive` brings it back. */
+  const archiveIssue = (issueId: string): Promise<void> => runSuccessMutation(
+    "issueArchive",
+    `mutation ArchiveIssue($id: String!) { issueArchive(id: $id) { success } }`,
+    issueId,
+  );
+
+  /** Brings back an archived issue, or one in Linear's trash. */
+  const unarchiveIssue = (issueId: string): Promise<void> => runSuccessMutation(
+    "issueUnarchive",
+    `mutation UnarchiveIssue($id: String!) { issueUnarchive(id: $id) { success } }`,
+    issueId,
+  );
+
+  /**
+   * Moves an issue to Linear's trash. Never `permanentlyDelete`: Linear keeps
+   * a trashed issue for its grace period, and `issueUnarchive` restores it.
+   */
+  const deleteIssue = (issueId: string): Promise<void> => runSuccessMutation(
+    "issueDelete",
+    `mutation DeleteIssue($id: String!) { issueDelete(id: $id) { success } }`,
+    issueId,
+  );
+
+  /** One comment's text and issue, or null when Linear has no such comment. */
+  const fetchComment = async (commentId: string): Promise<{ id: string; body: string; issueIdentifier: string | null } | null> => {
+    const data = await request<{ comment?: Record<string, unknown> | null }>({
+      query: `query CommentById($id: String!) { comment(id: $id) { id body issue { identifier } } }`,
+      variables: { id: commentId },
+      maxRetries: 1,
+    });
+    const comment = data.comment && isRecord(data.comment) ? data.comment : null;
+    const id = comment ? asString(comment.id) : null;
+    if (!comment || !id) return null;
+    return {
+      id,
+      body: asString(comment.body) ?? "",
+      issueIdentifier: isRecord(comment.issue) ? asString(comment.issue.identifier) : null,
+    };
+  };
+
+  /** Deletes a comment. Linear has no way to bring one back. */
+  const deleteComment = (commentId: string): Promise<void> => runSuccessMutation(
+    "commentDelete",
+    `mutation DeleteComment($id: String!) { commentDelete(id: $id) { success } }`,
+    commentId,
+  );
+
+  /**
+   * The Authorization value for Linear's upload host (`linearImages.ts`),
+   * fresh like an API call's. Sent only to that host.
+   */
+  const uploadAuthorization = async (): Promise<string> => {
+    await ensureFreshAuth();
+    return toAuthorizationHeaderValue(args.credentials.getTokenOrThrow(), args.credentials.getStatus().authMode);
+  };
+
   const resolveTeamId = async (teamKeyOrId: string): Promise<string> => {
     const value = teamKeyOrId.trim();
     if (/^[0-9a-f-]{36}$/i.test(value)) return value;
@@ -1426,6 +1493,12 @@ export function createLinearClient(args: LinearClientArgs) {
     updateIssue,
     createComment,
     updateComment,
+    fetchComment,
+    deleteComment,
+    archiveIssue,
+    unarchiveIssue,
+    deleteIssue,
+    uploadAuthorization,
     addLabel,
     addIssueLabel,
     removeIssueLabel,

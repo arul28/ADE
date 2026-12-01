@@ -38,6 +38,7 @@ import {
   toQueuedMessage,
 } from "../../../shared/chatLaunch";
 import { DEFAULT_LANE_START, laneStartSourceBranch, type LaneStart } from "../../../shared/laneStart";
+import { mainCheckoutNoteLines } from "../../../shared/mainCheckoutNotes";
 import {
   deriveDeterministicLaneNameFromPrompt,
   deriveDeterministicLaneTitleFromPrompt,
@@ -47,6 +48,7 @@ import { expectedErrorKind } from "../../../shared/expectedError";
 import { formatLaneBaseAge } from "../../../shared/defaultRemoteLaneBase";
 import type { Logger } from "../logging/logger";
 import { getErrorMessage } from "../shared/utils";
+import { runGit } from "../git/git";
 import type { LaneCreateRuntimeOptions } from "../lanes/laneService";
 import type { ChatLaunchEnvironmentPlan } from "../lanes/laneEnvironmentSetup";
 import { createChatLaunchRecordStore, type ChatLaunchRecord as LaunchRecord } from "./chatLaunchRecords";
@@ -365,6 +367,9 @@ export function describeUnfetchedBase(args: {
 function laneIsAutoNamed(record: { laneConfig?: ChatLaunchLaneConfig | null }): boolean {
   return !record.laneConfig || record.laneConfig.autoName === true;
 }
+
+/** How long the main checkout's `git status` may take before its notes are left out. */
+const MAIN_CHECKOUT_STATUS_TIMEOUT_MS = 10_000;
 
 export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
   const { logger } = deps;
@@ -693,6 +698,35 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
     });
   };
 
+  /**
+   * What a lane that starts from the main checkout's own branch should say
+   * about that checkout: uncommitted files the lane starts without (a `local`
+   * start; `uncommitted` copies them), and how far the branch is behind its
+   * upstream as last fetched. Warnings only. One local `git status` in the
+   * main checkout, no fetch, and only for a `local` or `uncommitted` start
+   * from the branch the main checkout has checked out; [] on any failure.
+   */
+  const mainCheckoutNotes = async (start: LaneStart | null): Promise<string[]> => {
+    if (!deps.projectRoot || !start || start.on === "remote") return [];
+    const defaults = laneDefaults();
+    const branch = laneStartSourceBranch(start, { defaultBranch: defaults?.defaultBranch, primaryBranch: defaults?.primaryBranch });
+    if (!branch || defaults?.primaryBranch !== branch) return [];
+    const status = await runGit(["status", "--porcelain=v1", "--branch"], { cwd: deps.projectRoot, timeoutMs: MAIN_CHECKOUT_STATUS_TIMEOUT_MS })
+      .catch(() => null);
+    if (!status || status.exitCode !== 0) return [];
+    const [head = "", ...files] = status.stdout.split(/\r?\n/).filter((line) => line.trim());
+    // `## main...origin/main [ahead 1, behind 40]`
+    const parsed = /^## (\S+?)(?:\.\.\.(\S+))?(?: \[([^\]]*)\])?$/.exec(head.trim());
+    if (!parsed || parsed[1] !== branch) return [];
+    return mainCheckoutNoteLines({
+      for: "new-lane",
+      uncommittedFiles: start.on === "local" ? files.length : 0,
+      behind: parsed[2] ? Number(/behind (\d+)/.exec(parsed[3] ?? "")?.[1] ?? 0) : 0,
+      upstream: parsed[2] ?? null,
+      branch,
+    });
+  };
+
   const runCheckoutStage = async (record: LaunchRecord, startFetched: boolean): Promise<void> => {
     const runtime = runtimeFor(record.snapshot.launchId);
     const interrupted = findInterruptedLane(record);
@@ -739,6 +773,7 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
     const config = record.laneConfig;
     let lane: LaneSummary;
     let branchNote: string | null = null;
+    let mainNotes: Promise<string[]> = Promise.resolve([]);
     if (config?.mode === "existing") {
       if (!config.branchRef) throw new Error("Importing a branch needs a branch ref.");
       if (!deps.laneService.importBranch) throw new Error("This runtime cannot import an existing branch.");
@@ -762,6 +797,8 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
       );
     } else {
       const start = launchStart(record);
+      // Read beside the checkout; it never fails the launch.
+      mainNotes = mainCheckoutNotes(start).catch(() => []);
       lane = await deps.laneService.create(
         {
           name: record.snapshot.laneName,
@@ -785,7 +822,8 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
     if (lane.createdFrom?.startRef) record.snapshot.baseRef = lane.createdFrom.startRef;
     // Where the lane really started, so a caller can tell what its work is on.
     record.snapshot.startSha = lane.createdFrom?.startSha || null;
-    if (lane.createdFrom?.notes.length) record.snapshot.startNotes = [...lane.createdFrom.notes];
+    const startNotes = [...(lane.createdFrom?.notes ?? []), ...await mainNotes];
+    if (startNotes.length) record.snapshot.startNotes = startNotes;
     else delete record.snapshot.startNotes;
     const restoreNote = await restoreSavedWork(record, lane.id, lane.worktreePath);
     // Appearance is a nicety; a color collision must never fail the launch.

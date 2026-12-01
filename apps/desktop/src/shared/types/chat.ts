@@ -566,6 +566,13 @@ export type AgentChatSpawnCompletion = {
    * parent's completion row ("· on Mac mini") with a read hint.
    */
   childMachineName?: string;
+  /**
+   * Set when a CTO got this report as a quiet line on purpose: the chat was
+   * relinked to the CTO because the chat that started it is gone, and this
+   * turn neither failed nor carried a PR event. The stall judge counts such a
+   * line as told (`ctoChildReports.ts`).
+   */
+  ctoQuiet?: "orphan";
 };
 
 /**
@@ -590,6 +597,8 @@ export type SpawnCompletedNotice = {
   status: AgentChatSpawnCompletion["status"] | null;
   /** Whether the child reports back (`subagent`) or not (`peer`); null when the detail lost its completion. */
   spawnKind: AgentChatSpawnKind | null;
+  /** Set when the CTO got this line quietly on purpose (`AgentChatSpawnCompletion.ctoQuiet`). */
+  ctoQuiet: "orphan" | null;
 };
 
 /**
@@ -632,6 +641,7 @@ export function readSpawnCompletedNotice(event: AgentChatEvent): SpawnCompletedN
     childTurnId: completion?.childTurnId?.trim() || null,
     status: completion?.status ?? null,
     spawnKind: completion?.spawnKind ?? null,
+    ctoQuiet: completion?.ctoQuiet === "orphan" ? "orphan" : null,
   };
 }
 
@@ -732,7 +742,9 @@ export type AgentChatHostContinuationMetadata = {
     /** The person answered a card the agent posted (an ADE Cloud size request), or the change it asked for ended. */
     | "card_answer"
     /** ADE's stall judge telling the CTO a chat it started is stuck. */
-    | "cto_stall_nudge";
+    | "cto_stall_nudge"
+    /** News from chats the CTO follows (`followChat`, `cto/ctoChatFollows.ts`). */
+    | "cto_follow";
   /**
    * The ADE row's one line for `reason` (`HOST_CONTINUATION_REASON_LABEL`),
    * stamped by the host so clients need no table of their own. Older hosts
@@ -755,6 +767,7 @@ export const HOST_CONTINUATION_REASON_LABEL: Readonly<Record<AgentChatHostContin
   interrupted_turn_recovery: "Resuming your last request after a restart",
   stall_nudge: "Asked for a status check",
   cto_stall_nudge: "A chat it started looks stuck",
+  cto_follow: "News from chats it follows",
   continuity_recovery: `Rebuilt this chat's thread from ${BRAND.NAME} history`,
   plan_followup: "Sent your plan decision",
   background_work_ended: "A background job it was waiting on finished",
@@ -1515,6 +1528,24 @@ export type AgentChatBoardMoveMetadata = {
 };
 
 /**
+ * The chat that sent a message, when that chat is not the person. Today only
+ * the CTO, from its `sendChatMessage`, `steerChat` and `spawnChat` tools, on
+ * its own machine or another. It travels in the message's metadata, so the
+ * machine that runs the chat reads it the same way.
+ */
+export type AgentChatSentByMetadata = {
+  kind: "cto";
+  /** The CTO thread that sent it, on the CTO's machine. */
+  sessionId?: string;
+};
+
+/** The metadata a CTO adds to a message it sends to a chat. */
+export function ctoSentByMetadata(ctoSessionId: string): { sentBy: AgentChatSentByMetadata } {
+  const sessionId = ctoSessionId.trim();
+  return { sentBy: { kind: "cto", ...(sessionId ? { sessionId } : {}) } };
+}
+
+/**
  * Who wrote a person-side message, draft or thread comment (lane sharing).
  * The host sets it from what it verified; a client value is always stripped
  * (`messageAuthor.ts`). Absent means the host's own user: every row written
@@ -1539,6 +1570,13 @@ export type AgentChatEventMetadata = Record<string, unknown> & {
   plainPrompt?: true;
   /** Identifies the outside app that sent this person-side message through ADE MCP. */
   remoteMcp?: { connectionId: string; label: string };
+  /**
+   * A chat that sent this message on the person's behalf, when it is not the
+   * person: the CTO messaging or steering a chat (`AgentChatSentByMetadata`).
+   * A claim that only lowers trust: the message stops counting as the
+   * person's own, and the agent is told who sent it.
+   */
+  sentBy?: AgentChatSentByMetadata;
   /** Marks a synthetic unattended turn started by ADE's durable scheduler. */
   scheduledWake?: AgentChatScheduledWakeMetadata;
   /** Rides a `subagent` completion delivery so the renderer can render its
@@ -3940,7 +3978,19 @@ export type AgentChatTranscriptEntry = {
   itemId?: string;
   /** Codex narration/final label, kept separate through transcript flattening. */
   phase?: AgentChatTextPhase;
+  /**
+   * The pictures a user message carries, as saved on the chat's machine (at
+   * most `MAX_TRANSCRIPT_ENTRY_ATTACHMENTS`). `files_read` with the path reads
+   * one from the project's attachment folder.
+   */
+  attachments?: AgentChatTranscriptAttachment[];
 };
+
+/** One picture on a transcript entry: where it is saved, never its bytes. */
+export type AgentChatTranscriptAttachment = { path: string; type: "image" };
+
+/** The most pictures one transcript entry lists. */
+export const MAX_TRANSCRIPT_ENTRY_ATTACHMENTS = 10;
 
 /**
  * A turn that ended failed, with the error that ended it. A failed turn often

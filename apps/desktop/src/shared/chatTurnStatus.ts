@@ -55,8 +55,12 @@ export type ChatTurnStatusSubagent = {
  * a chat it left partly to defaults.
  */
 export const CHAT_SETTING_FIELDS = [
-  "laneId", "title", "model", "modelId", "reasoningEffort", "permissionMode", "claudePermissionMode", "fastMode",
-  "instanceId", "instanceLabel",
+  "laneId", "title", "provider", "model", "modelId", "reasoningEffort", "fastMode", "instanceId", "instanceLabel",
+  // Each provider's own access fields (`SessionPermissionFields`): DAEX MCP's
+  // `access` reads them, and a provider with none set reads as unknown.
+  "permissionMode", "interactionMode", "claudePermissionMode", "codexApprovalPolicy", "codexSandbox", "codexConfigSource",
+  "opencodePermissionMode", "droidPermissionMode", "copilotPermissionMode", "acpPermissionMode", "devinPermissionMode",
+  "musePermissionMode", "cursorModeId",
 ] as const;
 
 export type ChatTurnStatusSnapshot = {

@@ -1622,7 +1622,8 @@ const CTO_OPERATOR_TOOL_SPECS: ToolSpec[] = [
       additionalProperties: false,
       properties: {
         sessionId: { type: "string", minLength: 1 },
-        line: { anyOf: [{ type: "string", minLength: 1, maxLength: 400 }, { type: "null" }] }
+        line: { anyOf: [{ type: "string", minLength: 1, maxLength: 400 }, { type: "null" }] },
+        machine: { type: "string", minLength: 1, description: "The machine of a chat you started on another machine." }
       }
     }
   },
@@ -5989,7 +5990,7 @@ async function runCtoOperatorBridgeTool(
     endTurnQuietly: async () => agentChatService.endCtoTurnQuietly({ sessionId: ctoChatSessionId }),
     reactToMessage: async ({ emoji }) => agentChatService.reactToCtoMessage({ sessionId: ctoChatSessionId, emoji }),
     // Same caller as `replyNow`: the service refuses a chat this CTO did not start.
-    setNeed: ({ childSessionId, line }) => agentChatService.setCtoNeed({ ctoSessionId: ctoChatSessionId, childSessionId, line }),
+    setNeed: ({ childSessionId, line, machine }) => agentChatService.setCtoNeed({ ctoSessionId: ctoChatSessionId, childSessionId, line, machine }),
     listChats: agentChatService.listSessions,
     getChatStatus: agentChatService.getSessionSummary,
     getChatTranscript: agentChatService.getChatTranscript,

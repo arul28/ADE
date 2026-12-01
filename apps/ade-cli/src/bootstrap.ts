@@ -452,6 +452,7 @@ import {
   noteCliTurnEndedForMcp,
   notePrChangesForMcp,
   notePrEventForMcp,
+  noteChatProofForMcp,
   registerMcpChatSource,
   findTurnFinalReply,
 } from "./services/remoteMcp/remoteMcpEventHub";
@@ -2456,7 +2457,13 @@ export async function createAdeRuntime(args: {
       projectId,
       projectRoot,
       logger,
-      onEvent: (event) => pushEvent("runtime", { type: "computer_use_event", event }),
+      onEvent: (event) => {
+        pushEvent("runtime", { type: "computer_use_event", event });
+        // DAEX MCP Events: a picture or video filed in a chat is `chat.proof` (the hub keeps only chat-owned proof).
+        if (event.type !== "artifact-ingested") return;
+        const [artifact] = computerUseArtifactBrokerService.listArtifacts({ artifactId: event.artifactId, limit: 1 });
+        if (artifact) noteChatProofForMcp(mcpProjectId, artifact);
+      },
     });
     /**
      * Apple device settings are per computer (Settings › This computer › Apple

@@ -3701,8 +3701,8 @@ describe("ADE CLI", () => {
       "--prompt-file",
       reportPath,
     ]));
-    expect(created.steps).toHaveLength(3);
-    const sendParams = (created.steps[2]?.params as (v: Record<string, unknown>) => Record<string, unknown>)({
+    expect(created.steps).toHaveLength(4);
+    const sendParams = (created.steps[3]?.params as (v: Record<string, unknown>) => Record<string, unknown>)({
       session: { domain: "chat", action: "createSession", result: { sessionId: "chat-new" } },
     });
     expect(sendParams).toMatchObject({ arguments: { args: { text: report.slice(1) } } });
@@ -3729,12 +3729,14 @@ describe("ADE CLI", () => {
     ]);
 
     const executePlan = expectExecutePlan(plan);
-    // session, the lane's chats for the shared-lane warning, then the send.
-    expect(executePlan.steps).toHaveLength(3);
+    // session, the lane's chats for the shared-lane warning, the lane rows for
+    // the main-checkout warnings, then the send.
+    expect(executePlan.steps).toHaveLength(4);
     expect(executePlan.steps[0]?.key).toBe("session");
     expect(executePlan.steps[1]?.key).toBe("laneChats");
+    expect(executePlan.steps[2]?.key).toBe("laneRows");
 
-    const sendStep = executePlan.steps[2]!;
+    const sendStep = executePlan.steps[3]!;
     const sendParams = (sendStep.params as (v: Record<string, unknown>) => Record<string, unknown>)({
       session: { domain: "chat", action: "createSession", result: { sessionId: "chat-new" } },
     });
@@ -11827,12 +11829,13 @@ describe("ADE CLI", () => {
     ]);
     expect(plan.kind).toBe("execute");
     if (plan.kind !== "execute") return;
-    // session, the lane's chats for the shared-lane warning, attach, kickoff.
-    expect(plan.steps).toHaveLength(4);
+    // session, the lane's chats for the shared-lane warning, the lane rows for
+    // the main-checkout warnings, attach, kickoff.
+    expect(plan.steps).toHaveLength(5);
     expect(plan.steps[0]?.key).toBe("session");
     expect(plan.steps[1]?.key).toBe("laneChats");
 
-    const attachStep = plan.steps[2]!;
+    const attachStep = plan.steps[3]!;
     const attachParams = (attachStep.params as (v: Record<string, unknown>) => Record<string, unknown>)({
       session: { domain: "chat", action: "createSession", result: { id: "session-x" } },
     });
@@ -11855,8 +11858,8 @@ describe("ADE CLI", () => {
       "claude-opus-5-5",
       "--no-kickoff",
     ]));
-    expect(noKickoffPlan.steps).toHaveLength(3);
-    expect(noKickoffPlan.steps[2]?.key).toBe("attach");
+    expect(noKickoffPlan.steps).toHaveLength(4);
+    expect(noKickoffPlan.steps[3]?.key).toBe("attach");
 
     const summary = summarizeExecution({
       plan: noKickoffPlan,

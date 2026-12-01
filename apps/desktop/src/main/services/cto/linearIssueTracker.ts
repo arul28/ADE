@@ -1,5 +1,6 @@
 import { BRAND } from "../../../shared/brand";
-import type { IssueTracker } from "./issueTracker";
+import type { IssueTracker, IssueTrackerLifecycleResult } from "./issueTracker";
+import { extractLinearImageRefs, saveLinearImages } from "./linearImages";
 import { parseLinearIssueCreateInput } from "../../../shared/linearIssueCreateInput";
 import {
   isLinearIssueViewType,
@@ -9,6 +10,7 @@ import {
   type CtoUpdateLinearViewPreferencesResult,
   type LinearDisplayPreferences,
   type LinearIssueViewType,
+  type NormalizedLinearIssue,
 } from "../../../shared/types";
 import {
   applyLinearDisplayPatch,
@@ -88,6 +90,14 @@ function titleSimilarity(left: string, right: string): number {
   return shared / Math.min(a.size, b.size);
 }
 
+function issueBrief(issue: NormalizedLinearIssue): IssueTrackerLifecycleResult["issue"] {
+  return { id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url, stateName: issue.stateName };
+}
+
+function issueLabel(issue: NormalizedLinearIssue): string {
+  return `${issue.identifier} "${issue.title}"`;
+}
+
 export function createLinearIssueTracker(args: {
   client: LinearClient;
   /** Where the ADE-only "ADE status" column choice is kept (per project). */
@@ -106,6 +116,12 @@ export function createLinearIssueTracker(args: {
   // Views Linear will not store for this session (a team-scoped tab with no
   // team): later changes skip the round trip and stay in ADE.
   const refusedViews = new Map<string, string>();
+
+  const requireIssue = async (issueId: string): Promise<NormalizedLinearIssue> => {
+    const issue = await args.client.fetchIssueById(issueId);
+    if (!issue) throw new Error(`Linear issue ${issueId} was not found.`);
+    return issue;
+  };
 
   const readAdeStatus = (key: string): boolean => {
     try {
@@ -503,6 +519,123 @@ export function createLinearIssueTracker(args: {
       if (!canceled) throw new Error(`Team ${issue.teamKey} has no Canceled state.`);
       await args.client.updateIssueState(issue.id, canceled.id);
       return { canceled: true, issue: await args.client.fetchIssueById(issue.id) };
+    },
+
+    async archiveIssue(issueId) {
+      const before = await requireIssue(issueId);
+      if (before.archivedAt) {
+        return { changed: false, issue: issueBrief(before), message: `${issueLabel(before)} is already archived. Restore it to bring it back.` };
+      }
+      await args.client.archiveIssue(before.id);
+      return { changed: true, issue: issueBrief(before), message: `Archived ${issueLabel(before)}. To undo, restore it.` };
+    },
+
+    async restoreIssue(issueId) {
+      // A trashed issue may not read back by its identifier, so the read is a nicety.
+      const before = await args.client.fetchIssueById(issueId).catch(() => null);
+      try {
+        await args.client.unarchiveIssue(before?.id ?? issueId);
+      } catch (error) {
+        if (before && !before.archivedAt) {
+          return { changed: false, issue: issueBrief(before), message: `${issueLabel(before)} is not archived or in the trash, so there is nothing to restore.` };
+        }
+        throw error;
+      }
+      const after = await args.client.fetchIssueById(before?.id ?? issueId).catch(() => null);
+      const shown = after ?? before;
+      return {
+        changed: true,
+        issue: shown ? issueBrief(shown) : null,
+        message: `Restored ${shown ? issueLabel(shown) : issueId}. To undo, archive it again.`,
+      };
+    },
+
+    async deleteIssue(issueId) {
+      const before = await requireIssue(issueId);
+      await args.client.deleteIssue(before.id);
+      return {
+        changed: true,
+        issue: issueBrief(before),
+        message: `Moved ${issueLabel(before)} to Linear's trash. Linear keeps trashed issues for 30 days; restore it in that time to undo.`,
+      };
+    },
+
+    async reopenIssue(issueId) {
+      const before = await requireIssue(issueId);
+      if (before.stateType !== "completed" && before.stateType !== "canceled") {
+        return { changed: false, issue: issueBrief(before), message: `${issueLabel(before)} is already open (${before.stateName}).` };
+      }
+      const states = await args.client.fetchWorkflowStates(before.teamKey);
+      const firstOf = (type: string) => states
+        .filter((state) => state.type === type)
+        .sort((left, right) => (left.position ?? 0) - (right.position ?? 0))[0];
+      const target = firstOf("unstarted") ?? firstOf("backlog") ?? firstOf("triage");
+      if (!target) throw new Error(`Team ${before.teamKey} has no open workflow state to move ${before.identifier} to.`);
+      await args.client.updateIssueState(before.id, target.id);
+      const after = await args.client.fetchIssueById(before.id);
+      return {
+        changed: true,
+        issue: issueBrief(after ?? before),
+        message: `Reopened ${issueLabel(before)}: ${before.stateName} to ${target.name}. To undo, move it back to ${before.stateName}.`,
+      };
+    },
+
+    async markIssueDuplicate({ issueId, duplicateOfId }) {
+      const issue = await requireIssue(issueId);
+      const original = await requireIssue(duplicateOfId);
+      if (issue.id === original.id) throw new Error("An issue cannot be a duplicate of itself.");
+      const relation = await args.client.createIssueRelation({ issueId: issue.id, relatedIssueId: original.id, type: "duplicate" });
+      // Linear may move it on its own; only an issue still open is moved here.
+      let current = await args.client.fetchIssueById(issue.id) ?? issue;
+      let movedTo: string | null = null;
+      if (current.stateType !== "completed" && current.stateType !== "canceled") {
+        const states = await args.client.fetchWorkflowStates(current.teamKey);
+        const canceled = states.filter((state) => state.type === "canceled");
+        const target = canceled.find((state) => /duplicate/i.test(state.name)) ?? canceled[0];
+        if (target) {
+          await args.client.updateIssueState(current.id, target.id);
+          movedTo = target.name;
+          current = await args.client.fetchIssueById(current.id) ?? current;
+        }
+      }
+      return {
+        changed: true,
+        issue: issueBrief(current),
+        relationId: relation?.id ?? null,
+        message: `Marked ${issueLabel(issue)} a duplicate of ${original.identifier}${movedTo ? ` and moved it to ${movedTo}` : ""}. `
+          + `To undo, reopen it; the duplicate link stays until it is removed in Linear.`,
+      };
+    },
+
+    async deleteComment(commentId) {
+      const comment = await args.client.fetchComment(commentId);
+      if (!comment) throw new Error(`Linear comment ${commentId} was not found.`);
+      await args.client.deleteComment(comment.id);
+      return {
+        deleted: true,
+        commentId: comment.id,
+        issueIdentifier: comment.issueIdentifier,
+        previousBody: comment.body,
+        message: `Deleted the comment${comment.issueIdentifier ? ` on ${comment.issueIdentifier}` : ""}. `
+          + "Linear cannot bring a comment back; to undo, post previousBody again.",
+      };
+    },
+
+    async fetchIssueImages({ issueId, cacheDir, scope }) {
+      const issue = await requireIssue(issueId);
+      const wanted = scope ?? "all";
+      const refs = wanted === "comments" ? [] : extractLinearImageRefs(issue.description, "description");
+      if (wanted !== "issue") {
+        const comments = await args.client.fetchIssueComments(issue.id);
+        for (const comment of comments) refs.push(...extractLinearImageRefs(comment.body, `comment:${comment.id}`));
+      }
+      return await saveLinearImages({
+        refs,
+        issueKey: issue.identifier,
+        cacheDir,
+        getAuthorization: () => args.client.uploadAuthorization(),
+        logger: args.logger ?? null,
+      });
     },
 
     listNotifications(params) {

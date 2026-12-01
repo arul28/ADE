@@ -9,6 +9,7 @@
  */
 import { z } from "zod";
 import type { AgentChatSession, AgentChatSessionSummary, LaneSummary } from "../../../../shared/types";
+import { ctoSentByMetadata } from "../../../../shared/types/chat";
 import { sessionPermissionLevel, type PermissionLevel, type SessionPermissionFields } from "../../../../shared/permissionLadder";
 import { isSecretBearingAdeAction } from "../../adeActions/actionPolicy";
 import { captureError } from "../../../../shared/sentry/capture";
@@ -214,6 +215,8 @@ export type CtoCrossMachineToolDeps = {
       reason?: string;
     }) => Promise<unknown>;
   } | null;
+  /** Records a chat the CTO started on another machine (`ctoRemoteChildren.ts`), so `setNeed` can prove it. */
+  noteRemoteChild?: (child: { childSessionId: string; machineId: string | null; machineName: string | null; title: string | null }) => void;
   /** The CTO's destructive-action gate: an error result when the user declines, else null. */
   confirmDestructive: (args: {
     title: string;
@@ -339,6 +342,14 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
     const created: Partial<AgentChatSession> = isRecord(createdRaw) ? createdRaw : {};
     const remoteSessionId = typeof created.id === "string" ? created.id : "";
     if (!remoteSessionId) throw new Error(`${target.name} did not return the new chat's id.`);
+    // Recorded as soon as the chat exists: the CTO started it, even if its
+    // first message fails below.
+    deps.noteRemoteChild?.({
+      childSessionId: remoteSessionId,
+      machineId: target.machineId,
+      machineName: target.name,
+      title: args.title?.trim() || null,
+    });
     const warnings: string[] = [];
     // A named lane can already hold a chat at work. Read before the first
     // message, so the new chat is not yet "working" itself; a failed read only
@@ -366,7 +377,8 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
         await runRemote(target, {
           domain: "chat",
           action: "sendMessage",
-          args: { sessionId: remoteSessionId, text: initialPrompt },
+          // The chat there tells its agent the CTO sent it, not the person.
+          args: { sessionId: remoteSessionId, text: initialPrompt, metadata: ctoSentByMetadata(deps.currentSessionId) },
         });
       } catch (error) {
         // The chat exists; say so, so the CTO sends the prompt again instead

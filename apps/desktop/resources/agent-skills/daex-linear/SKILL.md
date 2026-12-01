@@ -1,6 +1,6 @@
 ---
 name: daex-linear
-description: "Any Linear issue task, also a chat or lane launched with one: read it or its comments, change its state, comment, assign, label, via `daex linear` (DAEX's own connection, no API key). Not connected: `daex integrations connect linear`."
+description: "Any Linear issue task, also a chat or lane launched with one: read it, its comments and its pictures, change its state, comment, assign, label, archive, restore, delete, cancel, reopen, mark duplicate, via `daex linear` (DAEX's own connection, no API key). Not connected: `daex integrations connect linear`."
 ---
 
 # DAEX Linear
@@ -80,6 +80,23 @@ daex linear graphql --query-file query.graphql --variables-file vars.json
 
 Use `--text` for human-readable output; omit it for JSON when you want to parse.
 
+### Pictures
+
+Screenshots in a Linear issue live behind Linear's sign-in, so you cannot open
+their URLs yourself. Add `--images` and DAEX downloads them with its Linear
+connection into this project's `.ade/cache/linear/<issue>/`, then prints each
+local path (`images[].path` in JSON). Open the paths with your file reader.
+
+```bash
+daex linear issue ENG-431 --images --text              # the issue, then the paths of its pictures
+daex linear issue-comments ENG-431 --images --text     # the comments, then the paths of their pictures
+```
+
+Without `--images`, `daex linear issue --text` says how many pictures the
+description has. Only PNG, JPEG, WebP and GIF from Linear's upload host are
+saved, at most 10 per call and 10 MB each; a picture that fails is a note, not
+an error. The files land on the machine that runs the command.
+
 ## Updating (you have write access)
 
 These move the issue forward through DAEX's Linear connection — no API key. Each
@@ -105,6 +122,24 @@ Notes:
 - Use `daex linear graphql` for Linear operations not covered by the typed
   commands. It still routes through DAEX's saved Linear OAuth/API key; do not ask
   for or print token material.
+
+## Lifecycle: archive, restore, delete, cancel, reopen, duplicate
+
+Every verb runs at once (no confirmation) and answers what it did plus the
+command that undoes it.
+
+```bash
+daex linear archive ENG-431                  # archive; undo: daex linear restore ENG-431
+daex linear restore ENG-431                  # bring back an archived or trashed issue
+daex linear delete ENG-431                   # Linear's trash; Linear keeps it 30 days, restore undoes it
+daex linear cancel ENG-431                   # the team's Canceled state; undo: daex linear reopen
+daex linear reopen ENG-431                   # a done or canceled issue back to the first open state
+daex linear duplicate ENG-431 --of ENG-400   # link as duplicate and close it as Duplicate
+daex linear comment-edit <comment-id> "New text"   # comment ids: daex linear issue-comments ENG-431 --json
+daex linear comment-delete <comment-id>      # Linear cannot bring it back; the output keeps its text
+```
+
+`delete` never deletes for good. Linear empties its trash after 30 days.
 
 ## Filing follow-up issues and linking issues
 

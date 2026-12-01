@@ -40,6 +40,8 @@ import {
   type ReadHereArgs,
 } from "./remoteMcpEventCatalog";
 import { createMcpWebhooks } from "./remoteMcpEventWebhooks";
+import { eventSummary } from "./remoteMcpEventSummary";
+import { createMcpFollows, FOLLOW_TOOL_NAME } from "./remoteMcpFollow";
 import { toolError, type RemoteMcpCallContext, type RemoteMcpMachineRouter, type RemoteMcpRosterMachine, type RemoteMcpToolResult } from "./remoteMcpForward";
 import type { RemoteMcpVault } from "./remoteMcpStore";
 import type { RemoteMcpProject } from "./remoteMcpProtocol";
@@ -59,9 +61,17 @@ import type { RemoteMcpProject } from "./remoteMcpProtocol";
  */
 
 const NEXT_POLL_MS = 15_000;
+/** A follow made by chat_start / chat_send: answered here, never forwarded. */
+const NO_CONTEXT: RemoteMcpCallContext = { bearer: null, via: null, protocolVersion: null, accountMount: false };
 const FORWARD_TIMEOUT_MS = 12_000;
 /** A reply read finds nothing this soon after the turn: read again next time instead of keeping "no reply". */
 const REPLY_RETRY_WINDOW_MS = 5_000;
+/**
+ * A turn end that is quiet when it wrote no reply is read this long after the
+ * turn at the earliest, so a reply still on its way to the file is not taken
+ * for none.
+ */
+const QUIET_SETTLE_MS = 1_500;
 
 export type McpEventsDeps = {
   machines: RemoteMcpMachineRouter;
@@ -150,7 +160,11 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
       || project.rootPath.split(/[\\/]/).pop()?.toLowerCase() === lower).map((project) => project.projectId));
   };
 
-  const occurrenceOf = async (entry: McpHubEntry, filter: EventFilter, projectNames: ReadonlyMap<string, string>): Promise<McpOccurrence | null> => {
+  const occurrenceOf = async (
+    entry: McpHubEntry,
+    filter: EventFilter,
+    projectNames: ReadonlyMap<string, { name: string; accountProjectId: string | null }>,
+  ): Promise<McpOccurrence | null> => {
     const chat = CHAT_EVENT_NAMES.has(entry.name);
     // A deleted chat has no summary left: the hub kept what it was.
     const identity = chat && entry.sessionId ? (await identityOf(entry)) ?? mcpDeletedChat(entry.sessionId) : null;
@@ -169,13 +183,20 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
       : { ...entry.data };
     // A chat's name, live or kept from its deletion, is chat text like its reply.
     if (typeof data.title === "string") data.title = redactOutgoingChatText(data.title);
-    if (entry.name === "chat.turn_ended" && filter.includeReply) {
-      const reply = await replyOf(entry);
-      if (reply) data.reply = reply;
+    // A turn that may be quiet needs its reply read to tell, even when the app left the reply out.
+    const readsReply = entry.name === "chat.turn_ended" && (filter.includeReply || entry.quietIfNoReply === true);
+    const reply = readsReply ? await replyOf(entry) : undefined;
+    if (entry.quietIfNoReply && !reply) {
+      if (!filter.includeQuiet) return null;
+      data.quiet = true;
     }
+    if (reply && filter.includeReply) data.reply = reply;
+    const project = projectNames.get(entry.projectId);
     data.projectId = entry.projectId;
-    data.project = projectNames.get(entry.projectId) ?? null;
+    data.project = project?.name ?? null;
+    if (project?.accountProjectId) data.accountProjectId = project.accountProjectId;
     data.machine = { key: self.key, name: self.name };
+    data.summary = eventSummary(entry.name, data, reply === undefined ? undefined : typeof reply?.text === "string" ? reply.text : null);
     return { eventId: entry.eventId, name: entry.name, timestamp: new Date(entry.at).toISOString(), data };
   };
 
@@ -186,7 +207,7 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
     const sinceGap = !given && args.sinceMs !== null && !mcpHubCovers(args.sinceMs);
     // One project list per read: it reads the registry and git config.
     const projectList = deps.listProjects();
-    const projectNames = new Map(projectList.map((project) => [project.projectId, project.displayName]));
+    const projectNames = new Map(projectList.map((project) => [project.projectId, { name: project.displayName, accountProjectId: project.accountProjectId ?? null }]));
     const projects = args.filter.project ? projectIdsNamed(projectList, args.filter.project) : null;
     const page = readMcpHub({
       after,
@@ -199,16 +220,25 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
     const events: MachineRead["events"] = [];
     let next = page.next;
     let hasMore = page.hasMore;
+    let waitMs: number | null = null;
     for (const entry of page.entries) {
       if (events.length >= args.max) {
         hasMore = true;
         next = { boot: next.boot, seq: events[events.length - 1]!.seq };
         break;
       }
+      // Too soon to tell a quiet turn from one whose reply is still being written: the read stops before it.
+      const age = now() - entry.at;
+      if (entry.quietIfNoReply && age < QUIET_SETTLE_MS) {
+        next = { boot: next.boot, seq: entry.seq - 1 };
+        hasMore = false;
+        waitMs = QUIET_SETTLE_MS - age;
+        break;
+      }
       const occurrence = await occurrenceOf(entry, args.filter, projectNames);
       if (occurrence) events.push({ occurrence, seq: entry.seq });
     }
-    return { events, part: encodePosition(next), truncated: page.truncated || sinceGap, hasMore };
+    return { events, part: encodePosition(next), truncated: page.truncated || sinceGap, hasMore, ...(waitMs !== null ? { waitMs } : {}) };
   };
 
   // ── Machines ───────────────────────────────────────────────────────────────
@@ -353,6 +383,14 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
     machineKeyNamed,
   });
 
+  const follows = createMcpFollows({
+    webhooks: webhooks.follows,
+    now,
+    selfKey,
+    listProjects: deps.listProjects,
+    machineKeyNamed,
+  });
+
   const record = (
     connection: RemoteMcpConnectionSummary,
     tool: string,
@@ -369,7 +407,23 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
     ...(entry.detail ? { detail: entry.detail } : {}),
   });
 
-  /** `events_poll` (an app's poll) or `ade_events_here` (one machine's part of a poll on another). */
+  /** What the activity list shows for a follow call: what it follows, and the address's host (never the secret). */
+  const followCommand = (input: Record<string, unknown>): string => {
+    let host = "";
+    try {
+      host = typeof input.url === "string" && input.url.trim() ? new URL(input.url.trim()).host : "";
+    } catch {
+      host = "";
+    }
+    const scope = ["session", "project", "machine"].flatMap((key) => (typeof input[key] === "string" && input[key] ? [`${key}=${String(input[key])}`] : []));
+    const verb = input.list === true ? "list" : input.stop === true ? "stop" : "";
+    return [FOLLOW_TOOL_NAME, verb, ...scope].filter(Boolean).join(" ") + (host ? ` → ${host}` : "");
+  };
+
+  /**
+   * `follow`, `events_poll` (an app's poll; with no filters, what it follows),
+   * or `ade_events_here` (one machine's part of a poll on another).
+   */
   const toolCall = async (
     connection: RemoteMcpConnectionSummary,
     name: string,
@@ -377,10 +431,28 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
     context: RemoteMcpCallContext,
   ): Promise<RemoteMcpToolResult> => {
     const startedAt = now();
+    const command = name === FOLLOW_TOOL_NAME ? followCommand(input) : "";
     try {
       if (name === EVENTS_HERE_TOOL_NAME) {
         const read = await answerHere(input);
         return { content: [{ type: "text", text: `${read.events.length} events` }], structuredContent: read, isError: false };
+      }
+      if (name === FOLLOW_TOOL_NAME) {
+        const answer = await follows.call(connection, input);
+        record(connection, name, { command, outcome: "ok", startedAt });
+        return answer;
+      }
+      const followed = await follows.pollFollowed(connection, input, (names) =>
+        pollAccount(connection, context, { names, arguments: {}, cursor: input.cursor, maxEvents: input.max, maxAgeMs: undefined }));
+      if (followed) {
+        record(connection, name, { command: "", outcome: "ok", startedAt });
+        const { following, ended, ...page } = followed;
+        const text = [
+          `What you follow (${following}):`,
+          eventsPollText(page),
+          ...(ended.length ? [`No longer following ${ended.join(", ")}: deleted.`] : []),
+        ].join("\n");
+        return { content: [{ type: "text", text }], structuredContent: { view: EVENTS_POLL_TOOL_NAME, ...page, following, ...(ended.length ? { ended } : {}) }, isError: false };
       }
       // Every event name unless `names` picks some.
       const names = input.names === undefined || input.names === null
@@ -392,9 +464,44 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
       return { content: [{ type: "text", text: eventsPollText(page) }], structuredContent: { view: EVENTS_POLL_TOOL_NAME, ...page }, isError: false };
     } catch (error) {
       const reason = getErrorMessage(error);
-      record(connection, name, { command: "", outcome: "refused", startedAt, detail: reason });
+      record(connection, name, { command, outcome: "refused", startedAt, detail: reason });
       return toolError(reason);
     }
+  };
+
+  /**
+   * `chat_start` / `chat_send` with `follow: true`: the same as `follow` with
+   * that chat right after the call worked. The call's own answer stands
+   * either way; the follow's outcome is added to it.
+   */
+  const followAfterChatCall = async (
+    connection: RemoteMcpConnectionSummary,
+    name: string,
+    input: Record<string, unknown>,
+    result: RemoteMcpToolResult,
+  ): Promise<RemoteMcpToolResult> => {
+    if (result.isError) return result;
+    const structured = result.structuredContent ?? {};
+    const value = isRecord(structured.result) ? structured.result : {};
+    const session = (name === "chat_send" && typeof input.session === "string" && input.session.trim())
+      || (typeof value.sessionId === "string" && value.sessionId.trim())
+      || null;
+    const answer = session
+      ? await toolCall(connection, FOLLOW_TOOL_NAME, { session }, NO_CONTEXT)
+      : toolError("Not followed yet: the chat has no id until its lane is set up. Call follow with its session after chat_wait shows it.");
+    const followText = answer.content.find((item) => item?.type === "text" && typeof item.text === "string")?.text ?? "";
+    const followed = isRecord(answer.structuredContent) ? answer.structuredContent : null;
+    const content = [...result.content, { type: "text", text: answer.isError ? `Not followed: ${followText}` : followText }];
+    return {
+      ...result,
+      content,
+      structuredContent: {
+        ...structured,
+        ...(followed && !answer.isError
+          ? { follow: followed.follow, ...(followed.cursor ? { cursor: followed.cursor } : {}), next: followed.next }
+          : { follow: { error: followText } }),
+      },
+    };
   };
 
   /** The `events/*` methods: a result, or the JSON-RPC error to answer with. */
@@ -456,6 +563,7 @@ export function createRemoteMcpEvents(deps: McpEventsDeps) {
 
   return {
     toolCall,
+    followAfterChatCall,
     rpc,
     /** The service's periodic refresh: subscriptions from other machines, expiry and revocation. */
     refresh: webhooks.refresh,

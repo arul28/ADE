@@ -18,6 +18,11 @@ import { BRAND } from "../../../shared/brand";
  * ACL), never the project database: that one syncs between machines, and the
  * receiver's bearer key must not.
  *
+ * A webhook lives 7 days past the chat's last activity (a message sent to it,
+ * or a delivery that got through), and ends when the chat is deleted. An end
+ * the receiver did not ask for posts once: `chat.deleted`, or
+ * `chat.webhook_ended` with `reason: "expired"`. Cancelling posts nothing.
+ *
  * Only the brain that runs a chat reads its state and queues news, so two
  * brains on one project never both report one change. A delivery already
  * queued (a retry after a restart, say) goes out from any brain no other live
@@ -26,17 +31,24 @@ import { BRAND } from "../../../shared/brand";
  */
 
 const FILE_NAME = "chat-webhooks.json";
+/** How long a webhook lives past the chat's last activity. */
 const DEFAULT_LIFETIME_MS = 7 * 24 * 60 * 60_000;
+/** Activity moves the end at most once a day, so a busy chat writes the file once a day for it. */
+const EXTEND_AFTER_MS = 24 * 60 * 60_000;
 const CHECK_DEBOUNCE_MS = 250;
 const BACKSTOP_MS = 15_000;
 const POST_TIMEOUT_MS = 10_000;
 const MAX_WEBHOOKS = 200;
-/** A removal is remembered past any webhook's lifetime, so no brain revives it. */
-const REMOVED_KEEP_MS = DEFAULT_LIFETIME_MS + 24 * 60 * 60_000;
+/**
+ * A removal is remembered this long, so no brain revives it: a brain holding a
+ * webhook reads the file at least every 15 s while awake, and activity can
+ * keep a webhook alive past its first 7 days.
+ */
+const REMOVED_KEEP_MS = 30 * 24 * 60 * 60_000;
 /** Delay before each try; one failed POST never loses the news, five do. */
 const RETRY_DELAYS_MS = [0, 5_000, 30_000, 2 * 60_000, 10 * 60_000];
 
-type ChatWebhookEvent = "chat.idle" | "chat.needs_input" | "chat.failed";
+type ChatWebhookEvent = "chat.idle" | "chat.needs_input" | "chat.failed" | "chat.deleted" | "chat.webhook_ended";
 
 type ChatWebhookState = "idle" | "needs_input" | "failed";
 
@@ -53,6 +65,12 @@ type StoredChatWebhook = {
   seenRunning: boolean;
   /** The last turn ended failed. A chat's own status never says it: it goes idle, and only the turn's end event carries the failure. */
   lastTurnFailed?: boolean;
+  /**
+   * Why it ended, once its last post is queued: no more news is queued for it,
+   * and it goes when that post is done. `expiresAt` is set to the end too, so
+   * an older brain treats it as expired.
+   */
+  endReason?: "expired" | "chat_deleted";
   deliveries: Delivery[];
 };
 
@@ -140,6 +158,30 @@ export function createChatWebhookRegistry(deps: {
   const markRemoved = (id: string): void => {
     removed.set(id, now());
   };
+  /** Webhooks whose end moved since the last write, so the next check writes the file. */
+  let extendedSinceWrite = false;
+  /** Activity on the chat: its webhook lives 7 days from now (moved at most once a day). */
+  const extend = (hook: StoredChatWebhook): void => {
+    const until = now() + DEFAULT_LIFETIME_MS;
+    if (hook.endReason || until - Date.parse(hook.expiresAt) < EXTEND_AFTER_MS) return;
+    hook.expiresAt = new Date(until).toISOString();
+    changedHere.add(hook.id);
+    extendedSinceWrite = true;
+  };
+  /** Queues the webhook's last post and ends it: nothing else is queued after. */
+  const end = (hook: StoredChatWebhook, reason: NonNullable<StoredChatWebhook["endReason"]>): void => {
+    if (hook.endReason) return;
+    hook.endReason = reason;
+    hook.expiresAt = new Date(now()).toISOString();
+    hook.deliveries.push({
+      body: JSON.stringify(reason === "chat_deleted"
+        ? { event: "chat.deleted", sessionId: hook.sessionId, at: hook.expiresAt }
+        : { event: "chat.webhook_ended", reason, sessionId: hook.sessionId, at: hook.expiresAt }),
+      attempts: 0,
+      nextAt: now(),
+    });
+    changedHere.add(hook.id);
+  };
   /** Takes in what another brain wrote: its removals win, its new webhooks are added. */
   const absorb = (onDisk: NonNullable<ReturnType<typeof load>>): void => {
     for (const [id, at] of Object.entries(onDisk.removed)) if (!removed.has(id)) removed.set(id, at);
@@ -224,7 +266,10 @@ export function createChatWebhookRegistry(deps: {
       deps.logger.warn("agent_chat.webhook_private_address", { webhookId: hook.id, sessionId: hook.sessionId });
       return true;
     }
-    if (status >= 200 && status < 300) return true;
+    if (status >= 200 && status < 300) {
+      extend(hook);
+      return true;
+    }
     const permanent = status >= 400 && status < 500 && status !== 408 && status !== 425 && status !== 429;
     delivery.attempts += 1;
     const delay = RETRY_DELAYS_MS[delivery.attempts];
@@ -238,8 +283,8 @@ export function createChatWebhookRegistry(deps: {
 
   const checkHook = async (hook: StoredChatWebhook): Promise<boolean> => {
     let changed = false;
-    // An expired webhook only finishes the deliveries it already queued.
-    if (Date.parse(hook.expiresAt) > now() && deps.runsHere(hook.sessionId)) {
+    // An expired or ended webhook only finishes the deliveries it already queued.
+    if (!hook.endReason && Date.parse(hook.expiresAt) > now() && deps.runsHere(hook.sessionId)) {
       const summary = await deps.readSummary(hook.sessionId).catch((error: unknown) => {
         warn("agent_chat.webhook_summary_failed", error, { webhookId: hook.id, sessionId: hook.sessionId });
         return null;
@@ -293,7 +338,15 @@ export function createChatWebhookRegistry(deps: {
         const onDisk = load();
         if (onDisk) absorb(onDisk);
       }
-      let changed = false;
+      let changed = extendedSinceWrite;
+      extendedSinceWrite = false;
+      // A webhook whose time ran out tells its receiver once; the brain that may post for its chat queues it.
+      for (const hook of hooks) {
+        if (!hook.endReason && Date.parse(hook.expiresAt) <= now() && !deps.ownedElsewhere(hook.sessionId)) {
+          end(hook, "expired");
+          changed = true;
+        }
+      }
       for (const hook of hooks.filter((entry) => checksHook(entry) && (!sessions || sessions.has(entry.sessionId)))) {
         // Marked before the awaits: a write while this check reads or posts must keep this copy, not the file's.
         changedHere.add(hook.id);
@@ -352,6 +405,8 @@ export function createChatWebhookRegistry(deps: {
       }
       const mine = hooks.filter((hook) => hook.sessionId === sessionId);
       if (!mine.length) return;
+      // A message sent to the chat is activity: the webhook lives on.
+      if (event?.type === "user_message") for (const hook of mine) extend(hook);
       if (event?.type === "status" && event.turnStatus === "started") {
         for (const hook of mine) {
           hook.seenRunning = true;
@@ -405,7 +460,7 @@ export function createChatWebhookRegistry(deps: {
     /** Never returns the bearer key. */
     async list(args: { sessionId?: string } = {}): Promise<ChatWebhookView[]> {
       const id = args?.sessionId?.trim();
-      return hooks.filter((hook) => !id || hook.sessionId === id).map(view);
+      return hooks.filter((hook) => !hook.endReason && (!id || hook.sessionId === id)).map(view);
     },
 
     async cancel(args: { webhookId?: string; sessionId?: string }): Promise<{ cancelled: number }> {
@@ -418,6 +473,20 @@ export function createChatWebhookRegistry(deps: {
         syncBackstop();
       }
       return { cancelled };
+    },
+
+    /**
+     * The chat was deleted: each of its webhooks posts `chat.deleted` once and
+     * ends. Called by the chat service's delete (not a chat event).
+     */
+    chatDeleted(sessionId: string): void {
+      const mine = hooks.filter((hook) => hook.sessionId === sessionId.trim() && !hook.endReason);
+      if (!mine.length) return;
+      for (const hook of mine) end(hook, "chat_deleted");
+      persist();
+      syncBackstop();
+      signalled.add(sessionId.trim());
+      schedule();
     },
 
     start(): void {

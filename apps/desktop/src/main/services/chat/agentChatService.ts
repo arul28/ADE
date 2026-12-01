@@ -442,7 +442,7 @@ import {
   type ExternalParentWake,
   type ExternalWakeDeliveryResult,
 } from "./externalChats";
-import { agentRelaySenderNote, withoutAgentRelaySenderNote } from "./agentRelayNote";
+import { messageSourceNote, withoutAgentRelaySenderNote } from "./agentRelayNote";
 import {
   lowerPermissionCeiling,
   permissionCeilingClamp,
@@ -953,6 +953,7 @@ import {
   spawnCompletedNoticeMessage,
   spawnCompletionDeliveryFailedNoticeMessage,
   spawnParentGoneNoticeMessage,
+  ctoSentByMetadata,
   AgentChatBackgroundTurnResult,
   AgentChatBackgroundTurnStatus,
   activeTurnDispatchModes,
@@ -1485,6 +1486,9 @@ import { createHostSleepChipTracker, sessionTurnInFlight } from "./hostSleepChip
 import { ChatWakeDeferredError, createChatWaitRegistry, type ChatWaitRegistry } from "./chatWaitRegistry";
 import type { CtoStallJudge } from "../cto/ctoStallJudge";
 import { createCtoStallJudgeHost } from "../cto/ctoStallJudgeHost";
+import { createCtoChatFollows, type CtoChatFollows } from "../cto/ctoChatFollows";
+import type { CtoFollowChatsDeps } from "../ai/tools/ctoFollowTools";
+import { createCtoOrphanWakeGate, ctoOrphanPrEventKey, relinkedToParent } from "../cto/ctoOrphanReports";
 import { ctoChildReportDelivered } from "../cto/ctoChildReports";
 import { createChatWebhookRegistry, type ChatWebhookRegistry } from "./chatWebhookRegistry";
 import { createAgentCliTyping } from "./agentCliTyping";
@@ -14825,6 +14829,8 @@ export function createAgentChatService(args: {
   // signal, since `start()` checks every persisted waiter once ready.
   let chatWaits: ChatWaitRegistry | null = null;
   let ctoStallJudge: CtoStallJudge | null = null;
+  /** The CTO's follows of chats it did not start (`cto/ctoChatFollows.ts`). */
+  let ctoChatFollows: CtoChatFollows | null = null;
   let chatWebhooks: ChatWebhookRegistry | null = null;
   const claudeRecurringCronTtlMs = 7 * 24 * 60 * 60 * 1_000;
   let scheduledWorkScheduler: ChatScheduledWorkScheduler | null = null;
@@ -16634,8 +16640,9 @@ export function createAgentChatService(args: {
         // These were `undefined`, so the CTO was advertised four tools that
         // could only ever answer "not available" — the same defect this whole
         // change set exists to remove.
-        steerChat: ({ sessionId, instruction, dispatchMode }) =>
-          steer({ sessionId, text: instruction, dispatchMode }),
+        // The CTO's word, not the person's: the chat's agent is told so.
+        steerChat: ({ sessionId: targetSessionId, instruction, dispatchMode }) =>
+          steer({ sessionId: targetSessionId, text: instruction, dispatchMode, metadata: ctoSentByMetadata(sessionId) }),
         cancelSteer: ({ sessionId, steerId }) => cancelSteer({ sessionId, steerId }),
         listSubagents: ({ sessionId }) => listSubagents({ sessionId }),
         approveToolUse: ({ sessionId, toolUseId, decision }) =>
@@ -16646,7 +16653,9 @@ export function createAgentChatService(args: {
         postInterimReply: ({ text }) => postCtoInterimReply({ sessionId, text }),
         endTurnQuietly: async () => endCtoTurnQuietly({ sessionId }),
         reactToMessage: async ({ emoji }) => reactToCtoMessage({ sessionId, emoji }),
-        setNeed: ({ childSessionId, line }) => setCtoNeed({ ctoSessionId: sessionId, childSessionId, line }),
+        setNeed: ({ childSessionId, line, machine }) => setCtoNeed({ ctoSessionId: sessionId, childSessionId, line, machine }),
+        noteRemoteChild: (child) => noteCtoRemoteChild({ ctoSessionId: sessionId, ...child }),
+        followChats: ctoFollowToolDeps(sessionId),
         listChats: listSessions,
         getChatStatus: getSessionSummary,
         armChatWait: (args) => chatWaitRegistry.arm(args),
@@ -24303,9 +24312,11 @@ export function createAgentChatService(args: {
       sessionId: managed.session.id,
       readTurn: () => {
         const entries = collectConversationEntries(managed);
+        const lastUser = [...entries].reverse().find((entry) => entry.role === "user");
         return {
           reply: extractLatestAssistantParagraphs(entries),
-          userMessage: [...entries].reverse().find((entry) => entry.role === "user")?.text ?? null,
+          // What was sent, without the line that told the agent who sent it.
+          userMessage: lastUser ? lastUser.displayText ?? lastUser.text : null,
         };
       },
       // Only while nothing moved: no new turn since.
@@ -54117,6 +54128,36 @@ export function createAgentChatService(args: {
     return false;
   };
 
+  // A chat relinked to the CTO because the chat that started it is gone wakes
+  // the CTO only for a failed turn or a PR event (`cto/ctoOrphanReports.ts`).
+  const ctoOrphanWakeGate = createCtoOrphanWakeGate();
+
+  /**
+   * The report as the CTO should get it. A chat the CTO did not start (its
+   * newest relink line names the CTO) gets a quiet line for a turn that
+   * neither failed nor carried a PR event the CTO has not heard; every other
+   * report is returned unchanged.
+   */
+  const routeCtoOrphanReport = (
+    child: ManagedChatSession,
+    wake: ExternalParentWake,
+    readHistory: () => readonly AgentChatEventEnvelope[],
+  ): ExternalParentWake => {
+    if (wake.spawnKind !== "subagent" || wake.routeQuietly || wake.notice) return wake;
+    if (sessionIdentityKeyNow(wake.parentSessionId) !== "cto") return wake;
+    if (!relinkedToParent(readHistory(), wake.parentSessionId)) return wake;
+    const pr = prService?.getForLane(child.session.laneId) ?? null;
+    const prIsThisChats = Boolean(pr && (!pr.chatSessionIds?.length || pr.chatSessionIds.includes(child.session.id)));
+    const prEventKey = ctoOrphanPrEventKey(prIsThisChats ? pr : null, wake.ctoPrNumber ?? null);
+    if (ctoOrphanWakeGate.shouldWake(child.session.id, { failed: wake.resultStatus === "failed", prEventKey })) return wake;
+    logger.info("agent_chat.cto_orphan_report_quiet", {
+      childSessionId: child.session.id,
+      parentSessionId: wake.parentSessionId,
+      childTurnId: wake.spawnCompletion.childTurnId ?? null,
+    });
+    return { ...wake, routeQuietly: true, spawnCompletion: { ...wake.spawnCompletion, ctoQuiet: "orphan" } };
+  };
+
   const reportChildSpawnEnded = (
     childSessionId: string,
     status: "completed" | "interrupted" | "failed",
@@ -54250,7 +54291,7 @@ export function createAgentChatService(args: {
       && Date.now() - child.stoppedByParentStopAt < STOPPED_BY_PARENT_QUIET_MS;
     const wakeText = composeChildWakeText({ childTitle, childSessionId, relinkNote, summary });
     const ctoPrNumber = readChildPullRequestNumber(child.session.completion, summary);
-    const wake: ExternalParentWake = {
+    const wake = routeCtoOrphanReport(child, {
       parentSessionId,
       childSessionId,
       childTitle,
@@ -54263,7 +54304,7 @@ export function createAgentChatService(args: {
       childProjectRoot: projectRoot,
       ...(stoppedByParent ? { routeQuietly: true } : {}),
       ...(ctoPrNumber != null ? { ctoPrNumber } : {}),
-    };
+    }, readChildHistory);
     const router = getExternalParentRouter();
     if (parentIsExternal) {
       const routed = router?.route(wake) ?? false;
@@ -61486,8 +61527,10 @@ export function createAgentChatService(args: {
     const visibleText = hasPastedPromptAttachment
       ? displayText?.trim() ?? ""
       : rawDisplayText?.trim().length ? rawDisplayText.trim() : trimmed;
-    // What the agent reads. A message another agent sent says so, or the agent
-    // takes it as the person's own request. A command stays as sent so it
+    // What the agent reads. A message another agent, an app through DAEX MCP
+    // or the CTO sent says so in one line (`messageSourceNote`), or the agent
+    // takes it as the person's own request. Every provider's send and steer
+    // takes its text from here. A command stays as sent so it
     // still runs: a provider slash command (`providerSlashCommand`; `/review
     // is this safe?` is chat text and gets the note), or one of Muse's own commands
     // (`parseMuseControlCommand`: its `/…` set and `!cmd`, which is a command
@@ -61496,7 +61539,7 @@ export function createAgentChatService(args: {
       || (managed.session.provider === "muse" && parseMuseControlCommand(trimmed) != null);
     const relayNote = sentAsCommand
       ? null
-      : agentRelaySenderNote(metadata?.agentRelay, (fromSessionId) => externalChatContext(fromSessionId)?.machineName);
+      : messageSourceNote(metadata, (fromSessionId) => externalChatContext(fromSessionId)?.machineName);
     const agentText = relayNote ? `${relayNote}\n\n${withoutAgentRelaySenderNote(trimmed)}` : trimmed;
 
     if (hasLivePendingInput(managed) && !metadata?.scheduledWake && !allowPendingInput) {
@@ -69804,7 +69847,10 @@ export function createAgentChatService(args: {
     }
     // Relays, wakes and child reports are ADE's words, not the person's. Since
     // 2.1.332 a mid-turn message counts as the person's (auto mode reads it as
-    // their intent) unless it says it is synthetic.
+    // their intent) unless it says it is synthetic. A CTO's message and an
+    // app's message through DAEX MCP stay synthetic too: only a client that
+    // may say `sentByUser` speaks as the person, and `remoteMcp` is a claim any
+    // `ade` shell can make. Their source line already tells the model who sent them.
     if (steer.sentByUser !== true) sdkMsg.isSynthetic = true;
     sdkMsg.shouldQuery = true;
     sdkMsg.uuid = dispatchUuid as NonNullable<SDKUserMessage["uuid"]>;
@@ -75467,6 +75513,13 @@ export function createAgentChatService(args: {
       movedAt,
     });
 
+  /** The CTO is mid-turn or blocked on the person: a nudge or a follow's news waits. */
+  const ctoThreadBusy = (ctoSessionId: string): boolean => {
+    const cto = managedSessions.get(ctoSessionId);
+    if (!cto) return false;
+    return cto.session.status === "active" || runtimeMidTurn(cto) || collectPendingInputRequests(cto).length > 0;
+  };
+
   const ctoStallJudgeHost = createCtoStallJudgeHost({
     logger,
     db: db ?? null,
@@ -75485,11 +75538,7 @@ export function createAgentChatService(args: {
       const managed = managedSessions.get(sessionId);
       return managed ? collectPendingInputRequests(managed) : undefined;
     },
-    ctoBusy: (ctoSessionId) => {
-      const cto = managedSessions.get(ctoSessionId);
-      if (!cto) return false;
-      return cto.session.status === "active" || runtimeMidTurn(cto) || collectPendingInputRequests(cto).length > 0;
-    },
+    ctoBusy: (ctoSessionId) => ctoThreadBusy(ctoSessionId),
     sessionRow: (sessionId) => sessionService.get(sessionId),
     summary: (sessionId) => getSessionSummary(sessionId),
     listChats: () => listSessions(undefined, { includeIdentity: false, includeArchived: false }),
@@ -75497,6 +75546,9 @@ export function createAgentChatService(args: {
     ownedByAnotherBrain: (sessionId) => chatOwnedByAnotherBrain(sessionId),
     prForLane: (laneId) => prService?.getForLane(laneId) ?? null,
     childReportDelivered: ctoChildReportDeliveredHere,
+    // Another machine's chat, from the CTO's last live-state read there (its
+    // machine id is the pin). No network, no wake.
+    peekRemoteChat: (machineId, remoteSessionId) => getCtoCrossMachine?.()?.peekRemoteChat?.(machineId, remoteSessionId) ?? null,
     defaultTitle: defaultChatSessionTitle,
     wakeCto: async (ctoSessionId, text) => {
       await messageSession({
@@ -75510,7 +75562,59 @@ export function createAgentChatService(args: {
   });
   ctoStallJudge = ctoStallJudgeHost.judge;
   ctoStallJudgeHost.judge.start();
-  const { getCtoNeeds, setCtoNeed } = ctoStallJudgeHost;
+  const { getCtoNeeds, setCtoNeed, noteRemoteChild: noteCtoRemoteChild } = ctoStallJudgeHost;
+
+  // --- CTO follows ----------------------------------------------------------
+  // `followChat`: the CTO hears what happens in chats it did not start, from
+  // the DAEX MCP event hub, as one batched wake (`cto/ctoChatFollows.ts`).
+  const ctoFollows = createCtoChatFollows({
+    db: db ?? null,
+    logger,
+    knownChat: (sessionId) => managedSessions.has(sessionId) || sessionService.get(sessionId) != null,
+    isCtoSession: (sessionId) => managedSessions.get(sessionId)?.session.identityKey === "cto",
+    ctoBusy: ctoThreadBusy,
+    ownedByAnotherBrain: (sessionId) => chatOwnedByAnotherBrain(sessionId),
+    wakeCto: async (ctoSessionId, text) => {
+      await messageSession({
+        sessionId: ctoSessionId,
+        kind: "wake",
+        text,
+        // ADE wrote this, not the person: it must not clear the CTO's "Needs you".
+        metadata: { hostContinuation: { reason: "cto_follow" } },
+      }, { trustedSpawnCompletion: true });
+    },
+  });
+  ctoChatFollows = ctoFollows;
+  /**
+   * `followChat`'s view of the follows, for one CTO thread. A hoisted
+   * function that reads the service only when a tool runs, so a tool map
+   * built at any time is safe.
+   */
+  function ctoFollowToolDeps(ctoSessionId: string): CtoFollowChatsDeps {
+    const service = (): CtoChatFollows => {
+      if (!ctoChatFollows) throw new Error("Following chats is not ready yet.");
+      return ctoChatFollows;
+    };
+    return {
+      follow: (args) => service().follow({ ctoSessionId, ...args }),
+      stop: (args) => service().stop({ ctoSessionId, ...args }),
+      list: () => service().list(ctoSessionId),
+      chatHere: (sessionId) => {
+        const managed = managedSessions.get(sessionId);
+        if (managed?.deleted) return null;
+        const row = sessionService.get(sessionId);
+        if (!managed && !row) return null;
+        return {
+          title: row?.title ?? null,
+          isCto: sessionId === ctoSessionId || managed?.session.identityKey === "cto",
+        };
+      },
+      remoteChildMachine: (sessionId) => {
+        const launched = ctoStallJudgeHost.findRemoteChild(ctoSessionId, sessionId);
+        return launched ? launched.machineName ?? "another machine" : null;
+      },
+    };
+  }
 
   const getSessionSummary = async (sessionId: string): Promise<AgentChatSessionSummary | null> => {
     await scheduledWorkReady;
@@ -80741,6 +80845,8 @@ export function createAgentChatService(args: {
       releaseRemoteWorkOfEndedChat(trimmedSessionId, "deleted");
       forgetRemoteWork(trimmedSessionId);
       try {
+        // Its per-chat webhook posts `chat.deleted` once and ends (`chatWebhookRegistry.ts`).
+        if (!deleteOptions.localOnly) chatWebhooks?.chatDeleted(trimmedSessionId);
         if (!deleteOptions.localOnly && deletedCliChat) onChatDeleted?.(trimmedSessionId, deletedCliChat, { surface: "cli" });
       } catch (error) {
         logger.warn("agent_chat.on_deleted_failed", { sessionId: trimmedSessionId, error: getErrorMessage(error) });
@@ -80951,7 +81057,11 @@ export function createAgentChatService(args: {
     notifyChatSessionEnded(trimmedSessionId);
     // `localOnly`: the row goes, but the account's saved copy of the chat stays.
     try {
-      if (!deleteOptions.localOnly) onChatDeleted?.(trimmedSessionId, deletedChat);
+      if (!deleteOptions.localOnly) {
+        // Its per-chat webhook posts `chat.deleted` once and ends (`chatWebhookRegistry.ts`).
+        chatWebhooks?.chatDeleted(trimmedSessionId);
+        onChatDeleted?.(trimmedSessionId, deletedChat);
+      }
     } catch (error) {
       logger.warn("agent_chat.on_deleted_failed", { sessionId: trimmedSessionId, error: getErrorMessage(error) });
     }
@@ -81080,6 +81190,7 @@ export function createAgentChatService(args: {
     if (restartRecoverySweepTimer) clearTimeout(restartRecoverySweepTimer);
     chatWaits?.dispose();
     ctoStallJudge?.dispose();
+    ctoChatFollows?.dispose();
     chatWebhooks?.dispose();
     if (heldCodexTerminalTimer) clearInterval(heldCodexTerminalTimer);
     staleRunSweep.dispose();
@@ -88241,7 +88352,8 @@ ${schedule.prompt}`
         if (target) {
           // This report carries the note itself; the next one needs none.
           child.pendingRelinkNote = null;
-          const wake: ExternalParentWake = {
+          // Relinked to the CTO: an orphan's turn wakes it only for a failure or a PR event.
+          const wake = routeCtoOrphanReport(child, {
             ...input.wake,
             parentSessionId: target.sessionId,
             wakeText: composeChildWakeText({
@@ -88250,7 +88362,7 @@ ${schedule.prompt}`
               relinkNote: relinkedReportNote(target.goneTitle),
               summary: input.wake.summary,
             }),
-          };
+          }, () => mergeEnvelopeStreams(readTranscriptEnvelopes(child), eventHistoryBySession.get(child.session.id) ?? []));
           const targetHere = parentChatStillExists(target.sessionId);
           const routed = targetHere ? router.queueLocal?.(wake) ?? false : router.route(wake);
           if (!routed && targetHere) {
