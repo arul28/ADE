@@ -2222,6 +2222,66 @@ function browserMockActivityItems(): any[] {
 const BROWSER_MOCK_DELETED_CLOUD_ACTIVITY_ID = "mock-deleted-cloud-pricing";
 
 /**
+ * `?mockPhones`: an account service that answers, with an iPhone and an iPad
+ * registered, so Settings › Notifications shows its phone rows and their
+ * rename. It lists `device-names` the way the relay does and keeps every
+ * change in memory for the page's life. `&mockPhoneRenameFails` makes each
+ * rename fail, to show the error.
+ */
+function browserMockPhoneAttention(): Record<string, unknown> {
+  const now = Date.now();
+  const devices = [
+    { deviceId: "mock-iphone", reportedName: "iPhone", customName: null as string | null, kind: "phone", lastSeenAt: new Date(now - 300_000).toISOString() },
+    { deviceId: "mock-ipad", reportedName: "iPad", customName: "Studio iPad" as string | null, kind: "tablet", lastSeenAt: new Date(now - 86_400_000).toISOString() },
+  ];
+  const preferences: Record<string, any> = {
+    account: {},
+    devices: { "mock-ipad": { customName: "Studio iPad" } },
+    machines: {},
+    projects: {},
+    mutedSessionIds: [],
+    relayFeatures: ["scope-event-policies", "device-names"],
+  };
+  const patchScope = (collection: "devices" | "machines" | "projects", id: string, patch: Record<string, unknown>) => {
+    const next: Record<string, unknown> = { ...(preferences[collection][id] ?? {}) };
+    for (const [key, value] of Object.entries(patch)) {
+      if (key === "eventPolicies" && value && typeof value === "object") {
+        const policies: Record<string, unknown> = { ...((next.eventPolicies as Record<string, unknown> | undefined) ?? {}) };
+        for (const [kind, policy] of Object.entries(value)) {
+          if (policy === null) delete policies[kind];
+          else policies[kind] = policy;
+        }
+        next.eventPolicies = policies;
+      } else if (value === null) delete next[key];
+      else next[key] = value;
+    }
+    preferences[collection] = { ...preferences[collection], [id]: next };
+  };
+  return {
+    getPreferences: async () => structuredClone(preferences),
+    putPreferences: async (_owner: string, next: Record<string, unknown>) => {
+      preferences.account = structuredClone(next.account ?? {});
+      return structuredClone(preferences);
+    },
+    listDevices: async () => devices.map((device) => ({ ...device, name: device.customName ?? device.reportedName })),
+    putDevicePreferences: async (_owner: string, id: string, patch: Record<string, unknown>) => patchScope("devices", id, patch),
+    putMachinePreferences: async (_owner: string, id: string, patch: Record<string, unknown>) => patchScope("machines", id, patch),
+    putProjectPreferences: async (_owner: string, id: string, patch: Record<string, unknown>) => patchScope("projects", id, patch),
+    renameDevice: async (_owner: string, deviceId: string, customName: string | null) => {
+      await new Promise((resolve) => window.setTimeout(resolve, 300));
+      if (browserMockFlag("mockPhoneRenameFails")) throw new Error("push relay renameAttentionDevice failed: device not found");
+      const device = devices.find((entry) => entry.deviceId === deviceId);
+      if (!device) throw new Error("push relay renameAttentionDevice failed: device not found");
+      // The relay's cleaning, roughly: whitespace folds, nothing left clears.
+      const cleaned = customName?.replace(/\s+/g, " ").trim().slice(0, 80) || null;
+      device.customName = cleaned;
+      patchScope("devices", deviceId, { customName: cleaned });
+      return { customName: cleaned };
+    },
+  };
+}
+
+/**
  * The mock's `attention.openItem`. A deleted cloud computer's row gets what
  * main sends for it: a Work target that opens the chat from its saved copy.
  */
@@ -6786,7 +6846,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
   const mockActivityItems = browserMockActivityItems();
 
   (window as any).ade = {
-    ...(mockActivityItems.length
+    ...(mockActivityItems.length || browserMockFlag("mockPhones")
       ? {
           attention: {
             getSnapshot: async () => ({
@@ -6802,6 +6862,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
             getPreferences: async () => null,
             putPreferences: async () => null,
             openItem: async (item: Parameters<typeof browserMockOpenActivityItem>[0]) => browserMockOpenActivityItem(item),
+            ...(browserMockFlag("mockPhones") ? browserMockPhoneAttention() : {}),
           },
         }
       : {}),

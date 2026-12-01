@@ -16,6 +16,7 @@ import {
 import {
   accountChangeMarks,
   apnsConfig,
+  boundedDisplayText,
   boundedText,
   constantTimeEqual,
   decodePathSegment,
@@ -99,7 +100,13 @@ const ATTENTION_PUBLISH_FEATURES = ["message"] as const;
  * per-scope events only when it sees this; an older relay let one scoped event
  * replace the account's whole map.
  */
-const ATTENTION_PREFERENCE_FEATURES = ["scope-event-policies"] as const;
+/**
+ * `scope-event-policies`: scoped events merge per event. `device-names`: a
+ * phone's entry takes a `customName` and the device list returns it.
+ */
+const ATTENTION_PREFERENCE_FEATURES = ["scope-event-policies", "device-names"] as const;
+/** A phone's custom name, as long as a computer's (`MAX_CUSTOM_NAME_CHARS` in the account directory). */
+const MAX_DEVICE_CUSTOM_NAME_CHARS = 80;
 const MAX_ACCOUNT_ATTENTION_ITEMS = 2_000;
 const ATTENTION_DEVICE_LEASE_MS = 30 * 24 * 60 * 60 * 1_000;
 const MAX_NOTIFICATION_ATTEMPTS_PER_PUBLISH = 64;
@@ -3566,6 +3573,10 @@ async function handlePreferences(
   const preservesMachines = !Object.prototype.hasOwnProperty.call(payload, "machines");
   const result = await mutateAttentionPreferences(env, userId, (current) => ({
     ...payload,
+    // A client that still sends its device map gets its overrides saved, but
+    // a phone's name is written only by the device PATCH: the stored names
+    // stay, and a name in the payload is ignored.
+    ...(!preservesDevices ? { devices: keepDeviceCustomNames(payload.devices, current.devices) } : {}),
     // Only the per-chat route writes the account mute list. A whole-document
     // save carries whatever list that client loaded, and letting it through
     // would undo a mute made on another device in the meantime.
@@ -3588,6 +3599,31 @@ async function handlePreferences(
     preferences: result.preferences,
     updatedAt: result.updatedAt,
   });
+}
+
+/**
+ * The device map a whole-document save sends, with each phone's stored
+ * `customName` put back and any name the payload carried dropped.
+ */
+function keepDeviceCustomNames(sent: unknown, stored: unknown): unknown {
+  if (!isRecord(sent)) return sent;
+  const storedDevices = isRecord(stored) ? stored : {};
+  const next: Record<string, unknown> = {};
+  for (const [deviceId, scope] of Object.entries(sent)) {
+    if (deviceId === "__proto__") continue;
+    if (!isRecord(scope)) {
+      next[deviceId] = scope;
+      continue;
+    }
+    const { customName: _sentName, ...rest } = scope;
+    next[deviceId] = rest;
+  }
+  for (const [deviceId, scope] of Object.entries(storedDevices)) {
+    if (deviceId === "__proto__" || !isRecord(scope) || typeof scope.customName !== "string") continue;
+    const sentScope = next[deviceId];
+    next[deviceId] = { ...(isRecord(sentScope) ? sentScope : {}), customName: scope.customName };
+  }
+  return next;
 }
 
 async function mutateAttentionPreferences(
@@ -3744,14 +3780,23 @@ async function handleScopePreferences(
   if (!isRecord(payload)) {
     return json({ ok: false, error: `invalid ${noun} preferences` }, { status: 400 });
   }
+  let patch: Record<string, unknown> = payload;
+  if (Object.prototype.hasOwnProperty.call(patch, "customName")) {
+    const named = await readDeviceCustomNamePatch(env, userId, collection, id, patch.customName);
+    if ("response" in named) return named.response;
+    // `null` removes the key (`applyAttentionScopePatch`); the scope's other
+    // fields stay.
+    patch = { ...patch, customName: named.customName };
+  }
+  const scopePatch = patch;
   // Refuse a bad patch before touching the document; against an empty scope
   // it fails exactly when it would against the stored one.
-  const check = applyAttentionScopePatch({}, payload);
+  const check = applyAttentionScopePatch({}, scopePatch);
   if ("error" in check) return json({ ok: false, error: check.error }, { status: 400 });
   const result = await mutateAttentionPreferences(env, userId, (current) => {
     const scopes = isRecord(current[collection]) ? current[collection] as Record<string, unknown> : {};
     const existing = isRecord(scopes[id]) ? scopes[id] as Record<string, unknown> : {};
-    const patched = applyAttentionScopePatch(existing, payload);
+    const patched = applyAttentionScopePatch(existing, scopePatch);
     const next = "scope" in patched ? patched.scope : existing;
     const nextScopes = { ...scopes };
     // An empty scope is no override at all: drop it rather than keep `{}`.
@@ -3769,35 +3814,93 @@ async function handleScopePreferences(
 }
 
 /**
+ * A phone's custom name from a device PATCH, the way a computer's rename takes
+ * one (`handleRename` in the account directory): a string or `null`, refused
+ * when it is longer than the limit, then cleaned (`boundedDisplayText`).
+ * Cleaning to nothing clears the name. Only a phone's entry has a name, and
+ * only a phone registered on this account can get one.
+ */
+async function readDeviceCustomNamePatch(
+  env: AttentionRelayEnv,
+  userId: string,
+  collection: "devices" | "machines" | "projects",
+  deviceId: string,
+  asked: unknown,
+): Promise<{ customName: string | null } | { response: Response }> {
+  if (collection !== "devices") {
+    return { response: json({ ok: false, error: "only a device has a custom name" }, { status: 400 }) };
+  }
+  if (asked !== null && typeof asked !== "string") {
+    return { response: json({ ok: false, error: "invalid custom name" }, { status: 400 }) };
+  }
+  if (typeof asked === "string" && asked.trim().length > MAX_DEVICE_CUSTOM_NAME_CHARS) {
+    return { response: json({ ok: false, error: "custom name too long" }, { status: 400 }) };
+  }
+  const registered = await env.DB
+    .prepare(`
+      select 1 as found from attention_devices
+      where user_id = ? and device_id = ? and lease_expires_at > ? and apns_token is not null
+      limit 1
+    `)
+    .bind(userId, deviceId, new Date().toISOString())
+    .first<{ found: number }>();
+  if (!registered) {
+    return { response: json({ ok: false, error: "device not found" }, { status: 404 }) };
+  }
+  return { customName: asked === null ? null : boundedDisplayText(asked, MAX_DEVICE_CUSTOM_NAME_CHARS) };
+}
+
+/**
  * The account's phones and tablets, so Settings can choose which of them get
  * notifications. Only rows that can receive one (a current lease and an APNs
  * token), and only display fields: never a push token, bundle id or APNs
  * environment.
+ *
+ * `name` is the one to show: the account's custom name for the phone, else
+ * the name the phone reports. The custom name lives in the account's
+ * preferences (`devices[deviceId].customName`), so a registration renewal,
+ * which rewrites `device_name`, never touches it.
  */
 async function handleListAttentionDevices(
   env: AttentionRelayEnv,
   userId: string,
 ): Promise<Response> {
-  const result = await env.DB.prepare(`
-    select device_id, device_name, updated_at
-    from attention_devices
-    where user_id = ? and lease_expires_at > ? and apns_token is not null
-    order by updated_at desc
-    limit ?
-  `).bind(userId, new Date().toISOString(), MAX_ATTENTION_DEVICES).all<{
-    device_id: string;
-    device_name: string | null;
-    updated_at: string;
-  }>();
+  const [result, preferencesRow] = await Promise.all([
+    env.DB.prepare(`
+      select device_id, device_name, updated_at
+      from attention_devices
+      where user_id = ? and lease_expires_at > ? and apns_token is not null
+      order by updated_at desc
+      limit ?
+    `).bind(userId, new Date().toISOString(), MAX_ATTENTION_DEVICES).all<{
+      device_id: string;
+      device_name: string | null;
+      updated_at: string;
+    }>(),
+    env.DB
+      .prepare("select payload_json from attention_preferences where user_id = ? limit 1")
+      .bind(userId)
+      .first<{ payload_json: string }>(),
+  ]);
+  const preferences = readPreferences(preferencesRow?.payload_json);
+  const deviceScopes = isRecord(preferences.devices) ? preferences.devices : {};
   return json({
     ok: true,
     devices: result.results.map((device) => {
-      const name = device.device_name?.trim() || null;
+      const reportedName = device.device_name?.trim() || null;
+      const scope = Object.prototype.hasOwnProperty.call(deviceScopes, device.device_id)
+        ? deviceScopes[device.device_id]
+        : null;
+      const customName = isRecord(scope) && typeof scope.customName === "string" && scope.customName.trim()
+        ? scope.customName.trim()
+        : null;
       return {
         deviceId: device.device_id,
-        name,
-        // iOS reports "iOS" for both; the name is the only hint of an iPad.
-        kind: name && /\bipad\b/i.test(name) ? "tablet" : "phone",
+        name: customName ?? reportedName,
+        reportedName,
+        customName,
+        // iOS reports "iOS" for both; the reported name is the only hint of an iPad.
+        kind: reportedName && /\bipad\b/i.test(reportedName) ? "tablet" : "phone",
         lastSeenAt: device.updated_at,
       };
     }),

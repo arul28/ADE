@@ -5930,6 +5930,160 @@ describe("account Attention contract", () => {
       database.close();
     }
   });
+
+  {
+    // A phone's custom name lives in the account's preferences, beside the
+    // phone's notification overrides, and the device list shows it.
+    const PHONE = "/attention/account/devices/phone-1";
+    const NAME = "/attention/account/preferences/devices/phone-1";
+    const registration = {
+      apnsToken: "ab".repeat(32),
+      bundleId: "com.ade.ios",
+      apsEnvironment: "sandbox",
+      platform: "iOS",
+      deviceName: "iPhone",
+      ownershipEpoch: 1,
+    };
+    const overrides = { deviceDeliveryEnabled: false, eventPolicies: { pr_merged: "notify" } };
+    type Call = (method: string, path: string, body?: unknown) => Promise<Response>;
+    const ok = async (pending: Promise<Response>) => expect((await pending).status).toBe(200);
+    const rename = (call: Call) => ok(call("PATCH", NAME, { customName: "Work phone" }));
+
+    it.each<{
+      name: string;
+      act: (call: Call, database: SqliteD1Database) => Promise<Response>;
+      status: number;
+      scope: Record<string, unknown>;
+      listed: { name: string; reportedName: string; customName: string | null };
+    }>([
+      {
+        name: "a rename keeps the phone's overrides and delivery switch",
+        act: (call) => call("PATCH", NAME, { customName: "Work phone" }),
+        status: 200,
+        scope: { ...overrides, customName: "Work phone" },
+        listed: { name: "Work phone", reportedName: "iPhone", customName: "Work phone" },
+      },
+      {
+        name: "a registration renewal keeps the custom name",
+        act: async (call) => {
+          await rename(call);
+          return call("PUT", PHONE, { ...registration, deviceName: "iPhone 17" });
+        },
+        status: 200,
+        scope: { ...overrides, customName: "Work phone" },
+        listed: { name: "Work phone", reportedName: "iPhone 17", customName: "Work phone" },
+      },
+      {
+        name: "lease expiry, sign-out and registering again keep it",
+        act: async (call, database) => {
+          await rename(call);
+          database.native.prepare(
+            "update attention_devices set lease_expires_at = '2020-01-01T00:00:00.000Z' where device_id = 'phone-1'",
+          ).run();
+          await runAttentionMaintenance(makeAttentionEnv(database));
+          await ok(call("PUT", PHONE, registration));
+          await ok(call("DELETE", PHONE, { ownershipEpoch: 1, apnsToken: registration.apnsToken }));
+          return call("PUT", PHONE, registration);
+        },
+        status: 200,
+        scope: { ...overrides, customName: "Work phone" },
+        listed: { name: "Work phone", reportedName: "iPhone", customName: "Work phone" },
+      },
+      {
+        name: "clearing removes only the name",
+        act: async (call) => {
+          await rename(call);
+          return call("PATCH", NAME, { customName: null });
+        },
+        status: 200,
+        scope: overrides,
+        listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+      },
+      {
+        name: "a name that cleans to nothing clears it, never storing an empty one",
+        act: async (call) => {
+          await rename(call);
+          return call("PATCH", NAME, { customName: " ​\u0007  " });
+        },
+        status: 200,
+        scope: overrides,
+        listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+      },
+      {
+        name: "control and bidi characters are cleaned out",
+        act: (call) => call("PATCH", NAME, { customName: "  Work‮\u0007   phone‏ " }),
+        status: 200,
+        scope: { ...overrides, customName: "Work phone" },
+        listed: { name: "Work phone", reportedName: "iPhone", customName: "Work phone" },
+      },
+      {
+        name: "a name over 80 characters is refused",
+        act: (call) => call("PATCH", NAME, { customName: "x".repeat(81) }),
+        status: 400,
+        scope: overrides,
+        listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+      },
+      {
+        name: "a name that is not a string is refused",
+        act: (call) => call("PATCH", NAME, { customName: 42 }),
+        status: 400,
+        scope: overrides,
+        listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+      },
+      {
+        name: "a phone the account has not registered is not found",
+        act: (call) => call("PATCH", "/attention/account/preferences/devices/ghost-phone", { customName: "Ghost" }),
+        status: 404,
+        scope: overrides,
+        listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+      },
+      {
+        name: "a computer's entry takes no custom name",
+        act: (call) => call("PATCH", `/attention/account/preferences/machines/${MACHINE_KEY}`, { customName: "Studio" }),
+        status: 400,
+        scope: overrides,
+        listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+      },
+      {
+        name: "a whole-document save neither drops nor sets the name",
+        act: async (call) => {
+          await rename(call);
+          return call("PUT", "/attention/account/preferences", {
+            account: { notificationsEnabled: true },
+            devices: { "phone-1": { ...overrides, customName: "Sneaky" } },
+          });
+        },
+        status: 200,
+        scope: { ...overrides, customName: "Work phone" },
+        listed: { name: "Work phone", reportedName: "iPhone", customName: "Work phone" },
+      },
+    ])("a phone's custom name: $name", async ({ act, status, scope, listed }) => {
+      const database = new SqliteD1Database();
+      try {
+        const call: Call = (method, path, body) => accountRoute(database, "account-a", method, path, body);
+        await ok(call("PUT", PHONE, registration));
+        database.native.prepare(`
+          insert into attention_preferences(user_id, payload_json, updated_at)
+          values ('account-a', ?, '2026-07-28T08:00:00.000Z')
+        `).run(JSON.stringify({ devices: { "phone-1": overrides } }));
+
+        expect((await act(call, database)).status).toBe(status);
+
+        const stored = JSON.parse(row<{ payload_json: string }>(
+          database,
+          "select payload_json from attention_preferences where user_id = 'account-a'",
+        )?.payload_json ?? "{}") as { devices?: Record<string, unknown>; machines?: Record<string, unknown> };
+        expect(stored.devices?.["phone-1"]).toEqual(scope);
+        expect(stored.devices?.["ghost-phone"]).toBeUndefined();
+        expect(stored.machines?.[MACHINE_KEY]).toBeUndefined();
+        const list = await call("GET", "/attention/account/devices");
+        const { devices } = await list.json() as { devices: Array<Record<string, unknown>> };
+        expect(devices).toEqual([{ deviceId: "phone-1", kind: "phone", lastSeenAt: expect.any(String), ...listed }]);
+      } finally {
+        database.close();
+      }
+    });
+  }
 });
 
 describe("account machine lifecycle", () => {

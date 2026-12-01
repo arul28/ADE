@@ -82,8 +82,9 @@ None of these routes returns a secret value.
 | POST | `/attention/account/ack` | Mark items seen or dismissed on every device. |
 | POST | `/attention/account/presence` | Report foreground presence, for desktop-first alerts. |
 | POST | `/attention/account/notify` | Send a custom push (`ade notify`): `title` (≤ 64), `body` (≤ 160), `deepLink` (`ade://` only), `machineKey`. 60 per account per hour, then `429` with `retryAfterSeconds`. |
-| GET, PUT | `/attention/account/preferences` | Read or replace the notification preferences. |
-| PATCH | `/attention/account/preferences/devices/:deviceId` | Merge one device's overrides. |
+| GET, PUT | `/attention/account/preferences` | Read or replace the notification preferences. The GET's `features` lists `scope-event-policies` and `device-names`. A PUT keeps each phone's stored `customName` and ignores any name it carries. |
+| PATCH | `/attention/account/preferences/devices/:deviceId` | Merge one device's overrides. `customName` names the phone: a string of at most 80 characters (longer is `400`), cleaned like a computer's name (control and format characters out, whitespace folded); `null`, or a name that cleans to nothing, removes it. The phone's other overrides stay. A phone without a current registration on the account gets `404`; `customName` on a machine or project entry gets `400`. |
+| GET | `/attention/account/devices` | The account's phones and tablets with a current registration: `deviceId`, `name` (the custom name, else the reported one), `reportedName`, `customName`, `kind` (from the reported name) and `lastSeenAt`. Never a token. |
 | PATCH | `/attention/account/preferences/machines/:machineKey` | Merge one machine's overrides ("mute this Mac"). |
 | PATCH | `/attention/account/preferences/sessions/:sessionId` | Mute or unmute one session. |
 | PUT, DELETE | `/attention/account/devices/:deviceId` | Register or remove an account APNs destination. The body needs a positive, monotonic `ownershipEpoch`; an older epoch gets `409` with the latest one. DELETE keeps the epoch, so a late request cannot claim the install again. |

@@ -26,6 +26,7 @@ import {
   ATTENTION_SNAPSHOT_INCLUDE_MESSAGES,
   DEFAULT_ATTENTION_PREFERENCES,
   parseAttentionAccountDevices,
+  storedAttentionDeviceCustomName,
 } from "../../../../desktop/src/shared/types/attention";
 import type { PushDeviceRegistration } from "../../../../desktop/src/shared/types/push";
 import type { PushRegistrationStore } from "./pushRegistrationStore";
@@ -1191,6 +1192,31 @@ export function createPushRelayClient(args: {
       );
       const body = requireOk("putAttentionDevicePreferences", response);
       return readAttentionPreferenceReceipt(body);
+    },
+
+    /**
+     * Name one phone on the account, or clear its name with `null`. The relay
+     * cleans and stores it in `preferences.devices[deviceId].customName` (the
+     * phone's other overrides stay) and answers 404 for a phone the account
+     * has not registered. Returns the stored name and the stored document.
+     */
+    async renameAttentionDevice(
+      expectedAccountUserId: string,
+      deviceId: string,
+      customName: string | null,
+    ): Promise<{ customName: string | null; preferences: AttentionPreferences | null }> {
+      const response = await request(
+        "PATCH",
+        `/attention/account/preferences/devices/${encodeURIComponent(deviceId)}`,
+        {
+          body: { customName },
+          accountAuthorized: true,
+          expectedAccountUserId,
+          deadlineMs: PUSH_RELAY_FOREGROUND_DEADLINE_MS,
+        },
+      );
+      const preferences = readAttentionPreferenceReceipt(requireOk("renameAttentionDevice", response));
+      return { customName: storedAttentionDeviceCustomName(preferences, deviceId), preferences };
     },
 
     /**

@@ -1,19 +1,25 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  Check,
   DesktopTower,
   DeviceMobile,
   DeviceTablet,
   HourglassMedium,
   LockKey,
+  PencilSimple,
   SpeakerHigh,
+  X,
 } from "@phosphor-icons/react";
 
 import {
+  ATTENTION_DEVICE_CUSTOM_NAME_MAX,
+  ATTENTION_DEVICE_NAMES_FEATURE,
   ATTENTION_SCOPE_EVENT_POLICIES_FEATURE,
   DEFAULT_ATTENTION_PREFERENCES,
+  attentionDeviceDisplayName,
+  attentionDeviceKindName,
   upgradeAttentionEventPolicies,
   type AttentionAccountDevice,
-  type AttentionPreferenceScope,
   type AttentionPreferences,
   type AttentionScopePatch,
 } from "../../../shared/types";
@@ -23,7 +29,7 @@ import { captureError } from "../../../shared/sentry/capture";
 import { isMac } from "../../lib/platform";
 import { useAccountStatus } from "../../lib/account";
 import { useActivityStore } from "../../state/activityStore";
-import { ModernRow, ModernRows, ModernSection, SettingsToggle } from "./primitives";
+import { ModernRow, ModernRows, ModernSection, SettingsTextField, SettingsToggle } from "./primitives";
 import { BRAND } from "../../../shared/brand";
 
 /**
@@ -320,6 +326,52 @@ export function useActivitySettings({ includeDevices = false }: { includeDevices
     [updateScope],
   );
 
+  /**
+   * Name a phone on the account, or clear its name with `null`. The relay
+   * cleans and stores it; the row then shows what it stored. Resolves true
+   * when the name saved, so the row can close its field. A rename started
+   * before an account switch is dropped, like every other scope write here.
+   */
+  const renameDevice = useCallback(async (
+    phone: AttentionAccountDevice,
+    customName: string | null,
+  ): Promise<boolean> => {
+    const account = accountScope.current;
+    if (!accountOwnerId || loadedOwnerId !== accountOwnerId || loadFailed || account.ownerId !== accountOwnerId) return false;
+    const key = `devices:${phone.deviceId}:name`;
+    const failed = `Couldn’t rename this ${attentionDeviceKindNoun(phone)}.`;
+    const rename = window.ade?.attention?.renameDevice;
+    if (!rename) {
+      setSaveError(key, failed);
+      return false;
+    }
+    if (account.pending.has(key)) return false;
+    account.pending.add(key);
+    setSavingTargets(new Set(account.pending));
+    try {
+      const stored = await rename(accountOwnerId, phone.deviceId, customName);
+      if (!mounted.current || accountScope.current !== account) return false;
+      setPhoneRoster((current) => current && current.ownerId === accountOwnerId && current.phones
+        ? {
+            ...current,
+            phones: current.phones.map((entry) => entry.deviceId === phone.deviceId
+              ? { ...entry, customName: stored.customName, name: stored.customName ?? entry.reportedName }
+              : entry),
+          }
+        : current);
+      setSaveError(key, null);
+      flashSaved();
+      return true;
+    } catch {
+      if (!mounted.current || accountScope.current !== account) return false;
+      setSaveError(key, failed);
+      return false;
+    } finally {
+      account.pending.delete(key);
+      if (mounted.current && accountScope.current === account) setSavingTargets(new Set(account.pending));
+    }
+  }, [accountOwnerId, flashSaved, loadFailed, loadedOwnerId, setSaveError]);
+
   // The roster comes from the snapshot on screen, so it can only ever offer
   // machines the account actually has.
   const machines = useMemo<ActivityMachineOption[]>(() => {
@@ -387,6 +439,11 @@ export function useActivitySettings({ includeDevices = false }: { includeDevices
      * events per project, computer and phone.
      */
     scopedEventsAvailable: Boolean(preferences.relayFeatures?.includes(ATTENTION_SCOPE_EVENT_POLICIES_FEATURE)),
+    /** The account service stores a phone's custom name, and this host can send one. */
+    deviceNamesAvailable: Boolean(preferences.relayFeatures?.includes(ATTENTION_DEVICE_NAMES_FEATURE))
+      && typeof window !== "undefined"
+      && Boolean(window.ade?.attention?.renameDevice),
+    renameDevice,
     projectScopesAvailable: typeof window !== "undefined" && Boolean(window.ade?.attention?.putProjectPreferences),
     updateAccount,
     updateScope,
@@ -686,14 +743,17 @@ export function ActivityPrivacySection({ model }: { model: ActivitySettingsModel
   );
 }
 
-function phoneName(phone: AttentionAccountDevice): string {
-  return phone.name ?? (phone.kind === "tablet" ? "iPad" : "iPhone");
+/** "phone" or "iPad", for copy about one device. */
+function attentionDeviceKindNoun(phone: Pick<AttentionAccountDevice, "kind">): string {
+  return phone.kind === "tablet" ? "iPad" : "phone";
 }
 
 /** One computer or phone in the Machines list: its icon and name, a status line, and its switch. */
 function NotificationTargetRow({
   icon: Icon,
   name,
+  nameAction,
+  editor,
   lit,
   hint,
   toggleLabel,
@@ -706,6 +766,10 @@ function NotificationTargetRow({
   onChooseEvents?: () => void;
   icon: React.ElementType;
   name: string;
+  /** Beside the name: the phone's rename button. */
+  nameAction?: React.ReactNode;
+  /** In place of the name while it is being edited. */
+  editor?: React.ReactNode;
   /** The status dot is lit: online and getting notifications. */
   lit: boolean;
   hint: string;
@@ -719,7 +783,12 @@ function NotificationTargetRow({
       title={(
         <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
           <Icon size={14} style={{ color: "var(--kit-text-3)" }} />
-          {name}
+          {editor ?? (
+            <>
+              {name}
+              {nameAction}
+            </>
+          )}
         </span>
       )}
       hint={(
@@ -748,6 +817,166 @@ function NotificationTargetRow({
 }
 
 /**
+ * A phone's name as a field, the way a computer is renamed on the account
+ * page (`AccountMachineRow`): Enter or the check saves, Escape or the cross
+ * cancels. A phone with a custom name also offers its own name back.
+ */
+function PhoneNameField({
+  phone,
+  busy,
+  onSave,
+  onCancel,
+}: {
+  phone: AttentionAccountDevice;
+  busy: boolean;
+  onSave: (customName: string | null) => void;
+  onCancel: () => void;
+}) {
+  const noun = attentionDeviceKindNoun(phone);
+  const [value, setValue] = useState(phone.name ?? "");
+  const next = value.trim();
+  return (
+    <form
+      style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (next && !busy) onSave(next);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel();
+      }}
+    >
+      <SettingsTextField
+        ariaLabel={`${noun === "iPad" ? "iPad" : "Phone"} name`}
+        autoFocus
+        maxLength={ATTENTION_DEVICE_CUSTOM_NAME_MAX}
+        value={value}
+        onChange={setValue}
+        placeholder={phone.reportedName ?? attentionDeviceKindName(phone)}
+        disabled={busy}
+        fullWidth={false}
+        style={{ height: 26, width: 200 }}
+      />
+      <button
+        type="submit"
+        className="ade-modern-btn"
+        data-size="sm"
+        data-icon="true"
+        aria-label={`Save ${noun} name`}
+        title={`Save ${noun} name`}
+        disabled={busy || !next}
+      >
+        <Check size={13} weight="bold" />
+      </button>
+      <button
+        type="button"
+        className="ade-modern-btn"
+        data-size="sm"
+        data-icon="true"
+        aria-label="Cancel rename"
+        title="Cancel rename"
+        disabled={busy}
+        onClick={onCancel}
+      >
+        <X size={13} weight="bold" />
+      </button>
+      {phone.customName ? (
+        <button
+          type="button"
+          className="ade-modern-btn"
+          data-size="sm"
+          data-variant="ghost"
+          disabled={busy}
+          onClick={() => onSave(null)}
+        >
+          Use device name
+        </button>
+      ) : null}
+    </form>
+  );
+}
+
+/** One phone in the Machines list, with its name editable when the account service stores one. */
+function PhoneTargetRow({
+  model,
+  phone,
+  onChooseEvents,
+}: {
+  model: ActivitySettingsModel;
+  phone: AttentionAccountDevice;
+  onChooseEvents?: (collection: "machines" | "devices", id: string) => void;
+}) {
+  const { busy, account, signedOut, savingTargets } = model;
+  const name = attentionDeviceDisplayName(phone);
+  const phonesOff = !account.notificationsEnabled;
+  const enabled = model.phoneNotificationsEnabled(phone.deviceId);
+  const deviceEnabled = model.phoneHasNotificationsEnabled(phone.deviceId);
+  const lastSeen = phone.lastSeenAt ? ` · seen ${relativeWhen(phone.lastSeenAt)}` : "";
+  const renameBusy = busy || signedOut || savingTargets.has(`devices:${phone.deviceId}:name`);
+  const [renaming, setRenaming] = useState(false);
+  const pencil = useRef<HTMLButtonElement>(null);
+  const focusPencil = useRef(false);
+  useEffect(() => {
+    if (renaming || !focusPencil.current) return;
+    focusPencil.current = false;
+    pencil.current?.focus();
+  }, [renaming]);
+  const closeRename = () => {
+    focusPencil.current = true;
+    setRenaming(false);
+  };
+  const saveName = (customName: string | null) => {
+    void model.renameDevice(phone, customName).then((saved) => {
+      if (saved) closeRename();
+    });
+  };
+  const canRename = model.deviceNamesAvailable;
+  return (
+    <NotificationTargetRow
+      icon={phone.kind === "tablet" ? DeviceTablet : DeviceMobile}
+      name={name}
+      nameAction={canRename ? (
+        <button
+          ref={pencil}
+          type="button"
+          className="ade-modern-btn"
+          data-size="sm"
+          data-icon="true"
+          data-variant="ghost"
+          aria-label={`Rename ${name}`}
+          title={`Rename ${name}`}
+          disabled={renameBusy}
+          onClick={() => setRenaming(true)}
+        >
+          <PencilSimple size={13} />
+        </button>
+      ) : undefined}
+      editor={canRename && renaming ? (
+        <PhoneNameField phone={phone} busy={renameBusy} onSave={saveName} onCancel={closeRename} />
+      ) : undefined}
+      lit={enabled && deviceEnabled && !phonesOff}
+      hint={model.loadFailed
+        ? "Notification setting didn’t load"
+        : phonesOff
+          ? "Off · Phone notifications is off"
+          : !enabled
+            ? "Delivery muted for this device"
+            : deviceEnabled
+              ? `Delivery allowed${lastSeen}`
+              : `Notifications are off in ${BRAND.NAME} on this device`}
+      toggleLabel={`Send notifications to ${name}`}
+      checked={enabled && !phonesOff}
+      disabled={busy || phonesOff || savingTargets.has(`devices:${phone.deviceId}`)}
+      onChange={(next) => void model.setPhoneNotificationsEnabled(phone.deviceId, next)}
+      onChooseEvents={onChooseEvents ? () => onChooseEvents("devices", phone.deviceId) : undefined}
+    />
+  );
+}
+
+/**
  * One switch per computer, then one per phone. A computer's switch is about
  * notifications that come from it; a phone's is about notifications sent to it.
  * Muted computers still show in Activity.
@@ -766,14 +995,9 @@ export function ActivityMachinesSection({
     phonesFailed,
     phonesLoading,
     busy,
-    account,
     setMachineMuted,
     machineMuted,
-    setPhoneNotificationsEnabled,
-    phoneNotificationsEnabled,
-    phoneHasNotificationsEnabled,
   } = model;
-  const phonesOff = !account.notificationsEnabled;
   return (
     <ModernSection
       group="Machines"
@@ -805,34 +1029,9 @@ export function ActivityMachinesSection({
             />
           );
         })}
-        {phones.map((phone) => {
-          const name = phoneName(phone);
-          const enabled = phoneNotificationsEnabled(phone.deviceId);
-          const deviceEnabled = phoneHasNotificationsEnabled(phone.deviceId);
-          const lastSeen = phone.lastSeenAt ? ` · seen ${relativeWhen(phone.lastSeenAt)}` : "";
-          return (
-            <NotificationTargetRow
-              key={phone.deviceId}
-              icon={phone.kind === "tablet" ? DeviceTablet : DeviceMobile}
-              name={name}
-              lit={enabled && deviceEnabled && !phonesOff}
-              hint={model.loadFailed
-                ? "Notification setting didn’t load"
-                : phonesOff
-                  ? "Off · Phone notifications is off"
-                  : !enabled
-                    ? "Delivery muted for this device"
-                    : deviceEnabled
-                      ? `Delivery allowed${lastSeen}`
-                      : `Notifications are off in ${BRAND.NAME} on this device`}
-              toggleLabel={`Send notifications to ${name}`}
-              checked={enabled && !phonesOff}
-              disabled={busy || phonesOff || model.savingTargets.has(`devices:${phone.deviceId}`)}
-              onChange={(next) => void setPhoneNotificationsEnabled(phone.deviceId, next)}
-              onChooseEvents={onChooseEvents ? () => onChooseEvents("devices", phone.deviceId) : undefined}
-            />
-          );
-        })}
+        {phones.map((phone) => (
+          <PhoneTargetRow key={phone.deviceId} model={model} phone={phone} onChooseEvents={onChooseEvents} />
+        ))}
         {phonesFailed ? (
           <ModernRow
             icon={<DeviceMobile size={14} />}

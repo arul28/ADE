@@ -2029,6 +2029,7 @@ export function registerIpc({
     | "setAttentionSessionMuted"
     | "listAttentionDevices"
     | "putAttentionDevicePreferences"
+    | "renameAttentionDevice"
     | "putAttentionProjectPreferences"
   > | null;
 }) {
@@ -3551,6 +3552,20 @@ export function registerIpc({
       return attentionAccountCoordinator.putDevicePreferences(
         request.deviceId,
         request.preferences,
+        request.accountOwnerId,
+      );
+    },
+  );
+
+  handle(
+    IPC.attentionRenameDevice,
+    async (_event, input: unknown) => {
+      const request = input && typeof input === "object" && !Array.isArray(input)
+        ? input as { accountOwnerId?: unknown; deviceId?: unknown; customName?: unknown }
+        : {};
+      return attentionAccountCoordinator.renameDevice(
+        request.deviceId,
+        request.customName,
         request.accountOwnerId,
       );
     },

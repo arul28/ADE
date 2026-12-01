@@ -158,6 +158,34 @@ answer: roll back, report the transport failure).
   `commitAttentionRevision`.
 - Deployment and APNs config: `apps/push-relay/README.md`.
 
+## Phones on the account
+
+Settings › Notifications › Machines lists the account's phones and tablets
+(`GET /attention/account/devices`): each one with a current registration, by
+its `deviceId` (the install's keychain id, the same id its sync pairing uses).
+The list is account data, so it takes no pin and every machine and the web
+client show the same rows.
+
+- **Names.** iOS reports `UIDevice.current.name`, which is the generic
+  "iPhone" or "iPad" without Apple's user-assigned-device-name entitlement.
+  Anyone signed in to the account can give a phone its own name:
+  `customName` in `preferences.devices[deviceId]`, written only by
+  `PATCH /attention/account/preferences/devices/:deviceId`. The relay refuses
+  more than 80 characters, cleans the rest the way the account directory
+  cleans a computer's name, and answers `404` for a phone without a current
+  registration. `null`, or a name that cleans to nothing, clears it.
+- **One answer.** The list returns `name` (the custom name, else the reported
+  one), `reportedName` and `customName`, and takes `kind` from the reported
+  name. Clients show `name` through `attentionDeviceDisplayName`
+  (`shared/types/attention.ts`), so a client built before names existed shows
+  the custom name too. The rename appears when the preferences GET lists the
+  `device-names` feature.
+- **What keeps it.** The name sits beside the phone's notification overrides,
+  keyed by `deviceId`, never in the registration row: a renewal, which
+  rewrites `device_name`, a lease expiry, a sign-out and a new registration
+  all leave it as it was, and a rename leaves the overrides as they were. A
+  whole-document PUT keeps the stored names and ignores any name it carries.
+
 ## Machine removal and re-pairing
 
 Removal is terminal. `DELETE /account/machines/:machineKey` (account directory)
