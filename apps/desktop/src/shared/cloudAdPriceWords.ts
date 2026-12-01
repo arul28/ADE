@@ -260,7 +260,7 @@ export const CLOUD_ADS_WORDS = {
   confirmTitle: "Turn on ads?",
   howItWorks: "How it works",
   fineLine: `One ad under a finished reply. You can turn ads off any time in Settings › ${BRAND.CLOUD_NAME}.`,
-  whereShown: `Ads show under replies in chats that use ${BRAND.CLOUD_NAME}. CLI sessions, automations and work an outside agent starts always use the full price.`,
+  whereShown: `Ads show under replies in chats that use ${BRAND.CLOUD_NAME}. Starting or waking a computer yourself counts as use, so it gets the price with ads from its first minute. CLI sessions, automations and work an outside agent starts always use the full price.`,
   /** What Gravity gets: the same facts as the consent copy before Pricing v3 (`SponsoredReplySlot`). */
   sends: `To pick an ad, ${BRAND.NAME} sends Gravity, our ad partner, your last message and the reply (or the agent's search), your IP address, your device type and a hashed copy of your account email. Ads are for people 18 or older.`,
   openAsChat: "Open as a chat",

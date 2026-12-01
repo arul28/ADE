@@ -14,11 +14,18 @@ describe("nativeLaunchControls", () => {
   // session. Falling through to the OpenCode tail wrote back a field the
   // session never carries, silently downgrading a full-auto Pi chat to edit
   // on the first composer interaction.
-  it("summarizes a Pi session onto permissionMode alone", () => {
-    const controls = { ...defaultNativeControls(), opencodePermissionMode: "full-auto" as const };
+  // Pi's four tiers ride in the OpenCode word; Ask first rides as Config,
+  // which Pi's backend already runs as ask first.
+  it.each([
+    ["plan", "plan"],
+    ["config-toml", "default"],
+    ["edit", "edit"],
+    ["full-auto", "full-auto"],
+  ] as const)("summarizes a Pi session carried as %s onto permissionMode %s alone", (carrier, mode) => {
+    const controls = { ...defaultNativeControls(), opencodePermissionMode: carrier };
     const summary = summarizeNativeControls("pi", controls);
 
-    expect(summary.permissionMode).toBe("full-auto");
+    expect(summary.permissionMode).toBe(mode);
     expect(summary.opencodePermissionMode).toBeUndefined();
     expect(summary.droidPermissionMode).toBeUndefined();
     expect(summary.claudePermissionMode).toBeUndefined();

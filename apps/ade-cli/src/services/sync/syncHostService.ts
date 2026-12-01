@@ -213,6 +213,7 @@ import type { createSessionService } from "../../../../desktop/src/main/services
 import type { createComputerUseArtifactBrokerService } from "../../../../desktop/src/main/services/computerUse/computerUseArtifactBrokerService";
 import type { AdeDb } from "../../../../desktop/src/main/services/state/kvDb";
 import { nowIso, safeJsonParse, toOptionalString, uniqueStrings, writeTextAtomic } from "../../../../desktop/src/main/services/shared/utils";
+import { persistedMobileCommandResult } from "./mobileCommandLedger";
 import {
   assertFileRequestWorkspaceVisibleToPeer,
   createSyncArtifactReads,
@@ -1115,23 +1116,6 @@ type PersistedMobileCommand = {
   completedAtMs: number;
 };
 
-const PERSISTED_MOBILE_COMMAND_ACTIONS = new Set<string>([
-  "lanes.presence.announce",
-  "lanes.presence.release",
-  "work.runQuickCommand",
-  "work.runShellBlock",
-  "work.startCliSession",
-  "work.sendToSession",
-  "work.stopRuntime",
-  "chat.send",
-  "chat.interrupt",
-  "chat.approve",
-  "chat.respondToInput",
-  "chat.archive",
-  "chat.unarchive",
-  "chat.delete",
-]);
-
 function mobileCommandArgsFingerprint(argsKey: string): string {
   return createHash("sha256").update(argsKey).digest("hex");
 }
@@ -1140,44 +1124,6 @@ function safeObjectValue(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : null;
-}
-
-function persistedMobileCommandResult(action: string, result: SyncCommandResultPayload): SyncCommandResultPayload | null {
-  if (!PERSISTED_MOBILE_COMMAND_ACTIONS.has(action)) return null;
-  if (!result.ok) {
-    return {
-      commandId: result.commandId,
-      ok: false,
-      error: {
-        code: result.error?.code ?? "command_failed",
-        message: "Command failed before reconnect.",
-      },
-    };
-  }
-  if (
-    action === "work.runQuickCommand"
-    || action === "work.runShellBlock"
-    || action === "work.startCliSession"
-    || action === "work.sendToSession"
-  ) {
-    const raw = safeObjectValue(result.result);
-    const replayResult: Record<string, unknown> = {};
-    if (typeof raw?.sessionId === "string") replayResult.sessionId = raw.sessionId;
-    if (typeof raw?.ptyId === "string") replayResult.ptyId = raw.ptyId;
-    if ((action === "work.startCliSession" || action === "work.sendToSession") && safeObjectValue(raw?.session)) {
-      replayResult.session = raw?.session;
-    }
-    return {
-      commandId: result.commandId,
-      ok: true,
-      result: Object.keys(replayResult).length > 0 ? replayResult : { ok: true },
-    };
-  }
-  return {
-    commandId: result.commandId,
-    ok: true,
-    result: { ok: true },
-  };
 }
 
 function mobileCommandCacheKey(projectScopeKey: string, peer: PeerState, commandId: string): string | null {

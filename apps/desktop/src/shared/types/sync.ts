@@ -3152,6 +3152,7 @@ export type SyncRemoteCommandAction =
   | "archive.restore"
   | "archive.delete"
   | "lanes.delete"
+  | "lanes.deleteIfUnused"
   | "lanes.listDeleted"
   | "lanes.restoreDeleted"
   | "lanes.removeDeleted"

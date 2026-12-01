@@ -294,13 +294,16 @@ struct WorkNewChatMachineDropdown: View {
 /// The New chat pills in rows: each at its ideal width while it fits beside
 /// the one before; a pill with less room than `minWidth` (or its ideal width,
 /// if smaller) starts the next row, and the last pill on a row takes the
-/// squeeze. At large text sizes the pills wrap instead of shrinking. One
+/// squeeze. At the largest text sizes (`wrapsBeforeCutting`) a pill that
+/// would be cut starts a row of its own instead. One
 /// layout for every arrangement, so no pill is rebuilt (and no menu loses its
 /// state) when the row wraps.
 struct WorkPillWrapLayout: Layout {
   var spacing: CGFloat = 6
   var lineSpacing: CGFloat = 8
   var minWidth: CGFloat = 120
+  /// A pill narrower than its ideal width starts the next row.
+  var wrapsBeforeCutting = false
 
   private func frames(width proposed: CGFloat?, subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
     let ideals = subviews.map { $0.sizeThatFits(.unspecified) }
@@ -311,7 +314,7 @@ struct WorkPillWrapLayout: Layout {
     var y: CGFloat = 0
     var rowHeight: CGFloat = 0
     for (index, ideal) in ideals.enumerated() {
-      if x > 0, width - x < min(ideal.width, minWidth) {
+      if x > 0, width - x < (wrapsBeforeCutting ? ideal.width : min(ideal.width, minWidth)) {
         y += rowHeight + lineSpacing
         x = 0
         rowHeight = 0

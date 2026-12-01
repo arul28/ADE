@@ -2709,9 +2709,10 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
   if (billing) return billing;
   // Sponsored cards and the Index (`gravity.ts`): rows and Gravity only, no provider.
   if (path.startsWith("/cloud/sponsored/")) {
-    // A person's messages have their own minute (one each, on every device): a proof never waits on a card's.
+    // A person's messages and starts have their own minute (one each, on every device): a proof never waits on a card's.
     // Answers about cards have their own hour.
-    const bucket = path === CLOUD_PATHS.sponsoredSent ? "sponsored_sent" : path === CLOUD_PATHS.sponsoredConsent ? "sponsored_consent" : "sponsored";
+    const bucket = path === CLOUD_PATHS.sponsoredSent ? "sponsored_sent" : path === CLOUD_PATHS.sponsoredStarted ? "sponsored_started"
+      : path === CLOUD_PATHS.sponsoredConsent ? "sponsored_consent" : "sponsored";
     if (!await takeRequest(env, caller.userId, bucket, now)) {
       return tooManyRequests(bucket !== "sponsored_consent" ? undefined
         : knowsPricingV3(request) ? "Too many answers about ads from this account in the last hour. Try again later."

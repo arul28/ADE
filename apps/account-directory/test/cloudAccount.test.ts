@@ -10522,6 +10522,99 @@ describe("Pricing v3's ad price", () => {
     expect(priced()).toEqual({ rate: 0, adFull: 500 });
   });
 
+  // A person's press of Start, Wake or Try again (`POST /cloud/sponsored/started`), sent by the app before the start.
+  const started = async (startId: string, instanceId = INSTANCE, send = fromHome) => {
+    const response = await send("POST", "/cloud/sponsored/started", { instanceId, startId });
+    return response.status === 200 ? await response.json() as Row : response.status;
+  };
+  type StartCase = { press?: false; adsOff?: true; country?: "FR"; ownNet?: true; otherAccount?: true; awake?: true; v3Off?: true; zero?: true };
+  it.each<[string, StartCase, Row | number | null, number, { rate: number; adFull: number | null }]>([
+    ["a person's press, from home with ads on", {}, { counted: true }, 200, { rate: 0, adFull: 500 }],
+    ["no press: an older app, the CLI's `daex cloud wake`, an agent's or an automation's wake", { press: false }, null, 200, { rate: 500, adFull: null }],
+    ["a person's press with ads off", { adsOff: true }, { counted: false, reason: "ads_off" }, 200, { rate: 500, adFull: null }],
+    ["a person's press from a country with no ads", { country: "FR" }, { counted: false, reason: "no_ads_here" }, 200, { rate: 500, adFull: null }],
+    ["a press from the network of the account's own cloud computers", { ownNet: true }, { counted: false, reason: "unverified" }, 200, { rate: 500, adFull: null }],
+    ["a press naming another account's computer", { otherAccount: true }, { counted: false, reason: "not_cloud" }, 200, { rate: 500, adFull: null }],
+    ["a press on a computer awake for a while already", { awake: true }, { counted: false, reason: "awake" }, 200, { rate: 500, adFull: null }],
+    ["a press while Pricing v3 doesn't reach the account", { v3Off: true }, 404, 200, { rate: 500, adFull: null }],
+    ["at 0 credits, a person's press wakes Free's Small at the price with ads", { zero: true }, { counted: true }, 200, { rate: 0, adFull: 500 }],
+    ["at 0 credits, a wake with no press stays refused", { zero: true, press: false }, null, 402, { rate: 500, adFull: null }],
+  ])("a person's Start counts as use: %s", async (_name, c, answer, startStatus, after) => {
+    seedComputer(harness, c.awake
+      ? { multiplier_milli: 500, awake_since: clock - 10 * MINUTE, status_changed_at: clock - 10 * MINUTE }
+      : { status: "stopped", awake_since: null, multiplier_milli: 500, ...(c.ownNet ? { net_asn: CLOUD_NET } : {}) });
+    provide(harness, INSTANCE, c.awake ? "running" : "stopped");
+    if (c.otherAccount) seedComputer(harness, { instance_id: SECOND, user_id: OTHER, status: "stopped", awake_since: null, multiplier_milli: 500 });
+    if (c.adsOff) harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+    if (c.v3Off) setting("pricing_v3", "off");
+    if (c.zero) harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    const send = c.country ? from(HOME, "", c.country) : c.ownNet ? from(CLOUD_NET) : fromHome;
+    if (c.press !== false) expect(await started("press-1", c.otherAccount ? SECOND : INSTANCE, send)).toEqual(answer);
+    // Then the start itself, as every app and the CLI send it.
+    const start = await fromHome("POST", `/cloud/instances/${INSTANCE}/start`, {});
+    expect(start.status).toBe(startStatus);
+    expect(priced()).toEqual(after);
+    // A press counts once: the same press again is a repeat, with one proof row.
+    if (answer && typeof answer === "object" && answer.counted) {
+      expect(await started("press-1")).toEqual({ counted: false, reason: "repeat" });
+      expect(harness.rows("select chat_id, turn_id from cloud_ad_proofs")).toEqual([{ chat_id: `start:${INSTANCE}`, turn_id: "msg:start.press-1" }]);
+    } else if (!c.otherAccount) {
+      expect(harness.rows("select turn_id from cloud_ad_proofs")).toEqual([]);
+    }
+  });
+
+  it("a person's Start with no message: the price with ads from the wake's first minute to the exact end of the window, then the full price", async () => {
+    // A Medium, asleep, its brain checking in once it wakes.
+    seedComputer(harness, { cpu: 4, memory_gb: 8, status: "stopped", awake_since: null, machine_key: "mk-tick" });
+    provide(harness, INSTANCE, "stopped").resources = { cpu: 4, memory: 8, disk: 4 };
+    harness.insert("machines", { user_id: OWNER, machine_key: "mk-tick", last_seen_at: clock });
+    const pressedAt = clock;
+    expect(await started("press-1")).toEqual({ counted: true });
+    expect((await fromHome("POST", `/cloud/instances/${INSTANCE}/start`, {})).status).toBe(200);
+    const ad = priced();
+    expect(ad.adFull).not.toBeNull();
+    expect(Number(ad.rate)).toBeLessThan(Number(ad.adFull));
+    expect(computer(harness).awake_since).toBe(pressedAt);
+    const before = usedMilli(harness);
+    // Two minutes past the window's end, with no message: back on the full price from the window's end.
+    clock = pressedAt + 62 * MINUTE;
+    harness.exec("update machines set last_seen_at = ? where machine_key = 'mk-tick'", clock);
+    await harness.tick();
+    expect(priced()).toEqual({ rate: ad.adFull, adFull: null });
+    expect(usedMilli(harness) - before).toBe(Math.round(60 * MINUTE * Number(ad.rate) / HOUR) + Math.round(2 * MINUTE * Number(ad.adFull) / HOUR));
+  });
+
+  it("a person's Start opens a window by the message rule: a message soon after it costs no room, and three presses with no card request on a computer use its room", async () => {
+    seedComputer(harness, { status: "stopped", awake_since: null, multiplier_milli: 500 });
+    provide(harness, INSTANCE, "stopped");
+    saveChat("chat-1");
+    const asleep = () => harness.exec("update cloud_computers set status = 'stopped', awake_since = null where instance_id = ?", INSTANCE);
+    expect(await started("press-1")).toEqual({ counted: true });
+    // The person's first message a few minutes after the press: covered, so it opens no window of its own.
+    clock += 5 * MINUTE;
+    expect(await sent({ messageId: "m-1" })).toEqual({ counted: true });
+    expect(harness.rows("select turn_id from cloud_ad_proofs where turn_id like '%m-1'")).toEqual([{ turn_id: "cov:m-1" }]);
+    // Two more presses, each after the last window ended: the computer's room is used.
+    for (const id of ["press-2", "press-3"]) {
+      clock += 61 * MINUTE;
+      asleep();
+      expect(await started(id)).toEqual({ counted: true });
+    }
+    clock += 61 * MINUTE;
+    asleep();
+    expect(await started("press-4")).toEqual({ counted: false, reason: "not_cloud" });
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    // A press refused for room waits for nothing: no row is kept for it.
+    expect(harness.rows("select turn_id from cloud_ad_proofs where turn_id like '%press-4'")).toEqual([]);
+    // A card request on the computer backs it: the next press counts with no room needed.
+    harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-1", turn_id: "turn-1", kind: "reply", instance_id: INSTANCE, at: clock, target_at: clock });
+    expect(await started("press-5")).toEqual({ counted: true });
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+    // The owner's day count keeps presses apart from messages.
+    expect(harness.rows("select kind, count from cloud_sponsored_days where user_id = '*' and kind in ('start:linux', 'sent:linux') order by kind"))
+      .toEqual([{ kind: "sent:linux", count: 1 }, { kind: "start:linux", count: 4 }]);
+  });
+
   it("messages a little under the cover's span apart never stay covered: a covered message's row covers no later one", async () => {
     proofDaySetup();
     // Each 14 minutes after the last: covered only by one that opened a window, so every other one opens one.
@@ -12351,6 +12444,23 @@ describe("Pricing v3's ad price", () => {
       expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: clock });
       expect(priced(MAC)).toEqual({ rate: 400 * 60, adFull: 500 * 60 });
       // Stopped 50 s in, before any tick: one minute, at the price with ads.
+      endAt(clock + 50_000);
+      await tickAt(clock + 55_000);
+      expect(computer(harness, MAC).status).toBe("stopped");
+      expect(usedMilli(harness) - before).toBe(400);
+    });
+
+    it("a person's Start of a Mac counts while it starts: its first minute on costs the price with ads, with no message", async () => {
+      seedMac({ status: "starting", awake_since: null, mac_state: "starting" });
+      // The app's press, before NoMac has it ready: nothing is charged yet, and the row waits at the price with ads.
+      expect(await (await fromHome("POST", "/cloud/sponsored/started", { instanceId: MAC, startId: "press-mac" })).json()).toEqual({ counted: true });
+      expect(priced(MAC)).toEqual({ rate: 400 * 60, adFull: 500 * 60 });
+      const before = usedMilli(harness);
+      // Ready a minute and a half later.
+      clock = t0 + 90_000;
+      expect((await macDelivery("mac.ready", {}, { ready_at: new Date(clock).toISOString() })).status).toBe(200);
+      expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: clock });
+      expect(priced(MAC)).toEqual({ rate: 400 * 60, adFull: 500 * 60 });
       endAt(clock + 50_000);
       await tickAt(clock + 55_000);
       expect(computer(harness, MAC).status).toBe("stopped");

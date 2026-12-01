@@ -253,8 +253,12 @@ export type CloudLaneStartBlock = {
   short: string;
 };
 
-/** Pricing v3: ads are on here and `size` costs nothing with them (Free's Small), so a person's message starts it free. */
-function freeWithAdsNow(account: CloudAccountState, size: { adMultiplierMilli?: number | null }): boolean {
+/**
+ * Pricing v3: ads are on here and `size` costs nothing with them (Free's
+ * Small), so a person's message, or a person's own Wake or Start, starts it
+ * free at 0 credits. The server still decides.
+ */
+export function freeWithAdsNow(account: CloudAccountState, size: { adMultiplierMilli?: number | null }): boolean {
   const view = cloudPricingOf(account) ? cloudAdsViewOf(account) : null;
   return view?.available === true && view.on && size.adMultiplierMilli === 0;
 }

@@ -11,6 +11,7 @@ import { AgentChatPane } from "../chat/AgentChatPane";
 import type { ComposerMachineChipAction } from "../chat/AgentChatComposer";
 import { useChatMachineLanes } from "../chat/ChatRuntimeScope";
 import { selectActiveProjectStateKey, useAppStore } from "../../state/appStore";
+import { noteCloudPersonStart } from "../../state/cloudAdsSent";
 import { pinKey } from "../../state/pinKey";
 import { useStableBinding } from "../../state/laneMachineRouting";
 import { usePinTargetsTab } from "../../state/crossMachineLanes";
@@ -146,6 +147,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     if (!awayCloudInstanceId) return;
     setWaking(true);
     try {
+      // The person's own Wake: Pricing v3 counts it as use (at most 1.5 s, never fails the wake).
+      await noteCloudPersonStart(awayCloudInstanceId);
       // A paired computer wakes by connecting; one this app has no
       // connection to yet is woken through ADE Cloud.
       const target = ctoHome.home && !ctoHome.home.isThisMachine ? ctoHome.home.machineId : null;

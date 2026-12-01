@@ -424,6 +424,8 @@ const REQUESTS_PER_MINUTE = {
   phone_chat: 60,
   /** Pricing v3's message proofs (`/cloud/sponsored/sent`, `adProof.ts`): one per message a person sends, on every device. */
   sponsored_sent: 60,
+  /** Pricing v3's start proofs (`/cloud/sponsored/started`, `adProof.ts`): one per Start, Wake or Try again a person presses. */
+  sponsored_started: 20,
   /**
    * ADE Free Models' model calls (`freeModels.ts`), per account: under
    * the partner's limit for one person, with room for a tool loop.

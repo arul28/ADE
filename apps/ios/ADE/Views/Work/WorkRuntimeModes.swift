@@ -37,8 +37,9 @@ struct WorkRuntimeModeOption: Identifiable, Hashable {
 }
 
 /// What a start runs: a chat, or the provider's own CLI in a terminal. Only
-/// Devin's picker differs between them (its terminal has Normal, its chat
-/// does not); every other provider offers one list for both, as desktop does.
+/// Devin's and Pi's pickers differ between them (a Devin terminal has Normal,
+/// a Pi terminal has no Ask first); every other provider offers one list for
+/// both, as desktop does.
 enum WorkRuntimeModeSurface {
   case chat, cli
 }
@@ -46,11 +47,18 @@ enum WorkRuntimeModeSurface {
 /// The value a picker shows for a pick on a surface. A Devin pick the surface
 /// lacks reads as desktop reads it: Normal is Ask in a chat
 /// (`devinChatPermissionMode`), and a chat's pick is the same terminal mode.
+/// A Pi terminal runs Ask first read-only, so it shows and sends Read-only.
 /// It is also the value the start sends, so the shown pick and the sent mode
 /// agree.
 func workRuntimeModeShown(provider: String, mode: String, surface: WorkRuntimeModeSurface) -> String {
-  guard WorkPermissionFamily(provider) == .devin else { return mode }
-  return surface == .cli ? workDevinCliPermissionMode(mode) : workDevinChatPermissionMode(mode)
+  switch WorkPermissionFamily(provider) {
+  case .devin:
+    return surface == .cli ? workDevinCliPermissionMode(mode) : workDevinChatPermissionMode(mode)
+  case .pi:
+    return surface == .cli && mode == "default" ? "plan" : mode
+  default:
+    return mode
+  }
 }
 
 func workRuntimeModeOptions(provider: String, surface: WorkRuntimeModeSurface = .chat) -> [WorkRuntimeModeOption] {
@@ -117,13 +125,12 @@ func workRuntimeModeOptions(provider: String, surface: WorkRuntimeModeSurface = 
     ]
   // Pi chats gate bash/edit/write behind an approval card, so `default` is the
   // ask-first tier and `plan` is the read-only one — the same split desktop's
-  // `piSdkToolPolicyForPermissionMode` applies. A Pi CLI terminal launched with
-  // either mode stays read-only (`piToolsForPermissionMode` has no gate to
-  // offer), so the labels never promise a CLI session more than it can do.
+  // `piSdkToolPolicyForPermissionMode` applies. A Pi CLI terminal has no gate
+  // to offer (`piToolsForPermissionMode` runs `default` read-only), so a
+  // terminal gets no Ask first, as desktop's `PI_CLI_PERMISSION_OPTIONS`.
   case .pi:
-    return [
-      WorkRuntimeModeOption(id: "plan", title: "Read-only"),
-      WorkRuntimeModeOption(id: "default", title: "Ask first"),
+    let askFirst = surface == .chat ? [WorkRuntimeModeOption(id: "default", title: "Ask first")] : []
+    return [WorkRuntimeModeOption(id: "plan", title: "Read-only")] + askFirst + [
       WorkRuntimeModeOption(id: "edit", title: "Edit access"),
       WorkRuntimeModeOption(id: "full-auto", title: "Full access"),
     ]
@@ -237,7 +244,7 @@ func workRuntimeModeLabel(provider: String, mode: String, surface: WorkRuntimeMo
     default: return "Ask"
     }
   case .pi:
-    switch mode {
+    switch workRuntimeModeShown(provider: provider, mode: mode, surface: surface) {
     case "edit": return "Edit access"
     case "full-auto": return "Full access"
     case "plan", "read-only": return "Read-only"

@@ -20,6 +20,8 @@ import {
   legacyPermissionModeFromDevinPermissionMode,
   legacyPermissionModeFromMusePermissionMode,
   musePermissionModeFromLegacyPermissionMode,
+  piPermissionModeFromGeneric,
+  type PiPermissionMode,
 } from "../../shared/modelPermissions";
 import {
   CURSOR_AVAILABLE_MODE_IDS,
@@ -227,7 +229,7 @@ export function summarizeNativeControls(
   // that absent field defaulted to, and writing it back silently downgraded a
   // full-auto Pi chat to edit on the first composer interaction.
   if (provider === "pi") {
-    return { permissionMode: controls.opencodePermissionMode };
+    return { permissionMode: piPermissionModeFromControls(controls) };
   }
   return {
     opencodePermissionMode: controls.opencodePermissionMode,
@@ -369,6 +371,10 @@ export function applyUnifiedPermissionToNativeControls(
     return { ...next, devinPermissionMode, opencodePermissionMode: openCodePermissionModeForDevin(devinPermissionMode) };
   }
 
+  if (provider === "pi") {
+    return { ...next, opencodePermissionMode: openCodePermissionModeForPi(piPermissionModeFromGeneric(mode) ?? "default") };
+  }
+
   const opencodePermissionMode: AgentChatOpenCodePermissionMode =
     mode === "plan"
       ? "plan"
@@ -402,6 +408,23 @@ export function openCodePermissionModeForDevin(mode: AgentChatDevinPermissionMod
   if (mode === "plan" || mode === "ask") return "plan";
   if (mode === "bypass") return "full-auto";
   return "edit";
+}
+
+/**
+ * Pi's tier, carried in the control set's OpenCode word (Pi has no field of
+ * its own there). Ask first rides as `config-toml`, the word Pi's backend
+ * already runs as ask first, so all four tiers round-trip through drafts,
+ * remembered launches and parallel slots without a new field.
+ */
+export function piPermissionModeFromControls(
+  controls: Pick<NativeControlState, "opencodePermissionMode">,
+): PiPermissionMode {
+  return piPermissionModeFromGeneric(controls.opencodePermissionMode) ?? "full-auto";
+}
+
+/** The OpenCode word that carries a Pi tier; the inverse of `piPermissionModeFromControls`. */
+export function openCodePermissionModeForPi(mode: PiPermissionMode): AgentChatOpenCodePermissionMode {
+  return mode === "default" ? "config-toml" : mode;
 }
 
 export function readUnifiedPermissionFromNativeControls(
