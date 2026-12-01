@@ -190,15 +190,27 @@ NoMac, everything else to Agent 37. Contract shapes: `CloudMacOffer`,
   Mac's (no plan disk). A kept drive unused for 25 days gets a short upkeep
   session (DAEX pays). The owner report carries Mac minutes, drive saves and
   upkeep.
-- **Delete while the drive saves.** NoMac refuses a label's delete until the
-  drive is saved. A person's own Delete answers "The Mac is still saving its
-  drive. Try again in a minute." A launch's own delete (a cancel, a failed or
-  timed-out launch, a Retry) instead marks the stopped Mac
-  (`mac_delete_after_save_at`) and answers as usual; the marked Mac holds no
-  place on the account, is left out of the person's instance list and account
-  read (reported with `deletedInstanceIds`), cannot start, gets no upkeep, and
-  the launch sweep
-  (`deleteMacsAfterSave`) deletes it and its drive after the save.
+- **Delete while the drive saves.** NoMac refuses a label's delete while a
+  session of the label shuts down (`label_in_use`) or the drive saves
+  (`label_busy`, `drive_saving`), and a 5xx, 429 or timeout is a wait too
+  (`macLabelDeleteError`). Any delete that meets a wait (the person's, an
+  agent's, a launch's cancel, failed or timed-out launch, a Retry) marks the
+  stopped Mac (`mac_delete_after_save_at`) and answers as deleted; the marked
+  Mac holds no place on the account, is left out of the person's instance list
+  and account read (reported with `deletedInstanceIds`), cannot start, gets no
+  upkeep, and the launch sweep (`deleteOwedComputers`) deletes it and its
+  drive once NoMac lets it go. A person's delete that keeps no lane runs its
+  after-steps (backups, saved @ menus: `afterComputerDeleted`) there, once,
+  never before the Mac is gone. Any other refusal is reported and answers
+  `mac_delete_failed` ("DAEX Cloud couldn't delete the Mac. DAEX has been
+  told. Try again later."), with nothing marked or deleted.
+- **A stopped Mac's work check.** The delete's work check never starts a Mac:
+  one that rested with every lane saved answers from its backups, and any
+  other says it can't be checked without a start
+  (`cloudRestingWorkState`), so the delete warns and offers Delete anyway,
+  with no push. A session DAEX stopped itself (`mac_stopped_session_id`,
+  written with the stop) never reads as a failed start, whenever NoMac
+  reports its end.
 - **Updates and the screen.** Each session's start brings a Mac's DAEX to
   its channel's newest build before the brain starts (forward only, bounded,
   `ADE_MIN_VERSION` as the floor), and grants the brain Screen Recording and

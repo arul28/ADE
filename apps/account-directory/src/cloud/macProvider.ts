@@ -288,14 +288,17 @@ export function macObservedStatements(env: CloudEnv, row: ComputerRow, session: 
   const ended = !session || !isLiveSession(session);
   const driveUsed = session?.drive?.used_bytes ?? null;
   if (row.mac_state !== state || ended) {
+    // A session DAEX stopped itself (`stopMac` marks it, read here in the same write) ended because DAEX asked:
+    // never a failed start, whatever NoMac says of it. A failure DAEX wrote itself (the boot cap's) stays.
     statements.push(env.DB.prepare(`
       update cloud_computers set mac_state = ?, mac_state_at = case when coalesce(mac_state, '') = ? then mac_state_at else ? end,
-        mac_start_failed = case when ? then coalesce(?, mac_start_failed) else null end, mac_session_id = case when ? then null else mac_session_id end,
+        mac_start_failed = case when not ? then null when coalesce(mac_stopped_session_id, '') = ? then mac_start_failed else coalesce(?, mac_start_failed) end,
+        mac_session_id = case when ? then null else mac_session_id end,
         mac_last_session_at = case when ? then ? else mac_last_session_at end,
         mac_hard_deadline_at = case when ? then null else mac_hard_deadline_at end,
         mac_drive_used_bytes = coalesce(?, mac_drive_used_bytes)
       where instance_id = ? and coalesce(mac_session_id, '') = ?
-    `).bind(state, state, now, ended ? 1 : 0, ended ? failed : null, ended ? 1 : 0, ended ? 1 : 0, now, ended ? 1 : 0, driveUsed, row.instance_id, row.mac_session_id ?? ""));
+    `).bind(state, state, now, ended ? 1 : 0, row.mac_session_id ?? "", ended ? failed : null, ended ? 1 : 0, ended ? 1 : 0, now, ended ? 1 : 0, driveUsed, row.instance_id, row.mac_session_id ?? ""));
   } else {
     const deadline = isoMs(session?.activity?.hard_deadline_at);
     if (deadline != null && deadline !== row.mac_hard_deadline_at) {
@@ -483,7 +486,10 @@ export async function stopMac(env: CloudEnv, row: ComputerRow, now: number, reas
   // First: a start in flight loses its claim and stops the session it gets (`startMac`). The session is read in the
   // same statement: a start that wrote its session after the caller read the row is stopped too, and none can
   // write one after it (the write needs the token).
-  const current = await env.DB.prepare("update cloud_computers set mac_start_token = null where instance_id = ? returning mac_session_id, mac_state")
+  // The session it stops is marked as DAEX's own stop in the same write: its end is then never read as a failed start
+  // (`macObservedStatements`), whenever NoMac reports it.
+  const current = await env.DB.prepare(`update cloud_computers set mac_start_token = null, mac_stopped_session_id = coalesce(mac_session_id, mac_stopped_session_id)
+    where instance_id = ? returning mac_session_id, mac_state`)
     .bind(row.instance_id).first<{ mac_session_id: string | null; mac_state: string | null }>();
   row.mac_start_token = null;
   if (current) {
@@ -519,20 +525,71 @@ export async function stopMac(env: CloudEnv, row: ComputerRow, now: number, reas
   return "stopped";
 }
 
+/** What a Mac's delete says while NoMac can't delete it yet, by why. */
+export const MAC_DELETE_WAIT_SENTENCES = {
+  shutting_down: "The Mac is still shutting down. Try again in a minute.",
+  saving: "The Mac is still saving its drive. Try again in a minute.",
+  unreachable: "DAEX Cloud couldn't reach the Mac service. Try again in a minute.",
+} as const;
+/** NoMac refused a Mac's delete for a reason that is no wait: reported, never retried as one. */
+export const MAC_DELETE_FAILED_SENTENCE = "DAEX Cloud couldn't delete the Mac. DAEX has been told. Try again later.";
+export const MAC_DELETE_FAILED_CODE = "mac_delete_failed";
+
+/**
+ * NoMac's answer to a label's delete, as an error, or null when the label is
+ * gone (deleted now, or already: 404). A wait is `try_again`: a Mac of the
+ * label still runs or shuts down (`label_in_use`), its drive still saves
+ * (`label_busy`, `drive_saving`), or NoMac didn't answer or asks to slow down
+ * (5xx, a timeout, 429). Anything else is a real refusal: reported, with
+ * `MAC_DELETE_FAILED_SENTENCE`.
+ */
+export function macLabelDeleteError(answer: NomacAnswer, instanceId: string): CloudProviderError | null {
+  if (answer.status < 400 || answer.status === 404) return null;
+  const { code } = errorOf(answer);
+  const wait = code === "label_in_use" ? MAC_DELETE_WAIT_SENTENCES.shutting_down
+    : code === "label_busy" || code === "drive_saving" ? MAC_DELETE_WAIT_SENTENCES.saving
+    : answer.status === 429 || answer.status >= 500 ? MAC_DELETE_WAIT_SENTENCES.unreachable
+    : null;
+  if (wait) {
+    logCloud("cloud.mac_delete_waits", { instanceId, status: answer.status, code });
+    return new CloudProviderError(wait, TRY_AGAIN_CODE, 503);
+  }
+  reportCloudFailure("cloud.mac_delete_refused", { instanceId, status: answer.status, code }, "cloud-mac");
+  return new CloudProviderError(MAC_DELETE_FAILED_SENTENCE, MAC_DELETE_FAILED_CODE, 502);
+}
+
 /**
  * Deletes the Mac and its drive. NoMac refuses while a Mac of the label runs
- * or its last save still uploads (`label_in_use`, `label_busy`): the delete
- * stops it and answers `try_again`, so the caller's retry finishes it.
+ * or its last save still uploads: the delete stops it and answers
+ * `try_again` (`macLabelDeleteError`). A launch's delete and a person's
+ * delete then mark it (`markMacDeleteAfterSave`) and the sweep finishes it;
+ * a free's job and an account's deletion try again themselves.
  */
 export async function deleteMac(env: CloudEnv, row: ComputerRow, now: number): Promise<void> {
   if (row.mac_session_id || row.mac_state === "queued") await stopMac(env, row, now, "delete");
   const label = row.mac_label ?? macLabelOf(env, row.instance_id);
-  const answer = await macCall(env, "DELETE", `/labels/${encodeURIComponent(label)}`);
-  if (answer.status >= 400 && answer.status !== 404) {
-    const { code } = errorOf(answer);
-    logCloud("cloud.mac_delete_waits", { instanceId: row.instance_id, code });
-    throw new CloudProviderError("The Mac is still saving its drive. Try again in a minute.", TRY_AGAIN_CODE, 503);
-  }
+  const refused = macLabelDeleteError(await macCall(env, "DELETE", `/labels/${encodeURIComponent(label)}`), row.instance_id);
+  if (refused) throw refused;
+}
+
+/**
+ * Why a Mac's delete waits for NoMac (`mac_delete_after_save_json`): who
+ * asked and why, and for a delete that keeps no lane, what runs once the Mac
+ * is gone (`after`: `afterComputerDeleted`; a launch's delete runs none).
+ */
+export type MacDeleteAfterSave = { who: string | null; reason: string; after?: { personDeletedLane: boolean } };
+
+/**
+ * A Mac whose delete NoMac refused for now (`try_again`): stopped already, it
+ * is gone for the person from this write (no place on the account, not in
+ * the lists, can't start), and the launch sweep deletes it and its drive once
+ * NoMac lets it go (`deleteOwedComputers`). A second mark keeps the first.
+ */
+export async function markMacDeleteAfterSave(env: CloudEnv, row: Pick<ComputerRow, "instance_id" | "user_id">, why: MacDeleteAfterSave, now: number): Promise<void> {
+  await env.DB.prepare(`
+    update cloud_computers set mac_delete_after_save_at = coalesce(mac_delete_after_save_at, ?), mac_delete_after_save_json = coalesce(mac_delete_after_save_json, ?)
+    where instance_id = ? and user_id = ? and deleted_at is null
+  `).bind(now, JSON.stringify(why), row.instance_id, row.user_id).run();
 }
 
 /* ---- The boot job ---- */
@@ -1031,9 +1088,7 @@ export async function forgetAccountMacs(env: CloudEnv, userId: string, now: numb
       continue;
     }
     // A closed row keeps its status (`deleted`) and power log: only its label (the drive) goes at NoMac.
-    const answer = await macCall(env, "DELETE", `/labels/${encodeURIComponent(row.mac_label ?? macLabelOf(env, row.instance_id))}`);
-    if (answer.status >= 400 && answer.status !== 404) {
-      throw new CloudProviderError("The Mac is still saving its drive. Try again in a minute.", TRY_AGAIN_CODE, 503);
-    }
+    const refused = macLabelDeleteError(await macCall(env, "DELETE", `/labels/${encodeURIComponent(row.mac_label ?? macLabelOf(env, row.instance_id))}`), row.instance_id);
+    if (refused) throw refused;
   }
 }

@@ -7,6 +7,7 @@ import {
   cloudLaneJobGrowsDiskOnly,
   cloudLaneJobIsLive,
   cloudLaneJobStageIds,
+  cloudRestingWorkState,
   type CloudLaneDeleteResult,
   type CloudLaneFreeResult,
   type CloudLaneJobSnapshot,
@@ -210,7 +211,18 @@ export function createWebCloudLaneLife(deps: WebCloudLaneLifeDeps) {
     }
   };
 
-  const workStateWith = async (api: CloudApiClient, instanceId: string): Promise<CloudLaneWorkState> => {
+  /**
+   * As the desktop's (`cloudLaneAccount.ts`): a computer at rest saved with
+   * every lane answers from its backups with no wake, a Mac that isn't on is
+   * never started for it, and any other computer runs the check there.
+   * `instance`: the computer as just read (undefined: read it here).
+   */
+  const workStateWith = async (api: CloudApiClient, instanceId: string, instance?: CloudInstance | null): Promise<CloudLaneWorkState> => {
+    const read = instance !== undefined ? instance : await readComputer(api, instanceId).catch(() => null);
+    const resting = await cloudRestingWorkState(read, read?.metadata[CLOUD_MACHINE_KEY_METADATA] ?? null, (machineKey) => api.laneBackups(null, machineKey), (error) => {
+      forwardSignalToSentry("web.cloud_lane_work_backups_read_failed", { message: errorText(error) }, "cloud_lane_work_backups_read_failed", "info");
+    });
+    if (resting) return resting;
     const ran = await runPushWork(api, instanceId, true);
     if (!ran.tally) return { unpushed: null, unpushedLanes: [], message: ran.error ?? `${BRAND.NAME} couldn't read this computer's work.` };
     // An older computer answers counts without the lane list: it can't say, so the caller warns.
@@ -299,7 +311,7 @@ export function createWebCloudLaneLife(deps: WebCloudLaneLifeDeps) {
       const machineKey = instance?.metadata[CLOUD_MACHINE_KEY_METADATA] ?? null;
       // "Delete anyway" keeps the lane and its chats, and checks, saves and pushes nothing.
       const keepLane = args.keepLane === true;
-      const state = args.skipCheck || keepLane || !instance ? null : await workStateWith(api, args.instanceId);
+      const state = args.skipCheck || keepLane || !instance ? null : await workStateWith(api, args.instanceId, instance);
       // Without the person's go-ahead (`skipCheck`), work that may not be on GitHub keeps the lane.
       if (state && state.unpushed !== false) {
         return refuse(state.unpushed

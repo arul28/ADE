@@ -12432,6 +12432,113 @@ describe("Pricing v3's ad price", () => {
       expect(deleteRows[0]!.reason).toBe(deleteRows[1]!.reason);
     });
 
+    describe("a person's delete of a stopped Mac", () => {
+      /** NoMac's answer to the label's delete (the Mac and its drive), as the test sets it. */
+      let label: { status: number; code?: string };
+      let labelDeletes = 0;
+      const sweep = async () => { await failUnjoinedLaunches(harness.env, { provider: createComputerProvider(harness.env), now: clock }); };
+      /** The lane's saved work on the account (two backups) and the Mac's saved @ menu. */
+      const saved = () => ({
+        backups: harness.rows("select machine_key from cloud_lane_backups where user_id = ? order by machine_key", OWNER),
+        menus: harness.rows("select machine_key from cloud_mention_snapshots where user_id = ?", OWNER),
+      });
+      beforeEach(() => {
+        label = { status: 204 };
+        labelDeletes = 0;
+        const nomac = globalThis.fetch;
+        vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if ((init?.method ?? "GET") === "DELETE" && url === `https://nomac.app/api/v1/labels/${encodeURIComponent(`adem:${MAC}`)}`) {
+            labelDeletes += 1;
+            return label.status === 204 ? new Response(null, { status: 204 }) : new Response(JSON.stringify({ error: { code: label.code ?? "error" } }), { status: label.status });
+          }
+          return nomac(input, init);
+        });
+        seedMac({ status: "stopped", awake_since: null, mac_state: "stopped", mac_session_id: null, mac_booted_session: null, lane_id: "lane-mac" });
+        for (const machineKey of ["mk-mac", "mk-old"]) {
+          harness.exec("insert into cloud_lane_backups (user_id, machine_key, lane_id, upload_id, bundle_bytes, saved_at, updated_at) values (?, ?, 'lane-mac', 'u', 1, ?, ?)", OWNER, machineKey, clock, clock);
+        }
+        harness.exec("insert into cloud_mention_snapshots (user_id, machine_key, project_key, instance_id, sealed, saved_at, updated_at) values (?, 'mk-mac', 'github.com/acme/web', null, 'sealed', ?, ?)", OWNER, clock, clock);
+      });
+
+      // NoMac's answer to the delete, by kind: gone now, a wait (answered as deleted, the sweep finishes it), or a
+      // real refusal (reported, with its own sentence; nothing marked, nothing of the lane's saved work goes).
+      it.each<[string, { status: number; code?: string }, { status: number; code?: string; message?: string }, boolean]>([
+        ["deleted now", { status: 204 }, { status: 200 }, false],
+        ["already gone", { status: 404 }, { status: 200 }, false],
+        ["a session of the label still shuts down", { status: 409, code: "label_in_use" }, { status: 200 }, true],
+        ["its drive still saves", { status: 409, code: "drive_saving" }, { status: 200 }, true],
+        ["its drive still uploads", { status: 409, code: "label_busy" }, { status: 200 }, true],
+        ["NoMac is down", { status: 503 }, { status: 200 }, true],
+        ["NoMac asks to slow down", { status: 429 }, { status: 200 }, true],
+        ["NoMac refuses DAEX's key", { status: 403, code: "forbidden" }, { status: 502, code: "mac_delete_failed", message: "DAEX Cloud couldn't delete the Mac. DAEX has been told. Try again later." }, false],
+        ["NoMac refuses the request", { status: 400, code: "invalid_label" }, { status: 502, code: "mac_delete_failed", message: "DAEX Cloud couldn't delete the Mac. DAEX has been told. Try again later." }, false],
+      ])("NoMac answers the label's delete: %s", async (_label, answer, expected, waits) => {
+        label = answer;
+        const response = await harness.send(OWNER, "DELETE", `/cloud/instances/${MAC}`, {});
+        expect(response.status).toBe(expected.status);
+        if (expected.code) expect(await response.json()).toMatchObject({ error: { code: expected.code, message: expected.message } });
+        const row = computer(harness, MAC);
+        expect({ marked: row.mac_delete_after_save_at != null, closed: row.deleted_at != null }).toEqual({ marked: waits, closed: expected.status === 200 && !waits });
+        // Saved work goes only with the Mac itself: now when it went now, at the sweep's delete when it waits.
+        const gone = expected.status === 200 && !waits;
+        expect(saved()).toEqual(gone ? { backups: [], menus: [] } : { backups: [{ machine_key: "mk-mac" }, { machine_key: "mk-old" }], menus: [{ machine_key: "mk-mac" }] });
+      });
+
+      // One press: the Mac is gone for the person at once, with no start and no second try; the sweep deletes it once
+      // NoMac lets it go, and only then the lane's backups and @ menu, once.
+      it("a delete NoMac makes wait is gone for the person at once, and the sweep deletes it and its saved work once", async () => {
+        label = { status: 409, code: "label_in_use" };
+        expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${MAC}`, {})).status).toBe(200);
+        expect(session.state).toBe("ready");
+        expect(bootKeys).toEqual([]);
+        expect((await fromHome("GET", `/cloud/instances/${MAC}`)).status).toBe(404);
+        expect(((await (await fromHome("GET", "/cloud/account")).json()) as CloudAccountState).deletedInstanceIds).toContain(MAC);
+        // Still refused at the sweep: kept, the saved work with it.
+        await tickAt(clock + MINUTE);
+        await sweep();
+        expect(computer(harness, MAC).deleted_at).toBeNull();
+        expect(saved().backups).toHaveLength(2);
+        // NoMac lets it go: deleted, and the saved work goes with it, once.
+        label = { status: 204 };
+        await tickAt(clock + MINUTE);
+        await sweep();
+        expect(computer(harness, MAC).deleted_at).toBe(clock);
+        expect(saved()).toEqual({ backups: [], menus: [] });
+        const tries = labelDeletes;
+        await tickAt(clock + MINUTE);
+        await sweep();
+        expect(labelDeletes).toBe(tries);
+        expect(harness.rows("select action from cloud_power_log where instance_id = ? and action like 'delete%' order by id", MAC)).toEqual([{ action: "delete_waiting" }, { action: "delete" }]);
+      });
+    });
+
+    // A Mac session that ended before it was ready: a failed start only when NoMac ended it, never when DAEX stopped it.
+    it.each<[string, "nomac" | "daex", string | null]>([
+      ["NoMac ends it: a failed start, and its launch ends with the Mac's sentence", "nomac", "unavailable"],
+      ["the person stops it: no failed start, and its launch says what happened", "daex", null],
+    ])("a Mac session that ends before it is ready: %s", async (_label, by, failed) => {
+      Object.assign(session, { state: "starting", ready_at: null });
+      seedMac({ status: "starting", awake_since: null, mac_state: "starting", mac_booted_session: null });
+      harness.insert("cloud_launches", { launch_id: "l-mac", user_id: OWNER, state: "joining", kind: "chat", instance_id: MAC, join_expires_at: clock + HOUR, created_at: clock, updated_at: clock, expires_at: clock + DAY });
+      clock = t0 + MINUTE;
+      if (by === "nomac") {
+        endAt(clock);
+        await tickAt(clock + MINUTE);
+      } else {
+        expect((await fromHome("POST", `/cloud/instances/${MAC}/stop`)).status).toBe(200);
+        expect(session.state).toBe("ended");
+        await tickAt(clock + MINUTE);
+      }
+      expect(computer(harness, MAC)).toMatchObject({ status: "stopped", mac_start_failed: failed });
+      await sweep();
+      const launch = harness.row("select state, error from cloud_launches where launch_id = 'l-mac'");
+      expect(launch.state).toBe("failed");
+      if (failed) expect(launch.error).toBe(CLOUD_MAC_START_FAILED_SENTENCES.unavailable);
+      else expect(launch.error).not.toBe(CLOUD_MAC_START_FAILED_SENTENCES.unavailable);
+      async function sweep() { await failUnjoinedLaunches(harness.env, { provider: createComputerProvider(harness.env), now: clock }); }
+    });
+
     it("a Mac the webhook moves to running is on its price at once: with ads on and a proof in its window, minute one costs 4, not 5", async () => {
       seedMac({ status: "starting", awake_since: null, mac_state: "starting" });
       // A person's message already counted for it (its window open); its row still holds the full rate.

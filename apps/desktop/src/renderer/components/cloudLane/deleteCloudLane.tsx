@@ -164,7 +164,7 @@ export async function deleteCloudLaneWithCheck(input: CloudLaneDeleteOptions & {
       const confirmed = await confirmDialog({
         title: work.unpushed ? `${laneName} has work that isn't on GitHub` : `${BRAND.NAME} couldn't check ${laneName} for unpushed work`,
         message: work.unpushed
-          ? "Deleting the lane deletes its computer, and this work goes with it. Push it first, or delete anyway."
+          ? `Deleting the lane deletes its computer, and this work goes with it.${work.macAtRest ? "" : " Push it first, or delete anyway."}`
           : `${work.message ? `${work.message} ` : ""}Deleting the lane deletes its computer. Work that isn't pushed goes with it.`,
         icon: <CloudMark size={16} brand />,
         tone: "warning",
@@ -176,19 +176,24 @@ export async function deleteCloudLaneWithCheck(input: CloudLaneDeleteOptions & {
             {work.unpushedLanes.length ? <UnpushedList lanes={work.unpushedLanes} /> : null}
             {/* The work ADE Cloud saved at its last rest: a download with no wake, also at 0 hours. */}
             {laneComputer ? <CloudLaneSavedWork laneId={laneComputer.laneId} laneName={laneName} /> : null}
-            <button
-              type="button"
-              className="kit-btn"
-              data-size="sm"
-              onClick={() => {
-                pushFirst = true;
-                dismiss();
-              }}
-            >
-              <CloudArrowUp size={13} />
-              Push all work to GitHub
-            </button>
-            <p className="adecl-delete-note">{BRAND.NAME} pushes every lane&apos;s work on this computer, then deletes the lane.</p>
+            {/* A stopped Mac can't push without a start, which this dialog never makes. */}
+            {work.macAtRest ? null : (
+              <>
+                <button
+                  type="button"
+                  className="kit-btn"
+                  data-size="sm"
+                  onClick={() => {
+                    pushFirst = true;
+                    dismiss();
+                  }}
+                >
+                  <CloudArrowUp size={13} />
+                  Push all work to GitHub
+                </button>
+                <p className="adecl-delete-note">{BRAND.NAME} pushes every lane&apos;s work on this computer, then deletes the lane.</p>
+              </>
+            )}
           </div>
         ),
       });

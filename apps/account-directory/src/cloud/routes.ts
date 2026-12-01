@@ -38,7 +38,7 @@ import { routeCloudLimits } from "./limits";
 import { carryLaunchMessagesForComputer, routeChatMessages, routeComputerMessages, type ChatWake } from "./chatMessages";
 import { routeSessionCopies } from "./sessionCopies";
 import { routeGitSummaries } from "./gitSummaries";
-import { deleteMentionSnapshotsForMachineStatement, routeMentionSnapshots } from "./mentionSnapshots";
+import { routeMentionSnapshots } from "./mentionSnapshots";
 import { routeForkCapsules } from "./forkCapsules";
 import { handleProjectOverview } from "./projectOverview";
 import { handleCloudModels } from "./models";
@@ -95,7 +95,8 @@ import {
   CLOUD_LAUNCH_CLEANUP_DELETE_REASON,
 } from "./contract";
 import { commandWith, overPlanInForce, readPlanCleanupChoiceIds, readPlanCleanupPick, readResult, restingBackupState, unfreezeComputer } from "./planCleanup";
-import { deleteBackupsForLane, deleteBackupsWithComputer, markRestedWithBackups, routeLaneBackups } from "./laneBackups";
+import { deleteBackupsForLane, markRestedWithBackups, routeLaneBackups } from "./laneBackups";
+import { afterComputerDeleted } from "./computerDeleteAfter";
 import { prepareStopBackupReportId } from "./cron";
 import { freeCapRefuses } from "./costReport";
 import { ACCOUNT_BLOCKED_MESSAGE, accountBlocked, isCloudBlocked, isCloudBlockedForRequest, newWorkRefusal } from "./blocks";
@@ -120,10 +121,10 @@ import {
   type CloudSize,
   type V3Rate,
 } from "./plans";
-import { CloudProviderError, cloudErrorMessage, type CloudProvider } from "./provider";
+import { CloudProviderError, TRY_AGAIN_CODE, cloudErrorMessage, type CloudProvider } from "./provider";
 import { createComputerProvider } from "./computerProvider";
 import { templateDriveFor } from "./macDrives";
-import { hiddenMacInstance, isMacRow, macsStoppedByPerson, touchMac } from "./macProvider";
+import { hiddenMacInstance, isMacRow, macsStoppedByPerson, markMacDeleteAfterSave, touchMac } from "./macProvider";
 import { macIdleStopMinutes, macReaches } from "./macSwitch";
 import {
   accountComputerCount,
@@ -1808,6 +1809,8 @@ async function handleDelete(request: Request, env: CloudEnv, computer: ComputerR
   const reason = shortText(body.reason, 200) ?? (keepLane ? "freed" : "user");
   // Whether the provider's delete ran: until it did, every way out gives the mark and the claim back.
   let providerDeleted = false;
+  /** A Mac marked for the sweep's delete: what runs after the delete runs there. */
+  let waitsForMac = false;
   try {
     // A wake that passed before the claim would put work after the save: read again right before the delete.
     if (onlyIfSaved) {
@@ -1820,7 +1823,18 @@ async function handleDelete(request: Request, env: CloudEnv, computer: ComputerR
     // The provider deleted it but the row stayed open: the mark and the claim stay, so a
     // retry (with no live computer) or the tick finding it gone closes it with the lane kept.
     if (error instanceof ComputerCloseError) providerDeleted = true;
-    throw error;
+    // A Mac NoMac can't delete yet (its session still shuts down, its drive still saves, or NoMac
+    // didn't answer): it is stopped already, and is gone for the person from now. The sweep deletes it
+    // and its drive once NoMac lets it go, then runs what this delete runs after (`afterComputerDeleted`),
+    // once. The lane mark and the claim stay for that delete.
+    if (isMacRow(computer) && error instanceof CloudProviderError && error.code === TRY_AGAIN_CODE) {
+      await markMacDeleteAfterSave(env, computer, { who, reason, ...(keepLane ? {} : { after: { personDeletedLane: reason === "user" } }) }, now);
+      providerDeleted = true;
+      waitsForMac = true;
+      logCloud("cloud.mac_delete_after_save", { userId: computer.user_id, instanceId: computer.instance_id, reason });
+    } else {
+      throw error;
+    }
   } finally {
     if (!providerDeleted) {
       // Nothing was deleted: the mark goes, so a later close can't keep a lane nobody freed,
@@ -1832,27 +1846,11 @@ async function handleDelete(request: Request, env: CloudEnv, computer: ComputerR
       await giveBack();
     }
   }
-  // Only the person's delete takes the lane's backups. A failed create, a cancelled
-  // launch, a move or a cleanup also keeps no lane here, but the backup may be the lane's only copy.
-  if (!keepLane) await deleteBackupsWithComputer(env, computer, reason === "user");
-  // The @ menu it saved lists its lane's files: it goes with a delete that keeps no lane.
-  if (!keepLane && computer.machine_key) await deleteMenusWithComputer(env, computer);
+  if (!keepLane && !waitsForMac) await afterComputerDeleted(env, computer, reason === "user");
   const size = cloudSizeFor(computer.type, computer.cpu, computer.memory_gb);
   // An agent's delete names its chat; a person's desktop leaves `who` unset.
   captureCloudAction(env, waitUntil, computer.user_id, { action: "delete", plan: await planIdFor(env, computer.user_id), origin: who ? "agent" : "person", tier: tierOf(size) }, computer.instance_id, now);
   return json({ deleted: true });
-}
-
-/** A deleted computer's saved @ menus, unless another live computer answers to its machine key. Never throws. */
-async function deleteMenusWithComputer(env: CloudEnv, computer: Pick<ComputerRow, "user_id" | "instance_id" | "machine_key">): Promise<void> {
-  if (!computer.machine_key) return;
-  try {
-    const liveOther = await env.DB.prepare("select 1 from cloud_computers where user_id = ? and machine_key = ? and instance_id <> ? and deleted_at is null limit 1")
-      .bind(computer.user_id, computer.machine_key, computer.instance_id).first();
-    if (!liveOther) await deleteMentionSnapshotsForMachineStatement(env, computer.user_id, computer.machine_key).run();
-  } catch (error) {
-    reportCloudFailure("cloud.mention_snapshot_delete_failed", { instanceId: computer.instance_id, message: error instanceof Error ? error.message : "unknown" });
-  }
 }
 
 async function handleExec(request: Request, env: CloudEnv, computer: ComputerRow, provider: CloudProvider, { now }: CloudRequestContext): Promise<Response> {

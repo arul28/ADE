@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOUD_LANE_BRANCH_METADATA, CLOUD_LANE_ID_METADATA, CLOUD_LANE_NAME_METADATA } from "../../../shared/cloudLaneLaunch";
-import type { CloudLaneWorkLane } from "../../../shared/cloudLaneLife";
+import { CLOUD_MAC_AT_REST_WORK_MESSAGE, type CloudLaneWorkLane } from "../../../shared/cloudLaneLife";
 import { createCloudLaneLife, type CloudLaneLifeDeps } from "./cloudLaneLife";
 import { CLOUD_FORMER_MACHINE_KEYS_METADATA, CLOUD_MACHINE_KEY_METADATA } from "./cloudMachines";
 import type { CloudInstance, CloudProvider } from "./cloudProvider";
@@ -47,9 +47,12 @@ describe("cloud lane life: the work check", () => {
   let listSavedChats: ReturnType<typeof vi.fn>;
   let deleteSavedChat: ReturnType<typeof vi.fn>;
   let deletedChats: string[];
+  /** What the account says of the computer beside the defaults (a running Linux computer). */
+  let facts: Partial<CloudInstance>;
+  let laneBackups: ReturnType<typeof vi.fn>;
 
   function instance(): CloudInstance {
-    return { id: INSTANCE, status: "running", type: "default", resources: { cpu: 2, memory: 4 }, metadata: { ...LANE_METADATA } } as unknown as CloudInstance;
+    return { id: INSTANCE, status: "running", type: "default", resources: { cpu: 2, memory: 4 }, metadata: { ...LANE_METADATA }, ...facts } as unknown as CloudInstance;
   }
 
   function build() {
@@ -75,6 +78,7 @@ describe("cloud lane life: the work check", () => {
       emit: vi.fn(),
       changed,
       logger: {},
+      laneBackups,
       now: () => 0,
       sleep: async () => undefined,
     } as unknown as CloudLaneLifeDeps;
@@ -88,6 +92,10 @@ describe("cloud lane life: the work check", () => {
     run = vi.fn(async () => ({ ok: true, message: null }));
     forgetMachineConnections = vi.fn();
     changed = vi.fn();
+    facts = {};
+    laneBackups = vi.fn(async () => [
+      { laneId: "lane_1", laneName: "Lane one", branchRef: "feature/one", commits: 2, files: 0, savedAt: 5 },
+    ]);
     // The computer's own chats (any case of its key), the chats of the computer a move replaced, and rows that
     // must stay: another lane's on a gone computer, a former computer that still exists, and a deleted copy
     // that carries the same lane id but was never this lane's computer.
@@ -130,6 +138,26 @@ describe("cloud lane life: the work check", () => {
     expect(result.unpushedLanes).toEqual([]);
     expect(result.message).not.toBeNull();
     expect(machines.runPushWork).toHaveBeenCalledWith(INSTANCE, { check: true });
+  });
+
+  // A computer at rest is checked without a wake where the account can answer: from the backups it saved at rest,
+  // and a stopped Mac never starts for the check (the delete warns instead). Only a Linux computer is still asked.
+  it.each<[string, Partial<CloudInstance>, { asked: boolean; unpushed: boolean | null; message: string | null; macAtRest?: true }]>([
+    ["a stopped Mac whose work isn't known as saved", { status: "stopped", os: "mac" }, { asked: false, unpushed: null, message: CLOUD_MAC_AT_REST_WORK_MESSAGE, macAtRest: true }],
+    ["a starting Mac", { status: "starting", os: "mac" }, { asked: false, unpushed: null, message: CLOUD_MAC_AT_REST_WORK_MESSAGE, macAtRest: true }],
+    ["a stopped Mac that rested with every lane saved", { status: "stopped", os: "mac", backups: { saved: true, problems: [] } }, { asked: false, unpushed: true, message: null, macAtRest: true }],
+    ["an asleep Linux computer that rested with every lane saved", { status: "stopped", os: "linux", backups: { saved: true, problems: [] } }, { asked: false, unpushed: true, message: null }],
+    ["an asleep Linux computer not known as saved", { status: "stopped", os: "linux" }, { asked: true, unpushed: false, message: null }],
+    ["a running Mac", { status: "running", os: "mac" }, { asked: true, unpushed: false, message: null }],
+  ])("the work check of %s", async (_label, computer, expected) => {
+    facts = computer;
+    const { lane, machines } = build();
+
+    const result = await lane.workState({ instanceId: INSTANCE });
+
+    expect(machines.runPushWork).toHaveBeenCalledTimes(expected.asked ? 1 : 0);
+    expect({ unpushed: result.unpushed, message: result.message, macAtRest: result.macAtRest }).toEqual({ unpushed: expected.unpushed, message: expected.message, macAtRest: expected.macAtRest });
+    if (expected.unpushed) expect(result.unpushedLanes.map((entry) => [entry.laneId, entry.ahead])).toEqual([["lane_1", 2]]);
   });
 
   // A person's delete takes the lane's saved chats, after the computer is gone; "keep its chats" and a failed delete leave every one.

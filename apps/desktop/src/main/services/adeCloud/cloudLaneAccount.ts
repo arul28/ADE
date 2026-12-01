@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { cloudMachineLaneFactsOf, CLOUD_LANE_BRANCH_METADATA } from "../../../shared/cloudLaneLaunch";
 import {
+  cloudRestingWorkState,
   cloudWorkLaneName,
   type CloudLaneDeleteResult,
   type CloudLaneFreeResult,
@@ -71,31 +72,6 @@ export function cloudWorkLanesAtRisk(lanes: readonly CloudLaneWorkLane[] | null)
   return (lanes ?? []).filter((lane) => lane.state === "unpushed" || lane.state === "failed");
 }
 
-/**
- * The lanes a computer's backups say have work off GitHub: the newest backup
- * of each lane, with commits or changed files. A backup the computer restored
- * from another one is its lane's too (the list includes those).
- */
-function lanesFromBackups(backups: readonly CloudLaneBackup[]): CloudLaneWorkLane[] {
-  const newest = new Map<string, CloudLaneBackup>();
-  for (const backup of backups) {
-    const seen = newest.get(backup.laneId);
-    if (!seen || backup.savedAt > seen.savedAt) newest.set(backup.laneId, backup);
-  }
-  return Array.from(newest.values())
-    .filter((backup) => backup.commits > 0 || backup.files > 0)
-    .map((backup) => ({
-      laneId: backup.laneId,
-      laneName: backup.laneName ?? "",
-      branchRef: backup.branchRef ?? "",
-      primary: false,
-      dirty: backup.files > 0,
-      ahead: backup.commits,
-      files: backup.files,
-      state: "unpushed" as const,
-    }));
-}
-
 /** What `deleteLaneOfDeletedComputer` did: the kept record, and the lane's saved chats on deleted computers. */
 export type CloudDeletedComputerLaneResult = {
   /** The server's record of the lane was removed (false: there was none). */
@@ -123,27 +99,10 @@ export function createCloudLaneAccount(deps: CloudLaneAccountDeps) {
   };
 
   /**
-   * An asleep computer that rested with every lane saved (`backups.saved`;
-   * any start clears it) has its work off GitHub in its lane backups: read
-   * them, with no wake. Null when that can't be said, so the computer is asked.
-   */
-  const workFromBackups = async (instance: CloudInstance | null): Promise<CloudLaneWorkState | null> => {
-    if (!instance || !deps.laneBackups || instance.status === "running" || instance.backups?.saved !== true) return null;
-    const machineKey = instance.metadata[CLOUD_MACHINE_KEY_METADATA];
-    if (!machineKey) return null;
-    try {
-      const unpushedLanes = lanesFromBackups(await deps.laneBackups(machineKey));
-      return { unpushed: unpushedLanes.length > 0, unpushedLanes, message: null, checkedBy: "backups" };
-    } catch (error) {
-      logger.warn?.("cloud.lane_work_backups_read_failed", { instanceId: instance.id, error: getErrorMessage(error) });
-      return null;
-    }
-  };
-
-  /**
-   * Which lanes on the computer have work that is not on GitHub. An asleep
-   * computer saved at rest answers from its backups with no wake; any other
-   * computer runs the check there (a resting one wakes for it).
+   * Which lanes on the computer have work that is not on GitHub. A resting
+   * computer saved at rest answers from its backups with no wake, and a Mac
+   * that isn't on is never started for it (`cloudRestingWorkState`); any
+   * other computer runs the check there (a resting one wakes for it).
    */
   const workState = async (args: { instanceId: string; instance?: CloudInstance | null }): Promise<CloudLaneWorkState> => {
     const instance = args.instance !== undefined ? args.instance : await readInstance(args.instanceId).catch((error: unknown) => {
@@ -151,8 +110,10 @@ export function createCloudLaneAccount(deps: CloudLaneAccountDeps) {
       logger.warn?.("cloud.lane_work_instance_read_failed", { instanceId: args.instanceId, error: getErrorMessage(error) });
       return null;
     });
-    const saved = await workFromBackups(instance);
-    if (saved) return saved;
+    const resting = await cloudRestingWorkState(instance, instance?.metadata[CLOUD_MACHINE_KEY_METADATA] ?? null, deps.laneBackups ?? null, (error) => {
+      logger.warn?.("cloud.lane_work_backups_read_failed", { instanceId: args.instanceId, error: getErrorMessage(error) });
+    });
+    if (resting) return resting;
     const ran = await deps.machines.runPushWork(args.instanceId, { check: true });
     if (!ran.tally) return { unpushed: null, unpushedLanes: [], message: ran.error ?? `${BRAND.NAME} couldn't read this computer's work.` };
     // An older computer answers counts without the lane list: it can't say, so the caller warns.

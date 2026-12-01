@@ -95,7 +95,8 @@ import {
 } from "./store";
 import { createAnswerOf, type CreateComputerExtras, type CreateComputerOutcome } from "./createOutcome";
 import { launchChannel, readUpdateChannel, readUpdateTargets } from "./updates";
-import { MAC_SIZE, isMacRow, macStateForClient, macsStoppedByPerson } from "./macProvider";
+import { MAC_DELETE_FAILED_CODE, MAC_SIZE, isMacRow, macStateForClient, macsStoppedByPerson, markMacDeleteAfterSave } from "./macProvider";
+import { afterComputerDeleted } from "./computerDeleteAfter";
 import { macReaches } from "./macSwitch";
 import { markKeepLaneStatement, unmarkKeepLaneStatement } from "./lanesWithoutComputer";
 import type { ServerGitCheck } from "./accountVault";
@@ -1704,10 +1705,7 @@ async function deleteLaunchComputer(
     // A Mac whose drive NoMac still saves can't be deleted yet: it is marked, holds no place and meters
     // nothing (its stop came first), and the launch sweep deletes it and its drive after the save.
     if (isMacRow(computer) && error instanceof CloudProviderError && error.code === TRY_AGAIN_CODE) {
-      await env.DB.prepare(`
-        update cloud_computers set mac_delete_after_save_at = coalesce(mac_delete_after_save_at, ?), mac_delete_after_save_json = coalesce(mac_delete_after_save_json, ?)
-        where instance_id = ? and user_id = ? and deleted_at is null
-      `).bind(now, JSON.stringify(why), computer.instance_id, row.user_id).run();
+      await markMacDeleteAfterSave(env, { instance_id: computer.instance_id, user_id: row.user_id }, why, now);
       logCloud("cloud.mac_delete_after_save", { launchId: row.launch_id, instanceId: computer.instance_id, reason: why.reason });
       // Gone for the person already, as a deleted one is.
       return "deleted";
@@ -1852,13 +1850,15 @@ async function deleteOwedComputers(env: CloudEnv, provider: CloudProvider, now: 
     `).bind(UNJOINED_PER_TICK).all<ComputerRow>(),
   ]);
   for (const computer of [...(macs.results ?? []), ...(owedRows.results ?? [])]) {
-    const why = parseJsonColumn<{ who?: unknown; reason?: unknown; owed?: unknown; launchId?: unknown; tries?: unknown } | null>(computer.mac_delete_after_save_json ?? null, null, { launchId: computer.request_id ?? computer.instance_id, column: "mac_delete_after_save_json" });
+    const why = parseJsonColumn<{ who?: unknown; reason?: unknown; owed?: unknown; launchId?: unknown; tries?: unknown; after?: unknown } | null>(computer.mac_delete_after_save_json ?? null, null, { launchId: computer.request_id ?? computer.instance_id, column: "mac_delete_after_save_json" });
+    // A person's (or an agent's) own delete of a Mac (`handleDelete`): what it runs after the delete runs here, once.
+    const after = why?.after && typeof why.after === "object" ? why.after as { personDeletedLane?: unknown } : null;
     const args = {
-      who: typeof why?.who === "string" ? why.who : "launch_cancel",
+      who: typeof why?.who === "string" ? why.who : after || why?.who === null ? null : "launch_cancel",
       reason: typeof why?.reason === "string" ? why.reason : "launch_cancelled",
     };
     const owed: DeleteOwed | null = why?.owed === true && typeof why.launchId === "string"
-      ? { ...args, owed: true, launchId: why.launchId, tries: typeof why.tries === "number" ? why.tries : 1, code: "", triedAt: now }
+      ? { ...args, who: args.who ?? "launch_cancel", owed: true, launchId: why.launchId, tries: typeof why.tries === "number" ? why.tries : 1, code: "", triedAt: now }
       : null;
     if (owed && !await deleteStillOwed(env, computer, owed)) {
       await dropDeleteOwed(env, computer, now).catch((error: unknown) => {
@@ -1869,6 +1869,7 @@ async function deleteOwedComputers(env: CloudEnv, provider: CloudProvider, now: 
     try {
       await deleteComputer(env, provider, computer, args, now);
       if (owed) logCloud("cloud.delete_owed_done", { launchId: owed.launchId, instanceId: computer.instance_id, tries: owed.tries + 1 });
+      if (after) await afterComputerDeleted(env, computer, after.personDeletedLane === true);
     } catch (error) {
       if (owed) {
         const tries = owed.tries + 1;
@@ -1889,7 +1890,10 @@ async function deleteOwedComputers(env: CloudEnv, provider: CloudProvider, now: 
         }
         continue;
       }
-      reportCloudFailure("cloud.mac_delete_after_save_failed", { instanceId: computer.instance_id, code: error instanceof CloudProviderError ? error.code : "unknown" });
+      // A refusal NoMac's answer named is reported where it was read (`macLabelDeleteError`).
+      if (!(error instanceof CloudProviderError && error.code === MAC_DELETE_FAILED_CODE)) {
+        reportCloudFailure("cloud.mac_delete_after_save_failed", { instanceId: computer.instance_id, code: error instanceof CloudProviderError ? error.code : "unknown" });
+      }
     }
   }
 }
