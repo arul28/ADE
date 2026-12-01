@@ -5840,7 +5840,7 @@ app.whenReady().then(async () => {
       countActiveForLane: (laneId) => agentChatService.countActiveForLane(laneId),
       listArchivedWorkingChats: agentChatService.listArchivedWorkingChats,
       persistChatRecordsForLane: (laneId) => agentChatService.persistChatRecordsForLane(laneId),
-      disposeForLane: (laneId) => agentChatService.disposeForLane(laneId),
+      disposeForLane: (laneId, options) => agentChatService.disposeForLane(laneId, options),
     };
     lateSettle.bind(createSettleWiring({
       agentChatService,

@@ -1063,10 +1063,11 @@ const LANE_FOLDER_RELEASE_REQUEST_MS = 5_000;
  * Windows those handles held a deleted lane's folder for 50 s (live pass 15).
  *
  * A profile server nobody holds is closed: it would idle out a minute later
- * anyway. Every other server, the shared one included, evicts the loaded
- * locations at or under the folder (`debug.location.evict` disposes that
- * location's services; the next use boots them fresh). A server too old to
- * evict, with no holder, is closed instead.
+ * anyway. So is a shared server nobody holds that has the folder loaded. A
+ * held server evicts the loaded locations at or under the folder
+ * (`debug.location.evict` disposes that location's services; the next use
+ * boots them fresh), though OpenCode's skill watcher lingers after it. A
+ * server too old to evict, with no holder, is closed instead.
  */
 export async function releaseOpenCodeDirectory(
   folder: string,
@@ -1085,8 +1086,18 @@ export async function releaseOpenCodeDirectory(
     try {
       const signal = AbortSignal.timeout(LANE_FOLDER_RELEASE_REQUEST_MS);
       const loaded = await entry.client.debug.location.list({ signal });
-      for (const ref of loaded) {
-        if (!isPathInside(ref.directory, root)) continue;
+      const inside = loaded.filter((ref) => isPathInside(ref.directory, root));
+      if (!inside.length) return;
+      // An evict leaves the skill loader's watcher on `.claude/skills` open
+      // for 10-15 s on Windows (live pass 16: lane deletes took 18-54 s). A
+      // server nobody holds right now is closed instead, which lets go at once;
+      // the next title or chat starts it again.
+      if (entry.refCount === 0) {
+        closeEntry(entry, "lane_folder_released", logger);
+        closed += 1;
+        return;
+      }
+      for (const ref of inside) {
         await entry.client.debug.location.evict({ location: { directory: ref.directory } }, { signal });
         evicted += 1;
       }

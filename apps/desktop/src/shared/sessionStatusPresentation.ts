@@ -183,6 +183,11 @@ export type SessionStatusActivityContext = {
    * lane rollup file it in, because the subagent wakes it when its turn ends.
    */
   subagentBusy?: boolean;
+  /**
+   * The resting chat's last turn was stopped (`TerminalSessionSummary.lastTurnInterrupted`):
+   * it reads Stopped, as its transcript says Interrupted, not a green Done.
+   */
+  lastTurnInterrupted?: boolean;
   nowMs?: number;
   /**
    * Host-computed usage-limit resume state (`AgentChatSessionSummary.usageLimitResume`).
@@ -394,6 +399,9 @@ export function sessionStatusPresentation(
         prominent: false,
       };
     }
+    // The person pressed Stop: neutral, like a stopped terminal, never the
+    // emerald "finished cleanly".
+    if (activity.lastTurnInterrupted === true) return PHASE_PRESENTATION.stopped;
   }
 
   return PHASE_PRESENTATION[phase];

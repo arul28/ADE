@@ -168,18 +168,12 @@ function buildOpenCodeModeRules(mode: PermissionMode | "helper"): OpenCodePermis
     ];
   }
   if (mode === "helper") {
-    // One-shot helper: no UI to answer an ask, so everything with side effects
-    // is denied outright.
-    return [
-      rule("edit", "deny"),
-      rule("shell", "deny"),
-      rule("webfetch", "deny"),
-      rule("websearch", "deny"),
-      rule("doom_loop", "deny"),
-      rule("question", "deny"),
-      rule("subagent", "deny"),
-      rule("external_directory", "deny"),
-    ];
+    // One-shot helper (titles, names, summaries): it answers in words and
+    // nothing else. Every tool is denied outright, which leaves it out of the
+    // model's catalog: a free model that still reached for a read or a skill
+    // spent its only step on it and answered "Maximum steps for this agent
+    // have been reached" (live pass 16).
+    return [rule("*", "deny")];
   }
   return [
     rule("edit", "ask"),
@@ -449,7 +443,10 @@ export function buildOpenCodeConfig(args: BuildOpenCodeConfigArgs): OpenCodeServ
       "ade-plan": agent("plan"),
       "ade-edit": agent("edit"),
       "ade-full-auto": agent("full-auto"),
-      "ade-helper": agent("helper", { steps: 1 }),
+      // With `steps: 1` the first step was also the last, so OpenCode sent its
+      // "maximum steps reached" prompt with the request itself. A helper has
+      // no tools, so it answers in one step; the bound is only a backstop.
+      "ade-helper": agent("helper", { steps: 4 }),
     },
     // ADE has no share UI, and pins the binary itself.
     ...(args.projectConfig.ai?.compaction?.opencode ? { compaction: {

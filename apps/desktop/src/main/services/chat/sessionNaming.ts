@@ -45,10 +45,12 @@ Return only the title text.
  * A naming model's answer that talks about the request instead of naming the
  * work ("The user asked for only a title string for the", "Here is a title",
  * "Sure, ..."), or one built from DAEX's own launch guidance ("DAEX
- * Environment Initialization") when the person never wrote the word. Never a
- * title: the caller tries the next model or keeps the title it has.
+ * Environment Initialization") when the person never wrote the word, or a
+ * harness's own limit text an OpenCode model echoed ("Maximum steps for this
+ * agent have been reached"). Never a title: the caller tries the next model
+ * or keeps the title it has.
  */
-const NAMING_META_REPLY = /^(?:the user\b|user (?:asked|wants|requested)\b|here(?:'s| is| are)\b|sure,|certainly\b|i (?:can(?:not|'t)?|will|would|'ll|am|'m)\b|as an ai\b|title\s*:)|\b(?:title string|only a title|the user asked|the user wants|the request asks)\b/iu;
+const NAMING_META_REPLY = /^(?:the user\b|user (?:asked|wants|requested)\b|here(?:'s| is| are)\b|sure,|certainly\b|i (?:can(?:not|'t)?|will|would|'ll|am|'m)\b|as an ai\b|title\s*:)|\b(?:title string|only a title|the user asked|the user wants|the request asks|max(?:imum)? (?:number of )?steps)\b/iu;
 const BRAND_WORD = /\b(?:daex|ade)\b/iu;
 
 const MODEL_CONTROL_MARKUP = [

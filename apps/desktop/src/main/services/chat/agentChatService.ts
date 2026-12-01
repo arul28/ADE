@@ -3737,6 +3737,13 @@ type ClaudeRuntime = {
    */
   emittedTextByAssistantMessage: Map<string, Map<number, string>>;
   /**
+   * SDK message ids a foreground turn streamed or received. After a Stop the
+   * SDK sends the interrupted turn's last assistant message again, same id;
+   * the idle reader skips it instead of opening a "resumed background work"
+   * turn that shows the partial reply twice. Bounded to the newest ids.
+   */
+  foregroundAssistantMessageIds: Set<string>;
+  /**
    * Full level-set reported by SDK `background_tasks_changed`. Unlike paired
    * task edge events, this cannot leave ADE believing a finished task is live
    * (or miss a still-live task after an edge race). It exists primarily to
@@ -6131,6 +6138,12 @@ type ManagedChatSession = {
    * copy and every read path handles a stale marker itself.
    */
   turnFailureMarked: boolean;
+  /**
+   * The newest turn ended `interrupted` (a Stop, every provider), so the
+   * resting row reads Stopped, not Done. Set by that `done`, cleared when the
+   * next turn starts. In memory only: after a restart the row reads Done.
+   */
+  lastTurnInterrupted?: boolean;
   /**
    * Antigravity only: the end of the reply so far that may start a goal marker
    * split across chunks (`takeAntigravityGoalMarkers`), held off the screen,
@@ -9025,6 +9038,22 @@ function claudeSubagentLabelFields(
  * the end: a streaming reply calls this on every chunk with the whole reply so
  * far, and splitting all of it each time grew with the reply's length.
  */
+/**
+ * An event that sits between two blocks of a reply: the text after it starts
+ * a block of its own on the row's preview line. ACP agents (Grok) name no
+ * message, so a whole turn's text shares one id, and the preview joined the
+ * block before a tool with the one after it ("hello.Created", live pass 16).
+ */
+function endsPreviewTextBlock(event: AgentChatEvent): boolean {
+  return event.type === "tool_call"
+    || event.type === "tool_result"
+    || event.type === "command"
+    || event.type === "file_change"
+    || event.type === "web_search"
+    || event.type === "reasoning"
+    || event.type === "step_boundary";
+}
+
 function normalizePreview(text: string, maxChars = 220): string | null {
   let end = text.length;
   while (end > 0) {
@@ -10290,6 +10319,19 @@ function claudeEmittedTextRecord(runtime: ClaudeRuntime, messageId: string): Map
     }
   }
   return record;
+}
+
+const CLAUDE_FOREGROUND_MESSAGE_ID_CAP = 32;
+
+function noteClaudeForegroundAssistantMessageId(runtime: ClaudeRuntime, messageId: string): void {
+  const ids = runtime.foregroundAssistantMessageIds;
+  ids.delete(messageId);
+  ids.add(messageId);
+  while (ids.size > CLAUDE_FOREGROUND_MESSAGE_ID_CAP) {
+    const oldest = ids.values().next().value;
+    if (oldest === undefined) break;
+    ids.delete(oldest);
+  }
 }
 
 /**
@@ -26614,6 +26656,7 @@ export function createAgentChatService(args: {
         setSessionPreview(managed, storedEvent.report.summary);
       }
     }
+    if (endsPreviewTextBlock(storedEvent)) managed.previewTextBuffer = null;
     // A finished turn stores its last line now, not up to a second later.
     if (storedEvent.type === "done" && managed.previewWriteTimer) {
       clearTimeout(managed.previewWriteTimer);
@@ -27936,6 +27979,7 @@ export function createAgentChatService(args: {
       // back on the runtime and this turn's end sends it (a limit this turn
       // hits holds it again).
       managed.usageLimitQueueHold = false;
+      managed.lastTurnInterrupted = false;
       usageLimitReleaseKicks.delete(managed);
       // "Cleared when the next turn starts" is the contract of
       // `last_turn_failed_at`, and a turn can start without the user typing:
@@ -28041,6 +28085,7 @@ export function createAgentChatService(args: {
       // Causality and dedupe are derived from persisted
       // transcript metadata, so process restarts do not sever the channel.
       reportChildSpawnEnded(managed.session.id, normalizedEvent.status, "done", normalizedEvent.turnId);
+      managed.lastTurnInterrupted = normalizedEvent.status === "interrupted";
       if (managed.session.sideChatParentSessionId && normalizedEvent.status === "completed") {
         forwardSideChatSendsToMain(managed, normalizedEvent.turnId);
       }
@@ -30363,6 +30408,7 @@ export function createAgentChatService(args: {
             setSessionPreview(managed, storedEvent.report.summary);
           }
         }
+        if (endsPreviewTextBlock(storedEvent)) managed.previewTextBuffer = null;
 
         const timestamp = envelope.timestamp || nowIso();
         const sequence = ++managed.eventSequence;
@@ -35461,6 +35507,20 @@ export function createAgentChatService(args: {
       const resumedFromIncompleteThinking = assistantMsg.resumed_from_incomplete_thinking === true;
       const snapshotMatchesCurrentStream = assistantMessageId != null
         && assistantMessageId === state.currentStreamMessageId;
+      // The SDK sends a stopped turn's last assistant message again, same id,
+      // after that turn's `done`. It belongs to the turn that already showed
+      // it, so it never opens a new one. The same goes for a message an ended
+      // idle turn already showed.
+      if (!resumedFromIncompleteThinking && !snapshotMatchesCurrentStream && providerMessageId
+        && ((assistantMessageId && runtime.foregroundAssistantMessageIds.has(assistantMessageId))
+          || (!state.turnId && runtime.emittedTextByAssistantMessage.has(providerMessageId)))) {
+        logger.info("agent_chat.claude_idle_resend_skipped", {
+          sessionId: managed.session.id,
+          messageId: providerMessageId,
+          idleTurnOpen: state.turnId != null,
+        });
+        return;
+      }
       // A resumed thread can replay an earlier turn's message (seen: an old
       // "Error during compaction" under a later, successful /compact). Its
       // origin time sits well before this turn began. The tolerance covers an
@@ -37900,6 +37960,7 @@ export function createAgentChatService(args: {
           const assistantMessageId = typeof betaMessage?.id === "string" ? betaMessage.id : null;
           const assistantWireUuid = compactString(assistantMsg.uuid);
           const assistantProviderMessageId = assistantMessageId ?? assistantWireUuid ?? null;
+          if (assistantMessageId) noteClaudeForegroundAssistantMessageId(runtime, assistantMessageId);
           const assistantOriginTimestamp = compactString(assistantMsg.timestamp);
           const resumedFromIncompleteThinking = assistantMsg.resumed_from_incomplete_thinking === true;
           // Same stale-replay guard as the streaming path; resumed text keeps its original time.
@@ -38281,6 +38342,7 @@ export function createAgentChatService(args: {
             }
           } else if (event.type === "message_start") {
             currentClaudeStreamMessageId = typeof event.message?.id === "string" ? event.message.id : null;
+            if (currentClaudeStreamMessageId) noteClaudeForegroundAssistantMessageId(runtime, currentClaudeStreamMessageId);
             claudeStreamFallbackMessageId = null;
             recentClaudeTextDeltaBuffer = "";
             streamedClaudeThinkingTextByContentIndex.clear();
@@ -53781,6 +53843,7 @@ export function createAgentChatService(args: {
       scheduledWorkLastEvents: new Map(),
       taskTodos: { seeded: false, byId: new Map() },
       emittedTextByAssistantMessage: new Map(),
+      foregroundAssistantMessageIds: new Set(),
       liveBackgroundTaskIds: new Set(),
       backgroundTaskTypeById: new Map(),
       backgroundWorkStartedAt: null,
@@ -77615,6 +77678,9 @@ export function createAgentChatService(args: {
       ...(liveSession?.status === "idle" && liveManaged?.turnAcceptedAt
         ? { turnAcceptedAt: liveManaged.turnAcceptedAt }
         : {}),
+      ...(liveSession?.status === "idle" && liveManaged?.lastTurnInterrupted
+        ? { lastTurnInterrupted: true }
+        : {}),
       idleSinceAt: (liveSession?.status ?? (row.status === "running" ? "idle" : "ended")) === "idle"
         ? liveSession?.idleSinceAt ?? persisted?.idleSinceAt ?? null
         : null,
@@ -80110,7 +80176,15 @@ export function createAgentChatService(args: {
     return written;
   };
 
-  const disposeForLane = async (laneId: string): Promise<number> => {
+  /**
+   * Closes every chat of a lane. `deleting`: the lane is being deleted, and
+   * its chats' files move to the kept folder right after
+   * (`keepDeletedChatFiles`). Each closed chat is then tombstoned, so the
+   * title and summary its close started (`finishSession`), or its agent's late
+   * exit, write nothing: they used to rewrite an idle Codex chat's record and
+   * transcript in the lane's old place mid-delete (live pass 16).
+   */
+  const disposeForLane = async (laneId: string, options: { deleting?: boolean } = {}): Promise<number> => {
     const sessionIds = Array.from(new Set(
       [...managedSessions.values()]
         .filter((managed) => !managed.closed && !managed.deleted && managedSessionBelongsToLane(managed, laneId))
@@ -80119,9 +80193,12 @@ export function createAgentChatService(args: {
     let disposed = 0;
     const errors: string[] = [];
     for (const sessionId of sessionIds) {
+      const closing = managedSessions.get(sessionId);
       try {
         await dispose({ sessionId });
         disposed += 1;
+        // After the close wrote its final record and transcript, which the keep moves.
+        if (options.deleting && closing) closing.deleted = true;
       } catch (error) {
         const managed = managedSessions.get(sessionId);
         const message = `${sessionId}: ${error instanceof Error ? error.message : String(error)}`;

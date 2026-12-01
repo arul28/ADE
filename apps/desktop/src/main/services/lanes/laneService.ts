@@ -1591,7 +1591,8 @@ export type LaneDeleteTeardownDeps = {
     listArchivedWorkingChats?: (laneId: string) => TerminalSessionSummary[];
     /** Writes the lane's live chats to their record files (each one's own agent session) before a stop. */
     persistChatRecordsForLane?: (laneId: string) => number;
-    disposeForLane: (laneId: string) => Promise<number>;
+    /** `deleting`: the lane is going, so each closed chat writes nothing after its close. */
+    disposeForLane: (laneId: string, options?: { deleting?: boolean }) => Promise<number>;
     /** The lane's chats' work on other machines is removed there (not awaited). */
     releaseRemoteWorkForLane?: (laneId: string, ended: "archived" | "deleted") => void;
   };
@@ -6223,7 +6224,7 @@ export function createLaneService({
         }
         const before = svc.countActiveForLane(laneId);
         if (before === 0) return { detail: "none active" };
-        const disposed = await svc.disposeForLane(laneId);
+        const disposed = await svc.disposeForLane(laneId, { deleting: true });
         return { detail: `closed ${disposed} ${disposed === 1 ? "chat" : "chats"}` };
       }, { fatal: false });
 

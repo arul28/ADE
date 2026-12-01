@@ -5,13 +5,16 @@ import { hasTable, openReadOnlyDatabase } from "../projects/readOnlySqlite";
 import { pathsEqual } from "../shared/pathCompare";
 
 /**
- * Devin's CLI takes no session id at launch and prints none at exit; its
- * sessions live in `<data dir>/devin/cli/sessions.db` (`%APPDATA%\devin\cli`
- * on Windows, verified with 3000.15.14), and `session_locks/<id>.lock` holds
- * the pid of the process that has the session open. A terminal launch runs
- * Devin in-process (`DEVIN_IN_PROCESS_ARGS`), so the lock names the terminal's
- * own process: that is the ownership proof. A DAEX chat in the same folder
- * holds its sessions from its `devin acp` process, never the terminal's pid.
+ * Devin's CLI takes no session id at launch; at exit it prints "devin -r <id>
+ * — resumes this session", which `extractResumeCommandFromOutput` reads and
+ * is the first proof. Its sessions live in `<data dir>/devin/cli/sessions.db`
+ * (`%APPDATA%\devin\cli` on Windows, 3000.15.14), and
+ * `session_locks/<id>.lock` holds the pid of the process that has the session
+ * open. Where the lock names the terminal's own process, that is the second
+ * proof. On Windows it rarely does: Devin keeps the file locked while it runs,
+ * and after exit it names the child `devin.exe acp --process-model=in-process`.
+ * A DAEX chat in the same folder holds its sessions from its own `devin acp`
+ * process, never the terminal's pid.
  */
 export type DevinSessionCandidate = {
   id: string;
@@ -99,4 +102,20 @@ export function selectDevinLaunchSession(args: {
     .filter((candidate) => candidate.lockPid === args.ptyPid && !args.excludedIds.has(candidate.id))
     .sort((a, b) => b.createdAtMs - a.createdAtMs);
   return owned[0] ?? null;
+}
+
+/**
+ * The last resort, for a terminal that ended with no exit hint and no lock
+ * proof: the one session Devin opened in this folder since the launch. Only
+ * when exactly one unclaimed candidate exists and no other Devin chat or
+ * terminal ran in the lane meanwhile; anything else could be theirs.
+ */
+export function selectDevinSoleSession(args: {
+  candidates: DevinSessionCandidate[];
+  excludedIds: Set<string>;
+  otherDevinRanHere: boolean;
+}): DevinSessionCandidate | null {
+  if (args.otherDevinRanHere) return null;
+  const unclaimed = args.candidates.filter((candidate) => !args.excludedIds.has(candidate.id));
+  return unclaimed.length === 1 ? unclaimed[0]! : null;
 }

@@ -149,6 +149,8 @@ export type SessionCanonicalUiInput = {
   turnOpenWorkCount?: number;
   /** A tracked CLI waits on its sign-in (`TerminalSessionSummary.signInNeeded`). */
   signInNeeded?: TerminalSessionSummary["signInNeeded"];
+  /** A resting chat whose last turn was stopped reads Stopped (`TerminalSessionSummary.lastTurnInterrupted`). */
+  lastTurnInterrupted?: boolean;
   /** A tracked CLI that has run no turn yet (`TerminalSessionSummary.awaitingFirstPrompt`). */
   awaitingFirstPrompt?: boolean;
   nowMs?: number;
@@ -184,6 +186,7 @@ export function canonicalInputFromSummary(session: TerminalSessionSummary): Sess
     turnOpenWorkCount: session.turnOpenWorkCount,
     signInNeeded: session.signInNeeded ?? null,
     awaitingFirstPrompt: session.awaitingFirstPrompt === true,
+    ...(session.lastTurnInterrupted ? { lastTurnInterrupted: true } : {}),
   };
 }
 
@@ -281,6 +284,7 @@ export function sessionStatusDisplay(
     activePrWatch: session.activePrWatch,
     nextWakeAt: session.nextWakeAt,
     subagentBusy: context.subagentBusy,
+    lastTurnInterrupted: session.lastTurnInterrupted,
     nowMs: session.nowMs,
     usageLimitResume: session.usageLimitResume ?? null,
   });
@@ -462,6 +466,7 @@ export function sessionStatusDot(
     // beside it has already read as expired.
     nowMs: session.nowMs,
     usageLimitResume: session.usageLimitResume ?? null,
+    lastTurnInterrupted: session.lastTurnInterrupted,
   });
   if (presentation) {
     return {

@@ -307,7 +307,7 @@ import {
   type PinnedCliProvider,
   type PinnedProviderCli,
 } from "./pinnedProviderCli";
-import { listDevinSessionCandidates, selectDevinLaunchSession } from "./devinSessionCapture";
+import { listDevinSessionCandidates, selectDevinLaunchSession, selectDevinSoleSession } from "./devinSessionCapture";
 import { providerDisplayLabel } from "../../../shared/pendingInputLabels";
 import { antigravityCredentialEnv, readAntigravitySettings } from "../ai/antigravityAuth";
 import { ensureCliFolderTrust } from "./cliFolderTrust";
@@ -907,17 +907,32 @@ function normalizePtySessionTitle(title: unknown): string {
   return trimmed.length ? trimmed : "Terminal";
 }
 
+/**
+ * A title whose double quotes do not pair up: the ends were trimmed off a
+ * quoted word (`Replying with only "ok"` lost its closing quote with the
+ * trailing punctuation) or the source was cut mid-quote. The odd quote is the
+ * last one: when it opens a word that runs to the end it is closed, otherwise
+ * it goes.
+ */
+function balanceTitleQuotes(title: string): string {
+  const quotes = title.split("\"").length - 1;
+  if (quotes % 2 === 0) return title;
+  const last = title.lastIndexOf("\"");
+  const opensWord = (last === 0 || /\s/u.test(title[last - 1]!)) && last < title.length - 1;
+  return opensWord ? `${title}"` : `${title.slice(0, last)}${title.slice(last + 1)}`.replace(/\s+/g, " ").trim();
+}
+
 function sanitizeGeneratedCliTitle(raw: string): string {
   // A model's raw tokens or tool-call markup is no title (`hasModelControlMarkup`).
   if (hasModelControlMarkup(raw)) return "";
-  let title = stripAnsi(raw)
+  let title = balanceTitleQuotes(stripAnsi(raw)
     .replace(/\p{Extended_Pictographic}/gu, "")
     .replace(/^["'`]+|["'`]+$/g, "")
     .replace(/\s+/g, " ")
     .replace(/[^\p{L}\p{N})\]]+$/gu, "")
     .trim()
     .slice(0, 80)
-    .trim();
+    .trim());
   if (!title.length) return "";
   if (startsWithAbsolutePath(title)) return "";
   if (isProviderSlashCommandInput(title)) return "";
@@ -1105,6 +1120,8 @@ type PtyEntry = {
   shellPromptVisible: boolean;
   cliStatusLastTailHash: string | null;
   runtimeWindowTitleScanBuffer: string;
+  /** The row's title came from the CLI's window title, before any first prompt named it. */
+  runtimeWindowTitleAdopted: boolean;
   /** Output-snippet title timer (skipped for interactive Claude/Codex; see CLI user-title path). */
   aiTitleTimer: ReturnType<typeof setTimeout> | null;
   /** Retry timer for the open-handle resume-target capture; cleared on close. */
@@ -4687,7 +4704,8 @@ export function createPtyService({
         logger.info("pty.cli_user_title_skipped_user_renamed", { sessionId: entry.sessionId });
         return;
       }
-      if (isCliPlaceholderTitle(session.title, session.toolType)) {
+      // A window title the CLI set before this prompt is no name the person gave.
+      if (isCliPlaceholderTitle(session.title, session.toolType) || entry.runtimeWindowTitleAdopted) {
         const fallbackTitle = trackedCliTitleFromPromptSeed(seed);
         if (fallbackTitle) {
           sessionService.updateMeta({ sessionId: entry.sessionId, title: fallbackTitle, manuallyNamed: false });
@@ -4730,6 +4748,11 @@ export function createPtyService({
     // Reopened after a restart: the CLI's title now follows DAEX's reopen
     // message, not the person's request.
     if (entry.cliTitleLockedAtLaunch) return;
+    // The first prompt named the row, and that name holds: Codex retitles its
+    // window every turn, cut short mid-quote ("Replying with only "ok", live
+    // pass 16), and used to replace it.
+    if (entry.cliUserTitleCommitted) return;
+    entry.runtimeWindowTitleAdopted = true;
     sessionService.updateMeta({ sessionId: entry.sessionId, title, manuallyNamed: false });
     logger.info("pty.cli_runtime_window_title_adopted", {
       sessionId: entry.sessionId,
@@ -6494,19 +6517,30 @@ export function createPtyService({
     timers.add(hardTimeout);
   };
 
-  /** A Devin terminal's last capture attempt, run as its process exits (`closeEntry`). */
-  const devinFinalCaptures = new Map<string, () => void>();
+  /**
+   * A Devin terminal's last capture attempt, run once as its process exits
+   * (`closeEntry`), with the end of what the terminal printed.
+   */
+  const devinFinalCaptures = new Map<string, (exitOutputTail: string) => void>();
+  /** Enough of the output's end to hold Devin's exit hint, not the whole tail. */
+  const DEVIN_EXIT_HINT_SCAN_CHARS = 4_096;
 
   /**
    * Adopt the session Devin opened for a tracked terminal launch. Devin takes
-   * no id at launch and prints none at exit, and it creates the session only
-   * once the first message is sent, so this polls for longer than Kimi's
-   * capture and tries once more as the process exits. The proof is the
-   * session's lock file naming this terminal's pid (`devinSessionCapture.ts`);
-   * with no proof nothing is adopted, and Resume says so.
+   * no id at launch and creates the session only once the first message is
+   * sent. At exit it prints "devin -r <id> — resumes this session", which is
+   * the proof this terminal ran that session: the exit attempt reads it first.
+   * Before that, the session's lock file naming this terminal's pid
+   * (`devinSessionCapture.ts`) is the proof; on Windows it is held open while
+   * Devin runs and then names Devin's child process, so it rarely helps there.
+   * A terminal killed before its hint falls back, at exit only, to the one
+   * session Devin opened in this folder since the launch, when no other Devin
+   * chat or terminal ran in the lane meanwhile. Otherwise nothing is adopted,
+   * and Resume says so.
    */
   const scheduleDevinSessionIdCaptureBestEffort = (
     sessionId: string,
+    laneId: string,
     cwd: string,
     startedAt: string,
     ptyPid: number | null,
@@ -6521,50 +6555,73 @@ export function createPtyService({
       timers.clear();
       devinFinalCaptures.delete(sessionId);
     };
-    const attempt = (index: number): void => {
+    const adopt = (devinSessionId: string, source: string, attempt: number): void => {
+      // The launch's own metadata (its Devin mode) rides along: the store
+      // keeps the current `launch` and only takes the id from this command.
+      sessionService.setResumeCommand(sessionId, buildTrackedCliResumeCommand({
+        provider: "devin",
+        targetKind: "session",
+        targetId: devinSessionId,
+        launch: {},
+      }));
+      logger.info("pty.devin_session_id_captured_live", { sessionId, devinSessionId, attempt, source });
+      finish();
+    };
+    const attempt = (index: number, exitOutputTail: string | null): void => {
       if (done) return;
       const session = sessionService.get(sessionId);
       if (!session || sanitizeResumeTargetId(session.resumeMetadata?.targetId ?? null)) {
         finish();
         return;
       }
+      if (exitOutputTail) {
+        const hinted = extractResumeCommandFromOutput(exitOutputTail, "devin");
+        const hintedId = hinted ? parseTrackedCliResumeCommand(hinted, "devin")?.targetId ?? null : null;
+        if (hintedId) {
+          adopt(hintedId, "exit-hint", index);
+          return;
+        }
+      }
       const excludedIds = new Set<string>();
+      let otherDevinRanHere = false;
       for (const other of sessionService.list({ limit: null })) {
         if (other.id === sessionId) continue;
         const targetId = resumeTargetIdForProvider(other, "devin");
         if (targetId) excludedIds.add(targetId);
+        if (
+          other.laneId === laneId
+          && (other.toolType === "devin" || other.toolType === "devin-chat")
+          && (other.status === "running" || (other.endedAt != null && Date.parse(other.endedAt) >= sinceMs))
+        ) {
+          otherDevinRanHere = true;
+        }
       }
-      const found = selectDevinLaunchSession({
-        candidates: listDevinSessionCandidates({ cwd, sinceMs }),
-        ptyPid,
-        excludedIds,
-      });
-      if (!found) return;
-      sessionService.setResumeCommand(sessionId, buildTrackedCliResumeCommand({
-        provider: "devin",
-        targetKind: "session",
-        targetId: found.id,
-        launch: {},
-      }));
-      logger.info("pty.devin_session_id_captured_live", { sessionId, devinSessionId: found.id, attempt: index });
-      finish();
+      const candidates = listDevinSessionCandidates({ cwd, sinceMs });
+      const owned = selectDevinLaunchSession({ candidates, ptyPid, excludedIds });
+      if (owned) {
+        adopt(owned.id, "lock-pid", index);
+        return;
+      }
+      if (exitOutputTail === null) return;
+      const sole = selectDevinSoleSession({ candidates, excludedIds, otherDevinRanHere });
+      if (sole) adopt(sole.id, "sole-session", index);
     };
-    const safeAttempt = (index: number): void => {
+    const safeAttempt = (index: number, exitOutputTail: string | null): void => {
       try {
-        attempt(index);
+        attempt(index, exitOutputTail);
       } catch (err) {
         logger.warn("pty.devin_session_id_capture_failed", { sessionId, attempt: index, err: String(err) });
       }
     };
-    devinFinalCaptures.set(sessionId, () => {
-      safeAttempt(-1);
+    devinFinalCaptures.set(sessionId, (exitOutputTail) => {
+      safeAttempt(-1, exitOutputTail);
       finish();
     });
+    // The polls end on their own; the exit attempt stays armed until exit.
     DEVIN_CAPTURE_POLL_DELAYS_MS.forEach((delayMs, index) => {
-      const last = index === DEVIN_CAPTURE_POLL_DELAYS_MS.length - 1;
       const timer = setTimeout(() => {
-        safeAttempt(index + 1);
-        if (last) finish();
+        timers.delete(timer);
+        safeAttempt(index + 1, null);
       }, delayMs);
       timer.unref?.();
       timers.add(timer);
@@ -6581,8 +6638,8 @@ export function createPtyService({
     if (!entry) return;
     if (entry.disposed) return;
     flushPendingPtyOutput(entry);
-    // Before the row ends: Devin's lock file still names this process.
-    devinFinalCaptures.get(entry.sessionId)?.();
+    // Before the row ends, with Devin's last words: its exit hint names the session.
+    devinFinalCaptures.get(entry.sessionId)?.(entry.recentOutputTail.slice(-DEVIN_EXIT_HINT_SCAN_CHARS));
     // After the CLI's own last words (Kimi 2.8.1: `Model "…" is not configured
     // in config.toml`), before the output closes.
     const initialInputExitNotice = entry.initialInputExitNotice;
@@ -10836,6 +10893,7 @@ export function createPtyService({
         shellPromptVisible: false,
         cliStatusLastTailHash: null,
         runtimeWindowTitleScanBuffer: "",
+        runtimeWindowTitleAdopted: false,
         aiTitleTimer: null,
         sessionHandleCaptureTimer: null,
         startupTimer: null,
@@ -11765,6 +11823,7 @@ export function createPtyService({
         // CLI typed into a shell (first-use download) has another pid.
         scheduleDevinSessionIdCaptureBestEffort(
           sessionId,
+          laneId,
           cwd,
           startedAt,
           launchedDirectCommand && typeof pty.pid === "number" ? pty.pid : null,
@@ -13631,6 +13690,9 @@ export function createPtyService({
         });
       }
       flushPendingPtyOutput(entry);
+      // A Devin terminal closed while it runs prints no exit hint; its exit
+      // attempt still gets its one try (`scheduleDevinSessionIdCaptureBestEffort`).
+      devinFinalCaptures.get(entry.sessionId)?.(entry.recentOutputTail.slice(-DEVIN_EXIT_HINT_SCAN_CHARS));
       entry.processOutputData = null;
       if (entry.piSessionLeaseUpgradeTimer) {
         clearTimeout(entry.piSessionLeaseUpgradeTimer);

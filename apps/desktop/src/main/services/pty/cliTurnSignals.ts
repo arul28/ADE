@@ -67,6 +67,18 @@ export type CliTurnState = {
   /** A line was submitted since the last turn ended. */
   submittedSinceEnd: boolean;
   /**
+   * A prompt reached this CLI at some point: the launch carried one or a line
+   * was submitted. Never cleared. Once it is set, a CLI's own OSC 7501
+   * `working` is a turn, not startup chatter.
+   */
+  promptSent: boolean;
+  /**
+   * The CLI reported `working` over OSC 7501 at least once. Before that, its
+   * `idle` is the report it sends as it starts (Devin: idle, working, done),
+   * which ends no prompt's turn.
+   */
+  oscWorkingSeen: boolean;
+  /**
    * A line was submitted while a Claude turn ran: Claude queues it and may run
    * it as a turn of its own without another UserPromptSubmit, so the next Stop
    * does not prove the CLI is idle.
@@ -157,6 +169,8 @@ export function createCliTurnState(
     needsInputMessage: null,
     needsInputPrompt: null,
     submittedSinceEnd: options.promptSubmitted === true,
+    promptSent: options.promptSubmitted === true,
+    oscWorkingSeen: false,
     submittedWhileWorking: false,
     turnAnnounced: false,
     awaitingHookSince: null,
@@ -194,6 +208,11 @@ export function isHookCliTurnSource(source: CliTurnSource): source is "claude-ho
   return source === "claude-hooks" || source === "copilot-hooks";
 }
 
+/** A source that is the CLI's own OSC 7501 report (Codex, Antigravity, the vendor CLIs). */
+function isOscCliTurnSource(source: CliTurnSource): boolean {
+  return source === "codex-osc" || source === "antigravity-osc" || source === "vendor-osc";
+}
+
 /** The terminal runtime state that stands for a tracker phase. */
 export function runtimeStateForCliTurnPhase(phase: CliTurnPhase): "running" | "idle" | "waiting-input" {
   return phase === "working" ? "running" : phase === "needs-input" ? "waiting-input" : "idle";
@@ -205,6 +224,7 @@ export function runtimeStateForCliTurnPhase(phase: CliTurnPhase): "running" | "i
  */
 export function noteCliTurnSubmit(state: CliTurnState, phaseBefore: CliTurnPhase, now: number = Date.now()): void {
   state.submittedSinceEnd = true;
+  state.promptSent = true;
   if (phaseBefore === "working" && isHookCliTurnSource(state.source)) state.submittedWhileWorking = true;
   if (phaseBefore === "idle" && isHookCliTurnSource(state.source) && state.awaitingHookSince == null) {
     state.awaitingHookSince = now;
@@ -254,10 +274,14 @@ export function reduceCliTurn(
       return null;
     }
     const announce = state.turnAnnounced;
+    // An OSC CLI's `idle` before its first `working` is its startup report,
+    // ending at most the output guess's working: the prompt the launch carried
+    // (or a line sent meanwhile) has not run yet, so its turn is still owed.
+    const startupIdle = isOscCliTurnSource(origin) && !state.oscWorkingSeen;
     state.phase = "idle";
     state.needsInputMessage = null;
     state.needsInputPrompt = null;
-    state.submittedSinceEnd = false;
+    if (!startupIdle) state.submittedSinceEnd = false;
     state.submittedWhileWorking = false;
     state.turnAnnounced = false;
     state.approvedToolSince = null;
@@ -270,12 +294,16 @@ export function reduceCliTurn(
   if (promptId && state.endedPromptIds.includes(promptId)) return null;
 
   if (signal.kind === "working") {
+    // An OSC CLI's own `working` after a prompt reached it is a turn, even
+    // when its startup `idle` came between the prompt and this report.
+    const oscPromptedWork = isOscCliTurnSource(origin) && (state.promptSent || state.submittedSinceEnd);
+    if (isOscCliTurnSource(origin)) state.oscWorkingSeen = true;
     if (from === "working") {
       // The output guess went working first (a TUI redraw on Enter), so that
       // start was not a turn. A source whose start is a turn by definition
       // makes it one now; otherwise a short turn ended unannounced and the
       // row never left Ready.
-      const startsTurns = isHookCliTurnSource(state.source) || state.source === "opencode-events";
+      const startsTurns = isHookCliTurnSource(state.source) || state.source === "opencode-events" || oscPromptedWork;
       if (!startsTurns || state.turnAnnounced || !isExactCliTurnSource(origin)) return null;
       state.turnAnnounced = true;
       return { from: "idle", to: "working", source: state.source, turnStartedAt: state.turnStartedAt, announce: true };
@@ -284,10 +312,11 @@ export function reduceCliTurn(
       state.turnStartedAt = now;
       // Claude's UserPromptSubmit and OpenCode's `session.execution.started`
       // are a turn by definition. Codex and the heuristics also go "working"
-      // while starting up; only a submitted line makes that a turn.
+      // while starting up; only a prompt (submitted or carried) makes that a turn.
       state.turnAnnounced = isHookCliTurnSource(state.source)
         || state.source === "opencode-events"
-        || state.submittedSinceEnd;
+        || state.submittedSinceEnd
+        || oscPromptedWork;
     }
     state.phase = "working";
     state.needsInputMessage = null;

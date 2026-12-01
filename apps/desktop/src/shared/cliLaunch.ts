@@ -688,8 +688,8 @@ export function launchProfileForTerminalSession(
 
 /**
  * False for an ended Devin terminal with no captured session id. Devin is
- * resumed only by the id DAEX adopted from its session store while it ran
- * (`devinSessionCapture.ts`); `devin -c` is the folder's latest session,
+ * resumed only by the id DAEX adopted for that terminal (its exit hint, or
+ * `devinSessionCapture.ts`); `devin -c` is the folder's latest session,
  * which can be a chat's, so with no id there is nothing safe to offer.
  */
 export function terminalSessionCanResume(

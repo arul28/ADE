@@ -421,6 +421,11 @@ export type TerminalSessionSummary = {
    */
   awaitingFirstPrompt?: boolean;
   /**
+   * Live-only: a resting chat whose last turn was stopped. The row reads
+   * "Stopped", not "Done", as the transcript says Interrupted. Never persisted.
+   */
+  lastTurnInterrupted?: boolean;
+  /**
    * Settled-lifecycle columns (terminal_sessions.settled_at / status_note /
    * attention_requested_at / attention_message / last_turn_failed_at). All
    * optional for migration tolerance; nullable-ISO semantics match

@@ -527,6 +527,21 @@ describe("terminalSessionSignals", () => {
     expect(extractResumeCommandFromOutput(chunk, "cursor-cli")).toBe(expected);
   });
 
+  // Devin's exit hint is the only place it names a terminal's session
+  // (3000.15.14 on Windows: `devin.exe`, an em dash, the "lists" half after).
+  it.each([
+    [
+      "\r\n\x1b[2mdevin.exe -r swift-otter-42 — resumes this session · devin.exe -r lists recent sessions\x1b[0m\r\n",
+      "devin --resume swift-otter-42",
+    ],
+    ["devin -r 0f6c2a1e-1d2b-4c3d-9e8f-001122334455 — resumes this session", "devin --resume 0f6c2a1e-1d2b-4c3d-9e8f-001122334455"],
+    ["C:\\Users\\me\\bin\\devin.exe --resume \"fix-bug-1\" -- resumes this session", "devin --resume fix-bug-1"],
+    // The "lists recent sessions" half alone names no session.
+    ["devin.exe -r lists recent sessions", null],
+  ])("extracts the Devin resume command from %j", (chunk, expected) => {
+    expect(extractResumeCommandFromOutput(chunk, "devin")).toBe(expected);
+  });
+
   it.each([
     ["qwen --session-id 11111111-1111-4111-8111-111111111111 --approval-mode default", "11111111-1111-4111-8111-111111111111"],
     ["qwen --session-id=11111111-1111-4111-8111-111111111111", "11111111-1111-4111-8111-111111111111"],

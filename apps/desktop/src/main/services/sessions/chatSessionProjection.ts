@@ -287,6 +287,7 @@ export function projectChatOntoSession(
       pendingInputItemId: null,
       attentionSource: session.attentionSource === "provider_structured" ? null : session.attentionSource,
       ...(chatAwaitingFirstPrompt(session, chat) ? { awaitingFirstPrompt: true } : {}),
+      ...(chat.status === "idle" && chat.lastTurnInterrupted ? { lastTurnInterrupted: true } : {}),
     };
   }
   return fallbackUnprojectedChatSession(base);
