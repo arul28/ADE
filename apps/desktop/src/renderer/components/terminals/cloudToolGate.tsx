@@ -111,15 +111,20 @@ export function CloudToolGate({
   /**
    * This chat's device for the tool is on another machine (its choice in the
    * Runs on row): the tool never needs this computer, so it never wakes it.
+   * Null while that choice is still being read: the tool may need this
+   * computer, but opening it doesn't wake it until the choice is known (the
+   * gate's own Start or Wake button still does).
    */
-  runsElsewhere?: boolean;
+  runsElsewhere?: boolean | null;
   /** The last tool a person clicked open, and when. */
   opened: WorkToolOpen | null;
   children: ReactNode;
 }) {
   // Apple Development is read too, to learn whether the computer is a Mac.
   const { box, account, refresh } = useCloudComputer(pin, TOOLS_NEEDING_COMPUTER.has(tool) || tool === "ios");
-  const needsComputer = !runsElsewhere && needsComputerFor(tool, box);
+  const needsComputer = runsElsewhere !== true && needsComputerFor(tool, box);
+  // A device whose machine isn't known yet: a stopped computer is never started for it on open.
+  const choiceUnknown = runsElsewhere == null;
   useStillWatching(tool, pin, box, needsComputer);
 
   const down = computerIsDown(box);
@@ -155,13 +160,25 @@ export function CloudToolGate({
     );
   }, [instanceId, refresh]);
 
+  // A click that opened the tool while its device choice (or the computer)
+  // was still being read: that click, kept until both are known, so a slow
+  // read doesn't drop the wake the person asked for. Only a click sets it, so
+  // a restored tab never wakes; it is used once.
+  const heldOpenAt = useRef<number | null>(null);
+  const openedAt = opened?.tool === tool ? opened.at : null;
+
   // A click wakes once; a reopened tab shows the button instead. A tool that
-  // doesn't run on this computer (Apple on a Linux one) never wakes it.
+  // doesn't run on this computer (Apple on a Linux one), or whose device is
+  // on another machine, never wakes it.
   useEffect(() => {
-    if (!needsComputer || !down || outOfHours || unwakeable || !openedByPerson || !instanceId || wakeTriedFor.current === instanceId) return;
+    if (openedByPerson && openedAt != null) heldOpenAt.current = openedAt;
+    if (choiceUnknown || !instanceId) return;
+    const clicked = openedByPerson || (openedAt != null && heldOpenAt.current === openedAt);
+    heldOpenAt.current = null;
+    if (!needsComputer || !down || outOfHours || unwakeable || !clicked || wakeTriedFor.current === instanceId) return;
     wakeTriedFor.current = instanceId;
     wake();
-  }, [down, instanceId, needsComputer, openedByPerson, outOfHours, unwakeable, wake]);
+  }, [choiceUnknown, down, instanceId, needsComputer, openedAt, openedByPerson, outOfHours, unwakeable, wake]);
 
   if (!needsComputer || !box || (!down && !waking && box.state !== "starting")) return <>{children}</>;
   // ADE Cloud is one machine: the lane's computer is "This lane's computer", never its own name.

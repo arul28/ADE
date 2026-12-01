@@ -1078,3 +1078,25 @@ export function useChatLaunchStatusLine(launchId: string | null | undefined): st
     return entry ? chatLaunchStatusLine(entry.snapshot) : null;
   });
 }
+
+/**
+ * A lane's setup now, as its launch words it ("Cloning repository · 62%"),
+ * while a launch this window knows still sets the lane up; null once its
+ * agent started, or with no such launch. For the cloud lane menu, so a
+ * computer that is on but still cloning never reads as plainly ready.
+ * Re-renders only when the text changes.
+ */
+export function useLaneSetupStatusLine(laneId: string | null | undefined): string | null {
+  return useStore(chatLaunchStore, (state) => {
+    if (!laneId) return null;
+    for (const entry of Object.values(state.entries)) {
+      const snapshot = entry.snapshot;
+      if (snapshot.laneId !== laneId) continue;
+      if (snapshot.phase !== "running" && snapshot.phase !== "awaiting-client") continue;
+      if (isChatLaunchSucceeded(snapshot)) continue;
+      if (entry.waitingForWake) return entry.waitingForWake;
+      return chatLaunchStatusLine(snapshot);
+    }
+    return null;
+  });
+}
