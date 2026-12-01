@@ -228,6 +228,10 @@ struct WorkUsageActivityCarousel: View {
   @AppStorage("ade.work.activityTab.v1") private var tabRaw = WorkUsageTab.activity.rawValue
   @AppStorage("ade.work.usageRange.v1") private var rangeRaw = WorkUsageRange.all.rawValue
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  /// The card's small text (11 pt at the default size) follows the text size
+  /// up to 17 pt, the cap the New Chat pills keep; its charts keep their size.
+  @ScaledMetric(relativeTo: .caption2) private var scaledMicro: CGFloat = 11
+  private var usageScale: CGFloat { min(scaledMicro, 17) / ADEUsageType.micro }
   @ObservedObject private var quotaStore = MobileUsageQuotaStore.shared
   @State private var stats: MobileAdeUsageStats?
   @State private var loadedRange: String?
@@ -290,6 +294,7 @@ struct WorkUsageActivityCarousel: View {
     .padding(.top, 12)
     .padding(.bottom, 10)
     .adeKitCard(padding: nil)
+    .environment(\.adeUsageTextScale, usageScale)
     .accessibilityElement(children: .contain)
     .accessibilityLabel(accessibilitySummary)
     .task(id: loadKey) { await loadStats() }
@@ -359,7 +364,7 @@ struct WorkUsageActivityCarousel: View {
           withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { tabRaw = option.rawValue }
         } label: {
           Text(option.title)
-            .font(ADEUsageType.microFont(selected ? .semibold : .medium))
+            .font(ADEUsageType.microFont(selected ? .semibold : .medium, scale: usageScale))
             .foregroundStyle(selected ? ADEColor.textPrimary : ADEColor.textSecondary)
             .lineLimit(1)
             .minimumScaleFactor(0.8)
@@ -394,9 +399,9 @@ struct WorkUsageActivityCarousel: View {
         Text(range.title)
           .lineLimit(1)
         Image(systemName: "chevron.up.chevron.down")
-          .font(.system(size: 8, weight: .bold))
+          .font(.system(size: 8 * usageScale, weight: .bold))
       }
-      .font(ADEUsageType.microFont(.semibold))
+      .font(ADEUsageType.microFont(.semibold, scale: usageScale))
       .foregroundStyle(ADEColor.textSecondary)
       .padding(.horizontal, 9)
       .frame(minHeight: 24)
@@ -455,7 +460,7 @@ struct WorkUsageActivityCarousel: View {
         // Empty: the card's own message says it; a second "No activity yet"
         // under it was one empty state told twice.
       }
-      .font(ADEUsageType.microFont().monospacedDigit())
+      .font(ADEUsageType.microFont(scale: usageScale).monospacedDigit())
       .foregroundStyle(ADEColor.textMuted)
       .lineLimit(1)
 
@@ -549,35 +554,36 @@ struct WorkUsageActivityCarousel: View {
 }
 
 private struct WorkUsageTooltip: View {
+  @Environment(\.adeUsageTextScale) private var usageScale
   let detail: WorkUsageBucketDetail
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
       Text(adeUsageFormatDay(detail.date))
-        .font(ADEUsageType.detailFont(.semibold))
+        .font(ADEUsageType.detailFont(.semibold, scale: usageScale))
         .foregroundStyle(ADEColor.textPrimary)
       if let summary = detail.summary {
         Text(summary)
-          .font(ADEUsageType.microFont())
+          .font(ADEUsageType.microFont(scale: usageScale))
           .foregroundStyle(ADEColor.textSecondary)
       } else {
         Text("\(adeUsageCompact(detail.totalTokens)) tokens · \(adeUsageCompact(detail.inputTokens)) in / \(adeUsageCompact(detail.outputTokens)) out")
-          .font(ADEUsageType.microFont())
+          .font(ADEUsageType.microFont(scale: usageScale))
           .foregroundStyle(ADEColor.textMuted)
       }
       if detail.summary == nil, detail.cachedTokens > 0 || detail.sessions > 0 {
         Text("\(adeUsageCompact(detail.cachedTokens)) cache · \(detail.sessions) \(detail.sessions == 1 ? "session" : "sessions")")
-          .font(ADEUsageType.microFont())
+          .font(ADEUsageType.microFont(scale: usageScale))
           .foregroundStyle(ADEColor.textMuted)
       }
       if detail.code > 0 {
         Text("+\(adeUsageCompact(detail.insertions)) / -\(adeUsageCompact(detail.deletions)) lines")
-          .font(ADEUsageType.microFont())
+          .font(ADEUsageType.microFont(scale: usageScale))
           .foregroundStyle(ADEColor.textMuted)
       }
       if detail.githubCode > 0 {
         Text("GitHub +\(adeUsageCompact(detail.githubAdditions)) / -\(adeUsageCompact(detail.githubDeletions))")
-          .font(ADEUsageType.microFont())
+          .font(ADEUsageType.microFont(scale: usageScale))
           .foregroundStyle(ADEColor.textMuted)
       }
     }
@@ -592,6 +598,7 @@ private struct WorkUsageTooltip: View {
 private enum WorkUsageBarMode { case tokens, code }
 
 private struct WorkUsageBars: View {
+  @Environment(\.adeUsageTextScale) private var usageScale
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let points: [MobileAdeUsageDailyPoint]
   let mode: WorkUsageBarMode
@@ -618,7 +625,7 @@ private struct WorkUsageBars: View {
         }
       } else {
         Text(mode == .tokens ? "No token usage in this range." : "No code changes in this range.")
-          .font(ADEUsageType.microFont())
+          .font(ADEUsageType.microFont(scale: usageScale))
           .foregroundStyle(ADEColor.textMuted)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
@@ -707,7 +714,7 @@ private struct WorkUsageBars: View {
       }
       Spacer(minLength: 0)
     }
-    .font(ADEUsageType.microFont())
+    .font(ADEUsageType.microFont(scale: usageScale))
     .foregroundStyle(ADEColor.textMuted)
   }
 
@@ -735,6 +742,7 @@ private struct WorkUsageBars: View {
 }
 
 private struct WorkUsageClientMix: View {
+  @Environment(\.adeUsageTextScale) private var usageScale
   let clients: [MobileAdeUsageClientSummary]
 
   private func label(_ client: String) -> String {
@@ -811,7 +819,7 @@ private struct WorkUsageClientMix: View {
           ForEach(visible.prefix(4)) { client in
             HStack(spacing: 4) {
               Image(systemName: symbol(client.client))
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: 10 * usageScale, weight: .semibold))
                 .foregroundStyle(WorkUsageColors.client[client.client] ?? ADEColor.warning)
               Text(label(client.client))
               Text("\(Int(round(Double(client.interactions) / Double(total) * 100)))%")
@@ -820,12 +828,12 @@ private struct WorkUsageClientMix: View {
             .lineLimit(1)
           }
         }
-        .font(ADEUsageType.microFont())
+        .font(ADEUsageType.microFont(scale: usageScale))
         .foregroundStyle(ADEColor.textMuted)
         if visible.count == 1, let only = visible.first {
           // One client is a full bar that says little; say what it holds.
           Text(singleClientCaption(only))
-            .font(ADEUsageType.microFont())
+            .font(ADEUsageType.microFont(scale: usageScale))
             .foregroundStyle(ADEColor.textMuted)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -840,10 +848,11 @@ private struct WorkUsageClientMix: View {
 /// Muted, centered hint for a tab whose own series is empty while the module has
 /// data on other tabs (so the global warm-empty state does not apply).
 private struct WorkUsageTabEmptyHint: View {
+  @Environment(\.adeUsageTextScale) private var usageScale
   let message: String
   var body: some View {
     Text(message)
-      .font(ADEUsageType.microFont())
+      .font(ADEUsageType.microFont(scale: usageScale))
       .foregroundStyle(ADEColor.textMuted)
       .multilineTextAlignment(.center)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -852,12 +861,13 @@ private struct WorkUsageTabEmptyHint: View {
 }
 
 private struct WorkUsageWarmEmpty: View {
+  @Environment(\.adeUsageTextScale) private var usageScale
   var body: some View {
     // Just the message: grey placeholder bars above it read as a chart that
     // failed to load.
     VStack(spacing: 8) {
       Text("Nothing here yet — your first Claude or Codex turn shows up within a minute.")
-        .font(ADEUsageType.microFont())
+        .font(ADEUsageType.microFont(scale: usageScale))
         .foregroundStyle(ADEColor.textMuted)
         .multilineTextAlignment(.center)
     }

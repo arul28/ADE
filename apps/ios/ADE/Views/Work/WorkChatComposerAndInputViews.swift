@@ -407,6 +407,11 @@ struct WorkComposerControlsRow: View {
   /// before its summary arrives): no dot beats a wrong one.
   var showsAccessControl: Bool = true
 
+  /// The model pill's small marks (effort, Fast, the chevron) grow with its
+  /// name, up to the composer's cap.
+  @ScaledMetric(relativeTo: .caption) private var markSize: CGFloat = 10
+  @ScaledMetric(relativeTo: .caption) private var chevronSize: CGFloat = 9
+
   var body: some View {
     HStack(spacing: 8) {
       if showsAccessControl {
@@ -505,27 +510,30 @@ struct WorkComposerControlsRow: View {
           .font(.caption.weight(.semibold))
           .foregroundStyle(ADEColor.textPrimary)
           .lineLimit(1)
+          .truncationMode(.tail)
         if let reasoningLabel {
           Text("·")
             .font(.caption2)
             .foregroundStyle(ADEColor.textMuted.opacity(0.5))
+          // Short ("High"): the model name gives way first.
           Text(reasoningLabel)
-            .font(.system(size: 10, weight: .medium))
+            .font(.system(size: markSize, weight: .medium))
             .foregroundStyle(ADEColor.textMuted)
             .lineLimit(1)
+            .fixedSize()
         }
         if fastModeEnabled {
           Image(systemName: "bolt.fill")
-            .font(.system(size: 10, weight: .bold))
+            .font(.system(size: markSize, weight: .bold))
             .foregroundStyle(ADEColor.warning)
         } else if !fastModeAllowed {
           // Locked for this account: a muted, slashed bolt. No text, no banner.
           Image(systemName: "bolt.slash.fill")
-            .font(.system(size: 10, weight: .semibold))
+            .font(.system(size: markSize, weight: .semibold))
             .foregroundStyle(ADEColor.textMuted.opacity(0.45))
         }
         Image(systemName: "chevron.down")
-          .font(.system(size: 9, weight: .bold))
+          .font(.system(size: chevronSize, weight: .bold))
           .foregroundStyle(ADEColor.textMuted)
       }
       .padding(.horizontal, 8)
@@ -747,13 +755,12 @@ struct WorkComposerChipStrip: View {
 
   var body: some View {
     // Its own width when it fits, so the controls after it (the computer
-    // tag) get the free room on a wide composer; it scrolls only when narrow.
+    // tag) get the free room on a wide composer. When narrow (or at a large
+    // text size) the model name ends in "…" instead of scrolling out of view.
     ViewThatFits(in: .horizontal) {
       chips.fixedSize(horizontal: true, vertical: false)
-      ScrollView(.horizontal, showsIndicators: false) {
-        chips
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
+      chips
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
     .disabled(settingsMutationInFlight)
     .opacity(settingsMutationInFlight ? 0.72 : 1)

@@ -862,17 +862,23 @@ struct CloudMachineRow: View {
     guard machine.isAwake, let adWords = CloudAdPriceWords(accountStore.account),
           let listed = adWords.pricing.computer(machine.instanceId) else { return base }
     // The server lists a Mac's price per hour; a Mac is priced by the minute ("Mac · 4/min with ads").
-    let price = machine.isMac ? CloudMacWords.pricePerMinute(listed) : listed
+    let price = CloudShownPrice(computer: listed, mac: machine.isMac)
     let label = machine.isMac ? "Mac" : tier?.label ?? machine.size ?? ""
-    let parts = [label, adWords.compactPriceNow(price, unit: machine.isMac ? .minute : .hour), adWords.shortReason(price)].compactMap { $0 }.filter { !$0.isEmpty }
+    let parts = [label, adWords.compactPriceNow(price), adWords.shortReason(price)].compactMap { $0 }.filter { !$0.isEmpty }
     return parts.joined(separator: " · ")
   }
 
   var body: some View {
     HStack(spacing: 12) {
-      Image(systemName: machine.isMac ? "apple.logo" : tier?.symbol ?? "cloud")
-        .font(.system(size: 13, weight: .medium))
-        .foregroundStyle(ADEColor.textSecondary)
+      Group {
+        if machine.isMac {
+          CloudKindLogo(mac: true, size: 14).foregroundStyle(ADEColor.textSecondary)
+        } else if let tier {
+          CloudSizeIcon(tierId: tier.id, height: 11)
+        } else {
+          CloudKindLogo(mac: false, size: 14).foregroundStyle(ADEColor.textSecondary)
+        }
+      }
         .frame(width: 28, height: 28)
         .background(ADEKit.track, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
       VStack(alignment: .leading, spacing: 3) {
@@ -1013,8 +1019,8 @@ struct CloudSizesCard: View {
   /// price, else the ad price while ads are on).
   private func phoneRow(_ adWords: CloudAdPriceWords, pair: CloudRatePair) -> some View {
     let ads = adWords.pricing.showsTwoPrices && adWords.pricing.ads.on
-    let rateNow = adWords.pricing.phone?.rateMilli ?? (ads ? pair.adMilli : pair.fullMilli)
-    let minutes = rateNow > 0 ? leftMilli / rateNow : nil
+    let rateNow = adWords.pricing.phone.map { Double($0.rateMilli) } ?? (ads ? pair.adMilli : pair.fullMilli)
+    let minutes = rateNow > 0 ? Int((Double(leftMilli) / rateNow).rounded(.down)) : nil
     return HStack(alignment: .center, spacing: 12) {
       Image(systemName: "iphone")
         .font(.system(size: 13, weight: .medium))
@@ -1031,7 +1037,7 @@ struct CloudSizesCard: View {
           .font(.system(size: 12.5))
           .foregroundStyle(ADEColor.textSecondary)
         // A live phone's own price (the one the minutes count), else the catalog's.
-        Text(adWords.pricing.phone.map { adWords.priceNow($0, unit: .minute) } ?? adWords.rate(pair, unit: .minute))
+        Text(adWords.pricing.phone.map { adWords.priceNow(CloudShownPrice(phone: $0)) } ?? adWords.rate(pair, unit: .minute))
           .font(.system(size: 12))
           .foregroundStyle(ADEColor.textMuted)
           .fixedSize(horizontal: false, vertical: true)
@@ -1057,9 +1063,7 @@ struct CloudSizesCard: View {
 
   private func row(_ tier: CloudPhoneTier) -> some View {
     HStack(alignment: .center, spacing: 12) {
-      Image(systemName: tier.symbol)
-        .font(.system(size: 13, weight: .medium))
-        .foregroundStyle(CloudBrandColor.mark)
+      CloudSizeIcon(tierId: tier.id, height: 11)
         .frame(width: 28, height: 28)
         .background(CloudBrandColor.violet.opacity(0.12), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
       VStack(alignment: .leading, spacing: 3) {

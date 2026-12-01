@@ -30,12 +30,19 @@ struct HubCreatedChat: Equatable {
   let isCli: Bool
   /// Provider the session was created with (e.g. "claude", "cursor").
   let provider: String?
+  /// Set when the session lives on another machine (a cloud lane's computer):
+  /// the toast opens it through that machine, with `projectId` its checkout's.
+  var machineKey: String? = nil
+  /// `sessionId` is a start this phone runs: its page opens under the
+  /// launch id, as a chat stub, and becomes the chat or terminal in place.
+  var opensLaunchPage = false
 
   /// Tool type for the toast's Open-shortcut stub. A CLI session must never
   /// read as a chat (the cross-project chat quick-look renders blank for it);
   /// a chat keeps its provider-derived chat tool type so quick-look applies.
+  /// A start's page is a chat stub either way, so it paints at once.
   var stubToolType: String {
-    if isCli { return "cli" }
+    if isCli, !opensLaunchPage { return "cli" }
     let normalized = provider?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
     if normalized.isEmpty { return "claude-chat" }
     return normalized == "cursor" ? "cursor" : "\(normalized)-chat"
@@ -58,10 +65,10 @@ struct HubInlineComposer: View {
   @ObservedObject private var accountProjects = AccountProjectStore.shared
   /// ADE Cloud's launches and model catalog: a chat on ADE Cloud starts
   /// through the account server, with no computer of its own linked yet.
-  @ObservedObject private var cloudLaunches = AccountCloudLaunchStore.shared
-  @ObservedObject private var cloudStore = AccountCloudStore.shared
-  private var syncService: SyncService { syncPublishes.service }
-  @EnvironmentObject private var machineFleet: MachineFleet
+  @ObservedObject var cloudLaunches = AccountCloudLaunchStore.shared
+  @ObservedObject var cloudStore = AccountCloudStore.shared
+  var syncService: SyncService { syncPublishes.service }
+  @EnvironmentObject var machineFleet: MachineFleet
 
   /// Owned by the hub so taps on the list behind the composer can collapse it.
   @Binding var expanded: Bool
@@ -73,25 +80,49 @@ struct HubInlineComposer: View {
   // Composer selection (seeded from the app-wide "last used" record in init so
   // the provider/model onChange handlers don't reset runtimeMode on first
   // layout — same gotcha the in-project new-chat screen guards against).
-  @State private var provider: String = "claude"
-  /// Mac picked for a new cloud lane (`CloudOsPick`); Linux each time the drawer opens.
+  @State var provider: String = "claude"
+  // A new cloud lane's computer (`CloudComputerSegment`): Linux at Small until
+  // picked, then kept for this run with the destination (`HubComposerLiveSelection`).
   @State private var cloudMac = false
-  @State private var modelId: String = "claude-sonnet-5"
-  @State private var runtimeMode: String = "default"
-  @State private var reasoningEffort: String = ""
-  @State private var codexFastMode: Bool = false
-  @State private var sessionMode: WorkNewSessionMode = .chat
+  @State private var cloudSizeId = cloudDefaultStartSizeId
+  /// The person chose `cloudSizeId` in the menu: the start says `picked`.
+  @State private var cloudSizePicked = false
+  /// The New computer sheet is open. Held here, not in the pill, so a pose
+  /// change that draws the pill again keeps it open.
+  @State private var cloudComputerMenuOpen = false
+  /// The DAEX Free Models sheet the first message of a DAEX Cloud chat opened.
+  @State var cloudFreeModelsAsk: WorkCloudFreeModelsAsk?
+  /// This layout's own composer: the open DAEX Free Models question it
+  /// recorded (`HubComposerLiveSelection.freeModelsQuestion`) is its own.
+  @State var layoutId = UUID()
+  /// The question the layout before this one had open, asked again here with
+  /// its message once this one appears.
+  @State private var resumedFreeModelsQuestion: HubComposerLiveSelection.FreeModelsQuestion?
+  /// The free model DAEX Cloud's free default put the composer on: never
+  /// saved as the person's pick.
+  @State var cloudFreeDefaultPick: String?
+  /// The person picked a model in this composer: DAEX Cloud's free default
+  /// leaves it alone (Work's rule, `NewChatCloudPick.takesFreeDefault`).
+  @State var modelPickedByPerson = false
+  @State var modelId: String = "claude-sonnet-5"
+  @State var runtimeMode: String = "default"
+  @State var reasoningEffort: String = ""
+  @State var codexFastMode: Bool = false
+  /// Copilot's context and Auto tiers, as the Work screen keeps them.
+  @State var copilotContextTier: String = "default"
+  @State var copilotAutoTier: String? = nil
+  @State var sessionMode: WorkNewSessionMode = .chat
   /// The catalog option the picker handed us, kept so fast-tier support is read
   /// from the live host-advertised model rather than re-derived from the
   /// curated iOS catalog (which can miss a freshly advertised fast model).
-  @State private var selectedModelOption: WorkModelOption?
+  @State var selectedModelOption: WorkModelOption?
 
   // Destination (Project ▸ Lane). `selectedLaneId` is a real lane id or the
   // auto-create sentinel; both are resolved against the TARGET project on send.
-  @State private var pickedProjectId: String = ""
-  @State private var selectedLaneId: String = ""
+  @State var pickedProjectId: String = ""
+  @State var selectedLaneId: String = ""
   /// The machine of the picked project when it is not the primary one.
-  @State private var pickedMachineKey: String?
+  @State var pickedMachineKey: String?
   /// A send to another machine is switching the primary and then sending:
   /// the roster refreshes this causes must not reset the chosen destination.
   @State private var holdsDestination = false
@@ -99,9 +130,13 @@ struct HubInlineComposer: View {
   // UI / flow.
   @State private var draft: String = ""
   @State private var attachments: [WorkChatInputAttachment] = []
+  /// Issues the start carries, picked from the ⋯ menu as on Work's new chat.
+  @State private var launchIssues: [WorkLaunchIssue] = []
+  @State private var linearIssuePickerPresented = false
+  @State private var githubIssuePickerPresented = false
   @State private var composerTextHeight: CGFloat = 28
-  @State private var busy: Bool = false
-  @State private var errorMessage: String?
+  @State var busy: Bool = false
+  @State var errorMessage: String?
   @State private var modelPickerPresented = false
   @State private var destinationPickerPresented = false
   /// The picker opens as a sheet when the popover has no room above.
@@ -144,6 +179,22 @@ struct HubInlineComposer: View {
       _selectedLaneId = State(initialValue: live.laneId)
       _pickedMachineKey = State(initialValue: live.machineKey)
       _destinationPickerPresented = State(initialValue: live.pickerOpen)
+      _cloudMac = State(initialValue: live.cloudMac)
+      _cloudSizeId = State(initialValue: live.cloudSizeId)
+      _cloudSizePicked = State(initialValue: live.cloudSizePicked)
+      _cloudComputerMenuOpen = State(initialValue: live.computerMenuOpen)
+      _modelPickedByPerson = State(initialValue: live.modelPickedByPerson)
+      _resumedFreeModelsQuestion = State(initialValue: live.freeModelsQuestion)
+      // DAEX Cloud's free default is never saved as the model: it comes from here.
+      if let free = live.cloudFreeDefaultPick {
+        restoredProvider = "opencode"
+        restoredModelId = free
+        _cloudFreeDefaultPick = State(initialValue: free)
+        _provider = State(initialValue: "opencode")
+        _modelId = State(initialValue: free)
+        _reasoningEffort = State(initialValue: "")
+        _codexFastMode = State(initialValue: false)
+      }
     } else if let dest = HubInlineComposer.loadLastDestination() {
       restoredProjectId = dest.projectId
       _pickedProjectId = State(initialValue: dest.projectId)
@@ -176,12 +227,12 @@ struct HubInlineComposer: View {
   }
 
   /// Collapses the panel, keeping the draft text and all settings.
-  private func collapse() {
+  func collapse() {
     composerFocused = false
     withAnimation(hubComposerSpring) { expanded = false }
   }
 
-  private var composerSelection: WorkComposerPreferences.Selection {
+  var composerSelection: WorkComposerPreferences.Selection {
     WorkComposerPreferences.Selection(
       provider: provider,
       modelId: modelId,
@@ -191,7 +242,7 @@ struct HubInlineComposer: View {
     )
   }
 
-  private var pickedProject: MobileProjectSummary? {
+  var pickedProject: MobileProjectSummary? {
     if pickedAccountCloud { return accountCloudProject.map(hubAccountCloudSummary) }
     if pickedMachineKey != nil { return pickedRemoteProject?.asRemoteMachineProjectSummary }
     return syncService.projects.first { $0.id == pickedProjectId }
@@ -205,11 +256,11 @@ struct HubInlineComposer: View {
     pickedRemoteMachine?.projects.first { $0.projectId == pickedProjectId }
   }
 
-  private var lanesForPickedProject: [RemoteRosterLane] {
+  var lanesForPickedProject: [RemoteRosterLane] {
     lanes(forProjectId: pickedProjectId)
   }
 
-  private var isAutoCreateLane: Bool {
+  var isAutoCreateLane: Bool {
     selectedLaneId == workAutoCreateLaneSentinelId
   }
 
@@ -235,7 +286,7 @@ struct HubInlineComposer: View {
   /// Fast mode only applies to in-app chat sessions on fast-tier models. The
   /// picker owns the control, but launch still gates the submitted value on the
   /// resolved session interface and model support.
-  private var fastModeSupported: Bool {
+  var fastModeSupported: Bool {
     guard sessionMode == .chat else { return false }
     if let option = selectedModelOption,
        workModelIdsEquivalent(option.id, modelId),
@@ -245,18 +296,20 @@ struct HubInlineComposer: View {
     return workComposerSupportsFastMode(modelId: modelId, provider: provider)
   }
 
-  private var canStart: Bool {
+  var canStart: Bool {
     !busy
       && !pickedProjectId.isEmpty
       && (isAutoCreateLane || !selectedLaneId.isEmpty)
       && !modelId.isEmpty
+      // Send stays off while ADE Cloud can't take this start (the web's rule).
+      && cloudPick.sendRefusal == nil
   }
 
   private var attachmentsAvailable: Bool {
     syncService.supportsViewerRemoteAction("chat.saveTempAttachment")
   }
 
-  private var canUploadAttachments: Bool {
+  var canUploadAttachments: Bool {
     // Another machine's project: that machine is checked once it is primary.
     if pickedMachineKey != nil { return true }
     return attachmentsAvailable
@@ -277,18 +330,15 @@ struct HubInlineComposer: View {
   var body: some View {
     VStack(spacing: 12) {
       if isExpanded {
-        destinationControl
+        // A new lane on DAEX Cloud: the computer joins the destination
+        // pill as its right part; its shape and price on one line under it.
+        destinationPill
           .transition(.move(edge: .bottom).combined(with: .opacity))
-        if pickedAccountCloud && isAutoCreateLane {
-          CloudOsPick(
-            offer: cloudMacOffer,
-            linux: cloudLinuxStartTier(cloudStore.account),
-            mac: $cloudMac,
-            words: CloudBalanceWords(cloudStore.account),
-            refusal: cloudMacRefusal,
-            ad: CloudAdPriceWords(cloudStore.account)
-          )
+        if let choice = cloudPick.choice {
+          CloudComputerLine(choice: choice)
             .padding(.horizontal, 4)
+            .animation(.snappy(duration: 0.2), value: cloudSizeId)
+            .animation(.snappy(duration: 0.2), value: cloudMac)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
         if !isDictating {
@@ -298,6 +348,15 @@ struct HubInlineComposer: View {
             .frame(maxWidth: .infinity, alignment: .center)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
+      }
+      if errorMessage == nil, let refusal = cloudPick.sendRefusal {
+        // Why Send is off, above the composer as the web's label says it.
+        Text(refusal)
+          .font(.caption)
+          .foregroundStyle(ADEColor.warning)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 4)
       }
       if let errorMessage {
         HStack(spacing: 8) {
@@ -369,23 +428,43 @@ struct HubInlineComposer: View {
       }
     }
     .onChange(of: composerSelection) { _, newValue in
+      // DAEX Cloud's free default is DAEX's choice, not the person's.
+      guard !isOnCloudFreeDefault else { return }
       WorkComposerPreferences.save(newValue)
+    }
+    // ADE Cloud runs its own models: picked, it moves to one it runs (its
+    // free default first); the account's answer arriving (sign-ins, the model
+    // list) or a start ending runs it again, as on the Work screen.
+    .task(id: cloudFreeDefaultTaskKey) {
+      if pickedAccountCloud { await cloudLaunches.loadCatalogIfNeeded(using: syncService) }
+      guard !Task.isCancelled else { return }
+      pickCloudModelIfNeeded()
+    }
+    .onChange(of: cloudFreeDefaultPick) { _, _ in rememberLiveSelection() }
+    .onChange(of: modelPickedByPerson) { _, _ in rememberLiveSelection() }
+    .onChange(of: sessionMode) { _, mode in
+      // A CLI start records Linear links only (Work's rule).
+      guard mode == .cli else { return }
+      launchIssues.removeAll { $0.githubRef != nil }
     }
     // A pose change builds this composer again in another layout; these keep
     // the destination and an open picker across it.
-    .onChange(of: pickedProjectId) { _, _ in rememberLiveSelection() }
+    .onChange(of: pickedProjectId) { _, _ in
+      rememberLiveSelection()
+      // A GitHub issue names the previous project's repo.
+      launchIssues.removeAll { $0.githubRef != nil }
+    }
     .onChange(of: selectedLaneId) { _, _ in rememberLiveSelection() }
     .onChange(of: pickedMachineKey) { _, _ in
       rememberLiveSelection()
-      // ADE Cloud runs its own models: switch to one it runs when picked.
-      if pickedAccountCloud {
-        Task {
-          await cloudLaunches.loadCatalogIfNeeded(using: syncService)
-          pickCloudModelIfNeeded()
-        }
-      }
+      // Issue links name things on the previous machine (Work's rule).
+      launchIssues.removeAll()
     }
     .onChange(of: destinationPickerPresented) { _, _ in rememberLiveSelection() }
+    .onChange(of: cloudMac) { _, _ in rememberLiveSelection() }
+    .onChange(of: cloudSizeId) { _, _ in rememberLiveSelection() }
+    .onChange(of: cloudSizePicked) { _, _ in rememberLiveSelection() }
+    .onChange(of: cloudComputerMenuOpen) { _, _ in rememberLiveSelection() }
     // Projects/lanes can appear or vanish while the hub sits open (reconnects,
     // roster refreshes) — keep the persisted destination honest against them.
     .onChange(of: syncService.rosterRevision) { _, _ in reconcileDestination() }
@@ -394,6 +473,8 @@ struct HubInlineComposer: View {
     .onChange(of: accountProjects.removedProjects.map(\.id)) { _, _ in reconcileDestination() }
     // A project added to the account (or read late) is the ADE Cloud pick when there is no primary.
     .onChange(of: accountProjects.liveProjects.map(\.id)) { _, _ in reconcileDestination() }
+    .cloudComputerMenuSheet(isPresented: $cloudComputerMenuOpen, choice: cloudPick.choice)
+    .workCloudFreeModelsAsk($cloudFreeModelsAsk)
     .sheet(isPresented: $modelPickerPresented, onDismiss: { composerFocused = true }) {
       WorkModelPickerSheet(
         currentModelId: modelId,
@@ -403,14 +484,23 @@ struct HubInlineComposer: View {
         cursorAvailabilityMode: sessionMode == .cli ? .cli : .chat,
         lanes: lanesForPickedProject.map { $0.asLaneSummary() },
         isBusy: false,
+        currentCopilotContextTier: copilotContextTier,
+        currentCopilotAutoTier: copilotAutoTier,
+        onSelectCopilotTiers: { context, auto in
+          copilotContextTier = context
+          copilotAutoTier = auto
+        },
         // ADE Cloud lists its own models, never the connected machine's.
         cloudCatalog: pickedAccountCloud ? (cloudLaunches.catalog ?? .pending) : nil,
         onSelect: { option, pickedReasoning, runtimeProvider, pickedFastMode in
+          // The person's pick: saved, and DAEX Cloud's free default leaves it alone.
+          modelPickedByPerson = true
+          cloudFreeDefaultPick = nil
           selectedModelOption = option
           modelId = option.id
           provider = sessionMode == .chat
             ? hubNormalizedChatProvider(runtimeProvider)
-            : workResolveCliProvider(for: option.id, provider: runtimeProvider)
+            : workResolveCliProvider(for: option.id, provider: runtimeProvider) ?? runtimeProvider
           let nextReasoning = pickedReasoning ?? ""
           if nextReasoning != reasoningEffort { reasoningEffort = nextReasoning }
           if pickedFastMode != codexFastMode { codexFastMode = pickedFastMode }
@@ -418,9 +508,39 @@ struct HubInlineComposer: View {
       )
       .environmentObject(syncService)
     }
+    // The pickers read the focused machine's active project (Linear through
+    // the account when no computer answers); the menu offers them only when
+    // that is the picked project (`hubLinearIssuesAvailable`).
+    .sheet(isPresented: $linearIssuePickerPresented, onDismiss: { composerFocused = true }) {
+      WorkLinearIssuePickerSheet(syncService: syncService) { issue in
+        addLaunchIssue(.linear(issue))
+        linearIssuePickerPresented = false
+      }
+    }
+    .sheet(isPresented: $githubIssuePickerPresented, onDismiss: { composerFocused = true }) {
+      WorkGitHubIssuePickerSheet(syncService: syncService) { issue, repo in
+        addLaunchIssue(.github(issue, owner: repo.owner, repo: repo.name))
+        githubIssuePickerPresented = false
+      }
+    }
+  }
+
+  private func addLaunchIssue(_ picked: WorkLaunchIssue) {
+    if !launchIssues.contains(where: { $0.id == picked.id }) {
+      launchIssues.append(picked)
+    }
   }
 
   // MARK: Combined destination control (Project ▸ Lane)
+
+  /// The destination capsule. It floats over the list behind the scrim, so it
+  /// sits on the solid kit surface rather than a translucent track. A new
+  /// lane on DAEX Cloud adds the computer as its right part.
+  private var destinationPill: some View {
+    CloudJoinedPill(computer: cloudPick.choice, textSize: 13, pillHeight: 36, growsFrom: .trailing, computerDisabled: busy) {
+      destinationControl
+    }
+  }
 
   private var destinationControl: some View {
     Button {
@@ -451,18 +571,19 @@ struct HubInlineComposer: View {
 
         Spacer(minLength: 4)
 
-        Image(systemName: "chevron.up.chevron.down")
-          .font(.system(size: 9, weight: .semibold))
-          .foregroundStyle(ADEColor.textMuted)
+        // Joined with the computer, the pill's one chevron is the computer's.
+        if !joinsCloudComputer {
+          Image(systemName: "chevron.up.chevron.down")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(ADEColor.textMuted)
+        }
       }
-      .padding(.horizontal, 12)
-      .frame(minHeight: 36)
-      // Floats over the list behind the scrim, so it sits on the solid kit
-      // surface rather than a translucent track.
-      .adeKitPill()
-      .contentShape(Capsule())
+      .padding(.leading, 12)
+      .padding(.trailing, !joinsCloudComputer ? 12 : 7)
+      .frame(minHeight: !joinsCloudComputer ? 36 : 44)
+      .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(CloudPillZonePressStyle(edge: !joinsCloudComputer ? .both : .leading, pillHeight: 36))
     // Measured directly: the preference this used did not reach this view in
     // every layout (it read 0 in the Duo's open pose), so the picker fell
     // back to a fixed height taller than the room above it.
@@ -960,7 +1081,7 @@ struct HubInlineComposer: View {
         .frame(height: composerTextHeight)
         .frame(
           height: collapsed
-            ? min(composerTextHeight, workComposerFoldedFieldHeight(lineHeight: UIFont.preferredFont(forTextStyle: .body).lineHeight))
+            ? min(composerTextHeight, workComposerFoldedFieldHeight(lineHeight: workComposerBodyFont().lineHeight))
             : composerTextHeight,
           alignment: .top
         )
@@ -984,7 +1105,7 @@ struct HubInlineComposer: View {
           provider: provider,
           modelId: modelId,
           runtimeMode: runtimeMode,
-          extraMenuContent: AnyView(
+          extraMenuContent: AnyView(Group {
             Section {
               Button {
                 modelPickerPresented = true
@@ -992,25 +1113,33 @@ struct HubInlineComposer: View {
                 Label("Model · \(hubPrettyModelName(modelId))", systemImage: "cpu")
               }
             }
-          )
+            WorkLaunchIssueMenuSection(
+              linearAvailable: hubLinearIssuesAvailable,
+              githubAvailable: hubGitHubIssuesAvailable,
+              githubNeedsComputer: hubGitHubIssuesNeedComputer,
+              issues: $launchIssues,
+              identifierPrefix: "Hub.Composer",
+              onPickLinear: { linearIssuePickerPresented = true },
+              onPickGitHub: { githubIssuePickerPresented = true }
+            )
+          })
         )
       },
       controls: {
-        ScrollView(.horizontal, showsIndicators: false) {
-          WorkComposerControlsRow(
-            provider: provider,
-            modelDisplayName: hubPrettyModelName(modelId),
-            modelBrandKey: WorkModelMentionDirectory.shared.entry(for: modelId)?.brandKey,
-            reasoningEffort: reasoningEffort,
-            currentMode: runtimeMode,
-            modeOptions: workRuntimeModeOptions(provider: provider),
-            modeLabel: workRuntimeModeLabel(provider: provider, mode: runtimeMode),
-            fastModeEnabled: codexFastMode,
-            onOpenModelPicker: { modelPickerPresented = true },
-            onSelectMode: { runtimeMode = $0 }
-          )
-          .padding(.trailing, 4)
-        }
+        // No scroll: a long model name ends in "…" beside Send, never cut.
+        WorkComposerControlsRow(
+          provider: provider,
+          modelDisplayName: hubPrettyModelName(modelId),
+          modelBrandKey: WorkModelMentionDirectory.shared.entry(for: modelId)?.brandKey,
+          reasoningEffort: reasoningEffort,
+          currentMode: workRuntimeModeShown(provider: provider, mode: runtimeMode, surface: sessionMode.runtimeModeSurface),
+          modeOptions: workRuntimeModeOptions(provider: provider, surface: sessionMode.runtimeModeSurface),
+          modeLabel: workRuntimeModeLabel(provider: provider, mode: runtimeMode, surface: sessionMode.runtimeModeSurface),
+          fastModeEnabled: codexFastMode,
+          onOpenModelPicker: { modelPickerPresented = true },
+          onSelectMode: { runtimeMode = $0 }
+        )
+        .layoutPriority(-1)
 
         DictationRawUndoChip(coordinator: dictationCoordinator, draft: $draft)
       },
@@ -1046,6 +1175,15 @@ struct HubInlineComposer: View {
       runtimeMode = workDefaultRuntimeMode(provider: provider)
     }
     reconcileDestination()
+    // The layout before this one had the DAEX Free Models question open: its
+    // send ended with it, unsent. Ask again here with the same message.
+    if let question = resumedFreeModelsQuestion {
+      resumedFreeModelsQuestion = nil
+      draft = question.text
+      attachments = question.attachments
+      launchIssues = question.issues
+      Task { @MainActor in dispatch() }
+    }
   }
 
   @MainActor
@@ -1086,450 +1224,23 @@ struct HubInlineComposer: View {
     }
     let restoredDraft = draft
     let restoredAttachments = attachments
+    let outgoingIssues = launchIssues
     collapse()
     draft = ""
     attachments.removeAll()
+    launchIssues.removeAll()
     // Drop the persisted draft synchronously — the collapse must not race the
     // 400ms autosave debounce and leave the just-sent text behind.
     WorkComposerDraftStore.clear(WorkComposerDraftStore.hubNewChatKey)
     Task {
-      let started = await submit(opener: restoredDraft, attachments: outgoingAttachments)
+      let started = await submit(opener: restoredDraft, attachments: outgoingAttachments, issues: outgoingIssues)
       holdsDestination = false
       if started, let remembered { StartOnMemory.remember(remembered.machine, for: remembered.project) }
       if !started {
         draft = restoredDraft
         attachments = restoredAttachments
+        launchIssues = outgoingIssues
       }
-    }
-  }
-
-  @MainActor
-  private func submit(opener rawOpener: String, attachments inputAttachments: [WorkChatInputAttachment]) async -> Bool {
-    let readyAttachments = workChatInputReadyAttachments(inputAttachments)
-    let rawText = rawOpener.trimmingCharacters(in: .whitespacesAndNewlines)
-    let opener = workChatOutgoingText(rawOpener, attachmentCount: readyAttachments.count)
-    guard canStart, !opener.isEmpty, !modelId.isEmpty else { return false }
-    let availabilityMode: WorkCursorAvailabilityMode = sessionMode == .cli ? .cli : .chat
-    guard workModelAllowedForAvailabilityMode(modelId: modelId, provider: provider, mode: availabilityMode) else {
-      errorMessage = sessionMode == .cli
-        ? "This model is available for chat only. Choose a CLI-capable model."
-        : "This model is available for CLI only. Choose a chat-capable model."
-      return false
-    }
-    if pickedAccountCloud {
-      return await submitOnCloud(opener: opener, rawText: rawText, attachments: readyAttachments)
-    }
-    guard readyAttachments.isEmpty || canUploadAttachments else {
-      errorMessage = "Reconnect to attach images."
-      return false
-    }
-    guard let project = pickedProject else {
-      errorMessage = "Pick a project first."
-      return false
-    }
-
-    // Anchor the "last time you sent a message" composer choice.
-    WorkComposerPreferences.save(composerSelection)
-    busy = true
-    errorMessage = nil
-
-    let targetProjectId = project.id
-    let targetProjectRootPath = project.rootPath
-    let wire = workRuntimeWireFields(provider: provider, mode: runtimeMode)
-    let piMetadata = workResolvedPiModelMetadata(
-      modelId: modelId,
-      profileId: selectedModelOption?.piProfileId,
-      providerId: selectedModelOption?.piProviderId,
-      piModelId: selectedModelOption?.piModelId
-    )
-    let normalizedReasoning = reasoningEffort.trimmingCharacters(in: .whitespacesAndNewlines)
-
-    // Auto-create lane + plain chat: the host owns the launch (reserve ids,
-    // fetch, checkout, template, create the chat, send the opener) in the
-    // TARGET project, and the hub reports the chat at once. Older hosts that
-    // do not advertise `chat.startLaunch`, and offline sends, keep the chained
-    // flow below unchanged. Same gate as the Work new-chat screen; the drawer
-    // has no Cursor Cloud mode.
-    if let request = ChatLaunchRequest(
-      composerOpener: opener,
-      laneName: workDeterministicAutoLaneName(from: opener, genericSuffix: workAutoLaneGenericSuffix()),
-      provider: provider,
-      modelId: modelId,
-      reasoningEffort: reasoningEffort,
-      codexFastMode: codexFastMode,
-      piMetadata: piMetadata,
-      wire: wire,
-      projectId: targetProjectId,
-      projectRootPath: targetProjectRootPath,
-      originClientId: syncService.pairingDeviceId,
-      isAutoCreateLane: isAutoCreateLane,
-      isChatSession: sessionMode == .chat,
-      cursorCloudMode: false,
-      hostCanStartLaunch: syncService.canStartChatLaunch
-    ) {
-      let laneName = request.laneName
-      let syncService = syncService
-      let attachmentsToStage = readyAttachments
-      let snapshot = syncService.beginChatLaunch(request) {
-        try await workChatSaveInputAttachments(
-          attachmentsToStage,
-          syncService: syncService,
-          targetProjectId: targetProjectId,
-          targetProjectRootPath: targetProjectRootPath
-        )
-      }
-      WorkComposerPreferences.save(composerSelection)
-      saveLastDestination(projectId: targetProjectId, laneId: workAutoCreateLaneSentinelId)
-      // Pricing v3: the opener is that chat's proof on a DAEX Cloud computer, as on Work's new chat.
-      if sessionMode == .chat {
-        cloudNoteOpeningMessageSent(machineKey: pickedMachineKey ?? syncService.focusedMachineKey, chatId: snapshot.chatSessionId, sync: syncService)
-      }
-      ADEHaptics.success()
-      busy = false
-      collapse()
-      onCreated(HubCreatedChat(
-        projectId: targetProjectId,
-        projectRootPath: targetProjectRootPath,
-        projectName: project.displayName,
-        laneName: laneName,
-        sessionId: snapshot.chatSessionId,
-        isCli: false,
-        provider: provider
-      ))
-      return true
-    }
-
-    // Resolve the target lane. Auto-create mints a fresh lane in the TARGET
-    // project first; on failure we surface the error and never create the chat.
-    // Track the minted lane so we can tear it back down if the chat launch
-    // fails immediately afterwards (desktop parity — no orphaned empty lane).
-    let targetLaneId: String
-    let targetLaneName: String
-    var createdLaneId: String?
-    var autoCreatedFallbackName: String?
-    var autoCreatedTemporaryBranch: String?
-    if isAutoCreateLane {
-      let name = workDeterministicAutoLaneName(from: opener, genericSuffix: workAutoLaneGenericSuffix())
-      do {
-        let lane = try await syncService.createLane(
-          name: name,
-          description: opener.isEmpty ? "" : String(opener.prefix(280)),
-          autoNamedBranch: true,
-          targetProjectId: targetProjectId,
-          targetProjectRootPath: targetProjectRootPath,
-          setUpLane: true
-        )
-        targetLaneId = lane.id
-        targetLaneName = lane.name
-        createdLaneId = lane.id
-        autoCreatedFallbackName = name
-        // The host chose the placeholder in the project's branch pattern.
-        autoCreatedTemporaryBranch = lane.branchRef
-      } catch {
-        ADEHaptics.error()
-        errorMessage = error.localizedDescription
-        busy = false
-        return false
-      }
-    } else {
-      targetLaneId = selectedLaneId
-      targetLaneName = lanesForPickedProject.first(where: { $0.id == selectedLaneId })?.name ?? selectedLaneId
-    }
-    var createdChatAfterSessionCreation: HubCreatedChat?
-    var namingAttachmentRefs: [AgentChatFileRef] = []
-
-    do {
-      let isCli = sessionMode == .cli
-      let attachmentRefs = try await workChatSaveInputAttachments(
-        readyAttachments,
-        syncService: syncService,
-        targetProjectId: targetProjectId,
-        targetProjectRootPath: targetProjectRootPath
-      )
-      namingAttachmentRefs = attachmentRefs
-      let sessionId: String
-      if isCli {
-        let cliProvider = workResolveCliProvider(for: modelId, provider: provider)
-        let cliReasoning = hubCliSupportsReasoning(provider: cliProvider) && !normalizedReasoning.isEmpty
-          ? normalizedReasoning
-          : nil
-        let result = try await syncService.startCliSession(
-          laneId: targetLaneId,
-          provider: cliProvider,
-          permissionMode: workCliPermissionMode(provider: cliProvider, runtimeMode: runtimeMode),
-          title: hubCliInitialTitle(opener: opener, provider: cliProvider),
-          initialInput: workCliInitialInput(text: rawText, attachments: attachmentRefs),
-          modelId: modelId,
-          reasoningEffort: cliReasoning,
-          fastMode: fastModeSupported ? codexFastMode : nil,
-          cols: 48,
-          rows: 24,
-          targetProjectId: targetProjectId,
-          targetProjectRootPath: targetProjectRootPath
-        )
-        sessionId = result.sessionId
-      } else {
-        let summary = try await syncService.createChatSession(
-          laneId: targetLaneId,
-          provider: provider,
-          model: modelId,
-          reasoningEffort: normalizedReasoning.isEmpty ? nil : normalizedReasoning,
-          // Preserve the independent preference. Runtime capability checks
-          // belong at request construction, not in the composer state.
-          codexFastMode: codexFastMode,
-          piProfileId: piMetadata?.profileId,
-          piProviderId: piMetadata?.providerId,
-          piModelId: piMetadata?.modelId,
-          permissionMode: wire.permissionMode,
-          interactionMode: wire.interactionMode,
-          claudePermissionMode: wire.claudePermissionMode,
-          codexApprovalPolicy: wire.codexApprovalPolicy,
-          codexSandbox: wire.codexSandbox,
-          codexConfigSource: wire.codexConfigSource,
-          opencodePermissionMode: wire.opencodePermissionMode,
-          droidPermissionMode: wire.droidPermissionMode,
-          musePermissionMode: wire.musePermissionMode,
-          copilotPermissionMode: wire.copilotPermissionMode,
-          copilotContextTier: wire.copilotContextTier,
-          copilotAutoTier: wire.copilotAutoTier,
-          cursorModeId: wire.cursorModeId,
-          targetProjectId: targetProjectId,
-          targetProjectRootPath: targetProjectRootPath
-        )
-        sessionId = summary.sessionId
-        createdChatAfterSessionCreation = HubCreatedChat(
-          projectId: targetProjectId,
-          projectRootPath: targetProjectRootPath,
-          projectName: project.displayName,
-          laneName: targetLaneName,
-          sessionId: summary.sessionId,
-          isCli: false,
-          provider: provider
-        )
-        try await syncService.sendChatMessage(
-          sessionId: summary.sessionId,
-          text: opener,
-          attachments: attachmentRefs.isEmpty ? nil : attachmentRefs,
-          targetProjectId: targetProjectId,
-          targetProjectRootPath: targetProjectRootPath
-        )
-        cloudNoteOpeningMessageSent(machineKey: pickedMachineKey ?? syncService.focusedMachineKey, chatId: summary.sessionId, sync: syncService)
-      }
-
-      // Persist the composer + destination so the next New Chat restores both.
-      WorkComposerPreferences.save(composerSelection)
-      saveLastDestination(
-        projectId: targetProjectId,
-        laneId: isAutoCreateLane ? workAutoCreateLaneSentinelId : selectedLaneId
-      )
-      ADEHaptics.success()
-      busy = false
-
-      let created = createdChatAfterSessionCreation ?? HubCreatedChat(
-        projectId: targetProjectId,
-        projectRootPath: targetProjectRootPath,
-        projectName: project.displayName,
-        laneName: targetLaneName,
-        sessionId: sessionId,
-        isCli: isCli,
-        provider: provider
-      )
-      // Collapse back to the minimized box; the hub's toast takes over from here.
-      collapse()
-      onCreated(created)
-      if let createdLaneId, let autoCreatedFallbackName {
-        startBackgroundLaneNaming(
-          laneId: createdLaneId,
-          opener: opener,
-          fallbackName: autoCreatedFallbackName,
-          temporaryBranch: autoCreatedTemporaryBranch,
-          attachments: namingAttachmentRefs,
-          targetProjectId: targetProjectId,
-          targetProjectRootPath: targetProjectRootPath
-        )
-      }
-      return true
-    } catch let error as QueuedRemoteCommandError {
-      if workQueuedNewSessionConsumesOpeningDraft(sessionMode) {
-        // The queued CLI start already contains the opener as `initialInput`.
-        // Keep the cleared composer so a retry cannot duplicate that input.
-        ADEHaptics.medium()
-        errorMessage = nil
-        if let createdLaneId, let autoCreatedFallbackName {
-          startBackgroundLaneNaming(
-            laneId: createdLaneId,
-            opener: opener,
-            fallbackName: autoCreatedFallbackName,
-            temporaryBranch: autoCreatedTemporaryBranch,
-            attachments: namingAttachmentRefs,
-            targetProjectId: targetProjectId,
-            targetProjectRootPath: targetProjectRootPath
-          )
-        }
-        busy = false
-        return true
-      }
-      // The chat create itself is safely queued, but the opener was not sent.
-      // Keep the lane and return false so the hub preserves the exact draft and
-      // attachments until the pending session materializes after reconnect.
-      ADEHaptics.medium()
-      errorMessage = error.localizedDescription
-      busy = false
-      return false
-    } catch let error as AmbiguousChatCreationError {
-      // A live create may already have reached the host. Never delete its lane
-      // or retry blindly; preserve the draft while the Work list reconciles.
-      ADEHaptics.error()
-      errorMessage = error.localizedDescription
-      busy = false
-      return false
-    } catch {
-      ADEHaptics.error()
-      errorMessage = error.localizedDescription
-      if let createdChatAfterSessionCreation {
-        // The session exists and the host may already have started the opener.
-        // Keep the lane/session, expose the chat through the hub toast, and
-        // return false so the inline composer restores the user's exact draft
-        // and attachments without auto-resending them.
-        onCreated(createdChatAfterSessionCreation)
-        if let createdLaneId, let autoCreatedFallbackName {
-          startBackgroundLaneNaming(
-            laneId: createdLaneId,
-            opener: opener,
-            fallbackName: autoCreatedFallbackName,
-            temporaryBranch: autoCreatedTemporaryBranch,
-            attachments: namingAttachmentRefs,
-            targetProjectId: targetProjectId,
-            targetProjectRootPath: targetProjectRootPath
-          )
-        }
-        busy = false
-        return false
-      }
-      // The chat never launched into the lane we just minted — clean it up so
-      // an auto-create failure doesn't leave an orphaned empty lane behind.
-      if let createdLaneId {
-        try? await syncService.deleteLane(
-          createdLaneId,
-          targetProjectId: targetProjectId,
-          targetProjectRootPath: targetProjectRootPath
-        )
-      }
-      busy = false
-      return false
-    }
-  }
-
-  /// Desktop-parity background lane naming. The lane is created immediately
-  /// with the deterministic fallback; then the host AI gets two chances to
-  /// replace it, and every failure is logged with the lane id. Both calls carry
-  /// the picked project's scope since the hub can launch into a project other
-  /// than the active one (same envelope routing as createLane above).
-  /// A chat on ADE Cloud through the account server (as the Work screen
-  /// starts one): a new cloud lane, or an existing one. The project's Work
-  /// tab opens on the launch's page as soon as the launch has its id.
-  @MainActor
-  private func submitOnCloud(opener: String, rawText: String, attachments: [WorkChatInputAttachment]) async -> Bool {
-    // A Mac always uses credits; otherwise the server picks the size and refuses one that needs credits itself.
-    if let refusal = cloudStore.startRefusal(cloudMac && cloudMacOffer != nil ? .usesCredits : .unknown) {
-      errorMessage = refusal
-      return false
-    }
-    guard sessionMode == .chat else {
-      errorMessage = "\(Brand.cloudName) starts chats from the phone. Switch to Chat."
-      return false
-    }
-    guard let project = accountCloudProject else {
-      errorMessage = "Pick a project first."
-      return false
-    }
-    guard let entry = cloudLaunches.catalog?.providers.first(where: { $0.provider == provider }),
-          entry.models.contains(where: { $0.id == modelId }) else {
-      errorMessage = "Pick a model \(Brand.cloudName) runs."
-      return false
-    }
-    var files: [(name: String, contentType: String, data: Data)] = []
-    for attachment in attachments {
-      guard let data = attachment.uploadData ?? attachment.image?.jpegData(compressionQuality: 0.85) else {
-        errorMessage = "\(attachment.filename) is on the machine that saved this draft. Remove it and attach it again to send it to \(Brand.cloudName)."
-        return false
-      }
-      files.append((name: attachment.filename, contentType: attachment.uploadData == nil ? "image/jpeg" : attachment.mimeType, data: data))
-    }
-    let existingLane: (id: String, name: String)? = isAutoCreateLane ? nil : lanesForPickedProject
-      .first { $0.id == selectedLaneId }
-      .map { (id: $0.id, name: $0.name) }
-    if !isAutoCreateLane, existingLane == nil {
-      errorMessage = "Pick a lane."
-      return false
-    }
-    let onMac = cloudMac && cloudMacOffer != nil
-    if onMac, let refusal = cloudMacRefusal {
-      errorMessage = refusal
-      return false
-    }
-    WorkComposerPreferences.save(composerSelection)
-    busy = true
-    errorMessage = nil
-    let launchId = await cloudLaunches.start(
-      accountProjectId: project.id,
-      origin: "\(project.host)/\(project.owner)/\(project.name)",
-      prompt: opener,
-      provider: entry.provider,
-      modelId: modelId,
-      effort: reasoningEffort,
-      fast: codexFastMode && entry.models.contains { $0.id == modelId && $0.fast },
-      files: files,
-      existingLane: existingLane,
-      newLaneName: existingLane == nil
-        ? workDeterministicAutoLaneName(from: rawText, genericSuffix: workAutoLaneGenericSuffix())
-        : nil,
-      os: onMac ? "mac" : nil,
-      using: syncService,
-      onCreated: { launchId in
-        // The launch's page opens at once, in the project's Work tab: the
-        // start can take a minute, and the page shows it, then the chat. A
-        // start that fails says so there, with Retry.
-        syncService.openAccountProjectScope(project.id)
-        cloudLaunches.requestPage(launchId, accountProjectId: project.id)
-      }
-    )
-    busy = false
-    if cloudLaunches.entries.first(where: { $0.launchId == launchId })?.startError == nil {
-      ADEHaptics.success()
-    } else {
-      ADEHaptics.error()
-    }
-    return true
-  }
-
-  private func startBackgroundLaneNaming(
-    laneId: String,
-    opener: String,
-    fallbackName: String,
-    temporaryBranch: String?,
-    attachments: [AgentChatFileRef],
-    targetProjectId: String?,
-    targetProjectRootPath: String?
-  ) {
-    let syncService = syncService
-    let modelId = modelId
-    Task {
-      await workRunAutoLaneAiRename(
-        laneId: laneId,
-        opener: opener,
-        fallbackName: fallbackName,
-        modelId: modelId,
-        temporaryBranch: temporaryBranch,
-        attachments: attachments,
-        syncService: syncService,
-        surface: .hubComposer,
-        targetProjectId: targetProjectId,
-        targetProjectRootPath: targetProjectRootPath,
-        refreshLanes: {
-          syncService.requestRosterSnapshot()
-        }
-      )
     }
   }
 
@@ -1581,14 +1292,69 @@ struct HubInlineComposer: View {
     pickedAccountCloud || syncService.isCloudFleetKey(pickedMachineKey ?? syncService.focusedMachineKey)
   }
 
-  /// Keeps the model on one ADE Cloud runs: the last cloud pick, else the
-  /// catalog's default (as the Work screen does).
+  /// What runs DAEX Cloud's free default again: the pick, its answer, a start ending.
+  private var cloudFreeDefaultTaskKey: String {
+    "\(pickedAccountCloud)|\(cloudFreeDefaultModelId ?? "-")|\(busy)|\(sessionMode)"
+  }
+
+  /// DAEX Cloud's free default for a new chat (`NewChatCloudPick.freeDefaultModelId`), while DAEX Cloud is picked.
+  private var cloudFreeDefaultModelId: String? {
+    pickedAccountCloud ? NewChatCloudPick.freeDefaultModelId(cloudStore: cloudStore, cloudLaunches: cloudLaunches) : nil
+  }
+
+  /// The composer still runs the free model DAEX Cloud's free default chose.
+  var isOnCloudFreeDefault: Bool {
+    guard let cloudFreeDefaultPick else { return false }
+    return provider == "opencode" && modelId == cloudFreeDefaultPick
+  }
+
+  /// Keeps the model on one ADE Cloud runs, as the Work screen does: with
+  /// nothing on the account to run a chat there, DAEX Cloud's free default
+  /// unless the person picked a model here (`NewChatCloudPick.takesFreeDefault`);
+  /// else the last cloud pick, else the catalog's default. Off DAEX Cloud, or
+  /// once the free default no longer applies, the remembered model comes back.
   private func pickCloudModelIfNeeded() {
-    guard pickedAccountCloud,
+    if let free = cloudFreeDefaultModelId {
+      if NewChatCloudPick.takesFreeDefault(
+        free, modelId: modelId, onFreeDefault: isOnCloudFreeDefault, pickedByPerson: modelPickedByPerson,
+        hasHarness: false, busy: busy, sessionMode: sessionMode
+      ) {
+        // Set before the fields change, so the save on change sees it.
+        cloudFreeDefaultPick = free
+        useCloudModel(provider: "opencode", modelId: free)
+        return
+      }
+    } else if !busy {
+      revertCloudFreeDefault()
+    }
+    guard pickedAccountCloud, !busy,
           cloudLaunches.catalog?.providers.first(where: { $0.provider == provider })?.models.contains(where: { $0.id == modelId }) != true,
-          let pick = cloudLaunches.defaultModel() else { return }
-    provider = pick.provider
-    modelId = pick.modelId
+          let pick = cloudLaunches.defaultModel()
+    else { return }
+    useCloudModel(provider: pick.provider, modelId: pick.modelId)
+  }
+
+  /// Puts back the remembered model when the free default DAEX Cloud chose no
+  /// longer applies (another machine, something signed in on the account).
+  private func revertCloudFreeDefault() {
+    guard isOnCloudFreeDefault else {
+      cloudFreeDefaultPick = nil
+      return
+    }
+    cloudFreeDefaultPick = nil
+    let saved = WorkComposerPreferences.load()
+    provider = saved?.provider ?? "claude"
+    modelId = saved?.modelId ?? "claude-sonnet-5"
+    runtimeMode = saved?.runtimeMode ?? workDefaultRuntimeMode(provider: provider)
+    reasoningEffort = saved?.reasoningEffort ?? ""
+    codexFastMode = saved?.codexFastMode ?? false
+    selectedModelOption = nil
+  }
+
+  /// Puts the composer on one DAEX Cloud model, with no option, effort or fast mode.
+  func useCloudModel(provider: String, modelId: String) {
+    self.provider = provider
+    self.modelId = modelId
     selectedModelOption = nil
     reasoningEffort = ""
     codexFastMode = false
@@ -1596,21 +1362,28 @@ struct HubInlineComposer: View {
 
   /// ADE Cloud through the account server: `pickedProjectId` is then the
   /// account project's id.
-  private var pickedAccountCloud: Bool { pickedMachineKey == ADECloudMachine.id }
+  var pickedAccountCloud: Bool { pickedMachineKey == ADECloudMachine.id }
 
-  /// The account's Mac offer while a new cloud lane is picked; nil shows no Mac.
-  private var cloudMacOffer: CloudMacOffer? {
-    pickedAccountCloud && isAutoCreateLane ? cloudStore.account?.macOffer : nil
+  /// A new DAEX Cloud lane: the computer joins the destination pill.
+  private var joinsCloudComputer: Bool { pickedAccountCloud && isAutoCreateLane }
+
+  /// What DAEX Cloud's pick means for this start (`NewChatCloudPick`).
+  var cloudPick: NewChatCloudPick {
+    NewChatCloudPick(
+      isCloud: pickedAccountCloud,
+      isNewLane: isAutoCreateLane,
+      cli: sessionMode == .cli,
+      provider: provider,
+      mac: $cloudMac,
+      sizeId: $cloudSizeId,
+      sizePicked: $cloudSizePicked,
+      menuOpen: $cloudComputerMenuOpen,
+      cloudStore: cloudStore,
+      cloudLaunches: cloudLaunches
+    )
   }
 
-  /// Why the picked model can't run on a Mac, while Mac is picked.
-  private var cloudMacRefusal: String? {
-    guard cloudMac, let offer = cloudMacOffer else { return nil }
-    let label = cloudLaunches.catalog?.providers.first(where: { $0.provider == provider })?.label
-    return CloudMacWords.providerRefusal(offer, provider: provider, cli: sessionMode == .cli, label: label)
-  }
-
-  private var accountCloudProject: AccountProject? {
+  var accountCloudProject: AccountProject? {
     guard pickedAccountCloud else { return nil }
     return accountProjects.liveProjects.first { $0.id == pickedProjectId }
   }
@@ -1677,7 +1450,7 @@ struct HubInlineComposer: View {
     return lanes.filter { ($0.laneType ?? "") != "primary" }
   }
 
-  private func lanes(forProjectId id: String) -> [RemoteRosterLane] {
+  func lanes(forProjectId id: String) -> [RemoteRosterLane] {
     if pickedAccountCloud { return accountCloudLanes(accountProjectId: id) }
     let lanes: [RemoteRosterLane]
     if pickedMachineKey != nil {
@@ -1795,6 +1568,12 @@ struct HubInlineComposer: View {
     live.laneId = selectedLaneId
     live.machineKey = pickedMachineKey
     live.pickerOpen = destinationPickerPresented
+    live.cloudMac = cloudMac
+    live.cloudSizeId = cloudSizeId
+    live.cloudSizePicked = cloudSizePicked
+    live.computerMenuOpen = cloudComputerMenuOpen
+    live.cloudFreeDefaultPick = cloudFreeDefaultPick
+    live.modelPickedByPerson = modelPickedByPerson
   }
 
   // MARK: Last-destination persistence (App Group)
@@ -1812,7 +1591,7 @@ struct HubInlineComposer: View {
     return try? JSONDecoder().decode(HubLastDestination.self, from: data)
   }
 
-  private func saveLastDestination(projectId: String, laneId: String) {
+  func saveLastDestination(projectId: String, laneId: String) {
     let trimmed = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
     let dest = HubLastDestination(projectId: trimmed, laneId: laneId)
@@ -1829,32 +1608,6 @@ struct HubInlineComposer: View {
 /// runtimes instead of silently routing to Claude.
 private func hubNormalizedChatProvider(_ provider: String) -> String {
   workNormalizedChatProvider(provider)
-}
-
-/// CLI runtimes that accept a reasoning-effort selection (mirrors the new-chat
-/// screen's `workCliSupportsReasoningSelection`).
-private func hubCliSupportsReasoning(provider: String) -> Bool {
-  let family = providerFamilyKey(provider)
-  return family == "claude" || family == "codex" || family == "muse" || family == "droid" || family == "pi"
-}
-
-/// Derive a short CLI session title from the opener (mirrors the new-chat
-/// screen's `workCliInitialSessionTitle`).
-private func hubCliInitialTitle(opener: String, provider: String) -> String {
-  let fallback = providerLabel(provider)
-  let seed = opener
-    .replacingOccurrences(of: "\n", with: " ")
-    .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-    .trimmingCharacters(in: .whitespacesAndNewlines)
-  guard !seed.isEmpty else { return fallback }
-  let clipped: String
-  if seed.count > 72 {
-    let prefix = String(seed.prefix(72))
-    clipped = prefix.replacingOccurrences(of: #"\s+\S*$"#, with: "", options: .regularExpression)
-  } else {
-    clipped = seed
-  }
-  return clipped.trimmingCharacters(in: CharacterSet(charactersIn: ".?!,:; ").union(.whitespacesAndNewlines))
 }
 
 /// Beautify a raw model id for the composer pill (mirrors the new-chat screen's
@@ -1877,9 +1630,9 @@ private func hubPrettyModelName(_ model: String) -> String {
 
 /// The Hub composer's destination while the app runs. Each pose lays the Hub
 /// out in its own container, so the composer is built again on a fold or an
-/// unfold; it reads this, and the project, lane, computer and an open picker
-/// stay as the person left them. A send saves the lasting default
-/// (`HubLastDestination`) as before.
+/// unfold; it reads this, and the project, lane, machine, a new DAEX Cloud
+/// lane's computer and an open picker or New computer sheet stay as the
+/// person left them. A send saves the lasting default (`HubLastDestination`).
 @MainActor
 final class HubComposerLiveSelection {
   static let shared = HubComposerLiveSelection()
@@ -1888,6 +1641,43 @@ final class HubComposerLiveSelection {
   var laneId = ""
   var machineKey: String?
   var pickerOpen = false
+  var cloudMac = false
+  var cloudSizeId = cloudDefaultStartSizeId
+  var cloudSizePicked = false
+  var computerMenuOpen = false
+  /// The free model DAEX Cloud's free default put the composer on (never saved as the model).
+  var cloudFreeDefaultPick: String?
+  /// The person picked a model in the composer: the free default leaves it alone.
+  var modelPickedByPerson = false
+  /// The DAEX Free Models question a DAEX Cloud send opened, with its message,
+  /// while it waits for an answer. A pose change ends the layout's send (its
+  /// sheet goes, answering nothing); the next layout asks again with the same
+  /// message, so nothing is sent before the person answers.
+  var freeModelsQuestion: FreeModelsQuestion?
+
+  struct FreeModelsQuestion {
+    /// The layout that asked (`HubInlineComposer.layoutId`): only it clears the question.
+    let owner: UUID
+    let text: String
+    let attachments: [WorkChatInputAttachment]
+    let issues: [WorkLaunchIssue]
+  }
+
+  /// Every pick back to its first value: the account left, and its projects,
+  /// machines, DAEX Cloud computers and answers are not the next account's.
+  func reset() {
+    projectId = nil
+    laneId = ""
+    machineKey = nil
+    pickerOpen = false
+    cloudMac = false
+    cloudSizeId = cloudDefaultStartSizeId
+    cloudSizePicked = false
+    computerMenuOpen = false
+    cloudFreeDefaultPick = nil
+    modelPickedByPerson = false
+    freeModelsQuestion = nil
+  }
 }
 
 /// The account project as the composer's project row for its ADE Cloud copy.

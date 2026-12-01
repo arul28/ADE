@@ -179,82 +179,170 @@ func workNewChatModelCheck(machineKey: String?, provider: String, mode: WorkCurs
 }
 
 /// The machine dropdown beside the lane dropdown: the same solid kit capsule
-/// the Hub composer's destination control uses.
+/// the Hub composer's destination control uses. Its text and icons follow the
+/// text size (capped, so a pill never outgrows a row).
+///
+/// While DAEX Cloud is the machine and the lane is new, `computer` joins the
+/// pill as its right part (`CloudComputerSegment`): one capsule reading cloud
+/// mark, "DAEX Cloud", a hairline, the kind's logo, the size, one chevron.
+/// The left part opens this menu; the right part opens the computer sheet.
 struct WorkNewChatMachineDropdown: View {
   let options: [WorkNewChatMachineOption]
   let selected: WorkNewChatMachineOption
   let onSelect: (WorkNewChatMachineOption) -> Void
+  var computer: CloudComputerChoice? = nil
+
+  @ScaledMetric(relativeTo: .subheadline) private var scaledText: CGFloat = 13
+
+  /// 13 pt at the default size, up to `workPillMaxTextSize`.
+  private var textSize: CGFloat { min(scaledText, workPillMaxTextSize) }
+  private var scale: CGFloat { textSize / 13 }
+  private var pillHeight: CGFloat { (34 * scale).rounded() }
 
   var body: some View {
-    ADEMenu {
-      let connected = options.filter { !$0.isCloud && ($0.isPrimary || $0.isLive) }
-      if !connected.isEmpty {
-        Section("Connected") {
-          ForEach(connected) { option in
-            Button {
-              onSelect(option)
-            } label: {
-              Label(option.name, systemImage: option.symbol)
-            }
-          }
-        }
-      }
-      // ADE Cloud is always here. When it can't start work now, the
-      // server's reason shows under it and the pick is off.
-      ForEach(options.filter(\.isCloud)) { option in
-        Section {
-          Button {
-            onSelect(option)
-          } label: {
-            if let refusal = option.refusal {
-              Label {
-                Text(option.name)
-                Text(refusal)
-              } icon: {
-                Image(systemName: option.symbol)
+    let joined = computer != nil && selected.isCloud
+    CloudJoinedPill(computer: joined ? computer : nil, textSize: textSize, pillHeight: pillHeight) {
+      ADEMenu {
+        let connected = options.filter { !$0.isCloud && ($0.isPrimary || $0.isLive) }
+        if !connected.isEmpty {
+          Section("Connected") {
+            ForEach(connected) { option in
+              Button {
+                onSelect(option)
+              } label: {
+                Label(option.name, systemImage: option.symbol)
               }
-            } else {
-              Label(option.name, systemImage: option.symbol)
             }
           }
-          .disabled(option.refusal != nil)
         }
-      }
-      let notLive = options.filter { !$0.isPrimary && !$0.isLive && !$0.isCloud }
-      if !notLive.isEmpty {
-        Section("Not connected · tap to reconnect") {
-          ForEach(notLive) { option in
+        // ADE Cloud is always here. When it can't start work now, the
+        // server's reason shows under it and the pick is off.
+        ForEach(options.filter(\.isCloud)) { option in
+          Section {
             Button {
               onSelect(option)
             } label: {
-              Label(option.name, systemImage: option.symbol)
+              if let refusal = option.refusal {
+                Label {
+                  Text(option.name)
+                  Text(refusal)
+                } icon: {
+                  Image(systemName: option.symbol)
+                }
+              } else {
+                Label(option.name, systemImage: option.symbol)
+              }
+            }
+            .disabled(option.refusal != nil)
+          }
+        }
+        let notLive = options.filter { !$0.isPrimary && !$0.isLive && !$0.isCloud }
+        if !notLive.isEmpty {
+          Section("Not connected · tap to reconnect") {
+            ForEach(notLive) { option in
+              Button {
+                onSelect(option)
+              } label: {
+                Label(option.name, systemImage: option.symbol)
+              }
             }
           }
         }
+      } label: {
+        machineLabel(joined: joined)
       }
-    } label: {
-      HStack(spacing: 6) {
+      .buttonStyle(CloudPillZonePressStyle(edge: joined ? .leading : .both, pillHeight: pillHeight))
+      .accessibilityLabel("Machine")
+      .accessibilityValue(selected.name)
+      .accessibilityHint("Choose where this chat runs.")
+    }
+    .frame(minHeight: joined ? max(44, pillHeight) : pillHeight)
+    .adeInspectable(joined ? "Work.NewChat.CloudPill" : "Work.NewChat.MachinePill")
+  }
+
+  private func machineLabel(joined: Bool) -> some View {
+    HStack(spacing: ((joined ? 5 : 6) * scale).rounded()) {
+      if joined {
+        // DAEX Cloud's own mark: the pill is part of DAEX Cloud.
+        CloudLogo(size: (textSize * 0.72).rounded())
+      } else {
         Image(systemName: selected.symbol)
-          .font(.system(size: 11, weight: .semibold))
+          .font(.system(size: (11 * scale).rounded(), weight: .semibold))
           .foregroundStyle(selected.isLive ? ADEColor.textSecondary : ADEColor.textMuted)
-        Text(selected.name)
-          .font(.system(size: 13, weight: .semibold))
-          // As wide as the name, up to 140: the pill hugs "This machine"
-          // instead of stretching, so the lane pill sits right beside it.
-          .frame(maxWidth: 140, alignment: .leading)
-          .fixedSize(horizontal: true, vertical: false)
-          .foregroundStyle(selected.isLive ? ADEColor.textPrimary : ADEColor.textMuted)
-          .lineLimit(1)
+      }
+      Text(selected.name)
+        .font(.system(size: textSize, weight: .semibold))
+        // As wide as the name, up to 140: the pill hugs "This machine"
+        // instead of stretching, so the lane pill sits right beside it.
+        .frame(maxWidth: 140 * scale, alignment: .leading)
+        .fixedSize(horizontal: true, vertical: false)
+        .foregroundStyle(selected.isLive ? ADEColor.textPrimary : ADEColor.textMuted)
+        .lineLimit(1)
+      if !joined {
         Image(systemName: "chevron.up.chevron.down")
-          .font(.system(size: 9, weight: .semibold))
+          .font(.system(size: (9 * scale).rounded(), weight: .semibold))
           .foregroundStyle(ADEColor.textMuted)
       }
-      .padding(.horizontal, 12)
-      .frame(height: 34)
-      .adeKitPill()
-      .contentShape(Capsule(style: .continuous))
     }
-    .accessibilityLabel("Machine")
-    .accessibilityValue(selected.name)
+    .padding(.leading, ((joined ? 11 : 12) * scale).rounded())
+    .padding(.trailing, joined ? 7 : (12 * scale).rounded())
+    .frame(minHeight: joined ? max(44, pillHeight) : pillHeight)
+    .contentShape(Rectangle())
+  }
+}
+
+/// The New chat pills in rows: each at its ideal width while it fits beside
+/// the one before; a pill with less room than `minWidth` (or its ideal width,
+/// if smaller) starts the next row, and the last pill on a row takes the
+/// squeeze. At large text sizes the pills wrap instead of shrinking. One
+/// layout for every arrangement, so no pill is rebuilt (and no menu loses its
+/// state) when the row wraps.
+struct WorkPillWrapLayout: Layout {
+  var spacing: CGFloat = 6
+  var lineSpacing: CGFloat = 8
+  var minWidth: CGFloat = 120
+
+  private func frames(width proposed: CGFloat?, subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
+    let ideals = subviews.map { $0.sizeThatFits(.unspecified) }
+    let width = proposed ?? (ideals.reduce(0) { $0 + $1.width } + spacing * CGFloat(max(0, ideals.count - 1)))
+    var frames: [CGRect] = []
+    var rows: [[Int]] = [[]]
+    var x: CGFloat = 0
+    var y: CGFloat = 0
+    var rowHeight: CGFloat = 0
+    for (index, ideal) in ideals.enumerated() {
+      if x > 0, width - x < min(ideal.width, minWidth) {
+        y += rowHeight + lineSpacing
+        x = 0
+        rowHeight = 0
+        rows.append([])
+      }
+      let w = min(ideal.width, max(0, width - x))
+      let h = subviews[index].sizeThatFits(ProposedViewSize(width: w, height: nil)).height
+      frames.append(CGRect(x: x, y: y, width: w, height: h))
+      rows[rows.count - 1].append(index)
+      rowHeight = max(rowHeight, h)
+      x += w + spacing
+    }
+    // Center each pill on its row.
+    for row in rows {
+      let top = row.map { frames[$0].minY }.min() ?? 0
+      let height = row.map { frames[$0].height }.max() ?? 0
+      for index in row { frames[index].origin.y = top + (height - frames[index].height) / 2 }
+    }
+    return (frames, CGSize(width: width, height: y + rowHeight))
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    frames(width: proposal.width, subviews: subviews).size
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    for (index, frame) in frames(width: bounds.width, subviews: subviews).frames.enumerated() {
+      subviews[index].place(
+        at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+        proposal: ProposedViewSize(width: frame.width, height: frame.height)
+      )
+    }
   }
 }

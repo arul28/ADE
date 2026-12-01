@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AppleLogo, ArrowSquareOut, CaretRight, CheckCircle, Clock, Cloud, Coins, Cpu, HardDrives, LinuxLogo, ListChecks, Moon, Pulse, SunHorizon, Trash, Warning } from "@phosphor-icons/react";
+import { ArrowSquareOut, CaretRight, CheckCircle, Clock, Cloud, Coins, Cpu, HardDrives, ListChecks, Moon, Pulse, SunHorizon, Trash, Warning } from "@phosphor-icons/react";
 import { idleCleanupWhen, type CloudIdleCleanupEntry } from "../../../shared/adeCloud";
 import type { CloudLaneMachine } from "../../../shared/cloudLaneLaunch";
 import { useCloudAccount } from "../../state/cloudAccountStore";
@@ -10,6 +10,7 @@ import { showToast } from "../app/toast/toastStore";
 import { useCloudLaneComputer, type AdeCloudLaneComputer } from "../../state/adeCloudLaneIndex";
 import { ChatMachineWakeProvider, useChatMachineWake } from "../chat/useChatMachineWake";
 import { ChatRuntimeScopeProvider, useChatRuntimeScope } from "../chat/ChatRuntimeScope";
+import { MachinePlatformLogo } from "../remoteTargets/MachineIdentity";
 import { useAnchoredActionMenu, type AnchoredActionMenu } from "../remoteTargets/MachineActionsMenu";
 import { callCloudMachineAction, confirmCloudSleep, type CloudSleepRunning } from "../remoteTargets/useCloudBoxActions";
 import { refreshCloudMachines, useCloudMachines } from "../remoteTargets/useCloudMachines";
@@ -301,7 +302,7 @@ function CloudLaneStatusMenu({
         <div className="adecl-status-head" role="presentation">
           <div className="adecl-status-title">
             <span className="adecl-os adec-tile" aria-hidden="true">
-              {model.os === "mac" ? <AppleLogo size={15} weight="fill" /> : <LinuxLogo size={15} weight="fill" />}
+              <MachinePlatformLogo platform={model.os === "mac" ? "mac" : "linux"} size={15} />
             </span>
             <span className="adecl-status-who">
               <b>{model.identity}</b>

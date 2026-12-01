@@ -26,6 +26,7 @@ import {
   AGENT_CHAT_PERMISSION_MODE_VALUES,
   droidPermissionModeFromLegacyPermissionMode,
   isAgentChatDevinPermissionMode,
+  isAgentChatDroidPermissionMode,
   museCliApprovalFlag,
 } from "./types/chat";
 import { codexCliApprovalFlagValue } from "./codexApprovalPolicy";
@@ -2048,6 +2049,37 @@ export function resolveMuseReasoningEffort(reasoningEffort: string | null | unde
 
 export function isMusePermissionMode(value: unknown): value is AgentChatMusePermissionMode {
   return typeof value === "string" && (AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES as readonly string[]).includes(value);
+}
+
+/** The provider's own modes a tracked CLI start carries beside the generic word. */
+export type TrackedCliNativeModes = {
+  droidPermissionMode?: AgentChatDroidPermissionMode;
+  musePermissionMode?: AgentChatMusePermissionMode;
+  devinPermissionMode?: AgentChatDevinPermissionMode;
+};
+
+/**
+ * The native modes a tracked CLI start passes to `buildTrackedCliLaunchCommand`
+ * and its resume metadata, from untrusted input: only the launching provider's
+ * own mode, and only a real one. Anything else is left out, and the CLI starts
+ * from the word, which every client sends as the narrower fallback. Every CLI
+ * start (`launchAgentChatCli`, the phone's `work.startCliSession`) reads them
+ * here, so a resumed CLI keeps the mode it started with.
+ */
+export function trackedCliNativeModes(
+  provider: string,
+  raw: { droidPermissionMode?: unknown; musePermissionMode?: unknown; devinPermissionMode?: unknown },
+): TrackedCliNativeModes {
+  if (provider === "droid" && isAgentChatDroidPermissionMode(raw.droidPermissionMode)) {
+    return { droidPermissionMode: raw.droidPermissionMode };
+  }
+  if (provider === "muse" && isMusePermissionMode(raw.musePermissionMode)) {
+    return { musePermissionMode: raw.musePermissionMode };
+  }
+  if (provider === "devin" && isAgentChatDevinPermissionMode(raw.devinPermissionMode)) {
+    return { devinPermissionMode: raw.devinPermissionMode };
+  }
+  return {};
 }
 
 /**

@@ -44,7 +44,26 @@ Deployment target iOS 26+. iPhone, iPad and iPhone Duo share one design.
   `GitHubDirectClient*.swift` — the account, its machines, projects and GitHub.
 - `ADE/Services/SyncService+Cloud.swift`, `AccountCloudStore.swift`,
   `AccountCloudLaunches.swift`, `CloudServerClient.swift`,
-  `CloudAtRestReads.swift` — DAEX Cloud.
+  `CloudAtRestReads.swift` — DAEX Cloud. `CloudLaunchContract.swift` reads the
+  server's launch contract, `CloudLaunchArgs.swift` builds a start's launch
+  args under the size cap, `CloudSetupSteps.swift` turns a launch record into
+  the setup card's four steps, and `SyncService+CloudLaneRoute.swift` sends a
+  new chat on an existing cloud lane to that lane's own computer.
+- `ADE/Views/Work/WorkPhoneLaunch.swift`, `WorkChatStartShared.swift` — a start
+  the phone runs step by step (see [New chats and starts](#new-chats-and-starts)).
+  `WorkNewChatScreen+Start.swift` and `Views/Hub/HubComposerDrawer+Start.swift`
+  pick how Work's new chat and the Hub composer start;
+  `HubComposerDrawer+Issues.swift` holds the Hub's picked issues.
+- `ADE/Views/Work/WorkRuntimeModes.swift` — each provider's access picker
+  (chat and CLI options), and the fields a start or a chat update sends for
+  the pick. `WorkSessionDestinationView+HeldPick.swift` holds a model pick
+  made during a turn until the next send.
+- `ADE/Views/Work/NewChatCloudPick.swift`, `CloudComputerChoice.swift` — what
+  picking DAEX Cloud means for one new chat, and the computer (Linux size or a
+  Mac) a new cloud lane starts. `CloudLaneStatusSheet.swift` (wording in
+  `CloudLaneStatusModel.swift`), `CloudQueuedMessages.swift` and
+  `CloudSignInSteps.swift` are a cloud lane's header button and sheet, its
+  held messages, and its sign-in step.
 - `ADE/Services/PushNotificationService.swift`, `LiveActivityService.swift`,
   `MachineUpdateStore.swift`, `MobileUsageQuotaStore.swift`,
   `ProviderAccountsStore.swift`, `AppUpdateAdvisor.swift`.
@@ -491,15 +510,52 @@ A screen hides the tab bar with `.adeRootTabBarHidden()`.
   when it advertises `rosterTerminal`; otherwise the tap focuses the machine
   first. The CLI message bar sends `chat.typeIntoCli` to the session's computer.
 
-### New-lane chat launches
+### New chats and starts
 
-A new chat on the auto-create-lane target uses `chat.startLaunch` when
-`SyncService.canStartChatLaunch` holds; CLI, Cursor Cloud, offline and older
-hosts use `lanes.create` → `chat.create` → `chat.send`. `WorkChatLaunchGate`
-shows the pending screen until the agent starts. Words mirror
-`shared/chatLaunch.ts` (`WorkChatLaunchPresentation.swift`). Other projects get
-no pushes, so the phone polls `chat.listLaunches` for running launches (connect,
-foreground, every 3 s on the Hub). See
+Work's new chat and the Hub composer start the same way
+(`WorkNewChatScreen+Start.swift`, `HubComposerDrawer+Start.swift`), and both
+open the start's page at once: the person's message, the setup card, then the
+chat or terminal in place.
+
+- **DAEX Cloud** (a new cloud lane, or a cloud lane with no computer): through
+  the account server (`AccountCloudLaunches`). A cloud lane that has a computer
+  is a machine like any other (`SyncService+CloudLaneRoute.swift`), woken as
+  the start's first step when it sleeps.
+- **The machine owns it**: a plain chat in a new lane on the focused machine,
+  with no picked issues, uses `chat.startLaunch` when
+  `SyncService.canStartChatLaunch` holds.
+- **The phone runs it** (`WorkPhoneLaunchRun`): every other start on a live
+  machine (an existing lane, a CLI, picked issues, another machine, a cloud
+  lane's computer, a host older than `chat.startLaunch`). Each step is one call
+  to the start's own machine and project, fixed at Send (`WorkChatStartTarget`),
+  and one stage on the card; nothing polls. A failed step stops there with
+  Retry and Discard, and Retry runs again from it.
+- **The link is down**: the calls go in one go and the sync queue keeps what it
+  can't send yet (`runInOneGo`).
+
+A Retry never makes a second lane or chat. Each create carries the start's own
+command id (`laneCommandId`, `agentCommandId`), which the machine's ledger
+answers once: a repeat with the same args waits for or replays the first
+call's answer. When a create's answer was lost, Retry sends the same create
+under the same id and uses its answer; it never looks for a lane or chat that
+might be this start's. A machine that restarted in between has lost the answer,
+so that Retry can make a second empty lane or chat: the accepted cost. An
+answered error renews the id, and a lane the start made and dropped renews
+both. A lane whose create answer was lost once is never deleted (someone may
+work in it by the time of the Retry): the start keeps it and a Retry runs in
+it. A CLI start whose answer was lost
+blocks Retry: on a machine that lost the answer, a repeat would start a second
+CLI and run the prompt twice.
+
+When the first message's answer was lost, Retry checks the chat for its send
+id before it sends again. A failed read leaves Retry on; a message it can't
+tell apart (no send id, or a machine without `chat.getChatEventHistoryPage`)
+blocks Retry and offers Open chat.
+
+`WorkChatLaunchGate` shows the pending screen until the agent starts. Words
+mirror `shared/chatLaunch.ts` (`WorkChatLaunchPresentation.swift`). Other
+projects get no pushes, so the phone polls `chat.listLaunches` for running
+launches (connect, foreground, every 3 s on the Hub). See
 [Chat › New-lane launches](../chat/README.md#new-lane-launches).
 
 ### The composer
@@ -508,6 +564,12 @@ foreground, every 3 s on the Hub). See
   transcript (`workComposerFoldTransition`, `workComposerFoldGesture`).
 - Send lowers the keyboard. Composer text views never change first responder
   inside `updateUIView`.
+- **Access picker** (`WorkRuntimeModes.swift`, one owner for Work's new chat,
+  the Hub composer and the Linear launch screen): each provider's options,
+  with desktop's default (the most permissive). Devin's CLI has its own list (Normal, Accept
+  edits, Smart, Bypass, Ask, Plan); a chat shows Normal as Ask, and the pick
+  shown is always the mode sent. A CLI start sends the provider's own field
+  beside the generic word an older host reads (`cliPermissionWord`).
 - **Attachments** (`WorkComposerAttachmentStaging.swift`): images via
   `chat.saveTempAttachment` (up to ten, JPEG); video and documents via the
   chunked `chat.beginTempFileAttachment` route up to 50 MB

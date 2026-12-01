@@ -758,9 +758,12 @@ final class MachineConnection {
     args: [String: Any],
     projectId: String?,
     projectRootPath: String?,
-    timeoutNanoseconds: UInt64? = nil
+    timeoutNanoseconds: UInt64? = nil,
+    /// A start's own id for a create (`SyncService.sendCommand`): the host's
+    /// ledger answers a repeat with the first call's result.
+    commandId: String? = nil
   ) async throws -> Any {
-    let commandId = UUID().uuidString
+    let commandId = commandId ?? UUID().uuidString
     let raw = try await request(
       type: "command",
       payload: syncCommandEnvelopePayload(

@@ -17,6 +17,7 @@ import {
 } from "../../../shared/chatRemoteWork";
 import { createWarmIdleCompactionScheduler } from "./warmIdleCompactionScheduler";
 import { formatContinuityConversation, isAdeAuthored } from "./continuityConversation";
+import { droidSessionInPlanMode, museSessionInPlanMode, nativeModeBesideWord, settleDroidPlanMode, syncPermissionWordAfterNativeUpdate } from "./sessionPermissionControls";
 import { probeClaudeKeychainLogin } from "../ai/providerCredentialSources";
 import { providerLoginGeneration, providerModelsGeneration } from "../ai/providerLoginChanged";
 import { providerLoginGate, type ProviderLoginRestartOptions } from "../providerLogins/providerLoginHooks";
@@ -11431,18 +11432,14 @@ function hydrateNativePermissionControls(
     session.codexSandbox = session.codexSandbox ?? legacyPermissionModeToCodexSandbox(session.permissionMode);
     session.codexConfigSource = session.codexConfigSource ?? legacyPermissionModeToCodexConfigSource(session.permissionMode);
   } else if (session.provider === "droid") {
-    session.interactionMode = session.interactionMode === "plan" || session.permissionMode === "plan"
-      ? "plan"
-      : "default";
     session.droidPermissionMode = session.droidPermissionMode
       ?? droidPermissionModeFromLegacyPermissionMode(session.permissionMode)
       ?? legacyOpenCodePermissionModeToDroidPermissionMode(session.opencodePermissionMode);
+    Object.assign(session, settleDroidPlanMode(session, resolveSessionDroidPermissionModeOrNull(session)));
   } else if (session.provider === "muse") {
-    session.interactionMode = session.interactionMode === "plan" || session.permissionMode === "plan"
-      ? "plan"
-      : "default";
     session.musePermissionMode = session.musePermissionMode
       ?? musePermissionModeFromLegacyPermissionMode(session.permissionMode);
+    session.interactionMode = museSessionInPlanMode(session) ? "plan" : "default";
   } else if (session.provider === "pi") {
     // Pi keeps whatever interaction mode the session already carries.
   } else if (session.provider === "cursor") {
@@ -12232,9 +12229,9 @@ function resolveDroidSdkAutonomyLevel(
 }
 
 function resolveDroidSdkInteractionMode(
-  session: Pick<AgentChatSession, "interactionMode" | "permissionMode">,
+  session: Pick<AgentChatSession, "droidPermissionMode" | "opencodePermissionMode" | "interactionMode" | "permissionMode">,
 ): DroidSdkSessionSettings["interactionMode"] {
-  return session.interactionMode === "plan" || session.permissionMode === "plan" ? "spec" : "auto";
+  return droidSessionInPlanMode(session, resolveSessionDroidPermissionModeOrNull(session)) ? "spec" : "auto";
 }
 
 function normalizeDroidSdkReasoningEffort(value: string | null | undefined): DroidSdkReasoningEffort | null {
@@ -12300,23 +12297,20 @@ function normalizeSessionNativePermissionControls(
       session.codexSandbox = resolveSessionCodexSandbox(session, config.codexSandboxMode);
     }
   } else if (session.provider === "droid") {
-    session.interactionMode = session.interactionMode === "plan" || session.permissionMode === "plan"
-      ? "plan"
-      : "default";
     // Materialising a fallback here would be read back as a real choice on the
     // next launch and pin it forever, which is what made the equivalent Claude
     // bug durable. Absence has to stay absent.
     const chosenDroidMode = resolveSessionDroidPermissionModeOrNull(session);
     if (chosenDroidMode) session.droidPermissionMode = chosenDroidMode;
     else delete session.droidPermissionMode;
+    // After the mode: Droid's own mode decides plan, not a generic word beside it.
+    Object.assign(session, settleDroidPlanMode(session, resolveSessionDroidPermissionModeOrNull(session)));
   } else if (session.provider === "muse") {
-    session.interactionMode = session.interactionMode === "plan" || session.permissionMode === "plan"
-      ? "plan"
-      : "default";
     const museMode = normalizePersistedMusePermissionMode(session.musePermissionMode)
       ?? musePermissionModeFromLegacyPermissionMode(session.permissionMode);
     if (museMode) session.musePermissionMode = museMode;
     else delete session.musePermissionMode;
+    session.interactionMode = museSessionInPlanMode(session) ? "plan" : "default";
   } else if (session.provider === "pi") {
     delete session.interactionMode;
   } else if (session.provider === "cursor") {
@@ -40594,7 +40588,7 @@ export function createAgentChatService(args: {
   };
 
   const resolveSessionMusePermissionMode = (session: AgentChatSession): AgentChatMusePermissionMode => {
-    if (session.interactionMode === "plan") return "denyUnmatched";
+    if (museSessionInPlanMode(session)) return "denyUnmatched";
     return normalizePersistedMusePermissionMode(session.musePermissionMode)
       ?? musePermissionModeFromLegacyPermissionMode(session.permissionMode)
       ?? "onRequest";
@@ -41049,7 +41043,12 @@ export function createAgentChatService(args: {
         const mode = normalizePersistedMusePermissionMode(notification.params.mode);
         if (mode) {
           runtime.appliedApprovalMode = mode;
-          if (managed.session.interactionMode !== "plan") managed.session.musePermissionMode = mode;
+          if (!museSessionInPlanMode(managed.session)) {
+            managed.session.musePermissionMode = mode;
+            // Muse's own change is newer than the stored word; a stale `plan`
+            // left beside a looser mode would read as plan mode.
+            managed.session.permissionMode = syncLegacyPermissionMode(managed.session) ?? managed.session.permissionMode;
+          }
           persistChatState(managed);
         }
         return;
@@ -55459,9 +55458,16 @@ export function createAgentChatService(args: {
       : requestedCodexSandbox ?? (policyDrivesPermissions ? "workspace-write" : undefined);
     const effectiveCodexConfigSource = permissionsPinned ? undefined : requestedCodexConfigSource;
     const requestedDroidPermissionMode = permissionsPinned ? undefined : requestedDroidPermissionModeArg;
+    // Plan wins: beside a generic `plan`, a looser Copilot, ACP or Devin mode
+    // is dropped and the chat reads its mode from the word. Here rather than
+    // in a parser, so every create path (a launch, the phone, the renderer's
+    // direct create) gets it. Droid and Muse settle it below.
+    const copilotModeBesideWord = nativeModeBesideWord("copilotPermissionMode", requestedCopilotPermissionModeArg, requestedPermMode);
+    const acpModeBesideWord = nativeModeBesideWord("acpPermissionMode", requestedAcpPermissionModeArg, requestedPermMode);
+    const devinModeBesideWord = nativeModeBesideWord("devinPermissionMode", requestedDevinPermissionModeArg, requestedPermMode);
     const requestedCopilotPermissionMode = permissionsPinned
       ? undefined
-      : normalizePersistedCopilotPermissionMode(requestedCopilotPermissionModeArg);
+      : normalizePersistedCopilotPermissionMode(copilotModeBesideWord);
     const requestedMusePermissionMode = permissionsPinned
       ? undefined
       : normalizePersistedMusePermissionMode(requestedMusePermissionModeArg);
@@ -55525,10 +55531,7 @@ export function createAgentChatService(args: {
         };
       }
       if (effectiveProvider === "droid") {
-        return {
-          interactionMode: effectiveInteractionMode === "plan" || effectivePermissionMode === "plan"
-            ? "plan" as const
-            : "default" as const,
+        const droidFields: Pick<AgentChatSession, "droidPermissionMode" | "opencodePermissionMode" | "permissionMode" | "interactionMode"> = {
           // No fallback: a substituted mode here is persisted and then read back
           // as a real selection, which is what kept the inheritance path dead.
           // The desktop composer always sends one; a launch that sends nothing
@@ -55536,6 +55539,14 @@ export function createAgentChatService(args: {
           droidPermissionMode: requestedDroidPermissionMode
             ?? droidPermissionModeFromLegacyPermissionMode(effectivePermissionMode)
             ?? legacyOpenCodePermissionModeToDroidPermissionMode(requestedOpenCodePermissionMode),
+          ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
+          ...(effectiveInteractionMode ? { interactionMode: effectiveInteractionMode } : {}),
+        };
+        // Droid's own mode decides plan: AGI with an older phone's `plan` is AGI.
+        Object.assign(droidFields, settleDroidPlanMode(droidFields, resolveSessionDroidPermissionModeOrNull(droidFields)));
+        return {
+          interactionMode: droidFields.interactionMode === "plan" ? "plan" as const : "default" as const,
+          droidPermissionMode: droidFields.droidPermissionMode,
         };
       }
       if (effectiveProvider === "copilot") {
@@ -55559,8 +55570,14 @@ export function createAgentChatService(args: {
         const museMode = requestedMusePermissionMode
           ?? musePermissionModeFromLegacyPermissionMode(effectivePermissionMode)
           ?? "allowAll";
+        // Read-only sent as `default` + `denyUnmatched` + `plan` stays Read-only.
+        const musePlan = museSessionInPlanMode({
+          musePermissionMode: museMode,
+          ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
+          ...(effectiveInteractionMode ? { interactionMode: effectiveInteractionMode } : {}),
+        });
         return {
-          interactionMode: effectivePermissionMode === "plan" ? "plan" as const : "default" as const,
+          interactionMode: musePlan ? "plan" as const : "default" as const,
           musePermissionMode: museMode,
         };
       }
@@ -55568,16 +55585,16 @@ export function createAgentChatService(args: {
       // read from; inside this object so the ceiling below clamps it too.
       const requestedAcpPermissionMode = !permissionsPinned
         && isAcpChatProvider(effectiveProvider)
-        && requestedAcpPermissionModeArg
-        && ACP_PERMISSION_MODES.includes(requestedAcpPermissionModeArg)
-        ? requestedAcpPermissionModeArg
+        && acpModeBesideWord
+        && ACP_PERMISSION_MODES.includes(acpModeBesideWord)
+        ? acpModeBesideWord
         : undefined;
       // Devin's own mode outranks both; a caller that named none gets the
       // generic word read as the mode it has always run as.
       const requestedDevinPermissionMode = !permissionsPinned
         && effectiveProvider === "devin"
-        && isAgentChatDevinPermissionMode(requestedDevinPermissionModeArg)
-        ? devinChatPermissionMode(requestedDevinPermissionModeArg)
+        && isAgentChatDevinPermissionMode(devinModeBesideWord)
+        ? devinChatPermissionMode(devinModeBesideWord)
         : undefined;
       return {
         opencodePermissionMode: requestedOpenCodePermissionMode
@@ -82547,8 +82564,15 @@ export function createAgentChatService(args: {
       : null;
     if (devinAfter) after.devinPermissionMode = devinAfter;
     if (interactionMode !== undefined) after.interactionMode = interactionMode ?? undefined;
-    // The same normalization the update ends with (Claude rebuilds its
-    // access mode from the generic word here).
+    // The same word rebuild and normalization the update ends with (Claude
+    // rebuilds its access mode from the generic word here). A Droid or Muse
+    // mode sent alone replaces a stale `plan` word first, as the update does.
+    Object.assign(after, syncPermissionWordAfterNativeUpdate(after, {
+      permissionMode,
+      interactionMode,
+      droidPermissionMode: update.nativePermissionPatch.droidPermissionMode,
+      musePermissionMode: normalizePersistedMusePermissionMode(update.nativePermissionPatch.musePermissionMode),
+    }, syncLegacyPermissionMode));
     normalizeSessionNativePermissionControls(after, resolveChatConfig());
     // On a cloud computer a Codex mode that writes runs with full access,
     // so the ceiling judges that, not the word the agent sent.
@@ -83650,6 +83674,17 @@ export function createAgentChatService(args: {
       }
     }
 
+    // A Droid or Muse mode sent without the generic word replaces the stored
+    // word before normalizing, so a stale `plan` cannot put the chat back in
+    // plan mode. The agent check above ran the same rebuild.
+    if (!permissionsPinned) {
+      Object.assign(managed.session, syncPermissionWordAfterNativeUpdate(managed.session, {
+        permissionMode,
+        interactionMode,
+        droidPermissionMode,
+        musePermissionMode: requestedMusePermissionMode,
+      }, syncLegacyPermissionMode));
+    }
     // A cloud computer's Codex chat keeps full access through any update (a
     // switch to Codex, a mode pick); the agent check above already counted it.
     applyCodexCloudFullAccess(managed.session);

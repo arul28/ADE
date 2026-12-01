@@ -13,7 +13,7 @@ import {
   legacyPermissionModeFromDroidPermissionMode,
   type AgentChatMusePermissionMode,
 } from "../../shared/types/chat";
-import type { AgentChatDevinPermissionMode } from "../../shared/types/chat";
+import type { AgentChatDevinPermissionMode, AgentChatDroidPermissionMode } from "../../shared/types/chat";
 import {
   devinChatPermissionMode,
   devinPermissionModeFromLegacyPermissionMode,
@@ -178,14 +178,21 @@ export function summarizeNativeControls(
     };
   }
   if (provider === "droid") {
+    // AGI's word is `full-auto` (its ladder rung, as `nativePermissionToCliMode`
+    // says). Never left out, or a host keeps the word an earlier level left.
     return {
       droidPermissionMode: controls.droidPermissionMode,
-      permissionMode: legacyPermissionModeFromDroidPermissionMode(controls.droidPermissionMode),
+      permissionMode: controls.droidPermissionMode === "agi"
+        ? "full-auto"
+        : legacyPermissionModeFromDroidPermissionMode(controls.droidPermissionMode),
     };
   }
   if (provider === "muse") {
     // Plan mode is `denyUnmatched` plus ADE's plan guidance, so a chat in plan
-    // reports `plan` whatever its stored approval mode is.
+    // reports `plan` whatever its stored approval mode is. Read-only also says
+    // `plan`, the one word every word-only reader runs as `denyUnmatched`; the
+    // explicit `default` interaction mode beside it keeps it out of plan mode
+    // on the host.
     return {
       interactionMode: controls.interactionMode,
       musePermissionMode: controls.musePermissionMode,
@@ -239,16 +246,44 @@ export function buildChatLaunchNativePayload(
   };
 }
 
-export function cliPermissionModeFromNativeControls(
-  modelId: string,
+/**
+ * A tracked CLI launch's generic word for `provider`. Send it with
+ * `cliNativeModeFields`, which carries what the word cannot (Droid AGI, a
+ * Devin terminal mode).
+ */
+export function cliPermissionModeForProvider(
+  provider: AgentChatProvider | ChatRuntimeProviderKey,
   controls: NativeControlState,
 ): AgentChatPermissionMode {
-  const provider = resolveChatRuntimeProvider(modelId) as CliProvider;
   // A Devin terminal has Normal, which a chat reads as Ask.
   if (provider === "devin") {
     return legacyPermissionModeFromDevinPermissionMode(devinModeFromControls(controls, "cli")) ?? "default";
   }
+  // A terminal launched from this word alone cannot run AGI; it keeps the
+  // narrower rung it always had rather than becoming Droid's auto-high.
+  if (provider === "droid" && controls.droidPermissionMode === "agi") return "default";
   return summarizeNativeControls(provider, controls).permissionMode ?? "default";
+}
+
+export function cliPermissionModeFromNativeControls(
+  modelId: string,
+  controls: NativeControlState,
+): AgentChatPermissionMode {
+  return cliPermissionModeForProvider(resolveChatRuntimeProvider(modelId) as CliProvider, controls);
+}
+
+/**
+ * The provider's own mode a tracked CLI launch carries beside the word, so the
+ * terminal runs what was picked: Droid's level (AGI has no word) and Devin's
+ * terminal mode (Normal, Ask and Smart have none). Empty for every other provider.
+ */
+export function cliNativeModeFields(
+  provider: AgentChatProvider | ChatRuntimeProviderKey,
+  controls: NativeControlState,
+): { droidPermissionMode?: AgentChatDroidPermissionMode; devinPermissionMode?: AgentChatDevinPermissionMode } {
+  if (provider === "droid" && controls.droidPermissionMode) return { droidPermissionMode: controls.droidPermissionMode };
+  if (provider === "devin") return { devinPermissionMode: devinModeFromControls(controls, "cli") };
+  return {};
 }
 
 export function applyUnifiedPermissionToNativeControls(

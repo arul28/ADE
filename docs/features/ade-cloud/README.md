@@ -257,7 +257,8 @@ server with `ADE_ACCOUNT_DIRECTORY_URL`.
   level, so it works from any machine. A CLI or shell header mounts it through
   `SessionCloudLaneButton`, scoped to the Work row's pin so Wake connects the
   session's machine. The phone's chat header and terminal screen show
-  `CloudLaneHeaderStateButton` (`WorkCloudMachine.swift`).
+  `CloudLaneHeaderStateButton` and its status sheet
+  (`CloudLaneStatusSheet.swift`, wording in `CloudLaneStatusModel.swift`).
 - **CLI**: `daex cloud` (`daex help cloud`), `daex chat create --machine cloud`.
 - **Phone**: the `cloud.read` / `cloud.write` sync commands.
 - `BringYourOwnCloudCard.tsx` is layout only behind
@@ -1590,6 +1591,14 @@ and cloud automations send it with no computer. Routes:
   it never makes two computers. Kinds `chat` or `lane` (a CLI goes as `lane` with
   `cli`). `lane.color` is the first palette color no listed lane uses.
   `project: { accountProjectId }` lets a caller with no computer start one.
+  The app's own launch args ride as `launch` (`cloudLaunchAppArgs`,
+  `shared/cloudLaneLaunch.ts`; the phone builds the same): each provider's own
+  mode, Copilot's tiers, plan mode, a preset, the issues. Over
+  `CLOUD_LAUNCH_MAX_ARGS_BYTES` they get lighter in one order: the display
+  text, then the issues' longest texts cut (never under 256 characters, ending
+  `[Cut to fit the size limit.]`), then the attachments. Settings that are over
+  on their own refuse the start before a computer is made
+  (`CLOUD_LAUNCH_TOO_BIG_MESSAGE`).
 - **Git credential** is checked from the vault or the GitHub App before the
   computer is made (`git_credential_missing`, `github_app_not_installed`).
 - **Join**: the computer's env carries `ADE_LAUNCH_ID` and a one-time
@@ -1602,7 +1611,9 @@ and cloud automations send it with no computer. Routes:
   the account server sends that email itself).
 - **Run**: the computer reads the facts, clones with its own Git sign-in,
   prefetches the agent's tool, and runs `chat.startLaunch` with the same ids,
-  posting stage changes (`PUT .../stages`). A provider that needs a sign-in there
+  posting stage changes (`PUT .../stages`). Its args are the app's own `launch`
+  with the facts on top (`launchPayloadOf`), checked by `chatLaunchArgs.ts`,
+  which keeps a provider's own mode or tier only when it is a listed value. A provider that needs a sign-in there
   reports `waiting_for_sign_in` (30 minutes on the computer, 45 on the server).
 - **The sign-in step's free way out**: on each read the server adds
   `signIn.freeModel`, the model **Start with … instead** moves the chat to, and

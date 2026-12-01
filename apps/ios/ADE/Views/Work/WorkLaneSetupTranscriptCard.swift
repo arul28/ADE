@@ -173,26 +173,31 @@ private struct WorkLaneSetupCompactCard: View {
           status: phaseStatus,
           size: 20
         )
+        // The whole title ("Lane set up in 7m 12s"): it wraps rather than cut.
         Text(title)
           .font(.footnote.weight(.semibold))
           .foregroundStyle(isWarningTone ? ADEColor.warning : ADEColor.textPrimary)
-          .lineLimit(1)
-        Spacer(minLength: 6)
-        let name = laneName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !name.isEmpty {
-          HStack(spacing: 3) {
-            WorkLaneLogoMark(color: WorkChatLaunchTone.running, size: 8)
-            Text(name)
-              .lineLimit(1)
-              .truncationMode(.middle)
-          }
-          .font(.caption2.weight(.medium))
-          .foregroundStyle(ADEColor.textSecondary)
-          .padding(.horizontal, 6)
-          .padding(.vertical, 2)
-          .background(ADEColor.recessedBackground.opacity(0.5), in: Capsule(style: .continuous))
-          .overlay(Capsule(style: .continuous).strokeBorder(ADEColor.glassBorder, lineWidth: 1))
+          .lineLimit(2)
+          .fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 0)
+      }
+      // The lane on its own line under the title, so neither cuts the other.
+      let name = laneName.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !name.isEmpty {
+        HStack(spacing: 3) {
+          WorkLaneLogoMark(color: WorkChatLaunchTone.running, size: 8)
+          Text(name)
+            .lineLimit(1)
+            .truncationMode(.middle)
         }
+        .font(.caption2.weight(.medium))
+        .foregroundStyle(ADEColor.textSecondary)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(ADEColor.recessedBackground.opacity(0.5), in: Capsule(style: .continuous))
+        .overlay(Capsule(style: .continuous).strokeBorder(ADEColor.glassBorder, lineWidth: 1))
+        .padding(.leading, 28)
+        .padding(.top, 5)
       }
       WorkChatLaunchProgressRail(segments: rail, height: 2.5)
         .padding(.top, 9)
@@ -224,3 +229,53 @@ private struct WorkLaneSetupCompactCard: View {
     .accessibilityElement(children: .combine)
   }
 }
+
+#if DEBUG
+/// A finished lane setup's compact card in a running chat, with a long lane
+/// name (`duo-cloud-lane-setup-done`). The bubble and the reply are stand-ins.
+struct WorkLaneSetupDoneFixture: View {
+  var body: some View {
+    NavigationStack {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 14) {
+          WorkChatMessageBubble(
+            message: WorkChatMessage(
+              id: "fixture-opener",
+              role: "user",
+              markdown: "Make the photo roulette game screen simpler: one big photo, two answers, and the score up top.",
+              timestamp: "2026-11-30T10:00:00Z",
+              turnId: nil,
+              itemId: nil
+            ),
+            maxUserBubbleWidth: 320,
+            onOpenFullOutput: {}
+          )
+          .frame(maxWidth: .infinity, alignment: .trailing)
+          WorkLaneSetupCompactCard(
+            title: "Lane set up in 7m 12s",
+            laneName: "Make the photo roulette game screen simpler and free for everyone",
+            phaseStatus: .done,
+            rows: [
+              WorkLaneSetupCompactRow(symbol: "arrow.triangle.branch", status: .done, label: "Fetch", detail: nil, percent: nil, startedAt: "2026-11-30T10:00:00Z", endedAt: "2026-11-30T10:00:41Z"),
+              WorkLaneSetupCompactRow(symbol: "folder", status: .done, label: "Check out", detail: nil, percent: nil, startedAt: "2026-11-30T10:00:41Z", endedAt: "2026-11-30T10:02:10Z"),
+              WorkLaneSetupCompactRow(symbol: "hammer", status: .done, label: "Environment", detail: nil, percent: nil, startedAt: "2026-11-30T10:02:10Z", endedAt: "2026-11-30T10:07:12Z"),
+            ],
+            rail: [
+              ChatLaunchRailSegment(id: "fetch", status: .done, fill: 1),
+              ChatLaunchRailSegment(id: "checkout", status: .done, fill: 1),
+              ChatLaunchRailSegment(id: "environment", status: .done, fill: 1),
+            ]
+          )
+          Text("I simplified the game screen: one photo, two answer buttons, and the score in the header.")
+            .font(.body)
+            .foregroundStyle(ADEColor.textPrimary)
+        }
+        .padding(16)
+      }
+      .background(ADEColor.pageBackground.ignoresSafeArea())
+      .navigationTitle("Photo roulette")
+      .navigationBarTitleDisplayMode(.inline)
+    }
+  }
+}
+#endif

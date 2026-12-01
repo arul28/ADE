@@ -389,38 +389,37 @@ describe("runBatchLaunch", () => {
     expect(result.createdLaneIds).toEqual(["lane-a"]);
   });
 
-  it("dispatches to launchCli (not launch) when sessionType is cli", async () => {
+  // The provider's own mode goes beside the word, as the Work CLI launch sends
+  // it, but only to the provider the form showed: a preset that runs another
+  // harness gets no stale Droid default.
+  it.each([
+    { name: "Claude in plan", config: { nativeControls: applyUnifiedPermissionToNativeControls("anthropic/claude-opus-4-8", "plan", defaultNativeControls()) }, sent: { provider: "claude", permissionMode: "plan" } },
+    { name: "Droid AGI", config: { modelId: "droid/claude-opus-4-5", nativeControls: { ...defaultNativeControls(), droidPermissionMode: "agi" as const } }, sent: { provider: "droid", permissionMode: "default", droidPermissionMode: "agi" } },
+    { name: "Devin Ask", config: { modelId: "devin/swe", nativeControls: { ...defaultNativeControls(), devinPermissionMode: "ask" as const } }, sent: { provider: "devin", permissionMode: "plan", devinPermissionMode: "ask" } },
+    { name: "a Droid preset picked on a Claude form", config: { nativeControls: applyUnifiedPermissionToNativeControls("anthropic/claude-opus-4-8", "plan", defaultNativeControls()), presetLaunch: { presetId: "preset-1", harness: "droid" as const, model: "claude-opus-4-5" } }, sent: { provider: "droid", permissionMode: "plan", presetId: "preset-1" } },
+  ])("dispatches a CLI session to launchCli with its own mode: $name", async ({ config, sent }) => {
     const createLane = vi.fn(async (args: { linearIssue?: LaneLinearIssue }) => ({ id: `lane-${args.linearIssue!.id}` }));
     const launch = vi.fn(async () => ({ id: "sess" }));
-    const launchCli = vi.fn(async (args: { laneId: string; kickoffPrompt: string }) => {
+    const launchCli = vi.fn(async (args: Parameters<NonNullable<BatchLaunchDeps["launchCli"]>>[0]) => {
       void args;
       return { sessionId: "cli-1" };
     });
 
-    const entries = [
-      {
-        issue: makeIssue({ id: "a", identifier: "ENG-7" }),
-        config: makeConfig({
-          sessionType: "cli",
-          nativeControls: applyUnifiedPermissionToNativeControls(
-            "anthropic/claude-opus-4-8",
-            "plan",
-            defaultNativeControls(),
-          ),
-        }),
-      },
-    ];
+    const entries = [{ issue: makeIssue({ id: "a", identifier: "ENG-7" }), config: makeConfig({ sessionType: "cli", ...config }) }];
     const result = await runBatchLaunch(entries, { createLane, launch, launchCli }, { onItem: vi.fn() });
 
     expect(launch).not.toHaveBeenCalled();
     expect(launchCli).toHaveBeenCalledTimes(1);
-    expect(launchCli.mock.calls[0]?.[0]).toMatchObject({
+    const args = launchCli.mock.calls[0]![0];
+    expect(args).toMatchObject({
       laneId: "lane-a",
-      permissionMode: "plan",
+      ...sent,
       // Generic kickoff; the issue identity rides on linearIssues (per-issue).
       linearIssues: [expect.objectContaining({ id: "a" })],
     });
-    expect(launchCli.mock.calls[0]?.[0]?.kickoffPrompt).not.toMatch(/[A-Z]{2,}-\d+/);
+    const nativeModes = Object.fromEntries(Object.entries(args).filter(([key]) => key === "droidPermissionMode" || key === "devinPermissionMode"));
+    expect(nativeModes).toEqual(Object.fromEntries(Object.entries(sent).filter(([key]) => key in { droidPermissionMode: 1, devinPermissionMode: 1 })));
+    expect(args.kickoffPrompt).not.toMatch(/[A-Z]{2,}-\d+/);
     expect(result.createdSessionIds).toEqual(["cli-1"]);
   });
 

@@ -575,6 +575,34 @@ export function permissionCeilingClamp(
   return { requested, level: ceiling, patch: permissionFieldsForLevel(fields.provider, ceiling) };
 }
 
+/** The provider's own modes a tracked CLI launch carries beside the generic word. */
+export type CliNativePermissionModes = {
+  droidPermissionMode?: AgentChatDroidPermissionMode | null;
+  musePermissionMode?: AgentChatMusePermissionMode | null;
+  /** Devin's terminal mode. */
+  devinPermissionMode?: AgentChatDevinPermissionMode | null;
+};
+
+/**
+ * An agent's CLI launch modes capped at `ceiling`, the rule
+ * `clampGenericPermissionMode` applies to the word: a mode above the ceiling
+ * becomes its provider's mode for the ceiling, one at or under it stays, and
+ * an absent one stays absent. These modes win over the word when the CLI
+ * starts (`buildTrackedCliLaunchCommand`), so capping the word alone is not enough.
+ */
+export function clampCliNativePermissionModes(
+  modes: CliNativePermissionModes,
+  ceiling: PermissionLevel,
+): CliNativePermissionModes {
+  const above = (level: PermissionLevel) => permissionLevelRank(level) > permissionLevelRank(ceiling);
+  const clamped: CliNativePermissionModes = {};
+  const { droidPermissionMode: droid, musePermissionMode: muse, devinPermissionMode: devin } = modes;
+  if (droid) clamped.droidPermissionMode = above(permissionLevelForDroid(droid)) ? DROID_BY_LEVEL[ceiling] : droid;
+  if (muse) clamped.musePermissionMode = above(permissionLevelForMuse(muse)) ? MUSE_BY_LEVEL[ceiling] : muse;
+  if (devin) clamped.devinPermissionMode = above(permissionLevelForDevin(devin)) ? DEVIN_BY_LEVEL[ceiling] : devin;
+  return clamped;
+}
+
 /** A permission level from untrusted JSON (a wire claim, a state file), or null. */
 export function readPermissionLevel(value: unknown): PermissionLevel | null {
   return typeof value === "string" && (PERMISSION_LEVELS as readonly string[]).includes(value)

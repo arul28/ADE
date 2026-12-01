@@ -55,8 +55,8 @@ const per = (unit: CloudRateUnit) => (unit === "hour" ? "an hour" : "a minute");
 const shortPer = (unit: CloudRateUnit) => (unit === "hour" ? "/h" : "/min");
 
 /**
- * A rate's shown number of credits, exact ("8", "2.5"): never rounded down
- * like a balance (`words.num`), so a rate never reads lower than it is.
+ * A rate's shown number of credits ("8", "2.5"), rounded to the nearest
+ * hundredth: not floored like a balance (`words.num`).
  */
 export function cloudRateNumber(milli: number, words: CloudUnitWords): string {
   return words.count(Math.max(0, milli) / 1000).split(" ")[0]!;
@@ -382,7 +382,7 @@ export function cloudPriceWhyLine(
   if (price.rateMilli === price.otherRateMilli) return null;
   if (price.now === "ad") {
     const until = price.adUntil != null && Number.isFinite(price.adUntil) ? timeText(price.adUntil) : null;
-    if (!view.on) return until ? `Ads are off, but an earlier ad time keeps the price with ads until ${until}.` : CLOUD_AD_TIME_HOLDS_LINE;
+    if (!view.on) return until ? `Price with ads until ${until}.` : CLOUD_AD_TIME_HOLDS_LINE;
     return until ? `Price with ads until ${until}, or later while you keep chatting.` : "Price with ads.";
   }
   switch (price.reason as CloudFullPriceReason | null) {

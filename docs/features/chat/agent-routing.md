@@ -14,6 +14,7 @@ Paths are under `apps/desktop/src/`.
 | `shared/chatModelSwitching.ts` | Mid-session model list rules. |
 | `shared/permissionLadder.ts` | The four autonomy levels mapped onto every family. |
 | `main/services/chat/permissionMapping.ts` | Abstract `AgentChatPermissionMode` → native fields (one way only). |
+| `main/services/chat/sessionPermissionControls.ts` | When a provider's own mode and the word disagree: plan wins at create, Droid and Muse plan reads, the word rebuilt after a native-only update. |
 | `shared/codexApprovalPolicy.ts` | Which approval policies each Codex interface accepts. |
 | `main/services/chat/identitySessionPolicy.ts` | CTO permission pin and lane resolution. |
 | `main/services/chat/crossProviderReplayFork.ts`, `claudeReplayOverflowRecovery.ts` | Replay budget for cross-provider forks; Claude overflow retry. |
@@ -464,6 +465,24 @@ Muse approval modes map from the ladder (`MUSE_BY_LEVEL`): plan →
 `denyUnmatched` (plus DAEX plan guidance), ask → `promptUnmatched`, auto-edit →
 `onRequest`, full-auto → `allowAll`.
 
+Plan mode for Droid and Muse is read from the provider's own fields, not from
+the generic `permissionMode` beside them (`droidSessionInPlanMode`,
+`museSessionInPlanMode`). Droid plans exactly when its level is `read-only`;
+`agi` never plans (its word is `full-auto`). Muse plans when `interactionMode`
+is `plan`; Read-only travels as `interactionMode: default` +
+`denyUnmatched` + `plan` (the desktop) or `default` (newer phones), and both
+stay Read-only. The `default` form needs a brain whose create parser keeps
+`musePermissionMode` (`chatLaunchArgs.ts`); an older brain drops it and runs
+`default` as `onRequest`. When the fields disagree, the narrower mode wins. An update
+that sends only the native field rebuilds the stored word first
+(`syncPermissionWordAfterNativeUpdate`), so a stale `plan` never comes back.
+Copilot, the ACP providers and Devin let their own mode win over the word, so
+`createSession` keeps one beside a generic `plan` only when it also reads as
+plan (`nativeModeBesideWord`; Devin's Ask does), and the chat starts in plan.
+These rules live in `sessionPermissionControls.ts` and run on every create
+path: a launch, the phone, a DAEX Cloud computer and the renderer's direct
+create.
+
 ### The permission ladder
 
 `shared/permissionLadder.ts` maps four levels onto every family so a family
@@ -505,7 +524,11 @@ child (Codex `config-toml`) = above any ceiling.
   dropped first.
 - Create clamps with one info notice; updates that would exceed the ceiling are
   refused; CLI children (`start_cli_session`, `spawn_agent`, `chat.launchCli`)
-  clamp with `clampGenericPermissionMode`.
+  clamp the word with `clampGenericPermissionMode` and the provider's own mode
+  (`droidPermissionMode`, `musePermissionMode`, `devinPermissionMode`) with
+  `clampCliNativePermissionModes`. A tracked CLI launch lets that own mode win
+  over the word, so clamping only the word is not enough. An agent's own mode
+  that is not one of the provider's values is dropped.
 - Not capped: the CTO (`callerIsTrustedCto`), a person, a caller with no
   `runtimeActor`. A tracked CLI caller takes its terminal's launch permission.
   Callers from another project or machine use `externalChatContext`

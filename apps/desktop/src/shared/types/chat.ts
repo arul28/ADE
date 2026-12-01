@@ -420,8 +420,14 @@ export const AGENT_CHAT_COPILOT_PERMISSION_MODE_VALUES = [
   "plan", "ask", "assisted", "auto-edit", "full-auto",
 ] as const satisfies readonly AgentChatCopilotPermissionMode[];
 export type AgentChatCopilotContextTier = "default" | "long_context";
+export const AGENT_CHAT_COPILOT_CONTEXT_TIER_VALUES = [
+  "default", "long_context",
+] as const satisfies readonly AgentChatCopilotContextTier[];
 /** `balance` is Copilot's "Standard". `efficiency` is retired: kept only so saved values parse, then moved to `balance`. */
 export type AgentChatCopilotAutoTier = "efficiency" | "balance" | "intelligence";
+export const AGENT_CHAT_COPILOT_AUTO_TIER_VALUES = [
+  "efficiency", "balance", "intelligence",
+] as const satisfies readonly AgentChatCopilotAutoTier[];
 /**
  * Muse Code's own approval modes (MSP `ApprovalMode`), most cautious first. The
  * value is sent verbatim as `approvalMode` on `session/start` and
@@ -3289,6 +3295,9 @@ export type AgentChatAcpConfigSnapshot = {
  * rejects the modes it cannot honor) at the launch/spawn boundary.
  */
 export type AgentChatAcpPermissionMode = "plan" | "default" | "auto-edit" | "auto" | "yolo";
+export const AGENT_CHAT_ACP_PERMISSION_MODE_VALUES = [
+  "plan", "default", "auto-edit", "auto", "yolo",
+] as const satisfies readonly AgentChatAcpPermissionMode[];
 
 /**
  * `"acp"` is one source for all four ACP providers: the permission round-trip
@@ -4982,6 +4991,12 @@ export type AgentChatLaunchCliArgs = {
   /** @deprecated Use fastMode. Accepted for older renderer/IPC callers. */
   codexFastMode?: boolean | null;
   permissionMode?: AgentChatPermissionMode;
+  /** Droid's own level; wins over `permissionMode` (the word cannot carry AGI). */
+  droidPermissionMode?: AgentChatDroidPermissionMode | null;
+  /** Muse's own approval mode; wins over `permissionMode`. */
+  musePermissionMode?: AgentChatMusePermissionMode | null;
+  /** Devin's own terminal mode; wins over `permissionMode` (the word cannot carry Ask). */
+  devinPermissionMode?: AgentChatDevinPermissionMode | null;
   /** Prompt submitted to the CLI agent once it starts. */
   kickoffPrompt: string;
   /** Linear issues to attach to the new session before spawn. */

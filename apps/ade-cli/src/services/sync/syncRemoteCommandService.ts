@@ -38,6 +38,7 @@ import {
   AGENT_CHAT_DROID_PERMISSION_MODE_VALUES,
   AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES,
   droidPermissionModeFromLegacyPermissionMode,
+  isAgentChatDevinPermissionMode,
   isAgentChatDroidPermissionMode,
   isAgentChatTurnRecoveryAction,
   normalizeAgentChatSessionMetadataFields,
@@ -316,10 +317,12 @@ import {
   buildTrackedCliLaunchCommand,
   deriveTrackedCliInitialInputSessionMeta,
   isLaunchProfile,
+  isMusePermissionMode,
   isTrackedCliPermissionMode,
   LAUNCH_PROFILE_TITLE,
   LAUNCH_PROFILE_TOOL_TYPE,
   resolveCleanShellLaunchFields,
+  trackedCliNativeModes,
   clampLaunchProfilePermissionMode,
   validateLaunchProfilePermissionMode,
   type TrackedCliLaunchCommand,
@@ -2202,6 +2205,9 @@ function parseAgentChatLaunchCliArgs(value: Record<string, unknown>): AgentChatL
   const title = asTrimmedString(value.title);
   const disposition = value.disposition === "background" ? "background" : undefined;
   const fastMode = asOptionalBoolean(value.fastMode);
+  const droidPermissionMode = asTrimmedString(value.droidPermissionMode);
+  const musePermissionMode = asTrimmedString(value.musePermissionMode);
+  const devinPermissionMode = asTrimmedString(value.devinPermissionMode);
   return {
     laneId: requireString(value.laneId, "chat.launchCli requires laneId."),
     provider: requireString(value.provider, "chat.launchCli requires provider.") as AgentChatLaunchCliArgs["provider"],
@@ -2211,6 +2217,10 @@ function parseAgentChatLaunchCliArgs(value: Record<string, unknown>): AgentChatL
     ...(fastMode !== undefined ? { fastMode } : {}),
     ...(value.fastTier === "ultrafast" ? { fastTier: "ultrafast" as const } : {}),
     ...(permissionMode ? { permissionMode: permissionMode as AgentChatLaunchCliArgs["permissionMode"] } : {}),
+    // A provider's own mode, only when it is one of that provider's modes.
+    ...(isAgentChatDroidPermissionMode(droidPermissionMode) ? { droidPermissionMode } : {}),
+    ...(isMusePermissionMode(musePermissionMode) ? { musePermissionMode } : {}),
+    ...(isAgentChatDevinPermissionMode(devinPermissionMode) ? { devinPermissionMode } : {}),
     ...(asTrimmedString(value.instanceId) ? { instanceId: asTrimmedString(value.instanceId) } : {}),
     ...(asTrimmedString(value.presetId) ? { presetId: asTrimmedString(value.presetId) } : {}),
     ...(asTrimmedString(value.credentialId) ? { credentialId: asTrimmedString(value.credentialId) } : {}),
@@ -2455,6 +2465,14 @@ function parseStartCliSessionArgs(value: Record<string, unknown>): SyncStartCliS
   if (droidPermissionMode && provider !== "droid") {
     throw new Error("work.startCliSession droidPermissionMode is only supported for Droid.");
   }
+  // Muse's and Devin's own modes are kept only for that provider and only when
+  // real. A mismatched or unknown one is left out, not refused: a newer phone
+  // may know a mode this host does not, and the word it sends beside it is the
+  // narrower fallback the CLI then starts from.
+  const { musePermissionMode, devinPermissionMode } = trackedCliNativeModes(provider, {
+    musePermissionMode: asTrimmedString(value.musePermissionMode),
+    devinPermissionMode: asTrimmedString(value.devinPermissionMode),
+  });
   const initialInput = typeof value.initialInput === "string" && value.initialInput.trim().length > 0
     ? value.initialInput.slice(0, 20_000)
     : null;
@@ -2466,6 +2484,8 @@ function parseStartCliSessionArgs(value: Record<string, unknown>): SyncStartCliS
     provider,
     permissionMode: parseCliPermissionMode(value.permissionMode),
     ...(droidPermissionMode !== undefined ? { droidPermissionMode } : {}),
+    ...(musePermissionMode ? { musePermissionMode } : {}),
+    ...(devinPermissionMode ? { devinPermissionMode } : {}),
     title: asTrimmedString(value.title),
     initialInput,
     cols: asOptionalNumber(value.cols),
@@ -4972,15 +4992,16 @@ function registerWorkRemoteCommands({ args, register }: RemoteCommandRegistratio
         presetEnv: remotePreset?.env ?? null,
       });
     const resolvedModel = trackedPreset?.model || parsed.modelId || parsed.model || null;
+    // Droid's, Muse's or Devin's own mode, in the command and in the resume
+    // metadata, so a resumed CLI keeps the mode it started with.
+    const nativeModes = trackedCliNativeModes(provider, parsed);
     const resumeMetadata = provider === "shell"
       ? null
       : buildCliIdentityResumeMetadata({
           provider,
           targetId: provider === "claude" ? preassignedSessionId ?? null : null,
           permissionMode,
-          ...(parsed.droidPermissionMode !== undefined
-            ? { droidPermissionMode: parsed.droidPermissionMode }
-            : {}),
+          ...nativeModes,
           model: resolvedModel,
           reasoningEffort: parsed.reasoningEffort ?? null,
           fastMode: parsed.fastMode ?? null,
@@ -5002,7 +5023,7 @@ function registerWorkRemoteCommands({ args, register }: RemoteCommandRegistratio
         provider,
         permissionMode,
         sessionActivityReportingEnabled: args.sessionActivityReportingEnabled,
-        ...(parsed.droidPermissionMode !== undefined ? { droidPermissionMode: parsed.droidPermissionMode } : {}),
+        ...nativeModes,
         sessionId: preassignedSessionId,
         model: parsed.modelId ?? parsed.model ?? undefined,
         reasoningEffort: parsed.reasoningEffort ?? undefined,
