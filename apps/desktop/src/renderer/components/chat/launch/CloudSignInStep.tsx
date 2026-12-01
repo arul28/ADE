@@ -87,7 +87,10 @@ export function CloudSignInWayOuts({ signIn, words, launchId, className, onChang
   );
 }
 
-/** "Start with {model} instead": the same message on the same computer, on DAEX Free Models. */
+/**
+ * "Start with {model} instead": the same message on the same computer, on the
+ * free model the server named (a DAEX Free Model, else OpenCode Zen's).
+ */
 function FreeModelWayOut({ launchId, label, note, className, onMoved }: {
   launchId: string;
   label: string;

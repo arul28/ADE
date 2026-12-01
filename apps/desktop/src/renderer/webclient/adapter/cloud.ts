@@ -655,7 +655,7 @@ export function createWebCloudNamespace(
       return fetch(impUrl, { mode: "no-cors", credentials: "omit", keepalive: true }).then(() => true, () => false);
     },
     // ADE Free Models: account level, no pin, straight to the account server like the cards.
-    setFreeModelsConsent: async (consent) => (await accountClient.cloudApi()?.freeModelsConsent(consent)) ?? null,
+    setFreeModelsConsent: async (consent, termsVersion) => (await accountClient.cloudApi()?.freeModelsConsent(consent, termsVersion)) ?? null,
     freeModelsSeen: async (input) => {
       const api = accountClient.cloudApi();
       if (!api) return false;

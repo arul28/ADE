@@ -130,6 +130,10 @@ export type GravityEnv = CloudEnv & {
   GRAVITY_INFERENCE_COUNTRIES?: string;
   /** Gravity's inference API. Default `https://inference.trygravity.ai/v1`. */
   GRAVITY_INFERENCE_BASE?: string;
+  /** Secret. The paid fallback's key (`freeModelsFallback.ts`). Unset: the fallback is off. */
+  OPENROUTER_FREE_MODELS_KEY?: string;
+  /** The highest the `free_models_fallback` setting may go: `off` (default, a hard off) or `on`. */
+  FREE_MODELS_FALLBACK?: string;
   /** The highest the `pricing_v3` setting may go (`adPrice.ts`): `off` (default, a hard off), `testers` or `all`. */
   PRICING_V3?: string;
   /** The highest the `gravity_timed_cards` and `gravity_routed_cards` settings may go (`sponsoredCards.ts`): `off` (default, a hard off), `testers` or `all`. */
@@ -937,16 +941,18 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   // An ask with no text asks nothing: no card (a kept one included), no proof, no mark, no notice, no meter
   // start over. Checked before any kept answer is read, so a kept answer never backs an ask that asks nothing.
   if (!messages.length) return none("no_fill");
+  // From the network of the account's own cloud computers: no proof, nothing sent to Gravity, no DAEX Free
+  // Models meter start over. Under Pricing v3 for every chat; with it off, for a DAEX Free Models chat (the
+  // Free plan's cards then keep their own rules). From DAEX Cloud's network otherwise (a VPN there): under
+  // Pricing v3 it counts, and the owner hears of it.
+  const asn = requestNetwork(request);
+  const network = v3 || free ? await cloudNetworkOf(env, userId, asn, now) : null;
+  // The ask at the send is refused the same way, and noted only once: by the ask at the reply's end.
+  if (network === "own") {
+    if (!atSend) await noteUnverified(env, account, targets, asn, now, waitUntil);
+    return none("unverified");
+  }
   if (v3) {
-    // From the network of the account's own cloud computers: no proof, nothing sent to Gravity. From
-    // DAEX Cloud's network otherwise (a VPN there): it counts, and the owner hears of it.
-    const asn = requestNetwork(request);
-    const network = await cloudNetworkOf(env, userId, asn, now);
-    // The ask at the send is refused the same way, and noted only once: by the ask at the reply's end.
-    if (network === "own") {
-      if (!atSend) await noteUnverified(env, account, targets, asn, now, waitUntil);
-      return none("unverified");
-    }
     // The ask at the send proves nothing and delivers no notice: both stay with the ask at the
     // reply's end, made only while the card's place is on screen in a window in front. A timed
     // card delivers no notice either (the notice is a reply's), and its proof counts (and a proof

@@ -572,7 +572,11 @@ it.
   none, and DAEX Free Models rows come only while their switch reaches the
   account. The picker gets
   `openCodeAssumed`, so the tab's machine is never probed, and the sign-in
-  check never asks for a key for a free model.
+  check never asks for a key for a free model. With nothing on the account
+  to run a chat there, a fresh draft starts on a free model chosen from the
+  account, not a machine; a DAEX Free Model with no yes yet asks for it with
+  the consent sheet at Send, and a no sends the same message on Zen
+  ([DAEX Cloud › A new chat with nothing signed in](../ade-cloud/README.md#a-new-chat-with-nothing-signed-in)).
 - **A held free plan on DAEX Cloud.** When `freePlan.github` holds a free
   account (why its hours are 0), the label above the box and a resting lane
   computer's Work tool (`cloudToolGate.tsx`) show `CloudFreeGithubHold` with

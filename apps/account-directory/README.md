@@ -988,7 +988,7 @@ every rule: `docs/features/ade-cloud/README.md` (DAEX Free Models).
 
 | Route | What it does |
 | --- | --- |
-| `PUT /cloud/free-models/consent` | `{ consent: "granted" \| "declined" }`, per account, with the hashed email and the terms version. Answers `CloudFreeModelsState`. |
+| `PUT /cloud/free-models/consent` | `{ consent: "granted" \| "declined", termsVersion? }`, per account, with the hashed email and, for a yes, the terms version the app showed (none: 1; never lowers a newer yes). Answers `CloudFreeModelsState`. |
 | `POST /cloud/free-models/seen` | `{ chatId, device }`: someone has the chat open (their address from `cf-connecting-ip`). |
 | `GET /cloud/free-models/v1/models` | The aliases, in OpenAI's list shape. |
 | `POST /cloud/free-models/v1/chat/completions` | One model call, chat in `X-ADE-Chat-Id`; refusals are OpenAI errors with a `CloudFreeModelsErrorCode`. |
@@ -1006,6 +1006,21 @@ off, `testers`, `all`), `GRAVITY_INFERENCE_COUNTRIES` (default `US,CA`) and
 `GRAVITY_INFERENCE_BASE` (default `https://inference.trygravity.ai/v1`).
 Missing any key, the account state leaves `freeModels` out and the routes
 answer `free_models_off`.
+
+The paid fallback (`src/cloud/freeModelsFallback.ts`, migration `0090`)
+serves `deepseek-v4.1-flash` only, and only for an account whose yes is to
+terms version 2 or newer (they name other model providers); a
+`glm-5.3-flash` call Gravity's capacity refuses, or an older yes's, gets the
+answer it gets without it. Configuration: the
+secret `OPENROUTER_FREE_MODELS_KEY` (`wrangler secret put
+OPENROUTER_FREE_MODELS_KEY [--env production]`) and the var
+`FREE_MODELS_FALLBACK` (the highest the instant `free_models_fallback`
+setting may go: unset or `off` is a hard off, then `on`, then `only`, which
+sends every call it serves there first). Its spend is bounded a
+UTC day by the instant settings `free_models_fallback_daily_usd` (every
+account, default $20) and `free_models_fallback_account_daily_usd` (one
+account, default $5), kept in `cloud_free_model_spend`. It is not part of
+the month's cost estimate; the daily report has its own line.
 
 ## The account lane index
 

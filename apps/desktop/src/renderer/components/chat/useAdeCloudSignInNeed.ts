@@ -20,12 +20,17 @@
  * A free model (`shared/freeModels.ts`: OpenCode Zen's, or an ADE Free
  * Model) needs no sign-in or key, so it never holds Send here.
  *
+ * The same read answers whether the account has nothing to run a chat with
+ * on DAEX Cloud (`cloudAccountNothingSignedIn`), for the new chat's free
+ * default (`useFreeModelsDraft`). The last answer is kept after the draft
+ * moves to a free model (which reads nothing).
+ *
  * Cost: reads only while a draft is bound for ADE Cloud with a provider
  * picked, on open and on the two change events. No timer, no poll.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { isProviderLoginProvider, type ProviderLoginProvider } from "../../../shared/types/providerLogins";
-import { isFreeModelId } from "../../../shared/freeModels";
+import { cloudAccountNothingSignedIn, isFreeModelId } from "../../../shared/freeModels";
 import { adeCloudSettingsSearch } from "../settings/SettingsMachineScope";
 import {
   adeCloudProviderSignIn,
@@ -73,6 +78,8 @@ export function useAdeCloudSignInNeed({
   blockReason: string | null;
   /** Opens Settings › Providers › ADE Cloud on the provider's page (Claude's has the pass sheet). */
   openSignIn: () => void;
+  /** The account has nothing a DAEX Cloud computer could run a chat with; null while not known. */
+  accountNothingSignedIn: boolean | null;
 } {
   const active = enabled && Boolean(provider) && !isFreeModelId(modelId);
   const [state, setState] = useState<AdeCloudSignInParts | null>(null);
@@ -132,5 +139,9 @@ export function useAdeCloudSignInNeed({
     if (!needProvider) return;
     navigate(`/settings${adeCloudSettingsSearch({ provider: needProvider })}`);
   }, [navigate, needProvider]);
-  return { need, recheck, blockReason, openSignIn };
+  const accountNothingSignedIn = useMemo(
+    () => (state?.account.state === "ok" ? cloudAccountNothingSignedIn(state.account.status, state.saved) : null),
+    [state],
+  );
+  return { need, recheck, blockReason, openSignIn, accountNothingSignedIn };
 }

@@ -125,6 +125,42 @@ func workPickFreeDefaultModelId(freeModelIds: [String], preferred: [String]) -> 
   return candidates.first
 }
 
+/// OpenCode Zen's free model a new chat starts on when nothing else is
+/// preferred (`FREE_MODEL_FALLBACK_DEFAULT_ID` in `shared/modelRegistry.ts`).
+let workFreeModelFallbackDefaultId = "opencode/opencode/big-pickle"
+
+/// Whether the account has nothing a DAEX Cloud computer could run a chat
+/// with, from `GET /cloud/sign-ins`: no saved DAEX Cloud key, no Claude pass,
+/// no sign-in carried there. Nil when not known (not read, the vault didn't
+/// answer, or a server that leaves `carried` out). Only `true` starts a new
+/// DAEX Cloud chat on a free model. The desktop's rule is
+/// `cloudAccountNothingSignedIn` in `shared/freeModels.ts`.
+func workCloudNothingSignedIn(_ signIns: CloudAccountSignIns?) -> Bool? {
+  guard let signIns, !signIns.unknown, !signIns.carried.isEmpty else { return nil }
+  return !signIns.signIns.contains(where: { $0.saved })
+    && signIns.claudePasses == 0
+    && !signIns.carried.values.contains(true)
+}
+
+/// The free model a new DAEX Cloud chat starts on when the account has
+/// nothing to run one with there, or nil (`cloudChatFreeDefaultModelId` in
+/// `shared/freeModels.ts`): the first DAEX Free Model DAEX Cloud lists while
+/// they run for this person and they have not said no (the first message
+/// asks, in `submitOnCloud`), else OpenCode Zen's.
+func workCloudFreeDefaultModelId(freeModels: CloudFreeModelsState?, listedModelIds: [String]) -> String? {
+  if let freeModels, freeModels.available, freeModels.locked == nil,
+     freeModels.throttle != CloudFreeModelsState.paused,
+     freeModels.consent != CloudSponsoredState.declined {
+    for model in workAdeFreeModels {
+      if let id = listedModelIds.first(where: { workAdeFreeModel(modelId: $0)?.alias == model.alias }) { return id }
+    }
+  }
+  return workPickFreeDefaultModelId(
+    freeModelIds: listedModelIds.filter { workIsFreeModel($0) },
+    preferred: [workFreeModelFallbackDefaultId]
+  )
+}
+
 /// Search finds a free model by its badge ("free") and its source ("zen").
 func workFreeModelMatchesSearch(_ modelId: String, needle: String) -> Bool {
   guard !needle.isEmpty, let entry = workFreeModelEntry(modelId: modelId) else { return false }
@@ -741,12 +777,15 @@ struct WorkFreeModelsSetupPane: View {
 /// The one-time sheet before a person's first ADE Free Model: they are free
 /// because each chat that uses one shows sponsored cards, and what Gravity
 /// receives. Agree saves the account's yes (`PUT /cloud/free-models/consent`),
-/// on every device at once; Not now picks nothing.
+/// on every device at once; Not now picks nothing (and saves the no when
+/// `onDecline` is set: the first message of a DAEX Cloud chat).
 struct WorkFreeModelsConsentSheet: View {
   let modelName: String
   /// Saves the yes: nil when it worked, else the sentence to show.
   let onAgree: @MainActor () async -> String?
   let onNotNow: () -> Void
+  /// Saves the no instead of only closing: nil when it worked, else the sentence to show.
+  var onDecline: (@MainActor () async -> String?)? = nil
   @State private var busy = false
   @State private var error: String?
 
@@ -783,7 +822,7 @@ struct WorkFreeModelsConsentSheet: View {
         HStack(spacing: 8) {
           WorkSponsoredCTA(title: "Agree", primary: true) { agree() }
             .disabled(busy)
-          WorkSponsoredCTA(title: "Not now") { onNotNow() }
+          WorkSponsoredCTA(title: "Not now") { notNow() }
             .disabled(busy)
         }
       }
@@ -822,6 +861,17 @@ struct WorkFreeModelsConsentSheet: View {
       busy = false
     }
   }
+
+  private func notNow() {
+    guard let onDecline else { return onNotNow() }
+    guard !busy else { return }
+    busy = true
+    error = nil
+    Task { @MainActor in
+      error = await onDecline()
+      busy = false
+    }
+  }
 }
 
 /// The one sheet an ADE Free Model opens before it's picked. It reads the
@@ -838,6 +888,8 @@ struct WorkFreeModelsGateSheet: View {
   /// Unlocked, and the person already agreed: pick the model.
   let onReady: () -> Void
   let onClose: () -> Void
+  /// Not now saves the no (`WorkFreeModelsConsentSheet.onDecline`); nil only closes.
+  var onDecline: (@MainActor () async -> String?)? = nil
   @ObservedObject private var accountStore = AccountCloudStore.shared
 
   private enum Phase: Equatable {
@@ -869,7 +921,7 @@ struct WorkFreeModelsGateSheet: View {
       case .locked(let lock):
         WorkFreeModelsLockSheet(lock: lock, modelName: modelName, onDone: onClose)
       case .consent:
-        WorkFreeModelsConsentSheet(modelName: modelName, onAgree: onAgree, onNotNow: onClose)
+        WorkFreeModelsConsentSheet(modelName: modelName, onAgree: onAgree, onNotNow: onClose, onDecline: onDecline)
       case .ready, .gone:
         ProgressView()
           .controlSize(.small)

@@ -20,6 +20,7 @@ import { adeCloudDoBlock, useAdeCloudAccess, useAdeCloudEnabled } from "../../st
 import { isWebClientMode } from "../../lib/webClientMode";
 import { accountCloudLaunchesAvailable } from "../../state/accountCloudLaunches";
 import { cloudRemoteSignInOf, cloudRemoteSignInRefusal } from "../../../shared/accountCloudLaunches";
+import { cloudSignInsNothingSignedIn, type CloudAccountSignInsFacts } from "../../../shared/freeModels";
 import { rootAppStoreApi, useRootAppStore } from "../../state/appStore";
 import { cloudMacOfferOf, cloudMacProviderRefusal, cloudMacTimeAt, type CloudComputerOs } from "../../../shared/cloudMac";
 import { pickCloudDefaultTier } from "../../lib/cloudDefaultTier";
@@ -336,39 +337,64 @@ export const ANTIGRAVITY_NOT_CARRIED_SENTENCE =
  * Read once when Antigravity is picked with ADE Cloud, and again on window
  * focus (a sign-in on the computer, then back here). No timer. Account level,
  * so no pin.
+ *
+ * On ADE Web the same read (`GET /cloud/sign-ins`) also answers whether the
+ * account has nothing to run a chat with on DAEX Cloud
+ * (`cloudSignInsNothingSignedIn`), for a fresh draft's free default: one read
+ * per fresh draft (`freeDefaultDraftKey`), not again on a model change. The
+ * answer lives in this hook's state for that draft only, never stored; a
+ * failed read is "not known" (null), which keeps today's default.
  */
-function useAntigravityCarried(wanted: boolean): boolean | null {
-  const [carried, setCarried] = useState<boolean | null>(null);
+function useAntigravityCarried(wanted: boolean, freeDefaultDraftKey: string | null): { carried: boolean | null; nothingSignedIn: boolean | null } {
+  const [answer, setAnswer] = useState<{ key: string; carried: boolean | null; nothingSignedIn: boolean | null } | null>(null);
+  // A fresh web draft keys the read on the draft, so Antigravity coming and going reads nothing more.
+  const readKey = freeDefaultDraftKey != null ? `draft:${freeDefaultDraftKey}` : wanted ? "antigravity" : null;
+  const read = useCallback((key: string, isCancelled: () => boolean) => {
+    const desktopRead = window.ade?.cloud?.carriedSignIns;
+    // ADE Web reads the account's sign-ins; the server adds `carried` there.
+    const webRead = window.ade?.cloudLaunches?.signIns;
+    const reply: Promise<{ carried: boolean | null; nothingSignedIn: boolean | null }> = desktopRead
+      ? desktopRead().then((value) => ({ carried: typeof value?.antigravity === "boolean" ? value.antigravity : null, nothingSignedIn: null }))
+      : webRead
+        ? webRead().then((signIns) => {
+          const full = signIns as CloudAccountSignInsFacts & { carried?: { antigravity?: boolean } | null };
+          return {
+            carried: typeof full.carried?.antigravity === "boolean" ? full.carried.antigravity : null,
+            nothingSignedIn: cloudSignInsNothingSignedIn(full),
+          };
+        })
+        : Promise.resolve({ carried: null, nothingSignedIn: null });
+    void reply.then(
+      (value) => {
+        if (!isCancelled()) setAnswer({ key, ...value });
+      },
+      // Unknown stays unknown; the next focus reads again (Antigravity only).
+      (error: unknown) => {
+        captureError(error, { level: "warning", handled: true, fingerprint: ["ade-cloud", "carried-sign-ins-read"] });
+      },
+    );
+  }, []);
   useEffect(() => {
-    if (!wanted) return undefined;
+    if (!readKey) return undefined;
     let cancelled = false;
-    const read = () => {
-      const desktopRead = window.ade?.cloud?.carriedSignIns;
-      // ADE Web reads the account's sign-ins; the server adds `carried` there.
-      const webRead = window.ade?.cloudLaunches?.signIns;
-      const answer: Promise<{ antigravity?: boolean } | null | undefined> = desktopRead
-        ? desktopRead()
-        : webRead
-          ? webRead().then((signIns) => (signIns as { carried?: { antigravity?: boolean } }).carried ?? null)
-          : Promise.resolve(null);
-      void answer.then(
-        (value) => {
-          if (!cancelled) setCarried(typeof value?.antigravity === "boolean" ? value.antigravity : null);
-        },
-        // Unknown stays unknown; the next focus reads again.
-        (error: unknown) => {
-          captureError(error, { level: "warning", handled: true, fingerprint: ["ade-cloud", "carried-sign-ins-read"] });
-        },
-      );
-    };
-    read();
-    window.addEventListener("focus", read);
+    read(readKey, () => cancelled);
     return () => {
       cancelled = true;
-      window.removeEventListener("focus", read);
     };
-  }, [wanted]);
-  return wanted ? carried : null;
+  }, [read, readKey]);
+  // Only while Antigravity is picked: a sign-in on the computer, then back here.
+  useEffect(() => {
+    if (!wanted || !readKey) return undefined;
+    let cancelled = false;
+    const onFocus = () => read(readKey, () => cancelled);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [read, readKey, wanted]);
+  const current = answer && answer.key === readKey ? answer : null;
+  return { carried: wanted ? current?.carried ?? null : null, nothingSignedIn: freeDefaultDraftKey != null ? current?.nothingSignedIn ?? null : null };
 }
 
 export function useAdeCloudComposer(input: {
@@ -394,6 +420,11 @@ export function useAdeCloudComposer(input: {
   navigate: (to: string) => void;
   /** Whether the composer is on screen (the Work tab shown and its tile visible); coming back re-reads a refusal. */
   visible: boolean;
+  /**
+   * ADE Web only: the key of a fresh DAEX Cloud chat draft that may start on
+   * a free model. The account's sign-ins are read once for it; null otherwise.
+   */
+  freeDefaultDraftKey?: string | null;
 }) {
   const { draft, mode, laneId, setLaneId, navigate } = input;
   /**
@@ -485,7 +516,10 @@ export function useAdeCloudComposer(input: {
    * on the new computer.
    * The same sentences main would refuse with, so none appears after Send.
    */
-  const antigravityCarried = useAntigravityCarried(Boolean(mode && input.showControls && !input.isCliDraft && input.provider === "antigravity"));
+  const { carried: antigravityCarried, nothingSignedIn: accountNothingSignedIn } = useAntigravityCarried(
+    Boolean(mode && input.showControls && !input.isCliDraft && input.provider === "antigravity"),
+    mode && input.showControls && !input.isCliDraft ? input.freeDefaultDraftKey ?? null : null,
+  );
   const notice = useMemo<AdeCloudTrayNotice | null>(() => {
     if (!mode || !input.showControls) return null;
     // One rule for every start refusal, new lane or existing lane: while the
@@ -617,5 +651,5 @@ export function useAdeCloudComposer(input: {
     if (refusedNow) recheckGitPreflight();
   }, [recheckGitPreflight, refusedNow]);
 
-  return { shelfLanes, selectedLane, newLane, notice, openSettings, recheckSendBlock };
+  return { shelfLanes, selectedLane, newLane, notice, openSettings, recheckSendBlock, accountNothingSignedIn };
 }

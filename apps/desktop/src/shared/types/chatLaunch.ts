@@ -230,7 +230,7 @@ export type ChatLaunchCloudState = {
     provider?: string | null;
     /** When the computer stops waiting (ms since epoch); the card says how many minutes are left. */
     expiresAt?: number | null;
-    /** The free model "Start with … instead" moves this launch to, while the account can use DAEX Free Models; null otherwise. */
+    /** The free model "Start with … instead" moves this launch to (the server's pick: a DAEX Free Model, else OpenCode Zen's); null when it can't move. */
     freeModel?: { modelId: string; label: string } | null;
     /** The account has a computer of its own: the card names Share my sign-ins. */
     ownComputer?: boolean;

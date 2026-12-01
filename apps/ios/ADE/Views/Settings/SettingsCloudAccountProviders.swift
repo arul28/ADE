@@ -74,7 +74,11 @@ struct SettingsCloudAccountProviders: View {
 
   private func finishSave(_ reply: CloudAccountSignIns?, generation: Int) {
     savesOut -= 1
-    if let reply, generation == saveGeneration { signIns = reply }
+    if let reply, generation == saveGeneration {
+      signIns = reply
+      // The new chat's free default reads the same answer (`workCloudNothingSignedIn`).
+      launches.noteAccountSignIns(reply)
+    }
     guard savesOut == 0, savesOverlapped else { return }
     savesOverlapped = false
     Task { await loadSignIns() }
@@ -86,7 +90,9 @@ struct SettingsCloudAccountProviders: View {
       return
     }
     do {
-      signIns = try await client.accountSignIns()
+      let read = try await client.accountSignIns()
+      signIns = read
+      launches.noteAccountSignIns(read)
       signInsError = nil
     } catch {
       signInsError = cloudServerFailureMessage(error)

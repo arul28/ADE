@@ -494,7 +494,7 @@ struct WorkModelPickerSheet: View {
     .onChange(of: accountStore.account?.freeModels) { _, _ in rescopeCatalog() }
     .sheet(item: $consentModel) { model in
       WorkFreeModelsGateSheet(modelId: model.id, modelName: model.displayName) {
-        let result = await cloudSaveFreeModelsConsent(CloudSponsoredState.granted)
+        let result = await cloudSaveFreeModelsConsent(CloudSponsoredState.granted, termsVersion: CloudFreeModelsState.sheetTermsVersion)
         switch result {
         case .success(let state):
           guard state.granted else { return "\(Brand.name) couldn't save that. Try again." }

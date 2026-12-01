@@ -6,6 +6,7 @@ import { smallUsesNoHours, syncAllSmallRates, syncSmallRates } from "./sponsored
 import { pricingV3Mode, pricingV3Reaches, gravitySwitches, inferenceSwitch } from "./sponsoredSwitch";
 import { freeModelsHoldOf } from "./freePlanGithub";
 import { PAUSE_AFTER_CALLS, SLOW_AFTER_CALLS, readFreeModelMeter, throttleOf } from "./freeModelsMeter";
+import { fallbackMode } from "./freeModelsFallback";
 import { fail, json } from "./http";
 import { CLOUD_SPONSORED_FORMATS, type CloudSponsoredFormat } from "./contract";
 import { accountWithUnsettledPhones } from "./credits";
@@ -489,11 +490,14 @@ export async function handleOwnerSettings(env: GravityEnv, body: Record<string, 
       mac_computers: env.MAC_COMPUTERS?.trim() || "off",
       gravity_timed_cards: cardsCeiling,
       gravity_routed_cards: cardsCeiling,
+      // Off whatever the variable says while its key is missing (`OPENROUTER_FREE_MODELS_KEY`).
+      free_models_fallback: env.OPENROUTER_FREE_MODELS_KEY?.trim() ? env.FREE_MODELS_FALLBACK?.trim().toLowerCase() || "off" : "off (no key)",
     },
     inForce: {
       ...settings, gravity_ads: switches.mode, gravity_live: switches.live ? "on" : "off", gravity_inference: inference.mode, pricing_v3: await pricingV3Mode(env, settings), mac_computers: await macMode(env, settings),
       gravity_timed_cards: heldUnder("gravity_timed_cards", settings.gravity_timed_cards, isCloudSettingValue("gravity_timed_cards", cardsCeiling) ? cardsCeiling : "off"),
       gravity_routed_cards: heldUnder("gravity_routed_cards", settings.gravity_routed_cards, isCloudSettingValue("gravity_routed_cards", cardsCeiling) ? cardsCeiling : "off"),
+      free_models_fallback: env.OPENROUTER_FREE_MODELS_KEY?.trim() ? fallbackMode(env, settings) : "off",
     },
   });
 }

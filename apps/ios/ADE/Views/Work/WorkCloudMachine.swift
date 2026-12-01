@@ -158,7 +158,7 @@ struct CloudSignInStepDetail: View {
     .sheet(isPresented: $consentOpen) {
       if let freeModel = signIn.freeModel {
         WorkFreeModelsGateSheet(modelId: freeModel.modelId, modelName: freeModel.label) {
-          switch await cloudSaveFreeModelsConsent(CloudSponsoredState.granted) {
+          switch await cloudSaveFreeModelsConsent(CloudSponsoredState.granted, termsVersion: CloudFreeModelsState.sheetTermsVersion) {
           case .success(let state):
             guard state.granted else { return "\(Brand.name) couldn't save that. Try again." }
             consentOpen = false
@@ -209,7 +209,13 @@ struct CloudSignInStepDetail: View {
         }
         .buttonStyle(ADEKitButtonStyle())
         .disabled(freeModelBusy)
-        line("The model is free with ads. The computer is charged as usual, from when this wait started.", muted: true)
+        // The server names a DAEX Free Model (ads) or OpenCode Zen's (none): `cloudSignInStepWords`.
+        line(
+          workIsAdeFreeModel(freeModel.modelId)
+            ? "The model is free with ads. The computer is charged as usual, from when this wait started."
+            : "The model is free. The computer is charged as usual, from when this wait started.",
+          muted: true
+        )
         if let freeModelError {
           line(freeModelError, tone: ADEColor.danger)
         }

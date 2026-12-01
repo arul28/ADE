@@ -5,6 +5,7 @@ import { utcDay } from "./plans";
 import { readCloudSettings } from "./settings";
 import { gravitySwitches, inferenceSwitch } from "./sponsoredSwitch";
 import { adPriceReportLines } from "./adPrice";
+import { fallbackReportLines } from "./freeModelsFallback";
 
 // The owner's side of sponsored cards (`gravity.ts` serves them): the
 // twice-hourly clean-up, the formats' A/B scoreboard, and the daily report's
@@ -14,6 +15,8 @@ import { adPriceReportLines } from "./adPrice";
 
 /** How long a chat ADE Free Models served is kept: its cards need a day; its token totals stay a week. */
 const FREE_MODEL_CHAT_KEEP_MS = 7 * 24 * 60 * 60_000;
+/** DAEX Free Models' fallback spend rows (`freeModelsFallback.ts`): past a month of daily reports. */
+const FREE_MODEL_SPEND_KEEP_MS = 35 * 24 * 60 * 60_000;
 /** Pricing v3's proofs and price rows: two days, past the longest window (`ad_window_minutes`, a day at most). */
 const AD_PROOF_KEEP_MS = 2 * 24 * 60 * 60_000;
 
@@ -34,6 +37,8 @@ export async function pruneSponsored(env: GravityEnv, scheduledTime: number): Pr
     // ADE Free Models (`freeModels.ts`): where a person watched a chat from, after a day; a chat served, after a week.
     env.DB.prepare("delete from cloud_free_model_viewers where seen_at < ?").bind(now - TURN_TTL_MS),
     env.DB.prepare("delete from cloud_free_model_chats where last_at < ?").bind(now - FREE_MODEL_CHAT_KEEP_MS),
+    // The paid fallback's day rows (money, per account and in all), after 35 days.
+    env.DB.prepare("delete from cloud_free_model_spend where day < ?").bind(utcDay(now - FREE_MODEL_SPEND_KEEP_MS)),
     // Pricing v3 (`adPrice.ts`): a proof after two days (past any window; only its dedupe used it), and a
     // computer's or phone's row two days after its last change, unless it holds the work of a computer awake now.
     env.DB.prepare("delete from cloud_ad_proofs where at < ?").bind(now - AD_PROOF_KEEP_MS),
@@ -166,6 +171,7 @@ export async function sponsoredReportLines(env: GravityEnv, day: string, freeCos
       + `refused ${refused.length ? refused.join(", ") : "none"}.`,
     );
   }
+  lines.push(...await fallbackReportLines(env, day).catch(() => ["DAEX Free Models fallback: the day's numbers couldn't be read."]));
   lines.push(...await adPriceReportLines(env, day).catch(() => ["Ad price: the day's numbers couldn't be read."]));
   if (!env.GRAVITY_API_KEY?.trim()) return lines;
   const key = env.GRAVITY_API_KEY.trim();

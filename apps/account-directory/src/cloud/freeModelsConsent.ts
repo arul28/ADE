@@ -41,8 +41,33 @@ export async function readFreeConsent(env: CloudDb, userId: string): Promise<Fre
     .bind(userId).first<FreeConsentRow>();
 }
 
-/** An answer given for older terms is no answer: the person is asked again. */
-const current = (row: FreeConsentRow | null): row is FreeConsentRow => row != null && row.terms_version >= CLOUD_FREE_MODELS_TERMS_VERSION;
+/**
+ * The oldest terms version whose answer still counts: a yes to it runs DAEX
+ * Free Models on Gravity. An answer given for older terms is no answer: the
+ * person is asked again.
+ */
+export const FREE_MODELS_OLDEST_ANSWER_VERSION = 1;
+
+/**
+ * The first terms version that names other model providers: only a yes at or
+ * above it lets a call go to the paid fallback (`freeModelsFallback.ts`).
+ */
+export const FREE_MODELS_OTHER_PROVIDERS_VERSION = 2;
+
+/**
+ * The terms version a yes is stored with: the one the app states it showed,
+ * a whole number from 1 to `CLOUD_FREE_MODELS_TERMS_VERSION`. Anything else,
+ * or nothing (an app released before version 2), is 1.
+ */
+export function statedTermsVersion(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= CLOUD_FREE_MODELS_TERMS_VERSION ? value : 1;
+}
+
+/** Whether the account's yes was given for terms that name other model providers. */
+export const yesNamesOtherProviders = (row: FreeConsentRow): boolean =>
+  row.consent === "granted" && row.terms_version >= FREE_MODELS_OTHER_PROVIDERS_VERSION;
+
+const current = (row: FreeConsentRow | null): row is FreeConsentRow => row != null && row.terms_version >= FREE_MODELS_OLDEST_ANSWER_VERSION;
 
 /** Global Privacy Control from the US turns a yes into a no, unless the yes was given from such a browser. */
 const gpcOverrides = (row: FreeConsentRow | null, who: SponsoredRequester): boolean =>

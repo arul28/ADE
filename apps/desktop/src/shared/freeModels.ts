@@ -12,8 +12,11 @@
  * iOS mirrors these rules in `WorkFreeModels.swift`; keep the two together.
  */
 import { BRAND } from "./brand";
-import { ADE_FREE_MODELS_SOURCE_ID, ADE_FREE_OPENCODE_PROVIDER_ID, adeFreeModelByAlias } from "./adeFreeModels";
+import { ADE_FREE_MODELS, ADE_FREE_MODELS_SOURCE_ID, ADE_FREE_OPENCODE_PROVIDER_ID, adeFreeModelByAlias } from "./adeFreeModels";
 import { modelOnlyRunsInOpenCode } from "./harnessRoutes";
+import { getFreeModelDefaultIds } from "./modelRegistry";
+import type { CloudSignInStatus } from "./cloudSignIns";
+import type { ProviderLoginStatus } from "./types/providerLogins";
 
 /** The tag a Free page row shows. */
 export type FreeModelBadge = "free" | "ad-supported";
@@ -120,6 +123,90 @@ export function pickFreeDefaultModelId(
     if (candidates.includes(id)) return id;
   }
   return candidates[0] ?? null;
+}
+
+/**
+ * Whether the account has nothing a DAEX Cloud computer could run a chat
+ * with: no sign-in carried to DAEX Cloud, no saved DAEX Cloud key and no
+ * Claude pass. From the account's own reads (its sign-ins, with their DAEX
+ * Cloud switches, and the saved keys), never from a computer, which may not
+ * exist yet or may be asleep. Null when it isn't known (a read missing or
+ * failed, or DAEX Cloud sign-ins switched off: the person signs in on each
+ * computer, a choice and not a missing sign-in). Only `true` starts a new
+ * DAEX Cloud chat on a free model.
+ *
+ * iOS reads the same facts from `GET /cloud/sign-ins` (`workCloudNothingSignedIn`
+ * in `WorkFreeModels.swift`); keep the two together.
+ */
+export function cloudAccountNothingSignedIn(
+  status: Pick<ProviderLoginStatus, "cloud" | "signIns" | "claudePasses"> | null,
+  saved: CloudSignInStatus["saved"] | null,
+): boolean | null {
+  if (!status || !saved || !status.cloud.enabled) return null;
+  if (saved.some((entry) => entry.saved)) return false;
+  if (status.signIns.some((signIn) => signIn.onForCloud)) return false;
+  // A pass that can't be read may still be on: not "nothing".
+  if ((status.claudePasses ?? []).some((pass) => pass.unreadable || pass.on)) return false;
+  return true;
+}
+
+/** The fields of `GET /cloud/sign-ins` (`CloudAccountSignInsWithCarried`) the rule reads. */
+export type CloudAccountSignInsFacts = {
+  signIns: ReadonlyArray<{ saved: boolean }>;
+  claudePasses?: number;
+  unknown?: boolean;
+  carried?: Partial<Record<string, boolean>> | null;
+};
+
+/**
+ * `cloudAccountNothingSignedIn` for a client that reads `GET /cloud/sign-ins`
+ * (ADE Web, as iOS's `workCloudNothingSignedIn`): no saved DAEX Cloud key, no
+ * Claude pass, no sign-in carried there. Null when not known (the vault
+ * didn't answer, or a server that leaves `carried` out).
+ */
+export function cloudSignInsNothingSignedIn(answer: CloudAccountSignInsFacts | null | undefined): boolean | null {
+  if (!answer || answer.unknown || !answer.carried) return null;
+  if (answer.signIns.some((entry) => entry.saved)) return false;
+  if ((answer.claudePasses ?? 0) > 0) return false;
+  return !Object.values(answer.carried).some((carried) => carried === true);
+}
+
+/** The fields of the account state's `freeModels` (`CloudFreeModelsState`) the rule reads. */
+export type CloudFreeModelsFacts = {
+  available: boolean;
+  consent?: string | null;
+  locked?: unknown;
+  throttle?: string | null;
+};
+
+/**
+ * The free model a new DAEX Cloud chat starts on when the account has
+ * nothing to run one with there (`cloudAccountNothingSignedIn`), or null.
+ * `listedModelIds`: the models DAEX Cloud lists for this account
+ * (`GET /cloud/models`), so the picker shows what the chat runs.
+ *
+ * The first DAEX Free Model when the account state has `freeModels` and
+ * they run for this person now (available, not locked, not paused) and the
+ * person has not said no to their ads (a yes, or no answer yet: the first
+ * message of such a chat asks for it, in the composer's send); otherwise,
+ * and after a no, OpenCode Zen's
+ * free model, by the same preference as a computer with nothing signed in
+ * (`pickFreeDefaultModelId`).
+ *
+ * iOS mirrors it in `workCloudFreeDefaultModelId` (`WorkFreeModels.swift`).
+ */
+export function cloudChatFreeDefaultModelId(input: {
+  freeModels: CloudFreeModelsFacts | null | undefined;
+  listedModelIds: readonly string[];
+  preferred?: readonly string[];
+}): string | null {
+  const listed = new Set(input.listedModelIds);
+  const free = input.freeModels;
+  if (free?.available && !free.locked && free.throttle !== "paused" && free.consent !== "declined") {
+    const daex = ADE_FREE_MODELS.find((model) => listed.has(model.id));
+    if (daex) return daex.id;
+  }
+  return pickFreeDefaultModelId(input.listedModelIds.filter((id) => isFreeModelId(id)), input.preferred ?? getFreeModelDefaultIds());
 }
 
 export { FREE_MODEL_FALLBACK_DEFAULT_ID, getFreeModelDefaultIds } from "./modelRegistry";

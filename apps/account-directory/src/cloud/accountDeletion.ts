@@ -141,6 +141,8 @@ export async function deleteCloudAccount(
     env.DB.prepare("delete from cloud_free_model_viewers where user_id = ?").bind(userId),
     env.DB.prepare("delete from cloud_free_model_chats where user_id = ?").bind(userId),
     env.DB.prepare("delete from cloud_free_model_meters where user_id = ?").bind(userId),
+    // The paid fallback's day rows of the account; every account's total stays.
+    env.DB.prepare("delete from cloud_free_model_spend where user_id = ?").bind(userId),
     // Pricing v3 (`adPrice.ts`): the proofs and what decides each computer's and phone's price.
     env.DB.prepare("delete from cloud_ad_proofs where user_id = ?").bind(userId),
     env.DB.prepare("delete from cloud_ad_targets where user_id = ?").bind(userId),
