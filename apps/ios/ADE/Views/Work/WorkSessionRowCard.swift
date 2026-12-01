@@ -405,8 +405,8 @@ private struct WorkSessionRowRenderSignature: Equatable {
     self.compact = compact
     self.subagentMark = subagentMark
     self.launchRail = compact ? nil : session.launchRail
-    // A compact row has no line 1, so it draws no marks.
-    self.toolUse = compact ? [] : liveSessionToolUse(session.toolUse, runtimeState: session.runtimeState, currentTurnStartedAt: session.currentTurnStartedAt)
+    // A compact row has no line 1: it draws the marks on its one line (desktop parity).
+    self.toolUse = liveSessionToolUse(session.toolUse, runtimeState: session.runtimeState, currentTurnStartedAt: session.currentTurnStartedAt)
   }
 
   var previewText: String? { previewLine?.text }
@@ -554,6 +554,9 @@ struct WorkSessionRow: View, Equatable {
     }
     subagentMarkView
     Spacer(minLength: 6)
+    if !renderSignature.toolUse.isEmpty {
+      WorkSessionToolUseMarks(uses: renderSignature.toolUse)
+    }
     if isPendingSyncCreation {
       compactPendingSyncLabel
     } else {

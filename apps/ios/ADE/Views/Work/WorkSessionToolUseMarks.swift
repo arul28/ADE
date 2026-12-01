@@ -24,6 +24,18 @@ struct SessionToolUse: Codable, Equatable, Hashable {
   var held: Bool
 }
 
+/// What the phone keeps of a session's marks across the database round trip
+/// (`SyncService.sessionToolUseOverlay`): neither field has a column.
+struct SessionToolUseOverlay: Equatable {
+  var toolUse: [SessionToolUse]?
+  var currentTurnStartedAt: String?
+
+  init(_ session: TerminalSessionSummary) {
+    toolUse = session.toolUse
+    currentTurnStartedAt = session.currentTurnStartedAt
+  }
+}
+
 /// The desktop's fixed order (`SESSION_TOOL_USE_TOOLS`), so a mark never moves
 /// when another one comes or goes.
 private let sessionToolUseOrder = ["ios-simulator", "android-emulator", "desktop", "app-control", "browser", "cloud-iphone", "machine"]

@@ -4956,6 +4956,12 @@ final class SyncService: ObservableObject {
   /// (guessing from a parent the phone cannot see) is how the desktop's own
   /// comment says NOT to derive it.
   private(set) var sessionParentIdentityKeys: [String: String] = [:]
+  /// The host's `toolUse` and `currentTurnStartedAt` for each session, kept
+  /// out of the database for the reason `sessionParentIdentityKeys` is: both
+  /// are read-time projections with no `terminal_sessions` column. The row's
+  /// own `runtimeState` (which the database does keep) still decides which
+  /// marks are live, so a turn that ends darkens its marks with no new list.
+  private(set) var sessionToolUseOverlay: [String: SessionToolUseOverlay] = [:]
   private struct ChatModelsCacheEntry {
     var models: [AgentChatModelInfo]
     var fetchedAt: Date
@@ -12486,8 +12492,15 @@ final class SyncService: ObservableObject {
                 sessionParentIdentityKeys[session.id] != key else { continue }
           sessionParentIdentityKeys[session.id] = key
         }
+        // A head row speaks for itself: its marks replace the remembered ones.
+        for session in sessions {
+          let overlay = SessionToolUseOverlay(session)
+          guard sessionToolUseOverlay[session.id] != overlay else { continue }
+          sessionToolUseOverlay[session.id] = overlay
+        }
       } else {
         ingestSessionParentIdentityKeys(from: sessions)
+        ingestSessionToolUse(from: sessions)
       }
       let knownLaneIds = Set(database.fetchLanes(includeArchived: true).map(\.id))
       if !syncMissingWorkSessionLaneIds(sessions: sessions, knownLaneIds: knownLaneIds).isEmpty {
@@ -13761,21 +13774,39 @@ final class SyncService: ObservableObject {
     sessionParentIdentityKeys = next
   }
 
+  /// Replace the remembered tool use with what a full `work.listSessions` says.
+  func ingestSessionToolUse(from sessions: [TerminalSessionSummary]) {
+    var next: [String: SessionToolUseOverlay] = [:]
+    next.reserveCapacity(sessions.count)
+    for session in sessions {
+      let overlay = SessionToolUseOverlay(session)
+      guard overlay.toolUse != nil || overlay.currentTurnStartedAt != nil else { continue }
+      next[session.id] = overlay
+    }
+    guard next != sessionToolUseOverlay else { return }
+    sessionToolUseOverlay = next
+  }
+
   /// Stamp the remembered key back onto a row read from the database.
   ///
   /// A row that already carries one is left alone: the only way that happens is
   /// a caller handing over an un-round-tripped wire row, and the host's own
   /// answer must always outrank the remembered copy.
   func applySessionParentIdentityKey(to session: TerminalSessionSummary) -> TerminalSessionSummary {
-    guard session.parentIdentityKey == nil,
-          let key = sessionParentIdentityKeys[session.id] else { return session }
     var next = session
-    next.parentIdentityKey = key
+    if next.parentIdentityKey == nil, let key = sessionParentIdentityKeys[session.id] {
+      next.parentIdentityKey = key
+    }
+    // The host's tool marks and turn start, the same way (a wire row's own win).
+    if let overlay = sessionToolUseOverlay[session.id] {
+      if next.toolUse == nil { next.toolUse = overlay.toolUse }
+      if next.currentTurnStartedAt == nil { next.currentTurnStartedAt = overlay.currentTurnStartedAt }
+    }
     return next
   }
 
   func applySessionParentIdentityKeys(to sessions: [TerminalSessionSummary]) -> [TerminalSessionSummary] {
-    guard !sessionParentIdentityKeys.isEmpty else { return sessions }
+    guard !sessionParentIdentityKeys.isEmpty || !sessionToolUseOverlay.isEmpty else { return sessions }
     return sessions.map(applySessionParentIdentityKey(to:))
   }
 
@@ -27474,6 +27505,7 @@ final class SyncService: ObservableObject {
       // Project-scoped for the same reason the summary cache is: a session id
       // from another project must never lend its lineage to a row here.
       sessionParentIdentityKeys.removeAll()
+      sessionToolUseOverlay.removeAll()
     }
     localStateRevision += 1
   }

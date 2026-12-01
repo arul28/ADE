@@ -197,11 +197,14 @@ session's summary.
   `remoteWork`, both under the turn rule, so it shows its other-machine marks
   and no device marks (`sessionToolUseOf`). A current brain keeps sending
   `remoteWorkActiveMachineKeys` so an older app keeps its badge.
-- **iPhone.** The Work row draws the same marks on line 1
+- **iPhone.** The Work row draws the same marks on line 1 (a compact row on
+  its one line)
   (`apps/ios/ADE/Views/Work/WorkSessionToolUseMarks.swift`, same order, fold and
   liveness rule) and says them in its VoiceOver label. It uses the same marks:
   `apple.logo`, and the desktop's Android, Windows and Tux paths as the
-  `AndroidLogo`, `WindowsLogo` and `LinuxLogo` assets. The phone's price sheet
+  `AndroidLogo`, `WindowsLogo` and `LinuxLogo` assets. The marks and turn start
+  have no database column, so `SyncService.sessionToolUseOverlay` keeps them
+  from the last Work list, as it keeps `parentIdentityKey`. The phone's price sheet
   uses the same "no message or reply in its chat" reason as desktop.
 
 ## Work view: `WorkViewArea.tsx`
