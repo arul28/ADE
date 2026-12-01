@@ -27,7 +27,9 @@ export const isHumanChildMessage = (
   if (event.deliveryState === "queued") return false;
   const metadata: AgentChatEventMetadata | null | undefined = event.metadata;
   if (!metadata) return true;
-  if (metadata.spawnDispatch) return false;
+  // A parent's dispatch, or the CTO's own message: the report goes back to
+  // that parent, which must not read its own words as the user's.
+  if (metadata.spawnDispatch || metadata.sentBy) return false;
   if (NON_DIRECTIVE_METADATA_KEYS.some((key) => metadata[key])) return false;
   if (metadata.kind === "continuity_recovery") return false;
   if (metadata.orchestrationOrigin) return false;

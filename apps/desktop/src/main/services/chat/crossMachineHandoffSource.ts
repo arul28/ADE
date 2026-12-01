@@ -161,12 +161,13 @@ const BATCH_KEY_PREFIX = "agent-chat-cross-machine-batch:v1:";
 /**
  * Whether a user_message came from the person. Host-authored deliveries (a
  * scheduled wake, a subagent's report, another agent's relay, a continuation
- * ADE wrote, a PR Watch wake, a usage-limit resume, a parent's dispatch) are
- * not new instructions, so they must not cancel a queued move.
+ * ADE wrote, a PR Watch wake, a usage-limit resume, a parent's dispatch, a
+ * CTO's message) are not new instructions, so they must not cancel a queued
+ * move. A message an app sent through DAEX MCP (`remoteMcp`) is the person's.
  */
 export function isPersonAuthoredUserMessage(metadata: AgentChatEventMetadata | null | undefined): boolean {
   if (!metadata) return true;
-  if (metadata.usageLimitResume || metadata.spawnDispatch || metadata.orchestrationOrigin) return false;
+  if (metadata.usageLimitResume || metadata.spawnDispatch || metadata.orchestrationOrigin || metadata.sentBy) return false;
   return messageClearsAttentionMarkers(metadata);
 }
 

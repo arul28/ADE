@@ -320,6 +320,11 @@ function copyFolderKind(record: Pick<ProjectRecord, "rootPath" | "registrationSo
   return EXPLICIT_SOURCES.has(record.registrationSource) ? "opened" : null;
 }
 
+/** Whether the sync sends this folder as a copy at all (not a tool's folder, not a found hidden or scratch one). */
+export function isAccountProjectCopyFolder(record: Pick<ProjectRecord, "rootPath" | "registrationSource">): boolean {
+  return copyFolderKind(record) !== null;
+}
+
 function backoff(base: number, max: number, failures: number): number {
   return Math.min(max, base * 2 ** Math.max(0, Math.min(failures - 1, 20)));
 }

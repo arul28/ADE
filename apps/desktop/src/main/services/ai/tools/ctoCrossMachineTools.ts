@@ -9,7 +9,9 @@
  */
 import { z } from "zod";
 import type { AgentChatSession, AgentChatSessionSummary, LaneSummary } from "../../../../shared/types";
-import { sessionPermissionLevel, type PermissionLevel, type SessionPermissionFields } from "../../../../shared/permissionLadder";
+import { ctoSentByMetadata } from "../../../../shared/types/chat";
+import { spawnedChatAccess } from "../../../../shared/permissionLadder";
+import type { CtoRemoteChildNote } from "../../cto/ctoRemoteChildren";
 import { isSecretBearingAdeAction } from "../../adeActions/actionPolicy";
 import { captureError } from "../../../../shared/sentry/capture";
 import { getErrorMessage } from "../../shared/utils";
@@ -120,49 +122,6 @@ export function spawnWarnings(args: {
   return warnings;
 }
 
-const CURSOR_MODE_IDS: ReadonlySet<string> = new Set(["agent", "default", "ask", "plan", "full-auto"]);
-
-/**
- * Whether the session carries the field its provider's runtime picks its mode
- * from. Where it does not (a session from an older brain, a mode left to a
- * config file), the ladder would read a default `ask` the chat may not run.
- */
-function runtimePermissionFieldsPresent(session: SessionPermissionFields): boolean {
-  switch (session.provider) {
-    case "claude": return Boolean(session.claudePermissionMode);
-    case "codex": return Boolean(session.codexSandbox && session.codexApprovalPolicy);
-    case "cursor": {
-      // With no mode of its own, Cursor reads the generic word, else the OpenCode one.
-      const mode = session.cursorModeId?.trim().toLowerCase();
-      return mode ? CURSOR_MODE_IDS.has(mode) : session.permissionMode != null;
-    }
-    case "droid": return Boolean(session.droidPermissionMode);
-    case "copilot": return Boolean(session.copilotPermissionMode);
-    case "opencode": return Boolean(session.opencodePermissionMode) && session.opencodePermissionMode !== "config-toml";
-    case "muse": return Boolean(session.musePermissionMode);
-    case "pi": return session.permissionMode != null;
-    case "devin": return Boolean(session.devinPermissionMode || session.acpPermissionMode || session.permissionMode);
-    default:
-      // ACP chats: their own mode, else the generic word. Kimi runs `edit` as
-      // its default mode, which the ladder would read as auto-edit.
-      if (session.acpPermissionMode) return true;
-      return session.permissionMode != null && !(session.provider === "kimi" && session.permissionMode === "edit");
-  }
-}
-
-/**
- * The access a new chat really runs with, read from its native permission
- * fields by the same ladder the permission ceiling uses. "unknown" when the
- * answer depends on something DAEX cannot read (a Codex config.toml, an
- * OpenCode config, Droid's settings, a provider the ladder does not know) or
- * the session lacks the field its runtime reads.
- */
-export function spawnedChatAccess(session: SessionPermissionFields): PermissionLevel | "unknown" {
-  if (!runtimePermissionFieldsPresent(session)) return "unknown";
-  const level = sessionPermissionLevel(session, "plan");
-  return level === sessionPermissionLevel(session, "full-auto") ? level : "unknown";
-}
-
 /**
  * How a new chat's account was chosen: the one the CTO named, or the machine's
  * own pick (smart balance or its default; the host does not say which). Null
@@ -214,6 +173,8 @@ export type CtoCrossMachineToolDeps = {
       reason?: string;
     }) => Promise<unknown>;
   } | null;
+  /** Records a chat the CTO started on another machine (`ctoRemoteChildren.ts`), so `setNeed` can prove it. */
+  noteRemoteChild?: (child: CtoRemoteChildNote) => void;
   /** The CTO's destructive-action gate: an error result when the user declines, else null. */
   confirmDestructive: (args: {
     title: string;
@@ -339,6 +300,14 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
     const created: Partial<AgentChatSession> = isRecord(createdRaw) ? createdRaw : {};
     const remoteSessionId = typeof created.id === "string" ? created.id : "";
     if (!remoteSessionId) throw new Error(`${target.name} did not return the new chat's id.`);
+    // Recorded as soon as the chat exists: the CTO started it, even if its
+    // first message fails below.
+    deps.noteRemoteChild?.({
+      childSessionId: remoteSessionId,
+      machineId: target.machineId,
+      machineName: target.name,
+      title: args.title?.trim() || null,
+    });
     const warnings: string[] = [];
     // A named lane can already hold a chat at work. Read before the first
     // message, so the new chat is not yet "working" itself; a failed read only
@@ -366,7 +335,8 @@ export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
         await runRemote(target, {
           domain: "chat",
           action: "sendMessage",
-          args: { sessionId: remoteSessionId, text: initialPrompt },
+          // The chat there tells its agent the CTO sent it, not the person.
+          args: { sessionId: remoteSessionId, text: initialPrompt, metadata: ctoSentByMetadata(deps.currentSessionId) },
         });
       } catch (error) {
         // The chat exists; say so, so the CTO sends the prompt again instead

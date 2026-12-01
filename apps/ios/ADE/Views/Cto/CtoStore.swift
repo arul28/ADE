@@ -595,9 +595,19 @@ final class CtoStore: ObservableObject {
   }
 
   /// Opens the child chat a need is about, the way the profile's child rows
-  /// do: on the CTO's home machine.
+  /// do: on the CTO's home machine, or on the machine the need names (a chat
+  /// the CTO started there).
   func openNeed(_ need: CtoNeed) {
     guard let sync else { return }
+    if let machineKey = need.machineId {
+      sync.requestedWorkSessionNavigation = WorkSessionNavigationRequest(
+        sessionId: need.childSessionId,
+        laneId: nil,
+        accountMachineKey: machineKey,
+        origin: .inApp
+      )
+      return
+    }
     var laneId = need.laneId
     // A home on another machine lists its lanes under namespaced ids, which
     // is what the profile's child rows carry.

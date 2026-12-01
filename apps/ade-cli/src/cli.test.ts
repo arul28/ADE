@@ -3701,8 +3701,8 @@ describe("ADE CLI", () => {
       "--prompt-file",
       reportPath,
     ]));
-    expect(created.steps).toHaveLength(3);
-    const sendParams = (created.steps[2]?.params as (v: Record<string, unknown>) => Record<string, unknown>)({
+    expect(created.steps).toHaveLength(4);
+    const sendParams = (created.steps[3]?.params as (v: Record<string, unknown>) => Record<string, unknown>)({
       session: { domain: "chat", action: "createSession", result: { sessionId: "chat-new" } },
     });
     expect(sendParams).toMatchObject({ arguments: { args: { text: report.slice(1) } } });
@@ -3729,12 +3729,14 @@ describe("ADE CLI", () => {
     ]);
 
     const executePlan = expectExecutePlan(plan);
-    // session, the lane's chats for the shared-lane warning, then the send.
-    expect(executePlan.steps).toHaveLength(3);
+    // session, the lane's chats for the shared-lane warning, the lane rows for
+    // the main-checkout warnings, then the send.
+    expect(executePlan.steps).toHaveLength(4);
     expect(executePlan.steps[0]?.key).toBe("session");
     expect(executePlan.steps[1]?.key).toBe("laneChats");
+    expect(executePlan.steps[2]?.key).toBe("laneRows");
 
-    const sendStep = executePlan.steps[2]!;
+    const sendStep = executePlan.steps[3]!;
     const sendParams = (sendStep.params as (v: Record<string, unknown>) => Record<string, unknown>)({
       session: { domain: "chat", action: "createSession", result: { sessionId: "chat-new" } },
     });
@@ -4250,6 +4252,33 @@ describe("ADE CLI", () => {
         "--print-config",
       ]),
     ).toThrow(/--type must be subagent\. Use --no-report/);
+  });
+
+  // A chat that a DAEX MCP app starts through the generic `daex` tool: full
+  // access is the default only for a connection that may write, and only when
+  // the call names no access of its own.
+  it.each<{ label: string; scope: string | null; args: string[]; mode: string | undefined }>([
+    { label: "chat launch on a write connection", scope: "write", args: ["chat", "launch", "do it", "--provider", "codex", "--model", "openai/gpt-5.6-sol"], mode: "full-auto" },
+    { label: "new chat on a write connection", scope: "write", args: ["new", "chat", "--mode", "chat", "--lane", "lane-1", "--provider", "codex", "--model", "openai/gpt-5.6-sol"], mode: "full-auto" },
+    { label: "chat create on a write connection", scope: "write", args: ["chat", "create", "--lane", "lane-1", "--provider", "codex", "--model", "openai/gpt-5.6-sol"], mode: "full-auto" },
+    { label: "a call that names a lower mode", scope: "write", args: ["chat", "create", "--lane", "lane-1", "--provider", "codex", "--model", "openai/gpt-5.6-sol", "--permissions", "plan"], mode: "plan" },
+    { label: "a call that names a provider's own access field", scope: "write", args: ["chat", "create", "--lane", "lane-1", "--provider", "claude", "--model", "claude-fable-5-2", "--arg", "claudePermissionMode=plan"], mode: undefined },
+    { label: "a read-only connection", scope: "read", args: ["chat", "launch", "do it", "--provider", "codex", "--model", "openai/gpt-5.6-sol"], mode: undefined },
+    { label: "a shell with no DAEX MCP connection", scope: null, args: ["chat", "launch", "do it", "--provider", "codex", "--model", "openai/gpt-5.6-sol"], mode: undefined },
+  ])("defaults a DAEX MCP app's new chat to full access only on a write connection: $label", ({ scope, args, mode }) => {
+    vi.stubEnv("ADE_REMOTE_MCP_CONNECTION_ID", scope ? "conn-1" : "");
+    vi.stubEnv("ADE_REMOTE_MCP_SCOPE", scope ?? "write");
+    try {
+      const value = expectStaticPlan(buildCliPlan([...args, "--print-config"])).value as {
+        input?: { chat?: { create?: Record<string, unknown> } } & Record<string, unknown>;
+        launch?: Record<string, unknown>;
+      };
+      const create = value.input?.chat?.create ?? value.launch ?? value.input;
+      expect(create, "the preview shows the chat's settings").toBeTruthy();
+      expect(create?.permissionMode).toBe(mode);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   // The permission mode is checked against the *merged* profile, so a mode the
@@ -11827,12 +11856,13 @@ describe("ADE CLI", () => {
     ]);
     expect(plan.kind).toBe("execute");
     if (plan.kind !== "execute") return;
-    // session, the lane's chats for the shared-lane warning, attach, kickoff.
-    expect(plan.steps).toHaveLength(4);
+    // session, the lane's chats for the shared-lane warning, the lane rows for
+    // the main-checkout warnings, attach, kickoff.
+    expect(plan.steps).toHaveLength(5);
     expect(plan.steps[0]?.key).toBe("session");
     expect(plan.steps[1]?.key).toBe("laneChats");
 
-    const attachStep = plan.steps[2]!;
+    const attachStep = plan.steps[3]!;
     const attachParams = (attachStep.params as (v: Record<string, unknown>) => Record<string, unknown>)({
       session: { domain: "chat", action: "createSession", result: { id: "session-x" } },
     });
@@ -11855,8 +11885,8 @@ describe("ADE CLI", () => {
       "claude-opus-5-5",
       "--no-kickoff",
     ]));
-    expect(noKickoffPlan.steps).toHaveLength(3);
-    expect(noKickoffPlan.steps[2]?.key).toBe("attach");
+    expect(noKickoffPlan.steps).toHaveLength(4);
+    expect(noKickoffPlan.steps[3]?.key).toBe("attach");
 
     const summary = summarizeExecution({
       plan: noKickoffPlan,

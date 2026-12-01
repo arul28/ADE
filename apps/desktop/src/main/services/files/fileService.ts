@@ -58,6 +58,9 @@ import { AdeExpectedError, markExpected } from "../../../shared/expectedError";
 import { BRAND } from "../../../shared/brand";
 import { isAdeDirName, isUnderAdeDirRelative } from "../../../shared/adeDirNames";
 import { isVolatileAdeRuntimePath } from "../../../shared/adeLayout";
+import { projectAttachmentsDir } from "../../../shared/chatAttachmentStagingFs";
+import { MAX_INLINE_PICTURE_BYTES, sniffWebPictureType } from "../../../shared/imageSniff";
+import { pathIsWithinRoot } from "../../../shared/pathContainment";
 export { createExternalFilesWorkspaceRegistry, type ExternalFilesWorkspaceRegistry } from "./externalFilesWorkspaceRegistry";
 
 export type FileServiceLaneAdapter = Pick<
@@ -67,6 +70,12 @@ export type FileServiceLaneAdapter = Pick<
 
 const MAX_EDITOR_TEXT_READ_BYTES = 1024 * 1024;
 const MAX_INLINE_IMAGE_PREVIEW_BYTES = 1024 * 1024;
+/**
+ * The most a caller may raise that to (`FilesReadFileArgs.maxImageBytes`):
+ * DAEX MCP's picture limit, which fits the relay's 4 MiB answer once base64
+ * grows it by a third.
+ */
+const MAX_REQUESTED_INLINE_IMAGE_BYTES = MAX_INLINE_PICTURE_BYTES;
 const MAX_INLINE_BINARY_BYTES = 256 * 1024;
 const MAX_TREE_CHILDREN_PER_DIRECTORY = 1_000;
 // Streaming reads: first chunk size for an oversized text file, and the hard cap
@@ -450,6 +459,63 @@ function resolvesIntoVolatileAdePath(rootPath: string, joinedPath: string): bool
   return isVolatileAdeRuntimePath(folded);
 }
 
+function imageLimitFor(args: FilesReadFileArgs): number {
+  // A lane-sharing guest's read keeps the editor's limit, whatever it asks.
+  if (args.refuseIgnored) return MAX_INLINE_IMAGE_PREVIEW_BYTES;
+  return typeof args.maxImageBytes === "number" && Number.isFinite(args.maxImageBytes)
+    ? Math.min(MAX_REQUESTED_INLINE_IMAGE_BYTES, Math.max(MAX_INLINE_IMAGE_PREVIEW_BYTES, Math.floor(args.maxImageBytes)))
+    : MAX_INLINE_IMAGE_PREVIEW_BYTES;
+}
+
+function isAbsolutePathAnyPlatform(value: string): boolean {
+  return path.posix.isAbsolute(value) || path.win32.isAbsolute(value);
+}
+
+/**
+ * A chat's picture from the project's attachment folder, or null when the
+ * path is not in that folder (the read then goes on as a lane path). Links
+ * are resolved first, so a link in the folder cannot reach anything else.
+ * Only a PNG, JPEG, WebP or GIF by its bytes is returned; nothing else under
+ * `.ade` becomes readable.
+ */
+async function readChatAttachmentPicture(projectRoot: string, filePath: string, limit: number): Promise<FileContent | null> {
+  const refuse = (message: string): never => {
+    throw markExpected(new Error(message), "user");
+  };
+  const lexicalFolder = projectAttachmentsDir(projectRoot);
+  const lexicalPath = path.resolve(filePath);
+  let real: string;
+  let folder: string;
+  try {
+    folder = await nonAsarFs.promises.realpath(lexicalFolder);
+    real = await nonAsarFs.promises.realpath(lexicalPath);
+  } catch {
+    if (pathIsWithinRoot(lexicalFolder, lexicalPath) && lexicalPath !== path.resolve(lexicalFolder)) {
+      refuse("That chat picture is no longer on this machine.");
+    }
+    return null;
+  }
+  if (real === folder || !pathIsWithinRoot(folder, real)) return null;
+  const stat = await nonAsarFs.promises.stat(real);
+  if (!stat.isFile()) refuse("That chat attachment is not a file.");
+  const relPath = path.basename(real);
+  if (stat.size > limit) {
+    return omittedFileContent({ relPath, size: stat.size, encoding: "base64", mimeType: inferImageMimeType(relPath), reason: "too_large" });
+  }
+  const bytes = await nonAsarFs.promises.readFile(real);
+  const mimeType = sniffWebPictureType(bytes);
+  if (!mimeType) refuse("Only a chat's PNG, JPEG, WebP or GIF pictures can be read.");
+  return {
+    content: bytes.toString("base64"),
+    encoding: "base64",
+    size: stat.size,
+    languageId: languageIdFromPath(relPath),
+    isBinary: true,
+    previewKind: "image",
+    mimeType,
+  };
+}
+
 function ensureSafePath(
   rootPath: string,
   relPath: string,
@@ -634,10 +700,13 @@ export function createFileService({
   laneService,
   onLaneWorktreeMutation,
   externalWorkspaces,
+  projectRoot,
 }: {
   laneService: FileServiceLaneAdapter;
   onLaneWorktreeMutation?: (args: { laneId: string; reason: string }) => void;
   externalWorkspaces?: ExternalFilesWorkspaceRegistry;
+  /** The project whose chat pictures `readFile` may return (`.ade/attachments`). */
+  projectRoot?: string;
 }) {
   const watcherService = createFileWatcherService();
   const indexService = createFileSearchIndexService();
@@ -1199,6 +1268,12 @@ export function createFileService({
 
     async readFile(args: FilesReadFileArgs): Promise<FileContent> {
       const workspace = resolveWorkspace(args.workspaceId);
+      // A chat's picture, by the absolute path its transcript lists. Only a
+      // lane of this project reads one, and never a lane-sharing guest.
+      if (projectRoot && workspace.laneId && !args.refuseIgnored && isAbsolutePathAnyPlatform(args.path)) {
+        const picture = await readChatAttachmentPicture(projectRoot, args.path, imageLimitFor(args));
+        if (picture) return picture;
+      }
       const { absPath, normalizedRel } = ensureSafePath(workspace.rootPath, args.path);
       if (args.refuseIgnored) await assertSharedReadable(workspace.rootPath, normalizedRel, absPath);
       const stat = await nonAsarFs.promises.stat(absPath);
@@ -1207,7 +1282,8 @@ export function createFileService({
       }
       const imageMimeType = inferImageMimeType(normalizedRel);
       if (imageMimeType) {
-        if (stat.size > MAX_INLINE_IMAGE_PREVIEW_BYTES) {
+        const imageLimit = imageLimitFor(args);
+        if (stat.size > imageLimit) {
           return omittedFileContent({
             relPath: normalizedRel,
             size: stat.size,

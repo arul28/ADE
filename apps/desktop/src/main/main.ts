@@ -5292,6 +5292,7 @@ app.whenReady().then(async () => {
     const externalFilesRegistry = createExternalFilesWorkspaceRegistry();
     const fileService = createFileService({
       laneService,
+      projectRoot,
       externalWorkspaces: externalFilesRegistry,
       onLaneWorktreeMutation: ({ laneId, reason }) => {
         jobEngine.onLaneDirtyChanged({ laneId, reason });

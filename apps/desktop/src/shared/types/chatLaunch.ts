@@ -263,7 +263,13 @@ export type ChatLaunchSnapshot = {
    * checkout made the lane, after a restart mid-checkout, and from an older brain.
    */
   startSha?: string | null;
-  /** How the lane's start went another way than asked (a failed fetch, a missing branch), in plain words; absent when it did not. */
+  /**
+   * What the caller should know about where the lane started, in plain words:
+   * how the start went another way than asked (a failed fetch, a missing
+   * branch), and for a start from the main checkout's own branch on `local`
+   * or `uncommitted`, that checkout's uncommitted files the lane leaves out
+   * or how far it is behind its upstream. Warnings only. Absent when none.
+   */
   startNotes?: string[];
   worktreePath: string | null;
   /** Default lane template applied to this lane, if any. */

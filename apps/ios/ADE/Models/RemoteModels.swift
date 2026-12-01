@@ -2203,18 +2203,26 @@ struct CtoNeed: Decodable, Hashable, Identifiable {
   var laneId: String?
   var line: String
   var setAt: String
+  /// The account machine key of the machine the chat runs on, when it is not
+  /// the CTO's home (a chat the CTO started there). Nil from older hosts.
+  var machineId: String?
+  /// That machine's name, when the CTO knew it.
+  var machineName: String?
 
   var id: String { childSessionId }
 
-  init(childSessionId: String, childTitle: String, laneId: String?, line: String, setAt: String) {
+  init(childSessionId: String, childTitle: String, laneId: String?, line: String, setAt: String, machineId: String? = nil, machineName: String? = nil) {
     self.childSessionId = childSessionId
     self.childTitle = childTitle
     self.laneId = laneId
     self.line = line
     self.setAt = setAt
+    self.machineId = machineId
+    self.machineName = machineName
   }
 
-  private enum CodingKeys: String, CodingKey { case childSessionId, childTitle, laneId, line, setAt }
+  private enum CodingKeys: String, CodingKey { case childSessionId, childTitle, laneId, line, setAt, machine }
+  private enum MachineKeys: String, CodingKey { case id, name }
 
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -2223,6 +2231,11 @@ struct CtoNeed: Decodable, Hashable, Identifiable {
     laneId = (try? container.decodeIfPresent(String.self, forKey: .laneId)) ?? nil
     line = (try? container.decodeIfPresent(String.self, forKey: .line)) ?? ""
     setAt = (try? container.decodeIfPresent(String.self, forKey: .setAt)) ?? ""
+    // Absent or null from an older host, or for a chat on the CTO's own machine.
+    let machine = try? container.nestedContainer(keyedBy: MachineKeys.self, forKey: .machine)
+    let id = (try? machine?.decodeIfPresent(String.self, forKey: .id))?.trimmingCharacters(in: .whitespacesAndNewlines)
+    machineId = (id?.isEmpty ?? true) ? nil : id
+    machineName = machineId == nil ? nil : ((try? machine?.decodeIfPresent(String.self, forKey: .name)) ?? nil)
   }
 }
 

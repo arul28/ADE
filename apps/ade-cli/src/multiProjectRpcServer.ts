@@ -178,7 +178,9 @@ import {
   readRelayEnabledArg,
   setMachineRelayEnabled,
 } from "./services/sync/machineConnectionRoutes";
-import { selectAccountMachine } from "../../desktop/src/shared/accountDirectory";
+import { selectAccountMachine, shouldIgnoreDevelopmentAccountDirectoryUrl } from "../../desktop/src/shared/accountDirectory";
+import { addProjectToAccount, type AccountProjectAddAnswer } from "./services/projects/accountProjectAdd";
+import type { LaneShareDirectoryAccess } from "./services/sync/laneShareGrantService";
 import { buildAccountMachineSnapshot, findMachineByMentionId } from "../../desktop/src/shared/accountMachineSnapshot";
 import type { AdeAccountMachine, MachineConnectionRoutes } from "../../desktop/src/shared/types/account";
 import {
@@ -790,6 +792,7 @@ const RUNTIME_METHODS = new Set([
   "projects.list",
   "projects.accountList",
   "projects.add",
+  "projects.addToAccount",
   "projects.setCatalogVisibility",
   "projects.remove",
   "projects.inspectRemoval",
@@ -957,6 +960,13 @@ function readCreateProjectInput(
       "projects.create requires parentDir.",
     );
   return { name, parentDir };
+}
+
+/** What a clone says about its account add: the project, or why it is not on the account. */
+function accountAddSummary(answer: AccountProjectAddAnswer): Record<string, unknown> {
+  return answer.ok
+    ? { ok: true, accountProjectId: answer.project.id, name: answer.project.name, created: answer.created, revived: answer.revived, copy: answer.copy }
+    : { ok: false, code: answer.code, message: answer.message };
 }
 
 async function readCloneProjectInput(
@@ -1933,6 +1943,27 @@ export function createMultiProjectRpcRequestHandler(
       directoryBaseUrl: () => getSharedAccountDirectoryBaseUrl({
         projectRoots: () => projectRegistry.list().map((record) => record.rootPath),
       }),
+    });
+  /** The account directory with this computer's account token, as the copy sync reaches it. */
+  const accountProjectDirectoryAccess: LaneShareDirectoryAccess = {
+    getAccessToken: async (tokenOptions) => {
+      if (!accountAuthService.getStatus().signedIn) return null;
+      return (await accountAuthService.getAccessToken(tokenOptions)).trim() || null;
+    },
+    getDirectoryBaseUrl: () => {
+      const configured = getSharedAccountDirectoryBaseUrl({
+        projectRoots: () => projectRegistry.list().map((record) => record.rootPath),
+      });
+      return shouldIgnoreDevelopmentAccountDirectoryUrl(configured, process.env) ? undefined : configured;
+    },
+  };
+  /** Puts a registered project on the signed-in account (`projects.addToAccount`, `projects.clone`). */
+  const addRegisteredProjectToAccount = (record: ProjectRecord): Promise<AccountProjectAddAnswer> =>
+    addProjectToAccount({
+      record,
+      access: accountProjectDirectoryAccess,
+      reread: (projectId) => projectRegistry.get(projectId),
+      warn: (event, data) => machineProjectLogger.warn(event, data),
     });
   /** This computer's account machine key, or null when it has none or it cannot be read. */
   const localAccountMachineKey = (): string | null => {
@@ -4606,6 +4637,31 @@ export function createMultiProjectRpcRequestHandler(
       return publicProjectRecord(await decorateProjectWithIcon(added, projectRecords));
     }
 
+    // Puts this computer's project on the signed-in account, by folder or by
+    // project id (`daex projects add <path|id> --account`). An agent may do
+    // it: the account server decides and the add is idempotent. Registers the
+    // folder first, as `projects.add` does, so a path not yet a project works.
+    if (method === "projects.addToAccount") {
+      const projectId = readProjectId(params) ?? readOptionalString(params.target);
+      const rootPath = readOptionalString(params.rootPath);
+      const known = projectId ? projectRegistry.get(projectId) : null;
+      const folder = known?.rootPath ?? rootPath;
+      if (!folder) {
+        throw new JsonRpcError(
+          JsonRpcErrorCode.invalidParams,
+          projectId ? `No project ${projectId} on this computer.` : "projects.addToAccount requires rootPath or projectId.",
+        );
+      }
+      // A project already registered keeps its record as it is (its place in
+      // the project list included); only a new folder is registered here.
+      const record = known
+        ?? projectRegistry.findByRootPath(folder)
+        ?? projectRegistry.add(folder, { catalogVisibility: "recent", registrationSource: "cli-explicit" });
+      const answer = await addRegisteredProjectToAccount(record);
+      if (!answer.ok) throw new JsonRpcError(JsonRpcErrorCode.invalidRequest, answer.message, { code: answer.code });
+      return answer;
+    }
+
     if (method === "projects.setCatalogVisibility") {
       const rootPath =
         typeof params.rootPath === "string" ? params.rootPath.trim() : "";
@@ -4897,8 +4953,16 @@ export function createMultiProjectRpcRequestHandler(
         ), requestedName),
         projectRecords,
       ));
+      // `daex projects clone` (and DAEX MCP's projects_clone) adds the project
+      // to the account, as the desktop's Add project does. Never fails the
+      // clone: signed out, or a refusal, is a note on the result.
+      const account = params.addToAccount === true
+        ? await addRegisteredProjectToAccount(projectRegistry.get(record.projectId) ?? projectRegistry.add(result.rootPath, readProjectRegistrationIntent(params)))
+          .catch((error: unknown): AccountProjectAddAnswer => ({ ok: false, code: "unavailable", message: error instanceof Error ? error.message : String(error) }))
+        : null;
+      const withAccount = account ? { ...record, account: accountAddSummary(account) } : record;
       // Cloned with the asking computer's one-shot header and no GitHub sign-in here: the asker tells the person.
-      return result.githubSignInMissing ? { ...record, githubSignInMissing: true } : record;
+      return result.githubSignInMissing ? { ...withAccount, githubSignInMissing: true } : withAccount;
     }
 
     if (method === "projects.listMyGitHubRepos") {

@@ -443,9 +443,12 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "getStatus", "getWorkflowCatalog", "listCustomViews", "listLabels", "listIssues",
       "listNotifications", "listProjects", "listWorkflowStates", "listUsers", "searchIssues",
       "getViewPreferences", "getRailData", "getDocument",
+      // Saves the issue's pictures into this project's cache; changes nothing in Linear.
+      "fetchIssueImages",
     ],
     write: [
-      "addIssueLabel", "addLabel", "cancelIssue", "createComment", "createFollowUpIssue",
+      "addIssueLabel", "addLabel", "archiveIssue", "cancelIssue", "createComment", "createFollowUpIssue",
+      "deleteComment", "deleteIssue", "markIssueDuplicate", "reopenIssue", "restoreIssue",
       "createIssue", "createIssueRelation", "createProjectUpdate", "uploadFile",
       "fetchIssuesByIds", "graphql", "markNotification", "removeIssueLabel", "updateComment",
       "updateIssue", "updateIssueAssignee", "updateIssuePriority", "updateIssueState",

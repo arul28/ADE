@@ -258,6 +258,13 @@ private struct CtoWaitingOnYouCard: View {
     }
   }
 
+  /// The chat's title, and "on <machine>" for a chat on another machine.
+  private func chatLabel(_ need: CtoNeed) -> String {
+    let title = need.childTitle.isEmpty ? "Untitled chat" : need.childTitle
+    guard need.machineId != nil else { return title }
+    return "\(title) · on \(need.machineName ?? "another machine")"
+  }
+
   private func row(_ need: CtoNeed) -> some View {
     Button {
       ADEHaptics.light()
@@ -265,7 +272,7 @@ private struct CtoWaitingOnYouCard: View {
     } label: {
       HStack(spacing: 8) {
         VStack(alignment: .leading, spacing: 1) {
-          Text(need.childTitle.isEmpty ? "Untitled chat" : need.childTitle)
+          Text(chatLabel(need))
             .font(.caption)
             .foregroundStyle(ADEColor.textSecondary)
             .lineLimit(1)
@@ -286,7 +293,7 @@ private struct CtoWaitingOnYouCard: View {
     }
     .buttonStyle(.plain)
     .accessibilityElement(children: .combine)
-    .accessibilityLabel("\(need.childTitle.isEmpty ? "Untitled chat" : need.childTitle): \(need.line)")
+    .accessibilityLabel("\(chatLabel(need)): \(need.line)")
     .accessibilityHint("Opens that chat")
   }
 }

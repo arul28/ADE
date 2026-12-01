@@ -2,6 +2,7 @@ import type {
   AgentChatCreateArgs,
   AgentChatFileRef,
   AgentChatSendArgs,
+  AgentChatSentByMetadata,
   AgentChatUpdateSessionArgs,
   ChatLaunchArgs,
   ChatLaunchChatArgs,
@@ -236,6 +237,7 @@ function parseChatLaunchChat(value: unknown): ChatLaunchChatArgs {
   };
   const runtime = rawMessage.runtime === "local" || rawMessage.runtime === "cloud" ? rawMessage.runtime : null;
   const remoteMcp = parseRemoteMcpTurnLabel(rawMessage.metadata);
+  const sentBy = parseSentByMetadata(rawMessage.metadata);
   // Validated here, not only at send: the launch shows them to every client
   // while the lane is set up, and a malformed issue would break that bubble.
   const contextAttachments = normalizeChatContextAttachments(rawMessage.contextAttachments);
@@ -244,20 +246,29 @@ function parseChatLaunchChat(value: unknown): ChatLaunchChatArgs {
     ...parseAgentChatMessageFields(rawMessage),
     ...(contextAttachments.length ? { contextAttachments } : {}),
     ...(runtime ? { runtime } : {}),
-    ...(remoteMcp ? { metadata: { remoteMcp } } : {}),
+    ...(remoteMcp || sentBy ? { metadata: { ...(remoteMcp ? { remoteMcp } : {}), ...(sentBy ? { sentBy } : {}) } } : {}),
   };
   return { create, message };
 }
 
 /**
- * The one piece of opening-message metadata a launch keeps: which ADE MCP app
- * sent it, so the chat can show "via <app>". Every other key stays the host's.
+ * The opening-message metadata a launch keeps. Both are claims that only lower
+ * trust (the message stops counting as the person's own), so the caller may
+ * set them: which DAEX MCP app sent it, so the chat can show "via <app>"
+ * (`remoteMcp`), and the chat that sent it for the person, today the CTO
+ * (`sentBy`). Every other key stays the host's.
  */
 function parseRemoteMcpTurnLabel(value: unknown): { connectionId: string; label: string } | null {
   if (!isRecord(value) || !isRecord(value.remoteMcp)) return null;
   const connectionId = asTrimmedString(value.remoteMcp.connectionId);
   const label = asTrimmedString(value.remoteMcp.label);
   return connectionId && label ? { connectionId, label: label.slice(0, 80) } : null;
+}
+
+function parseSentByMetadata(value: unknown): AgentChatSentByMetadata | null {
+  if (!isRecord(value) || !isRecord(value.sentBy) || value.sentBy.kind !== "cto") return null;
+  const sessionId = asTrimmedString(value.sentBy.sessionId);
+  return { kind: "cto", ...(sessionId ? { sessionId: sessionId.slice(0, 200) } : {}) };
 }
 
 /**

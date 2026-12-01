@@ -19,7 +19,9 @@ five sections: Look, Brain, Memory, Routines, Instructions.
 | `.../cto/ctoMemoryArchive.ts`, `ctoMemoryArchiveOps.ts` | [The archive](#the-archive) (`.ade/cto/archive.db`, FTS5) and its import, search and recall. |
 | `.../cto/ctoStory.ts`, `ctoStoryUpdater.ts` | [The story so far](#the-story-so-far): pure planning and the background updater. |
 | `.../cto/ctoAccountCopyService.ts`, `ctoArchiveCopy.ts`, `ctoArchiveCopySync.ts` | The account copy (vault kind `cto_copy`), `homeGate`, and the archive inside the copy. |
-| `.../cto/ctoStallJudge.ts`, `ctoStallJudgeHost.ts` | [Stuck children](#stuck-children-and-waiting-on-you) and "Waiting on you". |
+| `.../cto/ctoStallJudge.ts`, `ctoStallJudgeHost.ts`, `ctoChildReports.ts`, `ctoRemoteChildren.ts` | [Stuck children](#stuck-children-and-waiting-on-you), "Waiting on you", and the record of chats the CTO started on other machines. |
+| `.../cto/ctoOrphanReports.ts` | [Reports from a chat the CTO did not start](#reports-from-a-chat-the-cto-did-not-start). |
+| `.../cto/ctoChatFollows.ts`, `apps/desktop/src/main/services/ai/tools/ctoFollowTools.ts` | [Following chats it did not start](#following-chats-it-did-not-start) (`followChat`). |
 | `.../cto/ctoPromptContent.ts`, `ctoLivePullRequests.ts` | The capability manifest and opening turn; open PRs for the live state. |
 | `.../cto/linear*.ts`, `issueTracker.ts` | Linear plumbing the CTO tools call ([Linear integration](../linear-integration/README.md)). |
 | `apps/desktop/src/main/services/chat/agentChatService.ts` | The session (`ensureIdentitySession`), `refreshCtoProviderThread()`, `onCtoTurnSettled()`, quick replies, quiet ends, `getCtoAttention()`, `readCtoHistory()`. |
@@ -312,6 +314,66 @@ check-in tells the person only a result they have not heard or what they must
 do, and otherwise ends with `noReply`. Nothing cancels it when the chat finishes
 early. A finished child reports as one line (title, provider, outcome, PR).
 
+A message the CTO sends to a chat (`sendChatMessage`, `steerChat`, the first
+message of `spawnChat`, on any machine) carries `metadata.sentBy = { kind:
+"cto", sessionId }`. The chat's agent reads one line above it ("DAEX note: the
+CTO chat sent this message, not the person in this chat."), and the message
+does not count as the person's: it does not cancel a queued move, the child's
+report does not count it as a user message, and a rebuilt thread labels it
+"DAEX (on the user's behalf)" while keeping it as the chat's task. It still
+clears the chat's settled, attention and failed-turn marks, because it starts
+new work. See [Chat turns from an app](../ade-mcp/README.md#chat-turns-from-an-app)
+for the line itself.
+
+### Reports from a chat the CTO did not start
+
+A subagent whose parent is deleted reports to the nearest live chat above it,
+else to the project's CTO, and its relink line names that chat. When the CTO is
+that chat, only a failed turn or a PR event wakes it: a PR opened, its checks
+failed (once per head commit), or it merged, each once per chat
+(`ctoOrphanReports.ts`, in memory, so a restart may repeat one). Every other
+turn leaves the quiet `spawn_completed` line with `ctoQuiet: "orphan"`, which
+the CTO can read later. Chats the CTO started itself still wake it after every
+turn. A chat with no parent at all never reports.
+
+### Following chats it did not start
+
+`followChat` (core pack) lets the CTO follow one chat (`sessionId`), one lane
+(`laneId`), or with neither, every chat in the project, until it calls
+`followChat` with `stop` (`list` shows them). It is the in-process twin of
+DAEX MCP's [`follow`](../ade-mcp/README.md#follow): `ctoChatFollows.ts`
+listens to the same event hub, names the same groups (`turns`, `input`,
+`children`, `notices`, `proof`, `limits`, `prs`; default all) and writes the
+same one-line summaries. Quiet turns are left out unless `includeQuiet`.
+
+- **One wake, calm**: events wait 5 s and reach the CTO as one wake
+  (`hostContinuation.reason: "cto_follow"`, "Followed chats:" and at most 8
+  lines, the rest counted). While the CTO is mid-turn or waits on the person
+  they keep waiting, and go 2 s after its turn ends or its card is answered,
+  as a stall nudge waits. No poll: only the hub's events start a send.
+- **No double notice**: the CTO's own thread is never followed. A chat whose
+  parent is this CTO (one it started, or an orphan relinked to it) already
+  tells the CTO its turns (`cto_child_report`, the orphan rules) and its cards
+  (the stall judge), so a follow leaves out its turn ends, questions and
+  answers; its notices, proof, usage limits, deletion and PR changes still
+  come. A lane or project follow leaves out chats another chat started.
+- **Stored** in the project's kv (`cto:follows:v1`, at most 50). A chat
+  follow ends when the chat is deleted (the wake says so). Events waiting when
+  the brain stops are lost; the follows are kept. Like the record of remote
+  launches, the follows do not move with the CTO to a new home.
+- **This machine only**: the hub holds this machine's events. Reading another
+  machine's would need a forwarded read on a schedule (the one `events_poll`
+  makes), and the CTO's live-state read of other machines runs only during its
+  turns, so it cannot wake an idle CTO. A `machine` that names another machine,
+  or a chat that is not here, is refused with "not supported" and a pointer to
+  `getChatStatus` with `machine`; a chat the CTO started there still reports
+  through its check-in.
+- **Every provider**: it is an operator tool like `setNeed`, so every CTO
+  provider gets it through the same tool map (Claude MCP, Codex dynamic tools,
+  the HTTP lease for the others). The `ade` CLI bridge's list of CTO tools
+  (`CTO_OPERATOR_TOOL_SPECS` in `apps/ade-cli/src/adeRpcServer.ts`) does not
+  list it yet.
+
 ### Stuck children and "Waiting on you"
 
 The stall judge (`ctoStallJudge.ts`) calls a child stuck after: 2 minutes on a
@@ -325,19 +387,47 @@ in-memory events (`ctoChildReports.ts`): the `cto_child_report` wake for that
 child turn, and its `spawn_completed` notice (status `completed`, newer than
 the child's last move). A notice alone is not proof: a peer child, a quietly
 routed subagent and a CTO that moved to another machine get the notice with no
-wake, so those children are still nudged. That stall is recorded as told, so it
+wake, so those children are still nudged. One notice is proof alone: the quiet
+line of a chat the CTO did not start (`ctoQuiet: "orphan"`, see
+[Reports from a chat the CTO did not start](#reports-from-a-chat-the-cto-did-not-start)),
+so an orphan that goes idle after such a turn is not nudged; its PR, card and
+hung-turn stalls still are. That stall is recorded as told, so it
 stays quiet when the proof is gone later. When delivery cannot be shown (a
 restart, a report still in the outbox, a failed or stopped turn, a report for
-an older turn) the idle nudge still goes. The CTO gets one
+an older turn) the idle nudge still goes.
+
+A stall's key is the child, what it waits on and its last move, so a child that
+moves and stalls again is a new stall. A PR stall is keyed on the PR instead:
+its number, the state that is the stall (conflicts, failing checks, changes
+requested, behind its base, ready) and its head commit. A PR that stays red or
+stays ready through more child turns is told once; a new push or a new state
+is told again. The CTO gets one
 `Stall nudge:` wake (`hostContinuation.reason: "cto_stall_nudge"`) per stall, at
 least 5 minutes apart, at most 5 stalls each; state in kv `cto:stall-nudges:v1`
-and `cto:stall-last-nudge:v1`. The first run after an upgrade records a baseline
-and tells no one.
+(at most 400 keys) and `cto:stall-last-nudge:v1`. The first run after an
+upgrade records a baseline and tells no one.
 
-The CTO fixes what it can, or calls `setNeed(sessionId, line)`, which puts a row on
-the **Waiting on you** card above the composer (desktop, web, iOS; `cto.getNeeds`).
-A need clears when the child moves or its card is answered. Scope: children on the
-CTO's own machine.
+The CTO fixes what it can, or calls `setNeed(sessionId, line, machine?)`, which
+puts a row on the **Waiting on you** card above the composer (desktop, web, iOS;
+`cto.getNeeds`). A need clears when the child moves or its card is answered. The
+stall judge watches children on the CTO's own machine only, but a need may name a
+chat the CTO started on another machine: the line is the CTO's own record and is
+kept on its machine. The proof is the CTO's record of its remote launches (kv
+`cto:remote-children:v1`, at most 200, written by `spawnChat` with `machine`,
+including a DAEX Cloud chat whose computer is named later), never a bare id. Such
+a need is read from the CTO's last live-state read of that machine
+(`peekRemoteChat`, by machine id; no network, no wake): it clears when that chat
+is done or came to rest after the need was set, and stays while that machine has
+not been read. The record does not move with the CTO to a new home.
+
+A need for a chat on another machine carries `machine {id, name}` in
+`cto.getNeeds` (`id` is the account machine key; older hosts send none). Its row
+says "on <machine>" and opens the chat on that machine: desktop and web
+(`useCtoNeedOpener.ts`) take the pin of that machine's copy of the repository
+(`useActiveRepositoryCopies`) and pass it to the Work tab's select request; when
+that machine is offline or not connected, a toast says so and nothing opens. The
+iPhone (`CtoStore.openNeed`) sends its Work navigation request with that
+machine's `accountMachineKey`.
 
 ### Tool packs
 
