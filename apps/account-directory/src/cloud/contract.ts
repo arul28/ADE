@@ -583,6 +583,13 @@ export const CLOUD_MAC_UNSUPPORTED_SENTENCES: Readonly<Record<CloudComputerActio
 export const CLOUD_MAC_SHAPE = { cpu: 6, memoryGb: 8, driveGb: 20 } as const;
 
 /**
+ * The bytes in one "GB" of a Mac's drive, on every surface: binary, as the
+ * volume is 20 GiB and `df -h` and the storage guard count it, so the size
+ * reads exactly 20 and a share of it matches the guard's lines.
+ */
+export const CLOUD_MAC_DRIVE_GB_BYTES = 1024 ** 3;
+
+/**
  * `CloudCatalog.mac`: what a DAEX Cloud Mac is and costs, for the Linux or
  * Mac pick, the composer and `ade cloud status`. Credits are in the
  * server's units (thousandths, as `multiplierMilli`); the catalog's credit
@@ -643,9 +650,15 @@ export type CloudMacState = {
   failure?: CloudMacStartFailure;
   drive: {
     sizeGb: number;
-    /** As the last stop saved it; null before its first save. */
+    /** As the last stop saved it, in `CLOUD_MAC_DRIVE_GB_BYTES` (binary) GB; null before its first save. */
     usedGb: number | null;
     savedAt: number | null;
+    /**
+     * While it runs: the drive as this run's brain last reported it (bytes,
+     * `at` when the server got it). Absent before this run's first report,
+     * while it isn't running, and from an older server.
+     */
+    live?: CloudMacDriveReport & { at: number };
   };
 };
 
@@ -734,7 +747,18 @@ export type CloudComputerActivityReport = {
    * An older brain leaves it out.
    */
   openTerminals?: number;
+  /**
+   * A DAEX Cloud Mac's drive (`~/drive`) now, in bytes, read with a statfs,
+   * and the NoMac session the brain runs in (`ADE_CLOUD_MAC_SESSION`, from
+   * its boot job): the server keeps it only for that session, so a report a
+   * past run sent late never reads as live. A Mac's brain sends a new report
+   * when its use moves by a whole percent of the drive. A Linux computer and
+   * an older brain leave it out; one with no session keeps nothing.
+   */
+  drive?: CloudMacDriveReport & { session: string };
 };
+
+export type CloudMacDriveReport = { usedBytes: number; totalBytes: number };
 
 /** How hard a computer pushes one of its limits, as the provider reads it. */
 export type CloudResourcePressure = "healthy" | "pressure" | "critical";
@@ -763,7 +787,11 @@ export type CloudComputerStatus = {
   memory: CloudResourcePressure | null;
   /** The provider thinks it was killed for using too much memory. */
   outOfMemory: boolean;
-  /** Its disk as the provider last measured it (bytes), or null. */
+  /**
+   * Its disk as the provider last measured it (bytes), or null. A DAEX Cloud
+   * Mac: its drive as this run's brain last reported it (`limitBytes` is the
+   * drive's size), null when it isn't running or this run sent none yet.
+   */
   disk: { usedBytes: number; limitBytes: number | null; at: number } | null;
   readAt: number;
 };

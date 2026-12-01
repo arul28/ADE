@@ -230,22 +230,33 @@ func cloudLaneStatusModel(
     }
   }
 
-  // Its disk (a Mac's drive, as its last stop saved it), behind Details unless it runs low.
+  // Its disk, behind Details unless it runs low. A running Mac's drive as this run's brain reported it (the
+  // server sends it only from this run: the status read's, else the list's); otherwise as its last stop saved it.
   let gib = 1024.0 * 1024 * 1024
-  let limitGb = instance?.resources?.disk ?? live?.disk?.limitBytes.map { $0 / gib }
-  let usedGb = live?.disk?.usedBytes.map { $0 / gib } ?? instance?.diskUsage?.totalGb
+  var macLive: (used: Double, total: Double)?
+  if isMac, power == .awake {
+    if let used = live?.disk?.usedBytes, let total = live?.disk?.limitBytes, total > 0 {
+      macLive = (used, total)
+    } else if let report = instance?.mac?.drive?.live, report.totalBytes > 0 {
+      macLive = (report.usedBytes, report.totalBytes)
+    }
+  }
+  let limitGb = macLive.map { $0.total / gib } ?? instance?.resources?.disk ?? live?.disk?.limitBytes.map { $0 / gib }
+  let usedGb = macLive.map { $0.used / gib } ?? live?.disk?.usedBytes.map { $0 / gib } ?? instance?.diskUsage?.totalGb
   var disk: CloudLaneStatusLine?
-  if isMac {
+  if isMac, macLive == nil {
     disk = CloudMacWords.driveText(instance?.mac).map { CloudLaneStatusLine(key: "disk", text: "Drive \($0)") }
   } else if let usedGb, let limitGb, limitGb > 0 {
     disk = CloudLaneStatusLine(
       key: "disk",
-      text: "Disk \(cloudLaneGbText(min(usedGb, limitGb))) of \(cloudLaneGbText(limitGb)) GB used",
+      text: "\(isMac ? "Drive" : "Disk") \(cloudLaneGbText(min(usedGb, limitGb))) of \(cloudLaneGbText(limitGb)) GB used",
       tone: cloudUsageLeftTone(max(0, 100 - usedGb / limitGb * 100))
     )
   }
   if let disk {
     if disk.tone == .warn || disk.tone == .crit { alerts.append(disk) } else { details.append(disk) }
+    // A filling Mac drive can't grow: one line on what happens next.
+    if isMac, disk.tone != nil { alerts.append(.init(key: "drive-next", text: CloudMacWords.driveFillingNext)) }
   }
 
   // Its work on GitHub: not there yet is always shown; all there goes behind Details. Unknown says nothing.

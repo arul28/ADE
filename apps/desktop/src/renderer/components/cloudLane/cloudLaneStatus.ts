@@ -20,6 +20,7 @@ import {
 import { cloudUnitWords } from "../../../shared/cloudUnitWords";
 import {
   CLOUD_COMPUTER_UNAVAILABLE_LABEL,
+  CLOUD_MAC_DRIVE_FILLING_NEXT,
   CLOUD_MAC_PHASE_LABEL,
   CLOUD_MAC_START_WORDS,
   cloudMacDriveText,
@@ -261,20 +262,26 @@ export function cloudLaneStatusModel(input: {
     }
   }
 
-  // Its disk (a Mac's drive, as its last stop saved it), behind Details unless it runs low.
-  const limitGb = box?.resources?.diskGb ?? (status?.disk?.limitBytes != null ? status.disk.limitBytes / GB : null);
-  const usedGb = status?.disk ? status.disk.usedBytes / GB : box?.diskUsage?.totalGb ?? null;
-  const macDrive = mac ? cloudMacDriveText(mac.mac) : null;
-  const disk: CloudLaneStatusLine | null = mac
-    ? (macDrive ? { key: "disk", text: `Drive ${macDrive}`, tone: null } : null)
-    : usedGb != null && limitGb != null && limitGb > 0
+  // Its disk, behind Details unless it runs low. A running Mac's drive as this run's brain reported it (the
+  // server sends it only from this run: the status read's, else the list's); otherwise as its last stop saved it.
+  const macLive = mac && power === "awake"
+    ? (status?.disk?.limitBytes ? { usedBytes: status.disk.usedBytes, totalBytes: status.disk.limitBytes } : mac.mac?.drive.live ?? null)
+    : null;
+  const limitGb = macLive ? macLive.totalBytes / GB : box?.resources?.diskGb ?? (status?.disk?.limitBytes != null ? status.disk.limitBytes / GB : null);
+  const usedGb = macLive ? macLive.usedBytes / GB : status?.disk ? status.disk.usedBytes / GB : box?.diskUsage?.totalGb ?? null;
+  const macDrive = mac && !macLive ? cloudMacDriveText(mac.mac) : null;
+  const disk: CloudLaneStatusLine | null = macDrive
+    ? { key: "disk", text: `Drive ${macDrive}`, tone: null }
+    : (!mac || macLive) && usedGb != null && limitGb != null && limitGb > 0
     ? {
         key: "disk",
-        text: `Disk ${gbText(Math.min(usedGb, limitGb))} of ${gbText(limitGb)} GB used`,
+        text: `${mac ? "Drive" : "Disk"} ${gbText(Math.min(usedGb, limitGb))} of ${gbText(limitGb)} GB used`,
         tone: usageLeftLevel(Math.max(0, 100 - (usedGb / limitGb) * 100)) ?? null,
       }
     : null;
   if (disk) (disk.tone === "warn" || disk.tone === "crit" ? alerts : details).push(disk);
+  // A filling Mac drive can't grow: one line on what happens next.
+  if (mac && disk && disk.tone) alerts.push({ key: "drive-next", text: CLOUD_MAC_DRIVE_FILLING_NEXT, tone: null });
 
   // Its work on GitHub: not there yet is always shown; all there goes behind Details.
   const work = box?.laneWork ?? null;

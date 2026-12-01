@@ -4,7 +4,7 @@
  * Mac (`macProvider.ts`) by the computer's id and row.
  */
 
-import { CLOUD_MAC_SHAPE, type CloudComputerAction } from "./contract";
+import { CLOUD_MAC_DRIVE_GB_BYTES, CLOUD_MAC_SHAPE, type CloudComputerAction } from "./contract";
 import type { CloudWaitUntil } from "./analytics";
 import { macReaches } from "./macSwitch";
 import { looksLikeMacId } from "./macNomac";
@@ -198,7 +198,7 @@ export function createComputerProvider(env: CloudEnv, fetcher: typeof fetch = fe
       return L().instanceHealth(id);
     },
     async instanceMetrics(id) {
-      if (await macOf(id)) return { diskBytes: null, memoryBytes: null, limits: { diskBytes: CLOUD_MAC_SHAPE.driveGb * 1e9, memoryBytes: CLOUD_MAC_SHAPE.memoryGb * 1e9 } };
+      if (await macOf(id)) return { diskBytes: null, memoryBytes: null, limits: { diskBytes: CLOUD_MAC_SHAPE.driveGb * CLOUD_MAC_DRIVE_GB_BYTES, memoryBytes: CLOUD_MAC_SHAPE.memoryGb * 1e9 } };
       return L().instanceMetrics(id);
     },
     async exec(id, command, timeoutMs) {
