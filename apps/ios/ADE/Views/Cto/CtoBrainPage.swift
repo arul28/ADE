@@ -122,7 +122,9 @@ struct CtoBrainPage: View {
     .ctoSettingsPage(title: "Brain", store: store)
     .task(id: mainProvider) { await loadAccounts() }
     // Read again when the home changes, or comes online, or learns the calls.
-    .task(id: "\(store.fallbackChainAvailability)|\(store.ctoSession?.sessionId ?? "")") { await store.loadFallbackChain() }
+    .task(id: "\(store.fallbackChainAvailability)|\(store.ctoSession?.sessionId ?? "")|\(store.isFixture ? "" : syncPublishes.service.ctoHomeMachineKey ?? "")") {
+      await store.loadFallbackChain()
+    }
     .sheet(isPresented: $pickingMain, onDismiss: handleQueuedMainPick) {
       WorkModelPickerSheet(
         currentModelId: mainModelId,
@@ -167,6 +169,7 @@ struct CtoBrainPage: View {
           view: view,
           accent: accent,
           isFixture: store.isFixture,
+          mainAccountId: currentAccountId,
           onSave: { draft in await store.saveFallbackChain(draft) }
         )
         .environmentObject(syncPublishes.service)
@@ -459,7 +462,10 @@ struct CtoBrainPage: View {
           currentName: sync.ctoHomeNeedsChoice ? nil : ctoHomeRowName(sync),
           blockedReason: sync.activeProjectGitOriginUrl == nil ? ctoHomeNeedsGitOriginMessage : nil,
           onChoose: { option in
+            let previousHome = sync.ctoHomeMachineKey
             let note = try await ctoChooseHome(option, sync: sync)
+            // The CTO's chat and chain live on the new home now: read them there.
+            if sync.ctoHomeMachineKey != previousHome { await store.rebindAfterHomeChange() }
             await store.reloadIdentity()
             store.savedTick += 1
             return note

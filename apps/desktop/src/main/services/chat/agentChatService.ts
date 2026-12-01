@@ -1321,6 +1321,7 @@ import { claudeFallForwardNotice, handleClaudeVersionRejection } from "../ai/cla
 import {
   detectClaudeVersionRejectionInError,
   detectClaudeVersionRejectionInMessage,
+  codexErrorKind,
   detectCodexVersionRejection,
   type ClaudeVersionRejection,
   type CodexVersionRejection,
@@ -2916,6 +2917,11 @@ type PersistedChatState = {
    * ManagedChatSession.legacyCtoFallback, and kept until the chain takes it.
    */
   ctoFallback?: { index: number; since: number | null; retryAt: number | null };
+  /**
+   * CTO only: ManagedChatSession.ctoChainAdoptedAwaitingReconcile, so a
+   * restart between the carry-over and its reconcile keeps the chain.
+   */
+  ctoChainAdoptedAwaitingReconcile?: true;
   /** CTO only: the pending list of ManagedChatSession.ctoReactionFeedback. */
   ctoReactionFeedback?: CtoReactionFeedback[];
   /** CTO only: see ManagedChatSession.ctoAccountApplied. */
@@ -6298,7 +6304,7 @@ type ManagedChatSession = {
    * into the fallback chain's place. Written back while it waits.
    */
   legacyCtoFallback?: LegacyCtoFallbackPlace | null;
-  /** CTO only: see CtoFallbackChainAdoptSession.ctoChainAdoptedAwaitingReconcile. In memory only. */
+  /** CTO only: see ChatFallbackChainSession.ctoChainAdoptedAwaitingReconcile. Persisted (`PersistedChatState`). */
   ctoChainAdoptedAwaitingReconcile?: boolean;
   /**
    * CTO only: the account choice from Settings (modelPreferences.instanceId,
@@ -22872,6 +22878,7 @@ export function createAgentChatService(args: {
       ...(managed.ctoReactionFeedback ? { ctoReactionFeedback: managed.ctoReactionFeedback.pending } : {}),
       ...(managed.ctoAccountApplied !== undefined ? { ctoAccountApplied: managed.ctoAccountApplied } : {}),
       ...(managed.legacyCtoFallback ? { ctoFallback: managed.legacyCtoFallback } : {}),
+      ...(managed.ctoChainAdoptedAwaitingReconcile ? { ctoChainAdoptedAwaitingReconcile: true as const } : {}),
       ...(managed.transcriptReplayOrigin
         ? { transcriptReplayOrigin: managed.transcriptReplayOrigin }
         : {}),
@@ -23438,6 +23445,7 @@ export function createAgentChatService(args: {
         ...(typeof record.ctoRefreshPending === "string" ? { ctoRefreshPending: record.ctoRefreshPending } : {}),
         ...(typeof record.ctoAccountApplied === "string" ? { ctoAccountApplied: record.ctoAccountApplied } : {}),
         ...(record.ctoFallback && typeof record.ctoFallback === "object" ? { ctoFallback: record.ctoFallback } : {}),
+        ...(record.ctoChainAdoptedAwaitingReconcile === true ? { ctoChainAdoptedAwaitingReconcile: true as const } : {}),
         ...(Array.isArray(record.ctoReactionFeedback)
           ? { ctoReactionFeedback: parseCtoReactionFeedback(record.ctoReactionFeedback) }
           : {}),
@@ -26621,7 +26629,8 @@ export function createAgentChatService(args: {
         const turnErrorText = [decoratedEvent.message, decoratedEvent.detail].filter(Boolean).join("\n");
         managed.turnErrorKind = turnFailureKind(turnErrorCategory, turnErrorText, {
           provider: managed.session.provider,
-          errorInfo: decoratedEvent.errorInfo,
+          // A Codex card keeps its typed cause beside it, not in `errorInfo`.
+          errorInfo: typeof decoratedEvent.errorInfo === "string" ? decoratedEvent.errorInfo : decoratedEvent.codexErrorKind,
         });
         managed.turnErrorBusyReason = turnBusyReason(managed.turnErrorKind, turnErrorText);
         managed.turnFallbackFailure = fallbackTriggerOfFailure(managed.turnErrorKind);
@@ -32517,6 +32526,7 @@ export function createAgentChatService(args: {
     setSessionEnded(managed);
     managed.closed = true;
     warmIdleCompaction.clear(managed.session.id);
+    chatFallbackChains.forgetFailureRetry(managed.session.id);
     persistChatState(managed);
 
     // An ended session cannot finish its turn, and teardown does not always
@@ -32842,6 +32852,7 @@ export function createAgentChatService(args: {
           retryAt: typeof fallback.retryAt === "number" && Number.isFinite(fallback.retryAt) ? fallback.retryAt : null,
         };
       }
+      if (persisted?.ctoChainAdoptedAwaitingReconcile === true) managed.ctoChainAdoptedAwaitingReconcile = true;
     }
     for (const entry of persisted?.asyncQuestions ?? []) {
       managed.asyncQuestions.set(entry.itemId, {
@@ -47894,6 +47905,9 @@ export function createAgentChatService(args: {
     const errorInfo = presentation
       ? { category: "unknown" as const, provider: "Codex", ...(managed.session.model ? { model: managed.session.model } : {}), presentation }
       : formatCodexErrorInfo(input.errorInfo);
+    // The card replaces the typed cause in `errorInfo`; the failure kind (and
+    // the fallback chain's triggers) still need it.
+    const typedKind = presentation ? codexErrorKind(input.errorInfo) : null;
     if (turnId) {
       const semanticKey = JSON.stringify([turnId, message.trim(), errorInfo ?? null, detail ?? null]);
       if (runtime.emittedErrorKeys.has(semanticKey)) return;
@@ -47904,6 +47918,7 @@ export function createAgentChatService(args: {
       message,
       ...(turnId ? { turnId } : {}),
       ...(errorInfo ? { errorInfo } : {}),
+      ...(typedKind ? { codexErrorKind: typedKind } : {}),
       ...(detail ? { detail } : {}),
     });
     if (versionRejection) void handleCodexChatVersionRejection(managed, runtime, versionRejection, turnId);
@@ -73477,7 +73492,11 @@ export function createAgentChatService(args: {
     const waitingOnKeychain = managedSessions.get(args.sessionId);
     if (waitingOnKeychain) settlePendingClaudeKeychainRetry(waitingOnKeychain);
     // Never throws; the sweep is a local scheduler write.
-    if (internalOptions.cancelAutoResume) await autoResume.cancelForSession(args.sessionId, "stopped");
+    if (internalOptions.cancelAutoResume) {
+      await autoResume.cancelForSession(args.sessionId, "stopped");
+      // A chain's armed retry went with the resume: it is not spent.
+      chatFallbackChains.forgetFailureRetry(args.sessionId);
+    }
     // A caller that named the turn it may stop: still that turn, after the await above.
     if (args.expectedTurnId !== undefined) {
       const named = managedSessions.get(args.sessionId);
@@ -78171,6 +78190,7 @@ export function createAgentChatService(args: {
     flushQueuedTranscriptWrite(path.join(chatTranscriptsDir, `${sessionId}.jsonl`));
     managedSessions.delete(sessionId);
     quietTurnHandler.forget(sessionId);
+    chatFallbackChains.forgetFailureRetry(sessionId);
     clearAcceptedStartWatch(sessionId);
     claudePluginUi.end(sessionId);
     lastTurnStartedAtBySession.delete(sessionId);
@@ -78534,9 +78554,10 @@ export function createAgentChatService(args: {
         // A chain just carried over (an older build's list, a home move) is the
         // chain after the main model: putting the thread on that model keeps it.
         const keepsAdoptedChain = managed.ctoChainAdoptedAwaitingReconcile === true && !explicitModel;
-        managed.ctoChainAdoptedAwaitingReconcile = false;
         const modelDiffers = Boolean(desiredModelId && desiredModelId !== managed.session.modelId);
         const reasoningDiffers = desiredReasoning !== (managed.session.reasoningEffort ?? null);
+        // A failed reconcile keeps the flag (on disk too): the next try still keeps the carried chain.
+        let reconciled = true;
         if (!onFallback && (modelDiffers || reasoningDiffers)) {
           try {
             await applySessionUpdate({
@@ -78545,6 +78566,7 @@ export function createAgentChatService(args: {
               reasoningEffort: desiredReasoning,
             }, { keepsChain: keepsAdoptedChain, releasesLimit: true });
           } catch (error) {
+            reconciled = false;
             logger.warn("agent_chat.cto_model_reconcile_failed", {
               sessionId: managed.session.id,
               desiredModelId,
@@ -78552,6 +78574,10 @@ export function createAgentChatService(args: {
               error: error instanceof Error ? error.message : String(error),
             });
           }
+        }
+        if (reconciled && managed.ctoChainAdoptedAwaitingReconcile) {
+          managed.ctoChainAdoptedAwaitingReconcile = false;
+          persistChatState(managed);
         }
         if (!onFallback) await applyCtoAccountChoice(managed, prefs?.instanceId);
       }
@@ -81708,6 +81734,7 @@ export function createAgentChatService(args: {
     releaseRemoteWorkOfEndedChat(trimmedSessionId, "deleted");
     forgetRemoteWork(trimmedSessionId);
     quietTurnHandler.forget(trimmedSessionId);
+    chatFallbackChains.forgetFailureRetry(trimmedSessionId);
 
     const persistedMetadataPath = metadataPathFor(trimmedSessionId);
     const recoverable = rememberDeletedChat(current, deletedManaged ?? null, persistedMetadataPath, deleteOptions.remember === true);
@@ -83313,6 +83340,7 @@ export function createAgentChatService(args: {
       if (modelChanged && !policy.keepsChain && managed.session.fallbackChain) {
         removedFallbackChain = managed.session.fallbackChain;
         delete managed.session.fallbackChain;
+        managed.ctoChainAdoptedAwaitingReconcile = false;
         chatFallbackChains.dropPendingMove(managed);
         const chainState = managed.session.fallbackChainState;
         managed.session.fallbackChainState = chainState?.limited.length
@@ -83850,6 +83878,7 @@ export function createAgentChatService(args: {
         // instead of silently looking like nothing ever happened.
         const liveLimit = managed.usageLimitResume;
         void autoResume.cancelForSession(sessionId, "opted_out_of_auto_continue");
+        chatFallbackChains.forgetFailureRetry(sessionId);
         if (liveLimit) {
           setUsageLimitResume(managed, {
             ...liveLimit,

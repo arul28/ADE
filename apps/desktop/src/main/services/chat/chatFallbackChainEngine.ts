@@ -140,6 +140,12 @@ export type ChatFallbackChainSession = {
   usageLimitQueueHold?: boolean;
   usageLimitHeldSteers?: readonly unknown[];
   usageLimitResume?: AgentChatUsageLimitResume | null;
+  /**
+   * CTO only: the chain was just carried over for the CTO's main model, and
+   * the next ensure's reconcile onto that model keeps it (it is not a
+   * person's pick). Persisted with the chat; any chain set or removed clears it.
+   */
+  ctoChainAdoptedAwaitingReconcile?: boolean;
 };
 
 type AccountBalanceLoads = Parameters<typeof pickAlternateInstanceForLimitedChat>[0]["loadByInstanceId"];
@@ -1041,6 +1047,11 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     failureRetryArmed.delete(managed.session.id);
   };
 
+  /** The chat closed, was deleted, or its armed retry was cancelled: its one retry is not spent. */
+  const forgetFailureRetry = (sessionId: string): void => {
+    failureRetryArmed.delete(sessionId);
+  };
+
   /**
    * DAEX's own correction of where the chat stands on its chain (the CTO's
    * place from an older build, its main model changed while on a step). It
@@ -1051,6 +1062,38 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     place: Pick<AgentChatFallbackChainState, "stepIndex" | "origin" | "returnAt">,
   ): void => {
     setState(managed, { ...(managed.session.fallbackChainState ?? emptyFallbackChainState()), ...place });
+  };
+
+  /**
+   * The step the chat runs on became its main model (the CTO's settings
+   * picked it): the steps that are that model on that account leave the
+   * chain (the check a save makes, `normalizeFallbackChainInput`'s own-model
+   * rule), the others stay, and the chat is off any step. The model it
+   * replaced is not added back.
+   */
+  const settleOnStepAsMain = (managed: M, main: { modelId: string; instanceId: string | null }): void => {
+    const chain = managed.session.fallbackChain;
+    const mainInstanceId = (provider: AgentChatProvider) => main.instanceId ?? deps.currentDefaultInstanceId(provider) ?? null;
+    const isMain = (step: AgentChatFallbackStep): boolean => {
+      if (step.modelId !== main.modelId) return false;
+      if (!isProviderInstanceProvider(step.provider)) return true;
+      if (step.account?.kind === "most_room") return false;
+      const stepInstanceId = step.account?.kind === "account" ? step.account.instanceId : deps.currentDefaultInstanceId(step.provider) ?? null;
+      return stepInstanceId == null || stepInstanceId === mainInstanceId(step.provider);
+    };
+    const steps = chain?.steps.filter((step) => !isMain(step)) ?? [];
+    const chainChanged = Boolean(chain && steps.length !== chain.steps.length);
+    if (chain && chainChanged) {
+      if (steps.length) managed.session.fallbackChain = { ...chain, steps, updatedAt: nowIso() };
+      else delete managed.session.fallbackChain;
+    }
+    setPlace(managed, { stepIndex: null, origin: null, returnAt: null });
+    if (chainChanged) {
+      emitTransientChatEnvelope(managed.session.id, {
+        type: "session_meta_updated",
+        fallbackChain: managed.session.fallbackChain ?? null,
+      });
+    }
   };
 
   /** A person's own account switch decides where the chat runs: a planned return is dropped. */
@@ -1303,6 +1346,8 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     if (chain === null || chain === undefined) {
       if (unsupported && !managed.session.fallbackChain) throw new AdeExpectedError(unsupported, "user");
       delete managed.session.fallbackChain;
+      // A carried-over chain no longer waits for its reconcile (a carry-over sets it again).
+      managed.ctoChainAdoptedAwaitingReconcile = false;
       setState(managed, fallbackStateForNewChain(previousState));
       emitTransientChatEnvelope(normalizedSessionId, { type: "session_meta_updated", fallbackChain: null });
       deps.onFallbackChainOutcome?.({ action: "set", outcome: "disabled", provider: managed.session.provider });
@@ -1355,6 +1400,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     };
     const nextState = fallbackStateForEditedChain(managed.session.fallbackChain ?? null, next, previousState);
     managed.session.fallbackChain = next;
+    managed.ctoChainAdoptedAwaitingReconcile = false;
     setState(managed, nextState);
     emitTransientChatEnvelope(normalizedSessionId, { type: "session_meta_updated", fallbackChain: next });
     logger.info("agent_chat.fallback_chain_set", {
@@ -1375,6 +1421,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     endAnsweredTurn,
     onTurnFailed,
     noteTurnCompleted,
+    forgetFailureRetry,
     pendingMoveOwnsRestart,
     setPendingMove,
     queueMove,
@@ -1385,6 +1432,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     maybeReturn,
     cancelReturn,
     setPlace,
+    settleOnStepAsMain,
     portable,
     portableInput,
     arrivedChain,

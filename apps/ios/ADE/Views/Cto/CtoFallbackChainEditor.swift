@@ -184,6 +184,8 @@ struct CtoFallbackChainEditor: View {
   let view: AgentChatFallbackChainView
   let accent: Color
   let isFixture: Bool
+  /// The account the CTO runs its main model on (nil: the default one).
+  let mainAccountId: String?
   /// Answers the host's sentence when it refuses, else nil.
   let onSave: (AgentChatFallbackChain?) async -> String?
 
@@ -202,10 +204,17 @@ struct CtoFallbackChainEditor: View {
   @State private var adding = false
   @State private var accounts: [String: [ProviderAccount]] = [:]
 
-  init(view: AgentChatFallbackChainView, accent: Color, isFixture: Bool, onSave: @escaping (AgentChatFallbackChain?) async -> String?) {
+  init(
+    view: AgentChatFallbackChainView,
+    accent: Color,
+    isFixture: Bool,
+    mainAccountId: String? = nil,
+    onSave: @escaping (AgentChatFallbackChain?) async -> String?
+  ) {
     self.view = view
     self.accent = accent
     self.isFixture = isFixture
+    self.mainAccountId = mainAccountId
     self.onSave = onSave
     let chain = view.fallbackChain
     _rows = State(initialValue: (chain?.steps ?? []).map { DraftStep(step: $0) })
@@ -235,15 +244,32 @@ struct CtoFallbackChainEditor: View {
 
   /// Why a picked model cannot be added, as the host would refuse it: the
   /// CTO's own model, or a step already in the chain (same model, no account rule).
+  /// The CTO's own model on another Claude or Codex account is a backup
+  /// (`ownModelOnOtherAccount`), so it is refused only with no such account.
   private func refusal(for option: WorkModelOption) -> String? {
     let name = ctoChainModelName(option.id)
     if workModelIdsEquivalent(option.id, topModelId) {
-      return "\(name) is the CTO's own model. The chain holds only the models after it."
+      guard let provider = ProviderAccountProvider(rawValue: providerFamilyKey(option.provider)) else {
+        return "\(name) is the CTO's own model. The chain holds only the models after it."
+      }
+      if ownModelOnOtherAccount(option) != nil { return nil }
+      return "\(name) is the CTO's own model. Sign in to another \(provider.title) account on the CTO's computer to use it as a backup."
     }
     if rows.contains(where: { $0.step.account == nil && workModelIdsEquivalent($0.step.modelId, option.id) }) {
       return "\(name) is already a backup."
     }
     return nil
+  }
+
+  /// The first usable account of the CTO's own model's provider that is not
+  /// the account the CTO runs it on, nor one a step of that model already names.
+  private func ownModelOnOtherAccount(_ option: WorkModelOption) -> ProviderAccount? {
+    let usable = (accounts[providerFamilyKey(option.provider)] ?? []).filter(\.canTakeChats)
+    let ownAccountId = mainAccountId ?? usable.first(where: \.isDefault)?.id
+    return usable.first { account in
+      account.id != ownAccountId
+        && !rows.contains { workModelIdsEquivalent($0.step.modelId, option.id) && $0.step.account == .account(instanceId: account.id) }
+    }
   }
 
   private var draft: AgentChatFallbackChain {
@@ -328,7 +354,13 @@ struct CtoFallbackChainEditor: View {
               return
             }
             let effort = nonEmptyTrimmed(reasoning)
-            rows.append(DraftStep(step: AgentChatFallbackStep(modelId: option.id, provider: providerFamilyKey(option.provider), reasoningEffort: effort)))
+            var step = AgentChatFallbackStep(modelId: option.id, provider: providerFamilyKey(option.provider), reasoningEffort: effort)
+            // The CTO's own model goes in on another account (the row's menu changes it).
+            if workModelIdsEquivalent(option.id, topModelId), let account = ownModelOnOtherAccount(option) {
+              step.account = .account(instanceId: account.id)
+              step.accountLabel = account.displayName
+            }
+            rows.append(DraftStep(step: step))
             errorText = nil
           }
         )

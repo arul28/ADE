@@ -2054,6 +2054,11 @@ export type AgentChatEvent =
           signInTarget?: string;
         };
       };
+      /**
+       * Codex's typed cause (`codexErrorInfo`, normalized), kept when a card
+       * replaced it in `errorInfo`, so the failure kind still reads it.
+       */
+      codexErrorKind?: string;
       runtime?: AgentChatRuntime;
     }
   | {

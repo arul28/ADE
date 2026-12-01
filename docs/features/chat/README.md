@@ -651,7 +651,9 @@ it moved on.
   `pendingUsageLimitMoves` entry of `kind: "chain"`: it waits for the limited
   turn's `done` (2-minute guard), honours the cross-machine move lock, and runs
   once per limit. A restart mid-wait keeps `fallbackChainState.pendingMove`
-  and runs it after hydration.
+  and runs it after hydration. A limit only the error's words name
+  (`turnUsageLimitByText`, no structured signal) moves every chat with a
+  chain too, whatever provider it is on.
 - **The move** (`chatFallbackChainEngine.ts`) goes through the service's one
   session update (MCP refusal, transcript replay on a provider change, runtime
   teardown) with the chain's policy, which keeps the chain, lands a
@@ -701,7 +703,9 @@ it moved on.
   save, skipped at run time, `allowedStepProviders` filters the editor's
   picker). A main-model change in CTO settings is a model change and removes
   the chain (the page asks first); a thinking-level change, or one made while
-  the chain has the CTO on a step, keeps it. See the CTO doc for the
+  the chain has the CTO on a step, keeps it. Making the step it is on the
+  main model keeps the thread there, drops that step (same model and account)
+  from the chain and starts the chain from the top. See the CTO doc for the
   migration of its old backup list.
 - **Other machines:** a cross-machine move that keeps the model carries the
   chain in the capsule (`fallbackChain`). A named account travels by its email

@@ -1003,6 +1003,31 @@ final class CtoStore: ObservableObject {
     return session.sessionId
   }
 
+  /// The CTO moved to another home from this page: the old home's chat and
+  /// chain are not this one's. Drops them at once (saves wait for the new
+  /// chain's read), binds the new home's CTO chat as a load does
+  /// (`CtoSessionDestinationView`), then reads its chain.
+  func rebindAfterHomeChange() async {
+    guard !isFixture, let sync else { return }
+    let home = sync.ctoHomeMachineKey
+    bind(sessionId: nil, homeMachineKey: home)
+    ctoSession = nil
+    fallbackChainView = nil
+    fallbackChainError = nil
+    let generation = homeGeneration
+    do {
+      let session = try await sync.ensureCtoSession()
+      guard generation == homeGeneration else { return }
+      bind(sessionId: session.sessionId, homeMachineKey: home)
+      ctoSession = session
+    } catch {
+      guard generation == homeGeneration else { return }
+      fallbackChainError = ctoShortError(error, fallback: "Couldn't reach the CTO's new home")
+      return
+    }
+    await loadFallbackChain()
+  }
+
   /// Reads the CTO chat's chain from its home. An older home is never asked.
   func loadFallbackChain() async {
     if isFixture {
@@ -1031,6 +1056,8 @@ final class CtoStore: ObservableObject {
   /// when it refuses, else nil.
   func saveFallbackChain(_ draft: AgentChatFallbackChain?) async -> String? {
     if fallbackChainHomeIsOutdated { return Self.fallbackChainNeedsHomeUpdateMessage }
+    // Not read from this home yet (it just changed): a save would go to the old home's chat.
+    if !isFixture, fallbackChainView == nil { return "The fallback chain is still loading. Try again in a moment." }
     let chain = draft?.steps.isEmpty == false ? draft : nil
     if isFixture {
       fallbackChainView?.fallbackChain = chain

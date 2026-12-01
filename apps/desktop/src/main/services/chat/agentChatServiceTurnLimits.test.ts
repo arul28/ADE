@@ -878,7 +878,12 @@ describe("createAgentChatService", () => {
 
         // A failure other than a limit moves the chat only when its chain has
         // that trigger on. Codex's typed error names the cause; its words do not.
-        it.each([true, false])("moves on an overloaded failure only when the chain has it on (%s)", async (overloadedOn) => {
+        // `policyCapacityUnavailable` gets a card of its own, which must not hide the cause.
+        it.each([
+          ["serverOverloaded", true],
+          ["serverOverloaded", false],
+          ["policyCapacityUnavailable", true],
+        ] as const)("moves on an overloaded failure (%s) only when the chain has it on (%s)", async (codexErrorInfo, overloadedOn) => {
           const previousCursorKey = process.env.CURSOR_API_KEY;
           process.env.CURSOR_API_KEY = "cursor-test-key";
           cursorModelsListMock.mockResolvedValue([{ id: "composer-2" }]);
@@ -896,7 +901,7 @@ describe("createAgentChatService", () => {
             const turnStartsBefore = codexTurnStarts();
             const turn = service.runSessionTurn({ sessionId: session.id, text: "Ship the fix." });
             await waitForNextCodexTurnStart(turnStartsBefore);
-            const error = { message: "The request could not be completed.", codexErrorInfo: "serverOverloaded" };
+            const error = { message: "The request could not be completed.", codexErrorInfo };
             mockState.emitCodexPayload({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-overloaded", status: "inProgress" } } });
             mockState.emitCodexPayload({ jsonrpc: "2.0", method: "error", params: { turnId: "turn-overloaded", error, willRetry: false } });
             mockState.emitCodexPayload({ jsonrpc: "2.0", method: "turn/completed", params: { turn: { id: "turn-overloaded", status: "failed", error } } });

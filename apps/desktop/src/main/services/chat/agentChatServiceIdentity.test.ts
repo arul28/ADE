@@ -1068,6 +1068,7 @@ describe("createAgentChatService", () => {
           { provider: "nobody", model: "no-such-model" },
           // The older build moved the thread here (its index 1).
           { provider: "openai", model: "gpt-5.5", modelId: "openai/gpt-5.5", reasoningEffort: "high" },
+          { provider: "anthropic", model: "claude-haiku-5-5", modelId: "anthropic/claude-haiku-5-5" },
         ],
         updatedAt: "2026-11-01T00:00:00.000Z",
       }));
@@ -1100,7 +1101,10 @@ describe("createAgentChatService", () => {
       // Still on the backup: the reconcile to the main model did not run, and the chain stayed.
       expect(session.modelId).toBe("openai/gpt-5.5");
       const view = service.getFallbackChain({ sessionId });
-      expect(view.fallbackChain?.steps).toEqual([{ modelId: "openai/gpt-5.5", provider: "codex", reasoningEffort: "high" }]);
+      expect(view.fallbackChain?.steps).toEqual([
+        { modelId: "openai/gpt-5.5", provider: "codex", reasoningEffort: "high" },
+        { modelId: "anthropic/claude-haiku-5-5", provider: "claude" },
+      ]);
       expect(view.fallbackChainState).toMatchObject({
         stepIndex: 0,
         origin: { provider: "claude", modelId: "anthropic/claude-sonnet-5" },
@@ -1113,6 +1117,68 @@ describe("createAgentChatService", () => {
         modelId: "openai/gpt-5.5",
         fallbackChainState: { stepIndex: 0 },
       });
+
+      // The person makes the backup it runs on its main model: that step leaves
+      // the chain (a chain never lists its own model), the others stay, and
+      // the thread is off any step.
+      ctoStateService.updateIdentity({
+        modelPreferences: { provider: "codex", model: "gpt-5.5", modelId: "openai/gpt-5.5", reasoningEffort: "high" },
+      });
+      await service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1" });
+      const settled = service.getFallbackChain({ sessionId });
+      expect(settled.modelId).toBe("openai/gpt-5.5");
+      expect(settled.fallbackChain?.steps).toEqual([{ modelId: "anthropic/claude-haiku-5-5", provider: "claude" }]);
+      expect(settled.fallbackChainState?.stepIndex ?? null).toBeNull();
+      expect(settled.fallbackChainState?.origin ?? null).toBeNull();
+
+      db.close();
+    });
+
+    // Data-loss path: a chain carried over for the CTO's main model waits for
+    // the reconcile that puts the thread on that model. A restart in between
+    // must not turn that reconcile into a person's pick that removes it.
+    it("keeps a carried-over CTO chain across a restart before its reconcile", async () => {
+      const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
+      ctoStateService.updateIdentity({
+        modelPreferences: { provider: "claude", model: "claude-sonnet-5", modelId: "anthropic/claude-sonnet-5" },
+      });
+      const { service, sessionService } = createService({ ctoStateService, ctoMemoryService });
+      const sessionId = "cto-carried-chain";
+      sessionService.create({
+        sessionId,
+        laneId: "lane-1",
+        toolType: "codex-chat",
+        title: "CTO",
+        startedAt: "2026-11-30T00:00:00.000Z",
+      });
+      fs.mkdirSync(path.join(tmpRoot, ".ade", "cache", "chat-sessions"), { recursive: true });
+      // As the carry-over left it on disk: the chain is in, the reconcile is not.
+      writePersistedChatState(sessionId, {
+        version: 2,
+        sessionId,
+        laneId: "lane-1",
+        provider: "codex",
+        model: "gpt-5.5",
+        modelId: "openai/gpt-5.5",
+        identityKey: "cto",
+        fallbackChain: {
+          steps: [{ modelId: "openai/gpt-5.5", provider: "codex", reasoningEffort: "high" }],
+          end: "wait",
+          returnWhenReset: true,
+          updatedAt: "2026-11-30T00:00:04.000Z",
+        },
+        ctoChainAdoptedAwaitingReconcile: true,
+        updatedAt: "2026-11-30T00:00:05.000Z",
+      });
+
+      const session = await service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1" });
+
+      expect(session.modelId).toBe("anthropic/claude-sonnet-5");
+      expect(service.getFallbackChain({ sessionId }).fallbackChain?.steps).toEqual([
+        { modelId: "openai/gpt-5.5", provider: "codex", reasoningEffort: "high" },
+      ]);
+      // Done waiting, on disk too: a later main-model change is the person's.
+      expect(readPersistedChatState(sessionId).ctoChainAdoptedAwaitingReconcile).toBeUndefined();
 
       db.close();
     });

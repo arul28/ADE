@@ -17,18 +17,12 @@ export type LegacyCtoFallbackPlace = { index: number; since: number | null; retr
 export type CtoFallbackChainAdoptSession = ChatFallbackChainSession & {
   /** See ManagedChatSession.legacyCtoFallback. */
   legacyCtoFallback?: LegacyCtoFallbackPlace | null;
-  /**
-   * The chain was just carried over for the CTO's main model: the next
-   * ensure's reconcile onto that model keeps it (it is not a person's pick).
-   * In memory only.
-   */
-  ctoChainAdoptedAwaitingReconcile?: boolean;
 };
 
 export type CtoFallbackChainAdoptDeps<M extends CtoFallbackChainAdoptSession> = {
   logger: Logger;
   ctoState: Pick<CtoStateService, "readPendingFallbackChain" | "clearPendingFallbackChain" | "getIdentity"> | null;
-  chains: Pick<ReturnType<typeof createChatFallbackChain<M>>, "carryOver" | "set" | "setPlace">;
+  chains: Pick<ReturnType<typeof createChatFallbackChain<M>>, "carryOver" | "set" | "setPlace" | "settleOnStepAsMain">;
   persistChatState: (managed: M) => boolean;
   currentDefaultInstanceId: (provider: string) => string | undefined;
 };
@@ -176,10 +170,11 @@ export function createCtoFallbackChainAdopt<M extends CtoFallbackChainAdoptSessi
   /**
    * The CTO's main model changed while its chain has the thread on a step:
    * - the new main model is the step it is on: it stays there as its main
-   *   model, and the chain starts from the top again (no return to the model
-   *   it replaced);
+   *   model, that step leaves the chain (a chain never lists its own model),
+   *   and the chain starts from the top again (no return to the model it
+   *   replaced, which is not added back);
    * - the same main model at another thinking level: the return lands on that
-   *   level.
+   *   level. With no level stored, the return keeps its own.
    * Any other new main model moved the thread itself, which removed the chain.
    */
   const syncCtoChainPlaceWithMain = (managed: M): void => {
@@ -189,11 +184,15 @@ export function createCtoFallbackChainAdopt<M extends CtoFallbackChainAdoptSessi
     if (!main?.modelId) return;
     // A backup on another account of the main model itself is still a backup.
     if (main.modelId === managed.session.modelId && main.modelId !== state.origin.modelId) {
-      chains.setPlace(managed, { stepIndex: null, origin: null, returnAt: null });
+      chains.settleOnStepAsMain(managed, { modelId: main.modelId, instanceId: main.instanceId });
       logger.info("agent_chat.cto_fallback_step_became_main", { sessionId: managed.session.id, modelId: main.modelId });
       return;
     }
-    if (main.modelId === state.origin.modelId && main.reasoningEffort !== (state.origin.reasoningEffort ?? null)) {
+    if (
+      main.modelId === state.origin.modelId
+      && main.reasoningEffort != null
+      && main.reasoningEffort !== (state.origin.reasoningEffort ?? null)
+    ) {
       chains.setPlace(managed, {
         stepIndex: state.stepIndex,
         origin: { ...state.origin, reasoningEffort: main.reasoningEffort },
