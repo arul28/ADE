@@ -244,7 +244,7 @@ function buildRowItems({
           className="ade-welcome-fold"
           aria-expanded={open}
           disabled={fold.all === true}
-          title={open ? `Hide the ${label}` : `Show the ${label}`}
+          title={fold.all === true ? undefined : open ? `Hide the ${label}` : `Show the ${label}`}
           onClick={() => fold.toggle(group.key)}
         >
           <CaretRight size={11} weight="bold" className="ade-welcome-fold-caret" aria-hidden />
@@ -344,6 +344,8 @@ function ProjectsDialog({
         if (!open) onClose();
       }}
       title="Projects"
+      // From the top, so the box stays put while a search shortens the list.
+      placement="top"
       width={560}
       maxHeight="78vh"
       initialFocusRef={inputRef}

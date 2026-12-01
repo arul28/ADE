@@ -71,10 +71,11 @@ function relative(ms: number | null): string | null {
   return ms ? welcomeRelativeTime(new Date(ms).toISOString()) : null;
 }
 
-function machineLabel(copy: RepositoryCopy): string {
-  return copy.isThisMachine && !/^this computer$/i.test(copy.machineName.trim())
-    ? `${copy.machineName} (this computer)`
-    : copy.machineName;
+/** The copy's computer; this computer by its account name too, when the account has one. */
+function machineLabel(copy: RepositoryCopy, machineNames: Readonly<Record<string, string>> | undefined): string {
+  if (!copy.isThisMachine) return copy.machineName;
+  const named = (copy.machineKey ? machineNames?.[copy.machineKey]?.trim() : null) || copy.machineName.trim();
+  return /^this computer$/i.test(named) ? named : `${named} (this computer)`;
 }
 
 type SizeState =
@@ -158,7 +159,7 @@ function CopyRow({
       leading={<span className="kit-dot" data-state={reachable ? "ok" : undefined} aria-hidden style={{ flexShrink: 0 }} />}
       title={(
         <span className="ade-projects-copy-title">
-          <span className="ade-projects-ellipsis" title={copy.machineName}>{machineLabel(copy)}</span>
+          <span className="ade-projects-ellipsis" title={copy.machineName}>{machineLabel(copy, sources.machineNames)}</span>
           {copy.isMain ? <span className="kit-tag" data-tone="accent">Main</span> : null}
         </span>
       )}
