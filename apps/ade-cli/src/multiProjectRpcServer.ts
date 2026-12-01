@@ -558,6 +558,18 @@ export type MultiProjectRpcHandlerOptions = {
     | Promise<MachinePowerTransitionOutcome | void>
     | MachinePowerTransitionOutcome
     | void;
+  /**
+   * Backs `machine.reportUpdateTransition`: this machine is about to stop to
+   * install an update (`installing`), or an install it announced did not
+   * happen (`cleared`). Records it for every device and the account directory.
+   * Bounded by `budgetMs`; never throws into the install.
+   */
+  reportMachineUpdateTransition?: (
+    input: { kind: "installing" | "cleared"; targetVersion: string | null; budgetMs?: number },
+  ) =>
+    | Promise<MachinePowerTransitionOutcome | void>
+    | MachinePowerTransitionOutcome
+    | void;
   getRuntimeStatus?: () => {
     syncPort: number | null;
     publishHealth: (Pick<
@@ -792,6 +804,7 @@ const RUNTIME_METHODS = new Set([
   "machine.updateAndRestart",
   "machine.switchUpdateTrack",
   "machine.reportPowerTransition",
+  "machine.reportUpdateTransition",
   "projects.list",
   "projects.accountList",
   "projects.add",
@@ -3877,6 +3890,38 @@ export function createMultiProjectRpcRequestHandler(
       return { accepted: true };
     }
 
+    // Called right before an install stops this brain, and again when that
+    // install was called off. Same bounds as the power beat: the caller never
+    // waits past its budget, and an unwired brain answers at once.
+    if (method === "machine.reportUpdateTransition") {
+      if (!callerHasRoleAtLeast(callerRole(), "cto")) {
+        throw new JsonRpcError(
+          JsonRpcErrorCode.invalidRequest,
+          "machine.reportUpdateTransition requires the cto role.",
+        );
+      }
+      const kind = typeof params.kind === "string" ? params.kind.trim() : "";
+      if (kind !== "installing" && kind !== "cleared") {
+        throw new JsonRpcError(
+          JsonRpcErrorCode.invalidParams,
+          "machine.reportUpdateTransition requires kind 'installing' or 'cleared'.",
+        );
+      }
+      const report = options.reportMachineUpdateTransition;
+      if (!report) return { accepted: false, reason: "unsupported" };
+      const targetVersion = kind === "installing" && typeof params.targetVersion === "string"
+        ? params.targetVersion.trim().slice(0, 64) || null
+        : null;
+      const budgetMs = typeof params.budgetMs === "number" && Number.isFinite(params.budgetMs)
+        ? Math.min(10_000, Math.max(250, Math.floor(params.budgetMs)))
+        : undefined;
+      const outcome = await report({ kind, targetVersion, ...(budgetMs === undefined ? {} : { budgetMs }) });
+      if (outcome && outcome.accepted === false) {
+        return { accepted: false, reason: outcome.reason ?? "unsupported" };
+      }
+      return { accepted: true };
+    }
+
     if (method === "remoteMcp.call") {
       // `ade mcp` in the person's own terminal. Granting an outside AI app this
       // computer is the person's call: an agent (a chat-bound caller) never
@@ -5105,6 +5150,10 @@ export function createMultiProjectRpcRequestHandler(
           : getMachineOnlySyncStatus(),
         runSelfProbe: hostSyncService ? () => hostSyncService.runSelfProbe() : null,
         accountSignedIn: accountAuthService.getStatus().signedIn === true,
+        // Only the machine's own host publishes Tailscale; a recovery service does not.
+        ...(hostSyncService?.retryTailscaleServe
+          ? { retryTailscaleServe: () => hostSyncService.retryTailscaleServe() }
+          : {}),
       });
     }
 

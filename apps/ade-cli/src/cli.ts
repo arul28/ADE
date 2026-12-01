@@ -32882,6 +32882,24 @@ async function runServe(
     await publisher.publishPowerStateNow(input.budgetMs);
     return { accepted: true };
   };
+  /**
+   * `machine.reportUpdateTransition`: an install is about to stop this brain
+   * (the desktop app before its installer, `daex brain update` before it
+   * stops the service), or one it announced was called off. The state change
+   * reaches every connected device at once (`host_health`); the directory
+   * write is bounded so the install never waits on the network.
+   */
+  const reportMachineUpdateTransition = async (
+    input: { kind: "installing" | "cleared"; targetVersion: string | null; budgetMs?: number },
+  ): Promise<{ accepted: boolean; reason?: string }> => {
+    const { setHostUpdatingState } = await import("./services/runtime/hostUpdatingState");
+    setHostUpdatingState(input.kind === "installing" ? { targetVersion: input.targetVersion } : null);
+    // Read once, like the power beat: the publisher can be released meanwhile.
+    const publisher = accountMachinePublisher;
+    if (!publisher) return { accepted: false, reason: "unsupported" };
+    await publisher.publishUpdateTransition(input.budgetMs);
+    return { accepted: true };
+  };
   // What this machine looks like when no project scope owns sync. Hosting is
   // the projectless lease AND a bound shared listener; the builder reports the
   // honest all-down shape otherwise.
@@ -34498,6 +34516,7 @@ async function runServe(
           readContinueAfterRestart: () => resolveContinueAfterRestart(),
           machineUpdateControls,
           reportMachinePowerTransition: reportDesktopMachinePowerTransition,
+          reportMachineUpdateTransition,
         }
         : {}),
       getRuntimeStatus: () => {

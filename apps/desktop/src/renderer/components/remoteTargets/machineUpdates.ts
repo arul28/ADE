@@ -26,6 +26,9 @@ import { isAdeAvailable } from "../../lib/adeAvailability";
 import { adeCloudEnabled } from "../../state/cloudAccess";
 import { selfUpdatingCloudMachineKeys } from "../../../shared/adeCloud";
 import { BRAND } from "../../../shared/brand";
+import { isWebClientMode } from "../../lib/webClientMode";
+import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
+import { machineUpdateDisconnectMaskMs, machineUpdateSlowThresholdMs } from "../../../shared/machineUpdating";
 
 /**
  * "Update & restart" for other machines, as one store.
@@ -56,21 +59,136 @@ export function machineUpdateIsManual(
   return (machine.updateInstallMode ?? attempt?.updateInstallMode) === "manual_download";
 }
 
+// ── Attempts in flight survive a restart of this app ────────────────────────
+//
+// An update this computer sent is still landing when this app restarts (or the
+// window reloads); without the attempt, the machine it restarted reads as
+// "Can't reach" until it is back. Only attempts still in flight are kept, and
+// only on desktop: the hosted web client never saves another machine's state.
+
+const ATTEMPTS_STORAGE_KEY = "ade.machineUpdates.inFlightAttempts.v1";
+
+function attemptStillInFlight(attempt: MachineUpdateAttempt, nowMs: number): boolean {
+  return attempt.pendingVersion != null && nowMs - attempt.startedAtMs < machineUpdateGraceMs(attempt);
+}
+
+function attemptsStorage(): Storage | null {
+  if (isWebClientMode()) return null;
+  try {
+    return typeof window !== "undefined" ? window.localStorage ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A stored attempt, checked field by field; anything malformed is dropped. */
+function parseStoredAttempt(value: unknown, nowMs: number): MachineUpdateAttempt | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const pendingVersion = typeof raw.pendingVersion === "string" ? raw.pendingVersion.trim() : "";
+  const startedAtMs = raw.startedAtMs;
+  if (!pendingVersion || pendingVersion.length > 64) return null;
+  if (typeof startedAtMs !== "number" || !Number.isFinite(startedAtMs) || startedAtMs > nowMs + 30_000) return null;
+  if (typeof raw.downloading !== "boolean" || typeof raw.message !== "string") return null;
+  const attempt: MachineUpdateAttempt = {
+    ok: true,
+    message: raw.message.slice(0, 500),
+    pendingVersion,
+    downloading: raw.downloading,
+    startedAtMs,
+  };
+  return attemptStillInFlight(attempt, nowMs) ? attempt : null;
+}
+
+function readStoredAttempts(): Record<string, MachineUpdateAttempt> {
+  const storage = attemptsStorage();
+  if (!storage) return {};
+  try {
+    const parsed: unknown = JSON.parse(storage.getItem(ATTEMPTS_STORAGE_KEY) ?? "null");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const nowMs = Date.now();
+    const attempts: Record<string, MachineUpdateAttempt> = {};
+    for (const [targetId, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const attempt = targetId ? parseStoredAttempt(value, nowMs) : null;
+      if (attempt) attempts[targetId] = attempt;
+    }
+    return attempts;
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredAttempts(attempts: Readonly<Record<string, MachineUpdateAttempt>>): void {
+  const storage = attemptsStorage();
+  if (!storage) return;
+  const nowMs = Date.now();
+  const kept: Record<string, Pick<MachineUpdateAttempt, "message" | "pendingVersion" | "downloading" | "startedAtMs">> = {};
+  for (const [targetId, attempt] of Object.entries(attempts)) {
+    if (!attempt.ok || !attemptStillInFlight(attempt, nowMs)) continue;
+    kept[targetId] = {
+      message: attempt.message,
+      pendingVersion: attempt.pendingVersion,
+      downloading: attempt.downloading,
+      startedAtMs: attempt.startedAtMs,
+    };
+  }
+  try {
+    if (Object.keys(kept).length === 0) storage.removeItem(ATTEMPTS_STORAGE_KEY);
+    else storage.setItem(ATTEMPTS_STORAGE_KEY, JSON.stringify(kept));
+  } catch {
+    // Storage full or blocked: the attempt still lives in memory.
+  }
+}
+
 let state: MachineUpdatesState = {
   updatingIds: new Set(),
   checkingIds: new Set(),
-  attempts: {},
+  attempts: readStoredAttempts(),
 };
 const listeners = new Set<() => void>();
 
 function setState(patch: Partial<MachineUpdatesState>): void {
+  const attemptsChanged = patch.attempts !== undefined && patch.attempts !== state.attempts;
   state = { ...state, ...patch };
+  if (attemptsChanged) writeStoredAttempts(state.attempts);
   for (const listener of listeners) listener();
 }
 
-function subscribe(listener: () => void): () => void {
+/** Subscribes to the store (`useSyncExternalStore`). */
+export function subscribeMachineUpdates(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+/** The store as it is now. */
+export function machineUpdatesNow(): MachineUpdatesState {
+  return state;
+}
+
+const subscribe = subscribeMachineUpdates;
+
+// An update this account sent is the account's: a sign-out or another account
+// drops it, in memory and on disk.
+registerAccountOwnedCache("machine updates: in-flight update attempts", () => {
+  try {
+    attemptsStorage()?.removeItem(ATTEMPTS_STORAGE_KEY);
+  } catch {
+    // Nothing stored to drop.
+  }
+  if (Object.keys(state.attempts).length > 0) setState({ attempts: {} });
+});
+
+/**
+ * When an install attempt's "updating" words change on their own: past the
+ * slow threshold, and past the time a lost link may still read as updating,
+ * for each platform (the attempt does not know the machine's).
+ */
+function installBoundariesMs(attempt: MachineUpdateAttempt): number[] {
+  if (attempt.downloading) return [];
+  return [null, "win32", "darwin"].flatMap((platform) => [
+    attempt.startedAtMs + machineUpdateSlowThresholdMs(platform),
+    attempt.startedAtMs + machineUpdateDisconnectMaskMs(platform),
+  ]);
 }
 
 function withIds(current: ReadonlySet<string>, ids: readonly string[], present: boolean): ReadonlySet<string> {
@@ -333,7 +451,11 @@ export function useMachineUpdates(): MachineUpdatesState & { nowMs: number } {
       // Before the grace ends, look again every so often: a brain that came
       // back on the old version fails the attempt a minute after it started
       // (`MACHINE_UPDATE_OLD_BRAIN_SETTLE_MS`), and nothing else redraws then.
-      const deadlineMs = Math.min(graceEndMs, clockMs + MACHINE_UPDATE_RECHECK_MS);
+      // "Taking longer than usual" and the end of "updating" land on time too.
+      const boundaryMs = installBoundariesMs(attempt)
+        .filter((at) => at > clockMs)
+        .reduce((earliest, at) => Math.min(earliest, at), graceEndMs);
+      const deadlineMs = Math.min(boundaryMs, clockMs + MACHINE_UPDATE_RECHECK_MS);
       nextDeadlineMs = nextDeadlineMs == null ? deadlineMs : Math.min(nextDeadlineMs, deadlineMs);
     }
     if (nextDeadlineMs == null) return;

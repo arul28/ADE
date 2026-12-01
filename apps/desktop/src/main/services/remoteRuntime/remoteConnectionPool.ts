@@ -9,6 +9,7 @@ import type {
   RemoteRuntimeBufferedEvent,
   RemoteRuntimeConnectResult,
   RemoteRuntimeHostStorageWait,
+  RemoteRuntimeHostUpdating,
   RemoteRuntimePortForward,
   RemoteRuntimePortForwardRequest,
   RemoteRuntimeMachineProjectCapability,
@@ -27,6 +28,7 @@ import {
 import type { AdeActionRegistryEntry } from "../../../shared/types/automations";
 import type { SyncHostHealth } from "../../../shared/types/sync";
 import { hostStorageWaitFromHealth } from "../../../shared/connectionDiagnosis";
+import { hostUpdatingFromHealth } from "../../../shared/machineUpdating";
 import {
   isRemoteRuntimeConnectionError,
   isRuntimeTransportTimeoutError,
@@ -722,6 +724,9 @@ export class RemoteConnectionPool {
   private readonly hostStorageWaitListeners = new Set<
     (targetId: string, wait: RemoteRuntimeHostStorageWait | null) => void
   >();
+  private readonly hostUpdatingListeners = new Set<
+    (targetId: string, updating: RemoteRuntimeHostUpdating | null) => void
+  >();
   private readonly portForwardInvalidationListeners = new Set<
     (targetId: string) => void
   >();
@@ -776,6 +781,18 @@ export class RemoteConnectionPool {
     this.hostStorageWaitListeners.add(listener);
     return () => {
       this.hostStorageWaitListeners.delete(listener);
+    };
+  }
+
+  /**
+   * A paired machine said it is stopping to install an update, or (null) that
+   * the install was called off. Read from `host_health` pushes that carry the
+   * `updating` key; an older host's push without it changes nothing.
+   */
+  onHostUpdatingChange(listener: (targetId: string, updating: RemoteRuntimeHostUpdating | null) => void): () => void {
+    this.hostUpdatingListeners.add(listener);
+    return () => {
+      this.hostUpdatingListeners.delete(listener);
     };
   }
 
@@ -2083,9 +2100,29 @@ export class RemoteConnectionPool {
       const waitKey = (wait: RemoteRuntimeHostStorageWait | null | undefined): string | null =>
         wait ? `${wait.reason}:${wait.path}` : null;
       let lastWaitKey = waitKey(entry.result.hostStorageWait);
+      // Same for an update install. The start time is recomputed from an age
+      // on every push, so it is not part of the "changed" key.
+      const updatingKey = (updating: RemoteRuntimeHostUpdating | null | undefined): string | null =>
+        updating ? `${updating.targetVersion ?? ""}|${updating.platform ?? ""}` : null;
+      let lastUpdatingKey = updatingKey(entry.result.hostUpdating);
       entry.pairedTransport.connection.onEnvelope((envelope) => {
         if (cleanedUp || envelope.type !== "host_health") return;
-        const wait = hostStorageWaitFromHealth(envelope.payload as SyncHostHealth | null, Date.now());
+        const health = envelope.payload as SyncHostHealth | null;
+        if (health && typeof health === "object" && "updating" in health) {
+          const updating = hostUpdatingFromHealth(health, Date.now());
+          const key = updatingKey(updating);
+          if (key !== lastUpdatingKey) {
+            lastUpdatingKey = key;
+            for (const listener of [...this.hostUpdatingListeners]) {
+              try {
+                listener(targetId, updating);
+              } catch {
+                // Lifecycle notifications are best-effort.
+              }
+            }
+          }
+        }
+        const wait = hostStorageWaitFromHealth(health, Date.now());
         const key = waitKey(wait);
         if (key === lastWaitKey) return;
         lastWaitKey = key;

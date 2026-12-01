@@ -1392,6 +1392,8 @@ export function RemoteTargetList({
           updating={machineUpdates.updatingIds.has(row.target.id) || updateStatus?.inFlight === true}
           checkingUpdate={machineUpdates.checkingIds.has(row.target.id)}
           updateStatus={updateStatus ? { ok: updateStatus.ok, message: updateStatus.message } : null}
+          updateAttempt={updateAttempt}
+          accountMachine={pairAgainMachine}
           onUpdateAndRestart={(targetVersion) =>
             machineUpdateIsManual(row.status ?? {}, updateAttempt) ? openExternalUrl(row.status?.downloadUrl ?? updateAttempt?.downloadUrl) : void requestMachineUpdates(
               [{ id: row.target.id, name: row.target.name, version: row.version, versionLabel: row.versionLabel, targetVersion }],
@@ -1486,6 +1488,7 @@ export function RemoteTargetList({
           parked={extras.parked}
           relayBaseUrls={relayBaseUrls}
           sessionLimit={sessionLimit}
+          thisComputerOffline={thisComputerOffline}
         />
       );
     }

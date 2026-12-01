@@ -143,14 +143,44 @@ describe("uploadDiagnosticReport", () => {
     ) {
       const { fetchImpl } = capture(new Response("{}", { status }));
       await expect(uploadDiagnosticReport({ report: REPORT, baseUrl: BASE_URL, fetchImpl }))
-        .resolves.toEqual({ ok: false, reason });
+        .resolves.toEqual({ ok: false, reason, httpStatus: status });
     }
 
     const thrown = vi.fn(async () => {
       throw new Error("getaddrinfo ENOTFOUND");
     }) as unknown as typeof fetch;
     await expect(uploadDiagnosticReport({ report: REPORT, baseUrl: BASE_URL, fetchImpl: thrown }))
-      .resolves.toEqual({ ok: false, reason: "network" });
+      .resolves.toEqual({ ok: false, reason: "network", errorDetail: "getaddrinfo ENOTFOUND" });
+  });
+
+  it("gives the log a short, bounded failure detail and never the raw body", async () => {
+    // The JSON `error` field, bounded to one 160-character line.
+    const long = capture(new Response(JSON.stringify({ error: `bad\nrequest ${"x".repeat(400)}` }), { status: 400 }));
+    const longResult = await uploadDiagnosticReport({ report: REPORT, baseUrl: BASE_URL, fetchImpl: long.fetchImpl });
+    expect(longResult).toMatchObject({ ok: false, reason: "rejected", httpStatus: 400 });
+    const detail = (longResult as { errorDetail?: string }).errorDetail ?? "";
+    expect(detail.startsWith("bad request x")).toBe(true);
+    expect(detail.length).toBe(160);
+
+    // An HTML error page is never echoed: the status text stands in for it.
+    const html = capture(new Response("<html><body>secret-ish page</body></html>", {
+      status: 502,
+      statusText: "Bad Gateway",
+    }));
+    await expect(uploadDiagnosticReport({ report: REPORT, baseUrl: BASE_URL, fetchImpl: html.fetchImpl }))
+      .resolves.toEqual({ ok: false, reason: "rejected", httpStatus: 502, errorDetail: "Bad Gateway" });
+
+    // A timeout reads as `timeout`; a network error with a code reports the code.
+    const aborted = vi.fn(async () => {
+      throw Object.assign(new Error("This operation was aborted"), { name: "AbortError" });
+    }) as unknown as typeof fetch;
+    await expect(uploadDiagnosticReport({ report: REPORT, baseUrl: BASE_URL, fetchImpl: aborted }))
+      .resolves.toEqual({ ok: false, reason: "network", errorDetail: "timeout" });
+    const coded = vi.fn(async () => {
+      throw Object.assign(new Error("connect ECONNREFUSED 10.0.0.1:443"), { code: "ECONNREFUSED" });
+    }) as unknown as typeof fetch;
+    await expect(uploadDiagnosticReport({ report: REPORT, baseUrl: BASE_URL, fetchImpl: coded }))
+      .resolves.toEqual({ ok: false, reason: "network", errorDetail: "ECONNREFUSED" });
   });
 
   it("tells the two 429s apart, because they are two different sentences", async () => {
@@ -160,19 +190,24 @@ describe("uploadDiagnosticReport", () => {
     // everyone — advice that cannot help them.
     const perCaller = capture(new Response(JSON.stringify({ error: "rate limited" }), { status: 429 }));
     await expect(uploadDiagnosticReport({ report: REPORT, baseUrl: BASE_URL, fetchImpl: perCaller.fetchImpl }))
-      .resolves.toEqual({ ok: false, reason: "rate_limited" });
+      .resolves.toEqual({ ok: false, reason: "rate_limited", httpStatus: 429, errorDetail: "rate limited" });
 
     const fleet = capture(
       new Response(JSON.stringify({ error: "daily diagnostics budget exhausted" }), { status: 429 }),
     );
     await expect(uploadDiagnosticReport({ report: REPORT, baseUrl: BASE_URL, fetchImpl: fleet.fetchImpl }))
-      .resolves.toEqual({ ok: false, reason: "unavailable" });
+      .resolves.toEqual({
+        ok: false,
+        reason: "unavailable",
+        httpStatus: 429,
+        errorDetail: "daily diagnostics budget exhausted",
+      });
 
     // An EMPTY body falls back to the caller-scoped reading: the conservative
     // one, since it only ever asks the user to wait.
     const unreadable = capture(new Response(null, { status: 429 }));
     await expect(uploadDiagnosticReport({ report: REPORT, baseUrl: BASE_URL, fetchImpl: unreadable.fetchImpl }))
-      .resolves.toEqual({ ok: false, reason: "rate_limited" });
+      .resolves.toEqual({ ok: false, reason: "rate_limited", httpStatus: 429 });
   });
 
   it("falls back to the caller's own limit when the 429 body throws instead of arriving", async () => {
@@ -190,7 +225,7 @@ describe("uploadDiagnosticReport", () => {
     const { fetchImpl } = capture(rejectingBody);
 
     await expect(uploadDiagnosticReport({ report: REPORT, baseUrl: BASE_URL, fetchImpl }))
-      .resolves.toEqual({ ok: false, reason: "rate_limited" });
+      .resolves.toEqual({ ok: false, reason: "rate_limited", httpStatus: 429 });
   });
 
   it("treats an unusable success body as a failure rather than inventing a reference", async () => {

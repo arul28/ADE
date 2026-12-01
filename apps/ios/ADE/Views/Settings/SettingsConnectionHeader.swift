@@ -291,6 +291,7 @@ struct SettingsConnectionHeader: View {
   /// A sleeping machine is not a fault: amber says "needs a tap".
   private var dotTone: ADEKitTone {
     if outcome != .standard { return .warn }
+    if snapshot.updatingTitle != nil { return .warn }
     switch health.transport {
     case .connected: return health.load == .strained ? .warn : .ok
     case .connecting: return .warn
@@ -307,7 +308,7 @@ struct SettingsConnectionHeader: View {
         ADEKitDot(tone: dotTone, size: 8)
         VStack(alignment: .leading, spacing: 3) {
           HStack(spacing: 6) {
-            Text(settingsConnectionOutcomeTitle(outcome) ?? SettingsConnectionPresentation.statusLabel(
+            Text(settingsConnectionOutcomeTitle(outcome) ?? snapshot.updatingTitle ?? SettingsConnectionPresentation.statusLabel(
               for: health,
               canReconnectToSavedHost: snapshot.canReconnectToSavedHost
             ))
@@ -358,6 +359,9 @@ struct SettingsConnectionHeader: View {
         // The outcome lines above already name both machines and carry the
         // action. Anything else here is the second label that started this.
         EmptyView()
+      } else if snapshot.updatingTitle != nil {
+        // The detail line above already says it is updating and when to retry.
+        EmptyView()
       } else if health.transport == .unreachable, let hostName = pendingHostName {
         // Only after the attempt is over. While it is running the status line
         // above already names the machine being reached.
@@ -375,6 +379,7 @@ struct SettingsConnectionHeader: View {
 
       if let errorMessage,
          outcome == .standard,
+         snapshot.updatingTitle == nil,
          !health.transport.isConnected {
         ADESettingsNotice(
           message: errorMessage,
@@ -443,6 +448,7 @@ struct SettingsConnectionHeader: View {
 
   private var stateDetailLine: String? {
     if let detail = settingsConnectionOutcomeDetail(outcome) { return detail }
+    if let detail = snapshot.updatingDetail { return detail }
     switch health.transport {
     case .connected:
       // Name the machine you're attached to, right under the status word.

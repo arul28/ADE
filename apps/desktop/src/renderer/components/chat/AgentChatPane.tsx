@@ -1,4 +1,6 @@
 import { peekLocalSyncStatus } from "../../lib/localSyncStatusReader";
+import { describeMachineUpdatingDetail } from "../../../shared/machineUpdating";
+import { useMachineUpdatingVerdict } from "../remoteTargets/useMachineUpdatingState";
 import { SponsoredReplySlot } from "./sponsored/SponsoredReplySlot";
 import { SponsoredDockOutlet, SponsoredOutletsContext, useNewSponsoredOutlets } from "./sponsored/sponsoredOutlets";
 import { noteFreeModelChatSend, useFreeModelViewer } from "./sponsored/useSponsoredViewer";
@@ -6194,6 +6196,13 @@ export function AgentChatPane({
   // The send's failure note names the chat's machine without a callback dependency.
   const chatMachineNameRef = useRef(chatMachineName);
   chatMachineNameRef.current = chatMachineName;
+  // A send that could not reach a machine installing an update says so
+  // calmly (`resolveMachineUpdatingState`, fail-closed).
+  const chatMachineUpdating = useMachineUpdatingVerdict(
+    chatEffectiveBinding?.kind === "remote" ? { targetId: chatEffectiveBinding.targetId } : null,
+  );
+  const chatMachineUpdatingRef = useRef(chatMachineUpdating);
+  chatMachineUpdatingRef.current = chatMachineUpdating;
   // Held in a ref so the ~40 call sites below can read the pin without
   // perturbing any existing effect/callback dependency array. Declared here,
   // not returned by the hook, so `react-hooks/exhaustive-deps` still sees it
@@ -18690,10 +18699,14 @@ export function AgentChatPane({
       // A message already in its chat needs no "unsent" note: the note would
       // clear itself on sight and take the real failure's line with it.
       const unsentRecord = arrivedAnyway ? undefined : sendIdentity?.record;
+      const updatingAtSend = chatMachineUpdatingRef.current;
       setError(notSent
         ? {
-          message: `Can't reach ${chatMachineNameRef.current || "the chat's machine"}, so the message was not sent. ${submittingChatOpen ? "It is back in the composer." : "It is saved in that chat's draft."}`,
-          kind: "failure",
+          message: updatingAtSend.updating
+            ? `${describeMachineUpdatingDetail(chatMachineNameRef.current || "The chat's machine", updatingAtSend)} Your message was not sent — ${submittingChatOpen ? "it is back in the composer." : "it is saved in that chat's draft."}`
+            : `Can't reach ${chatMachineNameRef.current || "the chat's machine"}, so the message was not sent. ${submittingChatOpen ? "It is back in the composer." : "It is saved in that chat's draft."}`,
+          // An update is a wait, not a failure: a calm status line, nothing to report.
+          kind: updatingAtSend.updating ? "status" : "failure",
           sessionId: unsentRecord?.sessionId ?? selectedSessionId,
           unsent: unsentRecord
             ? {

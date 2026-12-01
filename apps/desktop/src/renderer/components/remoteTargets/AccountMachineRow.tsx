@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { MachineAvatar, machineFormFactor, machinePlatform } from "./MachineIdentity";
+import { MachineAvatar, PresenceDot, machineFormFactor, machinePlatform } from "./MachineIdentity";
+import { useMachineUpdatingFromFacts } from "./useMachineUpdatingState";
 import {
   ArrowCounterClockwise,
   Check,
@@ -107,6 +108,8 @@ type AccountMachineRowProps = {
    * calling it unreachable.
    */
   sessionLimit?: number | null;
+  /** This computer is offline: nothing it cannot reach reads as "updating". */
+  thisComputerOffline?: boolean;
 };
 
 const NO_RELAYS: readonly string[] = [];
@@ -176,8 +179,16 @@ export function AccountMachineRow({
   parked = null,
   relayBaseUrls = NO_RELAYS,
   sessionLimit = null,
+  thisComputerOffline = false,
 }: AccountMachineRowProps) {
   const { machine } = row;
+  // The directory says it is installing an update: "Updating…", never
+  // "Offline" or "Can't reach" (`resolveMachineUpdatingState` fails closed).
+  const updatingVerdict = useMachineUpdatingFromFacts(connected ? null : {
+    directory: machine,
+    errorFailure: errorInfo?.failure ?? null,
+    thisComputerOffline,
+  });
   const displayName = accountMachineDisplayName(machine) ?? "Unnamed machine";
   const cloudIndex = useAdeCloudLaneComputers();
   // An ADE Cloud computer reads "ADE Cloud"; its own name moves to the tooltip and the rename field.
@@ -204,13 +215,14 @@ export function AccountMachineRow({
   const presence = accountMachinePresence(machine, { connected });
   const available = connectionState === "available";
   const parkedLine = parked && !connected && !connecting ? parked : null;
+  const updating = updatingVerdict.updating && !parkedLine;
   const awake = !parkedLine && machineIsAwake(presence);
   // "Why offline?" is offered about an OFFLINE machine, not a sleeping one:
   // the row that says "Asleep · 82% battery" and offers to explain why the
   // machine is offline is the same one-row contradiction as the green dot.
   const offline = presence === "offline";
   const needsSetup = connectionState === "unreachable";
-  const canExplain = !parkedLine && (offline || needsSetup);
+  const canExplain = !parkedLine && !updating && (offline || needsSetup);
 
   const saveRename = async (customName?: string | null) => {
     const api = window.ade.account;
@@ -312,7 +324,7 @@ export function AccountMachineRow({
               {/* The dot states the SAME presence as the line below it. The
                   attribute is how a test pins that, since a CSS variable does
                   not survive to a style assertion. */}
-              <span
+              {updating ? <PresenceDot state="busy" /> : <span
                 {...(presence === "connected"
                   ? { role: "img", "aria-label": "Connected" }
                   : { "aria-hidden": true })}
@@ -324,10 +336,14 @@ export function AccountMachineRow({
                   flexShrink: 0,
                   background: awake ? COLORS.success : COLORS.textDim,
                 }}
-              />
+              />}
             </div>
-            <div style={helperTextStyle}>
-              {parkedLine ? parkedLine.label : accountMachineStatusLabel(machine, connectionState, presence, sessionLimit)}
+            <div role={updating ? "status" : undefined} style={helperTextStyle}>
+              {parkedLine
+                ? parkedLine.label
+                : updatingVerdict.updating
+                  ? `Updating${updatingVerdict.targetVersion ? ` to ${updatingVerdict.targetVersion}` : ""}${updatingVerdict.takingLonger ? " (taking longer than usual)" : ""}…`
+                  : accountMachineStatusLabel(machine, connectionState, presence, sessionLimit)}
             </div>
           </div>
 

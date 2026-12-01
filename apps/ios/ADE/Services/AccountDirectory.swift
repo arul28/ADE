@@ -100,6 +100,14 @@ enum AccountMachineSleepState: String, Codable, Equatable, Hashable, Sendable {
   case asleep
 }
 
+/// An install a machine announced to the account directory just before its
+/// app stopped to update (`MachineUpdateAnnouncementState` on the desktop).
+/// Only `installing` exists: a download never stops the machine. Any other
+/// word decodes to nil, so an unknown state never masks a lost link.
+enum AccountMachineUpdateState: String, Codable, Equatable, Hashable, Sendable {
+  case installing
+}
+
 /// Which ADE build a machine row belongs to. Tracks `AppPackageChannel` in
 /// `apps/desktop/src/shared/packageChannel.ts`. A custom ADE home has none.
 enum AccountMachineInstallChannel: String, Codable, Equatable, Hashable, Sendable {
@@ -158,6 +166,13 @@ struct AccountMachine: Codable, Equatable, Identifiable, Hashable {
   let sleepState: AccountMachineSleepState?
   /// Epoch-milliseconds at which `sleepState` last changed on the machine.
   let sleepStateAt: Double?
+  /// The install the machine announced before it stopped to update, stamped
+  /// by the server and cleared by its next normal heartbeat. Absent from an
+  /// older directory. Read through `resolveSyncMachineUpdatingState`, never alone.
+  let updateState: AccountMachineUpdateState?
+  let updateTargetVersion: String?
+  /// Epoch-milliseconds at which the server stamped `updateState`.
+  let updateStateAt: Double?
   let inventory: AccountMachineInventorySummary?
   let lastSeenAt: Double?
   let createdAt: Double?
@@ -189,6 +204,11 @@ struct AccountMachine: Codable, Equatable, Identifiable, Hashable {
     let rawSleepState = (try? container.decodeIfPresent(String.self, forKey: .sleepState)) ?? nil
     sleepState = rawSleepState.flatMap(AccountMachineSleepState.init(rawValue:))
     sleepStateAt = (try? container.decodeIfPresent(Double.self, forKey: .sleepStateAt)) ?? nil
+    let rawUpdateState = (try? container.decodeIfPresent(String.self, forKey: .updateState)) ?? nil
+    updateState = rawUpdateState.flatMap(AccountMachineUpdateState.init(rawValue:))
+    updateTargetVersion = ((try? container.decodeIfPresent(String.self, forKey: .updateTargetVersion)) ?? nil)
+      .flatMap(nonEmptyTrimmed)
+    updateStateAt = (try? container.decodeIfPresent(Double.self, forKey: .updateStateAt)) ?? nil
     inventory = (try? container.decodeIfPresent(AccountMachineInventorySummary.self, forKey: .inventory)) ?? nil
     lastSeenAt = try container.decodeIfPresent(Double.self, forKey: .lastSeenAt)
     createdAt = try container.decodeIfPresent(Double.self, forKey: .createdAt)
@@ -197,7 +217,8 @@ struct AccountMachine: Codable, Equatable, Identifiable, Hashable {
 
   private enum CodingKeys: String, CodingKey {
     case machineKey, deviceId, name, customName, channel, adeHome, platform, deviceType, pubkey, reachableEndpoints
-    case power, sleepState, sleepStateAt, inventory, lastSeenAt, createdAt, online
+    case power, sleepState, sleepStateAt, updateState, updateTargetVersion, updateStateAt
+    case inventory, lastSeenAt, createdAt, online
   }
 
   /// Human display name — falls back to the platform or a generic label so a

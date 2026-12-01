@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { describeMachineUpdatingDetail, type MachineUpdatingVerdict } from "../../../shared/machineUpdating";
+import { useMachineUpdatingVerdict } from "../remoteTargets/useMachineUpdatingState";
 import { useAgentChatApi, useChatPaneScope } from "./agentChatApi";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import type { ComposerDraftStore } from "./chatLiveEvents";
@@ -461,8 +463,15 @@ const HEIC_CONVERSION_MESSAGES: Record<HeicConversionErrorCode, string> = {
 /** Why an attachment failed, as a person reads it, and whether the link to its machine dropped. */
 type AttachmentError = { text: string; connection: boolean };
 
-/** A dropped or slow link to the machine the file was going to is worth one more try, and nothing to report. */
-function attachmentErrorMessage(error: unknown, filename: string): AttachmentError {
+/** The machine a file was going to, when it reads as installing an update. */
+type AttachmentMachineUpdating = { machineName: string; verdict: Extract<MachineUpdatingVerdict, { updating: true }> } | null;
+
+/**
+ * A dropped or slow link to the machine the file was going to is worth one
+ * more try, and nothing to report. A machine installing an update says so
+ * instead of "the connection dropped".
+ */
+function attachmentErrorMessage(error: unknown, filename: string, updating: AttachmentMachineUpdating = null): AttachmentError {
   if (error instanceof AttachmentConversionError) {
     return { text: HEIC_CONVERSION_MESSAGES[error.code], connection: false };
   }
@@ -471,7 +480,12 @@ function attachmentErrorMessage(error: unknown, filename: string): AttachmentErr
   // "Connection was interrupted before ADE could confirm…" is ambiguous, but a
   // retry stages a fresh copy: the worst a landed first try leaves is an
   // unused file on that machine, never a second attachment.
-  if (isConnectionTroubleText(reason)) return { text: `Couldn't attach ${name} — the connection dropped. Try again.`, connection: true };
+  if (isConnectionTroubleText(reason)) {
+    if (updating) {
+      return { text: `Couldn't attach ${name} — ${describeMachineUpdatingDetail(updating.machineName, updating.verdict)}`, connection: true };
+    }
+    return { text: `Couldn't attach ${name} — the connection dropped. Try again.`, connection: true };
+  }
   return { text: `Couldn't attach ${name}.${reason ? ` ${reason}` : " Try again."}`, connection: false };
 }
 
@@ -3547,6 +3561,18 @@ function AgentChatComposerImpl({
   const attachmentMachineBinding = composerMachineBinding ?? (projectChatPane ? chatRuntimeScope.binding : null);
   const latestComposerMachineBindingRef = useRef(attachmentMachineBinding);
   latestComposerMachineBindingRef.current = attachmentMachineBinding;
+  // Read when an attachment fails: "<machine> is updating" instead of "the
+  // connection dropped" while that machine installs an update.
+  const attachmentMachineUpdatingVerdict = useMachineUpdatingVerdict(
+    attachmentMachineBinding?.kind === "remote" ? { targetId: attachmentMachineBinding.targetId } : null,
+  );
+  const attachmentMachineUpdatingRef = useRef<AttachmentMachineUpdating>(null);
+  attachmentMachineUpdatingRef.current = attachmentMachineUpdatingVerdict.updating && attachmentMachineBinding?.kind === "remote"
+    ? {
+      machineName: composerMachineLabel?.trim() || attachmentMachineBinding.runtimeName || "That machine",
+      verdict: attachmentMachineUpdatingVerdict,
+    }
+    : null;
   // Catalog bucket for every model-derived control in this composer (picker
   // rows, availability, thinking levels). Empty only when no machine is known.
   const modelCatalogScopeKey = catalogScopeKey ?? modelRuntimePin?.key ?? DEFAULT_RUNTIME_CATALOG_SCOPE;
@@ -4652,7 +4678,7 @@ function AgentChatComposerImpl({
           addedInBatch += 1;
         } catch (error) {
           if (sessionSwitched()) break;
-          const message = attachmentErrorMessage(error, sourceAttachmentName);
+          const message = attachmentErrorMessage(error, sourceAttachmentName, attachmentMachineUpdatingRef.current);
           if (pendingImage && cancelledPendingImageAttachmentsRef.current.has(pendingImage.id)) {
             cancelledPendingImageAttachmentsRef.current.delete(pendingImage.id);
             continue;
@@ -4677,7 +4703,7 @@ function AgentChatComposerImpl({
       // Only a retry has a tile to mark; a batch's probe failing reads as before.
       if (sessionSwitched()) return;
       if (!retryPending) throw error;
-      failRetry(attachmentErrorMessage(error, retryPending.name));
+      failRetry(attachmentErrorMessage(error, retryPending.name, attachmentMachineUpdatingRef.current));
     } finally {
       // After a switch the flag and the retry list belong to the new chat.
       if (!retryPending && !sessionSwitched()) {
@@ -4741,7 +4767,7 @@ function AgentChatComposerImpl({
       if (attachmentSessionEpochRef.current !== ownerEpoch) return;
       // Reading this computer's clipboard failed: nothing to retry with.
       dropPendingImageAttachment(pendingImage.id);
-      setAttachError(attachmentErrorMessage(error, "the clipboard image"));
+      setAttachError(attachmentErrorMessage(error, "the clipboard image", attachmentMachineUpdatingRef.current));
     } finally {
       if (attachmentSessionEpochRef.current === ownerEpoch) fileAddInProgressRef.current = false;
       if (clipboardWasEmpty && fallbackFiles?.length) void addFileAttachments(fallbackFiles);
@@ -4816,7 +4842,7 @@ function AgentChatComposerImpl({
         cancelledPendingImageAttachmentsRef.current.delete(pendingImage.id);
         return;
       }
-      failPendingImageAttachment(pendingImage.id, attachmentErrorMessage(error, filename), retry);
+      failPendingImageAttachment(pendingImage.id, attachmentErrorMessage(error, filename, attachmentMachineUpdatingRef.current), retry);
     }
   };
   const uploadClipboardImageRef = useRef(uploadClipboardImage);

@@ -56,6 +56,29 @@ computer's state from the server's row (`cloudComputerTruth` in
 `sleepState: "asleep"` and `cloud: { state, stateAt }`. A failed read logs
 `directory.cloud_truth_read_failed` and leaves the fields out.
 
+## A machine stopping to install an update
+
+A machine register (heartbeat) may send `updateState: "installing"` and
+`updateTargetVersion` in the last beat before its app stops to install an
+update. Migration `0093_machine_update_state.sql` stores them with
+`update_state_at`, which is the server's own clock at that beat, never the
+machine's. Any other `updateState` word is stored as null.
+
+- **Cleared by any normal beat.** The upsert always writes all three columns,
+  so the next heartbeat from a running brain (no `updateState`) sets them back
+  to null.
+- **Read with a platform limit.** The machine list and the single read return
+  `updateState`, `updateTargetVersion` and `updateStateAt` only while
+  `update_state_at` is younger than the platform's limit
+  (`machineUpdateRecord` in `src/directory.ts`): 180 s for Windows, 90 s for
+  macOS and Linux, 150 s for anything else. Past it, all three read null. The
+  limits mirror `machineUpdateDisconnectMaskMs` in
+  `apps/desktop/src/shared/machineUpdating.ts`; change both together.
+- Clients still decide through `resolveMachineUpdatingState` (Swift:
+  `resolveSyncMachineUpdatingState`), which drops the field when the row's
+  `lastSeenAt` is more than 5 s after `updateStateAt` or the machine announced
+  sleep after it.
+
 ## Removing a machine
 
 `DELETE /account/machines/:machineKey` also clears the machine's Activity in

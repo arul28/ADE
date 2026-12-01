@@ -26,6 +26,7 @@
  * visible, never a new polling loop.
  */
 
+import { describeMachineUpdatingShort, type MachineUpdatingVerdict } from "../../shared/machineUpdating";
 import { savedChatsMachineKey } from "../../shared/cloudSavedChats";
 import { useMemo, useState } from "react";
 import type {
@@ -323,16 +324,22 @@ export function effectiveLaneMachineFilter(
 
 /**
  * Why nothing can be sent to this machine right now, or null when it can.
- * One wording everywhere: "<Machine> is offline" / "<Machine> is unavailable".
+ * One wording everywhere: "<Machine> is offline" / "<Machine> is unavailable",
+ * or "Updating <Machine>…" while it installs an update.
  */
 export function machineBlockedReason(
   machine: (Pick<LaneMachine, "machineName" | "online" | "routable"> & {
     /** Being redialled (`useCrossMachineFreshness`): not offline, its actions still wait. */
     reconnecting?: boolean;
+    /** Installing an update (`useMachinesUpdating`): not offline, its actions still wait. */
+    updating?: MachineUpdatingVerdict | null;
   }) | null | undefined,
 ): string | null {
   if (!machine) return null;
-  if (!machine.online) return machine.reconnecting ? `Reconnecting to ${machine.machineName}…` : `${machine.machineName} is offline`;
+  if (!machine.online) {
+    if (machine.updating?.updating) return describeMachineUpdatingShort(machine.machineName, machine.updating);
+    return machine.reconnecting ? `Reconnecting to ${machine.machineName}…` : `${machine.machineName} is offline`;
+  }
   if (!machine.routable) return `${machine.machineName} is unavailable`;
   return null;
 }

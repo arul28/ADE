@@ -2138,7 +2138,7 @@ describe("RemoteTargetList", () => {
     // update is and no longer offers a second Update over it.
     const progress = await screen.findByRole("progressbar", { name: "Update progress" });
     expect(progress.textContent).toContain("Back on 1.3.0");
-    expect(screen.getByText("Restarting on 1.3.0…")).toBeTruthy();
+    expect(screen.getByText("Updating to 1.3.0…")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
   });
 
@@ -2207,5 +2207,72 @@ describe("RemoteTargetList", () => {
         "Could not install the update — the machine is out of disk space.",
       ),
     ).toBeTruthy();
+  });
+
+  // A machine installing an update reads "Updating", never "Can't reach",
+  // from any of the signals, and fails closed the moment any doubt shows.
+  it.each([
+    { name: "the machine's own announcement", hostAgoMs: 10_000, directoryAgoMs: null, failure: "unreachable", offline: false, asleep: false, shows: "Updating to 1.3.0…" },
+    { name: "the account directory's announcement", hostAgoMs: null, directoryAgoMs: 10_000, failure: "unreachable", offline: false, asleep: false, shows: "Updating to 1.3.0…" },
+    { name: "an install past the usual time", hostAgoMs: 60_000, directoryAgoMs: null, failure: "timeout", offline: false, asleep: false, shows: "Updating to 1.3.0 (taking longer than usual)…" },
+    { name: "an install past its platform's limit", hostAgoMs: 100_000, directoryAgoMs: null, failure: "unreachable", offline: false, asleep: false, shows: null },
+    { name: "a refused pairing", hostAgoMs: 10_000, directoryAgoMs: null, failure: "pairing", offline: false, asleep: false, shows: null },
+    { name: "this computer offline", hostAgoMs: 10_000, directoryAgoMs: null, failure: "unreachable", offline: true, asleep: false, shows: null },
+    { name: "sleep after the install", hostAgoMs: null, directoryAgoMs: 10_000, failure: "unreachable", offline: false, asleep: true, shows: null },
+  ])("an unreachable machine with $name reads $shows", async ({ hostAgoMs, directoryAgoMs, failure, offline, asleep, shows }) => {
+    const now = Date.now();
+    const target = {
+      id: "target-updating",
+      name: "Studio Mac",
+      hostname: "studio.local",
+      sshUser: null,
+      port: 22,
+      sshKeyPath: null,
+      lastSeenArch: "darwin-arm64",
+      runtimeBinaryVersion: "1.2.0",
+      lastConnectedAt: now - 60_000,
+      transport: "paired" as const,
+      pairedMachine: { machineKey: "mk-studio", hostIdentity: "mk-studio-device" },
+    };
+    Object.defineProperty(remoteRuntimeMock, "getConnectionSnapshot", {
+      configurable: true,
+      value: vi.fn().mockResolvedValue({
+        connections: [{
+          target,
+          state: "error",
+          arch: "darwin-arm64",
+          version: "1.2.0",
+          projects: [],
+          lastError: "Could not reach the machine.",
+          lastErrorInfo: { kind: "unreachable", failure, message: "Could not reach the machine." },
+          lastAttemptedAt: now,
+          connectedAt: null,
+          hostUpdating: hostAgoMs == null ? null : { targetVersion: "1.3.0", startedAt: now - hostAgoMs, platform: "darwin" },
+        }],
+        connectedCount: 0,
+        updatedAt: now,
+      }),
+    });
+    remoteRuntimeMock.listDiscoveredMachines.mockResolvedValue({ machines: [], diagnostics: [] });
+    installAdeMock();
+    const directory = accountMachine({
+      machineKey: "mk-studio",
+      name: "Studio Mac",
+      online: false,
+      lastSeenAt: now - 30_000,
+      ...(directoryAgoMs == null ? {} : { updateState: "installing" as const, updateTargetVersion: "1.3.0", updateStateAt: now - directoryAgoMs }),
+      ...(asleep ? { sleepState: "asleep" as const, sleepStateAt: now - 1_000 } : {}),
+    });
+
+    render(<RemoteTargetList accountMachines={[directory]} accountMachinesState="ok" thisComputerOffline={offline} />);
+
+    await screen.findByRole("button", { name: "Actions for Studio Mac" });
+    if (shows) {
+      expect(await screen.findByText(shows)).toBeTruthy();
+      expect(screen.queryByText(/Can't reach/)).toBeNull();
+      expect(screen.queryByText(/Offline/)).toBeNull();
+    } else {
+      await waitFor(() => expect(screen.queryByText(/Updating/)).toBeNull());
+    }
   });
 });

@@ -76,8 +76,11 @@ import { readAccountHardwareId } from "./hardwareAnchor";
 import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { isAdeDirName } from "../../../../desktop/src/shared/adeDirNames";
+import { readHostUpdatingState } from "../runtime/hostUpdatingState";
 
 export const ACCOUNT_MACHINE_HEARTBEAT_MS = 60_000;
+/** How long an update install waits for the directory to hear "installing". */
+export const UPDATE_TRANSITION_PUBLISH_BUDGET_MS = 2_000;
 /**
  * How often the publisher looks for a relay publish state change that came
  * with no event. Relay route changes push a republish at once
@@ -169,6 +172,14 @@ export type AccountMachineRegistration = {
   sleepState?: MachineSleepState;
   /** Epoch ms at which `sleepState` last changed. */
   sleepStateAt?: number;
+  /**
+   * Sent only while this brain is stopping to install an update
+   * (`hostUpdatingState.ts`). A register without it clears the directory's
+   * flag, so the new brain's first heartbeat ends the "Updating" state.
+   */
+  updateState?: "installing";
+  /** The version being installed, beside `updateState`. */
+  updateTargetVersion?: string | null;
   /**
    * Asks a compatible directory to retain its stored Relay endpoint when this
    * heartbeat catches the independently asynchronous Relay components between
@@ -908,6 +919,12 @@ export function createAccountMachinePublisherService(options: {
   /** Best-effort provider/preset counts for the 60-second directory beat. */
   getInventorySummary?: () => Promise<MachineInventorySummary | null>;
   /**
+   * The update this brain is stopping to install, or null. Read on every
+   * publish: null (or absent) sends no `updateState`, which clears the
+   * directory's flag.
+   */
+  readUpdateAnnouncement?: () => { targetVersion: string | null } | null;
+  /**
    * The ADE process that holds the machine-wide sync host lease when it is NOT
    * this one, or null when this brain holds it (or no conflict is readable).
    *
@@ -987,6 +1004,16 @@ export function createAccountMachinePublisherService(options: {
       };
     } catch {
       return null;
+    }
+  };
+  /** The register fields for an update install, or none. Never throws. */
+  const readUpdateAnnouncementFields = (): Pick<AccountMachineRegistration, "updateState" | "updateTargetVersion"> => {
+    try {
+      const announcement = options.readUpdateAnnouncement?.() ?? null;
+      if (!announcement) return {};
+      return { updateState: "installing", updateTargetVersion: announcement.targetVersion ?? null };
+    } catch {
+      return {};
     }
   };
   /**
@@ -1640,6 +1667,7 @@ export function createAccountMachinePublisherService(options: {
         : registrationWithRelayHint),
       ...(hardwareId ? { hardwareId } : {}),
       ...(inventory ? { inventory } : {}),
+      ...readUpdateAnnouncementFields(),
     };
     const reachableEndpointCount = registration.reachableEndpoints.length;
 
@@ -1986,7 +2014,7 @@ export function createAccountMachinePublisherService(options: {
    * not reuse an in-flight attempt — that request was built before the suspend
    * and still says the machine is awake.
    */
-  const publishPowerStateNow = async (budgetMs: number): Promise<void> => {
+  const publishFreshWithinBudget = async (budgetMs: number): Promise<void> => {
     if (!started || disposed) return;
     const deadline = now() + Math.max(250, Math.floor(budgetMs));
     const bounded = (promise: Promise<unknown>): Promise<void> => new Promise((resolve) => {
@@ -2021,7 +2049,7 @@ export function createAccountMachinePublisherService(options: {
   const publishPowerStateNowOnce = (budgetMs: number): Promise<void> => {
     const existing = powerPublishInFlight;
     if (existing) return existing;
-    const run = publishPowerStateNow(budgetMs).finally(() => {
+    const run = publishFreshWithinBudget(budgetMs).finally(() => {
       if (powerPublishInFlight === run) powerPublishInFlight = null;
     });
     powerPublishInFlight = run;
@@ -2132,6 +2160,20 @@ export function createAccountMachinePublisherService(options: {
      */
     publishPowerStateNow(budgetMs: number = PRE_SUSPEND_PUBLISH_BUDGET_MS): Promise<void> {
       return publishPowerStateNowOnce(budgetMs);
+    },
+
+    /**
+     * Publish this machine's update state (`readUpdateAnnouncement`) now,
+     * bounded by `budgetMs`. Called right before an install stops the brain,
+     * and when an aborted install clears it. Never throws and never waits past
+     * the budget: the install must not depend on the directory.
+     */
+    async publishUpdateTransition(budgetMs: number = UPDATE_TRANSITION_PUBLISH_BUDGET_MS): Promise<void> {
+      try {
+        await publishFreshWithinBudget(budgetMs);
+      } catch {
+        // Best effort by contract.
+      }
     },
 
     /**
@@ -2345,6 +2387,10 @@ export function createBrainAccountMachinePublisherService(options: {
     getSnapshot: options.getSnapshot,
     getMachineKey: options.getMachineKey,
     getInventorySummary: options.getInventorySummary,
+    readUpdateAnnouncement: () => {
+      const updating = readHostUpdatingState();
+      return updating ? { targetVersion: updating.targetVersion ?? null } : null;
+    },
     readCompetingSyncHostOwner: options.readCompetingSyncHostOwner,
     getMachineIdentitySigningPublicKey: () =>
       signingStore.getOrCreate().publicKeyRawBase64,

@@ -30,6 +30,9 @@ import { ConnectionRouteDetails } from "./ConnectionRouteDetails";
 import { HostKeyTrustCard } from "./HostKeyTrustCard";
 import { MachineAvatar, PresenceDot, VersionChip, machineFormFactor, machinePlatform } from "./MachineIdentity";
 import { UpdateSteps, type MachineUpdatePhase } from "./UpdateSteps";
+import type { AdeAccountMachine } from "../../../shared/types";
+import type { MachineUpdateAttempt } from "./machineUpdateStatus";
+import { useMachineUpdatingFromFacts } from "./useMachineUpdatingState";
 import {
   HELD_ELSEWHERE_ACTION_LABEL,
   HELD_ELSEWHERE_STATE_LABEL,
@@ -175,6 +178,10 @@ type SavedMachineRowProps = {
   updatePhase?: MachineUpdatePhase | null;
   /** Outcome of the last update run on this machine. */
   updateStatus?: { ok: boolean; message: string } | null;
+  /** The update this computer sent to the machine, if any; one of the "updating" signals. */
+  updateAttempt?: MachineUpdateAttempt | null;
+  /** The machine's account directory row: its sleep and any update it announced. */
+  accountMachine?: AdeAccountMachine | null;
   onUpdateAndRestart?: (targetVersion: string | null) => void;
   hostKeyTrust: RemoteRuntimeSshHostKeyTrustStatus | null;
   trustingHostKey: boolean;
@@ -243,9 +250,11 @@ export function SavedMachineRow({
   manualDownloadUrl,
   updating = false,
   checkingUpdate = false,
-  updatePhase = null,
+  updatePhase: attemptPhase = null,
   power = null,
   updateStatus = null,
+  updateAttempt = null,
+  accountMachine = null,
   onUpdateAndRestart,
   hostKeyTrust,
   trustingHostKey,
@@ -271,6 +280,24 @@ export function SavedMachineRow({
   thisComputerOffline = false,
 }: SavedMachineRowProps) {
   const { target, status } = row;
+  // Updating, by the machine's own word, the account directory's or an install
+  // this computer sent (`resolveMachineUpdatingState`, which fails closed). An
+  // update started elsewhere (the phone, the machine itself) counts too.
+  const updatingVerdict = useMachineUpdatingFromFacts({
+    connection: status ?? null,
+    directory: accountMachine,
+    attempt: updateAttempt,
+    thisComputerOffline,
+  });
+  const machineUpdating = updatingVerdict.updating;
+  // An attempt only explains a lost link while the verdict says updating: a
+  // download never does, nor an install past its platform's limit. Then the
+  // row says what a lost link always says ("Can't reach", "Not back yet").
+  const attemptMasksLoss = attemptPhase === "restarting" && !row.connected && !machineUpdating;
+  const updatePhase: MachineUpdatePhase | null = attemptMasksLoss
+    ? null
+    : attemptPhase ?? (machineUpdating ? "restarting" : null);
+  const shownTargetVersion = (machineUpdating ? updatingVerdict.targetVersion : null) ?? updateTargetVersion;
   const cloudIndex = useAdeCloudLaneComputers();
   // An ADE Cloud computer reads "ADE Cloud"; its own name moves to the tooltip.
   const cloudLabel = adeCloudMachineLabel({ hostname: target.hostname, machineKey: target.pairedMachine?.machineKey ?? null }, cloudIndex);
@@ -381,7 +408,9 @@ export function SavedMachineRow({
     : updatePhase === "sending"
       ? "Sending the update…"
       : updatePhase === "restarting"
-        ? `Restarting on ${updateTargetVersion ?? "the new version"}…`
+        ? machineUpdating
+          ? `Updating${shownTargetVersion ? ` to ${shownTargetVersion}` : ""}${updatingVerdict.takingLonger ? " (taking longer than usual)" : ""}…`
+          : `Restarting on ${updateTargetVersion ?? "the new version"}…`
         : parkedLine
           ? parkedLine.label
           : section === "unavailable" && row.unavailableReason
@@ -402,7 +431,10 @@ export function SavedMachineRow({
                     lastSeenWords(lastSeenAt, stateWord == null),
                   ].filter(Boolean).join(" · ")
                 : formatLastSeen(null);
-  const showFinalUpdateStatus = Boolean(updateStatus) && !updatePhase;
+  // An attempt still in flight is no outcome yet, even while the row says "Can't reach".
+  const showFinalUpdateStatus = Boolean(updateStatus) && !updatePhase && !attemptMasksLoss;
+  // Past the usual time, a quiet Reconnect beside the update's progress.
+  const quietReconnect = machineUpdating && updatingVerdict.takingLonger && !row.connected;
   // "Why offline?" in ···: a machine that is not connected and has a failure to explain.
   const explainsOffline = !row.connected && shownErrorCard != null && accountOnline !== true;
   const testItem = TEST_ITEM[testOpen ? "hide" : explainsOffline ? "explain" : "test"];
@@ -448,7 +480,7 @@ export function SavedMachineRow({
               {behind || updatePhase || (showFinalUpdateStatus && updateStatus?.ok) ? (
                 <VersionChip
                   version={row.versionLabel ?? row.version}
-                  target={behind || updatePhase ? updateTargetVersion : null}
+                  target={behind || updatePhase ? shownTargetVersion : null}
                   tone={showFinalUpdateStatus && updateStatus?.ok && !behind ? "success" : "muted"}
                 />
               ) : null}
@@ -486,7 +518,7 @@ export function SavedMachineRow({
               </button>
             ) : null}
             {parkedLine ? parkedLine.action : null}
-            {!parkedLine && !row.connected && section !== "unavailable" && !updatePhase && (!targetConnecting || connectingStale) ? (
+            {!parkedLine && !row.connected && section !== "unavailable" && (!updatePhase || quietReconnect) && (!targetConnecting || connectingStale) ? (
               <button
                 type="button"
                 disabled={locked}
@@ -494,7 +526,7 @@ export function SavedMachineRow({
                 style={{ ...connectButtonStyle, marginRight: 4, opacity: locked ? 0.5 : 1, cursor: locked ? "not-allowed" : "pointer" }}
               >
                 <PlugsConnected size={13} weight="bold" />
-                {connectingStale ? "Retry" : heldElsewhere ? HELD_ELSEWHERE_ACTION_LABEL : "Connect"}
+                {quietReconnect ? "Reconnect" : connectingStale ? "Retry" : heldElsewhere ? HELD_ELSEWHERE_ACTION_LABEL : "Connect"}
               </button>
             ) : null}
             <MachineActionsMenu
@@ -548,7 +580,7 @@ export function SavedMachineRow({
         {footer}
 
         {updatePhase === "sending" || updatePhase === "restarting" ? (
-          <UpdateSteps phase={updatePhase} targetVersion={updateTargetVersion} />
+          <UpdateSteps phase={updatePhase} targetVersion={shownTargetVersion} />
         ) : null}
 
         {stageLabel ? (

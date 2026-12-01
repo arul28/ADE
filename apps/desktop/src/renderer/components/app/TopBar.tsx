@@ -43,8 +43,12 @@ import { subscribeCopyJobReady } from "../projects/projectCopyJobs";
 import { useProjectCopiesMenu } from "../projects/useProjectCopiesMenu";
 import { ProjectIconDialog, type ProjectIconDialogTarget } from "../projects/ProjectIconDialog";
 import {
+  forgetRemoteProjectIcon,
+  getLastKnownRemoteIcon,
   getProjectIconFromCache,
   publishProjectIcon,
+  rememberRemoteProjectIcon,
+  resolveRemoteTabIconDataUrl,
   setProjectIconCache,
   subscribeProjectIcon,
 } from "../../lib/projectIconCache";
@@ -1481,6 +1485,16 @@ export function TopBar({
   );
   const recordNameForRef = useRef(recordNameFor);
   recordNameForRef.current = recordNameFor;
+  /** The account's shared custom icon for the group's repository, if any. */
+  const recordIconFor = useCallback(
+    (group: ProjectTabGroup): string | null => {
+      const scope = projectRecordScope(group.origin ?? null);
+      return scope ? recordNames.iconsByScope.get(scope) ?? null : null;
+    },
+    [recordNames],
+  );
+  const recordIconForRef = useRef(recordIconFor);
+  recordIconForRef.current = recordIconFor;
 
   // The window title names the project in front by the name its tab shows
   // (the main process titles it by the folder when the project opens).
@@ -1977,7 +1991,10 @@ export function TopBar({
       displayName: recordNameForRef.current(group) ?? tab.displayName,
       // A copy with no stamped origin still names its repository: the group has it.
       gitOriginUrl: stampedOrigin ?? `https://${group.origin}`,
-      iconDataUrl: tab.iconDataUrl ?? null,
+      // The fallback tab keeps the logo the tab showed while its machine is offline.
+      iconDataUrl: tab.iconDataUrl
+        ?? recordIconForRef.current(group)
+        ?? getLastKnownRemoteIcon([projectRecordScope(group.origin ?? null), tab.key]),
     };
   }, []);
 
@@ -2378,6 +2395,38 @@ export function TopBar({
     for (const binding of knownRemoteProjectTabs) byKey.set(binding.key, binding.iconDataUrl ?? null);
     return byKey;
   }, [knownRemoteProjectTabs]);
+  /** Copies a connected host listed just now: what it says about the icon is live. */
+  const liveRemoteBindingKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const connection of remoteSnapshot?.connections ?? []) {
+      if (connection.state !== "connected") continue;
+      for (const remoteProject of connection.projects ?? []) {
+        keys.add(remoteProjectBindingKey(connection.target.id, remoteProject.projectId));
+      }
+    }
+    return keys;
+  }, [remoteSnapshot]);
+  // Keep the last icon each connected host showed, so the tab keeps its logo
+  // while that machine is offline (also after a restart). A host that now
+  // shows no icon, with no custom icon on the account, clears it.
+  useEffect(() => {
+    const live = knownRemoteProjectTabs.filter((binding) => liveRemoteBindingKeys.has(binding.key));
+    const scopeOf = (binding: RemoteOpenProjectBinding) => projectRecordScope(binding.gitOriginUrl ?? null);
+    // A repository another live copy still shows an icon for keeps it.
+    const scopesWithIcon = new Set(live.flatMap((binding) => {
+      const scope = scopeOf(binding);
+      return binding.iconDataUrl && scope ? [scope] : [];
+    }));
+    for (const binding of live) {
+      const scope = scopeOf(binding);
+      if (binding.iconDataUrl) {
+        rememberRemoteProjectIcon([scope, binding.key], binding.iconDataUrl);
+      } else {
+        const keepScope = !scope || scopesWithIcon.has(scope) || recordNames.iconsByScope.has(scope);
+        forgetRemoteProjectIcon(keepScope ? [binding.key] : [scope, binding.key]);
+      }
+    }
+  }, [knownRemoteProjectTabs, liveRemoteBindingKeys, recordNames]);
 
   const cloneTargetForGroup = useCallback(
     (group: ProjectTabGroup): CloneLocallyTarget | null => {
@@ -3068,9 +3117,14 @@ export function TopBar({
                         isCurrent={isCurrentRemote}
                         animate={false}
                         disabled={false}
-                        iconDataUrlOverride={
-                          hostIconByKey.get(remoteTab.key) ?? remoteTab.iconDataUrl ?? null
-                        }
+                        iconDataUrlOverride={resolveRemoteTabIconDataUrl({
+                          liveHostIcon: hostIconByKey.get(remoteTab.key),
+                          hostConnected: liveRemoteBindingKeys.has(remoteTab.key),
+                          tabIcon: remoteTab.iconDataUrl,
+                          recordIcon: recordIconFor(group),
+                          recordCleared: recordNames.clearedIcons.has(projectRecordScope(group.origin ?? null) ?? ""),
+                          cacheKeys: [projectRecordScope(group.origin ?? null), remoteTab.key],
+                        })}
                       />
                       <span className="min-w-0 flex-1 truncate text-center text-[12px]">
                         {recordNameFor(group) ?? remoteTab.displayName}
