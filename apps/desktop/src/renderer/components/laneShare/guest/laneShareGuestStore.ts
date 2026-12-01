@@ -254,6 +254,11 @@ function setNotice(grantId: string, notice: LaneShareGuestProblem | null): void 
   useLaneShareGuestStore.setState((state) => ({ notices: { ...state.notices, [grantId]: notice } }));
 }
 
+/** Shows a note on the share's page (the guest dismisses it). */
+export function showLaneShareGuestNotice(grantId: string, notice: LaneShareGuestProblem): void {
+  setNotice(grantId, notice);
+}
+
 export function clearLaneShareGuestNotice(grantId: string): void {
   setNotice(grantId, null);
 }

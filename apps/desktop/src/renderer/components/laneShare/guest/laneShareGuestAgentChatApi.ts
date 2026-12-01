@@ -7,6 +7,7 @@ import type {
 } from "../../../../shared/types";
 import type { LaneShareGuestState } from "../../../../shared/laneShareRights";
 import type { MachineBoundAgentChatApi } from "../../chat/agentChatApi";
+import { parseCodedErrorMessage } from "../../../../shared/codedError";
 import { CONSERVATIVE_ATTACHMENT_STAGING_MODE } from "../../chat/chatAttachmentStaging";
 import { boundChatRefusal, boundChatRefusals, sessionFromSummary, type PartialAgentChatApi } from "../../chat/boundAgentChatApi";
 import type { LaneShareGuestConnection, LaneShareGuestConnectionState } from "./laneShareGuestConnection";
@@ -57,9 +58,14 @@ function guestSendArgs(args: Record<string, unknown>, rights: LaneShareGuestStat
   return out;
 }
 
+/** The owner's refusals for a chat whose model or mode the guest may not run. */
+const LOCK_REFUSAL_CODES: ReadonlySet<string> = new Set(["lane_share_model_locked", "lane_share_permission_locked"]);
+
 export function createLaneShareGuestAgentChatApi(
   connection: LaneShareGuestConnection,
   readGuestState: () => LaneShareGuestState | null,
+  /** A send the owner's lock refused was kept as a draft for the owner. */
+  onLockedSendSavedAsDraft?: () => void,
 ): LaneShareGuestAgentChatApi {
   const listeners = new Set<Listener>();
   /** Sessions this adapter subscribed to, with their unsubscribe. */
@@ -218,6 +224,21 @@ export function createLaneShareGuestAgentChatApi(
     return true;
   };
 
+  /**
+   * A send the owner's lock refused (the chat runs a model or mode this share
+   * does not allow) is kept as a draft for the owner when the guest may write
+   * drafts, so the words are not lost. Any other failure is thrown as it is.
+   */
+  const savedAsDraftAfterLock = async (error: unknown, args: Record<string, unknown>): Promise<boolean> => {
+    const code = parseCodedErrorMessage(error).code;
+    if (!code || !LOCK_REFUSAL_CODES.has(code)) return false;
+    if (!readGuestState()?.rights.speak.drafts) return false;
+    if (typeof args.text !== "string" || !args.text.trim()) return false;
+    await call("chat.createDraft", { originSessionId: args.sessionId, text: args.text });
+    onLockedSendSavedAsDraft?.();
+    return true;
+  };
+
   const summaryOf = (sessionId: string) => call<AgentChatSessionSummary | null>("chat.getSummary", { sessionId });
 
   const api = {
@@ -251,16 +272,27 @@ export function createLaneShareGuestAgentChatApi(
       const sendArgs = guestSendArgs(args, readGuestState()?.rights ?? null);
       // The owner's computer drops a repeated send by this id (a retry after a lost answer).
       if (typeof sendArgs.clientSendId !== "string") sendArgs.clientSendId = `lsg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-      await call("chat.send", sendArgs);
+      try {
+        await call("chat.send", sendArgs);
+      } catch (error) {
+        if (!(await savedAsDraftAfterLock(error, args))) throw error;
+      }
     },
     // "Send now" and "interrupt" ride on the dispatch mode; the owner's gate reads it.
     // During a turn the pane steers; a draft-only guest still gets a draft.
-    steer: async (args: Record<string, unknown>) => (await sentAsDraft(args))
-      ? { steerId: `draft-${Date.now().toString(36)}`, queued: false }
-      : call<AgentChatSteerResult>("chat.steer", {
-      ...guestSendArgs(args, readGuestState()?.rights ?? null),
-      ...(typeof args.dispatchMode === "string" ? { dispatchMode: args.dispatchMode } : {}),
-    }),
+    steer: async (args: Record<string, unknown>): Promise<AgentChatSteerResult> => {
+      const asDraft = { steerId: `draft-${Date.now().toString(36)}`, queued: false };
+      if (await sentAsDraft(args)) return asDraft;
+      try {
+        return await call<AgentChatSteerResult>("chat.steer", {
+          ...guestSendArgs(args, readGuestState()?.rights ?? null),
+          ...(typeof args.dispatchMode === "string" ? { dispatchMode: args.dispatchMode } : {}),
+        });
+      } catch (error) {
+        if (await savedAsDraftAfterLock(error, args)) return asDraft;
+        throw error;
+      }
+    },
     // Queue edits, subagent stops and turn recovery are the owner's; the pane
     // still offers some of them, so they answer with a reason, not a crash.
     moveSteer: boundChatRefusal("Reordering queued messages", WHERE),

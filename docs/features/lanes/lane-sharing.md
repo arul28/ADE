@@ -177,7 +177,7 @@ reads carry `refuseIgnored`; git reads carry `onlyLaneHistory`.
 - **Work shelf** (`LaneShareGuestShelf.tsx`): "Shared with me", only the shares of this tab's repository (`RepositoryTab.repoKeys`); connecting only when the user opens a shared lane.
 - **Share tab** (`LaneShareTabs.tsx`): a top bar tab like Chats or Music, one per share (`openTabs` in `laneShareGuestStore`, kept in sessionStorage for the window). Being on `/shared?grant=<id>` opens it; a share that ended, or another account's, has none.
 - **`/shared` page** (`LaneShareGuestPage.tsx`, no project needed, also on the web): the share tab's page and where invite links land (`?grant=<id>`), handling signed-out, wrong account, the owner's own link, pending (Accept and open) and active. It has Clone this project.
-- **Shared chat** (`LaneShareGuestChatPane.tsx`): the real `AgentChatPane` with a `lane_share_guest` scope; every call goes through the guest connection. Locked controls show disabled with the reason.
+- **Shared chat** (`LaneShareGuestChatPane.tsx`): the real `AgentChatPane` with a `lane_share_guest` scope; every call goes through the guest connection. Locked controls show disabled with the reason. A send the owner refuses because the chat runs a model or mode the share does not allow (`lane_share_model_locked`, `lane_share_permission_locked`) becomes a draft for the owner when the guest has the drafts right, with a note on the share's page; otherwise the refusal shows as its sentence (a status, no Report, `chatNotice.ts`).
 
 Invite links: `https://ade-app.dev/open?type=lane-share&id=<grant>` and
 `daex://lane-share/<grant>` (`shared/deeplinks.ts`; `ade://` still opens). The
