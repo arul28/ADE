@@ -18,6 +18,8 @@
  * than a draft holds. A forgotten entry only means that attachment cannot move.
  */
 
+import type { OpenProjectBinding } from "../../../shared/types";
+
 export type DraftAttachmentSource =
   | { kind: "bytes"; data: string; filename: string; pastedLines?: number }
   | { kind: "local"; sourcePath: string; filename: string };
@@ -56,4 +58,28 @@ export function draftAttachmentSource(path: string): DraftAttachmentSource | nul
 export function draftAttachmentPastedLines(path: string): number | null {
   const source = sources.get(path);
   return source?.kind === "bytes" ? source.pastedLines ?? null : null;
+}
+
+/**
+ * The machine each attachment was saved on, by its path there. A chat's
+ * composer saves on the chat's machine, but while that machine is not known
+ * yet (a new ADE Cloud lane still being set up, a lane list not read yet) it
+ * saves on the tab's machine. The send then copies the file to the chat's
+ * machine first (`prepareDeviceHeldForSend`). Only in this window's memory; a
+ * path with no entry is sent as it is, as before.
+ */
+const savedOn = new Map<string, OpenProjectBinding>();
+
+export function rememberAttachmentMachine(path: string, machine: OpenProjectBinding | null | undefined): void {
+  if (!machine) return;
+  savedOn.delete(path);
+  savedOn.set(path, machine);
+  for (const key of savedOn.keys()) {
+    if (savedOn.size <= MAX_ENTRIES) break;
+    savedOn.delete(key);
+  }
+}
+
+export function attachmentMachine(path: string): OpenProjectBinding | null {
+  return savedOn.get(path) ?? null;
 }
