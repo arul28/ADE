@@ -7043,12 +7043,14 @@ function AgentChatComposerImpl({
       );
     }
 
+    // Pi's "plan" tier is only its read-only tool set, not a planning mode,
+    // so a personal pane keeps it (no `withoutPlanning`).
     if (sp === "pi") {
       return (
         <PermissionModePicker
           ariaLabel="Pi permission mode"
           selectedValue={piPermissionModeFromControls({ opencodePermissionMode: opmUse ?? "edit" })}
-          options={withoutPlanning(PI_PERMISSION_OPTIONS)}
+          options={PI_PERMISSION_OPTIONS}
           title={nativeLockTitle} disabled={nativeControlsDisabled || (!onOpenCodePermissionModeChange && !parallelControlSlot)}
           onSelect={permissionAppliers.pi}
         />
