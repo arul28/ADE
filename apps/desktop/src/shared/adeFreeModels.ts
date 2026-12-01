@@ -13,6 +13,8 @@
  * iOS mirrors it in `WorkFreeModels.swift`; keep the two together.
  */
 
+import { BRAND } from "./brand";
+
 /** The OpenCode provider id every ADE Free Model runs under: `opencode/ade-free/<alias>`. */
 export const ADE_FREE_OPENCODE_PROVIDER_ID = "ade-free";
 
@@ -79,6 +81,27 @@ export function adeFreeModelById(modelId: string | null | undefined): AdeFreeMod
 export function isAdeFreeModelId(modelId: string | null | undefined): boolean {
   return adeFreeModelById(modelId) !== null;
 }
+
+/**
+ * Whether a chat reports to a parent chat: stored `spawnKind: "subagent"`
+ * with a parent. Such a chat never runs an ADE Free Model, and no client
+ * reports it as watched or shows it a sponsored card. A chat of its own (no
+ * parent, or a parent it does not report to, `peer`) runs them with cards.
+ */
+export function chatReportsToParent(session: {
+  orchestrationParentSessionId?: string | null;
+  spawnKind?: string | null;
+} | null | undefined): boolean {
+  return session?.spawnKind === "subagent" && Boolean(session.orchestrationParentSessionId?.trim());
+}
+
+const OWN_CHAT_RULE = `${BRAND.NAME} Free Models run only in a chat of its own, not in a chat that reports to another chat.`;
+/** A turn of a chat that reports to a parent, a model switch to one there, or a parent's message that would make its chat report. */
+export const ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE = `${OWN_CHAT_RULE} Take this chat over (Stop reports), or start a new chat.`;
+/** A new chat on one that would report to its parent, or that an agent starts under itself (`daex chat create`). */
+export const ADE_FREE_MODELS_REPORTING_CREATE_MESSAGE = `${OWN_CHAT_RULE} Use --no-parent for a chat of its own, or pick another model.`;
+/** Making a chat on one report to a parent (Report back, `daex chat promote`, `daex chat set-parent`). */
+export const ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE = `${OWN_CHAT_RULE} Pick another model for this chat first.`;
 
 /** A refusal from the account server for an ADE Free Model: its `CloudFreeModelsErrorCode` and its own sentence. */
 export type AdeFreeModelsServerRefusal = { code: string; message: string };

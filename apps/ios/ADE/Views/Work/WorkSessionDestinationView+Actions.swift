@@ -885,6 +885,15 @@ extension WorkSessionDestinationView {
   @MainActor
   @discardableResult
   func selectModel(_ modelId: String, provider pickedProvider: String? = nil) async -> Bool {
+    // A chat that reports to its parent never runs an ADE Free Model (the
+    // brain refuses the switch too): say why instead of holding a dead pick.
+    if workIsAdeFreeModel(modelId),
+       let summary = chatSummary,
+       workChatReportsToParent(spawnKind: summary.spawnKind, parentSessionId: summary.orchestrationParentSessionId) {
+      ADEHaptics.error()
+      errorMessage = workAdeFreeModelsReportingChatMessage
+      return false
+    }
     let pickedProvider = pickedProvider.flatMap { nonEmptyTrimmed($0) }
     if holdsModelPicks {
       let current = composerChatSummary.map { $0.modelId ?? $0.model }

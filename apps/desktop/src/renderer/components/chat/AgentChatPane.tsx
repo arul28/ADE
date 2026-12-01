@@ -2,7 +2,7 @@ import { peekLocalSyncStatus } from "../../lib/localSyncStatusReader";
 import { SponsoredReplySlot } from "./sponsored/SponsoredReplySlot";
 import { SponsoredDockOutlet, SponsoredOutletsContext, useNewSponsoredOutlets } from "./sponsored/sponsoredOutlets";
 import { noteFreeModelChatSend, useFreeModelViewer } from "./sponsored/useSponsoredViewer";
-import { isAdeFreeModelId } from "../../../shared/adeFreeModels";
+import { ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE, chatReportsToParent, isAdeFreeModelId } from "../../../shared/adeFreeModels";
 import { cloudChatFreeDefaultModelId, isFreeModelId } from "../../../shared/freeModels";
 import { msToNextBeat } from "../../lib/workBeat";
 import { sentenceCase } from "../../lib/format";
@@ -7625,24 +7625,38 @@ export function AgentChatPane({
     if (!phoneReadAtTurnEnd || turnActive) return;
     void readCloudPhoneStatus(renderedChatPinRef.current).catch(() => undefined);
   }, [phoneReadAtTurnEnd, renderedSessionId, renderedChatPinKey, turnActive]);
-  const cloudAdsProofRef = useRef<CloudAdsProofTarget>({ sessionId: null, instanceId: null, phoneId: null });
-  cloudAdsProofRef.current = isSubagentView
-    ? { sessionId: null, instanceId: null, phoneId: null }
-    : { sessionId: renderedSessionId, instanceId: chatCloudInstanceId, phoneId: heldPhoneId };
   // An ADE Free Models chat (`shared/adeFreeModels.ts`), on any machine: it
   // runs only while someone has it open, so the open pane tells the account
   // server (account level, by chat id), and its replies get sponsored cards.
+  // One condition for the look, the look before a send and the card: a chat
+  // of its own (no parent, or one it stopped reporting to). A chat that
+  // reports to its parent never runs one (the brain refuses its turns), and
+  // a subagent's transcript is not the chat. The summary carries the lineage
+  // for a chat on any machine.
+  const reportsToParent = chatReportsToParent(selectedSession);
   const freeModelChatId = selectedSessionId
     && renderedSessionId === selectedSessionId
+    && subagentView == null
+    && !reportsToParent
     && isAdeFreeModelId(selectedSessionModelId)
     ? selectedSessionId
     : null;
   useFreeModelViewer(freeModelChatId, isTileVisible);
   const freeModelChat = freeModelChatId != null;
+  const freeModelSendSeenRef = useRef(false);
+  freeModelSendSeenRef.current = subagentView == null && !reportsToParent;
   // The dock above the prompt box and the reply ends a sponsored card may draw into (`sponsoredOutlets.tsx`).
   const sponsoredOutlets = useNewSponsoredOutlets();
+  // A Free Models chat of its own gets the card even under a parent; any
+  // other chat keeps the subagent rule above.
+  const sponsoredSlotHidden = freeModelChat ? false : isSubagentView;
+  // A send's proof and timed-card presence follow the slot.
+  const cloudAdsProofRef = useRef<CloudAdsProofTarget>({ sessionId: null, instanceId: null, phoneId: null });
+  cloudAdsProofRef.current = sponsoredSlotHidden
+    ? { sessionId: null, instanceId: null, phoneId: null }
+    : { sessionId: renderedSessionId, instanceId: chatCloudInstanceId, phoneId: heldPhoneId };
   const sponsoredSlot = useMemo(
-    () => (isSubagentView ? null : (
+    () => (sponsoredSlotHidden ? null : (
       <SponsoredReplySlot
         key={renderedSessionId ?? "none"}
         instanceId={chatCloudInstanceId}
@@ -7654,7 +7668,7 @@ export function AgentChatPane({
         phoneId={heldPhoneId}
       />
     )),
-    [isSubagentView, chatCloudInstanceId, renderedSessionId, selectedEventsForDisplay, turnActive, isTileVisible, freeModelChat, heldPhoneId],
+    [sponsoredSlotHidden, chatCloudInstanceId, renderedSessionId, selectedEventsForDisplay, turnActive, isTileVisible, freeModelChat, heldPhoneId],
   );
   // A live turn that has gone quiet is worth saying out loud (see
   // `turnStallSilenceMs`). The tick runs only while a turn is active, so a
@@ -18370,7 +18384,10 @@ export function AgentChatPane({
           const sendInteractionMode: AgentChatInteractionMode | null =
             sessionProvider === "claude" ? interactionMode : null;
           // An ADE Free Models chat whose last look is old (the window sat hidden): report it first.
-          if (isAdeFreeModelId(composerModelIdRef.current) || isAdeFreeModelId(selectedSessionModelRef.current.modelId)) {
+          if (
+            freeModelSendSeenRef.current
+            && (isAdeFreeModelId(composerModelIdRef.current) || isAdeFreeModelId(selectedSessionModelRef.current.modelId))
+          ) {
             await noteFreeModelChatSend(sessionId);
           }
           sendTiming.attach(sessionId);
@@ -22609,6 +22626,17 @@ export function AgentChatPane({
   // The composer's model pick, also reachable from outside for a draft
   // (`draftModelSeam.ts`, the onboarding tour's first chat).
   const handleComposerModelChange = (nextModelId: string, options?: ModelPickerSelection): boolean => {
+    // A chat that reports to its parent never runs an ADE Free Model; the
+    // brain refuses the switch too. Say why instead of making a dead chat.
+    if (reportsToParent && !options?.presetId && isAdeFreeModelId(nextModelId)) {
+      showToast({
+        id: "composer-model-refused",
+        tone: "warning",
+        title: "This model is not available in this chat",
+        message: ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE,
+      });
+      return false;
+    }
     // A Custom pick is validated by the picker against what its
     // harness can reach; its model is often not in this provider
     // list at all (a DeepSeek model run in Claude Code).
