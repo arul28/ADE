@@ -731,7 +731,13 @@ export function WorkSidebar({
     <div className="flex h-full min-h-0 flex-col">
       {panelBar}
       <div className="min-h-0 flex-1">
-        <CloudToolGate tool={effectiveTool} pin={runtimePin} opened={personOpenedToolRef.current}>
+        <CloudToolGate
+          tool={effectiveTool}
+          pin={runtimePin}
+          opened={personOpenedToolRef.current}
+          // A device tool's machine: elsewhere, here, or null while this chat's choice is still being read.
+          runsElsewhere={!openTile?.kind ? false : chosenRemote[openTile.kind] ? true : catalogState.choicesKnown ? false : null}
+        >
           <ToolPanel {...toolProps} />
         </CloudToolGate>
       </div>

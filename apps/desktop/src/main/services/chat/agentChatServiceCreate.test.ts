@@ -459,10 +459,13 @@ describe("createAgentChatService", () => {
       durationMs: expect.any(Number),
       errorCategory: null,
       errorKind: null,
+      errorBusyReason: null,
+      trigger: "user",
     });
     expect(Object.keys(settled).sort()).toEqual([
       "costUsd",
       "durationMs",
+      "errorBusyReason",
       "errorCategory",
       "errorKind",
       "model",
@@ -470,6 +473,7 @@ describe("createAgentChatService", () => {
       "sessionId",
       "sessionSurface",
       "status",
+      "trigger",
       "turnId",
       "usage",
     ]);

@@ -124,6 +124,7 @@ import type { MachineInventoryDetail } from "../../../shared/types/machineInvent
 import { isProviderInstanceProvider } from "../../../shared/types/providerInstances";
 import { detectCliAuthStatuses } from "../ai/authDetector";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
+import { requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
 import { buildClaudeAvailabilityFromConnection, connectionListable } from "../ai/claudeAvailability";
 import { buildProviderConnections } from "../ai/providerConnectionStatus";
 import { resolveCopilotSdkRuntime } from "../ai/acpExecutables";
@@ -409,6 +410,9 @@ import type {
   AdeAccountLocalMachineIdentity,
   AdeAccountMachine,
   AdeAccountMachineRemovalResult,
+  AdeAccountMachineForgetResult,
+  AdeAccountMachineUnforgetResult,
+  AdeAccountThisComputerRemovalResult,
   MachineConnectionRoutes,
   AdeAccountMachinesResult,
   AdeAccountMachinePairResult,
@@ -1076,7 +1080,7 @@ import {
   type BrowserLoginImportService,
 } from "../builtInBrowser/loginImport";
 import { ipcHandlerTimeoutMs, PROJECT_ACCOUNT_LIST_TIMEOUT_MS, readRuntimeActionRequest } from "./ipcTimeouts";
-import { readGlobalState, writeGlobalState, reorderRecentProjects, setRecentProjectPinned, recentProjectKey, addRecentProjectsWithoutEviction } from "../state/globalState";
+import { readGlobalState, readGlobalStateForUpdate, writeGlobalState, reorderRecentProjects, setRecentProjectPinned, recentProjectKey, addRecentProjectsWithoutEviction } from "../state/globalState";
 import { discoverOnboardingProjects, listOnboardingProjectChats } from "../onboarding/onboardingDiscoveryClient";
 import { resolveOnboardingFolder } from "../onboarding/onboardingProjectDiscovery";
 import type { RecentProject } from "../state/globalState";
@@ -1088,6 +1092,8 @@ import {
   getSharedAccountAuthService,
   setSharedAccountRefreshBroker,
 } from "../../../../../ade-cli/src/services/account/sharedAccountAuthService";
+import { readLocalAccountMachineKey } from "../../../../../ade-cli/src/services/account/accountMachineSignOut";
+import { setCloudApiMachineIdentity } from "../../../shared/cloudApiClient";
 import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/projects/machineLayout";
 import { getMachineProviderInstanceStore } from "../../../../../ade-cli/src/services/providerInstances/providerInstanceStore";
 import type { PushRelayClient } from "../../../../../ade-cli/src/services/push/pushRelayClient";
@@ -1157,7 +1163,7 @@ import {
 } from "../lanes/laneListSnapshotService";
 import type { AdeProjectService } from "../projects/adeProjectService";
 import type { ConfigReloadService } from "../projects/configReloadService";
-import type { createProjectScaffoldService } from "../projects/projectScaffoldService";
+import { projectCloneFailureKind, type createProjectScaffoldService, type ProjectCloneFailureKind } from "../projects/projectScaffoldService";
 import type { createAdeCliService } from "../cli/adeCliService";
 import { getErrorMessage, isPathEscapeError, isRecord, nowIso, resolvePathWithinRoot } from "../shared/utils";
 import { withDeadline, withTimeout } from "../shared/withTimeout";
@@ -1549,25 +1555,6 @@ function requireAppContextServices<K extends keyof AppContext>(
   for (const key of keys) {
     requireAppContextValue(ctx, key);
   }
-}
-
-function notifyLaneCreated(ctx: AppContext, lane: LaneSummary): void {
-  ctx.automationService?.onLaneCreated?.({
-    laneId: lane.id,
-    laneName: lane.name,
-    branchRef: lane.branchRef,
-    folder: lane.folder ?? null,
-  });
-}
-
-function notifyLaneArchived(ctx: AppContext, lane: LaneSummary | null): void {
-  if (!lane) return;
-  ctx.automationService?.onLaneArchived?.({
-    laneId: lane.id,
-    laneName: lane.name,
-    branchRef: lane.branchRef,
-    folder: lane.folder ?? null,
-  });
 }
 
 function clampLayout(layout: DockLayout): DockLayout {
@@ -2476,7 +2463,12 @@ export function registerIpc({
         deviceId: "[redacted]",
       };
     }
-    if (channel === IPC.accountRemoveMachine) {
+    if (
+      channel === IPC.accountRemoveMachine
+      || channel === IPC.accountForgetMachine
+      || channel === IPC.accountUnforgetMachine
+      || channel === IPC.accountRemoveThisComputer
+    ) {
       return {
         ...record,
         machineKey: "[redacted]",
@@ -4974,7 +4966,9 @@ export function registerIpc({
   handle(IPC.projectListThisComputer, async (): Promise<RecentProjectSummary[] | null> => {
     const pool = localRuntimeConnectionPool;
     if (!pool || pool.getStatus().connectionState !== "connected") return null;
-    const records = await pool.projects().catch((error: unknown) => {
+    // Bounded well under the 30 s IPC timer, so a busy brain answers `null`
+    // (Home keeps its last catalog) instead of an IPC timeout.
+    const records = await pool.projects({ timeoutMs: 10_000 }).catch((error: unknown) => {
       // Home keeps its last catalog; it reads again on its next open.
       getCtx().logger.warn("project.list_this_computer_failed", {
         error: error instanceof Error ? error.message : String(error),
@@ -5200,6 +5194,29 @@ export function registerIpc({
     },
   );
 
+  // How often a clone (onboarding's first step for many people) works, and
+  // why it fails, in a closed set. Nothing about the repository or the folder.
+  // The 1 h dedupe bounds a retry loop to 24 events per key per day.
+  const captureProjectClone = (outcome: "completed" | "failed", failureKind?: ProjectCloneFailureKind) => {
+    try {
+      productAnalyticsService?.capture({
+        event: "ade_feature_used",
+        surface: "desktop",
+        properties: {
+          feature: "projects",
+          action: "project_clone",
+          outcome,
+          ...(failureKind ? { failure_kind: failureKind } : {}),
+        },
+        projectId: null,
+        dedupeKey: `project_clone:${outcome}:${failureKind ?? ""}`,
+        minimumIntervalMs: 60 * 60 * 1_000,
+      });
+    } catch {
+      // Counting a clone must never change its result.
+    }
+  };
+
   handle(
     IPC.projectClone,
     async (_event, arg: CloneProjectInput): Promise<CloneProjectResult> => {
@@ -5221,8 +5238,10 @@ export function registerIpc({
           ...(name ? { name } : {}),
         }, { reuseExistingCheckout: true });
       } catch (error) {
+        captureProjectClone("failed", projectCloneFailureKind(error));
         return surfaceCodedError(error);
       }
+      captureProjectClone("completed");
       // A new copy is one of this computer's projects at once, as a clone on
       // another machine joins that machine's list: the tab bar and the Add
       // project form see it without a separate open. The reopen-on-launch
@@ -5585,8 +5604,12 @@ export function registerIpc({
   });
   handle(IPC.projectMoveStatus, async (_event, arg: { projectRoot?: unknown }) => {
     if (!projectMoveController) return null;
-    const { root, controller } = projectMoveRoot(arg?.projectRoot);
-    return controller.status(root);
+    // A status read, not an action: a project this computer does not know
+    // (a remote tab, a folder since removed) has no move to report.
+    const requested = typeof arg?.projectRoot === "string" ? arg.projectRoot.trim() : "";
+    const root = requested ? resolveRequestedProjectRoot(requested) : null;
+    if (!root) return null;
+    return projectMoveController.status(root);
   });
   handle(IPC.projectMoveAttention, async () => projectMoveController?.attention() ?? { records: [], nextReminderAt: null });
   handle(IPC.projectMoveCleanup, async (_event, arg: ProjectMoveCleanupArgs) => {
@@ -6266,6 +6289,7 @@ export function registerIpc({
     const ctx = getCtx();
     const { storeApiKey } = await import("../ai/apiKeyStore");
     storeApiKey(arg.provider, arg.key);
+    requestSavedKeyAgentTool(arg.provider);
     try {
       // The key store mutation already succeeded; invalidation is a freshness
       // step so settings save/delete should not fail if a runtime cache is gone.
@@ -6330,6 +6354,7 @@ export function registerIpc({
       const ctx = getCtx();
       const { getApiCredentialSummary, storeApiCredential } = await import("../ai/apiKeyStore");
       const credentialId = storeApiCredential(arg);
+      requestSavedKeyAgentTool(arg.provider);
       try {
         // The write already succeeded; invalidation is a freshness step, so a
         // saved key must not fail because a runtime cache is gone.
@@ -8165,7 +8190,6 @@ export function registerIpc({
       ...(arg.operationId ? { operationId: arg.operationId } : {}),
     });
     await ensureActiveLanePortLease(ctx, lane.id);
-    notifyLaneCreated(ctx, lane);
     return lane;
   });
 
@@ -8173,7 +8197,6 @@ export function registerIpc({
     const ctx = ensureLaneContext();
     const lane = await ctx.laneService.importBranch(arg);
     await ensureActiveLanePortLease(ctx, lane.id);
-    notifyLaneCreated(ctx, lane);
     return lane;
   });
 
@@ -8215,40 +8238,22 @@ export function registerIpc({
 
   handle(IPC.lanesArchive, async (_event, arg: ArchiveLaneArgs): Promise<void> => {
     const ctx = ensureLaneContext();
-    const lane = await ctx.laneService
-      .list({ includeArchived: true, includeStatus: false })
-      .then((lanes) => lanes.find((entry) => entry.id === arg.laneId) ?? null)
-      .catch(() => null);
     // Docker teardown runs inside `laneService.archive` via the late-bound
     // env-teardown hook, so every archive path gets it, not just this one.
     await ctx.laneService.archive(arg);
-    try {
-      releaseLaneRuntimeResources(ctx, arg.laneId);
-    } finally {
-      notifyLaneArchived(ctx, lane);
-    }
+    releaseLaneRuntimeResources(ctx, arg.laneId);
   });
 
   handle(
     IPC.lanesArchiveAndReclaim,
     async (_event, arg: ArchiveAndReclaimLaneArgs): Promise<ArchiveAndReclaimLaneResult> => {
       const ctx = ensureLaneContext();
-      const lane = await ctx.laneService
-        .list({ includeArchived: true, includeStatus: false })
-        .then((lanes) => lanes.find((entry) => entry.id === arg.laneId) ?? null)
-        .catch(() => null);
       // `includeArchived`: teardown resolution must survive a status write
       // landing first, and an archived lane's compose stack still needs to come
       // down. Every teardown site on every host resolves this way.
       const teardownEnv = await buildLaneEnvTeardown(ctx, arg.laneId, { includeArchived: true });
       return await ctx.laneService.archiveAndReclaim(arg, {
-        onArchived: () => {
-          try {
-            releaseLaneRuntimeResources(ctx, arg.laneId);
-          } finally {
-            notifyLaneArchived(ctx, lane);
-          }
-        },
+        onArchived: () => releaseLaneRuntimeResources(ctx, arg.laneId),
         teardownEnv,
       });
     },
@@ -13044,11 +13049,26 @@ export function registerIpc({
         minimumIntervalMs: 60 * 60 * 1_000,
       });
     },
+    // Forget, Show again and Sign out and remove: the same funnel and hour.
+    recordMachineAccountAction: (action, outcome) => {
+      productAnalyticsService?.capture({
+        event: "ade_feature_used",
+        surface: "desktop",
+        properties: { feature: "connections", action, outcome },
+        projectId: null,
+        dedupeKey: `${action}:${outcome}`,
+        minimumIntervalMs: 60 * 60 * 1_000,
+      });
+    },
+    getLocalMachineKey: () => runtimeBridge.getLocalMachineIdentity().machineKey,
     logger: {
       info: (message, meta) => getCtx().logger.info(message, meta),
       warn: (message, meta) => getCtx().logger.warn(message, meta),
     },
   });
+  // DAEX Cloud calls from this app name this computer (`X-ADE-Machine-Key`), so
+  // a computer removed from the account is told so. The brain signs it out.
+  setCloudApiMachineIdentity({ machineKey: () => readLocalAccountMachineKey() });
   accountRollupFetcher = createAccountRollupFetcher({
     listMachines: () => accountBridge.listMachines(),
     resolveTargetIdForMachineKey: runtimeBridge.resolveTargetIdForMachineKey,
@@ -13664,7 +13684,29 @@ export function registerIpc({
     onCaptureError: (error) => getCtx().logger.warn("account.sign_in_analytics_failed", {
       errorKind: error instanceof Error ? error.name : "unknown",
     }),
+    pending: {
+      save: (source) => {
+        const state = readGlobalStateForUpdate(globalStatePath);
+        writeGlobalState(globalStatePath, {
+          ...state,
+          pendingAccountSignIn: { source, startedAt: new Date().toISOString() },
+        });
+      },
+      clear: () => {
+        const state = readGlobalStateForUpdate(globalStatePath);
+        if (!state.pendingAccountSignIn) return;
+        const { pendingAccountSignIn: _ended, ...rest } = state;
+        writeGlobalState(globalStatePath, rest);
+      },
+    },
   });
+  {
+    // A sign-in the last launch left open: the app quit while it waited.
+    const leftOpen = readGlobalState(globalStatePath).pendingAccountSignIn;
+    if (leftOpen) {
+      accountSignInAnalytics.abandonedLastLaunch(leftOpen.source === "device_code" ? "device_code" : "browser");
+    }
+  }
 
   handle(IPC.accountStartLogin, async (): Promise<AdeAccountLoginStart> => {
     try {
@@ -13850,6 +13892,30 @@ export function registerIpc({
       arg: { machineKey?: string },
     ): Promise<AdeAccountMachineRemovalResult> => {
       return await accountBridge.removeMachine(arg?.machineKey ?? "");
+    },
+  );
+
+  // "Forget" and "Show again" are account-wide: one account call, no pin.
+  handle(
+    IPC.accountForgetMachine,
+    async (_event, arg: { machineKey?: string }): Promise<AdeAccountMachineForgetResult> => {
+      return await accountBridge.forgetMachine(arg?.machineKey ?? "");
+    },
+  );
+
+  handle(
+    IPC.accountUnforgetMachine,
+    async (_event, arg: { machineKey?: string }): Promise<AdeAccountMachineUnforgetResult> => {
+      return await accountBridge.unforgetMachine(arg?.machineKey ?? "");
+    },
+  );
+
+  // "Sign out and remove" on THIS computer: its own account removal, then a
+  // local sign-out. This computer only, by definition, so no pin.
+  handle(
+    IPC.accountRemoveThisComputer,
+    async (): Promise<AdeAccountThisComputerRemovalResult> => {
+      return await accountBridge.removeThisComputer();
     },
   );
 

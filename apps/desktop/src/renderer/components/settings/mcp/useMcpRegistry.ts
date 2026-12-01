@@ -34,6 +34,7 @@ import type { McpFoundServer, McpRegistryContext, McpServerSignIn } from "../../
 import { useAppStore } from "../../../state/appStore";
 import { isAdeAvailable } from "../../../lib/adeAvailability";
 import { plainErrorText } from "../../../lib/plainError";
+import { markFoundHere } from "../../../onboarding/foundFeatures";
 import { BRAND } from "../../../../shared/brand";
 
 /** The three places a server can be switched off. */
@@ -289,6 +290,7 @@ export function useMcpRegistry(): McpRegistryApi {
       return current.map((entry, at) => (at === index ? server : entry));
     });
     if (written) return written;
+    if (mode === "create") markFoundHere("mcp-once");
     // Values the server no longer names. A failure here leaves an unused
     // value in the vault, not a broken server, so it does not fail the save.
     await registry.pruneSecrets({ server: server.name, keep: server });
@@ -342,7 +344,9 @@ export function useMcpRegistry(): McpRegistryApi {
     if (normalizeMcpRegistry(row.value).some((entry) => entry.name === name)) return `You already have a server named ${name}.`;
     const imported = await registry.import({ name, projectRoot });
     if (!imported.ok) return imported.message;
-    return await writeServers((current) => addMcpRegistryServer(current, imported.value));
+    const written = await writeServers((current) => addMcpRegistryServer(current, imported.value));
+    if (!written) markFoundHere("mcp-once");
+    return written;
   }), [mutate, projectRoot, writeServers]);
 
   const signIn = useCallback(async (server: McpRegistryServer) => {

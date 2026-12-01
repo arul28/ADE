@@ -17,6 +17,8 @@ import {
   openGithubSettings,
   useCloudFreeUnlock,
 } from "../settings/cloudDashboard/CloudFreeGithubNotice";
+import { effectiveRuntimeBinding } from "../../lib/chatMachineRouting";
+import { useAppStore } from "../../state/appStore";
 import { CLOUD_COMPUTER_UNAVAILABLE_LABEL, CLOUD_MAC_PHASE_LABEL, cloudMacPhaseOf, cloudMacSentence } from "../../../shared/cloudMac";
 
 /**
@@ -30,7 +32,11 @@ import { CLOUD_COMPUTER_UNAVAILABLE_LABEL, CLOUD_MAC_PHASE_LABEL, cloudMacPhaseO
  * no ADE Cloud, or a machine that isn't a cloud computer, renders the tool.
  */
 
-/** Tools that run on the computer; PR, Issues and Apple Development don't need it awake. */
+/**
+ * Tools that run on the computer; PR and Issues don't need it awake. Apple
+ * Development runs on a DAEX Cloud Mac itself (its own simulators), and on a
+ * Linux one streams from another Mac: `needsComputerFor`.
+ */
 const TOOLS_NEEDING_COMPUTER = new Set<string>([
   "terminal", "git", "files", "android", "app-control", "mac-desktop", "windows-desktop", "side-chat", "browser",
 ]);
@@ -43,14 +49,21 @@ const STILL_WATCHING_MS = 60_000;
 export type WorkToolOpen = { tool: string; at: number };
 
 /** "Still watching": a real signal the computer's keep-awake counts as use. */
-function useStillWatching(tool: string, pin: OpenProjectBinding | null | undefined, box: CloudMachine | null): void {
-  const pinRef = useRef(pin);
-  pinRef.current = pin;
-  const pinKey = pin?.key ?? null;
+function needsComputerFor(tool: string, box: CloudMachine | null): boolean {
+  return TOOLS_NEEDING_COMPUTER.has(tool) || (tool === "ios" && box?.os === "mac");
+}
+
+function useStillWatching(tool: string, pin: OpenProjectBinding | null | undefined, box: CloudMachine | null, needsComputer: boolean): void {
+  // No pin is the tab's bound project, the same computer `useCloudComputer` read.
+  const bound = useAppStore((state) => state.projectBinding ?? null);
+  const machine = effectiveRuntimeBinding(pin, bound);
+  const pinRef = useRef(machine);
+  pinRef.current = machine;
+  const pinKey = machine?.key ?? null;
   const { browserStatus } = useNativeToolFeeds();
   // The Browser counts only on the lane's own dev server; a local page keeps it awake, the open web does not.
   const onLanePreview = tool !== "browser" || isLocalPreviewUrl(browserStatus?.url ?? null);
-  const watching = Boolean(box && box.state === "running") && onLanePreview && TOOLS_NEEDING_COMPUTER.has(tool);
+  const watching = Boolean(box && box.state === "running") && onLanePreview && needsComputer;
   useEffect(() => {
     if (!watching) return;
     const beat = () => {
@@ -90,17 +103,29 @@ export function CloudToolGate({
   tool,
   pin,
   opened,
+  runsElsewhere = false,
   children,
 }: {
   tool: string;
   pin: OpenProjectBinding | null | undefined;
+  /**
+   * This chat's device for the tool is on another machine (its choice in the
+   * Runs on row): the tool never needs this computer, so it never wakes it.
+   * Null while that choice is still being read: the tool may need this
+   * computer, but opening it doesn't wake it until the choice is known (the
+   * gate's own Start or Wake button still does).
+   */
+  runsElsewhere?: boolean | null;
   /** The last tool a person clicked open, and when. */
   opened: WorkToolOpen | null;
   children: ReactNode;
 }) {
-  const needsComputer = TOOLS_NEEDING_COMPUTER.has(tool);
-  const { box, account, refresh } = useCloudComputer(pin, needsComputer);
-  useStillWatching(tool, pin, box);
+  // Apple Development is read too, to learn whether the computer is a Mac.
+  const { box, account, refresh } = useCloudComputer(pin, TOOLS_NEEDING_COMPUTER.has(tool) || tool === "ios");
+  const needsComputer = runsElsewhere !== true && needsComputerFor(tool, box);
+  // A device whose machine isn't known yet: a stopped computer is never started for it on open.
+  const choiceUnknown = runsElsewhere == null;
+  useStillWatching(tool, pin, box, needsComputer);
 
   const down = computerIsDown(box);
   // Out of hours stops the sizes that use them; a Small computer keeps working.
@@ -135,12 +160,25 @@ export function CloudToolGate({
     );
   }, [instanceId, refresh]);
 
-  // A click wakes once; a reopened tab shows the button instead.
+  // A click that opened the tool while its device choice (or the computer)
+  // was still being read: that click, kept until both are known, so a slow
+  // read doesn't drop the wake the person asked for. Only a click sets it, so
+  // a restored tab never wakes; it is used once.
+  const heldOpenAt = useRef<number | null>(null);
+  const openedAt = opened?.tool === tool ? opened.at : null;
+
+  // A click wakes once; a reopened tab shows the button instead. A tool that
+  // doesn't run on this computer (Apple on a Linux one), or whose device is
+  // on another machine, never wakes it.
   useEffect(() => {
-    if (!down || outOfHours || unwakeable || !openedByPerson || !instanceId || wakeTriedFor.current === instanceId) return;
+    if (openedByPerson && openedAt != null) heldOpenAt.current = openedAt;
+    if (choiceUnknown || !instanceId) return;
+    const clicked = openedByPerson || (openedAt != null && heldOpenAt.current === openedAt);
+    heldOpenAt.current = null;
+    if (!needsComputer || !down || outOfHours || unwakeable || !clicked || wakeTriedFor.current === instanceId) return;
     wakeTriedFor.current = instanceId;
     wake();
-  }, [down, instanceId, openedByPerson, outOfHours, unwakeable, wake]);
+  }, [choiceUnknown, down, instanceId, needsComputer, openedAt, openedByPerson, outOfHours, unwakeable, wake]);
 
   if (!needsComputer || !box || (!down && !waking && box.state !== "starting")) return <>{children}</>;
   // ADE Cloud is one machine: the lane's computer is "This lane's computer", never its own name.

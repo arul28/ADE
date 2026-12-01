@@ -124,6 +124,10 @@ export const ADE_ACTION_CTO_ONLY: Partial<Record<AdeActionDomain, CtoOnlyRule>> 
       "listMachines",
       "pairMachine",
       "deleteMachine",
+      // "Forget" hides a computer from the account's list on every device
+      // and "Show again" lists it again: the owner's choices, not an agent's.
+      "forgetMachine",
+      "unforgetMachine",
     ],
   },
   attention: {

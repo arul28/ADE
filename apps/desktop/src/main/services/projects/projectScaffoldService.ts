@@ -4,6 +4,7 @@ import {
   cloudAdeLauncherPath,
 } from "../../../../../ade-cli/src/services/github/gitCredentialHelper";
 import { resolveMachineAdeDir } from "../../../../../ade-cli/src/services/projects/machineLayout";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -18,9 +19,11 @@ import type {
   MyGitHubRepoSummary,
 } from "../../../shared/types/core";
 import { codedError } from "../../../shared/codedError";
-import { AdeExpectedError } from "../../../shared/expectedError";
+import { AdeExpectedError, expectedErrorKind, markExpected } from "../../../shared/expectedError";
 import { isFsAccessRefusal } from "../../../shared/fsAccessRefusal";
-import { gitCommandError, runGit } from "../git/git";
+import { GitTimeoutError, gitCommandError, isGitRemoteSignInFailure, resolveGitExecutable, runGit } from "../git/git";
+import { GIT_HEADLESS_PROMPT_ENV, GIT_NO_LAZY_FETCH_ENV } from "../git/gitReadEnv";
+import { terminateProcessTree } from "../shared/processExecution";
 import { githubAuthHeaderGitEnv, githubHttpsRemoteOwner } from "../git/gitTransportAuth";
 import { isAdeCloudComputer } from "../adeCloud/cloudComputerRules";
 import type { Logger } from "../logging/logger";
@@ -49,6 +52,22 @@ const GITIGNORE_CONTENT = [
 ].join("\n");
 
 const REPO_LIST_CACHE_TTL_MS = 60_000;
+
+const CLONE_TIMEOUT_MESSAGE =
+  "The clone took longer than 5 minutes and was stopped. Try again on a faster connection, or clone it in a terminal and open the folder.";
+
+/** Why a clone failed, in the closed set its analytics carry. */
+export type ProjectCloneFailureKind = "timeout" | "auth" | "network" | "exists" | "other";
+
+/** The kind of each failed `git clone`, set where git's own output is still at hand. */
+const cloneFailureKinds = new WeakMap<Error, ProjectCloneFailureKind>();
+
+/** The closed kind of a clone failure thrown by {@link createProjectScaffoldService}'s `cloneRepository`. */
+export function projectCloneFailureKind(error: unknown): ProjectCloneFailureKind {
+  if (!(error instanceof Error)) return "other";
+  if ((error as Error & { code?: unknown }).code === "target_exists") return "exists";
+  return cloneFailureKinds.get(error) ?? "other";
+}
 
 function validateProjectName(name: string): string {
   const trimmed = (name ?? "").trim();
@@ -160,7 +179,231 @@ export type CloneRepositoryOptions = {
   beforeClone?: () => Promise<void>;
   /** Wraps a real clone only: a keep-awake hold. */
   wrapClone?: <T>(run: () => Promise<T>) => Promise<T>;
+  /**
+   * A DAEX Cloud computer's first setup: clone without file contents
+   * (`cloneArgsFor`). Anywhere else, or where lazy fetches could not sign in,
+   * the clone is a full one.
+   */
+  partialClone?: boolean;
 };
+
+/**
+ * `git clone`'s arguments. A partial clone (`--filter=blob:none`) downloads
+ * commits and trees only; checkout brings the files it needs, and any other
+ * file version comes from GitHub when something reads it. It is used only on
+ * a DAEX Cloud computer that asked for it and can record `daex git
+ * credential` (`credentialLauncher`), so those later fetches sign in, a
+ * plain `git` in a terminal too. A person's own computer clones in full.
+ */
+export function cloneArgsFor(args: { url: string; rootPath: string; partialClone: boolean; credentialLauncher: string | null }): string[] {
+  const partial = args.partialClone && args.credentialLauncher !== null;
+  // `--` so a URL that starts with "-" cannot be read as a git option.
+  return ["clone", ...(partial ? ["--filter=blob:none"] : []), "--", args.url, args.rootPath];
+}
+
+/** The wait before a partial clone's second try at recording its sign-in helper. */
+const PARTIAL_CLONE_HELPER_RETRY_MS = 1_000;
+
+/** How long a partial clone's history fill may run, all its steps together, before it is stopped. */
+const HISTORY_FILL_LIMIT_MS = 20 * 60_000;
+
+/**
+ * The filter of the fill's fetch on a git without `backfill`: one no file
+ * reaches, so it takes every file. A filtered fetch's pack is marked as the
+ * partial clone's own; an unfiltered one's is not, and git 2.39's gc then
+ * drops every file in it again. The copy's saved filter stays blob:none.
+ */
+const HISTORY_FILL_FILTER = "blob:limit=4g";
+
+type BackgroundGitRun = { exitCode: number | null; stderr: string; timedOut: boolean; missing: number };
+
+/**
+ * One git command for the history fill: lowest CPU priority, its own process
+ * group off Windows (backfill and a lazy fetch run child gits that a kill of
+ * the parent alone leaves running), stopped at `deadline` or when this process
+ * exits. `missing` counts the stdout lines that start with "?" (rev-list's
+ * `--missing=print`).
+ */
+function runBackgroundGit(git: string, args: string[], cwd: string, deadline: number, env: NodeJS.ProcessEnv = {}): Promise<BackgroundGitRun> {
+  return new Promise((resolve) => {
+    const ownGroup = process.platform !== "win32";
+    let child: ChildProcess;
+    try {
+      child = spawn(git, args, {
+        cwd,
+        env: { ...process.env, ...GIT_HEADLESS_PROMPT_ENV, ...env },
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        detached: ownGroup,
+      });
+    } catch (error) {
+      resolve({ exitCode: null, stderr: error instanceof Error ? error.message : String(error), timedOut: false, missing: 0 });
+      return;
+    }
+    try {
+      if (child.pid) os.setPriority(child.pid, os.constants.priority.PRIORITY_LOW);
+    } catch {
+      // Runs at normal priority: still in the background.
+    }
+    let stderr = "";
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < 4_096) stderr += chunk.toString("utf8");
+    });
+    let missing = 0;
+    let atLineStart = true;
+    child.stdout?.on("data", (chunk: Buffer) => {
+      for (const byte of chunk) {
+        if (atLineStart && byte === 0x3f) missing += 1;
+        atLineStart = byte === 0x0a;
+      }
+    });
+    const stop = (): void => {
+      if (ownGroup && typeof child.pid === "number") {
+        try {
+          process.kill(-child.pid, "SIGTERM");
+          return;
+        } catch {
+          // The group is gone already, or never formed: stop the child itself.
+        }
+      }
+      terminateProcessTree(child, "SIGTERM");
+    };
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stop();
+    }, Math.max(0, deadline - Date.now()));
+    timer.unref?.();
+    // Detached, the group outlives this process; it must not outlive its limit.
+    process.once("exit", stop);
+    const settle = (exitCode: number | null, error?: string): void => {
+      clearTimeout(timer);
+      process.removeListener("exit", stop);
+      resolve({ exitCode, stderr: error ?? stderr, timedOut, missing });
+    };
+    child.on("error", (error) => settle(null, error.message));
+    child.on("close", (exitCode) => settle(exitCode));
+  });
+}
+
+/**
+ * Marks the copy's `maintenance.auto = false` as the history fill's own,
+ * written with it and removed with it, so a later brain can take back a value
+ * a killed fill left and never one the person set.
+ */
+const HISTORY_FILL_MARKER_KEY = "daex.historyFill";
+const HISTORY_FILL_MARKER_VALUE = "running";
+
+/** Folders whose history fill runs in this process now. */
+const fillsRunning = new Set<string>();
+
+/**
+ * At a DAEX Cloud brain's start, for each of its projects: a history fill
+ * that died with an earlier brain left automatic maintenance off. When the
+ * marker says this fill set it and no fill runs, both keys go. The fill is
+ * not started again.
+ */
+export async function clearStaleHistoryFillPause(rootPath: string, logger: Pick<Logger, "info" | "warn">): Promise<void> {
+  if (fillsRunning.has(rootPath)) return;
+  const configure = (args: string[]) => runGit(["config", "--local", ...args], { cwd: rootPath, timeoutMs: 10_000 })
+    .catch(() => ({ exitCode: 1, stdout: "" }));
+  const marker = await configure(["--get", HISTORY_FILL_MARKER_KEY]);
+  if (marker.exitCode !== 0 || marker.stdout.trim() !== HISTORY_FILL_MARKER_VALUE) return;
+  const maintenance = await configure(["--get", "maintenance.auto"]);
+  if (maintenance.exitCode === 0 && maintenance.stdout.trim() === "false") await configure(["--unset", "maintenance.auto"]);
+  await configure(["--unset", HISTORY_FILL_MARKER_KEY]);
+  logger.info("project_scaffold.history_fill_pause_cleared", { rootPath });
+}
+
+/**
+ * Fills a partial clone's history in the background, so `log -p`, blame and
+ * diffs of old commits stop fetching one file at a time (on git 2.39 a blame
+ * of a file with 221 revisions took 76 s that way). Called once per DAEX Cloud
+ * lane setup, after its launch is set up and its chat started.
+ *
+ * `git backfill` (git 2.49 and newer) where git has it; otherwise one fetch
+ * of the default branch's whole history with every file (`--refetch`). Either
+ * way the history of HEAD is then checked for missing objects. Lowest CPU
+ * priority, its own process group, stopped at its time limit or when this
+ * process exits, never retried, not on the computer's busy list (it keeps
+ * nothing awake), and one log line with the outcome. The copy stays a partial
+ * clone: other branches' files still come as they are read.
+ *
+ * While it runs, git's automatic maintenance is off in the copy: each lazy
+ * fetch an agent's command makes would otherwise start a background repack.
+ * The default comes back when the fill ends, whatever its outcome, or when
+ * this process exits; after a crash, at the next brain start
+ * (`clearStaleHistoryFillPause`). The marker key says the setting is ours.
+ */
+export function startPartialCloneBackfill(rootPath: string, logger: Pick<Logger, "info" | "warn">): void {
+  void (async () => {
+    const startedAt = Date.now();
+    const deadline = startedAt + HISTORY_FILL_LIMIT_MS;
+    const configure = (args: string[]) => runGit(["config", "--local", ...args], { cwd: rootPath, timeoutMs: 10_000 })
+      .catch(() => ({ exitCode: 1, stdout: "" }));
+    // A full clone (the fallback when its sign-in helper could not be recorded) has nothing to fill.
+    if ((await configure(["--get", "remote.origin.partialclonefilter"])).exitCode !== 0) return;
+    let git: string;
+    try {
+      git = await resolveGitExecutable();
+    } catch (error) {
+      logger.warn("project_scaffold.history_fill", { rootPath, outcome: "failed", error: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    // Only a value this fill set is taken back; a person's own stays. The
+    // marker goes first, so a crash between the two writes leaves nothing
+    // that is not recognizably ours.
+    const pausedMaintenance = (await configure(["--get", "maintenance.auto"])).exitCode === 1
+      && (await configure([HISTORY_FILL_MARKER_KEY, HISTORY_FILL_MARKER_VALUE])).exitCode === 0
+      && (await configure(["maintenance.auto", "false"])).exitCode === 0;
+    // At this process's exit there is no time for an async git: the same two unsets, synchronously.
+    const restoreAtExit = (): void => {
+      for (const key of ["maintenance.auto", HISTORY_FILL_MARKER_KEY]) {
+        spawnSync(git, ["config", "--local", "--unset", key], { cwd: rootPath, stdio: "ignore", timeout: 5_000, windowsHide: true });
+      }
+    };
+    fillsRunning.add(rootPath);
+    if (pausedMaintenance) process.once("exit", restoreAtExit);
+    let method: "backfill" | "refetch" = "backfill";
+    let missing: number | null = null;
+    let run: BackgroundGitRun;
+    try {
+      run = await runBackgroundGit(git, ["backfill"], rootPath, deadline);
+      if (run.exitCode !== 0 && !run.timedOut && /is not a git command/i.test(run.stderr)) {
+        method = "refetch";
+        run = await runBackgroundGit(
+          git,
+          ["fetch", "--quiet", "--refetch", "--no-tags", "--no-write-fetch-head", `--filter=${HISTORY_FILL_FILTER}`, "origin", "HEAD"],
+          rootPath,
+          deadline,
+        );
+      }
+      if (run.exitCode === 0) {
+        // A check of what is here, never a download of what is not.
+        const check = await runBackgroundGit(git, ["rev-list", "--objects", "--missing=print", "HEAD"], rootPath, deadline, GIT_NO_LAZY_FETCH_ENV);
+        if (check.exitCode === 0) missing = check.missing;
+        else run = check;
+      }
+    } finally {
+      process.removeListener("exit", restoreAtExit);
+      if (pausedMaintenance) await configure(["--unset", "maintenance.auto"]);
+      // Also when it was written alone (the second write failed).
+      await configure(["--unset", HISTORY_FILL_MARKER_KEY]);
+      fillsRunning.delete(rootPath);
+    }
+    const outcome = run.timedOut ? "timed_out" : run.exitCode !== 0 ? "failed" : missing === 0 ? "done" : "incomplete";
+    const fields = {
+      rootPath,
+      method,
+      outcome,
+      ms: Date.now() - startedAt,
+      ...(missing !== null ? { missing } : {}),
+      ...(outcome === "failed" || outcome === "timed_out" ? { exitCode: run.exitCode, error: redactGitOutput(run.stderr.trim()).slice(-300) } : {}),
+    };
+    if (outcome === "done") logger.info("project_scaffold.history_fill", fields);
+    else logger.warn("project_scaffold.history_fill", fields);
+  })();
+}
 
 /**
  * Clones running in this process, by target folder. Module-wide because every
@@ -330,7 +573,7 @@ export function createProjectScaffoldService({
         }
         return await wrapClone(async () => {
           await options.beforeClone?.();
-          return await cloneIntoTarget(input, target);
+          return await cloneIntoTarget(input, target, options.partialClone === true);
         });
       })(),
     };
@@ -366,13 +609,13 @@ export function createProjectScaffoldService({
    * in (`gitCredentialHelper.ts`). On a person's own computer nothing is
    * recorded: ADE's own git passes the token per command, and the person's
    * git setup works as in any repository. Best effort: a failure is logged.
+   * True when the helper is recorded.
    */
-  const recordCloudCredentialHelper = async (rootPath: string): Promise<void> => {
-    if (!isAdeCloudComputer()) return;
-    const launcher = cloudAdeLauncherPath(resolveMachineAdeDir());
+  const recordCloudCredentialHelper = async (rootPath: string, launcher: string | null): Promise<boolean> => {
+    if (!isAdeCloudComputer()) return false;
     if (!launcher) {
       logger.warn("project_scaffold.clone_credential_helper_skipped", { reason: "no_launcher" });
-      return;
+      return false;
     }
     const configure = (args: string[]) => runGit(["config", "--local", ...args], { cwd: rootPath, timeoutMs: 10_000 })
       .catch((error: unknown) => ({ exitCode: 1, stderr: error instanceof Error ? error.message : String(error) }));
@@ -389,11 +632,12 @@ export function createProjectScaffoldService({
           logger.warn("project_scaffold.clone_credential_helper_undo_failed", { error: redactGitOutput(String(undo.stderr ?? "")).slice(0, 200) });
         }
       }
-      return;
+      return false;
     }
+    return true;
   };
 
-  const cloneIntoTarget = async (input: CloneProjectInput, target: CloneTarget): Promise<CloneProjectResult> => {
+  const cloneIntoTarget = async (input: CloneProjectInput, target: CloneTarget, partialClone: boolean): Promise<CloneProjectResult> => {
     const { url, parentDir, rootPath } = target;
 
     if (fs.existsSync(rootPath) && isDirectoryNonEmpty(rootPath)) {
@@ -436,21 +680,54 @@ export function createProjectScaffoldService({
     // (`runGitWithGithubAuthFallback`); a computer with none of its own has
     // nothing to pass, which the result says (`githubSignInMissing`).
     const cloneEnv: NodeJS.ProcessEnv = authHeader ? githubAuthHeaderGitEnv(authHeader) : {};
-    // `--` so a URL that starts with "-" cannot be read as a git option.
-    const cloneArgs: string[] = ["clone", "--", url, rootPath];
+    const credentialLauncher = isAdeCloudComputer() ? cloudAdeLauncherPath(resolveMachineAdeDir()) : null;
+    const cloneArgs = cloneArgsFor({ url, rootPath, partialClone, credentialLauncher });
+    const partial = cloneArgs.includes("--filter=blob:none");
+    if (partialClone) logger.info("project_scaffold.clone_mode", { partial, ...(partial ? {} : { reason: "no_credential_helper" }) });
 
-    try {
-      const cloneRes = await runGit(cloneArgs, {
+    /** Runs one `git clone`; a failure throws with its closed kind recorded. */
+    const runClone = async (args: string[]): Promise<void> => {
+      const cloneRes = await runGit(args, {
         cwd: parentDir,
         timeoutMs: 5 * 60_000,
         env: cloneEnv,
       });
-      if (cloneRes.exitCode !== 0) {
-        // Git repeats the clone URL, query and all, so a token in it would reach the banner.
-        throw new Error(redactGitOutput(cloneRes.stderr.trim()) || `git clone failed (exit ${cloneRes.exitCode})`);
+      if (cloneRes.timedOut) {
+        // Git's output then is only "Cloning into '…'…", which says nothing.
+        const error = markExpected(new GitTimeoutError(CLONE_TIMEOUT_MESSAGE, cloneRes.stalled === true), "network");
+        cloneFailureKinds.set(error, "timeout");
+        throw error;
       }
+      if (cloneRes.exitCode !== 0) {
+        // `gitCommandError` scrubs git's text (it repeats the clone URL, query
+        // and all), adds the sign-in hint, and marks an unreachable remote expected.
+        const raw = cloneRes.stderr.trim() || `git clone failed (exit ${cloneRes.exitCode})`;
+        const error = gitCommandError(raw);
+        const signIn = isGitRemoteSignInFailure(raw);
+        if (signIn && !expectedErrorKind(error)) markExpected(error, "user");
+        cloneFailureKinds.set(error, signIn ? "auth" : expectedErrorKind(error) === "network" ? "network" : "other");
+        throw error;
+      }
+    };
 
-      await recordCloudCredentialHelper(rootPath);
+    try {
+      await runClone(cloneArgs);
+
+      let helperRecorded = await recordCloudCredentialHelper(rootPath, credentialLauncher);
+      if (partial && !helperRecorded) {
+        // Usually a moment's `.git/config.lock`: one more try.
+        await new Promise((resolve) => setTimeout(resolve, PARTIAL_CLONE_HELPER_RETRY_MS));
+        helperRecorded = await recordCloudCredentialHelper(rootPath, credentialLauncher);
+      }
+      if (partial && !helperRecorded) {
+        // A partial copy fetches the file contents it lacks later, as they are
+        // read, and the clone's sign-in lasted one command: with no helper a
+        // private repository's would fail. Clone it whole instead.
+        logger.warn("project_scaffold.partial_clone_without_credential_helper", { rootPath, fallback: "full_clone" });
+        fs.rmSync(rootPath, { recursive: true, force: true });
+        await runClone(cloneArgsFor({ url, rootPath, partialClone: false, credentialLauncher }));
+        await recordCloudCredentialHelper(rootPath, credentialLauncher);
+      }
 
       initializeOrRepairAdeProject(rootPath, { logger, mode: "shared" });
       await warmLocalDatabase(rootPath, "project_scaffold.clone_local_db_warm_failed");

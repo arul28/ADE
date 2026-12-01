@@ -30,6 +30,7 @@ import {
   type GitCheckoutProgress,
 } from "../git/git";
 import { runGitWithGithubAuthFallback, runGitWithGithubAuthFallbackOrThrow } from "../git/gitTransportAuth";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { describeUnsavedWorktreeWork, describeWorkInOtherRepos, readWorktreeDirty, UNCOMMITTED_CHANGES_REASON } from "../git/worktreeState";
 import {
   applySavedLaneFiles,
@@ -173,7 +174,8 @@ import type {
   SessionGitHubIssueLink,
   SessionJiraIssueLink,
   SessionLinearIssueLink,
-  UpdateLaneAppearanceArgs
+  UpdateLaneAppearanceArgs,
+  LaneCreatedOrigin,
 } from "../../../shared/types";
 import { legacyLaneEmojiIcon, legacyLaneIconEmoji, normalizeLaneEmoji } from "../../../shared/laneEmoji";
 import { resolveAdeLayout } from "../../../shared/adeLayout";
@@ -1573,6 +1575,13 @@ export type LaneCreateRuntimeOptions = {
   signal?: AbortSignal;
   /** The caller already fetched the start branch (the chat launch's fetch stage). */
   skipStartFetch?: boolean;
+  /**
+   * Made by an automation run, or as the copy of a moved chat's lane. Its
+   * `lane-created` event says so, and `lane.created` rules do not run for it:
+   * a rule that makes a lane would otherwise feed on its own lanes, and a
+   * moved lane is not a new one.
+   */
+  origin?: LaneCreatedOrigin;
 };
 
 export type LaneDeleteTeardownDeps = {
@@ -4607,6 +4616,7 @@ export function createLaneService({
       laneName: summary.name,
       color: summary.color,
       lane: summary,
+      ...(runtimeOptions.origin ? { origin: runtimeOptions.origin } : {}),
     });
 
     return summary;
@@ -5614,6 +5624,8 @@ export function createLaneService({
       laneId,
       laneName: row.name,
       color: row.color,
+      branchRef: row.branch_ref,
+      folder: row.folder,
       ...(options.autoArchive ? { autoArchive: { ...options.autoArchive, projectRoot } } : {}),
     });
   };
@@ -7335,6 +7347,7 @@ export function createLaneService({
             autoNamedBranch,
             ...issues,
           }, runtimeOptions);
+          if (!runtimeOptions.origin) markFeatureFound("lanes");
           return {
             ...lane,
             createdFrom: {
@@ -7420,6 +7433,7 @@ export function createLaneService({
             });
           }
         }
+        if (!runtimeOptions.origin) markFeatureFound("lanes");
         return {
           ...lane,
           createdFrom: {
@@ -7459,7 +7473,7 @@ export function createLaneService({
          */
         disableGitHooks?: boolean;
       },
-      runtimeOptions: { laneId?: string } = {},
+      runtimeOptions: Pick<LaneCreateRuntimeOptions, "laneId" | "origin"> = {},
     ): Promise<LaneSummary> {
       const rawRef = (args.branchRef ?? "").trim();
       if (!rawRef) throw new Error("branchRef is required");
@@ -7666,6 +7680,7 @@ export function createLaneService({
           laneName: summary.name,
           color: summary.color,
           lane: summary,
+          ...(runtimeOptions.origin ? { origin: runtimeOptions.origin } : {}),
         });
         return summary;
       } catch (error) {
@@ -9851,8 +9866,18 @@ export function createLaneService({
      * Refuses the project root, a symlink, and a path Git has registered again.
      */
     async deleteLeftoverWorktree(laneId: string): Promise<{ removed: boolean }> {
+      if (!leftoverWorktreeByLaneId.has(laneId)) {
+        // The map is read once per process; another DAEX process on this
+        // project (the brain, the desktop) may have written the entry since.
+        loadLeftoverWorktrees();
+      }
       const leftover = leftoverWorktreeByLaneId.get(laneId);
-      if (!leftover) throw new Error("That folder is no longer waiting to be deleted.");
+      if (!leftover) {
+        // Nothing is waiting to be deleted any more (handled elsewhere, or
+        // already gone): the dialog has nothing left to do, so it closes.
+        logger.info("lane.leftover_worktree_not_waiting", { laneId });
+        return { removed: false };
+      }
       if (!leftover.canDelete) {
         throw new Error(`${BRAND.NAME} will not remove a lane folder through a symbolic link.`);
       }

@@ -95,6 +95,14 @@ export function cloudRateText(
   return `${single} · ${ad === 0 ? "Free" : cloudRateNumber(ad, words)} with ads`;
 }
 
+/** The price paid now of a pair, and whether that is the price with ads. */
+function compactRate(pair: CloudRatePair, view: CloudAdsView | null, leadAd: boolean): { value: number; withAds: boolean } {
+  const full = Math.max(0, pair.fullMilli);
+  const ad = pair.adMilli == null ? null : Math.max(0, pair.adMilli);
+  const withAds = Boolean(view?.available && ad != null && ad !== full && leadAd);
+  return { value: withAds ? ad! : full, withAds };
+}
+
 /** The compact form for narrow places: "8/h with ads", "10/h", "Free", "4/min with ads". */
 export function cloudRateCompact(
   pair: CloudRatePair,
@@ -103,12 +111,22 @@ export function cloudRateCompact(
   unit: CloudRateUnit = "hour",
   leadAd: boolean = view?.on === true,
 ): string {
-  const full = Math.max(0, pair.fullMilli);
-  const ad = pair.adMilli == null ? null : Math.max(0, pair.adMilli);
-  const withAds = Boolean(view?.available && ad != null && ad !== full && leadAd);
-  const value = withAds ? ad! : full;
+  const { value, withAds } = compactRate(pair, view, leadAd);
   if (value === 0) return withAds ? "Free with ads" : "Free";
   return `${cloudRateNumber(value, words)}${shortPer(unit)}${withAds ? " with ads" : ""}`;
+}
+
+/** The compact form with the account's unit, where nothing else names it: "5 credits/min", "4 credits/min with ads", "Free". */
+export function cloudRateCompactCounted(
+  pair: CloudRatePair,
+  view: CloudAdsView | null,
+  words: CloudUnitWords,
+  unit: CloudRateUnit = "hour",
+  leadAd: boolean = view?.on === true,
+): string {
+  const { value, withAds } = compactRate(pair, view, leadAd);
+  if (value === 0) return withAds ? "Free with ads" : "Free";
+  return `${words.count(value / 1000)}${shortPer(unit)}${withAds ? " with ads" : ""}`;
 }
 
 /** A catalog size's two prices. */
@@ -333,4 +351,56 @@ export function cloudPhonePriceWords(
   const phone = account?.catalog?.phone;
   if (!phone) return null;
   return { text: cloudRateText({ fullMilli: phone.milliPerMinute, adMilli: phone.adMilliPerMinute }, view, words, "minute"), reason: null };
+}
+
+/* ── A lane computer's menu: the price now and one sentence why ───────────
+   Kept apart from the words above: the chat header's computer menu reads
+   only these two. */
+
+/** "4 credits a minute", "8 credits an hour", "Free": only the price paid now. */
+export function cloudPriceNowRate(price: Pick<CloudPrice, "rateMilli">, words: CloudUnitWords, unit: CloudRateUnit = "hour"): string {
+  return price.rateMilli <= 0 ? "Free" : creditsPer(price.rateMilli, words, unit);
+}
+
+/**
+ * Why a computer has the price it has now, in one sentence, from the
+ * server's fields only (`now`, `reason`, `adUntil`). The price with ads says
+ * until when; the full price says the server's reason, ads off included.
+ * Null where there are no ads (nothing about ads shows there) or one price.
+ * `timeText` words a time ("3:40 PM"); the caller picks the clock.
+ * `chat`: the menu sits in a chat, so with ads on, a computer at the full
+ * price for want of use says the next message brings the price with ads, in
+ * its unit. Without it (a CLI session) the sentence says no chat used it.
+ */
+export function cloudPriceWhyLine(
+  price: Pick<CloudPrice, "now" | "reason" | "adUntil" | "rateMilli" | "otherRateMilli">,
+  view: CloudAdsView | null,
+  timeText: (ms: number) => string,
+  chat: { words: CloudUnitWords; unit: CloudRateUnit } | null = null,
+): string | null {
+  if (!view || !view.available) return null;
+  if (price.rateMilli === price.otherRateMilli) return null;
+  if (price.now === "ad") {
+    const until = price.adUntil != null && Number.isFinite(price.adUntil) ? timeText(price.adUntil) : null;
+    if (!view.on) return until ? `Ads are off, but an earlier ad time keeps the price with ads until ${until}.` : CLOUD_AD_TIME_HOLDS_LINE;
+    return until ? `Price with ads until ${until}, or later while you keep chatting.` : "Price with ads.";
+  }
+  switch (price.reason as CloudFullPriceReason | null) {
+    case "ads_off":
+      return "Full price: ads are off in Settings.";
+    case "no_ads_here":
+      return null;
+    case "not_in_use": {
+      if (chat && view.on) {
+        const adRate = price.otherRateMilli <= 0 ? "free" : cloudPriceNowRate({ rateMilli: price.otherRateMilli }, chat.words, chat.unit);
+        return `Full price until your next message. Then ${adRate} with ads.`;
+      }
+      const span = windowWords(view.windowMinutes);
+      return span ? `Full price: no chat used it ${span}.` : "Full price: no chat used it lately.";
+    }
+    default: {
+      const line = cloudFullPriceReasonLine({ ...price, now: "full" }, { ...view, on: true });
+      return line ? `${line}.` : "Full price.";
+    }
+  }
 }

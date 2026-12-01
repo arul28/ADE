@@ -104,9 +104,9 @@ describe("ProjectSidebar footer", () => {
     expect(screen.getByTestId("location").textContent).toBe("/settings?tab=chat");
   });
 
-  it("keeps the held page's tab selected while the footer stays reachable", async () => {
+  it("selects only the open footer item over a held page, and the held tab returns to it", async () => {
     renderSidebar("/cto", "/prs?pr=1292");
-    expect(screen.getByRole("button", { name: "PRs" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("button", { name: "PRs" }).getAttribute("aria-current")).toBeNull();
     // The footer no longer collapses to one Back row: both footer tabs stay
     // usable, so the page you are on is never the only way out.
     expect(screen.getByRole("button", { name: "CTO" }).getAttribute("aria-current")).toBe("page");
@@ -116,6 +116,11 @@ describe("ProjectSidebar footer", () => {
     fireEvent.click(screen.getByRole("button", { name: "CTO" }));
     await waitFor(() => {
       expect(screen.getByTestId("location").textContent).toBe("/cto");
+    });
+    // The unselected held tab still leads back to exactly where you were.
+    fireEvent.click(screen.getByRole("button", { name: "PRs" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("location").textContent).toBe("/prs?pr=1292");
     });
   });
 });

@@ -3,6 +3,7 @@ import { createCodexPlanDecisions, readCodexPlanHandoffs, type CodexPlanHandoffR
 import { cutTextAtCodePoint, tailTextAtCodePoint } from "../../../shared/codePointText";
 import { StringDecoder } from "node:string_decoder";
 import { githubExtraHeaderGitEnv, runGitWithGithubAuthFallback } from "../git/gitTransportAuth";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { COMPACT_FIRST_MIN_TOKENS, compactFirstIdleMs, compactFirstIdleMsFromEnv, compactFirstMinTokensFromEnv, compactFirstOffer, compactFirstSupportedProvider, warmIdleCompactAtMs } from "../../../shared/compactFirst";
 import { AdeExpectedError, markExpected } from "../../../shared/expectedError";
 import type { CtoAccountCopyRoutine } from "../../../shared/ctoAccountCopy";
@@ -15,7 +16,7 @@ import {
   type RemoteWorkTurnRelease,
 } from "../../../shared/chatRemoteWork";
 import { createWarmIdleCompactionScheduler } from "./warmIdleCompactionScheduler";
-import { formatContinuityConversation } from "./continuityConversation";
+import { formatContinuityConversation, isAdeAuthored } from "./continuityConversation";
 import { probeClaudeKeychainLogin } from "../ai/providerCredentialSources";
 import { providerLoginGeneration, providerModelsGeneration } from "../ai/providerLoginChanged";
 import { providerLoginGate, type ProviderLoginRestartOptions } from "../providerLogins/providerLoginHooks";
@@ -172,6 +173,7 @@ import {
   discoverClaudePlugins,
   discoverClaudeOutputStyles,
   readClaudeOutputStyleSelection,
+  readClaudeOutputStyleSelectionAsync,
   readClaudeWorkflowSizeGuideline,
   resolveClaudeOutputStyle,
   writeClaudeOutputStyleSelection,
@@ -250,7 +252,7 @@ import {
   parseSideSlashCommand,
   sideChatUnavailableReason,
 } from "../../../shared/sideChat";
-import { turnFailureKind, type ChatSideChatOutcome, type TurnFailureKind } from "../analytics/agentTurnProductAnalytics";
+import { turnBusyReason, turnFailureKind, turnTriggerOf, type ChatSideChatOutcome, type TurnBusyReason, type TurnFailureKind, type TurnTrigger } from "../analytics/agentTurnProductAnalytics";
 import { createSideChatService, sideChatReadOnlySettings } from "./sideChatService";
 import {
   createChatProviderFork,
@@ -322,6 +324,7 @@ import {
 import { planCodexRewind, type CodexRewindFileRestore, type CodexRewindPlan } from "./codexRewindPlan";
 import {
   classifyCodexResumeFailure,
+  isCodexThreadWriterLockedMessage,
   type ResumeFailureClassification,
 } from "./providerResumeClassifier";
 import { probeCodexRolloutFile } from "../externalSessions/discoverCodex";
@@ -1307,8 +1310,11 @@ import {
   getProviderRuntimeHealth,
   reportProviderRuntimeAuthFailure,
   reportProviderRuntimeFailure,
+  reportProviderRuntimePlanRefusal,
   reportProviderRuntimeReady,
+  type ProviderRuntimeHealthProvider,
 } from "../ai/providerRuntimeHealth";
+import { savedSignInPresent } from "../ai/providerConnectionStatus";
 import { resolveAdeLayout } from "../../../shared/adeLayout";
 import { buildDeeplink, type DeeplinkTarget } from "../../../shared/deeplinks";
 import {
@@ -1479,6 +1485,7 @@ import { createHostSleepChipTracker, sessionTurnInFlight } from "./hostSleepChip
 import { ChatWakeDeferredError, createChatWaitRegistry, type ChatWaitRegistry } from "./chatWaitRegistry";
 import type { CtoStallJudge } from "../cto/ctoStallJudge";
 import { createCtoStallJudgeHost } from "../cto/ctoStallJudgeHost";
+import { ctoChildReportDelivered } from "../cto/ctoChildReports";
 import { createChatWebhookRegistry, type ChatWebhookRegistry } from "./chatWebhookRegistry";
 import { createAgentCliTyping } from "./agentCliTyping";
 import { createAgentCliWakes } from "./agentCliWakes";
@@ -3991,6 +3998,23 @@ const CLAUDE_KEYCHAIN_RETRY_NOTICE = "Claude's sign-in was busy — retrying onc
  */
 const CLAUDE_KEYCHAIN_RETRY_DELAY_MS = 15_000;
 
+/**
+ * Restart resumes started within one stagger window. More wait for the
+ * scheduler's next busy retry (20 s), so ten cut-off chats start over about a
+ * minute instead of ten provider processes at once.
+ */
+const MAX_RESTART_RESUMES_AT_ONCE = 3;
+/**
+ * Providers whose `plan` refusal means the whole provider, named as the plan
+ * refusal's sentence names it. Cursor's (Cloud Agents only) and Copilot's (one
+ * model) cover less, so they stay out.
+ */
+const PLAN_WIDE_REFUSAL_LABELS: Partial<Record<AgentChatProvider, string>> = {
+  kimi: "Kimi Code",
+  antigravity: "Antigravity",
+};
+const RESTART_RESUME_STAGGER_WINDOW_MS = 15_000;
+
 /** A chat rebuilds a lost provider thread by itself at most once in this long. */
 const CONTINUITY_AUTO_RECOVERY_INTERVAL_MS = 10 * 60_000;
 /** How long that rebuild waits for the turn that lost the thread to settle. */
@@ -5843,6 +5867,14 @@ type ManagedChatSession = {
   turnErrorCategory?: AgentChatTurnErrorCategory | null;
   /** The same failure as `error_kind` (`turnFailureKind`), from the category and the error's words. */
   turnErrorKind?: TurnFailureKind | null;
+  /** A `busy` failure's closed `busy_reason` (`turnBusyReason`); null for any other kind. */
+  turnErrorBusyReason?: TurnBusyReason | null;
+  /**
+   * What started the chat's latest turn (`turnTriggerOf`), from the newest
+   * `user_message` that opened one. Read by the settle for the turn events'
+   * `trigger`. In memory only.
+   */
+  turnTrigger?: TurnTrigger;
   /**
    * The chat's personal profile changed while its provider process was
    * mid-turn (`adoptLegacyPersonalSessionAsAssistant`). That process was built
@@ -12485,6 +12517,10 @@ export type AgentChatTurnSettledEvent = Readonly<{
   errorCategory?: AgentChatTurnErrorCategory | null;
   /** On a failed turn, its closed `error_kind` (`turnFailureKind`); otherwise null. */
   errorKind?: TurnFailureKind | null;
+  /** On a `busy` failed turn, why (`turnBusyReason`); otherwise null. */
+  errorBusyReason?: TurnBusyReason | null;
+  /** What started the turn (`turnTriggerOf`); null when no message of it was seen. */
+  trigger?: TurnTrigger | null;
 }>;
 
 type AgentChatAutomationService = {
@@ -14081,6 +14117,39 @@ export function createAgentChatService(args: {
     return presetId
       ? `This chat's custom provider could not be used, so the message was not sent. ${reason}`
       : `This chat's saved key could not be used, so the message was not sent. ${reason}`;
+  };
+
+  /** The health proof the Claude sign-in refusal last used: one proof refuses at most one send. */
+  let claudeSignInRefusalProof: string | null = null;
+
+  /**
+   * A person's send to a Claude chat that DAEX already knows cannot sign in:
+   * this run's Claude health says a chat, a warm-up or a check was refused
+   * (`auth-failed`), and no saved sign-in is on disk or in the environment now.
+   * The send then gets the sign-in card at once instead of a Claude process
+   * that fails after its start-up (up to a minute on Windows). Nothing slow
+   * runs here: the health is in memory and the saved sign-in is a file read.
+   * Only the default Claude home: a chat on another account, a custom
+   * provider, a saved key or a DAEX Claude pass has its own sign-in. Each
+   * proof refuses once, so a sign-in DAEX cannot see (an `apiKeyHelper` fixed
+   * since) costs at most one refused send before the next one really runs.
+   */
+  const claudeKnownSignedOutReason = async (
+    managed: ManagedChatSession,
+    metadata?: AgentChatSendArgs["metadata"],
+  ): Promise<string | null> => {
+    if (managed.session.provider !== "claude") return null;
+    if (metadata?.scheduledWake || !isPersonAuthoredUserMessage(metadata)) return null;
+    const health = getProviderRuntimeHealth("claude");
+    if (health?.state !== "auth-failed" || claudeSignInRefusalProof === health.checkedAt) return null;
+    if (managed.session.presetId?.trim() || managed.session.credentialId?.trim()) return null;
+    if (sessionConfigHome(managed) || claudePassAccountOf(managed, "use")) return null;
+    if (await savedSignInPresent("claude")) return null;
+    // Read again after the await: a sign-in may have landed meanwhile.
+    const current = getProviderRuntimeHealth("claude");
+    if (current?.state !== "auth-failed" || current.checkedAt !== health.checkedAt) return null;
+    claudeSignInRefusalProof = health.checkedAt;
+    return CLAUDE_RUNTIME_AUTH_ERROR;
   };
 
   /** Ends a turn that never started because its route could not be resolved. */
@@ -16560,6 +16629,7 @@ export function createAgentChatService(args: {
     const automationRuleToggle = automationService?.toggle;
     return {
         currentSessionId: sessionId,
+        logger,
         defaultLaneId: laneId,
         defaultReasoningEffort: reasoningEffort,
         resolveExecutionLane: resolveCtoExecutionLane,
@@ -24068,6 +24138,7 @@ export function createAgentChatService(args: {
       managed.turnReasoningEffort = managed.session.reasoningEffort ?? null;
       managed.turnErrorCategory = null;
       managed.turnErrorKind = null;
+      managed.turnErrorBusyReason = null;
       // The rules, skills and notes as this turn found them: its "Learned" row
       // is the difference at its end.
       if (managed.session.identityKey === "cto") ctoMemoryService?.beginLearningTurn();
@@ -26050,6 +26121,7 @@ export function createAgentChatService(args: {
         providerLogin: { kind: "switched", place: "chat", provider: to.provider, from: { instanceId: from.id, label: accountLabel(from) }, to: { instanceId: to.id, label: accountLabel(to) } },
       });
       onAccountSwitched?.({ provider: to.provider });
+      markFeatureFound("another-account");
       return { ok: true, instanceId: to.id };
     })();
     accountSwitchesInFlight.set(normalizedSessionId, switching);
@@ -26254,6 +26326,11 @@ export function createAgentChatService(args: {
         steerId: decoratedEvent.steerId ?? null,
       });
     }
+    if (decoratedEvent.type === "user_message") {
+      // The turn's `trigger`: a person's message (a steer too: the person now
+      // waits on the turn), or one DAEX sent (a restart resume, a wake).
+      managed.turnTrigger = turnTriggerOf(decoratedEvent.metadata, isPersonAuthoredUserMessage(decoratedEvent.metadata));
+    }
     if (decoratedEvent.type === "error") {
       // Every provider's failed turn reaches the transcript through here, but
       // not every provider logs it on its way: an OpenCode turn that failed in
@@ -26275,10 +26352,17 @@ export function createAgentChatService(args: {
       if (turnErrorCategory !== "unknown" || !managed.turnErrorCategory) {
         managed.turnErrorCategory = turnErrorCategory;
         // Only the kind leaves the machine; the words it is read from do not.
-        managed.turnErrorKind = turnFailureKind(
-          turnErrorCategory,
-          [decoratedEvent.message, decoratedEvent.detail].filter(Boolean).join("\n"),
-        );
+        const turnErrorText = [decoratedEvent.message, decoratedEvent.detail].filter(Boolean).join("\n");
+        managed.turnErrorKind = turnFailureKind(turnErrorCategory, turnErrorText);
+        managed.turnErrorBusyReason = turnBusyReason(managed.turnErrorKind, turnErrorText);
+        // A provider whose plan refusal covers all of it (Kimi Code outside
+        // the subscription): its status says so until a turn works, the
+        // sign-in changes or a refresh, so the picker stops offering it. Only
+        // the machine's default account of it, which the status describes.
+        const planWideLabel = PLAN_WIDE_REFUSAL_LABELS[managed.session.provider];
+        if (managed.turnErrorKind === "plan" && planWideLabel && !sessionConfigHome(managed)) {
+          reportProviderRuntimePlanRefusal(managed.session.provider as ProviderRuntimeHealthProvider, `Your plan doesn't include ${planWideLabel}.`);
+        }
       }
       logger.warn("agent_chat.turn_error", {
         sessionId: managed.session.id,
@@ -26389,6 +26473,10 @@ export function createAgentChatService(args: {
 
     writeTranscript(managed, storedEnvelope);
     recordChatEventInHistory(storedEnvelope);
+    // The person's own words reached the CTO chat (a scheduled wake, an agent
+    // relay or a continuation ADE wrote is not one).
+    if (decoratedEvent.type === "user_message" && managed.session.identityKey === "cto"
+      && isPersonAuthoredUserMessage(decoratedEvent.metadata)) markFeatureFound("cto");
     onEvent?.(liveEnvelope);
     for (const subscriber of eventSubscribers) {
       try {
@@ -26794,8 +26882,10 @@ export function createAgentChatService(args: {
       const servedModelId = event.servedModel ? getModelById(event.servedModel)?.id : undefined;
       const errorCategory = event.status === "failed" ? managed.turnErrorCategory ?? null : null;
       const errorKind = event.status === "failed" ? managed.turnErrorKind ?? null : null;
+      const errorBusyReason = event.status === "failed" ? managed.turnErrorBusyReason ?? null : null;
       managed.turnErrorCategory = null;
       managed.turnErrorKind = null;
+      managed.turnErrorBusyReason = null;
       onTurnSettled({
         sessionId: managed.session.id,
         turnId: event.turnId,
@@ -26808,6 +26898,8 @@ export function createAgentChatService(args: {
         durationMs: turnStartedMs === undefined ? null : Math.max(0, Date.now() - turnStartedMs),
         errorCategory,
         errorKind,
+        errorBusyReason,
+        trigger: managed.turnTrigger ?? null,
       });
     } catch (error) {
       logger.warn("agent_chat.turn_settled_callback_failed", {
@@ -48904,9 +48996,11 @@ export function createAgentChatService(args: {
   /**
    * A chat that left a shared app-server releases its thread there
    * (interrupt + unsubscribe); its next runtime waits for that, so a resume
-   * never races the release.
+   * never races the release. Keyed by chat id, not the managed object: a chat
+   * that was ended or disposed and opened again gets a new object, and its
+   * resume must still wait for the old one's release.
    */
-  const codexHostReleases = new WeakMap<ManagedChatSession, Promise<void>>();
+  const codexHostReleases = new Map<string, Promise<void>>();
   const codexAppServerPool = createCodexAppServerPool({
     terminate: terminateChildProcessTree,
     threadIdOf: extractCodexThreadId,
@@ -48954,7 +49048,25 @@ export function createAgentChatService(args: {
     const remaining = host.detach(client, threadIds);
     if (options?.unresponsive) {
       // `detach` already stopped a private process and the last chat's one.
-      if (remaining > 0) host.poison();
+      if (remaining > 0) {
+        host.poison();
+        // The retired process keeps running for the chats still on it, and
+        // with it this chat's thread and its writer lock: ask it to unload
+        // the thread anyway, so the chat can resume it on its next process.
+        // A process this silent may not answer; the resume then unloads it
+        // again or moves on (`freeCodexThreadWriter`).
+        for (const threadId of threadIds) {
+          void host.unloadReleasedThread(threadId, CODEX_SHARED_RELEASE_TIMEOUT_MS).then((outcome) => {
+            if (outcome === "timeout") {
+              logger.warn("agent_chat.codex_retired_release_timeout", {
+                sessionId: managed?.session.id ?? null,
+                threadId,
+                pid: host.process.pid ?? null,
+              });
+            }
+          });
+        }
+      }
       return true;
     }
     // A process that already exited holds nothing to release.
@@ -48993,8 +49105,63 @@ export function createAgentChatService(args: {
       });
       host.kill();
     });
-    if (managed) codexHostReleases.set(managed, release);
+    if (managed) {
+      const sessionId = managed.session.id;
+      codexHostReleases.set(sessionId, release);
+      void release.finally(() => {
+        if (codexHostReleases.get(sessionId) === release) codexHostReleases.delete(sessionId);
+      });
+    }
     return true;
+  };
+
+  /**
+   * Frees a thread Codex refused to resume because another process has it
+   * loaded ("already has an active writer"). Only DAEX's own app-servers are
+   * asked: one this chat left that still holds the thread unloads it. A
+   * process DAEX did not start (the person's own `codex` in a terminal, or
+   * another DAEX brain on this computer) is never touched; the caller then
+   * moves the chat to a fresh thread. True when the lock should be free now.
+   */
+  const freeCodexThreadWriter = async (
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+    threadId: string,
+  ): Promise<boolean> => {
+    const pendingRelease = codexHostReleases.get(managed.session.id);
+    if (pendingRelease) await pendingRelease;
+    const result = await codexAppServerPool.unloadReleasedThread({
+      threadId,
+      except: codexHostByRuntime.get(runtime)?.host ?? null,
+      timeoutMs: CODEX_SHARED_RELEASE_TIMEOUT_MS,
+    });
+    logger.info("agent_chat.codex_thread_writer_free", {
+      sessionId: managed.session.id,
+      threadId,
+      waitedForRelease: Boolean(pendingRelease),
+      heldByDaex: result.found,
+      unloaded: result.unloaded,
+    });
+    return Boolean(pendingRelease) || result.unloaded;
+  };
+
+  /**
+   * `thread/resume`, and once more after {@link freeCodexThreadWriter} when
+   * Codex refuses it for a writer lock one of DAEX's own processes still holds.
+   */
+  const resumeCodexThreadFreeingWriter = async <T,>(
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+    params: { threadId: string } & Record<string, unknown>,
+    options?: CodexRequestOptions,
+  ): Promise<T> => {
+    try {
+      return await resumeCodexThread<T>(runtime, params, options);
+    } catch (error) {
+      if (!isCodexThreadWriterLockedMessage(error instanceof Error ? error.message : String(error))) throw error;
+      if (!(await freeCodexThreadWriter(managed, runtime, params.threadId))) throw error;
+      return await resumeCodexThread<T>(runtime, params, options);
+    }
   };
 
   /**
@@ -49567,11 +49734,8 @@ export function createAgentChatService(args: {
 
   const attachNewCodexRuntime = async (managed: ManagedChatSession): Promise<CodexRuntime> => {
     runtimeBudget.enforce(managed.session.id);
-    const release = codexHostReleases.get(managed);
-    if (release) {
-      await release;
-      if (codexHostReleases.get(managed) === release) codexHostReleases.delete(managed);
-    }
+    const release = codexHostReleases.get(managed.session.id);
+    if (release) await release;
     const runtime = await startCodexRuntime(managed, { shared: true });
     runtimeCompactionSettings.set(runtime, compactionSignatureFor(managed));
     managed.runtime = runtime;
@@ -52937,6 +53101,9 @@ export function createAgentChatService(args: {
         },
       });
     }
+    // A fresh spawn (never a resumed card) is a subagent that actually started
+    // on a provider and model, which is what the model mention asks for.
+    if (child.spawnKind === "subagent" && !child.resumed) markFeatureFound("at-menu");
     emitChatEvent(parent, {
       type: "subagent_started",
       taskId: `chat:${child.sessionId}`,
@@ -55345,7 +55512,7 @@ export function createAgentChatService(args: {
         : null;
       const initialClaudeOutputStyle = effectiveProvider === "claude"
         ? normalizePersistedOutputStyle(requestedClaudeOutputStyle)
-          ?? readClaudeOutputStyleSelection(launchContext.laneWorktreePath)
+          ?? await readClaudeOutputStyleSelectionAsync(launchContext.laneWorktreePath)
         : null;
 
     const normalizedGoal = typeof requestedGoal === "string" && requestedGoal.trim().length
@@ -56009,6 +56176,7 @@ export function createAgentChatService(args: {
       metadata: { kind: "handoff", hideFullPrompt: true },
       reasoningEffort: targetReasoningEffort,
     }, { awaitDispatch: true });
+    markFeatureFound("handoff");
     return {
       session: ensureManagedSession(created.id).session,
       usedFallbackSummary: true,
@@ -56420,6 +56588,9 @@ export function createAgentChatService(args: {
       });
     }
 
+    // The new chat exists and its history is in place, whether it replayed the
+    // transcript or forked the provider's own thread.
+    markFeatureFound("handoff");
     return {
       session: createdManaged.session,
       usedFallbackSummary: handoffMode === "brief" ? usedFallbackSummary : false,
@@ -59280,7 +59451,7 @@ export function createAgentChatService(args: {
               ...input,
               // The bundle may carry commits the person never pushed.
               publishUpstream: false,
-            }),
+            }, { origin: "move" }),
             deleteLane: async (laneId) => {
               await laneService.delete({ laneId, deleteBranch: false, force: true });
             },
@@ -59298,7 +59469,7 @@ export function createAgentChatService(args: {
             branchRef,
             name: capsule.source.laneName,
             description: `Received from ${capsule.source.machineName}`,
-          });
+          }, { origin: "move" });
         } catch (error) {
           lanes = await laneService.list({ includeArchived: false, includeStatus: true });
           destinationLane = lanes.find((lane) => lane.branchRef.replace(/^refs\/heads\//, "") === branchRef) ?? null;
@@ -60050,6 +60221,7 @@ export function createAgentChatService(args: {
           }
         }
       }
+      if (event.outcome === "continued") markFeatureFound("handoff");
       onCrossMachineMoveOutcome?.({ sessionId: event.sessionId, handoffId: event.handoffId, outcome: event.outcome });
     },
     logger,
@@ -61944,14 +62116,24 @@ export function createAgentChatService(args: {
   const automaticContinuityRecoveryAt = new Map<string, number>();
 
   /**
+   * A Codex thread another process still has open, which DAEX could not free
+   * (`freeCodexThreadWriter`): the person's own `codex`, another DAEX brain, or
+   * a stuck process. Waiting on it fixes nothing, so it is rebuilt like a lost one.
+   */
+  const isCodexWriterLockedRecovery = (recovery: AgentChatContinuityRecovery): boolean =>
+    recovery.provider === "codex" && isCodexThreadWriterLockedMessage(recovery.detail);
+
+  /**
    * A provider thread that is simply gone (the provider says it has no such
-   * conversation) is rebuilt from ADE's copy straight away, and the user's
-   * unanswered message is answered there. The user only gets the choices when
-   * that fails. Returns true when an attempt was started.
+   * conversation), or a Codex thread another process will not let go of, is
+   * rebuilt from ADE's copy straight away, and the user's unanswered message
+   * is answered there. The user only gets the choices when that fails.
+   * Returns true when an attempt was started.
    */
   const startAutomaticContinuityRecovery = (managed: ManagedChatSession, turnId?: string): boolean => {
     const recovery = managed.session.continuityRecovery;
-    if (recovery?.state !== "required" || recovery.reason !== "thread_missing") return false;
+    if (recovery?.state !== "required") return false;
+    if (recovery.reason !== "thread_missing" && !isCodexWriterLockedRecovery(recovery)) return false;
     if (managed.session.provider !== "claude" && managed.session.provider !== "codex") return false;
     const sessionId = managed.session.id;
     const lastTriedAt = automaticContinuityRecoveryAt.get(sessionId);
@@ -62070,6 +62252,7 @@ export function createAgentChatService(args: {
     managed: ManagedChatSession,
     threadId: string,
     error: unknown,
+    options?: { automaticRecovery?: boolean },
   ): CodexResumeFailureError => {
     const classification = classifyCodexResumeFailure(error, threadId);
     logger.warn("agent_chat.codex_resume_failure_classified", {
@@ -62090,7 +62273,8 @@ export function createAgentChatService(args: {
       };
       managed.session.continuityRecovery = recovery;
       persistChatState(managed);
-      if (!startAutomaticContinuityRecovery(managed)) {
+      // "Try again" rebuilds by itself when it has to (`recoverContinuity`).
+      if (options?.automaticRecovery === false || !startAutomaticContinuityRecovery(managed)) {
         emitContinuityRecoveryNotice(managed, recovery);
       }
     }
@@ -68567,7 +68751,7 @@ export function createAgentChatService(args: {
               { allowDefault: !presetTiers?.length, tiers: presetTiers },
             );
             managed.session.reasoningEffort = resumeReasoningEffort;
-            const resumeResponse = await resumeCodexThread<CodexThreadLifecycleResponse>(runtime, {
+            const resumeResponse = await resumeCodexThreadFreeingWriter<CodexThreadLifecycleResponse>(managed, runtime, {
               threadId: threadIdToResume,
               model: managed.session.model,
               cwd: managed.laneWorktreePath,
@@ -69466,6 +69650,12 @@ export function createAgentChatService(args: {
           throwForScheduledWakeRefusal(blocked);
           return;
         }
+        const signedOut = await claudeKnownSignedOutReason(managed, args.metadata);
+        if (signedOut) {
+          logger.info("agent_chat.claude_send_refused_signed_out", { sessionId: managed.session.id });
+          emitLaunchRouteSendFailure(managed, args, signedOut);
+          return;
+        }
         // The spend cap, before a new turn starts (never for a steer).
         const capRefusal = await refusedBySpendCap(managed, args);
         if (capRefusal) {
@@ -69804,6 +69994,8 @@ export function createAgentChatService(args: {
       // A dropped steer delivered nothing; the comments go back.
       if (isDroppedSteer(result)) reviewed.restore();
       else if (reviewed.block && result.queued) rememberQueuedSteerReview(result.steerId, reviewed.block, reviewed.restore);
+      // A steered turn is the feature working; a scheduled wake firing is not a person typing.
+      if (!isDroppedSteer(result) && reviewed.args.metadata?.scheduledWake == null) markFeatureFound("steer");
       return result;
     } catch (error) {
       reviewed.restore();
@@ -73541,7 +73733,7 @@ export function createAgentChatService(args: {
           // `thread/resume` has no dynamicTools field; refresh ADE's local
           // handler map while leaving tool registration to the original thread.
           refreshCodexDynamicTools(managed, runtime);
-          const resumeResponse = await resumeCodexThread<CodexThreadLifecycleResponse>(runtime, {
+          const resumeResponse = await resumeCodexThreadFreeingWriter<CodexThreadLifecycleResponse>(managed, runtime, {
             threadId,
             model: managed.session.model,
             cwd: managed.laneWorktreePath,
@@ -73731,24 +73923,34 @@ export function createAgentChatService(args: {
   const buildContinuityCapsule = (managed: ManagedChatSession): string => {
     const envelopes = readContinuityEnvelopes(managed);
     const conversation = formatContinuityConversation(envelopes, CONTINUITY_CONVERSATION_BUDGET_BYTES);
+    // A message is "the user's" only when the person wrote it and the
+    // conversation below labels it "User:" too (`isAdeAuthored`). A wake, a
+    // report, a relay, a board move or a parent's dispatch is handled if it
+    // still needs doing, not answered as the user asking.
     let lastUserIndex = -1;
-    for (let index = envelopes.length - 1; index >= 0; index -= 1) {
+    let lastPersonIndex = -1;
+    for (let index = envelopes.length - 1; index >= 0 && lastPersonIndex < 0; index -= 1) {
       const event = envelopes[index]!.event;
-      if (event.type === "user_message" && event.metadata?.kind !== "continuity_recovery") {
-        lastUserIndex = index;
-        break;
-      }
+      if (event.type !== "user_message" || event.metadata?.kind === "continuity_recovery") continue;
+      if (lastUserIndex < 0) lastUserIndex = index;
+      if (!isAdeAuthored(event) && isPersonAuthoredUserMessage(event.metadata)) lastPersonIndex = index;
     }
-    const answered = lastUserIndex >= 0
-      && envelopes.slice(lastUserIndex + 1).some((entry) => entry.event.type === "text");
+    const answeredAfter = (index: number) =>
+      envelopes.slice(index + 1).some((entry) => entry.event.type === "text");
+    let pending: "person" | "other" | null = null;
+    if (lastPersonIndex >= 0 && !answeredAfter(lastPersonIndex)) pending = "person";
+    else if (lastUserIndex >= 0 && !answeredAfter(lastUserIndex)) pending = "other";
+    const pendingLine = {
+      person: "The user's last message has not been answered yet: answer it now.",
+      other: "The last message was sent on the user's behalf by DAEX or another chat, and was not handled yet: handle it if it still needs doing. It is not the user asking you something.",
+      none: "Wait for the user's next message; do not repeat finished work.",
+    }[pending ?? "none"];
     const row = sessionService.get(managed.session.id);
     const lane = laneService.getLaneBaseAndBranch(managed.session.laneId);
     return [
       "This chat's earlier AI session could not be reopened: the provider no longer has it.",
       "DAEX kept its own copy of the conversation, and here it is. Carry on exactly where it left off.",
-      lastUserIndex >= 0 && !answered
-        ? "The user's last message has not been answered yet: answer it now."
-        : "Wait for the user's next message; do not repeat finished work.",
+      pendingLine,
       "Before you change files, check their current state, since work may have happened since.",
       "",
       `Chat: ${truncateContinuityText(row?.title?.trim() || defaultChatSessionTitle(managed.session.provider), 512)}`,
@@ -73862,7 +74064,7 @@ export function createAgentChatService(args: {
           const runtime = await ensureCodexSessionRuntime(managed);
           const { codexPolicy } = resolveCodexThreadParams(managed);
           refreshCodexDynamicTools(managed, runtime);
-          const resumeResponse = await resumeCodexThread<CodexThreadLifecycleResponse>(runtime, {
+          const resumeResponse = await resumeCodexThreadFreeingWriter<CodexThreadLifecycleResponse>(managed, runtime, {
             threadId: originalThreadId,
             model: managed.session.model,
             cwd: managed.laneWorktreePath,
@@ -73891,31 +74093,48 @@ export function createAgentChatService(args: {
           emitReconnectedToOriginalThread(managed, recovery);
           return { ok: true, mode: args.mode, threadId: resumedThreadId };
         } catch (error) {
-          const classifiedError = codexResumeFailureError(managed, originalThreadId, error);
-          const classification = classifiedError.resumeFailureClassification;
-          // The retry met an app-server that never answered, exactly as a send
-          // does (`emitManagedSendFailure`). Retire it here too: otherwise the
-          // pool hands the same silent process back, and every "Try again"
-          // waits out the same deadline without the process ever changing.
-          if (isCodexAppServerUnresponsiveError(classifiedError) && managed.runtime?.kind === "codex") {
-            teardownRuntime(managed, "handle_close", { codexAppServerUnresponsive: true });
-          }
-          if (!managed.session.continuityRecovery) {
+          const errorText = error instanceof Error ? error.message : String(error);
+          if (isCodexThreadWriterLockedMessage(errorText)) {
+            logger.info("agent_chat.continuity_retry_writer_locked", { sessionId, threadId: originalThreadId });
             managed.session.continuityRecovery = {
               state: "required",
-              reason: classification?.kind ?? "unknown",
+              reason: recovery.reason,
               provider: "codex",
               originalThreadId,
               at: nowIso(),
-              detail: classification?.detail ?? classifiedError.message,
+              detail: errorText.slice(0, 2_000),
             };
             persistChatState(managed);
-            emitContinuityRecoveryNotice(managed, managed.session.continuityRecovery);
+            // "Try again" met a Codex thread another process will not let go
+            // of even after DAEX freed its own: fall through and rebuild it
+            // from history (below) instead of failing again, as an automatic
+            // recovery would.
+          } else {
+            const classifiedError = codexResumeFailureError(managed, originalThreadId, error, { automaticRecovery: false });
+            const classification = classifiedError.resumeFailureClassification;
+            // The retry met an app-server that never answered, exactly as a send
+            // does (`emitManagedSendFailure`). Retire it here too: otherwise the
+            // pool hands the same silent process back, and every "Try again"
+            // waits out the same deadline without the process ever changing.
+            if (isCodexAppServerUnresponsiveError(classifiedError) && managed.runtime?.kind === "codex") {
+              teardownRuntime(managed, "handle_close", { codexAppServerUnresponsive: true });
+            }
+            if (!managed.session.continuityRecovery) {
+              managed.session.continuityRecovery = {
+                state: "required",
+                reason: classification?.kind ?? "unknown",
+                provider: "codex",
+                originalThreadId,
+                at: nowIso(),
+                detail: classification?.detail ?? classifiedError.message,
+              };
+              persistChatState(managed);
+              emitContinuityRecoveryNotice(managed, managed.session.continuityRecovery);
+            }
+            return { ok: false, mode: args.mode, reason: classification?.kind ?? "unknown" };
           }
-          return { ok: false, mode: args.mode, reason: classification?.kind ?? "unknown" };
         }
-      }
-      if (managed.session.provider === "claude") {
+      } else if (managed.session.provider === "claude") {
         const runtime = ensureClaudeSessionRuntime(managed);
         resetClaudeQuerySession(managed, runtime, "session_reset");
         adoptClaudeProviderSessionId(managed, runtime, originalThreadId);
@@ -73935,8 +74154,9 @@ export function createAgentChatService(args: {
           persistChatState(managed);
           return { ok: false, mode: args.mode, reason: "thread_missing" };
         }
+      } else {
+        return { ok: false, mode: args.mode, reason: "unsupported_provider" };
       }
-      return { ok: false, mode: args.mode, reason: "unsupported_provider" };
     }
 
     const diskDecision = diskPressureMonitor?.canPerform("chat_turn");
@@ -75369,6 +75589,18 @@ export function createAgentChatService(args: {
   // Chats the CTO started that stopped moving wake the CTO once ("Stall
   // nudge:"); the CTO's "Waiting on you" lines live there too
   // (`cto/ctoStallJudgeHost.ts`).
+
+  // The child's last finished turn and the CTO's ring are memory only: a child
+  // not loaded here, or a CTO ring released or trimmed past the report, reads
+  // as not reported and the judge nudges (`cto/ctoChildReports.ts`).
+  const ctoChildReportDeliveredHere = (ctoSessionId: string, childSessionId: string, movedAt: string): boolean =>
+    ctoChildReportDelivered({
+      ring: eventHistoryBySession.get(ctoSessionId),
+      childSessionId,
+      childTurnId: managedSessions.get(childSessionId)?.lastFinishedTurnId,
+      movedAt,
+    });
+
   const ctoStallJudgeHost = createCtoStallJudgeHost({
     logger,
     db: db ?? null,
@@ -75398,6 +75630,7 @@ export function createAgentChatService(args: {
     listCtoChats: () => listIdentitySessions("cto"),
     ownedByAnotherBrain: (sessionId) => chatOwnedByAnotherBrain(sessionId),
     prForLane: (laneId) => prService?.getForLane(laneId) ?? null,
+    childReportDelivered: ctoChildReportDeliveredHere,
     defaultTitle: defaultChatSessionTitle,
     wakeCto: async (ctoSessionId, text) => {
       await messageSession({
@@ -75920,6 +76153,7 @@ export function createAgentChatService(args: {
         lastCheckedAt: createdAt,
       } : {}),
     });
+    if (managedTarget?.session.identityKey === "cto") markFeatureFound("cto");
     return {
       item: toScheduledWorkItem(schedule),
       timeZone: timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -85185,6 +85419,7 @@ export function createAgentChatService(args: {
         });
       }
       void refreshHeadShaStartForManagedExecutionLane(managed).catch(() => undefined);
+      markFeatureFound("rewind");
       return {
         canRewind: true,
         filesChanged: restoredFiles,
@@ -85226,6 +85461,7 @@ export function createAgentChatService(args: {
       const canRewind = result.outcome === "success" || result.outcome === "checkpoint-cleanup-failed" || result.outcome === "snapshot-prune-failed";
       if (!canRewind) return { canRewind: false, error: result.error ?? `Copilot rewind ended with ${result.outcome}.`, filesChanged: result.restoredFiles ?? [], insertions: 0, deletions: 0, dryRun, conversationRollback: true };
       emitChatEvent(managed, { type: "system_notice", noticeKind: "file_persist", message: result.restoredFiles.length ? `Copilot context rolled back and ${result.restoredFiles.length} file${result.restoredFiles.length === 1 ? "" : "s"} restored.` : "Copilot context rolled back.", detail: result.restoredFiles.join("\n") || undefined });
+      markFeatureFound("rewind");
       return { canRewind: true, filesChanged: result.restoredFiles, insertions: preview.files.reduce((sum, file) => sum + file.linesAdded, 0), deletions: preview.files.reduce((sum, file) => sum + file.linesRemoved, 0), dryRun, conversationRollback: true };
     }
     if (managed.runtime?.kind === "claude" && managed.runtime.busy && !dryRun) {
@@ -85241,6 +85477,7 @@ export function createAgentChatService(args: {
       dryRun,
     );
     if (!dryRun && result.canRewind) {
+      markFeatureFound("rewind");
       emitChatEvent(managed, {
         type: "system_notice",
         noticeKind: "file_persist",
@@ -85981,7 +86218,7 @@ export function createAgentChatService(args: {
           { allowDefault: !presetTiers?.length, tiers: presetTiers },
         );
         managed.session.reasoningEffort = resumeReasoningEffort;
-        const resumeResponse = await resumeCodexThread<CodexThreadLifecycleResponse>(runtime, {
+        const resumeResponse = await resumeCodexThreadFreeingWriter<CodexThreadLifecycleResponse>(managed, runtime, {
           threadId,
           model: managed.session.model,
           cwd: managed.laneWorktreePath,
@@ -86186,6 +86423,21 @@ export function createAgentChatService(args: {
     persistChatState(managed);
   };
 
+  /**
+   * Restart resumes (other than `exceptScheduleId`) that fired in the last
+   * stagger window and are still running. Counted by fire time, not by turn
+   * end: a resumed turn can work for an hour, and only the start is the load.
+   */
+  const restartResumesStartedRecently = (exceptScheduleId: string): number => {
+    const since = Date.now() - RESTART_RESUME_STAGGER_WINDOW_MS;
+    let count = 0;
+    for (const row of scheduledWorkScheduler?.list() ?? []) {
+      if (row.id === exceptScheduleId || row.status !== "fired" || !isUpdateResumeScheduledWork(row)) continue;
+      if ((row.lastFiredAt ?? 0) >= since) count += 1;
+    }
+    return count;
+  };
+
   let fallbackScheduledWorkState: unknown = null;
   scheduledWorkScheduler = createScheduledWorkScheduler({
     loadState: () => db?.getJson(scheduledWorkStateKey) ?? fallbackScheduledWorkState,
@@ -86208,6 +86460,12 @@ export function createAgentChatService(args: {
     },
     shouldDefer: (schedule) => {
       if (getCrossMachineMoveLock(schedule.sessionId, "scheduled_work")) return true;
+      // Continue chats after restarts fires every cut-off chat at startup;
+      // each one starts a provider process. A few at a time: the rest wait
+      // for the scheduler's next retry (the same quiet hold as a busy chat).
+      if (isUpdateResumeScheduledWork(schedule) && restartResumesStartedRecently(schedule.id) >= MAX_RESTART_RESUMES_AT_ONCE) {
+        return true;
+      }
       // An old CTO home keeps its routines armed but quiet: the CTO runs on
       // its new home, which took them from the account copy. A new home holds
       // them until the old home's copy has landed.
@@ -86771,6 +87029,7 @@ ${schedule.prompt}`
       try {
         const outcome = await deliverDraft(entry, draftDeliveryDeps);
         if (store) recordDraftOutcome(entry, outcome, claimToken);
+        if (outcome.status === "sent") markFeatureFound("scheduled-sends");
         return outcome;
       } catch (deliveryError) {
         // deliverDraft reports failures rather than throwing, so reaching here
@@ -87411,6 +87670,7 @@ ${schedule.prompt}`
     }
     emitTransientChatEnvelope(sessionId, { type: "session_meta_updated", remoteWork: list });
     onRemoteWorkStarted?.({ sessionId, machineKey: args.machineKey });
+    markFeatureFound("other-machine-commands");
   };
 
   /**
@@ -87773,6 +88033,7 @@ ${schedule.prompt}`
       // The same fact a chat's move records, so a CLI's move counts too.
       if (result.ok && result.instanceId !== before && (provider === "claude" || provider === "codex")) {
         onAccountSwitched?.({ provider });
+        markFeatureFound("another-account");
       }
       return result;
     },

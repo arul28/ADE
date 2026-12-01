@@ -72,7 +72,7 @@ import {
   restingCloudChatLocation,
   type ChatLocateReport,
 } from "./cliChatLocate";
-import { isDevicesCommand, runDevicesCommand, withChatDeviceChoice } from "./cliDevices";
+import { cloudIphoneCommandRefusal, isDevicesCommand, runDevicesCommand, withChatDeviceChoice } from "./cliDevices";
 import { cloudIphoneHelpTail, cloudMachineAppleCommand, runCloudIphoneCommand } from "./cliCloudIphone";
 import {
   isNoneValue,
@@ -217,7 +217,7 @@ import {
 import { USER_BROWSER_TARGET_PREFIX } from "../../desktop/src/shared/userBrowserLabels";
 import { customNotificationProblem, describeCustomNotificationResult } from "../../desktop/src/shared/types/attention";
 import { buildPairingQrPayload } from "../../desktop/src/shared/pairingQr";
-import { buildWebClientPairUrl } from "../../desktop/src/shared/webClientUrl";
+import { buildWebClientPairUrl, withWebSignInSurface } from "../../desktop/src/shared/webClientUrl";
 import { abbreviatePathTail } from "../../desktop/src/shared/pathDisplay";
 import { isUuid } from "../../desktop/src/shared/uuid";
 import { proofCitationMarkdown } from "../../desktop/src/shared/proofCitation";
@@ -236,8 +236,11 @@ import { stripInheritedProviderHomeEnv, stripParentClaudeSessionEnv } from "../.
 import {
   accountMachineDisplayName,
   accountMachineConnectionState,
+  accountMachineForgottenToast,
   accountMachineRowLabel,
+  accountMachineShownAgainToast,
   parseAccountMachine,
+  removedFromAccountCliNotice,
 } from "../../desktop/src/shared/accountDirectory";
 import {
   formatAccountMachineSnapshotText,
@@ -345,7 +348,9 @@ import { deriveGithubAccountAuthState } from "../../desktop/src/renderer/lib/git
 import type { GitHubAppUserAuthStatus } from "../../desktop/src/shared/types";
 import { ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION } from "../../desktop/src/shared/types/account";
 import {
+  describeForgottenThisComputer,
   describeThisMachineRefusal,
+  isoDay,
   parseThisMachineRefusal,
   readThisMachineRefusalFromWire,
   thisMachineRefusalState,
@@ -477,6 +482,7 @@ import { accountProjectsOnThisComputer, repositoryKeysOnThisComputer, sameReposi
 import { noteAccountProjectListChanged } from "./services/projects/accountProjectListChanges";
 import { provideAccountProjectMainHandler } from "./services/projects/accountProjectMain";
 import {
+  isLocalProjectId,
   parseAccountProjectSelector,
   recordMatchesAccountProject,
   resolveAccountProject,
@@ -1009,6 +1015,8 @@ export type FormatterId =
   | "machines-roster"
   | "account-machine-rename"
   | "account-machine-remove"
+  | "account-machine-forget"
+  | "account-machine-unforget"
   | "account-machine-reconnect"
   | "projects-list"
   | "account-projects"
@@ -1806,6 +1814,7 @@ const TOP_LEVEL_HELP = `${ADE_BANNER}
 
   Global options:
     --project-root <path>   ${BRAND.NAME} project root. Inside a lane worktree, this resolves to the parent project.
+                            A project id (project_…, from daex projects list) works too.
     --workspace-root <path> Lane/worktree to treat as the active workspace.
     --headless              Skip the machine brain and run an in-process ${BRAND.NAME} runtime.
     --socket                Require a live ${BRAND.NAME} endpoint; fail instead of falling back to headless.
@@ -2189,6 +2198,8 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
     $ daex machines rename <machine-key> --clear
     $ daex machines remove <machine-key> --confirm REMOVE
     $ daex machines remove <name|machine-key|device-id>  From a chat: asks the person (Remove / Keep card)
+    $ daex machines forget <machine-key>          Hide it from your machine list; it stays signed in
+    $ daex machines unforget <machine-key>        List a forgotten machine again
     $ daex machines reconnect
     $ daex machines connect <machine-key|device-id|unambiguous-name>
 
@@ -2202,6 +2213,12 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
   the projects, lanes and up to five recent chats (with their latest activity
   lines) that the machine published to ${BRAND.NAME} Activity. It is recent work, not a
   full listing, and it never reads a whole transcript or changes the machine.
+
+  \`remove\` signs that computer out of ${BRAND.NAME} and takes it off your machine
+  list on every device; someone has to sign in on it to use it again.
+  \`forget\` only hides it from the list (it stays signed in); \`unforget\`, or
+  \`daex machines reconnect\` on that computer, lists it again. A ${BRAND.CLOUD_NAME}
+  computer is neither removed nor forgotten: delete it with \`daex cloud\`.
 
   Sign in with \`daex login\`. \`connect\` securely saves the selected machine
   for that account, so ${BRAND.NAME} desktop and the web client can open it. Signing out removes
@@ -2245,6 +2262,10 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
   lanes, files, Linear issues, and proof artifacts come from the active project.
   Personal/no-project chats are excluded. Returns ranked matches with a deep
   link per result. Prefer this over grepping .ade/ internals.
+
+  It searches this machine only; for other machines' chats use
+  daex chat list --all-machines --text. Run from inside a chat, --text marks
+  that chat's own hits [this chat].
 
     $ daex search "login redirect" --text
     $ daex search "flaky test" --kind chat,terminal --text
@@ -7428,8 +7449,9 @@ const GLOBAL_VALUE_FLAG_HANDLERS: Record<CliGlobalValueFlag, (options: GlobalOpt
     const resolved = resolveCliPathArg(value);
     // A folder always wins, so `--project-root src/app` keeps working; an
     // account project id or `owner/name` with no such folder names the
-    // account's project (resolved in `applyAccountProjectSelector`).
-    if (!fs.existsSync(resolved) && parseAccountProjectSelector(value)) {
+    // account's project, and a local id (`project_<24 hex>`) a project of the
+    // machine's registry (both resolved in `applyAccountProjectSelector`).
+    if (!fs.existsSync(resolved) && (parseAccountProjectSelector(value) || isLocalProjectId(value))) {
       options.projectSelector = value.trim();
       options.projectRoot = null;
       return;
@@ -12152,6 +12174,8 @@ function buildChatLaunchPlan(args: string[]): CliPlan {
   maybePut(create, "reasoningEffort", reasoningEffort);
   maybePut(create, "permissionMode", devinPermissions.permissionMode);
   maybePut(create, "devinPermissionMode", devinPermissions.devinPermissionMode ?? null);
+  // `--title` names the chat itself (it keeps it instead of an AI title), as well as the launch.
+  maybePut(create, "title", title);
   maybePut(create, "droidPermissionMode", droidPermissionMode);
   maybePut(create, "instanceId", instanceId);
   maybePut(create, "presetId", presetId);
@@ -12255,7 +12279,7 @@ function readChatNotifyFlags(args: string[]): { url: string; token: string | nul
   }
   const inlineToken = readValue(args, ["--notify-token"]);
   if (inlineToken?.startsWith("--")) throw new CliUsageError("--notify-token needs a value; for one that starts with -- use --notify-token-stdin.");
-  const token = tokenFromStdin ? readAllStdinSync().trim() : inlineToken;
+  const token = tokenFromStdin ? readSecretStdin("webhook token").trim() : inlineToken;
   if (tokenFromStdin && !token) throw new CliUsageError("--notify-token-stdin got no token on stdin.");
   if (!url) {
     if (token) throw new CliUsageError("--notify-token needs --notify-url.");
@@ -13631,10 +13655,10 @@ function buildChatPlan(args: string[]): CliPlan {
     }
     const url = requireValue(readValue(args, ["--url"]), "--url");
     assertChatWebhookUrl(url);
-    const tokenFromStdin = readFlag(args, ["--token-stdin"]);
-    const token = tokenFromStdin ? readAllStdinSync().trim() : readValue(args, ["--token"]);
-    if (tokenFromStdin && !token) throw new CliUsageError("--token-stdin got no token on stdin.");
     const target = requireValue(sessionId, "sessionId");
+    const tokenFromStdin = readFlag(args, ["--token-stdin"]);
+    const token = tokenFromStdin ? readSecretStdin("webhook token").trim() : readValue(args, ["--token"]);
+    if (tokenFromStdin && !token) throw new CliUsageError("--token-stdin got no token on stdin.");
     return {
       kind: "execute",
       label: "chat notify",
@@ -15601,9 +15625,17 @@ function readAllStdinSync(): string {
  * Stdin to its end, refused past `bound.maxBytes`. `readFileSync(0)` failed
  * with EAGAIN when stdin was a non-blocking pipe whose writer had not caught
  * up (a large `stdin` from ADE MCP did it at ~230 KB), so this reads in a
- * loop, pausing briefly while the pipe is empty.
+ * loop, pausing briefly while the pipe is empty. On a terminal it says once
+ * per run how to end the input, so the command does not wait with no word.
  */
+let terminalReadHintShown = false;
+
 function readStdinSync(bound?: { maxBytes: number; label: string }): string {
+  if (process.stdin.isTTY && !terminalReadHintShown) {
+    terminalReadHintShown = true;
+    const finish = process.platform === "win32" ? "Ctrl-Z, then Enter" : "Ctrl-D";
+    process.stderr.write(`Reading from the terminal. Press ${finish} to finish.\n`);
+  }
   const chunks: Buffer[] = [];
   const pause = new Int32Array(new SharedArrayBuffer(4));
   let total = 0;
@@ -15661,26 +15693,48 @@ function promptPasswordSync(prompt: string): string {
   try {
     const chunks: Buffer[] = [];
     const buf = Buffer.alloc(1);
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    // An arrow or other special key arrives as ESC, then `[` or `O`, then
+    // bytes up to a final one in @..~; the whole sequence is dropped.
+    let escape: "none" | "start" | "sequence" = "none";
     while (true) {
       let bytes = 0;
       try {
         bytes = fs.readSync(0, buf, 0, 1, null);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (code === "EAGAIN" || code === "EINTR") continue;
+        if (code === "EAGAIN" || code === "EINTR") {
+          Atomics.wait(pause, 0, 0, 5);
+          continue;
+        }
         break;
       }
       if (bytes === 0) break;
       const byte = buf[0]!;
+      if (escape === "start") {
+        escape = byte === 0x5b || byte === 0x4f ? "sequence" : "none";
+        continue;
+      }
+      if (escape === "sequence") {
+        if (byte >= 0x40 && byte <= 0x7e) escape = "none";
+        continue;
+      }
       if (byte === 0x03) {
         process.stderr.write("\n");
         throw new CliUsageError("password entry cancelled.");
       }
-      if (byte === 0x0a || byte === 0x0d) break;
+      // Enter, or Ctrl-D (end of input).
+      if (byte === 0x0a || byte === 0x0d || byte === 0x04) break;
       if (byte === 0x7f || byte === 0x08) {
         if (chunks.length > 0) chunks.pop();
         continue;
       }
+      if (byte === 0x1b) {
+        escape = "start";
+        continue;
+      }
+      // Other control keys (Tab, Ctrl-letters) are never part of a secret.
+      if (byte < 0x20) continue;
       chunks.push(Buffer.from(buf.subarray(0, 1)));
     }
     process.stderr.write("\n");
@@ -15690,6 +15744,24 @@ function promptPasswordSync(prompt: string): string {
       stdin.setRawMode(wasRaw);
     } catch {}
   }
+}
+
+/**
+ * The token for `--notify-token-stdin` (`chat launch`, `chat create`),
+ * `chat notify --token-stdin` and `jira connect --token-stdin` (or
+ * `--api-token-stdin`). On a terminal it asks for
+ * one line without echo; a pipe is read to its end. The typed answer is kept,
+ * so a run sent again to another machine does not ask twice.
+ *
+ * It has its own cache, apart from `stdinTextRead`: a typed token must never
+ * reach another stdin reader (a prompt text, for example) as its text.
+ */
+let secretTypedRead: string | null = null;
+
+export function readSecretStdin(label: string): string {
+  if (!process.stdin.isTTY) return readAllStdinSync();
+  secretTypedRead ??= promptPasswordSync(`Paste the ${label}, then press Enter: `);
+  return secretTypedRead;
 }
 
 function buildFilesPlan(args: string[], machine: string | null = null): CliPlan {
@@ -16617,18 +16689,24 @@ async function runChatHereThenElsewhere(
   let failure: unknown = null;
   chatLookupPending = true;
   chatMissedHere = false;
-  try {
-    local = await runParsedCli(parsed);
-  } catch (error) {
-    if (!isChatNotFoundError(error)) {
-      chatLookupPending = false;
-      throw error;
+  // Outside any project (the home folder, a plain folder) the run here can only
+  // fail, and only after it read stdin (`chat notify --token-stdin`): find the
+  // chat first.
+  const lookFirst = await shouldFindChatOnAccountFirst(parsed);
+  if (!lookFirst) {
+    try {
+      local = await runParsedCli(parsed);
+    } catch (error) {
+      if (!isChatNotFoundError(error)) {
+        chatLookupPending = false;
+        throw error;
+      }
+      failure = error;
     }
-    failure = error;
-  }
-  if (!failure && !chatMissedHere) {
-    chatLookupPending = false;
-    return local!;
+    if (!failure && !chatMissedHere) {
+      chatLookupPending = false;
+      return local!;
+    }
   }
   const report = await locateChatOnAccount(parsed.options, sessionId);
   chatLookupPending = false;
@@ -16665,10 +16743,26 @@ async function runChatHereThenElsewhere(
   }
   if (!match) chatLookupMiss = report;
   if (!match && report.deleted) process.stderr.write(`${chatDeletedSentence(sessionId, report.deleted)}\n`);
+  // Not found anywhere: run here after all, so the answer is this machine's own.
+  if (lookFirst) return await runParsedCli(parsed);
   if (failure) throw failure;
   const hint = chatOtherMachineHint(process.argv.slice(2));
   if (hint) process.stderr.write(`${hint}\n`);
   return local!;
+}
+
+/**
+ * Whether to look for the chat on the account before running the command
+ * here: true when the command's project folder is not a DAEX project, or is
+ * one that can never be one (the home folder, a filesystem root). False for a
+ * personal chat command, which does not use the folder.
+ */
+async function shouldFindChatOnAccountFirst(parsed: ReturnType<typeof extractMachineTargeting>): Promise<boolean> {
+  if (parsed.command.includes("--personal")) return false;
+  const { projectRoot } = resolveRoots(parsed.options);
+  if (!hasAdeDirIn(projectRoot)) return true;
+  const { isDisallowedProjectRoot } = await import("./services/projects/projectRegistry");
+  return isDisallowedProjectRoot(projectRoot);
 }
 
 /** `ade chat send|message`: a command that gives a chat work, so its sleeping computer is worth a wake. */
@@ -23860,7 +23954,17 @@ export function readTextOrFileOption(
   }
   if (inline != null) return inline;
   if (filePath == null) return undefined;
-  if (filePath === "-") return readAllStdinSync();
+  if (filePath === "-") {
+    // On a terminal nothing ends stdin, so the command would wait with no
+    // word (as `readDraftPrompt` avoids too).
+    if (process.stdin.isTTY) {
+      throw new CliUsageError(
+        `${fileNames[0]} - reads piped text, and nothing is piped here. `
+        + `Pass a file (${fileNames[0]} notes.md), pipe the text (cat notes.md | daex … ${fileNames[0]} -), or use ${inlineNames[0]} "<text>".`,
+      );
+    }
+    return readAllStdinSync();
+  }
   try {
     return fs.readFileSync(path.resolve(filePath), "utf8");
   } catch (error) {
@@ -23967,6 +24071,67 @@ function linearFieldWriteSteps(
 
 function hasLinearFieldInput(input: LinearFieldInput): boolean {
   return Object.values(input).some((value) => (Array.isArray(value) ? value.length > 0 : value !== undefined));
+}
+
+/** Past this many characters `daex linear issue --text` cuts the description and says so. */
+const LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS = 20_000;
+
+/** `ABC-12  Title  (In Progress)` for a parent or a sub-issue. */
+function linearIssueRefLine(ref: unknown): string | null {
+  if (!isRecord(ref)) return null;
+  const identifier = asString(ref.identifier);
+  if (!identifier) return null;
+  const state = asString(ref.stateName);
+  return `${identifier}  ${asString(ref.title) ?? ""}${state ? `  (${state})` : ""}`.trimEnd();
+}
+
+/**
+ * `daex linear issue <id> --text`: the facts (parent, sub-issues and comment
+ * count included), then the description, whole up to a generous cap that says
+ * where it was cut (the generic key-value view cut it at 96 characters).
+ */
+function formatLinearIssueText(result: unknown, fallbackId: string): string {
+  const value = unwrapActionEnvelope(result);
+  if (!isRecord(value)) return `Linear issue ${fallbackId} was not found.`;
+  const issue = isRecord(value.issue) ? value.issue : value;
+  const labels = Array.isArray(issue.labels) ? issue.labels.map((label) => asString(label)).filter(Boolean).join(", ") : null;
+  const children = Array.isArray(issue.childIssues) ? issue.childIssues.map(linearIssueRefLine).filter((line): line is string => Boolean(line)) : [];
+  // The detail read asks for the first 50 sub-issues and comment ids
+  // (`ISSUE_DETAIL_FIELDS_FRAGMENT`); the issue keeps whether more exist in `raw`.
+  const rawChildren = isRecord(issue.raw) && isRecord(issue.raw.children) ? issue.raw.children : null;
+  const moreChildren = rawChildren !== null && isRecord(rawChildren.pageInfo) && rawChildren.pageInfo.hasNextPage === true;
+  const comments = isRecord(issue.raw) && isRecord(issue.raw.comments) ? issue.raw.comments : null;
+  const commentNodes = comments && Array.isArray(comments.nodes) ? comments.nodes.length : null;
+  const moreComments = comments && isRecord(comments.pageInfo) && comments.pageInfo.hasNextPage === true;
+  const facts = renderKeyValues(
+    `${asString(issue.identifier) ?? fallbackId}  ${asString(issue.title) ?? ""}`.trimEnd(),
+    [
+      ["state", asString(issue.stateName)],
+      ["assignee", asString(issue.assigneeName) ?? "unassigned"],
+      ["labels", labels],
+      ["project", asString(issue.projectName)],
+      ["parent", linearIssueRefLine(issue.parentIssue)],
+      ["sub-issues", children.length ? `${children.length}${moreChildren ? "+" : ""}` : null],
+      ["comments", commentNodes == null ? null : moreComments ? `${commentNodes}+` : commentNodes],
+      ["archived", asString(issue.archivedAt)],
+      ["url", asString(issue.url)],
+    ],
+    ["labels", "parent", "url"],
+  );
+  const childLines = children.map((line) => `  ${line}`);
+  const description = asString(issue.description)?.trim() ?? "";
+  const cut = description.length > LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS;
+  return [
+    facts,
+    ...(childLines.length
+      ? ["", moreChildren ? `Sub-issues (the first ${children.length}; a partial list, see the issue in Linear for the rest):` : "Sub-issues:", ...childLines]
+      : []),
+    "",
+    cut ? description.slice(0, LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS) : description || "(no description)",
+    ...(cut
+      ? ["", `(Description cut at ${LINEAR_ISSUE_TEXT_DESCRIPTION_MAX_CHARS.toLocaleString("en-US")} of ${description.length.toLocaleString("en-US")} characters. \`daex linear issue ${asString(issue.identifier) ?? fallbackId} --json\` prints all of it.)`]
+      : []),
+  ].join("\n");
 }
 
 /** `Updated ADE-12: Title` plus the state line and URL; `fallbackId` when the action returns nothing. */
@@ -24222,6 +24387,7 @@ function buildLinearPlan(args: string[]): CliPlan {
       kind: "execute",
       label: "linear issue",
       steps: [actionArgsListStep("result", "linear_issue_tracker", "fetchIssueById", [issueId])],
+      formatText: (result) => formatLinearIssueText(result, issueId),
     };
   }
   if (sub === "graphql" || sub === "gql") {
@@ -25482,6 +25648,11 @@ function buildCliPlan(
   if (primary === "issue") return buildIssuePlan(args);
   if (primary === "jira") return buildJiraPlan(args);
   if (primary === "github" || primary === "gh") return buildGithubPlan(args);
+  // `daex --project <id> secrets …`: `--project` is no global flag (it picks a
+  // project on another machine), so its value read as the command.
+  if (command[command.indexOf(primary) - 1] === "--project") {
+    throw new CliUsageError(`Unknown command '--project ${primary}'. Did you mean --project-root ${primary}? Run 'daex help'.`);
+  }
   throw new CliUsageError(`Unknown command '${primary}'. Run 'daex help'.`);
 }
 
@@ -27429,6 +27600,28 @@ function buildMachinesPlan(args: string[]): CliPlan {
         : {}),
     };
   }
+  if (sub === "forget" || sub === "unforget" || sub === "unhide") {
+    const unforget = sub !== "forget";
+    const machine = readValue(args, ["--machine", "--target"])
+      ?? firstStandalonePositional(args);
+    if (!machine?.trim()) {
+      throw new CliUsageError(`machines ${sub} requires a stable machine key.`);
+    }
+    if (firstStandalonePositional(args)) {
+      throw new CliUsageError(`machines ${sub} accepts one machine key.`);
+    }
+    return {
+      kind: "execute",
+      label: unforget ? "account machine unforget" : "account machine forget",
+      formatter: unforget ? "account-machine-unforget" : "account-machine-forget",
+      machineOnly: true,
+      machineAutoStart: true,
+      connectRole: "cto",
+      steps: [accountActionStep("result", unforget ? "unforgetMachine" : "forgetMachine", {
+        machine: machine.trim(),
+      })],
+    };
+  }
   if (sub === "reconnect" || sub === "repair") {
     // Deliberately takes no machine selector: this re-pairs THIS machine, the
     // only one whose local revocation this brain can lift.
@@ -27461,7 +27654,7 @@ function buildMachinesPlan(args: string[]): CliPlan {
       machine: machine.trim(),
     };
   }
-  throw new CliUsageError("machines supports list, show, rename, remove, reconnect, or connect.");
+  throw new CliUsageError("machines supports list, show, rename, remove, forget, unforget, reconnect, or connect.");
 }
 
 /**
@@ -30998,6 +31191,38 @@ async function runServe(
     brainAccountAuthService.getStatus(),
     brainProductAnalytics,
   );
+  // Any account or relay request that hears "this computer was removed from
+  // the account" (`machine_signed_out`) signs this computer out here, the one
+  // process that owns that decision. The heartbeat's own refusal takes the
+  // same path from the publisher.
+  void Promise.all([
+    import("./services/account/accountMachineSignOut"),
+    import("../../desktop/src/shared/cloudApiClient"),
+  ]).then(([{ readLocalAccountMachineKey, reportMachineSignedOut, setMachineSignedOutHandler, signOutRemovedComputer }, { setCloudApiMachineIdentity }]) => {
+    // Every DAEX Cloud call from this brain names this computer too.
+    setCloudApiMachineIdentity({
+      machineKey: () => readLocalAccountMachineKey(layout.secretsDir),
+      onMachineSignedOut: ({ revokedAt }) => reportMachineSignedOut({ revokedAt, source: "cloud" }),
+    });
+    setMachineSignedOutHandler((input) => {
+      signOutRemovedComputer(
+        {
+          account: brainAccountAuthService,
+          captureAnalytics: (capture) => brainProductAnalytics.captureInternal(capture),
+          logger: headlessProjectLogger,
+          // Signed in here after the removal: re-pair instead. The publisher
+          // asks once per removal; a re-pair already latched is a no-op.
+          onSignedInSinceRemoval: () => {
+            const publisher = accountMachinePublisher;
+            if (publisher && !publisher.getMachineRevocation().revoked) {
+              void publisher.publishPairing().catch(() => undefined);
+            }
+          },
+        },
+        input,
+      );
+    });
+  }).catch(() => undefined);
   const personalChatScope = createPersonalChatScope(
     runtimeProfile ? { runtimeProfile } : undefined,
   );
@@ -31124,6 +31349,18 @@ async function runServe(
   const cloudKeepAwakeModule = !embedded && servesMachineEndpoint
     ? await import("./services/power/cloudKeepAwake")
     : null;
+  // A DAEX Cloud Mac: the drive's scripts come to this build's, and its screen gets its grants.
+  const cloudMacRuntimeRoot = process.env.ADE_RUNTIME_ROOT?.trim();
+  if (!embedded && servesMachineEndpoint && isAdeCloudMac() && cloudMacRuntimeRoot) {
+    void import("./services/power/cloudMacDriveScripts")
+      .then(({ refreshCloudMacDriveScripts }) => refreshCloudMacDriveScripts({
+        runtimeRoot: cloudMacRuntimeRoot,
+        version: VERSION,
+        adeHome: layout.adeDir,
+        logger: headlessProjectLogger,
+      }))
+      .catch((error) => headlessProjectLogger.warn("cloud_mac.drive_scripts_refresh_failed", { error: error instanceof Error ? error.message : String(error) }));
+  }
   // This brain's agents reaching the account's other machines. One per brain
   // (it owns the agents' paired connections), built on first use; an embedded
   // guest has no machine authority and gets none.
@@ -33339,6 +33576,14 @@ async function runServe(
       logger: headlessProjectLogger,
       provedRepositoryKeys: (own) => repositoryKeysOnThisComputer(own, brainAccountUserId()).read,
     }));
+  }
+  if (cloudInstanceId) {
+    // A history fill that died with the last brain left git's automatic maintenance off in its copy.
+    void import("../../desktop/src/main/services/projects/projectScaffoldService").then(async ({ clearStaleHistoryFillPause }) => {
+      for (const project of projectRegistry.list()) await clearStaleHistoryFillPause(project.rootPath, headlessProjectLogger);
+    }).catch((error: unknown) => {
+      headlessProjectLogger.warn("project_scaffold.history_fill_pause_clear_failed", { error: error instanceof Error ? error.message : String(error) });
+    });
   }
   if (bootLaunchEnv) {
     startCloudBootLaunch(bootLaunchEnv, {
@@ -35661,6 +35906,18 @@ function runIdFromWatchValues(values: JsonObject): string {
   return requireValue(null, "run id");
 }
 
+/**
+ * A DAEX Cloud lane computer holds only its own lane, so its lane list reads
+ * as if no other lane existed. Name where the others are. A merged
+ * `--all-machines` list already shows them.
+ */
+function withOtherMachinesLanesHint(text: string, value: unknown): string {
+  if (!isAdeCloudComputer()) return text;
+  const lanes = isRecord(value) && Array.isArray(value.lanes) ? value.lanes : [];
+  if (lanes.some((lane) => isRecord(lane) && MACHINE_ROW_KEY in lane)) return text;
+  return `${text}\n\nOther machines' lanes: daex cloud lanes · daex lanes list --machine <name>`;
+}
+
 function renderLaneGraph(result: unknown): string {
   const lanesRaw =
     isRecord(result) && Array.isArray(result.lanes) ? result.lanes : [];
@@ -36903,6 +37160,7 @@ function formatSyncStatus(value: unknown): string {
     ["directory attempt", lastAttempt],
     ["directory success", lastSuccess],
     ["this computer", refusal ? thisMachineRefusalState(refusal) : null],
+    ["hidden from list", describeForgottenThisComputer(accountDirectory)],
     ["auto repair stopped", recoveryGaveUpAt],
     ["reconnect with", refusal ? "daex machines reconnect" : null],
     ["transfer readiness", transferState],
@@ -37590,6 +37848,11 @@ export function renderTable(
      * it is a wrong one ("Browser tab not found").
      */
     fullColumns?: readonly string[];
+    /**
+     * A line printed under the table when any cell was shortened, naming the
+     * form that prints them whole. Nothing is printed when every cell fits.
+     */
+    cutNote?: string;
   } = {},
 ): string {
   if (rows.length === 0) return emptyMessage;
@@ -37619,10 +37882,16 @@ export function renderTable(
       )
       .join("  ")
       .trimEnd();
+  const cut = options.cutNote
+    ? rows.some((row) => row.some((entry, index) =>
+      cellWidth(index) !== Number.POSITIVE_INFINITY
+        && cell(entry, cellWidth(index)) !== cell(entry, Number.POSITIVE_INFINITY)))
+    : false;
   return [
     renderRow(headers),
     widths.map((width) => "-".repeat(width)).join("  "),
     ...rows.map(renderRow),
+    ...(cut ? ["", options.cutNote] : []),
   ].join("\n");
 }
 
@@ -38041,10 +38310,16 @@ function formatDiffSummary(value: unknown): string {
 function formatSearchResults(value: unknown): string {
   const record = isRecord(value) ? value : {};
   const results = firstArray(value, ["results", "items"]);
+  // Run from a chat, that chat's own prompt is often the best match for its own
+  // query. Its hits stay in place (paging and counts are the server's) and are
+  // marked, so they are not read as another chat's.
+  const callerSessionId = process.env.ADE_CHAT_SESSION_ID?.trim() || null;
+  const isCallerHit = (item: JsonObject) => callerSessionId !== null && item.sessionId === callerSessionId;
+  const callerHits = results.filter(isCallerHit).length;
   const rows = results.map((item) => ({
     kind: truncateCell(asString(item.kind) ?? "", 10),
     project: truncateCell(asString(item.projectName) ?? "", 24),
-    title: truncateCell(asString(item.title) ?? "", 40),
+    title: truncateCell(`${isCallerHit(item) ? "[this chat] " : ""}${asString(item.title) ?? ""}`, 40),
     snippet: truncateCell(asString(item.snippet) ?? "", 60),
     id: truncateCell(asString(item.id) ?? "", 60),
   }));
@@ -38087,7 +38362,13 @@ function formatSearchResults(value: unknown): string {
   const projectsUnavailable = Array.isArray(record.projectsUnavailable)
     ? record.projectsUnavailable.filter((project): project is string => typeof project === "string" && project.trim().length > 0)
     : [];
-  if (projectsSearched != null) lines.push(`coverage: ${projectsSearched} project${projectsSearched === 1 ? "" : "s"} searched`);
+  // The search reads this machine's index only; other machines' chats are one command away.
+  if (projectsSearched != null) {
+    lines.push(`coverage: ${projectsSearched} project${projectsSearched === 1 ? "" : "s"} searched, on this machine only (other machines' chats: daex chat list --all-machines --text)`);
+  }
+  if (callerHits > 0) {
+    lines.push(`this chat: ${callerHits} hit${callerHits === 1 ? " is" : "s are"} from the chat running this search, marked [this chat]`);
+  }
   if (projectsUnavailable.length) lines.push(`unavailable projects: ${projectsUnavailable.join(", ")}`);
   const nextCursor = asString(record.nextCursor);
   if (nextCursor) lines.push(`more: --cursor ${nextCursor}`);
@@ -38344,22 +38625,34 @@ export function formatChatResumeNow(value: unknown): string {
   return reason.replace(/\s+/g, " ").trim();
 }
 
+/** A chat row's last activity, as "5 mins ago"; blank when the row has none. */
+function chatListLastActivity(session: JsonObject): string {
+  const at = asString(session.lastActivityAt) ?? asString(session.idleSinceAt);
+  return at ? relativeTime(at) : "";
+}
+
+/** Under a chat list whose titles (or other cells) were shortened to fit. */
+const CHAT_LIST_CUT_NOTE = "Some cells are shortened to fit. Run the same command with --json to print them whole.";
+
 function formatChatList(value: unknown): string {
   const sessions = firstArray(value, ["sessions", "chats", "items"]);
   const hasCliRows = sessions.some((session) => session.kind === "cli");
+  // The lane id is copied into the next command, so it is never shortened.
   if (!hasCliRows) {
-    const table = withMachineColumns(["session", "provider", "lane", "title"], sessions, (session) => [
+    const table = withMachineColumns(["session", "provider", "status", "last activity", "lane", "title"], sessions, (session) => [
       session.id ?? session.sessionId,
       session.provider ?? session.modelId,
+      session.awaitingInput === true ? "needs input" : session.status,
+      chatListLastActivity(session),
       session.laneId,
       session.title,
     ]);
-    return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session"] });
+    return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "lane"], cutNote: CHAT_LIST_CUT_NOTE });
   }
   // A tracked CLI child reads its terminal status (and exit code) in place of
   // a chat's; its parent column is what an agent polling its children needs.
   const table = withMachineColumns(
-    ["session", "provider", "lane", "title", "kind", "parent"],
+    ["session", "provider", "status", "last activity", "lane", "title", "kind", "parent"],
     sessions,
     (session) => {
       const cli = session.kind === "cli";
@@ -38367,6 +38660,9 @@ function formatChatList(value: unknown): string {
       return [
         session.id ?? session.sessionId,
         session.provider ?? session.modelId,
+        // A CLI row's own status is in its kind column.
+        session.awaitingInput === true ? "needs input" : cli ? "" : session.status,
+        chatListLastActivity(session),
         session.laneId,
         session.title,
         cli ? `cli · ${String(session.status ?? "unknown")}${exitCode}` : "chat",
@@ -38374,7 +38670,7 @@ function formatChatList(value: unknown): string {
       ];
     },
   );
-  return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "parent"] });
+  return renderTable(table.headers, table.rows, `${BRAND.NAME} chats\n(no sessions)`, { fullColumns: ["session", "lane", "parent"], cutNote: CHAT_LIST_CUT_NOTE });
 }
 
 function formatChatSummary(value: unknown): string {
@@ -38680,7 +38976,18 @@ function formatChatRead(value: unknown): string {
     lines.push(row.timestamp ? `${row.role} ${row.timestamp}` : row.role);
     lines.push(row.text.length ? row.text : "(empty)");
   }
-  if (record.truncated === true) lines.push("", "(bounded transcript window; more content exists)");
+  if (record.truncated === true) {
+    // The read is bounded by --limit messages and a --max-chars budget, and a
+    // message that did not fit ends in "...". Say which knob gets the rest.
+    // A `--page` read counts only its own page, so its total is not the chat's.
+    if (record.cursorKind === "byte") {
+      lines.push("", `(This page: ${entries.length} message${entries.length === 1 ? "" : "s"}, cut to fit; older content exists. A cut message ends in "...". --max-chars (default 8000, up to 120000) fits more on a page; the more: line reads the next one.)`);
+    } else {
+      const total = typeof record.totalEntries === "number" ? record.totalEntries : null;
+      const shown = total !== null ? `${entries.length} of ${total} messages shown` : "more content exists";
+      lines.push("", `(Cut to fit: ${shown}; a cut message ends in "...". The budget is --max-chars, default 8000, up to 120000. For more: --max-chars 120000, --limit <n>, or --page for older messages.)`);
+    }
+  }
   if (typeof record.nextCursor === "number") {
     lines.push(`more: --page --cursor ${record.nextCursor}`);
   }
@@ -41397,7 +41704,7 @@ function formatTextOutput(
     typeof value.visual === "string" &&
     (!formatter || formatter === "lanes")
   )
-    return value.visual;
+    return formatter === "lanes" ? withOtherMachinesLanesHint(value.visual, value) : value.visual;
   switch (formatter) {
     case "settings-find":
       return formatSettingsFind(value);
@@ -41523,6 +41830,11 @@ function formatTextOutput(
         // different words. Telling someone to sign in over a session that is
         // merely unreadable makes them destroy a still-valid session.
         const sessionState = isRecord(value) ? asString(value.sessionState) : null;
+        // Signed out because the account removed this computer: say so.
+        const notice = isRecord(value) && isRecord(value.signedOutNotice) ? value.signedOutNotice : null;
+        if (notice && notice.reason === "removed_from_account") {
+          return removedFromAccountCliNotice(isoDay(asString(notice.removedAt)));
+        }
         if (sessionState === "unreadable") {
           return `${BRAND.NAME} couldn't read this computer's saved sign-in — nothing changed. Try again in a moment; if it keeps failing, run \`daex login\`.`;
         }
@@ -41538,7 +41850,8 @@ function formatTextOutput(
       const source = asString(value.source);
       const signedIn = `Signed in as ${identity}${source ? ` (${source})` : ""}`;
       const refusal = parseThisMachineRefusal(value.thisComputerRefusal);
-      return refusal ? `${signedIn}\n${describeThisMachineRefusal(refusal)}` : signedIn;
+      const hidden = asString(value.thisComputerHidden);
+      return [signedIn, refusal ? describeThisMachineRefusal(refusal) : null, hidden].filter(Boolean).join("\n");
     }
     case "account-token": {
       const token = isRecord(value) ? asString(value.token) : null;
@@ -41591,8 +41904,18 @@ function formatTextOutput(
       // The directory purges the removed machine's Activity as part of the same
       // request, so a plain success here means both landed; a partial removal
       // arrives as an error, not as this line.
-      return `Removed ${removed ?? "the machine"} from your ${BRAND.NAME} account and cleared its Activity. ` +
-        "It rejoins only when someone runs `daex machines reconnect` (or Reconnect this computer) on that computer.";
+      return `Removed ${removed ?? "the machine"} from your ${BRAND.NAME} account, signed it out and cleared its Activity. ` +
+        `It comes back only when someone signs in to ${BRAND.NAME} on that computer.`;
+    }
+    case "account-machine-forget": {
+      const answer = unwrapActionEnvelope(value);
+      const forgotten = isRecord(answer) ? asString(answer.machineKey) : null;
+      return `${accountMachineForgottenToast(forgotten)} `
+        + `Run \`${BRAND.CLI} machines unforget ${forgotten ?? "<machine-key>"}\` to list it again.`;
+    }
+    case "account-machine-unforget": {
+      const answer = unwrapActionEnvelope(value);
+      return `${accountMachineShownAgainToast(isRecord(answer) ? asString(answer.machineKey) : null)}.`;
     }
     case "projects-list":
       return formatProjectsList(value);
@@ -41601,7 +41924,7 @@ function formatTextOutput(
     case "linear-quick-view":
       return formatLinearQuickView(value);
     case "lanes":
-      return renderLaneGraph(value);
+      return withOtherMachinesLanesHint(renderLaneGraph(value), value);
     case "lane-detail":
       return formatLaneDetail(value);
     case "git-status":
@@ -42705,6 +43028,7 @@ function summarizeExecution(args: {
       // Null when the directory accepts this computer, or when the sync read
       // failed; the refusal is { code, revokedAt, recoveryGaveUpAt }.
       thisComputerRefusal: readThisMachineRefusalFromWire(routeHealth?.accountDirectory),
+      thisComputerHidden: describeForgottenThisComputer(routeHealth?.accountDirectory),
     };
   }
 
@@ -43029,7 +43353,9 @@ async function runAccountLogin(
 
     const start = await runAccountAction("startLogin", { projectRoot });
     const sessionId = asString(start.sessionId);
-    const authorizeUrl = asString(start.authorizeUrl);
+    // A sign-up on DAEX Web's sign-in page records the CLI as where it came from.
+    const startedUrl = asString(start.authorizeUrl);
+    const authorizeUrl = startedUrl ? withWebSignInSurface(startedUrl, "cli") : startedUrl;
     const expiresAt = asString(start.expiresAt);
     if (!sessionId || !authorizeUrl) {
       throw new CliExecutionError(`${BRAND.NAME} account login did not start.`, { start });
@@ -44513,6 +44839,9 @@ async function runCli(
       const help = await runParsedCli(extractMachineTargeting({ ...chosen, command: ["apple", ...cloudCommand] }));
       return { ...help, output: `${help.output}${await cloudIphoneHelpTail(chosen)}` };
     }
+    // A cloud Mac runs its own simulator: `--machine cloud` would charge the cloud iPhone on top. A read or a stop still goes.
+    const refusal = cloudIphoneCommandRefusal(cloudCommand);
+    if (refusal) throw new CliUsageError(refusal);
     await applyAccountProjectSelector(chosen.options);
     return await withShellScopeFor(chosen.options, async () => await runCloudIphoneCommand(chosen, cloudCommand));
   }
@@ -44555,6 +44884,26 @@ async function applyAccountProjectSelector(options: GlobalOptions): Promise<void
   const remote = Boolean(options.machine?.trim()) || Boolean(options.allMachines);
   const typed = options.projectSelector?.trim() || (remote ? options.machineProject?.trim() : null) || null;
   if (!typed) return;
+  if (isLocalProjectId(typed)) {
+    // A project id of a machine's own registry: the other machine matches it
+    // against its projects; here it is this computer's project with that id.
+    if (remote) {
+      options.machineProject = typed;
+      options.projectSelector = null;
+      return;
+    }
+    const { ProjectRegistry } = await import("./services/projects/projectRegistry");
+    const registry = new ProjectRegistry(resolveMachineAdeLayout());
+    const record = registry.getFollowingMoves(typed);
+    if (!record) {
+      throw new CliUsageError(
+        `--project-root ${typed}: there is no folder and no project with that id on this computer. \`daex projects list\` shows the ids.`,
+      );
+    }
+    options.projectRoot = record.rootPath;
+    options.projectSelector = null;
+    return;
+  }
   const selector = parseAccountProjectSelector(typed);
   if (!selector) return;
   const layout = resolveMachineAdeLayout();

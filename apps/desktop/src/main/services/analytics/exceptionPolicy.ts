@@ -38,6 +38,32 @@ function frameFile(value: unknown): string | null {
   return /^[\w.-]{1,120}\.[cm]?[jt]sx?$/.test(base) ? base : null;
 }
 
+/**
+ * The log-line attributes an `$exception` may carry (a log bridge error
+ * otherwise reaches PostHog as its event name alone), and the property each
+ * becomes. Only short closed values pass `exceptionDetailValue`.
+ */
+export const EXCEPTION_DETAIL_PROPERTIES = {
+  failedStep: "failed_step",
+  failedReason: "failed_reason",
+  status: "error_status",
+  reason: "error_reason",
+  code: "error_code",
+} as const;
+export type ExceptionDetailKey = keyof typeof EXCEPTION_DETAIL_PROPERTIES;
+
+const DETAIL_SLUG = /^[a-z0-9_.:-]{1,64}$/i;
+// A slug can still be an id (a UUID, a hash, a long hex or digit run): dropped.
+const ID_LIKE = /[0-9a-f]{12,}|[0-9a-f]{8}-[0-9a-f]{4}-|\d{7,}/i;
+
+/** A closed slug or a bounded finite number, else null: never free text, a path or an id. */
+export function exceptionDetailValue(value: unknown): string | number | null {
+  if (typeof value === "number") return Number.isFinite(value) && Math.abs(value) <= 1e10 ? value : null;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return DETAIL_SLUG.test(trimmed) && !ID_LIKE.test(trimmed) ? trimmed : null;
+}
+
 function frameNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value < 10_000_000 ? value : undefined;
 }
@@ -96,7 +122,17 @@ export function sanitizeExceptionProperties(
   if (exceptionList.length === 0) return null;
   const fingerprint = typeof payload.fingerprint === "string" ? payload.fingerprint.trim() : "";
   const process = typeof payload.process === "string" && PROCESS_VALUES.has(payload.process) ? payload.process : null;
+  const logEvent = exceptionDetailValue(payload.logEvent);
+  const details: Record<string, string | number> = {};
+  if (payload.details && typeof payload.details === "object") {
+    for (const [key, property] of Object.entries(EXCEPTION_DETAIL_PROPERTIES)) {
+      const value = exceptionDetailValue(payload.details[key]);
+      if (value !== null) details[property] = value;
+    }
+  }
   return {
+    ...details,
+    ...(typeof logEvent === "string" ? { log_event: logEvent } : {}),
     $exception_list: exceptionList,
     $exception_level: payload.level,
     ...(fingerprint

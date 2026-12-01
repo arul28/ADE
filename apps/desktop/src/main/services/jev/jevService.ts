@@ -552,7 +552,11 @@ export function createJevService(deps: JevServiceDeps): JevService {
       } else if (result.reason === "auth_rejected") {
         reportOncePerDay("error", "jev.key_rejected", String(result.status ?? 0), { feature, status: result.status ?? null });
       } else if (result.reason === "http_error" || result.reason === "bad_response" || result.reason === "invalid_request") {
-        reportOncePerDay("error", "jev.key_call_failed", `${result.reason}:${result.status ?? 0}`, {
+        // A 502/503/504 is the model provider or a gateway down for a while,
+        // not ADE's to fix: a Sentry log. Every other failure stays an issue.
+        const upstreamDown = result.reason === "http_error"
+          && (result.status === 502 || result.status === 503 || result.status === 504);
+        reportOncePerDay(upstreamDown ? "warn" : "error", "jev.key_call_failed", `${result.reason}:${result.status ?? 0}`, {
           feature,
           outcome: result.reason,
           status: result.status ?? null,

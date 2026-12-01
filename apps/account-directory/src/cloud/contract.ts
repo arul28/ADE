@@ -2725,7 +2725,7 @@ export type AccountModelFavoritesChange = {
   account?: string;
 };
 
-/* ---- The spend cap's counted dollars (`spendCap/`, migration 0088) ---- */
+/* ---- The spend cap's counted dollars (`spendCap/`, migration 0090) ---- */
 
 /** Turns one `POST /account/spend` may carry. */
 export const ACCOUNT_SPEND_MAX_TURNS_PER_REPORT = 100;

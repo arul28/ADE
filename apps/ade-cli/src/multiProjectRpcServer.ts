@@ -1676,7 +1676,7 @@ function findRegisteredProjectRef(
   const typedRoot = readOptionalString(params.rootPath);
   const rootPath = typedRoot ? expandRemoteHome(typedRoot) : typedRoot;
   if (projectId) {
-    return projectRegistry.get(projectId) ?? projectRegistry.get(projectRegistry.resolveMovedProjectId(projectId) ?? "");
+    return projectRegistry.getFollowingMoves(projectId);
   }
   return rootPath ? projectRegistry.findAtRootPath(rootPath) : null;
 }
@@ -1848,9 +1848,9 @@ type HoldCloudWork = <T>(reason: string, ttlMs: number, run: () => Promise<T>) =
  * request for the same folder joins the first (the scaffold service), and a
  * folder that already holds this repository is the answer. Nothing on a cloud
  * computer's busy list sees such a clone, so it is held while it runs; the
- * hold wraps only a real clone.
+ * hold wraps only a real clone. `partialClone`: see `CloneRepositoryOptions`.
  */
-function machineCloneIntoFolder(holdCloudWork: HoldCloudWork | null) {
+function machineCloneIntoFolder(holdCloudWork: HoldCloudWork | null, partialClone = false) {
   const whileFirstCloneHeld = <T>(run: () => Promise<T>): Promise<T> =>
     holdCloudWork ? holdCloudWork("first_clone", 30 * 60_000, run) : run();
   return async (input: CloneProjectInput, beforeClone?: () => Promise<void>): Promise<CloneProjectResult> =>
@@ -1858,6 +1858,7 @@ function machineCloneIntoFolder(holdCloudWork: HoldCloudWork | null) {
       reuseExistingCheckout: true,
       beforeClone,
       wrapClone: whileFirstCloneHeld,
+      partialClone,
     });
 }
 
@@ -1865,14 +1866,16 @@ function machineCloneIntoFolder(holdCloudWork: HoldCloudWork | null) {
  * `machines.cloneForAgent`'s work, for this machine's own brain: a new cloud
  * computer of a server launch sets its lane's repository up at boot, with the
  * same rules (GitHub only, its canonical URL, this machine's own Git
- * sign-in, an existing checkout wins).
+ * sign-in, an existing checkout wins). That launch asks for a partial clone
+ * (`partialClone`), which only a DAEX Cloud computer makes.
  */
 export async function setUpRepositoryOnThisMachine(
   projectRegistry: ProjectRegistry,
   originUrl: string,
   holdCloudWork: HoldCloudWork | null,
+  options: { partialClone?: boolean } = {},
 ): Promise<ProjectRecord> {
-  return await cloneRepositoryForRemoteAgent(projectRegistry, originUrl, machineCloneIntoFolder(holdCloudWork));
+  return await cloneRepositoryForRemoteAgent(projectRegistry, originUrl, machineCloneIntoFolder(holdCloudWork, options.partialClone === true));
 }
 
 function readEventCategory(value: unknown): RuntimeEventCategory | null {
@@ -2284,7 +2287,7 @@ export function createMultiProjectRpcRequestHandler(
     const raw = params[EXPECTED_REPOSITORY_PARAM];
     if (raw === undefined) return;
     const expected = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-    const record = projectRegistry.get(projectId) ?? projectRegistry.get(projectRegistry.resolveMovedProjectId(projectId) ?? "");
+    const record = projectRegistry.getFollowingMoves(projectId);
     let origin: string | null = record?.gitOriginUrl ?? null;
     try {
       if (record) origin = readCheckoutOriginUrl(record.rootPath) ?? origin;
@@ -3555,6 +3558,8 @@ export function createMultiProjectRpcRequestHandler(
         || action === "pairMachine"
         || action === "renameMachine"
         || action === "deleteMachine"
+        || action === "forgetMachine"
+        || action === "unforgetMachine"
       ) {
         reconcileAccountOwnership(currentAccountOwnerUserId());
         const machineDirectory = accountMachineDirectory();
@@ -3578,6 +3583,22 @@ export function createMultiProjectRpcRequestHandler(
             typeof actionArgs.machine === "string" ? actionArgs.machine : "",
             actionArgs.customName,
           );
+          return { domain: "account", action, result, statusHints: {} };
+        }
+        if (action === "forgetMachine" || action === "unforgetMachine") {
+          // "Forget" hides a computer from the account's list on every device
+          // (it stays signed in); "Show again" lists it again. People only for
+          // Forget, like Remove: an agent asks the person instead.
+          if (action === "forgetMachine" && callerIdentityIsAgent(callerIdentity())) {
+            throw new JsonRpcError(
+              JsonRpcErrorCode.policyDenied,
+              "account.forgetMachine is not available to agents. Ask the user to forget the machine in Settings or with `daex machines forget` in their own terminal.",
+            );
+          }
+          const machineKey = typeof actionArgs.machine === "string" ? actionArgs.machine : "";
+          const result = action === "forgetMachine"
+            ? await machineDirectory.forgetMachine(machineKey)
+            : await machineDirectory.unforgetMachine(machineKey);
           return { domain: "account", action, result, statusHints: {} };
         }
         if (action === "deleteMachine") {

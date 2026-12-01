@@ -7,6 +7,7 @@ import { listIgnoredDotenvFiles } from "../projects/projectRemovalState";
 import { projectSecretScopes } from "../secrets/projectSecretService";
 import { capturePasswordsAnalytics } from "../analytics/featureProductAnalytics";
 import { createDomainArgReaders } from "../adeActions/domainArgs";
+import { markFeatureFound } from "../onboarding/featureFound";
 import {
   PROJECT_SECRET_ENV_MAX_BYTES,
   PROJECT_SECRET_ENV_MAX_ENTRIES,
@@ -127,10 +128,10 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
     },
     list: () => passwords.listSummaries(),
     loginsForPage: (args?: unknown) => passwords.loginsForPage(text(objectArg(args).pageUrl), { exactOrigin: objectArg(args).exactOrigin === true }),
-    saveLogin: (args?: unknown) => {
+    saveLogin: async (args?: unknown) => {
       const input = objectArg(args);
       // Only what the caller names: a change by id keeps the rest.
-      return passwords.saveLogin({
+      const saved = await passwords.saveLogin({
         ...(typeof input.id === "string" ? { id: input.id } : {}),
         ...(typeof input.title === "string" ? { title: input.title } : {}),
         ...(Array.isArray(input.origins) ? { origins: input.origins.filter((origin): origin is string => typeof origin === "string") } : {}),
@@ -139,10 +140,12 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
         ...(typeof input.notes === "string" ? { notes: input.notes } : {}),
         ...(typeof input.totpUri === "string" || input.totpUri === null ? { totpUri: input.totpUri as string | null } : {}),
       });
+      markFeatureFound("secrets");
+      return saved;
     },
-    saveSecret: (args?: unknown) => {
+    saveSecret: async (args?: unknown) => {
       const input = objectArg(args);
-      return passwords.saveSecret({
+      const saved = await passwords.saveSecret({
         ...(typeof input.id === "string" ? { id: input.id } : {}),
         name: text(input.name),
         value: text(input.value),
@@ -151,6 +154,8 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
         // Unset keeps the name where it is; only an explicit choice moves it.
         ...(typeof input.deviceOnly === "boolean" ? { deviceOnly: input.deviceOnly } : {}),
       });
+      markFeatureFound("secrets");
+      return saved;
     },
     // A `.env` file's entries, read on this computer: each saved as a secret
     // for one project (or every project), updating a name already there (in
@@ -169,6 +174,7 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
         await passwords.saveSecret({ name, value: entry.value, projectScope });
         (before.has(name) ? result.replaced : result.imported).push(name);
       }
+      if (entries.length > 0) markFeatureFound("secrets");
       return result;
     },
     // A `.env` file in this project's main checkout, on this machine (the
@@ -199,6 +205,7 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
         await passwords.saveSecret({ name, value: entry.value, projectScope });
         (before.has(name) ? result.replaced : result.imported).push(name);
       }
+      if (entries.length > 0) markFeatureFound("secrets");
       return result;
     },
     // The secrets one project's commands get (or those for every project),

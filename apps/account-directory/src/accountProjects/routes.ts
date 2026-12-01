@@ -1,4 +1,5 @@
 import { authenticate, type CallerTokenEnv } from "../callerToken";
+import { refuseSignedOutMachine } from "../machineGrants";
 import { UNREADABLE_REQUEST_MESSAGE, fail, json } from "../cloud/http";
 import { parseMachineKey, parseRepoKey } from "../laneShares/shareRows";
 import { logAccountProject } from "../logging";
@@ -143,6 +144,9 @@ async function routeRequest(request: Request, env: AccountProjectEnv, route: Rou
       ? fail("unavailable", "DAEX can't check your sign-in right now. Try again soon.", 503)
       : fail("unauthorized", "Sign in to DAEX to see your projects.", 401);
   }
+  // A computer removed from the account (its key in `X-ADE-Machine-Key`) is signed out here too.
+  const signedOut = await refuseSignedOutMachine(request, caller.userId, env);
+  if (signedOut) return signedOut;
   const userId = caller.userId;
   const now = Date.now();
   try {

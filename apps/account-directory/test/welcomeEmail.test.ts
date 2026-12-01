@@ -95,9 +95,13 @@ describe("day-2 welcome email", () => {
   it("sends one email per account, retries only what can recover, and ends every row once", async () => {
     const data = sqliteD1();
     const env = environment(data.DB);
-    for (const account of ["ok", "gone", "clerk_down", "resend_down", "resend_key", "lost_answer", "bad_address", "flagged_later"]) {
+    for (const account of ["ok", "gone", "clerk_down", "resend_down", "resend_key", "lost_answer", "bad_address", "flagged_later", "capped", "onboarding_out"]) {
       await signUp(env, account);
     }
+    // A lifecycle email went out yesterday: inside the shared 3-day cap.
+    data.exec("insert into lifecycle_email_log (user_id, campaign_id, occurrence, outcome, claimed_at, sent_at) values ('capped', 'first_success_next_step', '', 'sent', ?, ?)", SIGNED_UP, SIGNED_UP);
+    // "Stop getting-started emails" from a lifecycle email stops this one too.
+    data.exec("insert into email_category_opt_outs (user_id, category, opted_out_at) values ('onboarding_out', 'onboarding', ?)", SIGNED_UP);
     await signUp(env, "team", { private_metadata: { ade_internal: true } });
     // Clerk redelivers: still one row.
     await signUp(env, "ok");
@@ -120,11 +124,13 @@ describe("day-2 welcome email", () => {
 
     expect(data.rows("select user_id, outcome, attempts from welcome_emails order by user_id")).toEqual([
       { user_id: "bad_address", outcome: "failed", attempts: 1 },
+      { user_id: "capped", outcome: "skipped_cap", attempts: 1 },
       { user_id: "clerk_down", outcome: "failed", attempts: 3 },
       { user_id: "flagged_later", outcome: "skipped_internal", attempts: 1 },
       { user_id: "gone", outcome: "skipped_no_account", attempts: 1 },
       { user_id: "lost_answer", outcome: "sent", attempts: 1 },
       { user_id: "ok", outcome: "sent", attempts: 1 },
+      { user_id: "onboarding_out", outcome: "skipped_opted_out", attempts: 1 },
       { user_id: "resend_down", outcome: "failed", attempts: 3 },
       { user_id: "resend_key", outcome: "sent", attempts: 2 },
     ]);

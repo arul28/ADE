@@ -242,7 +242,7 @@ export function createMockAndroidEmulator(): AndroidEmulatorPreloadApi {
     if (known) return { ...known, heldByLaneId: laneId, running: laneState === "booted" ? runningOn(known.name, 5556, true) : null };
     return avd({
       name: laneAvd,
-      displayName: "ADE · android-emulator-suite",
+      displayName: "DAEX · android-emulator-suite",
       ...laneLook,
       adeCreated: true,
       heldByLaneId: laneId,

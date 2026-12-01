@@ -609,7 +609,7 @@ export function createCrossMachineHandoffDestination<TManaged extends { session:
             ...input,
             // The bundle may carry commits the person never pushed.
             publishUpstream: false,
-          }),
+          }, { origin: "move" }),
           deleteLane: async (laneId) => {
             await laneService.delete({ laneId, deleteBranch: false, force: true });
           },
@@ -630,7 +630,7 @@ export function createCrossMachineHandoffDestination<TManaged extends { session:
           name: payload.sourceLane.name,
           description: `Received from ${payload.sourceMachineName}`,
           publishUpstream: false,
-        });
+        }, { origin: "move" });
         bindLane(lane.id);
       }
       record = {

@@ -1,11 +1,11 @@
 import { useMemo, useState } from "react";
-import { Copy, DownloadSimple, GitMerge, RocketLaunch, ShareNetwork } from "@phosphor-icons/react";
+import { GitMerge, RocketLaunch, ShareNetwork } from "@phosphor-icons/react";
 import { WelcomeCardHead } from "../../projects/ProjectWelcomeSidePanels";
 import { formatCompact } from "../../../lib/format";
 import { useAccountStatus } from "../../../lib/account";
-import { localDayKey } from "../../usage/ActivityHeatmap";
+import { localDayKey } from "../../../lib/localDay";
 import { useActivityStore } from "../../../state/activityStore";
-import { Dialog } from "../../ui/dialog";
+import { ShareImageDialog } from "../../shared/ShareImageDialog";
 import { showToast } from "../../app/toast/toastStore";
 import { useHomeData } from "../homeData";
 import { useWidgetPreview, useWidgetSpan } from "../HomeWidgetGrid";
@@ -14,7 +14,6 @@ import { FitList } from "../HomeFitList";
 import { drawShippedShareCard, type ShippedShareData } from "./shippedShareCard";
 import { startOfLocalWeek, useLocalDayStart } from "./widgetHooks";
 import "../homeWidgets.css";
-import { isAdeAvailable } from "../../../lib/adeAvailability";
 
 /**
  * What you shipped since Monday: PRs merged across projects (the open
@@ -116,7 +115,6 @@ export default function ShippedWidget({ item }: HomeWidgetProps) {
       <span className="kit-num ade-shipped-num">{merge.repo}{merge.number != null ? ` #${merge.number}` : ""}</span>
     </button>
   );
-  const shareBridge = isAdeAvailable(window.ade?.home?.share) ? window.ade.home.share : undefined;
   const fileName = `ade-shipped-${localDayKey(weekStart)}.png`;
 
   return (
@@ -178,47 +176,14 @@ export default function ShippedWidget({ item }: HomeWidgetProps) {
         ) : null}
       </div>
       {share ? (
-        <Dialog
-          open
-          onOpenChange={(open) => (open ? null : setShare(null))}
+        <ShareImageDialog
+          url={share.url}
+          alt={`Shipped this week: ${share.data.merged} PRs merged`}
           title="Share Shipped this week"
           description="An image of this week's numbers. Nothing is uploaded."
-          width={720}
-          footer={(
-            <div className="ade-shipped-share-actions">
-              <button
-                type="button"
-                className="kit-btn"
-                disabled={!shareBridge}
-                onClick={() => {
-                  void shareBridge?.saveImage({ pngDataUrl: share.url, fileName }).then((result) => {
-                    if (result.ok) showToast({ tone: "success", title: "Image saved", message: result.path, durationMs: 3000 });
-                    else if (!result.canceled) showToast({ tone: "error", title: "Couldn't save the image", message: result.error });
-                  });
-                }}
-              >
-                <DownloadSimple size={13} aria-hidden /> Save as…
-              </button>
-              <button
-                type="button"
-                className="kit-btn kit-btn-primary"
-                onClick={() => {
-                  const copy = shareBridge
-                    ? shareBridge.copyImage(share.url)
-                    : fetch(share.url).then((response) => response.blob()).then((blob) => navigator.clipboard.write([new ClipboardItem({ "image/png": blob })])).then(() => ({ ok: true as const }));
-                  void copy.then((result) => {
-                    if (result.ok) showToast({ id: "home-shipped-copied", tone: "success", title: "Image copied", durationMs: 1800 });
-                    else showToast({ tone: "error", title: "Couldn't copy the image" });
-                  }).catch(() => showToast({ tone: "error", title: "Couldn't copy the image" }));
-                }}
-              >
-                <Copy size={13} aria-hidden /> Copy image
-              </button>
-            </div>
-          )}
-        >
-          <img className="ade-shipped-share-preview" src={share.url} alt={`Shipped this week: ${share.data.merged} PRs merged`} />
-        </Dialog>
+          fileName={fileName}
+          onClose={() => setShare(null)}
+        />
       ) : null}
     </section>
   );

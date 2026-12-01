@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { localDayKey } from "../../lib/localDay";
 import type { AdeUsageDailyPoint } from "../../../shared/types";
 import { usePrefersMoreContrast } from "../../hooks/usePrefersMoreContrast";
 import { type ThemeId, useAppStore } from "../../state/appStore";
@@ -201,12 +202,6 @@ export function useHeatmapCells(points: AdeUsageDailyPoint[]): HeatmapCell[] {
     const levels = bucketActivityIntensity(scoreActivityDays(ordered));
     return ordered.map((point, index) => ({ point, level: levels[index] ?? 0 }));
   }, [points]);
-}
-
-/** Local calendar day as `YYYY-MM-DD`, matching the daily-point key format. */
-export function localDayKey(now: Date = new Date()): string {
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
 type LevelStyles = {

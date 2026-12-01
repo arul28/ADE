@@ -755,6 +755,11 @@ function legacyMachineDeliveryPurgeStatements(
  * reachable through it immediately, not only once something clears the
  * revocation. The staleness sweep passes `revoke: false` precisely because the
  * machine was never removed — it just went quiet — so its own devices stay.
+ *
+ * `signOut` (the directory's "Remove from account") also marks the key signed
+ * out, so the vault, settings and passwords refuse a request naming it in
+ * `X-ADE-Machine-Key`. A later plain purge never clears the mark; only the
+ * directory's re-pair (which deletes the row) does.
  */
 async function purgeAccountMachineActivity(
   env: AttentionRelayEnv,
@@ -763,6 +768,7 @@ async function purgeAccountMachineActivity(
     machineKey: string;
     now: string;
     revoke: boolean;
+    signOut?: boolean;
   },
 ): Promise<AccountMachinePurgeResult> {
   const removedItemsRow = await env.DB.prepare(`
@@ -781,11 +787,12 @@ async function purgeAccountMachineActivity(
   ];
   if (args.revoke) {
     statements.push(env.DB.prepare(`
-      insert into attention_revoked_machines(user_id, machine_key, revoked_at)
-      values (?, ?, ?)
+      insert into attention_revoked_machines(user_id, machine_key, revoked_at, sign_out)
+      values (?, ?, ?, ?)
       on conflict(user_id, machine_key) do update set
-        revoked_at = excluded.revoked_at
-    `).bind(args.userId, args.machineKey, args.now));
+        revoked_at = excluded.revoked_at,
+        sign_out = max(attention_revoked_machines.sign_out, excluded.sign_out)
+    `).bind(args.userId, args.machineKey, args.now, args.signOut ? 1 : 0));
     statements.push(...legacyMachineDeliveryPurgeStatements(env, args.machineKey));
   }
   const revision = await commitAttentionRevision(
@@ -813,6 +820,32 @@ async function purgeAccountMachineActivity(
     revision,
     removedItems: Number(removedItemsRow?.count ?? 0),
   };
+}
+
+/**
+ * The refusal for a request whose `X-ADE-Machine-Key` names a computer the
+ * account removed and signed out, or null. No header, no read: one point
+ * lookup on the primary key otherwise.
+ */
+async function refuseSignedOutMachine(
+  request: Request,
+  env: AttentionRelayEnv,
+  userId: string,
+): Promise<Response | null> {
+  const machineKey = request.headers.get("x-ade-machine-key")?.trim() ?? "";
+  if (!machineKey || machineKey.length > 128) return null;
+  const row = await env.DB
+    .prepare("select revoked_at from attention_revoked_machines where user_id = ? and machine_key = ? and sign_out = 1")
+    .bind(userId, machineKey)
+    .first<{ revoked_at: string }>();
+  if (!row) return null;
+  const revokedAt = Date.parse(row.revoked_at);
+  return json({
+    ok: false,
+    error: "This computer was removed from your account and signed out. Sign in again to use it.",
+    code: "machine_signed_out",
+    revokedAt: Number.isFinite(revokedAt) ? revokedAt : null,
+  }, { status: 403 });
 }
 
 async function accountMachineRevokedAt(
@@ -4091,12 +4124,36 @@ async function accountKnowsMachine(
  * (idle rows carry no expiry) and it keeps publishing new ones.
  */
 async function handleAccountMachineRemoval(
+  request: Request,
   env: AttentionRelayEnv,
+  url: URL,
   userId: string,
   machineKey: string,
 ): Promise<Response> {
   if (!requiredString(machineKey, 128)) {
     return json({ ok: false, error: "invalid machine key" }, { status: 400 });
+  }
+  // The directory's two variants: `?revoke=0` ("Forget": Activity out, the
+  // machine stays signed in and unblocked) and `?signOut=1` ("Remove from
+  // account": blocked and signed out). Both change what a machine may do, so
+  // both need directory provenance; the plain purge keeps working for the
+  // clients that call it themselves.
+  const keepUnblocked = url.searchParams.get("revoke") === "0";
+  const signOut = url.searchParams.get("signOut") === "1";
+  if (keepUnblocked || signOut) {
+    if (keepUnblocked && signOut) return json({ ok: false, error: "invalid removal" }, { status: 400 });
+    const provenance = assertDirectoryProvenance(request, env);
+    if ("response" in provenance) return provenance.response;
+    const now = new Date().toISOString();
+    // The directory checked that this account holds the key before asking.
+    const purge = await purgeAccountMachineActivity(env, { userId, machineKey, now, revoke: signOut, signOut });
+    return json({
+      ok: true,
+      machineKey,
+      revision: purge.revision,
+      removedItems: purge.removedItems,
+      revokedAt: signOut ? now : null,
+    });
   }
   const now = new Date().toISOString();
   // Revoke only a machine this account currently holds. `machineKey` is a path
@@ -4770,6 +4827,12 @@ async function handleAuthorizedAttentionAccountRequest(
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts[0] !== "attention" || parts[1] !== "account") return null;
   const route = parts.slice(2);
+  // A computer the account removed is signed out of the routes that hold the
+  // account's secrets and settings (`X-ADE-Machine-Key`, sent by DAEX builds).
+  if (route[0] === "settings" || route[0] === "vault" || route[0] === "passwords") {
+    const signedOut = await refuseSignedOutMachine(request, env, userId);
+    if (signedOut) return signedOut;
+  }
   // Account settings own their own module: they share this Worker's auth and
   // its D1 binding, but nothing else about Attention. Matched first because it
   // is a self-contained prefix and returns null when the path is not its own.
@@ -4852,7 +4915,9 @@ async function handleAuthorizedAttentionAccountRequest(
     const machineKey = decodePathSegment(route[1]);
     if (machineKey === null) return attentionRouteNotFound();
     return await handleAccountMachineRemoval(
+      request,
       env,
+      url,
       userId,
       machineKey,
     );

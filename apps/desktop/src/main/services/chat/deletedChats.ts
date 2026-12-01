@@ -27,6 +27,7 @@ import { laneDisplayName } from "../../../shared/laneDisplayName";
 import { hasTable, openReadOnlyDatabase } from "../projects/readOnlySqlite";
 import { assertStorageAnswering } from "../state/unansweringRoots";
 import { createDeletedChatLocator, type DeletedChatSource, type LoggerLike } from "./deletedChatLocator";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { BRAND } from "../../../shared/brand";
 
 /**
@@ -766,6 +767,7 @@ export function createDeletedChatsService(deps: DeletedChatsServiceDeps) {
         snapshot,
       });
       hideDeletedChats(requireDb(), [row.id], "reopened", result.sessionId);
+      markFeatureFound("recently-deleted");
       locator.invalidate();
       const label = importProviderLabel(row.externalProvider);
       const notice = result.notice ?? (result.mode === "fresh"
@@ -838,6 +840,7 @@ export function createDeletedChatsService(deps: DeletedChatsServiceDeps) {
         env: source.env,
       });
       hideDeletedChats(requireDb(), [row.id], "reopened", result.chatSessionId);
+      markFeatureFound("recently-deleted");
       locator.invalidate();
       return {
         chatSessionId: result.chatSessionId,

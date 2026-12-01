@@ -323,27 +323,33 @@ async function copyLinuxDesktopDriver(bundleRoot, target) {
 
 /**
  * The macOS helpers a standalone brain spawns itself: the simulator helper
- * (iOS simulators, the phone viewer) and the demo engine. Built by
- * apps/desktop/scripts/build-sim-helper.mjs and build-ade-media.mjs into
+ * (iOS simulators, the phone viewer), the demo engine and the lane-screen
+ * driver. Built by apps/desktop/scripts/build-sim-helper.mjs,
+ * build-ade-media.mjs and build-mac-desktop-driver.mjs into
  * apps/desktop/resources/native. `ade brain update` installs this archive at
  * <ADE_RUNTIME_ROOT>, and the brain looks in <ADE_RUNTIME_ROOT>/native first
  * (nativeHelperPaths.standaloneNativeHelperCandidates), so it runs a helper
- * of its own build even when ADE.app is older or missing. The Mac Desktop
- * driver is deliberately NOT shipped here: its Screen Recording and
- * Accessibility grants belong to the app's signed copy.
+ * of its own build even when ADE.app is older or missing. The driver is what
+ * gives a DAEX Cloud Mac (no app there) its `daex screen`; on a person's Mac
+ * the app's signed copy is used first, so the grants a person gave the app
+ * still apply.
  *
  * The release build sets ADE_REQUIRE_DARWIN_NATIVE_HELPERS=1 so a missing
  * helper fails the job; a local package without Swift skips with a warning.
  */
-const DARWIN_RUNTIME_NATIVE_HELPERS = ["ade-sim-helper", "ade-media"];
+const DARWIN_RUNTIME_NATIVE_HELPERS = {
+  "ade-sim-helper": "npm --prefix apps/desktop run build:sim-helper",
+  "ade-media": "npm --prefix apps/desktop run build:ade-media",
+  "ade-desktop-driver": "node apps/desktop/scripts/build-mac-desktop-driver.mjs",
+};
 
 async function copyDarwinNativeHelpers(bundleRoot, target) {
   if (!target.startsWith("darwin-")) return [];
   const copied = [];
-  for (const name of DARWIN_RUNTIME_NATIVE_HELPERS) {
+  for (const [name, buildCommand] of Object.entries(DARWIN_RUNTIME_NATIVE_HELPERS)) {
     const source = path.join(packageRoot, "..", "desktop", "resources", "native", name);
     if (!(await exists(source))) {
-      const message = `no ${name} built for ${target} (${source}); run npm --prefix apps/desktop run build:${name === "ade-media" ? "ade-media" : "sim-helper"}`;
+      const message = `no ${name} built for ${target} (${source}); run ${buildCommand}`;
       if (process.env.ADE_REQUIRE_DARWIN_NATIVE_HELPERS === "1") throw new Error(message);
       process.stderr.write(`[package-native-deps] warning: ${message}. A standalone brain will use the installed ADE app's copy.\n`);
       continue;
@@ -355,6 +361,22 @@ async function copyDarwinNativeHelpers(bundleRoot, target) {
     copied.push(name);
   }
   return copied;
+}
+
+/**
+ * The DAEX Cloud Mac's drive scripts (infra/ade-cloud-mac/drive), at
+ * <ADE_RUNTIME_ROOT>/cloud-mac. A cloud Mac's drive keeps the scripts its
+ * template was built with; a brain that starts there brings them to its own
+ * build's (cloudMacDriveScripts.ts), so a drive gets new boot, update and
+ * screen steps with the release, without a new template.
+ */
+async function copyCloudMacDriveScripts(bundleRoot, target) {
+  if (!target.startsWith("darwin-")) return;
+  const source = path.join(packageRoot, "..", "..", "infra", "ade-cloud-mac", "drive");
+  if (!(await exists(source))) throw new Error(`Missing the DAEX Cloud Mac drive scripts at ${source}.`);
+  const destination = path.join(bundleRoot, "cloud-mac");
+  await fs.rm(destination, { recursive: true, force: true });
+  await fs.cp(source, destination, { recursive: true, verbatimSymlinks: true });
 }
 
 /**
@@ -487,6 +509,7 @@ async function main() {
   await copyCrsqliteExtension(bundleRoot, args.target);
   await copyLinuxDesktopDriver(bundleRoot, args.target);
   await copyDarwinNativeHelpers(bundleRoot, args.target);
+  await copyCloudMacDriveScripts(bundleRoot, args.target);
   await copyAndroidScrcpyServer(bundleRoot);
   await chmodRuntimeExecutables(bundleRoot, args.target);
   await writeManifest(bundleRoot, args.target, copied, inlined);

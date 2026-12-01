@@ -34,6 +34,8 @@ import { useUsageHeaderPreferences } from "./usageHeaderPreferences";
 import { humanizeProvider } from "./usageProviderNames";
 import { HeaderCloudPanel, HeaderCloudRing, headerCloudTitle } from "./HeaderCloudMeter";
 import { useCloudAccount } from "../../state/cloudAccountStore";
+import { UsageMonthCard } from "./UsageMonthCard";
+import { useRecentStats } from "../projects/ProjectWelcomeHome";
 
 
 function ProviderLogo({ provider, size = 14 }: { provider: UsageProvider; size?: number }) {
@@ -483,6 +485,7 @@ export function HeaderUsageControl({
       >
         <div className="flex flex-col gap-3 px-3 pb-3 pt-2">
           {cloudAccount ? <HeaderCloudPanel state={cloudAccount} onNavigate={() => setOpen(false)} /> : null}
+          <HeaderMonthRecap />
           <UsageLimitsBand nowMs={nowMs} usage={usage} />
           <button
             type="button"
@@ -500,3 +503,14 @@ export function HeaderUsageControl({
     </>
   );
 }
+
+/**
+ * This month across every machine, from the account-wide stats Home reads
+ * too (one cached read in main). Mounted only while the popover is open.
+ */
+function HeaderMonthRecap() {
+  const stats = useRecentStats();
+  if (!stats || stats === "unavailable") return null;
+  return <UsageMonthCard stats={stats} compact />;
+}
+

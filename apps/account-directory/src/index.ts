@@ -25,6 +25,7 @@ import { reportJobFailure, reportRequest, type PostHogLogsEnv } from "./posthogL
 import { sentryOptions, type SentryEnv } from "./sentry";
 import { scrubString } from "./sentryScrub";
 import { cleanupExpiredPairingGrants } from "./pairingGrants";
+import { runMachineGrantRevokes, type MachineGrantEnv } from "./machineGrants";
 import { cleanupExpiredDeviceAuthorizations } from "./deviceAuthorization";
 import {
   cleanupDiagnosticsUploadDays,
@@ -57,6 +58,7 @@ import { handleAccountSelfDeleteRequest, isAccountSelfDeleteRequest } from "./ac
 import { runGithubAppCron } from "./githubApp/grants";
 import { runStripeBackstopCron } from "./cloud/stripeBackstop";
 import { handleUnsubscribeRequest, isUnsubscribeRequest, runWelcomeEmails, type WelcomeEmailEnv } from "./welcomeEmail";
+import { handleOwnerLifecycleRequest, isOwnerLifecycleRequest, runLifecycleEmails, type LifecycleEmailEnv } from "./lifecycleEmail/engine";
 import {
   cleanupUsageResearch,
   handleUsageResearchRequest,
@@ -66,7 +68,7 @@ import {
 
 type WorkerEnv = DiagnosticsEnv & UsageResearchEnv & ModelRegistryEnv & MusicDeveloperTokenEnv & JevBonusEnv
   & SignupAnalyticsEnv & SentryEnv & PostHogLogsEnv & CloudEnv & LaneShareEnv & AccountProjectEnv & GithubAppEnv
-  & LatestReleasesEnv & WelcomeEmailEnv;
+  & LatestReleasesEnv & WelcomeEmailEnv & MachineGrantEnv & LifecycleEmailEnv;
 
 const WORKER_NAME = "ade-account-directory";
 
@@ -120,6 +122,9 @@ function route(request: Request, env: WorkerEnv, ctx?: ExecutionContext): Promis
   // under /cloud refuses an account the owner blocked (403), except a launch's
   // join, which a new computer makes with its one-time code, and the owner's
   // block routes, which take CLOUD_OWNER_TOKEN instead (safety.ts).
+  // The owner's lifecycle emails (`lifecycleEmail/engine.ts`): CLOUD_OWNER_TOKEN
+  // only, no CORS. Matched before the rest of /cloud, which it sits beside.
+  if (isOwnerLifecycleRequest(url)) return handleOwnerLifecycleRequest(request, env);
   if (isCloudRequest(url)) return handleCloudRequest(request, env, held.waitUntil);
   // Stripe's webhook (signed, so no bearer) and the page
   // Stripe sends a person back to after Checkout or the billing portal.
@@ -214,6 +219,10 @@ export default Sentry.withSentry(sentryOptions, {
       await Promise.all([
         settle("device_authorizations", () => cleanupExpiredDeviceAuthorizations(env)),
         settle("pairing_grants", () => cleanupExpiredPairingGrants(env)),
+        // Sign-in grants of removed computers whose revoke at Clerk is due (a
+        // failed call's retry, a deleted DAEX Cloud computer's, a re-sign-in's
+        // old grant). One indexed read when none is due (`machineGrants.ts`).
+        settle("machine_grants", () => runMachineGrantRevokes(env, Date.now())),
         // Only today's budget row is ever read; the rest is kept for a week so a
         // support question about a fleet-wide refusal still has a row to point at.
         settle("diagnostics_upload_days", () => cleanupDiagnosticsUploadDays(env)),
@@ -266,6 +275,10 @@ export default Sentry.withSentry(sentryOptions, {
         // The day-2 getting-started email: minute 4 of every ten, up to 20
         // due rows. One indexed read when none is due; nothing on other ticks.
         settle("welcome_emails", () => runWelcomeEmails(env, event.scheduledTime)),
+        // Lifecycle emails (`lifecycleEmail/`): minute 7 of every ten, the
+        // campaigns the owner turned on (all start off). One read of the
+        // switches when none is on or due; nothing on other ticks.
+        settle("lifecycle_emails", () => runLifecycleEmails(env, event.scheduledTime)),
         // Sponsored cards (`cloud/gravity.ts`): minutes 23 and 53 delete where
         // people watched from (IP, user agent, device) and reply answers a day
         // old, for every account. Nothing on other ticks.

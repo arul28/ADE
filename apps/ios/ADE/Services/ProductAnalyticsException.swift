@@ -38,6 +38,22 @@ struct ADEAnalyticsExceptionReport {
   /// The ADE screen shown last (Sentry's `screen` tag). A hang's stack rarely
   /// holds an ADE frame, so it is what tells which view hung.
   var screen: String? = nil
+  /// An app hang's `ade_hang` context (`CrashReporting.groupAppHang`): what
+  /// fed the main thread before it and how throttled the phone was.
+  var hang: Hang? = nil
+
+  struct Hang {
+    struct Publishes {
+      var last10s: Int?
+      var peakPerSecond: Int?
+    }
+
+    var secondsSinceLaunch: Int?
+    var lowPowerMode: Bool?
+    var thermalState: String?
+    /// Per watched model (`CrashReporting.watchPublishes`' source).
+    var publishes: [String: Publishes] = [:]
+  }
 }
 
 extension ProductAnalytics {
@@ -149,6 +165,39 @@ extension ProductAnalytics {
     // Only one of ADE's own screen names, never free text.
     if let screen = report.screen, ADEAnalyticsScreen(rawValue: screen) != nil {
       properties["screen"] = screen
+    }
+    if let hang = report.hang {
+      properties.merge(sanitizedHangProperties(hang)) { current, _ in current }
+    }
+    return properties
+  }
+
+  /// The models `CrashReporting.watchPublishes` counts. A source outside
+  /// this list is dropped, so a property name is never built from free text.
+  private static let hangPublishSources = ["sync", "fleet", "account"]
+  private static let hangThermalStates: Set<String> = ["nominal", "fair", "serious", "critical", "unknown"]
+
+  /// An app hang's context as flat `hang_*` properties: counts in range and
+  /// closed words only.
+  private static func sanitizedHangProperties(_ hang: ADEAnalyticsExceptionReport.Hang) -> [String: Any] {
+    var properties: [String: Any] = [:]
+    if let seconds = hang.secondsSinceLaunch, (0..<10_000_000).contains(seconds) {
+      properties["hang_seconds_since_launch"] = seconds
+    }
+    if let lowPowerMode = hang.lowPowerMode {
+      properties["hang_low_power_mode"] = lowPowerMode
+    }
+    if let thermalState = hang.thermalState, hangThermalStates.contains(thermalState) {
+      properties["hang_thermal_state"] = thermalState
+    }
+    for source in hangPublishSources {
+      guard let publishes = hang.publishes[source] else { continue }
+      if let count = publishes.last10s, (0...10_000_000).contains(count) {
+        properties["hang_publishes_\(source)_last_10s"] = count
+      }
+      if let peak = publishes.peakPerSecond, (0...10_000_000).contains(peak) {
+        properties["hang_publishes_\(source)_peak_per_second"] = peak
+      }
     }
     return properties
   }

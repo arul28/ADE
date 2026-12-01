@@ -1,0 +1,79 @@
+---
+title: "Devin"
+description: "Run Cognition's Devin CLI in DAEX as a chat or in a terminal, with your Devin login or a Windsurf API key. In preview."
+icon: "user-astronaut"
+---
+
+Devin is Cognition's coding agent. DAEX runs its own copy of the Devin CLI for each machine, downloaded the first time it is needed, and drives chats over the Agent Client Protocol (ACP). Devin in DAEX is in preview.
+
+<Frame caption="Devin in Settings › Providers: its sign-in, status and models on this machine.">
+  <img src="/media/current/provider-devin.jpg" alt="The Devin page in DAEX Settings › Providers" />
+</Frame>
+
+## Connect
+
+<Steps>
+  <Step title="Open Settings › Providers › Devin">
+    Pick the machine at the top. An existing `devin auth login` on that machine is reused.
+  </Step>
+  <Step title="Sign in or add a key">
+    Choose **Sign in**. DAEX runs `devin auth login` with its copy: open the link, then paste the code back. Or add a Windsurf API key (`WINDSURF_API_KEY`) in the **API keys** panel; Devin reads it first.
+  </Step>
+</Steps>
+
+- **DAEX Cloud.** Sign-ins from your computers reach your cloud computers. You can also save a Windsurf API key for DAEX Cloud.
+
+## Chat and CLI
+
+| Surface | How DAEX runs it | What DAEX sees |
+|---|---|---|
+| **Chat** | `devin acp` on DAEX's shared ACP host, in DAEX's own process (never Devin's shared background daemon), so DAEX's key, model and copy apply. | Typed events: turns, tool calls, approvals, images. |
+| **CLI** | The `devin` program in a DAEX terminal. | The screen only. Turn status is read from output and quiet time. |
+
+## Permission modes
+
+Devin uses its own modes and names. A chat has five; a terminal has six.
+
+| Mode | What it does | Chat | CLI |
+|---|---|:-:|:-:|
+| **Normal** | Asks before it edits files or runs commands. | No | Yes |
+| **Code** (chat) / **Accept edits** (CLI) | Edits files in the workspace without asking. | Yes | Yes |
+| **Smart** | Runs what a fast model judges safe and asks for the rest. | Yes | Yes |
+| **Ask** | Answers questions and does not change code. | Yes | Yes |
+| **Plan** | Plans changes before it implements them. | Yes | Yes |
+| **Bypass Permissions** (chat) / **Bypass** (CLI) | Runs every tool without asking, unless your organization requires approval. | Yes | Yes |
+
+A chat given **Normal** runs as Ask (read-only), never as Code. If Devin refuses Ask or Plan, the chat stops rather than running with edits. DAEX does not offer Devin's sandboxed autonomous mode. See [Permissions](/configuration/permissions).
+
+## Models
+
+The picker lists the models `devin models list` reports for your account (empty until you sign in). Devin is not available as a harness for [custom providers](/configuration/ai-providers#custom-providers).
+
+## Known limits
+
+- Local sessions have no org Knowledge, Playbooks or Secrets.
+- Devin has no resume or fork. DAEX rejoins a chat by reloading its session.
+- Devin's download site serves only its newest release, so DAEX moves to that release when its pinned one is gone.
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Devin asks you to log in when you send">
+    Devin opens a session without a login and only fails when you send. Choose **Sign in** on the provider page, or add a Windsurf API key.
+  </Accordion>
+  <Accordion title="No models in the picker">
+    Devin lists models only after you sign in. Sign in, then choose **Refresh**.
+  </Accordion>
+  <Accordion title="Devin couldn't download">
+    DAEX falls forward to Devin's current release when the pinned one was removed. If that also fails, choose **Retry download** on the provider page.
+  </Accordion>
+</AccordionGroup>
+
+<CardGroup cols={2}>
+  <Card title="AI providers" icon="brain" href="/configuration/ai-providers">
+    Sign-ins, API keys, custom providers and free models.
+  </Card>
+  <Card title="Agents and models" icon="robot" href="/concepts/agents-and-models">
+    All 13 agents, chats vs CLI sessions, and the model picker.
+  </Card>
+</CardGroup>

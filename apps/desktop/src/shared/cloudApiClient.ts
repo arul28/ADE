@@ -13,6 +13,7 @@
  * this client is for the routes they don't call.
  */
 
+import { ACCOUNT_MACHINE_KEY_HEADER } from "./accountDirectory";
 import {
   CLOUD_CAPSULE_UPLOAD_HEADER,
   CLOUD_CHAT_PROOF_MIME,
@@ -134,6 +135,7 @@ import {
   type CloudPhoneState,
 } from "../../../account-directory/src/cloud/contract";
 import { BRAND } from "./brand";
+import { markExpected } from "./expectedError";
 import type { CloudSponsoredRefusal } from "./adeCloud";
 import { cloudClientHeaders } from "./cloudClientHeaders";
 
@@ -148,6 +150,22 @@ export type CloudApiClientOptions = {
   /** Per call; a file upload gets four times this. */
   timeoutMs?: number;
 };
+
+/**
+ * This DAEX computer's machine identity for account calls, installed once per
+ * process by the brain and the desktop app (never by the hosted web client,
+ * so a browser never sends it). Every authorized call then carries
+ * `X-ADE-Machine-Key`, and a `403 machine_signed_out` (this computer was
+ * removed from the account) is reported to `onMachineSignedOut`.
+ */
+let processMachineIdentity: {
+  machineKey: () => string | null;
+  onMachineSignedOut?: (input: { revokedAt: string | null }) => void;
+} | null = null;
+
+export function setCloudApiMachineIdentity(identity: typeof processMachineIdentity): void {
+  processMachineIdentity = identity;
+}
 
 export class CloudApiError extends Error {
   constructor(
@@ -197,7 +215,8 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     // One limit for the whole call: the sign-in token's wait counts against it, and the fetch gets what is left.
     const limitMs = init.timeoutMs ?? timeoutMs;
     const startedAt = Date.now();
-    const outOfTime = () => new CloudApiError(`${BRAND.CLOUD_NAME} did not answer in time. Try again.`, "timeout", 0);
+    // The connection or the server's time, not a defect: marked so Sentry keeps it as a log, not an issue.
+    const outOfTime = () => markExpected(new CloudApiError(`${BRAND.CLOUD_NAME} did not answer in time. Try again.`, "timeout", 0), "network");
     // Every call says this build knows Pricing v3 (`cloudClientHeaders`): the server
     // treats a call without it as an older build (no `pricing`, the old ad rules).
     const headers: Record<string, string> = { accept: "application/json", ...cloudClientHeaders(), ...init.headers };
@@ -213,6 +232,13 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
       const token = await Promise.race([tokenWait, late]).finally(() => clearTimeout(timer));
       if (!token) throw new CloudApiError(`Sign in to ${BRAND.NAME} to use ${BRAND.CLOUD_NAME}.`, "unauthorized", 401);
       headers.authorization = `Bearer ${token}`;
+      let machineKey: string | null = null;
+      try {
+        machineKey = processMachineIdentity?.machineKey()?.trim() || null;
+      } catch {
+        machineKey = null;
+      }
+      if (machineKey) headers[ACCOUNT_MACHINE_KEY_HEADER] = machineKey;
     }
     const leftMs = limitMs - (Date.now() - startedAt);
     if (leftMs <= 0) throw outOfTime();
@@ -226,7 +252,7 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     }
     const noAnswer = (error: unknown): CloudApiError => {
       const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
-      return new CloudApiError(timedOut ? `${BRAND.CLOUD_NAME} did not answer in time. Try again.` : `${BRAND.CLOUD_NAME} can't be reached. Check your connection.`, timedOut ? "timeout" : "network", 0);
+      return markExpected(new CloudApiError(timedOut ? `${BRAND.CLOUD_NAME} did not answer in time. Try again.` : `${BRAND.CLOUD_NAME} can't be reached. Check your connection.`, timedOut ? "timeout" : "network", 0), "network");
     };
     let response: Response;
     try {
@@ -249,6 +275,17 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
       parsed = null;
     }
     if (!response.ok) {
+      if (response.status === 403 && parsed && typeof parsed === "object" && (parsed as { code?: unknown }).code === "machine_signed_out") {
+        const revokedAt = (parsed as { revokedAt?: unknown }).revokedAt;
+        try {
+          processMachineIdentity?.onMachineSignedOut?.({
+            revokedAt: typeof revokedAt === "number" && Number.isFinite(revokedAt) ? new Date(revokedAt).toISOString() : null,
+          });
+        } catch {
+          // The refusal below is still the caller's answer.
+        }
+        throw new CloudApiError(`This computer was removed from your ${BRAND.NAME} account and signed out.`, "machine_signed_out", 403);
+      }
       const error = parsed && typeof parsed === "object" ? (parsed as { error?: { code?: unknown; message?: unknown; reason?: unknown } }).error : undefined;
       throw new CloudApiError(
         typeof error?.message === "string" ? error.message : `${BRAND.CLOUD_NAME} answered ${response.status}.`,

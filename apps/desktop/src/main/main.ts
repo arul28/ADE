@@ -470,7 +470,7 @@ import { createAdeCliService } from "./services/cli/adeCliService";
 import { runAdeCliAutoInstall } from "./services/cli/adeCliAutoInstall";
 import { createDevToolsService } from "./services/devTools/devToolsService";
 import { createOnboardingService } from "./services/onboarding/onboardingService";
-import { createAutomationService } from "./services/automations/automationService";
+import { createAutomationService, dispatchLaneAutomation } from "./services/automations/automationService";
 import { createAutomationPlannerService } from "./services/automations/automationPlannerService";
 import { createAutomationSecretService } from "./services/automations/automationSecretService";
 import { createProjectSecretService } from "./services/secrets/projectSecretService";
@@ -938,6 +938,7 @@ function installAdeCliForTerminalInBackground(
       logger,
       readState: () => readGlobalState(globalStatePath),
       writeState: (state) => writeGlobalState(globalStatePath, state),
+      appVersion: app.getVersion(),
       repairRequestPath: path.join(resolveMachineAdeLayout().runtimeDir, "cli-shim-repair-request"),
     }).catch((error) => {
       logger.warn("ade_cli.auto_install_failed", {
@@ -2330,7 +2331,14 @@ app.whenReady().then(async () => {
   let machineTrustResetRestartRequired = false;
   if (app.isPackaged) {
     try {
-      machineTrustResetRestartRequired = runMachineTrustResetMigration(machineAdeLayout).restartRequired;
+      machineTrustResetRestartRequired = runMachineTrustResetMigration(machineAdeLayout, {
+        // The state migration returns early (didRun false) only when a desktop
+        // finished a launch on this home. With neither that nor any saved
+        // project (a remote one counts: the desktop paired that machine), only
+        // the CLI has used the home (a server set up with install.sh): its
+        // pairings are current and must survive.
+        desktopUsedHomeBefore: !machineStateMigration.didRun || (saved.recentProjects ?? []).length > 0,
+      }).restartRequired;
     } catch (error) {
       // Leave the reset incomplete so the next launch retries. A filesystem
       // permission problem must not prevent ADE itself from starting. The
@@ -4784,6 +4792,7 @@ app.whenReady().then(async () => {
       onLifecycleEvent: (event) => {
         emitProjectEvent(projectRoot, IPC.lanesLifecycleEvent, event);
         if (event.laneId) searchServiceHolder.current?.notifyLaneActivity(event.laneId);
+        dispatchLaneAutomation(automationService, event);
         // A deleted or archived lane's browser tabs stay open and become free.
         if ((event.type === "lane-archived" || event.type === "lane-deleted") && event.laneId) {
           builtInBrowserService.releaseLaneTabs({ laneId: event.laneId });

@@ -2,7 +2,8 @@ import { createLocalStore, finiteNumber } from "./localStore";
 
 /**
  * One budget for everything ADE shows that the person did not ask for:
- * "What's new" opening by itself, feature tip cards and surveys. Each keeps
+ * "What's new" opening by itself, feature tip cards, "Found" toasts and
+ * surveys. Each keeps
  * its own pace too; this is the cap over all of them together, so a day
  * never brings a What's new, a tip and a survey on top of each other.
  *

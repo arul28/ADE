@@ -1099,13 +1099,25 @@ function forgetMachineStatements(env: CloudDb, computer: ComputerRow, now: numbe
   };
   return [
     ...machineCopiesGoneStatements(env.DB, computer.user_id, key, now, unshared),
+    // Signed out with it (`sign_out = 1`): a brain still running on a copy of
+    // its drive is told so and signs itself out.
     env.DB.prepare(`
-      insert into revoked_machines (user_id, machine_key, device_id, revoked_at)
-      select user_id, machine_key, device_id, ? from machines where user_id = ? and machine_key = ? and ${unshared.sql}
-      on conflict (user_id, machine_key) do update set revoked_at = excluded.revoked_at
+      insert into revoked_machines (user_id, machine_key, device_id, revoked_at, reason, sign_out)
+      select user_id, machine_key, device_id, ?, 'cloud_deleted', 1 from machines where user_id = ? and machine_key = ? and ${unshared.sql}
+      on conflict (user_id, machine_key) do update set revoked_at = excluded.revoked_at, reason = excluded.reason, sign_out = 1
     `).bind(now, computer.user_id, key, ...unshared.binds),
     env.DB.prepare(`delete from machines where user_id = ? and machine_key = ? and ${unshared.sql}`)
       .bind(computer.user_id, key, ...unshared.binds),
+    env.DB.prepare(`delete from forgotten_machines where user_id = ? and machine_key = ? and ${unshared.sql}`)
+      .bind(computer.user_id, key, ...unshared.binds),
+    // The computer's sign-ins end at Clerk: its kept grants are queued for the
+    // minute cron (`runMachineGrantRevokes`), so every close path (a person's
+    // delete, idle cleanup, a computer gone from the provider) gets it.
+    env.DB.prepare(`
+      update machine_grants
+         set revoke_requested_at = coalesce(revoke_requested_at, ?), revoke_next_at = coalesce(revoke_next_at, ?)
+       where user_id = ? and machine_key = ? and ${unshared.sql}
+    `).bind(now, now, computer.user_id, key, ...unshared.binds),
     // Its lanes leave the account lane index, as `dropAccountLanes` does for a
     // removed machine; kept, every client listed them under a machine that's gone.
     env.DB.prepare(`delete from account_lane_index where user_id = ? and lower(machine_key) = lower(?) and ${unshared.sql}`)

@@ -1,4 +1,5 @@
 import { authenticate } from "../callerToken";
+import { refuseSignedOutMachine } from "../machineGrants";
 import { UNREADABLE_REQUEST_MESSAGE, fail, json } from "../cloud/http";
 import { clerkAccount } from "../laneShares/clerkAccount";
 import { logGithubApp } from "../logging";
@@ -185,6 +186,9 @@ async function routeRequest(request: Request, env: GithubAppEnv, route: Route | 
       ? fail("unavailable", "DAEX can't check your sign-in right now. Try again soon.", 503)
       : fail("unauthorized", "Sign in to DAEX to connect GitHub.", 401);
   }
+  // A computer removed from the account (its key in `X-ADE-Machine-Key`) is signed out here too.
+  const signedOut = await refuseSignedOutMachine(request, caller.userId, env);
+  if (signedOut) return signedOut;
   const rt = await githubAppRuntime(env);
   if (!rt) return notConfigured();
   const userId = caller.userId;

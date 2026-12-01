@@ -30,6 +30,7 @@ import type {
   TerminalToolType,
 } from "../../../shared/types";
 import { execFileOffThread, offThreadSpawnEnabled } from "../shared/offThreadSpawn";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { transplantClaudeSession } from "./claudeSessionTransplant";
 import { liveClaudeSessionIds } from "./claudeLiveSessions";
 import { claudeConfigDir } from "./discoverClaude";
@@ -1244,6 +1245,7 @@ export function createExternalSessionsService(args: ExternalSessionsServiceArgs)
     try {
       const result = await runImport(importArgs);
       report("completed");
+      markFeatureFound("import-chats");
       return result;
     } catch (error) {
       report("failed");

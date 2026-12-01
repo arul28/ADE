@@ -1,4 +1,5 @@
 import { BRAND } from "../../../../shared/brand";
+import { compactCount, roundRect } from "../../shared/shareCardCanvas";
 /**
  * Draws the "Shipped this week" share card: a 1200×675 PNG in ADE's look
  * (deep gradient, mono eyebrows, one accent per figure), from the same
@@ -21,23 +22,6 @@ export type ShippedShareData = {
 
 const WIDTH = 1200;
 const HEIGHT = 675;
-
-function compact(value: number): string {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1)}M`;
-  if (value >= 10_000) return `${Math.round(value / 1000)}k`;
-  if (value >= 1000) return `${(value / 1000).toFixed(1)}k`;
-  return String(value);
-}
-
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
 
 export async function drawShippedShareCard(data: ShippedShareData): Promise<string> {
   // Wait for the app's fonts so the canvas uses them, not a fallback.
@@ -109,9 +93,9 @@ export async function drawShippedShareCard(data: ShippedShareData): Promise<stri
   const linesZero = (data.insertions ?? 0) === 0 && (data.deletions ?? 0) === 0;
   const stats: Array<{ label: string; value: string; color: string }> = [
     { label: "PRs merged", value: String(data.merged), color: "#c09bff" },
-    { label: "Commits", value: data.commits == null ? "—" : compact(data.commits), color: "#ffffff" },
-    { label: "Chats", value: data.chats == null ? "—" : compact(data.chats), color: "#ffffff" },
-    { label: "Lines", value: data.insertions == null ? "—" : linesZero ? "0" : `+${compact(data.insertions)}`, color: linesZero ? "#ffffff" : "#56d364" },
+    { label: "Commits", value: data.commits == null ? "—" : compactCount(data.commits), color: "#ffffff" },
+    { label: "Chats", value: data.chats == null ? "—" : compactCount(data.chats), color: "#ffffff" },
+    { label: "Lines", value: data.insertions == null ? "—" : linesZero ? "0" : `+${compactCount(data.insertions)}`, color: linesZero ? "#ffffff" : "#56d364" },
   ];
   const tileTop = pad + 186;
   const tileGap = 16;
@@ -129,7 +113,7 @@ export async function drawShippedShareCard(data: ShippedShareData): Promise<stri
       const w = ctx.measureText(stat.value).width;
       ctx.fillStyle = "#ff7b72";
       ctx.font = `600 22px ${sans}`;
-      ctx.fillText(`−${compact(data.deletions)}`, tx + 30 + w, tileTop + 60);
+      ctx.fillText(`−${compactCount(data.deletions)}`, tx + 30 + w, tileTop + 60);
     }
     ctx.fillStyle = "rgba(255,255,255,0.5)";
     ctx.font = `500 13px ${mono}`;

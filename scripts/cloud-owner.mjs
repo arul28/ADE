@@ -58,6 +58,14 @@ Switches:
   ab [--days N]                          the sponsored formats' A/B scoreboard (default 14 days)
   ad-price [--days N]                    Pricing v3: ad income against what the ad price took off, by product (default 30 days)
 
+Lifecycle emails (apps/account-directory/src/lifecycleEmail/; every campaign starts off):
+  lifecycle-status                       every campaign, on or off, and its send log by outcome
+  lifecycle-set <campaign> <on|off>      turns a campaign on or off (winback, no_computer_day3,
+                                         weekly_digest, first_success_next_step, winback_whats_new)
+  winback <recipients.csv> [--confirm]   the win-back email for the CSV's user_id column, 50 accounts a request.
+                                         A dry run unless --confirm: answers what each account would get
+                                         and sends nothing. --confirm needs: lifecycle-set winback on
+
 Environment: CLOUD_OWNER_TOKEN (required), ADE_ACCOUNT_ORIGIN (default https://account.ade-app.dev).`;
 
 const origin = (process.env.ADE_ACCOUNT_ORIGIN || "https://account.ade-app.dev").replace(/\/+$/, "");
@@ -91,7 +99,10 @@ const COMMAND_OPTIONS = {
   ab: ["days"],
   "ad-price": ["days"],
   "mac-template": ["drive", "min-version"],
+  winback: ["confirm"],
 };
+/** Options that take no value. */
+const FLAG_OPTIONS = new Set(["confirm"]);
 
 function readOptions(command, args) {
   const allowed = COMMAND_OPTIONS[command] ?? [];
@@ -104,6 +115,10 @@ function readOptions(command, args) {
       continue;
     }
     if (!allowed.includes(arg.slice(2))) fail(`${command ?? "This command"} takes no ${arg}.\n\n${USAGE}`);
+    if (FLAG_OPTIONS.has(arg.slice(2))) {
+      options[arg.slice(2)] = true;
+      continue;
+    }
     const value = args[index + 1];
     if (value === undefined || value.startsWith("--")) fail(`${arg} needs a value.\n\n${USAGE}`);
     options[arg.slice(2)] = value;
@@ -304,6 +319,43 @@ switch (command) {
       revenue: arm.gravity ? `$${arm.gravity.revenue.toFixed(2)}` : "-",
     })));
     if (!report.gravityReadable) console.log("Gravity's placement report couldn't be read: views, clicks and revenue are missing.");
+    break;
+  }
+  case "lifecycle-status": {
+    const status = await call("lifecycle", { action: "status" });
+    console.log(`Sender: ${status.sender}`);
+    console.table(status.campaigns.map((campaign) => ({
+      campaign: campaign.id,
+      category: campaign.category,
+      trigger: campaign.trigger,
+      on: campaign.enabled ? "on" : "off",
+      log: Object.entries(campaign.rows).map(([outcome, rows]) => `${outcome} ${rows}`).join(", ") || "-",
+    })));
+    break;
+  }
+  case "lifecycle-set": {
+    if (!rest[0] || !["on", "off"].includes(rest[1])) fail(`lifecycle-set takes a campaign and on or off.\n\n${USAGE}`);
+    console.log(JSON.stringify(await call("lifecycle", { action: "set", campaign: rest[0], enabled: rest[1] === "on" })));
+    break;
+  }
+  case "winback": {
+    if (!rest[0]) fail(`winback takes the recipients CSV.\n\n${USAGE}`);
+    const { readFileSync } = await import("node:fs");
+    const [header = "", ...lines] = readFileSync(rest[0], "utf8").split(/\r?\n/).filter(Boolean);
+    const column = header.split(",").indexOf("user_id");
+    if (column < 0) fail("The CSV has no user_id column.");
+    // Clerk ids are letters, digits and _, so the column is never quoted.
+    const userIds = [...new Set(lines.map((line) => line.split(",")[column]?.trim()).filter((id) => /^user_[A-Za-z0-9]+$/.test(id ?? "")))];
+    const confirm = options.confirm === true;
+    console.log(`${confirm ? "SENDING" : "Dry run (nothing is sent)"}: ${userIds.length} accounts`);
+    const totals = {};
+    for (let index = 0; index < userIds.length; index += 50) {
+      const answer = await call("lifecycle", { action: "send", campaign: "winback", userIds: userIds.slice(index, index + 50), confirm });
+      if (index === 0) console.log(`Campaign ${answer.enabled ? "on" : "off"} · sender ${answer.sender}`);
+      for (const recipient of answer.recipients) console.log(`  ${recipient.userId}  ${recipient.result}${recipient.reason ? ` (${recipient.reason})` : ""}`);
+      for (const [key, value] of Object.entries(answer.summary)) totals[key] = (totals[key] ?? 0) + value;
+    }
+    console.table(Object.entries(totals).map(([outcome, accounts]) => ({ outcome, accounts })));
     break;
   }
   case "set":

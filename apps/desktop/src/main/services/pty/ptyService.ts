@@ -7828,7 +7828,8 @@ export function createPtyService({
       if (tracked && isTrackedAgentCliToolType(toolTypeHint)) {
         const decision = diskPressureMonitor?.canPerform("cli_launch");
         if (decision && !decision.allowed) {
-          throw Object.assign(new Error(decision.message), { code: decision.code });
+          // The machine's full disk, not a defect: the person frees space.
+          throw markExpected(Object.assign(new Error(decision.message), { code: decision.code }), "environment");
         }
         // A reached spend cap is said in the terminal; the CLI still starts.
         const cliProvider = launchSpendNotice ? providerFromTool(toolTypeHint) : null;

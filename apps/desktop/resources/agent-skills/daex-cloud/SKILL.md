@@ -10,6 +10,10 @@ DAEX was called ADE: the CLI is `daex`, and `ade …` still works the same (olde
 DAEX Cloud gives a lane its own Linux computer on the person's DAEX account. The
 computer sleeps when idle. The person manages lanes, not computers.
 
+On a DAEX Cloud Mac the shell is zsh: quote globs and URLs (`'*.swift'`,
+`'https://…?a=1'`), or zsh stops with "no matches found". `timeout` and
+`gtimeout` are on the PATH, and `daex screen` drives the Mac's own screen.
+
 What a plan includes (read the numbers from `plans` in the status, never from
 here or memory):
 - Unlimited Small computers. They never use the plan's credits.
@@ -54,6 +58,7 @@ Over DAEX MCP: the `daex` tool takes exactly `--machine cloud` (and `--size`) on
 - From a terminal with no DAEX chat, it is refused: DAEX can't tell a person there from an agent. Tell the person to start it in the DAEX app (Run on: DAEX Cloud) or in a DAEX chat.
 - A CLI session (Claude Code, Codex and others in a terminal) can be the first thing in a new cloud lane, but only from the DAEX app: the person picks CLI and Run on: DAEX Cloud. From the command line, start a chat or the lane alone.
 - One computer holds one lane. On a cloud computer, never plain `daex lanes create`: start a new lane on DAEX Cloud.
+- Right after a new cloud lane starts, old-history commands (`git blame`, `git log -p`, diffs of old commits) can be slow for the first minutes while its history downloads in the background.
 - A Linear issue: pass the whole issue with `--linear-issue-json`; the new lane is bound to it there. A bare issue id is refused.
 - The CTO: `createLane` or `spawnChat` with `machine: "cloud"` (and `size`). An automation: "Run on DAEX Cloud" in the rule; each run counts as an agent.
 
@@ -130,6 +135,7 @@ warnings; using the computer, or "Keep it" in Settings › DAEX Cloud, keeps it.
 `iphone` is in the status only when the account has the DAEX Cloud iPhone.
 Without it, the account has none: don't offer it. With it,
 `daex devices use ios@cloud`, then `daex apple …` (daex-apple).
+On a DAEX Cloud Mac it is no choice: that Mac runs the simulator itself (`daex apple` as it is).
 
 - It spends the account's credits while it runs, building included
   (`credits.iphonePerMinute` a minute; `iphone.creditsUsed` this period). They

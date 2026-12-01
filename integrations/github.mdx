@@ -1,23 +1,23 @@
 ---
 title: "GitHub"
-description: "Connect GitHub so DAEX can open, review, and merge pull requests for your lanes — without leaving the app."
+description: "Connect GitHub so DAEX can open, review, and merge pull requests for your lanes, without leaving the app."
 icon: "github"
 ---
 
-Connecting GitHub turns a finished lane into a reviewable, mergeable pull request inside DAEX. Once connected, DAEX opens PRs from your lanes, pulls in CI status and review comments, and merges — so you never leave for a browser tab.
+Connecting GitHub turns a finished lane into a reviewable, mergeable pull request inside DAEX. Once connected, DAEX opens PRs from your lanes, pulls in CI status and review comments, and merges, so you never leave for a browser tab.
 
 <CardGroup cols={2}>
   <Card title="Open PRs from a lane" icon="code-pull-request" href="/tools/pull-requests">
     Turn a lane's branch into a GitHub PR in a click, with the title and body pre-filled.
   </Card>
   <Card title="CI, comments, merge" icon="circle-check">
-    Read checks, reply to review threads, and merge — including auto-merge when the checks go green.
+    Read checks, reply to review threads, and merge, including auto-merge when the checks go green.
   </Card>
 </CardGroup>
 
 ## Connect GitHub
 
-Open **Settings → Integrations → GitHub** and authenticate. DAEX stores the token in your machine's encrypted credential store — it's never written into project files or committed.
+Open **Settings → Integrations → GitHub** and authenticate. DAEX stores the token in your machine's encrypted credential store: it's never written into project files or committed.
 
 <Steps>
   <Step title="Add a token">
@@ -41,7 +41,7 @@ DAEX reduces GitHub auth to one "is it usable here" signal, shown the same way i
     The token is valid and can reach the active repository. PR creation, CI, comments, and merge are all available.
   </Card>
   <Card title="Limited access" icon="triangle-exclamation">
-    The token authenticates, but can't reach the active repo — common with fine-grained tokens missing that repository. Grant it access and refresh.
+    The token authenticates, but can't reach the active repo: common with fine-grained tokens missing that repository. Grant it access and refresh.
   </Card>
   <Card title="Not connected" icon="circle-xmark">
     No token, or the token can't identify a user. PR features stay disabled until you connect.
@@ -49,11 +49,11 @@ DAEX reduces GitHub auth to one "is it usable here" signal, shown the same way i
 </CardGroup>
 
 <Note>
-**Fine-grained tokens** are only considered connected once a repository probe passes — it's the one reliable check that the token can actually act on your repo. If Settings shows Limited access, add the active repository to the token's allowed list.
+**Fine-grained tokens** are only considered connected once a repository probe passes: it's the one reliable check that the token can actually act on your repo. If Settings shows Limited access, add the active repository to the token's allowed list.
 </Note>
 
 <Tip>
-GitHub is optional. DAEX runs fine without it — you just won't get in-app PRs until it's connected. Everything else (lanes, chat, diffs, history) works regardless.
+GitHub is optional. DAEX runs fine without it: you just won't get in-app PRs until it's connected. Everything else (lanes, chat, diffs, history) works regardless.
 </Tip>
 
 <CardGroup cols={2}>
