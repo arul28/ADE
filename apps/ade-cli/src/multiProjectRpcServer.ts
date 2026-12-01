@@ -21,6 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { browseProjectDirectories } from "../../desktop/src/main/services/projects/projectBrowserService";
+import { measureProjectCopySize } from "../../desktop/src/main/services/storage/projectCopySize";
 import { forgetCliSessionsToReopen } from "../../desktop/src/main/services/pty/cliReopenAfterRestart";
 import {
   getProjectDetail,
@@ -178,7 +179,9 @@ import {
   readRelayEnabledArg,
   setMachineRelayEnabled,
 } from "./services/sync/machineConnectionRoutes";
-import { selectAccountMachine } from "../../desktop/src/shared/accountDirectory";
+import { selectAccountMachine, shouldIgnoreDevelopmentAccountDirectoryUrl } from "../../desktop/src/shared/accountDirectory";
+import { addProjectToAccount, type AccountProjectAddAnswer } from "./services/projects/accountProjectAdd";
+import type { LaneShareDirectoryAccess } from "./services/sync/laneShareGrantService";
 import { buildAccountMachineSnapshot, findMachineByMentionId } from "../../desktop/src/shared/accountMachineSnapshot";
 import type { AdeAccountMachine, MachineConnectionRoutes } from "../../desktop/src/shared/types/account";
 import {
@@ -790,10 +793,12 @@ const RUNTIME_METHODS = new Set([
   "projects.list",
   "projects.accountList",
   "projects.add",
+  "projects.addToAccount",
   "projects.setCatalogVisibility",
   "projects.remove",
   "projects.inspectRemoval",
   "projects.removeCopy",
+  "projects.copySize",
   "projects.setMainCheckout",
   "projects.pruneMissing",
   "projects.touch",
@@ -957,6 +962,13 @@ function readCreateProjectInput(
       "projects.create requires parentDir.",
     );
   return { name, parentDir };
+}
+
+/** What a clone says about its account add: the project, or why it is not on the account. */
+function accountAddSummary(answer: AccountProjectAddAnswer): Record<string, unknown> {
+  return answer.ok
+    ? { ok: true, accountProjectId: answer.project.id, name: answer.project.name, created: answer.created, revived: answer.revived, copy: answer.copy }
+    : { ok: false, code: answer.code, message: answer.message };
 }
 
 async function readCloneProjectInput(
@@ -1676,7 +1688,7 @@ function findRegisteredProjectRef(
   const typedRoot = readOptionalString(params.rootPath);
   const rootPath = typedRoot ? expandRemoteHome(typedRoot) : typedRoot;
   if (projectId) {
-    return projectRegistry.get(projectId) ?? projectRegistry.get(projectRegistry.resolveMovedProjectId(projectId) ?? "");
+    return projectRegistry.getFollowingMoves(projectId);
   }
   return rootPath ? projectRegistry.findAtRootPath(rootPath) : null;
 }
@@ -1848,9 +1860,9 @@ type HoldCloudWork = <T>(reason: string, ttlMs: number, run: () => Promise<T>) =
  * request for the same folder joins the first (the scaffold service), and a
  * folder that already holds this repository is the answer. Nothing on a cloud
  * computer's busy list sees such a clone, so it is held while it runs; the
- * hold wraps only a real clone.
+ * hold wraps only a real clone. `partialClone`: see `CloneRepositoryOptions`.
  */
-function machineCloneIntoFolder(holdCloudWork: HoldCloudWork | null) {
+function machineCloneIntoFolder(holdCloudWork: HoldCloudWork | null, partialClone = false) {
   const whileFirstCloneHeld = <T>(run: () => Promise<T>): Promise<T> =>
     holdCloudWork ? holdCloudWork("first_clone", 30 * 60_000, run) : run();
   return async (input: CloneProjectInput, beforeClone?: () => Promise<void>): Promise<CloneProjectResult> =>
@@ -1858,6 +1870,7 @@ function machineCloneIntoFolder(holdCloudWork: HoldCloudWork | null) {
       reuseExistingCheckout: true,
       beforeClone,
       wrapClone: whileFirstCloneHeld,
+      partialClone,
     });
 }
 
@@ -1865,14 +1878,16 @@ function machineCloneIntoFolder(holdCloudWork: HoldCloudWork | null) {
  * `machines.cloneForAgent`'s work, for this machine's own brain: a new cloud
  * computer of a server launch sets its lane's repository up at boot, with the
  * same rules (GitHub only, its canonical URL, this machine's own Git
- * sign-in, an existing checkout wins).
+ * sign-in, an existing checkout wins). That launch asks for a partial clone
+ * (`partialClone`), which only a DAEX Cloud computer makes.
  */
 export async function setUpRepositoryOnThisMachine(
   projectRegistry: ProjectRegistry,
   originUrl: string,
   holdCloudWork: HoldCloudWork | null,
+  options: { partialClone?: boolean } = {},
 ): Promise<ProjectRecord> {
-  return await cloneRepositoryForRemoteAgent(projectRegistry, originUrl, machineCloneIntoFolder(holdCloudWork));
+  return await cloneRepositoryForRemoteAgent(projectRegistry, originUrl, machineCloneIntoFolder(holdCloudWork, options.partialClone === true));
 }
 
 function readEventCategory(value: unknown): RuntimeEventCategory | null {
@@ -1930,6 +1945,27 @@ export function createMultiProjectRpcRequestHandler(
       directoryBaseUrl: () => getSharedAccountDirectoryBaseUrl({
         projectRoots: () => projectRegistry.list().map((record) => record.rootPath),
       }),
+    });
+  /** The account directory with this computer's account token, as the copy sync reaches it. */
+  const accountProjectDirectoryAccess: LaneShareDirectoryAccess = {
+    getAccessToken: async (tokenOptions) => {
+      if (!accountAuthService.getStatus().signedIn) return null;
+      return (await accountAuthService.getAccessToken(tokenOptions)).trim() || null;
+    },
+    getDirectoryBaseUrl: () => {
+      const configured = getSharedAccountDirectoryBaseUrl({
+        projectRoots: () => projectRegistry.list().map((record) => record.rootPath),
+      });
+      return shouldIgnoreDevelopmentAccountDirectoryUrl(configured, process.env) ? undefined : configured;
+    },
+  };
+  /** Puts a registered project on the signed-in account (`projects.addToAccount`, `projects.clone`). */
+  const addRegisteredProjectToAccount = (record: ProjectRecord): Promise<AccountProjectAddAnswer> =>
+    addProjectToAccount({
+      record,
+      access: accountProjectDirectoryAccess,
+      reread: (projectId) => projectRegistry.get(projectId),
+      warn: (event, data) => machineProjectLogger.warn(event, data),
     });
   /** This computer's account machine key, or null when it has none or it cannot be read. */
   const localAccountMachineKey = (): string | null => {
@@ -2284,7 +2320,7 @@ export function createMultiProjectRpcRequestHandler(
     const raw = params[EXPECTED_REPOSITORY_PARAM];
     if (raw === undefined) return;
     const expected = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-    const record = projectRegistry.get(projectId) ?? projectRegistry.get(projectRegistry.resolveMovedProjectId(projectId) ?? "");
+    const record = projectRegistry.getFollowingMoves(projectId);
     let origin: string | null = record?.gitOriginUrl ?? null;
     try {
       if (record) origin = readCheckoutOriginUrl(record.rootPath) ?? origin;
@@ -3292,6 +3328,8 @@ export function createMultiProjectRpcRequestHandler(
             setIcon: true,
             // `projects.inspectRemoval` + `projects.removeCopy`.
             removeCopy: true,
+            // `projects.copySize`: Settings › Projects sizes, with the project closed.
+            copySize: true,
             // `projects.accountList`, and `accountProjectId` / `githubRepoId` on `projects.list` rows.
             accountList: true,
             // `projects.setMainCheckout` ("Use for new lanes").
@@ -3555,6 +3593,8 @@ export function createMultiProjectRpcRequestHandler(
         || action === "pairMachine"
         || action === "renameMachine"
         || action === "deleteMachine"
+        || action === "forgetMachine"
+        || action === "unforgetMachine"
       ) {
         reconcileAccountOwnership(currentAccountOwnerUserId());
         const machineDirectory = accountMachineDirectory();
@@ -3578,6 +3618,22 @@ export function createMultiProjectRpcRequestHandler(
             typeof actionArgs.machine === "string" ? actionArgs.machine : "",
             actionArgs.customName,
           );
+          return { domain: "account", action, result, statusHints: {} };
+        }
+        if (action === "forgetMachine" || action === "unforgetMachine") {
+          // "Forget" hides a computer from the account's list on every device
+          // (it stays signed in); "Show again" lists it again. People only for
+          // Forget, like Remove: an agent asks the person instead.
+          if (action === "forgetMachine" && callerIdentityIsAgent(callerIdentity())) {
+            throw new JsonRpcError(
+              JsonRpcErrorCode.policyDenied,
+              "account.forgetMachine is not available to agents. Ask the user to forget the machine in Settings or with `daex machines forget` in their own terminal.",
+            );
+          }
+          const machineKey = typeof actionArgs.machine === "string" ? actionArgs.machine : "";
+          const result = action === "forgetMachine"
+            ? await machineDirectory.forgetMachine(machineKey)
+            : await machineDirectory.unforgetMachine(machineKey);
           return { domain: "account", action, result, statusHints: {} };
         }
         if (action === "deleteMachine") {
@@ -4585,6 +4641,31 @@ export function createMultiProjectRpcRequestHandler(
       return publicProjectRecord(await decorateProjectWithIcon(added, projectRecords));
     }
 
+    // Puts this computer's project on the signed-in account, by folder or by
+    // project id (`daex projects add <path|id> --account`). An agent may do
+    // it: the account server decides and the add is idempotent. Registers the
+    // folder first, as `projects.add` does, so a path not yet a project works.
+    if (method === "projects.addToAccount") {
+      const projectId = readProjectId(params) ?? readOptionalString(params.target);
+      const rootPath = readOptionalString(params.rootPath);
+      const known = projectId ? projectRegistry.get(projectId) : null;
+      const folder = known?.rootPath ?? rootPath;
+      if (!folder) {
+        throw new JsonRpcError(
+          JsonRpcErrorCode.invalidParams,
+          projectId ? `No project ${projectId} on this computer.` : "projects.addToAccount requires rootPath or projectId.",
+        );
+      }
+      // A project already registered keeps its record as it is (its place in
+      // the project list included); only a new folder is registered here.
+      const record = known
+        ?? projectRegistry.findByRootPath(folder)
+        ?? projectRegistry.add(folder, { catalogVisibility: "recent", registrationSource: "cli-explicit" });
+      const answer = await addRegisteredProjectToAccount(record);
+      if (!answer.ok) throw new JsonRpcError(JsonRpcErrorCode.invalidRequest, answer.message, { code: answer.code });
+      return answer;
+    }
+
     if (method === "projects.setCatalogVisibility") {
       const rootPath =
         typeof params.rootPath === "string" ? params.rootPath.trim() : "";
@@ -4623,6 +4704,18 @@ export function createMultiProjectRpcRequestHandler(
         throw new JsonRpcError(JsonRpcErrorCode.invalidParams, "projects.inspectRemoval requires a registered projectId.");
       }
       return await projectCopyRemoval.inspect(projectId);
+    }
+
+    // One copy's size on this machine (Settings › Projects). Read-only, and
+    // measured with the project closed: opening it would start its services
+    // (PR polling, auto-pull) and mark it used.
+    if (method === "projects.copySize") {
+      const projectId = readProjectId(params);
+      const rootPath = projectId ? projectRegistry.get(projectId)?.rootPath : null;
+      if (!rootPath) {
+        throw new JsonRpcError(JsonRpcErrorCode.invalidParams, "projects.copySize requires a registered projectId.");
+      }
+      return await measureProjectCopySize(rootPath);
     }
 
     // Removes this machine's entry for a project and, when asked, its folder.
@@ -4876,8 +4969,16 @@ export function createMultiProjectRpcRequestHandler(
         ), requestedName),
         projectRecords,
       ));
+      // `daex projects clone` (and DAEX MCP's projects_clone) adds the project
+      // to the account, as the desktop's Add project does. Never fails the
+      // clone: signed out, or a refusal, is a note on the result.
+      const account = params.addToAccount === true
+        ? await addRegisteredProjectToAccount(projectRegistry.get(record.projectId) ?? projectRegistry.add(result.rootPath, readProjectRegistrationIntent(params)))
+          .catch((error: unknown): AccountProjectAddAnswer => ({ ok: false, code: "unavailable", message: error instanceof Error ? error.message : String(error) }))
+        : null;
+      const withAccount = account ? { ...record, account: accountAddSummary(account) } : record;
       // Cloned with the asking computer's one-shot header and no GitHub sign-in here: the asker tells the person.
-      return result.githubSignInMissing ? { ...record, githubSignInMissing: true } : record;
+      return result.githubSignInMissing ? { ...withAccount, githubSignInMissing: true } : withAccount;
     }
 
     if (method === "projects.listMyGitHubRepos") {

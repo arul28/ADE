@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { applyDaexEnvAliases, withDaexEnvAliases } from "../../../shared/envAliases";
 import { AdeExpectedError, markExpected } from "../../../shared/expectedError";
+import { cloudMacCliGuidance } from "../adeCloud/cloudComputerRules";
 import { isChatToolType } from "../../../shared/sessionSpawnNesting";
 import { summarizeBackgroundWork } from "../../../shared/sessionCanonicalState";
 import { readProcChildren, readPtyForeground, type ProcChildren } from "./procForeground";
@@ -293,6 +294,7 @@ import {
 import { CLAUDE_LANES_NOT_WORKTREES_PROMPT, claudeCliMachineSettings, mergeClaudeLaunchSettings } from "../chat/claudeMachineLaunch";
 import { readProviderMachineSettings } from "../ai/providerMachineSettings";
 import { summarizeTerminalSession } from "../../utils/sessionSummary";
+import { isSelfHostedModelRef, openCodeCliModelRef } from "../chat/selfHostedModel";
 import { derivePreviewFromChunk, type PreviewCursorState } from "../../utils/terminalPreview";
 import { claudeConfigHome, codexConfigHome, copilotConfigHome, factoryConfigHome, grokConfigHome, kimiCodeConfigHome } from "../shared/providerConfigHomes";
 import { checkKimiWindowsPrerequisites } from "../ai/acpExecutables";
@@ -411,6 +413,7 @@ export function materializeRuntimeCliLaunch(
     sessionActivityReportingEnabled: options.sessionActivityReportingEnabled,
     ...(options.userMcp ? { userMcp: options.userMcp } : {}),
     ...(options.spawnLineage ? { spawnLineage: options.spawnLineage } : {}),
+    machineGuidance: cloudMacCliGuidance(),
   });
 }
 
@@ -3500,6 +3503,7 @@ export function createPtyService({
   onSessionAttentionResolved,
   diskPressureMonitor,
   launchRefusal,
+  launchSpendNotice,
   releaseChatBrowser,
   appVersion,
   terminalShellPreferences,
@@ -3558,6 +3562,13 @@ export function createPtyService({
    * Absent: no such refusal.
    */
   launchRefusal?: (() => string | null) | null;
+  /**
+   * The spend cap's sentence for a tracked agent CLI that just started, or
+   * null. DAEX can't stop a CLI's turn, so a reached cap is said in the
+   * terminal and never refuses the launch (`budgetCapService.checkSpendCap`
+   * with surface `cli`).
+   */
+  launchSpendNotice?: ((args: { provider: string; laneId: string }) => Promise<string | null>) | null;
   /**
    * A tracked agent CLI with no owning chat ended: let go of anything it held
    * outside ADE (the brain detaches its `ade browser attach`).
@@ -3894,11 +3905,6 @@ export function createPtyService({
       automaticShell: resolveShellCandidates("login")[0]?.file ?? null,
       shells,
     };
-  };
-
-  const getSessionIntelligence = () => {
-    const ai = projectConfigService?.get().effective.ai;
-    return ai?.sessionIntelligence;
   };
 
   const safeTerminalSnapshotPathFor = (sessionId: string): string => {
@@ -4657,6 +4663,26 @@ export function createPtyService({
     return modelIds;
   };
 
+  /**
+   * The models an automatic title may use: none on a server the user hosts
+   * (see `isSelfHostedModel`). A title the user asks for still uses them.
+   */
+  const automaticCliTitleModelIds = (
+    session: Parameters<typeof resolveCliTitleModelIds>[0],
+  ): string[] => {
+    const modelIds = resolveCliTitleModelIds(session);
+    const openCodeCli = session?.toolType?.startsWith("opencode") === true;
+    try {
+      const customProviders = projectConfigService?.get().effective.ai?.customProviders;
+      return modelIds.filter((modelId) => (
+        !isSelfHostedModelRef(openCodeCli ? openCodeCliModelRef(modelId) : modelId, customProviders)
+      ));
+    } catch (error) {
+      logger.warn("pty.self_hosted_check_failed", { error: error instanceof Error ? error.message : String(error) });
+      return modelIds;
+    }
+  };
+
   const uniqueCliModelIds = (...ids: Array<string | undefined>): string[] => {
     const out: string[] = [];
     for (const id of ids) {
@@ -4699,7 +4725,7 @@ export function createPtyService({
       return;
     }
     const outputSlice = stripAnsi(readRecentOutputTail(entry)).replace(/\r/g, "\n").trim().slice(-4000);
-    const titleModelIds = resolveCliTitleModelIds(session);
+    const titleModelIds = automaticCliTitleModelIds(session);
     if (!titleModelIds.length) return;
     // The person's request names the session; the lane's name is not the work.
     const prompt = [
@@ -5049,7 +5075,7 @@ export function createPtyService({
                   transcript.slice(-2000),
                 ].filter(Boolean).join("\n");
 
-                const titleModelIds = resolveCliTitleModelIds(session);
+                const titleModelIds = automaticCliTitleModelIds(session);
                 const finalTitle = await tryCliAiModels(titleModelIds, async (modelId) => {
                   const titleResult = await aiIntegrationService!.summarizeTerminal({
                     cwd: summaryCwd || laneService.getLaneBaseAndBranch(session.laneId).worktreePath,
@@ -9986,7 +10012,23 @@ export function createPtyService({
       if (tracked && isTrackedAgentCliToolType(toolTypeHint)) {
         const decision = diskPressureMonitor?.canPerform("cli_launch");
         if (decision && !decision.allowed) {
-          throw Object.assign(new Error(decision.message), { code: decision.code });
+          // The machine's full disk, not a defect: the person frees space.
+          throw markExpected(Object.assign(new Error(decision.message), { code: decision.code }), "environment");
+        }
+        // A reached spend cap is said in the terminal; the CLI still starts.
+        const cliProvider = launchSpendNotice ? providerFromTool(toolTypeHint) : null;
+        if (cliProvider && launchSpendNotice) {
+          void launchSpendNotice({ provider: cliProvider, laneId: args.laneId })
+            .then((text) => {
+              if (!text) return;
+              // After the process is up and its first screen drawn.
+              const timer = setTimeout(() => service.showSessionNotice(sessionId, text), 1_500);
+              timer.unref?.();
+            })
+            .catch((error: unknown) => {
+              // The CLI runs either way; only the notice is lost.
+              logger.warn("pty.spend_cap_notice_failed", { error: error instanceof Error ? error.message : String(error) });
+            });
         }
       }
       if (toolTypeHint === "kimi") {
@@ -12348,7 +12390,7 @@ export function createPtyService({
             strippedOutput.slice(0, 800)
           ].join("\n");
 
-          const titleModelIds = resolveCliTitleModelIds(session);
+          const titleModelIds = automaticCliTitleModelIds(session);
           if (!titleModelIds.length) return;
           void tryCliAiModels(titleModelIds, async (modelId) => {
             const result = await capturedAi.summarizeTerminal({

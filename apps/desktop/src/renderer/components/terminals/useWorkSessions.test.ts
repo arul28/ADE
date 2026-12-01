@@ -582,6 +582,7 @@ describe("useWorkSessions — refresh-before-focus ordering", () => {
         includeStatus: false,
         includeSnapshots: false,
         includeConflictStatus: false,
+        fresh: true,
       });
     });
     expect(refreshLanesSpy).toHaveBeenCalledTimes(1);
@@ -603,6 +604,7 @@ describe("useWorkSessions — refresh-before-focus ordering", () => {
         includeStatus: false,
         includeSnapshots: false,
         includeConflictStatus: false,
+        fresh: true,
       });
     });
     expect(refreshLanesSpy).toHaveBeenCalledTimes(1);

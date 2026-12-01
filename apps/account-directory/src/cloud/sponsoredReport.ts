@@ -3,8 +3,10 @@ import { ALL, INDEX_REPORT_URL, PLACEMENTS, PLATFORM_URL, SPLIT_ARMS, type Gravi
 import { TURN_TTL_MS } from "./sponsoredTurns";
 import { utcDay } from "./plans";
 import { readCloudSettings } from "./settings";
+import { reportCloudFailure } from "./store";
 import { gravitySwitches, inferenceSwitch } from "./sponsoredSwitch";
 import { adPriceReportLines } from "./adPrice";
+import { fallbackReportLines } from "./freeModelsFallback";
 
 // The owner's side of sponsored cards (`gravity.ts` serves them): the
 // twice-hourly clean-up, the formats' A/B scoreboard, and the daily report's
@@ -14,6 +16,8 @@ import { adPriceReportLines } from "./adPrice";
 
 /** How long a chat ADE Free Models served is kept: its cards need a day; its token totals stay a week. */
 const FREE_MODEL_CHAT_KEEP_MS = 7 * 24 * 60 * 60_000;
+/** DAEX Free Models' fallback spend rows (`freeModelsFallback.ts`): past a month of daily reports. */
+const FREE_MODEL_SPEND_KEEP_MS = 35 * 24 * 60 * 60_000;
 /** Pricing v3's proofs and price rows: two days, past the longest window (`ad_window_minutes`, a day at most). */
 const AD_PROOF_KEEP_MS = 2 * 24 * 60 * 60_000;
 
@@ -34,6 +38,8 @@ export async function pruneSponsored(env: GravityEnv, scheduledTime: number): Pr
     // ADE Free Models (`freeModels.ts`): where a person watched a chat from, after a day; a chat served, after a week.
     env.DB.prepare("delete from cloud_free_model_viewers where seen_at < ?").bind(now - TURN_TTL_MS),
     env.DB.prepare("delete from cloud_free_model_chats where last_at < ?").bind(now - FREE_MODEL_CHAT_KEEP_MS),
+    // The paid fallback's day rows (money, per account and in all), after 35 days.
+    env.DB.prepare("delete from cloud_free_model_spend where day < ?").bind(utcDay(now - FREE_MODEL_SPEND_KEEP_MS)),
     // Pricing v3 (`adPrice.ts`): a proof after two days (past any window; only its dedupe used it), and a
     // computer's or phone's row two days after its last change, unless it holds the work of a computer awake now.
     env.DB.prepare("delete from cloud_ad_proofs where at < ?").bind(now - AD_PROOF_KEEP_MS),
@@ -104,6 +110,9 @@ export async function sponsoredAbReport(env: GravityEnv, now: number, days: numb
       const requests = total.get(`ad_request:${format}`) ?? 0;
       const fills = total.get(`ad_fill:${format}`) ?? 0;
       const hides = total.get(`ad_hide:${format}`) ?? 0;
+      // A turn's second request (after the send's no card) in its own columns: `requests` and `fills` stay first requests.
+      const retries = total.get(`ad_retry:${format}`) ?? 0;
+      const retryFills = total.get(`ad_retry_fill:${format}`) ?? 0;
       const placements = gravity?.filter((entry) => formatOfPlacement(entry) === format) ?? null;
       const sum = (field: string) => (placements ?? []).reduce((acc, entry) => acc + (typeof entry[field] === "number" ? entry[field] as number : 0), 0);
       const impressions = sum("impressions");
@@ -119,6 +128,8 @@ export async function sponsoredAbReport(env: GravityEnv, now: number, days: numb
         requests,
         fills,
         fillRate: ratio(fills, requests),
+        retries,
+        retryFills,
         hides,
         hidesPerCard: ratio(hides, fills),
         gravity: placements ? { impressions, clicks, ctr: ratio(clicks, impressions), revenue: Math.round(sum("revenue") * 100) / 100 } : null,
@@ -130,8 +141,9 @@ export async function sponsoredAbReport(env: GravityEnv, now: number, days: numb
 /**
  * Lines for the owner's daily report: ADE's own counts of the day, and what
  * Gravity says the day paid (ads and the Index), against `freeCostMicros`, the
- * day's cost of free-plan use. Nothing while the switch is off and the day
- * had no requests. Gravity's reports are best effort: a failed read says so.
+ * day's cost of free-plan use. With the switches off and no requests in the
+ * day, only the fallback's line when it has one. Gravity's reports are best
+ * effort: a failed read says so.
  */
 export async function sponsoredReportLines(env: GravityEnv, day: string, freeCostMicros: number | null): Promise<string[]> {
   const rows = (await env.DB.prepare("select kind, count from cloud_sponsored_days where day = ? and user_id = ?")
@@ -139,10 +151,16 @@ export async function sponsoredReportLines(env: GravityEnv, day: string, freeCos
   const counts = new Map(rows.map((row) => [row.kind, row.count]));
   const { mode, live } = await gravitySwitches(env);
   const inference = await inferenceSwitch(env);
-  if (mode === "off" && inference.mode === "off" && rows.length === 0) return [];
+  // Read first: a day's fallback spend shows even when the day has no other row.
+  const fallback = await fallbackReportLines(env, day).catch((error: unknown) => {
+    reportCloudFailure("cloud.free_models.fallback_report_failed", { message: error instanceof Error ? error.message : "unknown" });
+    return ["DAEX Free Models fallback: the day's numbers couldn't be read."];
+  });
+  if (mode === "off" && inference.mode === "off" && rows.length === 0) return fallback;
   const n = (kind: string) => counts.get(kind) ?? 0;
   const lines = [
-    `Sponsored (${mode}${live ? ", live" : ", test ads"}): ${n("ad_request")} ad requests, ${n("ad_fill")} filled; ${n("index_request")} Index searches, ${n("index_pick")} picks.`,
+    `Sponsored (${mode}${live ? ", live" : ", test ads"}): ${n("ad_request")} ad requests, ${n("ad_fill")} filled; `
+    + `${n("ad_retry") > 0 ? `${n("ad_retry")} second requests after a send's no card, ${n("ad_retry_fill")} filled; ` : ""}${n("card_request") + n("routed_request") > 0 ? `${n("card_request")} timed and ${n("routed_request")} routed card requests, ${n("card_fill")} filled, ${n("card_hide")} hidden; ` : ""}${n("index_request")} Index searches, ${n("index_pick")} picks.`,
   ];
   const byFormat = SPLIT_ARMS.filter((format) => n(`ad_request:${format}`) + n(`ad_fill:${format}`) + n(`ad_hide:${format}`) > 0)
     .map((format) => `${FORMAT_WORDS[format]} ${n(`ad_request:${format}`)} asked, ${n(`ad_fill:${format}`)} filled, ${n(`ad_hide:${format}`)} hidden`);
@@ -156,10 +174,11 @@ export async function sponsoredReportLines(env: GravityEnv, day: string, freeCos
     lines.push(
       `DAEX Free Models (${inference.mode}${inference.live ? ", live" : ", test ads"}): ${n("fm_request")} requests from ${accounts?.total ?? 0} accounts; `
       + `${n("fm_input_tokens")} tokens in (${n("fm_cached_input_tokens")} cached), ${n("fm_output_tokens")} out; `
-      + `ads ${n("fm_ad")} asked, ${n("fm_ad_fill")} filled; with no ads, ${n("fm_slowed")} accounts slowed and ${n("fm_paused")} paused; `
+      + `ads ${n("fm_ad")} asked, ${n("fm_ad_fill")} filled${n("fm_ad_retry") > 0 ? ` (and ${n("fm_ad_retry")} second requests)` : ""}; with no ads, ${n("fm_slowed")} accounts slowed and ${n("fm_paused")} paused; `
       + `refused ${refused.length ? refused.join(", ") : "none"}.`,
     );
   }
+  lines.push(...fallback);
   lines.push(...await adPriceReportLines(env, day).catch(() => ["Ad price: the day's numbers couldn't be read."]));
   if (!env.GRAVITY_API_KEY?.trim()) return lines;
   const key = env.GRAVITY_API_KEY.trim();

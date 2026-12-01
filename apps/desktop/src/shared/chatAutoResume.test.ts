@@ -18,7 +18,9 @@ import {
   chatRestartResumePrompt,
   cliRestartMessage,
   cliRestartResumePrompt,
+  restartCauseForChat,
 } from "./chatAutoResume";
+import type { RestartCause } from "./restartCause";
 import { sanitizeUpdateRequestedBy } from "./types/remoteRuntime";
 
 describe("isUsageLimitChatError", () => {
@@ -240,5 +242,28 @@ describe("the machine name in a restart message", () => {
     expect(sanitizeUpdateRequestedBy({ machineName: "x".repeat(500), clientKind: "desktop" })?.machineName).toHaveLength(48);
     expect(sanitizeUpdateRequestedBy({ machineName: "\n\u202e;;;", clientKind: "desktop" })?.machineName).toBeUndefined();
     expect(sanitizeUpdateRequestedBy({ machineName: "Mac", clientKind: "root" })?.clientKind).not.toBe("root");
+  });
+});
+
+describe("restartCauseForChat", () => {
+  // The previous brain ran 10:00 to 12:00; this brain started at 12:00:10.
+  const at = (hhmmss: string) => Date.parse(`2026-11-30T${hhmmss}Z`);
+  const cause: RestartCause = { kind: "update", endedAtMs: at("12:00:00"), version: "1.2.3", requestedBy: null };
+  const run = { startedAtMs: at("10:00:00"), nextStartedAtMs: at("12:00:10") };
+  const events = (...times: string[]) => times.map((time) => ({ timestamp: `2026-11-30T${time}Z` }));
+
+  it.each([
+    ["an event during the run that restart ended", events("08:00:00", "11:30:00"), cause],
+    ["an event just after the last heartbeat, before this start", events("12:00:05"), cause],
+    ["only events from an older run (the brain restarted twice)", events("08:00:00", "09:58:00"), null],
+    ["only events this brain wrote", events("08:00:00", "12:00:30"), null],
+    ["no events", [], null],
+  ])("%s", (_label, chatEvents, expected) => {
+    expect(restartCauseForChat({ cause, run, events: chatEvents })).toEqual(expected);
+  });
+
+  it("names nothing without a cause or its run", () => {
+    expect(restartCauseForChat({ cause: null, run, events: events("11:30:00") })).toBeNull();
+    expect(restartCauseForChat({ cause, run: null, events: events("11:30:00") })).toBeNull();
   });
 });

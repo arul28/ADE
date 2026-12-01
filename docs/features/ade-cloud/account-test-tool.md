@@ -39,7 +39,7 @@ Name an account by its verified email or its Clerk user id (`user_…`).
 | `mac-template [stable\|beta] [--drive <name>] [--min-version <x.y.z>]` | A channel's Mac template drive (`<prefix>template:<channel>`, built with `infra/ade-cloud-mac/build-template.mjs`; refused until NoMac has it) and the DAEX release its Macs start on. `""` clears either; no channel reads both |
 | `ad-format <account> below_reply\|above_prompt\|inline\|switch` | Where this account's sponsored cards show: under the reply, docked above the prompt box, or one linked sentence at the end of the reply (`switch`: whatever `gravity_format` says). Not a test: it stays until changed |
 | `free-models-meter <account> slowed\|paused\|reset` | Puts the account's DAEX Free Models no-ads meter at that line (`freeModelsMeter.ts`), to see the slowed and paused notices and refusals. Not a test: the account's next ad request in one of those chats resets it. `show` prints the meter, the throttle and whether the GitHub rule locks them |
-| `ab [--days N]` | The format A/B scoreboard (default 14 days): per format its weight, accounts held to it, how many said yes or no, cards asked and filled, hides per card, and Gravity's views, clicks, CTR and revenue for that format's placements |
+| `ab [--days N]` | The format A/B scoreboard (default 14 days): per format its weight, accounts held to it, how many said yes or no, cards asked and filled (a turn's first request), its second requests after a send's no card and their fills, hides per card, and Gravity's views, clicks, CTR and revenue for that format's placements |
 | `reset <account>` | Back to the real plan |
 | `ads-reset <account> [free-models]` | Its ads choice as a new account's, to see the ads notice again: no answer saved, the notice not delivered, no first proof (so the 24 hours start over), no open ads windows; its computers move to the price that leaves. `free-models`: its DAEX Free Models answer, windows and counted proofs too. Not a test: it does not end by itself. `reset` does not touch any of this |
 
@@ -99,10 +99,20 @@ real one, so:
 | `gravity_ads` | `off`, `testers`, `all` | `GRAVITY_ADS` | Sponsored cards, the Index and the Free rule: nobody, the testers list, or every Free account |
 | `gravity_live` | `off`, `on` | `GRAVITY_LIVE=1` | Real ads instead of Gravity's free test ads |
 | `gravity_inference` | `off`, `testers`, `all` | `GRAVITY_INFERENCE` (and both `GRAVITY_INFERENCE_KEY` and `GRAVITY_API_KEY` set) | DAEX Free Models on any plan: nobody, the testers list, or everyone; `all` reaches non-testers only while `gravity_live` is in force |
+| `free_models_fallback` | `off`, `on`, `only` | `FREE_MODELS_FALLBACK` (and `OPENROUTER_FREE_MODELS_KEY` set) | DAEX Free Models' paid fallback: at `on`, a call Gravity's capacity refused goes to a host DAEX pays for, under the two limits below; at `only`, every call for a model the fallback serves goes there first (to check it after a release, or through a Gravity outage), and Gravity takes the rest and any call with no room. Off: such a call waits for Gravity, as before. From `only` back to `on`, a chat returns to Gravity at most 10 minutes after its stretch began |
+| `free_models_fallback_daily_usd` | `20`, `5`, `10`, `40`, `80` | none | The fallback's spend a UTC day for every account together, in dollars. Past it, calls wait for Gravity until midnight UTC. The owner is emailed at half and at the whole of it |
+| `free_models_fallback_account_daily_usd` | `5`, `1`, `2`, `10`, `20` | none | The fallback's spend a UTC day for one account, in dollars |
 | `mac_computers` | `off`, `testers`, `all` | `MAC_COMPUTERS` | The DAEX Cloud Mac: nobody, the Mac's testers list, or every account. At `off` no answer says anything of the Mac; going back stops every running Mac and keeps its drive under the normal cleanup clock. Off too without `NOMAC_API_KEY` |
 | `mac_idle_stop_minutes` | `5`, `3`, `10`, `15` | none | How long a Mac waits with no work before it stops (its drive stays) |
 | `gravity_format` | `below_reply`, `above_prompt`, `inline`, `split` | none | Where cards show for every account; `split` holds each account to one of the three by its id (the same on every machine). An account set with `ad-format` keeps its own |
 | `gravity_format_split` | `70-20-10`, `80-15-5`, `60-25-15`, `50-30-20`, `34-33-33` | none | Under `split`, the share of new accounts for under the reply, inline and above the prompt box, in that order. An account keeps the format it was first given (`cloud_sponsored_formats`), so a change moves only accounts ads reach for the first time |
+| `gravity_timed_cards` | `off`, `testers`, `all` | `GRAVITY_CARDS` | Timed cards: while a turn runs in a chat that shows cards and a person is there, one card docked above the prompt box every `gravity_timed_minutes`, only in a turn whose own ask at its send the server kept (12 hours, before its reply's end), with an ad price proof for the targets that ask named. The reply's card and its proof are unchanged. At `off` every answer and row is the same as before |
+| `gravity_routed_cards` | `off`, `testers`, `all` | `GRAVITY_CARDS` | Routed cards: a card in the chat whose agent started a lane on DAEX Cloud (on any of the person's computers), for that lane's computer, once the lane's own computer saved its chat, while ads are on. Its proof counts for that computer only, whatever the partner answers, and buys one ad window. At `off` every answer and row is the same as before |
+| `gravity_timed_minutes` | `15`, `5`, `10`, `20`, `30`, `45`, `60` | none | Minutes after a chat's last card request or sent message before its timed card is due, and between two timed cards on one computer or phone, by the server's clock |
+| `gravity_card_gap_minutes` | `5`, `2`, `3`, `10`, `15`, `30` | none | At most one timed or routed card per account in this many minutes, across its chats and devices (a routed ask a minute after one that showed no card) |
+| `gravity_card_daily` | `60`, `20`, `30`, `40`, `90`, `120` | none | Timed card requests one account may make a UTC day (`card_request`), apart from a reply's 120 |
+| `gravity_routed_daily` | `96`, `24`, `48`, `72`, `120`, `144`, `192` | none | Routed card requests one account may make a UTC day (`routed_request`) |
+| `gravity_active_minutes` | `5`, `2`, `3`, `10`, `15`, `30` | none | A timed or routed ask needs key or pointer input in the window within this many minutes (the app's word, like the card's place on screen). Never the reply's ask |
 
 ```bash
 node scripts/cloud-owner.mjs settings
@@ -186,6 +196,23 @@ variable's hard off, or what a flip's 20 seconds didn't reach).
 While it is on, the hours emails and the out-of-hours message stop saying
 Small keeps working to an account whose Small uses hours.
 
+## Lifecycle emails
+
+Route `POST /cloud/owner/lifecycle`
+(`apps/account-directory/src/lifecycleEmail/`, migration 0089). Every campaign
+starts off; `LIFECYCLE_EMAILS=0` (a Worker var) stops every send.
+
+| Command | What it does |
+|---|---|
+| `lifecycle-status` | Each campaign, on or off, and its send log by outcome |
+| `lifecycle-set <campaign> on\|off` | Turns a campaign on or off. The cron (minute 7 of every ten) runs the `cron` campaigns that are on |
+| `winback <recipients.csv> [--confirm]` | The win-back email for the CSV's `user_id` column, 50 accounts a request. Without `--confirm` it is a dry run: what each account would get, nothing written or sent. `--confirm` needs `lifecycle-set winback on` |
+
+Every send re-checks the account (deleted, internal, opted out of all tips or
+of the campaign's category, already sent, the cap of 1 email in 3 days and 2
+in 7 days, the day-2 welcome email included) and holds out a fixed ~10% per
+campaign (logged `held_out`, no email). The CSV stays outside the repo.
+
 ## Testing ads end to end
 
 1. `tester <you> on`, then `act-as <you> free` (a paid account sees no cards).
@@ -202,3 +229,29 @@ Small keeps working to an account whose Small uses hours.
    on a real Free account.
 5. When done: `reset <you>`, `tester <you> off`, and `set gravity_ads off`
    unless the owner wants it left on.
+
+### Timed and routed cards
+
+Both need `GRAVITY_CARDS` in the deploy's vars (unset is a hard off) and ads
+on for the account (steps 1 to 3 above, the notice seen), from a desktop
+build that sends Pricing v3.
+
+1. `set gravity_timed_cards testers` and, for routed cards,
+   `set gravity_routed_cards testers`. For a quicker check, `set
+   gravity_timed_minutes 5` and `set gravity_card_gap_minutes 2`.
+2. Timed: send a message that starts a long turn in a chat on one of your
+   DAEX Cloud computers (or one holding the cloud iPhone) with the window in
+   front, and stay in the window (key or pointer input). After the minutes,
+   one card docks above the prompt box while the turn runs, then one every
+   few minutes. A turn whose message went with the window hidden gets none
+   (`no_turn`), and none comes after the reply's end.
+3. Routed: in a chat, have its agent start a lane on DAEX Cloud. Once the
+   lane's computer has saved its own chat (after its first turn), while that
+   lane works and its chat is not on a screen, the parent chat shows a card
+   naming the lane as its ad time is ending; the lane's computer moves to the
+   price with ads once the request went (`proved`), card or none.
+4. The owner's daily report (`sponsoredReport.ts`) counts them as timed and
+   routed card requests, fills and hides on its Sponsored line, apart from a
+   reply's.
+5. When done: `set gravity_timed_cards off`, `set gravity_routed_cards off`,
+   and put the minutes and gap back to `15` and `5`.

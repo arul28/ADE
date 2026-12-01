@@ -295,15 +295,22 @@ export function buildCliSpawnReportGuidance(
   ].join("\n");
 }
 
-/** What a tracked provider CLI session is told: the bootstrap, then the screen rules. */
+/**
+ * What a tracked provider CLI session is told: the bootstrap, the machine's
+ * own line (`machineGuidance`, a DAEX Cloud Mac's from `cloudMacCliGuidance`),
+ * then the screen rules.
+ */
 export function buildAdeCliSessionGuidance(
   skillRoots: readonly string[] = getAdeAgentSkillRootsForPrompt(),
   spawnLineage?: AgentSpawnLineage | null,
+  machineGuidance?: string | null,
 ): string {
   const report = buildCliSpawnReportGuidance(spawnLineage);
+  const machine = machineGuidance?.trim();
   return [
     buildAdeCliAgentGuidance(skillRoots),
     "",
+    ...(machine ? [machine, ""] : []),
     ADE_CLI_SESSION_SCREEN_RULES,
     ...(report ? ["", report] : []),
   ].join("\n");

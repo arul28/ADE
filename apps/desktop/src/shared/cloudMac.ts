@@ -7,6 +7,7 @@
  */
 
 import {
+  CLOUD_MAC_DRIVE_GB_BYTES,
   CLOUD_MAC_STATE_SENTENCES,
   type CloudAccountState,
   type CloudComputerAction,
@@ -22,9 +23,7 @@ export type { CloudComputerAction, CloudComputerOs, CloudMacOffer, CloudMacState
 
 /** The synced account setting: Linux or Mac for a new lane a person starts. */
 export const CLOUD_DEFAULT_OS_SETTING_KEY = "cloudDefaultOs";
-/** The synced account setting: the line that says what a Mac's stop keeps was read once. */
-export const CLOUD_MAC_STOP_EXPLAINED_SETTING_KEY = "cloudMacStopExplained";
-/** The synced account setting: that line was shown once more beside a Mac's first stop. */
+/** The synced account setting: the line that says what a Mac's stop keeps was shown beside its first stop. */
 export const CLOUD_MAC_STOP_SEEN_SETTING_KEY = "cloudMacStopSeen";
 /** The synced account setting: Settings' "How a DAEX Cloud Mac works" box was read. */
 export const CLOUD_MAC_EXPLAINER_READ_SETTING_KEY = "cloudMacExplainerRead";
@@ -87,6 +86,12 @@ export function cloudMacRateText(
  */
 export function cloudMacPricePerMinute<T extends { rateMilli: number; otherRateMilli: number }>(price: T): T {
   return { ...price, rateMilli: price.rateMilli / 60, otherRateMilli: price.otherRateMilli / 60 };
+}
+
+/** What a Mac's stop keeps and loses, in short sentences from the offer's numbers (the computer menu's "What stays when it stops"). */
+export function cloudMacStopText(offer: Pick<CloudMacOffer, "stopAfterIdleMinutes" | "driveGb">): string {
+  const minutes = offer.stopAfterIdleMinutes === 1 ? "1 minute" : `${offer.stopAfterIdleMinutes} minutes`;
+  return `The Mac stops ${minutes} after work stops. It keeps its ${offer.driveGb} GB drive: the lane, its chats, build caches and Simulator data. Programs installed outside the drive and running servers do not stay.`;
 }
 
 /** Minutes as "1 h 40 min", "45 min", "20 h", "0 min", rounded down. */
@@ -223,6 +228,29 @@ export function cloudMacDriveText(mac: Pick<CloudMacState, "drive"> | null | und
   if (drive.usedGb == null) return `${drive.sizeGb} GB drive`;
   const used = drive.usedGb >= 10 ? Math.round(drive.usedGb) : Math.round(drive.usedGb * 10) / 10;
   return `${used} of ${drive.sizeGb} GB`;
+}
+
+/**
+ * What happens as a running Mac's drive fills, shown with its live line from
+ * 80% used. True today: the agent's rules ask it to keep the drive small, and
+ * the storage guard stops new turns and CLI sessions at 5% free
+ * (`diskPressureThresholdsForSize`, 1 GB of the 20 GB drive).
+ */
+export const CLOUD_MAC_DRIVE_FILLING_NEXT = "The agent is told to keep this drive small. New agent work pauses when only 5% of it is free.";
+
+/**
+ * A running Mac's drive as this run's brain reported it ("17 of 20 GB used"),
+ * and whether it is filling (80% used or more, as the menu's warn tone); null
+ * while it isn't running or the server sent none from this run.
+ */
+export function cloudMacLiveDriveText(mac: Pick<CloudMacState, "state" | "drive"> | null | undefined): { text: string; filling: boolean } | null {
+  const live = mac?.state === "running" ? mac.drive?.live : null;
+  if (!live || !(live.totalBytes > 0)) return null;
+  const gb = (bytes: number) => {
+    const value = bytes / CLOUD_MAC_DRIVE_GB_BYTES;
+    return value >= 10 ? Math.round(value) : Math.round(value * 10) / 10;
+  };
+  return { text: `${gb(Math.min(live.usedBytes, live.totalBytes))} of ${gb(live.totalBytes)} GB used`, filling: live.usedBytes / live.totalBytes >= 0.8 };
 }
 
 /**

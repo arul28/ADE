@@ -59,6 +59,7 @@ import {
   UsersThree,
   type Icon,
 } from "@phosphor-icons/react";
+import { FOUND_FEATURE_IDS, foundAt, type FoundFeatures } from "../../shared/foundFeatures";
 import type { ConnectionsPanelTab } from "../lib/connectionsPanel";
 import { openConnectionsPanel } from "../lib/connectionsPanel";
 import { isWebClientMode } from "../lib/webClientMode";
@@ -646,6 +647,69 @@ export const ADE_TIPS: readonly AdeTip[] = TIP_LIST;
 
 export function tipsInGroup(group: AdeTipGroupId): AdeTip[] {
   return ADE_TIPS.filter((tip) => tip.group === group);
+}
+
+/**
+ * Found features (`shared/foundFeatures.ts`): the tips DAEX can tell you have
+ * used. Every found id must be a tip; this line fails to compile when one
+ * is not.
+ */
+const FOUND_TIP_IDS: readonly AdeTipId[] = FOUND_FEATURE_IDS;
+const FOUND_TIP_SET: ReadonlySet<string> = new Set(FOUND_TIP_IDS);
+
+/** Whether DAEX can tell this tip was used (it shows a check once it was). */
+export function tipCanBeFound(tipId: string): boolean {
+  return FOUND_TIP_SET.has(tipId);
+}
+
+/** Of the tips that can be found (in one group, or all), how many are and how many could be. */
+export function foundProgress(found: FoundFeatures, group?: AdeTipGroupId): { found: number; total: number } {
+  let total = 0;
+  let count = 0;
+  for (const tip of ADE_TIPS) {
+    if ((group && tip.group !== group) || !tipCanBeFound(tip.id)) continue;
+    total += 1;
+    if (foundAt(found, tip.id) !== undefined) count += 1;
+  }
+  return { found: count, total };
+}
+
+/**
+ * What each found feature leads to: having paired a phone, the simulator on
+ * it is the natural next thing. A tip card offers these first.
+ */
+const TIP_LEADS_TO: Partial<Record<AdeTipId, readonly AdeTipId[]>> = {
+  phone: ["simulator-on-phone", "notifications"],
+  "connect-machine": ["other-machine-commands", "sign-in-once"],
+  "ade-cloud": ["web-app", "other-machine-commands"],
+  "ios-simulator": ["simulator-on-phone", "proof"],
+  lanes: ["stacked-prs", "share-lane"],
+  prs: ["pr-watch", "stacked-prs"],
+  "scheduled-sends": ["automations", "cto"],
+  automations: ["cto", "scheduled-sends"],
+  "at-menu": ["handoff", "side-chats"],
+  handoff: ["another-account", "side-chats"],
+  "import-chats": ["handoff", "at-menu"],
+  "ade-mcp": ["mcp-once", "connect-cards"],
+  "home-widgets": ["themes", "music"],
+  "private-desktop": ["proof"],
+};
+
+/** Tips that follow from what was found, the most recent find's first. */
+export function tipsLeadingFrom(found: FoundFeatures): AdeTip[] {
+  const byId = new Map<string, AdeTip>(ADE_TIPS.map((tip) => [tip.id, tip]));
+  const finds = (Object.entries(found) as Array<[string, number]>).sort((a, b) => b[1] - a[1]);
+  const out: AdeTip[] = [];
+  const seen = new Set<string>();
+  for (const [id] of finds) {
+    for (const next of TIP_LEADS_TO[id as AdeTipId] ?? []) {
+      if (seen.has(next) || foundAt(found, next) !== undefined) continue;
+      seen.add(next);
+      const tip = byId.get(next);
+      if (tip) out.push(tip);
+    }
+  }
+  return out;
 }
 
 export function adeTipGroup(id: AdeTipGroupId): AdeTipGroup {

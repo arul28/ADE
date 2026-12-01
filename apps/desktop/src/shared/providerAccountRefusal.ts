@@ -34,6 +34,15 @@ const PLAN_REFUSAL = new RegExp([
   String.raw`\bupgrade (?:your |to (?:an? )?)?(?:\w+ )?(?:plan|subscription|tier)\b`,
   String.raw`\bnot included in your (?:plan|subscription)\b`,
   String.raw`\brequires? an? (?:paid|pro|higher|premium) (?:plan|subscription|tier|account)\b`,
+  // No credits left on the account (Grok's "status 402 Payment Required: …
+  // You have run out of credits or need a Grok subscription"). Signing in
+  // again does not help; paying does.
+  String.raw`\b402\b[^\n]{0,40}payment required`,
+  String.raw`\b(?:run|ran) out of credits\b`,
+  String.raw`\badd credits\b`,
+  // Antigravity: Google refused the account's Code Assist access
+  // ("<HttpError 403 when requesting https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist").
+  String.raw`HttpError 403 when requesting https://cloudcode-pa\.googleapis\.com`,
 ].join("|"), "i");
 
 /** A model the provider does not serve to this account. */

@@ -15,6 +15,10 @@ export function setToolsLogger(next: ToolsLogger | null): void {
   logger = next;
 }
 
+export function infoTools(event: string, fields: Record<string, unknown>): void {
+  logger?.info(event, fields);
+}
+
 export function warnTools(event: string, fields: Record<string, unknown>): void {
   logger?.warn(event, fields);
 }

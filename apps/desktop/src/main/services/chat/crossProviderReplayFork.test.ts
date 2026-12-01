@@ -53,6 +53,35 @@ describe("buildTranscriptReplayDocument", () => {
     expect(document.text).toContain("Also align the width.");
   });
 
+  it("replays a streamed answer as one entry, a command's settled row once, and edits, tool calls and attachments", () => {
+    // ADE stores a streamed message as one row per 100 ms flush, and a Codex
+    // command as running output chunks followed by its completed row.
+    const document = buildTranscriptReplayDocument([
+      envelope(1, { type: "user_message", text: "", attachments: [{ type: "image", path: "/tmp/shot.png" }] }),
+      envelope(2, { type: "text", text: "First part", messageId: "m-1", turnId: "t-1" }),
+      envelope(3, { type: "reasoning", text: "thinking", turnId: "t-1" }),
+      envelope(4, { type: "text", text: "\n\n", messageId: "m-1", turnId: "t-1" }),
+      envelope(5, { type: "text", text: "second part.", messageId: "m-1", turnId: "t-1" }),
+      envelope(6, { type: "tool_call", tool: "Read", args: { path: "a.ts" }, itemId: "call-1", turnId: "t-1" }),
+      envelope(7, { type: "command", command: "command", cwd: "/w", output: "par", itemId: "cmd-1", status: "running", turnId: "t-1" }),
+      envelope(8, { type: "command", command: "command", cwd: "/w", output: "tial", itemId: "cmd-1", status: "running", turnId: "t-1" }),
+      envelope(9, { type: "command", command: "npm test", cwd: "/w", output: "partial", itemId: "cmd-1", status: "completed", turnId: "t-1" }),
+      envelope(10, { type: "file_change", path: "src/a.ts", diff: "+x", kind: "modify", itemId: "fc-1", status: "running", turnId: "t-1" }),
+      envelope(11, { type: "file_change", path: "src/a.ts", diff: "+x", kind: "modify", itemId: "fc-1", status: "completed", turnId: "t-1" }),
+      envelope(12, { type: "text", text: "Done.", messageId: "m-2", turnId: "t-1" }),
+    ]);
+
+    expect(document.turnCount).toBe(1);
+    expect(document.turns[0]!.text).toBe([
+      "[user]\n[attached: /tmp/shot.png]",
+      "[assistant]\nFirst part\n\nsecond part.",
+      "[assistant]\n[tool call: Read] {\"path\":\"a.ts\"}",
+      "[tool]\n[command: npm test]\npartial",
+      "[tool]\n[file change: modify src/a.ts]",
+      "[assistant]\nDone.",
+    ].join("\n"));
+  });
+
   it("drops whitespace-only events instead of replaying blank turns", () => {
     const document = buildTranscriptReplayDocument([
       envelope(1, { type: "user_message", text: "   " }),
@@ -95,7 +124,7 @@ describe("buildTranscriptReplayDocument steer rows", () => {
 });
 
 describe("fitTranscriptReplayToBudget", () => {
-  it("drops oldest turns first and reports how many were truncated", () => {
+  it("drops oldest turns first, keeps the original request, and reports how many were truncated", () => {
     const envelopes = Array.from({ length: 8 }, (_, index) => [
       envelope(index * 2 + 1, { type: "user_message", text: `user-turn-${index} ${"x".repeat(80)}` }),
       envelope(index * 2 + 2, { type: "text", text: `assistant-turn-${index} ${"y".repeat(80)}` }),
@@ -107,7 +136,11 @@ describe("fitTranscriptReplayToBudget", () => {
     expect(fit.keptTurnCount).toBeGreaterThan(0);
     expect(fit.keptTurnCount + fit.truncatedTurnCount).toBe(document.turnCount);
     expect(fit.text).toContain(`user-turn-${document.turnCount - 1}`);
-    expect(fit.text).not.toContain("user-turn-0");
+    // The first user message stays ahead of the newest turns; its answer and
+    // the turns after it go.
+    expect(fit.text).toContain(`${document.header}\n\n[user]\nuser-turn-0`);
+    expect(fit.text).not.toContain("assistant-turn-0");
+    expect(fit.text).not.toContain("user-turn-1 ");
     expect(fit.text.length).toBeLessThanOrEqual(900);
   });
 

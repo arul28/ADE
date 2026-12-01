@@ -6,6 +6,7 @@ import type {
   CtoStartLinearOAuthResult,
 } from "../../../shared/types";
 import type { Logger } from "../logging/logger";
+import { markFeatureFound } from "../onboarding/featureFound";
 import type { LinearCredentialService } from "./linearCredentialService";
 import { createPkcePair } from "../shared/utils";
 import { BRAND } from "../../../shared/brand";
@@ -366,6 +367,7 @@ export function createLinearOAuthService(args: {
     }
     // The code exchange with this client went through: the grant is proven to be its.
     args.credentials.setOAuthToken({ ...token, clientId: oauthClient.clientId });
+    markFeatureFound("issues");
   };
 
   const startSessionOnce = async (purpose: LinearOAuthPurpose): Promise<CtoStartLinearOAuthResult> => {

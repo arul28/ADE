@@ -968,6 +968,24 @@ describe("projectConfigService - PR transcript gists", () => {
   });
 });
 
+describe("projectConfigService - spend cap", () => {
+  it("keeps this computer's spend cap in local.yaml through a save and a fresh read", () => {
+    const { root, adeDir } = makeProjectFixture("ade-project-config-spend-cap-");
+    const open = () => createProjectConfigService({ projectRoot: root, adeDir, projectId: "project-1", db: makeDb(), logger: makeLogger() });
+    const service = open();
+    const snapshot = service.get();
+    const usage = {
+      budgetCaps: [{ scope: "global" as const, capType: "weekly-percent" as const, provider: "claude" as const, limit: 70, action: "block" as const }],
+      spendCap: { v: 1 as const, caps: [{ id: "cap-1", kind: "usd-per-week" as const, provider: "any", limit: 20, chats: "block" as const, automations: "warn" as const }], timeZone: "UTC" },
+    };
+    service.save({ shared: snapshot.shared, local: { ...snapshot.local, usage } });
+
+    const persisted = YAML.parse(fs.readFileSync(path.join(adeDir, "local.yaml"), "utf8")) as Record<string, any>;
+    expect(persisted.usage).toEqual(usage);
+    expect(open().get().local.usage).toEqual(usage);
+  });
+});
+
 describe("projectConfigService - linear sync", () => {
   async function createLinearFixture() {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "ade-project-config-linear-"));

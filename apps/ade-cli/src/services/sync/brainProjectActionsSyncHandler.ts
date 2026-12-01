@@ -926,6 +926,9 @@ export function createBrainProjectActionsSyncHandler(
     router: args.projectCommandRouter,
     send,
     onRosterDirty: () => rosterFanout.markDirty(),
+    // Beside the brain's other sync stores (pairings, pin).
+    ledgerPath: path.join(args.secretsDir, "sync-brain-command-ledger.json"),
+    logger: args.logger,
   });
 
   const handleAuthenticatedEnvelope = async (

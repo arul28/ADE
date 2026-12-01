@@ -862,9 +862,7 @@ export function BatchLaunchModal({
               <CloudSizeButton
                 tiers={adeCloud.tiers}
                 tierId={adeCloud.tierId}
-                defaultTier={adeCloud.defaultTier}
                 onChoose={adeCloud.chooseTier}
-                onSetDefault={adeCloud.setDefaultTier}
                 words={adeCloud.words}
                 priced={adeCloud.priced}
                 macOffer={adeCloud.macOffer}

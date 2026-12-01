@@ -242,6 +242,8 @@ describe("machine state migration", () => {
 });
 
 describe("machine trust reset migration", () => {
+  const DESKTOP_HOME = { desktopUsedHomeBefore: true };
+
   it("clears only saved machine trust and preserves identity, account, PIN, and projects", () => {
     const adeDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-trust-reset-"));
     const secretsDir = path.join(adeDir, "secrets");
@@ -265,7 +267,7 @@ describe("machine trust reset migration", () => {
     }
     fs.writeFileSync(path.join(adeDir, "projects.json"), "[]\n", "utf8");
 
-    const result = runMachineTrustResetMigration({ adeDir, secretsDir });
+    const result = runMachineTrustResetMigration({ adeDir, secretsDir }, DESKTOP_HOME);
 
     expect(result.didRun).toBe(true);
     expect(result.removedFiles).toEqual([
@@ -287,19 +289,59 @@ describe("machine trust reset migration", () => {
     ]);
   });
 
+  it("keeps the pairings of a home only the CLI has used, marks it done and restarts nothing", () => {
+    const adeDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-trust-reset-"));
+    const secretsDir = path.join(adeDir, "secrets");
+    fs.mkdirSync(secretsDir, { recursive: true });
+    const pairing = `${JSON.stringify({ "mac-device": { secretHash: "h", accountOwnerUserId: "user_1" } })}\n`;
+    fs.writeFileSync(path.join(secretsDir, "sync-paired-devices.json"), pairing, "utf8");
+    fs.writeFileSync(path.join(secretsDir, "remote-machines.json"), "{}\n", "utf8");
+
+    expect(runMachineTrustResetMigration({ adeDir, secretsDir }, { desktopUsedHomeBefore: false })).toMatchObject({
+      didRun: true,
+      restartRequired: false,
+      removedFiles: [],
+    });
+    expect(fs.readFileSync(path.join(secretsDir, "sync-paired-devices.json"), "utf8")).toBe(pairing);
+    expect(fs.existsSync(path.join(secretsDir, "remote-machines.json"))).toBe(true);
+    expect(fs.existsSync(path.join(adeDir, MACHINE_TRUST_RESET_MARKER))).toBe(true);
+    // The next launch, now with desktop evidence, never erases them either.
+    expect(runMachineTrustResetMigration({ adeDir, secretsDir }, DESKTOP_HOME).removedFiles).toEqual([]);
+    expect(fs.readFileSync(path.join(secretsDir, "sync-paired-devices.json"), "utf8")).toBe(pairing);
+
+    // A CLI-only home whose grant file was last written before the account
+    // trust model shipped holds pre-account grants: that file still goes,
+    // and the brain restarts so no process keeps honoring it.
+    const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-trust-reset-"));
+    const legacySecrets = path.join(legacyDir, "secrets");
+    fs.mkdirSync(legacySecrets, { recursive: true });
+    const legacyFile = path.join(legacySecrets, "sync-paired-devices.json");
+    fs.writeFileSync(legacyFile, pairing, "utf8");
+    const beforeTrustModel = new Date("2026-06-01T00:00:00Z");
+    fs.utimesSync(legacyFile, beforeTrustModel, beforeTrustModel);
+    fs.writeFileSync(path.join(legacySecrets, "remote-machines.json"), "{}\n", "utf8");
+    expect(runMachineTrustResetMigration({ adeDir: legacyDir, secretsDir: legacySecrets }, { desktopUsedHomeBefore: false })).toMatchObject({
+      didRun: true,
+      restartRequired: true,
+      removedFiles: ["sync-paired-devices.json"],
+    });
+    expect(fs.existsSync(legacyFile)).toBe(false);
+    expect(fs.existsSync(path.join(legacySecrets, "remote-machines.json"))).toBe(true);
+  });
+
   it("keeps restart pending across relaunch until service restart is confirmed", () => {
     const adeDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-trust-reset-"));
     const secretsDir = path.join(adeDir, "secrets");
     fs.mkdirSync(secretsDir, { recursive: true });
     fs.writeFileSync(path.join(secretsDir, "desktop-paired-machines.json"), "{}\n", "utf8");
 
-    expect(runMachineTrustResetMigration({ adeDir, secretsDir })).toMatchObject({
+    expect(runMachineTrustResetMigration({ adeDir, secretsDir }, DESKTOP_HOME)).toMatchObject({
       didRun: true,
       restartRequired: true,
     });
     fs.writeFileSync(path.join(secretsDir, "remote-machines.json"), "{}\n", "utf8");
 
-    expect(runMachineTrustResetMigration({ adeDir, secretsDir })).toMatchObject({
+    expect(runMachineTrustResetMigration({ adeDir, secretsDir }, DESKTOP_HOME)).toMatchObject({
       didRun: false,
       restartRequired: true,
       removedFiles: [],
@@ -311,7 +353,7 @@ describe("machine trust reset migration", () => {
 
     expect(fs.existsSync(path.join(adeDir, MACHINE_TRUST_RESET_PENDING_MARKER))).toBe(false);
     expect(fs.existsSync(path.join(adeDir, MACHINE_TRUST_RESET_MARKER))).toBe(true);
-    expect(runMachineTrustResetMigration({ adeDir, secretsDir })).toMatchObject({
+    expect(runMachineTrustResetMigration({ adeDir, secretsDir }, DESKTOP_HOME)).toMatchObject({
       didRun: false,
       restartRequired: false,
       removedFiles: [],

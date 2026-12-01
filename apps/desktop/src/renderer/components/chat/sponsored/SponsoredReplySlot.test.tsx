@@ -5,7 +5,9 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { AgentChatEventEnvelope } from "../../../../shared/types";
 import type { CloudAccountState, CloudMachinesResult } from "../../../../shared/adeCloud";
 import { noteCloudAccountRead } from "../../../state/cloudAccountStore";
-import { SponsoredReplySlot } from "./SponsoredReplySlot";
+import { notePersonActive } from "../../../state/sponsoredPresence";
+import { SponsoredReplySlot, type SponsoredReplySlotProps } from "./SponsoredReplySlot";
+import { SponsoredDockOutlet, SponsoredOutletsContext, useNewSponsoredOutlets } from "./sponsoredOutlets";
 
 const originalAde = globalThis.window.ade;
 const originalObserver = globalThis.IntersectionObserver;
@@ -125,6 +127,49 @@ describe("SponsoredReplySlot: the card is asked for when the turn's message is s
     expect(atEnd).not.toHaveProperty("phase");
   });
 
+  // The send's ask is the turn's own card request (it backs the chat's computer, and opens the turn for timed
+  // cards): a chat scrolled up through the whole turn still makes it. Its card draws only once its place is seen.
+  it("a chat scrolled away from its end asks at the send; the reply's end asks only once its place scrolls into view", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const observers = new Set<{ callback: IntersectionObserverCallback; targets: Element[] }>();
+      globalThis.IntersectionObserver = class {
+        private readonly entry: { callback: IntersectionObserverCallback; targets: Element[] };
+        constructor(callback: IntersectionObserverCallback) {
+          this.entry = { callback, targets: [] };
+          observers.add(this.entry);
+        }
+        observe(target: Element) {
+          this.entry.targets.push(target);
+          this.entry.callback([{ isIntersecting: false, intersectionRatio: 0, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+        }
+        unobserve() {}
+        disconnect() { observers.delete(this.entry); }
+      } as unknown as typeof IntersectionObserver;
+      const scrollIn = () => act(async () => {
+        for (const { callback, targets } of [...observers]) {
+          callback(targets.map((target) => ({ isIntersecting: true, intersectionRatio: 1, target } as IntersectionObserverEntry)), {} as IntersectionObserver);
+        }
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const advance = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      const phases = () => sponsoredAd.mock.calls.map(([input]) => (input as { phase?: string }).phase ?? "end");
+      sponsoredAd.mockImplementation(async (input: { phase?: string }) => (input.phase === "send" ? { ad: AD } : { ad: null, reason: "no_fill" }));
+      const sessionId = "chat-send-scrolled";
+      const { running, finished } = turn(sessionId);
+      const view = render(<SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={running} turnActive paneVisible />);
+      await advance();
+      expect(phases()).toEqual(["send"]);
+      view.rerender(<SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={finished} turnActive={false} paneVisible />);
+      await advance();
+      expect(phases()).toEqual(["send"]);
+      await scrollIn();
+      expect(phases()).toEqual(["send", "end"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a chat in a hidden pane asks for nothing", async () => {
     const sessionId = "chat-send-hidden";
     render(<SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={turn(sessionId).running} turnActive paneVisible={false} />);
@@ -177,5 +222,85 @@ describe("SponsoredReplySlot: a cloud chat's reply asks for its ad (Pricing v3)"
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(sponsoredAd).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe("SponsoredReplySlot: under timed cards a reply's ask is as before them", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // The reply's ask is its ad price proof: timed cards change nothing of it. Nobody at the window, it still asks at once.
+  it("asks at once with no input in this window", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 10, 29, 12, 0, 0));
+    const timedAccount = { ...account, sponsoredCards: { activeMinutes: 5, timed: { everyMinutes: 15 } } } as unknown as CloudAccountState;
+    const timedListed = { ...listed, account: timedAccount } as unknown as CloudMachinesResult;
+    window.ade.cloud!.listMachines = async () => timedListed;
+    noteCloudAccountRead(timedListed);
+    render(<SponsoredReplySlot instanceId="inst-1" sessionId="chat-quiet-1" events={events("chat-quiet-1")} turnActive={false} paneVisible freeModelChat />);
+    await waitFor(() => expect(sponsoredAd).toHaveBeenCalledTimes(1));
+    expect(sponsoredAd.mock.calls[0]![0]).toMatchObject({ chatId: "chat-quiet-1", turnId: "t1" });
+  });
+});
+
+describe("SponsoredReplySlot: a running turn's timed card", () => {
+  const MINUTE = 60_000;
+  const T0 = Date.UTC(2026, 10, 30, 12, 0, 0);
+  const AD = {
+    id: "ad-2", brand: "Neon", title: "Serverless Postgres", text: "Branch your database.", cta: "Try Neon",
+    clickUrl: "https://api.trygravity.ai/track/click?p=2", impUrl: "https://api.trygravity.ai/ack?p=2", favicon: null, test: true,
+  };
+  // A chat pane with its dock above the prompt box, where a timed card goes.
+  function Pane(props: SponsoredReplySlotProps) {
+    const outlets = useNewSponsoredOutlets();
+    return (
+      <SponsoredOutletsContext.Provider value={outlets}>
+        <SponsoredReplySlot {...props} />
+        <SponsoredDockOutlet outlets={outlets} />
+      </SponsoredOutletsContext.Provider>
+    );
+  }
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const timedCalls = () => sponsoredAd.mock.calls.filter(([input]) => (input as { phase?: string }).phase === "timed").length;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // A window opened 10 minutes into a turn, on a 15-minute rule: the card is due 5 minutes on, from the turn's
+  // own start, never from this window's late ask at the send; it never goes before that ask was answered (the
+  // server's claim looks for it), and a `no_turn` is asked again a minute later, not the end of the turn's cards.
+  it("is due from the turn's start, waits for the send's answer, and asks again after no_turn", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(T0);
+    const sessionId = "chat-timed-late-window";
+    const timedAccount = { ...account, sponsoredCards: { activeMinutes: 60, timed: { everyMinutes: 15 } } } as unknown as CloudAccountState;
+    const timedListed = { ...listed, account: timedAccount } as unknown as CloudMachinesResult;
+    window.ade.cloud!.listMachines = async () => timedListed;
+    noteCloudAccountRead(timedListed);
+    let answerSend: (answer: unknown) => void = () => undefined;
+    let timedAnswers = 0;
+    sponsoredAd.mockImplementation((input: { phase?: string }) => {
+      if (input.phase === "send") return new Promise((resolve) => { answerSend = resolve; });
+      timedAnswers += 1;
+      return Promise.resolve(timedAnswers === 1 ? { ad: null, reason: "no_turn" } : { ad: AD, key: "timed:1" });
+    });
+    const running = [
+      { sessionId, timestamp: new Date(T0 - 10 * MINUTE).toISOString(), event: { type: "user_message", text: "Refactor the store", turnId: "t1" } },
+      { sessionId, timestamp: new Date(T0 - MINUTE).toISOString(), event: { type: "text", text: "Working on it.", turnId: "t1" } },
+    ] as unknown as AgentChatEventEnvelope[];
+    notePersonActive();
+    render(<Pane instanceId="inst-1" sessionId={sessionId} events={running} turnActive paneVisible />);
+    await advance(0);
+    expect(sponsoredAd.mock.calls.map(([input]) => (input as { phase?: string }).phase)).toEqual(["send"]);
+    // Past the card's time, the send's ask still out: no timed ask.
+    await advance(6 * MINUTE);
+    expect(timedCalls()).toBe(0);
+    await act(async () => { answerSend({ ad: null, reason: "no_fill" }); });
+    await advance(0);
+    expect(timedCalls()).toBe(1);
+    await advance(MINUTE);
+    expect(timedCalls()).toBe(2);
   });
 });

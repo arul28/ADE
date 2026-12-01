@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { cloudMacPhaseOf, cloudMachineAllows, isCloudMacMachine, type CloudComputerAction } from "../../../shared/cloudMac";
-import { ArrowClockwise, ArrowsOutSimple, ArrowsLeftRight, CloudArrowUp, Copy, Moon, PlugsConnected, Sun, Trash, UserMinus } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowsOutSimple, ArrowsLeftRight, CloudArrowUp, Copy, Moon, PlugsConnected, Sun, Trash } from "@phosphor-icons/react";
 import {
   CLOUD_SHAPES,
   capitalizeCloudPhrase,
@@ -17,8 +17,19 @@ import {
   cloudShapeById,
   cloudShapeFor,
   cloudShapeRunsAndroid,
+  cloudFullComputerSizeLabel,
 } from "../../../shared/adeCloud";
-import { accountMachineDisplayName, accountMachineRemovalConfirmBody } from "../../../shared/accountDirectory";
+import {
+  ACCOUNT_MACHINE_FORGET_CONFIRM_LABEL,
+  ACCOUNT_MACHINE_REMOVE_CONFIRM_LABEL,
+  accountMachineDisplayName,
+  accountMachineForgetConfirmBody,
+  accountMachineForgetConfirmTitle,
+  accountMachineForgottenToast,
+  accountMachineRemovalConfirmBody,
+  accountMachineRemoveConfirmTitle,
+  accountMachineRemovedToast,
+} from "../../../shared/accountDirectory";
 import { captureError } from "../../../shared/sentry/capture";
 import type { AdeAccountMachine } from "../../../shared/types/account";
 import type { AttentionItem } from "../../../shared/types/attention";
@@ -33,6 +44,7 @@ import { cloudUnitWords } from "../../../shared/cloudUnitWords";
 import { cloudTiers } from "../../../shared/cloudTiers";
 import { cloudAdsViewOf, cloudPricingOf, cloudRateText, cloudTierRatePair } from "../../../shared/cloudAdPriceWords";
 import { BRAND } from "../../../shared/brand";
+import { noteCloudPersonStart } from "../../state/cloudAdsSent";
 
 /** What one box is doing in the list right now, shown on its card. */
 export type CloudBoxPending = CloudMachineActionKind | "remove" | "copy" | "move" | "reconnect";
@@ -149,12 +161,14 @@ export async function callCloudMachineAction(input: CloudMachineActionArgs): Pro
 }
 
 /**
- * Sleep, wake, resize, back up, Remove from ADE and Delete computer for
- * the ADE Cloud group, with the confirmations each one needs.
+ * Sleep, wake, resize, back up and Delete computer for the ADE Cloud group,
+ * and Remove from account / Forget for the other account machines, with the
+ * confirmations each one needs. A live cloud computer gets neither Remove
+ * nor Forget: Delete computer is how it leaves the account.
  *
- * The box actions go to ADE Cloud through this desktop's main
- * process, and Remove from ADE to the account directory; both are account
- * level, so nothing here takes a pin.
+ * The box actions go to ADE Cloud through this desktop's main process, and
+ * Remove / Forget to the account directory; all are account level, so
+ * nothing here takes a pin.
  */
 export function useCloudBoxActions(args: {
   /** Read the boxes again. */
@@ -209,6 +223,8 @@ export function useCloudBoxActions(args: {
     setError(instanceId, null);
     let result: CloudMachineActionResult | null;
     try {
+      // Every wake here is a person's Wake or Start (a row's menu, a card, a parked row): Pricing v3 counts it as use.
+      if (action === "wake") await noteCloudPersonStart(instanceId);
       result = await callCloudMachineAction({
         instanceId,
         action,
@@ -277,16 +293,59 @@ export function useCloudBoxActions(args: {
   // Machine keys with a removal running (its confirmation included), so a second click starts nothing.
   const removing = useRef(new Set<string>());
   /**
-   * Remove from ADE: the account row goes (on every computer), and this
-   * computer's saved connection with it. Any machine can be removed; a
-   * cloud computer keeps running, and the confirmation says it keeps using hours.
+   * Remove from account: the machine is signed out of DAEX and its row goes
+   * on every device, and this computer's saved connection with it. Never
+   * offered for a live cloud computer (Delete computer is the way).
    */
   const removeFromAde = useCallback(async (input: {
     machine: AdeAccountMachine;
     name: string;
     targetId: string | null;
-    box: CloudMachine | null;
-    /** The row is a box deleted on the provider site: only its ADE entry is left. */
+    onError: (message: string) => void;
+  }) => {
+    const key = input.machine.machineKey;
+    if (removing.current.has(key)) return;
+    removing.current.add(key);
+    try {
+      const ok = await confirmDialog({
+        title: accountMachineRemoveConfirmTitle(input.name),
+        message: <span style={{ whiteSpace: "pre-line" }}>{accountMachineRemovalConfirmBody(input.machine)}</span>,
+        confirmLabel: ACCOUNT_MACHINE_REMOVE_CONFIRM_LABEL,
+        destructive: true,
+        size: "md",
+      });
+      if (!ok) return;
+      const removeMachine = window.ade?.account?.removeMachine;
+      if (!removeMachine) return;
+      try {
+        await removeMachine(input.machine.machineKey);
+        if (input.targetId) {
+          await forgetTarget(input.targetId).catch((error: unknown) =>
+            captureError(error, { fingerprint: ["cloud", "forget_removed_target"], handled: true }));
+        }
+        showToast({ tone: "success", title: accountMachineRemovedToast(input.name), replayMask: { title: true } });
+      } catch (error) {
+        captureError(error, { fingerprint: ["cloud", "remove_from_ade"], handled: true });
+        input.onError(machineErrorText(error));
+      } finally {
+        onAccountChanged?.();
+        refresh();
+      }
+    } finally {
+      removing.current.delete(key);
+    }
+  }, [forgetTarget, onAccountChanged, refresh]);
+
+  /**
+   * Forget: the machine leaves the list on every device and stays signed in;
+   * this computer drops its saved connection to it. Also the cleanup for a
+   * cloud row whose computer was deleted on the provider's side.
+   */
+  const forgetFromAccount = useCallback(async (input: {
+    machine: AdeAccountMachine;
+    name: string;
+    targetId: string | null;
+    /** The row is a box deleted on the provider site: only its entry is left. */
     deletedOnCloud?: boolean;
     onError: (message: string) => void;
   }) => {
@@ -294,46 +353,35 @@ export function useCloudBoxActions(args: {
     if (removing.current.has(key)) return;
     removing.current.add(key);
     try {
-      const message = input.box
-        ? `${input.name} leaves your computers on every device. The computer stays on ${BRAND.CLOUD_NAME} and uses credits whenever it's awake. To remove it for good, use Delete computer instead.`
-        : input.deletedOnCloud
-          ? `${input.name} was deleted on ${BRAND.CLOUD_NAME}, so it no longer exists. This removes its entry from your computers on every device.`
-          : `${input.name} leaves your computers on every device.\n\n${accountMachineRemovalConfirmBody(input.machine)}`;
       const ok = await confirmDialog({
-        title: `Remove ${input.name} from ${BRAND.NAME}?`,
-        message: <span style={{ whiteSpace: "pre-line" }}>{message}</span>,
-        confirmLabel: `Remove from ${BRAND.NAME}`,
-        destructive: true,
+        title: accountMachineForgetConfirmTitle(input.name),
+        message: input.deletedOnCloud
+          ? `${input.name} was deleted on ${BRAND.CLOUD_NAME}, so it no longer exists. This takes its entry off your machine list on every device.`
+          : accountMachineForgetConfirmBody(input.name),
+        confirmLabel: ACCOUNT_MACHINE_FORGET_CONFIRM_LABEL,
         size: "md",
       });
       if (!ok) return;
-      const removeMachine = window.ade?.account?.removeMachine;
-      if (!removeMachine) return;
-      if (input.box) setPending(input.box.instanceId, "remove");
+      const forgetMachine = window.ade?.account?.forgetMachine;
+      if (!forgetMachine) return;
       try {
-        await removeMachine(input.machine.machineKey);
+        await forgetMachine(input.machine.machineKey);
         if (input.targetId) {
           await forgetTarget(input.targetId).catch((error: unknown) =>
-            captureError(error, { fingerprint: ["cloud", "forget_removed_target"], handled: true }));
+            captureError(error, { fingerprint: ["cloud", "forget_forgotten_target"], handled: true }));
         }
-        showToast({
-          tone: "success",
-          title: `Removed ${input.name} from ${BRAND.NAME}`,
-          message: input.box ? `It still runs on ${BRAND.CLOUD_NAME}. Delete computer removes it for good.` : undefined,
-          replayMask: { title: true },
-        });
+        showToast({ tone: "success", title: accountMachineForgottenToast(input.name), replayMask: { title: true } });
       } catch (error) {
-        captureError(error, { fingerprint: ["cloud", "remove_from_ade"], handled: true });
+        captureError(error, { fingerprint: ["cloud", "forget_from_account"], handled: true });
         input.onError(machineErrorText(error));
       } finally {
-        if (input.box) setPending(input.box.instanceId, null);
         onAccountChanged?.();
         refresh();
       }
     } finally {
       removing.current.delete(key);
     }
-  }, [forgetTarget, onAccountChanged, refresh, setPending]);
+  }, [forgetTarget, onAccountChanged, refresh]);
 
   /**
    * Copy, Move and Reconnect run for minutes in the main process and report
@@ -408,7 +456,8 @@ export function useCloudBoxActions(args: {
 
   /**
    * Move to the other kind. `shape` picks the new computer's size (the
-   * Android notice asks for Medium); without it the new one keeps this size.
+   * Android notice asks for the smallest full computer that runs it, Large);
+   * without it the new one keeps this size.
    */
   const moveBox = useCallback(async (ctx: CloudBoxContext, shape?: CloudShapeId | null) => {
     const moveMachine = window.ade.cloud?.moveMachine;
@@ -420,14 +469,14 @@ export function useCloudBoxActions(args: {
       ?? cloudShape(ctx.box.shapeId)
       ?? cloudShapeFor(ctx.box.resources)
       ?? cloudShapeById("2x4");
-    // A full computer smaller than Medium runs Docker but not Android: say so.
+    // A full computer smaller than Large runs Docker but not Android: say so.
     const runs = cloudShapeRunsAndroid(target.id)
       ? "Android and Docker; it uses credits faster"
-      : "Docker; it uses credits faster. Android needs Medium or bigger: resize it after the move, or use Move in the Android pane";
+      : "Docker; it uses credits faster. Android needs a Large or X-Large full computer: resize it after the move, or use Move in the Android pane";
     const ok = await confirmDialog({
       title: to === "vm" ? `Move ${ctx.name} to a full computer?` : `Move ${ctx.name} to a standard computer?`,
       message: to === "vm"
-        ? `${BRAND.NAME} makes a ${target.label} full computer (${runs}), copies every repo, lane and chat on ${ctx.name} into it, then deletes ${ctx.name}. Running processes stop.`
+        ? `${BRAND.NAME} makes a ${cloudFullComputerSizeLabel(target)} full computer (${runs}), copies every repo, lane and chat on ${ctx.name} into it, then deletes ${ctx.name}. Running processes stop.`
         : `${BRAND.NAME} makes a standard computer, copies every repo, lane and chat on ${ctx.name} into it, then deletes ${ctx.name}. Docker images and volumes stay behind, and running processes stop.`,
       confirmLabel: "Move",
       destructive: true,
@@ -456,7 +505,7 @@ export function useCloudBoxActions(args: {
   }, [runLong]);
 
   /** The ⋯ menu items for a box, after the row's own (Rename, Test…). */
-  const actionsFor = useCallback((ctx: CloudBoxContext, onAccountError: (message: string) => void): MachineAction[] => {
+  const actionsFor = useCallback((ctx: CloudBoxContext, _onAccountError: (message: string) => void): MachineAction[] => {
     const { box } = ctx;
     const busy = pendingById[box.instanceId] != null;
     const suspended = box.pastDue;
@@ -507,18 +556,8 @@ export function useCloudBoxActions(args: {
       && (box.state === "running" || box.state === "asleep" || box.state === "stopped")) {
       items.push({ key: "cloud-reconnect", label: `Reconnect to ${BRAND.NAME}`, icon: <PlugsConnected size={14} />, disabled: busy, onSelect: () => void reconnectBox(ctx) });
     }
-    if (ctx.accountMachine) {
-      const accountMachine = ctx.accountMachine;
-      items.push({
-        key: "cloud-remove",
-        label: `Remove from ${BRAND.NAME}`,
-        ariaLabel: `Remove ${ctx.name} from ${BRAND.NAME}`,
-        icon: <UserMinus size={14} />,
-        danger: true,
-        disabled: busy,
-        onSelect: () => void removeFromAde({ machine: accountMachine, name: ctx.name, targetId: ctx.targetId, box, onError: onAccountError }),
-      });
-    }
+    // No Remove or Forget for a live cloud computer: hiding a computer that
+    // still uses credits would be a trap. Delete computer is the way out.
     items.push({
       key: "cloud-delete",
       label: "Delete computer",
@@ -529,7 +568,7 @@ export function useCloudBoxActions(args: {
       onSelect: () => void deleteBox(ctx),
     });
     return items;
-  }, [copyBox, deleteBox, moveBox, pendingById, reconnectBox, removeFromAde, run, sleep, updateBox]);
+  }, [copyBox, deleteBox, moveBox, pendingById, reconnectBox, run, sleep, updateBox]);
 
   const dialog: ReactNode = resizing ? (
     <CloudResizeDialog
@@ -556,6 +595,7 @@ export function useCloudBoxActions(args: {
     /** The person's update, with its confirm: Retry on a failed update line. */
     update: updateBox,
     removeFromAde,
+    forgetFromAccount,
     moveBox,
     /** Opens the Resize dialog (rendered by `dialog`). */
     resize: (ctx: CloudBoxContext) => setResizing(ctx),

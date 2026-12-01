@@ -209,6 +209,8 @@ import {
   ThinkingPreview,
   ThoughtBlock,
   deriveLiveThinkingRowKey,
+  liveToolRowsFollowThought,
+  useSteadyLiveThinkingKey,
   formatThinkingElapsed,
 } from "./ThinkingPreview";
 import { renderSubagentTimelineRow, type SpawnedChatProviderProps } from "./chatSubagentTimelineRenderer";
@@ -591,13 +593,21 @@ function SubagentAnswerUnsentNoticeRow({
   );
 }
 
+function quietTurnCardIsOwnSession(event: CodexTurnStalledEvent, sessionId: string | null | undefined): boolean {
+  const source = event.sourceSessionId?.trim();
+  return !source || source === sessionId?.trim();
+}
+
 function QuietTurnCard({
   event,
   sessionId,
+  turnEnded,
   onRecover,
 }: {
   event: CodexTurnStalledEvent;
   sessionId: string | null | undefined;
+  /** The turn this card is about is over: its recovery actions no longer apply. */
+  turnEnded: boolean;
   onRecover?: (args: AgentChatRecoverCodexTurnArgs) => Promise<AgentChatRecoverCodexTurnResult>;
 }) {
   const [pendingAction, setPendingAction] = useState<AgentChatRecoverCodexTurnArgs["action"] | null>(null);
@@ -650,8 +660,9 @@ function QuietTurnCard({
     return parts.join(" · ");
   })();
 
+  const actionsDisabled = !targetSessionId || !onRecover || pendingAction != null || turnEnded;
   const recover = useCallback(async (action: AgentChatRecoverCodexTurnArgs["action"]) => {
-    if (!targetSessionId || !onRecover || pendingAction) return;
+    if (!targetSessionId || !onRecover || pendingAction || turnEnded) return;
     setPendingAction(action);
     setErrorMessage(null);
     setResultMessage(null);
@@ -663,7 +674,7 @@ function QuietTurnCard({
     } finally {
       setPendingAction(null);
     }
-  }, [event.turnId, onRecover, pendingAction, resultLabels, targetSessionId]);
+  }, [event.turnId, onRecover, pendingAction, resultLabels, targetSessionId, turnEnded]);
 
   return (
     <div className="w-fit max-w-[var(--chat-content-width,52rem)] rounded-lg border border-amber-300/16 bg-amber-500/[0.055] px-3 py-2.5 font-sans text-[length:calc(var(--chat-font-size)*11/14)] text-amber-100/78">
@@ -692,7 +703,7 @@ function QuietTurnCard({
             <button
               key={option}
               type="button"
-              disabled={!targetSessionId || !onRecover || pendingAction != null}
+              disabled={actionsDisabled}
               className={cn(
                 "rounded-md border px-2.5 py-1 font-sans text-[length:calc(var(--chat-font-size)*10/14)] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/45 disabled:pointer-events-none disabled:opacity-45",
                 option === "restart_resume_thread"
@@ -723,7 +734,7 @@ function QuietTurnCard({
                 <button
                   key={option}
                   type="button"
-                  disabled={!targetSessionId || !onRecover || pendingAction != null}
+                  disabled={actionsDisabled}
                   className="rounded-md border border-amber-200/10 bg-transparent px-2 py-0.5 font-sans text-[length:calc(var(--chat-font-size)*9.5/14)] text-amber-100/55 transition-colors hover:border-amber-200/22 hover:bg-amber-300/[0.07] hover:text-amber-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/45 disabled:pointer-events-none disabled:opacity-45"
                   onClick={() => void recover(option)}
                 >
@@ -732,6 +743,11 @@ function QuietTurnCard({
               ))}
             </div>
           ) : null}
+        </div>
+      ) : null}
+      {turnEnded && !resultMessage ? (
+        <div className="mt-2 text-[length:calc(var(--chat-font-size)*10/14)] text-amber-100/48" role="status">
+          This turn ended.
         </div>
       ) : null}
       {resultMessage ? (
@@ -2236,6 +2252,34 @@ export function formatElapsedSeconds(totalSeconds: number): string {
 }
 
 /**
+ * A new working label shows once it has held this long. A model that thinks
+ * for a moment before each tool call flipped the line between "Thinking" and
+ * the tool's label on every step; a state shorter than this keeps the label
+ * already shown.
+ */
+const WORKING_LABEL_STEADY_MS = 300;
+/** The longest the shown label stays behind a label that keeps changing faster than that. */
+const WORKING_LABEL_MAX_HOLD_MS = 1_000;
+
+function useSteadyWorkingLabel(label: string | null): string | null {
+  const [shown, setShown] = useState(label);
+  // When the shown label first fell behind the current one.
+  const behindSinceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (label === shown) {
+      behindSinceRef.current = null;
+      return;
+    }
+    const now = performance.now();
+    behindSinceRef.current ??= now;
+    const untilMaxHold = Math.max(0, behindSinceRef.current + WORKING_LABEL_MAX_HOLD_MS - now);
+    const timer = setTimeout(() => setShown(label), Math.min(WORKING_LABEL_STEADY_MS, untilMaxHold));
+    return () => clearTimeout(timer);
+  }, [label, shown]);
+  return shown;
+}
+
+/**
  * The single, calm "model is working" indicator (replaces the prior tangle of
  * shimmer-text / emerald + violet dot variants). Three violet pulses + a
  * concise verb + a self-ticking elapsed timer that mutates textContent via a
@@ -2268,6 +2312,7 @@ function WorkingIndicator({
   const timerRef = useRef<HTMLSpanElement | null>(null);
   const startMsRef = useRef<number | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
+  const steadyActivity = useSteadyWorkingLabel(activity);
   const hasToolActivity = toolEntries.length > 0;
   // The status line swaps between a bare <span> and an expander <button> the
   // moment the turn's first tool entry lands, which makes React unmount and
@@ -2302,7 +2347,7 @@ function WorkingIndicator({
   }, [toolEntries, replyWritesScene]);
   const status = (
     <span className="inline-flex min-w-0 items-center gap-2 font-sans text-[length:calc(var(--chat-font-size)*12/14)]">
-      <ThinkingIndicator label={activity ?? "Working"} className="text-violet-300/80" />
+      <ThinkingIndicator label={steadyActivity ?? "Working"} className="text-violet-300/80" />
       <span className="shrink-0 text-fg/28" aria-hidden>·</span>
       <span className="shrink-0 text-fg/38">
         working for <span ref={attachTimer} className="tabular-nums">0s</span>
@@ -3989,6 +4034,9 @@ function renderEvent(
       <QuietTurnCard
         event={event}
         sessionId={options?.sessionId}
+        // `turnActive` is scoped to this row's turn. A card about another
+        // chat's turn (a subagent's) cannot be judged by this chat's turn.
+        turnEnded={!options?.turnActive && quietTurnCardIsOwnSession(event, options?.sessionId)}
         onRecover={options?.onQuietTurnRecovery}
       />
     );
@@ -4872,7 +4920,12 @@ function renderEvent(
           title={recovery?.kind === "capacity" ? "Model at capacity" : undefined}
           repeatCount={envelope.repeatCount ?? 1}
           disabled={Boolean(options?.sessionTurnActive)}
-          {...(freeModelsRefusal === "locked" ? { action: { label: "Add a card", onClick: () => void askAdeFreeModelsUnlock() } } : {})}
+          {...(freeModelsRefusal === "locked"
+            ? { action: { label: "Add a card", onClick: () => void askAdeFreeModelsUnlock() } }
+            : errorCategory === "budget"
+              // A send the spend cap refused (`agentChatService` refusedBySpendCap).
+              ? { action: { label: "Change spend cap", to: "/settings?tab=project-agents#budget-cap" } }
+              : {})}
           onRetry={options?.onRetryProviderFailure
             ? () => options.onRetryProviderFailure!(event.turnId ?? null)
             : undefined}
@@ -6338,6 +6391,15 @@ const SCROLL_RESTORE_MAX_CORRECTION_FRAMES = 60;
 const SCROLL_RESTORE_STABLE_FRAMES = 2;
 /** Automatic older pages allowed between two reader scrolls (not counting an underfilled pane). */
 const MAX_CHAINED_AUTO_OLDER_PAGES = 1;
+/**
+ * Re-arms allowed between two reader scrolls after loads that put nothing
+ * above: a recovered position's walk over rows already on screen, which over
+ * the network stops every 32 pages (8 MB, so 4 for a full 32 MB window).
+ * Nothing moved, so the thread cannot have jumped; the walk goes on while the
+ * reader waits at the top. Capped as well, since the list cannot see whether
+ * a load moved the position at all.
+ */
+const MAX_CHAINED_OLDER_WALK_LOADS = 8;
 /** Quiet time after a chat opens before its older history starts filling in by itself. */
 const OLDER_HISTORY_AUTO_FILL_DELAY_MS = 1_500;
 /** Longest an older-history backfill page waits for an idle slot before it runs anyway. */
@@ -6845,6 +6907,8 @@ function AgentChatMessageListMain({
   // Automatic older-page requests (sentinel, re-arm, restore settle) since the
   // reader last scrolled. Capped so pages never chain on their own.
   const autoOlderLoadsSinceUserScrollRef = useRef(0);
+  // Re-arms since then after loads that put nothing above (MAX_CHAINED_OLDER_WALK_LOADS).
+  const walkOlderLoadsSinceUserScrollRef = useRef(0);
   // The row list changed while the reader was scrolled up: the rows they were
   // looking at, read from the DOM before the commit, so the layout effect can
   // put them back exactly (see the list anchor effect).
@@ -6908,6 +6972,7 @@ function AgentChatMessageListMain({
     scrollRestoreSettledRef.current = false;
     scrollRestoreActiveRef.current = needsScrollRestore(nextMemory);
     autoOlderLoadsSinceUserScrollRef.current = 0;
+    walkOlderLoadsSinceUserScrollRef.current = 0;
     pendingListAnchorRef.current = null;
     if (scrollRafRef.current !== null) {
       cancelAnimationFrame(scrollRafRef.current);
@@ -7105,7 +7170,7 @@ function AgentChatMessageListMain({
 
   const maybeRequestOlderHistory = useCallback((
     scrollTopNow: number,
-    source: "reader" | "auto" | "underfill" | "backfill",
+    source: "reader" | "auto" | "walk" | "underfill" | "backfill",
   ) => {
     // Two viewport-heights of runway, falling back to the near-top threshold
     // before the pane has been measured. See PREFETCH_OLDER_VIEWPORT_HEIGHTS.
@@ -7124,6 +7189,9 @@ function AgentChatMessageListMain({
     if (source === "auto") {
       if (autoOlderLoadsSinceUserScrollRef.current >= MAX_CHAINED_AUTO_OLDER_PAGES) return;
       autoOlderLoadsSinceUserScrollRef.current += 1;
+    } else if (source === "walk") {
+      if (walkOlderLoadsSinceUserScrollRef.current >= MAX_CHAINED_OLDER_WALK_LOADS) return;
+      walkOlderLoadsSinceUserScrollRef.current += 1;
     }
     onLoadOlderHistoryRef.current?.({ backfill: source === "backfill", whenScrollQuiet });
   }, [whenScrollQuiet]);
@@ -7141,15 +7209,24 @@ function AgentChatMessageListMain({
   // Keyed strictly on the load COMPLETING (true -> false), not on transcript
   // identity: `events` changes on every streaming delta, and re-arming on that
   // would keep paging a thread the reader is merely parked at the top of.
+  //
+  // A load that put nothing above (the oldest row is the one it started
+  // with) re-arms as a walk step (MAX_CHAINED_OLDER_WALK_LOADS), not as the
+  // one chained page. The oldest row is past the unanswered approvals a trim
+  // keeps ahead of the window: a page goes under them, so they stay first.
   const wasLoadingOlderHistoryRef = useRef(false);
+  const eventsHeadRef = useRef(events[0]);
+  eventsHeadRef.current = events.find((entry) => entry.event.type !== "approval_request") ?? events[0];
+  const olderLoadStartHeadRef = useRef<AgentChatEventEnvelope | undefined>(undefined);
   useEffect(() => {
     const finishedLoading = wasLoadingOlderHistoryRef.current && !loadingOlderHistory;
+    if (!wasLoadingOlderHistoryRef.current && loadingOlderHistory) olderLoadStartHeadRef.current = eventsHeadRef.current;
     wasLoadingOlderHistoryRef.current = loadingOlderHistory;
     if (!finishedLoading || !hasOlderHistory || olderHistoryError) return;
     const root = scrollRef.current;
     if (!root) return;
     if (root.scrollTop > resolveOlderHistoryPrefetchTriggerPx(root.clientHeight)) return;
-    maybeRequestOlderHistory(root.scrollTop, "auto");
+    maybeRequestOlderHistory(root.scrollTop, eventsHeadRef.current === olderLoadStartHeadRef.current ? "walk" : "auto");
   }, [loadingOlderHistory, hasOlderHistory, olderHistoryError, maybeRequestOlderHistory]);
 
   // Backfill: page the rest of the transcript in during idle time, one page
@@ -7592,6 +7669,24 @@ function AgentChatMessageListMain({
     () => (showStreamingIndicator && !sessionEnded ? deriveLiveThinkingRowKey(allGroupedRows, activeTurnId) : null),
     [activeTurnId, allGroupedRows, sessionEnded, showStreamingIndicator],
   );
+  // When the live thought began (its current run), as its row draws it.
+  let liveThinkingStartedAtMs: number | null = null;
+  if (liveThinkingRowKey) {
+    for (let index = allGroupedRows.length - 1; index >= 0; index -= 1) {
+      const row = allGroupedRows[index]!;
+      if (row.key !== liveThinkingRowKey) continue;
+      const timing = row.event as RenderReasoningEvent;
+      const startedAt = Date.parse(timing.latestStartTimestamp ?? timing.startTimestamp ?? row.timestamp);
+      liveThinkingStartedAtMs = Number.isFinite(startedAt) ? startedAt : null;
+      break;
+    }
+  }
+  // The live turn's newest rows are tools right after a thought: a shown
+  // preview holds a moment (useSteadyLiveThinkingKey). A boolean, so a delta
+  // does not change it.
+  const liveTurnToolIsNewest = showStreamingIndicator
+    && !sessionEnded
+    && liveToolRowsFollowThought(allGroupedRows);
   // A stop receipt auto-collapses once its queued messages have run — best-effort:
   // once a *later* turn (different turnId, i.e. the next turn) completes. The
   // interrupted turn's own `done` does not count.
@@ -7858,9 +7953,14 @@ function AgentChatMessageListMain({
   thoughtRunKeyByMemberKeyRef.current = thoughtRunKeyByMember;
   // The drawn row that shows the live preview: the streaming thought's own row,
   // or the Thought run it joined (keyed by the run's first member).
-  const liveThinkingDrawnKey = liveThinkingRowKey
-    ? thoughtRunKeyByMember.get(liveThinkingRowKey) ?? liveThinkingRowKey
-    : null;
+  const liveThinkingDrawnKey = useSteadyLiveThinkingKey(
+    liveThinkingRowKey
+      ? thoughtRunKeyByMember.get(liveThinkingRowKey) ?? liveThinkingRowKey
+      : null,
+    liveThinkingStartedAtMs,
+    liveTurnToolIsNewest,
+    `${sessionId ?? ""}:${activeTurnId ?? ""}`,
+  );
   // `groupedRows` gets a fresh array on every streaming delta (the streaming row
   // is rebuilt), but the ROW KEYS only move when rows are added, removed or
   // regrouped. Reusing the previous key array on a pure content delta keeps
@@ -7937,6 +8037,19 @@ function AgentChatMessageListMain({
   // Mirrored for the render-free paths (scroll handler, unmount snapshot) that
   // must not re-subscribe every time the transcript grows.
   const groupedRowKeysRef = useRef<readonly string[]>(groupedRowKeys);
+  // The approval rows ahead of every other row: the unanswered cards a trim
+  // keeps ahead of the window (`retainUnresolvedApprovalRequests`). Read for
+  // the rows on screen before this render's change, like the keys above.
+  const leadingApprovalRowKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const row of groupedRows) {
+      if (isTaskListRowKey(row.key)) continue;
+      if (row.event.type !== "approval_request") break;
+      keys.add(row.key);
+    }
+    return keys;
+  }, [groupedRows]);
+  const leadingApprovalRowKeysRef = useRef(leadingApprovalRowKeys);
   const timelineRowGapPxRef = useRef(timelineRowGapPx);
   timelineRowGapPxRef.current = timelineRowGapPx;
   // Per-kind estimates for rows that have never been measured. Computed once
@@ -8057,8 +8170,13 @@ function AgentChatMessageListMain({
     ) {
       // The task-list row MOVES (to the turn of its latest update) rather than
       // staying put, so it can never be what holds the reader's place: anchoring
-      // to it would follow it down the thread.
-      const visible = readVisibleChatRows(container, 5).filter((row) => !isTaskListRowKey(row.key)).slice(0, 4);
+      // to it would follow it down the thread. Nor can an approval pinned at
+      // the top: an older page goes under it, so holding it moved the row the
+      // reader was on down by that page.
+      const pinnedKeys = leadingApprovalRowKeysRef.current;
+      const visible = readVisibleChatRows(container, 5 + pinnedKeys.size)
+        .filter((row) => !isTaskListRowKey(row.key) && !pinnedKeys.has(row.key))
+        .slice(0, 4);
       if (visible.length) {
         const previousKeys = groupedRowKeysRef.current;
         let model: PendingListAnchor["model"] = null;
@@ -8086,6 +8204,7 @@ function AgentChatMessageListMain({
     }
   }
   groupedRowKeysRef.current = groupedRowKeys;
+  leadingApprovalRowKeysRef.current = leadingApprovalRowKeys;
   // The fork divider belongs between two LOGICAL rows. When its row is hidden in
   // a closed fold it draws on that fold's row instead: the fold row takes the
   // place of its span's first row, and the first live row after fork history is
@@ -9218,6 +9337,7 @@ function AgentChatMessageListMain({
   const noteReaderScrollIntent = useCallback(() => {
     lastReaderScrollAtRef.current = performance.now();
     autoOlderLoadsSinceUserScrollRef.current = 0;
+    walkOlderLoadsSinceUserScrollRef.current = 0;
     if (scrollRestoreActiveRef.current) finishScrollRestore();
   }, [finishScrollRestore]);
 
@@ -9387,6 +9507,7 @@ function AgentChatMessageListMain({
     // get their one chained page back.
     lastReaderScrollAtRef.current = performance.now();
     autoOlderLoadsSinceUserScrollRef.current = 0;
+    walkOlderLoadsSinceUserScrollRef.current = 0;
     // A scrollbar drag upward (wheel, keys and touch arm through the scroll direction).
     if (readerPointerHeldRef.current && target.scrollTop < previousScrollTop - 0.5) armOlderHistoryBackfill();
     maybeRequestOlderHistory(target.scrollTop, "reader");
@@ -9398,8 +9519,13 @@ function AgentChatMessageListMain({
     if (up) {
       releaseBottomStickinessForUserScroll();
       armOlderHistoryBackfill();
+      // At the very top an upward wheel, key or swipe scrolls nothing, so no
+      // scroll event asks for the next page (a walk that stopped there would
+      // wait for a scroll down and up again). The last scroll position, not a
+      // layout read: elsewhere this costs one compare.
+      if (lastScrollTopRef.current <= 1) maybeRequestOlderHistory(lastScrollTopRef.current, "reader");
     }
-  }, [armOlderHistoryBackfill, releaseBottomStickinessForUserScroll]);
+  }, [armOlderHistoryBackfill, maybeRequestOlderHistory, releaseBottomStickinessForUserScroll]);
 
   const handleWheel = useCallback((event: React.WheelEvent<HTMLDivElement>) => {
     noteReaderScrollIntent();
@@ -9906,9 +10032,14 @@ function AgentChatMessageListMain({
           {hasOlderHistory ? (
             /* Older history backfills silently: the IntersectionObserver on this
                sentinel (and the underfill effect) page it in without ever asking
-               the reader to do anything, so the healthy path renders an EMPTY
-               fixed-height slot. Only a latched failure earns words. The height
-               is constant either way, so toggling never shifts the transcript.
+               the reader to do anything, so the healthy path renders a quiet
+               fixed-height slot. A load still running after 400 ms (a reader
+               at the top waits on it, e.g. a remote chat's walk to the rows
+               above a trimmed window) fades in a note. It goes when the load
+               ends, but the next step of the same walk shows it again at once
+               (the slot stays opaque for 300 ms). A latched failure earns a
+               retry. The height is constant either way, so toggling never
+               shifts the transcript.
                Unmounts entirely once the head of the transcript is reached. */
             <div
               ref={olderHistorySentinelRef}
@@ -9928,7 +10059,20 @@ function AgentChatMessageListMain({
                 >
                   {loadingOlderHistory ? "loading earlier messages…" : "couldn’t load earlier messages · retry"}
                 </button>
-              ) : null}
+              ) : (
+                // Kept mounted so its opacity outlives a gap of a frame or two.
+                // Hidden from screen readers: the background fill loads pages
+                // all along, and each one would be read out.
+                <span
+                  aria-hidden="true"
+                  style={{
+                    opacity: loadingOlderHistory ? 1 : 0,
+                    transition: `opacity 150ms ease-out ${loadingOlderHistory ? 400 : 300}ms`,
+                  }}
+                >
+                  {loadingOlderHistory ? "loading earlier messages…" : null}
+                </span>
+              )}
             </div>
           ) : null}
           {/* Proof with no following turn completion is a chronological tail

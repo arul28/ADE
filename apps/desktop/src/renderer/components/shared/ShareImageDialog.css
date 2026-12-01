@@ -1,0 +1,4 @@
+/* The preview and buttons of a drawn share card (ShareImageDialog). */
+.share-image-preview { display: block; width: 100%; border-radius: 12px; box-shadow: 0 20px 50px -24px rgb(0 0 0 / 70%); }
+.share-image-actions { display: flex; justify-content: flex-end; gap: 8px; width: 100%; }
+.share-image-actions .kit-btn { display: inline-flex; align-items: center; gap: 6px; }

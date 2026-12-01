@@ -1111,7 +1111,17 @@ export type CtoNeed = {
   /** What the person must do, in one line. */
   line: string;
   setAt: string;
+  /**
+   * The machine the chat runs on, when it is not the CTO's home: `id` is the
+   * account machine key, `name` its name when the CTO knew it. Open the chat
+   * there, never on the CTO's machine. Absent from older hosts and for a chat
+   * on the CTO's own machine.
+   */
+  machine?: CtoNeedMachine;
 };
+
+/** The machine a need's chat runs on: the account machine key, and its name when the CTO knew it. */
+export type CtoNeedMachine = { id: string; name: string | null };
 
 /** The CTO's open needs, oldest first. Read with `cto.getNeeds` on the CTO's home machine. */
 export type CtoNeedsSnapshot = {

@@ -164,6 +164,11 @@ import {
 } from "../usage/cursorUsageMapping";
 import { recordCursorBilledUsage } from "../usage/cursorBilledUsageStore";
 import { pinnedToolInstallGeneration, retryPinnedToolDownload } from "../../../../../ade-cli/src/services/tools/onDemand";
+import {
+  installAgentToolSignInFetch,
+  requestAgentToolSignInFetch,
+  requestSavedKeyAgentTool,
+} from "../tools/agentToolSignInFetch";
 import { AdeExpectedError, markExpected } from "../../../shared/expectedError";
 import { isSecureStorageCheckPending } from "../shared/secureStorage";
 import {
@@ -1074,6 +1079,8 @@ export function createAiIntegrationService(args: {
   modelManifest?: { adeVersion: string | null; fetchRemote: boolean };
 }) {
   const { db, logger, projectConfigService, projectRoot } = args;
+  // A sign-in after launch downloads its provider's tool (once per process).
+  installAgentToolSignInFetch();
 
   // Non-blocking: fetch models.dev data and enrich pricing + registry. The
   // enrichment step lives inside modelsDevService.initialize() so the periodic
@@ -1304,7 +1311,8 @@ export function createAiIntegrationService(args: {
       // A runtime failure (a timeout, a slow cold start) is not a sign-out:
       // the provider's last own list stays listed. A sign-in failure, or no
       // list yet, still removes the rows.
-      const keepLastList = !hasAuth && health?.state === "runtime-failed" && hasLiveAcpModelCatalog(provider);
+      // A plan refusal is not a timeout: the rows go until the plan changes.
+      const keepLastList = !hasAuth && health?.state === "runtime-failed" && !health.planRefused && hasLiveAcpModelCatalog(provider);
       if (!hasAuth && !keepLastList) continue;
       // The provider's own list (persisted from the last chat or probe) is the
       // picker; curated rows are only the fallback before one exists. Refresh
@@ -2359,6 +2367,9 @@ export function createAiIntegrationService(args: {
      */
     getStatus: async (options?: { force?: boolean; refreshOpenCodeInventory?: boolean }): Promise<AiIntegrationStatus> => {
       dropCachesAfterLoginChange();
+      // A sign-in made outside DAEX since the last check is only seen on
+      // disk: let its tool start downloading (throttled, after this read).
+      requestAgentToolSignInFetch({ reason: "status-read" });
       const now = Date.now();
       const runtimeHealthVersion = getProviderRuntimeHealthVersion();
       if (
@@ -2544,10 +2555,13 @@ export function createAiIntegrationService(args: {
           // sign-out: an ACP provider's last own list stays listed (the
           // listing above kept it), while its availability says it is not
           // ready. A sign-in failure still removes it.
-          const keepsLastAcpList = (provider: AcpModelProviderGroup): boolean =>
-            enabled(provider)
-            && getProviderRuntimeHealth(provider)?.state === "runtime-failed"
-            && hasLiveAcpModelCatalog(provider);
+          const keepsLastAcpList = (provider: AcpModelProviderGroup): boolean => {
+            const health = getProviderRuntimeHealth(provider);
+            return enabled(provider)
+              && health?.state === "runtime-failed"
+              && !health.planRefused
+              && hasLiveAcpModelCatalog(provider);
+          };
           const runtimeFilteredAvailable = timeSyncPhase("filter_available_models", () => available.filter((descriptor) => {
             // API/local rows are not owned by any one provider tile (they reach
             // ADE through OpenCode, Pi, or a local runtime), so the tile toggle
@@ -2771,11 +2785,16 @@ export function createAiIntegrationService(args: {
     verifyApiKeyConnection,
     storeApiKey(provider: string, key: string): void {
       storeStoredApiKey(provider, key);
-      if (provider.trim().toLowerCase() === "cursor") clearCursorCliModelsCache();
-      // A saved key's models run on OpenCode, and its model list needs
-      // OpenCode on this machine. Saving one is the person setting that up,
-      // so this (not a status read) is where OpenCode starts downloading.
-      else if (!isProviderDisabled(projectConfigService.get().effective.ai, "opencode")) void retryPinnedToolDownload("opencode");
+      if (provider.trim().toLowerCase() === "cursor") {
+        clearCursorCliModelsCache();
+      } else if (!requestSavedKeyAgentTool(provider) && !isProviderDisabled(projectConfigService.get().effective.ai, "opencode")) {
+        // A key its provider's own agent reads (Muse, Devin, Antigravity)
+        // starts that agent's download above. Any other saved key's models
+        // run on OpenCode, and its model list needs OpenCode on this machine.
+        // Saving one is the person setting that up, so this (not a status
+        // read) is where OpenCode starts downloading.
+        void retryPinnedToolDownload("opencode");
+      }
       invalidateProviderReadinessCaches();
     },
     deleteApiKey(provider: string): void {

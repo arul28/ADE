@@ -1,6 +1,6 @@
 ---
 title: "v1.2.81"
-description: "Release notes for ADE v1.2.81 - September 28, 2026"
+description: "Release notes for DAEX v1.2.81, September 28, 2026"
 ---
 
 The ADE SDK and chat UI reach 0.3.0, carrying the fixes the first external host reported.
@@ -9,7 +9,7 @@ The ADE SDK and chat UI reach 0.3.0, carrying the fixes the first external host 
 
 ## SDK 0.3
 
-`@ade-dev/sdk` and `@ade-dev/chat-ui` are **0.3.0**, and they support `@ade-dev/runtime` **>=1.2.81 <2.0.0**. An older runtime still connects; features it lacks are detected and degrade with a logged line.
+`@ade-dev/sdk` and `@ade-dev/chat-ui` are **0.3.0**, and they support `@ade-dev/runtime` **`>=1.2.81 <2.0.0`**. An older runtime still connects; features it lacks are detected and degrade with a logged line.
 
 - **Threads can be deleted, archived, renamed, and listed** — `threads.delete`, `threads.archive`, `threads.unarchive`, `thread.update`, `threads.list`, and `historyPage` are on the client and the Electron bridge.
 - **The renderer can no longer choose a thread's host options.** `RegisterAdeIpcOptions.openOptions` owns them; without a hook the bridge forwards only `provider`, `model`, `title`, and `reasoningEffort`. `allowModel` may refuse a model id, and a stored record wins on a recreate.

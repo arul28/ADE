@@ -10,512 +10,18 @@ private let cloudLaunchLog = Logger(subsystem: "com.ade.ios", category: "cloud-l
 // for the provider sign-in and sends the first message, which it keeps, so
 // the app may close. The web app sends the same request
 // (`apps/desktop/src/renderer/state/accountCloudLaunches.ts`); the contract
-// is `apps/account-directory/src/cloud/contract.ts`.
-
-// MARK: - Contract shapes
-
-struct CloudLaunchStage: Decodable, Equatable {
-  let id: String
-  let status: String
-  let detail: String?
-  let error: String?
-
-  private enum CodingKeys: String, CodingKey { case id, status, detail, error }
-
-  init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    id = try c.decode(String.self, forKey: .id)
-    status = c.lenient(String.self, forKey: .status) ?? "pending"
-    detail = c.lenient(String.self, forKey: .detail)
-    error = c.lenient(String.self, forKey: .error)
-  }
-}
-
-/// A message of a chat launch (`GET /cloud/launches/:id/messages`). Row 1 is
-/// the first message; the rest are what the person sent before the chat ran.
-struct CloudLaunchMessage: Decodable, Equatable, Identifiable {
-  var id: String { messageId }
-  let messageId: String
-  let seq: Int
-  let text: String
-  /// `queued`, `sending`, `delivered` or `failed`.
-  let state: String
-  let error: String?
-  /// ms since 1970.
-  let createdAt: Double?
-
-  private enum CodingKeys: String, CodingKey { case messageId, seq, text, state, error, createdAt }
-
-  init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    messageId = try c.decode(String.self, forKey: .messageId)
-    seq = c.lenient(Int.self, forKey: .seq) ?? 1
-    text = c.lenient(String.self, forKey: .text) ?? ""
-    state = c.lenient(String.self, forKey: .state) ?? "queued"
-    error = c.lenient(String.self, forKey: .error)
-    createdAt = c.lenient(Double.self, forKey: .createdAt)
-  }
-}
-
-/// What a launch waiting on a provider sign-in shows (`waiting_for_sign_in`).
-struct CloudLaunchSignIn: Decodable, Equatable {
-  let provider: String
-  let label: String
-  /// `device`, `url_paste`, `api_key` or `desktop`.
-  let kind: String
-  let jobId: String?
-  let url: String?
-  let userCode: String?
-  let needsPastedCode: Bool
-  let signInId: String?
-  /// One sentence from the computer: also why the link or the code changed.
-  let reason: String?
-  /// When the wait ends (ms since 1970); the launch fails after it. Nil from an older computer.
-  let expiresAt: Double?
-  /// The server says DAEX Free Models reach this account and the chat can
-  /// switch to one: the "Start with … instead" button. Nil hides it.
-  let freeModel: FreeModel?
-  /// The account has DAEX on a computer of its own: the "Share my sign-ins" line.
-  let ownComputer: Bool
-  /// The server's line about what the wait costs. Nil, or a nil sentence, shows nothing.
-  let charge: Charge?
-
-  struct FreeModel: Decodable, Equatable {
-    let modelId: String
-    let label: String
-  }
-
-  struct Charge: Decodable, Equatable {
-    let free: Bool
-    let sentence: String?
-
-    private enum CodingKeys: String, CodingKey { case free, sentence }
-
-    init(from decoder: Decoder) throws {
-      let c = try decoder.container(keyedBy: CodingKeys.self)
-      free = c.lenient(Bool.self, forKey: .free) ?? false
-      sentence = c.lenient(String.self, forKey: .sentence).flatMap { nonEmptyTrimmed($0) }
-    }
-  }
-
-  private enum CodingKeys: String, CodingKey {
-    case provider, label, kind, jobId, url, userCode, needsPastedCode, signInId, reason, expiresAt, freeModel, ownComputer, charge
-  }
-
-  init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    provider = c.lenient(String.self, forKey: .provider) ?? ""
-    label = c.lenient(String.self, forKey: .label) ?? ""
-    kind = c.lenient(String.self, forKey: .kind) ?? "device"
-    jobId = c.lenient(String.self, forKey: .jobId)
-    url = c.lenient(String.self, forKey: .url)
-    userCode = c.lenient(String.self, forKey: .userCode)
-    needsPastedCode = c.lenient(Bool.self, forKey: .needsPastedCode) ?? false
-    signInId = c.lenient(String.self, forKey: .signInId)
-    reason = c.lenient(String.self, forKey: .reason).flatMap { nonEmptyTrimmed($0) }
-    expiresAt = c.lenient(Double.self, forKey: .expiresAt)
-    freeModel = c.lenient(FreeModel.self, forKey: .freeModel).flatMap {
-      nonEmptyTrimmed($0.modelId) != nil && nonEmptyTrimmed($0.label) != nil ? $0 : nil
-    }
-    ownComputer = c.lenient(Bool.self, forKey: .ownComputer) ?? false
-    charge = c.lenient(Charge.self, forKey: .charge)
-  }
-}
-
-/// One launch (`CloudLaunchRecord`, or the summary `GET /cloud/launches?active=1` lists).
-struct CloudLaunchRecord: Decodable, Equatable {
-  let launchId: String
-  var state: String
-  /// `chat`, `lane` or `machine`; nil from an older server.
-  let kind: String?
-  let projectOrigin: String?
-  let laneId: String?
-  let laneName: String?
-  let instanceId: String?
-  let stages: [CloudLaunchStage]
-  let sessionId: String?
-  let error: String?
-  let signIn: CloudLaunchSignIn?
-  /// The chat's provider and model: on a summary, or in the record's request.
-  let provider: String?
-  let modelId: String?
-  let prompt: String?
-  /// The start as the server keeps it: a Retry from any device sends it again.
-  let request: RemoteJSONValue?
-  /// `needs_approval`: the page that confirms the computer's sign-in to the account.
-  let approvalUrl: String?
-  /// `mac` while the launch makes a DAEX Cloud Mac; nil on Linux and from an older server.
-  let os: String?
-  /// While making on a Mac: the queue or the start, with the server's sentence.
-  let mac: CloudMacState?
-  /// When the server took the start (ms since 1970); nil from an older server.
-  let createdAt: Double?
-  /// The server's sentence after a launch that failed or was cancelled in its
-  /// sign-in step ("Nothing was charged for the wait."). Nil from an older server.
-  let endNote: String?
-  /// Someone used the launch's computer before its chat started (a terminal,
-  /// another chat): a cancel deletes that work too. Nil from an older server.
-  let computerInUse: Bool?
-  /// A cancel kept the computer because someone used it (`error` says so);
-  /// nil when it was deleted, and from an older server.
-  let keptComputerId: String?
-
-  private enum CodingKeys: String, CodingKey {
-    case launchId, state, kind, projectOrigin, laneId, laneName, instanceId, stages, sessionId, error, signIn, provider, modelId, request, approval, createdAt, endNote, computerInUse, keptComputerId
-    case os, mac
-  }
-  private struct Approval: Decodable { let url: String? }
-  private struct Request: Decodable {
-    struct Chat: Decodable {
-      let provider: String?
-      let modelId: String?
-      let prompt: String?
-    }
-    let chat: Chat?
-  }
-
-  init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    launchId = try c.decode(String.self, forKey: .launchId)
-    state = c.lenient(String.self, forKey: .state) ?? "making"
-    kind = c.lenient(String.self, forKey: .kind)
-    projectOrigin = c.lenient(String.self, forKey: .projectOrigin)
-    laneId = c.lenient(String.self, forKey: .laneId)
-    laneName = c.lenient(String.self, forKey: .laneName)
-    instanceId = c.lenient(String.self, forKey: .instanceId)
-    stages = c.lenient([CloudLaunchStage].self, forKey: .stages) ?? []
-    sessionId = c.lenient(String.self, forKey: .sessionId)
-    error = c.lenient(String.self, forKey: .error)
-    signIn = c.lenient(CloudLaunchSignIn.self, forKey: .signIn)
-    // `request` twice: its chat fields for the row, and all of it, as sent, for a Retry.
-    let chatRequest = c.lenient(Request.self, forKey: .request)
-    provider = c.lenient(String.self, forKey: .provider) ?? chatRequest?.chat?.provider
-    modelId = c.lenient(String.self, forKey: .modelId) ?? chatRequest?.chat?.modelId
-    prompt = chatRequest?.chat?.prompt
-    request = c.lenient(RemoteJSONValue.self, forKey: .request)
-    approvalUrl = c.lenient(Approval.self, forKey: .approval)?.url
-    createdAt = c.lenient(Double.self, forKey: .createdAt)
-    endNote = c.lenient(String.self, forKey: .endNote).flatMap { nonEmptyTrimmed($0) }
-    computerInUse = c.lenient(Bool.self, forKey: .computerInUse)
-    keptComputerId = c.lenient(String.self, forKey: .keptComputerId).flatMap { nonEmptyTrimmed($0) }
-    os = c.lenient(String.self, forKey: .os)
-    mac = os == "mac" ? c.lenient(CloudMacState.self, forKey: .mac) : nil
-  }
-
-  /// Still on its way to a running chat.
-  var inProgress: Bool {
-    ["draft", "making", "joining", "needs_approval", "joined", "waiting_for_sign_in"].contains(state)
-  }
-  /// Failed, or cancelled from some device.
-  var failed: Bool { state == "failed" || state == "cancelled" }
-  var cancelled: Bool { state == "cancelled" }
-  /// The computer runs it: a chat launch's chat, a lane launch's lane.
-  var reachedRunning: Bool { state == "running" || state == "done" }
-  /// Waits for the person: the computer's sign-in to confirm, or the provider's.
-  var waitsForPerson: Bool { state == "needs_approval" || state == "waiting_for_sign_in" }
-  /// The server still keeps messages for its chat (`addLaunchMessage`): no
-  /// chat yet, and the launch is open.
-  var takesMessages: Bool {
-    sessionId == nil && !["draft", "done", "failed", "cancelled", "retrying"].contains(state)
-  }
-}
-
-struct CloudCatalogModel: Decodable, Equatable, Hashable {
-  let id: String
-  let displayName: String
-  /// The efforts the model takes (`chat.effort`); empty when it has none.
-  let reasoningTiers: [String]
-  let defaultReasoningEffort: String?
-  /// The model has a fast mode (`chat.fast`).
-  let fast: Bool
-  /// A free model's Free page group and tag (`CloudCatalogModel.free`); nil when the model is not free.
-  let free: CloudCatalogFree?
-
-  private enum CodingKeys: String, CodingKey { case id, displayName, reasoningTiers, defaultReasoningEffort, fast, free }
-
-  init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    id = try c.decode(String.self, forKey: .id)
-    displayName = c.lenient(String.self, forKey: .displayName) ?? id
-    reasoningTiers = c.lenient([String].self, forKey: .reasoningTiers) ?? []
-    defaultReasoningEffort = c.lenient(String.self, forKey: .defaultReasoningEffort)
-    fast = c.lenient(Bool.self, forKey: .fast) ?? false
-    free = c.lenient(CloudCatalogFree.self, forKey: .free)
-  }
-}
-
-/// `free` on a `/cloud/models` model: `{ source, badge }`, badge `free` or `ad-supported`.
-struct CloudCatalogFree: Decodable, Equatable, Hashable {
-  let source: String
-  let badge: String
-
-  /// The Free page row; nil for a badge this app doesn't know.
-  var entry: WorkFreeModelEntry? {
-    WorkFreeModelBadge(rawValue: badge).map { WorkFreeModelEntry(source: source, badge: $0) }
-  }
-}
-
-struct CloudCatalogProvider: Decodable, Equatable {
-  let provider: String
-  let label: String
-  /// `device`, `url_paste`, `api_key` or `desktop`.
-  let remoteSignIn: String
-  let defaultModelId: String?
-  let models: [CloudCatalogModel]
-
-  private enum CodingKeys: String, CodingKey { case provider, label, remoteSignIn, defaultModelId, models }
-
-  init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    provider = try c.decode(String.self, forKey: .provider)
-    label = c.lenient(String.self, forKey: .label) ?? provider
-    remoteSignIn = c.lenient(String.self, forKey: .remoteSignIn) ?? "device"
-    defaultModelId = c.lenient(String.self, forKey: .defaultModelId)
-    models = c.lenient([CloudCatalogModel].self, forKey: .models) ?? []
-  }
-}
-
-struct CloudModelCatalog: Decodable, Equatable {
-  /// Changes with the list; absent from an older server.
-  let version: String?
-  let providers: [CloudCatalogProvider]
-
-  /// Not read yet: a picker given this reads ADE Cloud's list itself.
-  static let pending = CloudModelCatalog(version: nil, providers: [])
-}
-
-/// One sign-in the account vault keeps for ADE Cloud. Never its value.
-struct CloudAccountSignIn: Decodable, Equatable, Identifiable {
-  let id: String
-  let label: String
-  let providers: [String]
-  let keyName: String
-  let keyUrl: String?
-  let saved: Bool
-
-  private enum CodingKeys: String, CodingKey { case id, label, providers, keyName, keyUrl, saved }
-
-  init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    id = try c.decode(String.self, forKey: .id)
-    label = c.lenient(String.self, forKey: .label) ?? id
-    providers = c.lenient([String].self, forKey: .providers) ?? []
-    keyName = c.lenient(String.self, forKey: .keyName) ?? "API key"
-    keyUrl = c.lenient(String.self, forKey: .keyUrl)
-    saved = c.lenient(Bool.self, forKey: .saved) ?? false
-  }
-}
-
-struct CloudAccountSignIns: Decodable, Equatable {
-  let signIns: [CloudAccountSignIn]
-  /// The vault didn't answer: `saved` may be wrong.
-  let unknown: Bool
-  /// Provider sign-ins carried from ADE desktop to ADE Cloud, by provider
-  /// (`carried.antigravity`). Empty when the server left it out.
-  let carried: [String: Bool]
-
-  private enum CodingKeys: String, CodingKey { case signIns, unknown, carried }
-
-  init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    signIns = c.lenient([CloudAccountSignIn].self, forKey: .signIns) ?? []
-    unknown = c.lenient(Bool.self, forKey: .unknown) ?? false
-    carried = c.lenient([String: Bool].self, forKey: .carried) ?? [:]
-  }
-}
-
-private struct CloudSignInCodeStatus: Decodable {
-  let state: String?
-  let reason: String?
-  /// `refused` or `accepted`; nil from an older server.
-  let verdict: String?
-}
-
-/// What came of a code sent for a sign-in on the computer.
-enum CloudSignInCodeOutcome: Equatable {
-  /// The provider refused it: the sentence to show.
-  case refused(String)
-  /// The provider took it and DAEX finishes the sign-in, or it is done.
-  case accepted
-  /// Sent, with no verdict yet (an older server): the chat starts when the sign-in is done.
-  case sent
-}
-
-// MARK: - Client
-
-extension CloudServerClient {
-  private struct LaunchList: Decodable { let launches: [CloudLaunchRecord] }
-
-  func modelCatalog() async throws -> CloudModelCatalog {
-    // This app knows free models (their Free page and consent): the server lists them only for an app that says so.
-    try decode(CloudModelCatalog.self, from: try await send("GET", "cloud/models", query: [URLQueryItem(name: "freeModels", value: "1")]))
-  }
-
-  /// A file the first message names, sent before the start (raw bytes). The
-  /// same `fileId` again replaces it.
-  func uploadLaunchFile(launchId: String, fileId: String, data: Data, contentType: String) async throws -> Int {
-    struct Uploaded: Decodable { let sizeBytes: Int }
-    let answer = try await send(
-      "PUT",
-      "cloud/launches/\(segment(launchId))/files/\(segment(fileId))",
-      body: data,
-      contentType: contentType,
-      timeout: 120
-    )
-    return try decode(Uploaded.self, from: answer).sizeBytes
-  }
-
-  /// 201 for a new launch; the same `launchId` again answers the same launch.
-  func startLaunch(_ body: RemoteJSONValue) async throws -> CloudLaunchRecord {
-    let data = try JSONEncoder().encode(body)
-    // A Small start takes 30 to 60 s, a slow provider longer (the web waits 120 s too).
-    return try decode(CloudLaunchRecord.self, from: try await send("POST", "cloud/launches", body: data, timeout: 120, resendOnLostConnection: true))
-  }
-
-  /// Stops a launch before its agent starts; the server refuses once it has (`launch_started`).
-  /// A computer someone used stays (`keptComputerId`) unless `deleteComputer`: sent only after
-  /// the person confirmed a cancel whose warning said that work goes too.
-  func cancelLaunch(_ launchId: String, deleteComputer: Bool = false) async throws -> CloudLaunchRecord {
-    let query = deleteComputer ? [URLQueryItem(name: "deleteComputer", value: "1")] : []
-    return try decode(CloudLaunchRecord.self, from: try await send("DELETE", "cloud/launches/\(segment(launchId))", query: query))
-  }
-
-  func launch(_ launchId: String) async throws -> CloudLaunchRecord {
-    try decode(CloudLaunchRecord.self, from: try await send("GET", "cloud/launches/\(launchId)"))
-  }
-
-  /// A chat launch's messages, in order (row 1 is the first message).
-  func launchMessages(_ launchId: String) async throws -> [CloudLaunchMessage] {
-    struct List: Decodable { let messages: [CloudLaunchMessage] }
-    return try decode(List.self, from: try await send("GET", "cloud/launches/\(segment(launchId))/messages")).messages
-  }
-
-  /// A message for a chat launch whose chat doesn't run yet. The same
-  /// `messageId` again is the same message; once the chat runs the server
-  /// refuses with `chat_ready`.
-  func addLaunchMessage(_ launchId: String, messageId: String, text: String) async throws -> CloudLaunchMessage {
-    let data = try JSONSerialization.data(withJSONObject: ["messageId": messageId, "text": text])
-    return try decode(
-      CloudLaunchMessage.self,
-      from: try await send("POST", "cloud/launches/\(segment(launchId))/messages", body: data, resendOnLostConnection: true)
-    )
-  }
-
-  /// The account's launches still in progress, and failures of the last day.
-  func activeLaunches() async throws -> [CloudLaunchRecord] {
-    try decode(LaunchList.self, from: try await send("GET", "cloud/launches", query: [URLQueryItem(name: "active", value: "1")])).launches
-  }
-
-  func accountSignIns() async throws -> CloudAccountSignIns {
-    try decode(CloudAccountSignIns.self, from: try await send("GET", "cloud/sign-ins"))
-  }
-
-  func saveAccountSignIn(_ signInId: String, key: String) async throws -> CloudAccountSignIns {
-    let data = try JSONSerialization.data(withJSONObject: ["key": key])
-    return try decode(CloudAccountSignIns.self, from: try await send("PUT", "cloud/sign-ins/\(segment(signInId))", body: data))
-  }
-
-  func removeAccountSignIn(_ signInId: String) async throws -> CloudAccountSignIns {
-    try decode(CloudAccountSignIns.self, from: try await send("DELETE", "cloud/sign-ins/\(segment(signInId))"))
-  }
-
-  /// A code pasted from the provider's page, for a sign-in on the computer:
-  /// an account call by the launch's computer and the sign-in's job, with no
-  /// pin. The server waits a few seconds for the provider's verdict.
-  func sendSignInCode(instanceId: String, jobId: String, code: String) async throws -> CloudSignInCodeOutcome {
-    let data = try JSONSerialization.data(withJSONObject: ["code": code])
-    let status = try decode(
-      CloudSignInCodeStatus.self,
-      from: try await send("POST", "cloud/instances/\(segment(instanceId))/sign-ins/\(segment(jobId))/code", body: data, timeout: 100)
-    )
-    if status.state == "failed" || status.verdict == "refused" {
-      return .refused(status.reason.flatMap { nonEmptyTrimmed($0) } ?? "The code didn't work. Open the page again for a new one.")
-    }
-    return status.state == "done" || status.verdict == "accepted" ? .accepted : .sent
-  }
-
-  /// "Start with … instead": the launch waiting on a sign-in starts its chat
-  /// on the DAEX Free Model the server offered, on the same computer
-  /// (`POST /cloud/launches/:id/free-model`). An account call, with no pin.
-  /// Refusals: `launch_not_waiting`, `free_models_unavailable`, `free_models_consent`.
-  func startLaunchOnFreeModel(_ launchId: String) async throws -> CloudLaunchRecord {
-    try decode(CloudLaunchRecord.self, from: try await send("POST", "cloud/launches/\(segment(launchId))/free-model", body: Data("{}".utf8)))
-  }
-
-}
-
-/// One plain sentence for a failed account-server call.
-func cloudServerFailureMessage(_ error: Error) -> String {
-  switch error as? CloudServerClient.Failure {
-  case .noAccess: return "\(Brand.cloudName) isn't open for this account."
-  case .unauthorized: return "Sign in to \(Brand.name) again, then try again."
-  case .refused(let code, let message): return cloudFreeGithubHoldRefusal(code: code) ?? message
-  case .computerLimit(let limit): return limit.headline
-  case .server(_, let message?): return message
-  case .server(let status, nil): return "\(Brand.cloudName) answered with an error (\(status)). Try again soon."
-  case .transport: return "\(Brand.cloudName) didn't answer. Check the connection, then try again."
-  case .unreadable: return "\(Brand.cloudName) sent an answer this app can't read. Update \(Brand.name), then try again."
-  case nil: return error.localizedDescription
-  }
-}
-
-// MARK: - Setup steps
-
-enum CloudSetupStepState: Equatable {
-  case todo, running, waiting, done, failed
-}
-
-struct CloudSetupStepStates: Equatable {
-  var computer: CloudSetupStepState
-  var repo: CloudSetupStepState
-  var signIn: CloudSetupStepState
-  var send: CloudSetupStepState
-}
-
-/// Pure: the setup card's four steps from a launch record, the same rules as
-/// the web card (`cloudSetupStepStates` in `CloudSetupCard.tsx`). A launch the
-/// person cancelled marks no step failed: its running or waiting steps read as
-/// not done.
-func cloudSetupStepStates(_ record: CloudLaunchRecord?) -> CloudSetupStepStates {
-  guard let record else { return CloudSetupStepStates(computer: .running, repo: .todo, signIn: .todo, send: .todo) }
-  func stagesState(_ ids: [String]) -> CloudSetupStepState? {
-    let mine = record.stages.filter { ids.contains($0.id) }
-    if mine.isEmpty { return nil }
-    if mine.contains(where: { $0.status == "failed" }) { return .failed }
-    if mine.allSatisfy({ ["done", "skipped", "warning"].contains($0.status) }) { return .done }
-    if mine.contains(where: { $0.status == "running" || $0.status == "done" }) { return .running }
-    return .todo
-  }
-  let afterJoin: Set<String> = ["joined", "waiting_for_sign_in", "running", "done"]
-  // Only a launch that failed: a cancel is not a failure (`record.failed` counts both).
-  let failed = record.state == "failed"
-  let computer = stagesState(["computer", "join"])
-    ?? (afterJoin.contains(record.state) ? .done : record.state == "needs_approval" ? .waiting : failed ? .failed : .running)
-  let agent = record.stages.first { $0.id == "agent" }?.status
-  let agentStarted = agent == "running" || agent == "done" || record.state == "running" || record.state == "done"
-  let repo = stagesState(["clone", "fetch", "checkout"])
-    ?? (agentStarted || record.state == "waiting_for_sign_in" ? .done : computer == .done ? .running : .todo)
-  let signIn: CloudSetupStepState = record.state == "waiting_for_sign_in"
-    ? .waiting
-    : agentStarted ? .done : (failed && repo == .done ? .failed : .todo)
-  let send: CloudSetupStepState = record.sessionId != nil || record.state == "done" || agent == "done"
-    ? .done
-    : agentStarted ? .running : (failed && signIn == .done ? .failed : .todo)
-  let steps = CloudSetupStepStates(
-    computer: failed && computer != .done ? .failed : computer,
-    repo: failed && computer == .done && repo != .done ? .failed : repo,
-    signIn: signIn,
-    send: send
-  )
-  guard record.cancelled else { return steps }
-  // The person cancelled it: nothing failed, and nothing runs any more.
-  func stopped(_ step: CloudSetupStepState) -> CloudSetupStepState {
-    step == .running || step == .waiting ? .todo : step
-  }
-  return CloudSetupStepStates(computer: stopped(steps.computer), repo: stopped(steps.repo), signIn: stopped(steps.signIn), send: stopped(steps.send))
-}
+// is `apps/account-directory/src/cloud/contract.ts` (read in
+// `CloudLaunchContract.swift`; start args in `CloudLaunchArgs.swift`, setup
+// steps in `CloudSetupSteps.swift`).
 
 // MARK: - Store
+
+/// When a sign-in read or save started: the account and the sign-in revision
+/// then (`AccountCloudLaunchStore.signInsStamp()`).
+struct AccountSignInsStamp: Equatable {
+  fileprivate let account: Int
+  fileprivate let revision: Int
+}
 
 /// The phone's ADE Cloud chat launches: the ones it started, and the
 /// account's active ones from any device (`GET /cloud/launches?active=1`), so
@@ -561,18 +67,23 @@ final class AccountCloudLaunchStore: ObservableObject {
     /// This phone started it (not read from the account's list): its new
     /// computer connects on its own once it runs (`connectWhenReady`).
     var startedHere = false
+    /// The files sent with the first message, as its bubble shows them on
+    /// this phone (`workCloudLaunchShownFiles`): an image by its thumbnail, a
+    /// file by its name. A launch read from another device uses the names in
+    /// its record's request (`requestFiles`).
+    var shownFiles: [AgentChatFileRef] = []
 
     var isLane: Bool { kind == "lane" }
     /// The model the chat answers with: the server's record once it names a
-    /// DAEX Free Model (a "Start with … instead" from any device, also after
-    /// a failed setup), else this phone's pick at Send.
+    /// free model (a "Start with … instead" from any device, also after a
+    /// failed setup), else this phone's pick at Send.
     var shownModelId: String? {
-      if let recorded = record?.modelId, workIsAdeFreeModel(recorded) { return recorded }
+      if let recorded = record?.modelId, workIsFreeModel(recorded) { return recorded }
       return modelId ?? record?.modelId
     }
     /// The provider of `shownModelId`.
     var shownProvider: String? {
-      if let recorded = record?.modelId, workIsAdeFreeModel(recorded) { return record?.provider ?? provider }
+      if let recorded = record?.modelId, workIsFreeModel(recorded) { return record?.provider ?? provider }
       return provider ?? record?.provider
     }
     /// A start whose answer was lost is followed as in progress, even over an
@@ -612,8 +123,12 @@ final class AccountCloudLaunchStore: ObservableObject {
   /// response, a timeout): the launch may exist on ADE Cloud, so a later
   /// refusal never makes it discardable.
   private var startsMaybeMade: Set<String> = []
-  /// Finished or failed launches the person hid on this phone (until the account changes).
+  /// Finished or failed launches the person hid on this phone, kept per
+  /// account for two weeks (the server lists a failure for a day), as the
+  /// desktop keeps them (`accountCloudLaunches.ts`). Never shared between accounts.
   @Published private var hiddenIds: Set<String> = []
+  /// The account whose hidden ids `hiddenIds` holds; nil before the first read.
+  private var hiddenIdsUserId: String?
   /// Launches this app run already connected on its own (`connectWhenReady`).
   private var autoConnectedLaunchIds: Set<String> = []
   /// The connect of a launch's new computer still out: the automatic one and
@@ -641,6 +156,9 @@ final class AccountCloudLaunchStore: ObservableObject {
   /// Provider sign-ins ADE desktop carried to ADE Cloud (`carried` of
   /// `GET /cloud/sign-ins`), read with the catalog. Empty until read.
   @Published private(set) var carriedSignIns: [String: Bool] = [:]
+  /// The whole answer of that read, for the new chat's free default
+  /// (`workCloudNothingSignedIn`). Nil until read.
+  @Published private(set) var accountSignIns: CloudAccountSignIns?
 
   private var pollTask: Task<Void, Never>?
   /// Bumped for each poll loop and by `reset`: a loop clears the handle only while it is still the current one.
@@ -650,30 +168,67 @@ final class AccountCloudLaunchStore: ObservableObject {
   /// The account generation whose ADE Cloud sign-ins were read: a read that
   /// failed or was cancelled leaves it behind, so the next load reads again.
   private var signInsReadGeneration: Int?
+  /// Bumped when a save's answer lands or the sign-ins may have changed: a
+  /// read that started before it is older than what the store knows.
+  private var signInsRevision = 0
   private var activeReadAt: Date?
   private static let lastModelKey = "ade.cloudChat.lastModel.v1"
 
-  func entries(forOrigin origin: String) -> [Entry] {
+  func entries(forOrigin origin: String, instances: [CloudServerInstance] = []) -> [Entry] {
     let key = origin.lowercased()
-    return entries.filter { $0.origin == key && $0.record?.state != "cancelled" && !hiddenIds.contains($0.launchId) }
+    return entries.filter {
+      $0.origin == key && $0.record?.state != "cancelled" && !hiddenIds.contains($0.launchId)
+        && !isReplaced($0.launchId, instances: instances)
+    }
+  }
+
+  /// A failed launch whose lane runs on another computer now: a later launch
+  /// replaced it, so it is nothing to retry (a Retry would give the lane a
+  /// second computer). The web's rule (`WebCloudSetupCards`).
+  func isReplaced(_ launchId: String, instances: [CloudServerInstance]) -> Bool {
+    guard let record = entries.first(where: { $0.launchId == launchId })?.record,
+          record.state == "failed",
+          let laneId = record.laneId.flatMap({ nonEmptyTrimmed($0) }) else { return false }
+    return instances.contains { instance in
+      instance.laneId == laneId && instance.id != record.instanceId && !instance.isGone && instance.status != "deleting"
+    }
   }
 
   /// Hide: a finished or failed launch's card leaves this phone's project page.
   func hide(_ launchId: String) {
+    loadHiddenIfNeeded()
     hiddenIds.insert(launchId)
+    guard let userId = hiddenIdsUserId else { return }
+    var saved = Self.savedHidden(userId)
+    saved[launchId] = Date().timeIntervalSince1970
+    let kept = saved.sorted { $0.value > $1.value }.prefix(Self.hiddenMax)
+    UserDefaults.standard.set(Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) }), forKey: Self.hiddenKey(userId))
+  }
+
+  private static let hiddenKeepSeconds: TimeInterval = 14 * 24 * 60 * 60
+  private static let hiddenMax = 200
+
+  private static func hiddenKey(_ userId: String) -> String {
+    "ade.cloudLaunches.hidden.v1.\(userId)"
+  }
+
+  /// The account's hidden launch ids with when each was hidden, the old ones left out.
+  private static func savedHidden(_ userId: String) -> [String: Double] {
+    let raw = UserDefaults.standard.dictionary(forKey: hiddenKey(userId)) ?? [:]
+    let now = Date().timeIntervalSince1970
+    return raw.compactMapValues { $0 as? Double }.filter { now - $0.value < hiddenKeepSeconds }
+  }
+
+  /// Reads the signed-in account's hidden ids once per account.
+  private func loadHiddenIfNeeded() {
+    let userId = AccountService.shared.identity?.userId
+    guard userId != hiddenIdsUserId else { return }
+    hiddenIdsUserId = userId
+    hiddenIds = userId.map { Set(Self.savedHidden($0).keys) } ?? []
   }
 
   func isHidden(_ launchId: String) -> Bool {
     hiddenIds.contains(launchId)
-  }
-
-  /// A start that failed before ADE Cloud kept it: the new-chat page keeps
-  /// the message and says why, so the launch leaves this phone.
-  func discardFailedStart(_ launchId: String) {
-    guard let entry = entries.first(where: { $0.launchId == launchId }),
-          entry.startNeverReached, entry.record == nil else { return }
-    entries.removeAll { $0.launchId == launchId }
-    pendingFiles[launchId] = nil
   }
 
   func loadCatalogIfNeeded(using sync: SyncService) async {
@@ -701,14 +256,48 @@ final class AccountCloudLaunchStore: ObservableObject {
     }
     guard needsSignIns else { return }
     // Whether a desktop-only sign-in (Antigravity) already reached ADE Cloud.
+    guard generation == accountGeneration else { return }
+    let stamp = signInsStamp()
     do {
-      let signIns = try await client.accountSignIns()
-      guard generation == accountGeneration else { return }
-      carriedSignIns = signIns.carried
-      signInsReadGeneration = generation
+      noteAccountSignIns(try await client.accountSignIns(), readAt: stamp)
     } catch {
       cloudLaunchLog.notice("cloud_launches read=sign_ins failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
     }
+  }
+
+  /// The new chat screen opened: its next load (when DAEX Cloud is picked)
+  /// reads the account's sign-ins again, so a sign-in or key saved or removed
+  /// elsewhere since reaches the free default. Reads nothing by itself.
+  func signInsMayHaveChanged() {
+    signInsReadGeneration = nil
+    signInsRevision &+= 1
+  }
+
+  /// Take this when a sign-in read or save starts, and pass it back with its answer.
+  func signInsStamp() -> AccountSignInsStamp {
+    AccountSignInsStamp(account: accountGeneration, revision: signInsRevision)
+  }
+
+  /// The answer of a sign-in read (`GET /cloud/sign-ins`). The store keeps it
+  /// only while the account is the same and no save or change came after
+  /// the read started.
+  func noteAccountSignIns(_ answer: CloudAccountSignIns, readAt stamp: AccountSignInsStamp) {
+    guard stamp == signInsStamp() else { return }
+    keepSignIns(answer)
+  }
+
+  /// The answer of a key save or removal. The store keeps it while the
+  /// account is the same, and drops every read that started before it.
+  func noteAccountSignIns(_ answer: CloudAccountSignIns, savedAt stamp: AccountSignInsStamp) {
+    guard stamp.account == accountGeneration else { return }
+    signInsRevision &+= 1
+    keepSignIns(answer)
+  }
+
+  private func keepSignIns(_ answer: CloudAccountSignIns) {
+    carriedSignIns = answer.carried
+    accountSignIns = answer
+    signInsReadGeneration = accountGeneration
   }
 
   /// The model the picker starts on: the last one used, when the list still
@@ -728,6 +317,8 @@ final class AccountCloudLaunchStore: ObservableObject {
 
   /// Reads the account's active launches, at most every 20 s unless forced.
   func refreshActive(using sync: SyncService, force: Bool = false) async {
+    // Before the first list shows: a launch hidden on an earlier run stays off the page.
+    loadHiddenIfNeeded()
     if !force, let at = activeReadAt, Date().timeIntervalSince(at) < 20 { return }
     activeReadAt = Date()
     let generation = accountGeneration
@@ -790,20 +381,34 @@ final class AccountCloudLaunchStore: ObservableObject {
     modelId: String,
     effort: String? = nil,
     fast: Bool = false,
+    runtimeMode: String? = nil,
+    copilotContextTier: String? = nil,
+    copilotAutoTier: String? = nil,
+    displayText: String? = nil,
+    contextAttachments: [RemoteJSONValue] = [],
     files: [(name: String, contentType: String, data: Data)] = [],
     existingLane: (id: String, name: String)? = nil,
+    existingBranch: String? = nil,
     newLaneName: String? = nil,
     os: String? = nil,
+    sizeId: String? = nil,
+    sizeChoice: String? = nil,
+    shownFiles: [AgentChatFileRef] = [],
     using sync: SyncService,
     onCreated: (@MainActor (String) -> Void)? = nil
   ) async -> String {
     UserDefaults.standard.set(["provider": provider, "modelId": modelId], forKey: Self.lastModelKey)
     let launchId = UUID().uuidString.lowercased()
     let messageId = Self.newMessageId()
+    // The access mode the composer shows, never a fixed `default` (a Bypass
+    // pick started a chat that asked for every edit).
+    let permission = runtimeMode.map {
+      cloudLaunchPermissionFields(provider: provider, runtimeMode: $0, copilotContextTier: copilotContextTier, copilotAutoTier: copilotAutoTier)
+    } ?? (permissions: "default", create: [:])
     var chat: [String: RemoteJSONValue] = [
       "provider": .string(provider),
       "modelId": .string(modelId),
-      "permissions": .string("default"),
+      "permissions": .string(permission.permissions),
       "prompt": .string(prompt),
       "messageId": .string(messageId),
     ]
@@ -832,10 +437,55 @@ final class AccountCloudLaunchStore: ObservableObject {
       "chat": .object(chat),
       "madeBy": .object(["kind": .string("person")]),
     ]
+    // The app's launch args (`cloudLaunchAppArgs`), which the computer lays
+    // under the facts above (`launchPayloadOf`): the provider's own access
+    // fields and the message's shown text. The first message's text travels
+    // once, in `chat.prompt`. Ids into one machine's stores (a provider
+    // account, a preset, a stored key) stay out, as on the web.
+    var message: [String: RemoteJSONValue] = ["text": .string("")]
+    if let displayText = displayText.flatMap({ nonEmptyTrimmed($0) }), displayText != prompt.trimmingCharacters(in: .whitespacesAndNewlines) {
+      message["displayText"] = .string(displayText)
+    }
+    // Issues ride the message as the desktop sends them: the computer adds
+    // them to the prompt and links them to the chat.
+    if !contextAttachments.isEmpty { message["contextAttachments"] = .array(contextAttachments) }
+    // Kept within the server's cap, so a long issue or shown text never
+    // refuses the whole start; Retry sends this same body. Without them the
+    // chat would lose its issue or run looser than the pick, so a start
+    // whose own settings are over the cap is refused here, never sent bare.
+    guard let appArgs = cloudLaunchAppArgs(create: permission.create, message: message) else {
+      pendingFiles[launchId] = nil
+      entries.insert(Entry(
+        launchId: launchId,
+        origin: origin.lowercased(),
+        prompt: prompt,
+        provider: provider,
+        modelId: modelId,
+        startError: cloudLaunchTooBigMessage,
+        startNeverReached: true,
+        startedHere: true,
+        shownFiles: shownFiles
+      ), at: 0)
+      onCreated?(launchId)
+      return launchId
+    }
+    fields["launch"] = appArgs
     // A DAEX Cloud Mac, only for a new lane the person picked it for (Linux is left out).
     if os == "mac", existingLane == nil { fields["os"] = .string("mac") }
+    // A new Linux lane's size, as the desktop sends it: `picked` when the
+    // person chose it, `default` (the server may start a bigger one when
+    // this project's setup needed it before) when the phone kept its default.
+    if os != "mac", existingLane == nil, let sizeId = sizeId.flatMap({ nonEmptyTrimmed($0) }) {
+      fields["sizeId"] = .string(sizeId)
+      if let sizeChoice { fields["sizeChoice"] = .string(sizeChoice) }
+    }
     if let existingLane {
-      fields["lane"] = .object(["id": .string(existingLane.id), "name": .string(existingLane.name)])
+      // Only a lane whose computer was deleted starts here (a lane with a
+      // computer starts its chat on that computer): its new computer checks
+      // out the lane's branch, not a fresh one from the default branch.
+      var lane: [String: RemoteJSONValue] = ["id": .string(existingLane.id), "name": .string(existingLane.name)]
+      if let existingBranch = existingBranch.flatMap({ nonEmptyTrimmed($0) }) { lane["existingBranch"] = .string(existingBranch) }
+      fields["lane"] = .object(lane)
     } else {
       // A new lane's color: the first one no lane the phone lists for this
       // project uses (its computer holds only this lane, so it can't tell).
@@ -857,7 +507,8 @@ final class AccountCloudLaunchStore: ObservableObject {
       provider: provider,
       modelId: modelId,
       body: body,
-      startedHere: true
+      startedHere: true,
+      shownFiles: shownFiles
     ), at: 0)
     // The launch is listed from here on, so its page can show the start itself.
     onCreated?(launchId)
@@ -950,6 +601,8 @@ final class AccountCloudLaunchStore: ObservableObject {
   /// Starts again a launch whose start failed, or whose computer failed
   /// before its agent started (the same id, `retry`).
   func retry(_ launchId: String, using sync: SyncService) async {
+    // A launch another computer replaced never starts again.
+    guard !isReplaced(launchId, instances: sync.cloudServerInstances) else { return }
     guard let index = entries.firstIndex(where: { $0.launchId == launchId }),
           case .object(var fields)? = entries[index].body ?? entries[index].record?.request else { return }
     if entries[index].record != nil { fields["retry"] = .bool(true) }
@@ -1189,7 +842,11 @@ final class AccountCloudLaunchStore: ObservableObject {
       patch(launchId) { $0.prompt = first.text }
     }
     guard messageSends[launchId, default: 0] == sendsBefore else { return }
-    let later = messages.filter { $0.seq > 1 }.sorted { $0.seq < $1.seq }
+    var later = messages.filter { $0.seq > 1 }.sorted { $0.seq < $1.seq }
+    // A message still on its way stays at the end until its send answers.
+    later += (laterMessages[launchId] ?? []).filter { optimistic in
+      optimistic.state == Self.sendingState && !later.contains { $0.messageId == optimistic.messageId }
+    }
     if laterMessages[launchId] != later { laterMessages[launchId] = later }
   }
 
@@ -1201,18 +858,32 @@ final class AccountCloudLaunchStore: ObservableObject {
     guard let client = await sync.cloudServerClient() else { return "Sign in to \(Brand.name) to send this message." }
     let messageId = unconfirmedMessages[launchId].flatMap { $0.text == text ? $0.messageId : nil } ?? Self.newMessageId()
     unconfirmedMessages[launchId] = (text, messageId)
+    // Shown at once as "Sending", as the desktop does; the server's row replaces it.
+    var shown = laterMessages[launchId] ?? []
+    if !shown.contains(where: { $0.messageId == messageId }) {
+      shown.append(CloudLaunchMessage(
+        messageId: messageId,
+        seq: (shown.map(\.seq).max() ?? 1) + 1,
+        text: text,
+        state: Self.sendingState,
+        createdAt: Date().timeIntervalSince1970 * 1000
+      ))
+      laterMessages[launchId] = shown
+    }
     do {
       let message = try await client.addLaunchMessage(launchId, messageId: messageId, text: text)
       guard generation == accountGeneration else { return nil }
       unconfirmedMessages[launchId] = nil
       messageSends[launchId, default: 0] += 1
-      var later = laterMessages[launchId] ?? []
-      if !later.contains(where: { $0.messageId == message.messageId }) {
-        later.append(message)
-        laterMessages[launchId] = later.sorted { $0.seq < $1.seq }
-      }
+      var later = (laterMessages[launchId] ?? []).filter { $0.messageId != message.messageId }
+      later.append(message)
+      laterMessages[launchId] = later.sorted { $0.seq < $1.seq }
       return nil
     } catch {
+      // The draft gets the text back: the bubble goes.
+      if generation == accountGeneration {
+        laterMessages[launchId]?.removeAll { $0.messageId == messageId && $0.state == Self.sendingState }
+      }
       cloudLaunchLog.warning("cloud_launch message=add failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
       CrashReporting.breadcrumb("cloud_launch", message: "message_add_failed", data: [:])
       guard generation == accountGeneration else { return cloudServerFailureMessage(error) }
@@ -1228,6 +899,9 @@ final class AccountCloudLaunchStore: ObservableObject {
       return cloudServerFailureMessage(error)
     }
   }
+
+  /// The state of a message shown before its send answered (never a server state).
+  static let sendingState = "phone_sending"
 
   /// A launch message id the server takes (`^[A-Za-z0-9_-]{1,64}$`).
   private static func newMessageId() -> String {
@@ -1375,10 +1049,13 @@ final class AccountCloudLaunchStore: ObservableObject {
     pollTask = nil
     pollGeneration += 1
     carriedSignIns = [:]
+    accountSignIns = nil
     accountGeneration += 1
     entries = []
     pendingFiles = [:]
+    // The next account reads its own on its first look.
     hiddenIds = []
+    hiddenIdsUserId = nil
     autoConnectedLaunchIds = []
     startsMaybeMade = []
     connectTasks = [:]

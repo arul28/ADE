@@ -9,7 +9,7 @@ import type { FirstRunResult } from "./FirstRunFlow";
 import { showFirstRunProjects } from "./firstRunActions";
 import { FirstRunStep, useFirstRunSteps, type FirstRunPhase, type FirstRunStepId } from "./FirstRunSteps";
 import "./launchGateGlass.css";
-import { captureOnboarding, type OnboardingAction } from "../../onboarding/onboardingAnalytics";
+import { captureOnboarding, onboardingCountBucket, type OnboardingAction } from "../../onboarding/onboardingAnalytics";
 
 type LaunchGateProps = { children: ReactNode };
 
@@ -63,7 +63,7 @@ function DesktopLaunchGate({ children }: LaunchGateProps) {
   const setupResultRef = useRef<FirstRunResult | null>(null);
   // The projects setup added open from Home once the gate opens.
   const keepSetupResult = useCallback((result: FirstRunResult) => {
-    captureOnboarding("onboarding_completed");
+    captureOnboarding("onboarding_completed", { count_bucket: onboardingCountBucket(result.rootPaths.length) });
     setupResultRef.current = result;
   }, []);
   const reportSkipped = useCallback(() => captureOnboarding("onboarding_skipped"), []);

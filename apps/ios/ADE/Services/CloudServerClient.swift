@@ -193,8 +193,12 @@ struct CloudServerInstance: Decodable, Equatable {
   /// Already starting: its ADE answers soon, with no wake of its own.
   var isComingUp: Bool { status == "starting" || status == "waking" }
   var isGone: Bool { status == "deleted" }
-  /// Asleep or stopped: not running, not coming up, not deleted.
+  /// Asleep or stopped: not running, not coming up, not deleted. A computer
+  /// going to sleep counts too (nothing dials it), see `isStopping`.
   var isResting: Bool { status != "running" && !isComingUp && !isGone }
+  /// On its way to sleep (`stopping`): it reads "Going to sleep" and offers
+  /// no wake until it rests (a Mac saving its drive is `macStopping`).
+  var isStopping: Bool { status == "stopping" }
 }
 
 /// Whether the computer that saved a chat still exists (`CloudChatComputer`).
@@ -767,11 +771,20 @@ struct CloudServerClient {
   /// same `messageId` again answers the same message (the client's send id).
   /// `sizeId`: the size picked for the new computer when the chat's computer
   /// was deleted; the server ignores it for a computer that is still there.
-  func queueMessage(machineKey: String, chatId: String, messageId: String, text: String, attachments: [[String: Any]] = [], sizeId: String? = nil, compactFirst: Bool? = nil) async throws -> CloudChatQueueResult {
+  func queueMessage(machineKey: String, chatId: String, messageId: String, text: String, attachments: [[String: Any]] = [], sizeId: String? = nil, compactFirst: Bool? = nil, picks: CloudChatPicks? = nil) async throws -> CloudChatQueueResult {
     var payload: [String: Any] = ["messageId": messageId, "text": text]
     if !attachments.isEmpty { payload["attachments"] = attachments }
-    // This message's own "compact first" (`CloudChatMessageSettings.compactFirst`); an older server drops it.
-    if let compactFirst { payload["settings"] = ["compactFirst": compactFirst] }
+    // The chat's provider, and a model only when the person picked one: the
+    // computer applies a sent model as a pick (as the desktop's queue send).
+    if let provider = picks?.provider { payload["provider"] = provider }
+    if let modelId = picks?.modelId { payload["modelId"] = modelId }
+    // Level and Fast picked since the last send (`CloudChatMessageSettings`),
+    // and this message's own "compact first"; an older server drops them.
+    var settings: [String: Any] = [:]
+    if let effort = picks?.reasoningEffort { settings["reasoningEffort"] = effort }
+    if let fast = picks?.fastMode { settings["fastMode"] = fast }
+    if let compactFirst { settings["compactFirst"] = compactFirst }
+    if !settings.isEmpty { payload["settings"] = settings }
     if let sizeId { payload["sizeId"] = sizeId }
     let body = try JSONSerialization.data(withJSONObject: payload)
     return try decode(
@@ -872,7 +885,7 @@ struct CloudServerClient {
     do { return try JSONDecoder().decode(type, from: data) } catch { throw Failure.unreadable }
   }
 
-  /// One call to the account server; `AccountCloudLaunches.swift` adds the launch routes.
+  /// One call to the account server; `CloudLaunchContract.swift` adds the launch routes.
   func send(
     _ method: String,
     _ path: String,

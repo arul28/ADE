@@ -26,6 +26,7 @@ import {
 import { openExternalUrl } from "../shared/externalLinks";
 import { withDeadline } from "../shared/withTimeout";
 import { isCursorAdminApiKey } from "./utils";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { isCursorProviderSupported } from "../../../shared/providerPlatformSupport";
 import type {
   AiProviderCredentialSource,
@@ -338,6 +339,8 @@ export async function loginCursorSdk(): Promise<CursorSdkLoginResult> {
       state: "success",
       ...(email ? { email } : {}),
     });
+    // Cursor's cloud agents show in the top bar once it is connected.
+    markFeatureFound("cloud-agents");
     return {
       ok: true,
       ...(email ? { email } : {}),

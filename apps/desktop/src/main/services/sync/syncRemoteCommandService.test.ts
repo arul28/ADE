@@ -1693,19 +1693,41 @@ describe("createSyncRemoteCommandService", () => {
       }));
     });
 
-    it("work.startCliSession forwards explicit Droid native autonomy", async () => {
+    // The provider's own mode starts the CLI and rides its resume metadata, so
+    // a resumed CLI keeps it. A mode named for another provider is dropped and
+    // the start goes on. Devin's Normal beside `plan` starts Normal, with no
+    // `/plan` first line.
+    // Droid's settings are read back from the launch line, which is sh or
+    // PowerShell by OS, so its row checks the settings, not the line text.
+    // Claude's and Muse's prompt rides in argv only off Windows
+    // (`promptRidesInArgv`), so their rows match the mode, not the prompt.
+    it.each([
+      { name: "Droid AGI", start: { provider: "droid", permissionMode: "default", droidPermissionMode: "agi" }, command: null, droidSettings: { interactionMode: "agi", autonomyLevel: "off" }, modes: { droidPermissionMode: "agi" } },
+      { name: "Devin Normal beside plan", start: { provider: "devin", permissionMode: "plan", devinPermissionMode: "normal" }, command: /--permission-mode normal -- go$/, droidSettings: null, modes: { devinPermissionMode: "normal" } },
+      { name: "Muse read-only beside full-auto", start: { provider: "muse", permissionMode: "full-auto", musePermissionMode: "denyUnmatched" }, command: /--permission-profile :read-only(?:\s|$)/, droidSettings: null, modes: { musePermissionMode: "denyUnmatched" } },
+      { name: "a Devin mode on a Claude start", start: { provider: "claude", permissionMode: "default", devinPermissionMode: "bypass" }, command: /--permission-mode default(?:\s|$)/, droidSettings: null, modes: {} },
+    ])("work.startCliSession starts and resumes with the provider's own mode: $name", async ({ start, command, droidSettings, modes }) => {
       await service.execute(makePayload("work.startCliSession", {
         laneId: "lane-1",
-        provider: "droid",
-        permissionMode: "default",
-        droidPermissionMode: "agi",
+        initialInput: "go",
+        // Resume metadata is kept for a launch that names its account or preset.
+        presetId: "preset-1",
+        ...start,
       }));
 
       const call = ptyService.create.mock.calls.at(-1)?.[0];
-      // The settings the launch line writes, read back from either shell's line (sh or PowerShell).
-      expect(droidLaunchLineSettings(String(call?.startupCommand ?? ""))?.settings).toMatchObject({
-        sessionDefaultSettings: { interactionMode: "agi", autonomyLevel: "off" },
-      });
+      if (droidSettings) {
+        // The settings the launch line writes, read back from either shell's line (sh or PowerShell).
+        expect(droidLaunchLineSettings(String(call?.startupCommand ?? ""))?.settings).toMatchObject({
+          sessionDefaultSettings: droidSettings,
+        });
+      }
+      if (command) expect(call?.startupCommand).toMatch(command);
+      const launch = call?.resumeMetadata?.launch ?? {};
+      const kept = Object.fromEntries(["droidPermissionMode", "musePermissionMode", "devinPermissionMode"]
+        .filter((key) => key in launch).map((key) => [key, launch[key]]));
+      expect(kept).toEqual(modes);
+      expect(launch.permissionMode).toBe(start.permissionMode);
     });
 
     it("work.startCliSession uses desktop-sized defaults when dimensions are omitted", async () => {

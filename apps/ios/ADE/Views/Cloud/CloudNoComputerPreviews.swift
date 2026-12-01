@@ -92,6 +92,26 @@ enum CloudNoComputerPreviews {
       return AnyView(CloudLaunchPageFixture(state: "waiting"))
     case "duo-cloud-launch-page-making":
       return AnyView(CloudLaunchPageFixture(state: "making"))
+    case "duo-cloud-launch-page-image":
+      // An image on the first message, a long lane name, and the size the
+      // server recorded after its own auto-size rule.
+      return AnyView(CloudLaunchPageFixture(state: "making", withImage: true, laneName: CloudNoComputerFixtureData.longLaneName))
+    case "duo-cloud-launch-page-failed":
+      // The clone failed: the middle step shows it, the later ones wait.
+      return AnyView(CloudLaunchPageFixture(state: "failed", laneName: CloudNoComputerFixtureData.longLaneName))
+    case "duo-cloud-lane-setup-done":
+      return AnyView(WorkLaneSetupDoneFixture())
+    case "duo-cloud-status-awake":
+      return AnyView(CloudLaneStatusFixture(kind: .awake))
+    case "duo-cloud-status-asleep":
+      return AnyView(CloudLaneStatusFixture(kind: .asleep))
+    case "duo-cloud-status-stopping":
+      return AnyView(CloudLaneStatusFixture(kind: .stopping))
+    case "duo-cloud-status-mac":
+      return AnyView(CloudLaneStatusFixture(kind: .mac))
+    case "duo-cloud-status-held":
+      // Asleep, and kept after a failed save: Keep and Delete anyway.
+      return AnyView(CloudLaneStatusFixture(kind: .held))
     case "duo-cloud-launch-rows":
       return AnyView(CloudLaunchRowsFixture())
     case "duo-cloud-lane-launch-card":
@@ -104,6 +124,12 @@ enum CloudNoComputerPreviews {
       return AnyView(CloudModelsFixture())
     case "duo-cloud-lanes":
       return AnyView(CloudLanesFixture())
+    case "duo-cloud-new-chat-free":
+      // The real New Chat page of an account project with no computer's copy:
+      // it opens on DAEX Cloud, nothing is signed in on the account, and the
+      // DAEX Free Models reach it with no answer yet, so the draft starts on
+      // one; Send opens the one-time sheet (`WorkCloudFreeModelsAskSheet`).
+      return AnyView(CloudFreeNewChatFixture())
     default:
       return nil
     }
@@ -126,9 +152,26 @@ enum CloudNoComputerFixtureData {
     """#)
   }
 
+  /// DAEX Cloud's list for a client that knows free models: the DAEX Free
+  /// Models and OpenCode Zen's Big Pickle in OpenCode's group.
+  static var freeCatalog: CloudModelCatalog {
+    decode(#"""
+    {"providers":[
+      {"provider":"claude","label":"Claude","remoteSignIn":"url_paste","defaultModelId":"anthropic/claude-sonnet-4-5","models":[{"id":"anthropic/claude-sonnet-4-5","displayName":"Claude Sonnet 4.5"}]},
+      {"provider":"codex","label":"Codex","remoteSignIn":"device","defaultModelId":"openai/gpt-5.1-codex","models":[{"id":"openai/gpt-5.1-codex","displayName":"GPT-5.1 Codex"}]},
+      {"provider":"opencode","label":"OpenCode","remoteSignIn":"api_key","defaultModelId":"opencode/opencode/big-pickle","models":[
+        {"id":"opencode/ade-free/deepseek-v4.1-flash","displayName":"DeepSeek V4.1 Flash","free":{"source":"ade-free","badge":"ad-supported"}},
+        {"id":"opencode/ade-free/glm-5.3-flash","displayName":"GLM 5.3 Flash","free":{"source":"ade-free","badge":"ad-supported"}},
+        {"id":"opencode/opencode/big-pickle","displayName":"Big Pickle","free":{"source":"opencode-zen","badge":"free"}}]}
+    ]}
+    """#)
+  }
+
   /// A launch waiting on the Claude sign-in (`waiting`), making its computer
   /// (`making`), or failed (`failed`).
-  static func launch(_ state: String, prompt: String = "Fix the README typo") -> AccountCloudLaunchStore.Entry {
+  static let longLaneName = "Make the photo roulette game screen simpler and free for everyone"
+
+  static func launch(_ state: String, prompt: String = "Fix the README typo", laneName: String = "Fix the README typo", recordExtra: String = "") -> AccountCloudLaunchStore.Entry {
     let stages: String
     let fields: String
     switch state {
@@ -142,7 +185,7 @@ enum CloudNoComputerFixtureData {
       stages = #"[{"id":"computer","status":"done"},{"id":"join","status":"done"},{"id":"clone","status":"done"}]"#
       fields = #""state":"waiting_for_sign_in","signIn":{"provider":"claude","label":"Claude","kind":"url_paste","jobId":"j1","url":"https://example.com/sign-in/fake","needsPastedCode":true}"#
     }
-    let record = #"{"launchId":"l_\#(state)",\#(fields),"projectOrigin":"github.com/octocat/hello-world","laneName":"Fix the README typo","instanceId":"i_\#(state)","stages":\#(stages),"request":{"chat":{"provider":"claude","modelId":"anthropic/claude-sonnet-4-5","prompt":"Fix the README typo"}}}"#
+    let record = #"{"launchId":"l_\#(state)",\#(fields),"projectOrigin":"github.com/octocat/hello-world","laneName":"\#(laneName)","instanceId":"i_\#(state)"\#(recordExtra),"stages":\#(stages),"request":{"chat":{"provider":"claude","modelId":"anthropic/claude-sonnet-4-5","prompt":"Fix the README typo"}}}"#
     return AccountCloudLaunchStore.Entry(
       launchId: state,
       origin: "github.com/octocat/hello-world",
@@ -481,6 +524,44 @@ private struct CloudNewChatFixture: View {
   }
 }
 
+/// `duo-cloud-new-chat-free`: the real `WorkNewChatScreen` for an account
+/// project, fed only the account server's answers a new person's phone reads
+/// (the account state, `GET /cloud/models?freeModels=1`, `GET /cloud/sign-ins`).
+private struct CloudFreeNewChatFixture: View {
+  init() {
+    let project = AccountProject(
+      id: "ap_" + String(repeating: "f", count: 32), host: "github.com", repoId: nil,
+      repoKey: "repo:github.com/demo-co/storefront", owner: "demo-co", name: "storefront",
+      defaultBranch: "main", addedAt: 1_700_000_000_000, removedAt: nil, mergedInto: nil,
+      aliases: ["repo:github.com/demo-co/storefront"], copies: []
+    )
+    AccountProjectStore.shared.seedPreview(projects: [project], display: [:], phase: .ready, lastSuccessAt: Date())
+    SyncMenuSafePublisher.shared.service.openAccountProjectScope(project.id)
+    let account: CloudPhoneAccount? = try? JSONDecoder().decode(CloudPhoneAccount.self, from: Data(#"{"plan":"free","hours":{"includedMilli":600000,"usedMilli":0,"leftMilli":600000,"percentUsed":0,"state":"none"},"freeModels":{"modelIds":["opencode/ade-free/deepseek-v4.1-flash","opencode/ade-free/glm-5.3-flash"],"available":true,"consent":null,"format":"below_reply"}}"#.utf8))
+    AccountCloudStore.shared.seedPreview(access: nil, account: account)
+    AccountCloudLaunchStore.shared.seedPreview(catalog: CloudNoComputerFixtureData.freeCatalog, catalogError: nil, entries: [])
+    AccountCloudLaunchStore.shared.noteAccountSignIns(CloudNoComputerFixtureData.decode(#"""
+    {"signIns":[{"id":"anthropic","label":"Anthropic API key","providers":["claude"],"method":"key","keyName":"API key","keyUrl":null,"saved":false,"savedAt":null}],
+     "claudePasses":0,"unknown":false,"carried":{"claude":false,"codex":false,"antigravity":false},"carriedOn":{"enabled":true,"providers":{}}}
+    """#), readAt: AccountCloudLaunchStore.shared.signInsStamp())
+  }
+
+  var body: some View {
+    NavigationStack {
+      WorkNewChatScreen(
+        lanes: [],
+        preferredLaneId: nil,
+        activeProjectId: nil,
+        activeProjectRootPath: nil,
+        onStarted: { _, _, _, _, _ in },
+        onCliStarted: { _ in },
+        onRefreshLanes: {},
+        onCloudLaunchStarted: { _ in }
+      )
+    }
+  }
+}
+
 /// The models ADE Cloud runs, with a provider that signs in on the desktop.
 private struct CloudModelsFixture: View {
   var body: some View {
@@ -530,17 +611,56 @@ private struct CloudLanesFixture: View {
 /// the setup steps, as a chat starting in a new lane of your own shows.
 private struct CloudLaunchPageFixture: View {
   let state: String
+  var withImage = false
+  var laneName = "Fix the README typo"
 
   var body: some View {
     NavigationStack {
       WorkCloudLaunchPendingScreen(launchId: state, onChatReady: { _, _ in .notListed })
     }
     .task {
-      AccountCloudLaunchStore.shared.seedPreview(
-        catalog: CloudNoComputerFixtureData.catalog,
-        catalogError: nil,
-        entries: [CloudNoComputerFixtureData.launch(state, prompt: "Yo so look at this app, I wanna make a better and free version of photo roulette. Right now the UI is too busy; make the game screen simpler.")]
+      var entry = CloudNoComputerFixtureData.launch(
+        state,
+        prompt: "Yo so look at this app, I wanna make a better and free version of photo roulette. Right now the UI is too busy; make the game screen simpler.",
+        laneName: laneName,
+        recordExtra: withImage ? #","sizeId":"medium","autoSize":{"from":"small","to":"medium","why":"remembered"}"# : ""
       )
+      if withImage {
+        let image = Self.screenshot
+        entry.shownFiles = workCloudLaunchShownFiles([
+          WorkChatInputAttachment(image: image, uploadData: image.pngData() ?? Data(), filename: "game-screen.png", state: .ready),
+        ])
+      }
+      AccountCloudLaunchStore.shared.seedPreview(catalog: CloudNoComputerFixtureData.catalog, catalogError: nil, entries: [entry])
+    }
+  }
+
+  /// A stand-in screenshot of a busy game screen (PNG bytes, as a picked
+  /// photo has): a header, a photo grid, a score bar and buttons.
+  private static var screenshot: UIImage {
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    return UIGraphicsImageRenderer(size: CGSize(width: 390, height: 844), format: format).image { context in
+      let cg = context.cgContext
+      UIColor(red: 0.07, green: 0.09, blue: 0.16, alpha: 1).setFill()
+      cg.fill(CGRect(x: 0, y: 0, width: 390, height: 844))
+      UIColor(red: 0.98, green: 0.36, blue: 0.42, alpha: 1).setFill()
+      cg.fill(CGRect(x: 0, y: 0, width: 390, height: 110))
+      let tiles: [UIColor] = [.systemTeal, .systemOrange, .systemPurple, .systemGreen, .systemYellow, .systemPink, .systemBlue, .systemMint, .systemIndigo]
+      for (index, color) in tiles.enumerated() {
+        color.setFill()
+        let x = 24 + CGFloat(index % 3) * 118
+        let y = 140 + CGFloat(index / 3) * 118
+        UIBezierPath(roundedRect: CGRect(x: x, y: y, width: 106, height: 106), cornerRadius: 14).fill()
+      }
+      UIColor.white.withAlphaComponent(0.9).setFill()
+      UIBezierPath(roundedRect: CGRect(x: 24, y: 520, width: 342, height: 18), cornerRadius: 9).fill()
+      UIColor(red: 0.98, green: 0.76, blue: 0.22, alpha: 1).setFill()
+      UIBezierPath(roundedRect: CGRect(x: 24, y: 520, width: 210, height: 18), cornerRadius: 9).fill()
+      for (index, color) in [UIColor.systemRed, .systemBlue, .systemGreen, .systemOrange].enumerated() {
+        color.setFill()
+        UIBezierPath(roundedRect: CGRect(x: 24 + CGFloat(index % 2) * 177, y: 580 + CGFloat(index / 2) * 92, width: 165, height: 78), cornerRadius: 18).fill()
+      }
     }
   }
 }
@@ -619,6 +739,102 @@ private struct CloudLaunchRowsFixture: View {
         ]
       )
     }
+  }
+}
+#endif
+
+#if DEBUG
+/// The cloud lane header's status sheet (`CloudLaneStatusSheet`), open over a
+/// stand-in chat whose turn runs: awake (Sleep now), asleep (Wake), going to
+/// sleep (no Wake) and a Mac. The account, the computer and its status read
+/// are seeded; nothing reaches an account server.
+private struct CloudLaneStatusFixture: View {
+  enum Kind { case awake, asleep, stopping, mac, held }
+  let kind: Kind
+
+  @EnvironmentObject private var syncService: SyncService
+  @State private var open = false
+  @State private var seeded = false
+  @State private var live: CloudComputerLiveStatus?
+
+  private static let deviceId = "preview-cloud-lane-device"
+  private static let machineKey = "mk-cloud-lane"
+  private var fleetKey: String { HiddenMachineStore.fleetKey(deviceId: Self.deviceId) }
+
+  var body: some View {
+    NavigationStack {
+      ScrollView {
+        Text("Make the game screen simpler.")
+          .padding(12)
+          .background(RoundedRectangle(cornerRadius: 16).fill(ADEColor.accent.opacity(0.18)))
+          .frame(maxWidth: .infinity, alignment: .trailing)
+          .padding(16)
+      }
+      .background(ADEColor.pageBackground.ignoresSafeArea())
+      .navigationTitle("Photo roulette")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+          if seeded { CloudLaneHeaderStateButton(fleetKey: fleetKey, turnRunning: true) }
+        }
+      }
+    }
+    .sheet(isPresented: $open) {
+      CloudLaneStatusSheet(fleetKey: fleetKey, turnRunning: true)
+    }
+    // The seeded status read: no account server answers here.
+    .environment(\.cloudLaneStatusReader, CloudLaneStatusReader { [live] _ in
+      CloudLaneStatusReader.Calls(
+        status: { _ in
+          guard let live else { throw URLError(.badServerResponse) }
+          return live
+        },
+        moves: { [] }
+      )
+    })
+    .task {
+      seed()
+      seeded = true
+      open = true
+    }
+  }
+
+  private func seed() {
+    // A Pro account offered the Mac, with ads on.
+    _ = CloudPreviews.view("duo-cloud-v3-pro-on-sizes-mac")
+    let sync = syncService
+    let now = Date().timeIntervalSince1970 * 1000
+    let status: String
+    var extra = ""
+    switch kind {
+    case .awake: status = "running"
+    case .asleep, .held: status = "asleep"
+    case .stopping: status = "stopping"
+    case .mac:
+      status = "running"
+      extra = #","os":"mac","mac":{"state":"running","since":\#(now - 600_000),"drive":{"sizeGb":20,"usedGb":7.5}}"#
+    }
+    // An awake computer and the Mac take the ids the seeded account prices
+    // (`CloudPreviews`), so their sheets show the price line.
+    let instanceId = kind == .awake ? "zodqsue74s" : kind == .mac ? "mac0running" : "inst-lane-1"
+    // A Mac as the server lists one (`macInstanceOf`: type mac, 6 CPU, 8 GB, 20 GB).
+    let instance = #"{"id":"\#(instanceId)","name":"cloud-lane-1","status":"\#(status)","pastDue":false,"type":"\#(kind == .mac ? "mac" : "standard")","resources":{"cpu":\#(kind == .mac ? 6 : 4),"memory":8,"disk":20},"metadata":{"ade_machine_key":"\#(Self.machineKey)","ade_lane_id":"lane-1","ade_lane_name":"\#(CloudNoComputerFixtureData.longLaneName)","ade_project_origin":"github.com/octocat/hello-world"},"laneWork":{"unpushed":false,"prState":"open","checkedAt":\#(now - 420_000)}\#(extra)}"#
+    if let decoded = try? JSONDecoder().decode(CloudServerInstance.self, from: Data(instance.utf8)) {
+      sync.cloudServerInstances = [decoded]
+    }
+    let machine = #"{"machineKey":"\#(Self.machineKey)","deviceId":"\#(Self.deviceId)","name":"cloud-lane-1","platform":"\#(kind == .mac ? "darwin" : "linux")","deviceType":"server","online":\#(kind == .awake || kind == .mac),"lastSeenAt":\#(now)}"#
+    if let decoded = try? JSONDecoder().decode(AccountMachine.self, from: Data(machine.utf8)) {
+      AccountService.shared.seedPreviewMachines([decoded], loaded: true)
+    }
+    sync.resolveCloudMachineKeys()
+    if kind == .held {
+      CloudPreviews.seedHeldIdleAccount(instanceId: "inst-lane-1", laneName: CloudNoComputerFixtureData.longLaneName)
+    }
+    // Every kind gets a status answer: with none, the sheet shows the read's failure line.
+    let liveJSON = kind == .awake || kind == .mac
+      ? #"{"status":"running","awakeSince":\#(now - 2_520_000),"activity":{"busy":true,"runningAgents":1},"memory":"healthy","disk":{"usedBytes":6400000000,"limitBytes":20000000000}}"#
+      : #"{"status":"\#(status)","disk":{"usedBytes":6400000000,"limitBytes":20000000000}}"#
+    live = try? JSONDecoder().decode(CloudComputerLiveStatus.self, from: Data(liveJSON.utf8))
   }
 }
 #endif

@@ -15,10 +15,12 @@ export type SponsoredTurn = {
 
 /**
  * The running turn, for the card asked for when its message was sent
- * (`phase: "send"`): the turn's id, as its first message carries it (the id
- * its reply's end asks under), and where its newest message is. `turnId` is
- * null when the turn's first message carries none (that provider's turn is
- * asked for only at its end).
+ * (`phase: "send"`): the turn's id, the one its reply's end asks under, and
+ * where its newest message is. The id is the one the turn's first message
+ * carries; a provider whose message carries none (Codex: its app server
+ * names the turn when it starts it) gives it in the turn's first start that
+ * names one (`status: started`). `turnId` is null when the turn went on with
+ * no id named (that turn is asked for only at its end).
  */
 export type SponsoredSentTurn = { turnId: string | null; index: number };
 
@@ -36,27 +38,62 @@ const CARD_KEY = /^[A-Za-z0-9._:-]{1,160}$/;
 const reachesModel = (event: UserMessageEvent): boolean =>
   event.deliveryState !== "queued" && event.deliveryState !== "failed" && event.deliveryState !== "unprocessed";
 
+/** The turn's work the model sends back: a provider that names its turn does so before the first of these. */
+const TURN_ITEMS: ReadonlySet<string> = new Set(["text", "reasoning", "tool_call", "tool_result", "command", "file_change"]);
+
 /**
  * The turn running now (the messages after the last finished turn): its id
- * from its first message, and its newest message with text. Null before any
- * message of the turn, or for one older than a day. One pass back to the last
- * finished turn; the slot runs it only until the turn's send ask went.
+ * from its first message, or from the turn's start after it, and its newest
+ * message with text. Null before any message of the turn, for one older than
+ * a day, or while a first message with no id waits for its turn's start (the
+ * turn's next event is that start, or the turn named none). One pass back to
+ * the last finished turn; the slot runs it only until the turn's send ask went.
  */
 export function sentTurn(events: readonly AgentChatEventEnvelope[], now = Date.now()): SponsoredSentTurn | null {
   let first: UserMessageEvent | null = null;
+  let firstIndex = -1;
   let newest = -1;
+  // The turn's starts, newest first, and the newest event of any other kind.
+  const starts: Array<{ index: number; turnId: string | undefined }> = [];
+  let newestOther = -1;
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]!.event;
     if (event.type === "done") break;
-    if (event.type !== "user_message" || !reachesModel(event)) continue;
+    if (event.type === "status" && event.turnStatus === "started") {
+      starts.push({ index, turnId: event.turnId });
+      continue;
+    }
+    if (event.type !== "user_message") {
+      if (newestOther < 0) newestOther = index;
+      continue;
+    }
+    if (!reachesModel(event)) continue;
     first = event;
+    firstIndex = index;
     if (newest < 0 && tail(event.displayText ?? event.text)) newest = index;
   }
   if (!first || newest < 0) return null;
   const sentAt = Date.parse(events[newest]!.timestamp);
   if (!Number.isFinite(sentAt) || now - sentAt > SPONSORED_TURN_FRESH_MS) return null;
-  const turnId = first.turnId && CARD_KEY.test(first.turnId) ? first.turnId : null;
-  return { turnId, index: newest };
+  const idOf = (id: string | undefined): string | null => (id && CARD_KEY.test(id) ? id : null);
+  if (first.turnId) return { turnId: idOf(first.turnId), index: newest };
+  // No id on the message: the turn's first start after it that names the turn, once it comes. Codex starts the
+  // turn at once with no id (the chat service's own start), and its app server names it a moment later, before any item.
+  const after = [...starts].reverse().filter((start) => start.index > firstIndex);
+  const named = after.find((start) => start.turnId);
+  if (named) return { turnId: idOf(named.turnId), index: newest };
+  if (after.length) {
+    // Only unnamed starts so far: wait for the name, unless the turn's first item came with no id (the turn was
+    // never named; it is asked for only at its end), so such a turn is not scanned again on every batch.
+    for (let index = after[0]!.index + 1; index < events.length; index += 1) {
+      const event = events[index]!.event;
+      if (TURN_ITEMS.has(event.type)) return (event as { turnId?: string }).turnId ? null : { turnId: null, index: newest };
+    }
+    return null;
+  }
+  // The turn went on with no start after the message: it named none.
+  if (newestOther > firstIndex) return { turnId: null, index: newest };
+  return null;
 }
 
 /**
@@ -74,6 +111,57 @@ export function sentMessageText(events: readonly AgentChatEventEnvelope[], sent:
   }
   const reply = tail(before.reverse().join(""));
   return reply ? [{ role: "assistant", content: reply }, { role: "user", content: asked }] : [{ role: "user", content: asked }];
+}
+
+/**
+ * When the running turn (`sentTurn`) began: its first message's time, from
+ * the chat's events, so a timed card counts its minutes from it wherever the
+ * chat was opened since (the newest message's time when it can't be read).
+ */
+export function turnStartedAt(events: readonly AgentChatEventEnvelope[], sent: SponsoredSentTurn): number {
+  let at = Date.parse(events[sent.index]?.timestamp ?? "");
+  for (let index = sent.index - 1; index >= 0; index -= 1) {
+    const event = events[index]!.event;
+    if (event.type === "done") break;
+    if (event.type !== "user_message" || !reachesModel(event)) continue;
+    const sentAt = Date.parse(events[index]!.timestamp);
+    if (Number.isFinite(sentAt)) at = sentAt;
+  }
+  return at;
+}
+
+/**
+ * The text a running turn's timed card goes with: the newest message, then
+ * the reply so far. Subagent reports are not messages here.
+ */
+export function runningTurnMessages(events: readonly AgentChatEventEnvelope[], sent: SponsoredSentTurn): CloudSponsoredMessage[] {
+  const message = events[sent.index]?.event;
+  const asked = message?.type === "user_message" ? tail(message.displayText ?? message.text) : "";
+  const after: string[] = [];
+  for (let index = sent.index + 1; index < events.length; index += 1) {
+    const event = events[index]!.event;
+    if (event.type === "text") after.push(event.text);
+  }
+  const reply = tail(after.join(""));
+  return reply ? [{ role: "user", content: asked }, { role: "assistant", content: reply }] : [{ role: "user", content: asked }];
+}
+
+/**
+ * The person's last message that reached the model, alone (a day at most):
+ * the text a routed card goes with after a turn that failed or was stopped,
+ * where `lastFinishedTurn` has none. Empty when there is none.
+ */
+export function lastUserMessage(events: readonly AgentChatEventEnvelope[], now = Date.now()): CloudSponsoredMessage[] {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const envelope = events[index]!;
+    const event = envelope.event;
+    if (event.type !== "user_message" || !reachesModel(event)) continue;
+    const asked = tail(event.displayText ?? event.text);
+    if (!asked) continue;
+    const at = Date.parse(envelope.timestamp);
+    return Number.isFinite(at) && now - at <= SPONSORED_TURN_FRESH_MS ? [{ role: "user", content: asked }] : [];
+  }
+  return [];
 }
 
 /**

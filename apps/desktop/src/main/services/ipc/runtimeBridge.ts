@@ -19,6 +19,7 @@ import type {
   ProjectRemovalRequest,
   RemoteProjectRemovalInspection,
 } from "../../../shared/projectRemoval";
+import type { RemoteProjectCopySize } from "../../../shared/types/storage";
 import { describeReportForMachine, type HostReachabilityReport } from "../../../shared/connectionDiagnosis";
 import { remoteProjectBindingKey } from "../../../shared/projectIdentity";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
@@ -73,7 +74,11 @@ import type {
   RuntimeEventsReleaseResult,
   SyncWebPairingInfo,
 } from "../../../shared/types";
-import { isRemoteRuntimeEventCategory, REMOTE_TARGET_NOT_FOUND_MESSAGE } from "../../../shared/types/remoteRuntime";
+import {
+  isRemoteRuntimeEventCategory,
+  REMOTE_TARGET_NOT_FOUND_MESSAGE,
+  type RemoteRuntimeConnectionAttemptFailure,
+} from "../../../shared/types/remoteRuntime";
 import { parseRuntimeUpdateImpact, UNKNOWN_UPDATE_IMPACT } from "../../../shared/updateImpact";
 import { PROJECT_ICON_DIALOG_EXTENSIONS } from "../../../shared/projectIcons";
 import { readProjectIconForUpload } from "../projects/projectIconResolver";
@@ -334,6 +339,24 @@ type RuntimeEventSubscribe = (
   onEnded: () => void,
   onSubscribed?: (result: RuntimeEventSubscriptionInit) => void,
 ) => Promise<() => void>;
+
+/**
+ * A failed remote connect's dominant cause as an `error_kind` bucket: no
+ * answer at a route (`network`), a route that ran out of time (`timeout`), a
+ * pairing, identity or account sign-in the other side refused (`permission`),
+ * anything else (`other`).
+ */
+function remoteConnectErrorKind(failure: RemoteRuntimeConnectionAttemptFailure | null): "network" | "timeout" | "permission" | "other" {
+  switch (failure) {
+    case "unreachable": return "network";
+    case "timeout": return "timeout";
+    case "authentication":
+    case "pairing":
+    case "identity":
+      return "permission";
+    default: return "other";
+  }
+}
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -696,7 +719,10 @@ export function registerRuntimeBridge({
     {
       appVersion,
       logger: getMachineMainLogger(),
-      onDialOutcome: (outcome) => {
+      onDialOutcome: (outcome, detail) => {
+        // Why it failed, in `error_kind`'s closed buckets, and whether the
+        // machine is a cloud computer or the person's own.
+        const errorKind = outcome === "failed" ? remoteConnectErrorKind(detail.failure) : null;
         productAnalyticsService?.capture({
           event: "ade_feature_used",
           surface: "desktop",
@@ -704,9 +730,11 @@ export function registerRuntimeBridge({
             feature: "connections",
             action: "remote_connect",
             outcome: outcome === "failed" ? "failed" : "completed",
+            mode: detail.mode,
+            ...(errorKind ? { error_kind: errorKind } : {}),
           },
           projectId: null,
-          dedupeKey: `remote_connect:${outcome}`,
+          dedupeKey: `remote_connect:${outcome}:${detail.mode}:${errorKind ?? "none"}`,
           minimumIntervalMs: 60 * 60 * 1_000,
         });
       },
@@ -1699,6 +1727,16 @@ export function registerRuntimeBridge({
       const projectId = typeof arg?.projectId === "string" ? arg.projectId.trim() : "";
       if (!projectId) throw new Error("Remote project id is required.");
       return await remoteConnectionService.inspectProjectRemoval(id, projectId);
+    },
+  );
+
+  handle(
+    IPC.remoteRuntimeGetProjectCopySize,
+    async (_event, arg: { id: string; projectId: string }): Promise<RemoteProjectCopySize> => {
+      const id = typeof arg?.id === "string" ? arg.id.trim() : "";
+      const projectId = typeof arg?.projectId === "string" ? arg.projectId.trim() : "";
+      if (!projectId) throw new Error("Remote project id is required.");
+      return await remoteConnectionService.getProjectCopySize(id, projectId);
     },
   );
 

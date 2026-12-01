@@ -757,6 +757,7 @@ vi.mock("../opencode/openCodeInventory", () => ({
   shutdownInventoryServer: vi.fn(),
   peekOpenCodeInventoryCache: vi.fn(() => null),
   openCodeInventoryGeneration: vi.fn(() => "0:0"),
+  findPersistedOpenCodeModelDescriptor: vi.fn(() => null),
   probeOpenCodeProviderInventory: vi.fn(async () => ({
     modelIds: ["opencode/openai/gpt-5.4"],
     providers: [],

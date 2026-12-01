@@ -3,6 +3,7 @@ import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { CLOUD_DEFAULT_TIER_SETTING_KEY } from "../../../shared/cloudTiers";
 import { getProviderMachineSettingsSnapshot, updateProviderMachineSettings } from "../ai/providerMachineSettings";
 import type { ProviderMachineSettingsUpdate } from "../../../shared/providerMachineSettings";
+import { markFeatureFound } from "../onboarding/featureFound";
 import {
   resolveContinueAfterRestart,
   writeSavedContinueAfterRestart,
@@ -20,6 +21,7 @@ import { parseGitHubIssueCreateInput, parseGitHubIssueUpdate } from "../../../sh
 import { parseGitHubIssueListState } from "../../../shared/githubIssueList";
 import type { IntegrationConnectRequestResult } from "../../../shared/integrationConnect";
 import type { AdeCardPayload } from "../../../shared/adeCard";
+import type { AgentChatSetFallbackChainArgs } from "../../../shared/chatFallbackChain";
 import { readImageFileAsDataUrl } from "../chat/imageAttachmentConverter";
 import { createAttachmentPartStore, type AttachmentPartArgs, type AttachmentPartStore } from "../chat/chatAttachmentParts";
 import { createHash } from "node:crypto";
@@ -76,6 +78,7 @@ import type {
 } from "../../../shared/types/agentCliLogin";
 import { getLastFetchedAt as getModelsDevLastFetchedAt, refreshNow as refreshModelsDevNow } from "../ai/modelsDevService";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
+import { requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
 import { buildHarnessLaunchEnv, listHarnessRouteCatalog, probeOpenCodeKeyModelsInBackground } from "../chat/harnessRouteCatalog";
 import { testHarnessRoute } from "../chat/harnessRouteTest";
 import { resolveHarnessPresetForLaunch } from "../chat/harnessPresetLaunch";
@@ -380,6 +383,7 @@ import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/pro
 import { machineSecretTempFiles } from "../secrets/secretTempFiles";
 import { isClaudePromptCacheTtl } from "../../../shared/claudePromptCache";
 import { BRAND } from "../../../shared/brand";
+import { resolveAdeLayout } from "../../../shared/adeLayout";
 
 export { ADE_ACTION_DOMAIN_NAMES } from "./domains";
 export type { AdeActionDomain } from "./domains";
@@ -1749,6 +1753,29 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
       });
     };
   }
+  if (typeof base.getFallbackChain === "function") {
+    service.getFallbackChain = (args?: unknown) => {
+      const record = readObjectActionArg(args, "chat.getFallbackChain");
+      return agentChatService.getFallbackChain({
+        sessionId: requireNonEmptyString(record.sessionId, "sessionId"),
+      });
+    };
+  }
+  if (typeof base.setFallbackChain === "function") {
+    service.setFallbackChain = (args?: unknown) => {
+      const record = readObjectActionArg(args, "chat.setFallbackChain");
+      if (!("chain" in record)) {
+        throw new Error("chat.setFallbackChain needs { sessionId, chain } (chain: null clears it).");
+      }
+      // The runtime stamps `runtimeActor` (an agent's chain is checked
+      // against its permission ceiling); a caller-sent one never reaches here.
+      return agentChatService.setFallbackChain({
+        sessionId: requireNonEmptyString(record.sessionId, "sessionId"),
+        chain: (record.chain ?? null) as AgentChatSetFallbackChainArgs["chain"],
+        ...(record.runtimeActor ? { runtimeActor: record.runtimeActor as AgentChatSetFallbackChainArgs["runtimeActor"] } : {}),
+      });
+    };
+  }
   if (typeof base.getChatEventHistory === "function") {
     service.getChatEventHistory = (args?: unknown, positionalOptions?: unknown) => {
       const actionArgs = positionalOptions === undefined ? args : [args, positionalOptions];
@@ -2629,22 +2656,6 @@ async function ensureLanePreviewInfo(runtime: AdeRuntime, laneId: string): Promi
 
 function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
   const laneService = runtime.laneService as unknown as OpaqueService;
-  const findLaneForArchive = async (laneId: string) => {
-    if (typeof runtime.laneService.list !== "function") return null;
-    return runtime.laneService
-      .list({ includeArchived: true, includeStatus: false })
-      .then((lanes) => lanes.find((lane) => lane.id === laneId) ?? null)
-      .catch(() => null);
-  };
-  const notifyLaneArchived = (lane: Awaited<ReturnType<typeof findLaneForArchive>>): void => {
-    if (!lane) return;
-    runtime.automationService?.onLaneArchived?.({
-      laneId: lane.id,
-      laneName: lane.name,
-      branchRef: lane.branchRef,
-      folder: lane.folder ?? null,
-    });
-  };
   /**
    * The lane id a positional lane action runs against. Two callers hand it over
    * two ways: a CLI command sends it positionally (an `argsList` holding one
@@ -2726,15 +2737,11 @@ function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
     },
     archive: async (args?: { laneId?: string }): Promise<void> => {
       const laneId = requireNonEmptyString(args?.laneId, "laneId");
-      const lane = await findLaneForArchive(laneId);
       // Docker teardown runs inside `laneService.archive` via the late-bound
       // env-teardown hook, so every archive path gets it, not just this one.
+      // The lane.archived automation runs from the lane's lifecycle event.
       await runtime.laneService.archive({ laneId });
-      try {
-        releaseLaneRuntimeResources(runtime, laneId);
-      } finally {
-        notifyLaneArchived(lane);
-      }
+      releaseLaneRuntimeResources(runtime, laneId);
     },
     delete: async (args?: DeleteLaneArgs): Promise<DeleteLaneResult> => {
       const laneId = requireNonEmptyString(args?.laneId, "laneId");
@@ -2761,7 +2768,6 @@ function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
       if (args?.confirmation !== "RECLAIM") {
         throw new Error('archiveAndReclaim requires confirmation: "RECLAIM".');
       }
-      const lane = await findLaneForArchive(laneId);
       const teardownEnv = await buildLaneEnvTeardown(runtime, laneId, { includeArchived: true });
       const result = await runtime.laneService.archiveAndReclaim(
         {
@@ -2770,13 +2776,7 @@ function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
           ...(args.forceDirty === true ? { forceDirty: true } : {}),
         },
         {
-          onArchived: () => {
-            try {
-              releaseLaneRuntimeResources(runtime, laneId);
-            } finally {
-              notifyLaneArchived(lane);
-            }
-          },
+          onArchived: () => releaseLaneRuntimeResources(runtime, laneId),
           teardownEnv,
         },
       );
@@ -3346,6 +3346,7 @@ function buildAiDomainService(runtime: AdeRuntime): OpaqueService | null {
         key: requireNonEmptyString(args?.key, "key"),
       });
       invalidateReadiness(provider);
+      requestSavedKeyAgentTool(provider);
       return getApiCredentialSummary(provider, credentialId);
     },
     removeApiCredential: (args?: { provider?: string; credentialId?: string }) => {
@@ -3883,6 +3884,7 @@ function buildGithubDomainService(runtime: AdeRuntime): OpaqueService | null {
       await githubService.setGhAccountSharing({ enabled });
       // Reached only after the vault accepted the change; a refusal throws above.
       captureGhAccountSharingAnalytics({ analytics: runtime.productAnalyticsService, surface: "api", enabled });
+      if (enabled) markFeatureFound("issues");
       return githubService.getStatus();
     },
   };
@@ -3944,6 +3946,22 @@ function buildLinearIssueTrackerDomainService(runtime: AdeRuntime): OpaqueServic
     },
     async getIssuePickerData() {
       return await tracker.getIssuePickerData();
+    },
+    // The pictures go into this project's cache on this machine, never a
+    // folder the caller names.
+    async fetchIssueImages(args?: unknown) {
+      const actionArgs = asActionRecord(args);
+      const issueId = typeof actionArgs.issueId === "string" ? actionArgs.issueId.trim() : "";
+      if (!issueId) throw new Error("fetchIssueImages requires issueId.");
+      const scope = actionArgs.scope === "issue" || actionArgs.scope === "comments" ? actionArgs.scope : "all";
+      return await tracker.fetchIssueImages({ issueId, scope, cacheDir: resolveAdeLayout(runtime.projectRoot).cacheDir });
+    },
+    async markIssueDuplicate(args?: unknown) {
+      const actionArgs = asActionRecord(args);
+      const issueId = typeof actionArgs.issueId === "string" ? actionArgs.issueId.trim() : "";
+      const duplicateOfId = typeof actionArgs.duplicateOfId === "string" ? actionArgs.duplicateOfId.trim() : "";
+      if (!issueId || !duplicateOfId) throw new Error("markIssueDuplicate requires issueId and duplicateOfId.");
+      return await tracker.markIssueDuplicate({ issueId, duplicateOfId });
     },
   };
 }
@@ -4730,6 +4748,9 @@ const CLOUD_PHONE_EXPECTED_CODES: ReadonlySet<string> = new Set([
   "phone_credits_out", "phone_not_on_account", "phone_paused",
   "phone_not_running", "phone_running", "no_account", "declined", "bad_request", "out_path_outside_root",
   "device_build", "build_not_found", CLOUD_ACCESS_REFUSED,
+  // The phone can't do what was asked (`cloudPhoneLacks`), or this DAEX is too
+  // old to drive it: an answer with its own sentence, not a defect.
+  "phone_lacks", "phone_needs_update",
 ]);
 /** Waiting on a provider (its phone limit, the account's one build at a time, a slow call): a warning, not an error. */
 const CLOUD_PHONE_WARNING_CODES: ReadonlySet<string> = new Set([
@@ -4947,6 +4968,30 @@ function cloudBrainMakerBase(runtime: AccountDomainRuntime, machines: ReturnType
  * brain answers the same; making a machine goes to the desktop attached to
  * this brain.
  */
+type CloudCardChatService = NonNullable<AdeRuntime["agentChatService"]>;
+
+/**
+ * The brain's way to find the project runtime that holds a chat
+ * (`crossScopeChats.locateChat`), set once it runs; null in the desktop and
+ * the CLI's in-process fallback, which hold one project. A cloud card an agent
+ * asks with `--project-root` for another project runs in that project, whose
+ * chat service does not hold the asking chat ("Chat session … was not found").
+ */
+let cloudCardChatLocator: ((chatSessionId: string) => Promise<CloudCardChatService | null>) | null = null;
+
+export function setCloudCardChatLocator(locator: (chatSessionId: string) => Promise<CloudCardChatService | null>): () => void {
+  cloudCardChatLocator = locator;
+  return () => {
+    if (cloudCardChatLocator === locator) cloudCardChatLocator = null;
+  };
+}
+
+/** The chat service that holds `chatSessionId`: this project's when it knows the chat, else the project's that does. */
+async function chatHolding(chatSessionId: string, here: CloudCardChatService): Promise<CloudCardChatService> {
+  if (here.permissionLevelOf?.(chatSessionId) != null) return here;
+  return (await cloudCardChatLocator?.(chatSessionId).catch(() => null)) ?? here;
+}
+
 function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
   const signedIn = () => runtime.accountAuthService?.getStatus().signedIn === true;
   const credentials = cloudAccessDeps(runtime);
@@ -5018,22 +5063,25 @@ function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
     // fallback) has no chat to ask in; costly actions are then refused.
     approvals: agentChatService && typeof agentChatService.requestChatInput === "function"
       ? {
-          requestChatInput: (input) => agentChatService.requestChatInput(input),
-          permissionLevel: (chatSessionId) => agentChatService.getPermissionCeiling?.({ actor: { kind: "agent", chatSessionId } }) ?? null,
-          isAutomationRun: async (chatSessionId) => Boolean((await agentChatService.getSessionSummary(chatSessionId).catch(() => null))?.automationRunId),
-          isSubagentChat: async (chatSessionId) => Boolean((await agentChatService.getSessionSummary(chatSessionId))?.orchestrationParentSessionId),
+          // The card, the chat's details and ADE's words go to the project
+          // that holds the chat: one in another project on this brain (a
+          // `--project-root` call) is not in this project's chat service.
+          requestChatInput: async (input) => (await chatHolding(input.chatSessionId, agentChatService)).requestChatInput(input),
+          permissionLevel: async (chatSessionId) => (await chatHolding(chatSessionId, agentChatService)).getPermissionCeiling?.({ actor: { kind: "agent", chatSessionId } }) ?? null,
+          isAutomationRun: async (chatSessionId) => Boolean((await (await chatHolding(chatSessionId, agentChatService)).getSessionSummary(chatSessionId).catch(() => null))?.automationRunId),
+          isSubagentChat: async (chatSessionId) => Boolean((await (await chatHolding(chatSessionId, agentChatService)).getSessionSummary(chatSessionId))?.orchestrationParentSessionId),
           ...(typeof agentChatService.emitAdeCard === "function"
-            ? { postCard: (chatSessionId: string, card: AdeCardPayload) => agentChatService.emitAdeCard({ sessionId: chatSessionId, card }) }
+            ? { postCard: async (chatSessionId: string, card: AdeCardPayload) => (await chatHolding(chatSessionId, agentChatService)).emitAdeCard({ sessionId: chatSessionId, card }) }
             : {}),
           ...(typeof agentChatService.readAdeCard === "function"
-            ? { readCard: async (chatSessionId: string, cardId: string) => agentChatService.readAdeCard({ sessionId: chatSessionId, cardId }) }
+            ? { readCard: async (chatSessionId: string, cardId: string) => (await chatHolding(chatSessionId, agentChatService)).readAdeCard({ sessionId: chatSessionId, cardId }) }
             : {}),
           // ADE's words to the agent (the answer to its size request): a wake
           // marked as ADE's own, which waits for a running turn to end.
           ...(typeof agentChatService.messageSession === "function"
             ? {
                 tellAgent: async (chatSessionId: string, text: string) => {
-                  await agentChatService.messageSession({
+                  await (await chatHolding(chatSessionId, agentChatService)).messageSession({
                     sessionId: chatSessionId,
                     kind: "wake",
                     text,
@@ -5043,14 +5091,18 @@ function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
               }
             : {}),
           ...(typeof agentChatService.queueAgentNote === "function"
-            ? { noteForNextTurn: (chatSessionId: string, note: string) => agentChatService.queueAgentNote({ sessionId: chatSessionId, note }) }
+            ? {
+                noteForNextTurn: (chatSessionId: string, note: string) => {
+                  void chatHolding(chatSessionId, agentChatService)
+                    .then((holder) => holder.queueAgentNote({ sessionId: chatSessionId, note }))
+                    .catch((error: unknown) => runtime.logger.warn("cloud.approval_note_failed", { error: error instanceof Error ? error.message : String(error) }));
+                },
+              }
             : {}),
           notice: (chatSessionId, message) => {
-            try {
-              agentChatService.recordSystemNotice({ sessionId: chatSessionId, message });
-            } catch (error) {
-              runtime.logger.warn("cloud.approval_notice_failed", { error: error instanceof Error ? error.message : String(error) });
-            }
+            void chatHolding(chatSessionId, agentChatService)
+              .then((holder) => holder.recordSystemNotice({ sessionId: chatSessionId, message }))
+              .catch((error: unknown) => runtime.logger.warn("cloud.approval_notice_failed", { error: error instanceof Error ? error.message : String(error) }));
           },
         }
       : null,
@@ -5284,6 +5336,7 @@ async function requestIntegrationConnectWithAnalytics(
       adapters: integrationConnectAdapters(runtime),
     }, args);
     capture(!result.connected ? "cancelled" : result.method === "already" ? "kept" : "completed");
+    if (result.connected && result.method !== "already") markFeatureFound("connect-cards");
     return result;
   } catch (error) {
     capture("failed");
@@ -5347,8 +5400,10 @@ function buildMcpRegistryDomainService(runtime: AdeRuntime): OpaqueService {
                 requestChatInput: (input) => agentChatService.requestChatInput(input),
                 connectIntegration: (connectArgs) => requestIntegrationConnectWithAnalytics(runtime, agentChatService, connectArgs),
               }, args);
-              if (result.added) capture("completed");
-              else if ("already" in result) capture("kept");
+              if (result.added) {
+                capture("completed");
+                markFeatureFound("connect-cards");
+              } else if ("already" in result) capture("kept");
               else if ("declined" in result) capture("cancelled");
               return result;
             } catch (error) {

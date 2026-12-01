@@ -46,6 +46,9 @@ project and session.
   `activityPresentation.ts`, `useActivitySync.ts`, `useDeletedCloudComputers.ts`
   (which offline machines are deleted DAEX Cloud computers); state in
   `renderer/state/activityStore.ts`.
+- `apps/desktop/src/renderer/components/settings/ActivitySettingsControls.tsx`
+  (every Activity setting and the Machines list), `PhoneNameField.tsx` (a
+  phone's rename field).
 - `apps/desktop/src/renderer/webclient/adapter/attention.ts` — the web reader.
 - `apps/push-relay/src/attention.ts`, `attentionAuth.ts`, `liveActivity.ts`,
   `attentionShared.ts`, `relay.ts` — merge, auth, APNs, Live Activity, routes.
@@ -157,6 +160,62 @@ answer: roll back, report the transport failure).
   silent 14 days) are cron-only. Every deletion emits a tombstone through
   `commitAttentionRevision`.
 - Deployment and APNs config: `apps/push-relay/README.md`.
+
+## Phones on the account
+
+Settings › Notifications › Machines lists the account's phones and tablets
+(`GET /attention/account/devices`): each one with a current registration, by
+its `deviceId` (the install's keychain id, the same id its sync pairing uses).
+The list is account data, so it takes no pin and every machine and the web
+client show the same rows.
+
+- **Names.** iOS reports `UIDevice.current.name`, which is the generic
+  "iPhone" or "iPad" without Apple's user-assigned-device-name entitlement.
+  Anyone signed in to the account can give a phone its own name:
+  `customName` in `preferences.devices[deviceId]`, written only by
+  `PATCH /attention/account/preferences/devices/:deviceId`. The relay refuses
+  more than 80 characters, cleans the rest the way the account directory
+  cleans a computer's name, and answers `404` when it would name a phone
+  without a current registration on the account (another account's phone
+  gets the same `404` as an unknown id). `null`, or a name that cleans to
+  nothing, clears it, and clearing always works, also for a phone that has
+  signed out; clearing the last field of an entry removes the entry.
+- **One answer.** The list returns `name` (the custom name, else the reported
+  one), `reportedName` and `customName`, and takes `kind` from the reported
+  name. Clients show `name` through `attentionDeviceDisplayName`
+  (`shared/types/attention.ts`), so a client built before names existed shows
+  the custom name too. The rename appears when the preferences GET lists the
+  `device-names` feature.
+- **What keeps it.** The name sits beside the phone's notification overrides,
+  keyed by `deviceId`, never in the registration row: a renewal, which
+  rewrites `device_name`, a lease expiry, and a sign-out and a new
+  registration on the same account under the same `deviceId` all leave it
+  as it was, and a rename leaves the overrides as they were. A
+  whole-document PUT keeps the stored names and ignores any name it carries;
+  a `devices` value that is not an object counts as no overrides, so the
+  names stay and `devices` stays an object.
+- **What drops it.** When the install registers on another account (signed
+  out of the first or not), the relay removes the first account's
+  `customName` for it right after the registration commits, and the entry
+  too if the name was all it held; its other overrides stay. The same goes for an older `deviceId` of
+  the phone on the same account: when the install registers there under a
+  new id with the same push token, whether the old id's row is still there
+  or it signed out first, the old id's name goes (it does not move to the
+  new id). The phone is no longer known by that entry, and the name can't
+  pile up in a document capped at 32,000 characters. The pairs pruned are
+  the ones the registration already acts on (the ownership rows it read by
+  id or push token, and the device rows it deletes). Each is a
+  compare-and-swap save of that account's document, written only when it
+  holds the name and, checked in the same statement, only while the phone
+  has no current registration on that entry. A phone that comes back and is
+  named again keeps the new name. A prune never changes the registration's
+  answer: a failed one is logged (`attention_device_name_prune_failed`) and
+  leaves the name hidden but clearable. No rename can put the old name back,
+  because a name is stored only while the phone is registered on that entry.
+- **Settings UI.** `ActivitySettingsControls.tsx` (`PhoneTargetRow`, the
+  hook's `renameDevice`) and `PhoneNameField.tsx` (the field). An empty field
+  means the reported name; a field that cleans to the stored name closes
+  without a write.
 
 ## Machine removal and re-pairing
 

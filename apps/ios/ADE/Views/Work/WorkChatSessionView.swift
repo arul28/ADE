@@ -872,6 +872,12 @@ struct WorkChatSessionView: View {
   @State var isNearBottom = true
   @State var unreadBelowCount = 0
   @State var lastTimelineTailId: String?
+  /// The CTO thread's drawn row ids at the last timeline change: its "new
+  /// messages below" counts only rows it newly draws, not the hidden work
+  /// (and not a page shift that drops an old row as a new one arrives).
+  @State var lastCtoDrawnRowIds: Set<String> = []
+  /// The digest line's height, grown with Dynamic Type like its caption.
+  @ScaledMetric(relativeTo: .caption) var ctoDigestHeight: CGFloat = ctoDigestLineHeight
   @State var scrollViewportHeight: CGFloat = 0
   @State var scrollViewportWidth: CGFloat = 0
   /// The transcript's frame in the chat column's space. It extends under the
@@ -999,7 +1005,8 @@ struct WorkChatSessionView: View {
   /// its own queue or the host predates `chat.moveSteer`.
   let onMoveSteer: (@MainActor (String, Int) async -> Void)?
   /// True when the chat now runs on the model.
-  let onSelectModel: @MainActor (String) async -> Bool
+  /// The model id, and its provider when the picker named it.
+  let onSelectModel: @MainActor (String, String?) async -> Bool
   let onSelectRuntimeMode: @MainActor (String) async -> Bool
   let onSelectEffort: @MainActor (String) async -> Void
   let onSelectCodexFastMode: @MainActor (Bool) async -> Bool
@@ -1157,6 +1164,11 @@ struct WorkChatSessionView: View {
   /// The CTO thread's "Waiting on you" card shows (it stands above the pill
   /// row, so the jump-to-latest button keeps a row of its own).
   @State var ctoNeedsShown = false
+  /// The "Waiting on you" card is open (the digest line at the top opens it).
+  @State var ctoNeedsOpen = false
+  /// The digest line ("1 needs you · 2 working") shows at the top.
+  @State var ctoDigestShown = false
+  @State var ctoVisibleEntriesCache = CtoVisibleEntriesCache()
   /// Messages ADE Cloud holds for this chat while its computer is asleep:
   /// drawn after the transcript as the person's own messages, with the
   /// working line while the server moves them. Nil for any other chat.
@@ -1442,7 +1454,7 @@ struct WorkChatSessionView: View {
       defer { signInFreeModelSwitching = false }
       // A switch that failed shows its error and keeps the card: a resend
       // would run on the signed-out model again.
-      guard await onSelectModel(modelId) else { return }
+      guard await onSelectModel(modelId, nil) else { return }
       dismissedSignInFailureId = signIn.key
       providerSignedOutBeforeSendKey = nil
       if signIn.reason == .failedTurn { resendAfterSignIn() }
@@ -1693,15 +1705,14 @@ struct WorkChatSessionView: View {
   var visibleTimelineRenderEntries: [WorkTimelineRenderEntry] {
     let entries = timelinePresentation.renderEntries
     guard ctoLive != nil else { return entries }
-    // The CTO thread hides its plumbing cards: drop them here, not in the row
-    // view, so they leave no empty row (and its spacing) behind.
-    return entries.filter { entry in
-      if case .entry(let timelineEntry) = entry.payload,
-         case .eventCard(let card) = timelineEntry.payload,
-         ctoThreadHidesCard(card) {
-        return false
+    // The CTO thread shows its replies, not its work: drop the rows here, not
+    // in the row view, so they leave no empty row (and its spacing) behind.
+    let activity = turnToolActivity
+    return ctoVisibleEntriesCache.entries(key: frame.map { "\(session.id)#\($0.revision)" }) {
+      entries.filter { entry in
+        guard case .entry(let timelineEntry) = entry.payload else { return true }
+        return !ctoThreadHidesEntry(timelineEntry, activity: activity)
       }
-      return true
     }
   }
 
@@ -1795,9 +1806,10 @@ struct WorkChatSessionView: View {
 
   /// The Chat info pill: shown only while something is going on (a subagent
   /// or background work running, or proof filed), not for every chat that
-  /// ever had a subagent.
+  /// ever had a subagent. Never on the CTO thread: its spawn rows and digest
+  /// line say what runs, and its proof stays in Chat Info (header button).
   var showsComposerChatInfoBadge: Bool {
-    inputLockMessage == nil && chatInfoPill != nil && onOpenChatInfo != nil
+    ctoLive == nil && inputLockMessage == nil && chatInfoPill != nil && onOpenChatInfo != nil
   }
 
   var showsComposerPrBadge: Bool {
@@ -2781,7 +2793,7 @@ struct WorkChatSessionView: View {
 
       if ctoLive != nil {
         // The CTO's children that need the person ("Waiting on you").
-        CtoWaitingOnYouSlot()
+        CtoWaitingOnYouSlot(open: ctoNeedsOpen)
       }
 
       if pillRow.shown {
@@ -2956,6 +2968,7 @@ struct WorkChatSessionView: View {
       sessionId: session.id,
       turnActive: isStreamingTurn,
       eventToken: transcript.count,
+      open: ctoNeedsOpen,
       shown: $ctoNeedsShown
     )
     // Whether the sign-in card stands in for the composer before a send.
@@ -3018,6 +3031,10 @@ struct WorkChatSessionView: View {
         await syncServiceReference.service?.savedCloudChatProof(sessionId: sessionId, artifactId: id)
       },
       wakeComputer: { [syncServiceReference, sessionId = session.id] in
+        // The person's own "Wake to play": Pricing v3 counts it as use (at most 1.5 s).
+        if let service = syncServiceReference.service {
+          await cloudNotePersonStart(fleetKey: service.chatThreadKey(for: sessionId)?.machineKey, sync: service)
+        }
         await syncServiceReference.service?.wakeSavedCloudChatComputer(sessionId: sessionId)
       },
       // Live and reachable: a link that drops turns this false, and the citations ask the account again.
@@ -3167,7 +3184,7 @@ struct WorkChatSessionView: View {
             LinearGradient(
               stops: [
                 .init(color: .clear, location: 0),
-                .init(color: .clear, location: 0.45),
+                .init(color: .clear, location: transcriptTopMaskClearEnd),
                 .init(color: .black, location: 1),
               ],
               startPoint: .top,
@@ -3212,6 +3229,22 @@ struct WorkChatSessionView: View {
         }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .overlay(alignment: .top) {
+      if let ctoLive {
+        // The CTO thread's digest ("1 needs you · 2 working"), right under the
+        // header; the thread's top inset makes room for it.
+        CtoDigestSlot(
+          live: ctoLive,
+          open: ctoNeedsOpen,
+          onToggle: { withAnimation(.snappy(duration: 0.2)) { ctoNeedsOpen.toggle() } },
+          shown: $ctoDigestShown
+        )
+        // The thread's own leading edge.
+        .padding(.horizontal, 16)
+        .frame(maxWidth: workChatReadableWidth, alignment: .leading)
+        .padding(.top, max(0, transcriptHeaderInset - transcriptSafeInsets.top - 2))
+      }
+    }
     .coordinateSpace(.named(workChatColumnCoordinateSpace))
     .background(workChatCanvasBackground.ignoresSafeArea())
     .adeNavigationGlass()
@@ -3362,6 +3395,8 @@ struct WorkChatSessionView: View {
     Text(text)
       .font(.caption2)
       .lineLimit(inline ? 1 : nil)
+      // Stops with the prompt box under it, not at twice its size.
+      .dynamicTypeSize(...workComposerMaxDynamicType)
       .foregroundStyle(sessionStatus == "awaiting-input" ? ADEColor.warning : ADEColor.textMuted)
       .multilineTextAlignment(.leading)
       .padding(.horizontal, 10)
@@ -3384,6 +3419,19 @@ struct WorkChatSessionView: View {
   /// Band the header covers at the top of the transcript: the status bar and
   /// header the transcript grew under.
   var transcriptTopInset: CGFloat {
+    transcriptHeaderInset + (ctoLive != nil && ctoDigestShown ? ctoDigestHeight : 0)
+  }
+
+  /// Where the top fade turns from clear: under the CTO digest line the
+  /// thread stays clear, so the line never sits over a message.
+  var transcriptTopMaskClearEnd: CGFloat {
+    guard ctoLive != nil, ctoDigestShown, transcriptTopInset > 0 else { return 0.45 }
+    return max(0.45, (transcriptTopInset - 4) / transcriptTopInset)
+  }
+
+  /// The header's part of `transcriptTopInset`; the CTO digest line sits
+  /// right under it.
+  var transcriptHeaderInset: CGFloat {
     // The Duo column's thread starts under a native bar, whose scroll-edge
     // effect softens the first few points; the first message starts clear of it.
     // A phone held landscape reports no top band, yet the header's capsules
@@ -3479,7 +3527,12 @@ struct WorkChatSessionView: View {
           let previousTailId = lastTimelineTailId
           let nextTailId = timelinePresentation.timelineLastId
           lastTimelineTailId = nextTailId
-          let delta = newCount - oldCount
+          var delta = newCount - oldCount
+          if ctoLive != nil {
+            let drawn = Set(visibleTimelineRenderEntries.map(\.id))
+            delta = min(delta, drawn.subtracting(lastCtoDrawnRowIds).count)
+            lastCtoDrawnRowIds = drawn
+          }
           guard delta > 0 else { return }
           // Older-page prepends grow the timeline above the viewport — the
           // newest entry stays put. Don't autoscroll to the bottom or flag
@@ -3714,7 +3767,7 @@ struct WorkChatSessionView: View {
             cloudCatalog: modelPickerCloudCatalog,
             // The chat's own machine: a chat elsewhere never downloads here.
             freeModelsMachine: isPersonalChat ? .automatic : (providerSignInHost.map { WorkFreeModelsMachine.host($0) } ?? .unreachable),
-            onSelect: { option, pickedReasoning, _, pickedFastMode in
+            onSelect: { option, pickedReasoning, pickedProvider, pickedFastMode in
               Task { @MainActor in
                 modelUpdateInFlight = true
                 defer { modelUpdateInFlight = false }
@@ -3723,7 +3776,7 @@ struct WorkChatSessionView: View {
                   // An older version picked by hand turns its newer-version pair down.
                   noteModelHandPicked(option.id)
                   // A change the machine refused is no answer.
-                  if await !onSelectModel(option.id) { modelUpgradeHandPicked = nil }
+                  if await !onSelectModel(option.id, pickedProvider) { modelUpgradeHandPicked = nil }
                 } else if (pickedReasoning ?? "") == chatSummaryContext.reasoningEffort,
                           pickedFastMode == chatSummaryContext.effectiveFastMode {
                   // The current older version picked again, no setting changed:
@@ -5515,7 +5568,7 @@ private struct WorkChatComposerTextField: View {
   /// the next line across the bottom of the folded card.
   private var foldedHeight: CGFloat {
     workComposerFoldedFieldHeight(
-      lineHeight: UIFont.preferredFont(forTextStyle: .body).lineHeight
+      lineHeight: workComposerBodyFont().lineHeight
     )
   }
 

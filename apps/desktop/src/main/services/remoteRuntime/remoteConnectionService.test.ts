@@ -114,7 +114,7 @@ describe("RemoteConnectionService", () => {
     forwardSignalToSentryMock.mockClear();
   });
 
-  it("reports a failed dial once per outage, with no address, under refs the other machine also derives", () => {
+  it("reports a failed dial once per outage, with no address, under refs the other machine also derives", async () => {
     vi.useFakeTimers();
     try {
       const remote = {
@@ -154,7 +154,10 @@ describe("RemoteConnectionService", () => {
       vi.advanceTimersByTime(60_000);
       dialFailed(remote.id, error);
       expect(forwardSignalToSentryMock).toHaveBeenCalledTimes(1);
-      expect(onDialOutcome.mock.calls).toEqual([["failed"]]);
+      // The failure's outcome waits for the asleep question a failed dial starts.
+      await vi.advanceTimersByTimeAsync(0);
+      const failed = ["failed", { failure: "timeout", mode: "own_machine" }];
+      expect(onDialOutcome.mock.calls).toEqual([failed]);
 
       vi.advanceTimersByTime(60 * 60 * 1_000);
       dialFailed(remote.id, error);
@@ -162,7 +165,7 @@ describe("RemoteConnectionService", () => {
 
       connected(remote.id, connectResult(remote));
       connected(remote.id, connectResult(remote));
-      expect(onDialOutcome.mock.calls).toEqual([["failed"], ["recovered"]]);
+      expect(onDialOutcome.mock.calls).toEqual([failed, ["recovered", { failure: null, mode: "own_machine" }]]);
 
       const [event, fields] = forwardSignalToSentryMock.mock.calls[0]!;
       expect(event).toBe("remote.connect_failed");

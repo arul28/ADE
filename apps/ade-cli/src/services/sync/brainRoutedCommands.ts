@@ -16,7 +16,11 @@ import {
   type SyncRemoteCommandExecutionContext,
 } from "./syncRemoteCommandService";
 import { ROSTER_DIRTYING_COMMAND_ACTIONS } from "./syncRosterFanout";
+import { persistedMobileCommandResult } from "./mobileCommandLedger";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { safeJsonParse, writeTextAtomic } from "../../../../desktop/src/main/services/shared/utils";
+import type { Logger } from "../../../../desktop/src/main/services/logging/logger";
+import fs from "node:fs";
 
 /**
  * Routes a `command` that names a registered project to that project's scope,
@@ -73,6 +77,16 @@ type BrainCommandRecord<P extends BrainRoutedCommandPeer> = {
   createdAtMs: number;
 };
 
+/** One kept answer on disk (`persistedMobileCommandResult` decides which). */
+type PersistedBrainCommand = {
+  key: string;
+  action: string;
+  argsFingerprint: string;
+  ack: SyncCommandAckPayload;
+  result: SyncCommandResultPayload;
+  createdAtMs: number;
+};
+
 /**
  * `command` envelopes that name a registered project, for the brain's
  * projectless ingress: the project host's policy gate, args identity and error
@@ -83,12 +97,65 @@ export function createBrainRoutedCommandHandler<P extends BrainRoutedCommandPeer
   send: SendEnvelope;
   /** A successful command added or removed a roster-visible row. */
   onRosterDirty: () => void;
+  /** Where kept answers live across a restart; none keeps them in memory only. */
+  ledgerPath?: string | null;
+  logger?: Pick<Logger, "warn">;
 }) {
   const { router, send } = args;
   // Idempotency for routed commands, keyed like the project host's ledger:
   // a phone retrying a command id after a reconnect gets the first answer
-  // instead of running `chat.send` twice. In memory only.
+  // instead of running `chat.send` twice. The kept actions' answers are on
+  // disk too, so a retry after the brain restarted gets them as well.
   const records = new Map<string, BrainCommandRecord<P>>();
+  const ledgerPath = args.ledgerPath ?? null;
+  const writeLedger = (): void => {
+    if (!ledgerPath) return;
+    const cutoff = Date.now() - BRAIN_COMMAND_RESULT_CACHE_TTL_MS;
+    const commands: PersistedBrainCommand[] = [];
+    for (const [key, record] of records) {
+      if (!record.result || record.createdAtMs < cutoff) continue;
+      const result = persistedMobileCommandResult(record.action, record.result);
+      if (!result) continue;
+      commands.push({ key, action: record.action, argsFingerprint: record.argsFingerprint, ack: record.ack, result, createdAtMs: record.createdAtMs });
+    }
+    try {
+      writeTextAtomic(ledgerPath, `${JSON.stringify({ commands })}\n`);
+    } catch (error) {
+      args.logger?.warn("sync_brain.command_ledger_write_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+  const loadLedger = (): void => {
+    if (!ledgerPath) return;
+    let commands: PersistedBrainCommand[] = [];
+    try {
+      if (!fs.existsSync(ledgerPath)) return;
+      const parsed = safeJsonParse<{ commands?: PersistedBrainCommand[] }>(fs.readFileSync(ledgerPath, "utf8"), { commands: [] });
+      commands = Array.isArray(parsed.commands) ? parsed.commands : [];
+    } catch (error) {
+      args.logger?.warn("sync_brain.command_ledger_read_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    const cutoff = Date.now() - BRAIN_COMMAND_RESULT_CACHE_TTL_MS;
+    for (const command of commands) {
+      if (typeof command?.key !== "string" || typeof command.argsFingerprint !== "string") continue;
+      if (typeof command.createdAtMs !== "number" || command.createdAtMs < cutoff) continue;
+      const result = command.result ? persistedMobileCommandResult(command.action, command.result) : null;
+      if (!result || !command.ack) continue;
+      records.set(command.key, {
+        action: command.action,
+        argsFingerprint: command.argsFingerprint,
+        ack: command.ack,
+        result,
+        waiters: [],
+        createdAtMs: command.createdAtMs,
+      });
+    }
+  };
+  loadLedger();
   const pruneRecords = (): void => {
     const cutoff = Date.now() - BRAIN_COMMAND_RESULT_CACHE_TTL_MS;
     for (const [key, record] of records) {
@@ -237,6 +304,7 @@ export function createBrainRoutedCommandHandler<P extends BrainRoutedCommandPeer
       for (const waiter of record.waiters.splice(0)) {
         send(waiter.peer.ws, "command_result", result, waiter.requestId);
       }
+      if (persistedMobileCommandResult(action, result)) writeLedger();
       return true;
     },
   };

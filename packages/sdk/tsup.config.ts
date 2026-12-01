@@ -32,7 +32,16 @@ const define = { __ADE_SDK_VERSION__: JSON.stringify(packageVersionForBuild()) }
 export default defineConfig([
   {
     define,
-    entry: ["src/index.ts", "src/electron/index.ts", "src/server.ts", "src/testing.ts"],
+    entry: [
+      "src/index.ts",
+      "src/electron/index.ts",
+      "src/server.ts",
+      "src/testing.ts",
+      // Sign in with ChatGPT / Cursor for other apps. `connect/browser` imports
+      // nothing from Node, so a page bundler can take it as is.
+      "src/connect/index.ts",
+      "src/connect/browser.ts",
+    ],
     format: ["esm", "cjs"],
     dts: true,
     clean: true,

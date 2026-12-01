@@ -1,4 +1,5 @@
-import { AppleLogo, CaretDown, Check, GearSix, Info, SlidersHorizontal, Warning } from "@phosphor-icons/react";
+import { AppleLogo, CaretDown, Check, Info, SlidersHorizontal, Warning } from "@phosphor-icons/react";
+import { MachinePlatformLogo } from "../remoteTargets/MachineIdentity";
 import { useSponsoredCardOnScreen } from "./sponsored/sponsoredOnScreen";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -32,7 +33,7 @@ import type { LaneMoveSource } from "../laneMove/laneMoveModel";
 import { BRAND } from "../../../shared/brand";
 import { capitalizeCloudPhrase } from "../../../shared/adeCloud";
 import { CLOUD_MAC_UNSUPPORTED } from "../../../../../account-directory/src/cloud/contract";
-import { CLOUD_MAC_NAME, cloudMachineAllows, cloudMacRateText, cloudMacShapeText, cloudMacTimeAt, type CloudComputerOs, type CloudMacOffer } from "../../../shared/cloudMac";
+import { CLOUD_MAC_NAME, cloudMachineAllows, cloudMacRateText, cloudMacShapeText, cloudMacStopText, cloudMacTimeAt, type CloudComputerOs, type CloudMacOffer } from "../../../shared/cloudMac";
 
 
 /**
@@ -40,17 +41,15 @@ import { CLOUD_MAC_NAME, cloudMachineAllows, cloudMacRateText, cloudMacShapeText
  * picker: the size icon (the cloud mark filled a quarter to full) and its
  * name, in the same chip as the machine picker. The menu says, per size, its
  * CPU, memory and disk, what it runs, how fast it uses hours, and how long
- * the hours left last there. A pick that isn't the default offers to make it
- * the default.
+ * the hours left last there. Outside batch work a pick is also the saved size
+ * (`useAdeCloudDraft`), so the next new lane starts on it.
  *
  * The trigger keeps one element across sizes, so the fill moves in place.
  */
 export function CloudSizeButton({
   tiers,
   tierId,
-  defaultTier,
   onChoose,
-  onSetDefault,
   disabled = false,
   hoursLeftMilli = null,
   words = CLOUD_CREDIT_WORDS,
@@ -62,9 +61,7 @@ export function CloudSizeButton({
 }: {
   tiers: readonly CloudTier[];
   tierId: CloudTierId;
-  defaultTier: CloudTierId;
   onChoose: (tier: CloudTierId) => void;
-  onSetDefault: (tier: CloudTierId) => void;
   disabled?: boolean;
   /** The account's hours left (plan and earned), for "lasts N h here"; null before the account is read. */
   hoursLeftMilli?: number | null;
@@ -80,6 +77,7 @@ export function CloudSizeButton({
   onChooseOs?: (os: CloudComputerOs) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [macStopOpen, setMacStopOpen] = useState(false);
   // The ads that price this start's time left: none for a start that pays the full price.
   const startView = fullPrice ? null : priced?.view ?? null;
   const priceOf = (tier: CloudTier) => (priced ? cloudRateText(cloudTierRatePair(tier), priced.view, words) : null);
@@ -157,7 +155,7 @@ export function CloudSizeButton({
                     os === choice ? "bg-card text-fg/90 shadow-sm" : "text-muted-fg/70 hover:text-fg/85 data-[highlighted]:text-fg/85",
                   )}
                 >
-                  {choice === "mac" ? <AppleLogo size={11} weight="fill" aria-hidden /> : null}
+                  <MachinePlatformLogo platform={choice} size={11} />
                   {choice === "mac" ? "Mac" : "Linux"}
                 </DropdownMenu.Item>
               ))}
@@ -175,10 +173,29 @@ export function CloudSizeButton({
                   </span>
                 ) : null}
               </div>
-              {mac.summary ? <p className="m-0 mt-1.5 text-[10.5px] leading-snug text-muted-fg/70">{mac.summary}</p> : null}
-              <p className="m-0 mt-1 text-[10.5px] leading-snug text-muted-fg/70">
-                <span className="font-medium text-fg/80">{capitalizeCloudPhrase(cloudMacRateText(mac, words, priced?.view ?? null))}</span>, by the whole minute. {mac.keeps}
+              <p className="m-0 mt-1.5 text-[10.5px] leading-snug text-muted-fg/70">macOS with Xcode, for Apple builds and the Simulator.</p>
+              <p className="m-0 mt-1 text-[10.5px] font-medium leading-snug tabular-nums text-fg/80">
+                {capitalizeCloudPhrase(cloudMacRateText(mac, words, priced?.view ?? null))}
               </p>
+              {/* What a stop keeps, closed until asked for; an item, so arrow keys reach it, that keeps the menu open. */}
+              <DropdownMenu.Item
+                aria-expanded={macStopOpen}
+                aria-controls={`${idBase}-mac-stop`}
+                data-ade-cloud-mac-stop-toggle
+                onSelect={(event) => {
+                  event.preventDefault();
+                  setMacStopOpen((value) => !value);
+                }}
+                className="mt-1 -mx-1 inline-flex cursor-pointer items-center gap-1 rounded-[4px] px-1 text-[10.5px] leading-snug text-muted-fg/70 outline-none transition-colors hover:text-fg/85 data-[highlighted]:text-fg/85"
+              >
+                What stays when it stops
+                <CaretDown size={8} weight="bold" className={cn("shrink-0 transition-transform duration-150", macStopOpen && "rotate-180")} aria-hidden />
+              </DropdownMenu.Item>
+              {macStopOpen ? (
+                <p id={`${idBase}-mac-stop`} className="m-0 mt-1 text-[10.5px] leading-snug text-muted-fg/70">
+                  {cloudMacStopText(mac)}
+                </p>
+              ) : null}
             </div>
           ) : null}
           {mac ? null : (
@@ -208,14 +225,13 @@ export function CloudSizeButton({
                   key={tier.id}
                   value={tier.id}
                   title={`${tier.label}: ${about}`}
-                  aria-label={tier.id === defaultTier ? `${tier.label}, default` : tier.label}
+                  aria-label={tier.label}
                   aria-describedby={aboutId}
                   className={cn(MENU_ITEM_CLASS, "min-h-[30px] items-center gap-2 text-[11px]", (price || facts.full) && "flex-wrap gap-y-0.5 py-1.5", tier.id === tierId ? "text-fg/90" : "text-fg/70")}
                 >
                   <span id={aboutId} className="sr-only">{about}</span>
                   <span className="inline-flex h-[16px] w-[16px] shrink-0 items-center justify-center"><CloudSizeIcon tier={tier.id} size={15} /></span>
                   <span className="shrink-0 text-[11.5px] font-medium">{tier.label}</span>
-                  {tier.id === defaultTier ? <span className="shrink-0 text-[9.5px] text-muted-fg/55">Default</span> : null}
                   <span className="min-w-0 flex-1 truncate text-[10.5px] tabular-nums text-muted-fg/60">{shape}</span>
                   {hoursAt ? (
                     <span className="w-[56px] shrink-0 text-right text-[10.5px] font-medium tabular-nums text-fg/80">{hoursAt}</span>
@@ -241,20 +257,13 @@ export function CloudSizeButton({
             })}
           </DropdownMenu.RadioGroup>
           )}
-          <DropdownMenu.Separator className="my-1 h-px bg-fg/[0.06]" />
-          {mac ? (
-            <div className="px-2 py-1.5 text-[10.5px] leading-snug text-muted-fg/60">
-              New lanes you start begin on a Mac. Agents and automations start on Linux unless they ask for a Mac.
-            </div>
-          ) : tierId !== defaultTier ? (
-            <DropdownMenu.Item className={cn(MENU_ITEM_CLASS, "text-[11px] text-fg/75")} onSelect={() => onSetDefault(tierId)}>
-              <span className="inline-flex h-[16px] w-[16px] shrink-0 items-center justify-center"><GearSix size={12} className="text-muted-fg/75" aria-hidden /></span>
-              <span className="min-w-0 flex-1 truncate">Start every new lane on {label}</span>
-            </DropdownMenu.Item>
-          ) : (
-            <div className="px-2 py-1.5 text-[10.5px] leading-snug text-muted-fg/60">
-              {words.Noun} count only while the computer is awake. New lanes start on {label}.
-            </div>
+          {mac ? null : (
+            <>
+              <DropdownMenu.Separator className="my-1 h-px bg-fg/[0.06]" />
+              <div className="px-2 py-1.5 text-[10.5px] leading-snug text-muted-fg/60">
+                {words.Noun} count only while the computer is awake.
+              </div>
+            </>
           )}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
@@ -273,7 +282,6 @@ export const TRAY_ACTION_LABEL: Record<AdeCloudTrayAction, string> = {
   settings: "Open settings",
   github: "Connect GitHub",
   "computer-limit": "See your options",
-  "mac-stop-read": "Got it",
   "ads-on": "Turn on ads",
 };
 
@@ -487,6 +495,8 @@ export function AdeCloudMachineChip({
   const chipBody = (
     <>
       <CloudMark size={11} brand />
+      {/* What the chat runs on, as the new-chat pane shows it: an Apple mark for a Mac, the Linux mark for Linux. */}
+      {lane.noComputer ? null : <MachinePlatformLogo platform={lane.mac ? "mac" : "linux"} size={10} title={lane.mac ? "macOS" : "Linux"} />}
       {lane.noComputer ? (
         <span className="min-w-0 max-w-40 truncate">{ADE_CLOUD_NAME}</span>
       ) : (

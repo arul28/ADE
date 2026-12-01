@@ -1441,8 +1441,9 @@ const NO_CONFIG_PERMISSION_MODE = none(
 /**
  * The permission picker's "Config" mode: DAEX passes no permission setting
  * and the provider's own config files decide. Same rules as the tables
- * above. Pickers that share OpenCode's permission words (Pi and the ACP
- * agents) offer it only where this row is supported.
+ * above. Pickers that share OpenCode's permission words (the ACP agents)
+ * offer it only where this row is supported. Pi's picker has its own four
+ * tiers and no "Config" (its Ask first only rides in the `config-toml` word).
  */
 export const PROVIDER_CONFIG_FILE_PERMISSIONS: Readonly<Record<ProviderId, Support>> = {
   claude: NO_CONFIG_PERMISSION_MODE,

@@ -16,6 +16,7 @@ import type {
   CreateLaneFromPrBranchArgs,
   CreateLaneFromPrBranchPreflightResult,
   CreateLaneFromPrBranchResult,
+  LaneCreatedOrigin,
 } from "../../../shared/types";
 import { redactGitOutput } from "../../utils/redaction";
 import { BRAND } from "../../../shared/brand";
@@ -23,7 +24,7 @@ import { BRAND } from "../../../shared/brand";
 /** The two PR-service calls a `pr-branch` run needs. */
 export type AutomationPrLaneService = {
   preflightCreateLaneFromPrBranch(args: CreateLaneFromPrBranchArgs): Promise<CreateLaneFromPrBranchPreflightResult>;
-  createLaneFromPrBranch(args: CreateLaneFromPrBranchArgs): Promise<CreateLaneFromPrBranchResult>;
+  createLaneFromPrBranch(args: CreateLaneFromPrBranchArgs, options?: { origin?: LaneCreatedOrigin }): Promise<CreateLaneFromPrBranchResult>;
 };
 
 export type PrBranchLane = { id: string; name: string; branchRef?: string | null };
@@ -85,7 +86,7 @@ export async function resolvePrBranchLane(args: {
   }
   try {
     // A freshly imported lane is already at the PR's head.
-    return (await prService.createLaneFromPrBranch(request)).lane;
+    return (await prService.createLaneFromPrBranch(request, { origin: "automation" })).lane;
   } catch (error) {
     // Another event for the same PR may have imported it a moment ago.
     const raced = await findLinkedLane().catch(() => null);

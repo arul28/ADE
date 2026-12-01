@@ -3701,8 +3701,8 @@ describe("ADE CLI", () => {
       "--prompt-file",
       reportPath,
     ]));
-    expect(created.steps).toHaveLength(3);
-    const sendParams = (created.steps[2]?.params as (v: Record<string, unknown>) => Record<string, unknown>)({
+    expect(created.steps).toHaveLength(4);
+    const sendParams = (created.steps[3]?.params as (v: Record<string, unknown>) => Record<string, unknown>)({
       session: { domain: "chat", action: "createSession", result: { sessionId: "chat-new" } },
     });
     expect(sendParams).toMatchObject({ arguments: { args: { text: report.slice(1) } } });
@@ -3729,12 +3729,14 @@ describe("ADE CLI", () => {
     ]);
 
     const executePlan = expectExecutePlan(plan);
-    // session, the lane's chats for the shared-lane warning, then the send.
-    expect(executePlan.steps).toHaveLength(3);
+    // session, the lane's chats for the shared-lane warning, the lane rows for
+    // the main-checkout warnings, then the send.
+    expect(executePlan.steps).toHaveLength(4);
     expect(executePlan.steps[0]?.key).toBe("session");
     expect(executePlan.steps[1]?.key).toBe("laneChats");
+    expect(executePlan.steps[2]?.key).toBe("laneRows");
 
-    const sendStep = executePlan.steps[2]!;
+    const sendStep = executePlan.steps[3]!;
     const sendParams = (sendStep.params as (v: Record<string, unknown>) => Record<string, unknown>)({
       session: { domain: "chat", action: "createSession", result: { sessionId: "chat-new" } },
     });
@@ -4250,6 +4252,33 @@ describe("ADE CLI", () => {
         "--print-config",
       ]),
     ).toThrow(/--type must be subagent\. Use --no-report/);
+  });
+
+  // A chat that a DAEX MCP app starts through the generic `daex` tool: full
+  // access is the default only for a connection that may write, and only when
+  // the call names no access of its own.
+  it.each<{ label: string; scope: string | null; args: string[]; mode: string | undefined }>([
+    { label: "chat launch on a write connection", scope: "write", args: ["chat", "launch", "do it", "--provider", "codex", "--model", "openai/gpt-5.6-sol"], mode: "full-auto" },
+    { label: "new chat on a write connection", scope: "write", args: ["new", "chat", "--mode", "chat", "--lane", "lane-1", "--provider", "codex", "--model", "openai/gpt-5.6-sol"], mode: "full-auto" },
+    { label: "chat create on a write connection", scope: "write", args: ["chat", "create", "--lane", "lane-1", "--provider", "codex", "--model", "openai/gpt-5.6-sol"], mode: "full-auto" },
+    { label: "a call that names a lower mode", scope: "write", args: ["chat", "create", "--lane", "lane-1", "--provider", "codex", "--model", "openai/gpt-5.6-sol", "--permissions", "plan"], mode: "plan" },
+    { label: "a call that names a provider's own access field", scope: "write", args: ["chat", "create", "--lane", "lane-1", "--provider", "claude", "--model", "claude-fable-5-2", "--arg", "claudePermissionMode=plan"], mode: undefined },
+    { label: "a read-only connection", scope: "read", args: ["chat", "launch", "do it", "--provider", "codex", "--model", "openai/gpt-5.6-sol"], mode: undefined },
+    { label: "a shell with no DAEX MCP connection", scope: null, args: ["chat", "launch", "do it", "--provider", "codex", "--model", "openai/gpt-5.6-sol"], mode: undefined },
+  ])("defaults a DAEX MCP app's new chat to full access only on a write connection: $label", ({ scope, args, mode }) => {
+    vi.stubEnv("ADE_REMOTE_MCP_CONNECTION_ID", scope ? "conn-1" : "");
+    vi.stubEnv("ADE_REMOTE_MCP_SCOPE", scope ?? "write");
+    try {
+      const value = expectStaticPlan(buildCliPlan([...args, "--print-config"])).value as {
+        input?: { chat?: { create?: Record<string, unknown> } } & Record<string, unknown>;
+        launch?: Record<string, unknown>;
+      };
+      const create = value.input?.chat?.create ?? value.launch ?? value.input;
+      expect(create, "the preview shows the chat's settings").toBeTruthy();
+      expect(create?.permissionMode).toBe(mode);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   // The permission mode is checked against the *merged* profile, so a mode the
@@ -11826,12 +11855,13 @@ describe("ADE CLI", () => {
     ]);
     expect(plan.kind).toBe("execute");
     if (plan.kind !== "execute") return;
-    // session, the lane's chats for the shared-lane warning, attach, kickoff.
-    expect(plan.steps).toHaveLength(4);
+    // session, the lane's chats for the shared-lane warning, the lane rows for
+    // the main-checkout warnings, attach, kickoff.
+    expect(plan.steps).toHaveLength(5);
     expect(plan.steps[0]?.key).toBe("session");
     expect(plan.steps[1]?.key).toBe("laneChats");
 
-    const attachStep = plan.steps[2]!;
+    const attachStep = plan.steps[3]!;
     const attachParams = (attachStep.params as (v: Record<string, unknown>) => Record<string, unknown>)({
       session: { domain: "chat", action: "createSession", result: { id: "session-x" } },
     });
@@ -11854,8 +11884,8 @@ describe("ADE CLI", () => {
       "claude-opus-5-5",
       "--no-kickoff",
     ]));
-    expect(noKickoffPlan.steps).toHaveLength(3);
-    expect(noKickoffPlan.steps[2]?.key).toBe("attach");
+    expect(noKickoffPlan.steps).toHaveLength(4);
+    expect(noKickoffPlan.steps[3]?.key).toBe("attach");
 
     const summary = summarizeExecution({
       plan: noKickoffPlan,
@@ -11922,6 +11952,77 @@ describe("ADE CLI", () => {
     expect(label.steps[0]?.params).toMatchObject({
       arguments: { action: "addLabel", argsList: ["ENG-431", "needs-review"] },
     });
+  });
+
+  it.each([
+    [["linear", "--issue-id", "ENG-1", "--", "issue"]],
+    // `--flag=value` carries its own value: the word after it is a positional.
+    [["linear", "--issue-id=ENG-1", "ENG-2", "issue"]],
+    // `status` and `read` both read a chat: which one was meant is a guess.
+    [["chat", "--session", "chat-1", "status", "read"]],
+  ])("takes no verb from past `--`, after a positional, or among two verbs: %j", (argv) => {
+    expect(() => buildCliPlan(argv)).toThrow(CliUsageError);
+  });
+
+  // A read whose verb a value flag hid plans what its verb-first twin plans,
+  // the flag's value included. One row per shape: a top level, a nested
+  // level, an alias, a verb from a table (`passwords` takes no value flag),
+  // and a family that reads its verb with firstStandalonePositional (which
+  // skips the values of the flags its reads take, so only an unknown flag
+  // hides its verb).
+  it.each([
+    [["linear"], ["--issue-id", "ADE-298"], ["issue"], "ADE-298"],
+    [["prs", "stacks"], ["--owner", "acme"], ["list", "--repo", "web"], "acme"],
+    [["chats"], ["--session", "chat-1"], ["status"], "chat-1"],
+    [["passwords"], ["--zz", "x"], ["status"], null],
+    [["git"], ["--zz", "y"], ["branches", "--lane", "lane-1"], "lane-1"],
+  ])("plans the read %j with %j before %j as with the verb first", (parents, flag, verbAndRest, value) => {
+    const plan = (argv: string[]): unknown => JSON.parse(JSON.stringify(expectExecutePlan(buildCliPlan(argv))));
+    const [verb, ...rest] = verbAndRest;
+    const verbFirst = plan([...parents, verb!, ...flag, ...rest]);
+    expect(plan([...parents, ...flag, verb!, ...rest])).toEqual(verbFirst);
+    if (value) expect(JSON.stringify((verbFirst as { steps: unknown }).steps)).toContain(JSON.stringify(value));
+  });
+
+  // A command that changes something is never built from a guess about which
+  // word is the verb: it fails as typed. When one verb hides behind a flag,
+  // the error says where it goes, naming no flag's value.
+  it.each([
+    [["chat", "--session", "S1", "--text", "please", "delete", "send"], null],
+    [["chat", "--session", "S1", "--text", "please", "stop", "send"], null],
+    [["chat", "--session", "S1", "--text", "stop", "send"], null],
+    [["chat", "--machine", "X", "--session", "S1", "handoff"], "handoff"],
+    [["chat", "--session", "S1", "handoff", "--machine", "X"], "handoff"],
+    [["lanes", "--lane", "L", "--name", "my", "delete", "rename"], null],
+    [["lanes", "--base", "main", "delete", "feature-x"], "delete"],
+    [["prs", "--pr", "12", "--body", "lgtm", "close", "comment"], null],
+    [["prs", "--pr", "12", "--body", "land", "comment"], null],
+    [["prs", "--pr", "12", "comnent", "close"], null],
+    [["linear", "--issue-id", "ENG-1", "--text", "detach", "comment"], null],
+    [["secrets", "--value", "sk-live-7Q2wX", "delete", "TOKEN"], "delete"],
+    [["secrets", "--name", "TOKEN", "--value", "delete", "set"], null],
+    [["drafts", "--zz", "x", "delete", "d1"], "delete"],
+    [["git", "--zz", "y", "discard"], "discard"],
+  ])("never repairs a command that changes something: %j", (argv, hintVerb) => {
+    let error: unknown = null;
+    try {
+      const targeted = extractMachineTargeting(parseCliArgs(argv));
+      buildCliPlan(targeted.command, { socketPath: null, projectRoot: null, machine: targeted.options.machine ?? null });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(CliUsageError);
+    const message = (error as Error).message;
+    const hint = /Put `.*$/s.exec(message)?.[0] ?? null;
+    if (!hintVerb) {
+      expect(hint).toBeNull();
+      return;
+    }
+    expect(hint).toContain(`\`${hintVerb}\``);
+    const hintWords = new Set(hint!.split(/[\s`:,.…]+/));
+    const values = argv.filter((_, index) => argv[index - 1]?.startsWith("--"));
+    for (const value of values) expect(hintWords.has(value)).toBe(false);
+    if (argv[0] === "secrets") expect(message).not.toContain("sk-live-7Q2wX");
   });
 
   it("defaults the linear comment issue id from ADE_LINEAR_ISSUE_IDS", () => {
@@ -17463,6 +17564,11 @@ describe("--machine targeting", () => {
     expect(JSON.stringify(movePlan.steps)).toContain("\"Studio\"");
     expect(() => extractMachineTargeting(parseCliArgs(["chat", "move", "--status", "b-1", "--machine", "Studio"])))
       .toThrow(/names the destination of a move/);
+    // A --machine before the verb targets the command: it is sent to Studio,
+    // which hands chat-1 off on that machine.
+    const sent = extractMachineTargeting(parseCliArgs(["chat", "--machine", "Studio", "handoff", "chat-1"]));
+    expect(sent.options.machine).toBe("Studio");
+    expect(sent.command).toEqual(["chat", "handoff", "chat-1"]);
     // A value that happens to read `--machine` is a value, not targeting.
     const secret = extractMachineTargeting(parseCliArgs(["secrets", "set", "TOKEN", "--value", "--machine"]));
     expect(secret.command).toEqual(["secrets", "set", "TOKEN", "--value", "--machine"]);
@@ -17470,6 +17576,29 @@ describe("--machine targeting", () => {
     expect(extractMachineTargeting(parseCliArgs(["secrets", "list", "--machine", "Studio"])).options.machine).toBe("Studio");
     expect(() => extractMachineTargeting(parseCliArgs(["secrets", "set", "TOKEN", "--value", "x", "--machine", "Studio"])))
       .toThrow(/secrets list --machine/);
+  });
+
+  // A read whose verb a value flag hid is targeted and handed on as its
+  // verb-first twin: the same machine, the same argv for the run there. A
+  // verb that may not run on another machine is not moved past a value the
+  // machine check reads as one that may (`STATUS`): it is handed on as typed,
+  // and the plan there refuses it, as before the repair.
+  it.each([
+    [["chat", "--session", "chat-1", "read", "--machine", "Studio"], ["chat", "read", "--session", "chat-1", "--machine", "Studio"], false],
+    [["providers", "--provider", "claude", "status", "--machine", "Studio"], ["providers", "status", "--provider", "claude", "--machine", "Studio"], false],
+    [["providers", "--zz", "STATUS", "actions", "--machine", "Studio"], ["providers", "--zz", "STATUS", "actions", "--machine", "Studio"], true],
+  ])("targets %j as %j", (typed, twin, refused) => {
+    const targeted = extractMachineTargeting(parseCliArgs(typed as string[]));
+    expect(targeted).toEqual(extractMachineTargeting(parseCliArgs(twin as string[])));
+    expect(targeted.command).toEqual((twin as string[]).slice(0, -2));
+    expect(targeted.options.machine).toBe("Studio");
+    let planError: unknown = null;
+    try {
+      buildCliPlan(targeted.command);
+    } catch (error) {
+      planError = error;
+    }
+    expect(planError instanceof CliUsageError).toBe(refused);
   });
 });
 

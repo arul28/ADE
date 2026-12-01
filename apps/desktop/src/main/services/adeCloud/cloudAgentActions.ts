@@ -160,8 +160,12 @@ export type CloudChatApprovals = {
       allowsFreeform?: boolean;
     }>;
   }): Promise<{ decision: string; answers: Record<string, string[]>; timedOut?: boolean }>;
-  /** The chat's permission level, or null when this brain doesn't know the chat. */
-  permissionLevel(chatSessionId: string): PermissionLevel | null;
+  /**
+   * The chat's permission level, read from the project that holds the chat (a
+   * `--project-root` call runs in another project than the asking chat's).
+   * Null, or the chat service's default, when no project on this brain holds it.
+   */
+  permissionLevel(chatSessionId: string): PermissionLevel | null | Promise<PermissionLevel | null>;
   isAutomationRun(chatSessionId: string): Promise<boolean>;
   /** The chat is a subagent's (ADE started it under another chat). Unset where the chat service can't tell. */
   isSubagentChat?: (chatSessionId: string) => Promise<boolean>;
@@ -458,7 +462,7 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
       if (chatSessionId && approvals) approvals.notice(chatSessionId, message);
       else logger.info?.("cloud.unattended_answer", { message });
     };
-    const level = !viaAdeMcp && chatSessionId && approvals ? approvals.permissionLevel(chatSessionId) : null;
+    const level = !viaAdeMcp && chatSessionId && approvals ? await approvals.permissionLevel(chatSessionId) : null;
     const automation = automationRun || (!viaAdeMcp && chatSessionId && approvals
       ? await approvals.isAutomationRun(chatSessionId).catch((error: unknown) => {
           logger.warn?.("cloud.automation_run_read_failed", { chatSessionId, error: getErrorMessage(error) });
@@ -938,7 +942,7 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
         args: launch,
         originUrl: text(args, "originUrl") ?? deps.projectOriginUrl?.() ?? null,
         madeByChat: madeByChat(approval),
-        caller: { chatSessionId, permissionLevel: chatSessionId ? deps.approvals?.permissionLevel(chatSessionId) ?? null : null },
+        caller: { chatSessionId, permissionLevel: chatSessionId ? (await deps.approvals?.permissionLevel(chatSessionId)) ?? null : null },
       };
       // The same id on a launch that failed before its computer's brain took
       // it is a retry, and the server may make it a new computer: it passes
@@ -1176,8 +1180,9 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
       if ((needFreeGb == null) === (toGb == null)) throw new AdeExpectedError("Pass how much must be free (--free <GB>) or the disk's new size (--disk <GB>), not both.", "user");
       const approval = readApproval(args);
       const chatSessionId = approval.by === "agent" ? approval.chatSessionId : null;
-      if (chatSessionId && deps.approvals?.permissionLevel(chatSessionId) === "plan") {
-        deps.approvals.notice(chatSessionId, `${BRAND.NAME} said no to growing this computer's disk for this chat: plan mode changes nothing.`);
+      const approvals = deps.approvals;
+      if (chatSessionId && approvals && (await approvals.permissionLevel(chatSessionId)) === "plan") {
+        approvals.notice(chatSessionId, `${BRAND.NAME} said no to growing this computer's disk for this chat: plan mode changes nothing.`);
         throw new CloudDeclined("Grow the disk: declined, because this chat is in plan mode.");
       }
       const answer = await host.growToFit({

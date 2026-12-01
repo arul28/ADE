@@ -7,10 +7,21 @@ import type { CloudDb } from "./store";
 // never per chat: a script can make up a new chat id for every call.
 //
 // The card event is a card request (`gravity.ts` `handleAd`) in a chat these
-// models served, once per turn, whatever Gravity answers (a card, a test
-// card, or none to show). A current app asks when the turn's message is sent,
-// so the meter starts over at the turn's start; an older one asks at the
-// reply's end. ADE's apps ask only while the chat's card place is on screen
+// models served, with the turn's text, really made for the person: it went
+// to Gravity (whatever Gravity answers, or if Gravity fails: the partner's
+// failure is never the person's), or the day's limit alone refused it (the
+// account's, or the ceiling on every account's). An ask with no text, one
+// the rules refuse (the yes, the switch, a chat these models didn't serve),
+// or a second request after an answered no card starts nothing; a turn the
+// day's limit refused keeps that answer, so its repeats start nothing again.
+// A request that failed keeps the turn as no card, so asking it again starts
+// nothing over. A turn starts the meter over once at most, whichever of its
+// card requests gets there first (`adPrice.ts` `startMeterOverOnce`): a
+// second request after the send's no card, or the reply's end reading the
+// answer of a request that went before the chat was one of these, starts it
+// over only when nothing of the turn did yet. A current app asks when the
+// turn's message is sent, so the meter starts over at the turn's start; an
+// older one asks at the reply's end. ADE's apps ask only while the chat's card place is on screen
 // in a window in front, so a person using them in the app resets the meter
 // with every turn; the meter only fills where nobody asks for cards.
 //
@@ -75,12 +86,16 @@ export function meterTokensStatement(env: CloudDb, userId: string, inputTokens: 
     .bind(inputTokens, now, userId);
 }
 
-/** A card was asked for in a chat these models served: the meter starts over. */
-export async function resetFreeModelMeter(env: CloudDb, userId: string, now: number): Promise<void> {
-  await env.DB.prepare(`
+/**
+ * A card request was made in a chat these models served (see above): the
+ * meter starts over, only while `guard` holds, read in the same write. A
+ * statement for the caller's batch (`adPrice.ts` `startMeterOverOnce`).
+ */
+export function meterResetStatement(env: CloudDb, userId: string, now: number, guard: { sql: string; binds: readonly unknown[] }): D1PreparedStatement {
+  return env.DB.prepare(`
     update cloud_free_model_meters set calls = 0, input_tokens = 0, since_at = ?, slowed_at = null, paused_at = null, updated_at = ?
-    where user_id = ? and (calls > 0 or input_tokens > 0 or slowed_at is not null)
-  `).bind(now, now, userId).run();
+    where user_id = ? and (calls > 0 or input_tokens > 0 or slowed_at is not null) and ${guard.sql}
+  `).bind(now, now, userId, ...guard.binds);
 }
 
 /**

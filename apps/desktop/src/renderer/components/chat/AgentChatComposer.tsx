@@ -205,6 +205,7 @@ import {
 import {
   draftAttachmentPastedLines,
   draftAttachmentSource,
+  rememberAttachmentMachine,
   rememberDraftAttachmentSource,
 } from "./draftAttachmentSources";
 import { holdAttachmentBytes, isHeldAttachmentPath, releaseHeldAttachments } from "./heldChatAttachments";
@@ -337,11 +338,17 @@ import {
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
   openCodePermissionOptionsFor,
+  PI_PERMISSION_OPTIONS,
   type CodexPermissionPreset,
   type MusePermissionPickerValue,
 } from "../shared/permissionModePickerOptions";
-import { devinModeFromControls, openCodePermissionModeForDevin } from "../../lib/nativeLaunchControls";
-import { devinChatPermissionMode } from "../../../shared/modelPermissions";
+import {
+  devinModeFromControls,
+  openCodePermissionModeForDevin,
+  openCodePermissionModeForPi,
+  piPermissionModeFromControls,
+} from "../../lib/nativeLaunchControls";
+import { devinChatPermissionMode, type PiPermissionMode } from "../../../shared/modelPermissions";
 import { chatApiPin, requireChatPin, withChatPin } from "./chatMachinePin";
 
 /** The Devin modes a parallel slot's OpenCode word carries without loss. */
@@ -2681,6 +2688,7 @@ function AgentChatComposerImpl({
   devinCloudHandoffAvailable = false,
   onHandoffToDevinCloud,
   fixedModelLabel = null,
+  modelAccessory = null,
   showAppControlToggle = false,
   appControlOpen = false,
   onToggleAppControl,
@@ -2899,8 +2907,15 @@ function AgentChatComposerImpl({
    * `options` is the picker's own selection shape: fast mode, a Cursor Cloud
    * service tier, and — when the row came from the harnesses tab or from a
    * stored key's declared models — the brain that row names.
+   * False when the pick is refused; `"pending"` while a question about it is
+   * open (the pick then applies, or not, on the answer). `onApplied` runs
+   * only when a `"pending"` pick is later applied after that answer.
    */
-  onModelChange: (modelId: string, options?: ModelPickerSelection) => boolean | void;
+  onModelChange: (
+    modelId: string,
+    options?: ModelPickerSelection,
+    onApplied?: () => void,
+  ) => boolean | void | "pending";
   onReasoningEffortChange: (reasoningEffort: string | null) => void;
   onFastModeChange?: (enabled: boolean, tier?: FastTier) => void;
   /** Codex Daybreak for this chat (or draft): see `shared/codexDaybreak.ts`. */
@@ -3099,6 +3114,11 @@ function AgentChatComposerImpl({
    * version it started with), so show it as a label instead of the picker.
    */
   fixedModelLabel?: string | null;
+  /**
+   * A small mark after the model and thinking-level controls (the chat's
+   * fallback chain). The pane hands a stable element.
+   */
+  modelAccessory?: React.ReactNode;
   showAppControlToggle?: boolean;
   appControlOpen?: boolean;
   onToggleAppControl?: () => void;
@@ -4611,6 +4631,8 @@ function AgentChatComposerImpl({
             rememberPreviewUrl(staged.path, staged.previewDataUrl ?? pendingImage?.previewUrl);
           }
           rememberAttachmentSize(staged.path, file.size);
+          // Saved where the call went: a send to a chat elsewhere copies it there first.
+          if (!isHeldAttachmentPath(staged.path)) rememberAttachmentMachine(staged.path, attachmentApiPin);
           const pastedLineCount = pastedTextFilesRef.current.get(file);
           if (pastedLineCount != null) {
             pastedTextLineCountsRef.current.set(staged.path, pastedLineCount);
@@ -4786,6 +4808,7 @@ function AgentChatComposerImpl({
         return;
       }
       rememberPreviewUrl(tempPath, localPreview);
+      if (!heldPath) rememberAttachmentMachine(tempPath, attachmentApiPin);
       onAddAttachment({ path: tempPath, type: inferAttachmentType(tempPath, image.mimeType) });
       queueAttachmentChip(tempPath, pendingChipPlacement);
       dropPendingImageAttachment(pendingImage.id);
@@ -6883,6 +6906,12 @@ function AgentChatComposerImpl({
       if (parallelControlSlot) parallelControlSlot.onOpenCodePermissionModeChange(value);
       else onOpenCodePermissionModeChange?.(value);
     },
+    // Pi's tier rides in the OpenCode word (`piPermissionModeFromControls`).
+    pi: (mode: PiPermissionMode) => {
+      const value = openCodePermissionModeForPi(mode);
+      if (parallelControlSlot) parallelControlSlot.onOpenCodePermissionModeChange(value);
+      else onOpenCodePermissionModeChange?.(value);
+    },
     cursor: (value: string) => {
       if (parallelControlSlot) parallelControlSlot.onCursorModeChange(value);
       else onCursorModeChange?.(value);
@@ -7029,7 +7058,21 @@ function AgentChatComposerImpl({
       );
     }
 
-    // Every provider on OpenCode's permission words (Pi, Qwen, Kimi, Grok,
+    // Pi's "plan" tier is only its read-only tool set, not a planning mode,
+    // so a personal pane keeps it (no `withoutPlanning`).
+    if (sp === "pi") {
+      return (
+        <PermissionModePicker
+          ariaLabel="Pi permission mode"
+          selectedValue={piPermissionModeFromControls({ opencodePermissionMode: opmUse ?? "edit" })}
+          options={PI_PERMISSION_OPTIONS}
+          title={nativeLockTitle} disabled={nativeControlsDisabled || (!onOpenCodePermissionModeChange && !parallelControlSlot)}
+          onSelect={permissionAppliers.pi}
+        />
+      );
+    }
+
+    // Every other provider on OpenCode's permission words (Qwen, Kimi, Grok,
     // Antigravity, ...) is named as itself.
     return (
       <PermissionModePicker
@@ -9018,6 +9061,7 @@ function AgentChatComposerImpl({
             {...(onCopilotAutoTierChange ? { onCopilotAutoTierChange } : {})}
           />
           <ComposerModelHintChip chip={modelHint.chip} />
+          {modelAccessory}
         </>
       ) : null}
       {/* The harness a Custom pick runs in, next to the model it applies
@@ -9038,7 +9082,7 @@ function AgentChatComposerImpl({
         />
       ) : null}
     </div>
-  ), [activeHarnessPreset, activeHarnessPresetId, adeCloudLane, allowCliOnlyModels, availableModelIds, composerMachineName, constrainModelSelection, copilotAutoTier, copilotAutoTierPending, copilotContextTier, cursorCloudServiceTier, cursorCloudSessionActive, cursorRuntime, daybreakControl, effectiveFastTier, effortSelectionLocked, fastModeActive, fastModeAllowed, fastModeSupported, fastModeUnavailableReason, fastTier, fixedModelLabel, handleReasoningEffortPickerChange, hideModelControls, laneMove, listsHarnessPresets, machineChipAction, modelCatalogScopeKey, modelEmptyLabel, modelHint.chip, modelId, modelPickerOpenRequestKey, modelRuntimePin, modelSelectionLocked, nativeControlPanel, offersAdeFreeModels, openCodeAssumed, onCopilotAutoTierChange, onCopilotContextTierChange, onCursorCloudServiceTierChange, onFastModeChange, onFastModeLocked, onModelChange, onModelPickerOpenRequestHandled, onOpenAiSettings, onOpenHarnessSettings, onParallelSlotExecutionModeChange, onParallelSlotFastModeChange, onParallelSlotModelChange, onParallelSlotReasoningChange, parallelChatMode, parallelConfiguringIndex, parallelLaunchBusy, parallelModelSlots, parallelSlotExecutionMode, parallelSlotExecutionModeOptions, providerAuthStatus, providerRuntimeMissing, reasoningEffort, reasoningModelId, reasoningTiers, runtimeCatalogTick, sessionId, turnActive, ultrathinkControl]);
+  ), [activeHarnessPreset, activeHarnessPresetId, adeCloudLane, allowCliOnlyModels, availableModelIds, composerMachineName, constrainModelSelection, copilotAutoTier, copilotAutoTierPending, copilotContextTier, cursorCloudServiceTier, cursorCloudSessionActive, cursorRuntime, daybreakControl, effectiveFastTier, effortSelectionLocked, fastModeActive, fastModeAllowed, fastModeSupported, fastModeUnavailableReason, fastTier, fixedModelLabel, handleReasoningEffortPickerChange, hideModelControls, laneMove, modelAccessory, listsHarnessPresets, machineChipAction, modelCatalogScopeKey, modelEmptyLabel, modelHint.chip, modelId, modelPickerOpenRequestKey, modelRuntimePin, modelSelectionLocked, nativeControlPanel, offersAdeFreeModels, openCodeAssumed, onCopilotAutoTierChange, onCopilotContextTierChange, onCursorCloudServiceTierChange, onFastModeChange, onFastModeLocked, onModelChange, onModelPickerOpenRequestHandled, onOpenAiSettings, onOpenHarnessSettings, onParallelSlotExecutionModeChange, onParallelSlotFastModeChange, onParallelSlotModelChange, onParallelSlotReasoningChange, parallelChatMode, parallelConfiguringIndex, parallelLaunchBusy, parallelModelSlots, parallelSlotExecutionMode, parallelSlotExecutionModeOptions, providerAuthStatus, providerRuntimeMissing, reasoningEffort, reasoningModelId, reasoningTiers, runtimeCatalogTick, sessionId, turnActive, ultrathinkControl]);
   const contextUsageDial = useMemo(() => (!parallelChatMode && usageViewModel ? (
 
       <ContextUsageDial

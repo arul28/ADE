@@ -1,7 +1,6 @@
 import { useMemo } from "react";
 import type { AppControlSession, BuiltInBrowserStatus, IosSimulatorSession } from "../../../shared/types";
 import type { ChatDeviceSources, DeviceKind } from "../../../shared/types/deviceSources";
-import { deviceKindRunsOnPlatform } from "../../../shared/types/deviceSources";
 import type { WorkSidebarTab } from "../../state/appStore";
 import {
   desktopToolForMachinePlatform,
@@ -15,6 +14,7 @@ import { workToolHasError, type WorkToolStatus, type WorkToolStatusMap } from ".
 import {
   CARD_DEVICE_KIND,
   chosenMachineFor,
+  machineRunsKind,
   onlineMacElsewhere,
   remoteDeviceStatus,
   visibleCatalogCards,
@@ -155,7 +155,7 @@ export function useWorkToolCatalog(inputs: WorkToolCatalogInputs): CatalogCardVi
       const remote = kind ? deviceMachines[kind] ?? null : null;
       const onMachine = kind ? remote ?? chosenMachineFor(kind, sources, machines) ?? chatMachine : null;
       // A machine that cannot run this device is not where it is: the tool picks one that can.
-      const cannotRunHere = Boolean(kind && onMachine && !deviceKindRunsOnPlatform(kind, onMachine.platform));
+      const cannotRunHere = Boolean(kind && onMachine && !machineRunsKind(kind, onMachine));
       const machine = cannotRunHere ? null : onMachine;
       const tool: WorkSidebarTab = card === "screen"
         ? (remote ? desktopToolForMachinePlatform(remote.platform) : hostDesktopTool(context))
@@ -180,7 +180,15 @@ export function useWorkToolCatalog(inputs: WorkToolCatalogInputs): CatalogCardVi
         running = browserOwnedHere;
       }
       // A device this machine cannot run: the tool opens on a machine that can.
-      if (cannotRunHere || (!remote && availability.reason === IOS_RUNTIME_UNSUPPORTED_REASON)) {
+      if (cannotRunHere && kind === "android") {
+        line = "Not on this computer";
+        // A standard DAEX Cloud computer: its tool offers the move to a full one.
+        detail = onMachine?.adeCloud && onMachine.platform !== "darwin"
+          ? "Needs a full computer"
+          : machines.some((other) => !other.isChat && other.online && machineRunsKind("android", other))
+            ? "Open it to pick one"
+            : "No other computer is online";
+      } else if (cannotRunHere || (!remote && availability.reason === IOS_RUNTIME_UNSUPPORTED_REASON)) {
         line = "Runs on a Mac";
         detail = onlineMacElsewhere(machines)
           ? "Open it to pick one"

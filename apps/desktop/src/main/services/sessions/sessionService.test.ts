@@ -154,6 +154,48 @@ describe("sessionService resume metadata", () => {
     activeDisposers.push(async () => db.close());
   });
 
+  // Another build that shares the project folder (a newer app, a dev runtime)
+  // can store a launch setting this build refuses. Every client and every
+  // other machine lists this machine's sessions through here, so that one row
+  // must not fail the whole list.
+  it("lists every session when one row carries launch settings this build refuses", async () => {
+    const projectRoot = makeProjectRoot("ade-session-service-");
+    const db = await openFreshKvDb(path.join(projectRoot, ".ade", "ade.db"), createLogger() as any);
+    activeDisposers.push(async () => db.close());
+    insertProjectGraph(db);
+    const service = createSessionService({ db });
+    const base = { laneId: "lane-1", ptyId: null, tracked: true, transcriptPath: "/tmp/s.log" } as const;
+    service.create({
+      ...base,
+      sessionId: "session-claude",
+      title: "Claude CLI",
+      startedAt: "2026-03-17T00:10:00.000Z",
+      toolType: "claude",
+      resumeMetadata: { provider: "claude", targetKind: "session", targetId: null, launch: { permissionMode: "default" } },
+    });
+    service.create({
+      ...base,
+      sessionId: "session-kimi",
+      title: "Kimi CLI",
+      startedAt: "2026-03-17T00:11:00.000Z",
+      toolType: "kimi",
+      resumeMetadata: { provider: "kimi", targetKind: "session", targetId: null, launch: { permissionMode: "default" } },
+    });
+    db.run(
+      "update terminal_sessions set resume_metadata_json = ?, resume_command = ? where id = ?",
+      [
+        JSON.stringify({ provider: "kimi", targetKind: "session", targetId: "k1", launch: { permissionMode: "config-toml" } }),
+        "kimi --auto -r k1",
+        "session-kimi",
+      ],
+    );
+
+    const listed = service.list({ limit: 50 });
+    expect(listed.map((session) => session.id).sort()).toEqual(["session-claude", "session-kimi"]);
+    expect(listed.find((session) => session.id === "session-kimi")?.resumeCommand).toBe("kimi --auto -r k1");
+    expect(service.get("session-kimi")?.resumeMetadata?.launch.permissionMode).toBe("config-toml");
+  });
+
   // A tracked CLI launched with `--instance` / `--preset` / `--credential` is
   // signed in as that account or brain. If the store forgets which one, the
   // resume silently reattaches under the provider's default — the session comes

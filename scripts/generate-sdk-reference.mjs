@@ -23,7 +23,7 @@ const ROOT = process.cwd();
 const require = createRequire(path.join(ROOT, "apps/desktop/package.json"));
 const ts = require("typescript");
 
-const HEADER_NOTE = `> Generated from \`packages/sdk/src\` by \`scripts/generate-sdk-reference.mjs\`. Do not edit this page by hand — change the source or the generator. For the narrative version, start with [Reference](/sdk/reference).`;
+const HEADER_NOTE = `> Generated from \`packages/sdk/src\` by \`scripts/generate-sdk-reference.mjs\`. Do not edit this page by hand: change the source or the generator. For the narrative version, start with [Reference](/sdk/reference).`;
 
 function escapeProseSegment(segment) {
   return segment
@@ -214,7 +214,7 @@ function renderApi(buckets) {
   const lines = [
     "---",
     'title: "API reference"',
-    'description: "Every function, error, and constant exported by @daex-dev/sdk — generated from the published TypeScript declarations."',
+    'description: "Every function, error, and constant exported by @daex-dev/sdk, generated from the published TypeScript declarations."',
     'icon: "code"',
     "---",
     "",
@@ -240,7 +240,7 @@ function renderTypes(buckets) {
   const lines = [
     "---",
     'title: "Types"',
-    'description: "Every type and interface exported by @daex-dev/sdk — generated from the published TypeScript declarations."',
+    'description: "Every type and interface exported by @daex-dev/sdk, generated from the published TypeScript declarations."',
     'icon: "shapes"',
     "---",
     "",

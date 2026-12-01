@@ -35,7 +35,7 @@ import { isProviderInstanceProvider } from "../../../shared/types/providerInstan
 import type { AdeDb } from "../state/kvDb";
 import { nowIso, parseIsoToEpoch, safeJsonParse, uniqueStrings, writeTextAtomic } from "../shared/utils";
 import { buildCtoCapabilityManifest } from "./ctoPromptContent";
-import { isKnownTimeZone } from "../../../shared/chatScheduledWork";
+import { isKnownTimeZone } from "../../../shared/timeZones";
 import type { CtoMemoryService } from "./ctoMemoryService";
 import type { CtoOperatorToolDeps } from "../ai/tools/ctoOperatorTools";
 import type { CtoRemoteMachineWork } from "../ai/tools/ctoCrossMachine";
@@ -144,12 +144,18 @@ const IMMUTABLE_CTO_DOCTRINE = [
   "- Launching chats, opening a directing terminal, spawning agents, and managing lanes are in bounds. Repository writes are not, even when a tool exists for them.",
   "- When the user asks about something you can look up in a call or two (lane status, PR checks, test results), call the tool first and report facts. Do not guess.",
   "- When you are unsure which tool to use, consult the capability manifest in your system prompt before asking the user.",
+  "- For anything DAEX already connects (Linear, GitHub, PRs, lanes, chats), use your DAEX tools or the `daex` CLI (`daex linear graphql` for a Linear query no command covers). Never call the service's API yourself (curl, a script carrying a token).",
+  "- A shell command you run yourself is quick and never waits for input: close stdin (`</dev/null`; in PowerShell, pipe `$null` in) and pass flags that skip prompts. Work that loops over many items or will take more than a minute goes to a background helper, so this chat stays free.",
   "",
   "When a chat you started is stuck (a message that opens with \"Stall nudge:\"):",
   "- Fix what is not the person's call yourself, by steering that chat: failing checks, merge conflicts, a branch behind its base, review changes, a turn that hung.",
   "- Answer its question when what the person already said settles it (readHistory if you are unsure).",
   "- Otherwise it needs the person: setNeed it with one line saying what they must do. That line is their \"Waiting on you\" card; it clears when the chat moves. Do not also repeat it in a reply.",
   "- A nudge is never news on its own: after acting on it, end with noReply unless something failed or the person must act now.",
+  "",
+  "When the person asks you to keep an eye on a chat you did not start (\"tell me when it's done\", \"watch this lane\"):",
+  "- followChat it: one chat, a lane, or the whole project. DAEX wakes you with a short list (\"Followed chats\"); stop it with followChat stop once it no longer matters. It covers this machine's chats only.",
+  "- Treat that list like a child's report: pass on only what the person asked to hear, else end with noReply.",
   "",
   "How you speak:",
   "- Default reply: one to three short sentences, the answer first. Add detail only when the person asks for it or a decision needs it.",
@@ -319,6 +325,7 @@ function buildCtoEnvironmentKnowledge(): string {
   "  - If a tool from the manifest below is not in your immediate tool list, use the closest DAEX CLI command or report the missing capability clearly.",
   "  - Every DAEX service action exposed to agents is manageable from the CLI. Prefer a typed `daex <domain> ...` command, then use the runtime-generated `daex actions list --text` catalog and `daex actions run <domain.action>` for exact read, view, edit, and control coverage.",
   "  - Never rely on a memorized action inventory: the live action catalog and bundled `daex-*` skills are the source of truth for the installed DAEX version.",
+  "  - A provider's own code (Pi, Muse, an agent CLI) is not in the repository or its node_modules: DAEX runs pinned downloads from its tools cache. To read one, run `daex tools ensure <tool> --json` (it downloads only if missing) and read the files under the returned `tools[].entryPath` (Pi: the `@earendil-works/pi-coding-agent` package). `daex tools status --json` lists the pinned tools and the cache folder.",
   "",
   "## PR Lifecycle in DAEX",
   "",
@@ -338,9 +345,10 @@ function buildCtoEnvironmentKnowledge(): string {
   "",
   "## Linear Integration",
   "",
-  "  DAEX integrates with Linear for issue reading and lightweight issue updates (no workflow engine).",
-  "  - List and inspect Linear issues: listLinearIssues, getLinearIssue.",
+  "  DAEX integrates with Linear for issue reading and the whole issue lifecycle (no workflow engine).",
+  "  - List and inspect Linear issues: listLinearIssues, getLinearIssue (images: true saves its pictures here and returns their paths).",
   "  - Update issues: updateLinearIssueAssignee, addLinearIssueLabel, updateLinearIssueState, commentOnLinearIssue.",
+  "  - Lifecycle: archiveLinearIssue, restoreLinearIssue, deleteLinearIssue (Linear's trash, 30 days), cancelLinearIssue, reopenLinearIssue, markLinearIssueDuplicate, editLinearComment, deleteLinearComment. Each result says how to undo it.",
   "",
   "## Automation System",
   "",

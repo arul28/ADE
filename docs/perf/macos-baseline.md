@@ -3722,6 +3722,31 @@ copies from the snapshot and recents they already hold. The computers tag on
 the project page reads the copies sources once on mount and on window focus
 (one `listRecent`).
 
+### Home's Projects list: folded folders, search, Settings › Projects (2026-12-01)
+
+Dev app on `ade/projects-group-planning` against `origin/main` `d58eba409`,
+on a DAEX Cloud Mac (8 GB, not the baseline machine), shared home with sync
+off, 15 account projects. Counts read over CDP. Only element counts were
+measured: the "+" probes need the scratch CDP rig this machine does not have.
+
+| Row | Before (`d58eba409`) | After | Ceiling |
+| --- | --- | --- | --- |
+| Home Projects card elements / rows rendered | 272 / 15 (no loose folders on this Mac) | 278 / 15 with 4 loose folders (folded into one line; on main they were 4 more rows) | — |
+| Projects dialog elements (15 account rows) | 261 | 261 plus the search box; a search renders only the matches | — |
+
+No timer, poll or IPC is added to Home. The temp-folder rule and the fold
+run inside the existing memoized list build; the dialog keeps its own search
+state (`useDeferredValue`), builds one lowercase text per row when the lists
+change, and its rows are memoized, so a key press re-renders only the
+dialog's list. Settings › Projects reads nothing per project on open: the
+list is the account's, "last used" comes from data the page already holds,
+and the one machine call (`project.getCopySize` here, `projects.copySize`
+on another machine) runs only when a row is opened, once per open, for an
+online copy that is not a DAEX Cloud computer. The machine measures with the
+project closed (no project runtime starts, so no PR poll and no GitHub
+call), each walk bounded at 400k entries and 15 s, and keeps the answer 5
+minutes per folder (64 folders at most), with one walk per folder at a time.
+
 ### One tab, every machine (one-tab-all-machines, 2026-11-13)
 
 Dev app on `ade/one-tab-all-machines` at `01f73282e`, against the `origin/main`

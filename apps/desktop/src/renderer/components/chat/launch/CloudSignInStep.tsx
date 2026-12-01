@@ -2,7 +2,7 @@ import { useState } from "react";
 import { cloudSignInStepWords, type CloudSignInStepFacts, type CloudSignInStepWords } from "../../../../shared/cloudSignInStep";
 import { extractError } from "../../../lib/format";
 import { useTicker } from "../../../lib/ticker";
-import { askAdeFreeModelsConsent } from "../../shared/ModelPicker/AdeFreeModelsConsentDialog";
+import { askAdeFreeModelsConsentAnswer } from "../../shared/ModelPicker/AdeFreeModelsConsentDialog";
 import { cn } from "../../ui/cn";
 import { Banner } from "../../ui/notice";
 import { CloudSignInCodeField } from "./CloudSignInCodeField";
@@ -87,7 +87,10 @@ export function CloudSignInWayOuts({ signIn, words, launchId, className, onChang
   );
 }
 
-/** "Start with {model} instead": the same message on the same computer, on DAEX Free Models. */
+/**
+ * "Start with {model} instead": the same message on the same computer, on the
+ * free model the server named (a DAEX Free Model, else OpenCode Zen's).
+ */
 function FreeModelWayOut({ launchId, label, note, className, onMoved }: {
   launchId: string;
   label: string;
@@ -107,9 +110,11 @@ function FreeModelWayOut({ launchId, label, note, className, onMoved }: {
       const call = window.ade?.cloud?.launchFreeModel;
       if (!call) throw new Error("This app can't do that yet. Update it and try again.");
       let answer = await call({ launchId });
-      // The account hasn't said yes to DAEX Free Models yet: ask once, then try again.
+      // The account hasn't answered for DAEX Free Models yet: ask once, then try once more.
+      // After a saved no, the server moves the chat to OpenCode Zen's free model instead.
+      // A sheet closed with no answer saves nothing and sends nothing.
       if (!answer.ok && answer.code === "free_models_consent") {
-        if (!(await askAdeFreeModelsConsent())) return;
+        if (!(await askAdeFreeModelsConsentAnswer())) return;
         answer = await call({ launchId });
       }
       if (!answer.ok) {

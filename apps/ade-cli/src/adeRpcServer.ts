@@ -1,12 +1,8 @@
 // First: folds DAEX_* env vars into the ADE_* names the code reads (shared/envAliases.ts).
 import "../../desktop/src/shared/envAliasesInit";
 import {
+  clampCliNativePermissionModes,
   clampGenericPermissionMode,
-  permissionFieldsForLevel,
-  permissionLevelForDevin,
-  permissionLevelForDroid,
-  permissionLevelForMuse,
-  permissionLevelRank,
   type PermissionLevel,
 } from "../../desktop/src/shared/permissionLadder";
 import { MUTATION_ADE_TOOLS, READ_ONLY_ADE_TOOLS } from "./adeToolAccess";
@@ -49,7 +45,7 @@ import {
   type RemoteWorkPrepareResult,
   type RemoteWorkPrepareWithinResult,
 } from "../../desktop/src/main/services/remoteWork/remoteWorkCopyService";
-import { createRemoteWorkScratchDir, removeRemoteWorkScratchDir } from "../../desktop/src/main/services/remoteWork/remoteWorkScratch";
+import { createRemoteWorkScratchDir, forgetRemoteWorkScratchTerminal, noteRemoteWorkScratchTerminal, removeRemoteWorkScratchDir } from "../../desktop/src/main/services/remoteWork/remoteWorkScratch";
 import {
   createRemoteWorkFiles,
   RemoteWorkFileError,
@@ -113,6 +109,7 @@ import { crossMachineMoveRelation, withoutCrossMachineCallerFields } from "../..
 import { runGit } from "../../desktop/src/main/services/git/git";
 import { parseDiffNameOnly, resolvePathWithinRoot } from "../../desktop/src/main/services/shared/utils";
 import { buildAdeCliInlineGuidance } from "../../desktop/src/shared/adeCliGuidance";
+import { cloudMacCliGuidance } from "../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { thisDesktopOnlyRefusal, thisDesktopOnlyRefusalFor } from "../../desktop/src/shared/adeActionAccess";
 import { isSceneParseFailure, parseSceneFence } from "../../desktop/src/shared/chatScene";
 import {
@@ -146,7 +143,8 @@ import {
 import { isExpectedFailure, isExpectedOutcome, isOfflineFetchError, isProgrammingError } from "../../desktop/src/shared/sentry/expectedFailure";
 import { describeFetchTransportFailure } from "../../desktop/src/shared/fetchTransportFailure";
 import { forwardLogToSentry } from "../../desktop/src/shared/sentry/logBridge";
-import { expectedErrorKind } from "../../desktop/src/shared/expectedError";
+import { expectedErrorKind, markExpected } from "../../desktop/src/shared/expectedError";
+import { BRAND } from "../../desktop/src/shared/brand";
 import { brainStackFrames } from "../../desktop/src/shared/runtimeActionReplyError";
 import {
   ADE_AGENT_SKILLS_DIRS_ENV,
@@ -179,10 +177,12 @@ import {
   deriveTrackedCliInitialInputSessionMeta,
   isLaunchProfile,
   isLaunchProfilePlaceholderTitle,
+  isMusePermissionMode,
   isTrackedCliPermissionMode,
   LAUNCH_PROFILE_TITLE,
   LAUNCH_PROFILE_TOOL_TYPE,
   resolveCleanShellLaunchFields,
+  clampLaunchProfilePermissionMode,
   validateLaunchProfilePermissionMode,
   type CliProvider,
   type LaunchProfile,
@@ -241,6 +241,7 @@ import {
   AGENT_CHAT_PERMISSION_MODE_VALUES,
   CTO_REACTION_EMOJIS,
   CTO_REACT_TOOL_DESCRIPTION,
+  isAgentChatDevinPermissionMode,
   isAgentChatDroidPermissionMode,
 } from "../../desktop/src/shared/types/chat";
 import { resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
@@ -3512,14 +3513,19 @@ async function prepareRemoteWorkShell(
 
 /**
  * Remove a `--scratch` run's folder once its shell has ended: now when it
- * already has (or never started), else on its exit.
+ * already has (or never started), else on its exit. Until then its terminal
+ * counts as a scratch one, which never holds the chat's work copy.
  */
 function removeScratchDirWhenShellEnds(runtime: AdeRuntime, scratchDir: string, terminalId: string | null): void {
-  const remove = () => removeRemoteWorkScratchDir(scratchDir, undefined, runtime.logger);
+  const remove = () => {
+    if (terminalId) forgetRemoteWorkScratchTerminal(terminalId);
+    removeRemoteWorkScratchDir(scratchDir, undefined, runtime.logger);
+  };
   if (!terminalId) {
     remove();
     return;
   }
+  noteRemoteWorkScratchTerminal(terminalId);
   const stop = runtime.ptyService.onExit((event) => {
     if (event.sessionId !== terminalId) return;
     stop();
@@ -4378,6 +4384,10 @@ const CHAT_ACTION_SCOPE = new Map<string, "mesh" | "self">([
   ["continueUsageLimitOnAlternate", "self"],
   // Changes which login pays for a chat's next turn.
   ["switchAccount", "self"],
+  // A chat's fallback chain. An agent sets its own (the default target) or,
+  // when the user asks, another chat's, as it may change any chat's model.
+  ["getFallbackChain", "mesh"],
+  ["setFallbackChain", "mesh"],
   ["requestSessionAttention", "self"],
   ["clearAsk", "self"],
   // `ade devices use|current`: a chat picks and reads its own device sources.
@@ -4421,6 +4431,9 @@ const RUNTIME_ACTOR_CHAT_ACTIONS = new Set([
   "pauseGoal",
   "resumeGoal",
   "clearGoal",
+  // A fallback step is a model switch the chain makes later on its own, so
+  // an agent's chain is held to the ceiling its own model change would be.
+  "setFallbackChain",
 ]);
 
 /**
@@ -5999,6 +6012,7 @@ async function runCtoOperatorBridgeTool(
   const ctoChatSessionId = session.identity.chatSessionId?.trim() || session.identity.callerId;
   const tools = createCtoOperatorTools({
     currentSessionId: session.identity.callerId || "ade-cli-cto",
+    logger: runtime.logger,
     defaultLaneId,
     sessionService: runtime.sessionService,
     resolveExecutionLane: createCtoExecutionLaneResolver(runtime.laneService, runtime.logger),
@@ -6954,6 +6968,14 @@ async function runTool(args: {
     }
     const services = getAdeActionDomainServices(runtime);
     const service = services[domain];
+    // A brain with no sync service holds no lane shares: a coded answer the
+    // Lanes screen reads (`laneShareModel.ts`), not an unavailable domain.
+    if (!service && domain === "lane_share") {
+      throw markExpected(new JsonRpcError(
+        JsonRpcErrorCode.invalidParams,
+        encodeCodedErrorMessage("lane_share_no_runtime", `Lane sharing needs the project's ${BRAND.NAME} brain with sync on. Open the project in ${BRAND.NAME} and try again.`),
+      ), "environment");
+    }
     // No ADE Cloud for this account: the domain answers as if it weren't here.
     if (!service || (domain === "cloud" && !(await cloudActionsEnabled(runtime, services)))) {
       throw new JsonRpcError(JsonRpcErrorCode.invalidParams, `Domain '${domain}' is unavailable in this runtime.`);
@@ -7919,15 +7941,29 @@ async function runTool(args: {
       }
       if (action === "launchCli" && actor?.kind === "agent") {
         // A terminal agent has no chat record to clamp later, so its
-        // permission word (full-auto when omitted) is capped here.
+        // permission word (full-auto when omitted) is capped here, and so are
+        // Droid's, Muse's and Devin's own modes, which win over the word when
+        // the CLI starts. A value that is no mode is dropped, as
+        // `launchAgentChatCli` would drop it.
         const ceiling = await agentCliPermissionCeiling(runtime, session, null);
         if (ceiling) {
+          const {
+            droidPermissionMode: droid,
+            musePermissionMode: muse,
+            devinPermissionMode: devin,
+            ...launchArgs
+          } = scopedObjectArgs;
           scopedObjectArgs = {
-            ...scopedObjectArgs,
+            ...launchArgs,
             permissionMode: clampGenericPermissionMode(
               asOptionalTrimmedString(scopedObjectArgs.permissionMode) ?? "full-auto",
               ceiling,
             ),
+            ...clampCliNativePermissionModes({
+              droidPermissionMode: isAgentChatDroidPermissionMode(droid) ? droid : null,
+              musePermissionMode: isMusePermissionMode(muse) ? muse : null,
+              devinPermissionMode: isAgentChatDevinPermissionMode(devin) ? devin : null,
+            }, ceiling),
           };
         }
       }
@@ -8147,23 +8183,21 @@ async function runTool(args: {
       : spawnKind === "subagent" && parentLevel === "full-auto"
         ? "full-auto"
         : configuredCliLaunchPermissionMode(runtime, provider) ?? requestedPermissionMode;
-    const permissionMode = cliCeiling
+    // A mode the provider has no tier for (`auto` on Kimi, Pi, Copilot) runs as its nearest one.
+    const permissionMode = clampLaunchProfilePermissionMode(provider, cliCeiling
       ? clampGenericPermissionMode(defaultPermissionMode, cliCeiling) as AgentChatPermissionMode
-      : defaultPermissionMode;
-    const droidPermissionMode = cliCeiling && requestedDroidPermissionMode
-      && permissionLevelRank(permissionLevelForDroid(requestedDroidPermissionMode)) > permissionLevelRank(cliCeiling)
-      ? permissionFieldsForLevel("droid", cliCeiling).droidPermissionMode
-      : requestedDroidPermissionMode;
-    // Same ceiling rule as Droid: an agent's Muse child never runs above it.
-    const musePermissionMode = cliCeiling && requestedMusePermissionMode
-      && permissionLevelRank(permissionLevelForMuse(requestedMusePermissionMode)) > permissionLevelRank(cliCeiling)
-      ? permissionFieldsForLevel("muse", cliCeiling).musePermissionMode
-      : requestedMusePermissionMode;
-    // Same ceiling rule for Devin's own terminal mode.
-    const devinPermissionMode = cliCeiling && requestedDevinPermissionMode
-      && permissionLevelRank(permissionLevelForDevin(requestedDevinPermissionMode)) > permissionLevelRank(cliCeiling)
-      ? permissionFieldsForLevel("devin", cliCeiling).devinPermissionMode
-      : requestedDevinPermissionMode;
+      : defaultPermissionMode);
+    // Droid's, Muse's and Devin's own modes win over the word, so they are capped too.
+    const requestedNativeModes = {
+      droidPermissionMode: requestedDroidPermissionMode,
+      musePermissionMode: requestedMusePermissionMode,
+      devinPermissionMode: requestedDevinPermissionMode,
+    };
+    const {
+      droidPermissionMode,
+      musePermissionMode,
+      devinPermissionMode,
+    } = cliCeiling ? clampCliNativePermissionModes(requestedNativeModes, cliCeiling) : requestedNativeModes;
     // A parentless CLI launched by a bound agent records who launched it. This
     // is a passive fact: it does not nest the session or wake the launcher.
     // The CTO is not an agent launcher, so it records nothing here. Nor does
@@ -8302,6 +8336,7 @@ async function runTool(args: {
             ...(trackedPreset?.model ? { model: trackedPreset.model } : {}),
           }
           : {}),
+        machineGuidance: cloudMacCliGuidance(),
       });
     })();
     const toolType = LAUNCH_PROFILE_TOOL_TYPE[provider];

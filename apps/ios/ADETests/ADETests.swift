@@ -1677,12 +1677,6 @@ final class ADETests: XCTestCase {
     )
   }
 
-  func testShellCliPermissionModeDoesNotInheritRuntimeMode() {
-    XCTAssertNil(workCliPermissionMode(provider: "shell", runtimeMode: "plan"))
-    XCTAssertEqual(workCliPermissionMode(provider: "codex", runtimeMode: "plan"), "plan")
-    XCTAssertEqual(workCliPermissionMode(provider: "claude", runtimeMode: "auto"), "auto")
-  }
-
   func testWorkStartShellSessionRequestUsesShellDefaultsAndScope() {
     let request = workStartShellSessionRequest(
       laneId: "lane-work",
@@ -1919,88 +1913,81 @@ final class ADETests: XCTestCase {
     XCTAssertEqual(service.pendingOperationCount, 0)
   }
 
-  func testMobileRuntimeModeOptionsMirrorDesktopAndTuiProviders() {
-    XCTAssertEqual(workDefaultRuntimeMode(provider: "claude"), "full-auto")
-    XCTAssertEqual(workDefaultRuntimeMode(provider: "codex"), "full-auto")
-    XCTAssertEqual(workDefaultRuntimeMode(provider: "opencode"), "full-auto")
-    XCTAssertEqual(workDefaultRuntimeMode(provider: "cursor"), "full-auto")
-    XCTAssertEqual(workDefaultRuntimeMode(provider: "droid"), "auto-high")
-    XCTAssertEqual(workDefaultRuntimeMode(provider: "muse"), "allowAll")
-    XCTAssertEqual(workDefaultRuntimeMode(provider: "copilot"), "full-auto")
-    XCTAssertEqual(workRuntimeModeOptions(provider: "claude").map(\.id), ["default", "auto", "edit", "plan", "full-auto"])
-    XCTAssertEqual(workRuntimeModeOptions(provider: "codex").map(\.id), ["default", "edit", "plan", "full-auto", "config-toml"])
-    XCTAssertEqual(workRuntimeModeOptions(provider: "opencode").map(\.id), ["plan", "edit", "full-auto", "config-toml"])
-    XCTAssertEqual(workRuntimeModeOptions(provider: "cursor").map(\.id), ["default", "plan", "edit", "full-auto"])
-    XCTAssertEqual(workRuntimeModeOptions(provider: "cursor").map(\.title), ["Agent", "Plan", "Ask", "Full auto"])
-    XCTAssertEqual(workRuntimeModeLabel(provider: "cursor", mode: "full-auto"), "Full auto")
-    XCTAssertEqual(workRuntimeModeOptions(provider: "droid").map(\.id), ["read-only", "auto-low", "auto-medium", "auto-high", "agi"])
-    // Pi chats gate bash/edit/write behind an approval card, so `default` grants
-    // those tools (ask-first) and `plan` is the read-only tier. Labelling
-    // `default` "Read-only" told mobile users a mode that can run bash cannot
-    // touch the workspace.
-    XCTAssertEqual(workRuntimeModeOptions(provider: "pi").map(\.id), ["plan", "default", "edit", "full-auto"])
-    XCTAssertEqual(workRuntimeModeOptions(provider: "pi").map(\.title), ["Read-only", "Ask first", "Edit access", "Full access"])
-    XCTAssertEqual(workRuntimeModeLabel(provider: "pi", mode: "default"), "Ask first")
-    XCTAssertEqual(workRuntimeModeLabel(provider: "pi", mode: "plan"), "Read-only")
-    XCTAssertEqual(workRuntimeModeLabel(provider: "pi", mode: "full-auto"), "Full access")
-    XCTAssertEqual(workRuntimeWireFields(provider: "pi", mode: "plan").permissionMode, "plan")
-    XCTAssertEqual(workInitialRuntimeMode(makeAgentChatSessionSummary(
-      provider: "pi",
-      model: "pi/work/openai-codex/gpt-5.4",
-      status: "active",
-      permissionMode: "plan"
-    )), "plan")
+  /// What each access pick sends to the machine, as desktop sends it
+  /// (`summarizeNativeControls` for a chat, `cliPermissionModeForProvider`
+  /// for a CLI start): a host reads the provider's own field, and an older
+  /// one only the generic word. And how a session the desktop made reads back.
+  func testAccessPickSendsTheFieldsTheHostReads() {
+    func chatFields(_ provider: String, _ mode: String) -> [String: String] {
+      let w = workRuntimeWireFields(provider: provider, mode: mode)
+      let fields: [String: String?] = [
+        "permissionMode": w.permissionWord, "interactionMode": w.interactionMode,
+        "claudePermissionMode": w.claudePermissionMode, "codexApprovalPolicy": w.codexApprovalPolicy,
+        "codexSandbox": w.codexSandbox, "codexConfigSource": w.codexConfigSource,
+        "opencodePermissionMode": w.opencodePermissionMode, "droidPermissionMode": w.droidPermissionMode,
+        "musePermissionMode": w.musePermissionMode, "copilotPermissionMode": w.copilotPermissionMode,
+        "devinPermissionMode": w.devinPermissionMode, "cursorModeId": w.cursorModeId,
+      ]
+      return fields.compactMapValues { $0 }
+    }
+    // The fields `WorkChatStartCalls.startCli` sends.
+    func cliFields(_ provider: String, _ mode: String) -> [String: String] {
+      let w = workRuntimeWireFields(provider: provider, mode: mode)
+      let fields: [String: String?] = [
+        "permissionMode": workCliPermissionMode(provider: provider, runtimeMode: mode),
+        "droidPermissionMode": w.droidPermissionMode, "musePermissionMode": w.musePermissionMode,
+        "devinPermissionMode": w.devinCliPermissionMode,
+      ]
+      return fields.compactMapValues { $0 }
+    }
 
-    let claudeAuto = workRuntimeWireFields(provider: "claude", mode: "auto")
-    XCTAssertEqual(claudeAuto.permissionMode, "auto")
-    XCTAssertEqual(claudeAuto.claudePermissionMode, "auto")
-    XCTAssertEqual(claudeAuto.interactionMode, "default")
+    let chats: [(provider: String, mode: String, expected: [String: String])] = [
+      ("claude", "auto", ["permissionMode": "auto", "claudePermissionMode": "auto", "interactionMode": "default"]),
+      ("codex", "edit", ["permissionMode": "edit", "codexApprovalPolicy": "untrusted", "codexSandbox": "workspace-write", "codexConfigSource": "flags"]),
+      ("cursor", "edit", ["permissionMode": "edit", "cursorModeId": "ask"]),
+      ("cursor", "full-auto", ["permissionMode": "full-auto", "cursorModeId": "full-auto"]),
+      ("opencode", "default", ["permissionMode": "edit", "opencodePermissionMode": "edit"]),
+      ("droid", "auto-high", ["permissionMode": "full-auto", "droidPermissionMode": "auto-high"]),
+      ("droid", "agi", ["permissionMode": "full-auto", "droidPermissionMode": "agi"]),
+      ("muse", "read-only", ["permissionMode": "plan", "interactionMode": "default", "musePermissionMode": "denyUnmatched"]),
+      ("pi", "default", ["permissionMode": "default"]),
+      ("pi", "plan", ["permissionMode": "plan"]),
+      ("devin", "normal", ["permissionMode": "plan", "devinPermissionMode": "ask", "opencodePermissionMode": "plan"]),
+      ("devin", "smart", ["permissionMode": "auto", "devinPermissionMode": "smart", "opencodePermissionMode": "edit"]),
+    ]
+    for c in chats {
+      XCTAssertEqual(chatFields(c.provider, c.mode), c.expected, "chat \(c.provider) \(c.mode)")
+    }
 
-    let codexEdit = workRuntimeWireFields(provider: "codex", mode: "edit")
-    XCTAssertEqual(codexEdit.permissionMode, "edit")
-    XCTAssertEqual(codexEdit.codexApprovalPolicy, "untrusted")
-    XCTAssertEqual(codexEdit.codexSandbox, "workspace-write")
+    let clis: [(provider: String, mode: String, expected: [String: String])] = [
+      ("devin", "normal", ["devinPermissionMode": "normal", "permissionMode": "default"]),
+      ("devin", "accept-edits", ["devinPermissionMode": "accept-edits", "permissionMode": "edit"]),
+      ("devin", "smart", ["devinPermissionMode": "smart", "permissionMode": "auto"]),
+      ("devin", "bypass", ["devinPermissionMode": "bypass", "permissionMode": "full-auto"]),
+      ("devin", "ask", ["devinPermissionMode": "ask", "permissionMode": "plan"]),
+      ("devin", "plan", ["devinPermissionMode": "plan", "permissionMode": "plan"]),
+      ("droid", "agi", ["droidPermissionMode": "agi", "permissionMode": "default"]),
+      ("droid", "auto-high", ["droidPermissionMode": "auto-high", "permissionMode": "full-auto"]),
+      ("muse", "read-only", ["musePermissionMode": "denyUnmatched", "permissionMode": "plan"]),
+      ("codex", "plan", ["permissionMode": "plan"]),
+      ("claude", "auto", ["permissionMode": "auto"]),
+      ("shell", "plan", [:]),
+    ]
+    for c in clis {
+      XCTAssertEqual(cliFields(c.provider, c.mode), c.expected, "CLI \(c.provider) \(c.mode)")
+    }
 
-    let cursorAsk = workRuntimeWireFields(provider: "cursor", mode: "edit")
-    XCTAssertEqual(cursorAsk.permissionMode, "edit")
-    XCTAssertEqual(cursorAsk.cursorModeId, "ask")
-
-    let cursorFullAuto = workRuntimeWireFields(provider: "cursor", mode: "full-auto")
-    XCTAssertEqual(cursorFullAuto.permissionMode, "full-auto")
-    XCTAssertEqual(cursorFullAuto.cursorModeId, "full-auto")
-
-    let opencodeLegacyDefault = workRuntimeWireFields(provider: "opencode", mode: "default")
-    XCTAssertEqual(opencodeLegacyDefault.permissionMode, "edit")
-    XCTAssertEqual(opencodeLegacyDefault.opencodePermissionMode, "edit")
-    XCTAssertEqual(workInitialRuntimeMode(makeAgentChatSessionSummary(
-      provider: "opencode",
-      status: "active",
-      permissionMode: "default"
-    )), "edit")
-
-    let droidHigh = workRuntimeWireFields(provider: "droid", mode: "auto-high")
-    XCTAssertEqual(droidHigh.permissionMode, "full-auto")
-    XCTAssertEqual(droidHigh.droidPermissionMode, "auto-high")
-
-    let droidAgi = workRuntimeWireFields(provider: "droid", mode: "agi")
-    XCTAssertEqual(droidAgi.permissionMode, "plan")
-    XCTAssertEqual(droidAgi.droidPermissionMode, "agi")
-    XCTAssertEqual(workDroidRuntimeMode(droidPermissionMode: "agi", permissionMode: "plan"), "agi")
+    // A session made elsewhere reads back as the pick that made it.
+    let readBack: [(summary: AgentChatSessionSummary, expected: String)] = [
+      (makeAgentChatSessionSummary(provider: "pi", model: "pi/work/openai-codex/gpt-5.4", status: "active", permissionMode: "plan"), "plan"),
+      (makeAgentChatSessionSummary(provider: "pi", model: "pi/work/openai-codex/gpt-5.4", status: "active", permissionMode: "full-auto"), "full-auto"),
+      (makeAgentChatSessionSummary(provider: "opencode", status: "active", permissionMode: "default"), "edit"),
+    ]
+    for c in readBack {
+      XCTAssertEqual(workInitialRuntimeMode(c.summary), c.expected, "\(c.summary.provider) \(c.summary.permissionMode ?? "")")
+    }
+    XCTAssertEqual(workDroidRuntimeMode(droidPermissionMode: "agi", permissionMode: "full-auto"), "agi")
     XCTAssertEqual(workDroidModeFromPermissionMode("edit"), "auto-low")
-
-    let piAskFirst = workRuntimeWireFields(provider: "pi", mode: "default")
-    XCTAssertEqual(piAskFirst.permissionMode, "default")
-    XCTAssertNil(piAskFirst.claudePermissionMode)
-    XCTAssertNil(piAskFirst.opencodePermissionMode)
-
-    let piEdit = workRuntimeWireFields(provider: "pi", mode: "edit")
-    XCTAssertEqual(piEdit.permissionMode, "edit")
-    XCTAssertEqual(workInitialRuntimeMode(makeAgentChatSessionSummary(
-      provider: "pi",
-      model: "pi/work/openai-codex/gpt-5.4",
-      status: "active",
-      permissionMode: "full-auto"
-    )), "full-auto")
   }
 
   func testResolvedWorkArchivedSessionIdsKeepsLocalOverrideForKnownChat() {

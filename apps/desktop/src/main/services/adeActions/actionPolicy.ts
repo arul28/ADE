@@ -125,6 +125,10 @@ export const ADE_ACTION_CTO_ONLY: Partial<Record<AdeActionDomain, CtoOnlyRule>> 
       "listMachines",
       "pairMachine",
       "deleteMachine",
+      // "Forget" hides a computer from the account's list on every device
+      // and "Show again" lists it again: the owner's choices, not an agent's.
+      "forgetMachine",
+      "unforgetMachine",
     ],
   },
   attention: {
@@ -1117,6 +1121,10 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     "resumeUsageLimitNow",
     "continueUsageLimitOnAlternate",
     "switchAccount",
+    // A chat's fallback chain (`daex chat fallback`): agents may set one on
+    // their own chat or, when asked, on another (mesh scope in the RPC server).
+    "getFallbackChain",
+    "setFallbackChain",
     "setScheduledWorkPaused",
     "setScheduledWorkItemPaused",
     "runScheduledWorkNow",
@@ -1370,7 +1378,14 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
   linear_issue_tracker: [
     "addIssueLabel",
     "addLabel",
+    "archiveIssue",
     "cancelIssue",
+    "deleteComment",
+    "deleteIssue",
+    "fetchIssueImages",
+    "markIssueDuplicate",
+    "reopenIssue",
+    "restoreIssue",
     "countIssues",
     "createComment",
     "createFollowUpIssue",
@@ -1490,7 +1505,7 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
   storage: ["cleanup", "cleanupPreview", "compressNow", "deletedLaneChatsSummary", "getSnapshot", "laneBuildOutputRemoved", "runMaintenanceNow"],
   project_health: ["fix", "getReport", "ignore", "unignore"],
   archive: ["delete", "list", "restore", "summary"],
-  budget: ["checkBudget", "getConfig", "getCumulativeUsage", "recordUsage", "updateConfig"],
+  budget: ["checkBudget", "getConfig", "getCumulativeUsage", "updateConfig"],
   update: ["checkForUpdates", "dismissInstalledNotice", "getSnapshot", "quitAndInstall"],
   file: [
     "blame",

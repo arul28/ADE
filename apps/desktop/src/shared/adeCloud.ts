@@ -63,6 +63,7 @@ export type {
   CloudSponsoredAd,
   CloudAdProofAnswer,
   CloudAdSentRequest,
+  CloudAdStartedRequest,
   CloudAdsState,
   CloudComputerPrice,
   CloudFullPriceReason,
@@ -70,6 +71,7 @@ export type {
   CloudPricingState,
   CloudSponsoredAdAnswer,
   CloudSponsoredAdRequest,
+  CloudSponsoredCardRules,
   CloudSponsoredChoice,
   CloudSponsoredConsent,
   CloudSponsoredDevice,
@@ -82,6 +84,7 @@ export type {
   CloudSponsoredNoAdReason,
   CloudSponsoredPick,
   CloudSponsoredRenderer,
+  CloudSponsoredRouted,
   CloudSponsoredSeenRequest,
   CloudSponsoredState,
   CloudSponsoredSurface,
@@ -394,8 +397,19 @@ export function cloudMachineRunsAndroid(machine: Pick<CloudMachine, "type" | "sh
 }
 
 /**
+ * What the size picker calls a full computer of this shape (`cloudTiers`:
+ * Large is a full 4 CPU / 8 GB, X-Large a full 4 / 16). The shape's own label
+ * names the standard computer of that shape.
+ */
+export function cloudFullComputerSizeLabel(shape: CloudShape): string {
+  if (shape.id === "4x8") return "Large";
+  if (shape.id === "4x16") return "X-Large";
+  return shape.label;
+}
+
+/**
  * The first half of {@link cloudAndroidNeedsVmMessage}: that this computer
- * can't run the emulator, that a full computer of Medium or bigger can, and
+ * can't run the emulator, that a full computer (Large or X-Large) can, and
  * what that uses in credits. `kind` is what this computer is now.
  */
 export function cloudAndroidNeedsVmCost(boxShape: CloudShape | null, kind: CloudMachineKind = "box"): string {
@@ -403,8 +417,8 @@ export function cloudAndroidNeedsVmCost(boxShape: CloudShape | null, kind: Cloud
   const rate = cloudHoursRate("vm", vmShape.id);
   const boxRate = boxShape ? cloudHoursRate(kind, boxShape.id) : null;
   const more = boxRate == null ? "" : boxRate > 0 ? `, about ${(rate - boxRate).toFixed(1).replace(/\.0$/, "")} more than this computer` : "; this Small computer uses none";
-  return "This computer can't run the Android emulator. A full computer can, at Medium or bigger. "
-    + `A ${vmShape.label} full computer uses about ${rate} credits for each hour it's awake${more}.`;
+  return "This computer can't run the Android emulator. A full computer can (Large or X-Large). "
+    + `A ${cloudFullComputerSizeLabel(vmShape)} full computer uses about ${rate} credits for each hour it's awake${more}.`;
 }
 
 /**

@@ -14,6 +14,7 @@ Paths are under `apps/desktop/src/`.
 | `shared/chatModelSwitching.ts` | Mid-session model list rules. |
 | `shared/permissionLadder.ts` | The four autonomy levels mapped onto every family. |
 | `main/services/chat/permissionMapping.ts` | Abstract `AgentChatPermissionMode` → native fields (one way only). |
+| `main/services/chat/sessionPermissionControls.ts` | When a provider's own mode and the word disagree: plan wins at create, Droid and Muse plan reads, the word rebuilt after a native-only update. |
 | `shared/codexApprovalPolicy.ts` | Which approval policies each Codex interface accepts. |
 | `main/services/chat/identitySessionPolicy.ts` | CTO permission pin and lane resolution. |
 | `main/services/chat/crossProviderReplayFork.ts`, `claudeReplayOverflowRecovery.ts` | Replay budget for cross-provider forks; Claude overflow retry. |
@@ -469,6 +470,24 @@ Muse approval modes map from the ladder (`MUSE_BY_LEVEL`): plan →
 `denyUnmatched` (plus DAEX plan guidance), ask → `promptUnmatched`, auto-edit →
 `onRequest`, full-auto → `allowAll`.
 
+Plan mode for Droid and Muse is read from the provider's own fields, not from
+the generic `permissionMode` beside them (`droidSessionInPlanMode`,
+`museSessionInPlanMode`). Droid plans exactly when its level is `read-only`;
+`agi` never plans (its word is `full-auto`). Muse plans when `interactionMode`
+is `plan`; Read-only travels as `interactionMode: default` +
+`denyUnmatched` + `plan` (the desktop) or `default` (newer phones), and both
+stay Read-only. The `default` form needs a brain whose create parser keeps
+`musePermissionMode` (`chatLaunchArgs.ts`); an older brain drops it and runs
+`default` as `onRequest`. When the fields disagree, the narrower mode wins. An update
+that sends only the native field rebuilds the stored word first
+(`syncPermissionWordAfterNativeUpdate`), so a stale `plan` never comes back.
+Copilot, the ACP providers and Devin let their own mode win over the word, so
+`createSession` keeps one beside a generic `plan` only when it also reads as
+plan (`nativeModeBesideWord`; Devin's Ask does), and the chat starts in plan.
+These rules live in `sessionPermissionControls.ts` and run on every create
+path: a launch, the phone, a DAEX Cloud computer and the renderer's direct
+create.
+
 #### Muse rewind (1.4.25)
 
 - Muse's rewind is MSP-experimental, so the chat host's `initialize` sends
@@ -556,7 +575,11 @@ child (Codex `config-toml`) = above any ceiling.
   dropped first.
 - Create clamps with one info notice; updates that would exceed the ceiling are
   refused; CLI children (`start_cli_session`, `spawn_agent`, `chat.launchCli`)
-  clamp with `clampGenericPermissionMode`.
+  clamp the word with `clampGenericPermissionMode` and the provider's own mode
+  (`droidPermissionMode`, `musePermissionMode`, `devinPermissionMode`) with
+  `clampCliNativePermissionModes`. A tracked CLI launch lets that own mode win
+  over the word, so clamping only the word is not enough. An agent's own mode
+  that is not one of the provider's values is dropped.
 - Not capped: the CTO (`callerIsTrustedCto`), a person, a caller with no
   `runtimeActor`. A tracked CLI caller takes its terminal's launch permission.
   Callers from another project or machine use `externalChatContext`
@@ -647,10 +670,39 @@ through `forkFromSdkSessionId`) or **brief** (any other pair:
 `generateHandoffBrief()` over the last 12 messages, fallback
 `buildDeterministicHandoffBrief()`).
 
+### Switching a chat's model in place
+
+`updateSession` with a model of another provider keeps the same chat (the
+picker, `daex chat update --model`, a fallback chain move):
+
+- Every native thread pointer goes, in memory and on disk (Claude SDK session,
+  Codex thread, Cursor agent, ACP session and its config options). The next
+  send carries the transcript replay once, so a round trip
+  (Claude → Codex → Claude) starts a fresh thread instead of resuming the old
+  one and replaying on top of it.
+- A first turn that fails before the provider got the message keeps the replay
+  for the next send (every provider).
+- A switch that names no permission level never raises the chat's level
+  (`capPermissionsForProviderSwitch`, `shared/permissionLadder.ts`); Kimi has
+  no auto-edit, so it lands on its ask mode. The reasoning effort is checked
+  against the new model, else the model's default.
+- Codex → Codex with no live thread keeps its thread (the next `turn/start`
+  names the new model); a preset with its own endpoint starts a new thread
+  with the replay.
+- A Cursor run still going on a switch to another provider is stopped (a
+  Cursor Cloud run is cancelled); every other teardown only releases the
+  worker, so a Cloud run lives on and a shutdown leaves a local turn for
+  restart recovery.
+- The CTO may only move to a provider that can steer a live turn; any other
+  switch is refused.
+
 ### Replay budget and the handoff notice
 
 `crossProviderReplayFork.ts`: 3 chars per token, hold back max(32k tokens, 15%
-of window), cap at 60%. Dropped turns produce a notice. Claude-only overflow
+of window), cap at 60%. Dropped turns produce a notice; the first user message
+always stays ahead of the newest turns. A streamed answer replays as one entry,
+a command as its settled row, and tool calls, file changes and attachments as
+one line each. Claude-only overflow
 recovery (`claudeReplayOverflowRecovery.ts`): "prompt is too long" halves the
 budget (floor 2,000 chars) and re-sends once on a fresh provider session.
 
@@ -674,6 +726,14 @@ vendors (`shared/backgroundUtilityModel.ts`, `sessionNaming.ts`):
 - One-shots for Qwen, Kimi, Grok, Droid, Devin, Pi, Antigravity and Copilot are
   text only.
 - Helpers run as the chat's own provider account.
+- No automatic call runs on a self-hosted model (`chat/selfHostedModel.ts`):
+  LM Studio, Ollama, a local Pi provider, a DAEX custom provider on a private
+  or local address, or an `opencode.json`-only provider with no price
+  (`openCodeSelfDefined` from the OpenCode inventory). Such a server often
+  holds one model at a time, and a late title or status call reloads the old
+  model over the next chat's (#2712). The chat keeps a title from its words and
+  the agent's own `daex chat note`; the automatic status line, the auto title,
+  and CLI auto titles are skipped. A rename the user asks for still runs.
 - DAEX chats wait ~8 s for a native title, then name a still-default one. Cursor
   Cloud names stay Cursor's. `manuallyNamed: true` stops auto-titles.
   `daex chat generate-names` regenerates.

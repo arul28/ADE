@@ -50,10 +50,12 @@ import {
 import { activeTurnDispatchModes } from "../../../shared/types/chat";
 import { providerDisplayLabel } from "../../../shared/pendingInputLabels";
 import type { Logger } from "../logging/logger";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { captureFeatureUsedAnalytics, type FeatureAnalytics } from "../analytics/featureProductAnalytics";
 import { startCodexVoiceHost, type CodexVoiceHost } from "./codexVoiceHost";
 import { createVoiceNarration, type VoiceNarrator } from "./codexVoiceNarration";
 import { BRAND } from "../../../shared/brand";
+import { markExpected } from "../../../shared/expectedError";
 
 const ANSWER_TIMEOUT_MS = 20_000;
 const CAPTION_LIMIT = 4;
@@ -799,6 +801,7 @@ export function createCodexVoiceSessions<
         provider: chat.session.provider,
         sessionId: chat.session.id,
       });
+      markFeatureFound("voice");
       return { threadId: transport.threadId, sdp: answerSdp, token: session.token };
     } catch (error) {
       const message = humanizeError(error instanceof Error ? error.message : String(error));
@@ -806,7 +809,10 @@ export function createCodexVoiceSessions<
       // app server already accepted.
       finish(chat, session, message, true);
       logger.warn("agent_chat.codex_realtime_start_failed", { sessionId: chat.session.id, error: message });
-      throw new Error(message);
+      // A custom Codex base URL (a local gateway) with no realtime endpoint
+      // answers 404 on `/live`: the person's setup, not a defect.
+      const failure = new Error(message);
+      throw /\b404\b/.test(message) && /\/live\b/.test(message) ? markExpected(failure, "environment") : failure;
     }
   };
 

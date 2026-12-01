@@ -46,6 +46,29 @@ function publish(next: CloudAccountState | null): void {
   if (next === account) return;
   account = next;
   for (const listener of listeners) listener();
+  publishRoutedParents(next);
+}
+
+/**
+ * The chats the account server names as ones that made a lane on DAEX Cloud
+ * (`sponsoredCards.routed.parentChats`), with their own listeners, told only
+ * when that list changes: a chat on the person's own machine watches this, not
+ * the account, so while routed cards are off it costs no subscription to the
+ * account read and never redraws for it.
+ */
+let routedParents: ReadonlySet<string> = new Set();
+const routedListeners = new Set<() => void>();
+
+function publishRoutedParents(next: CloudAccountState | null): void {
+  const list = next?.sponsoredCards?.routed?.parentChats ?? [];
+  if (list.length === routedParents.size && list.every((chatId) => routedParents.has(chatId))) return;
+  routedParents = new Set(list);
+  for (const listener of routedListeners) listener();
+}
+
+function subscribeRoutedParents(listener: () => void): () => void {
+  routedListeners.add(listener);
+  return () => routedListeners.delete(listener);
 }
 
 /**
@@ -139,15 +162,17 @@ export async function setCloudSponsoredConsent(consent: CloudSponsoredChoice, co
 /**
  * Saves the account's answer to the ADE Free Models sheet on the server, then
  * every surface here sees it. Throws when it couldn't save. Account level: the
- * answer holds on every machine, the phone and the web.
+ * answer holds on every machine, the phone and the web. `termsVersion`: the
+ * version of the sheet's text shown with this answer
+ * (`ADE_FREE_MODELS_SHEET_TERMS_VERSION`); left out when no sheet was shown.
  */
-export async function setCloudFreeModelsConsent(consent: CloudSponsoredConsent): Promise<CloudFreeModelsState> {
+export async function setCloudFreeModelsConsent(consent: CloudSponsoredConsent, termsVersion?: number): Promise<CloudFreeModelsState> {
   const set = window.ade?.cloud?.setFreeModelsConsent;
   if (!set) throw new Error(`${BRAND.NAME} can't save that here.`);
   const current = generation;
   let next: CloudFreeModelsState | null;
   try {
-    next = await set(consent);
+    next = await set(consent, termsVersion);
   } catch (error) {
     if (current === generation) refreshCloudAccount();
     throw error;
@@ -278,6 +303,39 @@ const notPriced = () => false;
 export function useCloudAccountPhonePriced(active = true): boolean {
   const enabled = useAdeCloudEnabled() && active;
   return useSyncExternalStore(enabled ? subscribe : noop, enabled ? phonePriced : notPriced, notPriced);
+}
+
+/** A chat's moment read of the account (`useCloudRoutedParent`): at most one a minute in this window, and none within a minute of any read. */
+const MOMENT_READ_MS = 60_000;
+let momentReadAt = 0;
+
+function readAtMoment(): void {
+  const now = Date.now();
+  if (now - lastAccountAt < MOMENT_READ_MS || now - momentReadAt < MOMENT_READ_MS) return;
+  momentReadAt = now;
+  refreshCloudAccount();
+}
+
+/**
+ * Whether the account server names `chatId` as a chat that made a lane on DAEX
+ * Cloud (`publishRoutedParents`). It subscribes to nothing but that list: the
+ * account is read once when the chat mounts and nothing read it yet in this
+ * window (a cold start), and, only while the account read names routed cards
+ * and this chat is not named yet, once as each of its turns ends (a turn that
+ * launched a lane). Never on a timer; at most one such read a minute.
+ */
+export function useCloudRoutedParent(chatId: string | null, active = true, turnActive = false): boolean {
+  const enabled = useAdeCloudEnabled(active) && active && chatId != null;
+  const parent = useSyncExternalStore(
+    enabled ? subscribeRoutedParents : noop,
+    enabled ? () => routedParents.has(chatId!) : notPriced,
+    notPriced,
+  );
+  useEffect(() => {
+    if (!enabled || parent || turnActive) return;
+    if (lastAccountAt === 0 || account?.sponsoredCards?.routed) readAtMoment();
+  }, [enabled, parent, turnActive]);
+  return parent;
 }
 
 export function useCloudAccount(active = true): CloudAccountState | null {

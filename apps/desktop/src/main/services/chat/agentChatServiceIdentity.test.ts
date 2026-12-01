@@ -999,7 +999,7 @@ describe("createAgentChatService", () => {
       db.close();
     });
 
-    it("clears the stored preference when the CTO lands on a provider that cannot steer a live turn", async () => {
+    it("refuses to move the CTO onto a provider that cannot steer a live turn", async () => {
       const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
       const { service } = createService({ ctoStateService, ctoMemoryService });
 
@@ -1007,17 +1007,19 @@ describe("createAgentChatService", () => {
         identityKey: "cto",
         laneId: "lane-1",
       });
+      const providerBefore = session.provider;
 
       // Droid can only stage a mid-turn message, which is the one thing a CTO
-      // thread cannot live with. The write is normalized away rather than kept,
-      // so the surface falls back to its picker instead of silently running on
-      // a model that would hold every child report until the turn ends.
-      await service.updateSession({
+      // thread cannot live with: it would hold every child report until the
+      // turn ends. The switch is refused, so the CTO and its stored preference
+      // stay where they were.
+      await expect(service.updateSession({
         sessionId: session.id,
         modelId: "droid/gpt-6-luna",
-      });
+      })).rejects.toThrow(/steer a live turn/);
 
-      expect(ctoStateService.getIdentity().modelPreferences).toBeNull();
+      expect((await service.getSessionSummary(session.id))?.provider).toBe(providerBefore);
+      expect(ctoStateService.getIdentity().modelPreferences?.modelId).not.toBe("droid/gpt-6-luna");
 
       db.close();
     });

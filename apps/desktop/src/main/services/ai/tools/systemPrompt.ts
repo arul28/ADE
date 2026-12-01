@@ -1,5 +1,5 @@
 import { buildAdeCliAgentGuidance } from "../../../../shared/adeCliGuidance";
-import { describeAdeCloudComputer } from "../../adeCloud/cloudComputerRules";
+import { describeAdeCloudComputer, laneWriteScopeSentence } from "../../adeCloud/cloudComputerRules";
 import { adePromptAgentSkillRoots } from "../../skills/agentSkillRuntimeService";
 
 /**
@@ -258,7 +258,7 @@ export function buildCodingAgentSystemPrompt(args: {
 
   return [
     `${ADE_AGENT_PROMPT_OPENING} ${args.cwd}.`,
-    "Edit files and run mutating commands only inside this worktree, unless DAEX relaunches you in another lane. Reading outside it is fine.",
+    laneWriteScopeSentence("Edit files and run mutating commands only inside this worktree, unless DAEX relaunches you in another lane. Reading outside it is fine."),
     ...(runtime
       ? [
           "",

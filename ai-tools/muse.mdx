@@ -1,0 +1,70 @@
+---
+title: "Muse Code"
+description: "Run Meta's Muse Code in DAEX as a chat or as its own CLI, with your Meta sign-in or a Meta API key."
+icon: "meta"
+---
+
+Muse Code is Meta's coding agent. DAEX runs its own pinned build of Muse for each machine, downloaded the first time it is needed (a large download, over 350 MB).
+
+<Frame caption="Muse Code in Settings › Providers: its sign-in, status and models on this machine.">
+  <img src="/media/current/provider-muse.jpg" alt="The Muse Code page in DAEX Settings › Providers" />
+</Frame>
+
+## Connect
+
+<Steps>
+  <Step title="Open Settings › Providers › Muse Code">
+    Pick the machine at the top. If Muse is not downloaded yet, start the download there and wait for it to finish.
+  </Step>
+  <Step title="Sign in or add a key">
+    Choose **Sign in to Muse** to run `muse login` for your Meta account, or add a Meta API key (`META_API_KEY`) in the **API keys** panel.
+  </Step>
+</Steps>
+
+- **DAEX Cloud.** Save a Meta API key for DAEX Cloud (make one on Meta's developer site). A Muse login on your computer is not copied to cloud computers.
+
+## Chat and CLI
+
+| Surface | How DAEX runs it | What DAEX sees |
+|---|---|---|
+| **Chat** | `muse serve`, spoken to over the Muse Session Protocol. | Typed events: turns, tool calls, approvals, usage, compaction. |
+| **CLI** | The `muse` program in a DAEX terminal. | The screen only. Turn status is read from output and quiet time. |
+
+## Permission modes
+
+| Mode | What it does | Chat | CLI |
+|---|---|:-:|:-:|
+| **Plan** | Read-only planning with DAEX's guidance (runs on Read-only). | Yes | Yes |
+| **Read-only** | Muse refuses any tool call its rules do not already allow. | Yes | Yes |
+| **Ask** | Muse asks before any tool call its rules do not already allow. | Yes | Yes |
+| **Auto** | Muse's default: sandboxed work runs, and Muse asks when it needs more. | Yes | Yes |
+| **Full access** | Muse runs every tool call without asking. | Yes | Yes |
+
+In a terminal, DAEX can also defer to your own Muse settings. See [Permissions](/configuration/permissions).
+
+## Models
+
+The picker lists Muse's models. Muse is not available as a harness for [custom providers](/configuration/ai-providers#custom-providers).
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Muse is still downloading">
+    The provider page shows progress. The download runs on the machine the page shows, so it keeps going if you close Settings.
+  </Accordion>
+  <Accordion title="Muse asks you to update DAEX">
+    Meta can require a newer Muse than the one DAEX pinned. DAEX moves to a newer Muse build on its own when one is available; otherwise update DAEX.
+  </Accordion>
+  <Accordion title="Muse works on my computer but not on DAEX Cloud">
+    Muse logins do not travel. Save a Meta API key for DAEX Cloud.
+  </Accordion>
+</AccordionGroup>
+
+<CardGroup cols={2}>
+  <Card title="AI providers" icon="brain" href="/configuration/ai-providers">
+    Sign-ins, API keys, custom providers and free models.
+  </Card>
+  <Card title="Agents and models" icon="robot" href="/concepts/agents-and-models">
+    All 13 agents, chats vs CLI sessions, and the model picker.
+  </Card>
+</CardGroup>

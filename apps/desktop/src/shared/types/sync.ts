@@ -2,9 +2,11 @@ import type {
   AgentChatCodexApprovalPolicy,
   AgentChatCodexConfigSource,
   AgentChatCodexSandbox,
+  AgentChatDevinPermissionMode,
   AgentChatDroidPermissionMode,
   AgentChatEventEnvelope,
   AgentChatEventHistoryPage,
+  AgentChatMusePermissionMode,
   AgentChatPermissionMode,
   AgentChatSpawnKind,
 } from "./chat";
@@ -896,6 +898,20 @@ export type SyncAccountDirectoryHealth = {
    * built before this field never send it.
    */
   revokedAt?: string | null;
+  /**
+   * The current refusal signed this computer out (`signOut: true` on the
+   * directory's answer, or `machine_signed_out`). Optional for the same
+   * reason as `revokedAt`.
+   */
+  signOut?: boolean | null;
+  /**
+   * Epoch ms at which the person hid this computer from the account's list
+   * ("Forget"), while the directory answers its heartbeat `forgotten: true`.
+   * It is still signed in; the publisher beats every 10 minutes and a
+   * deliberate reconnect (`pairing: true`) lists it again. Optional for the
+   * same reason as `revokedAt`.
+   */
+  forgottenAt?: number | null;
   /**
    * Epoch ms at which the automatic repair stopped trying for the current
    * refusal. Cleared by the next successful publish. Optional for the same
@@ -2940,6 +2956,10 @@ export type SyncStartCliSessionArgs = {
   provider: SyncCliLaunchProvider;
   permissionMode?: AgentChatPermissionMode | null;
   droidPermissionMode?: AgentChatDroidPermissionMode | null;
+  /** Muse's own mode; the host keeps it only for a Muse start (`trackedCliNativeModes`). */
+  musePermissionMode?: AgentChatMusePermissionMode | null;
+  /** Devin's terminal mode; the host keeps it only for a Devin start. */
+  devinPermissionMode?: AgentChatDevinPermissionMode | null;
   title?: string | null;
   initialInput?: string | null;
   cols?: number;
@@ -3132,6 +3152,7 @@ export type SyncRemoteCommandAction =
   | "archive.restore"
   | "archive.delete"
   | "lanes.delete"
+  | "lanes.deleteIfUnused"
   | "lanes.listDeleted"
   | "lanes.restoreDeleted"
   | "lanes.removeDeleted"
@@ -3272,6 +3293,8 @@ export type SyncRemoteCommandAction =
   | "chat.resumeUsageLimitNow"
   | "chat.continueUsageLimitOnAlternate"
   | "chat.switchAccount"
+  | "chat.getFallbackChain"
+  | "chat.setFallbackChain"
   | "chat.setScheduledWorkPaused"
   | "chat.setScheduledWorkItemPaused"
   | "chat.runScheduledWorkNow"

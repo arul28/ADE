@@ -37,6 +37,12 @@ access, credits and limits; clients only show the answer.
   phone. Every command but `status`, `build` and `build-log` starts a phone
   (reads too), idle minutes count, and a phone stops after 5 idle minutes (`CLOUD_PHONE_IDLE_SECONDS`) or 2 hours
   (`CLOUD_PHONE_MAX_MINUTES`). Batch work.
+- **Not on a DAEX Cloud Mac.** That Mac runs its own simulator, so on it
+  `daex devices use ios@cloud` and `daex apple --machine cloud` refuse
+  (`CLOUD_MAC_RUNS_ITS_OWN_SIMULATOR`), `daex devices` lists no `ios@cloud`,
+  and a saved `ios@cloud` is set aside with a note. The Work tools pane sets it
+  aside too (`chosenMachineFor`). A cloud chat's `use ios@<name>` also refuses
+  another DAEX Cloud computer; the person's own machines stay allowed.
 - **`keepAlive` never starts a phone.** A brain without the token sends
   `attach`, which answers 409 `phone_not_running`.
 - **Older brains** (before 1.2.131) have no `cloud_phone` domain. Clients say to

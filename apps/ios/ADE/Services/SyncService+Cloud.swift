@@ -91,6 +91,23 @@ struct CloudPhoneMachine: Decodable, Identifiable, Equatable, Hashable {
   struct LaneWork: Decodable, Equatable {
     let unpushed: Bool?
     let prState: String?
+    /// When the computer read it (ms since 1970); an older server leaves it out.
+    let checkedAt: Double?
+
+    private enum CodingKeys: String, CodingKey { case unpushed, prState, checkedAt }
+
+    init(unpushed: Bool?, prState: String?, checkedAt: Double? = nil) {
+      self.unpushed = unpushed
+      self.prState = prState
+      self.checkedAt = checkedAt
+    }
+
+    init(from decoder: Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      unpushed = c.lenient(Bool.self, forKey: .unpushed)
+      prState = c.lenient(String.self, forKey: .prState)
+      checkedAt = c.lenient(Double.self, forKey: .checkedAt).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+    }
   }
 
   let instanceId: String
@@ -217,11 +234,13 @@ struct CloudMacOffer: Decodable, Equatable {
   let creditMilliPerMinute: Double
   /// Pricing v3 only: what it uses each minute at the price with ads. Nil: one price.
   let adCreditMilliPerMinute: Double?
+  /// A Mac stops this many minutes after its work stops; an older server leaves it out.
+  let stopAfterIdleMinutes: Int?
   let summary: String?
   let keeps: String?
   let providers: [Provider]
 
-  private enum CodingKeys: String, CodingKey { case label, cpu, memoryGb, driveGb, creditMilliPerMinute, adCreditMilliPerMinute, summary, keeps, providers }
+  private enum CodingKeys: String, CodingKey { case label, cpu, memoryGb, driveGb, creditMilliPerMinute, adCreditMilliPerMinute, stopAfterIdleMinutes, summary, keeps, providers }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -231,6 +250,7 @@ struct CloudMacOffer: Decodable, Equatable {
     driveGb = try c.decode(Double.self, forKey: .driveGb)
     creditMilliPerMinute = try c.decode(Double.self, forKey: .creditMilliPerMinute)
     adCreditMilliPerMinute = c.lenient(Double.self, forKey: .adCreditMilliPerMinute)
+    stopAfterIdleMinutes = c.lenient(Double.self, forKey: .stopAfterIdleMinutes).flatMap { $0.isFinite && $0 >= 1 ? Int($0.rounded()) : nil }
     summary = c.lenient(String.self, forKey: .summary).flatMap { nonEmptyTrimmed($0) }
     keeps = c.lenient(String.self, forKey: .keeps).flatMap { nonEmptyTrimmed($0) }
     providers = c.lenient([Provider].self, forKey: .providers) ?? []
@@ -241,9 +261,15 @@ struct CloudMacOffer: Decodable, Equatable {
 /// `running`, `stopping`, `stopped`, with why a start failed and its drive.
 struct CloudMacState: Codable, Equatable {
   struct Drive: Codable, Equatable {
+    /// While it runs: the drive as this run's brain last reported it (bytes). The server sends it only from this run.
+    struct Live: Codable, Equatable {
+      let usedBytes: Double
+      let totalBytes: Double
+    }
     let sizeGb: Double
     let usedGb: Double?
     let savedAt: Double?
+    var live: Live? = nil
   }
   let state: String
   let since: Double?

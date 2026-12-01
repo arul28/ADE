@@ -115,6 +115,7 @@ import { createDiskPressureMonitor } from "../../desktop/src/main/services/stora
 import { isAdeCloudComputer } from "../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { fallbackCommitIdentity } from "./services/github/cloudGitIdentity";
 import { registerRemoteWorkShellCheck } from "../../desktop/src/main/services/remoteWork/remoteWorkCopyService";
+import { isRemoteWorkScratchTerminal } from "../../desktop/src/main/services/remoteWork/remoteWorkScratch";
 import { createStorageInsightsService } from "../../desktop/src/main/services/storage/storageInsightsService";
 import {
   createProjectHealthService,
@@ -211,6 +212,7 @@ import {
   type UsageTrackingHost,
 } from "../../desktop/src/main/services/usage/usageTrackingService";
 import { createBudgetCapService } from "../../desktop/src/main/services/usage/budgetCapService";
+import { installedSpendCapAccount } from "../../desktop/src/main/services/usage/spendCapAccount";
 import { getSharedTurnUsageLedger } from "../../desktop/src/main/services/usage/turnUsageLedger";
 import {
   attachSharedUsageResearchUploader,
@@ -235,6 +237,8 @@ import {
   captureAgentTurnSettledAnalytics,
   captureChatAutoResumeAnalytics,
   captureChatCompactionAnalytics,
+  captureChatHandoffReplayAnalytics,
+  captureChatSideChatAnalytics,
   captureAppControlAnalytics,
   captureMacDesktopAnalytics,
   captureAppleDeviceAnalytics,
@@ -247,9 +251,11 @@ import {
   captureRemoteWorkAnalytics,
   captureSessionMetadataRegeneratedAnalytics,
 } from "../../desktop/src/main/services/analytics/agentTurnProductAnalytics";
+import { addFeatureFoundSink, createFeatureFoundRecorder } from "../../desktop/src/main/services/onboarding/featureFound";
 import {
   captureAutomationRunOnChangedAnalytics,
   captureChatAccountSwitchedAnalytics,
+  captureFallbackChainAnalytics,
   captureNewLaneLaunchAnalytics,
   capturePendingInputDismissedAnalytics,
   captureSessionImportAnalytics,
@@ -392,7 +398,7 @@ import type { createFileService } from "../../desktop/src/main/services/files/fi
 import type { AppNavigationRequest, AppNavigationResult, PortLease, SyncRoleSnapshot, PrSummary } from "../../desktop/src/shared/types";
 import type { PrEventPayload } from "../../desktop/src/shared/types/prs";
 import type { AndroidEmulatorServiceApi } from "../../desktop/src/shared/types/androidEmulator";
-import { createAutomationService } from "../../desktop/src/main/services/automations/automationService";
+import { createAutomationService, dispatchLaneAutomation } from "../../desktop/src/main/services/automations/automationService";
 import { createAutomationPlannerService } from "../../desktop/src/main/services/automations/automationPlannerService";
 import {
   createAutomationAdeActionLookup,
@@ -449,6 +455,7 @@ import {
   noteCliTurnEndedForMcp,
   notePrChangesForMcp,
   notePrEventForMcp,
+  noteChatProofForMcp,
   registerMcpChatSource,
   findTurnFinalReply,
 } from "./services/remoteMcp/remoteMcpEventHub";
@@ -1498,6 +1505,8 @@ export async function createAdeRuntime(args: {
     const cloudLaneNameSyncRef: { current: CloudLaneNameSync | null } = { current: null };
     // The account lane index (accountLaneIndexPublisher.ts): set once the lane and PR services exist.
     const accountLanesRef: { note: (() => void) | null } = { note: null };
+    // Lane automations (lane.created / lane.archived): set once the automation service exists.
+    const laneAutomationsRef: { current: Pick<ReturnType<typeof createAutomationService>, "onLaneCreated" | "onLaneArchived"> | null } = { current: null };
     let linearIssueTrackerRef: ReturnType<typeof createLinearIssueTracker> | null = null;
     let githubServiceRef: ReturnType<typeof createGithubService> | null = null;
     let jiraServiceRef: ReturnType<typeof createJiraService> | null = null;
@@ -1549,6 +1558,7 @@ export async function createAdeRuntime(args: {
         // them in every browser, and close none.
         if (event.type === "lane-deleted" && event.laneId) cloudChatUploaderRef.current?.noteLaneDeleted(event.laneId);
         accountLanesRef.note?.();
+        dispatchLaneAutomation(laneAutomationsRef.current, event);
         // Lane sharing: an archived lane pauses its shares (guests are closed
         // and refused until it is unarchived); a deleted lane ends them. Shares
         // key on the lane id, so a rename or a branch change only tells the
@@ -1800,6 +1810,16 @@ export async function createAdeRuntime(args: {
       accountVaultStore,
       passwordService,
     } = accountRuntimeLifecycle;
+    if (accountSettingsStore) {
+      // Features this machine's actions find go on the account under its own key.
+      teardown.push(addFeatureFoundSink(createFeatureFoundRecorder({
+        store: accountSettingsStore,
+        getDeviceId: accountRuntimeLifecycle.getAccountDeviceId,
+        getAccountUserId: accountRuntimeLifecycle.getAccountUserId,
+        onFound: () => pushEvent("runtime", { type: "account_settings_changed" }),
+        logger,
+      })));
+    }
     // The registry's secret values for the tracked agent CLIs this brain
     // starts (`trackedCliUserMcp.ts`): one account vault per brain process.
     if (accountVaultStore) {
@@ -1881,6 +1901,10 @@ export async function createAdeRuntime(args: {
       newLaneSettings,
     });
 
+    // The spend cap (budgetCapService.ts), made further down; the chat
+    // service's send check and the account sync below reach it late-bound.
+    let spendCapServiceRef: ReturnType<typeof createBudgetCapService> | null = null;
+
     // Automation rules follow the account too: rows per rule under the
     // repository, each run only by its home computer. Rules already in
     // `.ade/local.yaml` move once the store has synced (so another computer's
@@ -1914,6 +1938,8 @@ export async function createAdeRuntime(args: {
               // (write-if-absent), and the old per-computer new-lane choices.
               projectConfigService.moveSettingsToAccount();
               newLaneSettings.adoptLegacySettings();
+              // The old spend cap in `.ade/local.yaml` moves to the account once.
+              spendCapServiceRef?.moveLocalCapToAccount();
             }
             const moved = projectConfigService.migrateAutomationRulesToAccount();
             const settled = projectConfigService.reconcileAutomationRules({ confirmed: confirmed && moved.moved === 0 });
@@ -2194,6 +2220,13 @@ export async function createAdeRuntime(args: {
       diskPressureMonitor,
       // An ADE Cloud computer that the server deletes now opens no new terminal (`cloudDeleteFreeze.ts`).
       ...(isAdeCloudComputer() ? { launchRefusal: () => cloudDeleteFreezeRefusal() } : {}),
+      // The spend cap warns a CLI (it can't be stopped mid-turn); late-bound, made below.
+      launchSpendNotice: async ({ provider }) => {
+        const decision = await spendCapServiceRef?.checkSpendCap({ surface: "cli", provider });
+        return decision && decision.action !== "allow" && decision.message
+          ? `${decision.message} CLI sessions are warned, not stopped.`
+          : null;
+      },
       onSessionEnded: (event) => {
         void sessionDeltaService.computeSessionDelta(event.sessionId).catch((error) => {
           logger.warn("runtime.session_delta_compute_failed", {
@@ -2246,11 +2279,12 @@ export async function createAdeRuntime(args: {
     // A chat on another machine runs commands in a work copy here; its shells
     // are this runtime's terminals (remoteWorkCopyService.ts).
     // A row still marked running after its PTY ended does not count: only a live PTY does.
+    // Neither does a `--no-code` command: it runs in a scratch folder, never in the copy.
     teardown.push(registerRemoteWorkShellCheck(
       projectRoot,
       (owner, ignoring) =>
         ptyService.list({ chatSessionId: owner, status: "running", limit: null })
-          .some((row) => !ignoring.has(row.id) && ptyService.hasLivePty(row.id)),
+          .some((row) => !ignoring.has(row.id) && !isRemoteWorkScratchTerminal(row.id) && ptyService.hasLivePty(row.id)),
       // Its chat was archived or deleted on its own machine: every shell it runs here stops.
       (owner) => {
         for (const row of ptyService.list({ chatSessionId: owner, status: "running", limit: null })) {
@@ -2439,7 +2473,13 @@ export async function createAdeRuntime(args: {
       projectId,
       projectRoot,
       logger,
-      onEvent: (event) => pushEvent("runtime", { type: "computer_use_event", event }),
+      onEvent: (event) => {
+        pushEvent("runtime", { type: "computer_use_event", event });
+        // DAEX MCP Events: a picture or video filed in a chat is `chat.proof` (the hub keeps only chat-owned proof).
+        if (event.type !== "artifact-ingested") return;
+        const [artifact] = computerUseArtifactBrokerService.listArtifacts({ artifactId: event.artifactId, limit: 1 });
+        if (artifact) noteChatProofForMcp(mcpProjectId, artifact);
+      },
     });
     /**
      * Apple device settings are per computer (Settings › This computer › Apple
@@ -3333,6 +3373,7 @@ export async function createAdeRuntime(args: {
     let linearAgentRuntime: LinearAgentRuntime | null = null;
     if (resolvedArgs.chatRuntime === "agent") {
       agentChatService = createAgentChatService({
+        mcpHubProjectId: mcpProjectId,
         listActivePrWatches: () => headlessLinearServices.prService.chatWatchStore.activeBySession(),
         machineAdeHome: resolveMachineAdeLayout().adeDir,
         // One value per machine: this brain decides its own resumes.
@@ -3398,6 +3439,12 @@ export async function createAdeRuntime(args: {
         issueTrackerService,
         prService: headlessLinearServices.prService,
         diskPressureMonitor,
+        // The spend cap, asked before a send starts a turn (budgetCapService.checkSpendCap).
+        spendCapGate: async (gate) => spendCapServiceRef
+          ? await spendCapServiceRef.checkSpendCap(gate)
+          : { action: "allow", message: null, noticeKey: null, capSource: "none" },
+        // The CTO's getBudgetStatus tool reads the same caps and spend.
+        getBudgetService: () => spendCapServiceRef,
         // An ADE Cloud computer that the server deletes now takes no new turn (`cloudDeleteFreeze.ts`).
         ...(isAdeCloudComputer() ? { turnStartRefusal: () => cloudDeleteFreezeRefusal() } : {}),
         // A scheduled wake on an ADE Cloud computer that just started: when the chat's provider isn't
@@ -3622,6 +3669,16 @@ export async function createAdeRuntime(args: {
           projectId,
           event,
         }),
+        onChatHandoffReplay: (event) => captureChatHandoffReplayAnalytics({
+          analytics: productAnalyticsService,
+          projectId,
+          event,
+        }),
+        onSideChatOutcome: (event) => captureChatSideChatAnalytics({
+          analytics: productAnalyticsService,
+          projectId,
+          event,
+        }),
         onCtoMessageReaction: () => reportCtoMessageReaction(productAnalyticsService),
         onAutoResumeOutcome: (properties) => captureChatAutoResumeAnalytics({
           analytics: productAnalyticsService,
@@ -3635,6 +3692,13 @@ export async function createAdeRuntime(args: {
         onAccountSwitched: ({ provider }) => captureChatAccountSwitchedAnalytics({
           analytics: productAnalyticsService,
           surface: "api",
+          provider,
+        }),
+        onFallbackChainOutcome: ({ action, outcome, provider }) => captureFallbackChainAnalytics({
+          analytics: productAnalyticsService,
+          surface: "api",
+          action: action === "set" ? "fallback_chain_set" : "fallback_chain_moved",
+          outcome,
           provider,
         }),
         onSessionEnded: (event) => {
@@ -3944,6 +4008,7 @@ export async function createAdeRuntime(args: {
       })
       : null;
     automationServiceRef = automationService;
+    laneAutomationsRef.current = automationService;
     if (automationService) {
       // A rule edited, added, deleted or re-homed on another computer reaches
       // this one through the account store; reschedule and tell the editor.
@@ -4773,7 +4838,43 @@ export async function createAdeRuntime(args: {
       logger,
       projectConfigService,
       usageTrackingService,
+      projectRoot,
+      // The account's cap (repository and all-projects rows) and its counted
+      // dollars; signed out, or a folder with no GitHub origin, keeps this
+      // computer's cap in `.ade/local.yaml`.
+      account: accountSettingsStore
+        ? {
+            readSetting: (scope, key) => accountSettingsStore.get(scope, key),
+            writeSetting: (scope, key, value) => accountSettingsStore.set(scope, key, value),
+            signedIn: () => accountAuthService.getStatus().signedIn,
+            accountUserId: () => accountAuthService.getStatus().userId ?? null,
+            repositoryKeys: ctoRepoKeys,
+            spend: installedSpendCapAccount,
+            computerName: () => os.hostname().replace(/\.local$/i, ""),
+            machineKey: () => {
+              try {
+                return cloudRelayStore.getMachineIdentity().machineKey;
+              } catch (error) {
+                logger.warn("budgetCap.machine_key_failed", { error: error instanceof Error ? error.message : String(error) });
+                return null;
+              }
+            },
+          }
+        : null,
+      ledger: getSharedTurnUsageLedger(resolveMachineAdeLayout().adeDir, logger).store,
     });
+    spendCapServiceRef = budgetCapService;
+    // The rules' sync above moves the old cap once the account answered; it
+    // may have answered before this service existed, so ask once more here.
+    if (accountSettingsStore) {
+      void accountSettingsStore.sync()
+        .then((status) => {
+          if (status === "ready") budgetCapService.moveLocalCapToAccount();
+        })
+        .catch((error: unknown) => {
+          logger.warn("budgetCap.account_sync_failed", { error: error instanceof Error ? error.message : String(error) });
+        });
+    }
     // Cloud tunnel relay (phone → Cloudflare DO → this brain). The store
     // instance is shared with the sync service so the relay candidate in
     // pairingConnectInfo and the tunnel client use one machine identity.

@@ -13,7 +13,7 @@ before the thread opens. This is separate from DAEX's `permissions` policy below
 Provider accounts and login isolation are covered in [Accounts](/sdk/accounts).
 
 <Warning>
-An unanswered approval blocks the turn. The runtime has no timeout — the turn stays parked until you call `approve()` or `interrupt()`. Render a card for every `approval_request` you receive, pass `fallback: "deny"` so nothing ever asks, or set [`approvalTimeoutMs`](#approval-timeout) so the SDK declines what nobody answers.
+An unanswered approval blocks the turn. The runtime has no timeout: the turn stays parked until you call `approve()` or `interrupt()`. Render a card for every `approval_request` you receive, pass `fallback: "deny"` so nothing ever asks, or set [`approvalTimeoutMs`](#approval-timeout) so the SDK declines what nobody answers.
 </Warning>
 
 ## What `"default"` actually does
@@ -50,7 +50,7 @@ const thread = await ade.threads.open("assistant", {
 | `allowedTools` | Runs without asking. Exact names, or a trailing `*` for a prefix. |
 | `deniedTools` | Refused outright, never asked about. |
 | `autoApproveMcpServers` | Every tool of these servers is allowed. Identical to `mcp:<server>:*`. |
-| `sandboxRoot` | Absolute path. File writes inside it auto-approve, as do Codex commands, file changes, and permission escalations; outside they follow `fallback`. A relative path is judged against the request's own working directory, and falls through when there is none. Claude's `Bash` names no path, so a command follows the tool rules and `fallback` rather than the root. Not applied on Claude under `fallback: "deny"` — see below. |
+| `sandboxRoot` | Absolute path. File writes inside it auto-approve, as do Codex commands, file changes, and permission escalations; outside they follow `fallback`. A relative path is judged against the request's own working directory, and falls through when there is none. Claude's `Bash` names no path, so a command follows the tool rules and `fallback` rather than the root. Not applied on Claude under `fallback: "deny"`: see below. |
 | `fallback` | **Required.** What happens to everything unmatched. |
 | `approvalTimeoutMs` | Optional. The SDK declines an approval that nobody answered in this many milliseconds. See [Approval timeout](#approval-timeout). |
 
@@ -62,8 +62,8 @@ On Codex the rungs depend on the request. A shell command, a file change or a pe
 
 `fallback` is required on purpose. A policy with no fallback has no answer for an unmatched tool, and defaulting to `"ask"` would silently park the turn for a host that built no approval UI. Choose it deliberately:
 
-- `"deny"` — nothing ever asks. The turn cannot park. This is what a host with no approval UI wants. On Claude it is also the stronger of the two: it takes the unnamed tools away rather than gating them.
-- `"ask"` — unmatched tools emit `approval_request` and wait for `approve()`.
+- `"deny"`: nothing ever asks. The turn cannot park. This is what a host with no approval UI wants. On Claude it is also the stronger of the two: it takes the unnamed tools away rather than gating them.
+- `"ask"`: unmatched tools emit `approval_request` and wait for `approve()`.
 
 ### One exemption from asking
 
@@ -73,7 +73,7 @@ The check is literal membership of that list, never a substring. It cannot reach
 
 Name a built-in in `deniedTools` to override the exemption, or use `fallback: "deny"`, under which nothing unmatched runs at all.
 
-`deniedTools` outranks everything, including a tool that would otherwise let itself through. Claude's `AskUserQuestion` and DAEX's own `ask_user` normally skip the card, because each carries its own answer UI and a generic "Allow this tool?" card would hide the real question behind an extra click. Naming either in `deniedTools` still refuses it. The mirror also holds: an `allowedTools` entry means a tool may run, not that it skips its own machinery — allow-listing `AskUserQuestion` lets it ask, it does not answer for the user.
+`deniedTools` outranks everything, including a tool that would otherwise let itself through. Claude's `AskUserQuestion` and DAEX's own `ask_user` normally skip the card, because each carries its own answer UI and a generic "Allow this tool?" card would hide the real question behind an extra click. Naming either in `deniedTools` still refuses it. The mirror also holds: an `allowedTools` entry means a tool may run, not that it skips its own machinery: allow-listing `AskUserQuestion` lets it ask, it does not answer for the user.
 
 ### When Claude asks DAEX's gate
 
@@ -93,7 +93,7 @@ Against Agent SDK 0.3.258, `canUseTool` did not fire on any permission mode trie
 
 A deny fallback is expressed in what the thread is given, not in what it is asked:
 
-- Every Claude mutating built-in your policy does not name is denied up front: `Bash`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Agent`, `Task`, `KillShell`. Only an explicit `allowedTools` entry keeps one. Read-only built-ins stay available — a deny fallback stops the agent changing things, it does not blind it.
+- Every Claude mutating built-in your policy does not name is denied up front: `Bash`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Agent`, `Task`, `KillShell`. Only an explicit `allowedTools` entry keeps one. Read-only built-ins stay available: a deny fallback stops the agent changing things, it does not blind it.
 - MCP is restricted to the servers your policy names, drawn from `autoApproveMcpServers` and every `mcp:<server>:…` entry in `allowedTools`. A server you never name is unreachable, **including one you supplied yourself in `mcpServers`**. Name it in the policy to use it.
 - The `canUseTool` gate is also wired, and it denies everything unmatched. It is a second line, not the first.
 
@@ -104,10 +104,10 @@ Two clauses do not survive this, and the thread's `permissionCapability` reports
 **An `allowedTools` entry naming one MCP tool admits its whole server.** The allowlist is per-server, so letting `mcp:srv:search` run makes `srv` reachable. Only the per-call `canUseTool` gate then refuses `mcp:srv:delete`. On 0.3.280 that gate fires for MCP tools, but a Claude setting that you load through `settingSources` can approve the tool before the gate is asked. A policy in that shape reports `best-effort` with a residual naming the servers whose unnamed tools only the gate refuses:
 
 ```ts
-// enforced — the whole server was the stated intent
+// enforced - the whole server was the stated intent
 permissions: { allowedTools: ["mcp:srv:*"], fallback: "deny" }
 
-// best-effort — only the per-call gate refuses mcp:srv:delete
+// best-effort - only the per-call gate refuses mcp:srv:delete
 permissions: { allowedTools: ["mcp:srv:search"], fallback: "deny" }
 ```
 
@@ -119,7 +119,7 @@ Under `fallback: "ask"` none of this applies: no tools are removed from the cata
 
 ## Tool names are provider-neutral
 
-MCP tools are named `mcp:<server>:<tool>`, or `mcp:<server>:*` for all of them. The runtime translates to each provider's own spelling — Claude writes `mcp__server__tool`.
+MCP tools are named `mcp:<server>:<tool>`, or `mcp:<server>:*` for all of them. The runtime translates to each provider's own spelling: Claude writes `mcp__server__tool`.
 
 The CTO's tool server is `daex-cto`. Its old name, `ade-cto`, is a deprecated alias: a rule naming `mcp:ade-cto:…` still matches the server, so an existing deny rule keeps refusing. Write `daex-cto` in new policies.
 
@@ -147,7 +147,7 @@ if (thread.permissionCapability?.level !== "enforced") {
 }
 ```
 
-`permissionCapability` is `null` when the thread opened with a preset rather than a policy, and also when an older runtime reported nothing — treat the second case as unenforced.
+`permissionCapability` is `null` when the thread opened with a preset rather than a policy, and also when an older runtime reported nothing: treat the second case as unenforced.
 
 The SDK logs the same two shapes at open time: one line naming any server you supplied in `mcpServers` that a deny fallback blocks, and one naming any allow entry that admits a whole server. Neither widens the policy; both exist because neither has a symptom you would otherwise see.
 
@@ -156,7 +156,7 @@ The SDK logs the same two shapes at open time: one line naming any server you su
 
 **An escape needs a `sandboxRoot` to be auto-accepted.** A policy that names one auto-accepts escapes contained by it and sends the rest to `fallback`. A policy with no `sandboxRoot` approved no directory, so every escape goes straight to `fallback`: `"ask"` parks it on an `approval_request`, `"deny"` declines it. The presence of a policy object is not itself an approval of the working directory.
 
-**On Codex, `allowedTools`, `deniedTools` and `autoApproveMcpServers` apply to MCP tool calls only.** A Codex command escape is decided by `sandboxRoot` containment and then `fallback`, and the command text is never read. Do not send `deniedTools: ["Bash(rm *)"]` to Codex and read it as a refusal — a `rm` whose working directory sits inside `sandboxRoot` is auto-accepted. To refuse a command on Codex, leave the escape uncontained and set `fallback: "deny"`.
+**On Codex, `allowedTools`, `deniedTools` and `autoApproveMcpServers` apply to MCP tool calls only.** A Codex command escape is decided by `sandboxRoot` containment and then `fallback`, and the command text is never read. Do not send `deniedTools: ["Bash(rm *)"]` to Codex and read it as a refusal: a `rm` whose working directory sits inside `sandboxRoot` is auto-accepted. To refuse a command on Codex, leave the escape uncontained and set `fallback: "deny"`.
 </Note>
 
 ### Codex MCP tool calls
@@ -195,7 +195,7 @@ await thread.approve(itemId, "accept_always"); // and every later one like it
 await thread.approve(itemId, "reject", "not this time");
 ```
 
-`approve()` resolves once the runtime accepts the decision, **not** once the tool has run — the same asymmetry `send()` has.
+`approve()` resolves once the runtime accepts the decision, **not** once the tool has run: the same asymmetry `send()` has.
 
 On a Codex MCP tool approval, `accept_always` tells Codex to remember the answer for this **session** (`persist: "session"`). Before runtime 1.2.81 it sent `"always"`, and Codex then wrote the approval to the user's own `~/.codex/config.toml` for every later chat. The runtime sends `"always"` only when that is the one scope Codex offers.
 
@@ -215,9 +215,9 @@ for (const request of await thread.pendingApprovals()) {
 }
 ```
 
-Requests whose `requestKind` is `"approval"` or `"permissions"` can be answered with `approve()`. A Codex MCP tool approval is `"approval"`. The other kinds — `"question"`, `"structured_question"`, `"plan_approval"`, `"model_selection"` — want prose or a choice this surface cannot carry. Render those read-only rather than offering Allow and Reject for something that wants a sentence.
+Requests whose `requestKind` is `"approval"` or `"permissions"` can be answered with `approve()`. A Codex MCP tool approval is `"approval"`. The other kinds (`"question"`, `"structured_question"`, `"plan_approval"`, `"model_selection"`) want prose or a choice this surface cannot carry. Render those read-only rather than offering Allow and Reject for something that wants a sentence.
 
-`approve()` refuses those four with `invalid_option` rather than sending the decision. The engine would take an `accept` for a question and the request would stay unanswered, so the turn would park while the call resolved — the failure this check exists to make visible.
+`approve()` refuses those four with `invalid_option` rather than sending the decision. The engine would take an `accept` for a question and the request would stay unanswered, so the turn would park while the call resolved: the failure this check exists to make visible.
 
 Against a runtime with no `pendingInputs` action, the SDK reconstructs the list from the events this client observed and logs that it is doing so. That list cannot include anything raised before the client connected.
 

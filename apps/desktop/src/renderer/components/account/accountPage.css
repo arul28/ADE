@@ -185,6 +185,25 @@
   color: var(--kit-text-3);
 }
 
+/* Forgotten computers: hidden from the list, still signed in. */
+.ade-acct-forgotten { border-top: 1px solid color-mix(in srgb, var(--color-fg) 7%, transparent); padding: 8px 10px 8px 8px; }
+.ade-acct-caret-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--kit-text-3);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ade-acct-caret-row:hover { color: var(--color-fg); background: color-mix(in srgb, var(--color-fg) 6%, transparent); }
+.ade-acct-forgotten-list { list-style: none; margin: 4px 0 0; padding: 0 0 0 26px; display: flex; flex-direction: column; gap: 4px; }
+.ade-acct-forgotten-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 32px; font-size: 13px; }
+.ade-acct-forgotten-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--kit-text-2, var(--color-fg)); }
+
 /* The ⋮ menu (portalled). */
 .ade-acct-menu {
   position: absolute;

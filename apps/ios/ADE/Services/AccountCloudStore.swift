@@ -21,6 +21,20 @@ private let accountCloudLog = Logger(subsystem: "com.ade.ios", category: "cloud"
 // loop is `followQueue`, which a chat runs while it is open, the app is in
 // front and one of its messages still waits.
 
+/// The model, level and Fast a person picked for a resting cloud chat since
+/// its last send. A queued message carries them (`CloudChatMessageRequest`'s
+/// `modelId` and `settings`), and the computer applies them before the
+/// message, so a pick never wakes the computer on its own. Nil fields were
+/// not picked; `provider` is the chat's own, as the desktop sends it.
+struct CloudChatPicks: Equatable {
+  var provider: String?
+  var modelId: String?
+  var reasoningEffort: String?
+  var fastMode: Bool?
+
+  var isEmpty: Bool { modelId == nil && reasoningEffort == nil && fastMode == nil }
+}
+
 @MainActor
 final class AccountCloudStore: ObservableObject {
   static let shared = AccountCloudStore()
@@ -387,7 +401,9 @@ final class AccountCloudStore: ObservableObject {
   /// server wakes the chat's own computer (or makes a new one for a lane
   /// whose computer was deleted) and delivers the message once, keyed on
   /// `messageId` (the composer's send id).
-  func queueSend(machineKey: String, chatId: String, messageId: String, text: String, files: [CloudQueuedFile] = [], compactFirst: Bool? = nil, using sync: SyncService) async -> SendOutcome {
+  /// `picks`: the model, level and Fast picked for the resting chat since its
+  /// last send; the computer applies them before the message.
+  func queueSend(machineKey: String, chatId: String, messageId: String, text: String, files: [CloudQueuedFile] = [], compactFirst: Bool? = nil, picks: CloudChatPicks? = nil, using sync: SyncService) async -> SendOutcome {
     let generation = accountGeneration
     guard let client = await sync.cloudServerClient() else { return .failed("Sign in to \(Brand.name) to send this message.") }
     let key = Self.chatKey(machineKey: machineKey, chatId: chatId)
@@ -414,7 +430,7 @@ final class AccountCloudStore: ObservableObject {
     guard generation == accountGeneration else { return .failed("The account changed. Send the message again.") }
     let sizeId = newComputerSizes[machineKey.lowercased()]
     do {
-      let result = try await client.queueMessage(machineKey: machineKey, chatId: chatId, messageId: messageId, text: text, attachments: attachments, sizeId: sizeId, compactFirst: compactFirst)
+      let result = try await client.queueMessage(machineKey: machineKey, chatId: chatId, messageId: messageId, text: text, attachments: attachments, sizeId: sizeId, compactFirst: compactFirst, picks: picks?.isEmpty == false ? picks : nil)
       guard generation == accountGeneration else { return .failed("The account changed. Send the message again.") }
       upsert(result.message, key: key)
       // A size picked while the send was out stays for the next send.

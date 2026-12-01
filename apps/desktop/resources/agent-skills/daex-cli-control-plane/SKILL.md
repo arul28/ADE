@@ -405,7 +405,9 @@ another account, move this same chat there: `daex chat continue-on-account
 `daex chat switch-account <session> --account <email>` to name one.
 `daex chat status <session> --text` shows a `resume` line while a limit is live. To resume early, switch
 accounts, or answer the user's questions about limits, read
-`references/usage-limits.md`.
+`references/usage-limits.md`. When the user wants other models to take over at
+a limit, set the chat's fallback chain: `daex chat fallback set --step <model>…`
+(same file).
 
 ### Scheduled work
 

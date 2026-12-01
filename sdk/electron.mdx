@@ -139,7 +139,7 @@ registerDaexIpc(ipcMain, () => currentClient(), {
 });
 ```
 
-It fires for every delete and archive this client reports, whoever made it — the renderer over the bridge, or main code calling `client.threads.delete`. `kind` is `"deleted"` or `"archived"`; an unarchive is not reported, and a client that does not emit `threadLifecycle` (an SDK older than 0.4) never calls it. Your own `client.on("threadLifecycle")` listener sees the same events, but only on the client you subscribed to: when you swap clients per account through a client getter, this callback moves to the current client as soon as the bridge serves a call, and a hand-written listener never moves at all.
+It fires for every delete and archive this client reports, whoever made it: the renderer over the bridge, or main code calling `client.threads.delete`. `kind` is `"deleted"` or `"archived"`; an unarchive is not reported, and a client that does not emit `threadLifecycle` (an SDK older than 0.4) never calls it. Your own `client.on("threadLifecycle")` listener sees the same events, but only on the client you subscribed to: when you swap clients per account through a client getter, this callback moves to the current client as soon as the bridge serves a call, and a hand-written listener never moves at all.
 
 To stop the renderer from deleting or archiving at all, refuse those methods in `authorize`:
 
@@ -165,7 +165,7 @@ webPreferences: {
 If you need another key or prefix, or your own channels next to DAEX's, write your own preload. Copy this file as it is. It is the whole preload half of the bridge:
 
 ```js
-// preload.js — safe under sandbox: true. Requires nothing but "electron".
+// preload.js - safe under sandbox: true. Requires nothing but "electron".
 const { contextBridge, ipcRenderer } = require("electron");
 
 const PREFIX = "ade"; // must equal registerDaexIpc's channelPrefix
@@ -410,13 +410,13 @@ On the renderer side, `on()` is refcounted. Twelve components watching one threa
 
 `@daex-dev/chat-ui` states the rule in prose: envelope order is `sequence` first and `timestamp` second, provider clocks are not trusted, and an event emitted while `history()` is in flight must also reach the `"event"` subscriber, de-duplicated on `sessionId:sequence:timestamp:type`.
 
-The renderer half carries that rule in code. `history()` subscribes **before** it asks, buffers what arrives while the request is in flight, and returns the merge — so an envelope that reached a live subscriber is not repeated in the page, and one that reached nobody is folded into it. Each envelope is delivered exactly once, in envelope order, and `envelopeDedupeKey` is exported so you can key on the same string.
+The renderer half carries that rule in code. `history()` subscribes **before** it asks, buffers what arrives while the request is in flight, and returns the merge, so an envelope that reached a live subscriber is not repeated in the page, and one that reached nobody is folded into it. Each envelope is delivered exactly once, in envelope order, and `envelopeDedupeKey` is exported so you can key on the same string.
 
 An event type the SDK has never heard of passes through untouched. Adding a new event kind upstream does not need a bridge release.
 
 ## Errors
 
-An `ipcMain.handle` rejection reaches the renderer as a plain `Error` with a rewritten message, which loses `DaexError.code` — the one field you branch on. So the handler never rejects. It resolves with `{ __adeError: true, name: "AdeError", code, message }` and the renderer rebuilds a real `DaexError`.
+An `ipcMain.handle` rejection reaches the renderer as a plain `Error` with a rewritten message, which loses `DaexError.code`: the one field you branch on. So the handler never rejects. It resolves with `{ __adeError: true, name: "AdeError", code, message }` and the renderer rebuilds a real `DaexError`.
 
 ```ts
 try {
@@ -447,7 +447,7 @@ if (error.code === "turn_in_flight") showHint("Wait for the reply to finish, the
 
 **The runtime exits.** The client tells you. `client.on("exit" | "transport" | "restart", cb)` in main, or `ipcClient.on(...)` in a renderer, reports each event. Every live thread also gets a synthetic `status` envelope with `turnStatus: "failed"`, so a transcript does not stay "running". Pass `autoRestart` to `createDaexChat` and the client respawns the runtime and re-opens every live thread. The client object stays the same, so the bridge keeps working with no change. See [Runtime](/sdk/runtime#when-the-runtime-exits).
 
-**`DoctorReport.events.mode`.** The push transport can silently become polling: `mode` reads `"push"` normally and `"drain"` when the SDK is polling instead. Nothing about the bridge changes — envelopes still arrive on the same channel — but latency does, so report `mode` in your diagnostics rather than assuming push.
+**`DoctorReport.events.mode`.** The push transport can silently become polling: `mode` reads `"push"` normally and `"drain"` when the SDK is polling instead. Nothing about the bridge changes (envelopes still arrive on the same channel), but latency does, so report `mode` in your diagnostics rather than assuming push.
 
 **`events.epoch`.** The epoch changes when the runtime restarts. Envelopes from before and after a change belong to different runtime lifetimes, so a transcript stitched across one can appear to go backwards. When a `restart` event with `ok: true` arrives, re-run `history()` or `historyPage()` rather than trusting the buffer you already hold.
 

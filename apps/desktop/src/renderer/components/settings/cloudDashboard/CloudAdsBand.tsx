@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ArrowUpRight, Megaphone } from "@phosphor-icons/react";
 import type { CloudAccountState } from "../../../../shared/adeCloud";
-import { CLOUD_ADS_WORDS, cloudAdsSaysOn, cloudAdsSentence, cloudAdsViewOf } from "../../../../shared/cloudAdPriceWords";
+import { CLOUD_ADS_WORDS, cloudAdsSaysOn, cloudAdsSentence, cloudAdsViewOf, cloudAdsWhereShown } from "../../../../shared/cloudAdPriceWords";
 import { openExternalUrl } from "../../../lib/openExternal";
 import { SettingsToggle } from "../primitives/SettingsControls";
 import { keepCloudAds, setCloudAdsOn, showCloudAdsAnswerFailure } from "../../chat/sponsored/cloudAdsAnswer";
@@ -56,7 +56,7 @@ export function CloudAdsBand({ account }: { account: CloudAccountState }) {
             </Button>
           </div>
         ) : null}
-        <small className="adecd-ads-fine">{CLOUD_ADS_WORDS.whereShown}</small>
+        <small className="adecd-ads-fine">{cloudAdsWhereShown(account)}</small>
         <small className="adecd-ads-fine" data-quiet="">
           {CLOUD_ADS_WORDS.sends}{" "}
           <button type="button" className="adecd-linkish" onClick={() => openExternalUrl("https://ade-app.dev/privacy#sponsored")}>

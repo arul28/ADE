@@ -149,6 +149,18 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       input: `object { machine: string (machine key), confirmation: "${ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION}" }`,
       example: `daex machines remove <machine-key> --confirm ${ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION} --text`,
     },
+    forgetMachine: {
+      description:
+        "Hide a machine from the DAEX account's list on every device. It stays signed in; unforgetMachine, or reconnecting from that computer, lists it again. "
+        + "People only: agents are refused. A DAEX Cloud computer is refused (delete it instead).",
+      input: "object { machine: string (machine key) }",
+      example: "daex machines forget <machine-key> --text",
+    },
+    unforgetMachine: {
+      description: "List a forgotten machine in the DAEX account again (\"Show again\"). Idempotent.",
+      input: "object { machine: string (machine key) }",
+      example: "daex machines unforget <machine-key> --text",
+    },
   },
   proxy: {
     status: {
@@ -851,6 +863,16 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       input: "object { sessionId: string, instanceId: string }",
       example: "daex actions run chat.switchAccount --input-json '{\"sessionId\":\"chat-123\",\"instanceId\":\"claude-2\"}' --text",
     },
+    getFallbackChain: {
+      description: "Read a chat's fallback chain (the backup models it moves down at a usage limit) and its live state: the step it is on, the model it returns to and when. Same as `daex chat fallback show`.",
+      input: "object { sessionId: string }",
+      example: "daex actions run chat.getFallbackChain --input-json '{\"sessionId\":\"chat-123\"}' --json",
+    },
+    setFallbackChain: {
+      description: "Set or clear a chat's fallback chain. At a usage limit the chat moves to the next step that can run, keeps the conversation and continues. Up to 6 steps; account rules only on Claude and Codex steps. Refused on the CTO (it has its own fallback models) and on subagents. A later model change by a person or an agent removes the chain.",
+      input: "object { sessionId: string, chain: { steps: [{ modelId: string, reasoningEffort?: string, account?: \"auto\" | <account id or email> }], end?: \"wait\" | \"stop\", returnWhenReset?: boolean } | null }",
+      example: "daex actions run chat.setFallbackChain --input-json '{\"sessionId\":\"chat-123\",\"chain\":{\"steps\":[{\"modelId\":\"openai/gpt-6.2-sol\",\"reasoningEffort\":\"high\"}],\"end\":\"wait\",\"returnWhenReset\":true}}' --json",
+    },
     listCliChildSessions: {
       description: "List tracked CLI sessions spawned with a parent chat (`daex new chat --mode cli --parent …`), with status, exit code, lane, and parent. `chat.getTurnStatus` and `chat.readTranscript` also answer for these ids.",
       input: "object { laneId?: string, parentSessionId?: string, includeArchived?: boolean }  (archived hidden by default)",
@@ -1011,7 +1033,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       description: "Start a tracked provider CLI session in a lane and type the kickoff prompt into it (what the phone's New CLI does). "
         + "An agent names the model; presetId is a Custom provider's id (`daex harness providers --text`).",
       input: "object { laneId: string, provider: string, kickoffPrompt: string, model: string (required from an agent), reasoningEffort?, "
-        + "permissionMode?, fastMode?, instanceId?, presetId?, credentialId?, title?, disposition?: \"background\" }",
+        + "permissionMode?, droidPermissionMode?, musePermissionMode?, devinPermissionMode?, fastMode?, instanceId?, presetId?, credentialId?, title?, disposition?: \"background\" }",
       example: "daex new chat --mode cli --lane <lane> --provider codex --model openai/gpt-5.6-sol --prompt \"fix the tests\"",
     },
     handoffSession: {

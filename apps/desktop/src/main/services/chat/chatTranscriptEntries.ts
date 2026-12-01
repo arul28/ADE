@@ -1,10 +1,13 @@
-import type {
-  AgentChatEvent,
-  AgentChatEventEnvelope,
-  AgentChatTranscriptEntry,
-  AgentChatTranscriptTurnFailure,
-  ChatEventsResult,
-  ChatLifecycleEvent,
+import {
+  MAX_TRANSCRIPT_ENTRY_ATTACHMENTS,
+  type AgentChatEvent,
+  type AgentChatEventEnvelope,
+  type AgentChatFileRef,
+  type AgentChatTranscriptAttachment,
+  type AgentChatTranscriptEntry,
+  type AgentChatTranscriptTurnFailure,
+  type ChatEventsResult,
+  type ChatLifecycleEvent,
 } from "../../../shared/types/chat";
 import { canonicalSteerRows } from "../../../shared/chatTranscript";
 import { canCoalesceBufferedAssistantText, type BufferedAssistantText } from "./chatTextBatching";
@@ -118,6 +121,22 @@ function assistantStream(event: TextEvent): AssistantStream | null {
   return { key: `${key}\u0000${event.phase ?? ""}`, identified: Boolean(messageId || itemId) };
 }
 
+/**
+ * The pictures a user message carries, as short refs: a saved file's path and
+ * type, never its bytes, and at most `MAX_TRANSCRIPT_ENTRY_ATTACHMENTS`.
+ */
+function transcriptPictures(attachments: readonly AgentChatFileRef[] | undefined): AgentChatTranscriptAttachment[] {
+  if (!Array.isArray(attachments)) return [];
+  const pictures: AgentChatTranscriptAttachment[] = [];
+  for (const attachment of attachments) {
+    if (pictures.length >= MAX_TRANSCRIPT_ENTRY_ATTACHMENTS) break;
+    if (attachment?.type !== "image" || typeof attachment.path !== "string") continue;
+    const filePath = attachment.path.trim();
+    if (filePath) pictures.push({ path: filePath, type: "image" });
+  }
+  return pictures;
+}
+
 export type TranscriptEntriesOptions = {
   sourceOffsetForEnvelope?: (envelope: AgentChatEventEnvelope) => number | null;
   onEntrySourceOffset?: (offset: number | null) => void;
@@ -205,6 +224,7 @@ export function transcriptEntriesFromEnvelopes(
       const displayText = typeof event.displayText === "string" && event.displayText.trim().length > 0
         ? event.displayText.trim()
         : undefined;
+      const pictures = transcriptPictures(event.attachments);
       const draft: TranscriptDraftEntry = {
         role: "user",
         text,
@@ -212,6 +232,7 @@ export function transcriptEntriesFromEnvelopes(
         timestamp,
         turnId: event.turnId,
         ...(event.messageId ? { messageId: event.messageId } : {}),
+        ...(pictures.length ? { attachments: pictures } : {}),
       };
       rememberDraftSource(draft, entry);
       entries.push(draft);
@@ -293,6 +314,7 @@ export function transcriptEntriesFromEnvelopes(
       ...(entry.messageId ? { messageId: entry.messageId } : {}),
       ...(entry.itemId ? { itemId: entry.itemId } : {}),
       ...(entry.phase ? { phase: entry.phase } : {}),
+      ...(entry.attachments?.length ? { attachments: entry.attachments } : {}),
     };
     options?.onEntrySourceOffset?.(sourceOffsetByDraft.get(entry) ?? null);
     return [normalized];

@@ -230,6 +230,10 @@ Cost is an estimate, but the same estimate everywhere (`usagePricing.ts`).
   row id), not by machine. No machine reporting means unknown, not zero; an
   older machine makes counts a floor ("12+").
 - **GitHub is excluded** (repo-scoped; three clones would triple it).
+- **Streaks too**: on the account scope a day on any machine keeps a streak
+  going (`calculateStreaks` in `localDay.ts` over the merged active days, and
+  other machines' days before the range on show); the larger of that and this
+  machine's lifetime streak wins.
 
 **Transport**: each machine writes `usage_machine_rollups` (primary key
 `(machine_key, day, provider, model)`; a CRR table allows no other UNIQUE
@@ -256,7 +260,7 @@ Every screen shows each login's freshest reading from any machine.
 `peerLiveQuota.ts` holds peers' readings in memory (pulled at most once a minute
 while limits show, held up to six hours), and `poolPeerQuota` builds two views:
 
-- **For picking** (smart balance, budget caps): this machine's logins, each
+- **For picking** (smart balance, spend caps): this machine's logins, each
   with its freshest reading. A working token's reading beats one from an
   expired login.
 - **For display**: that plus logins signed in only elsewhere, marked
@@ -331,6 +335,72 @@ reset** (`ade.usage.consumeResetCredit`).
   bound.
 - Read with `daex usage turns --days 14 --text` (`usage.getTurnUsageSummary`).
 
+## Spend cap
+
+Settings › Project › Agents › Spend cap (`settings/BudgetCapEditor.tsx`) sets
+caps that follow the account (ADE-233). Contract: `shared/spendCap.ts`; check:
+`budgetCapService.checkSpendCap`; counted dollars: `spendCapAccount.ts` and the
+account server's `/account/spend`
+([README](../../../apps/account-directory/README.md#spend-cap-totals)).
+
+- **Where the rules live.** Account settings row `usage.spendCap` under the
+  repository's scope (`repo:<origin>`, read from every proved address) for
+  "This project", and under `all` for "All projects". Any computer, the web and
+  the phone read and change them; a brain picks a change up on its next
+  settings pull (the 30-second heartbeat). A folder with no GitHub repository,
+  a signed-out computer, or a brain without the account store (`--no-sync`)
+  uses this computer's cap in `.ade/local.yaml` (`usage.spendCap`), which
+  counts this computer's own turns of the folder.
+- **Kinds.** Dollars a day or a week (pay-per-use turns: `account.kind ===
+  "api_key"` or `routedAway`; a list-price figure counts and shows
+  "estimated"), and percent of a plan window (5-hour, weekly, monthly: the
+  provider's own reading, so it is the same on every machine; a percent cap
+  with no login named takes the highest window of the provider about to run).
+  Days start at midnight and weeks on Monday in the zone saved with the cap.
+  Local models are free and never capped. DAEX Free Models are a separate meter.
+- **Choices.** Each cap says, separately, what your chats and what
+  automations do at the cap: block or warn. A CLI is only warned, in its
+  terminal, when it starts (`ptyService` `launchSpendNotice`).
+- **Checks.** A chat send that starts a turn on an idle chat asks the cap
+  (`agentChatService` `refusedBySpendCap`; a steer into a running turn never
+  does, so a running turn always finishes). Block: the message is refused
+  with "Spend cap reached" and Change spend cap; warn: a notice once per cap
+  and period. A rerun asks too. An automation run asks before it starts and
+  says why in its history; the next run asks again.
+- **Counting.** Each finished pay-per-use turn of a GitHub project goes to
+  the account server (kept in `<adeHome>/usage/spend-cap-turns.json` until
+  accepted; retried 30 s to 15 min after a failure; a ledger amendment that
+  changes the cost goes again and replaces it). A check reads the server's
+  totals at most once a minute per project (waiting at most 1.5 s), then adds
+  this machine's turns the answer could not include. An unreachable server
+  never blocks: the last totals plus own turns stand, else own turns alone.
+  Two computers spending at once can pass a cap by the turns already running.
+- **The old cap** (`usage` in `.ade/local.yaml`, which earlier versions read
+  but never saved) moves to the account once per account and repository, after
+  the account settings synced. A second computer's different old cap joins a
+  moved one, the stricter rule winning, and the cap says so; a cap a person
+  saved is never replaced. The file keeps the old cap for older versions.
+
+| Provider | Chat: dollars | Chat: plan % | CLI |
+|---|---|---|---|
+| Claude | estimate (SDK list price) | 5-hour, weekly | plan % only |
+| Codex | estimate (tokens × list price) | 5-hour, weekly | plan % only |
+| Cursor | no (always the Cursor plan) | monthly | plan % only |
+| Droid | estimate (BYOK custom models) | no | nothing |
+| OpenCode | provider bill | 5-hour, weekly, monthly (Go) | plan % only |
+| Pi | provider bill or estimate | no | nothing |
+| Muse | no (plan only) | 5-hour, weekly (from a running chat) | nothing |
+| Qwen | estimate | no | nothing |
+| Kimi | estimate | 5-hour, weekly | plan % only |
+| Grok | provider bill (xAI ticks) | weekly or monthly | plan % only |
+| Copilot | no (premium requests) | monthly | plan % only |
+| Devin | no (Windsurf credits) | no | nothing |
+| Antigravity | estimate (Gemini key) | no | nothing |
+
+"Estimate" needs the turn's tokens and a models.dev price; a turn with
+neither counts nothing. No CLI reports a turn's cost, so CLI dollars are never
+counted; a plan window moves with CLI turns because it is the login's.
+
 ## Model router (shadow)
 
 `main/services/router/` rates routes (harness × model × effort) from the daily
@@ -390,6 +460,14 @@ directory (`POST /usage-research/daily`; contract
   gauges (`UsageLimitGauges`, `usageLeftLevel`: amber at 20% left, red at 5%),
   the daily chart, breakdown by model, chat, lane or account, model detail with
   Set price and Map to, and pooled live limits on the account scope.
+- **The month** (`UsageMonthCard.tsx`, `usageMonthModel.ts`): "November so
+  far" in the header popover and on the account scope of Settings › Usage,
+  from the account-wide read Home already makes (`useRecentStats`), so it adds
+  no read. Active days, streak, one bar a day tinted by the provider with most
+  tokens, sessions (chats and terminals), PRs, commits, tokens and the
+  provider split; the counts read "—" when no machine reports them. The first three
+  days of a month show last month's recap. Share draws it as a 1200×675 PNG
+  on the device (`monthShareCard.ts`); nothing is uploaded.
 - **CLI**: `daex usage limits` (`usage.getUsageLimits`,
   `shared/usageLimitsReport.ts`) is the small agent-sized read of the cached
   snapshot, one row per account with state and marks, never refreshing;

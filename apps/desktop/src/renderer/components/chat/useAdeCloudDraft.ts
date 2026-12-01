@@ -20,6 +20,7 @@ import { adeCloudDoBlock, useAdeCloudAccess, useAdeCloudEnabled } from "../../st
 import { isWebClientMode } from "../../lib/webClientMode";
 import { accountCloudLaunchesAvailable } from "../../state/accountCloudLaunches";
 import { cloudRemoteSignInOf, cloudRemoteSignInRefusal } from "../../../shared/accountCloudLaunches";
+import { cloudNothingSignedIn, cloudSignInFactsOfSignIns } from "../../../shared/freeModels";
 import { rootAppStoreApi, useRootAppStore } from "../../state/appStore";
 import { cloudMacOfferOf, cloudMacProviderRefusal, cloudMacTimeAt, type CloudComputerOs } from "../../../shared/cloudMac";
 import { pickCloudDefaultTier } from "../../lib/cloudDefaultTier";
@@ -40,6 +41,7 @@ import { ADE_CLOUD_MACHINE_ID } from "../../../shared/adeCloudMachine";
 import { BRAND } from "../../../shared/brand";
 import { setCloudAdsOn, showCloudAdsAnswerFailure } from "./sponsored/cloudAdsAnswer";
 import { cloudAccountNow } from "../../state/cloudAccountStore";
+import { accountReadStamp, isAccountReadCurrent, useAccountScope } from "../../state/accountScopedStorage";
 export { ADE_CLOUD_MACHINE_ID };
 
 /**
@@ -48,7 +50,7 @@ export { ADE_CLOUD_MACHINE_ID };
  * (all the plan's cloud computers in use: free one up, delete a lane, or a
  * bigger plan), or the ads answer itself (`ads-on`, the Settings switch's yes).
  */
-export type AdeCloudTrayAction = "upgrade" | "free-space" | "settings" | "github" | "computer-limit" | "mac-stop-read" | "ads-on";
+export type AdeCloudTrayAction = "upgrade" | "free-space" | "settings" | "github" | "computer-limit" | "ads-on";
 
 /**
  * The label above the prompt box while ADE Cloud is picked and Send can't go:
@@ -116,11 +118,6 @@ export function adeCloudTrayActionRoute(action: AdeCloudTrayAction): string {
  * read gives its facts); every other action opens its Settings route.
  */
 export function runAdeCloudTrayAction(action: AdeCloudTrayAction, navigate: (route: string) => void): void {
-  if (action === "mac-stop-read") {
-    // Account-wide (synced): read on one machine is read everywhere.
-    rootAppStoreApi.getState().setCloudMacStopExplained(true);
-    return;
-  }
   if (action === "computer-limit") {
     openCloudComputerLimitCard();
     return;
@@ -197,14 +194,21 @@ export function useAdeCloudDraft({
 
   const tiers = useMemo<CloudTier[]>(() => cloudTiers(cloudCatalogOf(account)), [account]);
   const defaultTier = useRootAppStore((state) => state.cloudDefaultTier);
-  const setDefaultTier = pickCloudDefaultTier;
-  // The size for this draft. It follows the default until the person picks one.
+  // The person's size pick in this draft, or null while nobody picked one here.
   const [pickedTier, setPickedTier] = useState<CloudTierId | null>(null);
-  const tierId: CloudTierId = (pickedTier && tiers.some((tier) => tier.id === pickedTier) ? pickedTier : null)
-    ?? (tiers.some((tier) => tier.id === defaultTier) ? defaultTier : null)
+  const savedTierId: CloudTierId = (tiers.some((tier) => tier.id === defaultTier) ? defaultTier : null)
     ?? tiers[0]?.id
     ?? defaultTier;
-  const chooseTier = useCallback((next: CloudTierId) => setPickedTier(next), []);
+  // The draft's own pick wins (a person's, or a saved draft's coming back); else the saved size.
+  // Outside batch work a person's pick is also the saved size, like Linux or Mac (a synced
+  // account setting), so a draft with no pick of its own starts on the size picked last.
+  const tierId: CloudTierId = pickedTier && tiers.some((tier) => tier.id === pickedTier) ? pickedTier : savedTierId;
+  const chooseTier = useCallback((next: CloudTierId) => {
+    setPickedTier(next);
+    if (savedOs) pickCloudDefaultTier(next);
+  }, [savedOs]);
+  // A saved draft's pick coming back: marks the size as picked, never writes the saved size.
+  const restoreTier = useCallback((next: CloudTierId) => setPickedTier(next), []);
   const resetTier = useCallback(() => setPickedTier(null), []);
   // Linux or a DAEX Cloud Mac: offered only while the catalog has `mac`.
   const macOffer = useMemo(() => cloudMacOfferOf(account), [account]);
@@ -272,12 +276,14 @@ export function useAdeCloudDraft({
     index,
     tiers,
     tierId,
-    /** The size picked for this draft, or null while it follows the default (what a saved pick keeps). */
+    /** The size picked in this draft, or null while nobody picked one here (what a saved pick keeps). */
     pickedTier,
     defaultTier,
+    /** A person's size pick: outside batch work it is also the saved size. */
     chooseTier,
+    restoreTier,
+    /** Back to the saved size: after a launch, the next draft starts on the size picked last. */
     resetTier,
-    setDefaultTier,
     /** The DAEX Cloud Mac offer, or null (nothing about a Mac shows). */
     macOffer,
     /** Linux or Mac for this draft: always `linux` while the catalog has no Mac. */
@@ -309,6 +315,8 @@ export type AdeCloudSend = {
   /** Set while Send is off; the send never starts then. */
   notice: AdeCloudTrayNotice | null;
   connections: readonly RemoteRuntimeConnectionStatus[];
+  /** After a new lane starts: the draft drops its pick, so the next one starts on the saved size. */
+  resetTier: () => void;
 };
 
 /**
@@ -330,39 +338,74 @@ export const ANTIGRAVITY_NOT_CARRIED_SENTENCE =
  * Read once when Antigravity is picked with ADE Cloud, and again on window
  * focus (a sign-in on the computer, then back here). No timer. Account level,
  * so no pin.
+ *
+ * On ADE Web the same read (`GET /cloud/sign-ins`) also answers whether the
+ * account has nothing to run a chat with on DAEX Cloud
+ * (`cloudNothingSignedIn`), for a fresh draft's free default: one read per
+ * fresh draft (`freeDefaultDraftKey`), not again on a model change. The
+ * answer belongs to the account and to that draft: the read is keyed on both,
+ * a read that started under another account is not kept, and the answer is
+ * dropped when the draft stops being fresh, so the next fresh draft reads
+ * again. Never stored; a failed read is "not known" (null), which keeps
+ * today's default.
  */
-function useAntigravityCarried(wanted: boolean): boolean | null {
-  const [carried, setCarried] = useState<boolean | null>(null);
+function useAntigravityCarried(wanted: boolean, freeDefaultDraftKey: string | null): { carried: boolean | null; nothingSignedIn: boolean | null } {
+  const [answer, setAnswer] = useState<{ key: string; carried: boolean | null; nothingSignedIn: boolean | null } | null>(null);
+  const scope = useAccountScope();
+  // A fresh web draft keys the read on the draft, so Antigravity coming and
+  // going reads nothing more. Both keys name the account: another account reads again.
+  const base = freeDefaultDraftKey != null ? `draft:${freeDefaultDraftKey}` : wanted ? "antigravity" : null;
+  const readKey = base && scope !== undefined ? `${base}@${scope ?? "signed-out"}` : null;
+  const read = useCallback((key: string, isCancelled: () => boolean) => {
+    const stamp = accountReadStamp();
+    // ADE Web reads the account's sign-ins (`GET /cloud/sign-ins`), whose
+    // `carried` answers Antigravity and whose facts answer the free default.
+    // Its `cloud.carriedSignIns` reads the same route for `carried` alone, so
+    // web takes this one. The desktop has no `cloudLaunches`: it asks main.
+    const webRead = isWebClientMode() ? window.ade?.cloudLaunches?.signIns : undefined;
+    const desktopRead = window.ade?.cloud?.carriedSignIns;
+    const reply: Promise<{ carried: boolean | null; nothingSignedIn: boolean | null }> = webRead
+      // With no account client the web's read throws at once: a failed read like any other, never a throw here.
+      ? Promise.resolve().then(webRead).then((signIns) => ({
+        carried: typeof signIns.carried?.antigravity === "boolean" ? signIns.carried.antigravity : null,
+        nothingSignedIn: cloudNothingSignedIn(cloudSignInFactsOfSignIns(signIns)),
+      }))
+      : desktopRead
+        ? desktopRead().then((value) => ({ carried: typeof value?.antigravity === "boolean" ? value.antigravity : null, nothingSignedIn: null }))
+        : Promise.resolve({ carried: null, nothingSignedIn: null });
+    void reply.then(
+      (value) => {
+        if (!isCancelled() && isAccountReadCurrent(stamp)) setAnswer({ key, ...value });
+      },
+      // Unknown stays unknown; the next focus reads again (Antigravity only).
+      (error: unknown) => {
+        captureError(error, { level: "warning", handled: true, fingerprint: ["ade-cloud", "carried-sign-ins-read"] });
+      },
+    );
+  }, []);
   useEffect(() => {
-    if (!wanted) return undefined;
+    // The last draft's or account's answer is not this one's (the next fresh draft reads again).
+    setAnswer(null);
+    if (!readKey) return undefined;
     let cancelled = false;
-    const read = () => {
-      const desktopRead = window.ade?.cloud?.carriedSignIns;
-      // ADE Web reads the account's sign-ins; the server adds `carried` there.
-      const webRead = window.ade?.cloudLaunches?.signIns;
-      const answer: Promise<{ antigravity?: boolean } | null | undefined> = desktopRead
-        ? desktopRead()
-        : webRead
-          ? webRead().then((signIns) => (signIns as { carried?: { antigravity?: boolean } }).carried ?? null)
-          : Promise.resolve(null);
-      void answer.then(
-        (value) => {
-          if (!cancelled) setCarried(typeof value?.antigravity === "boolean" ? value.antigravity : null);
-        },
-        // Unknown stays unknown; the next focus reads again.
-        (error: unknown) => {
-          captureError(error, { level: "warning", handled: true, fingerprint: ["ade-cloud", "carried-sign-ins-read"] });
-        },
-      );
-    };
-    read();
-    window.addEventListener("focus", read);
+    read(readKey, () => cancelled);
     return () => {
       cancelled = true;
-      window.removeEventListener("focus", read);
     };
-  }, [wanted]);
-  return wanted ? carried : null;
+  }, [read, readKey]);
+  // Only while Antigravity is picked: a sign-in on the computer, then back here.
+  useEffect(() => {
+    if (!wanted || !readKey) return undefined;
+    let cancelled = false;
+    const onFocus = () => read(readKey, () => cancelled);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [read, readKey, wanted]);
+  const current = answer && answer.key === readKey ? answer : null;
+  return { carried: wanted ? current?.carried ?? null : null, nothingSignedIn: freeDefaultDraftKey != null ? current?.nothingSignedIn ?? null : null };
 }
 
 export function useAdeCloudComposer(input: {
@@ -388,6 +431,11 @@ export function useAdeCloudComposer(input: {
   navigate: (to: string) => void;
   /** Whether the composer is on screen (the Work tab shown and its tile visible); coming back re-reads a refusal. */
   visible: boolean;
+  /**
+   * ADE Web only: the key of a fresh DAEX Cloud chat draft that may start on
+   * a free model. The account's sign-ins are read once for it; null otherwise.
+   */
+  freeDefaultDraftKey?: string | null;
 }) {
   const { draft, mode, laneId, setLaneId, navigate } = input;
   /**
@@ -479,7 +527,10 @@ export function useAdeCloudComposer(input: {
    * on the new computer.
    * The same sentences main would refuse with, so none appears after Send.
    */
-  const antigravityCarried = useAntigravityCarried(Boolean(mode && input.showControls && !input.isCliDraft && input.provider === "antigravity"));
+  const { carried: antigravityCarried, nothingSignedIn: accountNothingSignedIn } = useAntigravityCarried(
+    Boolean(mode && input.showControls && !input.isCliDraft && input.provider === "antigravity"),
+    mode && input.showControls && !input.isCliDraft ? input.freeDefaultDraftKey ?? null : null,
+  );
   const notice = useMemo<AdeCloudTrayNotice | null>(() => {
     if (!mode || !input.showControls) return null;
     // One rule for every start refusal, new lane or existing lane: while the
@@ -591,16 +642,6 @@ export function useAdeCloudComposer(input: {
     input.providerLabel,
     input.showControls,
   ]);
-  /**
-   * What a Mac's stop keeps, said once (synced, account-wide) the first time a
-   * person picks a Mac for a new lane. It never holds Send; a send counts as read.
-   */
-  const macStopExplained = useRootAppStore((state) => state.cloudMacStopExplained);
-  const macKeeps = draft.macOffer?.keeps?.trim() || null;
-  const info = useMemo<AdeCloudTrayNotice | null>(() => {
-    if (!mode || !input.showControls || !newLane || draft.os !== "mac" || macStopExplained || !macKeeps) return null;
-    return { tone: "notice", message: macKeeps, short: "A Mac keeps only its drive when it stops.", actions: ["mac-stop-read"] };
-  }, [draft.os, input.showControls, macKeeps, macStopExplained, mode, newLane]);
   input.sendRef.current = mode
     ? {
         tierId: draft.tierId,
@@ -611,6 +652,7 @@ export function useAdeCloudComposer(input: {
         lane: selectedLane,
         notice,
         connections: input.connections,
+        resetTier: draft.resetTier,
       }
     : null;
   const openSettings = useCallback((action: AdeCloudTrayAction) => runAdeCloudTrayAction(action, navigate), [navigate]);
@@ -620,5 +662,5 @@ export function useAdeCloudComposer(input: {
     if (refusedNow) recheckGitPreflight();
   }, [recheckGitPreflight, refusedNow]);
 
-  return { shelfLanes, selectedLane, newLane, notice, info, openSettings, recheckSendBlock };
+  return { shelfLanes, selectedLane, newLane, notice, openSettings, recheckSendBlock, accountNothingSignedIn };
 }

@@ -16,6 +16,7 @@ import {
   clientUa,
   countStatement,
   countUnder,
+  giveBackCount,
   gravitySessionId,
   hashedEmailFor,
   readDevice,
@@ -24,11 +25,14 @@ import {
 } from "./gravity";
 import {
   clearFreeViewers,
+  FREE_MODELS_OLDEST_ANSWER_VERSION,
   freeYesHolds,
   honorFreeGpc,
   outsideInferenceCountries,
   readFreeConsent,
   shownFreeConsent,
+  statedTermsVersion,
+  yesNamesOtherProviders,
 } from "./freeModelsConsent";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, json, readJson, shortString } from "./http";
 import { utcDay } from "./plans";
@@ -37,6 +41,8 @@ import { gpcOptsOut, sponsoredRequester, type SponsoredRequester } from "./spons
 import { inferenceReaches, inferenceSwitch, type InferenceSwitch } from "./sponsoredSwitch";
 import { freeModelsHoldOf, freeModelsLockOf, settleForFreeModels, type FreeModelsLockFields } from "./freePlanGithub";
 import { markThrottle, meterCallStatement, meterTokensStatement, readFreeModelMeter, throttleOf } from "./freeModelsMeter";
+import { FALLBACK_STICKY_MS, callFallback, fallbackLimits, fallbackMode, type FallbackCall, type FallbackLimits } from "./freeModelsFallback";
+import { readRefusal, relayHeaders, relayPlain, tokenCount, usageWatcher, type UpstreamRefusal } from "./freeModelsStream";
 import { loadAccount, logCloud, reportCloudFailure, takeRequest, type AccountRow } from "./store";
 
 /**
@@ -69,6 +75,12 @@ import { loadAccount, logCloud, reportCloudFailure, takeRequest, type AccountRow
  * - the account's minute, ADE's minute (both a 429 with `retry-after`, which
  *   OpenCode waits out), and the account's day (a refusal).
  *
+ * A call that passed all of them and that Gravity's capacity refused (ADE's
+ * minute, or Gravity's retry-safe busy answer) may go to the paid fallback
+ * (`freeModelsFallback.ts`) instead, under its own dollar limits; a chat it
+ * served stays there for a few minutes. With no room there, the call gets
+ * the same answer it gets without it.
+ *
  * Refusals are OpenAI-shaped errors with ADE's words and a
  * `CloudFreeModelsErrorCode`. Only Gravity's own retry-safe 429, a slowed
  * account's 429 and the two minute limits' 429s are 429s: OpenCode's client
@@ -86,15 +98,13 @@ const DEFAULT_INFERENCE_BASE = "https://inference.trygravity.ai/v1";
 const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 /** Gravity's output limit per call. */
 const MAX_OUTPUT_TOKENS = 65_536;
-/** Calls one account may make a UTC day: under Gravity's 3,000 for one person. */
+/** Calls one account may make a UTC day: under the partner's limit for one person. */
 const ACCOUNT_DAILY_REQUESTS = 2_900;
 /** A person "has the chat open" when a device of theirs said so this recently. */
 const VIEWER_FRESH_MS = 10 * 60_000;
 /** A turn still running: its last call this recently, with the person's record no older than `RUNNING_VIEWER_MS`. */
 const RUNNING_TURN_MS = 5 * 60_000;
 const RUNNING_VIEWER_MS = 60 * 60_000;
-/** A streamed line longer than this is never the usage line: it isn't kept to be read. */
-const MAX_WATCHED_LINE_CHARS = 64_000;
 
 /** An answer as an OpenAI error, which OpenCode shows as it is. */
 const openAiError = (code: string, message: string, status: number, type = "invalid_request_error"): Response =>
@@ -132,7 +142,7 @@ const STATUS: Record<CloudFreeModelsErrorCode, number> = {
  * them with the wait after them ("… Next try in 37 s.").
  */
 /** A slowed account's (`free_models_no_cards`). */
-const SLOWED_MESSAGE = "DAEX Free Models are slowed because no ad was asked for during a long stretch of work. Keep this chat on screen in DAEX; your next message there brings back full speed.";
+const SLOWED_MESSAGE = "DAEX Free Models are slowed because no ad was asked for during a long stretch of work. Keep this chat on screen in DAEX; after this reply, your next message there brings back full speed.";
 /** The account's minute (`free_models`). */
 const ACCOUNT_MINUTE_MESSAGE = "DAEX Free Models are at this account's limit for the minute.";
 /** Every account's minute together (`free_models_all`). */
@@ -219,15 +229,18 @@ async function handleConsent(request: Request, env: GravityEnv, userId: string, 
   const before = await readFreeConsent(env, userId);
   const emailHash = consent === "granted" ? await accountEmailHash(env, userId) : null;
   const guard = consent === "declined" ? "" : before ? " where cloud_free_model_consent.decided_at = ?" : " where 0";
+  // A yes keeps the terms the app showed; one from an older app never lowers a newer yes. A no keeps none of it.
   const write = env.DB.prepare(`
     insert into cloud_free_model_consent (user_id, consent, email_hash, decided_at, country, region, gpc, terms_version) values (?, ?, ?, ?, ?, ?, ?, ?)
     on conflict (user_id) do update set consent = excluded.consent, email_hash = excluded.email_hash, decided_at = excluded.decided_at,
-      country = excluded.country, region = excluded.region, gpc = excluded.gpc, terms_version = excluded.terms_version${guard}
+      country = excluded.country, region = excluded.region, gpc = excluded.gpc,
+      terms_version = case when excluded.consent = 'granted' and cloud_free_model_consent.consent = 'granted'
+        then max(cloud_free_model_consent.terms_version, excluded.terms_version) else excluded.terms_version end${guard}
   `).bind(
     userId, consent, emailHash, now, who.country, who.region,
     // A yes from a browser that sends Global Privacy Control is the person's own choice: it holds there.
     consent === "granted" && gpcOptsOut(who) ? 1 : 0,
-    CLOUD_FREE_MODELS_TERMS_VERSION,
+    consent === "granted" ? statedTermsVersion(body.termsVersion) : CLOUD_FREE_MODELS_TERMS_VERSION,
     ...(guard && before ? [before.decided_at] : []),
   );
   const [saved] = consent === "declined" ? await env.DB.batch([write, clearFreeViewers(env, userId)]) : [await write.run()];
@@ -271,7 +284,7 @@ async function handleSeen(request: Request, env: GravityEnv, userId: string, now
       region = excluded.region, seen_at = excluded.seen_at
   `).bind(
     userId, chatId, ip, clientUa(request, device), device.type, device.os, device.osVersion ?? null, device.tracking ?? null, who.country, who.region, now,
-    userId, CLOUD_FREE_MODELS_TERMS_VERSION,
+    userId, FREE_MODELS_OLDEST_ANSWER_VERSION,
   ).run();
   // The GitHub rule is settled here too, so an account that never read its state is held before its first call.
   await settleForFreeModels(env, await loadAccount(env, userId, now), { now, waitUntil: waitUntilOr(waitUntil) });
@@ -307,7 +320,9 @@ async function handleChat(request: Request, env: GravityEnv, userId: string, now
     return refusal(code, status, message);
   };
 
-  const inference = await inferenceSwitch(env);
+  // One read of the switches for the call: DAEX Free Models' and their fallback's.
+  const settings = await readCloudSettings(env);
+  const inference = await inferenceSwitch(env, settings);
   if (!(await inferenceReaches(env, userId, inference))) return refuse("free_models_off");
   // The stored hold (settled at the account read and each `/seen`): no GitHub call here. No row yet: nothing settled.
   const lockFields = await env.DB.prepare("select plan, stripe_status, free_github_hold, free_card_unlocked_at, stripe_subscription_id from cloud_accounts where user_id = ?")
@@ -321,7 +336,7 @@ async function handleChat(request: Request, env: GravityEnv, userId: string, now
     .bind(userId, chatId).first<ViewerRow>();
   const [found, chat, meter] = await Promise.all([
     readViewer(),
-    env.DB.prepare("select last_at from cloud_free_model_chats where user_id = ? and chat_id = ?").bind(userId, chatId).first<{ last_at: number }>(),
+    env.DB.prepare("select last_at, fallback_since from cloud_free_model_chats where user_id = ? and chat_id = ?").bind(userId, chatId).first<{ last_at: number; fallback_since: number | null }>(),
     readFreeModelMeter(env, userId),
   ]);
   // A chat nobody reported yet may be the one a person just launched on DAEX Cloud (`noteFreeModelLaunch`).
@@ -347,10 +362,11 @@ async function handleChat(request: Request, env: GravityEnv, userId: string, now
     void keep(markThrottle(env, userId, throttle, now).then((first) => (first ? countStatement(env, utcDay(now), ALL, `fm_${throttle}`).run() : null)));
     if (throttle === "paused") {
       // The refused reply still asks for its ad, and that request is what lifts the pause: the chat must
-      // read as one these models serve (`freeModelAdGate`), a new chat's first reply included.
+      // read as one these models serve today (`freeModelAdGate`), a new chat's first reply included, and
+      // an old one whose last call was more than a day ago too.
       await env.DB.prepare(`
         insert into cloud_free_model_chats (user_id, chat_id, first_at, last_at, requests) values (?, ?, ?, ?, 0)
-        on conflict (user_id, chat_id) do nothing
+        on conflict (user_id, chat_id) do update set last_at = max(last_at, excluded.last_at)
       `).bind(userId, chatId, now, now).run();
       return refuse("free_models_no_cards");
     }
@@ -359,11 +375,30 @@ async function handleChat(request: Request, env: GravityEnv, userId: string, now
   const day = utcDay(now);
   // The minute's limits wait, they don't fail the turn: a 429 OpenCode waits out until the window frees.
   if (!(await takeRequest(env, userId, "free_models", now))) return untilNextMinute(refuse("free_models_limit", ACCOUNT_MINUTE_MESSAGE, 429), now);
-  if (!(await takeRequest(env, ALL, "free_models_all", now))) return untilNextMinute(refuse("free_models_limit", BUSY_MESSAGE, 429), now);
+  // The paid fallback's limits for this call (`freeModelsFallback.ts`), read only for a call that may use it: null
+  // while it is off, for an account the meter slowed or paused, and for a yes to terms that name only Gravity.
+  let limits: FallbackLimits | null | undefined;
+  const fallbackLimitsForCall = async (): Promise<FallbackLimits | null> =>
+    (limits !== undefined ? limits : (limits = throttle || !yesNamesOtherProviders(consent) ? null : await fallbackLimits(env, now, settings)));
+  // Which upstream the call tries first, decided once. The fallback first, while it can take calls: at `only`, every
+  // call; otherwise a chat whose present stretch there started in the last few minutes (a change of upstream loses
+  // the prompt cache). Past that, its next call tries Gravity first.
+  const inStretch = chat?.fallback_since != null && now - chat.fallback_since <= FALLBACK_STICKY_MS;
+  const route: "fallback-first" | "gravity-first" =
+    (fallbackMode(env, settings) === "only" || inStretch) && (await fallbackLimitsForCall()) ? "fallback-first" : "gravity-first";
+  const busy = () => untilNextMinute(refuse("free_models_limit", BUSY_MESSAGE, 429), now);
+  // Every account's minute at Gravity. Once it is used, a call may still go to the fallback, after every other rule.
+  const gravityFull = route === "gravity-first" && !(await takeRequest(env, ALL, "free_models_all", now));
+  if (gravityFull && !(await fallbackLimitsForCall())) return busy();
   // The day's limit is a refusal: waiting would hold the turn until midnight.
   if (!(await countUnder(env, day, userId, "fm_request", ACCOUNT_DAILY_REQUESTS))) {
     return refuse("free_models_limit", "You've used today's DAEX Free Models. They come back at midnight UTC.");
   }
+  /** A call that went to no upstream keeps no place in the account's day. */
+  const busyGivingBackDay = async () => {
+    await giveBackCount(env, day, userId, "fm_request");
+    return busy();
+  };
 
   const read = await readBoundedBody(request, MAX_REQUEST_BYTES).catch(() => null);
   if (!read) return refuse("free_models_unavailable", UNREADABLE_REQUEST_MESSAGE, 400);
@@ -385,15 +420,42 @@ async function handleChat(request: Request, env: GravityEnv, userId: string, now
     user_ip: viewer.ip,
   });
 
-  // Before the call: the chat's cards follow (`gravity.ts` `freeModelAdGate`), and a turn that runs on keeps its window.
-  await env.DB.batch([
-    env.DB.prepare(`
-      insert into cloud_free_model_chats (user_id, chat_id, first_at, last_at, requests, last_model) values (?, ?, ?, ?, 1, ?)
-      on conflict (user_id, chat_id) do update set last_at = excluded.last_at, requests = requests + 1, last_model = excluded.last_model
-    `).bind(userId, chatId, now, now, model.alias),
-    countStatement(env, day, ALL, "fm_request"),
-    meterCallStatement(env, userId, now),
-  ]);
+  // Once per call, by the upstream that answers it (Gravity before it is asked): the chat's cards follow
+  // (`gravity.ts` `freeModelAdGate`), and a turn that runs on keeps its window.
+  const countCall = async (): Promise<void> => {
+    await env.DB.batch([
+      env.DB.prepare(`
+        insert into cloud_free_model_chats (user_id, chat_id, first_at, last_at, requests, last_model) values (?, ?, ?, ?, 1, ?)
+        on conflict (user_id, chat_id) do update set last_at = excluded.last_at, requests = requests + 1, last_model = excluded.last_model
+      `).bind(userId, chatId, now, now, model.alias),
+      countStatement(env, day, ALL, "fm_request"),
+      meterCallStatement(env, userId, now),
+    ]);
+  };
+  const viaFallback = async (tried: FallbackCall["tried"], count: () => Promise<void>): Promise<Response | null> => {
+    const callLimits = await fallbackLimitsForCall();
+    if (!callLimits) return null;
+    const result = await callFallback({
+      env, userId, chatId, body, model, limits: callLimits, now, signal: request.signal, tried, count, keep,
+      recordTokens: (usage) => recordUsage(env, userId, chatId, null, usage, Date.now()),
+    });
+    if (!result) return null;
+    if (result.kind === "answer") return result.response;
+    if (result.kind === "cancelled") return openAiError("cancelled", "The request was cancelled.", 499);
+    if (result.kind === "unavailable") return refuse("free_models_unavailable");
+    return upstreamRefusal(result.refusal, model, refuse, "fallback");
+  };
+
+  if (route === "fallback-first") {
+    const answer = await viaFallback("first", countCall);
+    if (answer) return answer;
+    // It couldn't take the call: Gravity, under every account's minute.
+    if (!(await takeRequest(env, ALL, "free_models_all", now))) return busyGivingBackDay();
+  } else if (gravityFull) {
+    // Every account's minute is Gravity's capacity: with nowhere else to go, the call waits.
+    return (await viaFallback("after_gravity", countCall)) ?? busyGivingBackDay();
+  }
+  await countCall();
 
   let upstream: Response;
   try {
@@ -413,22 +475,23 @@ async function handleChat(request: Request, env: GravityEnv, userId: string, now
     reportCloudFailure("cloud.free_models.gravity_unreachable", { message: error instanceof Error ? error.message : "unknown" });
     return refuse("free_models_unavailable");
   }
-  if (!upstream.ok) return upstreamRefusal(upstream, model, refuse);
+  if (!upstream.ok) {
+    const refused = await readRefusal(upstream);
+    // Gravity's capacity refused it (its retry-safe busy answer): the fallback may take it, once, already counted.
+    if (route === "gravity-first" && refused.status === 429 && refused.code === "provider_rate_limited") {
+      const answer = await viaFallback("after_gravity", async () => undefined);
+      if (answer) return answer;
+    }
+    return upstreamRefusal(refused, model, refuse, "gravity");
+  }
 
   const record = (usage: Record<string, unknown>, answeredModel: unknown) =>
     keep(recordUsage(env, userId, chatId, typeof answeredModel === "string" ? answeredModel.slice(0, 120) : gravityModel, usage, Date.now()));
-  const headers = { "content-type": upstream.headers.get("content-type") ?? "application/json", "cache-control": "no-store" };
-  if (!upstream.body || !/text\/event-stream/i.test(headers["content-type"])) {
-    const text = await upstream.text();
-    try {
-      const answer = JSON.parse(text) as Record<string, unknown>;
-      if (answer.usage && typeof answer.usage === "object") await record(answer.usage as Record<string, unknown>, answer.model);
-    } catch {
-      // Not JSON: passed on as it came.
-    }
-    return new Response(text, { status: upstream.status, headers });
-  }
-  return new Response(upstream.body.pipeThrough(usageWatcher(record)), { status: upstream.status, headers });
+  const { headers, streams } = relayHeaders(upstream);
+  if (streams) return new Response(upstream.body!.pipeThrough(usageWatcher(record)), { status: upstream.status, headers });
+  const relayed = relayPlain(await upstream.text(), upstream.status, headers);
+  if (relayed.usage) await record(relayed.usage, relayed.model);
+  return relayed.response;
 }
 
 /**
@@ -445,8 +508,8 @@ function untilNextMinute(refusal: Response, now: number): Response {
   return new Response(refusal.body, { status: 429, headers });
 }
 
-/** A chat's id, never a launch's stand-in record (`launch:<id>`). */
-const isChatId = (chatId: string): boolean => ROW_ID.test(chatId) && !chatId.startsWith(LAUNCH_VIEWER_PREFIX);
+/** A chat's id, never a launch's stand-in record (`launch:<id>`, in any case: SQLite's `like` ignores it). */
+const isChatId = (chatId: string): boolean => ROW_ID.test(chatId) && !chatId.toLowerCase().startsWith(LAUNCH_VIEWER_PREFIX);
 
 /** The stand-in record a person's ADE Cloud launch leaves until its chat reports itself. */
 const LAUNCH_VIEWER_PREFIX = "launch:";
@@ -483,7 +546,7 @@ export async function noteFreeModelLaunch(env: GravityEnv, userId: string, reque
       country = excluded.country, region = excluded.region, seen_at = excluded.seen_at
   `).bind(
     userId, `${LAUNCH_VIEWER_PREFIX}${launchId}`, ip, iPhoneApp ? `${IOS_APP_UA_PREFIX}launch` : ua, iPhoneApp ? "ios" : null, who.country, who.region, now,
-    userId, CLOUD_FREE_MODELS_TERMS_VERSION,
+    userId, FREE_MODELS_OLDEST_ANSWER_VERSION,
   ).run();
 }
 
@@ -494,7 +557,7 @@ export async function noteFreeModelLaunch(env: GravityEnv, userId: string, reque
  */
 async function claimLaunchViewer(env: GravityEnv, userId: string, chatId: string, now: number): Promise<boolean> {
   const launch = await env.DB.prepare(`
-    select chat_id from cloud_free_model_viewers where user_id = ? and chat_id like 'launch:%' and seen_at >= ? order by seen_at desc limit 1
+    select chat_id from cloud_free_model_viewers where user_id = ? and chat_id glob 'launch:*' and seen_at >= ? order by seen_at desc limit 1
   `).bind(userId, now - LAUNCH_CLAIM_MS).first<{ chat_id: string }>();
   if (!launch) return false;
   // From the claim on, the usual windows run: the chat's own reports keep it watched.
@@ -536,56 +599,11 @@ function gravityBody(body: Record<string, unknown>, gravityModel: string, requir
 }
 
 /**
- * Passes a stream through untouched, reading only its lines that carry a
- * `usage` object (the last chunk, with `include_usage`). `done` gets the
- * last one when the stream ends.
- */
-function usageWatcher(done: (usage: Record<string, unknown>, model: unknown) => Promise<unknown>): TransformStream<Uint8Array, Uint8Array> {
-  const decoder = new TextDecoder();
-  let pending = "";
-  let skipping = false;
-  let found: { usage: Record<string, unknown>; model: unknown } | null = null;
-  const readLine = (line: string) => {
-    if (!line.startsWith("data:") || !/"usage"\s*:\s*\{/.test(line)) return;
-    try {
-      const chunk = JSON.parse(line.slice(5).trim()) as Record<string, unknown>;
-      if (chunk.usage && typeof chunk.usage === "object") found = { usage: chunk.usage as Record<string, unknown>, model: chunk.model };
-    } catch {
-      // Not a JSON line: nothing to read.
-    }
-  };
-  return new TransformStream({
-    transform(chunk, controller) {
-      controller.enqueue(chunk);
-      const lines = (pending + decoder.decode(chunk, { stream: true })).split("\n");
-      pending = lines.pop() ?? "";
-      for (const line of lines) {
-        if (skipping) {
-          skipping = false;
-          continue;
-        }
-        readLine(line);
-      }
-      if (pending.length > MAX_WATCHED_LINE_CHARS) {
-        pending = "";
-        skipping = true;
-      }
-    },
-    async flush() {
-      if (!skipping) readLine(pending + decoder.decode());
-      const last = found as { usage: Record<string, unknown>; model: unknown } | null;
-      if (last) await done(last.usage, last.model);
-    },
-  });
-}
-
-const tokenCount = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0);
-
-/**
  * A call's tokens on the chat's row, and its usage in Gravity's ad `usage`
- * shape for the chat's next card; the day's totals for the owner's report.
+ * shape for the chat's next card (a Gravity call's only: `model` null for a
+ * fallback call); the day's totals for the owner's report.
  */
-async function recordUsage(env: GravityEnv, userId: string, chatId: string, model: string, usage: Record<string, unknown>, now: number): Promise<void> {
+async function recordUsage(env: GravityEnv, userId: string, chatId: string, model: string | null, usage: Record<string, unknown>, now: number): Promise<void> {
   const details = (usage.prompt_tokens_details ?? usage.input_tokens_details) as Record<string, unknown> | undefined;
   const inputTokens = tokenCount(usage.prompt_tokens ?? usage.input_tokens);
   const cachedInputTokens = Math.min(inputTokens, tokenCount(details?.cached_tokens ?? usage.cached_tokens));
@@ -595,12 +613,14 @@ async function recordUsage(env: GravityEnv, userId: string, chatId: string, mode
     insert into cloud_sponsored_days (day, user_id, kind, count) values (?, ?, ?, ?)
     on conflict (day, user_id, kind) do update set count = count + excluded.count
   `).bind(day, ALL, kind, amount);
+  // A fallback call's usage (`model` null) leaves the chat's last Gravity usage as it was.
+  const lastUsage = model == null ? null : JSON.stringify({ model, inputTokens, cachedInputTokens, outputTokens });
   await env.DB.batch([
     env.DB.prepare(`
       update cloud_free_model_chats set input_tokens = input_tokens + ?, cached_input_tokens = cached_input_tokens + ?, output_tokens = output_tokens + ?,
-        last_usage_json = ?, last_usage_at = ?
+        last_usage_json = coalesce(?, last_usage_json), last_usage_at = case when ? is null then last_usage_at else ? end
       where user_id = ? and chat_id = ?
-    `).bind(inputTokens, cachedInputTokens, outputTokens, JSON.stringify({ model, inputTokens, cachedInputTokens, outputTokens }), now, userId, chatId),
+    `).bind(inputTokens, cachedInputTokens, outputTokens, lastUsage, lastUsage, now, userId, chatId),
     meterTokensStatement(env, userId, inputTokens, now),
     add("fm_input_tokens", inputTokens),
     add("fm_cached_input_tokens", cachedInputTokens),
@@ -612,24 +632,20 @@ async function recordUsage(env: GravityEnv, userId: string, chatId: string, mode
 const CONTEXT_ERROR = /context[\s_-]*(length|window)|maximum context|too many tokens|prompt is too long|input is too long|exceeds? the (model'?s? )?(context|token) (limit|window)/i;
 
 /**
- * Gravity's refusal as ADE's. Only its retry-safe 429 stays a 429; a context
- * error becomes OpenAI's `context_length_exceeded`, which OpenCode compacts
- * on; anything about ADE's key or account with Gravity is the owner's to fix
- * (Sentry) and reads as unavailable. Gravity's own words pass only for a
- * request it found wrong, never for a key.
+ * An upstream's refusal as ADE's. Only Gravity's retry-safe 429 stays a 429;
+ * a context error becomes OpenAI's `context_length_exceeded`, which OpenCode
+ * compacts on; anything about ADE's key or account there is the owner's to
+ * fix (Sentry, `cloud.free_models.<upstream>_refused`) and reads as
+ * unavailable. Gravity's own words pass only for a request it found wrong,
+ * never for a key; a fallback refusal's words never do (its answers pass as
+ * they come).
  */
-async function upstreamRefusal(upstream: Response, model: AdeFreeModel, refuse: (code: CloudFreeModelsErrorCode, message?: string, status?: number) => Response): Promise<Response> {
-  const text = (await upstream.text().catch(() => "")).slice(0, 4_000);
-  let error: Record<string, unknown> = {};
-  try {
-    const parsed = JSON.parse(text) as { error?: unknown };
-    if (parsed.error && typeof parsed.error === "object") error = parsed.error as Record<string, unknown>;
-  } catch {
-    // Not JSON: the status decides.
-  }
-  const code = typeof error.code === "string" ? error.code.slice(0, 64) : "";
-  const message = typeof error.message === "string" ? error.message : "";
-  const status = upstream.status;
+function upstreamRefusal(
+  { status, code, message }: UpstreamRefusal,
+  model: AdeFreeModel,
+  refuse: (code: CloudFreeModelsErrorCode, message?: string, status?: number) => Response,
+  upstream: "gravity" | "fallback",
+): Response {
   if (status === 429 && code === "provider_rate_limited") {
     return openAiError("provider_rate_limited", "The model's provider is busy. Try again in a moment.", 429, "rate_limit_error");
   }
@@ -647,9 +663,10 @@ async function upstreamRefusal(upstream: Response, model: AdeFreeModel, refuse: 
   // (a key refused, the account suspended, 424's do-not-retry, Gravity down).
   const ours = /^(session_id|email_hash|user_ip)_required$/.test(code);
   if (ours || (status !== 400 && status !== 422)) {
-    reportCloudFailure("cloud.free_models.gravity_refused", { status, code: code || `http_${status}` });
+    reportCloudFailure(`cloud.free_models.${upstream}_refused`, { status, code: code || `http_${status}` });
     return refuse("free_models_unavailable");
   }
+  if (upstream === "fallback") return refuse("free_models_unavailable", undefined, 400);
   // A request Gravity found wrong (a tool's schema, a parameter): its words help, with anything key-like cut out.
   const words = message.replace(/gr_inf_[A-Za-z0-9_-]+/g, "[key]").replace(/\s+/g, " ").trim().slice(0, 300);
   return refuse("free_models_unavailable", words ? `DAEX Free Models couldn't run this request: ${words}` : MESSAGES.free_models_unavailable, 400);

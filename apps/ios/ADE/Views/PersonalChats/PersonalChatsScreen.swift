@@ -687,27 +687,38 @@ struct PersonalChatNewScreen: View {
     }
   }
 
+  private var hero: some View {
+    VStack(spacing: 12) {
+      ZStack {
+        Circle().fill(ADEColor.accent.opacity(0.12)).frame(width: 72, height: 72)
+        Image(systemName: "sparkles")
+          .font(.system(size: 28, weight: .semibold))
+          .foregroundStyle(ADEColor.accent)
+      }
+      Text("What’s on your mind?")
+        .font(.system(.title2, design: .rounded).weight(.bold))
+        .foregroundStyle(ADEColor.textPrimary)
+      Text("This chat isn’t linked to a project. Ask anything without choosing a repository or working directory.")
+        .font(.subheadline)
+        .foregroundStyle(ADEColor.textSecondary)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 360)
+    }
+    .padding(.horizontal, 24)
+  }
+
   private var composerScreen: some View {
     VStack(spacing: 0) {
-      Spacer(minLength: 28)
-      VStack(spacing: 12) {
-        ZStack {
-          Circle().fill(ADEColor.accent.opacity(0.12)).frame(width: 72, height: 72)
-          Image(systemName: "sparkles")
-            .font(.system(size: 28, weight: .semibold))
-            .foregroundStyle(ADEColor.accent)
+      // Centered while it fits; at the largest text sizes it scrolls, so the
+      // words above the prompt box are never cut.
+      GeometryReader { space in
+        ScrollView {
+          hero
+            .padding(.vertical, 28)
+            .frame(maxWidth: .infinity, minHeight: space.size.height)
         }
-        Text("What’s on your mind?")
-          .font(.system(.title2, design: .rounded).weight(.bold))
-          .foregroundStyle(ADEColor.textPrimary)
-        Text("This chat isn’t linked to a project. Ask anything without choosing a repository or working directory.")
-          .font(.subheadline)
-          .foregroundStyle(ADEColor.textSecondary)
-          .multilineTextAlignment(.center)
-          .frame(maxWidth: 360)
+        .scrollBounceBehavior(.basedOnSize)
       }
-      .padding(.horizontal, 24)
-      Spacer()
       if let errorMessage {
         Text(errorMessage)
           .font(.caption)
@@ -850,7 +861,7 @@ struct PersonalChatNewScreen: View {
         piProfileId: piMetadata?.profileId,
         piProviderId: piMetadata?.providerId,
         piModelId: piMetadata?.modelId,
-        permissionMode: wire.permissionMode,
+        permissionMode: wire.permissionWord,
         interactionMode: wire.interactionMode,
         claudePermissionMode: wire.claudePermissionMode,
         codexApprovalPolicy: wire.codexApprovalPolicy,
@@ -862,6 +873,7 @@ struct PersonalChatNewScreen: View {
         copilotPermissionMode: wire.copilotPermissionMode,
         copilotContextTier: wire.copilotContextTier,
         copilotAutoTier: wire.copilotAutoTier,
+        devinPermissionMode: wire.devinPermissionMode,
         cursorModeId: wire.cursorModeId,
         machineKey: selectedMachineKey
       )

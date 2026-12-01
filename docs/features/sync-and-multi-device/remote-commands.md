@@ -194,6 +194,25 @@ controller. Chat field parsers live in
 `apps/desktop/src/main/services/chat/chatLaunchArgs.ts`. The handoff parsers check
 shape only; the service validates the capsule.
 
+The create parser (`parseAgentChatCreateFields`, used by `chat.create`,
+`chat.launch`, `chat.startLaunch` and a DAEX Cloud computer's launch) keeps
+each provider's own mode beside the generic `permissionMode`:
+`musePermissionMode`, `copilotPermissionMode`, `copilotContextTier`,
+`copilotAutoTier`, `acpPermissionMode` and `devinPermissionMode`, each checked
+against its own value list (anything else is left out, and the chat reads its
+mode from the generic word). The parser only checks values. `createSession`
+settles a conflict with the word: beside a generic `plan`, only a Copilot, ACP
+or Devin mode whose word is `plan` is kept (Devin's Ask is one), and Muse and
+Droid plan too, so plan wins on every provider and every create path
+(`sessionPermissionControls.ts`). Preset, credential and stored-key ids are not
+part of this list.
+
+`chat.launchCli` from a phone or another machine takes `droidPermissionMode`,
+`musePermissionMode` and `devinPermissionMode` only when each is one of its
+provider's values. Remote commands come from a person, so no agent ceiling
+applies here; an agent's `chat.launchCli` goes through the DAEX MCP server,
+which clamps the word and those modes to the agent's own level.
+
 ## Handler bodies
 
 - **`lanes.create`** fills omitted start choices from account and repository
@@ -204,13 +223,22 @@ shape only; the service validates the capsule.
   queueable); any failure keeps the deterministic `ade/<8 hex>` branch.
 - **`work.runShellBlock`** runs a chat reply's shell block (script ≤128,000
   bytes, `SHELL_BLOCK_RUN_ENV`); controller-only, live-only.
-- **`work.startCliSession`**: `provider` is `claude`, `codex`, `cursor`,
-  `droid`, `opencode` or `shell`; the command is built by
+- **`work.startCliSession`**: `provider` is any launch profile (the agent
+  CLIs, or `shell`); the command is built by
   `buildTrackedCliLaunchCommand` (`apps/desktop/src/shared/cliLaunch.ts`), so a
   phone cannot send a free-form command. It also takes `instanceId`,
   `presetId`, `credentialId`, `linearIssues` (attached before spawn), delays.
   The lane worktree resolves first so `ADE_AGENT_SKILLS_DIRS` is lane-aware.
   The result journal keeps the handle and summary, never `initialInput`.
+  Beside the word it takes the provider's own mode: `droidPermissionMode`
+  (refused when invalid or for another provider), `musePermissionMode` and
+  `devinPermissionMode` (left out when invalid or for another provider, so a
+  newer phone with a mode this host does not know still starts, from the
+  word). `trackedCliNativeModes` (`shared/cliLaunch.ts`) picks them for both
+  the command and the resume metadata, as `chat.launchCli` does, so a resumed
+  CLI keeps its mode. Callers are a person's clients (the phone, the web
+  client) and lane-share guests, whose arguments keep only the word, which the
+  owner locks; an agent never reaches it, so no agent ceiling applies.
 - **`work.getExternalSessionDetail`** returns 120-event pages compacted for
   mobile; see
   [External Session Import](../terminals-and-sessions/external-session-import.md).

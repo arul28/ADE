@@ -509,6 +509,8 @@ final class CloudPaneStore: ObservableObject {
 
   func wake(_ machine: CloudPhoneMachine) async {
     stoppedByYou.remove(machine.instanceId)
+    // The person's own Wake or Start (the computer's screen): Pricing v3 counts it as use.
+    await cloudNotePersonStart(instanceId: machine.instanceId)
     if writesThroughComputer { return await run("wake", on: machine) }
     await act(on: machine) { client in
       try await client.start(instanceId: machine.instanceId)
@@ -527,15 +529,10 @@ final class CloudPaneStore: ObservableObject {
       guard try await client.deleteInstanceConfirmed(machine.instanceId) else {
         return CloudComputerOutcome(ok: false, message: "\(Brand.cloudName) took the delete but hasn't finished it yet. Check again in a minute; if the computer is still there, delete it again.")
       }
-      let account = AccountService.shared
-      if let key = machine.machineKey,
-         let row = account.machines.first(where: { $0.machineKey.caseInsensitiveCompare(key) == .orderedSame }) {
-        do {
-          try await account.removeMachineFromAccount(row)
-        } catch {
-          cloudPaneLog.notice("cloud_pane delete account_row=left error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
-          return CloudComputerOutcome(ok: true, message: "Deleted on \(Brand.cloudName). \(Brand.name) couldn't take it off your computers; remove it in Settings › Machines.")
-        }
+      // The account server takes a deleted computer off the account's
+      // machines itself; drop this phone's copy of the row to match.
+      if let key = machine.machineKey {
+        AccountService.shared.dropMachineLocally(machineKey: key)
       }
       return CloudComputerOutcome(ok: true, message: "Deleted on \(Brand.cloudName) and removed from \(Brand.name).")
     }

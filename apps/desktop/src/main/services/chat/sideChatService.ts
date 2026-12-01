@@ -31,6 +31,7 @@ import {
   supportsActiveTurnDispatchMode,
 } from "../../../shared/types/chat";
 import type { Logger } from "../logging/logger";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { nowIso } from "../shared/utils";
 import { findLastTurnUserMessage } from "./chatRerunLastTurn";
 import type { ChatProviderFork, ChatProviderForkFailure, ChatProviderForkPointer } from "./chatProviderFork";
@@ -364,6 +365,7 @@ export function createSideChatService<
     }
     writeSideChatPointer(parent, side.session.id);
     deps.onSideChatOutcome?.({ sessionId: parentSession.id, outcome: "started", provider: parentSession.provider });
+    markFeatureFound("side-chats");
     logger.info("agent_chat.side_chat_started", {
       sessionId: side.session.id,
       parentSessionId: parentSession.id,

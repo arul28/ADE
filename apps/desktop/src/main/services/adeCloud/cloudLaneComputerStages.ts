@@ -1,11 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { CLOUD_COMPUTER_LIMIT_CODE, CLOUD_OUTSIDE_AGENT_FREE_CODE, cloudCatalogOf, readCloudComputerLimitDetail } from "../../../shared/adeCloud";
-import { isAdeFreeModelId } from "../../../shared/adeFreeModels";
+import { isFreeModelId } from "../../../shared/freeModels";
 import { isChatLaunchCloudStageId } from "../../../shared/chatLaunch";
 import { cloudTier, type CloudTier } from "../../../shared/cloudTiers";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
-import { cloudLaunchAppArgs, cloudLaunchLaneFields } from "../../../shared/cloudLaneLaunch";
+import { CLOUD_LAUNCH_TOO_BIG_MESSAGE, cloudLaunchAppArgs, cloudLaunchLaneFields } from "../../../shared/cloudLaneLaunch";
 import { createCloudApiClient, CloudApiError } from "../../../shared/cloudApiClient";
 import type {
   AgentChatFileRef,
@@ -236,7 +236,11 @@ export function createCloudLaneComputerStages(
     const madeByChat = record.madeByChat ?? null;
     const madeByAgent = record.madeByAgent ?? (madeByChat ? "chat" : null);
     const appArgs = cloudLaunchAppArgs(launch);
-    if (!appArgs) logger.warn("cloud_lane_launch.app_args_too_big", { launchId: snapshot.launchId });
+    // Started from the facts alone, the chat would lose its issue or run looser than the pick.
+    if (!appArgs) {
+      logger.warn("cloud_lane_launch.app_args_too_big", { launchId: snapshot.launchId });
+      throw new LaunchStepError(CLOUD_LAUNCH_TOO_BIG_MESSAGE);
+    }
     return {
       launchId: snapshot.launchId,
       // A CLI launch goes as the lane (`cli` stays in `launch.kind`): a server or computer before it runs the lane alone.
@@ -263,7 +267,7 @@ export function createCloudLaneComputerStages(
         : {}),
       madeBy: madeByAgent ? { kind: "agent", agent: madeByAgent, chatSessionId: madeByChat } : { kind: "person" },
       channel: deps.updateChannel?.() === "beta" ? "beta" : "stable",
-      ...(appArgs ? { launch: appArgs } : {}),
+      launch: appArgs,
       ...(retry ? { retry: true } : {}),
     };
   };
@@ -346,7 +350,7 @@ export function createCloudLaneComputerStages(
     // The person moved the chat to a free model in its sign-in step: the launch shows the model that answers.
     // Only the shown model: a Retry still sends the first choice, and the server keeps the move.
     const movedTo = server.request?.chat?.modelId;
-    if (movedTo && isAdeFreeModelId(movedTo) && record.snapshot.modelId !== movedTo) {
+    if (movedTo && isFreeModelId(movedTo) && record.snapshot.modelId !== movedTo) {
       record.snapshot.modelId = movedTo;
       publish(record);
     }

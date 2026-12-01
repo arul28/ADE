@@ -11,6 +11,7 @@ import { AgentChatPane } from "../chat/AgentChatPane";
 import type { ComposerMachineChipAction } from "../chat/AgentChatComposer";
 import { useChatMachineLanes } from "../chat/ChatRuntimeScope";
 import { selectActiveProjectStateKey, useAppStore } from "../../state/appStore";
+import { noteCloudPersonStart } from "../../state/cloudAdsSent";
 import { pinKey } from "../../state/pinKey";
 import { useStableBinding } from "../../state/laneMachineRouting";
 import { usePinTargetsTab } from "../../state/crossMachineLanes";
@@ -19,7 +20,7 @@ import { TechnicalDetailsFold } from "../app/errorSurfaceKit";
 import { CtoHomeChooser } from "./CtoHomeChooser";
 import { ctoHomeCandidates } from "./ctoHomeMachine";
 import { useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
-import { useCtoHome, type CtoHomeState } from "./useCtoHome";
+import { useCtoHome } from "./useCtoHome";
 import { CtoSettingsPage, type CtoIdentityPatch, type CtoSettingsSection } from "./CtoSettingsPage";
 import { resolveModelSelection, useCtoModelOptions } from "./useCtoModelOptions";
 import { CtoAvatar, deriveCtoAvatarState, useCtoAvatarState } from "./avatar/CtoAvatar";
@@ -31,11 +32,11 @@ import { CtoWelcome } from "./CtoWelcome";
 import { useCtoLiveState } from "./useCtoLiveState";
 import { useCtoActivityData } from "./useCtoActivityData";
 import { CtoWaitingOnYou } from "./CtoWaitingOnYou";
-import { openCtoChat } from "./ctoNavigation";
-import { useNavigate } from "react-router-dom";
+import { useCtoNeedOpener } from "./useCtoNeedOpener";
 import {
   CTO_PANEL_DOCK_MIN_WIDTH,
-  ctoStatusPhrase,
+  ctoPageStage,
+  ctoPageStatusPhrase,
   readCtoPanelOpen,
   resolveCtoPrimaryLaneId,
   writeCtoPanelOpen,
@@ -48,6 +49,7 @@ import { CtoGreeting } from "./CtoGreeting";
 import { CtoAccountCopyView } from "./CtoAccountCopyView";
 import "./ctoPage.css";
 import { BRAND } from "../../../shared/brand";
+import { useMachineLaneListFollowsLifecycle } from "../../hooks/useLaneListInvalidation";
 
 const MAX_WAKING_RETRIES = 4;
 
@@ -82,61 +84,6 @@ function readCrossMachineCapability(snapshot: Pick<CtoSnapshot, "capabilities"> 
   return snapshot?.capabilities?.crossMachine === true;
 }
 
-/** Which whole-page view the stage shows. */
-type CtoPageStage =
-  | "bridgeMissing"
-  | "chooser"
-  | "loading"
-  | "cloudGone"
-  | "cloudAsleep"
-  | "away"
-  | "welcome"
-  | "thread"
-  | "error"
-  | "waking";
-
-/** The stage's view. Order matters: the first match wins. */
-function ctoPageStage(input: {
-  bridgeMissing: boolean;
-  showChooser: boolean;
-  homeStatus: CtoHomeState["status"];
-  /** The home is an ADE Cloud computer that can't be reached right now. */
-  awayCloud: boolean;
-  awayCloudGone: boolean;
-  showWelcome: boolean;
-  threadReady: boolean;
-  failed: boolean;
-}): CtoPageStage {
-  if (input.bridgeMissing) return "bridgeMissing";
-  if (input.showChooser) return "chooser";
-  if (input.homeStatus === "loading") return "loading";
-  if (input.homeStatus === "offline") {
-    if (!input.awayCloud) return "away";
-    return input.awayCloudGone ? "cloudGone" : "cloudAsleep";
-  }
-  if (input.showWelcome) return "welcome";
-  if (input.threadReady) return "thread";
-  return input.failed ? "error" : "waking";
-}
-
-/**
- * The header's status word. A home on another machine that can't be reached
- * is away, not asleep; only an ADE Cloud computer sleeps, or is gone. Null
- * until there is a CTO to describe.
- */
-function ctoPageStatusPhrase(input: {
-  offline: boolean;
-  awayCloud: boolean;
-  awayCloudGone: boolean;
-  identityLoaded: boolean;
-  facts: Parameters<typeof ctoStatusPhrase>[0];
-}): string | null {
-  if (input.offline && !input.awayCloud) return "Away";
-  if (input.awayCloudGone) return "Gone";
-  if (input.identityLoaded || input.offline) return ctoStatusPhrase(input.facts);
-  return null;
-}
-
 /** Width of the page's own box, for docking the panel. Container width, not the window's. */
 function useContainerWidth(): [React.RefCallback<HTMLDivElement>, number] {
   const [width, setWidth] = useState(0);
@@ -165,6 +112,10 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
   const ctoPin = useStableBinding(ctoHome.status === "ready" ? ctoHome.pin : null);
   const homeReady = ctoPin != null;
   const pinTargetsTab = usePinTargetsTab(ctoPin);
+  // A home on another machine: the lanes the CTO makes there reach the
+  // sidebar now, not on the union's slow lane cadence. The tab's own copy is
+  // followed for every page in `ProjectRouteContent`.
+  useMachineLaneListFollowsLifecycle({ active: active && !pinTargetsTab, pin: ctoPin });
   const scopeKey = useAppStore(selectActiveProjectStateKey);
   const sessionCacheKey = `${scopeKey ?? ""}|${pinKey(ctoPin)}`;
   // The home machine's lanes, not the tab's: the CTO's primary lane is there.
@@ -196,6 +147,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     if (!awayCloudInstanceId) return;
     setWaking(true);
     try {
+      // The person's own Wake: Pricing v3 counts it as use (at most 1.5 s, never fails the wake).
+      await noteCloudPersonStart(awayCloudInstanceId);
       // A paired computer wakes by connecting; one this app has no
       // connection to yet is woken through ADE Cloud.
       const target = ctoHome.home && !ctoHome.home.isThisMachine ? ctoHome.home.machineId : null;
@@ -239,7 +192,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
 
   const wakingRetriesRef = useRef(0);
 
-  const { availableModelIds, loadingModels, openProviderSettings } = useCtoModelOptions(ctoPin);
+  const { availableModelIds, loadingModels, awaitingToolFamilies, reloadModels, openProviderSettings } = useCtoModelOptions(ctoPin);
 
   const primaryLaneId = useMemo(() => resolveCtoPrimaryLaneId(lanes), [lanes]);
 
@@ -576,7 +529,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     libraryOpen: panelShown && panelTab === "library",
   });
   const runningChildren = useMemo(() => activity.children.filter((child) => child.running).length, [activity.children]);
-  const navigate = useNavigate();
+  // A need's chat opens on its own machine: the CTO's home, or the one the need names.
+  const needOpener = useCtoNeedOpener({ needs: activity.needs, ctoPin, pinTargetsTab, active });
   const waitingOnYou = useMemo(
     () => (activity.needs.length || activity.needsError
       ? (
@@ -584,11 +538,12 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
           needs={activity.needs}
           error={activity.needsError}
           onRetry={activity.refresh}
-          onOpen={(need) => openCtoChat(navigate, need.childSessionId, need.laneId, ctoPin, pinTargetsTab)}
+          onOpen={needOpener.open}
+          machineName={needOpener.machineName}
         />
       )
       : null),
-    [activity.needs, activity.needsError, activity.refresh, ctoPin, navigate, pinTargetsTab],
+    [activity.needs, activity.needsError, activity.refresh, needOpener],
   );
 
   const baseAvatarState = welcomeWaking
@@ -613,6 +568,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
       awaitingInput,
       asleep: offline || needsModelPick,
       runningChildren,
+      needsCount: activity.needs.length,
     },
   });
 
@@ -793,6 +749,9 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
             name={ctoDisplayName}
             availableModelIds={availableModelIds}
             loadingModels={loadingModels}
+            runtimePin={ctoPin}
+            awaitingToolFamilies={awaitingToolFamilies}
+            onModelsChanged={reloadModels}
             switchingModel={switchingModel}
             waking={welcomeWaking}
             error={error}

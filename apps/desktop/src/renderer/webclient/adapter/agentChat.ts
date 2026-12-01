@@ -3,6 +3,7 @@ import type { AgentCliTypeArgs, AgentCliTypeResult, ExternalSessionDetail } from
 import type { ChatMentionSuggestResult } from "../../../shared/types/chatMentions";
 import type { ChatDeviceSourcesResult, ChatSetDeviceSourceArgs } from "../../../shared/types/deviceSources";
 import type { SyncChatEventPayload } from "../../../shared/types/sync";
+import type { AgentChatFallbackChainView } from "../../../shared/chatFallbackChain";
 import { LEGACY_MAX_CHAT_ATTACHMENT_BYTES } from "../../../shared/chatAttachmentLimits";
 import type {
   AgentChatCancelDispatchedSteerResult,
@@ -708,6 +709,18 @@ export function createAgentChatNamespace(infra: AdapterInfra): AdeNamespace<"age
       guardPin("switchAccount", pin);
       return await callRequired<AgentChatSwitchAccountResult>(
         "chat.switchAccount", args, "Chat", false,
+      );
+    },
+    getFallbackChain: async (args: unknown, pin?: RuntimePinArg) => {
+      guardPin("getFallbackChain", pin);
+      return await callRequired<AgentChatFallbackChainView>(
+        "chat.getFallbackChain", args, "Chat", false,
+      );
+    },
+    setFallbackChain: async (args: unknown, pin?: RuntimePinArg) => {
+      guardPin("setFallbackChain", pin);
+      return await callRequired<AgentChatFallbackChainView>(
+        "chat.setFallbackChain", args, "Chat", false,
       );
     },
     setScheduledWorkItemPaused: async (args: unknown, pin?: RuntimePinArg) => {

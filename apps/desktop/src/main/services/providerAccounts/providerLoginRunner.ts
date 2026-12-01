@@ -33,6 +33,8 @@ import {
   writeLoginCode,
 } from "../shared/cliLoginPty";
 import { pinnedLoginCliState, type PinnedProviderCli } from "../pty/pinnedProviderCli";
+import { markFeatureFound } from "../onboarding/featureFound";
+import { PROVIDER_LOGIN_CARRY } from "../providerLogins/providerLoginCarry";
 
 /** Hosts a provider sign-in link lives on; any other link is a fallback. */
 const AUTH_HOSTS = ["claude.ai", "anthropic.com", "auth.openai.com", "chatgpt.com", "openai.com"];
@@ -114,6 +116,12 @@ export function createProviderLoginRunner(deps: ProviderLoginRunnerDeps) {
           state: "succeeded",
           ...(verified.account?.email ? { email: verified.account.email } : {}),
         });
+        // A sign-in that just worked, for a provider ADE carries: it follows the
+        // account to the person's other computers and DAEX Cloud.
+        const provider = record.status.provider;
+        if (PROVIDER_LOGIN_CARRY.some((row) => row.provider === provider && row.carry === "carried")) {
+          markFeatureFound("sign-in-once");
+        }
         return;
       }
       const reason = exitCode === 0

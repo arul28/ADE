@@ -1,9 +1,11 @@
-import type { AgentChatAgentRelayMetadata } from "../../../shared/types";
+import type { AgentChatAgentRelayMetadata, AgentChatEventMetadata } from "../../../shared/types";
 import { parseForeignCallerSessionId } from "../../../shared/runtimeClientNames";
 
 const NOTE_PREFIXES = [
   "DAEX note: another agent sent this message, not the person in this chat.",
   "DAEX note: this message came through DAEX from a terminal",
+  "DAEX note: sent through DAEX MCP by",
+  "DAEX note: the CTO chat sent this message",
 ] as const;
 
 /** What older builds wrote; stored texts keep it, so a rerun still strips it. */
@@ -54,11 +56,47 @@ export function agentRelaySenderNote(
 }
 
 /**
+ * The one line an agent gets about where a message came from, when it did
+ * not come straight from the person in this chat. Every provider reads it the
+ * same way: `prepareSendMessage` puts it at the top of the text it hands to
+ * the provider, for a send and a steer alike. The bubble keeps what was sent.
+ *
+ * - Another bound agent (`agentRelay`, stamped at the RPC edge): the relay
+ *   note above. It wins over the other two, which are claims the sender makes.
+ * - An outside app through DAEX MCP (`remoteMcp`): a person-side message the
+ *   app sent for the person.
+ * - The CTO (`sentBy.kind === "cto"`): sent for the person, not by them.
+ *
+ * `options.readHint` goes to the relay note (`agentRelaySenderNote`).
+ */
+export function messageSourceNote(
+  metadata: AgentChatEventMetadata | null | undefined,
+  machineNameOf: (fromSessionId: string) => string | null | undefined,
+  options: { readHint?: boolean } = {},
+): string | null {
+  const relayNote = agentRelaySenderNote(metadata?.agentRelay, machineNameOf, options);
+  if (relayNote) return relayNote;
+  const label = typeof metadata?.remoteMcp?.label === "string"
+    ? metadata.remoteMcp.label.replace(/["\s]+/g, " ").trim().slice(0, 80)
+    : "";
+  if (label) return `${NOTE_PREFIXES[2]} "${label}", on behalf of the person in this chat.`;
+  if (metadata?.sentBy?.kind === "cto") return `${NOTE_PREFIXES[3]}, not the person in this chat.`;
+  return null;
+}
+
+/**
  * The text without a sender note already at its start. A rerun sends the
  * stored text again, which carries the note the first send added.
  */
 export function withoutAgentRelaySenderNote(text: string): string {
-  if (![...NOTE_PREFIXES, ...LEGACY_NOTE_PREFIXES].some((prefix) => text.startsWith(prefix))) return text;
-  const end = text.indexOf("\n\n");
-  return end === -1 ? text : text.slice(end + 2).trimStart();
+  let rest = text;
+  // A note is one paragraph. More than one at the start is never written, but
+  // a text that has one is never given a second.
+  for (let count = 0; count < 3; count += 1) {
+    if (![...NOTE_PREFIXES, ...LEGACY_NOTE_PREFIXES].some((prefix) => rest.startsWith(prefix))) return rest;
+    const end = rest.indexOf("\n\n");
+    if (end === -1) return rest;
+    rest = rest.slice(end + 2).trimStart();
+  }
+  return rest;
 }

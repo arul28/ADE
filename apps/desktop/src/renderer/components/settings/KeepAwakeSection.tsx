@@ -14,6 +14,7 @@ import { ModernSection } from "./primitives";
 import { useSettingsMachineScope } from "./SettingsMachineScope";
 import "./machineSettings.css";
 import { BRAND } from "../../../shared/brand";
+import { markFoundHere } from "../../onboarding/foundFeatures";
 
 /**
  * Whether ADE may hold this machine awake while agents work.
@@ -184,6 +185,8 @@ export function KeepAwakeControls() {
         const next = activePin
           ? await window.ade.keepAwakeSetLevel(level, activePin)
           : await window.ade.keepAwakeSetLevel(level);
+        // A level that holds the machine awake, stored and in force.
+        if (level !== "never" && next.preferences.level === level && !next.levelError) markFoundHere("keep-awake");
         if (mounted.current) {
           setSnapshot(next);
           // A save that worked disproves whatever the last failure said. Left

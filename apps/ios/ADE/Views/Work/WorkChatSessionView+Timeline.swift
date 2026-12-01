@@ -313,13 +313,12 @@ extension WorkChatSessionView {
         isExpanded: cardIsExpanded(model.id, entryId: entry.id),
         onToggle: { toggleCard(model.id, entryId: entry.id) }
       )
-    case .toolGroup(let group) where ctoLive != nil && group.computerUseActions.isEmpty:
+    case .toolGroup(let group) where ctoLive != nil:
       // The CTO thread draws its state changes as chips; every other tool
-      // call stays behind the working line and the activity sheet.
+      // call stays behind the working line and the activity sheet. A group
+      // with no chip is not a row at all (`ctoThreadHidesEntry`).
       let chips = ctoChips(for: group.members)
-      if chips.isEmpty {
-        Color.clear.frame(height: 1)
-      } else {
+      if !chips.isEmpty {
         CtoToolChipsRow(chips: chips, accent: ctoLive?.look.ctoAccent ?? ADEColor.ctoAccent, onOpenRemote: onOpenRemoteSpawnedChat)
       }
     case .toolGroup(let group):
@@ -331,9 +330,7 @@ extension WorkChatSessionView {
     case .turnEndMarker(let marker) where ctoLive != nil:
       // The CTO thread: no time or token line, only what changed.
       let chips = ctoChips(for: turnToolActivity.completedByTurnId[marker.turnId]?.members ?? [])
-      if chips.isEmpty {
-        Color.clear.frame(height: 4)
-      } else {
+      if !chips.isEmpty {
         CtoToolChipsRow(chips: chips, accent: ctoLive?.look.ctoAccent ?? ADEColor.ctoAccent, onOpenRemote: onOpenRemoteSpawnedChat)
       }
     case .turnEndMarker(let marker):

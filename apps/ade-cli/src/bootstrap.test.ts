@@ -13,6 +13,8 @@ import {
   inferAgentSkillsRootForCliEntry,
 } from "./bootstrap";
 import { adeCliShimDirName } from "./services/runtime/adeCliShim";
+import { resolveMachineAdeLayout } from "./services/projects/machineLayout";
+import { peekSharedPushPublisherService, resolvePushRelayStateFile } from "./services/push/pushPublisherService";
 import { createPrEventFanout } from "./prEventFanout";
 import { isSourceCheckoutRuntimeModule } from "./runtimePackaging";
 import type { PrCardChange } from "../../desktop/src/main/services/prs/prChatCards";
@@ -77,6 +79,15 @@ describe("createAdeRuntime dispose", () => {
     return [...liveResources()]
       .filter(([kind, count]) => count > (baseline.get(kind) ?? 0))
       .map(([kind, count]) => `${kind} x${count - (baseline.get(kind) ?? 0)}`);
+  }
+
+  /**
+   * Stops what a runtime started for its machine (`ADE_HOME`) and keeps past `dispose()`, as the brain does when
+   * it exits: the shared push publisher, whose warm-up relay answer would otherwise write the machine's push
+   * state into a folder the test is removing, whenever that answer lands.
+   */
+  async function shutDownMachine(): Promise<void> {
+    await peekSharedPushPublisherService(resolvePushRelayStateFile(resolveMachineAdeLayout().secretsDir))?.shutdown();
   }
 
   async function buildRuntime(runtimeProfile: "embedded" | "chat" | "full") {
@@ -179,6 +190,7 @@ describe("createAdeRuntime dispose", () => {
       expect(scan).toHaveBeenCalledTimes(1);
     } finally {
       await runtime.dispose();
+      await shutDownMachine();
       await new Promise<void>((resolve) => setImmediate(resolve));
       await removeTestTree(isolatedRoot);
       expect(fs.existsSync(isolatedRoot)).toBe(false);
@@ -200,6 +212,7 @@ describe("createAdeRuntime dispose", () => {
       expect(setTimeoutSpy.mock.calls.filter(([, delay]) => delay === 20_000)).toHaveLength(0);
     } finally {
       await runtime.dispose();
+      await shutDownMachine();
       setTimeoutSpy.mockRestore();
       await new Promise<void>((resolve) => setImmediate(resolve));
       await removeTestTree(projectRoot);

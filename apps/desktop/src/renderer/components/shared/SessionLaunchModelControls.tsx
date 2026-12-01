@@ -12,6 +12,8 @@ import {
   cursorModeLabel,
   devinModeFromControls,
   openCodePermissionModeForDevin,
+  openCodePermissionModeForPi,
+  piPermissionModeFromControls,
   readUnifiedPermissionFromNativeControls,
   claudeSelectionMode,
 } from "../../lib/nativeLaunchControls";
@@ -31,6 +33,8 @@ import {
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
   openCodePermissionOptionsFor,
+  PI_CLI_PERMISSION_OPTIONS,
+  PI_PERMISSION_OPTIONS,
   type CodexPermissionPreset,
 } from "./permissionModePickerOptions";
 import { getPermissionOptions } from "./permissionOptions";
@@ -216,6 +220,22 @@ function LaunchNativePermissionControls({
           devinPermissionMode: mode,
           opencodePermissionMode: openCodePermissionModeForDevin(mode),
         })}
+      />
+    );
+  }
+
+  // Pi's tier rides in the OpenCode field (`piPermissionModeFromControls`).
+  // A CLI's "default" tier runs read-only, so it shows as Read-only there.
+  if (provider === "pi") {
+    const options = sessionType === "cli" ? PI_CLI_PERMISSION_OPTIONS : PI_PERMISSION_OPTIONS;
+    const current = piPermissionModeFromControls(nativeControls);
+    return (
+      <PermissionModePicker
+        ariaLabel="Pi permission mode"
+        selectedValue={options.some((option) => option.value === current) ? current : "plan"}
+        options={options}
+        disabled={disabled}
+        onSelect={(mode) => onNativeControlsChange({ ...nativeControls, opencodePermissionMode: openCodePermissionModeForPi(mode) })}
       />
     );
   }

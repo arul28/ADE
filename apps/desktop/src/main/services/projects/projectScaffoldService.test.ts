@@ -10,7 +10,7 @@ vi.mock("../git/git", async (importOriginal) => ({
   runGit: runGitMock,
 }));
 
-import { createProjectScaffoldService } from "./projectScaffoldService";
+import { cloneArgsFor, createProjectScaffoldService } from "./projectScaffoldService";
 
 function makeLogger() {
   return {
@@ -499,6 +499,18 @@ describe("cloneRepository", () => {
     ).rejects.toThrow();
 
     expect(fs.existsSync(rootPath)).toBe(false);
+  });
+});
+
+describe("cloneArgsFor", () => {
+  // A partial clone needs a recorded `daex git credential` (cloud only) so its later fetches sign in.
+  it.each([
+    ["a person's own computer, even when asked", true, null, false],
+    ["a cloud computer that did not ask", false, "/opt/ade/bin/ade", false],
+    ["a cloud computer's first setup", true, "/opt/ade/bin/ade", true],
+  ])("%s: partial=%s", (_label, partialClone, credentialLauncher, partial) => {
+    const args = cloneArgsFor({ url: "https://github.com/o/r.git", rootPath: "/p/r", partialClone, credentialLauncher });
+    expect(args).toEqual(["clone", ...(partial ? ["--filter=blob:none"] : []), "--", "https://github.com/o/r.git", "/p/r"]);
   });
 });
 

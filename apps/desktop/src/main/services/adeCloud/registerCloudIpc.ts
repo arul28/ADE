@@ -26,7 +26,7 @@ import {
 import { type CloudSignInStatus } from "../../../shared/cloudSignIns";
 import type { CloudGitPreflight } from "../../../shared/cloudGitCredential";
 import { IPC } from "../../../shared/ipc";
-import { isGravityUrl, type CloudFreeModelsSeenRequest, type CloudFreeModelsState, type CloudAdProofAnswer, type CloudAdSentRequest, type CloudSponsoredAdAnswer, type CloudSponsoredAdRequest, type CloudSponsoredHideRequest, type CloudSponsoredSeenRequest, type CloudSponsoredState, type CloudSponsoredRefusal } from "../../../shared/adeCloud";
+import { isGravityUrl, type CloudFreeModelsSeenRequest, type CloudFreeModelsState, type CloudAdProofAnswer, type CloudAdSentRequest, type CloudAdStartedRequest, type CloudSponsoredAdAnswer, type CloudSponsoredAdRequest, type CloudSponsoredHideRequest, type CloudSponsoredSeenRequest, type CloudSponsoredState, type CloudSponsoredRefusal } from "../../../shared/adeCloud";
 import type { CloudPhoneState } from "../../../../../account-directory/src/cloud/contract";
 import { CloudApiError, cloudSponsoredRefusalOf, createCloudApiClient } from "../../../shared/cloudApiClient";
 import { CLOUD_CHAT_MESSAGE_ID_PATTERN, type CloudChatSendAnswer } from "../../../shared/adeCloudMachine";
@@ -362,6 +362,22 @@ export function registerCloudIpc(args: {
   // account's cloud computers or holding its iPhone. Account level, so no pin:
   // the renderer names the chat's own computer (`instanceId`) and the server
   // checks it is the caller's. Never thrown: a refusal is "not counted".
+  // Pricing v3's proof that a person pressed Start, Wake or Try again on one
+  // of the account's cloud computers, before the start. Only the app's own
+  // window can send it: it is an IPC handler, not a runtime action, so no CLI,
+  // agent shell, automation or DAEX MCP client reaches it. Account level, no
+  // pin. Never thrown: a refusal is "not counted", and the start goes on.
+  ipcMain.handle(IPC.cloudSponsoredStarted, async (event, arg: CloudAdStartedRequest | undefined): Promise<CloudAdProofAnswer> => {
+    if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudSponsoredStarted)) return { counted: false };
+    if (!arg || typeof arg.instanceId !== "string" || !arg.instanceId || typeof arg.startId !== "string" || !arg.startId) return { counted: false };
+    try {
+      return await accountApi().sponsoredStarted({ instanceId: arg.instanceId, startId: arg.startId });
+    } catch (error) {
+      // A lost proof prices the start without ads until the first message: a warn, so Sentry sees it.
+      logger.warn("cloud.sponsored_started_failed", { error: getErrorMessage(error) });
+      return { counted: false };
+    }
+  });
   ipcMain.handle(IPC.cloudSponsoredSent, async (event, arg: CloudAdSentRequest | undefined): Promise<CloudAdProofAnswer> => {
     if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudSponsoredSent)) return { counted: false };
     if (
@@ -390,10 +406,13 @@ export function registerCloudIpc(args: {
   // ADE Free Models (`freeModels.ts`): account level, so no pin. The chat may
   // run on any machine; the server checks the answer, the country, and that
   // someone has the chat open before it serves a request.
-  ipcMain.handle(IPC.cloudFreeModelsConsent, async (event, arg: { consent?: unknown } | undefined): Promise<CloudFreeModelsState | null> => {
+  ipcMain.handle(IPC.cloudFreeModelsConsent, async (event, arg: { consent?: unknown; termsVersion?: unknown } | undefined): Promise<CloudFreeModelsState | null> => {
     if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudFreeModelsConsent)) return null;
     if (arg?.consent !== "granted" && arg?.consent !== "declined") throw new AdeExpectedError("Pick yes or no.", "user");
-    const state = await accountApi().freeModelsConsent(arg.consent);
+    // The version of the sheet's text the renderer showed; absent when it showed none.
+    const raw = arg.termsVersion;
+    const termsVersion = typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0 ? raw : undefined;
+    const state = await accountApi().freeModelsConsent(arg.consent, termsVersion);
     logger.info("cloud.free_models_consent", { consent: arg.consent });
     sendToAllWindows(IPC.cloudStatusChanged);
     return state;

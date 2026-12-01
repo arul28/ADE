@@ -54,8 +54,10 @@ const CATALOG_SETTLE_BOUND_MS = 6_000;
 /** A failed probe is not retried sooner, so a broken binary is not relaunched per picker open. */
 const ERROR_TTL_MS = 60_000;
 // 3: sign-in methods include cloud logins (OpenCode `external` methods).
-// 4: a Google add-on OAuth is a `hidden` method, not a startable one.
-const PERSISTED_INVENTORY_VERSION = 4;
+// 4: a Google add-on OAuth is a `hidden` method, not a startable one; or
+//    descriptors carry `openCodeSelfDefined` (two branches each took 4).
+// 5: both of the 4s above, so a cache written by either one is dropped.
+const PERSISTED_INVENTORY_VERSION = 5;
 
 /** Metadata for an OpenCode provider (integration) in settings. */
 export type OpenCodeProviderInfo = OpenCodeProviderSummary;
@@ -705,6 +707,13 @@ function buildInventory(args: {
   // picker lists one row per model and Fast becomes that row's toggle.
   const fastSiblings: Array<{ providerId: string; baseModelId: string; descriptor: ModelDescriptor; preferredDuplicateSource: boolean }> = [];
 
+  // OpenCode's integrations are its catalog; a provider outside it exists only
+  // in the user's own config. A provider joined to an integration under
+  // another id is a catalog one too.
+  const catalogProviderIds = new Set(args.integrations.map((integration) => integration.id));
+  for (const provider of args.providers) {
+    if (provider.integrationID) catalogProviderIds.add(provider.id);
+  }
   const modelsByProvider = new Map<string, OpenCodeModelInfo[]>();
   for (const model of args.models) {
     if (model.enabled === false || !model.id?.trim() || !model.providerID?.trim()) continue;
@@ -751,6 +760,10 @@ function buildInventory(args: {
       descriptor.providerModelId = `${providerId}/${mid}`;
       if (Object.keys(variants.variantKeys).length) descriptor.openCodeVariantKeys = variants.variantKeys;
       if (fastRoutes) descriptor.openCodeFast = fastRoutes;
+      // No catalog read means no way to tell a config-only provider apart.
+      if (args.integrations.length && !catalogProviderIds.has(providerId) && !model.cost?.length) {
+        descriptor.openCodeSelfDefined = true;
+      }
       const baseModelId = openCodeFastSiblingBaseId(model, listedModelIds);
       if (baseModelId) {
         fastSiblings.push({ providerId, baseModelId, descriptor, preferredDuplicateSource: normalizedModel.preferredDuplicateSource });

@@ -412,6 +412,18 @@ function readClaudeSettingsFile(settingsPath: string): ClaudeSettingsLocal {
   }
 }
 
+/** {@link readClaudeSettingsFile} without holding the event loop on the read. */
+async function readClaudeSettingsFileAsync(settingsPath: string): Promise<ClaudeSettingsLocal> {
+  try {
+    const parsed = JSON.parse(await fs.promises.readFile(settingsPath, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as ClaudeSettingsLocal
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 export function readClaudeSettingsLocal(cwd: string): ClaudeSettingsLocal {
   return readClaudeSettingsFile(claudeSettingsLocalPath(cwd));
 }
@@ -435,12 +447,32 @@ function readClaudeSettingsValue(cwd: string, key: string): string | null {
 }
 
 /**
+ * {@link readClaudeSettingsValue} for an async caller: the same files in the
+ * same order, read without blocking. A chat being created reads these, and a
+ * sync read stuck behind an antivirus scan froze the whole brain.
+ */
+async function readClaudeSettingsValueAsync(cwd: string, key: string): Promise<string | null> {
+  for (const root of claudeRootsByPrecedence(cwd)) {
+    for (const fileName of ["settings.local.json", "settings.json"]) {
+      const value = maybeString((await readClaudeSettingsFileAsync(path.join(root, fileName)))[key]);
+      if (value) return value;
+    }
+  }
+  return null;
+}
+
+/**
  * The output style the user selected, or null when no settings file names one.
  * Null means "ADE has no opinion" — never "Default", which is a real style that
  * would suppress a globally configured one.
  */
 export function readClaudeOutputStyleSelection(cwd: string): string | null {
   return readClaudeSettingsValue(cwd, "outputStyle");
+}
+
+/** {@link readClaudeOutputStyleSelection} without blocking, for an async caller. */
+export async function readClaudeOutputStyleSelectionAsync(cwd: string): Promise<string | null> {
+  return await readClaudeSettingsValueAsync(cwd, "outputStyle");
 }
 
 /** The workflow size guideline the user configured, or null when none is set. */

@@ -2192,6 +2192,94 @@ describe("account machine registration publisher", () => {
     service.dispose();
   });
 
+  // Signing a computer out is the one answer a wrong guess turns into a
+  // lockout, so only the two definitive refusals may ask for it.
+  it.each([
+    { name: "a removal that says signOut: true", status: 403, body: { code: "machine_revoked", revokedAt: 1_780_000_000_000, signOut: true }, signsOut: true },
+    { name: "a re-pair refusal that says signOut: true", status: 403, body: { code: "pairing_authentication_required", revokedAt: 1_780_000_000_000, signOut: true }, signsOut: true },
+    { name: "machine_signed_out", status: 403, body: { code: "machine_signed_out", revokedAt: 1_780_000_000_000 }, signsOut: true },
+    { name: "a legacy removal with no signOut", status: 403, body: { code: "machine_revoked", revokedAt: 1_780_000_000_000 }, signsOut: false },
+    { name: "signOut on a code it does not belong to", status: 403, body: { code: "forbidden", signOut: true }, signsOut: false },
+    { name: "a 401", status: 401, body: { code: "machine_signed_out", signOut: true }, signsOut: false },
+    { name: "a 500", status: 500, body: { code: "machine_signed_out", signOut: true }, signsOut: false },
+    { name: "a 503 with no body", status: 503, body: null, signsOut: false },
+  ])("asks for a sign-out only on a definitive removal: $name", async ({ status, body, signsOut }) => {
+    const fetchImpl = vi.fn(async () => new Response(
+      body === null ? null : JSON.stringify(body),
+      { status, headers: { "content-type": "application/json" } },
+    ));
+    const onRemovedFromAccount = vi.fn();
+    const service = createAccountMachinePublisherService({
+      getAccessToken: async () => "account-secret-token",
+      getSnapshot: async () => routeSnapshot(),
+      getMachineKey: () => "machine-studio",
+      directoryBaseUrl: () => "https://directory.example",
+      fetchImpl,
+      onRemovedFromAccount,
+    });
+
+    await service.publishNow();
+    await service.publishNow();
+    if (signsOut) {
+      // Once per removal, with the date, and auto-recovery is told to stand down.
+      expect(onRemovedFromAccount).toHaveBeenCalledTimes(1);
+      expect(onRemovedFromAccount).toHaveBeenCalledWith({ revokedAt: new Date(1_780_000_000_000).toISOString() });
+      expect(service.getPublisherHealth().signOut).toBe(true);
+    } else {
+      expect(onRemovedFromAccount).not.toHaveBeenCalled();
+      expect(service.getPublisherHealth().signOut).toBeUndefined();
+    }
+    service.dispose();
+  });
+
+  it("never asks for a sign-out when the directory cannot be reached", async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new TypeError("fetch failed");
+    });
+    const onRemovedFromAccount = vi.fn();
+    const service = createAccountMachinePublisherService({
+      getAccessToken: async () => "account-secret-token",
+      getSnapshot: async () => routeSnapshot(),
+      getMachineKey: () => "machine-studio",
+      directoryBaseUrl: () => "https://directory.example",
+      fetchImpl,
+      onRemovedFromAccount,
+    });
+
+    await service.publishNow();
+    expect(service.getPublisherHealth().state).toBe("transport_error");
+    expect(onRemovedFromAccount).not.toHaveBeenCalled();
+    service.dispose();
+  });
+
+  it("names this computer on the heartbeat and never re-lists a forgotten computer on a timer", async () => {
+    const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const sent = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({ ...sent, forgotten: true, forgottenAt: 1_780_000_000_000 }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    const onPublished = vi.fn();
+    const service = createAccountMachinePublisherService({
+      getAccessToken: async () => "account-secret-token",
+      getSnapshot: async () => routeSnapshot(),
+      getMachineKey: () => "machine-studio",
+      directoryBaseUrl: () => "https://directory.example",
+      fetchImpl,
+      onPublished,
+    });
+
+    await service.publishNow();
+    await service.publishNow();
+    expect(new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get("x-ade-machine-key")).toBe("machine-studio");
+    expect(service.getPublisherHealth().forgottenAt).toBe(1_780_000_000_000);
+    expect(fetchImpl.mock.calls.every(([, init]) => JSON.parse(String(init?.body)).pairing !== true)).toBe(true);
+    // Its project copies left the account with it; the heartbeat must not send them back.
+    expect(onPublished).not.toHaveBeenCalled();
+    service.dispose();
+  });
+
   it("carries the removal date and the repair give-up to the desktop until a publish lands", async () => {
     const fetchImpl = vi.fn(async (
       _input: string | URL | Request,

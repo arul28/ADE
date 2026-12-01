@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { captureHomeWidgetAdded } from "./homeAnalytics";
+import { markFoundHere } from "../../onboarding/foundFeatures";
 
 /**
  * The home page's widget layout: which widgets, in what order, at what size,
@@ -526,6 +527,7 @@ export const useHomeLayoutStore = create<HomeLayoutStore>((set, get) => {
       }
       withItems(items);
       captureHomeWidgetAdded(type);
+      markFoundHere("home-widgets");
       return id;
     },
     setStacked: (id, stacked) => {

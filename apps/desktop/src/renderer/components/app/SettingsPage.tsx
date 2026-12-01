@@ -26,6 +26,7 @@ import {
   ShareNetwork,
   Cloud,
   UsersThree,
+  FolderSimple,
   SlidersHorizontal,
   UserCircle,
 } from "@phosphor-icons/react";
@@ -113,6 +114,7 @@ const TAB_ICONS: Record<SettingsTabId, PhosphorIcon> = {
   "ade-mcp": ShareNetwork,
   "ade-cloud": Cloud,
   sharing: UsersThree,
+  projects: FolderSimple,
 };
 
 /**
@@ -124,6 +126,7 @@ const TAB_ICON_TINTS: Record<SettingsTabId, string> = {
   account: "#2f7cf6",
   "ade-cloud": "#2a9fd8",
   sharing: "#1f9fb0",
+  projects: "#3f7fd9",
   chat: "#2fa24f",
   notifications: "#e5483d",
   appearance: "#a855f7",
@@ -166,6 +169,7 @@ const CENTERED_COLUMN_TABS: ReadonlySet<SettingsTabId> = new Set<SettingsTabId>(
   "notifications",
   "stats",
   "sharing",
+  "projects",
   "passwords",
   "behaviour",
   "ade-mcp",

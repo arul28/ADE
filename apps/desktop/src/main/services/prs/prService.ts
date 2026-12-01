@@ -118,6 +118,7 @@ import type {
   SetPrReviewThreadResolvedArgs,
   SetPrReviewThreadResolvedResult,
   ReactToPrCommentArgs,
+  LaneCreatedOrigin,
 } from "../../../shared/types";
 import { GITHUB_CREDENTIAL_STORE_UNREADABLE_COPY } from "../../../shared/types";
 import type { AdeDb, SqlValue } from "../state/kvDb";
@@ -127,6 +128,7 @@ import { createPrListFilterOps } from "./prListFilters";
 import { createPrGithubReadCache, githubRepoKey } from "./prGithubReadCache";
 import { createKeyedPromiseCache } from "../../../shared/expiringPromiseCache";
 import type { createLaneService } from "../lanes/laneService";
+import { markFeatureFound } from "../onboarding/featureFound";
 import type { createOperationService } from "../history/operationService";
 import type { createGithubService } from "../github/githubService";
 import { createGithubMediaResolver } from "../github/githubMediaResolver";
@@ -137,7 +139,7 @@ import type { createAgentChatService } from "../chat/agentChatService";
 import type { IssueTracker } from "../cto/issueTracker";
 import type { LinearLiveStatusService } from "../cto/linearLiveStatusService";
 import { publishLinearPrCard } from "../cto/linearLaneCardService";
-import { parseSyntheticGithubPrId, syntheticGithubPrId } from "../../../shared/types/prs";
+import { parseSyntheticGithubPrId, requirePrGithubCoords, syntheticGithubPrId } from "../../../shared/types/prs";
 import { COMMIT_STATUS_APP_SLUG, rollupChecks, rollupPrChecks } from "../../../shared/prChecksRollup";
 import { describeAutoMergeFailure } from "../../../shared/prAutoMerge";
 import { classifyPrAuthor } from "../../../shared/prBotIdentity";
@@ -5220,6 +5222,7 @@ export function createPrService({
 
   const createLaneFromPrBranch = async (
     args: CreateLaneFromPrBranchArgs,
+    options: { origin?: LaneCreatedOrigin } = {},
   ): Promise<CreateLaneFromPrBranchResult> => {
     const preflight = await buildCreateLaneFromPrBranchPreflight(args);
     if (!preflight.canCreate || !preflight.importBranchRef || !preflight.headBranch) {
@@ -5261,7 +5264,7 @@ export function createPrService({
         branchRef: preflight.importBranchRef,
         name: preflight.targetLaneName,
         ...(preflight.baseBranch ? { baseBranch: preflight.baseBranch } : {}),
-      });
+      }, options.origin ? { origin: options.origin } : {});
       if (preflight.headSha) {
         const importedHead = await runGit(["rev-parse", "HEAD"], {
           cwd: lane.worktreePath,
@@ -8176,6 +8179,16 @@ export function createPrService({
     if (args.source === "agent") {
       attachNewStackLayerToParentChats({ prId, laneId: lane.id });
     }
+    // The PR exists on GitHub and its row is filed.
+    markFeatureFound("prs");
+    // Stacked: the base is another worktree lane's branch. The main checkout
+    // sits on the default branch, so a PR into it is not a stack.
+    if (allLanes.some((entry) => entry.id !== lane.id
+      && entry.laneType !== "primary"
+      && !entry.archivedAt
+      && branchNameFromRef(entry.branchRef) === baseBranch)) {
+      markFeatureFound("stacked-prs");
+    }
     return withStack;
   };
 
@@ -8761,6 +8774,8 @@ export function createPrService({
           metadataPatch: { mergeCommitSha, branchDeleted, laneArchived: false },
         });
       } catch { /* already finished -- ignore */ }
+      // GitHub merged it, though no local row will record it.
+      markFeatureFound("prs");
       return { branchDeleted, laneArchived: false };
     }
 
@@ -8781,6 +8796,8 @@ export function createPrService({
       deleteRemoteBranch: Boolean(args.deleteRemoteBranch),
       operationId,
     });
+    // GitHub merged the PR: this is the one point both merge paths reach.
+    markFeatureFound("prs");
     return { branchDeleted: cleanup.branchDeleted, laneArchived: cleanup.laneArchived };
   };
 
@@ -10870,8 +10887,11 @@ export function createPrService({
       return await preflightCreateLaneFromPrBranch(args);
     },
 
-    async createLaneFromPrBranch(args: CreateLaneFromPrBranchArgs): Promise<CreateLaneFromPrBranchResult> {
-      return await createLaneFromPrBranch(args);
+    async createLaneFromPrBranch(
+      args: CreateLaneFromPrBranchArgs,
+      options: { origin?: LaneCreatedOrigin } = {},
+    ): Promise<CreateLaneFromPrBranchResult> {
+      return await createLaneFromPrBranch(args, options);
     },
 
     async cleanupBranch(args: CleanupPrBranchArgs): Promise<CleanupPrBranchResult> {
@@ -11436,6 +11456,7 @@ export function createPrService({
           headSha: pr.head_sha ?? null,
         });
         markHotRefresh([pr.id]);
+        markFeatureFound("pr-watch");
       }
       const summary = record ? prChatWatchSummary(record, { githubPrNumber: pr.github_pr_number }) : null;
       emitPrEvent?.({
@@ -11704,7 +11725,8 @@ export function createPrService({
       return { id: asString(node.id).trim(), createdAt, reason: asString(node.reason).trim() || null };
     },
 
-    async getActionRunsByGithub(coords: PrGithubCoords): Promise<PrActionRun[]> {
+    async getActionRunsByGithub(input: PrGithubCoords): Promise<PrActionRun[]> {
+      const coords = requirePrGithubCoords(input, "prs.getActionRunsByGithub");
       return await getActionRunsByCoords(coords);
     },
 
@@ -11762,40 +11784,49 @@ export function createPrService({
       return buildActivityEvents(comments, reviews, checks, timelineEvents);
     },
 
-    async getActivityByGithub(coords: PrGithubCoords): Promise<PrActivityEvent[]> {
+    async getActivityByGithub(input: PrGithubCoords): Promise<PrActivityEvent[]> {
+      const coords = requirePrGithubCoords(input, "prs.getActivityByGithub");
       return await getActivityByCoords(coords);
     },
 
-    async getDetailByGithub(coords: PrGithubCoords): Promise<PrDetail> {
+    async getDetailByGithub(input: PrGithubCoords): Promise<PrDetail> {
+      const coords = requirePrGithubCoords(input, "prs.getDetailByGithub");
       const prId = syntheticGithubPrId(coords);
       return await getDetailSnapshotByCoords(coords, prId);
     },
 
-    async getFilesByGithub(coords: PrGithubCoords): Promise<PrFile[]> {
+    async getFilesByGithub(input: PrGithubCoords): Promise<PrFile[]> {
+      const coords = requirePrGithubCoords(input, "prs.getFilesByGithub");
       return await getFilesSnapshotByCoords(coords);
     },
 
-    async getCommitsByGithub(coords: PrGithubCoords): Promise<PrCommit[]> {
+    async getCommitsByGithub(input: PrGithubCoords): Promise<PrCommit[]> {
+      const coords = requirePrGithubCoords(input, "prs.getCommitsByGithub");
       return await getCommitsSnapshotByCoords(coords);
     },
 
-    async getStatusByGithub(coords: PrGithubCoords): Promise<PrStatus> {
+    async getStatusByGithub(input: PrGithubCoords): Promise<PrStatus> {
+      const coords = requirePrGithubCoords(input, "prs.getStatusByGithub");
       return await getStatusByCoords(coords);
     },
 
-    async getChecksByGithub(coords: PrGithubCoords): Promise<PrCheck[]> {
+    async getChecksByGithub(input: PrGithubCoords): Promise<PrCheck[]> {
+      const coords = requirePrGithubCoords(input, "prs.getChecksByGithub");
       return await getChecksByCoords(coords);
     },
 
-    async getReviewsByGithub(coords: PrGithubCoords): Promise<PrReview[]> {
+    async getReviewsByGithub(input: PrGithubCoords): Promise<PrReview[]> {
+      const coords = requirePrGithubCoords(input, "prs.getReviewsByGithub");
       return await getReviewsByCoords(coords);
     },
 
-    async getCommentsByGithub(coords: PrGithubCoords): Promise<PrComment[]> {
+    async getCommentsByGithub(input: PrGithubCoords): Promise<PrComment[]> {
+      const coords = requirePrGithubCoords(input, "prs.getCommentsByGithub");
       return await getCommentsByCoords(coords);
     },
 
-    async getReviewThreadsByGithub(coords: PrGithubCoords): Promise<PrReviewThread[]> {
+    async getReviewThreadsByGithub(input: PrGithubCoords): Promise<PrReviewThread[]> {
+      const coords = requirePrGithubCoords(input, "prs.getReviewThreadsByGithub");
       const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
       return await fetchReviewThreadsWhileQuiet(repo, Number(coords.githubPrNumber));
     },

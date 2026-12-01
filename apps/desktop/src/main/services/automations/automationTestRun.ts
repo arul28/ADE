@@ -499,7 +499,7 @@ export function createAutomationTestRuns({
       branchName,
       ...(startPoint ? { startPoint } : {}),
       createdBy: { kind: "automation", label: rule.name },
-    });
+    }, { origin: "automation" });
     trigger.test?.lanes.push({ id: lane.id, name: lane.name });
     // A plain `git push` from the lane goes to a remote that does not exist.
     const branch = (lane.branchRef ?? branchName).replace(/^refs\/heads\//, "");

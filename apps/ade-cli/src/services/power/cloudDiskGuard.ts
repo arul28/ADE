@@ -8,7 +8,8 @@
  *   grows before the line that stops agent turns.
  * - Its refusal names the cloud computer's disk, not "your computer", and
  *   says what happens next, from what the grower last wrote
- *   (`$ADE_HOME/cloud/disk-grow.json`).
+ *   (`$ADE_HOME/cloud/disk-grow.json`). A DAEX Cloud Mac's drive never grows,
+ *   so its refusal says how to make room instead.
  *
  * Small on purpose: the brain loads it for every project runtime it starts.
  */
@@ -23,6 +24,8 @@ import {
 } from "../../../../desktop/src/main/services/storage/diskPressure";
 import type { CloudDiskGrowChat } from "../../../../desktop/src/main/services/adeCloud/cloudDiskGrowHost";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { isAdeCloudMac } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
+import { CLOUD_MAC_SHAPE } from "../../../../account-directory/src/cloud/contract";
 
 /** After a grow started the computer restarts; a "growing" note older than this is over. */
 export const CLOUD_DISK_GROW_STARTED_COOLDOWN_MS = 10 * 60_000;
@@ -41,6 +44,8 @@ export type CloudDiskGrowState =
     v: 1;
     state: "growing";
     toGb: number;
+    /** The `--disk` size asked for when clamping stopped below it (`cloudDiskGrowFit`), so the after-restart card says why. */
+    askedToGb?: number;
     at: number;
     instanceId?: string;
     fromBytes?: number;
@@ -119,6 +124,20 @@ function cloudDiskRefusalMessage(
   return `${head} ${BRAND.NAME} grows it as soon as nothing runs there (the cloud computer restarts for a moment), then try again. To make room now, use Clear caches in Settings › ${BRAND.CLOUD_NAME}.`;
 }
 
+/**
+ * The guard's refusal on a DAEX Cloud Mac: its drive has one size and never
+ * grows, and the Mac has no cache clear of its own, so it says what to remove
+ * and that a shell on the lane still works (the guard stops agent turns and
+ * agent CLIs, never a plain shell).
+ */
+function cloudMacDriveRefusalMessage(kind: DiskPressureOperationKind, snapshot: Pick<DiskPressureSnapshot, "freeBytes" | "totalBytes">): string {
+  return `This ${BRAND.CLOUD_NAME} Mac's drive is almost full (${sizeText(snapshot.freeBytes)} free of ${sizeText(snapshot.totalBytes)}). `
+    + "That's the Mac's own drive (`~/drive`), not the disk of the computer you're using. "
+    + `${PAUSED[kind]} The drive is ${CLOUD_MAC_SHAPE.driveGb} GB and can't grow, so ${BRAND.NAME} doesn't grow it. `
+    + "To make room, remove what a build makes again: package download caches, Xcode's DerivedData, and build output that git ignores. "
+    + "Keep `.git`, `~/drive/.ade` and `~/drive/.daex`. A shell on the lane still works for this; then try again.";
+}
+
 /** The guard's options on an ADE Cloud computer (`createDiskPressureMonitor`). */
 export function cloudDiskGuardOptions(adeHome: string): {
   thresholdsForSize: (totalBytes: number) => DiskPressureThresholds;
@@ -128,6 +147,8 @@ export function cloudDiskGuardOptions(adeHome: string): {
   return {
     thresholdsForSize: diskPressureThresholdsForSize,
     // Read only when the guard refuses, so the note is as fresh as the refusal.
-    refusalMessage: (kind, snapshot) => cloudDiskRefusalMessage(kind, snapshot, readCloudDiskGrowState(stateFile, process.env.ADE_CLOUD_INSTANCE_ID?.trim() || null)),
+    refusalMessage: (kind, snapshot) => (isAdeCloudMac()
+      ? cloudMacDriveRefusalMessage(kind, snapshot)
+      : cloudDiskRefusalMessage(kind, snapshot, readCloudDiskGrowState(stateFile, process.env.ADE_CLOUD_INSTANCE_ID?.trim() || null))),
   };
 }

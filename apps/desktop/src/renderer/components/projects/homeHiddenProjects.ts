@@ -6,7 +6,8 @@ import { captureError } from "../../../shared/sentry/capture";
  * Account projects this computer's Home does not list ("From this list" in
  * the remove window), with when each was hidden (epoch ms). A connected
  * computer's folder that is in no recents is hidden here too, by its location
- * key, when its X removes it. Only this
+ * key, when its X removes it, and so is every folder of an "Only on
+ * <computer>" group by its "Hide all". Only this
  * computer's Home changes: the account, the other computers and the tab bar
  * keep the project. Opening the project after that lists it again (the
  * builder compares its last open with this time). ADE Web keeps nothing on disk.
@@ -76,6 +77,23 @@ function onStorage(event: StorageEvent): void {
 export function hideFromHome(accountProjectId: string): void {
   const next = new Map(hidden);
   next.set(accountProjectId, Date.now());
+  write(next);
+}
+
+/** Hides several at once (an "Only on <computer>" group's "Hide all"), in one write. */
+export function hideManyFromHome(ids: readonly string[]): void {
+  if (ids.length === 0) return;
+  const next = new Map(hidden);
+  const now = Date.now();
+  for (const id of ids) next.set(id, now);
+  write(next);
+}
+
+/** Lists several again (the Undo of "Hide all"), in one write. */
+export function showManyOnHome(ids: readonly string[]): void {
+  if (!ids.some((id) => hidden.has(id))) return;
+  const next = new Map(hidden);
+  for (const id of ids) next.delete(id);
   write(next);
 }
 

@@ -1,6 +1,12 @@
 /* @vitest-environment jsdom */
 
-import { mergeAgentChatLiveEvents } from "../../../shared/chatHistoryMerge";
+import {
+  agentChatEventIdentityKey,
+  captureAgentChatHistoryArrivalWatermark,
+  logicalToolItemKey,
+  mergeAgentChatLiveEvents,
+} from "../../../shared/chatHistoryMerge";
+import { retainUnresolvedApprovalRequests, unresolvedApprovalRequestEnvelopes } from "../../../shared/chatPendingInputRetention";
 import React from "react";
 import { encodeRoutePresetId } from "../../../shared/harnessRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -40,7 +46,16 @@ import { invalidateProjectConfigCache } from "../../lib/projectConfigCache";
 import { useAppStore } from "../../state/appStore";
 import { noteCloudLaneMachines } from "../../state/adeCloudLaneIndex";
 import { noteCloudAccountRead } from "../../state/cloudAccountStore";
-import { MAX_SELECTED_CHAT_SESSION_RESIDENT_BYTES } from "./chatHistoryWindow";
+import {
+  MAX_SELECTED_CHAT_SESSION_RESIDENT_BYTES,
+  mergeChatHistoryRead,
+  olderHistoryCursorAfterTrim,
+  readOlderHistoryBatch,
+  residentHeadHasOlderEvents,
+  settleChatHistoryRead,
+  trimChatEventHistory,
+} from "./chatHistoryWindow";
+import { derivePendingInputRequests, resolvePendingInputs } from "./pendingInput";
 import { confirmDialog } from "../ui/dialog/confirm";
 
 vi.mock("../ui/dialog/confirm", async (importOriginal) => ({
@@ -6407,10 +6422,20 @@ describe("prependOlderChatHistoryPage", () => {
     expect(prependOlderChatHistoryPage(rereadFromDeep, held)).toBe(held);
 
     // A page across the head keeps only what is older. An unresolved approval
-    // the trim kept ahead of the window does not count as the head.
+    // the trim kept ahead of the window does not count as the head, and stays
+    // above page rows newer than it until a page reaches its own place.
     const acrossHead = Array.from({ length: 10 }, (_, index) => rowAt(96 + index));
     expect(sequences(prependOlderChatHistoryPage(acrossHead, [pending, ...held]))).toEqual(
-      [96, 97, 98, 99, 100, 10, ...sequences(held)],
+      [10, 96, 97, 98, 99, 100, ...sequences(held)],
+    );
+    const reachesIt = Array.from({ length: 8 }, (_, index) => (index === 3 ? { ...pending } : rowAt(7 + index)));
+    expect(sequences(prependOlderChatHistoryPage(reachesIt, [pending, ...held]))).toEqual(
+      [7, 8, 9, 10, 11, 12, 13, 14, ...sequences(held)],
+    );
+    // In one millisecond the sequence places it.
+    const sameMillisecond = Array.from({ length: 10 }, (_, index) => ({ ...rowAt(10), sequence: 11 + index, event: { type: "text" as const, text: `same-${index}` } }));
+    expect(sequences(prependOlderChatHistoryPage(sameMillisecond, [pending, ...held]))).toEqual(
+      [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, ...sequences(held)],
     );
   });
 });
@@ -6746,7 +6771,914 @@ describe("resolveMergedSnapshotHistoryCursor", () => {
       existingEvents: existing,
       mergedEvents: existing.slice(1),
       detached: false,
+      trimmedHead: true,
     })).toBe(8_192);
+    // A trim past the snapshot's own start leaves no position at all: paging
+    // from that start would skip the rows the trim dropped.
+    expect(resolveMergedSnapshotHistoryCursor({
+      snapshotCursor: 8_192,
+      currentCursor: 0,
+      snapshotEvents: existing,
+      existingEvents: existing,
+      mergedEvents: existing.slice(2),
+      detached: false,
+      trimmedHead: true,
+    })).toBeNull();
+    // The same two trims with an unanswered approval pinned ahead of the
+    // window (the trim keeps it): the oldest held row is the one after it.
+    const approval = {
+      ...event(0, "approval"),
+      event: { type: "approval_request", itemId: "ap-1" },
+    } as unknown as AgentChatEventEnvelope;
+    expect(resolveMergedSnapshotHistoryCursor({
+      snapshotCursor: 8_192,
+      currentCursor: 0,
+      snapshotEvents: existing.slice(1),
+      existingEvents: [approval, ...existing],
+      mergedEvents: [approval, ...existing.slice(1)],
+      detached: false,
+      trimmedHead: true,
+    })).toBe(8_192);
+    expect(resolveMergedSnapshotHistoryCursor({
+      snapshotCursor: 8_192,
+      currentCursor: 0,
+      snapshotEvents: existing,
+      existingEvents: [approval, ...existing],
+      mergedEvents: [approval, ...existing.slice(2)],
+      detached: false,
+      trimmedHead: true,
+    })).toBeNull();
+    // A snapshot that starts at a call's first send: the held row is the live
+    // merge's fold of both sends, which has neither send's identity.
+    const rowAt = (row: number) => ({
+      sessionId: "session-1",
+      sequence: row,
+      timestamp: new Date(Date.UTC(2026, 6, 28, 12, 0, 0, row)).toISOString(),
+      event: row === 201 || row === 203
+        ? { type: "tool_call", turnId: "turn-1", itemId: "call-9", tool: "Bash", args: row === 201 ? {} : { command: "ls" } }
+        : { type: "text", text: `row-${row}` },
+    } as AgentChatEventEnvelope);
+    const rows = Array.from({ length: 400 }, (_, index) => rowAt(index + 1));
+    const held = mergeAgentChatLiveEvents([], rows.slice(0, 380));
+    const snapshot = rows.slice(200);
+    const merged = trimChatEventHistory(mergeChatHistorySnapshot(snapshot, held), 300);
+    expect(resolveMergedSnapshotHistoryCursor({
+      snapshotCursor: 8_192,
+      currentCursor: null,
+      snapshotEvents: snapshot,
+      existingEvents: held,
+      mergedEvents: merged,
+      detached: false,
+      trimmedHead: true,
+    })).toBe(8_192);
+  });
+
+  it("pages on from exactly before the new head once a live trim dropped the paged-back head", async () => {
+    // A transcript of 420 rows, 100 bytes a line; the pager returns the rows
+    // before a byte offset, 20 to a page, as the host does.
+    const rowAt = (sequence: number) => ({
+      sessionId: "session-1",
+      sequence,
+      timestamp: new Date(Date.UTC(2026, 6, 28, 12, 0, 0, sequence)).toISOString(),
+      event: { type: "text", text: `row-${sequence}` },
+    } as AgentChatEventEnvelope);
+    const transcript = Array.from({ length: 420 }, (_, index) => rowAt(index + 1));
+    const offsetOf = (sequence: number) => (sequence - 1) * 100;
+    const readPage = async (beforeOffset: number) => {
+      const before = transcript.filter((row) => offsetOf(row.sequence!) < beforeOffset);
+      const events = before.slice(-20);
+      const startOffset = events.length ? offsetOf(events[0]!.sequence!) : 0;
+      return { sessionId: "session-1", events, startOffset, hasMore: startOffset > 0, sessionFound: true };
+    };
+    const sequences = (events: AgentChatEventEnvelope[]) => events.map((entry) => entry.sequence);
+
+    // Paged back to row 101; then 20 rows stream in and the window's cap
+    // drops its head.
+    const held = transcript.slice(100, 400);
+    const combined = [...held, ...transcript.slice(400)];
+    const trimmed = trimChatEventHistory(combined, 300);
+    const newHead = trimmed[0]!.sequence!;
+    expect(newHead).toBeGreaterThan(101);
+    const cursor = olderHistoryCursorAfterTrim(combined, trimmed, offsetOf(101));
+    // Unknown, so the pane re-reads the newest window to find a position.
+    const snapshot = transcript.slice(320);
+    const recovered = cursor ?? resolveMergedSnapshotHistoryCursor({
+      snapshotCursor: offsetOf(321),
+      currentCursor: cursor,
+      snapshotEvents: snapshot,
+      existingEvents: trimmed,
+      mergedEvents: trimmed,
+      detached: false,
+    });
+
+    let resident = trimmed;
+    let next = recovered;
+    let afterFirstRead: AgentChatEventEnvelope[] | null = null;
+    while (next && next > 0) {
+      const batch = await readOlderHistoryBatch({
+        sessionId: "session-1",
+        beforeOffset: next,
+        readPage,
+        isCurrent: () => true,
+        held: () => resident,
+      });
+      resident = prependOlderChatHistoryPage(batch!.events, resident, batch!.dedupeAll);
+      afterFirstRead ??= resident;
+      next = batch!.nextCursor;
+    }
+    // The first read already reaches past the new head with no gap, and the
+    // chat reads back to its first row with no row missing or twice.
+    const firstReadHead = afterFirstRead![0]!.sequence!;
+    expect(firstReadHead).toBeLessThan(newHead);
+    expect(sequences(afterFirstRead!)).toEqual(sequences(transcript.slice(firstReadHead - 1)));
+    expect(sequences(resident)).toEqual(sequences(transcript));
+
+    // The host puts an unanswered approval older than its window ahead of it.
+    // Held rows 30-420 with that approval (row 82) in place; the window is
+    // rows 365-420. The rows between the two stay, and the walk ends whole.
+    const withApproval = transcript.map((row) => (row.sequence === 82
+      ? { ...row, event: { type: "approval_request", itemId: "ap-82", kind: "command", description: "Run it?" } } as AgentChatEventEnvelope
+      : row));
+    const readWithApproval = async (beforeOffset: number) => {
+      const events = withApproval.filter((row) => offsetOf(row.sequence!) < beforeOffset).slice(-20);
+      const startOffset = events.length ? offsetOf(events[0]!.sequence!) : 0;
+      return { sessionId: "session-1", events, startOffset, hasMore: startOffset > 0, sessionFound: true };
+    };
+    const pagedBack = withApproval.slice(29);
+    const hostWindow = [withApproval[81]!, ...withApproval.slice(364)];
+    let walked = mergeChatHistorySnapshot(hostWindow, pagedBack);
+    expect(sequences(walked)).toEqual(sequences(pagedBack));
+    let from = resolveMergedSnapshotHistoryCursor({
+      snapshotCursor: offsetOf(365),
+      currentCursor: offsetOf(30),
+      snapshotEvents: hostWindow,
+      existingEvents: pagedBack,
+      mergedEvents: walked,
+      detached: false,
+      trimmedHead: false,
+    });
+    while (from && from > 0) {
+      const batch = await readOlderHistoryBatch({
+        sessionId: "session-1",
+        beforeOffset: from,
+        readPage: readWithApproval,
+        isCurrent: () => true,
+        held: () => walked,
+      });
+      walked = prependOlderChatHistoryPage(batch!.events, walked, batch!.dedupeAll);
+      from = batch!.nextCursor;
+    }
+    expect(sequences(walked)).toEqual(sequences(withApproval));
+  });
+
+  it.each([
+    // Pages of 20 from the newest window's start, as a recovery reads them.
+    ["pages that hold only rows on screen", 321, 20, 310],
+    // One page from below the oldest row held up past the numbering restart.
+    ["a page across the oldest row held", 311, 250, 310],
+    // The call's first send sits just above the oldest row held and its
+    // resend just below it: the call keeps the resend's payload.
+    ["a call sent on both sides of the oldest row held, pages of 20", 321, 20, 100],
+    ["a call sent on both sides of the oldest row held, pages of 3", 321, 3, 100],
+  ])("a file whose numbering restarted reads back from a recovered position with no row twice or out of order: %s", async (_name, cursorRow, pageRows, callRow) => {
+    // Rows 1-300 numbered 1001-1300, then rows 301-420 numbered 1-120 (a
+    // legacy transcript whose provider run restarted); 100 bytes a line. Two
+    // rows after `callRow` the call is sent again (Claude sends each call twice).
+    const rowAt = (row: number) => ({
+      sessionId: "session-1",
+      sequence: row <= 300 ? 1_000 + row : row - 300,
+      timestamp: new Date(Date.UTC(2026, 6, 28, 12, 0, 0, row)).toISOString(),
+      event: row === callRow || row === callRow + 2
+        ? { type: "tool_call", turnId: "turn-2", itemId: "call-1", tool: "Bash", args: row === callRow ? {} : { command: "ls" } }
+        : { type: "text", text: `row-${row}` },
+    } as AgentChatEventEnvelope);
+    const transcript = Array.from({ length: 420 }, (_, index) => rowAt(index + 1));
+    const offsetOf = (entry: AgentChatEventEnvelope) => transcript.indexOf(entry) * 100;
+    const readPage = async (beforeOffset: number) => {
+      const events = transcript.filter((entry) => offsetOf(entry) < beforeOffset).slice(-pageRows);
+      const startOffset = events.length ? offsetOf(events[0]!) : 0;
+      return { sessionId: "session-1", events, startOffset, hasMore: startOffset > 0, sessionFound: true };
+    };
+    const rows = (events: AgentChatEventEnvelope[]) => events.map(({ event }) => (
+      event.type === "tool_call" ? `call ${JSON.stringify(event.args)}` : (event as { text: string }).text
+    ));
+    // The chat as the live merge holds it: one row for the call, at its first
+    // send's place and time, with the resend's payload.
+    const folded = { ...transcript[callRow - 1]!, event: transcript[callRow + 1]!.event };
+    const expected = transcript.flatMap((entry, index) => (index === callRow + 1 ? [] : index === callRow - 1 ? [folded] : [entry]));
+
+    // The window holds rows 101-420; the position was recovered inside it.
+    let resident = expected.slice(100);
+    let next = offsetOf(transcript[cursorRow - 1]!);
+    let afterFirstRead: AgentChatEventEnvelope[] | null = null;
+    while (next > 0) {
+      const batch = await readOlderHistoryBatch({
+        sessionId: "session-1",
+        beforeOffset: next,
+        readPage,
+        isCurrent: () => true,
+        held: () => resident,
+      });
+      resident = prependOlderChatHistoryPage(batch!.events, resident, batch!.dedupeAll);
+      afterFirstRead ??= resident;
+      next = batch!.nextCursor;
+    }
+    // The first read already reaches rows above row 101, with no gap.
+    const firstReadHead = expected.indexOf(afterFirstRead![0]!);
+    expect(firstReadHead).toBeGreaterThanOrEqual(0);
+    expect(firstReadHead).toBeLessThan(100);
+    expect(rows(afterFirstRead!)).toEqual(rows(expected.slice(firstReadHead)));
+    expect(rows(resident)).toEqual(rows(expected));
+  });
+});
+
+describe("settleChatHistoryRead", () => {
+  // Critical path: the paging position. A cursor kept past rows the read let
+  // go pages from above them, so they never come back.
+  const row = (sequence: number, event: AgentChatEventEnvelope["event"] = { type: "text", text: `row-${sequence}` }) => ({
+    sessionId: "session-1",
+    sequence,
+    timestamp: new Date(Date.UTC(2026, 6, 28, 12, 0, 0, sequence)).toISOString(),
+    event,
+  }) as AgentChatEventEnvelope;
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => row(from + index));
+
+  it("drops a resumed read's cursor when only the card pinned ahead of the held rows is still held", () => {
+    const card = row(1, { type: "approval_request", itemId: "ap-1", kind: "command", description: "Run it?" });
+    const existing = [card, ...range(200, 210)];
+    const delta = range(303, 320);
+
+    const settled = settleChatHistoryRead({
+      existing,
+      untrimmed: [card, ...delta],
+      maxEvents: 1_000,
+      maxBytes: Number.POSITIVE_INFINITY,
+      resumed: true,
+      snapshot: { cursor: 29_000, events: delta },
+      currentCursor: 5_000,
+      detached: false,
+      selected: true,
+      windowFull: false,
+    });
+
+    expect(settled.historyCursor).toBe(29_000);
+  });
+});
+
+describe("chat history window: seeded random transcripts", () => {
+  // Critical path: data loss. Rows lost, shown twice or out of order in a long
+  // chat, and approval cards that come back after their answer or go missing.
+  // Each seed builds a transcript and plays one pane against a fake host
+  // through the production functions only: the history read and its merge, the
+  // live merge and its trims, the older-history walk and its page merge. After
+  // every read it checks the cards and the paging position; at the end, the
+  // rows against the live merge of the whole transcript.
+  type Envelope = AgentChatEventEnvelope;
+  /**
+   * What a seed plays. `base` is the first shape: one pane and one host, with
+   * every read overlapping the rows held. Each other class adds, on a richer
+   * transcript (turn ends, cards with turn ids, questions, answers near, far
+   * and never), one way a real chat reads its history; `mixed` adds them all.
+   */
+  type HistoryClass = "base" | "gap" | "hole" | "detach" | "tail" | "oldHost" | "resume" | "mixed";
+  // Seeds 1-48, and two that reach rarer paths: an unanswered approval older
+  // than the host's tail read (2342) and a trim during a walk that drops a
+  // call's folded row (3473).
+  const SEEDS = [...Array.from({ length: 48 }, (_, index) => index + 1), 2342, 3473];
+  // Per class, seeds that failed on the code before them: a card back after
+  // its answer (gap 9, 17; hole 279, 391; mixed 70), an old host's card
+  // offset taken as the cursor (oldHost 20, 28, 111, 154; mixed 12), a
+  // detached view's live rows let go (detach 7, 18, 26, 68; mixed 2), held
+  // rows lost or out of order (gap 31, 109, 601; hole 5, 45; resume 2, 4, 8, 1427;
+  // mixed 3, 1784; tail 1943); and two walks that end on a tail read, which
+  // leaves no cursor (tail 985, 1449).
+  const CLASS_SEEDS: Array<[HistoryClass, number]> = ([
+    ["gap", [9, 17, 31, 109, 601]],
+    ["hole", [5, 45, 279, 391]],
+    ["detach", [7, 18, 26, 68]],
+    ["tail", [985, 1449, 1943]],
+    ["oldHost", [20, 28, 111, 154]],
+    ["resume", [2, 4, 8, 1427]],
+    ["mixed", [2, 3, 12, 70, 1784]],
+  ] as Array<[HistoryClass, number[]]>).flatMap(([kind, seeds]) => seeds.map((seed): [HistoryClass, number] => [kind, seed]));
+
+  /** mulberry32: a fixed sequence per seed, no clock and no Math.random. */
+  function seededRandom(seed: number): () => number {
+    let state = seed >>> 0;
+    return () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let mixed = state;
+      mixed = Math.imul(mixed ^ (mixed >>> 15), mixed | 1);
+      mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+      return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+    };
+  }
+
+  type Shape = {
+    /** Turn ends, cards with turn ids (a quarter of them questions), answers near, far and never. */
+    rich: boolean;
+    /** The host's approval-retention tail read, in window byte budgets. */
+    retention: number;
+    /** A host from before the window-start cursor: it names the first row it returns, a card put back included. */
+    oldHost: boolean;
+    /** Refreshes ask for only the events after the last read (`afterOffset`). */
+    resumeReads: boolean;
+    /** Live rows the pane never gets (a link drop): a few, or one to three windows. */
+    missSmall: boolean;
+    missLong: boolean;
+    /** The agent waits on a card: a re-read lands on it, then the pane misses rows and resumes. */
+    approvalPause: boolean;
+    /** The fallback read of the raw transcript tail: no cards put back, no position. */
+    tailReads: boolean;
+    /** A scroll that fills the window detaches the view; live rows buffer; the next read jumps to the newest. */
+    detach: boolean;
+  };
+
+  function shapeOf(kind: HistoryClass, rand: () => number): Shape {
+    if (kind === "base") {
+      return {
+        rich: false, retention: 1, oldHost: false, resumeReads: false, missSmall: false,
+        missLong: false, approvalPause: false, tailReads: false, detach: false,
+      };
+    }
+    const mixed = kind === "mixed";
+    return {
+      rich: true,
+      retention: 1 + Math.floor(rand() * 8),
+      oldHost: kind === "oldHost" || (mixed && rand() < 0.3),
+      resumeReads: kind === "resume" || rand() < 0.5,
+      missSmall: kind === "hole" || mixed,
+      missLong: kind === "gap" || mixed,
+      approvalPause: kind === "resume" || mixed,
+      tailReads: kind === "tail" || mixed,
+      detach: kind === "detach" || mixed,
+    };
+  }
+
+  /**
+   * Text, turns, tool calls sent twice (Claude: adjacent or with rows between)
+   * with results, approvals (some answered later), same-millisecond clusters,
+   * and on some seeds a numbering that restarts (a legacy file, a new run).
+   * `rich` adds a `done` at each turn end, cards that carry their turn (a
+   * quarter of them questions), and answers 3-60 rows on (45%), 60-600 rows on
+   * (40%) or never.
+   *
+   * Left out, an open defect: a resend in its first send's millisecond. The
+   * folded row then has the resend's identity, and a history read takes it
+   * for the resend's row. Real resends follow the streamed input, later.
+   */
+  function generateTranscript(rand: () => number, length: number, rich: boolean): { rows: Envelope[]; bytes: number[] } {
+    const between = (low: number, high: number) => low + Math.floor(rand() * (high - low + 1));
+    const restartAt = rand() < 0.35 ? between(Math.floor(length * 0.2), Math.floor(length * 0.8)) : -1;
+    const due: { at: number; event: Record<string, unknown> }[] = [];
+    const rows: Envelope[] = [];
+    const bytes: number[] = [];
+    let ms = Date.UTC(2026, 6, 28, 12);
+    let turn = 1;
+    let counter = 0;
+    let restartFrom = -1;
+    while (rows.length < length) {
+      const index = rows.length;
+      const dueAt = due.findIndex((entry) => entry.at <= index);
+      const resend = dueAt >= 0 && due[dueAt]!.event.type === "tool_call";
+      ms += !resend && rand() < 0.33 ? 0 : between(1, 3);
+      const callPending = due.some((entry) => entry.event.type === "tool_call");
+      // A new run (time passes) never splits a call's two sends.
+      if (restartAt >= 0 && restartFrom < 0 && index >= restartAt && !callPending) {
+        restartFrom = index;
+        ms += 60_000;
+      }
+      let event: Record<string, unknown>;
+      if (dueAt >= 0) {
+        event = due.splice(dueAt, 1)[0]!.event;
+      } else {
+        counter += 1;
+        const pick = rand();
+        if (pick < 0.08 && !callPending) {
+          if (rich) {
+            // The turn ends, then the next one starts.
+            event = { type: "done", turnId: `turn-${turn}`, status: "completed" };
+            due.push({ at: index + 1, event: { type: "user_message", text: `ask-${counter}` } });
+          } else {
+            event = { type: "user_message", text: `ask-${counter}` };
+          }
+          turn += 1;
+        } else if (pick < 0.26) {
+          const call = { type: "tool_call", turnId: `turn-${turn}`, itemId: `call-${counter}`, tool: "Bash" };
+          event = { ...call, args: {} };
+          const resendAt = index + (rand() < 0.5 ? 1 : between(2, 5));
+          due.push({ at: resendAt, event: { ...call, args: { command: `cmd-${counter}` } } });
+          if (rand() < 0.7) {
+            due.push({ at: resendAt + between(1, 3), event: { type: "tool_result", turnId: `turn-${turn}`, itemId: `call-${counter}`, tool: "Bash", result: `ok-${counter}` } });
+          }
+        } else if (pick < 0.29) {
+          const receipt = { type: "pending_input_resolved", itemId: `ap-${counter}`, resolution: "accept" };
+          event = { type: "approval_request", itemId: `ap-${counter}`, kind: "command", description: `run ${counter}?` };
+          if (!rich) {
+            if (rand() < 0.5) due.push({ at: index + between(3, 60), event: receipt });
+          } else {
+            if (rand() < 0.25) event.detail = { tool: "AskUser", question: `go on with ${counter}?` };
+            event.turnId = `turn-${turn}`;
+            const answer = rand();
+            if (answer < 0.85) due.push({ at: index + (answer < 0.45 ? between(3, 60) : between(60, 600)), event: receipt });
+          }
+        } else {
+          event = { type: "text", text: `row-${counter}`, turnId: `turn-${turn}` };
+        }
+      }
+      const sequence = restartAt < 0 ? index + 1 : restartFrom < 0 ? 1_000 + index : index - restartFrom + 1;
+      rows.push({ sessionId: "s", timestamp: new Date(ms).toISOString(), sequence, event } as unknown as Envelope);
+      bytes.push(between(60, 400));
+    }
+    return { rows, bytes };
+  }
+
+  /** Every read crosses IPC: the pane never gets the host's own objects. */
+  const copy = (entry: Envelope): Envelope => structuredClone(entry);
+
+  /** One row on screen per event, a tool call's sends being one. */
+  const rowId = (entry: Envelope) => (
+    entry.event.type === "tool_call" ? `call ${logicalToolItemKey(entry)}` : agentChatEventIdentityKey(entry)
+  );
+
+  /** The transcript file, the history window and the older pages, as `agentChatService` cuts them. */
+  class FakeHost {
+    rows: Envelope[] = [];
+    offsets: number[] = [];
+    sizes: number[] = [];
+    end = 0;
+    pageReads = 0;
+    private indexById = new Map<string, number>();
+    private indexByEvent = new Map<string, number>();
+
+    append(entry: Envelope, size: number) {
+      const id = rowId(entry);
+      if (!this.indexById.has(id)) this.indexById.set(id, this.rows.length);
+      this.indexByEvent.set(agentChatEventIdentityKey(entry), this.rows.length);
+      this.rows.push(entry);
+      this.offsets.push(this.end);
+      this.sizes.push(size);
+      this.end += size;
+    }
+
+    /** Where a row sits in the transcript; a tool call by its first send. */
+    indexOf(entry: Envelope): number {
+      return this.indexById.get(rowId(entry)) ?? -1;
+    }
+
+    /** Where this very send sits (a resend at its own place). */
+    sendIndexOf(entry: Envelope): number {
+      return this.indexByEvent.get(agentChatEventIdentityKey(entry)) ?? this.indexOf(entry);
+    }
+
+    private tailStart(bytes: number): number {
+      let start = this.rows.length;
+      while (start > 0 && this.offsets[start - 1]! >= this.end - bytes) start -= 1;
+      return start;
+    }
+
+    window(maxEvents: number, budget: number, options: { retention?: number; oldHost?: boolean; afterOffset?: number | null } = {}) {
+      // A tail read, the count window, the byte budget, then the unanswered
+      // approvals of the tail read put back ahead of the window.
+      const tailStart = this.tailStart(budget * (options.retention ?? 1));
+      let start = Math.max(this.tailStart(budget), this.rows.length - maxEvents);
+      let total = 0;
+      let kept = this.rows.length;
+      while (kept > start && total + this.sizes[kept - 1]! <= budget) total += this.sizes[--kept]!;
+      start = kept === this.rows.length ? this.rows.length - 1 : kept;
+      const tail = this.rows.slice(tailStart);
+      const windowed = this.rows.slice(start);
+      const events = retainUnresolvedApprovalRequests(tail, windowed);
+      // Older pages start at the window's first row, past the approvals; an
+      // old host named the first row it returned.
+      const first = options.oldHost ? this.offsets[this.rows.indexOf(events[0]!)]! : this.offsets[start]!;
+      const full = {
+        sessionId: "s",
+        events: events.map(copy),
+        hasOlderHistory: start > 0,
+        tailStartOffset: first > 0 ? first : null,
+        tailEndOffset: this.end,
+        sessionFound: true,
+        resumedFromOffset: undefined as number | undefined,
+        /** The rows the host looked for unanswered cards in. */
+        openCardsFrom: tail as readonly Envelope[],
+      };
+      // A resumed read: the last window row that starts before `afterOffset`
+      // (the seam) and all after it; the full window when it is not in there.
+      const after = options.afterOffset;
+      if (after == null || after <= 0 || after > this.end) return full;
+      let seam = -1;
+      for (let index = this.rows.length - 1; index >= start && seam < 0; index -= 1) {
+        if (this.offsets[index]! < after) seam = index;
+      }
+      if (seam < 0) return full;
+      return { ...full, events: events.slice(events.indexOf(this.rows[seam]!)).map(copy), resumedFromOffset: after };
+    }
+
+    /** `readTranscriptTail`: the newest raw rows. */
+    tail(bytes: number) {
+      const rows = this.rows.slice(this.tailStart(bytes));
+      return { rows, events: rows.map(copy) };
+    }
+
+    page(beforeOffset: number, maxBytes: number) {
+      this.pageReads += 1;
+      let first = this.rows.length;
+      let last = 0;
+      for (let index = 0; index < this.rows.length; index += 1) {
+        if (this.offsets[index]! < beforeOffset - maxBytes || this.offsets[index]! + this.sizes[index]! > beforeOffset) continue;
+        first = Math.min(first, index);
+        last = index + 1;
+      }
+      const events = first < last ? this.rows.slice(first, last).map(copy) : [];
+      const startOffset = first < last ? this.offsets[first]! : 0;
+      return { sessionId: "s", events, startOffset, hasMore: startOffset > 0, sessionFound: true };
+    }
+  }
+
+  const itemIdOf = (entry: Envelope): string => (entry.event as { itemId: string }).itemId;
+
+  async function walkToHead(seed: number, kind: HistoryClass = "base") {
+    const rand = seededRandom(seed);
+    const between = (low: number, high: number) => low + Math.floor(rand() * (high - low + 1));
+    const shape = shapeOf(kind, rand);
+    const total = between(150, 450);
+    const { rows: transcript, bytes } = generateTranscript(rand, total + 1, shape.rich);
+    const host = new FakeHost();
+    const pageBytes = between(1_500, 6_000);
+    const windowBytes = between(2_000, 8_000);
+    const windowEvents = between(12, 60);
+    const maxRereadPages = [undefined, 2, 4, 8][between(0, 3)];
+    const maxTrims = between(0, 4);
+    // The selected chat's caps hold the whole transcript; the trims below are
+    // what a background chat's cap does.
+    const cap = 1_000_000;
+    let streamed = between(Math.floor(total * 0.3), Math.floor(total * 0.9));
+    for (let index = 0; index < streamed; index += 1) host.append(transcript[index]!, bytes[index]!);
+    const pagesInTranscript = Math.ceil(bytes.reduce((sum, size) => sum + size, 0) / pageBytes) + 1;
+
+    const pane = {
+      events: [] as Envelope[],
+      cursor: null as number | null,
+      trimmedHead: false,
+      windowFull: false,
+      detached: false,
+      /** The detached view's live rows (`detachedLiveEventsBySessionRef`). */
+      buffer: [] as Envelope[],
+      detachCap: cap,
+      /** The last read's `tailEndOffset` (`historyResumeBySessionRef`). */
+      resume: null as number | null,
+    };
+    const lostHeldRows: string[] = [];
+    const violations: string[] = [];
+    // Host rows the pane never got live, since its last read. The link stays
+    // down from a miss until the next read (a reconnect reads first), so live
+    // rows in between are missed too.
+    const missed = new Set<string>();
+    let linkDown = false;
+    let trims = 0;
+    // Reads that let held rows go across a gap and views that detached: each
+    // starts a walk over again.
+    let restarts = 0;
+    let detaches = 0;
+    let droppedByTrim = new Set<string>();
+
+    // The live path (`flushQueuedEvents`): merge, trim, and after a head trim no cursor.
+    const streamIn = (count: number, allowTrim = true) => {
+      if (linkDown) {
+        miss(count);
+        return;
+      }
+      const incoming: Envelope[] = [];
+      while (incoming.length < count && streamed < total) {
+        host.append(transcript[streamed]!, bytes[streamed]!);
+        incoming.push(copy(transcript[streamed]!));
+        streamed += 1;
+      }
+      if (!incoming.length) return;
+      if (pane.detached) {
+        pane.buffer = mergeAgentChatLiveEvents(pane.buffer, incoming);
+        return;
+      }
+      const combined = mergeAgentChatLiveEvents(pane.events, incoming);
+      const trimNow = allowTrim && trims < maxTrims && combined.length > 40 && rand() < 0.06;
+      const updated = trimChatEventHistory(combined, trimNow ? between(30, combined.length - 1) : cap);
+      if (updated.length < combined.length) {
+        trims += 1;
+        const keptIds = new Set(updated.map(rowId));
+        for (const entry of combined) if (!keptIds.has(rowId(entry))) droppedByTrim.add(rowId(entry));
+        pane.cursor = olderHistoryCursorAfterTrim(combined, updated, pane.cursor);
+        pane.trimmedHead = pane.cursor == null;
+        pane.windowFull = true;
+      }
+      pane.events = updated;
+    };
+
+    const miss = (count: number) => {
+      linkDown = true;
+      for (let index = 0; index < count && streamed < total; index += 1) {
+        host.append(transcript[streamed]!, bytes[streamed]!);
+        missed.add(rowId(transcript[streamed]!));
+        streamed += 1;
+      }
+    };
+
+    // A card shown whose answer is on the host is a ghost; a card the host
+    // still holds open (in the rows it read) must be on screen.
+    const checkCards = (stage: string, openFrom: readonly Envelope[] | null) => {
+      const answered = new Set(host.rows.filter((entry) => entry.event.type === "pending_input_resolved").map(itemIdOf));
+      const open = unresolvedApprovalRequestEnvelopes(host.rows);
+      const pendingInputItemId = open.length ? itemIdOf(open[open.length - 1]!) : null;
+      for (const shown of resolvePendingInputs(derivePendingInputRequests(pane.events), { pendingInputItemId })) {
+        if (answered.has(shown.itemId)) violations.push(`${stage}: card ${shown.itemId} shows, answered on the host`);
+      }
+      if (!openFrom) return;
+      const held = new Set(pane.events.filter((entry) => entry.event.type === "approval_request").map(itemIdOf));
+      for (const card of unresolvedApprovalRequestEnvelopes(openFrom)) {
+        if (!held.has(itemIdOf(card))) violations.push(`${stage}: open card ${itemIdOf(card)} is not on screen`);
+      }
+    };
+
+    // The cursor names the position above the oldest row held: every row at
+    // or after it is on screen.
+    const checkCursor = (stage: string) => {
+      if (typeof pane.cursor !== "number" || pane.cursor <= 0 || pane.detached) return;
+      const held = new Set(pane.events.map(rowId));
+      for (let index = 0; index < host.rows.length; index += 1) {
+        if (host.offsets[index]! < pane.cursor) continue;
+        const id = rowId(host.rows[index]!);
+        if (held.has(id) || missed.has(id)) continue;
+        violations.push(`${stage}: row ${index} at or after the cursor is not held`);
+        return;
+      }
+    };
+
+    // `loadHistory`: the newest window (or the rows after the last read), merged
+    // into the held rows; live rows can land meanwhile.
+    const readHistory = async (stage: string) => {
+      linkDown = false;
+      const arrivalWatermark = captureAgentChatHistoryArrivalWatermark(pane.events);
+      const bufferedAtReadStart = captureAgentChatHistoryArrivalWatermark(pane.buffer);
+      const before = pane.events;
+      const heldBefore = new Set(before.map(rowId));
+      const heldCalls = new Map(before.filter((entry) => entry.event.type === "tool_call").map((entry) => [rowId(entry), entry]));
+      // A resend the pane never got is a row it lacks too: its call still
+      // shows the first send's empty arguments.
+      const hasArgs = (entry: Envelope) => entry.event.type === "tool_call" && Object.keys(entry.event.args ?? {}).length > 0;
+      const heldSend = (row: Envelope) => {
+        if (!heldBefore.has(rowId(row))) return false;
+        const call = heldCalls.get(rowId(row));
+        return !call || !hasArgs(row) || hasArgs(call);
+      };
+      const wasDetached = pane.detached;
+      let parsed: Envelope[];
+      let snapshot: { cursor: number; events: Envelope[] } | null = null;
+      let openFrom: readonly Envelope[];
+      let resumed = false;
+      if (shape.tailReads && rand() < 0.2) {
+        const tail = host.tail(windowBytes * between(2, 8));
+        if (rand() < 0.3) streamIn(between(1, 3));
+        parsed = tail.events;
+        openFrom = tail.rows;
+        pane.resume = null;
+      } else {
+        const resumeFrom = shape.resumeReads && pane.resume != null && pane.events.length > 0 && pane.cursor != null && !pane.detached
+          ? pane.resume
+          : null;
+        // Left out, an open defect of old hosts: a read that cannot keep the
+        // pane's own position (a first open, a lost position, rows missed, a
+        // detached view or a trim while the read is out, so the read does not
+        // join the rows held) takes the offset of a card put back ahead of the
+        // window and never shows the rows between. Only a new host's cursor
+        // fixes it, so an old host answers here only reads that can keep the
+        // position.
+        const readOptions = {
+          retention: shape.retention,
+          oldHost: shape.oldHost && typeof pane.cursor === "number" && pane.events.length > 0 && !missed.size && !pane.detached,
+        };
+        let read = host.window(windowEvents, windowBytes, { ...readOptions, afterOffset: resumeFrom });
+        if (rand() < 0.3) streamIn(between(1, 3), !readOptions.oldHost);
+        if (resumeFrom != null && read.resumedFromOffset === resumeFrom) {
+          // Checked on the rows held after the read, as the pane does.
+          const seamKey = agentChatEventIdentityKey(read.events[0]!);
+          if (pane.events.some((entry) => agentChatEventIdentityKey(entry) === seamKey)) resumed = true;
+          else read = host.window(windowEvents, windowBytes, readOptions);
+        }
+        pane.resume = read.tailEndOffset;
+        parsed = read.events;
+        openFrom = read.openCardsFrom;
+        snapshot = { cursor: resolveSnapshotHistoryCursor(read), events: read.events };
+      }
+      const existing = pane.events;
+      const merged = mergeChatHistoryRead({
+        read: parsed,
+        existing,
+        arrivalWatermark,
+        resumed,
+        detached: pane.detached,
+        buffered: pane.buffer,
+        bufferedAtReadStart,
+      });
+      const settled = settleChatHistoryRead({
+        existing,
+        untrimmed: merged,
+        maxEvents: cap,
+        maxBytes: Number.POSITIVE_INFINITY,
+        resumed,
+        snapshot,
+        currentCursor: pane.cursor,
+        detached: pane.detached,
+        selected: true,
+        windowFull: pane.windowFull,
+      });
+      pane.events = settled.events;
+      pane.windowFull = settled.windowFull;
+      pane.cursor = settled.historyCursor;
+      // `applyOlderHistoryCursor`: any cursor clears the head-trim mark.
+      pane.trimmedHead = settled.historyCursor == null && (settled.trimmedHead || pane.trimmedHead);
+      pane.detached = false;
+      pane.buffer = [];
+      pane.detachCap = cap;
+      missed.clear();
+      // A held row may only go across a gap: a row the pane never had lies
+      // between it and the read's first row. Paging brings it back. A resumed
+      // read joins at its seam, so it lets none go.
+      const after = new Set(pane.events.map(rowId));
+      const head = parsed.find((entry) => entry.event.type !== "approval_request");
+      const headAt = head ? host.sendIndexOf(head) : host.rows.length;
+      let acrossGap = false;
+      for (const entry of before) {
+        const id = rowId(entry);
+        if (after.has(id) || droppedByTrim.has(id)) continue;
+        droppedByTrim.add(id);
+        let gap = false;
+        for (let index = host.indexOf(entry) + 1; index < headAt && !gap; index += 1) gap = !heldSend(host.rows[index]!);
+        // Numbers restart with a new run: a read that starts the run shares
+        // no row and no number with the rows held, so it reads as a gap.
+        if (!gap && head && headAt > 0 && head.sequence! <= host.rows[headAt - 1]!.sequence!) gap = true;
+        // A jump from a detached view replaces the scrollback.
+        if ((gap || wasDetached) && !resumed) acrossGap = true;
+        else lostHeldRows.push(`${stage}: ${id}`);
+      }
+      if (acrossGap) restarts += 1;
+      checkCards(stage, openFrom);
+      checkCursor(stage);
+    };
+
+    // `loadOlderHistory`: a recovery re-read without a cursor, else one batch.
+    const loadOlder = async (backfill: boolean, detachCap?: number) => {
+      if (backfill && pane.windowFull) return;
+      if (pane.cursor == null) {
+        if (pane.trimmedHead || (shape.rich && residentHeadHasOlderEvents(pane.events))) {
+          pane.resume = null;
+          await readHistory("recovery");
+        }
+        return;
+      }
+      if (pane.cursor <= 0) return;
+      const cursor = pane.cursor;
+      const isCurrent = () => pane.cursor === cursor || (pane.cursor == null && pane.trimmedHead);
+      const batch = await readOlderHistoryBatch({
+        sessionId: "s",
+        beforeOffset: cursor,
+        isCurrent,
+        held: () => pane.events,
+        maxRereadPages,
+        readPage: async (beforeOffset) => {
+          const page = host.page(beforeOffset, backfill ? pageBytes * 2 : pageBytes);
+          if (rand() < 0.25) streamIn(between(1, 3));
+          return page;
+        },
+      });
+      if (!batch || !isCurrent()) return;
+      if (batch.events.length) {
+        const maxEvents = detachCap ?? pane.detachCap;
+        const result = mergeOlderChatHistoryPageWithCap({
+          older: batch.events,
+          existing: pane.events,
+          maxEvents,
+          dedupeAll: batch.dedupeAll,
+        });
+        if (result.hitResidentCap && backfill) {
+          pane.windowFull = true;
+          return;
+        }
+        if (result.hitResidentCap) {
+          // The window is full: its newest rows give way and the view detaches.
+          // (Unanswered cards from the dropped rows stay, so they do not count.)
+          const newest = Math.max(...result.events.filter((entry) => entry.event.type !== "approval_request").map((entry) => host.indexOf(entry)));
+          for (const entry of pane.events) if (host.indexOf(entry) > newest) droppedByTrim.add(rowId(entry));
+          if (!pane.detached) restarts += 1;
+          pane.detached = true;
+          pane.buffer = [];
+          pane.detachCap = maxEvents;
+        }
+        pane.events = result.events;
+      }
+      pane.cursor = batch.nextCursor;
+      pane.trimmedHead = false;
+    };
+
+    const step = async (name: string, run: () => Promise<void> | void) => {
+      const before = pane.events.map(rowId);
+      droppedByTrim = new Set();
+      await run();
+      const after = new Set(pane.events.map(rowId));
+      for (const id of before) if (!after.has(id) && !droppedByTrim.has(id)) lostHeldRows.push(`${name}: ${id}`);
+    };
+
+    const live = async () => {
+      if ((shape.missSmall || shape.missLong) && rand() < 0.08) {
+        const long = shape.missLong && (!shape.missSmall || rand() < 0.5);
+        await step("miss", () => miss(long ? windowEvents * between(1, 3) : between(1, 6)));
+        if (rand() < 0.85) await step("read after a miss", () => readHistory("read after a miss"));
+        return;
+      }
+      await step("live", () => streamIn(between(1, 4)));
+      if (shape.approvalPause && !pane.detached && pane.events[pane.events.length - 1]?.event.type === "approval_request") {
+        // The agent waits on the card, so the idle re-read lands on it; then
+        // the laptop sleeps, the card is answered elsewhere, and it wakes.
+        await step("pause", () => readHistory("pause"));
+        if (rand() < 0.6) {
+          await step("miss", () => miss(between(1, 12)));
+          await step("wake", () => readHistory("wake"));
+        }
+      }
+    };
+
+    // At the top: the cursor reached the start, or a tail read (no cursor)
+    // starts at the transcript's first row (past cards kept ahead), so there
+    // is nothing older to read.
+    const firstRow = (rows: readonly Envelope[]) => rows.find((entry) => entry.event.type !== "approval_request");
+    const atTop = () => {
+      if (pane.cursor === 0) return true;
+      const held = firstRow(pane.events);
+      const first = firstRow(host.rows);
+      // The same row at its own place: a call read from its resend alone is
+      // not its first send yet.
+      return pane.cursor == null && held != null && first != null
+        && rowId(held) === rowId(first) && held.timestamp === first.timestamp;
+    };
+    await step("open", () => readHistory("open"));
+    // Scrolls up and backfill pages: a walk per head trim, plus slack.
+    let triggers = 0;
+    while (
+      triggers < 4 * pagesInTranscript * (maxTrims + Math.min(restarts, 8) + 1)
+      && !(streamed >= total && atTop() && !pane.detached && !missed.size)
+    ) {
+      const pick = rand();
+      // Rows the pane missed come back on the next read (a reconnect reads again).
+      if ((pane.detached || missed.size) && streamed >= total && atTop()) await step("jump", () => readHistory("jump"));
+      else if (streamed < total && (atTop() || pick < 0.35)) await live();
+      else if (pick < 0.4) await step("refresh", () => readHistory("refresh"));
+      else {
+        triggers += 1;
+        const backfill = rand() < 0.25;
+        const detachCap = shape.detach && detaches < 3 && !backfill && !pane.detached && pane.events.length > 30 && rand() < 0.1
+          ? between(20, pane.events.length)
+          : undefined;
+        if (detachCap !== undefined) detaches += 1;
+        await step(backfill ? "backfill" : "scroll", () => loadOlder(backfill, detachCap));
+      }
+    }
+    checkCards("end", null);
+    // One more live event: the live merge folds what a page merge left as two sends.
+    const atHead = atTop() ? 0 : pane.cursor;
+    host.append(transcript[total]!, bytes[total]!);
+    const rows = mergeAgentChatLiveEvents(pane.events, [copy(transcript[total]!)]);
+    return {
+      rows: rows.map(agentChatEventIdentityKey),
+      expected: mergeAgentChatLiveEvents([], host.rows.map(copy)).map(agentChatEventIdentityKey),
+      atHead,
+      streamedAll: streamed >= total && !pane.detached,
+      pageReads: host.pageReads,
+      maxPageReads: 2 * pagesInTranscript * (trims + restarts + 1),
+      lostHeldRows,
+      violations,
+    };
+  }
+
+  const expectWalk = (run: Awaited<ReturnType<typeof walkToHead>>) => {
+    // No held row went except through a head trim or across a gap.
+    expect(run.lostHeldRows).toEqual([]);
+    // After every read: no card back after its answer, no open card missing,
+    // every row from the cursor on held.
+    expect(run.violations).toEqual([]);
+    // The walk reached the head within its trigger budget.
+    expect(run.streamedAll).toBe(true);
+    expect(run.atHead).toBe(0);
+    // Pages read: at most twice the transcript, again for each restart.
+    expect(run.pageReads).toBeLessThanOrEqual(run.maxPageReads);
+    // Every row, once, in order, with its newest payload.
+    expect(run.rows).toEqual(run.expected);
+  };
+
+  it.each(SEEDS)("seed %i: walked to the head, the chat holds every row once, in order", async (seed) => {
+    expectWalk(await walkToHead(seed));
+  });
+
+  it.each(CLASS_SEEDS)("%s seed %i: walked to the head, the chat holds every row once, in order, and no ghost card", async (kind, seed) => {
+    expectWalk(await walkToHead(seed, kind));
   });
 });
 

@@ -8,6 +8,8 @@ import type {
 } from "./types";
 import { isRealSubagent, normalizeSubagentLifecycleEvent } from "./chatSubagents";
 import { BRAND } from "./brand";
+import { zonedWallParts, zoneFormatter } from "./timeZones";
+
 
 export type ChatScheduledWorkSnapshot = {
   id: string;
@@ -421,41 +423,10 @@ function cronMatches(cron: ParsedCron, date: Date, utcFields: boolean): boolean 
   return dayOfMonthMatches || dayOfWeekMatches;
 }
 
-const zoneFormatters = new Map<string, Intl.DateTimeFormat | null>();
-
-function zoneFormatter(timeZone: string): Intl.DateTimeFormat | null {
-  if (zoneFormatters.has(timeZone)) return zoneFormatters.get(timeZone) ?? null;
-  let formatter: Intl.DateTimeFormat | null = null;
-  try {
-    formatter = new Intl.DateTimeFormat("en-US", {
-      timeZone,
-      hourCycle: "h23",
-      year: "numeric",
-      month: "numeric",
-      day: "numeric",
-      hour: "numeric",
-      minute: "numeric",
-      second: "numeric",
-    });
-  } catch {
-    formatter = null;
-  }
-  zoneFormatters.set(timeZone, formatter);
-  return formatter;
-}
-
-/** True for an IANA time zone this runtime knows (`America/New_York`, `UTC`). */
-export function isKnownTimeZone(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0 && value.length <= 64 && zoneFormatter(value) != null;
-}
-
 /** How far `timeZone`'s wall clock is ahead of UTC at `ms`, in ms. */
 function zoneOffsetMs(formatter: Intl.DateTimeFormat, ms: number): number {
-  const parts: Record<string, number> = {};
-  for (const part of formatter.formatToParts(new Date(ms))) {
-    if (part.type !== "literal") parts[part.type] = Number(part.value);
-  }
-  const wall = Date.UTC(parts.year!, parts.month! - 1, parts.day!, parts.hour! % 24, parts.minute!, parts.second!);
+  const parts = zonedWallParts(formatter, ms);
+  const wall = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
   return wall - (ms - (((ms % 1000) + 1000) % 1000));
 }
 
