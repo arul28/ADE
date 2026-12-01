@@ -270,7 +270,16 @@ export function reduceCliTurn(
   if (promptId && state.endedPromptIds.includes(promptId)) return null;
 
   if (signal.kind === "working") {
-    if (from === "working") return null;
+    if (from === "working") {
+      // The output guess went working first (a TUI redraw on Enter), so that
+      // start was not a turn. A source whose start is a turn by definition
+      // makes it one now; otherwise a short turn ended unannounced and the
+      // row never left Ready.
+      const startsTurns = isHookCliTurnSource(state.source) || state.source === "opencode-events";
+      if (!startsTurns || state.turnAnnounced || !isExactCliTurnSource(origin)) return null;
+      state.turnAnnounced = true;
+      return { from: "idle", to: "working", source: state.source, turnStartedAt: state.turnStartedAt, announce: true };
+    }
     if (from === "idle") {
       state.turnStartedAt = now;
       // Claude's UserPromptSubmit and OpenCode's `session.execution.started`

@@ -78,7 +78,7 @@ import type { TerminalShellPreferenceStore } from "./terminalShells";
 import type { TerminalShellSettings } from "../../../shared/types/terminalShells";
 import { detectDevServersInChunk, devServerRegistry } from "../devServers/devServerRegistry";
 import { noteSessionInputOrigin } from "../chat/sessionInputOrigins";
-import { isNamingMetaReply } from "../chat/sessionNaming";
+import { hasModelControlMarkup, isNamingMetaReply } from "../chat/sessionNaming";
 import type { ResourceAttributionRoot, ResourceAttributionRootKind } from "./resourceUsageSampling";
 import { isPtyOutputHeld, onPtyOutputHoldChange } from "./ptyOutputFlowControl";
 import { noteLiveTurn, plannedStopRecordedFor, registerPlannedStopCliSource } from "../runtime/liveTurnProjects";
@@ -193,6 +193,8 @@ import {
   quotePowerShellArg,
   resolveWindowsShellLaunchFields,
   resolveWindowsShellKind,
+  CODEX_DEVELOPER_INSTRUCTIONS_KEY,
+  isCodexDeveloperInstructionsArg,
 } from "../../../shared/cliLaunch";
 import { buildAdeRuntimeSocketEnv } from "../../../shared/adeCliGuidance";
 import { resolveTrackedCliPreset } from "../chat/harnessPresetLaunch";
@@ -414,9 +416,11 @@ const CLI_USER_TITLE_TOOL_TYPES = new Set<TerminalToolType>(
  * The CLIs whose own window title (OSC 0/2) is the conversation's: Claude
  * Code's session summary, Codex's thread name and the like. Grok's is its
  * status line (spinner, activity, "grok"), so the others keep their prompt
- * title instead.
+ * title instead. OpenCode's TUI title ran the prompt and the reply together
+ * ("Reply with only the word pineapple. Pineapple"), so it keeps the person's
+ * prompt too.
  */
-const CLI_RUNTIME_WINDOW_TITLE_TOOL_TYPES = new Set<TerminalToolType>(["claude", "codex", "cursor-cli", "droid", "opencode", "pi", "muse"]);
+const CLI_RUNTIME_WINDOW_TITLE_TOOL_TYPES = new Set<TerminalToolType>(["claude", "codex", "cursor-cli", "droid", "pi", "muse"]);
 
 function shouldScheduleOutputSnippetTitle(tool: TerminalToolType | null): boolean {
   if (!tool || tool === "shell") return false;
@@ -902,6 +906,8 @@ function normalizePtySessionTitle(title: unknown): string {
 }
 
 function sanitizeGeneratedCliTitle(raw: string): string {
+  // A model's raw tokens or tool-call markup is no title (`hasModelControlMarkup`).
+  if (hasModelControlMarkup(raw)) return "";
   let title = stripAnsi(raw)
     .replace(/\p{Extended_Pictographic}/gu, "")
     .replace(/^["'`]+|["'`]+$/g, "")
@@ -2455,6 +2461,68 @@ function selectOptionKeys(screen: string, matches: (label: string) => boolean): 
  * types. Flags already present are not added twice. The native skill flags
  * (`cliNativeSkills.ts`) take the same path with `missingCliFlagValueArgs`.
  */
+/**
+ * A top-level string key of a TOML file (before its first table), in any of
+ * TOML's four string forms. Not a TOML parser: enough for one key a person
+ * writes by hand. Null when the file or the key is missing.
+ */
+function readTopLevelTomlString(file: string, key: string): string | null {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+  const firstTable = text.search(/^\s*\[/m);
+  const head = firstTable >= 0 ? text.slice(0, firstTable) : text;
+  const match = new RegExp(`^[ \\t]*${key}[ \\t]*=[ \\t]*`, "m").exec(head);
+  if (!match) return null;
+  const rest = head.slice(match.index + match[0].length);
+  const multi = /^("""|''')\r?\n?([\s\S]*?)\1/.exec(rest);
+  if (multi) {
+    const body = multi[2]!;
+    if (multi[1] === "'''") return body;
+    try {
+      return JSON.parse(`"${body.replace(/\r?\n/g, "\\n").replace(/(?<!\\)"/g, "\\\"")}"`) as string;
+    } catch {
+      return body;
+    }
+  }
+  const basic = /^"((?:[^"\\\r\n]|\\.)*)"/.exec(rest);
+  if (basic) {
+    try {
+      return JSON.parse(`"${basic[1]}"`) as string;
+    } catch {
+      return null;
+    }
+  }
+  const literal = /^'([^'\r\n]*)'/.exec(rest);
+  return literal ? literal[1]! : null;
+}
+
+/**
+ * A Codex launch carries DAEX's guidance as `-c developer_instructions=…`
+ * (cliLaunch.ts). A `-c` override replaces the config's value, so the
+ * person's own `developer_instructions` from the config this launch reads is
+ * put back in front of DAEX's. Unchanged when they have none.
+ */
+function withCodexDeveloperInstructions(args: string[], env: NodeJS.ProcessEnv): string[] {
+  const index = args.findIndex((arg, at) => args[at - 1] === "-c" && isCodexDeveloperInstructionsArg(arg));
+  if (index < 0) return args;
+  const own = readTopLevelTomlString(path.join(codexConfigHome({ env }), "config.toml"), CODEX_DEVELOPER_INSTRUCTIONS_KEY)?.trim();
+  if (!own) return args;
+  let daex: unknown;
+  try {
+    daex = JSON.parse(args[index]!.slice(CODEX_DEVELOPER_INSTRUCTIONS_KEY.length + 1));
+  } catch {
+    return args;
+  }
+  if (typeof daex !== "string") return args;
+  const next = args.slice();
+  next[index] = `${CODEX_DEVELOPER_INSTRUCTIONS_KEY}=${JSON.stringify(`${own}\n\n${daex}`)}`;
+  return next;
+}
+
 function withCliFolderTrustArgs(
   parts: ProviderLaunchParts,
   binaries: readonly string[],
@@ -7523,6 +7591,9 @@ export function createPtyService({
    * from that launch's own Copilot (its secret), and only for a live tracked
    * Copilot terminal; anything else is dropped quietly.
    */
+  const COPILOT_PERMISSION_ASK_HOLD_MS = 1_500;
+  /** A Copilot `permissionRequest` not yet shown as an ask, by session (`applyCopilotHookReport`). */
+  const copilotPermissionHolds = new Map<string, ReturnType<typeof setTimeout>>();
   const applyCopilotHookReport = (report: CliHookReport): void => {
     const entry = liveEntryBySessionId(report.sessionId)?.[1];
     if (!entry?.cliTurn || entry.disposed) return;
@@ -7534,6 +7605,29 @@ export function createPtyService({
     if (report.event === "userPromptSubmitted" && typeof report.payload.prompt === "string") {
       const prompt = report.payload.prompt.trim();
       if (prompt && !isProviderSlashCommandInput(prompt)) setAgentCliSubtitle(entry, agentCliSubtitleLine(prompt));
+    }
+    // Copilot posts `permissionRequest` before it decides, also for a call it
+    // then runs on its own (Allow All, a read-only call, an Assisted judge's
+    // yes), and its payload does not say which. Allow All never asks; any
+    // other ask counts only when no other hook follows it within a moment.
+    const heldAsk = copilotPermissionHolds.get(entry.sessionId);
+    if (heldAsk) {
+      clearTimeout(heldAsk);
+      copilotPermissionHolds.delete(entry.sessionId);
+    }
+    if (report.event === "permissionRequest") {
+      const launchMode = sessionService.get(entry.sessionId)?.resumeMetadata?.launch?.permissionMode ?? null;
+      if (launchMode === "full-auto") return;
+      const pending = copilotHookTurnSignalFor(entry.cliTurn, report.event, report.payload, Date.now());
+      if (!pending) return;
+      const timer = setTimeout(() => {
+        copilotPermissionHolds.delete(entry.sessionId);
+        if (entry.disposed || !entry.cliTurn || entry.cliTurn.phase !== "working") return;
+        applyCliTurnSignal(entry, pending, "copilot-hooks");
+      }, COPILOT_PERMISSION_ASK_HOLD_MS);
+      timer.unref?.();
+      copilotPermissionHolds.set(entry.sessionId, timer);
+      return;
     }
     const signal = copilotHookTurnSignalFor(entry.cliTurn, report.event, report.payload, Date.now());
     if (signal) applyCliTurnSignal(entry, signal, "copilot-hooks");
@@ -10216,6 +10310,18 @@ export function createPtyService({
             launchEnv[CLI_TURN_HOOK_TOKEN_ENV] = randomUUID();
           }
         }
+        // DAEX's guidance rides Codex's developer instructions; the person's
+        // own ones from the config this launch reads stay in front of it.
+        if (tracked && trustProvider === "codex") {
+          try {
+            directArgs = withCodexDeveloperInstructions(directArgs, launchEnv);
+          } catch (error) {
+            logger.warn("pty.codex_developer_instructions_failed", {
+              sessionId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
         // DAEX's guidance for a Copilot terminal, out of view: a private
         // instructions file Copilot reads from `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`
         // (cliLaunch.ts `customInstructions`). A resume reuses the file its
@@ -10665,7 +10771,12 @@ export function createPtyService({
             // Codex's Stop hook sets the same env, but its turn is OSC 7501's.
             launchEnv[CLI_TURN_HOOK_SOCKET_ENV] && isClaudeTrackedCliToolType(toolTypeHint)
               ? "claude-hooks"
-              : copilotHookToken ? "copilot-hooks" : "heuristic",
+              : copilotHookToken
+                ? "copilot-hooks"
+                // An OpenCode TUI on DAEX's own server: its session's events
+                // are the turn from the start, so the output guess (a redraw
+                // on Enter) never takes a short turn's start first.
+                : openCodeLease && openCodeTerminalSessionId ? "opencode-events" : "heuristic",
             { promptSubmitted: effectiveArgs.promptSubmittedAtLaunch === true },
           )
           : null,

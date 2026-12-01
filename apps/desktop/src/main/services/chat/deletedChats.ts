@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import type {
   DeletedChat,
   DeletedChatDetailArgs,
@@ -130,7 +131,12 @@ function isExternalProvider(value: string): value is ExternalSessionProvider {
 function deletedChatSourceFromRecord(raw: unknown): { provider: ExternalSessionProvider; externalId: string } | null {
   const record = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
   const chatProvider = asText(record.provider) === "unified" ? "opencode" : asText(record.provider);
-  const pointers = providerPointersFromChatRecord(raw);
+  // The chat's own session first: a copy that ran turns holds them in its
+  // own session, and the one it was copied from stops at the copy.
+  const pointers = [
+    ...providerPointersFromChatRecord({ ...record, importedFrom: undefined }),
+    ...providerPointersFromChatRecord(raw),
+  ];
   const own = pointers.find((pointer) => pointer.provider === chatProvider) ?? pointers[0];
   if (own && isWellFormedExternalSessionId(own.provider, own.externalId)) {
     return { provider: own.provider, externalId: own.externalId };
@@ -385,8 +391,10 @@ export function recordChatsDeletedWithLane(db: DeletedChatsDb, args: {
   for (const row of laneChatRows(db, args.laneId)) {
     const current = readPersistedChatRecord(path.join(args.chatSessionsDir, `${row.id}.json`));
     const before = args.recordsBeforeStop?.get(row.id) ?? null;
-    // The newer record wins, field by field; an id it no longer holds comes from before the stop.
-    const record = before && !deletedChatSourceFromRecord(current) ? overBefore(before, current) : current;
+    // The newer record wins, field by field; an id it no longer holds comes
+    // from before the stop. Always merged: a stopped copy still names the
+    // session it was copied from, which must not stand in for its own.
+    const record = before ? overBefore(before, current) : current;
     if (!record) continue;
     // Subagents and side chats go with their parent; only chats the user had are listed.
     if (asText(record.spawnKind) === "subagent" || asText(record.sideChatParentSessionId)) continue;
@@ -601,7 +609,62 @@ export type DeletedChatReopenSource = {
    * messages. Its events carry `sessionId`, the deleted chat's id.
    */
   keptTranscript?: { path: string; sessionId: string } | null;
+  /**
+   * The agent no longer has the conversation (Codex archived it away, a
+   * Cursor SDK agent id, a Copilot session it dropped): the reopened chat
+   * starts a new conversation of the same agent and replays the kept
+   * transcript to it.
+   */
+  replayKept?: boolean;
 };
+
+/**
+ * A deleted chat's preview from DAEX's kept transcript, for a chat whose agent
+ * copy is gone: the person's messages and the agent's replies, in order.
+ */
+function keptTranscriptDetail(row: DeletedChatRow, transcriptPath: string): ExternalSessionDetail {
+  const messages: ExternalSessionDetail["messages"] = [];
+  try {
+    const raw = fs.readFileSync(transcriptPath);
+    const text = transcriptPath.endsWith(".gz") ? zlib.gunzipSync(raw).toString("utf8") : raw.toString("utf8");
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      let envelope: { sessionId?: unknown; timestamp?: unknown; event?: { type?: unknown; text?: unknown } };
+      try {
+        envelope = JSON.parse(line) as typeof envelope;
+      } catch {
+        continue;
+      }
+      if (envelope.sessionId !== row.id || typeof envelope.event?.text !== "string") continue;
+      const at = typeof envelope.timestamp === "string" ? Date.parse(envelope.timestamp) : NaN;
+      const role = envelope.event.type === "user_message" ? "user" : envelope.event.type === "text" ? "assistant" : null;
+      if (!role) continue;
+      const last = messages[messages.length - 1];
+      // Streamed reply pieces read as one message.
+      if (role === "assistant" && last?.role === "assistant") {
+        last.text += envelope.event.text;
+        continue;
+      }
+      messages.push({ role, text: envelope.event.text, at: Number.isFinite(at) ? at : null });
+    }
+  } catch {
+    // An unreadable copy previews as empty; reopening still says what failed.
+  }
+  const lastAt = Date.parse(row.lastActiveAt ?? row.deletedAt);
+  return {
+    provider: row.externalProvider,
+    id: row.externalId || row.id,
+    cwd: row.cwd,
+    title: row.title,
+    model: row.modelId,
+    createdAt: Number.isFinite(Date.parse(row.createdAt ?? "")) ? Date.parse(row.createdAt!) : null,
+    updatedAt: Number.isFinite(lastAt) ? lastAt : null,
+    messageCount: messages.length,
+    messages,
+    sourcePath: null,
+    watchable: false,
+  };
+}
 
 /** The kept DAEX files of deleted chats (`deletedChatFiles.ts`). */
 export type DeletedChatKeptFiles = {
@@ -677,12 +740,32 @@ export function createDeletedChatsService(deps: DeletedChatsServiceDeps) {
   const liveRefKeys = async (): Promise<Set<string>> =>
     new Set((await deps.listLiveProviderRefs()).map((ref) => `${ref.provider}:${ref.externalId}`));
 
-  const requireRow = async (rawId: unknown): Promise<{ row: DeletedChatRow; source: DeletedChatSource }> => {
+  /** DAEX's kept transcript of a deleted chat, or null. Never throws. */
+  const keptTranscriptOf = (id: string): string | null => {
+    try {
+      return deps.keptFiles?.transcriptFor(id) ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * Where a deleted chat reopens from: the agent's own copy, else DAEX's kept
+   * transcript (`replayKept`), which the reopened chat replays to a new
+   * conversation of the same agent. Null when neither is left.
+   */
+  const reopenSourceFor = async (row: DeletedChatRow): Promise<(DeletedChatSource & { replayKept?: true }) | null> => {
+    const located = row.externalId ? await locator.locate(row) : null;
+    if (located) return located;
+    return keptTranscriptOf(row.id) ? { configHome: row.configHome, env: undefined, replayKept: true } : null;
+  };
+
+  const requireRow = async (rawId: unknown): Promise<{ row: DeletedChatRow; source: DeletedChatSource & { replayKept?: true } }> => {
     const id = typeof rawId === "string" ? rawId.trim() : "";
     if (!id) throw new Error("Deleted chat id is required.");
     const row = getDeletedChatRow(requireDb(), id);
     if (!row) throw new Error("That chat isn't in Recently deleted anymore.");
-    const source = await locator.locate(row);
+    const source = await reopenSourceFor(row);
     if (!source) {
       throw new Error(`${importProviderLabel(row.externalProvider)} no longer has this conversation, so it can't be reopened.`);
     }
@@ -728,10 +811,13 @@ export function createDeletedChatsService(deps: DeletedChatsServiceDeps) {
     const rows = listDeletedChatRows(db)
       // Opened again some other way (an import, another reopen): already a live chat.
       .filter((row) => !row.externalId || !live.has(`${row.externalProvider}:${row.externalId}`));
+    // A chat whose agent copy is gone still reopens from DAEX's kept transcript.
     const present = await mapWithLimit(
       rows,
       LOCATE_CONCURRENCY,
-      async (row) => (row.externalId ? (await locator.locate(row)) != null : false),
+      async (row) => (isCliRow(row)
+        ? row.externalId ? (await locator.locate(row)) != null : false
+        : (await reopenSourceFor(row)) != null),
     );
     // A CLI stays listed without its agent's copy: Reopen starts it fresh in its lane.
     const kept = rows.filter((row, index) => present[index] || isCliRow(row));
@@ -858,6 +944,10 @@ export function createDeletedChatsService(deps: DeletedChatsServiceDeps) {
     const cli = await requireCliRow(args?.id);
     if (cli && !cli.source) return cliTerminalDetail(cli.row);
     const { row, source } = cli ? { row: cli.row, source: cli.source! } : await requireRow(args?.id);
+    if ("replayKept" in source && source.replayKept) {
+      const kept = keptTranscriptOf(row.id);
+      if (kept) return keptTranscriptDetail(row, kept);
+    }
     const before = typeof args?.before === "string" && args.before.trim() ? args.before.trim() : null;
     return deps.loadDetail(
       { provider: row.externalProvider, sessionId: row.externalId, ...(before ? { before } : {}) },
@@ -888,13 +978,16 @@ export function createDeletedChatsService(deps: DeletedChatsServiceDeps) {
       // conversation up where it stopped. Another folder: a copy, because the
       // agent's session is tied to the folder it ran in.
       const sameLane = lane.id === row.laneId || sameFolder(row.cwd, lane.worktreePath);
-      const keptTranscriptPath = deps.keptFiles?.transcriptFor(row.id) ?? null;
+      const keptTranscriptPath = keptTranscriptOf(row.id);
+      // With the agent's copy gone, the chat comes back as a new conversation
+      // of the same agent that is given DAEX's kept history (a replay).
+      const replayKept = source.replayKept === true && keptTranscriptPath != null;
       const result = await deps.importSession({
         provider: row.externalProvider,
         externalSessionId: row.externalId,
         laneId: lane.id,
         cwd: sameLane ? row.cwd ?? lane.worktreePath ?? null : row.cwd,
-        fork: !sameLane,
+        fork: replayKept || !sameLane,
         ...(row.title ? { title: row.title } : {}),
         ...(row.modelId ? { sourceModel: row.modelId } : {}),
         ...(row.reasoningEffort ? { sourceReasoningEffort: row.reasoningEffort } : {}),
@@ -904,6 +997,7 @@ export function createDeletedChatsService(deps: DeletedChatsServiceDeps) {
         configHome: source.configHome,
         env: source.env,
         keptTranscript: keptTranscriptPath ? { path: keptTranscriptPath, sessionId: row.id } : null,
+        ...(replayKept ? { replayKept: true } : {}),
       });
       hideDeletedChats(requireDb(), [row.id], "reopened", result.chatSessionId);
       // The reopened chat holds the history now; the kept copy has done its job.
@@ -961,8 +1055,8 @@ export function createDeletedChatsService(deps: DeletedChatsServiceDeps) {
     for (const row of rows) {
       if (live.has(`${row.externalProvider}:${row.externalId}`)) continue;
       try {
-        // The agent no longer has this conversation: it stays here, as listed.
-        if (!(await locator.locate(row))) continue;
+        // Neither the agent's copy nor DAEX's kept history: it stays here, as listed.
+        if (!(await reopenSourceFor(row))) continue;
         const result = await reopen({ id: row.id, laneId: args.toLaneId });
         out.reopened.push({ chatSessionId: result.chatSessionId, title: row.title });
       } catch (error) {

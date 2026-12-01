@@ -1586,6 +1586,8 @@ export type LaneDeleteTeardownDeps = {
   agentChatService?: {
     countActiveForLane: (laneId: string) => number;
     listArchivedWorkingChats?: (laneId: string) => TerminalSessionSummary[];
+    /** Writes the lane's live chats to their record files (each one's own agent session) before a stop. */
+    persistChatRecordsForLane?: (laneId: string) => number;
     disposeForLane: (laneId: string) => Promise<number>;
     /** The lane's chats' work on other machines is removed there (not awaited). */
     releaseRemoteWorkForLane?: (laneId: string, ended: "archived" | "deleted") => void;
@@ -6135,7 +6137,15 @@ export function createLaneService({
 
       // Stopping a chat drops its agent's id from the chat's record, and
       // Recently deleted needs that id to bring the chat back with the lane.
+      // The live chats are written first: a file can trail its chat, and a
+      // reopened copy whose own session is missing would be saved under the
+      // session it was copied from, losing every turn since.
       let chatRecordsBeforeStop: Map<string, Record<string, unknown>> | undefined;
+      try {
+        teardownDeps?.agentChatService?.persistChatRecordsForLane?.(laneId);
+      } catch (error) {
+        logger.warn("lane.delete.chat_records_persist_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
+      }
       try {
         chatRecordsBeforeStop = readLaneChatRecords(db, {
           laneId,

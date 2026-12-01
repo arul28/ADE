@@ -51,6 +51,29 @@ Return only the title text.
 const NAMING_META_REPLY = /^(?:the user\b|user (?:asked|wants|requested)\b|here(?:'s| is| are)\b|sure,|certainly\b|i (?:can(?:not|'t)?|will|would|'ll|am|'m)\b|as an ai\b|title\s*:)|\b(?:title string|only a title|the user asked|the user wants|the request asks)\b/iu;
 const BRAND_WORD = /\b(?:daex|ade)\b/iu;
 
+const MODEL_CONTROL_MARKUP = [
+  // Special tokens: `<｜tool▁call▁begin｜>` (fullwidth bars), `<|im_start|>`.
+  /<[|｜][^<>]{0,80}?[|｜]>/u,
+  /\[\/?(?:INST|SYS|TOOL_CALLS|TOOL_RESULTS|AVAILABLE_TOOLS)\]/u,
+  /<<\/?SYS>>/u,
+  // Tool-call and reasoning tags a model's raw output carries.
+  /<\/?(?:tool_calls?|tool_response|tool_result|function_calls?|function_results?|invoke|parameter|think|thinking|antml:[\w-]+)(?:\s[^<>]*)?\/?>/iu,
+  // SentencePiece's word mark, which only raw token text holds.
+  /▁/u,
+];
+
+/**
+ * Whether a title candidate is a model's raw output rather than words: it
+ * holds special tokens, tool-call tags or SentencePiece marks. A failed turn
+ * (Cursor on quota) left "<｜tool▁call▁begin｜> AskQuestion" where a title is
+ * read from. Such text names nothing, so it is never a title, not even with
+ * the markup cut out. Angle-bracket words a person writes (`<Button>`) are
+ * not markup.
+ */
+export function hasModelControlMarkup(raw: string): boolean {
+  return MODEL_CONTROL_MARKUP.some((pattern) => pattern.test(raw));
+}
+
 export function isNamingMetaReply(title: string, personText?: string | null): boolean {
   const text = title.trim();
   if (!text) return false;

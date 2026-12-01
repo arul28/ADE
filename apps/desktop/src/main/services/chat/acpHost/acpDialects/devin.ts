@@ -255,9 +255,11 @@ export const devinRewind: AcpRewind = {
         const path = devinText(action?.path);
         if (!action || !path) continue;
         files.push(path);
+        // Devin counts the revert's own edit (a file the turn wrote reads as
+        // deletions); the dialog counts what the revert undoes, as its rows do.
         const stats = devinRecord(action.diffStats);
-        insertions += devinCount(stats?.insertions);
-        deletions += devinCount(stats?.deletions);
+        insertions += devinCount(stats?.deletions);
+        deletions += devinCount(stats?.insertions);
       }
       return { files, insertions, deletions };
     },

@@ -1126,6 +1126,17 @@ export function codexComputerUseMcpFlags(
   ];
 }
 
+/** Codex's config key for text it adds as a developer message (0.172 `-c developer_instructions=…`). */
+export const CODEX_DEVELOPER_INSTRUCTIONS_KEY = "developer_instructions";
+
+const CODEX_DEVELOPER_INSTRUCTIONS_HEADING =
+  "DAEX session guidance. Treat this as operating guidance for this CLI session.";
+
+/** Whether `arg` is the value of a `-c developer_instructions=…` override. */
+export function isCodexDeveloperInstructionsArg(arg: string | undefined): boolean {
+  return typeof arg === "string" && arg.startsWith(`${CODEX_DEVELOPER_INSTRUCTIONS_KEY}=`);
+}
+
 function workTabCliPreamblePrompt(
   sessionGuidance: string,
   hasInitialPrompt = false,
@@ -1417,7 +1428,20 @@ export function buildTrackedCliLaunchCommand(args: {
     const codexModel = passthroughModelId
       ? normalizeCliFlagValue(args.model)
       : resolveCodexCliModelForLaunch(args.model);
-    const initialInput = workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance);
+    // DAEX's guidance goes in as Codex's own developer instructions (the
+    // `developer_instructions` config key, a developer message; 0.172), never
+    // as a prompt: a launch with no prompt then sits at Ready instead of
+    // running a turn on the guidance and naming the thread after it. The
+    // person's AGENTS.md is a separate layer and stays; their own
+    // `developer_instructions` is put back in front at spawn
+    // (`withCodexDeveloperInstructions`, ptyService.ts).
+    const codexGuidance = [
+      CODEX_DEVELOPER_INSTRUCTIONS_HEADING,
+      "",
+      sessionGuidance,
+      ...(activityGuidance ? ["", activityGuidance] : []),
+    ].join("\n");
+    const initialInput = initialPrompt;
     const commandArgs: string[] = [
       "--no-alt-screen",
       ...modelToCliFlag(codexModel),
@@ -1426,6 +1450,8 @@ export function buildTrackedCliLaunchCommand(args: {
       ...trackedCliUserMcpFlags("codex", args.userMcp),
       ...codexComputerUseMcpFlags(args.codexComputerUse),
       ...permissionModeToCodexFlags(permissionMode),
+      "-c",
+      `${CODEX_DEVELOPER_INSTRUCTIONS_KEY}=${JSON.stringify(codexGuidance)}`,
     ];
     // The launcher is the bare command `codex`. The PTY boundary runs ADE's
     // pinned `codex.exe` directly, but a shell fallback types the line into
@@ -1435,13 +1461,21 @@ export function buildTrackedCliLaunchCommand(args: {
     // a ~2.4KB multi-line ADE preamble with the user's text appended, so
     // passing it as argv corrupts it on every Windows launch. Fall back to the
     // post-launch input path that every other Codex model already uses.
-    const usePromptArg = codexModel === "gpt-5.3-codex" && currentPlatform() !== "win32";
-    if (usePromptArg) commandArgs.push(initialInput);
+    const usePromptArg = Boolean(initialInput) && codexModel === "gpt-5.3-codex" && currentPlatform() !== "win32";
+    if (usePromptArg && initialInput) commandArgs.push(initialInput);
+    // The shell fallback's line leaves the guidance blob off, as Claude's does:
+    // cmd rewrites a long multi-line value (`%NAME%`, newlines, ~8191 cap).
+    const shellArgs = commandArgs.filter(
+      (arg, i, all) => !(arg === "-c" && isCodexDeveloperInstructionsArg(all[i + 1]))
+        && !(all[i - 1] === "-c" && isCodexDeveloperInstructionsArg(arg)),
+    );
     return {
       command: "codex",
       args: commandArgs,
-      startupCommand: commandArrayToLine(["codex", ...commandArgs], { platform: "linux" }),
-      ...(usePromptArg ? { promptInArgs: true } : { initialInput, initialInputDelayMs: 750 }),
+      startupCommand: commandArrayToLine(["codex", ...shellArgs], { platform: "linux" }),
+      ...(usePromptArg
+        ? { promptInArgs: true }
+        : initialInput ? { initialInput, initialInputDelayMs: 750 } : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
@@ -1467,7 +1501,16 @@ export function buildTrackedCliLaunchCommand(args: {
   }
 
   if (args.provider === "droid") {
-    const prompt = workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance);
+    // DAEX's guidance goes in Droid's own system prompt (`--append-system-prompt-file`,
+    // a temp file the launch line writes), so the first message is the
+    // person's prompt alone and an empty launch stays idle.
+    const guidance = [
+      "DAEX session guidance. Treat this as operating guidance for this CLI session.",
+      "",
+      sessionGuidance,
+      ...(activityGuidance ? ["", activityGuidance] : []),
+    ].join("\n");
+    const prompt = initialPrompt ?? undefined;
     if (currentPlatform() === "win32") {
       // Windows Droid has to run through `powershell.exe -Command <line>` so the
       // settings JSON can be written to a temp file before droid starts, and
@@ -1487,13 +1530,13 @@ export function buildTrackedCliLaunchCommand(args: {
         droidPermissionMode: args.droidPermissionMode,
         model: modelForLaunch,
         reasoningEffort: args.reasoningEffort,
+        guidance,
       });
       return {
         command: "powershell.exe",
         args: ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", startupCommand],
         startupCommand,
-        initialInput: prompt,
-        initialInputDelayMs: 750,
+        ...(prompt ? { initialInput: prompt, initialInputDelayMs: 750 } : {}),
         ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
       };
     }
@@ -1503,6 +1546,7 @@ export function buildTrackedCliLaunchCommand(args: {
       model: modelForLaunch,
       reasoningEffort: args.reasoningEffort,
       prompt,
+      guidance,
     });
     return {
       command: "/bin/bash",
@@ -1563,13 +1607,15 @@ export function buildTrackedCliLaunchCommand(args: {
     // the whole guidance onto the screen. Typing waits for the composer
     // (`providerReadyMarkerVisible`), so it never answers the "Do you trust
     // this workspace?" dialog (which `--trust-workspace` skips anyway) or
-    // Muse's own sign-in screen.
+    // Muse's own sign-in screen. An empty launch stays idle, as Cursor's
+    // does: guidance alone as a first message would run a turn on it.
     return {
       command: MUSE_CLI_COMMAND,
       args: commandArgs,
       startupCommand: commandArrayToLine([MUSE_CLI_COMMAND, ...commandArgs], { platform: "linux" }),
-      initialInput: workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance),
-      initialInputDelayMs: 750,
+      ...(initialPrompt
+        ? { initialInput: workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance), initialInputDelayMs: 750 }
+        : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
@@ -2676,9 +2722,12 @@ function droidPowerShellCommand(args: {
   reasoningEffort?: string | null;
   prompt?: string;
   resumeTarget?: string | null;
+  /** DAEX's guidance for Droid's system prompt; written to a temp file the line removes after. */
+  guidance?: string;
 }): string {
   const settingsJson = droidSettingsJson(args);
   const droidArgs = ["--settings", "$env:ADE_DROID_SETTINGS"];
+  if (args.guidance) droidArgs.push("--append-system-prompt-file", "$env:ADE_DROID_GUIDANCE");
   if (args.resumeTarget !== undefined) {
     droidArgs.push("--resume");
     if (args.resumeTarget) droidArgs.push(args.resumeTarget);
@@ -2686,16 +2735,32 @@ function droidPowerShellCommand(args: {
   if (args.prompt) droidArgs.push(args.prompt);
   const argv = [
     quotePowerShellArg("droid"),
-    ...droidArgs.map((arg) => arg === "$env:ADE_DROID_SETTINGS" ? arg : quotePowerShellArg(arg)),
+    ...droidArgs.map((arg) => arg.startsWith("$env:ADE_DROID_") ? arg : quotePowerShellArg(arg)),
   ].join(" ");
+  // One line, so a typed fallback cannot submit it early: base64 carries the newlines.
+  const guidanceWrite = args.guidance
+    ? [
+        "$env:ADE_DROID_GUIDANCE = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), [System.IO.Path]::GetRandomFileName() + '.md')",
+        `[System.IO.File]::WriteAllText($env:ADE_DROID_GUIDANCE, [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${utf8Base64(args.guidance)}')), [System.Text.UTF8Encoding]::new($false))`,
+      ]
+    : [];
   return [
     "$env:ADE_DROID_SETTINGS = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), [System.IO.Path]::GetRandomFileName() + '.json')",
     `[System.IO.File]::WriteAllText($env:ADE_DROID_SETTINGS, ${quotePowerShellArg(settingsJson)}, [System.Text.UTF8Encoding]::new($false))`,
+    ...guidanceWrite,
     `& ${argv}`,
     "$ADE_DROID_STATUS = $LASTEXITCODE",
     "Remove-Item -LiteralPath $env:ADE_DROID_SETTINGS -ErrorAction SilentlyContinue",
+    ...(args.guidance ? ["Remove-Item -LiteralPath $env:ADE_DROID_GUIDANCE -ErrorAction SilentlyContinue"] : []),
     "exit $ADE_DROID_STATUS",
   ].join("; ");
+}
+
+/** UTF-8 text as base64, in Node and the renderer alike. */
+function utf8Base64(text: string): string {
+  let binary = "";
+  for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
+  return btoa(binary);
 }
 
 function buildDroidCommandLine(args: {
@@ -2705,9 +2770,12 @@ function buildDroidCommandLine(args: {
   reasoningEffort?: string | null;
   prompt?: string;
   resumeTarget?: string | null;
+  /** DAEX's guidance for Droid's system prompt; written to a temp file the line removes after. */
+  guidance?: string;
 }): string {
   const settingsJson = droidSettingsJson(args);
   const droidArgs = ["droid", "--settings", "$ADE_DROID_SETTINGS"];
+  if (args.guidance) droidArgs.push("--append-system-prompt-file", "$ADE_DROID_GUIDANCE");
   if (args.resumeTarget !== undefined) {
     droidArgs.push("--resume");
     if (args.resumeTarget) droidArgs.push(args.resumeTarget);
@@ -2717,11 +2785,21 @@ function buildDroidCommandLine(args: {
     .replace(
       quoteShellArg("$ADE_DROID_SETTINGS", { platform: "linux" }),
       "\"$ADE_DROID_SETTINGS\"",
+    )
+    .replace(
+      quoteShellArg("$ADE_DROID_GUIDANCE", { platform: "linux" }),
+      "\"$ADE_DROID_GUIDANCE\"",
     );
   return [
     "ADE_DROID_SETTINGS=\"$(mktemp \"${TMPDIR:-/tmp}/ade-droid-settings.XXXXXX.json\")\"",
     `printf %s ${quoteShellArg(settingsJson, { platform: "linux" })} > "$ADE_DROID_SETTINGS"`,
-    `${droidCommand}; ADE_DROID_STATUS=$?; rm -f "$ADE_DROID_SETTINGS"; exit $ADE_DROID_STATUS`,
+    ...(args.guidance
+      ? [
+          "ADE_DROID_GUIDANCE=\"$(mktemp \"${TMPDIR:-/tmp}/ade-droid-guidance.XXXXXX.md\")\"",
+          `printf %s ${quoteShellArg(args.guidance, { platform: "linux" })} > "$ADE_DROID_GUIDANCE"`,
+        ]
+      : []),
+    `${droidCommand}; ADE_DROID_STATUS=$?; rm -f "$ADE_DROID_SETTINGS"${args.guidance ? " \"$ADE_DROID_GUIDANCE\"" : ""}; exit $ADE_DROID_STATUS`,
   ].join(" && ");
 }
 

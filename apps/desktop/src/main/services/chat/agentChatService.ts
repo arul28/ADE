@@ -801,6 +801,7 @@ import type {
   AgentChatRewindFilesArgs,
   AgentChatRewindFileStat,
   AgentChatRewindFilesResult,
+  AgentChatRewindSkippedFile,
   AgentChatRerunLastTurnArgs,
   AgentChatRerunLastTurnResult,
   AgentChatSession,
@@ -1806,6 +1807,7 @@ import {
   extractLatestAssistantParagraphs,
   formatConversationTranscript,
   isNamingMetaReply,
+  hasModelControlMarkup,
   LANE_NAME_FROM_PROMPT_SYSTEM_PROMPT,
   LEGACY_LANE_NAME_SYSTEM_PROMPT,
   MAX_NAMING_WORDS,
@@ -9111,6 +9113,8 @@ function capitalizeFirst(text: string): string {
 }
 
 function sanitizeAutoTitle(raw: string, maxChars = AUTO_TITLE_MAX_CHARS): string | null {
+  // A model's raw tokens or tool-call markup (a failed turn's output) is no title.
+  if (hasModelControlMarkup(raw)) return null;
   const normalized = raw
     .replace(/\p{Extended_Pictographic}/gu, "")
     .replace(/^["'`]+|["'`]+$/g, "")
@@ -61912,6 +61916,14 @@ export function createAgentChatService(args: {
       );
       const runtime = await ensureCodexSessionRuntime(managed);
       forkedProviderRuntime = runtime;
+      // A chat's thread is archived when the chat closes (its rollout moves to
+      // `archived_sessions`): a reopen from Recently deleted brings it back
+      // first. One that was never archived refuses; nothing changes then.
+      if (reopen) {
+        await runtime.request("thread/unarchive", { threadId: externalThreadId }, {
+          timeoutMs: CODEX_ARCHIVE_REQUEST_TIMEOUT_MS,
+        }).catch(() => undefined);
+      }
       let targetThreadId = externalThreadId;
       if (args.fork) {
         const sourceReadResponse = await runtime.request<unknown>("thread/read", {
@@ -62125,7 +62137,9 @@ export function createAgentChatService(args: {
   ): Promise<AgentChatImportExternalSessionResult> => {
     const externalSessionId = args.externalSessionId.trim();
     let envelopes: AgentChatEventEnvelope[] = [];
-    if (args.provider === "claude") {
+    if (reopen?.replayKept && reopen.keptTranscript) {
+      envelopes = readKeptChatTranscript(reopen.keptTranscript);
+    } else if (args.provider === "claude") {
       if (hasPathSeparator(externalSessionId)) {
         throw externalChatImportError("EXTERNAL_CHAT_SESSION_INVALID_ARGS", "Claude session id must be a file name, not a path.");
       }
@@ -62474,6 +62488,27 @@ export function createAgentChatService(args: {
         : null,
     };
     const importedAt = Date.now();
+    // Recently deleted, with the agent's copy gone: a new conversation of the
+    // same agent, given DAEX's kept history as a replay.
+    if (reopen?.replayKept && reopen.keptTranscript) {
+      const keptDescriptor = targetDescriptor
+        ?? resolveImportFamilyModel(provider, sourceModel)
+        ?? getDefaultModelDescriptor(provider)
+        ?? getAppDefaultModelDescriptor()
+        ?? null;
+      if (!keptDescriptor) {
+        throw externalChatImportError(
+          "EXTERNAL_CHAT_SESSION_INVALID_ARGS",
+          `No model is available to reopen this ${importProviderLabel(provider)} chat.`,
+        );
+      }
+      return importExternalChatSessionViaReplay({ ...normalizedArgs, fork: true }, {
+        targetProvider: resolveProviderGroupForModel(keptDescriptor),
+        targetDescriptor: keptDescriptor,
+        laneWorktreePath: launchContext.laneWorktreePath,
+        importedAt,
+      }, reopen);
+    }
     if (provider === "claude" || provider === "codex") {
       // No model chosen (a continue): keep the one the session ran on, so a
       // Haiku session does not silently resume on the default model.
@@ -75389,7 +75424,31 @@ export function createAgentChatService(args: {
       if (stopModeClearsQueue(mode)) {
         cancelOpenCodeInboxRows(managed, runtime, "interrupted");
         cancelReleasedHeldSteers(managed, runtime.activeTurnId);
-      } else if (runtime.activeTurn) runtime.preserveQueuedSteersOnInterrupt = true;
+      } else if (runtime.activeTurn) {
+        runtime.preserveQueuedSteersOnInterrupt = true;
+        // "Turn only" keeps the queue: a message still on its way into the
+        // stopped turn ("Steering…") becomes a queued one for the next turn,
+        // instead of failing with the turn it was meant for.
+        for (const row of runtime.pendingSteers) {
+          if (row.delivery !== "steer" || !row.inboxId) continue;
+          try {
+            await runtime.handle.client.session.inbox.update({
+              sessionID: runtime.handle.sessionId,
+              inboxID: row.inboxId,
+              delivery: "queue",
+            });
+            row.delivery = "queue";
+            takeAcceptedSteerRow(managed, row.steerId);
+            emitSteerUserRow(managed, row, "queued", runtime.activeTurnId ?? undefined);
+          } catch (error) {
+            logger.warn("agent_chat.opencode_stop_requeue_failed", {
+              sessionId: managed.session.id,
+              steerId: row.steerId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+      }
       // A Stop that spares background children spares their cards; the
       // modes that stop them settled them above, so their cards go here.
       const settles = (request: PendingInputRequest): boolean => !subagentCardIsLive(managed, request);
@@ -79956,6 +80015,24 @@ export function createAgentChatService(args: {
     return rows;
   };
 
+  /**
+   * Writes each live chat of the lane to its record file, so a lane delete
+   * reads every chat's own agent session (a reopened copy's fork, not the
+   * session it was copied from) before the stop drops it. Never throws.
+   */
+  const persistChatRecordsForLane = (laneId: string): number => {
+    let written = 0;
+    for (const managed of managedSessions.values()) {
+      if (managed.closed || managed.deleted || !managedSessionBelongsToLane(managed, laneId)) continue;
+      try {
+        if (persistChatState(managed)) written += 1;
+      } catch (error) {
+        logger.warn("agent_chat.lane_record_persist_failed", { sessionId: managed.session.id, laneId, error: getErrorMessage(error) });
+      }
+    }
+    return written;
+  };
+
   const disposeForLane = async (laneId: string): Promise<number> => {
     const sessionIds = Array.from(new Set(
       [...managedSessions.values()]
@@ -79970,15 +80047,22 @@ export function createAgentChatService(args: {
         disposed += 1;
       } catch (error) {
         const managed = managedSessions.get(sessionId);
-        if (managed) {
-          try {
-            forceDisposeManagedSession(managed, "Session force-closed during lane deletion.");
-            disposed += 1;
-          } catch (forceError) {
-            errors.push(`${sessionId}: force close failed: ${forceError instanceof Error ? forceError.message : String(forceError)}`);
-          }
+        const message = `${sessionId}: ${error instanceof Error ? error.message : String(error)}`;
+        // The chat is closed either way once the force close takes: its
+        // agent's own goodbye failing (a dead process, a refused archive) is
+        // logged, not a lane delete "with cleanup warnings".
+        if (!managed || managed.closed || managed.deleted) {
+          logger.warn("agent_chat.lane_dispose_failed_but_closed", { sessionId, laneId, error: message });
+          disposed += 1;
+          continue;
         }
-        errors.push(`${sessionId}: ${error instanceof Error ? error.message : String(error)}`);
+        try {
+          forceDisposeManagedSession(managed, "Session force-closed during lane deletion.");
+          disposed += 1;
+          logger.warn("agent_chat.lane_dispose_forced", { sessionId, laneId, error: message });
+        } catch (forceError) {
+          errors.push(`${message}; force close failed: ${forceError instanceof Error ? forceError.message : String(forceError)}`);
+        }
       }
     }
     await scheduledWorkReady;
@@ -87566,6 +87650,101 @@ export function createAgentChatService(args: {
     });
   };
 
+  /** A file an agent's rewind names (absolute or not), as a lane-relative POSIX path when it is in the lane. */
+  const laneRelativeRewindPath = (managed: ManagedChatSession, file: string): string => {
+    const trimmed = file.trim();
+    if (!path.isAbsolute(trimmed)) return trimmed.replace(/\\/g, "/").replace(/^\.\//, "");
+    const relative = path.relative(managed.laneWorktreePath, trimmed);
+    return relative && !relative.startsWith("..") && !path.isAbsolute(relative) ? relative.split(path.sep).join("/") : trimmed;
+  };
+
+  /**
+   * The files an agent's own checkpoint rewind leaves as they are (Claude's
+   * SDK checkpoints, Copilot's, Droid's, OpenCode's and Qwen's snapshots
+   * cover only their own edit tools, so a file a shell command wrote stays),
+   * from DAEX's turn diffs (`planGitFileRewind`, the same safety rules: a file
+   * dirty when its turn began, or that another chat changed, stays). DAEX
+   * restores these from Git after the agent's rewind succeeded. A running
+   * peer has not said what it touched, so then none of them is restored.
+   *
+   * `fileStats` is a row for every file, the agent's ones included, when DAEX
+   * knows where each one goes back to; otherwise only the gap is measured and
+   * the agent's own numbers stay. Measured only for a preview (`measure`).
+   */
+  const planVendorRewindFill = async (
+    managed: ManagedChatSession,
+    messageId: string,
+    vendorPaths: readonly string[],
+    options: { measure: boolean },
+  ): Promise<{
+    vendorFiles: string[];
+    restoreFiles: GitFileRewindRestore[];
+    skippedFiles: AgentChatRewindSkippedFile[];
+    filesChanged: string[];
+    fileStats: AgentChatRewindFileStat[] | null;
+    measuredTotals: { insertions: number; deletions: number } | null;
+    gapTotals: { insertions: number; deletions: number };
+  }> => {
+    const vendorFiles = [...new Set(vendorPaths.map((file) => laneRelativeRewindPath(managed, file)).filter(Boolean))];
+    const covered = new Set(vendorFiles);
+    const plan = buildGitFileRewindPlan(managed, messageId);
+    let restoreFiles = plan.restoreFiles.filter((file) => !covered.has(file.path));
+    const skippedFiles: AgentChatRewindSkippedFile[] = plan.skippedFiles.filter((file) => !covered.has(file.path));
+    if (plan.busyPeerTitle && restoreFiles.length) {
+      skippedFiles.push(...restoreFiles.map((file) => ({ path: file.path, reason: "other_chat" as const })));
+      restoreFiles = [];
+    }
+    const filesChanged = [...vendorFiles, ...restoreFiles.map((file) => file.path)];
+    const none = { insertions: 0, deletions: 0 };
+    if (!options.measure) {
+      return { vendorFiles, restoreFiles, skippedFiles, filesChanged, fileStats: null, measuredTotals: null, gapTotals: none };
+    }
+    const planByPath = new Map(plan.restoreFiles.map((file) => [file.path, file]));
+    const allKnown = vendorFiles.every((file) => planByPath.has(file));
+    const toMeasure = allKnown ? [...vendorFiles.map((file) => planByPath.get(file)!), ...restoreFiles] : restoreFiles;
+    const measured = toMeasure.length ? await measureRewindRestores(managed, toMeasure) : null;
+    const gapStats = measured?.fileStats.filter((stat) => !covered.has(stat.path)) ?? [];
+    return {
+      vendorFiles,
+      restoreFiles,
+      skippedFiles,
+      filesChanged,
+      fileStats: allKnown && measured ? measured.fileStats : null,
+      measuredTotals: allKnown && measured ? { insertions: measured.insertions, deletions: measured.deletions } : null,
+      gapTotals: {
+        insertions: gapStats.reduce((sum, stat) => sum + stat.additions, 0),
+        deletions: gapStats.reduce((sum, stat) => sum + stat.deletions, 0),
+      },
+    };
+  };
+
+  /** A checkpoint rewind's preview with DAEX's fill (`planVendorRewindFill`) added. */
+  const withVendorRewindFill = (
+    preview: AgentChatRewindFilesResult,
+    fill: Awaited<ReturnType<typeof planVendorRewindFill>>,
+  ): AgentChatRewindFilesResult => ({
+    ...preview,
+    filesChanged: fill.filesChanged,
+    insertions: fill.measuredTotals ? fill.measuredTotals.insertions : preview.insertions + fill.gapTotals.insertions,
+    deletions: fill.measuredTotals ? fill.measuredTotals.deletions : preview.deletions + fill.gapTotals.deletions,
+    ...(fill.fileStats ? { fileStats: fill.fileStats } : {}),
+    ...(fill.skippedFiles.length ? { skippedFiles: fill.skippedFiles } : {}),
+  });
+
+  /**
+   * After an agent's checkpoint rewind succeeded: DAEX restores what it left
+   * (`planVendorRewindFill`). Returns every file now restored, lane-relative.
+   */
+  const restoreVendorRewindGap = async (
+    managed: ManagedChatSession,
+    messageId: string,
+    vendorRestored: readonly string[],
+  ): Promise<{ restored: string[]; skippedFiles: AgentChatRewindSkippedFile[] }> => {
+    const fill = await planVendorRewindFill(managed, messageId, vendorRestored, { measure: false });
+    const filled = await restoreRewindFilesFromGit(managed, fill.restoreFiles);
+    return { restored: [...new Set([...fill.vendorFiles, ...filled])], skippedFiles: fill.skippedFiles };
+  };
+
     const getClaudeControlQuery = async (
       managed: ManagedChatSession,
       purpose: string,
@@ -88056,6 +88235,22 @@ export function createAgentChatService(args: {
     const fileStats = measured ? { fileStats: measured.fileStats } : {};
     const insertions = measured ? measured.insertions : previewed ? previewed.insertions : restoresFiles ? point.insertions ?? 0 : 0;
     const deletions = measured ? measured.deletions : previewed ? previewed.deletions : restoresFiles ? point.deletions ?? 0 : 0;
+    // An agent that restores from its own snapshots (Qwen, Devin) can miss a
+    // file a shell command wrote; DAEX's fill restores those from Git. Devin
+    // Cloud works on Devin's computer: nothing of it is in this worktree.
+    const fillsGap = restoresFiles && !isDevinCloudAcpSession(managed.session);
+    if (dryRun && fillsGap) {
+      const fill = await planVendorRewindFill(managed, messageId, previewFiles ?? [], { measure: true });
+      return withVendorRewindFill({
+        canRewind: true,
+        filesChanged: [],
+        insertions,
+        deletions,
+        dryRun,
+        conversationRollback: true,
+        ...agentFiles,
+      }, fill);
+    }
     if (dryRun) {
       return {
         canRewind: true,
@@ -88100,7 +88295,10 @@ export function createAgentChatService(args: {
     if (outcome.error) return refuse(outcome.error, outcome.restored);
     // The agent rolled its conversation back; only now are the files put back.
     const daexRestored = daexFiles ? await restoreRewindFilesFromGit(managed, daexFiles.restoreFiles) : [];
-    const restored = [...new Set([...outcome.restored, ...daexRestored])];
+    const gap = fillsGap ? await restoreVendorRewindGap(managed, messageId, outcome.restored) : null;
+    const restored = gap
+      ? [...new Set([...gap.restored, ...daexRestored])]
+      : [...new Set([...outcome.restored, ...daexRestored])];
     persistChatState(managed);
     const leftAsIs = !restoresFiles && !daexFiles && fileChanges !== 0
       ? fileChanges == null
@@ -88115,7 +88313,7 @@ export function createAgentChatService(args: {
         : `${name} context rolled back.${leftAsIs}`,
       detail: restored.length ? restored.join("\n") : undefined,
     });
-    emitRewindSkippedFilesNotice(managed, daexFiles?.skippedFiles ?? []);
+    emitRewindSkippedFilesNotice(managed, daexFiles?.skippedFiles ?? gap?.skippedFiles ?? []);
     if (outcome.failed.length) {
       emitChatEvent(managed, {
         type: "system_notice",
@@ -88668,25 +88866,30 @@ export function createAgentChatService(args: {
         insertions: files.reduce((sum, file) => sum + file.additions, 0),
         deletions: files.reduce((sum, file) => sum + file.deletions, 0),
       });
+      // OpenCode's snapshots can miss a file a shell command wrote; DAEX's
+      // fill restores those from Git (`planVendorRewindFill`).
       if (dryRun) {
         const diff = await client.session.diff({ sessionID: openCodeSessionId, from: openCodeMessageId });
-        return { canRewind: true, filesChanged: diff.map((file) => file.file), ...total(diff), dryRun, conversationRollback: true };
+        const fill = await planVendorRewindFill(managed, messageId, diff.map((file) => file.file), { measure: true });
+        return withVendorRewindFill({ canRewind: true, filesChanged: [], ...total(diff), dryRun, conversationRollback: true }, fill);
       }
       const staged = await client.session.revert.stage({ sessionID: openCodeSessionId, messageID: openCodeMessageId, files: true });
       await client.session.revert.commit({ sessionID: openCodeSessionId });
       const files = staged?.files ?? [];
+      const { restored, skippedFiles } = await restoreVendorRewindGap(managed, messageId, files.map((file) => file.file));
       // Rewind points after the restored message are gone with their messages.
       persistChatState(managed);
       emitChatEvent(managed, {
         type: "system_notice",
         noticeKind: "file_persist",
-        message: files.length
-          ? `OpenCode context rolled back and ${files.length} file${files.length === 1 ? "" : "s"} restored.`
+        message: restored.length
+          ? `OpenCode context rolled back and ${restored.length} file${restored.length === 1 ? "" : "s"} restored.`
           : "OpenCode context rolled back.",
-        detail: files.length ? files.map((file) => file.file).join("\n") : undefined,
+        detail: restored.length ? restored.join("\n") : undefined,
       });
+      emitRewindSkippedFilesNotice(managed, skippedFiles);
       void refreshHeadShaStartForManagedExecutionLane(managed).catch(() => undefined);
-      return { canRewind: true, filesChanged: files.map((file) => file.file), ...total(files), dryRun, conversationRollback: true };
+      return { canRewind: true, filesChanged: restored, ...total(files), dryRun, conversationRollback: true };
     }
     if (managed.session.provider === "droid") {
       // Droid's own file snapshots (droid-sdk 0.11 `getRewindInfo` / `rewind`),
@@ -88705,18 +88908,30 @@ export function createAgentChatService(args: {
         // Files Droid evicted from its snapshot store are left as they are;
         // the preview lists only what the rewind changes.
         const preview = await runtime.sdk.request<DroidSdkRewindPreview>("rewind", { messageId: droidMessageId, dryRun: true });
-        return {
+        // Droid snapshots only its own edit tools; DAEX's fill adds a file a
+        // shell command wrote, and measures what it knows (`planVendorRewindFill`).
+        const fill = await planVendorRewindFill(
+          managed,
+          messageId,
+          [...(preview?.restoreFiles ?? []), ...(preview?.deleteFiles ?? [])],
+          { measure: true },
+        );
+        return withVendorRewindFill({
           canRewind: true,
-          filesChanged: [...(preview?.restoreFiles ?? []), ...(preview?.deleteFiles ?? [])],
+          filesChanged: [],
           insertions: 0,
           deletions: 0,
           dryRun,
           conversationRollback: true,
-        };
+        }, fill);
       }
       const replaced = await runtime.sdk.request<DroidSdkSessionReplaced>("rewind", { messageId: droidMessageId, dryRun: false });
       adoptDroidReplacementSession(managed, runtime, replaced?.newSessionId ?? "");
-      const changed = [...(replaced?.restoredFiles ?? []), ...(replaced?.deletedFiles ?? [])];
+      const { restored: changed, skippedFiles: droidSkipped } = await restoreVendorRewindGap(
+        managed,
+        messageId,
+        [...(replaced?.restoredFiles ?? []), ...(replaced?.deletedFiles ?? [])],
+      );
       emitChatEvent(managed, {
         type: "system_notice",
         noticeKind: "file_persist",
@@ -88725,6 +88940,7 @@ export function createAgentChatService(args: {
           : "Droid context rolled back.",
         detail: changed.length ? changed.join("\n") : undefined,
       });
+      emitRewindSkippedFilesNotice(managed, droidSkipped);
       if (replaced?.failedCount) {
         emitChatEvent(managed, {
           type: "system_notice",
@@ -88761,12 +88977,25 @@ export function createAgentChatService(args: {
       }
       const preview = await runtime.sdk.request<CopilotRewindPreview>("rewind", { chatId: sessionId, action: "preview", eventId: point.eventId });
       if (!preview.available) return { canRewind: false, error: preview.reason ?? "Copilot cannot restore files from this rewind point.", filesChanged: [], insertions: point.linesAdded, deletions: point.linesRemoved, dryRun, conversationRollback: true };
-      if (dryRun) return { canRewind: true, filesChanged: preview.files.map((file) => file.path), insertions: preview.files.reduce((sum, file) => sum + file.linesAdded, 0), deletions: preview.files.reduce((sum, file) => sum + file.linesRemoved, 0), dryRun, conversationRollback: true };
+      const previewTotals = {
+        insertions: preview.files.reduce((sum, file) => sum + file.linesAdded, 0),
+        deletions: preview.files.reduce((sum, file) => sum + file.linesRemoved, 0),
+      };
+      // Copilot names its files by absolute path and snapshots only its own
+      // edit tools; DAEX's fill makes them lane-relative, measures them, and
+      // adds a file a shell command wrote (`planVendorRewindFill`).
+      if (dryRun) {
+        const fill = await planVendorRewindFill(managed, messageId, preview.files.map((file) => file.path), { measure: true });
+        return withVendorRewindFill({ canRewind: true, filesChanged: [], ...previewTotals, dryRun, conversationRollback: true }, fill);
+      }
       const result = await runtime.sdk.request<CopilotRewindResult>("rewind", { chatId: sessionId, action: "apply", eventId: point.eventId });
       const canRewind = result.outcome === "success" || result.outcome === "checkpoint-cleanup-failed" || result.outcome === "snapshot-prune-failed";
       if (!canRewind) return { canRewind: false, error: result.error ?? `Copilot rewind ended with ${result.outcome}.`, filesChanged: result.restoredFiles ?? [], insertions: 0, deletions: 0, dryRun, conversationRollback: true };
-      emitChatEvent(managed, { type: "system_notice", noticeKind: "file_persist", message: result.restoredFiles.length ? `Copilot context rolled back and ${result.restoredFiles.length} file${result.restoredFiles.length === 1 ? "" : "s"} restored.` : "Copilot context rolled back.", detail: result.restoredFiles.join("\n") || undefined });
-      return { canRewind: true, filesChanged: result.restoredFiles, insertions: preview.files.reduce((sum, file) => sum + file.linesAdded, 0), deletions: preview.files.reduce((sum, file) => sum + file.linesRemoved, 0), dryRun, conversationRollback: true };
+      const { restored, skippedFiles } = await restoreVendorRewindGap(managed, messageId, result.restoredFiles ?? []);
+      emitChatEvent(managed, { type: "system_notice", noticeKind: "file_persist", message: restored.length ? `Copilot context rolled back and ${restored.length} file${restored.length === 1 ? "" : "s"} restored.` : "Copilot context rolled back.", detail: restored.join("\n") || undefined });
+      emitRewindSkippedFilesNotice(managed, skippedFiles);
+      void refreshHeadShaStartForManagedExecutionLane(managed).catch(() => undefined);
+      return { canRewind: true, filesChanged: restored, ...previewTotals, dryRun, conversationRollback: true };
     }
     if (managed.session.provider === "muse") return rewindMuseChat(managed, messageId, dryRun);
     if (managed.session.provider === "pi") return rewindPiChat(managed, messageId, dryRun);
@@ -88807,19 +89036,36 @@ export function createAgentChatService(args: {
     if (!control.rewindFiles) {
       throw new Error("This Claude SDK build does not support file rewind.");
     }
+    // What Claude's checkpoint holds, asked before a rewind too: the notice
+    // names only files that were put back, and an apply's answer may list none.
+    const checkpointFiles = dryRun
+      ? []
+      : normalizeClaudeRewindFilesResult(await control.rewindFiles(messageId, { dryRun: true }), true).filesChanged;
     const result = normalizeClaudeRewindFilesResult(
       await control.rewindFiles(messageId, { dryRun }),
       dryRun,
     );
+    // Claude's checkpoints hold only its Edit and Write tools: a file a Bash
+    // command wrote is DAEX's to restore (`planVendorRewindFill`).
+    if (dryRun && result.canRewind) {
+      return withVendorRewindFill(result, await planVendorRewindFill(managed, messageId, result.filesChanged, { measure: true }));
+    }
     if (!dryRun && result.canRewind) {
+      const { restored, skippedFiles } = await restoreVendorRewindGap(
+        managed,
+        messageId,
+        [...new Set([...checkpointFiles, ...result.filesChanged])],
+      );
+      result.filesChanged = restored;
       emitChatEvent(managed, {
         type: "system_notice",
         noticeKind: "file_persist",
-        message: result.filesChanged.length
-          ? `Files restored from checkpoint (${result.filesChanged.length} file${result.filesChanged.length === 1 ? "" : "s"}).`
-          : "Files restored from checkpoint.",
-        detail: result.filesChanged.length ? result.filesChanged.join("\n") : undefined,
+        message: restored.length
+          ? `Files restored from checkpoint (${restored.length} file${restored.length === 1 ? "" : "s"}).`
+          : "No files were restored: nothing changed from this message on could be put back.",
+        detail: restored.length ? restored.join("\n") : undefined,
       });
+      emitRewindSkippedFilesNotice(managed, skippedFiles);
       if ((result.skippedLinks ?? 0) > 0) {
         emitChatEvent(managed, {
           type: "system_notice",
@@ -91692,6 +91938,7 @@ ${schedule.prompt}`
     },
     countActiveForLane,
     listArchivedWorkingChats,
+    persistChatRecordsForLane,
     disposeForLane,
     getChatTranscript,
     getChatTranscriptPage,

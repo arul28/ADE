@@ -945,10 +945,12 @@ describe("tracked CLI activity guidance", () => {
     const claude = buildTrackedCliLaunchCommand({ provider: "claude", permissionMode: "default" });
     expect(claude.args.join("\n")).not.toContain("chat activity testing");
 
+    // Codex: Codex's own developer instructions, not a first prompt.
     const codex = buildTrackedCliLaunchCommand({ provider: "codex", permissionMode: "default" });
-    expect(codex.initialInput).toContain('"$DAEX_CLI_PATH" chat activity testing');
+    expect(codex.initialInput).toBeUndefined();
+    expect(codex.args.join("\n")).toContain('\\"$DAEX_CLI_PATH\\" chat activity testing');
     const codexPlan = buildTrackedCliLaunchCommand({ provider: "codex", permissionMode: "plan" });
-    expect(codexPlan.initialInput).not.toContain("chat activity testing");
+    expect(codexPlan.args.join("\n")).not.toContain("chat activity testing");
 
     const pi = buildTrackedCliLaunchCommand({ provider: "pi", permissionMode: "default" });
     expect(pi.args.join("\n")).not.toContain("chat activity testing");
@@ -1237,12 +1239,16 @@ describe("buildTrackedCliStartupCommand", () => {
       expect(resumed).toContain("resume thread-cu");
     });
 
-    it("keeps empty Codex CLI launches waiting for the next user task", () => {
+    it("keeps empty Codex CLI launches at Ready, with the guidance in Codex's developer instructions", () => {
       const launch = buildTrackedCliLaunchCommand({ provider: "codex", permissionMode: "default" });
 
-      expect(launch.initialInput).toContain("DAEX session guidance");
-      expect(launch.initialInput).toContain("wait for the user's next instruction before taking action");
-      expect(launch.initialInput).not.toContain("User prompt:");
+      // Nothing is typed: guidance as a first prompt ran a turn on its own.
+      expect(launch.initialInput).toBeUndefined();
+      const instructions = launch.args[launch.args.findIndex((arg) => arg.startsWith("developer_instructions=")) ];
+      expect(launch.args[launch.args.indexOf(instructions!) - 1]).toBe("-c");
+      expect(JSON.parse(instructions!.slice("developer_instructions=".length))).toContain("DAEX session guidance");
+      // The shell fallback's line leaves the long value off, as Claude's does.
+      expect(launch.startupCommand).not.toContain("developer_instructions");
     });
 
     it("passes no extra flags for config-toml", () => {
@@ -1273,9 +1279,11 @@ describe("buildTrackedCliStartupCommand", () => {
         laneWorktreePath: "/repo/.ade/worktrees/chat-lane",
       });
 
-      expect(launch.initialInput).toContain("/repo/.ade/worktrees/chat-lane/.claude/skills");
-      expect(launch.initialInput).toContain("/repo/.ade/worktrees/chat-lane/.agents/skills");
-      expect(launch.initialInput).toContain("/repo/.ade/worktrees/chat-lane/apps/desktop/resources/agent-skills");
+      const guidance = launch.args.join("\n");
+      expect(guidance).toContain("/repo/.ade/worktrees/chat-lane/.claude/skills");
+      expect(guidance).toContain("/repo/.ade/worktrees/chat-lane/.agents/skills");
+      expect(guidance).toContain("/repo/.ade/worktrees/chat-lane/apps/desktop/resources/agent-skills");
+      expect(launch.initialInput).toBe("Check this lane.");
       expect(launch.startupCommand).not.toContain("/repo/.ade/worktrees/chat-lane/.claude/skills");
       expect(launch.env?.[ADE_AGENT_SKILLS_DIRS_ENV]?.startsWith(
         "/repo/.ade/worktrees/chat-lane/.cursor/skills",
@@ -1296,11 +1304,9 @@ describe("buildTrackedCliStartupCommand", () => {
         "-c",
         "model_reasoning_effort=\"medium\"",
       ]));
-      expect(launch.args.join("\n")).not.toContain("DAEX session guidance");
-      expect(launch.initialInput).toContain("DAEX session guidance");
-      expect(launch.initialInput).toContain("Start working on that user prompt immediately.");
-      expect(launch.initialInput).not.toContain("wait for the user's next instruction before taking action");
-      expect(launch.initialInput?.startsWith("Fix the failing Work tests.")).toBe(true);
+      // The guidance is Codex's developer instructions; the first message is the person's alone.
+      expect(launch.args.join("\n")).toContain("DAEX session guidance");
+      expect(launch.initialInput).toBe("Fix the failing Work tests.");
       expect(launch.startupCommand).toContain("model_reasoning_effort");
       expect(launch.startupCommand).not.toContain("Fix the failing Work tests.");
     });
@@ -1635,11 +1641,14 @@ describe("buildTrackedCliStartupCommand", () => {
         // first newline, and the ADE preamble is always multi-line, so the whole
         // prompt used to be lost. It rides the PTY instead now.
         expect(launch.startupCommand).not.toContain("Run the Droid path.");
-        expect(launch.startupCommand).not.toContain("DAEX session guidance");
-        expect(launch.initialInput).toContain("Run the Droid path.");
-        expect(launch.initialInput).toContain("DAEX session guidance");
-        expect(launch.initialInput).toContain("\n");
+        expect(launch.initialInput).toBe("Run the Droid path.");
         expect(launch.initialInputDelayMs).toBe(750);
+        // DAEX's guidance is Droid's system prompt, from a temp file the line
+        // writes from one base64 line (no newline a typed fallback could submit).
+        expect(launch.startupCommand).toContain("'--append-system-prompt-file' $env:ADE_DROID_GUIDANCE");
+        const encoded = /FromBase64String\('([^']+)'\)/.exec(launch.startupCommand)?.[1] ?? "";
+        expect(Buffer.from(encoded, "base64").toString("utf8")).toContain("DAEX session guidance");
+        expect(launch.startupCommand).not.toContain("\n");
       });
     });
 
