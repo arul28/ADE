@@ -20,24 +20,22 @@ import os from "node:os";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import { BRAND } from "../../../shared/brand";
 import { CLOUD_MAC_SHAPE } from "../../../../../account-directory/src/cloud/contract";
-
-/** A DAEX Cloud Mac's id: `mac` and 32 hex (NoMac's; the account server's `macProvider.ts`). */
-const CLOUD_MAC_ID = /^mac[0-9a-f]{32}$/;
+import { isCloudMacInstanceId } from "../../../shared/cloudMac";
 
 /** Whether a cloud computer's id is a DAEX Cloud Mac's. */
 export function isCloudMacId(id: string): boolean {
-  return CLOUD_MAC_ID.test(id);
+  return isCloudMacInstanceId(id);
 }
 
 /** Whether this ADE runs on an ADE Cloud computer (the machine template sets the variable): a Linux one or a Mac. */
 export function isAdeCloudComputer(env: NodeJS.ProcessEnv = process.env): boolean {
   const id = env.ADE_CLOUD_INSTANCE_ID?.trim() ?? "";
-  return /^[a-z0-9]{10}$/.test(id) || CLOUD_MAC_ID.test(id);
+  return /^[a-z0-9]{10}$/.test(id) || isCloudMacInstanceId(id);
 }
 
 /** Whether this ADE runs on a DAEX Cloud Mac (its drive's `boot.sh` sets the id). */
 export function isAdeCloudMac(env: NodeJS.ProcessEnv = process.env): boolean {
-  return CLOUD_MAC_ID.test(env.ADE_CLOUD_INSTANCE_ID?.trim() ?? "");
+  return isCloudMacInstanceId(env.ADE_CLOUD_INSTANCE_ID?.trim() ?? "");
 }
 
 /**

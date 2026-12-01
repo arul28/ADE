@@ -34,6 +34,7 @@ import { MANUAL_DIAGNOSTICS_IPC_TIMEOUT_MS } from "../diagnostics/autoDiagnostic
 import { RUNNING_REQUEST_MAX_EXTENSION_MS } from "../../../shared/runningRequests";
 import { LATE_TIMER_GRACE_MS } from "../../../shared/deadlineTimer";
 import { RPC_LIVENESS_PROBE_TIMEOUT_MS } from "../../../shared/rpcLiveness";
+import { CLOUD_WOKEN_PUSH_WORK_MS, WOKEN_MAC_CONNECT_WAIT_MS } from "../../../shared/wokenMachine";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -157,10 +158,14 @@ export const PROJECT_ACCOUNT_LIST_TIMEOUT_MS = 10_000;
 /** What a runtime action through a gone connection adds to its own budget: pairing again (a woken computer, up to 2 min) and connecting. */
 const GONE_PIN_PAIRING_BUDGET_MS = 150_000;
 const REMOTE_RUNTIME_BOOTSTRAP_TIMEOUT_MS = 10 * 60_000;
-/** A cloud lane's work check: waking its computer, then the check itself (3 minutes at most). */
-const CLOUD_LANE_WORK_CHECK_IPC_TIMEOUT_MS = 6 * 60_000;
-/** A cloud lane's free: a wake, the push, the check again (3 minutes each at most), then the delete. */
-const CLOUD_LANE_FREE_IPC_TIMEOUT_MS = 12 * 60_000;
+/** A cloud lane's work check on its computer (a wake, a Mac's start, the check), then a delete's request. */
+const CLOUD_LANE_WORK_CHECK_IPC_TIMEOUT_MS = CLOUD_WOKEN_PUSH_WORK_MS + 60_000;
+/**
+ * A cloud lane's free: the agent read, the push on the woken computer, the
+ * check again on the same computer (running by then: no second Mac start),
+ * then the delete. Also above the server-run free's 15 minute follow.
+ */
+const CLOUD_LANE_FREE_IPC_TIMEOUT_MS = 2 * CLOUD_WOKEN_PUSH_WORK_MS - WOKEN_MAC_CONNECT_WAIT_MS + 60_000;
 const REMOTE_RUNTIME_RETRYABLE_ACTION_TIMEOUT_MS = 75_000;
 const REMOTE_ATTACHMENT_MAX_TIMEOUT_MS = 10 * 60_000;
 
@@ -306,10 +311,9 @@ export function ipcInvokeTimeoutMs(channel: string, args: readonly unknown[] = [
     case IPC.remoteRuntimeSwitchUpdateTrack:
       return REMOTE_MACHINE_UPDATE_IPC_TIMEOUT_MS;
     // A lane's delete or free first checks its work on the computer: a wake
-    // (a sleeping one takes a minute or two), then the check, which may run 3 minutes.
+    // (a sleeping one takes a minute or two, a Mac's start minutes), then the check.
     case IPC.cloudLaneLifeCall:
       if (!isRecord(args[0])) return 30_000;
-      // Free pushes the work, then checks it again (3 minutes each), around a wake and the delete.
       if (args[0].method === "freeLane") return CLOUD_LANE_FREE_IPC_TIMEOUT_MS;
       return args[0].method === "workState" || args[0].method === "deleteLane" ? CLOUD_LANE_WORK_CHECK_IPC_TIMEOUT_MS : 30_000;
     // Pairs through the account (25 s) when needed, then connects, which can wake a cloud computer.
@@ -357,12 +361,13 @@ export function ipcInvokeTimeoutMs(channel: string, args: readonly unknown[] = [
       return 11 * 60_000;
     // A box's sleep, wake, resize, backup or delete answers once the provider is done.
     case IPC.cloudMachineAction:
-    // A wake, then every lane's commit and push on the computer.
-    case IPC.cloudPushAllWork:
     // Up to 50 MB of a lane's saved work, read and written; the save dialog waits on the person.
     case IPC.cloudLaneBackupSavePatch:
     case IPC.cloudLaneBackupToBranch:
       return CLOUD_MACHINE_ACTION_IPC_TIMEOUT_MS;
+    // A wake (and a Mac's start), then every lane's commit and push on the computer.
+    case IPC.cloudPushAllWork:
+      return CLOUD_WOKEN_PUSH_WORK_MS;
     case IPC.cloudListMachines:
       return CLOUD_LIST_MACHINES_IPC_TIMEOUT_MS;
     case IPC.filesDelete:

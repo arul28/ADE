@@ -837,12 +837,24 @@ export async function touchMac(env: CloudEnv, row: ComputerRow, now: number): Pr
   }
 }
 
-/** Runs a command on the running Mac as a NoMac job. A stopped Mac has nothing to run it on: `try_again` while it starts. */
+/**
+ * Why a command can't run on this Mac now, or null when its session runs. An
+ * exec never starts a Mac: one takes minutes to start, longer than a command
+ * waits, so a start for it would only bill a computer that runs nothing. A
+ * caller that needs it starts it and waits for `running` first.
+ */
+export function macExecRefusal(row: Pick<ComputerRow, "mac_session_id" | "mac_state">): string | null {
+  if (row.mac_session_id && row.mac_state === "running") return null;
+  return row.mac_state === "queued" || row.mac_state === "starting"
+    ? "The Mac is still starting, so nothing was run. Try again in a minute."
+    : "The Mac is stopped, so nothing was run. Start it (a Mac takes a few minutes), then try again.";
+}
+
+/** Runs a command on the running Mac as a NoMac job; `try_again` with `macExecRefusal`'s sentence while it isn't running. */
 export async function execMac(env: CloudEnv, row: ComputerRow, command: string, timeoutMs = 60_000): Promise<CloudExecResult> {
-  if (!row.mac_session_id || row.mac_state !== "running") {
-    throw new CloudProviderError("The Mac isn't on. Start it, then try again.", TRY_AGAIN_CODE, 409);
-  }
+  const refusal = macExecRefusal(row);
   const sessionId = row.mac_session_id;
+  if (refusal || !sessionId) throw new CloudProviderError(refusal ?? "The Mac isn't running.", TRY_AGAIN_CODE, 409);
   const timeoutSeconds = Math.max(5, Math.min(3_600, Math.ceil(timeoutMs / 1000)));
   let answer = await macCall(env, "POST", `/mac/sessions/${encodeURIComponent(sessionId)}/jobs?wait=${Math.min(50, timeoutSeconds)}`, {
     argv: ["/bin/bash", "-lc", `${MAC_EXEC_PRELUDE}${command}`],

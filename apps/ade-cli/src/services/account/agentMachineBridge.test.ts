@@ -17,6 +17,8 @@ const target = vi.hoisted(() => ({
   dropOnce: [] as string[],
   /** Every `run_ade_action` that reached a target, dropped or answered. */
   ran: [] as string[],
+  /** The cloud computers' starts: when one was started (`wokeAt`), and how long it then takes to show online (null: never). */
+  cloud: { wokeAt: {} as Record<string, number>, upAfterMs: {} as Record<string, number | null> },
 }));
 
 vi.mock("./sharedAccountAuthService", async (importActual) => ({
@@ -80,6 +82,19 @@ vi.mock("./accountMachineDirectoryService", async (importActual) => ({
             platform: "darwin",
             lastSeenAt: Date.now(),
           },
+          // Sleeping cloud computers: online once started and up (`target.cloud`).
+          ...([["machine-cloud", "Cloud box", "linux"], ["machine-cloud-mac", "Cloud Mac", "darwin"]] as const).map(([machineKey, name, platform]) => {
+            const wokeAt = target.cloud.wokeAt[machineKey];
+            const upAfter = target.cloud.upAfterMs[machineKey];
+            return {
+              machineKey,
+              deviceId: `device-${machineKey}`,
+              name,
+              online: wokeAt != null && upAfter != null && Date.now() - wokeAt >= upAfter,
+              platform,
+              lastSeenAt: Date.now() - 3_600_000,
+            };
+          }),
         ],
       };
     }
@@ -260,6 +275,104 @@ describe("agent machine bridge", () => {
     else await expect(call).resolves.toMatchObject({ machine: { name: machine } });
     expect(target.ran.filter((key) => key === `${domain}.${action}`)).toHaveLength(runs);
     expect(target.dropOnce).toEqual([]);
+  });
+
+  // A sleeping cloud computer starts for work asked of it, and only for that: a start bills from its
+  // first minute, so a read, a status poll, a background write or a turn's cleanup says it is asleep.
+  it.each<[string, { method: string; scope?: "machine" | "personal"; params: Record<string, unknown>; wake?: boolean }, "machine_asleep" | "wakes"]>([
+    ["daex chat list", { method: "ade/actions/call", params: { name: "run_ade_action", arguments: { domain: "chat", action: "listSessions", args: {} } } }, "machine_asleep"],
+    ["daex chat read", { method: "ade/actions/call", params: { name: "run_ade_action", arguments: { domain: "chat", action: "readTranscript", args: {} } } }, "machine_asleep"],
+    ["daex chat wait", { method: "ade/actions/call", params: { name: "run_ade_action", arguments: { domain: "chat", action: "waitFor", args: {} } } }, "machine_asleep"],
+    ["daex terminal read", { method: "ade/actions/call", params: { name: "run_ade_action", arguments: { domain: "terminal", action: "read", args: {} } } }, "machine_asleep"],
+    ["a read tool by name (listChats)", { method: "ade/actions/call", params: { name: "listChats", arguments: {} } }, "machine_asleep"],
+    ["daex projects list", { method: "projects.list", scope: "machine", params: {} }, "machine_asleep"],
+    ["a chat lookup", { method: "chats.locate", scope: "machine", params: { sessionId: "chat-x" } }, "machine_asleep"],
+    ["a personal chat read", { method: "personalChats.call", scope: "personal", params: { action: "list", args: {} } }, "machine_asleep"],
+    ["a composer keystroke (typing)", { method: "ade/actions/call", params: { name: "run_ade_action", arguments: { domain: "chat", action: "warmupModel", args: { sdkOnly: true } } } }, "machine_asleep"],
+    ["a tool watched", { method: "ade/actions/call", params: { name: "run_ade_action", arguments: { domain: "work_tools", action: "noteWatching", args: { tool: "desktop" } } } }, "machine_asleep"],
+    ["a turn's device release", { method: "ade/actions/call", params: { name: "release_remote_work_devices", arguments: {} } }, "machine_asleep"],
+    ["a shell start with --no-wake", { method: "ade/actions/call", params: { name: "run_ade_action", arguments: { domain: "pty", action: "create", args: {} } }, wake: false }, "machine_asleep"],
+    ["a lane lookup on its own (list_lanes)", { method: "ade/actions/call", params: { name: "list_lanes", arguments: {} } }, "machine_asleep"],
+    ["the defaults read on its own", { method: "ade/actions/call", params: { name: "run_ade_action", arguments: { domain: "lane", action: "getNewLaneDefaults", args: {} } } }, "machine_asleep"],
+    // A do-command's own lookups carry its start (`commandStartsComputer` in the CLI), or the lookup fails it.
+    ["daex chat create's lane lookup", { method: "ade/actions/call", params: { name: "list_lanes", arguments: {} }, wake: true }, "wakes"],
+    ["daex lanes create --from's defaults read", { method: "ade/actions/call", params: { name: "run_ade_action", arguments: { domain: "lane", action: "getNewLaneDefaults", args: {} } }, wake: true }, "wakes"],
+    ["daex chat message", { method: "ade/actions/call", params: { name: "run_ade_action", arguments: { domain: "chat", action: "sendMessage", args: {} } } }, "wakes"],
+    ["daex shell start", { method: "ade/actions/call", params: { name: "run_ade_action", arguments: { domain: "pty", action: "create", args: {} } } }, "wakes"],
+    ["a write tool by name (start_cli_session)", { method: "ade/actions/call", params: { name: "start_cli_session", arguments: {} } }, "wakes"],
+    ["a personal chat send", { method: "personalChats.call", scope: "personal", params: { action: "send", args: {} } }, "wakes"],
+  ])("a call to a sleeping cloud computer: %s", async (_label, request, expected) => {
+    const { createAgentMachineBridge } = await import("./agentMachineBridge");
+    // Not started here (the start's own wait has its own test): the call then fails as offline.
+    const wakeForUse = vi.fn(async () => false);
+    const asleepForUse = vi.fn(async () => true);
+    const bridge = createAgentMachineBridge({ appVersion: "test", projectRoots: () => [], wakeForUse, asleepForUse });
+    const call = bridge.call({
+      machine: "Cloud box",
+      scope: request.scope === "machine" ? { kind: "machine" } : request.scope === "personal" ? { kind: "personal" } : { kind: "repo", originUrl: "git@github.com:example/repo.git" },
+      method: request.method,
+      params: request.params,
+      caller: { chatSessionId: "chat-a" },
+      ...(request.wake !== undefined ? { wake: request.wake } : {}),
+    });
+    if (expected === "wakes") {
+      await expect(call).rejects.toMatchObject({ code: "machine_offline" });
+      expect(wakeForUse).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(call).rejects.toMatchObject({ code: "machine_asleep", message: expect.stringMatching(/is asleep.*nothing was run there/) });
+      expect(wakeForUse).not.toHaveBeenCalled();
+    }
+  });
+
+  // A call that starts a sleeping cloud computer waits for it as long as its kind takes to start (a Mac
+  // takes minutes), says so as it waits, and when it never comes up says it was started and nothing ran.
+  // Its caller (the CLI) waits the budget the bridge names for such a call, so it hears that answer.
+  it.each<[string, string, string, number | null, "answers" | RegExp]>([
+    ["a Linux computer up in 30 s answers", "Cloud box", "machine-cloud", 30_000, "answers"],
+    ["a Mac up in 3 minutes answers", "Cloud Mac", "machine-cloud-mac", 3 * 60_000, "answers"],
+    ["a Mac that never comes up says it was started, and that nothing ran", "Cloud Mac", "machine-cloud-mac", null, /started Cloud Mac, but it didn't come online within 6 minutes, so nothing was run there/],
+    ["a Linux computer that never comes up says the same in its own budget", "Cloud box", "machine-cloud", null, /started Cloud box, but it didn't come online within a minute, so nothing was run there/],
+  ])("a call that starts a sleeping cloud computer: %s", async (_label, machine, machineKey, upAfterMs, expected) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    try {
+      const { createAgentMachineBridge, machineCallOuterBudgetMs } = await import("./agentMachineBridge");
+      target.cloud.upAfterMs[machineKey] = upAfterMs;
+      delete target.cloud.wokeAt[machineKey];
+      const wakeForUse = vi.fn(async () => {
+        target.cloud.wokeAt[machineKey] = Date.now();
+        return true;
+      });
+      const progress: Array<{ state: string; mac: boolean }> = [];
+      const bridge = createAgentMachineBridge({ appVersion: "test", projectRoots: () => [], wakeForUse, asleepForUse: async () => true });
+      let outcome: { ok: true } | { ok: false; error: Error } | null = null;
+      const startedAt = Date.now();
+      let answeredAt = 0;
+      void bridge.call({
+        machine,
+        scope: { kind: "repo", originUrl: "git@github.com:example/repo.git" },
+        method: "ade/actions/call",
+        params: { name: "run_ade_action", arguments: { domain: "pty", action: "create", args: {} } },
+        caller: { chatSessionId: "chat-a" },
+        onWakeProgress: ({ state, mac }) => progress.push({ state, mac }),
+      }).then(() => { outcome = { ok: true }; }, (error: Error) => { outcome = { ok: false, error }; }).finally(() => { answeredAt = Date.now(); });
+      // The clock moves a second at a time; the paired pipe answers on the real event loop in between.
+      for (let step = 0; step < 15 * 60 && !outcome; step += 1) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(wakeForUse).toHaveBeenCalledTimes(1);
+      expect(answeredAt - startedAt).toBeLessThan(machineCallOuterBudgetMs({ mayWake: true }));
+      expect(progress[0]).toEqual({ state: "starting", mac: machine === "Cloud Mac" });
+      if (expected === "answers") {
+        expect(outcome).toEqual({ ok: true });
+        expect(progress.at(-1)?.state).toBe("online");
+      } else {
+        expect(outcome).toMatchObject({ ok: false, error: { code: "machine_wake_timeout", message: expect.stringMatching(expected) } });
+        expect((outcome as unknown as { error: Error }).error.message).not.toMatch(/Nothing was sent/);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("refuses a secret-bearing action before anything is sent", async () => {

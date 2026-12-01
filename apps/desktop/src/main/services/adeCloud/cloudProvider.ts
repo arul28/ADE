@@ -133,9 +133,11 @@ export type CloudProvider = {
    * the free plan (`outside_agent_free_plan`). Answers with the new status.
    * `adProof` (Pricing v3): a person's message is why it wakes (the same ids
    * the app sends to `/sent`), counted as the computer's ad proof first, so a
-   * Small on Free with ads wakes at 0 credits.
+   * Small on Free with ads wakes at 0 credits. `cause: "machine_call"`: DAEX
+   * starts it for a `--machine` call (an agent's or a CLI command's), so the
+   * server logs that start as the call's, not as the person's own Start.
    */
-  startInstance(id: string, options?: { origin?: "mcp"; adProof?: CloudWakeAdProof }): Promise<string>;
+  startInstance(id: string, options?: CloudStartOptions): Promise<string>;
   /** Stops the machine (no memory kept). Only an explicit start brings it back. */
   stopInstance(id: string): Promise<string>;
   /**
@@ -285,3 +287,6 @@ export type CloudProvider = {
 
 /** A person's message that wakes a computer (`POST /cloud/instances/:id/start` `adProof`). */
 export type CloudWakeAdProof = { chatId: string; messageId: string };
+
+/** How a start is asked (`CloudProvider.startInstance`). */
+export type CloudStartOptions = { origin?: "mcp"; adProof?: CloudWakeAdProof; cause?: "machine_call" };

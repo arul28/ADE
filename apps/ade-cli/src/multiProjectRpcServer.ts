@@ -4435,6 +4435,11 @@ export function createMultiProjectRpcRequestHandler(
           },
           timeoutMs: typeof params.timeoutMs === "number" ? params.timeoutMs : undefined,
           clone: params.clone === true,
+          // `--no-wake`: a sleeping cloud computer stays asleep. True: a lookup of a command that does
+          // work there (`commandStartsComputer`) may start it too. Unset: only work starts one.
+          ...(typeof params.wake === "boolean" ? { wake: params.wake } : {}),
+          // A start this call made: the caller hears how long it waits (`daex … --machine` prints it).
+          onWakeProgress: (progress) => notifier?.("machines/wakeProgress", progress),
         });
         // A shell this chat started in its work copy there: the chat's views
         // show which machine it is working on.

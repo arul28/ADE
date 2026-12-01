@@ -44,6 +44,14 @@ export function cloudLaunchOs(os: CloudComputerOs | null | undefined, offer: Clo
   return os === "mac" && offer ? "mac" : "linux";
 }
 
+/** A DAEX Cloud Mac's id: `mac` and 32 hex (NoMac's; the account server's `macProvider.ts`). */
+const CLOUD_MAC_INSTANCE_ID = /^mac[0-9a-f]{32}$/;
+
+/** Whether a cloud computer's id is a DAEX Cloud Mac's: known with no read. */
+export function isCloudMacInstanceId(id: string): boolean {
+  return CLOUD_MAC_INSTANCE_ID.test(id);
+}
+
 export function isCloudMacMachine(machine: { os?: CloudComputerOs | null } | null | undefined): boolean {
   return machine?.os === "mac";
 }
