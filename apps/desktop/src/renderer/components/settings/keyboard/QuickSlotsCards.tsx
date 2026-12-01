@@ -24,6 +24,7 @@ import { IntegrationCard } from "../integrations/IntegrationChrome";
 import { SettingsSelect, SettingsTextField, SettingsToggle } from "../primitives/SettingsControls";
 import { KeyCaps, leaderKeyCaps } from "./keyboardParts";
 import "../../../quickSlots/quickSlots.css";
+import { markFoundHere } from "../../../onboarding/foundFeatures";
 
 /** Every thinking level ADE knows, for a model id the registry does not. */
 const PROFILE_EFFORT_FALLBACK: readonly string[] = ["low", "medium", "high", "xhigh", "max", "ultra", "ultracode"];
@@ -149,6 +150,7 @@ export function QuickSlotsCards({ snapshot, platform }: { snapshot: KeybindingsS
       label = `Insert: ${trimmed.slice(0, 28)}${trimmed.length > 28 ? "…" : ""}`;
     }
     setSlot(pickerSlot, command.id, args, label);
+    markFoundHere("quick-slots");
     setPickerSlot(null);
     setQuery("");
   };

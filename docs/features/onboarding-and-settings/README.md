@@ -449,10 +449,42 @@ Testing: `npm run dev:desktop -- --first-run --keep`, and the dev palette
 commands **Dev: Suggestions test mode** and **Dev: Reset Tips, suggestions
 and What's new**.
 
+**Found features** (`shared/foundFeatures.ts`): a tip is *found* the first
+time its feature does its job, on any machine (a phone pairs, a PR is opened,
+a scheduled send goes out). Not when Try is clicked, and nothing is backfilled.
+ADE Tips shows a "12 of 50 found" dial, a ring on each group chip and a check
+on found tiles; Help shows the count. Tip cards and the Home widget skip found
+tips and favour one that follows from a recent find (`TIP_LEADS_TO`).
+
+- Storage: one account setting per writer, `features.found.m-<device id>` (a
+  brain, for what ran on its machine) or `features.found.w-<install id>` (a
+  window, for what only a window sees). One writer per key, so nothing races
+  across machines; readers join every key and keep the earliest time. A writer
+  files only what no machine has found yet, so most machines (every DAEX Cloud
+  lane is one) never get a key.
+- Brain side: `markFeatureFound(id)` (`main/services/onboarding/featureFound.ts`)
+  at the moment the action succeeded, in the service that runs it, so the
+  phone, DAEX Web and the `daex` CLI count too. Synchronous, never throws, a
+  no-op without an account. The brain installs the recorder in `bootstrap.ts`
+  and tells open windows at once (`account_settings_changed`).
+- Window side: `markFoundHere(id)` (`renderer/onboarding/foundFeatures.ts`),
+  only for features no brain sees (a home widget, a grid, a rebound key).
+- The "Found" toast (`FoundFeatureToasts.tsx`) is unasked: it keeps and
+  spends the unasked budget, waits until the account has recorded finds for
+  three days (so a long-time user's everyday features are filed quietly), is
+  off with tip cards, and shows only in the focused window.
+
+**Adding a found feature:** add the tip id to `FOUND_FEATURE_IDS` (it must be
+an ADE Tips id; `adeTips.ts` fails to compile otherwise), then call
+`markFeatureFound` at the success point. Count what a person started
+(directly, or by asking an agent), never background work (a sync, a restore,
+a retry, an automation firing by itself). More features never mean more
+interruptions: the toast is bound by the budget, not by the count.
+
 ### The unasked budget and onboarding sync
 
 Everything DAEX shows unasked (What's new opening by itself, tip cards,
-surveys, situational suggestions) shares one budget
+"Found" toasts, surveys, situational suggestions) shares one budget
 (`renderer/onboarding/unaskedBudget.ts`): at most one per 20 hours, nothing in
 a new account's first three days. A suggestion is never held back by it, but
 spends it. The sidebar nudges (invite, star) have their own schedule

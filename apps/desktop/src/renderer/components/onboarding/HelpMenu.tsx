@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import { Question, ArrowSquareOut, BookOpen, Check, Compass, Lightbulb, Sparkle, type Icon as PhosphorIcon } from "@phosphor-icons/react";
 import { useAppStore } from "../../state/appStore";
 import { openExternalUrl } from "../../lib/openExternal";
@@ -12,6 +12,8 @@ import { showMeAroundAgain } from "../../onboarding/onboardingProgress";
 import { openAdeTips } from "./tips/AdeTipsDialog";
 import { openWhatsNew } from "../announcements/whatsNewEvents";
 import { BRAND } from "../../../shared/brand";
+import { useFoundFeatures } from "../../onboarding/foundFeatures";
+import { foundProgress } from "../../onboarding/adeTips";
 
 /**
  * The question-mark menu: docs, ADE Tips, the welcome tour again, and help
@@ -60,6 +62,9 @@ export function HelpMenu({
     showMeAroundAgain();
   }, [close]);
 
+  const found = useFoundFeatures();
+  const tipsProgress = useMemo(() => foundProgress(found), [found]);
+
   return (
     <>
       <button
@@ -98,7 +103,17 @@ export function HelpMenu({
         style={{ minWidth: 220, maxWidth: 280, fontSize: 12.5 }}
       >
         <MenuItem icon={Sparkle} onClick={handleOpenWhatsNew}>What's new</MenuItem>
-        <MenuItem icon={Lightbulb} onClick={handleOpenTips}>{BRAND.NAME} Tips</MenuItem>
+        <MenuItem icon={Lightbulb} onClick={handleOpenTips}>
+          <span style={{ flex: 1, textAlign: "left" }}>{BRAND.NAME} Tips</span>
+          {tipsProgress.found > 0 ? (
+            <span
+              title={`${tipsProgress.found} of ${tipsProgress.total} features found`}
+              style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, fontVariantNumeric: "tabular-nums", opacity: 0.6 }}
+            >
+              {tipsProgress.found}/{tipsProgress.total}
+            </span>
+          ) : null}
+        </MenuItem>
         <MenuItem icon={Compass} onClick={handleShowAround}>Show me around again</MenuItem>
         <MenuItem icon={BookOpen} onClick={handleOpenDocs}>
           <span style={{ flex: 1, textAlign: "left" }}>{BRAND.NAME} Docs</span>

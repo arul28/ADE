@@ -740,9 +740,6 @@
 [data-theme="light"] .ade-shipped-icon { color: #8250df; }
 .ade-shipped-title { flex: 1 1 auto; min-width: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ade-shipped-num { flex: none; font-size: 10.5px; color: var(--kit-text-3); }
-.ade-shipped-share-preview { display: block; width: 100%; border-radius: 12px; box-shadow: 0 20px 50px -24px rgb(0 0 0 / 70%); }
-.ade-shipped-share-actions { display: flex; justify-content: flex-end; gap: 8px; width: 100%; }
-.ade-shipped-share-actions .kit-btn { display: inline-flex; align-items: center; gap: 6px; }
 
 @media (prefers-reduced-motion: reduce) {
   .ade-pomo-fill, .ade-pomo-knob { transition: none; }

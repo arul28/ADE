@@ -18,6 +18,7 @@ import { BRAND } from "../../../shared/brand";
 import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
 import { noteCloudAdsSentInChat } from "../../state/cloudAdsSent";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
+import { markFoundHere } from "../../onboarding/foundFeatures";
 
 type RevealTerminal = (terminal: { chatSessionId: string; terminalId: string; ptyId: string; label: string }) => void;
 
@@ -220,6 +221,7 @@ async function startRun(args: {
     ptyId = created.ptyId;
     updateRun(key, id, { terminalId: created.sessionId, ptyId: created.ptyId, status: "running" });
     captureCodeBlockRunFact("code_block_run");
+    markFoundHere("run-code-block");
     const early = earlyExits.find((event) => event.ptyId === created.ptyId);
     showTerminal(scope.sessionId, { terminalId: created.sessionId, ptyId: created.ptyId, label: title, ended: Boolean(early) }, args.reveal);
     if (early) {
