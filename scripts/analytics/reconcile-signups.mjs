@@ -245,6 +245,10 @@ export function backfillEvent(user) {
     timestamp: signedUpAt,
     properties: {
       signup_method: user.method,
+      // The webhook reads these from the sign-up's metadata; a backfill does not know them.
+      signup_surface: "unknown",
+      signup_source: "unknown",
+      signup_entry: "unknown",
       client: "account",
       interactive: true,
       is_internal: user.internal,

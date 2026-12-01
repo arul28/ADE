@@ -176,8 +176,8 @@ const STRING_PROPERTIES = new Set([
   "duration_bucket", "error_kind", "route_kind", "connection_state", "drop_reason", "source", "mode",
   "entry_point", "release_channel", "summary_kind", "reason", "last_command", "leg", "code",
   "escalation_reason", "handoff_step", "blocked_by", "install_source", "trigger", "from_version", "to_version", "user_action",
-  "tool_error_kind", "crash_reason", "count_bucket",
-  "action_domain", "error_code", "refusal_code", "brain_action", "expected_kind", "cause", "brain_frame",
+  "tool_error_kind", "crash_reason", "count_bucket", "busy_reason",
+  "action_domain", "error_code", "refusal_code", "failure_kind", "brain_action", "expected_kind", "cause", "brain_frame",
   "kind", "severity", "emulator_count", "top_table", "ram_gb_bucket",
   "heap_mb_bucket", "heap_pct_bucket", "transcript_bucket", "chat_pane_bucket",
 ]);
@@ -236,6 +236,9 @@ const ANALYTICS_ONLY_ACTIONS = new Set([
   // Settings → Location / Lanes → a project health fix (Update paths, Relink
   // lanes, …): whether people use them and how often one fails. completed | failed.
   "project_health_fix",
+  // A GitHub clone from the Add project form or onboarding (feature
+  // "projects"): how often it works. completed | failed, with `failure_kind`.
+  "project_clone",
   // Settings → Background service → "Stop and quit ADE": whether people turn
   // the always-on service off at all. completed | rejected (a guard refused) | failed.
   "background_service_stop",
@@ -289,6 +292,16 @@ const ANALYTICS_ONLY_ACTIONS = new Set([
   // and the one that produced no telemetry at all last time.
   "machine_removed",
   "machine_register_refused",
+  // Feature "connections": "Forget" hides a computer from the account's list
+  // (it stays signed in), "Show again" lists it again, and "Sign out and
+  // remove" removes THIS computer. completed | failed, deduped per outcome per
+  // hour like `machine_removed`. Feature "account": `signed_out_removed` is a
+  // removed computer signing itself out (completed). Never a key, a name or an
+  // account id.
+  "machine_forgotten",
+  "machine_unforgotten",
+  "this_computer_removed",
+  "signed_out_removed",
   // The person shares this computer's gh sign-in with the account, or takes it
   // off, from Settings › GitHub (feature "connections"), once the vault accepts
   // it: outcome completed only. The background sync never records these. Never
@@ -462,7 +475,8 @@ const ANALYTICS_ONLY_ACTIONS = new Set([
   "preset_created",
   "preset_deleted",
   // Also the ADE account sign-in funnel (feature "account_sign_in"): one
-  // `started` per attempt, then one of completed | failed | cancelled, with
+  // `started` per attempt, then one of completed | failed | cancelled (or
+  // abandoned, sent by the next launch when the app quit mid sign-in), with
   // `source` browser | device_code and a coarse `error_kind` on failure
   // (`accountSignInAnalytics.ts`), never per poll. Never the account, the code,
   // the URL, or the error text.
@@ -612,12 +626,17 @@ const EVENT_PROPERTY_KEYS: Record<ProductAnalyticsEventName, ReadonlySet<string>
     // rather than `code`, which is unallowlisted free-slug shared with the
     // publisher-health events; `refusal_code` is a three-value closed set.
     "refusal_code",
+    // Why a clone failed (action "project_clone"): a closed five-value set.
+    "failure_kind",
   ]),
   ade_work_session_started: new Set(["feature", "action", "outcome", "source", "mode", "provider"]),
+  // `trigger`: what started a chat's first settled turn (`TURN_TRIGGERS`).
   ade_work_session_completed: new Set([
-    "feature", "action", "outcome", "source", "mode", "duration_bucket", "provider",
+    "feature", "action", "outcome", "source", "mode", "duration_bucket", "provider", "trigger",
   ]),
-  ade_error: new Set(["feature", "action", "error_kind", "outcome", "recoverable", "source"]),
+  // `busy_reason`: why a `busy` failed turn was refused (`turnBusyReason`).
+  // `trigger`: what started a failed turn, so a restart resume or a wake is not a person's failure.
+  ade_error: new Set(["feature", "action", "error_kind", "outcome", "recoverable", "source", "busy_reason", "trigger"]),
   ade_daily_usage_summary: new Set([
     "summary_kind", "provider", "model_family", "interaction_count", "session_count", "chat_session_count",
     "terminal_session_count", "active_lane_count", "lanes_created", "lanes_archived", "commits_created",
@@ -730,12 +749,16 @@ export type RamGbBucket = (typeof RAM_GB_BUCKETS)[number];
 /** The closed provider family list every event's `provider` is checked against. */
 export const PROVIDER_VALUES: ReadonlySet<string> = new Set([
   "codex", "openai", "claude", "cursor", "droid", "opencode", "pi", "muse", "gemini", "lmstudio", "local", "other",
+  // The ACP and SDK chat providers (`AgentChatProvider`). Without them a
+  // failed Kimi, Copilot or Qwen turn read as `other` in `$ai_generation`
+  // and lost its `provider` on `ade_work_session_completed`.
+  "qwen", "kimi", "grok", "copilot", "devin", "antigravity",
 ]);
 
 const SAFE_STRING_VALUES: Partial<Record<string, ReadonlySet<string>>> = {
   screen: new Set([
     "project", "hub", "lanes", "files", "work", "prs", "history", "automations",
-    "cto", "settings", "chats", "onboarding", "other", "terminal_control", "drawer_lanes", "drawer_chats",
+    "cto", "settings", "chats", "attention", "onboarding", "other", "terminal_control", "drawer_lanes", "drawer_chats",
     "details", "details_model_picker", "details_help", "details_status", "details_list", "details_details",
     "details_context_usage", "details_diff", "details_chat_info", "details_external_session_browser",
     "details_usage", "details_form", "details_lane_details", "add_chat", "multi_chat_grid", "chat",
@@ -768,6 +791,8 @@ const SAFE_STRING_VALUES: Partial<Record<string, ReadonlySet<string>>> = {
     "keyboard",
     // The ADE account sign-in funnel (action "sign_in").
     "account_sign_in",
+    // The account's own lifecycle on this computer (action "signed_out_removed").
+    "account",
     // The desktop "Star ADE on GitHub" pill.
     "star_prompt",
     // ADE Cloud's referral program: the invite pill, the link, the code box.
@@ -780,10 +805,15 @@ const SAFE_STRING_VALUES: Partial<Record<string, ReadonlySet<string>>> = {
     // Reports to ADE: the error screens' report dialog and its send, the
     // public GitHub issue after a send, and ADE's automatic sends.
     "issue_report",
+    // Adding a project to this computer (action "project_clone").
+    "projects",
   ]),
   outcome: new Set([
     "success", "started", "completed", "failure", "timeout", "opened", "cancelled", "approved", "denied",
     "partial", "failed", "idle_only", "immediate",
+    // An account sign-in the app quit in the middle of, reported by the next
+    // launch (`accountSignInAnalytics.ts`): the browser was open, no end came.
+    "abandoned",
     // Update track switches (action "track_switch"): which way people move.
     "to_stable", "to_beta",
     // Which keep-awake level an installation chose. The product question is
@@ -935,7 +965,8 @@ const SAFE_STRING_VALUES: Partial<Record<string, ReadonlySet<string>>> = {
     // entered on another device.
     "browser", "device_code",
   ]),
-  mode: new Set(["direct", "relay", "local", "remote", "manual", "automatic", "attached", "embedded"]),
+  // `cloud` | `own_machine`: which kind of machine a remote connect was to (action "remote_connect").
+  mode: new Set(["direct", "relay", "local", "remote", "manual", "automatic", "attached", "embedded", "cloud", "own_machine"]),
   entry_point: new Set([
     "project_file", "environment", "app_icon", "machine_runtime", "project_runtime", "hosted_web_client",
     "local", "remote",
@@ -956,7 +987,11 @@ const SAFE_STRING_VALUES: Partial<Record<string, ReadonlySet<string>>> = {
   // What held a failed Windows install's files (`updateBlockCause`).
   blocked_by: new Set(UPDATE_BLOCK_CAUSES),
   install_source: new Set(["direct_download", "homebrew", "install_script", "development", "unknown"]),
-  trigger: new Set(["work_session_completed", "cli_session_started"]),
+  trigger: new Set([
+    "work_session_completed", "cli_session_started",
+    // What started an agent turn (`TURN_TRIGGERS`, on the turn events).
+    "user", "restart_resume", "scheduled_wake", "automation", "other",
+  ]),
   user_action: new Set(["accepted", "deferred", "dismissed"]),
   // A closed, code-authored vocabulary with no user data in it, which is why it
   // gets an exact allowlist instead of going through `error_kind`'s coarsening
@@ -981,6 +1016,8 @@ const SAFE_STRING_VALUES: Partial<Record<string, ReadonlySet<string>>> = {
   // build has never heard of. The brain's user-facing sentence is NOT a
   // fallback: it is free text.
   refusal_code: new Set<string>([...ACCOUNT_MACHINE_REFUSAL_CODES, "other"]),
+  failure_kind: new Set<string>(["timeout", "auth", "network", "exists", "other"]),
+  busy_reason: new Set<string>(["writer_lock", "turn_active"]),
   cause: new Set<string>(ACCOUNT_PUBLISH_FAILURE_CAUSES),
   kind: new Set<string>(["memory", "swap", "wal", "cpu"]),
   severity: new Set<string>(["warn", "critical"]),
@@ -999,7 +1036,7 @@ const ERROR_KIND_BUCKETS = new Set([
   "timeout", "expired", "cancelled", "permission", "network", "type_error", "range_error", "syntax_error",
   "rate_limit", "budget", "busy", "cli_missing", "other",
   // A failed agent turn's finer kinds (`turnFailureKind`).
-  "server_overloaded", "context_too_long", "model_unavailable", "process_exited", "plan",
+  "server_overloaded", "context_too_long", "model_unavailable", "process_exited", "plan", "session_lost",
 ]);
 
 function coarseErrorKind(value: ProductAnalyticsPropertyValue): string | null {

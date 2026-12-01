@@ -24,6 +24,13 @@ export type ProviderRuntimeHealth = {
   state: ProviderRuntimeHealthState;
   message: string | null;
   checkedAt: string;
+  /**
+   * A `runtime-failed` that is the provider refusing this account's plan
+   * (`reportProviderRuntimePlanRefusal`), not a broken runtime. A sign-in
+   * probe's "ready" leaves it standing; a turn that works, a sign-in change or
+   * a forced refresh clears it.
+   */
+  planRefused?: true;
 };
 
 const providerHealth = new Map<ProviderRuntimeHealthProvider, ProviderRuntimeHealth>();
@@ -113,6 +120,11 @@ function reportHealthTransition(
     }
     return;
   }
+  // The person's plan, not a defect: a Sentry Log, never an issue.
+  if (next.planRefused) {
+    forwardLogToSentry("warn", `provider.${next.provider}.plan_refused`, { message: next.message ?? null });
+    return;
+  }
   // Signed out is the user's state, not a defect: a Sentry Log, not an issue.
   if (next.state === "auth-failed") {
     forwardLogToSentry("warn", `provider.${next.provider}.auth_failed`, { message: next.message ?? null });
@@ -142,7 +154,12 @@ function reportHealthTransition(
   });
 }
 
-export function reportProviderRuntimeReady(provider: ProviderRuntimeHealthProvider): void {
+export function reportProviderRuntimeReady(
+  provider: ProviderRuntimeHealthProvider,
+  /** `signInOnly`: a sign-in probe, which proves nothing about the plan. */
+  options?: { signInOnly?: boolean },
+): void {
+  if (options?.signInOnly && providerHealth.get(provider)?.planRefused) return;
   setProviderRuntimeHealth({
     provider,
     state: "ready",
@@ -160,6 +177,26 @@ export function reportProviderRuntimeAuthFailure(
     state: "auth-failed",
     message: message.trim() || null,
     checkedAt: nowIso(),
+  });
+}
+
+/**
+ * The provider refused a turn because this account's plan does not include
+ * it at all (Kimi Code outside the Kimi subscription). Until a turn works, the
+ * sign-in changes or a forced refresh, the connection status reads it as not
+ * usable with this sentence, so the picker leaves it out and the next send does
+ * not fail the same way. In memory, on this machine, like every health record.
+ */
+export function reportProviderRuntimePlanRefusal(
+  provider: ProviderRuntimeHealthProvider,
+  message: string,
+): void {
+  setProviderRuntimeHealth({
+    provider,
+    state: "runtime-failed",
+    message: message.trim() || null,
+    checkedAt: nowIso(),
+    planRefused: true,
   });
 }
 

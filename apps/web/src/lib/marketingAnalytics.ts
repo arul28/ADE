@@ -26,6 +26,22 @@ export const MARKETING_SCREENS = {
 
 export type MarketingScreen = (typeof MARKETING_SCREENS)[keyof typeof MARKETING_SCREENS];
 
+/**
+ * Pages reached from a shared link (`/open`, `/pair`, `/invite/<code>`), not
+ * a visit to the site. Link scanners and unfurlers load these by the
+ * thousand, so they send `ade_marketing_screen_viewed` only, never
+ * `ade_marketing_app_opened`.
+ */
+const LINK_SCREENS: ReadonlySet<MarketingScreen> = new Set([
+  MARKETING_SCREENS.OPEN_LINK,
+  MARKETING_SCREENS.PAIR,
+  MARKETING_SCREENS.INVITE,
+]);
+
+export function isMarketingLinkScreen(screen: MarketingScreen): boolean {
+  return LINK_SCREENS.has(screen);
+}
+
 export const MARKETING_FEATURES = {
   // Mac and Windows have no feature label of their own: their buttons open the
   // install dialog, which reports INSTALL_DIALOG_* below.
@@ -61,6 +77,12 @@ export const MARKETING_FEATURES = {
   INSTALL_DIALOG_MAC: "install_dialog_mac",
   INSTALL_DIALOG_WINDOWS: "install_dialog_windows",
   INSTALL_DIALOG_LINUX: "install_dialog_linux",
+  // A phone's Download button opens the phone dialog instead (DAEX runs on a
+  // computer): the iPhone app and the web app, or on Android the web app and
+  // copying this page's link to open on a computer.
+  PHONE_DIALOG_IOS: "phone_dialog_ios",
+  PHONE_DIALOG_ANDROID: "phone_dialog_android",
+  COPY_SITE_LINK: "copy_site_link",
   COPY_INSTALL_COMMAND_MAC: "copy_install_command_mac",
   COPY_INSTALL_COMMAND_WINDOWS: "copy_install_command_windows",
   COPY_INSTALL_COMMAND_LINUX: "copy_install_command_linux",
@@ -77,10 +99,17 @@ export const MARKETING_FEATURES = {
 export type MarketingFeature = (typeof MARKETING_FEATURES)[keyof typeof MARKETING_FEATURES];
 
 export const MARKETING_CTA_LABELS = {
+  // The home page's primary button (hero and the last screen): "Get a free
+  // cloud computer for your agents", straight to sign-up in the web app.
+  CLOUD_SIGNUP: "cloud_signup",
   // Triggers that open the install dialog.
   DOWNLOAD_MAC: "download_for_mac",
   DOWNLOAD_WINDOWS: "download_for_windows",
+  DOWNLOAD_LINUX: "download_for_linux",
   DOWNLOAD_IOS: "download_for_ios",
+  // The Download button on a phone, which opens the phone dialog.
+  DOWNLOAD_ON_IPHONE: "download_on_iphone",
+  DOWNLOAD_ON_ANDROID: "download_on_android",
   // Direct-download buttons inside the install dialog. Architecture is always
   // an explicit visitor choice, never sniffed, so each one is its own label.
   DOWNLOAD_MAC_ARM64: "download_mac_arm64",
@@ -108,6 +137,8 @@ export const MARKETING_CTA_POSITIONS = {
   FOOTER: "footer",
   DOWNLOAD_PAGE: "download_page",
   INSTALL_DIALOG: "install_dialog",
+  // The phone dialog's choices (the iPhone app, the web app).
+  PHONE_DIALOG: "phone_dialog",
   INVITE_PAGE: "invite_page",
   PRICING_PAGE: "pricing_page",
   // The ADE Cloud section of the home page: its four plan tiles.
@@ -470,10 +501,12 @@ export class MarketingAnalytics {
     this.context = options.context ?? (() => ({}));
   }
 
-  captureAppOpened(): CaptureDisposition {
+  /** `screen` is the page the visit landed on; link pages never count as a visit. */
+  captureAppOpened(screen: MarketingScreen): CaptureDisposition {
+    if (isMarketingLinkScreen(screen)) return "disabled";
     return this.capture(
       MARKETING_ANALYTICS_EVENTS.APP_OPENED,
-      { action: "opened", runtime_mode: "web" },
+      { action: "opened", runtime_mode: "web", screen },
       "app",
     );
   }

@@ -217,7 +217,12 @@ import type {
 import type { EditorTarget, OpenPathInEditorRemote, OpenPathTarget } from "../shared/editorTargets";
 import type { InstalledBrowser } from "../shared/browserTargets";
 import type { MachineInventoryDetail } from "../shared/types/machineInventory";
-import type { MachineConnectionRoutes } from "../shared/types/account";
+import type {
+  AdeAccountMachineForgetResult,
+  AdeAccountMachineUnforgetResult,
+  AdeAccountThisComputerRemovalResult,
+  MachineConnectionRoutes,
+} from "../shared/types/account";
 import type {
   AdeCleanupResult,
   AdeProjectEvent,
@@ -5208,7 +5213,20 @@ declare global {
         onPairMachineProgress: (
           cb: (progress: AdeAccountPairMachineProgress) => void,
         ) => () => void;
+        /** "Remove from account": the machine leaves the list and is signed out. */
         removeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
+        /**
+         * "Forget": hide a machine from the account's list on every device; it
+         * stays signed in. Account-wide, so no pin. Optional: older preloads lack it.
+         */
+        forgetMachine?: (machineKey: string) => Promise<AdeAccountMachineForgetResult>;
+        /** "Show again": list a forgotten machine again. Optional: older preloads lack it. */
+        unforgetMachine?: (machineKey: string) => Promise<AdeAccountMachineUnforgetResult>;
+        /**
+         * "Sign out and remove" on THIS computer: it leaves the account, then
+         * signs out here (even when offline). Optional: older preloads lack it.
+         */
+        removeThisComputer?: () => Promise<AdeAccountThisComputerRemovalResult>;
         /** Re-pairs THIS machine after an account-side removal. */
         repairMachinePairing: () => Promise<AdeAccountMachinePairingRepairResult>;
         /** Starts (or re-hosts) mobile sync on THIS machine. Optional: older preloads lack it. */

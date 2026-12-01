@@ -1,10 +1,10 @@
 ---
 title: "Work sessions"
-description: "Agent chats, provider CLIs, and plain shells — every Work session is lane-scoped and tracked in one place."
+description: "Agent chats, provider CLIs, and plain shells: every Work session is lane-scoped and tracked in one place."
 icon: "terminal"
 ---
 
-**Work** is where active sessions live. A session can be an agent chat, a provider CLI running in its own terminal, or a plain shell you type into. Whatever kind it is, it's scoped to a lane's worktree and tracked as a durable session — with a transcript, a status, and a clear lane association — so nothing an agent does is anonymous.
+**Work** is where active sessions live. A session can be an agent chat, a provider CLI running in its own terminal, or a plain shell you type into. Whatever kind it is, it's scoped to a lane's worktree and tracked as a durable session (with a transcript, a status, and a clear lane association) so nothing an agent does is anonymous.
 
 ## Three kinds of session
 
@@ -12,7 +12,7 @@ Every Work session is the same kind of tracked record under the hood, which is w
 
 <CardGroup cols={2}>
   <Card title="Agent chat" icon="comments">
-    A chat backed by a provider SDK — Claude Code, Codex, Cursor, Factory Droid, or OpenCode. Streams tool calls and diffs, with approval gates.
+    A chat DAEX drives through the agent's SDK or protocol, for any of its 13 agents (Claude Code, Codex, Cursor, Droid, OpenCode and the rest). Streams tool calls and diffs, with approval gates.
   </Card>
   <Card title="Provider CLI" icon="robot">
     The provider's CLI running inside DAEX in a tracked terminal. It runs DAEX's own downloaded copy of the CLI, with your existing sign-in; open a plain shell to run a CLI you installed yourself. DAEX knows how to resume it, so an ended CLI session can be continued.
@@ -24,23 +24,23 @@ Every Work session is the same kind of tracked record under the hood, which is w
 
 ## Lane scope
 
-Each Work session belongs to a lane and runs in that lane's worktree, with that lane's environment. The same command behaves differently across two lanes, so check the lane label before you type or prompt. Launching a session always resolves the lane's worktree first — sessions can't drift into the wrong directory.
+Each Work session belongs to a lane and runs in that lane's worktree, with that lane's environment. The same command behaves differently across two lanes, so check the lane label before you type or prompt. Launching a session always resolves the lane's worktree first: sessions can't drift into the wrong directory.
 
 ## Tracked, not anonymous
 
 Every session is a row that DAEX keeps so you can revisit it later. A session record carries:
 
-- **Identity** — the lane, the tool type, and (for terminals owned by a chat) the parent chat.
-- **Intent** — a title and goal, often auto-derived from the first prompt.
-- **Lifecycle** — running, completed, failed, disposed, or detached, with start/end times and exit code.
-- **Content** — a transcript and a last-output preview.
-- **Provenance** — the commit range the session spanned and links to its diff.
+- **Identity**: the lane, the tool type, and (for terminals owned by a chat) the parent chat.
+- **Intent**: a title and goal, often auto-derived from the first prompt.
+- **Lifecycle**: running, completed, failed, disposed, or detached, with start/end times and exit code.
+- **Content**: a transcript and a last-output preview.
+- **Provenance**: the commit range the session spanned and links to its diff.
 
 A shell code block in an agent's reply can be run from the chat: **Run** opens a new terminal in the chat's tools pane, and **Send output to the agent** sends the result back. See [run a command from a reply](/chat/capabilities#run-a-command-from-a-reply). When a chat runs commands on another machine, those commands join the chat's terminal list with that machine's logo.
 
 An agent can watch a terminal (`daex terminal watch`) and is woken when it prints something new; the terminal's Watching pane lists every watcher, with Stop.
 
-Tracked provider CLI sessions also store enough resume metadata that, after one exits, you can **Resume** the TUI or send a follow-up prompt and DAEX rebuilds the right `claude --resume`, `codex resume`, or equivalent command — continuing in the same durable session.
+Tracked provider CLI sessions also store enough resume metadata that, after one exits, you can **Resume** the TUI or send a follow-up prompt and DAEX rebuilds the right `claude --resume`, `codex resume`, or equivalent command: continuing in the same durable session.
 
 ## Organize the list, tile the grid
 
@@ -52,7 +52,7 @@ Grid view keeps every tile mounted, so multiple agent CLIs or shells run side by
 
 ## Tools alongside the session
 
-A right-edge sidebar follows the active lane and Work session, with tabs for **Git**, **Files**, the **iOS Simulator**, **App Control**, and the **Browser**. Pick an element in the browser or simulator and it's inserted as context into the active chat, draft, or agent CLI — so the agent works against exactly what you're looking at.
+A right-edge sidebar follows the active lane and Work session, with tabs for **Git**, **Files**, the **iOS Simulator**, **App Control**, and the **Browser**. Pick an element in the browser or simulator and it's inserted as context into the active chat, draft, or agent CLI, so the agent works against exactly what you're looking at.
 
 ## Recovery
 

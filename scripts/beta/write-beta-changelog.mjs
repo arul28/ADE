@@ -40,11 +40,11 @@ if (items.length === 0) {
 const version = tag.slice(1);
 const since = /^Changes since (v\S+):$/m.exec(notes)?.[1] ?? null;
 const summary = since
-  ? `ADE ${version} is a Beta build. It has the pull requests merged since ${since}.`
-  : `ADE ${version} is a Beta build. It has the pull requests below.`;
+  ? `DAEX ${version} is a Beta build. It has the pull requests merged since ${since}.`
+  : `DAEX ${version} is a Beta build. It has the pull requests below.`;
 const mdx = `---
 title: "v${version}"
-description: "Beta build notes for ADE v${version}"
+description: "Beta build notes for DAEX v${version}"
 ---
 
 ${summary}

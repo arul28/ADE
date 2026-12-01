@@ -23,9 +23,16 @@ function sameRefusal(a: ThisMachineRefusal | null, b: ThisMachineRefusal | null)
  */
 export function useThisComputerRefusal(): {
   refusal: ThisMachineRefusal | null;
+  /**
+   * Epoch ms at which the account hid this computer ("Forget"), while its
+   * heartbeat says so. It is still signed in; "Show in my machines" runs the
+   * same reconnect flow, which lists it again.
+   */
+  forgottenAt: number | null;
   refresh: () => void;
 } {
   const [refusal, setRefusal] = useState<ThisMachineRefusal | null>(null);
+  const [forgottenAt, setForgottenAt] = useState<number | null>(null);
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((value) => value + 1), []);
 
@@ -45,8 +52,13 @@ export function useThisComputerRefusal(): {
       void readLocal(force)
         .then((snapshot) => {
           if (cancelled) return;
-          const next = readThisMachineRefusal(snapshot?.routeHealth?.accountDirectory);
+          const health = snapshot?.routeHealth?.accountDirectory;
+          const next = readThisMachineRefusal(health);
           setRefusal((previous) => (sameRefusal(previous, next) ? previous : next));
+          const hiddenAt = typeof health?.forgottenAt === "number" && Number.isFinite(health.forgottenAt)
+            ? health.forgottenAt
+            : null;
+          setForgottenAt(hiddenAt);
         })
         .catch(() => {});
     };
@@ -74,5 +86,5 @@ export function useThisComputerRefusal(): {
     };
   }, [tick]);
 
-  return { refusal, refresh };
+  return { refusal, forgottenAt, refresh };
 }

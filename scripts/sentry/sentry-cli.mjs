@@ -78,6 +78,8 @@ export function runNpxPackage(packageSpec, args, options = {}) {
       encoding: "utf8",
       shell: npx.shell,
       stdio: options.capture ? ["ignore", "pipe", "pipe"] : "inherit",
+      // Room for a large upload's captured log; the 1 MB default kills the CLI.
+      maxBuffer: 64 * 1024 * 1024,
     },
   );
   if (result.error) {

@@ -1,6 +1,7 @@
 import { adsOnHere, countStoredFirstProof, firstMessageRoom, freeSmallWayOut, messageTurnIds, nextProofDayAt, noRoomOf, noteActivityReport, noteOutsideAgentWork, proofDayFull, readWakePrice, syncComputerPrice, wakeRateMilli, type ProofAnswer } from "./adPrice";
 import { firstMessageRate, proofIds, proveWakeMessage } from "./adProof";
 import { authenticate } from "../callerToken";
+import { refuseSignedOutMachine } from "../machineGrants";
 import { liveUsedWithPhones } from "./credits";
 import { handleCloudWakeRequest, isCloudWakeRequest } from "../cloudWake";
 import { readBoundedJson } from "../sinkUtils";
@@ -2586,6 +2587,9 @@ async function routeCloudRequest(request: Request, env: CloudEnv, waitUntil?: Cl
       ? fail("unavailable", "DAEX Cloud can't check your sign-in right now. Try again soon.", 503)
       : fail("unauthorized", "Sign in to DAEX to use DAEX Cloud.", 401);
   }
+  // A computer removed from the account (its key in `X-ADE-Machine-Key`) is signed out here too.
+  const signedOut = await refuseSignedOutMachine(request, caller.userId, env);
+  if (signedOut) return signedOut;
   const routed = await routeAccountRequest(request, env, url, path, caller.userId, waitUntil);
   return knowsPricingV3(request) ? wayOutHere(request, env, caller.userId, routed) : todaysOutOfHours(env, caller.userId, routed);
 }

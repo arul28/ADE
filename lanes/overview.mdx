@@ -1,10 +1,10 @@
 ---
 title: "Lanes"
-description: "A lane is DAEX's name for a git worktree — one isolated branch and working copy per task, so agents work in parallel without colliding."
+description: "A lane is DAEX's name for a git worktree: one isolated branch and working copy per task, so agents work in parallel without colliding."
 icon: "code-branch"
 ---
 
-A **lane** is DAEX's name for a git worktree: an isolated branch and working copy for a single task. Each lane has its own files, branch, chat and terminal sessions, processes, diff, and PR — so several agents can work in the same repository at once without writing over each other or your main checkout.
+A **lane** is DAEX's name for a git worktree: an isolated branch and working copy for a single task. Each lane has its own files, branch, chat and terminal sessions, processes, diff, and PR, so several agents can work in the same repository at once without writing over each other or your main checkout.
 
 <Frame caption="Every task gets its own worktree, with its branch, PR, and checks in one place.">
   <img src="/media/current/lanes.jpg" alt="The Lanes tab with a lane selected" />
@@ -12,22 +12,22 @@ A **lane** is DAEX's name for a git worktree: an isolated branch and working cop
 
 ## The main checkout vs. your lanes
 
-When you open a repository, your existing checkout — the repo root — becomes the **main checkout**. It always exists and can't be deleted. Agents *can* work in it, but it's your real working tree, so the safer habit is to leave the main checkout alone and do agent work in fresh lanes.
+When you open a repository, your existing checkout, the repo root, becomes the **main checkout**. It always exists and can't be deleted. Agents *can* work in it, but it's your real working tree, so the safer habit is to leave the main checkout alone and do agent work in fresh lanes.
 
 Everything else is a lane you create. Each new lane is its own git worktree under `.ade/worktrees/`, completely isolated from the main checkout and from other lanes.
 
 <Note>
-You don't pick a "lane type" — the main checkout is just your repo root, and every other lane is a worktree. What differs is **how** you bring a lane into being.
+You don't pick a "lane type": the main checkout is just your repo root, and every other lane is a worktree. What differs is **how** you bring a lane into being.
 </Note>
 
 ## Ways to create a lane
 
 <CardGroup cols={2}>
   <Card title="New worktree off a branch" icon="code-branch">
-    Branch a fresh worktree from your default branch — or any other branch. This is the default, and the safest place for agent work.
+    Branch a fresh worktree from your default branch, or any other branch. This is the default, and the safest place for agent work.
   </Card>
   <Card title="Import an existing branch" icon="download">
-    Pull a branch you already have — local or remote — into a managed worktree, PR pills and all.
+    Pull a branch you already have, local or remote, into a managed worktree, PR pills and all.
   </Card>
   <Card title="Attach an external worktree" icon="link">
     Already made a `git worktree` outside DAEX? Attach its path and DAEX tracks it without ever moving or cleaning it.
@@ -40,22 +40,13 @@ Lanes sync across every surface. Start one on the desktop, continue it in the te
 
 The lane list shows lanes from every machine you have connected, DAEX Cloud included. Use the **Computer** filter to show only the lanes on one machine.
 
-<Tabs>
-  <Tab title="Desktop">
-    <Frame caption="The Lanes tab on macOS.">
-      <img src="/media/current/lanes.jpg" alt="Lanes on the desktop" />
-    </Frame>
-  </Tab>
-  <Tab title="iOS">
-    <Frame caption="Lane status from the phone.">
-      <img src="/assets/readme/phone.webp" alt="DAEX on iPhone" width="300" />
-    </Frame>
-  </Tab>
-</Tabs>
+<Frame caption="New lane: pick a branch, where it starts, and the machine it runs on, DAEX Cloud included.">
+  <img src="/media/current/new-lane-cloud.jpg" alt="The New lane dialog with Machine set to DAEX Cloud and Size set to Small" />
+</Frame>
 
 ## What's isolated to a lane
 
-A lane is more than a branch — it's a full parallel workspace.
+A lane is more than a branch: it's a full parallel workspace.
 
 <Columns cols={2}>
   <Card title="Code & branch" icon="folder-tree">
@@ -68,7 +59,7 @@ A lane is more than a branch — it's a full parallel workspace.
     Dev servers and tests get their own port range and preview, so lanes don't fight over `3000`.
   </Card>
   <Card title="Diff & PR" icon="code-pull-request">
-    A clear diff, conflict risk, and a PR link — review and ship each lane on its own.
+    A clear diff, conflict risk, and a PR link: review and ship each lane on its own.
   </Card>
 </Columns>
 
@@ -79,7 +70,7 @@ A lane is more than a branch — it's a full parallel workspace.
     Create a branch or work directly on an existing branch in a separate worktree.
   </Step>
   <Step title="Work">
-    Open chat, terminals, Files, or Run — all scoped to the lane.
+    Open chat, terminals, Files, or Run: all scoped to the lane.
   </Step>
   <Step title="Review">
     Inspect the diff, tests, proof, History, and conflict risk.
@@ -117,18 +108,18 @@ This is why a worktree should not become its own project: it would split the sam
 
 If you point DAEX at a directory that is a linked worktree, DAEX recognizes it and shows you what it found:
 
-- **Already a lane** — the folder is already attached to its project. DAEX offers to open that project and jump straight to the lane, including its live status and any agents working in it.
-- **Not a lane yet** — DAEX offers to attach it as a lane in the owning project and take you there. This is the recommended path.
-- **Owning repo not added yet** — DAEX offers to add the main repository as the project and open the worktree as a lane in it, in one step.
+- **Already a lane**: the folder is already attached to its project. DAEX offers to open that project and jump straight to the lane, including its live status and any agents working in it.
+- **Not a lane yet**: DAEX offers to attach it as a lane in the owning project and take you there. This is the recommended path.
+- **Owning repo not added yet**: DAEX offers to add the main repository as the project and open the worktree as a lane in it, in one step.
 
-You can still choose **Open as a separate project** if you really want the worktree to stand alone — for example, if your main clone is a bare repository and there is no main checkout to open.
+You can still choose **Open as a separate project** if you really want the worktree to stand alone, for example, if your main clone is a bare repository and there is no main checkout to open.
 
 ### Merging a stray worktree project
 
 If you added a worktree as a standalone project in the past, DAEX marks it in the recent projects list with a *worktree of …* badge. From that row you can merge it into the owning project as a lane.
 
 <Warning>
-Merging re-homes the folder as a lane and removes the standalone project entry. Chats and sessions created while it was a standalone project stay under that retired project — they remain searchable, but they do not move into the owning project.
+Merging re-homes the folder as a lane and removes the standalone project entry. Chats and sessions created while it was a standalone project stay under that retired project: they remain searchable, but they do not move into the owning project.
 </Warning>
 
 ### Bare repositories

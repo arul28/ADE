@@ -118,6 +118,9 @@ jobs:
         env:
           ADE_BUILD_SOURCEMAPS: "1"
           ADE_WEB_VERSION: ${{ needs.changes.outputs.sentry-version }}
+          # Public phc_ token for the steps before a computer connects
+          # (src/renderer/webclient/preConnectAnalytics.ts); empty keeps them off.
+          VITE_POSTHOG_PROJECT_TOKEN: ${{ secrets.ADE_POSTHOG_PROJECT_TOKEN }}
         run: cd apps/desktop && npm run build:webclient
       - name: Inject Sentry debug ids
         # Local only, no token: ties each shipped file to its map by content.

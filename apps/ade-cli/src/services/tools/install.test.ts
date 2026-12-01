@@ -713,7 +713,7 @@ describe("pinnedToolDownload", () => {
 
       const failure = await pinnedToolDownload("demo", { ...baseContext(manifest), download: offline });
       expect(failure?.kind).toBe("network");
-      expect(logger.warn).toHaveBeenCalledWith("tools.on_demand_fetch_failed", { tool: "demo", kind: "network" });
+      expect(logger.warn).toHaveBeenCalledWith("tools.on_demand_fetch_failed", { tool: "demo", kind: "network", httpStatus: null });
       expect(pinnedToolDownload("demo", { ...baseContext(manifest), download: offline }), "still backing off").toBeNull();
 
       vi.setSystemTime(Date.now() + 3 * 60_000);

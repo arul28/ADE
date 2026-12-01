@@ -1,5 +1,6 @@
 import ActivityKit
 import Foundation
+import os
 
 enum LiveActivityTokenRoute: Equatable {
     case accountOnly
@@ -47,6 +48,47 @@ func accountWideActivityMatchesCurrentOwnership(
         currentEpoch: currentOwnership.ownershipEpoch,
         hasCurrentOwner: currentOwnership.ownerId != nil
     )
+}
+
+/// Ends `activities` all at once and off the main actor, and returns when they
+/// have ended or `timeout` has passed, whichever comes first. ActivityKit's
+/// `end` can hold its caller for seconds: ending them one by one on the main
+/// actor froze the app for 19 s at a sign-out. An end still running at the
+/// timeout finishes in the background.
+func endLiveActivitiesConcurrently(
+    _ activities: [Activity<ADEAgentRunsAttributes>],
+    dismissalPolicy: ActivityUIDismissalPolicy,
+    waitingAtMost timeout: Duration
+) async {
+    guard !activities.isEmpty else { return }
+    let ending = Task.detached(priority: .userInitiated) {
+        await withTaskGroup(of: Void.self) { group in
+            for activity in activities {
+                group.addTask { await activity.end(nil, dismissalPolicy: dismissalPolicy) }
+            }
+        }
+    }
+    let resumed = OSAllocatedUnfairLock(initialState: false)
+    var timer: Task<Void, Never>?
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        let resumeOnce: @Sendable () -> Void = {
+            let first = resumed.withLock { (done: inout Bool) -> Bool in
+                guard !done else { return false }
+                done = true
+                return true
+            }
+            if first { continuation.resume() }
+        }
+        Task.detached {
+            await ending.value
+            resumeOnce()
+        }
+        timer = Task.detached {
+            try? await Task.sleep(for: timeout)
+            resumeOnce()
+        }
+    }
+    timer?.cancel()
 }
 
 struct AccountWideActivityCandidate: Equatable {
@@ -275,10 +317,16 @@ final class LiveActivityService {
             perActivityTokenTasks[activity.id]?.cancel()
             perActivityTokenTasks[activity.id] = nil
         }
-        for activity in accountActivities {
-            await activity.end(nil, dismissalPolicy: policy)
-        }
+        await endLiveActivitiesConcurrently(
+            accountActivities,
+            dismissalPolicy: policy,
+            waitingAtMost: Self.accountSignOutEndWait
+        )
     }
+
+    /// How long sign-out (and an account switch, whose device revocation and
+    /// machine refresh wait on it) waits for the aggregate activity to end.
+    private static let accountSignOutEndWait: Duration = .seconds(5)
 
     /// Account sign-out is a local privacy boundary: remove every persisted
     /// account token retry in addition to dismissing the aggregate activity.

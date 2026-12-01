@@ -1,7 +1,11 @@
-import { useEffect, useLayoutEffect } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
-import { normalizeMarketingScreen, routeMarketingAnalyticsClick } from "../lib/marketingAnalytics";
+import {
+  isMarketingLinkScreen,
+  normalizeMarketingScreen,
+  routeMarketingAnalyticsClick,
+} from "../lib/marketingAnalytics";
 import {
   captureMarketingAppOpened,
   captureMarketingCta,
@@ -10,9 +14,12 @@ import {
   captureUnhandledRejection,
   captureWindowError,
   installMarketingAnalyticsPreferenceApi,
+  isMarketingAnalyticsEnabled,
   onMarketingAnalyticsPreferenceChange,
 } from "../lib/marketingAnalyticsBrowser";
 import { markMarketingReplayRoute, syncMarketingReplay } from "../lib/marketingReplay";
+import { LINKS } from "../lib/links";
+import { decorateWebClientLink } from "../lib/signupSource";
 
 /** Session replay starts once the page is idle, so the SDK never competes with first paint. */
 function whenIdle(run: () => void): () => void {
@@ -26,10 +33,10 @@ function whenIdle(run: () => void): () => void {
 
 export function MarketingAnalyticsBridge() {
   const location = useLocation();
+  const appOpenedSent = useRef(false);
 
   useEffect(() => {
     installMarketingAnalyticsPreferenceApi();
-    captureMarketingAppOpened();
     const cancelReplayStart = whenIdle(syncMarketingReplay);
     const offPreference = onMarketingAnalyticsPreferenceChange(() => {
       syncMarketingReplay();
@@ -37,6 +44,8 @@ export function MarketingAnalyticsBridge() {
 
     const onClick = (event: MouseEvent) => {
       if (!(event.target instanceof Element)) return;
+      // A link into the web app carries the first-touch slug, for a sign-up there.
+      decorateWebClientLink(event.target, LINKS.webClient, isMarketingAnalyticsEnabled());
       routeMarketingAnalyticsClick(event.target, window.location.pathname, {
         captureCta: captureMarketingCta,
         captureFeature: captureMarketingFeature,
@@ -65,7 +74,15 @@ export function MarketingAnalyticsBridge() {
 
   useEffect(() => {
     const screen = normalizeMarketingScreen(location.pathname);
-    if (screen) captureMarketingScreen(screen);
+    if (!screen) return;
+    // The visit counts once per page load, on the first page that is not a
+    // link page (/open, /pair, /invite): scanners that only load a link page
+    // send the screen view alone.
+    if (!appOpenedSent.current && !isMarketingLinkScreen(screen)) {
+      appOpenedSent.current = true;
+      captureMarketingAppOpened(screen);
+    }
+    captureMarketingScreen(screen);
   }, [location.pathname]);
 
   return null;

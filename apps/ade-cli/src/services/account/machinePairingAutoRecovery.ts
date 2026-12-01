@@ -202,6 +202,9 @@ export function createMachinePairingAutoRecovery(
     publisher: MachinePairingAutoRecoveryPublisher,
   ): { trigger: MachinePairingAutoRecoveryTrigger; code: string } | null => {
     const health = publisher.getPublisherHealth();
+    // A removal that signed this computer out is never argued with: the
+    // computer is signed out, and its next sign-in runs the re-pair itself.
+    if (health.signOut === true) return null;
     const refusal = refusalCodeFrom(health);
     if (refusal && publisher.getMachineRevocation().revoked) {
       return { trigger: "refusal", code: refusal };

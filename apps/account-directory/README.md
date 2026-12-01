@@ -73,6 +73,33 @@ the push relay (another Worker and D1), whose rows have no expiry.
 A relay failure is retried once, then answers `502`
 `activity_purge_failed` with `machineRemoved: true`.
 
+Remove also signs the computer out: the revocation is written with
+`reason = 'removed'` and `sign_out = 1`, the relay purge goes with
+`?signOut=1`, any forget marker is deleted, and the grants the server keeps
+for that key (`machine_grants`, `src/machineGrants.ts`) are handed to Clerk's
+revoke endpoint, with failures retried by the minute cron. The answer adds
+`grantsRevoked` and `grantsUnknown`. A live DAEX Cloud computer answers `409
+cloud_computer`.
+
+The other machine routes:
+
+| Route | What it does |
+|---|---|
+| `POST /account/machines/:key/forget` | Forget: hides the machine from every list (`forgotten_machines`), deletes the row, purges the relay with `?revoke=0`. No revocation; the computer stays signed in. `404 not_found`, `409 cloud_computer` |
+| `DELETE /account/machines/:key/forget` | Show again (idempotent) |
+| `GET /account/machines` | Adds `forgotten: [{ machineKey, name, forgottenAt }]`, newest first, up to 100 |
+| `POST /account/machines/:key/sign-out` | The computer's own sign-out: ends its kept grants, keeps the row. `X-ADE-Machine-Key` must name `:key` |
+| `PUT /account/machines/:key/grant` | `{ refreshToken }`, once per grant, from a computer signed in before this shipped or through loopback sign-in. Device-flow sign-ins are kept at `/device/token` |
+
+A forgotten key's heartbeat answers `200` with `forgotten: true` and writes
+nothing; `pairing: true` from it clears the marker. Any account route called
+with `X-ADE-Machine-Key` naming a key revoked with `sign_out = 1` answers `403
+machine_signed_out` (`refuseSignedOutMachine`). Needs migration
+`0088_machine_signout_forget.sql`, the push relay's
+`0015_machine_sign_out.sql` (deploy the relay first), and the secrets
+`MACHINE_GRANT_SEAL_KEY` and `CLERK_OAUTH_APPLICATION_ID` (with
+`CLERK_SECRET_KEY`).
+
 ## Re-pairing a removed machine
 
 The revocation clears only on a register request with `pairing: true` AND a
