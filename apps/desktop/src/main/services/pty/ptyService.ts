@@ -4,6 +4,7 @@ import { AdeExpectedError, markExpected } from "../../../shared/expectedError";
 import { isChatToolType } from "../../../shared/sessionSpawnNesting";
 import { summarizeBackgroundWork } from "../../../shared/sessionCanonicalState";
 import { readProcChildren, readPtyForeground, type ProcChildren } from "./procForeground";
+import { agentCliInterruptKeys, isAgentCliInterruptWrite } from "./agentCliKeys";
 import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -506,18 +507,25 @@ const AGENT_CLI_INPUT_CHUNK_SIZE = 64;
 const AGENT_CLI_INPUT_CHUNK_DELAY_MS = 5;
 const AGENT_CLI_INPUT_CLEAR_DELAY_MS = 25;
 const AGENT_CLI_LINE_SUBMIT_KEY = "\r";
-/**
- * Waiting-latch floor for a row the user explicitly settled: no prompt, however
- * new, outranks it. An explicit settle is a standing instruction, not a
- * timestamp to be beaten by the next repaint.
- */
+/** Enter after typed text, for a CLI with no paste-burst detector (`agentCliSubmitDelayMs`). */
 const AGENT_CLI_SUBMIT_DELAY_MS = 25;
 /**
- * Enter after a multi-line paste typed at once (`typeLineIntoAgentCli`), for
- * every CLI but Codex (its own 180 ms): a paste can take the CLI longer to take in than
- * typed text, and an Enter that comes too soon can land in the paste.
+ * Enter after a bracketed paste, for every CLI but Codex (its own 180 ms) and
+ * Cursor: a paste can take the CLI longer to take in than typed text, and an
+ * Enter that comes too soon can land in the paste.
  */
 const AGENT_CLI_PASTE_SUBMIT_DELAY_MS = 100;
+/**
+ * Enter after typed text for a CLI with a paste-burst detector (Codex's
+ * design): text that arrives faster than a person types is taken as a paste,
+ * and an Enter soon after it becomes a line break. Kimi 2.8.1 holds that
+ * window 120 ms after the last character (`PASTE_ENTER_SUPPRESS_WINDOW_MS`);
+ * Antigravity 1.5.20 ships a `paste_burst.go` DAEX could not time. Devin
+ * 3000.15.14 has one too (it took an Enter 25-50 ms after typed text as a line
+ * break, live pass 21), but gets its text as a bracketed paste instead.
+ */
+const AGENT_CLI_PASTE_BURST_SUBMIT_DELAY_MS = 250;
+const AGENT_CLI_PASTE_BURST_PROVIDERS: ReadonlySet<TerminalResumeProvider> = new Set<TerminalResumeProvider>(["kimi", "antigravity"]);
 /** The least Codex waits between a paste and its Enter (see `submitCodexPaste`). */
 const CODEX_CLI_PASTE_SUBMIT_DELAY_MS = 180;
 /** How long a paste Codex shows as a chip may take to land before DAEX gives up on it. */
@@ -745,7 +753,7 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Between OpenCode's two cancel presses: the first arms "esc again to interrupt". */
+/** Between OpenCode's or Devin's two cancel presses: the first arms "esc again to interrupt". */
 const AGENT_CLI_REPEAT_CANCEL_KEY_DELAY_MS = 200;
 /** How long a CLI restart waits for the old process to exit before resuming. */
 const AGENT_CLI_RESTART_EXIT_WAIT_MS = 5_000;
@@ -1020,6 +1028,18 @@ type PtyEntry = {
    * report, never read back from the screen. Cleared on each submit.
    */
   cliReplyText?: string | null;
+  /**
+   * The line the person last sent to this CLI (typed, DAEX's typed message,
+   * or the launch's first prompt): a report's screen fallback reads only what
+   * follows its echo (`readCliTurnPrompt`).
+   */
+  cliLastSentPrompt?: string | null;
+  /**
+   * A line Enter sent to an idle CLI that reports its own turns, held until
+   * the CLI starts that turn: an Enter the CLI took as a line break (Devin's
+   * paste burst, live pass 21) sent nothing, so it never becomes the row's line.
+   */
+  cliPendingSubtitlePrompt?: string | null;
   resumeCommand: string | null;
   resumeCommandIsFallback: boolean;
   resumeScanBuffer: string;
@@ -7135,6 +7155,26 @@ export function createPtyService({
     setAgentCliSubtitle(entry, agentCliSubtitleLine(prompt));
   };
 
+  /**
+   * A line an Enter sent. A CLI that reports its own turns (hooks, OSC 7501,
+   * OpenCode's events) confirms it by starting the turn, so the line waits
+   * for that (`applyCliTurnSignal`): Devin took an early Enter as a line break
+   * and the row showed a line it never sent (live pass 21). A CLI DAEX can
+   * only guess about, or one already mid-turn (the line is queued), shows it
+   * at once.
+   */
+  const noteSentPromptForSubtitle = (entry: PtyEntry, sentLine: string, phaseBefore: CliTurnPhase): void => {
+    const prompt = sanitizeTrackedCliPromptSeed(sentLine);
+    if (prompt && !isProviderSlashCommandInput(prompt)) entry.cliLastSentPrompt = prompt;
+    const turn = entry.cliTurn;
+    if (turn && phaseBefore === "idle" && isExactCliTurnSource(turn.source)) {
+      entry.cliPendingSubtitlePrompt = sentLine;
+      return;
+    }
+    entry.cliPendingSubtitlePrompt = null;
+    showSentPromptAsPreview(entry, sentLine);
+  };
+
   const updatePreviewThrottled = (entry: PtyEntry, chunk: string) => {
     // A shell's row line is its screen's last line. An agent CLI's is set only
     // by `setAgentCliSubtitle`; its output only keeps the activity clock.
@@ -7378,6 +7418,12 @@ export function createPtyService({
       entry.cliTurnRan = true;
       entry.cliTurnSeenThisLaunch = true;
     }
+    // The CLI started the turn the held line asked for: now it was sent.
+    if (transition.announce && transition.to !== "idle" && entry.cliPendingSubtitlePrompt) {
+      const sent = entry.cliPendingSubtitlePrompt;
+      entry.cliPendingSubtitlePrompt = null;
+      showSentPromptAsPreview(entry, sent);
+    }
     // A turn the CLI said failed shows Failed at its prompt, not Done; the
     // next turn's start clears it, as a chat's does. Written before the row's
     // runtime state moves, so the row never shows Done in between.
@@ -7569,9 +7615,9 @@ export function createPtyService({
     const before: CliTurnPhase = turn.phase;
     const sentLine = typeof data === "string" && data.length > 0 ? noteCliPromptTyping(entry, data) : null;
     // An Enter while the CLI waits answers its menu; that is no prompt.
-    if (sentLine != null && before !== "needs-input") showSentPromptAsPreview(entry, sentLine);
-    // Copilot CLI goes on working after Esc; only Ctrl-C stops its turn.
-    const interruptKey = data === "\x03" || (data === "\x1b" && entry.toolTypeHint !== "copilot");
+    if (sentLine != null && before !== "needs-input") noteSentPromptForSubtitle(entry, sentLine, before);
+    // Copilot, Grok and Cursor go on working after Esc; Ctrl-C stops their turn.
+    const interruptKey = isAgentCliInterruptWrite(providerFromTool(entry.toolTypeHint), data ?? "");
     if (interruptKey && before === "working") entry.cliTurnInterruptKeyAt = Date.now();
     if (isHookCliTurnSource(turn.source) && typeof data === "string" && data.length > 0) {
       const interrupt = data === "\x1b" || data === "\x03";
@@ -8555,10 +8601,30 @@ export function createPtyService({
     !agentCliReadsFreePrompt(provider) && /[\r\n\t]/.test(inputText);
 
   /**
-   * Puts text into an agent CLI's input without submitting it. Codex and Muse
-   * take a bracketed paste (Muse 1.4.7 takes one as a single multi-line
-   * message; typed newlines would submit it line by line); `paste` sends one
-   * to every CLI, for text with line breaks. The rest get the text typed.
+   * Codex, Muse and Devin take their text as a bracketed paste: Muse 1.4.7
+   * takes one as a single multi-line message (typed newlines would submit it
+   * line by line), and Devin 3000.15.14 reads typed text as a paste burst and
+   * its Enter as a line break, while the paste's end marker lets an Enter
+   * 25 ms later submit (measured in a pty, live pass 21).
+   */
+  const agentCliAlwaysPastes = (provider: TerminalResumeProvider | null): boolean =>
+    provider === "codex" || provider === "muse" || provider === "devin";
+
+  /**
+   * How long the Enter waits after the text (`writeAgentCliText`), for every
+   * CLI but Codex, which waits for its composer instead (`submitCodexPaste`).
+   */
+  const agentCliSubmitDelayMs = (provider: TerminalResumeProvider | null, pasted: boolean): number => {
+    if (provider === "cursor") return CURSOR_CLI_PASTE_SUBMIT_DELAY_MS;
+    if (pasted || agentCliAlwaysPastes(provider)) return AGENT_CLI_PASTE_SUBMIT_DELAY_MS;
+    if (provider && AGENT_CLI_PASTE_BURST_PROVIDERS.has(provider)) return AGENT_CLI_PASTE_BURST_SUBMIT_DELAY_MS;
+    return AGENT_CLI_SUBMIT_DELAY_MS;
+  };
+
+  /**
+   * Puts text into an agent CLI's input without submitting it, as a bracketed
+   * paste for the CLIs that need one (`agentCliAlwaysPastes`); `paste` sends
+   * one to every CLI, for text with line breaks. The rest get the text typed.
    */
   const writeAgentCliText = async (
     write: (data: string) => boolean,
@@ -8566,7 +8632,7 @@ export function createPtyService({
     provider: TerminalResumeProvider | null,
     paste: boolean,
   ): Promise<boolean> => {
-    if (paste || provider === "codex" || provider === "muse") {
+    if (paste || agentCliAlwaysPastes(provider)) {
       return write(`${AGENT_CLI_BRACKETED_PASTE_START}${inputText}${AGENT_CLI_BRACKETED_PASTE_END}`);
     }
     for (let index = 0; index < inputText.length; index += AGENT_CLI_INPUT_CHUNK_SIZE) {
@@ -9373,7 +9439,7 @@ export function createPtyService({
           return await submitCodexPaste(entry, line, () =>
             !entry.disposed && service.write({ ptyId, data: AGENT_CLI_LINE_SUBMIT_KEY, inputOrigin }));
         }
-        await delay(needsPaste ? AGENT_CLI_PASTE_SUBMIT_DELAY_MS : AGENT_CLI_SUBMIT_DELAY_MS);
+        await delay(agentCliSubmitDelayMs(provider, needsPaste));
         if (entry.disposed) return false;
         return service.write({ ptyId, data: AGENT_CLI_LINE_SUBMIT_KEY, inputOrigin });
       });
@@ -11043,7 +11109,10 @@ export function createPtyService({
         }
       }
       // The launch's first prompt is the person's, sent by no keystroke here.
-      if (argvFirstPrompt && entry.cliTurn) showSentPromptAsPreview(entry, argvFirstPrompt);
+      if (argvFirstPrompt && entry.cliTurn) {
+        entry.cliLastSentPrompt = sanitizeTrackedCliPromptSeed(argvFirstPrompt) || null;
+        showSentPromptAsPreview(entry, argvFirstPrompt);
+      }
       // An OpenCode TUI's turn, read from its session's events on DAEX's own
       // server: the listener is the lease's, so the lease's release on exit
       // drops it. No poll and no process; the stream is already open.
@@ -11746,7 +11815,7 @@ export function createPtyService({
                 // The person's first prompt is the row's line; DAEX's own
                 // message (a reopen) is not theirs and stays off it.
                 const personPrompt = (runtimeCliLaunch?.initialPrompt ?? effectiveArgs.firstPrompt)?.trim();
-                if (personPrompt) showSentPromptAsPreview(entry, personPrompt);
+                if (personPrompt) noteSentPromptForSubtitle(entry, personPrompt, entry.cliTurn?.phase ?? "idle");
                 const wrote = await writeAgentCliInput((data) => {
                   pty.write(data);
                   return true;
@@ -11767,7 +11836,7 @@ export function createPtyService({
                     throw new Error("Codex did not take the first prompt; it was not sent.");
                   }
                 } else {
-                  await delay(provider === "cursor" ? CURSOR_CLI_PASTE_SUBMIT_DELAY_MS : AGENT_CLI_SUBMIT_DELAY_MS);
+                  await delay(agentCliSubmitDelayMs(provider, agentCliTextNeedsPaste(provider, submittedInitialInput)));
                   if (entry.cliTurn) noteCliTurnSubmit(entry.cliTurn, entry.cliTurn.phase);
                   watchFirstMessageRefusal(provider);
                   pty.write(AGENT_CLI_LINE_SUBMIT_KEY);
@@ -12116,11 +12185,7 @@ export function createPtyService({
               return await submitCodexPaste(codexEntry, inputText, () =>
                 service.writeBySessionId(targetSessionId, submitKey));
             }
-            await delay(provider === "cursor"
-              ? CURSOR_CLI_PASTE_SUBMIT_DELAY_MS
-              : agentCliTextNeedsPaste(provider, inputText)
-                ? AGENT_CLI_PASTE_SUBMIT_DELAY_MS
-                : AGENT_CLI_SUBMIT_DELAY_MS);
+            await delay(agentCliSubmitDelayMs(provider, agentCliTextNeedsPaste(provider, inputText)));
             return service.writeBySessionId(targetSessionId, submitKey);
           });
         submitInputFlights.set(targetSessionId, flight);
@@ -12369,11 +12434,11 @@ export function createPtyService({
 
     /**
      * Stop a tracked agent CLI's running turn with the provider's own cancel
-     * key, leaving the process up (`ade chat interrupt` on a CLI session).
-     * Esc for most TUIs; OpenCode needs it twice (the first only arms "esc
-     * again to interrupt"); Cursor stops on Ctrl-C ("ctrl+c to stop"), where
-     * Esc only closes menus. Nothing is sent while the CLI sits at a free
-     * prompt: a stray Ctrl-C there can exit Cursor.
+     * key, leaving the process up (`ade chat interrupt` on a CLI session):
+     * Esc for most TUIs, Esc twice for OpenCode and Devin, Ctrl-C for Cursor,
+     * Copilot and Grok (`agentCliInterruptKeys`). Nothing is sent while the
+     * CLI sits at a free prompt: a stray Ctrl-C there can exit Cursor, and
+     * Devin's double Esc there opens its revert picker.
      */
     async interruptAgentCli(sessionId: string): Promise<AgentCliInterruptResult> {
       const normalizedSessionId = sessionId.trim();
@@ -12389,7 +12454,7 @@ export function createPtyService({
       const busy = runtimeStates.get(normalizedSessionId)?.state !== "idle"
         || !agentCliInputReadyNow(normalizedSessionId, provider);
       if (!busy) return { live: true, interrupted: false, key: null };
-      const keys = provider === "cursor" ? ["\x03"] : provider === "opencode" ? ["\x1b", "\x1b"] : ["\x1b"];
+      const { keys, label } = agentCliInterruptKeys(provider);
       for (const [index, key] of keys.entries()) {
         if (index > 0) await delay(AGENT_CLI_REPEAT_CANCEL_KEY_DELAY_MS);
         if (entry.disposed) break;
@@ -12398,8 +12463,8 @@ export function createPtyService({
         noteCliTurnInput(entry, key, false);
         entry.pty.write(key);
       }
-      logger.info("pty.agent_cli_interrupted", { sessionId: normalizedSessionId, provider });
-      return { live: true, interrupted: true, key: provider === "cursor" ? "ctrl-c" : provider === "opencode" ? "esc esc" : "esc" };
+      logger.info("pty.agent_cli_interrupted", { sessionId: normalizedSessionId, provider, key: label });
+      return { live: true, interrupted: true, key: label };
     },
 
     /**
@@ -12695,6 +12760,16 @@ export function createPtyService({
     readCliReplyText(sessionId: string): string | null {
       const live = liveEntryBySessionId(sessionId);
       return live?.[1].cliReplyText ?? null;
+    },
+
+    /**
+     * The line the person last sent to a live CLI (its current or last
+     * turn's prompt), or null: no live terminal, or nothing sent yet. A CLI
+     * child's report reads its screen only after this line's echo.
+     */
+    readCliTurnPrompt(sessionId: string): string | null {
+      const live = liveEntryBySessionId(sessionId);
+      return live?.[1].cliLastSentPrompt ?? null;
     },
 
     markSessionAttentionRequested(sessionId: string): void {
@@ -13114,7 +13189,7 @@ export function createPtyService({
           if (provider === "codex") {
             return await submitCodexPaste(target, line, () => !target.disposed && writeOnce(AGENT_CLI_LINE_SUBMIT_KEY));
           }
-          await delay(needsPaste ? AGENT_CLI_PASTE_SUBMIT_DELAY_MS : AGENT_CLI_SUBMIT_DELAY_MS);
+          await delay(agentCliSubmitDelayMs(provider, needsPaste));
           if (target.disposed) return false;
           return writeOnce(AGENT_CLI_LINE_SUBMIT_KEY);
         });

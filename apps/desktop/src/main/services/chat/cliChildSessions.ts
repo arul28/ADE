@@ -390,10 +390,12 @@ export function createCliChildSessionReader(options: CliChildSessionReaderOption
     configHome?: string | null;
     /** When the terminal started: finds a running Devin CLI's session before it names one. */
     startedAt?: string | null;
+    /** The turn was stopped: Devin's reply so far counts, cut short or mid-tool. */
+    partial?: boolean;
   }): Promise<string | null> => {
     const configHome = args.configHome?.trim() || null;
     const targetId = args.targetId?.trim();
-    if (args.provider === "devin") return readDevinFinalMessage(targetId ?? null, args.cwd, args.startedAt);
+    if (args.provider === "devin") return readDevinFinalMessage(targetId ?? null, args.cwd, args.startedAt, args.partial === true);
     if (!targetId) return null;
     try {
       if (args.provider === "codex") {
@@ -427,6 +429,7 @@ function readDevinFinalMessage(
   targetId: string | null,
   cwd: string | null | undefined,
   startedAt: string | null | undefined,
+  partial: boolean,
 ): string | null {
   let sessionId = targetId?.trim() || null;
   if (!sessionId) {
@@ -437,7 +440,7 @@ function readDevinFinalMessage(
     if (candidates.length !== 1) return null;
     sessionId = candidates[0]!.id;
   }
-  const text = readDevinLastAssistantMessage({ sessionId });
+  const text = readDevinLastAssistantMessage({ sessionId, partial });
   return text ? clipReport(text) : null;
 }
 
@@ -457,6 +460,7 @@ export function readCliProviderFinalMessage(args: {
   cwd: string | null | undefined;
   configHome?: string | null;
   startedAt?: string | null;
+  partial?: boolean;
 }): Promise<string | null> {
   return defaultCliChildSessionReader.readProviderFinalMessage(args);
 }
@@ -475,7 +479,9 @@ const CLI_REPORT_CHROME: readonly RegExp[] = [
   /\bWhat should Devin do\?$/i,
   /^[❭❯›](?:\s|$)/u,
   // A bare path line, with a branch or a model after it: a TUI's cwd footer.
-  /^(?:~|[A-Za-z]:)?[\\/]\S*(?:\s+[([·•|].*)?$/u,
+  // Devin starts it with `●`; OpenCode ends it with its context use
+  // ("37.8K (19%)").
+  /^(?:[●•○]\s*)?(?:~|[A-Za-z]:)?[\\/]\S*(?:\s+[([·•|].*)?(?:\s+\d+(?:\.\d+)?[KkMm]?\s*\(\d{1,3}%\).*)?$/u,
   // The rule DAEX puts between a launch prompt and its guidance.
   /^-{3,}$/,
 ];
@@ -486,7 +492,7 @@ const GUIDANCE_LINE_MIN_CHARS = 16;
 
 function normalizeReportLine(text: string): string {
   return text
-    .replace(/^[\s│┃▏▎|>]+/u, "")
+    .replace(/^[\s│┃▏▎|>❭❯›]+/u, "")
     .replace(/[`*_]/g, "")
     .replace(/\s+/g, " ")
     .trim()
@@ -508,32 +514,49 @@ export function cliChildGuidanceText(lineage: Pick<CliChildLineage, "parentSessi
 
 /**
  * The last lines a person would read on the terminal: ANSI stripped, TUI
- * chrome (box drawing, shortcut hints, resume hints) dropped, repeated redraws
- * collapsed. With `guidance`, lines of DAEX's injected guidance go too, and
- * with `prompt`, the CLI's echo of the person's prompt. Null when nothing
+ * chrome (box drawing, shortcut hints, resume hints, OpenCode's `┃` margins)
+ * dropped, repeated redraws collapsed. With `guidance`, lines of DAEX's
+ * injected guidance go too, and with `prompt`, the CLI's echo of the person's
+ * prompt. With `afterPrompt` too, only lines after the last echo of that
+ * prompt count: the lines above it belong to earlier turns. Null when nothing
  * meaningful is left.
  */
 export function lastMeaningfulTerminalLines(
   text: string | null | undefined,
   maxLines = TAIL_MAX_LINES,
-  options: { guidance?: string | null; prompt?: string | null } = {},
+  options: { guidance?: string | null; prompt?: string | null; afterPrompt?: boolean } = {},
 ): string | null {
   if (!text) return null;
   const guidance = options.guidance ? normalizeReportLine(options.guidance) : "";
   const prompt = options.prompt ? normalizeReportLine(options.prompt) : "";
-  const isInjected = (line: string): boolean => {
+  // The echo's first line: the prompt itself, or its start where the TUI wrapped it.
+  const isPromptEchoStart = (normalized: string): boolean => Boolean(prompt) && (
+    normalized === prompt
+    || (normalized.length >= Math.min(prompt.length, GUIDANCE_LINE_MIN_CHARS) && prompt.startsWith(normalized))
+  );
+  const isPromptEchoPart = (normalized: string): boolean => isPromptEchoStart(normalized)
+    || (Boolean(prompt) && normalized.length >= GUIDANCE_LINE_MIN_CHARS && prompt.includes(normalized));
+  const isInjected = (line: string, normalized: string): boolean => {
     if (GUIDANCE_HEADING.test(line)) return true;
-    const normalized = normalizeReportLine(line);
     if (!normalized) return false;
-    if (prompt && (normalized === prompt || (normalized.length >= GUIDANCE_LINE_MIN_CHARS && prompt.startsWith(normalized)))) return true;
+    if (isPromptEchoPart(normalized)) return true;
     return Boolean(guidance) && normalized.length >= GUIDANCE_LINE_MIN_CHARS && guidance.includes(normalized);
   };
   const stripped = stripAnsiWithOptions(text, { preserveCarriageReturns: true });
   const lines: string[] = [];
   for (const raw of stripped.split(/\r\n|\n|\r/)) {
-    const line = raw.replace(/\s+$/u, "");
-    if (!line.trim() || isTerminalChromeLine(line) || CLI_REPORT_CHROME.some((re) => re.test(line.trim()))) continue;
-    if (isInjected(line)) continue;
+    // OpenCode draws its messages inside `┃` margins.
+    const line = raw.replace(/\s+$/u, "").replace(/^(\s*)[┃│]\s?/u, "$1").replace(/\s*[┃│]$/u, "");
+    if (!line.trim()) continue;
+    const normalized = normalizeReportLine(line);
+    // The turn's prompt (Devin echoes it after `❭`, which reads as chrome):
+    // what came before it answered an earlier turn.
+    if (options.afterPrompt && isPromptEchoStart(normalized)) {
+      lines.length = 0;
+      continue;
+    }
+    if (isTerminalChromeLine(line) || CLI_REPORT_CHROME.some((re) => re.test(line.trim()))) continue;
+    if (isInjected(line, normalized)) continue;
     if (lines[lines.length - 1]?.trim() === line.trim()) continue;
     lines.push(line);
   }

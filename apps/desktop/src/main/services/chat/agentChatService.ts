@@ -13101,8 +13101,9 @@ export function createAgentChatService(args: {
     // A person's text for a CLI (`agentCliTyping.ts`): `typeLineIntoAgentCli` for an older
     // desktop's `when: "now"`; `getTrackedCliTurn`, whether the CLI reported its turn running.
     & Partial<Pick<ReturnType<typeof createPtyService>, "typeLineIntoAgentCli" | "getTrackedCliTurn">>
-    // The reply text a CLI's own events carried (OpenCode), for a child's report.
-    & Partial<Pick<ReturnType<typeof createPtyService>, "readCliReplyText">>
+    // The reply text a CLI's own events carried (OpenCode) and the line its
+    // turn was asked with, for a child's report.
+    & Partial<Pick<ReturnType<typeof createPtyService>, "readCliReplyText" | "readCliTurnPrompt">>
     // A tracked CLI's turn boundaries: its finished turns report to its parent
     // and settle a waiting automation step.
     & TrackedCliTurnSignals
@@ -15136,6 +15137,45 @@ export function createAgentChatService(args: {
     }
   };
 
+  /** `<session>:<helper>` pairs whose free-model decision was logged. */
+  const freeModelHelperDecisionsLogged = new Set<string>();
+  /**
+   * The models a chat's helper may run on (title, status line, summary,
+   * suggestion, handoff, lane name): `buildSessionIntelligenceModelCandidates`,
+   * which never returns an OpenCode free model. For a chat on one, it logs
+   * once per chat and helper which paid model runs it, or that it is skipped
+   * (the free tier refused helper calls with 429, live pass 20).
+   */
+  const sessionHelperModelIds = (args: {
+    helper: string;
+    sessionId?: string | null;
+    availableModels: ModelDescriptor[];
+    provider?: string | null;
+    sessionModelId?: string | null;
+    sessionModel?: string | null;
+  }): string[] => {
+    const modelIds = buildSessionIntelligenceModelCandidates({
+      availableModels: args.availableModels,
+      provider: args.provider,
+      sessionModelId: args.sessionModelId,
+      sessionModel: args.sessionModel,
+    });
+    const ownModel = args.sessionModelId?.trim() || args.sessionModel?.trim() || null;
+    if (isFreeOpenCodeHelperModel(args.provider, ownModel)) {
+      const key = `${args.sessionId ?? ""}:${args.helper}`;
+      if (!freeModelHelperDecisionsLogged.has(key)) {
+        freeModelHelperDecisionsLogged.add(key);
+        logger.info(modelIds.length ? "agent_chat.free_model_helper_on_paid_model" : "agent_chat.free_model_helpers_skipped", {
+          sessionId: args.sessionId ?? null,
+          helper: args.helper,
+          modelId: ownModel,
+          helperModelId: modelIds[0] ?? null,
+        });
+      }
+    }
+    return modelIds;
+  };
+
   const ctoStorySession = (managed: ManagedChatSession): CtoStorySession => {
     return {
       id: managed.session.id,
@@ -15149,12 +15189,18 @@ export function createAgentChatService(args: {
       pickModel: async () => {
         const auth = await detectAuth();
         const availableModels = await getAvailableRegistryModels(auth);
-        return buildSessionIntelligenceModelCandidates({
+        const [helperModelId] = sessionHelperModelIds({
+          helper: "continuity_summary",
+          sessionId: managed.session.id,
           availableModels,
           provider: managed.session.provider,
           sessionModelId: managed.session.modelId,
           sessionModel: managed.session.model,
-        })[0] ?? managed.session.modelId ?? null;
+        });
+        // The chat's own model as a last resort, never a free OpenCode one.
+        const ownModelId = managed.session.modelId ?? null;
+        return helperModelId
+          ?? (isFreeOpenCodeHelperModel(managed.session.provider, ownModelId ?? managed.session.model) ? null : ownModelId);
       },
       runPrompt: ({ modelId, systemPrompt, prompt, timeoutMs }) => runSessionIntelligencePrompt({
         cwd: managed.laneWorktreePath,
@@ -15628,7 +15674,9 @@ export function createAgentChatService(args: {
       const managed = managedSessions.get(sessionId);
       if (!managed) return null;
       const auth = await detectAuth().catch(() => []);
-      const [modelId] = buildSessionIntelligenceModelCandidates({
+      const [modelId] = sessionHelperModelIds({
+        helper: "prompt_suggestion",
+        sessionId,
         availableModels: await getAvailableRegistryModels(auth),
         provider: managed.session.provider,
         sessionModelId: managed.session.modelId,
@@ -20029,7 +20077,9 @@ export function createAgentChatService(args: {
     const deterministicBrief = buildDeterministicHandoffBrief(args);
     const auth = await detectAuth();
     const availableModels = await getAvailableRegistryModels(auth);
-    const candidateModelIds = buildSessionIntelligenceModelCandidates({
+    const candidateModelIds = sessionHelperModelIds({
+      helper: "handoff",
+      sessionId: args.managed.session.id,
       availableModels,
       provider: args.managed.session.provider,
       sessionModelId: args.managed.session.modelId,
@@ -20453,25 +20503,14 @@ export function createAgentChatService(args: {
 
     const auth = await detectAuth();
     const availableModels = await getAvailableRegistryModels(auth);
-    const candidateModelIds = buildSessionIntelligenceModelCandidates({
+    const candidateModelIds = sessionHelperModelIds({
+      helper: "title",
+      sessionId: managed.session.id,
       availableModels,
       provider: managed.session.provider,
       sessionModelId: managed.session.modelId,
       sessionModel: managed.session.model,
     });
-    // An OpenCode chat on a free model with no paid model connected: its
-    // helpers are skipped (the free tier refused them with 429). Said once,
-    // at the first title.
-    if (
-      !candidateModelIds.length
-      && stage === "initial"
-      && isFreeOpenCodeHelperModel(managed.session.provider, managed.session.modelId ?? managed.session.model)
-    ) {
-      logger.info("agent_chat.free_model_helpers_skipped", {
-        sessionId: managed.session.id,
-        modelId: managed.session.modelId ?? managed.session.model ?? null,
-      });
-    }
     // A provider with no cheaper model than the chat's own names the chat
     // once: a refine would run the chat's model a second time.
     // A title written from a short prompt still gets its one refine.
@@ -20692,7 +20731,9 @@ export function createAgentChatService(args: {
       resolveModelCandidates: async (managed: ManagedChatSession) => {
         const auth = await detectAuth();
         const availableModels = await getAvailableRegistryModels(auth);
-        return buildSessionIntelligenceModelCandidates({
+        return sessionHelperModelIds({
+          helper: "status_line",
+          sessionId: managed.session.id,
           availableModels,
           provider: managed.session.provider,
           sessionModelId: managed.session.modelId,
@@ -21814,7 +21855,8 @@ export function createAgentChatService(args: {
       if (prompt.length) {
         const auth = await detectAuth();
         const availableModels = getRegistryModels(auth).filter((descriptor) => !descriptor.deprecated);
-        const candidateModelIds = buildSessionIntelligenceModelCandidates({
+        const candidateModelIds = sessionHelperModelIds({
+          helper: "lane_name",
           availableModels,
           provider: args.provider,
           sessionModelId: chatModelId,
@@ -21909,7 +21951,8 @@ export function createAgentChatService(args: {
     try {
       const auth = await detectAuth();
       const availableModels = getRegistryModels(auth).filter((descriptor) => !descriptor.deprecated);
-      const candidateModelIds = buildSessionIntelligenceModelCandidates({
+      const candidateModelIds = sessionHelperModelIds({
+        helper: "lane_name",
         availableModels,
         provider: args.provider,
         sessionModelId: requestedModelId,
@@ -55751,7 +55794,9 @@ export function createAgentChatService(args: {
    * A CLI's last screen lines, for a CLI with no structured reply. A live TUI
    * is read once its redraw settles (two equal reads), or a report caught the
    * answer mid-redraw ("FIRST-ANSWER-ALP", live pass 20); DAEX's own guidance
-   * and the prompt's echo are dropped with the chrome.
+   * and the prompt's echo are dropped with the chrome. Only what follows the
+   * echo of the turn's own prompt counts: lines above it are earlier turns
+   * (a Devin report quoted them, live pass 21).
    */
   const readCliTerminalTail = async (terminalId: string): Promise<string | null> => {
     const preview = ptyService?.previewTerminal;
@@ -55772,7 +55817,8 @@ export function createAgentChatService(args: {
       const tracked = readTrackedCliRow(terminalId);
       const options = {
         guidance: cliChildGuidanceText(tracked?.lineage ?? null),
-        prompt: tracked?.row.goal ?? null,
+        prompt: ptyService?.readCliTurnPrompt?.(terminalId) ?? tracked?.row.goal ?? null,
+        afterPrompt: true,
       };
       return lastMeaningfulTerminalLines(screenOf(result), undefined, options)
         ?? lastMeaningfulTerminalLines(result.transcript, undefined, options);
@@ -55786,8 +55832,13 @@ export function createAgentChatService(args: {
    * Claude's and Codex's session files, Devin's `sessions.db`, and the reply
    * text OpenCode's server events carried (`readCliReplyText`). Null for a CLI
    * with none; the report then reads its settled screen (live pass 20).
+   * `partial`: the turn was stopped, so Devin's reply so far counts too.
    */
-  const readCliProviderMessage = async (row: TrackedCliRow, provider: string): Promise<string | null> => {
+  const readCliProviderMessage = async (
+    row: TrackedCliRow,
+    provider: string,
+    options: { partial?: boolean } = {},
+  ): Promise<string | null> => {
     let cwd: string | null = null;
     try {
       cwd = laneService.getLaneBaseAndBranch(row.laneId).worktreePath ?? null;
@@ -55800,6 +55851,7 @@ export function createAgentChatService(args: {
       cwd,
       configHome: trackedCliConfigHome(row),
       startedAt: row.startedAt,
+      partial: options.partial === true,
     });
     if (fromFile) return fromFile;
     return ptyService?.readCliReplyText?.(row.id)?.trim() || null;

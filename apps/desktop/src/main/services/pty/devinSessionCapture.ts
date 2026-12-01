@@ -106,11 +106,14 @@ function devinMessageText(content: unknown): string {
  * The reply Devin wrote last in one session (`message_nodes`, newest first),
  * as Devin stored it: the structured answer a CLI child reports, not its
  * screen. Null when the newest message is the person's (the reply is not
- * written yet), when nothing is found, or on any read failure.
+ * written yet), when nothing is found, or on any read failure. `partial`
+ * (a stopped turn): the newest text Devin wrote since the person's message,
+ * also from a step that went on to call tools, as the turn's reply so far.
  */
 export function readDevinLastAssistantMessage(args: {
   sessionId: string;
   env?: NodeJS.ProcessEnv;
+  partial?: boolean;
 }): string | null {
   for (const storeDir of devinSessionStoreDirs(args.env)) {
     const dbPath = path.join(storeDir, "sessions.db");
@@ -138,7 +141,7 @@ export function readDevinLastAssistantMessage(args: {
         if (message.role === "user") return null;
         if (message.role !== "assistant") continue;
         // A step that calls tools is mid-turn: the closing answer comes after.
-        if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) return null;
+        if (!args.partial && Array.isArray(message.tool_calls) && message.tool_calls.length > 0) return null;
         const text = devinMessageText(message.content).trim();
         if (text) return text;
       }

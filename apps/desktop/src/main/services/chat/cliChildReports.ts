@@ -59,7 +59,8 @@ export function createCliChildReports(deps: {
   readTrackedCliRow: (sessionId: string) => { row: TrackedCliRow; lineage: CliChildLineage | null } | null;
   parentSessionReachableHere: (parentSessionId: string) => boolean;
   waitForResumeTargetBackfill: (sessionId: string) => Promise<unknown> | undefined;
-  readProviderMessage: (row: TrackedCliRow, provider: string) => Promise<string | null>;
+  /** `partial`: the turn was stopped; a reply cut short counts (Devin's `sessions.db`). */
+  readProviderMessage: (row: TrackedCliRow, provider: string, options?: { partial?: boolean }) => Promise<string | null>;
   readTerminalTail: (terminalId: string) => Promise<string | null>;
   childLabel: (row: TrackedCliRow, provider: string) => string;
   notifyParentOfSpawn: (sessionId: string, options: { resumed: boolean }) => void;
@@ -204,13 +205,17 @@ export function createCliChildReports(deps: {
     if (!deps.parentSessionReachableHere(lineage.parentSessionId)) return;
     await deps.waitForResumeTargetBackfill(row.id);
     const latestRow = deps.readTrackedCliRow(row.id)?.row ?? row;
-    const readMessage = await deps.readProviderMessage(latestRow, lineage.provider);
+    const stopped = resultStatus === "stopped";
+    const readMessage = await deps.readProviderMessage(latestRow, lineage.provider, { partial: stopped });
     // A stopped turn wrote no closing message: the file's last one is the
     // previous turn's, already reported, and would read as this turn's.
-    const providerMessage = resultStatus === "stopped" && readMessage === cliChildTurnReports.get(row.id)?.providerMessage
+    const providerMessage = stopped && readMessage === cliChildTurnReports.get(row.id)?.providerMessage
       ? null
       : readMessage;
-    const terminalTail = await deps.readTerminalTail(row.id);
+    // A stopped turn's screen mixes its own lines with earlier turns' and the
+    // TUI's chrome (live pass 21): with no structured reply, the report says
+    // only that it stopped.
+    const terminalTail = stopped ? null : await deps.readTerminalTail(row.id);
     if (deps.isClosed()) return;
     const summary = composeCliChildReport({ status: resultStatus, exitCode: null, providerMessage, terminalTail, scope: "turn" });
     const childTitle = deps.childLabel(row, lineage.provider);

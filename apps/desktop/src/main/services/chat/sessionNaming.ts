@@ -668,8 +668,12 @@ export function buildSessionIntelligenceModelCandidates(args: {
     return paid ? [paid] : [];
   }
   const cheaper = cheaperSameRouteModelId(args.availableModels, args.provider, own[0] ?? args.sessionModelId ?? args.sessionModel);
-  // An ADE Free Models chat has no helper model: it keeps its deterministic title.
-  return (cheaper ? [cheaper, ...own] : own).filter(backgroundUtilityModelAllowed);
+  // An ADE Free Models chat has no helper model: it keeps its deterministic
+  // title. Nor does a helper run on an OpenCode free model a paid chat's
+  // route also serves: the cheapest same-route model is often one.
+  return (cheaper ? [cheaper, ...own] : own)
+    .filter(backgroundUtilityModelAllowed)
+    .filter((id) => !isFreeOpenCodeHelperModel(args.provider, id));
 }
 
 /** Split `provider/model` at its first slash; null when either side is empty. */

@@ -1,3 +1,5 @@
+import { isAgentCliFooterLine } from "./sessionSummary";
+
 function normalizePreviewLine(raw: string): string {
   if (!raw) return "";
   return raw.replace(/\t/g, " ").replace(/\s+/g, " ").trim();
@@ -133,7 +135,10 @@ export function derivePreviewFromChunk(args: {
   previousCursor?: PreviewCursorState | null;
 }): { nextLine: string; preview: string | null; nextCursor: PreviewCursorState } {
   const maxChars = Number.isFinite(args.maxChars) ? Math.max(20, Math.floor(args.maxChars ?? 220)) : 220;
-  const previewable = (line: string): boolean => line.length > 0 && !isGhostPromptPreview(line);
+  // A shell row keeps its screen's last line, but not an agent CLI's own
+  // footer: a shell running `devin` read "SWE-2 Flash Medium … Use /help to
+  // see all available slash commands" (live pass 21).
+  const previewable = (line: string): boolean => line.length > 0 && !isGhostPromptPreview(line) && !isAgentCliFooterLine(line);
   const previousCursor = args.previousCursor ?? null;
   const cells: string[] = Array.from(args.previousLine ?? "");
   let col = previousCursor ? clampCol(previousCursor.col) : cells.length;
