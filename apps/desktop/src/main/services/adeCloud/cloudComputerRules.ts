@@ -55,8 +55,8 @@ export function describeAdeCloudComputer(): string | null {
   if (!isAdeCloudComputer()) return null;
   const memoryGb = Math.round(os.totalmem() / 2 ** 30);
   if (isAdeCloudMac()) {
-    // A Mac has one size and its own simulator: no resize, and `daex apple` runs here, not on a cloud iPhone.
-    return `**DAEX Cloud:** you run on this lane's own DAEX Cloud Mac (macOS, Apple silicon, ${memoryGb} GB memory, Xcode). Keep the repository, build output and caches under \`~/drive\` (the only folder a stop keeps). It stops after a few idle minutes; a running build or test counts as work. \`daex apple\` uses this Mac's own simulator. Device signing and notarization need the person's own Apple account and aren't set up here. Details: **daex-cloud**.`;
+    // A Mac has one size, its own simulator and its own screen: no resize, and `daex apple` and `daex screen` run here.
+    return `**DAEX Cloud:** you run on this lane's own DAEX Cloud Mac (macOS, Apple silicon, ${memoryGb} GB memory, Xcode). Keep the repository, build output and caches under \`~/drive\` (the only folder a stop keeps). It stops after a few idle minutes; a running build or test counts as work. \`daex apple\` uses this Mac's own simulator, and \`daex screen\` drives this Mac's own screen. Device signing and notarization need the person's own Apple account and aren't set up here. Details: **daex-cloud**.`;
   }
   // A full computer (Large, X-Large) has KVM: say what it can do, so an agent offers it, and that the person decides.
   const fullComputer = fs.existsSync("/dev/kvm")

@@ -1,0 +1,76 @@
+#!/usr/bin/perl
+# `timeout` for a DAEX Cloud Mac, which has none (macOS ships no GNU
+# coreutils). The same use as GNU timeout:
+#   timeout [-s SIGNAL] [-k DURATION] [--preserve-status] [--foreground] DURATION COMMAND [ARG]...
+# DURATION is a number with an optional s, m, h or d. It runs COMMAND, sends it
+# SIGNAL (TERM) when DURATION ends, then KILL after -k's DURATION, and exits
+# 124 when it timed out (with --preserve-status, the command's own status),
+# 125 for its own error, 126 when COMMAND can't run, 127 when it isn't found,
+# else the command's status. Also on PATH as `gtimeout`.
+use strict;
+use warnings;
+use POSIX ();
+use Time::HiRes ();
+
+my $me = 'timeout';
+sub fail { print STDERR "$me: $_[0]\nUsage: timeout [-s SIGNAL] [-k DURATION] [--preserve-status] [--foreground] DURATION COMMAND [ARG]...\n"; exit 125; }
+sub seconds {
+  my ($text) = @_;
+  $text =~ /^(\d+(?:\.\d*)?|\.\d+)([smhd]?)$/ or fail("invalid time interval '$text'");
+  return $1 * { '' => 1, s => 1, m => 60, h => 3600, d => 86400 }->{$2};
+}
+sub signal_number {
+  my ($name) = @_;
+  return $name if $name =~ /^\d+$/;
+  $name =~ s/^SIG//i;
+  my $number = eval { no strict 'refs'; &{"POSIX::SIG" . uc $name}() };
+  defined $number or fail("invalid signal '$_[0]'");
+  return $number;
+}
+
+my ($signal, $kill_after, $preserve) = (POSIX::SIGTERM(), 0, 0);
+while (@ARGV && $ARGV[0] =~ /^-/) {
+  my $arg = shift @ARGV;
+  last if $arg eq '--';
+  if ($arg eq '--preserve-status') { $preserve = 1 }
+  elsif ($arg eq '--foreground') { }
+  elsif ($arg eq '-v' || $arg eq '--verbose') { }
+  elsif ($arg =~ /^(?:-s|--signal)(?:=(.+))?$/) { $signal = signal_number(defined $1 ? $1 : (shift(@ARGV) // fail('-s needs a signal'))) }
+  elsif ($arg =~ /^-s(.+)$/) { $signal = signal_number($1) }
+  elsif ($arg =~ /^(?:-k|--kill-after)(?:=(.+))?$/) { $kill_after = seconds(defined $1 ? $1 : (shift(@ARGV) // fail('-k needs a duration'))) }
+  elsif ($arg =~ /^-k(.+)$/) { $kill_after = seconds($1) }
+  elsif ($arg eq '--help') { fail('help') }
+  else { fail("unknown option '$arg'") }
+}
+@ARGV >= 2 or fail('missing operand');
+my $limit = seconds(shift @ARGV);
+
+my $pid = fork();
+defined $pid or fail("fork failed: $!");
+if ($pid == 0) {
+  { no warnings 'exec'; exec { $ARGV[0] } @ARGV; }
+  my $missing = $!{ENOENT};
+  print STDERR "$me: failed to run command '$ARGV[0]': $!\n";
+  POSIX::_exit($missing ? 127 : 126);
+}
+
+my $timed_out = 0;
+local $SIG{ALRM} = sub {
+  if (!$timed_out) {
+    $timed_out = 1;
+    kill $signal, $pid;
+    Time::HiRes::alarm($kill_after) if $kill_after > 0;
+  } else {
+    kill 'KILL', $pid;
+  }
+};
+# Signals sent to timeout itself go on to the command.
+for my $name (qw(INT TERM HUP QUIT USR1 USR2)) {
+  $SIG{$name} = sub { kill $name, $pid };
+}
+Time::HiRes::alarm($limit) if $limit > 0;
+my $waited;
+do { $waited = waitpid($pid, 0) } while ($waited == -1 && $!{EINTR});
+my $status = $?;
+my $code = ($status & 127) ? 128 + ($status & 127) : $status >> 8;
+exit($timed_out && !$preserve ? 124 : $code);
