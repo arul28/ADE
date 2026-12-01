@@ -17,7 +17,7 @@ import {
   type CloudSignInId,
 } from "../../../desktop/src/shared/cloudSignIns";
 import { CLAUDE_PASS_KEY_PREFIX, isProviderLoginProvider } from "../../../desktop/src/shared/types/providerLogins";
-import { PROVIDER_LOGINS_CLOUD_SETTING, readCloudSetting } from "../../../desktop/src/shared/providerLoginsCloudSetting";
+import { PROVIDER_LOGINS_CLOUD_SETTING, readCloudSetting, type ProviderLoginsCloudSetting } from "../../../desktop/src/shared/providerLoginsCloudSetting";
 import { randomHex } from "../githubApp/seal";
 import type { CloudAccountSignIn, CloudAccountSignInId, CloudAccountSignInsWithCarried, CloudCarriedSignIns, CloudCarriedSignInsOn } from "./contract";
 import { readVaultItem, readVaultKeyList, relayFetch, type RelayEnv, type VaultKeyRecord } from "./accountVault";
@@ -118,7 +118,7 @@ function carriedOf(byProvider: Map<string, string[]>): CloudCarriedSignIns {
  * settings (one page of scope `all`), or undefined when it couldn't be read.
  * Absent from the page: never set (every carried sign-in on).
  */
-async function readCloudSignInSetting(env: RelayEnv, authorization: string): Promise<ReturnType<typeof readCloudSetting> | undefined> {
+async function readCloudSignInSetting(env: RelayEnv, authorization: string): Promise<ProviderLoginsCloudSetting | undefined> {
   const relay = relayFetch(env);
   if (!relay) return undefined;
   try {
@@ -144,7 +144,7 @@ async function readCloudSignInSetting(env: RelayEnv, authorization: string): Pro
 }
 
 /** Of the carried sign-ins, the ones the setting leaves on for DAEX Cloud. */
-function carriedOnOf(byProvider: Map<string, string[]>, setting: ReturnType<typeof readCloudSetting>): CloudCarriedSignInsOn {
+function carriedOnOf(byProvider: Map<string, string[]>, setting: ProviderLoginsCloudSetting): CloudCarriedSignInsOn {
   const providers: Partial<Record<string, boolean>> = {};
   for (const [provider, keys] of byProvider) {
     if (keys.some((key) => !setting.off.includes(key))) providers[provider] = true;

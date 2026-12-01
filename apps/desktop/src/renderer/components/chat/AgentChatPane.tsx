@@ -244,7 +244,7 @@ import {
 } from "./chatPromptHistory";
 import { ChatLifecyclePill } from "./ChatLifecyclePill";
 import { ChatSubagentTakeoverBanner } from "./ChatSubagentTakeoverBanner";
-import { resolveModelDescriptorWithRuntimeCatalog } from "../shared/ModelPicker/modelCatalog";
+import { resolveModelDescriptorWithRuntimeCatalog, resolveScopedModelDescriptor } from "../shared/ModelPicker/modelCatalog";
 import { latestContextUsageInput, toUsageViewModel, type ContextUsageViewModel } from "./usage/contextUsageModel";
 import { CompactFirstChip } from "./CompactFirstChip";
 import { McpRefreshChip } from "./McpRefreshChip";
@@ -3037,15 +3037,6 @@ function writeLastUsedReasoningEffort(args: {
   } catch {
     // ignore
   }
-}
-
-function resolveScopedModelDescriptor(
-  modelId: string | null | undefined,
-  scopeKey: string,
-): ModelDescriptor | undefined {
-  const id = modelId?.trim();
-  if (!id) return undefined;
-  return resolveModelDescriptorWithRuntimeCatalog(id, scopeKey) ?? getModelById(id);
 }
 
 function resolveAssistantLabel(

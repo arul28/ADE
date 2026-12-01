@@ -358,16 +358,20 @@ function useAntigravityCarried(wanted: boolean, freeDefaultDraftKey: string | nu
   const readKey = base && scope !== undefined ? `${base}@${scope ?? "signed-out"}` : null;
   const read = useCallback((key: string, isCancelled: () => boolean) => {
     const stamp = accountReadStamp();
+    // ADE Web reads the account's sign-ins (`GET /cloud/sign-ins`), whose
+    // `carried` answers Antigravity and whose facts answer the free default.
+    // Its `cloud.carriedSignIns` reads the same route for `carried` alone, so
+    // web takes this one. The desktop has no `cloudLaunches`: it asks main.
+    const webRead = isWebClientMode() ? window.ade?.cloudLaunches?.signIns : undefined;
     const desktopRead = window.ade?.cloud?.carriedSignIns;
-    // ADE Web reads the account's sign-ins; the server adds `carried` there.
-    const webRead = window.ade?.cloudLaunches?.signIns;
-    const reply: Promise<{ carried: boolean | null; nothingSignedIn: boolean | null }> = desktopRead
-      ? desktopRead().then((value) => ({ carried: typeof value?.antigravity === "boolean" ? value.antigravity : null, nothingSignedIn: null }))
-      : webRead
-        ? webRead().then((signIns) => ({
-          carried: typeof signIns.carried?.antigravity === "boolean" ? signIns.carried.antigravity : null,
-          nothingSignedIn: cloudNothingSignedIn(cloudSignInFactsOfSignIns(signIns)),
-        }))
+    const reply: Promise<{ carried: boolean | null; nothingSignedIn: boolean | null }> = webRead
+      // With no account client the web's read throws at once: a failed read like any other, never a throw here.
+      ? Promise.resolve().then(webRead).then((signIns) => ({
+        carried: typeof signIns.carried?.antigravity === "boolean" ? signIns.carried.antigravity : null,
+        nothingSignedIn: cloudNothingSignedIn(cloudSignInFactsOfSignIns(signIns)),
+      }))
+      : desktopRead
+        ? desktopRead().then((value) => ({ carried: typeof value?.antigravity === "boolean" ? value.antigravity : null, nothingSignedIn: null }))
         : Promise.resolve({ carried: null, nothingSignedIn: null });
     void reply.then(
       (value) => {

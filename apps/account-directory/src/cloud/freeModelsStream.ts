@@ -147,12 +147,12 @@ export function usageWatcher(done: (usage: Usage, model: unknown) => Promise<unk
 }
 
 /**
- * The paid fallback's stream, passed through untouched: `ended` runs once
+ * The paid fallback's stream (OpenRouter's), passed through untouched: `ended` runs once
  * however the stream ends (done, broken, or stopped by the person), with the
  * last usage seen (or null) and the text bytes the model wrote, so the call's
  * reservation is always settled.
  */
-export function watchedStream(source: ReadableStream<Uint8Array>, ended: (usage: Usage | null, textBytes: number) => Promise<unknown>): ReadableStream<Uint8Array> {
+export function fallbackStream(source: ReadableStream<Uint8Array>, ended: (usage: Usage | null, textBytes: number) => Promise<unknown>): ReadableStream<Uint8Array> {
   const lines = fallbackAnswerReader();
   const reader = source.getReader();
   let over = false;

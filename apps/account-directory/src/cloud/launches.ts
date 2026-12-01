@@ -39,6 +39,7 @@ import {
   CLOUD_SIGN_IN_END_GRACE_MS,
   CLOUD_PATHS,
   type CloudAutoSizeRefusal,
+  type CloudFreeModelsState,
   type CloudLaunchAttachment,
   type CloudLaunchAutoSize,
   type CloudLaunchList,
@@ -590,14 +591,32 @@ function signInOfRow(row: LaunchRow): CloudLaunchSignIn | null {
   return signIn;
 }
 
-/** What the step shows that only the account knows. */
-/**
- * `freeModel`: the DAEX Free Model the step can offer (they reach the
- * account). `freeModelsDeclined`: the account's stored answer to them is no.
- */
-export type SignInExtras = { freeModel: { modelId: string; label: string } | null; freeModelsDeclined?: boolean; ownComputer: boolean };
 /** `declined`: they run here, and the account's stored answer is no; `consent`: no answer yet. */
 export type FreeModelGate = { kind: "ok" } | { kind: "consent" } | { kind: "declined" } | { kind: "unavailable"; message: string };
+
+/**
+ * What the step shows that only the account knows. `daex`: the DAEX Free
+ * Model the step can offer, with the account's gate for it; null when they
+ * don't reach the account (`freeModelGateOf` answers `unavailable`).
+ */
+export type SignInExtras = {
+  daex: { model: { modelId: string; label: string }; gate: Exclude<FreeModelGate, { kind: "unavailable" }> } | null;
+  ownComputer: boolean;
+};
+
+/**
+ * Whether DAEX Free Models can take a chat for this account now, from its
+ * `freeModels` state: unavailable (not listed here, locked, paused), else the
+ * account's answer. The one rule for the step's offer and its move.
+ */
+export function freeModelGateOf(free: CloudFreeModelsState | null | undefined): FreeModelGate {
+  if (!free || !free.available) return { kind: "unavailable", message: "DAEX Free Models aren't available for your account here." };
+  if (free.locked) return { kind: "unavailable", message: free.locked.sentence };
+  if (free.throttle === "paused") return { kind: "unavailable", message: "DAEX Free Models are paused for your account right now." };
+  if (free.consent === "declined") return { kind: "declined" };
+  if (free.consent !== "granted") return { kind: "consent" };
+  return { kind: "ok" };
+}
 
 /** The first DAEX Free Model: what a chat switches to from its sign-in step while DAEX Free Models can take it. */
 const SWITCH_FREE_MODEL = ADE_FREE_MODELS[0]!;
@@ -660,7 +679,7 @@ async function withSignInFacts<T extends { signIn?: CloudLaunchSignIn | null; st
   // A client that knows Zen's free model: Zen when DAEX Free Models don't reach the account or it said no
   // to them; else the DAEX Free Model (the move asks for a missing yes). Any other client: the DAEX Free
   // Model when they reach the account, else nothing (it says "free with ads" under the offer).
-  const daex = extras?.freeModel && !(deps.zenFreeModel && extras.freeModelsDeclined) ? extras.freeModel : null;
+  const daex = extras?.daex && !(deps.zenFreeModel && extras.daex.gate.kind === "declined") ? extras.daex.model : null;
   const offered = extras ? daex ?? (deps.zenFreeModel ? ZEN_SWITCH_MODEL : null) : null;
   for (const { row, answer } of waiting) {
     const computer = row.instance_id ? await ownedComputer(env, row.user_id, row.instance_id).catch(() => null) : null;

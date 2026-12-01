@@ -8,7 +8,7 @@ import { askAdeFreeModelsConsentAnswer } from "../shared/ModelPicker/AdeFreeMode
 import { reconcileDraftModelControls } from "./draftModelControls";
 import { AI_STATUS_CACHE_UPDATED_EVENT } from "../../lib/aiDiscoveryCache";
 import { subscribeToolInstalled } from "../../lib/toolsCacheEvents";
-import { resolveModelDescriptorWithRuntimeCatalog } from "../shared/ModelPicker/modelCatalog";
+import { resolveModelDescriptorWithRuntimeCatalog, resolveScopedModelDescriptor } from "../shared/ModelPicker/modelCatalog";
 import { fetchSharedRuntimeCatalog } from "../shared/ModelPicker/sharedCatalogFetch";
 
 function isFreeInScope(modelId: string, scopeKey: string): boolean {
@@ -274,7 +274,7 @@ export function useFreeModelsDraft(args: {
       return null;
     }
     const zenControls = reconcileDraftModelControls(
-      resolveModelDescriptorWithRuntimeCatalog(zenModelId, scopeKey),
+      resolveScopedModelDescriptor(zenModelId, scopeKey),
       { reasoningEffort: snapshot.reasoningEffort, fastMode: false },
     );
     return { ...snapshot, modelId: zenModelId, reasoningEffort: zenControls.reasoningEffort, fastMode: false, fastTier: null, cursorCloudServiceTier: null };

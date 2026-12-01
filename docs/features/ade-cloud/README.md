@@ -1189,8 +1189,12 @@ the only caller of `inference.trygravity.ai`.
   when either has no room; when the call ends it becomes the cost OpenRouter reported
   (`usage.cost`), or with none the tokens at the ceiling, or for a stream
   stopped with no usage the bytes sent and the bytes of text streamed back
-  (content, reasoning, tool calls) at the ceiling; a call
-  that never reached OpenRouter, or that it refused, gives it all back. No
+  (content, reasoning, tool calls) at the ceiling. A call OpenRouter
+  refused, or a stream that broke before its answer began, gives it all
+  back; a plain call whose answer was lost (the connection broke, or its
+  body couldn't be read) keeps it all, since its work may have been done,
+  and a lost body answers `free_models_unavailable`. A stream asks for its
+  usage (`stream_options.include_usage`). No
   room, the switch off, or OpenRouter busy or down: the call gets the answer
   it gets without the fallback (Gravity's 429 `provider_rate_limited`, or,
   with every account's minute used, 429 `free_models_limit` with

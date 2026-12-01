@@ -5,7 +5,7 @@ import { ALL, type GravityEnv } from "./gravity";
 import { utcDay } from "./plans";
 import { heldUnder, isCloudSettingValue, readCloudSettings, type CloudSettingValue, type CloudSettings } from "./settings";
 import { logCloud, readTimeSetting, reportCloudFailure, writeSetting } from "./store";
-import { readRefusal, relayHeaders, relayPlain, tokenCount, watchedStream, type UpstreamRefusal } from "./freeModelsStream";
+import { fallbackStream, readRefusal, relayHeaders, relayPlain, tokenCount, type UpstreamRefusal } from "./freeModelsStream";
 
 /**
  * DAEX Free Models' paid fallback: a second upstream (OpenRouter's
@@ -21,9 +21,11 @@ import { readRefusal, relayHeaders, relayPlain, tokenCount, watchedStream, type 
  * account together (`free_models_fallback_daily_usd`) and one account
  * (`free_models_fallback_account_daily_usd`). Before the call one statement
  * reserves the call's worst case against both and fails when either has no
- * room; when the call ends the reservation is corrected to its real cost,
- * and a call that never reached the upstream gives it all back. No room, or
- * the switch off: the call gets the answer it gets without the fallback.
+ * room; when the call ends the reservation is corrected to its real cost.
+ * A call the upstream refused, or a stream that broke before its answer
+ * began, gives it all back; a plain call whose answer was lost keeps it all
+ * (its work may have been done). No room, or the switch off: the call gets
+ * the answer it gets without the fallback.
  */
 
 /**
@@ -145,7 +147,7 @@ async function settleFallback(env: GravityEnv, reservation: FallbackReservation,
   if (all * 2 >= limit && all < limit) await alertSpend(env, reservation.day, all, limit, 50, now, waitUntil);
 }
 
-/** The call never reached the upstream, or the upstream refused it before any work: the reservation and its call go back. */
+/** The upstream refused the call, or a stream broke before its answer began: no work was done, so the reservation and its call go back. */
 async function giveBackFallback(env: GravityEnv, reservation: FallbackReservation): Promise<void> {
   await env.DB.prepare("update cloud_free_model_spend set micros = max(0, micros - ?), calls = max(0, calls - 1) where day = ? and user_id in (?, ?)")
     .bind(reservation.micros, reservation.day, reservation.userId, ALL).run();
@@ -210,7 +212,8 @@ function textOnly(messages: unknown): boolean {
  * `FALLBACK_MAX_REQUEST_BYTES`). Only the listed fields pass; the output limit
  * is held to the alias's and always sent; hosts that keep or train on
  * prompts are refused, and no host above the price ceiling is used. Nothing
- * of the account or the person goes.
+ * of the account or the person goes. A stream asks for its usage
+ * (`stream_options.include_usage`), as Gravity's does.
  */
 function fallbackRequest(body: Record<string, unknown>, model: AdeFreeModel, prices: FallbackPrices): { json: string; bytes: number; stream: boolean; maxTokens: number } | null {
   if (!textOnly(body.messages)) return null;
@@ -223,6 +226,7 @@ function fallbackRequest(body: Record<string, unknown>, model: AdeFreeModel, pri
   out.max_tokens = maxTokens;
   const stream = body.stream === true;
   out.stream = stream;
+  if (stream) out.stream_options = { include_usage: true };
   out.model = `${prices.model}${FALLBACK_ROUTING}`;
   out.provider = { data_collection: "deny", max_price: { prompt: prices.prompt, completion: prices.completion } };
   const json = JSON.stringify(out);
@@ -309,14 +313,23 @@ export type FallbackCall = {
   count: () => Promise<void>;
   /** The call's tokens, counted as any call's. */
   recordTokens: (usage: Record<string, unknown>) => Promise<void>;
-  /** Work after the answer: `waitUntil`, or awaited with none. */
+  /** Work after the answer (give-backs, the settle, owner alerts): `waitUntil`, or awaited with none. */
   keep: (work: Promise<unknown>) => Promise<unknown>;
-  waitUntil: CloudWaitUntil;
-  /** The answer to a request the person stopped. */
-  cancelled: () => Response;
-  /** The person's answer to a refusal of the request itself (400, 413, 422), after Gravity's capacity refused it. */
-  refused: (refusal: UpstreamRefusal) => Response;
 };
+
+/**
+ * What the fallback did with a call: its answer; the person stopped it
+ * (`cancelled`); its plain answer was lost after the call was counted
+ * (`unavailable`); or, after Gravity's capacity refused the call, a refusal
+ * of the request itself (400, 413, 422) for the person. Null: it couldn't
+ * take the call.
+ */
+export type FallbackResult =
+  | { kind: "answer"; response: Response }
+  | { kind: "cancelled" }
+  | { kind: "unavailable" }
+  | { kind: "refused"; refusal: UpstreamRefusal }
+  | null;
 
 /**
  * The call on the paid fallback: its answer, or null when the fallback can't
@@ -325,15 +338,20 @@ export type FallbackCall = {
  * the call the answer it gets without the fallback. Tried first, any refusal
  * is null, so the call goes on to Gravity. After Gravity's capacity refused
  * it, only a refusal of the request itself (400, 413, 422) is the person's
- * answer. A call that wasn't answered is never counted and gives its
- * reservation back.
+ * answer. A call that wasn't answered is never counted. Its reservation
+ * goes back when no work was done (a refusal, or a stream that broke before
+ * its answer began) and stays spent when a plain call's answer was lost.
  */
-export async function callFallback(call: FallbackCall): Promise<Response | null> {
+export async function callFallback(call: FallbackCall): Promise<FallbackResult> {
   const { env, model, now } = call;
+  // The one way work waits past the answer, for the alerts too.
+  const defer: CloudWaitUntil = (work) => {
+    void call.keep(work);
+  };
   const prices = FALLBACK_MODELS[model.alias];
   const sent = prices ? fallbackRequest(call.body, model, prices) : null;
   if (!prices || !sent) return null;
-  const reservation = await reserveFallback(env, call.userId, worstCaseMicros(prices, sent), call.limits, now, call.waitUntil);
+  const reservation = await reserveFallback(env, call.userId, worstCaseMicros(prices, sent), call.limits, now, defer);
   if (!reservation) {
     logFallback("no_room");
     return null;
@@ -342,9 +360,10 @@ export async function callFallback(call: FallbackCall): Promise<Response | null>
   try {
     answer = await fallbackFetch(env, sent.json, sent.stream, call.signal);
   } catch (error) {
-    // Never reached the upstream (or it never answered): the reservation goes back.
-    await call.keep(giveBackFallback(env, reservation));
-    if (call.signal?.aborted) return call.cancelled();
+    // A stream's headers come before its work: one that broke here did nothing, and the reservation goes back.
+    // A plain call may have done its work before its answer was lost: the reservation stays spent.
+    if (sent.stream) await call.keep(giveBackFallback(env, reservation));
+    if (call.signal?.aborted) return { kind: "cancelled" };
     reportCloudFailure("cloud.free_models.fallback_unreachable", { message: error instanceof Error ? error.message : "unknown" });
     return null;
   }
@@ -355,10 +374,10 @@ export async function callFallback(call: FallbackCall): Promise<Response | null>
     logFallback("refused", { status: refused.status, code: refused.code, tried: call.tried });
     // DAEX's key or credit refused: the owner's to fix, never the end of the person's turn.
     if (keyRefused(refused.status, answer.headers)) {
-      await call.keep(noteFallbackRefused(env, refused.status, refused.code, now, call.waitUntil));
+      await call.keep(noteFallbackRefused(env, refused.status, refused.code, now, defer));
       return null;
     }
-    if (call.tried === "after_gravity" && (refused.status === 400 || refused.status === 413 || refused.status === 422)) return call.refused(refused);
+    if (call.tried === "after_gravity" && (refused.status === 400 || refused.status === 413 || refused.status === 422)) return { kind: "refused", refusal: refused };
     return null;
   }
   try {
@@ -377,16 +396,20 @@ export async function callFallback(call: FallbackCall): Promise<Response | null>
   // The reservation becomes the call's real cost, and its tokens count as any call's. Its usage never rides on
   // the chat's next card: that is Gravity's own calls' usage only.
   const ended = (usage: Record<string, unknown> | null, answerBytes: number) => call.keep((async () => {
-    await settleFallback(env, reservation, realCostMicros(prices, usage, { requestBytes: sent.bytes, answerBytes, reserved: reservation.micros }), Date.now(), call.waitUntil);
+    await settleFallback(env, reservation, realCostMicros(prices, usage, { requestBytes: sent.bytes, answerBytes, reserved: reservation.micros }), Date.now(), defer);
     if (usage) await call.recordTokens(usage);
   })());
   const { headers, streams } = relayHeaders(answer);
-  if (streams) return new Response(watchedStream(answer.body!, ended), { status: answer.status, headers });
-  const text = await answer.text().catch((error: unknown) => {
+  if (streams) return { kind: "answer", response: new Response(fallbackStream(answer.body!, ended), { status: answer.status, headers }) };
+  let text: string;
+  try {
+    text = await answer.text();
+  } catch (error) {
+    // The work was done and its answer lost: the reservation stays spent, and the person hears it failed.
     reportCloudFailure("cloud.free_models.fallback_body_failed", { message: error instanceof Error ? error.message : "unknown" });
-    return "";
-  });
+    return { kind: "unavailable" };
+  }
   const relayed = relayPlain(text, answer.status, headers);
   await ended(relayed.usage, new TextEncoder().encode(text).byteLength);
-  return relayed.response;
+  return { kind: "answer", response: relayed.response };
 }

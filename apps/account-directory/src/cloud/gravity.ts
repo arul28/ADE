@@ -783,6 +783,32 @@ function used<T>(read: EarlyRead<T>): T {
   throw read.error;
 }
 
+/** One owner note a week per account for `noteFreeModelsOwnNetwork`. */
+const FREE_MODELS_OWN_NETWORK_ALERT_MS = 7 * 24 * 60 * 60_000;
+
+/**
+ * With Pricing v3 off: a card request for a DAEX Free Models chat came from
+ * the network of the account's own cloud computers. It got no card and
+ * started no meter over; the owner hears once a week per account, with an
+ * abuse row of its own kind. Never blocks.
+ */
+async function noteFreeModelsOwnNetwork(env: GravityEnv, userId: string, asn: number | null, now: number, waitUntil?: CloudWaitUntil): Promise<void> {
+  try {
+    logCloud("cloud.free_models.own_network_request", { userId, asn });
+    await sendOwnerAlert(env, {
+      key: `free_models_cloud_request:${userId}:${Math.floor(now / FREE_MODELS_OWN_NETWORK_ALERT_MS)}`,
+      kind: "free_models_cloud_request",
+      userId,
+      subject: "DAEX Free Models: a card request came from a DAEX Cloud computer's network",
+      reason: "A card request for one of this account's DAEX Free Models chats came from the network of one of this account's own DAEX Cloud computers, not from a phone or laptop. It got no card and started no meter over. Nothing was blocked.",
+      counts: { Network: asn != null ? `AS${asn}` : "unknown" },
+      abuse: true,
+    }, now, waitUntil);
+  } catch (error) {
+    reportCloudFailure("cloud.free_models.own_network_note_failed", { message: error instanceof Error ? error.message : "unknown" });
+  }
+}
+
 /**
  * One card for a turn, shown at the end of its reply. The client asks only
  * while a person has the chat open; every rule is checked again here. An
@@ -824,32 +850,6 @@ function used<T>(read: EarlyRead<T>): T {
  *   this server's clock (`claimCardSlot`). Docked above the prompt box.
  * - `phase: "routed"` (`handleRoutedAd`): a card for a lane the chat made.
  */
-/** One owner note a week per account for `noteFreeModelsOwnNetwork`. */
-const FREE_MODELS_OWN_NETWORK_ALERT_MS = 7 * 24 * 60 * 60_000;
-
-/**
- * With Pricing v3 off: a card request for a DAEX Free Models chat came from
- * the network of the account's own cloud computers. It got no card and
- * started no meter over; the owner hears once a week per account, with an
- * abuse row of its own kind. Never blocks.
- */
-async function noteFreeModelsOwnNetwork(env: GravityEnv, userId: string, asn: number | null, now: number, waitUntil?: CloudWaitUntil): Promise<void> {
-  try {
-    logCloud("cloud.free_models.own_network_request", { userId, asn });
-    await sendOwnerAlert(env, {
-      key: `free_models_cloud_request:${userId}:${Math.floor(now / FREE_MODELS_OWN_NETWORK_ALERT_MS)}`,
-      kind: "free_models_cloud_request",
-      userId,
-      subject: "DAEX Free Models: a card request came from a DAEX Cloud computer's network",
-      reason: "A card request for one of this account's DAEX Free Models chats came from the network of one of this account's own DAEX Cloud computers, not from a phone or laptop. It got no card and started no meter over. Nothing was blocked.",
-      counts: { Network: asn != null ? `AS${asn}` : "unknown" },
-      abuse: true,
-    }, now, waitUntil);
-  } catch (error) {
-    reportCloudFailure("cloud.free_models.own_network_note_failed", { message: error instanceof Error ? error.message : "unknown" });
-  }
-}
-
 async function handleAd(request: Request, env: GravityEnv, userId: string, now: number, waitUntil?: CloudWaitUntil): Promise<Response> {
   const body = await readJson(request);
   if (!body) return badRequest(UNREADABLE_REQUEST_MESSAGE);

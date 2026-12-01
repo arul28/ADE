@@ -379,7 +379,7 @@ async function handleChat(request: Request, env: GravityEnv, userId: string, now
   // while it is off, for an account the meter slowed or paused, and for a yes to terms that name only Gravity.
   let limits: FallbackLimits | null | undefined;
   const fallbackLimitsForCall = async (): Promise<FallbackLimits | null> =>
-    (limits ??= throttle || !yesNamesOtherProviders(consent) ? null : await fallbackLimits(env, now, settings));
+    (limits !== undefined ? limits : (limits = throttle || !yesNamesOtherProviders(consent) ? null : await fallbackLimits(env, now, settings)));
   // Which upstream the call tries first, decided once. The fallback first, while it can take calls: at `only`, every
   // call; otherwise a chat whose present stretch there started in the last few minutes (a change of upstream loses
   // the prompt cache). Past that, its next call tries Gravity first.
@@ -435,13 +435,15 @@ async function handleChat(request: Request, env: GravityEnv, userId: string, now
   const viaFallback = async (tried: FallbackCall["tried"], count: () => Promise<void>): Promise<Response | null> => {
     const callLimits = await fallbackLimitsForCall();
     if (!callLimits) return null;
-    return callFallback({
+    const result = await callFallback({
       env, userId, chatId, body, model, limits: callLimits, now, signal: request.signal, tried, count, keep,
-      waitUntil: waitUntilOr(waitUntil),
       recordTokens: (usage) => recordUsage(env, userId, chatId, null, usage, Date.now()),
-      cancelled: () => openAiError("cancelled", "The request was cancelled.", 499),
-      refused: (refusal) => upstreamRefusal(refusal, model, refuse, "fallback"),
     });
+    if (!result) return null;
+    if (result.kind === "answer") return result.response;
+    if (result.kind === "cancelled") return openAiError("cancelled", "The request was cancelled.", 499);
+    if (result.kind === "unavailable") return refuse("free_models_unavailable");
+    return upstreamRefusal(result.refusal, model, refuse, "fallback");
   };
 
   if (route === "fallback-first") {
