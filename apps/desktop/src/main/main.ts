@@ -4,6 +4,8 @@ import "../shared/envAliasesInit";
 import { describeDaexEnvAliasConflicts, takeDaexEnvAliasConflicts } from "../shared/envAliases";
 import { closeAllCloudPhoneViews } from "./services/adeCloud/registerCloudPhoneViewIpc";
 import { isCloudPhoneViewWindow } from "./services/adeCloud/cloudPhoneViewHost";
+import { isQuickPromptWindow } from "./services/quickPrompt/quickPromptWindow";
+import { registerQuickPrompt } from "./services/quickPrompt/registerQuickPrompt";
 import { stripInheritedProviderHomeEnv, stripParentClaudeSessionEnv } from "../shared/parentAgentEnv";
 import { createLocalPasswordsAccess, registerBrowserTabPasswordsIpc } from "./services/passwords/localPasswordsBridge";
 import { createMessagesIntegrationService } from "./services/messagesIntegration/messagesIntegrationService";
@@ -630,11 +632,13 @@ import { currentProjectAdeDir, resolveDefaultAdeHome, resolveProjectAdeDir } fro
 
 /**
  * ADE's own windows: every BrowserWindow but the hidden offscreen ones that
- * paint a cloud iPhone. For counting and picking windows ("the last window",
- * "a window to show this in"); broadcasts may still reach every window.
+ * paint a cloud iPhone and the quick prompt box. For counting and picking
+ * windows ("the last window", "a window to show this in"); broadcasts may
+ * still reach every window. The box is left out so it can never be "another
+ * window" that keeps DAEX running after the last project window closes.
  */
 function adeWindows(): BrowserWindow[] {
-  return BrowserWindow.getAllWindows().filter((win) => !isCloudPhoneViewWindow(win));
+  return BrowserWindow.getAllWindows().filter((win) => !isCloudPhoneViewWindow(win) && !isQuickPromptWindow(win));
 }
 
 /**
@@ -2377,6 +2381,8 @@ app.whenReady().then(async () => {
 
   const broadcast = (channel: string, payload: unknown) => {
     for (const win of BrowserWindow.getAllWindows()) {
+      // The quick prompt box listens only on its own channels.
+      if (isQuickPromptWindow(win)) continue;
       try {
         win.webContents.send(channel, payload);
       } catch {
@@ -2444,6 +2450,7 @@ app.whenReady().then(async () => {
 
   const broadcastPtyData = (payload: PtyDataEvent) => {
     for (const win of BrowserWindow.getAllWindows()) {
+      if (isQuickPromptWindow(win)) continue;
       if (!shouldSendPtyDataToWebContents(win.webContents, payload.ptyId)) continue;
       try {
         win.webContents.send(IPC.ptyData, payload);
@@ -9340,7 +9347,9 @@ app.whenReady().then(async () => {
    */
   let lastFocusedAdeWindowId: number | null = BrowserWindow.getFocusedWindow()?.id ?? null;
   app.on("browser-window-focus", (_event, window) => {
-    if (!window.isDestroyed()) lastFocusedAdeWindowId = window.id;
+    // The quick prompt box takes the keyboard over other apps; it is never
+    // the window a capture, a link or the box's own send goes to.
+    if (!window.isDestroyed() && !isQuickPromptWindow(window)) lastFocusedAdeWindowId = window.id;
   });
 
   const shutdownOpenCodeServersBestEffort = (): void => {
@@ -11625,6 +11634,19 @@ app.whenReady().then(async () => {
       target.webContents.send(IPC.captureGestureFailed, failure);
       // The coarse fact only; `failure.reason` and its message stay local.
       reportCapture("failed");
+    },
+  });
+  // The quick prompt: off until the person turns it on in Settings › Keyboard.
+  // Its box sends through a project window, picked the way a capture is.
+  registerQuickPrompt({
+    logger: getMachineMainLogger(),
+    globalStatePath,
+    rendererUrl: getRendererUrl,
+    projectWindows: () => adeWindows().filter((win) => !win.isDestroyed()),
+    lastFocusedProjectWindowId: () => lastFocusedAdeWindowId,
+    bringForward: (win) => {
+      activateAdeApp();
+      foregroundAttentionWindow(win);
     },
   });
   // The account bridge is available on the welcome screen, before any project

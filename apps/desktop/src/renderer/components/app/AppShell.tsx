@@ -91,6 +91,7 @@ import { useAppWideSessionAttention } from "../../hooks/useAppWideSessionAttenti
 import { useCtoAttention } from "../../hooks/useCtoAttention";
 import { ActivityPane } from "../activity/ActivityPane";
 import { GlobalCaptureGestureHost } from "../capture/GlobalCaptureGestureHost";
+import { QuickPromptHost } from "../quickPrompt/QuickPromptHost";
 import { useActivitySync } from "../activity/useActivitySync";
 import { useAgentMessageToasts } from "../activity/useAgentMessageToasts";
 import { isActivityRoute } from "../../lib/legacyRoutes";
@@ -1437,6 +1438,9 @@ ${githubReaderPin.key}`;
           in the BACKGROUND, so nothing mounted by a tab could be listening
           when it lands. */}
       <GlobalCaptureGestureHost />
+      {/* The quick prompt box sends through a project window; it asks from
+          outside DAEX, so this listens at shell level too. */}
+      <QuickPromptHost />
       <WorktreeOpenDialogHost />
     </div>
   );

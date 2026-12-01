@@ -167,6 +167,8 @@ The folders `ade-cloud` and `ade-mcp` keep the old name on purpose.
   [Linux](./features/linux-desktop/README.md).
 - [Capture gesture](./features/capture-gesture/README.md): the global
   screenshot chord (both ⌘ / both Ctrl) to the CTO.
+- [Quick prompt](./features/quick-prompt/README.md): a key for the whole
+  computer that opens a small box over any app and writes to the CTO.
 
 ### Setup and settings
 

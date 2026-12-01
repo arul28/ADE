@@ -8157,6 +8157,39 @@ const adeBridge = {
       return () => ipcRenderer.removeListener(IPC.captureGestureFailed, listener);
     },
   },
+  // The quick prompt (`shared/quickPrompt.ts`): this computer's key, so no pin.
+  // The host half is the project window sending for the box; every machine
+  // call it makes carries the CTO home's own pin (`QuickPromptHost.tsx`).
+  quickPrompt: {
+    getStatus: async (): Promise<import("../shared/quickPrompt").QuickPromptStatus> =>
+      ipcRenderer.invoke(IPC.quickPromptGetStatus),
+    setSettings: async (
+      patch: { enabled?: boolean; accelerator?: string | null },
+    ): Promise<import("../shared/quickPrompt").QuickPromptStatus> =>
+      ipcRenderer.invoke(IPC.quickPromptSetSettings, patch),
+    onStatus: (cb: (status: import("../shared/quickPrompt").QuickPromptStatus) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, status: import("../shared/quickPrompt").QuickPromptStatus) => cb(status);
+      ipcRenderer.on(IPC.quickPromptStatusChanged, listener);
+      return () => ipcRenderer.removeListener(IPC.quickPromptStatusChanged, listener);
+    },
+    setCheckMode: async (on: boolean): Promise<{ listening: boolean }> =>
+      ipcRenderer.invoke(IPC.quickPromptSetCheckMode, { on }),
+    onCheckPressed: (cb: () => void) => {
+      const listener = () => cb();
+      ipcRenderer.on(IPC.quickPromptCheckPressed, listener);
+      return () => ipcRenderer.removeListener(IPC.quickPromptCheckPressed, listener);
+    },
+    openBox: async (): Promise<{ outcome: string }> => ipcRenderer.invoke(IPC.quickPromptOpenBox),
+    onHostRequest: (cb: (request: import("../shared/quickPrompt").QuickPromptHostRequest) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, request: import("../shared/quickPrompt").QuickPromptHostRequest) => cb(request);
+      ipcRenderer.on(IPC.quickPromptHostRequest, listener);
+      return () => ipcRenderer.removeListener(IPC.quickPromptHostRequest, listener);
+    },
+    answerHost: async (
+      requestId: string,
+      answer: import("../shared/quickPrompt").QuickPromptHostAnswer,
+    ): Promise<{ accepted: boolean }> => ipcRenderer.invoke(IPC.quickPromptHostAnswer, { requestId, answer }),
+  },
   usage: {
     // `pin` reads that machine's usage (a Settings page for another machine);
     // without it, the tab's own binding answers.

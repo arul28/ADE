@@ -2474,6 +2474,23 @@ declare global {
           ) => void,
         ) => () => void;
       };
+      /**
+       * The quick prompt: this computer's key and the box it opens. Optional,
+       * like `captureGesture`: the hosted web client has no desktop process.
+       */
+      quickPrompt?: {
+        getStatus: () => Promise<import("../shared/quickPrompt").QuickPromptStatus>;
+        setSettings: (patch: { enabled?: boolean; accelerator?: string | null }) => Promise<import("../shared/quickPrompt").QuickPromptStatus>;
+        onStatus: (cb: (status: import("../shared/quickPrompt").QuickPromptStatus) => void) => () => void;
+        /** While on (up to 20 s), a press of the key reaches this window instead of opening the box. */
+        setCheckMode: (on: boolean) => Promise<{ listening: boolean }>;
+        onCheckPressed: (cb: () => void) => () => void;
+        /** Show the box now, as the key would. */
+        openBox: () => Promise<{ outcome: string }>;
+        /** The project window's half: main asks it to read or send for the box. */
+        onHostRequest: (cb: (request: import("../shared/quickPrompt").QuickPromptHostRequest) => void) => () => void;
+        answerHost: (requestId: string, answer: import("../shared/quickPrompt").QuickPromptHostAnswer) => Promise<{ accepted: boolean }>;
+      };
       usage: {
         /** `pin` reads that machine's usage; without it the tab's own binding answers. */
         getAdeStats: (args?: GetAdeUsageStatsArgs, pin?: OpenProjectBinding | null) => Promise<AdeUsageStats | null>;

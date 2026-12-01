@@ -199,6 +199,12 @@ export type GlobalState = {
   builtInBrowserSettings?: BuiltInBrowserSettingsPersisted;
   /** Where the last ADE window sat; read through `parseMainWindowState`. */
   mainWindow?: MainWindowState;
+  /**
+   * The quick prompt's switch and key (`shared/quickPrompt.ts`). Per computer:
+   * it is this machine's keyboard, and main registers the key at launch before
+   * any window could tell it. Read through `sanitizeQuickPromptSettings`.
+   */
+  quickPrompt?: { enabled?: boolean; accelerator?: string | null };
 };
 
 export function readGlobalState(filePath: string): GlobalState {

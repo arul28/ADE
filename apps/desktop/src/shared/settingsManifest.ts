@@ -874,6 +874,18 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     group: "Shortcuts",
   },
   {
+    id: "keyboard.quick-prompt",
+    label: "Quick prompt",
+    keywords: ["quick prompt", "global shortcut", "hotkey", "option space", "ctrl shift space", "floating", "cto", "anywhere", "spotlight", "launcher"],
+    tab: "keyboard",
+    anchor: "quick-prompt",
+    // A key for the whole computer, registered by this desktop's main process
+    // and saved in its own state file. A browser tab cannot take a key outside itself.
+    scope: "machine",
+    web: "hidden",
+    group: "Quick prompt",
+  },
+  {
     id: "keyboard.quick-slots",
     label: "Quick slots",
     keywords: ["keyboard", "shortcut", "chord", "slots", "leader", "one to nine", "composer", "actions"],
