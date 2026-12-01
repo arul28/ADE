@@ -990,6 +990,10 @@ extension RemoteRosterChat {
     )
     session.spawnKind = spawnKind
     session.orchestrationParentSessionId = orchestrationParentSessionId
+    // The row's tool marks and their VoiceOver names: another computer's rows
+    // are built only from here.
+    session.toolUse = toolUse?.uses
+    session.currentTurnStartedAt = currentTurnStartedAt
     // The roster says "waiting on you" without the pending item the owning
     // machine holds. The provider asked, so the row reads Needs you here as it
     // does on that machine, not as a quiet chat.
