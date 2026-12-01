@@ -2,6 +2,7 @@ import type { AgentChatEventEnvelope, AgentChatSession, AgentChatSessionSummary 
 import { isClaudePluginUiOnlyMetaEvent } from "../../shared/claudePluginUi";
 import { isThreadCommentsOnlyMetaEvent } from "../../shared/threadComments";
 import { isPrWatchChangedOnlyMetaEvent } from "../../shared/prWatch";
+import { isSessionModelOnlyMetaEvent } from "../../shared/sessionMetaEvents";
 import { invalidateAgentChatSessionListCache } from "./agentChatSessionListCache";
 import { invalidateSessionListCache } from "./sessionListCache";
 
@@ -97,11 +98,13 @@ export function getChatSessionLocalTouchTimestampForEvent(
   switch (envelope.event.type) {
     case "session_meta_updated":
       // A comment edit, or what a mod draws, is not chat activity: it must
-      // not move the chat up the list or refetch it. Nor is a PR watch change,
-      // which still refetches (`shouldRefreshSessionListForChatEvent`).
+      // not move the chat up the list or refetch it. Nor is a PR watch change
+      // or a model change (an agent or a fallback can make one in many chats),
+      // which still refetch (`shouldRefreshSessionListForChatEvent`).
       return isThreadCommentsOnlyMetaEvent(envelope.event)
         || isClaudePluginUiOnlyMetaEvent(envelope.event)
         || isPrWatchChangedOnlyMetaEvent(envelope.event)
+        || isSessionModelOnlyMetaEvent(envelope.event)
         ? null
         : envelope.timestamp;
     case "approval_request":
@@ -126,7 +129,9 @@ export function getChatSessionLocalTouchTimestampForEvent(
 }
 
 export function shouldRefreshSessionListForChatEvent(envelope: AgentChatEventEnvelope): boolean {
-  return isPrWatchChangedOnlyMetaEvent(envelope.event) || getChatSessionLocalTouchTimestampForEvent(envelope) != null;
+  return isPrWatchChangedOnlyMetaEvent(envelope.event)
+    || isSessionModelOnlyMetaEvent(envelope.event)
+    || getChatSessionLocalTouchTimestampForEvent(envelope) != null;
 }
 
 /**

@@ -6,6 +6,8 @@ import { cn } from "../../ui/cn";
 /**
  * The tag on a free model's row: "Free" (sky, with the gift mark the Free
  * page uses) or "Ad-supported" (quiet outline). iOS draws the same two.
+ * The name comes first: a row narrower than 480 px shows "Ads", so the tag
+ * never cuts the model's name to a few letters.
  */
 export const FreeModelBadge = memo(function FreeModelBadge({ badge }: { badge: FreeModelBadgeKind }) {
   const label = FREE_MODEL_BADGE_LABELS[badge];
@@ -21,7 +23,12 @@ export const FreeModelBadge = memo(function FreeModelBadge({ badge }: { badge: F
       )}
     >
       {badge === "free" ? <Gift size={8} weight="fill" className="shrink-0" aria-hidden /> : null}
-      {label}
+      {badge === "ad-supported" ? (
+        <>
+          <span aria-hidden className="@[480px]/row:hidden">Ads</span>
+          <span className="sr-only @[480px]/row:not-sr-only">{label}</span>
+        </>
+      ) : label}
     </span>
   );
 });

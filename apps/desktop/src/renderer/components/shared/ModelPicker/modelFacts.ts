@@ -163,7 +163,10 @@ export function modelDetailLine(model: ModelDescriptor, options?: { omitProvider
   const family = providerLabel(model.family);
   const sub = subProviderLabel(model);
   const distinctSub = sub && sub.toLowerCase() !== family.toLowerCase() ? sub : null;
-  if (options?.omitProvider) {
+  // A DAEX Free Model is DAEX's own service: its line names that, not the
+  // harness DAEX runs it on, so a narrow row still shows the context size.
+  const ownService = model.providerRoute === "opencode" && model.openCodeProviderId === ADE_FREE_OPENCODE_PROVIDER_ID;
+  if (options?.omitProvider || ownService) {
     if (distinctSub) parts.push(distinctSub);
   } else {
     parts.push(distinctSub ? `${family} · ${distinctSub}` : family);

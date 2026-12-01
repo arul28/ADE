@@ -16687,6 +16687,61 @@ final class ADETests: XCTestCase {
     XCTAssertEqual(service.chatSummaryCache["chat-title-2"]?.permissionMode, "edit")
   }
 
+  /// A model change made somewhere else. The notice updates the cached summary
+  /// and leaves a stamped change for the open chat. `null` clears a field, an
+  /// absent field keeps it, and a notice with no model (a mode change, or an
+  /// older computer) is no model change.
+  @MainActor
+  func testSessionMetaUpdatedModelChangeFoldsNullAndAbsentFields() throws {
+    let service = SyncService(database: makeDatabase(baseURL: makeTemporaryDirectory()))
+    let sessionId = "chat-model-1"
+    let summaryPayload: [String: Any] = [
+      "sessionId": sessionId,
+      "laneId": "lane-1",
+      "provider": "claude",
+      "model": "sonnet",
+      "modelId": "anthropic/claude-sonnet-5",
+      "reasoningEffort": "high",
+      "title": "Chat",
+      "status": "running",
+      "startedAt": "2026-07-08T00:00:00.000Z",
+      "lastActivityAt": "2026-07-08T00:00:00.000Z",
+    ]
+    service.cacheChatSummary(try JSONDecoder().decode(
+      AgentChatSessionSummary.self,
+      from: try JSONSerialization.data(withJSONObject: summaryPayload)
+    ))
+    func apply(_ event: [String: Any]) throws {
+      let payload: [String: Any] = [
+        "sessionId": sessionId,
+        "timestamp": "2026-07-08T00:00:05.000Z",
+        "event": event.merging(["type": "session_meta_updated"]) { current, _ in current },
+      ]
+      let envelope = try JSONDecoder().decode(
+        AgentChatEventEnvelope.self,
+        from: try JSONSerialization.data(withJSONObject: payload)
+      )
+      service.applyChatSessionMetaModeUpdateIfNeeded(envelope: envelope, rawPayload: payload)
+    }
+
+    try apply(["permissionMode": "edit"])
+    XCTAssertNil(service.chatLiveModelChanges[sessionId])
+    XCTAssertEqual(service.chatSummaryCache[sessionId]?.modelId, "anthropic/claude-sonnet-5")
+
+    try apply(["provider": "opencode", "model": "gpt-5.5", "modelId": "opencode/openai/gpt-5.5"])
+    XCTAssertEqual(service.chatSummaryCache[sessionId]?.provider, "opencode")
+    XCTAssertEqual(service.chatSummaryCache[sessionId]?.model, "gpt-5.5")
+    XCTAssertEqual(service.chatSummaryCache[sessionId]?.modelId, "opencode/openai/gpt-5.5")
+    XCTAssertEqual(service.chatSummaryCache[sessionId]?.reasoningEffort, "high")
+    XCTAssertEqual(service.chatLiveModelChanges[sessionId]?.stamp, 1)
+
+    try apply(["provider": "opencode", "model": "big-pickle", "modelId": NSNull(), "reasoningEffort": NSNull()])
+    XCTAssertEqual(service.chatSummaryCache[sessionId]?.model, "big-pickle")
+    XCTAssertNil(service.chatSummaryCache[sessionId]?.modelId)
+    XCTAssertNil(service.chatSummaryCache[sessionId]?.reasoningEffort)
+    XCTAssertEqual(service.chatLiveModelChanges[sessionId]?.stamp, 2)
+  }
+
   func testWorkSubagentSnapshotsDecodeCanonicalDottedLifecycleEvents() throws {
     let json = """
     {
