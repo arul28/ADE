@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { cloudMachineLaneFactsOf, CLOUD_LANE_BRANCH_METADATA } from "../../../shared/cloudLaneLaunch";
 import {
+  CLOUD_WORK_UNREAD_MESSAGE,
   cloudRestingWorkState,
   cloudWorkLaneName,
   type CloudLaneDeleteResult,
@@ -106,10 +107,12 @@ export function createCloudLaneAccount(deps: CloudLaneAccountDeps) {
    */
   const workState = async (args: { instanceId: string; instance?: CloudInstance | null }): Promise<CloudLaneWorkState> => {
     const instance = args.instance !== undefined ? args.instance : await readInstance(args.instanceId).catch((error: unknown) => {
-      // With no record, the check runs on the computer instead of from its backups.
       logger.warn?.("cloud.lane_work_instance_read_failed", { instanceId: args.instanceId, error: getErrorMessage(error) });
       return null;
     });
+    // Read here and not known (the read failed, or it is gone): unknown, with no machine call, which could start it.
+    // A caller's explicit null (a check right after a push, on the computer that ran it) asks the computer.
+    if (args.instance === undefined && !instance) return { unpushed: null, unpushedLanes: [], message: CLOUD_WORK_UNREAD_MESSAGE };
     const resting = await cloudRestingWorkState(instance, instance?.metadata[CLOUD_MACHINE_KEY_METADATA] ?? null, deps.laneBackups ?? null, (error) => {
       logger.warn?.("cloud.lane_work_backups_read_failed", { instanceId: args.instanceId, error: getErrorMessage(error) });
     });

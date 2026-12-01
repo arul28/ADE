@@ -65,6 +65,9 @@ export type CloudLaneWorkState = {
   macAtRest?: true;
 };
 
+/** Why the work isn't checked when the account's read of the computer failed: the check could start it. */
+export const CLOUD_WORK_UNREAD_MESSAGE = `${BRAND.NAME} couldn't read this computer from your account, so it didn't check its work.`;
+
 /** Why a stopped Mac's work isn't checked: the check would start it (`cloudRestingWorkState`). */
 export const CLOUD_MAC_AT_REST_WORK_MESSAGE = `${BRAND.NAME} can't check a stopped Mac for work that isn't on GitHub without starting it.`;
 

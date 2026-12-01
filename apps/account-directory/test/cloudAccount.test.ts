@@ -12499,17 +12499,75 @@ describe("Pricing v3's ad price", () => {
         await sweep();
         expect(computer(harness, MAC).deleted_at).toBeNull();
         expect(saved().backups).toHaveLength(2);
-        // NoMac lets it go: deleted, and the saved work goes with it, once.
+        // NoMac lets it go: deleted. The saved work goes with it, after the delete: storage is down at that
+        // sweep, so it stays for the next one, which takes it, once.
         label = { status: 204 };
+        const storage = memoryBucket();
+        let storageDown = true;
+        harness.env.CLOUD_CHATS = new Proxy(storage, {
+          get: (bucket, key) => {
+            if (key === "list" && storageDown) return async () => { throw new Error("storage down"); };
+            const value = Reflect.get(bucket, key) as unknown;
+            return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(bucket) : value;
+          },
+        });
         await tickAt(clock + MINUTE);
         await sweep();
-        expect(computer(harness, MAC).deleted_at).toBe(clock);
+        const deletedAt = clock;
+        expect(computer(harness, MAC).deleted_at).toBe(deletedAt);
+        expect(saved().backups).toHaveLength(2);
+        storageDown = false;
+        await tickAt(clock + MINUTE);
+        await sweep();
+        expect(computer(harness, MAC).deleted_at).toBe(deletedAt);
         expect(saved()).toEqual({ backups: [], menus: [] });
         const tries = labelDeletes;
         await tickAt(clock + MINUTE);
         await sweep();
         expect(labelDeletes).toBe(tries);
         expect(harness.rows("select action from cloud_power_log where instance_id = ? and action like 'delete%' order by id", MAC)).toEqual([{ action: "delete_waiting" }, { action: "delete" }]);
+      });
+
+      // A delete whose stop of a running Mac fails is no delete: the Mac may still run, so it stays as it is,
+      // still billed and shown, and the person hears it wasn't deleted.
+      it("a delete whose stop NoMac refuses keeps the running Mac shown, and says it wasn't deleted", async () => {
+        harness.exec("update cloud_computers set status = 'running', awake_since = ?, mac_state = 'running', mac_session_id = 'ses_mac' where instance_id = ?", clock, MAC);
+        label = { status: 409, code: "label_in_use" };
+        const nomac = globalThis.fetch;
+        vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if ((init?.method ?? "GET") === "DELETE" && url === "https://nomac.app/api/v1/mac/sessions/ses_mac?confirm=true") return new Response(null, { status: 503 });
+          return nomac(input, init);
+        });
+        const answer = await harness.send(OWNER, "DELETE", `/cloud/instances/${MAC}`, {});
+        expect(answer.status).toBe(503);
+        expect(await answer.json()).toMatchObject({ error: { code: "try_again", message: "DAEX Cloud couldn't stop the Mac, so it wasn't deleted. Try again in a minute." } });
+        expect(computer(harness, MAC)).toMatchObject({ status: "running", mac_delete_after_save_at: null, deleted_at: null });
+        expect((await fromHome("GET", `/cloud/instances/${MAC}`)).status).toBe(200);
+        expect(saved().backups).toHaveLength(2);
+      });
+
+      // NoMac refusing a marked Mac's delete outright (no wait) is tried again an hour later, not every minute.
+      it("a marked Mac whose delete NoMac then refuses outright is tried again hourly, and deleted once it goes", async () => {
+        label = { status: 409, code: "drive_saving" };
+        expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${MAC}`, {})).status).toBe(200);
+        label = { status: 403, code: "forbidden" };
+        await tickAt(clock + MINUTE);
+        await sweep();
+        const refusedAt = labelDeletes;
+        for (let minute = 0; minute < 30; minute += 1) {
+          await tickAt(clock + MINUTE);
+          await sweep();
+        }
+        expect(labelDeletes).toBe(refusedAt);
+        expect(computer(harness, MAC).deleted_at).toBeNull();
+        expect(JSON.parse(computer(harness, MAC).mac_delete_after_save_json as string)).toMatchObject({ refusedTries: 1 });
+        label = { status: 204 };
+        await tickAt(clock + HOUR);
+        await sweep();
+        expect(labelDeletes).toBe(refusedAt + 1);
+        expect(computer(harness, MAC).deleted_at).toBe(clock);
+        expect(saved()).toEqual({ backups: [], menus: [] });
       });
     });
 

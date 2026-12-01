@@ -7,6 +7,7 @@ import {
   cloudLaneJobGrowsDiskOnly,
   cloudLaneJobIsLive,
   cloudLaneJobStageIds,
+  CLOUD_WORK_UNREAD_MESSAGE,
   cloudRestingWorkState,
   type CloudLaneDeleteResult,
   type CloudLaneFreeResult,
@@ -219,6 +220,8 @@ export function createWebCloudLaneLife(deps: WebCloudLaneLifeDeps) {
    */
   const workStateWith = async (api: CloudApiClient, instanceId: string, instance?: CloudInstance | null): Promise<CloudLaneWorkState> => {
     const read = instance !== undefined ? instance : await readComputer(api, instanceId).catch(() => null);
+    // Not read (the read failed, or it is gone): unknown, with no machine call, which could start it.
+    if (!read) return { unpushed: null, unpushedLanes: [], message: CLOUD_WORK_UNREAD_MESSAGE };
     const resting = await cloudRestingWorkState(read, read?.metadata[CLOUD_MACHINE_KEY_METADATA] ?? null, (machineKey) => api.laneBackups(null, machineKey), (error) => {
       forwardSignalToSentry("web.cloud_lane_work_backups_read_failed", { message: errorText(error) }, "cloud_lane_work_backups_read_failed", "info");
     });

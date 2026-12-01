@@ -57,7 +57,7 @@ import {
 import { sendOwnerAlert } from "./blocks";
 import { macMode, macReaches } from "./macSwitch";
 import { readCloudSettings } from "./settings";
-import { MAC_MILLI_PER_MINUTE, cloudSizeFor } from "./plans";
+import { MAC_MILLI_PER_MINUTE, cloudSizeFor, isMeteredStatus } from "./plans";
 import { accountWithUnsettledPhones } from "./credits";
 import { failMacLaunchAtBootCap, macBootJoinCode } from "./launches";
 import type { CloudWaitUntil } from "./analytics";
@@ -567,7 +567,22 @@ export const MAC_DELETE_WAIT_SENTENCES = {
   shutting_down: "The Mac is still shutting down. Try again in a minute.",
   saving: "The Mac is still saving its drive. Try again in a minute.",
   unreachable: "DAEX Cloud couldn't reach the Mac service. Try again in a minute.",
+  /** The delete's stop failed: the Mac may still run, so it stays, shown as it is. */
+  notStopped: "DAEX Cloud couldn't stop the Mac, so it wasn't deleted. Try again in a minute.",
 } as const;
+
+/**
+ * Whether a Mac whose delete NoMac made wait is stopped for sure: its meter
+ * is closed and no session of it still runs (one `stopMac` stopped is
+ * `stopping` or gone). A stop that failed leaves the session running, and
+ * such a Mac is never hidden as deleted.
+ */
+export async function macStoppedForDelete(env: CloudEnv, instanceId: string): Promise<boolean> {
+  const row = await env.DB.prepare("select status, mac_session_id, mac_state from cloud_computers where instance_id = ?")
+    .bind(instanceId).first<{ status: string; mac_session_id: string | null; mac_state: string | null }>();
+  if (!row || isMeteredStatus(row.status)) return false;
+  return row.mac_session_id == null || row.mac_state === "stopping" || row.mac_state === "stopped";
+}
 /** NoMac refused a Mac's delete for a reason that is no wait: reported, never retried as one. */
 export const MAC_DELETE_FAILED_SENTENCE = "DAEX Cloud couldn't delete the Mac. DAEX has been told. Try again later.";
 export const MAC_DELETE_FAILED_CODE = "mac_delete_failed";
@@ -577,7 +592,7 @@ export const MAC_DELETE_FAILED_CODE = "mac_delete_failed";
  * gone (deleted now, or already: 404). A wait is `try_again`: a Mac of the
  * label still runs or shuts down (`label_in_use`), its drive still saves
  * (`label_busy`, `drive_saving`), or NoMac didn't answer or asks to slow down
- * (5xx, a timeout, 429). Anything else is a real refusal: reported, with
+ * (5xx, a timeout, 429). Anything else is a real refusal, with
  * `MAC_DELETE_FAILED_SENTENCE`.
  */
 export function macLabelDeleteError(answer: NomacAnswer, instanceId: string): CloudProviderError | null {
@@ -591,7 +606,8 @@ export function macLabelDeleteError(answer: NomacAnswer, instanceId: string): Cl
     logCloud("cloud.mac_delete_waits", { instanceId, status: answer.status, code });
     return new CloudProviderError(wait, TRY_AGAIN_CODE, 503);
   }
-  reportCloudFailure("cloud.mac_delete_refused", { instanceId, status: answer.status, code }, "cloud-mac");
+  // Reported by the caller, once: a person's delete answers it (502), the sweep once per Mac (`deleteOwedComputers`).
+  logCloud("cloud.mac_delete_refused", { instanceId, status: answer.status, code });
   return new CloudProviderError(MAC_DELETE_FAILED_SENTENCE, MAC_DELETE_FAILED_CODE, 502);
 }
 
@@ -614,7 +630,12 @@ export async function deleteMac(env: CloudEnv, row: ComputerRow, now: number): P
  * asked and why, and for a delete that keeps no lane, what runs once the Mac
  * is gone (`after`: `afterComputerDeleted`; a launch's delete runs none).
  */
-export type MacDeleteAfterSave = { who: string | null; reason: string; after?: { personDeletedLane: boolean } };
+export type MacDeleteAfterSave = {
+  who: string | null;
+  reason: string;
+  /** `laneId`, `machineKey`: the row's, as at the delete (its close clears the lane). */
+  after?: { personDeletedLane: boolean; laneId: string | null; machineKey: string | null };
+};
 
 /**
  * A Mac whose delete NoMac refused for now (`try_again`): stopped already, it

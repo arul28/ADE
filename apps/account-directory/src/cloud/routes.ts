@@ -124,7 +124,7 @@ import {
 import { CloudProviderError, TRY_AGAIN_CODE, cloudErrorMessage, type CloudProvider } from "./provider";
 import { createComputerProvider } from "./computerProvider";
 import { templateDriveFor } from "./macDrives";
-import { hiddenMacInstance, isMacRow, macsStoppedByPerson, markMacDeleteAfterSave, touchMac } from "./macProvider";
+import { MAC_DELETE_WAIT_SENTENCES, hiddenMacInstance, isMacRow, macStoppedForDelete, macsStoppedByPerson, markMacDeleteAfterSave, touchMac } from "./macProvider";
 import { macIdleStopMinutes, macReaches } from "./macSwitch";
 import {
   accountComputerCount,
@@ -1824,11 +1824,17 @@ async function handleDelete(request: Request, env: CloudEnv, computer: ComputerR
     // retry (with no live computer) or the tick finding it gone closes it with the lane kept.
     if (error instanceof ComputerCloseError) providerDeleted = true;
     // A Mac NoMac can't delete yet (its session still shuts down, its drive still saves, or NoMac
-    // didn't answer): it is stopped already, and is gone for the person from now. The sweep deletes it
+    // didn't answer), stopped for sure: it is gone for the person from now. The sweep deletes it
     // and its drive once NoMac lets it go, then runs what this delete runs after (`afterComputerDeleted`),
-    // once. The lane mark and the claim stay for that delete.
-    if (isMacRow(computer) && error instanceof CloudProviderError && error.code === TRY_AGAIN_CODE) {
-      await markMacDeleteAfterSave(env, computer, { who, reason, ...(keepLane ? {} : { after: { personDeletedLane: reason === "user" } }) }, now);
+    // once. The lane mark and the claim stay for that delete. One whose stop failed may still run:
+    // it stays as it is, and the person hears that it wasn't deleted.
+    const macWaits = isMacRow(computer) && error instanceof CloudProviderError && error.code === TRY_AGAIN_CODE;
+    if (macWaits && !await macStoppedForDelete(env, computer.instance_id)) {
+      logCloud("cloud.mac_delete_stop_failed", { userId: computer.user_id, instanceId: computer.instance_id, reason });
+      throw new CloudProviderError(MAC_DELETE_WAIT_SENTENCES.notStopped, TRY_AGAIN_CODE, 503);
+    }
+    if (macWaits) {
+      await markMacDeleteAfterSave(env, computer, { who, reason, ...(keepLane ? {} : { after: { personDeletedLane: reason === "user", laneId: computer.lane_id ?? null, machineKey: computer.machine_key ?? null } }) }, now);
       providerDeleted = true;
       waitsForMac = true;
       logCloud("cloud.mac_delete_after_save", { userId: computer.user_id, instanceId: computer.instance_id, reason });

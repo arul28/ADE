@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOUD_LANE_BRANCH_METADATA, CLOUD_LANE_ID_METADATA, CLOUD_LANE_NAME_METADATA } from "../../../shared/cloudLaneLaunch";
-import { CLOUD_MAC_AT_REST_WORK_MESSAGE, type CloudLaneWorkLane } from "../../../shared/cloudLaneLife";
+import { CLOUD_MAC_AT_REST_WORK_MESSAGE, CLOUD_WORK_UNREAD_MESSAGE, type CloudLaneWorkLane } from "../../../shared/cloudLaneLife";
 import { createCloudLaneLife, type CloudLaneLifeDeps } from "./cloudLaneLife";
 import { CLOUD_FORMER_MACHINE_KEYS_METADATA, CLOUD_MACHINE_KEY_METADATA } from "./cloudMachines";
 import type { CloudInstance, CloudProvider } from "./cloudProvider";
@@ -49,6 +49,8 @@ describe("cloud lane life: the work check", () => {
   let deletedChats: string[];
   /** What the account says of the computer beside the defaults (a running Linux computer). */
   let facts: Partial<CloudInstance>;
+  /** `facts` for a computer the account's read fails for. */
+  const UNREADABLE: Partial<CloudInstance> = {};
   let laneBackups: ReturnType<typeof vi.fn>;
 
   function instance(): CloudInstance {
@@ -57,7 +59,10 @@ describe("cloud lane life: the work check", () => {
 
   function build() {
     const client = {
-      getInstance: vi.fn(async () => instance()),
+      getInstance: vi.fn(async () => {
+        if (facts === UNREADABLE) throw new Error("The account didn't answer.");
+        return instance();
+      }),
       exec,
       listLanesWithoutComputer: vi.fn(async () => []),
       listSavedChats,
@@ -149,6 +154,7 @@ describe("cloud lane life: the work check", () => {
     ["an asleep Linux computer that rested with every lane saved", { status: "stopped", os: "linux", backups: { saved: true, problems: [] } }, { asked: false, unpushed: true, message: null }],
     ["an asleep Linux computer not known as saved", { status: "stopped", os: "linux" }, { asked: true, unpushed: false, message: null }],
     ["a running Mac", { status: "running", os: "mac" }, { asked: true, unpushed: false, message: null }],
+    ["a computer the account's read fails for", UNREADABLE, { asked: false, unpushed: null, message: CLOUD_WORK_UNREAD_MESSAGE }],
   ])("the work check of %s", async (_label, computer, expected) => {
     facts = computer;
     const { lane, machines } = build();
