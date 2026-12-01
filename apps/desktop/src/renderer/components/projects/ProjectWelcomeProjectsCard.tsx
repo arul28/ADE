@@ -45,6 +45,8 @@ type RowContext = {
   onRemove: (row: HomeProjectRow) => void;
   /** A row hidden from this list: list it again. */
   onShowAgain: (row: HomeProjectRow) => void;
+  /** "Hide all" on an "Only on <computer>" line; absent on the web (nothing is kept there). */
+  onHideGroup?: (group: HomeLocalGroup) => void;
   onMerge: (rp: RecentProjectSummary) => void;
   onRowMenu: (menu: { x: number; y: number; key: string }) => void;
 };
@@ -233,23 +235,36 @@ function buildRowItems({
     }
     const open = fold.all === true || fold.open.has(group.key);
     const label = folderCountLabel(group.rows.length, group.computerName);
+    const onHideGroup = ctx.webMode || fold.all === true ? undefined : ctx.onHideGroup;
     // The fold line is a line of the list: the card counts it as a row.
     items.push({
       key: group.key,
       row: true,
       node: (
-        <button
-          key={group.key}
-          type="button"
-          className="ade-welcome-fold"
-          aria-expanded={open}
-          disabled={fold.all === true}
-          title={fold.all === true ? undefined : open ? `Hide the ${label}` : `Show the ${label}`}
-          onClick={() => fold.toggle(group.key)}
-        >
-          <CaretRight size={11} weight="bold" className="ade-welcome-fold-caret" aria-hidden />
-          <span>{label}</span>
-        </button>
+        <div key={group.key} className="ade-welcome-fold-line">
+          <button
+            type="button"
+            className="ade-welcome-fold"
+            aria-expanded={open}
+            disabled={fold.all === true}
+            title={fold.all === true ? undefined : open ? `Hide the ${label}` : `Show the ${label}`}
+            onClick={() => fold.toggle(group.key)}
+          >
+            <CaretRight size={11} weight="bold" className="ade-welcome-fold-caret" aria-hidden />
+            <span>{label}</span>
+          </button>
+          {onHideGroup ? (
+            <button
+              type="button"
+              className="ade-welcome-hidden-toggle ade-welcome-fold-hide"
+              title={`Hide these folders from this list on this computer. Opening one lists it again.`}
+              aria-label={`Hide all ${label} from this list`}
+              onClick={() => onHideGroup(group)}
+            >
+              Hide all
+            </button>
+          ) : null}
+        </div>
       ),
     });
     if (open) for (const row of group.rows) rowItem(row, { namedByGroup: true });

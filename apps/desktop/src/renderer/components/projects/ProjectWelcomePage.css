@@ -701,14 +701,15 @@ html[data-scene="image"] .ade-home-line { font-weight: 500; }
 /* "Only on <computer>": a computer name, so no forced capitals. */
 .ade-welcome-local-head { text-transform: none; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* "12 folders only on <computer>": one quiet line that opens its folders. */
+/* "12 folders only on <computer>": one quiet line that opens its folders, and "Hide all". */
+.ade-welcome-fold-line { display: flex; align-items: center; gap: 4px; min-width: 0; margin-top: 4px; }
+.ade-welcome-fold-hide { flex: none; margin-right: 4px; }
 .ade-welcome-fold {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
+  flex: 1 1 auto;
   min-width: 0;
-  margin-top: 4px;
   padding: 6px 8px;
   border: 0;
   border-radius: var(--radius-md);

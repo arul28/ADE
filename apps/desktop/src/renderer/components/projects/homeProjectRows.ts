@@ -328,10 +328,11 @@ export function buildHomeProjectList(input: HomeProjectListInput): HomeProjectLi
       if (webMode) {
         const computer = recent.remote ? input.webComputersByKey?.get(recent.remote.targetId) : undefined;
         if (!computer?.live) continue;
-        // Removed from this list here, and not opened since.
-        const hiddenAt = input.hidden.get(recentProjectLocationKey(recent));
-        if (hiddenAt != null && ms(recent.lastOpenedAt) <= hiddenAt) continue;
       }
+      // Hidden from this list here ("Hide all" on its group, or a removed
+      // folder of another computer), and not opened since.
+      const hiddenAt = input.hidden.get(recentProjectLocationKey(recent));
+      if (hiddenAt != null && ms(recent.lastOpenedAt) <= hiddenAt) continue;
       localCandidates.push(recent);
       continue;
     }
