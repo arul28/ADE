@@ -72,10 +72,16 @@ export const DAEX_PROJECT_ENTRIES = [
 /** `ade.db` and its side files (`ade.db-wal`, `ade.db.compat.json`, backups). */
 const PROJECT_DB_PREFIX = "ade.db";
 /**
- * Of those, the ones a project might commit (older DAEX tracked `cto`). When
- * git cannot answer they stay, reported, instead of being deleted blind.
+ * When git cannot answer (dubious ownership, a broken repository), only what
+ * no project ever commits goes: these folders, and the files matched by
+ * `isNeverCommittedFile`. Every other DAEX folder stays, reported.
  */
-const PROJECT_ENTRIES_A_PROJECT_MAY_COMMIT = ["cto"];
+const NEVER_COMMITTED_FOLDERS = ["secrets", "cache"];
+
+/** `ade.db*`, `ade.sock`, `local.yaml`, `local.secret.yaml`: machine-local files no project commits. */
+function isNeverCommittedFile(key: string): boolean {
+  return key.startsWith(PROJECT_DB_PREFIX) || key === "ade.sock" || key === "local.yaml" || key === "local.secret.yaml";
+}
 
 /** Machine-home entries a wipe keeps: installed program files and lane code, not data. */
 const KEPT_HOME_ENTRIES = [MACHINE_WIPE_MARKER_FILE, "tools", "bin", "sock", "worktrees"];
@@ -337,7 +343,7 @@ function sweepProjectAdeDir(root: string, adeDirName: string, platform: NodeJS.P
     return;
   }
   const allowed = keySet(DAEX_PROJECT_ENTRIES, platform);
-  const mayCommit = keySet(PROJECT_ENTRIES_A_PROJECT_MAY_COMMIT, platform);
+  const neverCommittedFolders = keySet(NEVER_COMMITTED_FOLDERS, platform);
   const tracked = gitTrackedBelow(adeDir, platform);
   for (const entry of entries) {
     const key = nameKey(entry, platform);
@@ -350,8 +356,11 @@ function sweepProjectAdeDir(root: string, adeDirName: string, platform: NodeJS.P
       continue;
     }
     if (tracked === null) {
-      // Git cannot answer: what a project may commit stays, reported.
-      if (mayCommit.has(key)) {
+      // Git cannot answer: only what no project commits goes; the rest stays, reported.
+      const neverCommitted = entryStat.isDirectory() && !entryStat.isSymbolicLink()
+        ? neverCommittedFolders.has(key)
+        : isNeverCommittedFile(key);
+      if (!neverCommitted) {
         sweep.gaps.add("unverified_project_files");
         continue;
       }
@@ -397,8 +406,31 @@ function sweepProjects(roots: readonly string[], deps: Pick<MachineWipeDeps, "pl
  * a filesystem root.
  */
 function isRecognisedHomeName(adeHome: string, userHome: string, platform: NodeJS.Platform): boolean {
-  if (isProtectedFolder(adeHome, userHome, platform)) return false;
-  return /^\.(daex|ade)(-[a-z0-9._-]+)?$/i.test(path.basename(path.resolve(adeHome)));
+  const real = realPathOr(adeHome);
+  if (isProtectedFolder(real, userHome, platform) || isProtectedFolder(adeHome, userHome, platform)) return false;
+  if (!/^\.(daex|ade)(-[a-z0-9._-]+)?$/i.test(path.basename(real))) return false;
+  // Never inside a repository, and never a repository itself: `ADE_HOME=<repo>/.daex`
+  // would otherwise sweep a project's data folder with no git checks.
+  if (fs.existsSync(path.join(real, ".git")) || fs.existsSync(path.join(path.dirname(real), ".git"))) return false;
+  return true;
+}
+
+/**
+ * The home's contents are a machine home's, not a project's data folder: a
+ * project folder holds `ade.db` and never `projects.json`, which every
+ * machine home has (an old machine home can hold an `ade.db` too).
+ */
+function holdsMachineHomeState(adeHome: string): boolean {
+  if (!machineAdeHomeHoldsState(adeHome)) return false;
+  return !(fs.existsSync(path.join(adeHome, "ade.db")) && !fs.existsSync(path.join(adeHome, "projects.json")));
+}
+
+function realPathOr(target: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
 }
 
 /** Sweeps the home; false when it cannot be listed. */
@@ -470,12 +502,18 @@ async function removeCarriedSignIns(entries: readonly AppliedEntry[]): Promise<n
  * home (`~/.ade` and `~/.daex`), and their overflow parts. Read before the
  * home sweep removes the folders. These are this home's alone.
  */
-function claudeAccountKeychainServices(adeHome: string): string[] {
+function claudeAccountKeychainServices(adeHome: string, otherHomes: readonly string[]): string[] {
   const resolved = path.resolve(adeHome);
   const base = path.basename(resolved);
   const spellings = new Set([resolved]);
-  if (/^\.daex/i.test(base)) spellings.add(path.join(path.dirname(resolved), base.replace(/^\.daex/i, ".ade")));
-  if (/^\.ade/i.test(base)) spellings.add(path.join(path.dirname(resolved), base.replace(/^\.ade/i, ".daex")));
+  // The other spelling names this home only when it is not a home of its own:
+  // during the rename window `~/.ade` and `~/.daex` can be two live installs.
+  const others = new Set(otherHomes.map(realPathOr));
+  const addSpelling = (candidate: string) => {
+    if (!others.has(realPathOr(candidate)) && !others.has(path.resolve(candidate))) spellings.add(candidate);
+  };
+  if (/^\.daex/i.test(base)) addSpelling(path.join(path.dirname(resolved), base.replace(/^\.daex/i, ".ade")));
+  if (/^\.ade/i.test(base)) addSpelling(path.join(path.dirname(resolved), base.replace(/^\.ade/i, ".daex")));
   const services = new Set<string>();
   for (const folder of claudeConfigFolders(path.join(resolved, "provider-homes"))) {
     const relative = path.relative(resolved, folder);
@@ -563,8 +601,9 @@ function clearKeychainOnce(deps: Pick<MachineWipeDeps, "platform" | "run" | "oth
   } catch {
     others = ["unknown"];
   }
-  if (others.length > 0) {
-    // Another DAEX install on this Mac reads the same items.
+  if (others.length > 0 || !marker.homeRecognised) {
+    // Another DAEX install on this Mac reads the same items, or this home is
+    // not one the wipe trusts: leave them.
     addGaps(marker, ["keychain_shared"]);
   } else if (!deleteKeychainServices(DAEX_SHARED_KEYCHAIN_SERVICES, deps.run)) {
     addGaps(marker, ["keychain"]);
@@ -591,6 +630,19 @@ export async function runMachineWipe(
   wipe: { baseUrl: string; machineKey: string; nonce: string; requestedAt: number | null },
 ): Promise<MachineWipeMarker | null> {
   const now = deps.now ?? Date.now;
+  // The same wipe delivered again (its receipt has not reached the account,
+  // or a held file kept it from confirming) is never swept again: the person
+  // may be using DAEX here since. Only the receipt is sent.
+  const earlier = readMarker(deps.adeHome);
+  if (earlier && earlier.nonce === wipe.nonce) {
+    deps.logger.info("account.machine_wipe_redelivered", { finalSweepDone: earlier.finalSweepDone });
+    if (earlier.finalSweepDone && earlier.receipt && !(earlier.desktopRequired && !earlier.desktopAttempted)
+      && await deps.sendReceipt(earlier.receipt, receiptGaps(earlier)).catch(() => false)) {
+      earlier.receipt = null;
+      writeMarker(deps.adeHome, earlier, deps.logger);
+    }
+    return earlier;
+  }
   deps.logger.warn("account.machine_wipe_started", { requestedAt: wipe.requestedAt });
 
   // The receipt, while the identity key still exists.
@@ -604,10 +656,16 @@ export async function runMachineWipe(
   const listed = readProjectRoots(deps.projectRoots, deps.logger);
   const carried = readCarriedSignIns(deps.adeHome);
   const homeRecognised = isRecognisedHomeName(deps.adeHome, deps.userHome, deps.platform)
-    && machineAdeHomeHoldsState(deps.adeHome);
+    && holdsMachineHomeState(deps.adeHome);
+  let otherHomes: string[] | null;
+  try {
+    otherHomes = deps.otherDaexHomes();
+  } catch {
+    otherHomes = null;
+  }
   let claudeServices: string[] = [];
   try {
-    claudeServices = homeRecognised ? claudeAccountKeychainServices(deps.adeHome) : [];
+    claudeServices = homeRecognised ? claudeAccountKeychainServices(deps.adeHome, otherHomes ?? []) : [];
   } catch {
     claudeServices = [];
   }
@@ -664,12 +722,23 @@ export type MachineWipeResume = "none" | "finished" | "pending" | "blocked" | "u
  * or record of copied sign-ins); DAEX must not start. "unsaved": it ran but
  * could not be recorded; DAEX must not start either.
  */
-export async function finishMachineWipe(
-  deps: Omit<MachineWipeDeps, "signReceipt" | "signOut" | "now"> & {
-    /** Sets up what removing a copied sign-in needs (OpenCode's writer); called only when one is pending. */
-    prepareCarriedSignInRemoval?: () => Promise<void>;
-  },
-): Promise<MachineWipeResume> {
+export async function finishMachineWipe(deps: FinishMachineWipeDeps): Promise<MachineWipeResume> {
+  try {
+    return await resumeMachineWipe(deps);
+  } catch (error) {
+    // Anything unexpected while a wipe is unfinished: DAEX must not start
+    // over a home the next start would sweep.
+    deps.logger.warn("account.machine_wipe_resume_failed", { error: error instanceof Error ? error.message : String(error) });
+    return "blocked";
+  }
+}
+
+type FinishMachineWipeDeps = Omit<MachineWipeDeps, "signReceipt" | "signOut" | "now"> & {
+  /** Sets up what removing a copied sign-in needs (OpenCode's writer); called only when one is pending. */
+  prepareCarriedSignInRemoval?: () => Promise<void>;
+};
+
+async function resumeMachineWipe(deps: FinishMachineWipeDeps): Promise<MachineWipeResume> {
   const marker = readMarker(deps.adeHome);
   if (!marker) return "none";
 
@@ -722,24 +791,33 @@ export async function finishMachineWipe(
   return "pending";
 }
 
-/** Every other DAEX home on this computer that holds state, for `otherDaexHomes`. */
-export function otherDaexHomesOnThisComputer(adeHome: string, homes: readonly string[]): string[] {
-  let self: string;
-  try {
-    self = fs.realpathSync(adeHome);
-  } catch {
-    self = path.resolve(adeHome);
+/**
+ * Every other DAEX home on this computer that holds state, for
+ * `otherDaexHomes`: the default spellings of each channel, and any custom
+ * home (`~/.daex-dev`, `~/.ade-something`) found in the user's home folder. A
+ * home this cannot see (an `ADE_HOME` elsewhere) is why a home outside the
+ * user's home also counts as "maybe another": the caller then leaves the
+ * shared keychain items, reported.
+ */
+export function otherDaexHomesOnThisComputer(adeHome: string, userHome: string, defaultHomes: readonly string[]): string[] {
+  const self = realPathOr(adeHome);
+  const candidates = new Set(defaultHomes);
+  for (const entry of listDir(userHome) ?? []) {
+    if (/^\.(daex|ade)(-[a-z0-9._-]+)?$/i.test(entry)) candidates.add(path.join(userHome, entry));
   }
   const out = new Set<string>();
-  for (const home of homes) {
+  for (const home of candidates) {
     let real: string;
     try {
       real = fs.realpathSync(home);
     } catch {
       continue;
     }
-    if (real !== self && machineAdeHomeHoldsState(real)) out.add(real);
+    if (real !== self && fs.statSync(real).isDirectory() && machineAdeHomeHoldsState(real)) out.add(real);
   }
+  // This home is not where a default or custom home is looked for: other
+  // installs may exist that this cannot see.
+  if (path.dirname(self) !== realPathOr(userHome)) out.add("(unknown: this home is outside the user's home)");
   return [...out];
 }
 

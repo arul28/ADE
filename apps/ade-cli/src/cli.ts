@@ -30997,14 +30997,15 @@ async function runServe(
       },
       sendReceipt: (receipt, gaps) => postMachineWipeReceipt(receipt, gaps),
       userHome: wipeUserHome(),
-      otherDaexHomes: () => otherDaexHomesOnThisComputer(layout.adeDir, [...defaultHomeSpellings(null), ...defaultHomeSpellings("alpha")]),
+      otherDaexHomes: () => otherDaexHomesOnThisComputer(layout.adeDir, wipeUserHome(), [...defaultHomeSpellings(null), ...defaultHomeSpellings("alpha")]),
       run: systemCommandRunner,
       logger: headlessProjectLogger,
     }).catch((error: unknown) => {
       headlessProjectLogger.warn("account.machine_wipe_resume_failed", {
         error: error instanceof Error ? error.message : String(error),
       });
-      return "pending" as const;
+      // Unknown state: never start DAEX over a home the next start may sweep.
+      return "blocked" as const;
     });
     // The wipe swept but could not record it: DAEX must not run over a home
     // the next start would sweep again. A home it cannot write is unusable anyway.
@@ -34839,7 +34840,7 @@ async function runServe(
             signOut: () => brainAccountAuthService.signOut(),
             sendReceipt: (receipt, gaps) => postMachineWipeReceipt(receipt, gaps),
       userHome: wipeUserHome(),
-      otherDaexHomes: () => otherDaexHomesOnThisComputer(layout.adeDir, [...defaultHomeSpellings(null), ...defaultHomeSpellings("alpha")]),
+      otherDaexHomes: () => otherDaexHomesOnThisComputer(layout.adeDir, wipeUserHome(), [...defaultHomeSpellings(null), ...defaultHomeSpellings("alpha")]),
             run: systemCommandRunner,
             logger: headlessProjectLogger,
           }, wipe).catch((error: unknown) => {

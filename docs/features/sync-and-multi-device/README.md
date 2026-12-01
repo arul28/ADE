@@ -643,24 +643,33 @@ decides; the computers only carry it out.
      (asked with `git -C <folder>`, so a folder that is its own repository or
      submodule answers for itself), minus anything holding a `.git`. Lane
      `worktrees`, `remote-work` (worktrees with unpushed agent commits),
-     templates, skills and anything unknown stay. When git cannot answer,
-     `cto` stays and is reported.
+     templates, skills and anything unknown stay. When git cannot answer
+     (dubious ownership, a broken repository), only what no project commits
+     goes (`ade.db*`, `ade.sock`, `local*.yaml`, `secrets`, `cache`); every
+     other DAEX folder stays and is reported.
    - **Never follow a link.** A linked DAEX folder is never entered (it may
      lead to `..`, another repository or the project itself) and is reported;
      links inside DAEX's entries are unlinked, never followed.
    - **Delete only on the first sweep.** The wiping brain sweeps, and the
      first start after it sweeps once more, before DAEX can be used again.
      After that nothing is ever deleted; a held file or a failed keychain
-     delete is reported, never retried over data made since.
-   - **Only a recognised home.** The home is swept only when it is named like
-     a DAEX home and holds DAEX state, never the user's home, a folder
-     holding it, or a filesystem root; a project root at those is skipped.
+     delete is reported, never retried over data made since. The same wipe
+     delivered again (same nonce) deletes nothing and only resends the receipt.
+   - **Only a recognised home.** The home is swept only when its real path
+     is named like a DAEX home and holds machine state (`projects.json` or
+     `secrets`, and not a project folder's `ade.db` without `projects.json`),
+     never the user's home, a folder holding it, a filesystem root, a
+     repository, or a folder inside one (`ADE_HOME=<repo>/.daex`); a project
+     root at the user's home or a root is skipped.
      Home `tools`, `bin`, `sock`, `worktrees` and `runtime/brain-run` stay;
      personal chats, including their workspace folders, go.
    - **Keychain (macOS).** DAEX's own Claude account items (named after their
      folders in this home, both spellings, with overflow parts) always go.
-     The items every DAEX install shares go only when this is the only DAEX
-     home on the computer.
+     The items every DAEX install shares go only when this home is recognised
+     and is the only DAEX home found (default spellings and custom
+     `~/.daex-*`/`~/.ade-*` homes; a home outside the user's home counts as
+     "maybe another"). The other spelling's Claude items are skipped when that
+     spelling is a live home of its own.
    - Names compare without case on Windows and macOS.
    What is left travels with the receipt as gap codes (`MACHINE_WIPE_GAPS`,
    never paths), and the machine list shows "Signed out and wiped … · not
@@ -668,8 +677,9 @@ decides; the computers only carry it out.
    bearer; Ed25519 over `daex-machine-wipe-receipt-v1\n<key>\n<nonce>`
    against the stored `pubkey`; compare-then-write in one statement; no
    receipt without a key), goes from the first start after its sweep. A start
-   that cannot record that sweep, or cannot run it yet (an unreadable home,
-   project list or copied-sign-ins record), does not start DAEX. The OS
+   that cannot record that sweep, cannot run it yet (an unreadable home,
+   project list or copied-sign-ins record), or fails unexpectedly while
+   resuming, does not start DAEX. The OS
    credential deletes run only through a command runner the caller passes
    (`systemCommandRunner` in production).
 4. The desktop app watches the DAEX home for the marker (`fs.watch`, no

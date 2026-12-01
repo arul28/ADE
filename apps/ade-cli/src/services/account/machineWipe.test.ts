@@ -5,7 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { claudeKeychainServiceName } from "../../../../desktop/src/main/services/ai/providerCredentialSources";
-import { DAEX_SHARED_KEYCHAIN_SERVICES, finishMachineWipe, machineWipeReceiptMessage, runMachineWipe } from "./machineWipe";
+import {
+  DAEX_SHARED_KEYCHAIN_SERVICES,
+  finishMachineWipe,
+  machineWipeReceiptMessage,
+  otherDaexHomesOnThisComputer,
+  runMachineWipe,
+} from "./machineWipe";
 
 /**
  * "Sign out and wipe" on the wiped computer. The contract is the line between
@@ -74,6 +80,7 @@ function wipeDeps(args: {
   platform?: NodeJS.Platform;
   otherDaexHomes?: string[];
   securityStatus?: number;
+  receiptAccepted?: () => boolean;
 }) {
   const commands: string[][] = [];
   const receipts: Array<{ nonce: string; signature: string; gaps: string[] }> = [];
@@ -90,7 +97,7 @@ function wipeDeps(args: {
       signOut: () => {},
       sendReceipt: async (receipt: { nonce: string; signature: string }, gaps: string[]) => {
         receipts.push({ nonce: receipt.nonce, signature: receipt.signature, gaps });
-        return true;
+        return args.receiptAccepted?.() ?? true;
       },
       run: (command: string, commandArgs: string[]) => {
         commands.push([command, ...commandArgs]);
@@ -255,9 +262,11 @@ describe("runMachineWipe and the first start after it", () => {
     write(path.join(userHome, "projects.json"), "{}");
     write(path.join(userHome, "Documents/thesis.md"), "the person's");
     write(path.join(userHome, ".ade/cache/x"), "a DAEX folder at the home");
-    const { deps, receipts } = wipeDeps({ home: userHome, userHome, projects: [userHome], privateKey });
+    const { deps, receipts, commands } = wipeDeps({ home: userHome, userHome, projects: [userHome], privateKey });
     await runMachineWipe(deps, WIPE);
     await finishMachineWipe(deps);
+    // Audit E: a home the wipe does not trust never clears the shared keychain items.
+    expect(commands).toEqual([]);
     expect(read(path.join(userHome, "secrets/keep.txt"))).toBe("the person's");
     expect(read(path.join(userHome, "Documents/thesis.md"))).toBe("the person's");
     expect(fs.existsSync(path.join(userHome, ".ade/cache/x"))).toBe(true);
@@ -307,18 +316,105 @@ describe("runMachineWipe and the first start after it", () => {
     expect(receipts).toHaveLength(1);
   });
 
-  it("when git cannot answer, keeps CTO memory and reports it", async () => {
+  // Re-audit F: when git cannot answer, only what no project commits goes.
+  it("when git cannot answer, keeps every DAEX folder but secrets and cache, and reports it", async () => {
     const { userHome, home, privateKey } = fixture();
     const project = path.join(userHome, "broken-git");
-    write(path.join(project, ".ade/cto/MEMORY.md"));
-    write(path.join(project, ".ade/cache/x"));
+    for (const file of ["cto/MEMORY.md", "transcripts/chat/1.jsonl", "agents/a.json", "cache/x", "secrets/k.bin", "ade.db", "ade.db-wal", "local.yaml", "local.secret.yaml"]) {
+      write(path.join(project, ".ade", file));
+    }
     // A repository git cannot read (a gitdir pointer to nowhere) stands in for dubious ownership.
     write(path.join(project, ".git"), `gitdir: ${path.join(userHome, "missing-gitdir")}\n`);
     const { deps, receipts } = wipeDeps({ home, userHome, projects: [project], privateKey });
     await runMachineWipe(deps, WIPE);
     await finishMachineWipe(deps);
-    expect(fs.existsSync(path.join(project, ".ade/cto/MEMORY.md"))).toBe(true);
-    expect(fs.existsSync(path.join(project, ".ade/cache"))).toBe(false);
+    expect(left(path.join(project, ".ade"))).toEqual(["agents", "cto", "transcripts"]);
     expect(receipts[0]!.gaps).toContain("unverified_project_files");
+  });
+
+  // Re-audit A: the same wipe delivered again never sweeps again.
+  it("a redelivered wipe deletes nothing and only sends the receipt", async () => {
+    const { userHome, home, project, privateKey } = fixture();
+    let accepted = false;
+    const { deps, receipts } = wipeDeps({ home, userHome, projects: [project], privateKey, receiptAccepted: () => accepted });
+    await runMachineWipe(deps, WIPE);
+    expect(await finishMachineWipe(deps)).toBe("pending");
+    // The person signs back in and works; the account delivers the same wipe again.
+    write(path.join(home, "secrets/new-api-keys.bin"), "theirs");
+    write(path.join(project, ".ade/transcripts/chat/new.jsonl"), "theirs");
+    accepted = true;
+    await runMachineWipe(deps, WIPE);
+    expect(read(path.join(home, "secrets/new-api-keys.bin"))).toBe("theirs");
+    expect(read(path.join(project, ".ade/transcripts/chat/new.jsonl"))).toBe("theirs");
+    expect(receipts.map((receipt) => receipt.nonce)).toEqual(["n0nce", "n0nce"]);
+    expect(await finishMachineWipe(deps)).toBe("finished");
+  });
+
+  // Re-audit B: an unexpected failure while resuming never lets DAEX start.
+  it("an unexpected failure while resuming answers blocked, never throws", async () => {
+    const { userHome, home, project, privateKey } = fixture();
+    const { deps } = wipeDeps({ home, userHome, projects: [project], privateKey });
+    await runMachineWipe(deps, WIPE);
+    // The wiping brain stopped before the keychain step, and the keychain command crashes.
+    const markerPath = path.join(home, "machine-wiped.json");
+    fs.writeFileSync(markerPath, JSON.stringify({ ...JSON.parse(read(markerPath)), keychainDone: false }));
+    const crashing = { ...deps, run: () => { throw new Error("security crashed"); } };
+    await expect(finishMachineWipe(crashing)).resolves.toBe("blocked");
+  });
+
+  // Re-audit C: the other spelling of this home can be a live home of its own.
+  it("never removes the other spelling's Claude items when that spelling is another DAEX home", async () => {
+    const { userHome, home, project, privateKey } = fixture();
+    write(path.join(home, "provider-homes/claude-work/.claude.json"), "{}");
+    const legacyHome = path.join(userHome, ".ade");
+    write(path.join(legacyHome, "projects.json"), "{}");
+    const { deps, commands } = wipeDeps({ home, userHome, projects: [project], privateKey, otherDaexHomes: [legacyHome] });
+    await runMachineWipe(deps, WIPE);
+    const services = commands.map((command) => command.at(-1));
+    expect(services).toContain(claudeKeychainServiceName(path.join(home, "provider-homes/claude-work")));
+    expect(services).not.toContain(claudeKeychainServiceName(path.join(legacyHome, "provider-homes/claude-work")));
+  });
+
+  // Re-audit D: a home inside a repository, also when reached through a link.
+  it.skipIf(process.platform === "win32").each([
+    ["ADE_HOME=<repo>/.daex", (repoHome: string) => repoHome],
+    ["a ~/.daex link to <repo>/.daex", (repoHome: string, userHome: string) => {
+      const link = path.join(userHome, ".daex-linked");
+      fs.symlinkSync(repoHome, link, "dir");
+      return link;
+    }],
+  ] as Array<[string, (repoHome: string, userHome: string) => string]>)("refuses a home inside a repository: %s", async (_label, homeFor) => {
+    const { userHome, privateKey } = fixture();
+    const repo = path.join(userHome, "work", "app");
+    for (const file of ["secrets/k.bin", "projects.json", "ade.db", "transcripts/chat/1.jsonl"]) write(path.join(repo, ".daex", file));
+    commit(repo, [".daex/projects.json"]);
+    const home = homeFor(path.join(repo, ".daex"), userHome);
+    const { deps, receipts } = wipeDeps({ home, userHome, projects: [], privateKey });
+    await runMachineWipe(deps, WIPE);
+    await finishMachineWipe(deps);
+    expect(left(path.join(repo, ".daex")).sort()).toEqual(["ade.db", "machine-wiped.json", "projects.json", "secrets", "transcripts"]);
+    expect(receipts[0]!.gaps).toContain("home_not_recognised");
+  });
+
+  it("refuses a project's data folder used as a home (ade.db without projects.json)", async () => {
+    const { userHome, privateKey } = fixture();
+    const home = path.join(userHome, "elsewhere", ".daex");
+    for (const file of ["secrets/k.bin", "ade.db", "transcripts/chat/1.jsonl"]) write(path.join(home, file));
+    const { deps, receipts } = wipeDeps({ home, userHome, projects: [], privateKey });
+    await runMachineWipe(deps, WIPE);
+    await finishMachineWipe(deps);
+    expect(fs.existsSync(path.join(home, "transcripts/chat/1.jsonl"))).toBe(true);
+    expect(receipts[0]!.gaps).toContain("home_not_recognised");
+  });
+
+  // Re-audit E: custom homes are found; a home outside the user's home is unsure.
+  it("finds custom DAEX homes in the user's home, and is unsure about a home outside it", () => {
+    const { root, userHome, home } = fixture();
+    write(path.join(userHome, ".daex-dev/projects.json"), "{}");
+    write(path.join(userHome, ".ade-empty/readme"), "no state");
+    expect(otherDaexHomesOnThisComputer(home, userHome, [])).toEqual([fs.realpathSync(path.join(userHome, ".daex-dev"))]);
+    const outside = path.join(root, "srv", ".daex");
+    write(path.join(outside, "projects.json"), "{}");
+    expect(otherDaexHomesOnThisComputer(outside, userHome, []).length).toBeGreaterThan(1);
   });
 });
