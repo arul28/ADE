@@ -19,6 +19,8 @@ import {
 const PREFERENCE_STORAGE_KEY = "ade.analytics.enabled.v1";
 const PREFERENCE_EVENT = "ade:analytics-preference-changed";
 const LANDING_STORAGE_KEY = "ade.analytics.marketing.landing.v1";
+const HUMAN_STORAGE_KEY = "ade.analytics.marketing.human.v1";
+const HUMAN_EVENT = "ade:marketing-visitor-verified";
 const DEFAULT_POSTHOG_HOST = "https://us.i.posthog.com";
 
 type AnalyticsPreferenceDetail = { enabled: boolean };
@@ -60,6 +62,87 @@ function safePreferenceRead(): boolean {
   } catch {
     return preferenceOverride ?? true;
   }
+}
+
+/**
+ * Link scanners (mail link-safety checks, chat link previews, search
+ * crawlers) open every `ade-app.dev/open` link in a real browser that claims
+ * to be an ordinary one, run the page and press its links. They made about
+ * 95% of the site's visits. A scanner never moves a mouse the way a person
+ * does, so nothing is sent until the page sees a person: several trusted
+ * mouse moves, a touch, a key press or a scroll wheel. Events captured before
+ * that wait in memory (`heldUntil`, before any quota or dedupe) and go out with
+ * their own page and time once it happens; a page that never sees one sends
+ * nothing. A browser that passed once is remembered.
+ */
+const HUMAN_POINTER_MOVES = 3;
+const HUMAN_SIGNALS = ["pointermove", "pointerdown", "touchstart", "keydown", "wheel"] as const;
+
+let humanVerified = false;
+let humanWatchInstalled = false;
+
+function readHumanFlag(): boolean {
+  try {
+    return window.localStorage.getItem(HUMAN_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function markHuman(): void {
+  if (humanVerified) return;
+  humanVerified = true;
+  for (const type of HUMAN_SIGNALS) window.removeEventListener(type, onHumanSignal, { capture: true });
+  try {
+    window.localStorage.setItem(HUMAN_STORAGE_KEY, "true");
+  } catch {
+    // Remembered for this page load only.
+  }
+  analytics?.releaseHeld();
+  window.dispatchEvent(new CustomEvent(HUMAN_EVENT));
+}
+
+let pointerMoves = 0;
+let lastPointer = "";
+
+function onHumanSignal(event: Event): void {
+  if (!event.isTrusted) return;
+  if (event.type === "pointermove" || event.type === "pointerdown") {
+    const pointer = event as PointerEvent;
+    if (pointer.pointerType === "touch") return markHuman();
+    if (event.type === "pointerdown") return;
+    // An automated click moves the pointer once, straight to its target.
+    const position = `${pointer.screenX},${pointer.screenY}`;
+    if (position === lastPointer) return;
+    lastPointer = position;
+    pointerMoves += 1;
+    if (pointerMoves >= HUMAN_POINTER_MOVES) markHuman();
+    return;
+  }
+  markHuman();
+}
+
+function watchForHuman(): void {
+  if (humanWatchInstalled || typeof window === "undefined") return;
+  humanWatchInstalled = true;
+  if (readHumanFlag()) {
+    humanVerified = true;
+    return;
+  }
+  for (const type of HUMAN_SIGNALS) window.addEventListener(type, onHumanSignal, { capture: true, passive: true });
+}
+
+/** Whether this page has seen a person (or this browser did before). */
+export function isMarketingVisitorVerified(): boolean {
+  if (typeof window === "undefined") return false;
+  watchForHuman();
+  return humanVerified;
+}
+
+export function onMarketingVisitorVerified(listener: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener(HUMAN_EVENT, listener);
+  return () => window.removeEventListener(HUMAN_EVENT, listener);
 }
 
 function browserStorage(): StorageLike | null {
@@ -182,6 +265,7 @@ const analytics =
         storage: analyticsStorage,
         isEnabled: safePreferenceRead,
         context: landingContext(),
+        heldUntil: isMarketingVisitorVerified,
         transport: (payload) => sendToPostHog(captureUrl, payload),
       })
     : null;
@@ -222,6 +306,8 @@ function replayOptedOut(): boolean {
 export function marketingReplayConfig(): { projectToken: string; apiHost: string; distinctId: string } | null {
   if (!analytics || !captureUrl) return null;
   if (replayOptedOut()) return null;
+  // Replay starts once the visit is a person's (see `watchForHuman`).
+  if (!isMarketingVisitorVerified()) return null;
   const distinctId = analytics.replayDistinctId();
   if (!distinctId) return null;
   return { projectToken: projectTokenFromEnv(), apiHost: captureUrl.replace(/\/i\/v0\/e\/$/, ""), distinctId };
