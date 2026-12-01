@@ -84,10 +84,23 @@ macOS-only error. `status` is the capability gate and reports `tools.helper`
 A remote Mac runtime supports everything; a Windows desktop bound to it watches
 and drives over the helper's H.264 stream.
 
-**DAEX Cloud** computers are Linux and run no simulator. The Apple tool still
-shows for a cloud chat, says "Apple simulators stream here from a Mac", and
-offers the person's Macs in its **Runs on** row (`useToolMachines`,
-`workToolStartState.tsx`). The chat's cloud computer shows as "DAEX Cloud".
+A **DAEX Cloud** Linux computer runs no simulator. The Apple tool still shows
+for its chat, says "Apple simulators stream here from a Mac", and offers the
+person's Macs in its **Runs on** row (`useToolMachines`,
+`workToolStartState.tsx`). That chat's computer shows as "DAEX Cloud". The
+account's cloud iPhone shows as "DAEX Cloud iPhone", with its price from the
+account (`useCloudIphonePrice` in `WorkToolPanelBar.tsx`).
+
+A **DAEX Cloud Mac** is a Mac with Xcode, and its runtime ships
+`ade-sim-helper`. Its chat's simulators run on it, as the agent's `daex apple`
+does there (`describeAdeCloudComputer`). `useToolMachines` takes its platform
+from the host's own answer, the account's machine list, then the lane's
+record, so the row shows it first, with the Apple mark, as "DAEX Cloud Mac".
+Opening the tool wakes a stopped cloud Mac (`cloudToolGate.tsx`); a tool that
+can't run on a stopped Linux one never wakes it. For a cloud Mac chat the
+**Runs on** row shows that Mac as its one choice ("This chat's Mac runs the
+simulator. No extra cost."), lists no cloud iPhone, and keeps the person's own
+Macs in a small **Other** menu.
 
 Requests started on a loaded project keep that project's runtime until they
 finish, and live-view cleanup keeps the runtime it acquired the stream on, so a

@@ -8,6 +8,7 @@ import { workToolDefinition } from "./workTools";
 import type { ToolMachine } from "./useToolMachines";
 import { MachineOsMark, WorkToolTileMark } from "./workToolTileMarks";
 import { BRAND } from "../../../shared/brand";
+import { CLOUD_MAC_NAME } from "../../../shared/cloudMac";
 
 type StartAsk = { id: string; label: string; detail: string; icon: ReactNode; prompt: (machine: string) => string };
 
@@ -274,14 +275,18 @@ export function WorkToolPickMachineState({
   read,
   viewOnly,
   onChoose,
-  onAdeCloud = false,
+  onAdeCloud = null,
   note = null,
 }: {
   /** One quiet line under the choices, e.g. why the ADE Cloud iPhone isn't one of them. */
   note?: string | null;
   kind: DeviceKind;
-  /** The chat runs on ADE Cloud: Android comes there later; Apple simulators stream from a Mac. */
-  onAdeCloud?: boolean;
+  /**
+   * The chat runs on a DAEX Cloud computer. Linux: Android comes there later,
+   * and Apple simulators stream from a Mac. Mac: it has no hypervisor, so no
+   * Android emulator.
+   */
+  onAdeCloud?: "mac" | "linux" | null;
   /** The machines that can run it, offline ones too. */
   machines: readonly ToolMachine[];
   /** Whether the account's machine list was read: an unread list is not an empty one. */
@@ -292,10 +297,12 @@ export function WorkToolPickMachineState({
 }) {
   const noun = DEVICE_KINDS[kind].noun;
   const title = kind === "ios"
-    ? (onAdeCloud ? "Apple simulators stream here from a Mac" : "Apple simulators run on a Mac")
-    : onAdeCloud && kind === "android"
-      ? `Android comes to ${BRAND.CLOUD_NAME} later`
-      : `This machine can't run the ${noun}`;
+    ? (onAdeCloud === "linux" ? "Apple simulators stream here from a Mac" : "Apple simulators run on a Mac")
+    : onAdeCloud === "mac" && kind === "android"
+      ? `A ${CLOUD_MAC_NAME} can't run the ${noun}`
+      : onAdeCloud === "linux" && kind === "android"
+        ? `Android comes to ${BRAND.CLOUD_NAME} later`
+        : `This machine can't run the ${noun}`;
   const somewhere = kind === "ios" ? "a Mac" : "a machine that can run it";
   let line: string;
   if (!machines.length && read === "pending") line = "Looking for your machines…";
