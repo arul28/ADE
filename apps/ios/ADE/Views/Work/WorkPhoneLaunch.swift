@@ -102,6 +102,11 @@ struct WorkPhoneLaunchMachine {
   var createLane: @MainActor (WorkPhoneLaunchRun) async throws -> LaneSummary
   /// Removes a lane this start made before anything ran in it.
   var deleteLane: @MainActor (WorkPhoneLaunchRun, _ laneId: String) async throws -> Void
+  /// The lane create again under its id, never queued: names a lane whose
+  /// answer was lost from the machine's ledger (a Discard's cleanup).
+  var findLateLane: @MainActor (WorkPhoneLaunchRun) async throws -> LaneSummary
+  /// Whether any session (chat, CLI, shell) is in the lane now.
+  var laneHasSessions: @MainActor (WorkPhoneLaunchRun, _ laneId: String) async throws -> Bool
   var saveFiles: @MainActor (WorkPhoneLaunchRun) async throws -> [AgentChatFileRef]
   var createChat: @MainActor (WorkPhoneLaunchRun) async throws -> AgentChatSessionSummary
   /// True when every issue linked.
@@ -146,6 +151,12 @@ extension WorkPhoneLaunchMachine {
       deleteLane: { run, laneId in
         try await calls.deleteLane(laneId, target: at(run))
         await refreshLanes()
+      },
+      findLateLane: { run in
+        try await calls.createLane(name: run.plan.newLaneName, target: at(run), commandId: run.laneCommandId, queueWhenOffline: false)
+      },
+      laneHasSessions: { run, laneId in
+        try await calls.laneHasSessions(laneId, target: at(run))
       },
       saveFiles: { run in
         try await calls.saveFiles(run.plan.files, target: at(run))
@@ -363,9 +374,10 @@ final class WorkPhoneLaunchRun {
   /// Retry after a lost answer sends the same create under the same id and
   /// uses its answer: no lookup, no guess. Renewed when the machine answered
   /// the create with an error (it would replay that error), and both when the
-  /// lane is dropped (the next lane is new, and the chat names it). A machine
-  /// that restarted between the create and the Retry lost the answer, so that
-  /// Retry can make a second empty lane or chat: the accepted cost.
+  /// lane is dropped (the next lane is new, and the chat names it). The
+  /// machine keeps these answers on disk, so a restart between the create
+  /// and the Retry loses none (a machine older than that can make a second
+  /// lane or chat there).
   private(set) var laneCommandId = UUID().uuidString.lowercased()
   private(set) var agentCommandId = UUID().uuidString.lowercased()
   /// The files as the bubble shows them now: the phone's own copies until
@@ -377,8 +389,8 @@ final class WorkPhoneLaunchRun {
   /// id before it sends again.
   private var sendAnswerLost = false
   /// The lane's create answer was lost once: the lane stood on its machine
-  /// until the Retry, so someone may work in it by now. The start keeps
-  /// such a lane and never deletes it.
+  /// until the Retry, so someone may work in it by now. A failure keeps such
+  /// a lane; a Discard deletes it only when no session is in it.
   private var laneCameLate = false
 
   init(launchId: String, plan: WorkPhoneLaunchPlan, machine: WorkPhoneLaunchMachine, store: ChatLaunchStore, pendingFileRefs: [AgentChatFileRef]) {
@@ -686,13 +698,40 @@ final class WorkPhoneLaunchRun {
     return workRemoteLaneId(machineKey: machineKey, laneId: laneId)
   }
 
-  /// Ends the record. Offered only once the start stopped.
+  /// Ends the record. Offered only once the start stopped. A lane the start
+  /// made and kept (it came late, or a chat's create answer was lost in it)
+  /// goes too when no session is in it.
   func discard() {
     store?.update(launchId: launchId) { snapshot in
       snapshot.phase = .cancelled
       snapshot.updatedAt = workPhoneLaunchNow()
     }
     WorkPendingUploadPreviewStore.shared.release(shownFileRefs)
+    guard chat == nil, terminal == nil, createdLane != nil || laneCameLate else { return }
+    Task { @MainActor in await self.dropKeptLane() }
+  }
+
+  /// Deletes a kept lane that has no session in it. A lane whose create
+  /// answer never came is named by the same create again (never queued),
+  /// which the machine's ledger answers. A lane with a session in it, or one
+  /// the machine can't be asked about now, stays.
+  private func dropKeptLane() async {
+    do {
+      let lane: LaneSummary
+      if let createdLane {
+        lane = createdLane
+      } else {
+        lane = try await machine.findLateLane(self)
+      }
+      guard try await !machine.laneHasSessions(self, lane.id) else { return }
+      try await machine.deleteLane(self, lane.id)
+      createdLane = nil
+    } catch {
+      CrashReporting.breadcrumb("work.start", message: "kept lane not deleted", data: [
+        "launch": launchId,
+        "error": CrashReporting.redactedErrorDescription(error),
+      ])
+    }
   }
 
   private func setStage(_ stage: ChatLaunchStageId, status: ChatLaunchStageStatus) {
@@ -789,8 +828,9 @@ final class WorkPhoneLaunches {
   }
 
   /// Ends a start that stopped (the card's Discard, the row's Delete).
-  /// Deletes nothing on the machine. False while it still runs: its calls
-  /// can't be taken back mid-way.
+  /// On the machine it deletes only a lane the start made with no session
+  /// in it (`WorkPhoneLaunchRun.discard`). False while it still runs: its
+  /// calls can't be taken back mid-way.
   @discardableResult
   func discard(launchId: String, store: ChatLaunchStore) -> Bool {
     guard store.snapshot(launchId: launchId)?.phase != .running else { return false }

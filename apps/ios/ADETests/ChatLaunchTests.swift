@@ -1098,8 +1098,10 @@ final class ChatLaunchTests: XCTestCase {
   /// A lost answer's Retry sends the same create under the same command id
   /// (the machine's ledger replays the first run's answer) and uses its
   /// answer, with no read before it. An answered error renews the id.
-  /// Dropping the lane deletes it, even one a replayed answer named, and
-  /// renews both ids.
+  /// A failure deletes a lane whose create answered at once and renews both
+  /// ids; it keeps a lane whose answer was lost once. Discard deletes a kept
+  /// lane only when no session is in it, naming a lane whose answer never
+  /// came by the same create again.
   func testPhoneStartRetryNeverMakesASecondChatOrLaneAndKeepsItsIds() async throws {
     let lost = NSError(domain: "ADE", code: 23, userInfo: [NSLocalizedDescriptionKey: "No answer."])
     let refused = NSError(domain: "ADE", code: 99, userInfo: [NSLocalizedDescriptionKey: "Refused."])
@@ -1114,10 +1116,13 @@ final class ChatLaunchTests: XCTestCase {
       let existingLane: LaneSummary?
       var laneCreates: [Result<LaneSummary, Error>] = []
       var chatCreates: [Result<AgentChatSessionSummary, Error>] = []
+      var laneSessions: [Result<Bool, Error>] = []
       /// Every call in order (reads too); `idN` is the Nth distinct command id.
       let calls: [String]
       /// The card after Send and after each Retry.
       let states: [String]
+      /// Discard after the last state.
+      var discards = false
     }
     let lane0 = try lane("lane-0")
     let rows = [
@@ -1156,11 +1161,33 @@ final class ChatLaunchTests: XCTestCase {
           chatCreates: [.failure(refused), .success(try chat("chat-1", lane: "lane-2"))],
           calls: ["lanes.create id1", "chat.create id2 lane-1", "lanes.delete lane-1", "lanes.create id3", "chat.create id4 lane-2", "send chat-1"],
           states: ["failed retry,discard", "completed chat-1"]),
+      // What Discard does to a lane the start kept.
+      Row(name: "Discard after a lost lane answer: the same create names the lane, which goes when empty", existingLane: nil,
+          laneCreates: [.failure(lost), .success(try lane("lane-1"))], laneSessions: [.success(false)],
+          calls: ["lanes.create id1", "lanes.create id1 now", "sessions lane-1", "lanes.delete lane-1"],
+          states: ["failed retry,discard"], discards: true),
+      Row(name: "Discard keeps a late lane with a session in it", existingLane: nil,
+          laneCreates: [.failure(lost), .success(try lane("lane-1"))], chatCreates: [.failure(refused)], laneSessions: [.success(true)],
+          calls: ["lanes.create id1", "lanes.create id1", "chat.create id2 lane-1", "sessions lane-1"],
+          states: ["failed retry,discard", "failed retry,discard"], discards: true),
+      Row(name: "Discard after a lost chat answer deletes the lane only when no chat is in it", existingLane: nil,
+          laneCreates: [.success(try lane("lane-1"))], chatCreates: [.failure(chatLost)], laneSessions: [.success(false)],
+          calls: ["lanes.create id1", "chat.create id2 lane-1", "sessions lane-1", "lanes.delete lane-1"],
+          states: ["failed retry,discard"], discards: true),
+      Row(name: "Discard keeps a late lane when its sessions can't be read", existingLane: nil,
+          laneCreates: [.failure(lost), .success(try lane("lane-1"))], laneSessions: [.failure(lost)],
+          calls: ["lanes.create id1", "lanes.create id1 now", "sessions lane-1"],
+          states: ["failed retry,discard"], discards: true),
+      Row(name: "Discard leaves an existing lane alone", existingLane: lane0,
+          chatCreates: [.failure(refused)],
+          calls: ["chat.create id1 lane-0"],
+          states: ["failed retry,discard"], discards: true),
     ]
     for row in rows {
       let script = ScriptedPhoneStartMachine()
       script.laneCreates = row.laneCreates
       script.chatCreates = row.chatCreates
+      script.laneSessions = row.laneSessions
       let store = ChatLaunchStore()
       let plan = WorkPhoneLaunchPlan(
         kind: .chat, displayText: "Fix the login bug", sentText: "Fix the login bug", files: [], issues: [],
@@ -1178,6 +1205,10 @@ final class ChatLaunchTests: XCTestCase {
         }
         for _ in 0..<500 where store.snapshot(launchId: launchId)?.phase == .running { await Task.yield() }
         states.append(phoneStartState(launchId: launchId, store: store))
+      }
+      if row.discards {
+        XCTAssertTrue(WorkPhoneLaunches.shared.discard(launchId: launchId, store: store), "\(row.name): discard")
+        for _ in 0..<500 { await Task.yield() }
       }
       XCTAssertEqual(script.calls, row.calls, "\(row.name): calls")
       XCTAssertEqual(states, row.states, "\(row.name): card")
@@ -1357,6 +1388,7 @@ private final class ServedOutcome<T> {
 private final class ScriptedPhoneStartMachine {
   var laneCreates: [Result<LaneSummary, Error>] = []
   var chatCreates: [Result<AgentChatSessionSummary, Error>] = []
+  var laneSessions: [Result<Bool, Error>] = []
   private(set) var calls: [String] = []
   private var idNames: [String: String] = [:]
 
@@ -1383,6 +1415,14 @@ private final class ScriptedPhoneStartMachine {
         return try Self.next(&self.laneCreates, "lanes.create")
       },
       deleteLane: { _, laneId in self.calls.append("lanes.delete \(laneId)") },
+      findLateLane: { run in
+        self.calls.append("lanes.create \(self.named(run.laneCommandId)) now")
+        return try Self.next(&self.laneCreates, "lanes.create")
+      },
+      laneHasSessions: { _, laneId in
+        self.calls.append("sessions \(laneId)")
+        return try Self.next(&self.laneSessions, "sessions")
+      },
       saveFiles: { _ in [] },
       createChat: { run in
         self.calls.append("chat.create \(self.named(run.agentCommandId)) \(try run.requireLaneId())")

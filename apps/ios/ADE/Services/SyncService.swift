@@ -16263,7 +16263,8 @@ final class SyncService: ObservableObject {
     setUpLane: Bool = false,
     /// A start's own id for this create, kept across its Retry. The
     /// placeholder branch comes from it, so a repeat sends the same args.
-    commandId: String? = nil
+    commandId: String? = nil,
+    queueWhenOffline: Bool = true
   ) async throws -> LaneSummary {
     var args: [String: Any] = [
       "name": name,
@@ -16298,6 +16299,7 @@ final class SyncService: ObservableObject {
       targetProjectId: targetProjectId,
       targetProjectRootPath: targetProjectRootPath,
       commandId: commandId,
+      queueWhenOffline: queueWhenOffline,
       as: LaneSummary.self
     )
   }
@@ -26661,6 +26663,7 @@ final class SyncService: ObservableObject {
     fallbackToActiveProjectScope: Bool = true,
     keepsProjectForRuntimeAction: Bool = false,
     commandId: String? = nil,
+    queueWhenOffline: Bool = true,
     as type: T.Type
   ) async throws -> T {
     let response = try await sendCommand(
@@ -26672,7 +26675,8 @@ final class SyncService: ObservableObject {
       targetProjectRootPath: targetProjectRootPath,
       fallbackToActiveProjectScope: fallbackToActiveProjectScope,
       keepsProjectForRuntimeAction: keepsProjectForRuntimeAction,
-      commandId: commandId
+      commandId: commandId,
+      queueWhenOffline: queueWhenOffline
     )
     if let payload = response as? [String: Any], payload["queued"] as? Bool == true {
       throw QueuedRemoteCommandError(action: action)
@@ -27151,7 +27155,10 @@ final class SyncService: ObservableObject {
     /// A caller's own command id, for a create it may send again: the host's
     /// ledger answers a repeated id with the same args by the first call's
     /// result (waiting while it runs). Nil makes a new id.
-    commandId requestedCommandId: String? = nil
+    commandId requestedCommandId: String? = nil,
+    /// False for a call worth making only now: with no live machine it
+    /// throws, and it is never put in the queue.
+    queueWhenOffline: Bool = true
   ) async throws -> Any {
     let targetProjectId: String?
     let targetProjectRootPath: String?
@@ -27191,7 +27198,7 @@ final class SyncService: ObservableObject {
         )
       } catch {
         let stillLive = canSendLiveRequests()
-        if attemptedLiveFailurePolicy == .enqueueSafely,
+        if queueWhenOffline, attemptedLiveFailurePolicy == .enqueueSafely,
            syncShouldQueueCommandAfterSendFailure(
           error: error,
           canSendLiveRequests: stillLive,
@@ -27219,7 +27226,7 @@ final class SyncService: ObservableObject {
     guard let policy = commandPolicy(for: action) else {
       throw NSError(domain: "ADE", code: 15, userInfo: [NSLocalizedDescriptionKey: "This action is not available for the current machine. Reconnect to refresh lane capabilities."])
     }
-    guard policy.queueable == true else {
+    guard policy.queueable == true, queueWhenOffline else {
       throw NSError(domain: "ADE", code: 15, userInfo: [NSLocalizedDescriptionKey: "This action requires a live connection to the machine."])
     }
     let queuedCommandId = requestedCommandId ?? makeRequestId()

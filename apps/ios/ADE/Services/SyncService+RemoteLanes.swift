@@ -456,3 +456,22 @@ extension SyncService {
     )
   }
 }
+
+extension SyncService {
+  /// Whether a lane has any session (a chat, a CLI, a shell, an archived
+  /// one too) on its machine, read now. Throws when the list can't be read.
+  func laneHasSessions(laneId: String, targetProjectId: String?, targetProjectRootPath: String?) async throws -> Bool {
+    let raw = try await sendCommand(
+      action: "work.listSessions",
+      args: ["laneId": laneId, "limit": 1],
+      timeoutNanoseconds: LaneRemoteMachinesModel.readTimeoutNanoseconds,
+      targetProjectId: targetProjectId,
+      targetProjectRootPath: targetProjectRootPath,
+      fallbackToActiveProjectScope: false
+    )
+    // A bare array, or `{ sessions }` from a host that answers that shape.
+    if let rows = raw as? [Any] { return !rows.isEmpty }
+    if let rows = (raw as? [String: Any])?["sessions"] as? [Any] { return !rows.isEmpty }
+    throw NSError(domain: "ADE", code: 28, userInfo: [NSLocalizedDescriptionKey: "Could not read the lane's sessions."])
+  }
+}

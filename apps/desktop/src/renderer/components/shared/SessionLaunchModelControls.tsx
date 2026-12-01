@@ -12,6 +12,8 @@ import {
   cursorModeLabel,
   devinModeFromControls,
   openCodePermissionModeForDevin,
+  openCodePermissionModeForPi,
+  piPermissionModeFromControls,
   readUnifiedPermissionFromNativeControls,
   claudeSelectionMode,
 } from "../../lib/nativeLaunchControls";
@@ -31,6 +33,7 @@ import {
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
   OPENCODE_PERMISSION_OPTIONS,
+  PI_PERMISSION_OPTIONS,
   type CodexPermissionPreset,
 } from "./permissionModePickerOptions";
 import { getPermissionOptions } from "./permissionOptions";
@@ -215,6 +218,19 @@ function LaunchNativePermissionControls({
           devinPermissionMode: mode,
           opencodePermissionMode: openCodePermissionModeForDevin(mode),
         })}
+      />
+    );
+  }
+
+  // Pi's tier rides in the OpenCode field (`piPermissionModeFromControls`).
+  if (provider === "pi") {
+    return (
+      <PermissionModePicker
+        ariaLabel="Pi permission mode"
+        selectedValue={piPermissionModeFromControls(nativeControls)}
+        options={PI_PERMISSION_OPTIONS}
+        disabled={disabled}
+        onSelect={(mode) => onNativeControlsChange({ ...nativeControls, opencodePermissionMode: openCodePermissionModeForPi(mode) })}
       />
     );
   }

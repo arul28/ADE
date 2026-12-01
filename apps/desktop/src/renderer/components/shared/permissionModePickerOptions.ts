@@ -17,7 +17,7 @@ import {
   MUSE_PERMISSION_OPTIONS as BASE_MUSE_PERMISSION_OPTIONS,
 } from "../../lib/nativeLaunchControls";
 import type { PermissionOption, SafetyLevel } from "./permissionOptions";
-import { modelPermissionOptions } from "../../../shared/modelPermissions";
+import { modelPermissionOptions, PI_PERMISSION_MODE_LABELS, type PiPermissionMode } from "../../../shared/modelPermissions";
 import type {
   PermissionModeIconKind,
   PermissionModePickerOption,
@@ -92,6 +92,17 @@ export const OPENCODE_PERMISSION_OPTIONS: Array<PermissionModePickerOption<Agent
   { value: "edit", label: "Edit", detail: "Allow edits; ask for the rest.", tone: "amber", icon: "edit" },
   { value: "full-auto", label: "Full auto", detail: "Allow configured OpenCode tools.", tone: "red", icon: "full" },
   { value: "config-toml", label: "Config", detail: "Use OpenCode config files.", tone: "slate", icon: "config" },
+];
+
+/**
+ * Pi's four tiers, the generic words its backend reads from `permissionMode`.
+ * The iPhone shows the same four, in this order, under these labels.
+ */
+export const PI_PERMISSION_OPTIONS: Array<PermissionModePickerOption<PiPermissionMode>> = [
+  { value: "plan", label: PI_PERMISSION_MODE_LABELS.plan, detail: "Read-only.", tone: "purple", icon: "plan" },
+  { value: "default", label: PI_PERMISSION_MODE_LABELS.default, detail: "Asks before each change.", tone: "green", icon: "manual" },
+  { value: "edit", label: PI_PERMISSION_MODE_LABELS.edit, detail: "Edits without asking; asks for the rest.", tone: "amber", icon: "edit" },
+  { value: "full-auto", label: PI_PERMISSION_MODE_LABELS["full-auto"], detail: "Allows every action.", tone: "red", icon: "full" },
 ];
 
 const DROID_PERMISSION_OPTION_PRESENTATION: Record<AgentChatDroidPermissionMode, Pick<PermissionModePickerOption<AgentChatDroidPermissionMode>, "triggerLabel" | "tone" | "icon">> = {
@@ -185,6 +196,7 @@ export function permissionModePresentation(
   if (p === "droid" || p === "factory") return presentationIn(DROID_PERMISSION_OPTIONS, value) ?? FALLBACK_PRESENTATION;
   if (p === "muse") return presentationIn(MUSE_PERMISSION_OPTIONS, value) ?? FALLBACK_PRESENTATION;
   if (p === "devin") return presentationIn(DEVIN_CLI_PERMISSION_OPTIONS, value) ?? FALLBACK_PRESENTATION;
+  if (p === "pi") return presentationIn(PI_PERMISSION_OPTIONS, value) ?? FALLBACK_PRESENTATION;
   return presentationIn(OPENCODE_PERMISSION_OPTIONS, value) ?? FALLBACK_PRESENTATION;
 }
 

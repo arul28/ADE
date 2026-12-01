@@ -538,12 +538,17 @@ command id (`laneCommandId`, `agentCommandId`), which the machine's ledger
 answers once: a repeat with the same args waits for or replays the first
 call's answer. When a create's answer was lost, Retry sends the same create
 under the same id and uses its answer; it never looks for a lane or chat that
-might be this start's. A machine that restarted in between has lost the answer,
-so that Retry can make a second empty lane or chat: the accepted cost. An
-answered error renews the id, and a lane the start made and dropped renews
-both. A lane whose create answer was lost once is never deleted (someone may
-work in it by the time of the Retry): the start keeps it and a Retry runs in
-it. A CLI start whose answer was lost
+might be this start's. The machine keeps the answers of `lanes.create` and
+`chat.create` on disk for 30 minutes (`mobileCommandLedger.ts`; the project
+host and the brain's own ingress both), so a restart in between loses none. A
+machine older than that can make a second lane or chat there. An answered
+error renews the id, and a lane the start made and dropped renews both. A
+failure keeps a lane whose create answer was lost once (someone may work in it
+by the time of the Retry), and a Retry runs in it. Discard deletes a lane the
+start kept only when the machine says no session is in it; a lane whose answer
+never came is named first by the same create again, never queued. A lane with
+a session in it, or one the machine can't be asked about, stays. A CLI start
+whose answer was lost
 blocks Retry: on a machine that lost the answer, a repeat would start a second
 CLI and run the prompt twice.
 

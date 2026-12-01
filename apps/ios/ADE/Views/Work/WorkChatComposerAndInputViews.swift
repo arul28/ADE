@@ -411,6 +411,7 @@ struct WorkComposerControlsRow: View {
   /// name, up to the composer's cap.
   @ScaledMetric(relativeTo: .caption) private var markSize: CGFloat = 10
   @ScaledMetric(relativeTo: .caption) private var chevronSize: CGFloat = 9
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   var body: some View {
     HStack(spacing: 8) {
@@ -492,6 +493,10 @@ struct WorkComposerControlsRow: View {
   private var modelPill: some View {
     let reasoning = reasoningEffort.trimmingCharacters(in: .whitespacesAndNewlines)
     let reasoningLabel = workReasoningChipLabel(reasoning)
+    // The largest text sizes: the name wraps instead of being cut, and the
+    // capsule becomes a rounded box around its lines.
+    let large = dynamicTypeSize.isAccessibilitySize
+    let shape = RoundedRectangle(cornerRadius: large ? 12 : 999, style: .continuous)
     Button {
       onOpenModelPicker?()
     } label: {
@@ -509,8 +514,9 @@ struct WorkComposerControlsRow: View {
         Text(modelDisplayName)
           .font(.caption.weight(.semibold))
           .foregroundStyle(ADEColor.textPrimary)
-          .lineLimit(1)
+          .lineLimit(large ? 3 : 1)
           .truncationMode(.tail)
+          .fixedSize(horizontal: false, vertical: large)
         if let reasoningLabel {
           Text("·")
             .font(.caption2)
@@ -538,11 +544,8 @@ struct WorkComposerControlsRow: View {
       }
       .padding(.horizontal, 8)
       .padding(.vertical, 5)
-      .background(Color.clear, in: Capsule(style: .continuous))
-      .overlay(
-        Capsule(style: .continuous)
-          .stroke(ADEColor.border.opacity(0.22), lineWidth: 0.5)
-      )
+      .background(Color.clear, in: shape)
+      .overlay(shape.stroke(ADEColor.border.opacity(0.22), lineWidth: 0.5))
     }
     .buttonStyle(.plain)
     .disabled(onOpenModelPicker == nil)

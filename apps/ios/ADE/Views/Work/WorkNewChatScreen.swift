@@ -648,6 +648,7 @@ struct WorkNewChatScreen: View {
   var syncService: SyncService { syncPublishes.service }
   @EnvironmentObject var machineFleet: MachineFleet
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   /// Where a start this page runs gets its machine (`WorkPhoneLaunchSource`).
   @Environment(\.workPhoneLaunchSource) var phoneLaunchSource
 
@@ -1712,7 +1713,7 @@ struct WorkNewChatScreen: View {
       // squeeze and its own label truncates, or (large text) starts a row of
       // its own. A new lane on DAEX Cloud joins the computer to the machine
       // pill (`WorkNewChatMachineDropdown`'s `computer`).
-      WorkPillWrapLayout {
+      WorkPillWrapLayout(wrapsBeforeCutting: dynamicTypeSize.isAccessibilitySize) {
         WorkNewChatMachineDropdown(
           options: machineOptions,
           selected: selectedMachineOption,

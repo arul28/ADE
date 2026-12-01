@@ -128,6 +128,7 @@ import {
   devinPermissionModeFromLegacyPermissionMode,
   musePermissionModeFromLegacyPermissionMode,
   nativePermissionToCliMode,
+  piPermissionModeFromGeneric,
   resolveModelPermissionValue,
 } from "../../../shared/modelPermissions";
 import { providerDisplayLabel, providerDisplayName } from "../../../shared/pendingInputLabels";
@@ -693,6 +694,7 @@ import {
   cliPermissionModeForProvider,
   defaultNativeControls,
   openCodePermissionModeForDevin,
+  openCodePermissionModeForPi,
   summarizeNativeControls as summarizeNativeLaunchControls,
 } from "../../lib/nativeLaunchControls";
 import {
@@ -2682,16 +2684,18 @@ function summarizeNativeControls(
 }
 
 /**
- * Pi stores its mode in `permissionMode`, but the composer drives it through
- * the shared OpenCode picker, so the chip has to be seeded from the session's
- * own field or it falls back to the picker's default and misreports the mode.
+ * Pi stores its tier in `permissionMode`; the composer carries it in the
+ * OpenCode word (`openCodePermissionModeForPi`), so the picker is seeded from
+ * the session's own field, or it falls back to the default and misreports the
+ * tier. A chat saved with only the OpenCode word (older builds) reads that,
+ * with Config read as the Ask first it ran as.
  */
-function piPermissionModeToPickerValue(
-  mode: AgentChatPermissionMode | undefined,
+function piSessionOpenCodeCarrier(
+  session: Pick<AgentChatSessionSummary, "permissionMode" | "opencodePermissionMode">,
 ): AgentChatOpenCodePermissionMode | undefined {
-  if (mode === "plan" || mode === "edit" || mode === "full-auto" || mode === "config-toml") return mode;
-  if (mode === "default" || mode === "auto") return "edit";
-  return undefined;
+  const mode = piPermissionModeFromGeneric(session.permissionMode)
+    ?? piPermissionModeFromGeneric(session.opencodePermissionMode);
+  return mode ? openCodePermissionModeForPi(mode) : undefined;
 }
 
 
@@ -3539,6 +3543,7 @@ export function resolveCursorCloudServiceTierOnModelChange(
 
 type LaunchConfigSessionSource = Pick<
   AgentChatSessionSummary,
+  | "provider"
   | "model"
   | "modelId"
   | "reasoningEffort"
@@ -3614,13 +3619,15 @@ function nativeControlsFromLaunchSource(
       CODEX_CONFIG_SOURCES,
       codexFallbacks.codexConfigSource,
     ),
-    opencodePermissionMode: pickStringEnum(
-      source.opencodePermissionMode,
-      OPENCODE_PERMISSION_MODES,
-      OPENCODE_PERMISSION_MODES.includes(source.permissionMode as AgentChatOpenCodePermissionMode)
-        ? source.permissionMode as AgentChatOpenCodePermissionMode
-        : defaults.opencodePermissionMode,
-    ),
+    // A Pi chat's tier is its `permissionMode`, carried in the OpenCode word.
+    opencodePermissionMode: (source.provider === "pi" ? piSessionOpenCodeCarrier(source) : undefined)
+      ?? pickStringEnum(
+        source.opencodePermissionMode,
+        OPENCODE_PERMISSION_MODES,
+        OPENCODE_PERMISSION_MODES.includes(source.permissionMode as AgentChatOpenCodePermissionMode)
+          ? source.permissionMode as AgentChatOpenCodePermissionMode
+          : defaults.opencodePermissionMode,
+      ),
     droidPermissionMode: pickStringEnum(
       source.droidPermissionMode,
       DROID_PERMISSION_MODES,
@@ -8633,8 +8640,7 @@ export function AgentChatPane({
     setCodexSandbox(session.codexSandbox ?? initialNativeControls.codexSandbox);
     setCodexConfigSource(session.codexConfigSource ?? initialNativeControls.codexConfigSource);
     setOpenCodePermissionMode(
-      session.opencodePermissionMode
-        ?? (session.provider === "pi" ? piPermissionModeToPickerValue(session.permissionMode) : undefined)
+      (session.provider === "pi" ? piSessionOpenCodeCarrier(session) : session.opencodePermissionMode)
         ?? initialNativeControls.opencodePermissionMode,
     );
     setDroidPermissionMode(
@@ -12236,6 +12242,11 @@ export function AgentChatPane({
           if (meta.codexSandbox !== undefined) setCodexSandbox(meta.codexSandbox);
           if (meta.codexConfigSource !== undefined) setCodexConfigSource(meta.codexConfigSource);
           if (meta.opencodePermissionMode !== undefined) setOpenCodePermissionMode(meta.opencodePermissionMode);
+          // A Pi chat's tier is `permissionMode` (another device may change it).
+          if (meta.permissionMode !== undefined && sessionsRef.current.find((s) => s.sessionId === envelope.sessionId)?.provider === "pi") {
+            const carrier = piSessionOpenCodeCarrier({ permissionMode: meta.permissionMode ?? undefined });
+            if (carrier) setOpenCodePermissionMode(carrier);
+          }
           if (meta.droidPermissionMode !== undefined) setDroidPermissionMode(meta.droidPermissionMode);
           if (meta.copilotPermissionMode !== undefined) setCopilotPermissionMode(meta.copilotPermissionMode);
           if (meta.copilotContextTier !== undefined) setCopilotContextTier(meta.copilotContextTier);

@@ -3835,6 +3835,13 @@ final class WorkPhoneLaunchPreviewMachine {
         return lane
       },
       deleteLane: { _, _ in },
+      findLateLane: { run in
+        var lane = WorkListPreviewData.hub
+        lane.id = "phone-preview-lane-\(run.launchId.prefix(8))"
+        lane.name = run.plan.newLaneName
+        return lane
+      },
+      laneHasSessions: { _, _ in false },
       saveFiles: { [self] run in
         try await step(.files)
         return workCloudLaunchShownFiles(run.plan.files)
