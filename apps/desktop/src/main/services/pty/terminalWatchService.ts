@@ -23,6 +23,7 @@ import type {
   TerminalSessionChangedEvent,
 } from "../../../shared/types/sessions";
 import type { Logger } from "../logging/logger";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { getErrorMessage } from "../shared/utils";
 import { buildTerminalWatchExcerpt, cleanTerminalOutput } from "./terminalWatchOutput";
 
@@ -685,6 +686,7 @@ export function createTerminalWatchService(deps: TerminalWatchServiceDeps) {
       replaced,
     });
     notifyChat(watch.chatSessionId);
+    markFeatureFound("terminal-watch");
     return { watch: summarize(watch), replaced };
   };
 

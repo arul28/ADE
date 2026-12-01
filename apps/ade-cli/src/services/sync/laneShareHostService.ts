@@ -40,6 +40,7 @@ import {
 } from "./laneShareGrantService";
 import type { LaneShareCloseResult } from "./syncHostService";
 import { carryExpected, markExpected } from "../../../../desktop/src/shared/expectedError";
+import { markFeatureFound } from "../../../../desktop/src/main/services/onboarding/featureFound";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 
 /**
@@ -496,6 +497,7 @@ export function createLaneShareHostService(options: {
         const { grantId, body } = made;
         const record = options.store.put({ grantId, laneId, receiverEmail, rights, createdBy });
         options.logger?.info("lane_share.host_created", { grantId, risk: risk.level, createdBy });
+        markFeatureFound("share-lane");
         refresh();
         changed(grantId, laneId);
         return { grantId, rights: record.rights, risk, createdBy: record.createdBy, directory: body };

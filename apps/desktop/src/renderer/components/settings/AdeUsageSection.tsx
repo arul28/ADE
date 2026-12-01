@@ -49,6 +49,8 @@ import "../usage/usageSurfaces.css";
 import { Banner } from "../ui/notice";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { BRAND } from "../../../shared/brand";
+import { UsageMonthCard } from "../usage/UsageMonthCard";
+import { useRecentStats } from "../projects/ProjectWelcomeHome";
 
 const SCOPE_STORAGE_KEY = "ade.stats.scope.v1";
 const RANGE_STORAGE_KEY = "ade.stats.range.v1";
@@ -1168,6 +1170,9 @@ export function AdeUsageSection() {
               </section>
             ) : null}
 
+            {/* This month across every machine (its own all-time account read, the one Home makes). */}
+            {scope === "account" ? <SettingsMonthRecap /> : null}
+
             {/* The shape of the spend. Shares the metric toggle with the
                 breakdown so every number below reads in the same units. */}
             <section className="kit-card" aria-label="Spend over time">
@@ -1300,3 +1305,10 @@ export function AdeUsageSection() {
     </SettingsColumn>
   );
 }
+
+function SettingsMonthRecap() {
+  const stats = useRecentStats();
+  if (!stats || stats === "unavailable") return null;
+  return <UsageMonthCard stats={stats} />;
+}
+

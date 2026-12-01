@@ -50,6 +50,7 @@ import {
   withUserPath,
 } from "../shared/utils";
 import { createFileWatcherService } from "./fileWatcherService";
+import { markFeatureFound } from "../onboarding/featureFound";
 import { createFileSearchIndexService } from "./fileSearchIndexService";
 import { nonAsarFs } from "../shared/nonAsarFs";
 import { removeTreeOffProcess } from "../shared/removeTreeOffProcess";
@@ -1092,6 +1093,7 @@ export function createFileService({
           reason: "file_write_atomic"
         });
       }
+      markFeatureFound("files");
     },
 
     listWorkspaces(args: FilesListWorkspacesArgs = {}): FilesWorkspace[] {
@@ -1451,6 +1453,7 @@ export function createFileService({
         shouldIgnore: shouldIgnoreForRoot(workspace.rootPath)
       });
       emitLaneMutation(args.workspaceId, "file_write");
+      markFeatureFound("files");
       return receipt;
     },
 
@@ -1458,7 +1461,8 @@ export function createFileService({
       const workspace = resolveWorkspace(args.workspaceId);
       const normalizedRel = assertMutablePathAllowed(workspace.rootPath, args.path);
       const { absPath } = ensureSafePath(workspace.rootPath, args.path, { allowMissing: true });
-      if (!nonAsarFs.existsSync(absPath)) {
+      const created = !nonAsarFs.existsSync(absPath);
+      if (created) {
         withUserPath(() => secureWriteFileWithinRoot(workspace.rootPath, args.path, args.content ?? "", "utf8"));
       }
       invalidateGitStatusCache(workspace.rootPath);
@@ -1471,6 +1475,7 @@ export function createFileService({
         shouldIgnore: shouldIgnoreForRoot(workspace.rootPath)
       });
       emitLaneMutation(args.workspaceId, "file_create");
+      if (created) markFeatureFound("files");
     },
 
     createDirectory(args: FilesCreateDirectoryArgs): void {

@@ -19,6 +19,7 @@ import {
 import { parseDeeplink } from "../../../shared/deeplinks";
 import type { SceneDataPayload } from "../../../shared/sceneDataProjection";
 import { openUrlInAdeBrowser } from "../../lib/openExternal";
+import { markFoundHere } from "../../onboarding/foundFeatures";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { COLORS } from "../lanes/laneDesignTokens";
 import { Dialog } from "../ui/dialog";
@@ -339,6 +340,10 @@ export function SceneFrame({
   const [stage, setStage] = useState<FrameStage | null>(null);
   const current = stage && src !== null && stage.src === src ? stage : null;
   const ready = Boolean(current?.ready);
+  // An agent answered with a live chart, view or form, and it drew here.
+  useEffect(() => {
+    if (ready && !streaming && !drawFailed) markFoundHere("scenes");
+  }, [ready, streaming, drawFailed]);
   const settled = Boolean(current?.settled);
   const frameShown = Boolean(current?.revealed);
   const readyRef = useRef(false);

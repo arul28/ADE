@@ -118,6 +118,7 @@ import type {
   SetPrReviewThreadResolvedArgs,
   SetPrReviewThreadResolvedResult,
   ReactToPrCommentArgs,
+  LaneCreatedOrigin,
 } from "../../../shared/types";
 import { GITHUB_CREDENTIAL_STORE_UNREADABLE_COPY } from "../../../shared/types";
 import type { AdeDb, SqlValue } from "../state/kvDb";
@@ -127,6 +128,7 @@ import { createPrListFilterOps } from "./prListFilters";
 import { createPrGithubReadCache, githubRepoKey } from "./prGithubReadCache";
 import { createKeyedPromiseCache } from "../../../shared/expiringPromiseCache";
 import type { createLaneService } from "../lanes/laneService";
+import { markFeatureFound } from "../onboarding/featureFound";
 import type { createOperationService } from "../history/operationService";
 import type { createGithubService } from "../github/githubService";
 import { createGithubMediaResolver } from "../github/githubMediaResolver";
@@ -5220,6 +5222,7 @@ export function createPrService({
 
   const createLaneFromPrBranch = async (
     args: CreateLaneFromPrBranchArgs,
+    options: { origin?: LaneCreatedOrigin } = {},
   ): Promise<CreateLaneFromPrBranchResult> => {
     const preflight = await buildCreateLaneFromPrBranchPreflight(args);
     if (!preflight.canCreate || !preflight.importBranchRef || !preflight.headBranch) {
@@ -5261,7 +5264,7 @@ export function createPrService({
         branchRef: preflight.importBranchRef,
         name: preflight.targetLaneName,
         ...(preflight.baseBranch ? { baseBranch: preflight.baseBranch } : {}),
-      });
+      }, options.origin ? { origin: options.origin } : {});
       if (preflight.headSha) {
         const importedHead = await runGit(["rev-parse", "HEAD"], {
           cwd: lane.worktreePath,
@@ -8176,6 +8179,16 @@ export function createPrService({
     if (args.source === "agent") {
       attachNewStackLayerToParentChats({ prId, laneId: lane.id });
     }
+    // The PR exists on GitHub and its row is filed.
+    markFeatureFound("prs");
+    // Stacked: the base is another worktree lane's branch. The main checkout
+    // sits on the default branch, so a PR into it is not a stack.
+    if (allLanes.some((entry) => entry.id !== lane.id
+      && entry.laneType !== "primary"
+      && !entry.archivedAt
+      && branchNameFromRef(entry.branchRef) === baseBranch)) {
+      markFeatureFound("stacked-prs");
+    }
     return withStack;
   };
 
@@ -8761,6 +8774,8 @@ export function createPrService({
           metadataPatch: { mergeCommitSha, branchDeleted, laneArchived: false },
         });
       } catch { /* already finished -- ignore */ }
+      // GitHub merged it, though no local row will record it.
+      markFeatureFound("prs");
       return { branchDeleted, laneArchived: false };
     }
 
@@ -8781,6 +8796,8 @@ export function createPrService({
       deleteRemoteBranch: Boolean(args.deleteRemoteBranch),
       operationId,
     });
+    // GitHub merged the PR: this is the one point both merge paths reach.
+    markFeatureFound("prs");
     return { branchDeleted: cleanup.branchDeleted, laneArchived: cleanup.laneArchived };
   };
 
@@ -10870,8 +10887,11 @@ export function createPrService({
       return await preflightCreateLaneFromPrBranch(args);
     },
 
-    async createLaneFromPrBranch(args: CreateLaneFromPrBranchArgs): Promise<CreateLaneFromPrBranchResult> {
-      return await createLaneFromPrBranch(args);
+    async createLaneFromPrBranch(
+      args: CreateLaneFromPrBranchArgs,
+      options: { origin?: LaneCreatedOrigin } = {},
+    ): Promise<CreateLaneFromPrBranchResult> {
+      return await createLaneFromPrBranch(args, options);
     },
 
     async cleanupBranch(args: CleanupPrBranchArgs): Promise<CleanupPrBranchResult> {
@@ -11436,6 +11456,7 @@ export function createPrService({
           headSha: pr.head_sha ?? null,
         });
         markHotRefresh([pr.id]);
+        markFeatureFound("pr-watch");
       }
       const summary = record ? prChatWatchSummary(record, { githubPrNumber: pr.github_pr_number }) : null;
       emitPrEvent?.({

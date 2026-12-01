@@ -1,6 +1,7 @@
 import { normalizeCompactionSettings } from "../../../shared/compactionSettings";
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { CLOUD_DEFAULT_TIER_SETTING_KEY } from "../../../shared/cloudTiers";
+import { markFeatureFound } from "../onboarding/featureFound";
 import {
   resolveContinueAfterRestart,
   writeSavedContinueAfterRestart,
@@ -2622,22 +2623,6 @@ async function ensureLanePreviewInfo(runtime: AdeRuntime, laneId: string): Promi
 
 function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
   const laneService = runtime.laneService as unknown as OpaqueService;
-  const findLaneForArchive = async (laneId: string) => {
-    if (typeof runtime.laneService.list !== "function") return null;
-    return runtime.laneService
-      .list({ includeArchived: true, includeStatus: false })
-      .then((lanes) => lanes.find((lane) => lane.id === laneId) ?? null)
-      .catch(() => null);
-  };
-  const notifyLaneArchived = (lane: Awaited<ReturnType<typeof findLaneForArchive>>): void => {
-    if (!lane) return;
-    runtime.automationService?.onLaneArchived?.({
-      laneId: lane.id,
-      laneName: lane.name,
-      branchRef: lane.branchRef,
-      folder: lane.folder ?? null,
-    });
-  };
   /**
    * The lane id a positional lane action runs against. Two callers hand it over
    * two ways: a CLI command sends it positionally (an `argsList` holding one
@@ -2719,15 +2704,11 @@ function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
     },
     archive: async (args?: { laneId?: string }): Promise<void> => {
       const laneId = requireNonEmptyString(args?.laneId, "laneId");
-      const lane = await findLaneForArchive(laneId);
       // Docker teardown runs inside `laneService.archive` via the late-bound
       // env-teardown hook, so every archive path gets it, not just this one.
+      // The lane.archived automation runs from the lane's lifecycle event.
       await runtime.laneService.archive({ laneId });
-      try {
-        releaseLaneRuntimeResources(runtime, laneId);
-      } finally {
-        notifyLaneArchived(lane);
-      }
+      releaseLaneRuntimeResources(runtime, laneId);
     },
     delete: async (args?: DeleteLaneArgs): Promise<DeleteLaneResult> => {
       const laneId = requireNonEmptyString(args?.laneId, "laneId");
@@ -2754,7 +2735,6 @@ function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
       if (args?.confirmation !== "RECLAIM") {
         throw new Error('archiveAndReclaim requires confirmation: "RECLAIM".');
       }
-      const lane = await findLaneForArchive(laneId);
       const teardownEnv = await buildLaneEnvTeardown(runtime, laneId, { includeArchived: true });
       const result = await runtime.laneService.archiveAndReclaim(
         {
@@ -2763,13 +2743,7 @@ function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
           ...(args.forceDirty === true ? { forceDirty: true } : {}),
         },
         {
-          onArchived: () => {
-            try {
-              releaseLaneRuntimeResources(runtime, laneId);
-            } finally {
-              notifyLaneArchived(lane);
-            }
-          },
+          onArchived: () => releaseLaneRuntimeResources(runtime, laneId),
           teardownEnv,
         },
       );
@@ -3872,6 +3846,7 @@ function buildGithubDomainService(runtime: AdeRuntime): OpaqueService | null {
       await githubService.setGhAccountSharing({ enabled });
       // Reached only after the vault accepted the change; a refusal throws above.
       captureGhAccountSharingAnalytics({ analytics: runtime.productAnalyticsService, surface: "api", enabled });
+      if (enabled) markFeatureFound("issues");
       return githubService.getStatus();
     },
   };
@@ -5304,6 +5279,7 @@ async function requestIntegrationConnectWithAnalytics(
       adapters: integrationConnectAdapters(runtime),
     }, args);
     capture(!result.connected ? "cancelled" : result.method === "already" ? "kept" : "completed");
+    if (result.connected && result.method !== "already") markFeatureFound("connect-cards");
     return result;
   } catch (error) {
     capture("failed");
@@ -5367,8 +5343,10 @@ function buildMcpRegistryDomainService(runtime: AdeRuntime): OpaqueService {
                 requestChatInput: (input) => agentChatService.requestChatInput(input),
                 connectIntegration: (connectArgs) => requestIntegrationConnectWithAnalytics(runtime, agentChatService, connectArgs),
               }, args);
-              if (result.added) capture("completed");
-              else if ("already" in result) capture("kept");
+              if (result.added) {
+                capture("completed");
+                markFeatureFound("connect-cards");
+              } else if ("already" in result) capture("kept");
               else if ("declined" in result) capture("cancelled");
               return result;
             } catch (error) {

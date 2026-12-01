@@ -471,7 +471,7 @@ import { createAdeCliService } from "./services/cli/adeCliService";
 import { runAdeCliAutoInstall } from "./services/cli/adeCliAutoInstall";
 import { createDevToolsService } from "./services/devTools/devToolsService";
 import { createOnboardingService } from "./services/onboarding/onboardingService";
-import { createAutomationService } from "./services/automations/automationService";
+import { createAutomationService, dispatchLaneAutomation } from "./services/automations/automationService";
 import { createAutomationPlannerService } from "./services/automations/automationPlannerService";
 import { createAutomationSecretService } from "./services/automations/automationSecretService";
 import { createProjectSecretService } from "./services/secrets/projectSecretService";
@@ -4820,6 +4820,7 @@ app.whenReady().then(async () => {
       onLifecycleEvent: (event) => {
         emitProjectEvent(projectRoot, IPC.lanesLifecycleEvent, event);
         if (event.laneId) searchServiceHolder.current?.notifyLaneActivity(event.laneId);
+        dispatchLaneAutomation(automationService, event);
         // A deleted or archived lane's browser tabs stay open and become free.
         if ((event.type === "lane-archived" || event.type === "lane-deleted") && event.laneId) {
           builtInBrowserService.releaseLaneTabs({ laneId: event.laneId });

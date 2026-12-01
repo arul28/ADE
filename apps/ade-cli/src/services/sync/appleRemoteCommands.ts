@@ -2,6 +2,7 @@ import type { SyncRemoteCommandAction, SyncRemoteCommandPolicy } from "../../../
 import { isAppleLaneDeviceOrigin, type AppleLaneDeviceOrigin } from "../../../../desktop/src/shared/types/iosSimulator";
 import { isAllowedAdeAction } from "../../../../desktop/src/main/services/adeActions/actionPolicy";
 import { externalChatContext } from "../../../../desktop/src/main/services/chat/externalChats";
+import { markFeatureFound } from "../../../../desktop/src/main/services/onboarding/featureFound";
 import {
   parseForeignCallerSessionId,
   remoteAgentHolderLabel,
@@ -523,6 +524,7 @@ export function createAppleRemoteCommandHandlers(deps: {
         });
         // Says the viewer may send a live finger (`apple.input` kind `touch`)
         // rather than a tap or a drag replayed once the finger lifts.
+        markFeatureFound("simulator-on-phone");
         return { ...ticket, liveTouch: typeof service.touch === "function" };
       },
     },
