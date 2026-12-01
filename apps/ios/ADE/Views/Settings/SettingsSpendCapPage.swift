@@ -368,6 +368,9 @@ struct SettingsSpendCapEditor: View {
   @State private var rules: [SpendCapRule] = []
   @State private var note: String?
   @State private var timeZone: TimeZone?
+  /// Each row's own zone: its rules count days and weeks there (as computers check them).
+  @State private var projectZone: TimeZone?
+  @State private var allZone: TimeZone?
   @State private var totals: SpendCapTotals?
   @State private var totalsNote: String?
   @State private var phase: Phase = .loading
@@ -564,7 +567,9 @@ struct SettingsSpendCapEditor: View {
       saved = projectRules + allRules
       rules = saved
       note = (project?["note"] as? String) ?? (everywhere?["note"] as? String)
-      timeZone = ((project?["timeZone"] as? String) ?? (everywhere?["timeZone"] as? String)).flatMap(TimeZone.init(identifier:))
+      projectZone = (project?["timeZone"] as? String).flatMap(TimeZone.init(identifier:))
+      allZone = (everywhere?["timeZone"] as? String).flatMap(TimeZone.init(identifier:))
+      timeZone = projectZone ?? allZone
       phase = .ready
       await loadTotals()
     } catch SpendCapAccountClient.ClientError.signedOut {
@@ -581,9 +586,19 @@ struct SettingsSpendCapEditor: View {
       totalsNote = nil
       return
     }
-    let starts = SpendCapPeriods.starts(zone: timeZone ?? .current)
+    let projectRowZone = projectZone ?? allZone ?? .current
+    let allRowZone = allZone ?? projectZone ?? .current
+    let starts = SpendCapPeriods.starts(zone: projectRowZone)
     do {
-      let read = try await client.totals(repoKey: repoKey, day: starts.day, week: starts.week)
+      var read = try await client.totals(repoKey: repoKey, day: starts.day, week: starts.week)
+      // The all-projects row counts in its own zone when that differs.
+      if allRowZone.identifier != projectRowZone.identifier,
+         rules.contains(where: { $0.counts == .allProjects && ($0.kind == .usdPerDay || $0.kind == .usdPerWeek) }) {
+        let allStarts = SpendCapPeriods.starts(zone: allRowZone)
+        let all = try await client.totals(repoKey: repoKey, day: allStarts.day, week: allStarts.week)
+        read.allDay = all.allDay
+        read.allWeek = all.allWeek
+      }
       totals = read
       let machines = max(1, read.projectWeek.machines)
       totalsNote = "Spent so far across \(machines) computer\(machines == 1 ? "" : "s")."
@@ -598,12 +613,16 @@ struct SettingsSpendCapEditor: View {
   private func save() async {
     saving = true
     defer { saving = false }
-    let zone = TimeZone.current.identifier
+    // A row keeps the zone it was saved in; a new row takes the phone's.
+    let phoneZone = TimeZone.current
+    let projectRowZone = projectZone ?? phoneZone
+    let allRowZone = allZone ?? phoneZone
     // What this Save writes: an edit made while it runs stays unsaved.
     let snapshot = rules
     func value(_ counts: SpendCapCounts) -> [String: Any]? {
       let caps = snapshot.filter { $0.counts == counts && $0.limit > 0 }.map(\.json)
-      return caps.isEmpty ? nil : ["v": 1, "caps": caps, "timeZone": zone]
+      let zone = counts == .project ? projectRowZone : allRowZone
+      return caps.isEmpty ? nil : ["v": 1, "caps": caps, "timeZone": zone.identifier]
     }
     // Only a row the person changed is written: an untouched row keeps its
     // zone and any newer value another computer saved.
@@ -621,7 +640,9 @@ struct SettingsSpendCapEditor: View {
       }
       saved = snapshot
       note = nil
-      timeZone = TimeZone(identifier: zone)
+      if snapshot.contains(where: { $0.counts == .project }) { projectZone = projectRowZone }
+      if snapshot.contains(where: { $0.counts == .allProjects }) { allZone = allRowZone }
+      timeZone = projectZone ?? allZone
       toast = ADEToastMessage(text: "Spend cap saved. Every computer uses it within a minute.", kind: .info)
       await loadTotals()
     } catch SpendCapAccountClient.ClientError.refused(let message) {

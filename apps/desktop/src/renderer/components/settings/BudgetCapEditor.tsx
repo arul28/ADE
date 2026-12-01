@@ -75,7 +75,7 @@ function toDrafts(rules: CountedSpendCapRule[]): CapDraft[] {
 /** The same caps in any order, ignoring row and rule ids: another computer stored this very draft. */
 function sameCaps(rules: readonly CountedSpendCapRule[], caps: readonly CountedSpendCapRule[]): boolean {
   const shapes = (list: readonly CountedSpendCapRule[]) =>
-    list.map((cap) => [cap.kind, cap.provider, Number(cap.limit), cap.chats, cap.automations, cap.counts].join("\u0000")).sort().join("\n");
+    list.map((cap) => [cap.kind, cap.provider, Number(cap.limit), cap.chats, cap.automations, cap.counts, cap.automationRuleId ?? "", cap.loginId ?? ""].join("\u0000")).sort().join("\n");
   return rules.length === caps.length && shapes(rules) === shapes(caps);
 }
 
