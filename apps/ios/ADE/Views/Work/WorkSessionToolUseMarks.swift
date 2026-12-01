@@ -16,6 +16,8 @@ struct SessionToolUse: Codable, Equatable, Hashable {
   var machinePlatform: String? = nil
   /// `desktop` only: `mac`, `windows` or `linux`.
   var desktopKind: String? = nil
+  /// The device a held lease is on ("iPhone 17 Pro"); nil when not known.
+  var target: String? = nil
   var since: String
   var lastUsedAt: String
   /// The session holds the tool (a lease), so the mark stays past the turn.
@@ -68,28 +70,63 @@ func sessionToolUseName(_ use: SessionToolUse) -> String {
   }
 }
 
-func sessionToolUseSymbol(_ use: SessionToolUse) -> String {
+/// A mark's glyph. A tool that is a brand shows that brand's real mark, as
+/// the desktop does (`workToolBrandMarks.tsx`): `apple.logo` for the iOS
+/// Simulator and a Mac, and the desktop's own Simple Icons paths for Android,
+/// Windows and Tux (`AndroidLogo`, `WindowsLogo`, `LinuxLogo` assets). DAEX's
+/// own tools use SF Symbols, as the desktop uses its icon set.
+enum SessionToolUseGlyph: Equatable {
+  case symbol(String)
+  case asset(String)
+}
+
+func sessionToolUseGlyph(_ use: SessionToolUse) -> SessionToolUseGlyph {
   switch use.tool {
-  case "ios-simulator": return "iphone"
-  case "android-emulator": return "smartphone"
-  case "desktop": return use.desktopKind == "windows" ? windowsDesktopSymbolName : "desktopcomputer"
-  case "app-control": return "macwindow"
-  case "browser": return "globe"
-  case "cloud-iphone": return "iphone.radiowaves.left.and.right"
-  case "machine": return "server.rack"
-  default: return "wrench.and.screwdriver"
+  case "ios-simulator": return .symbol("apple.logo")
+  case "android-emulator": return .asset("AndroidLogo")
+  case "desktop":
+    switch use.desktopKind {
+    case "windows": return .asset("WindowsLogo")
+    case "linux": return .asset("LinuxLogo")
+    default: return .symbol("apple.logo")
+    }
+  case "app-control": return .symbol("macwindow")
+  case "browser": return .symbol("globe")
+  case "cloud-iphone": return .symbol("icloud.and.arrow.up")
+  case "machine":
+    switch use.machinePlatform {
+    case "darwin": return .symbol("apple.logo")
+    case "win32": return .asset("WindowsLogo")
+    case "linux": return .asset("LinuxLogo")
+    default: return .symbol("desktopcomputer")
+    }
+  default: return .symbol("wrench.and.screwdriver")
   }
 }
 
-/// What VoiceOver reads for a row's marks: "Using iOS Simulator, Browser on Studio Mac".
+/// Each brand's own colour where it has one (desktop `BRAND_COLORS`); the
+/// rest take the row's text colour.
+private func sessionToolUseTint(_ use: SessionToolUse) -> Color {
+  switch sessionToolUseGlyph(use) {
+  case .asset("AndroidLogo"): return Color(red: 0x3D / 255, green: 0xDC / 255, blue: 0x84 / 255)
+  case .asset("WindowsLogo"): return Color(red: 0x00 / 255, green: 0x78 / 255, blue: 0xD4 / 255)
+  default: return use.tool == "cloud-iphone" ? ADEColor.accent : ADEColor.textPrimary
+  }
+}
+
+/// "iOS Simulator · iPhone 17 Pro", "Browser · Studio Mac", as the desktop tooltip.
+func sessionToolUseLabel(_ use: SessionToolUse) -> String {
+  if use.tool == "machine" { return sessionToolUseName(use) }
+  var parts = [sessionToolUseName(use)]
+  if let target = use.target?.trimmingCharacters(in: .whitespaces), !target.isEmpty { parts.append(target) }
+  if use.machineKey != nil { parts.append(use.machineName ?? "another machine") }
+  return parts.joined(separator: " · ")
+}
+
+/// What VoiceOver reads for a row's marks: "Using iOS Simulator · iPhone 17 Pro, Browser · Studio Mac".
 func sessionToolUseAccessibilityText(_ uses: [SessionToolUse]) -> String? {
   guard !uses.isEmpty else { return nil }
-  let names = uses.map { use -> String in
-    let name = sessionToolUseName(use)
-    guard use.tool != "machine", let machine = use.machineName, !machine.isEmpty else { return name }
-    return "\(name) on \(machine)"
-  }
-  return "Using " + names.joined(separator: ", ")
+  return "Using " + uses.map(sessionToolUseLabel).joined(separator: ", ")
 }
 
 // MARK: - The marks
@@ -101,6 +138,8 @@ func sessionToolUseAccessibilityText(_ uses: [SessionToolUse]) -> String? {
 struct WorkSessionToolUseMarks: View {
   let uses: [SessionToolUse]
   var limit: Int = 3
+  /// The row's other line-1 glyphs' size, so a mark reads as one of them.
+  @ScaledMetric(relativeTo: .caption) var glyphSize: CGFloat = 13
 
   /// The desktop's rule, in the fixed order: past the limit, one seat goes to
   /// "+N" and one to the phone when there is one.
@@ -114,21 +153,39 @@ struct WorkSessionToolUseMarks: View {
 
   var body: some View {
     let fold = shown
-    HStack(spacing: 3) {
+    HStack(spacing: 5) {
       ForEach(fold.visible, id: \.self) { use in
-        Image(systemName: sessionToolUseSymbol(use))
-          .font(.caption2.weight(.semibold))
-          // Held reads stronger than a use of this turn, as on desktop.
-          .foregroundStyle(use.held ? ADEColor.accent : ADEColor.textSecondary)
+        SessionToolUseMark(use: use, size: glyphSize)
       }
       if fold.folded > 0 {
         Text("+\(fold.folded)")
-          .font(.caption2.weight(.semibold).monospacedDigit())
-          .foregroundStyle(ADEColor.textMuted)
+          .font(.caption.weight(.semibold).monospacedDigit())
+          .foregroundStyle(ADEColor.textSecondary)
       }
     }
     .fixedSize()
     // The row's own label says it (`sessionToolUseAccessibilityText`).
     .accessibilityHidden(true)
+  }
+}
+
+/// One mark at `size`, centred in a square so the marks line up whatever the
+/// logo's own proportions.
+private struct SessionToolUseMark: View {
+  let use: SessionToolUse
+  let size: CGFloat
+
+  var body: some View {
+    Group {
+      switch sessionToolUseGlyph(use) {
+      case .symbol(let name):
+        Image(systemName: name).resizable().scaledToFit()
+      case .asset(let name):
+        Image(name).renderingMode(.template).resizable().scaledToFit()
+      }
+    }
+    .fontWeight(.semibold)
+    .foregroundStyle(sessionToolUseTint(use))
+    .frame(width: size, height: size)
   }
 }
