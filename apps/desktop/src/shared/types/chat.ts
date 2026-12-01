@@ -1633,9 +1633,10 @@ export type AgentChatEventMetadata = Record<string, unknown> & {
   ctoMidTask?: true;
   /**
    * Set only by the host: ADE sent the person's failed CTO message again on a
-   * fresh context or a backup model. The same words, already shown once.
+   * fresh context. The same words, already shown once. (Older builds also
+   * wrote `reason: "model_fallback"`; readers check only that it is set.)
    */
-  ctoResend?: { reason: "overflow" | "model_fallback" };
+  ctoResend?: { reason: "overflow" };
 };
 
 export type AgentChatTerminalWatchWakeMetadata = {

@@ -19209,14 +19209,6 @@ final class SyncService: ObservableObject {
   /// Said when the chat's machine runs a DAEX from before fallback chains.
   static let fallbackChainNeedsUpdateMessage = "Update \(Brand.name) on this chat's computer to edit its fallback chain."
 
-  /// Whether the chat's own machine runs `chat.getFallbackChain` and
-  /// `chat.setFallbackChain`. An older brain lists neither (both are optional
-  /// mobile actions), and the phone then shows the chain as unavailable.
-  func supportsChatFallbackChain(sessionId: String) -> Bool {
-    supportsChatRemoteAction("chat.getFallbackChain", sessionId: sessionId)
-      && supportsChatRemoteAction("chat.setFallbackChain", sessionId: sessionId)
-  }
-
   /// Refuses before anything is sent when the chat's machine lacks `action`,
   /// or (for the focused machine) when this device may not call it now.
   private func requireChatFallbackChainAction(_ projectAction: String, sessionId: String) throws -> String {

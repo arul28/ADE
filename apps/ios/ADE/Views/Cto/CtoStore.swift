@@ -983,6 +983,17 @@ final class CtoStore: ObservableObject {
     return get && set ? .available : .needsUpdate
   }
 
+  /// Said when the CTO's home is too old to edit the chain.
+  static let fallbackChainNeedsHomeUpdateMessage = "Update \(Brand.name) on the CTO's computer to edit its fallback chain."
+
+  /// The home answered that the CTO cannot carry a chain. A current home
+  /// never says that of the CTO (only of subagents and side chats); a home
+  /// from before the CTO ran on the chat's chain does ("The CTO has its own
+  /// fallback models…"). Nothing is sent to it.
+  var fallbackChainHomeIsOutdated: Bool {
+    fallbackChainView?.supported == false
+  }
+
   /// The CTO chat's id, starting the chat when this page is the first to need it.
   private func ctoChatSessionId() async throws -> String {
     if let id = ctoSession?.sessionId ?? sessionId { return id }
@@ -1019,6 +1030,7 @@ final class CtoStore: ObservableObject {
   /// Triggers go only to a home that lists them. Answers the host's sentence
   /// when it refuses, else nil.
   func saveFallbackChain(_ draft: AgentChatFallbackChain?) async -> String? {
+    if fallbackChainHomeIsOutdated { return Self.fallbackChainNeedsHomeUpdateMessage }
     let chain = draft?.steps.isEmpty == false ? draft : nil
     if isFixture {
       fallbackChainView?.fallbackChain = chain

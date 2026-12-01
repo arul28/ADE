@@ -7,6 +7,7 @@ import {
   FALLBACK_CHAIN_MAX_STEPS,
   FALLBACK_CHAIN_TRIGGERS,
   FALLBACK_TRIGGER_COPY,
+  fallbackChainRefusalText,
   fallbackChainTriggers,
   fallbackModelLabel,
   isMissingFallbackAccount,
@@ -361,7 +362,7 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
       onSaved?.(next);
       onClose();
     } catch (error) {
-      setSaveError(plainErrorText(error, `${BRAND.NAME} couldn't save the fallback chain.`));
+      setSaveError(fallbackChainRefusalText(plainErrorText(error, `${BRAND.NAME} couldn't save the fallback chain.`)));
     } finally {
       setSaving(null);
     }
@@ -419,7 +420,7 @@ export function FallbackChainEditor({ sessionId, pin, api, chatTitle, onClose, o
         ) : !supported ? (
           <Banner
             layout="inline"
-            model={{ id: "fallback-chain-unsupported", tone: "info", title: "This chat can't have a fallback chain", detail: view?.unsupportedReason ?? undefined, report: false }}
+            model={{ id: "fallback-chain-unsupported", tone: "info", title: "This chat can't have a fallback chain", detail: fallbackChainRefusalText(view?.unsupportedReason) ?? undefined, report: false }}
           />
         ) : (
           <div className="fc-chain">

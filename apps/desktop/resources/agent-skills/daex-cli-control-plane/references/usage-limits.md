@@ -106,8 +106,9 @@ daex chat fallback clear --text
   plan does not allow the model), `cli_missing`. Without `--on`, `set` keeps
   the chain's current ones; `show` prints them ("Moves on: …"). In
   `--input-json` it is `chain.triggers`. A non-limit failure has no reset:
-  the left model counts as failed for 30 minutes (return and `--end wait`
-  use that). A Stop, a tool error or any other failure never moves the chat.
+  the left model counts as failed for 30 minutes (return uses that; at the
+  chain's end, `--end wait` tries it once more then, and stops if that try
+  fails too). A Stop, a tool error or any other failure never moves the chat.
 
 - `--step "<model>[:effort][@account|@auto]"`, repeated in order, at most 6.
   Model ids come from `daex chat models --text`. `@account` (an email or id)

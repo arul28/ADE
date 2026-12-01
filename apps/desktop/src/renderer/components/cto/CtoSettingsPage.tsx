@@ -615,7 +615,7 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
         group={CTO_SETTINGS_GROUP}
         anchor="cto.brain.fallbacks"
         title="Fallback chain"
-        hint="Backup models, in order, when a usage limit hits"
+        hint="Backup models, in order, when a usage limit or a failure you pick hits"
       >
         <ModernRows>
           <ModernRow

@@ -21,7 +21,7 @@ import type {
 import { ADE_CLI_INLINE_GUIDANCE } from "../../../shared/adeCliGuidance";
 import {
   FALLBACK_CHAIN_TRIGGERS,
-  parseFallbackTriggers,
+  parseFallbackChainInput,
   type AgentChatFallbackChainInput,
   type AgentChatFallbackStepInput,
 } from "../../../shared/chatFallbackChain";
@@ -563,54 +563,46 @@ function normalizePersonality(value: unknown): CtoPersonality | null {
  * instanceId? }` in order), as the chain it becomes: the same order, each
  * entry's effort and account, waiting for the reset at the end and going
  * back to the main model once its limit resets (what the backups did). An
- * entry with no model this build can name is left out and reported; the
+ * entry with no model this build can name is left out and reported with its
+ * index in the list (an older build's place on the list is that index); the
  * chain's own checks drop the rest (`adoptCtoFallbackChain`).
  */
-export function ctoLegacyFallbackChainInput(value: unknown): { chain: AgentChatFallbackChainInput; dropped: string[] } {
+export function ctoLegacyFallbackChainInput(value: unknown): {
+  chain: AgentChatFallbackChainInput;
+  dropped: CtoDroppedBackup[];
+} {
   const steps: AgentChatFallbackStepInput[] = [];
-  const dropped: string[] = [];
-  for (const entry of Array.isArray(value) ? value : []) {
-    if (!entry || typeof entry !== "object") continue;
-    const raw = entry as Record<string, unknown>;
+  const dropped: CtoDroppedBackup[] = [];
+  (Array.isArray(value) ? value : []).forEach((entry: unknown, index) => {
+    const raw = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
     const stored = typeof raw.modelId === "string" ? raw.modelId.trim() : "";
     const modelId = stored || resolvePatchModelId(
       typeof raw.provider === "string" ? raw.provider : undefined,
       typeof raw.model === "string" ? raw.model : undefined,
     );
     if (!modelId) {
-      dropped.push(`${String(raw.provider ?? "")}/${String(raw.model ?? "")}`);
-      continue;
+      dropped.push({ index, model: `${String(raw.provider ?? "")}/${String(raw.model ?? "")}` });
+      return;
     }
     const effort = typeof raw.reasoningEffort === "string" ? raw.reasoningEffort.trim() : "";
     const account = typeof raw.instanceId === "string" ? raw.instanceId.trim() : "";
     steps.push({ modelId, ...(effort ? { reasoningEffort: effort } : {}), ...(account ? { account } : {}) });
-  }
+  });
   // The backup list moved on every failure another model would not hit, so
   // the chain it becomes keeps every trigger on.
   return { chain: { steps, end: "wait", returnWhenReset: true, triggers: [...FALLBACK_CHAIN_TRIGGERS] }, dropped };
 }
 
-/** A chain waiting in the sidecar, read back defensively (no steps: the CTO had no chain). */
-function parsePendingFallbackChain(value: unknown): AgentChatFallbackChainInput | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const source = value as Record<string, unknown>;
-  if (!Array.isArray(source.steps)) return null;
-  const steps = source.steps.flatMap((raw): AgentChatFallbackStepInput[] => {
-    if (!raw || typeof raw !== "object") return [];
-    const step = raw as Record<string, unknown>;
-    const modelId = typeof step.modelId === "string" ? step.modelId.trim() : "";
-    if (!modelId) return [];
-    const effort = typeof step.reasoningEffort === "string" ? step.reasoningEffort.trim() : "";
-    const account = typeof step.account === "string" ? step.account.trim() : "";
-    return [{ modelId, ...(effort ? { reasoningEffort: effort } : {}), ...(account ? { account } : {}) }];
-  });
-  return {
-    steps,
-    end: source.end === "stop" ? "stop" : "wait",
-    returnWhenReset: source.returnWhenReset === true,
-    ...(Array.isArray(source.triggers) ? { triggers: parseFallbackTriggers(source.triggers) } : {}),
-  };
-}
+/** An entry of the old backup list no model of this build names: its place in the list, and what it named. */
+export type CtoDroppedBackup = { index: number; model: string };
+
+/** A chain waiting for the CTO chat (`readPendingFallbackChain`). */
+export type CtoPendingFallbackChain = {
+  source: "home_move" | "backup_list";
+  chain: AgentChatFallbackChainInput;
+  /** Old backup-list entries left out before the chain's own checks (none for a home move). */
+  dropped: CtoDroppedBackup[];
+};
 
 /** Every `CtoIdentity` key this build normalizes itself. */
 const CTO_IDENTITY_KNOWN_KEYS = new Set<string>([
@@ -1141,7 +1133,7 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
     const parsed = safeJsonParse<unknown>(raw, null);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const source = parsed as Record<string, unknown>;
-    const pendingFallbackChain = parsePendingFallbackChain(source.pendingFallbackChain);
+    const pendingFallbackChain = parseFallbackChainInput(source.pendingFallbackChain);
     return {
       version: 1,
       ...(source.avatar !== undefined ? { avatar: source.avatar as CtoAvatarLook } : {}),
@@ -1158,10 +1150,15 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
    * `undefined` removes one.
    */
   const writePreferences = (prefs: Partial<Omit<CtoPreferencesDoc, "version" | "updatedAt">>): void => {
-    const { version: _version, updatedAt: _updatedAt, ...stored } = readPreferences() ?? { version: 1, updatedAt: "" };
-    const merged: Record<string, unknown> = { ...stored, ...prefs };
-    for (const key of Object.keys(merged)) if (merged[key] === undefined) delete merged[key];
-    const doc = { version: 1, ...merged, updatedAt: nowIso() } as CtoPreferencesDoc;
+    const merged = { ...readPreferences(), ...prefs };
+    const doc: CtoPreferencesDoc = {
+      version: 1,
+      ...(merged.avatar !== undefined ? { avatar: merged.avatar } : {}),
+      ...(merged.personality !== undefined ? { personality: merged.personality } : {}),
+      ...(merged.fallbackModels !== undefined ? { fallbackModels: merged.fallbackModels } : {}),
+      ...(merged.pendingFallbackChain !== undefined ? { pendingFallbackChain: merged.pendingFallbackChain } : {}),
+      updatedAt: nowIso(),
+    };
     writeTextAtomic(preferencesPath, `${JSON.stringify(doc, null, 2)}\n`);
   };
 
@@ -1174,11 +1171,7 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
    * before the CTO used the chain (`fallbackModels`). It stays until
    * `clearPendingFallbackChain`, so a failed hand-over loses nothing.
    */
-  const readPendingFallbackChain = (): {
-    source: "home_move" | "backup_list";
-    chain: AgentChatFallbackChainInput;
-    dropped: string[];
-  } | null => {
+  const readPendingFallbackChain = (): CtoPendingFallbackChain | null => {
     if (!mayHavePendingFallbackChain) return null;
     const prefs = readPreferences();
     if (prefs?.pendingFallbackChain) return { source: "home_move", chain: prefs.pendingFallbackChain, dropped: [] };

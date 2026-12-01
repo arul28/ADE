@@ -39,7 +39,7 @@ import {
 } from "../../../shared/ctoAccountCopy";
 import { CTO_HOME_SETTING_KEY, isCtoHomeMachineRecord, type CtoHomeMachineRecord } from "../../../shared/ctoHomeMachine";
 import { CTO_USER_NOTES_MAX_BYTES, type CtoIdentity } from "../../../shared/types/cto";
-import type { AgentChatFallbackChainInput } from "../../../shared/chatFallbackChain";
+import { parseFallbackChainInput, type AgentChatFallbackChainInput } from "../../../shared/chatFallbackChain";
 import { ctoLegacyFallbackChainInput } from "./ctoStateService";
 import { ACCOUNT_VAULT_NO_REVISION } from "../../../shared/types/accountVault";
 import { writeTextAtomic } from "../shared/utils";
@@ -222,6 +222,7 @@ export function decodeCtoAccountCopy(value: string | null | undefined): CtoAccou
   try {
     const parsed = JSON.parse(gunzipSync(Buffer.from(value.slice(ENCODED_PREFIX.length), "base64")).toString("utf8")) as Partial<CtoAccountCopy>;
     if (parsed?.v !== 1 || typeof parsed.ownerDeviceId !== "string" || !parsed.ownerDeviceId.trim()) return null;
+    const fallbackChain = parseFallbackChainInput(parsed.fallbackChain);
     return {
       v: 1,
       ownerDeviceId: parsed.ownerDeviceId,
@@ -248,9 +249,7 @@ export function decodeCtoAccountCopy(value: string | null | undefined): CtoAccou
         ? parsed.routines.filter((routine): routine is CtoAccountCopyRoutine =>
           Boolean(routine) && typeof routine.prompt === "string" && typeof routine.cron === "string" && routine.cron.trim().length > 0)
         : [],
-      ...(parsed.fallbackChain && typeof parsed.fallbackChain === "object" && Array.isArray(parsed.fallbackChain.steps)
-        ? { fallbackChain: parsed.fallbackChain }
-        : {}),
+      ...(fallbackChain ? { fallbackChain } : {}),
       tail: typeof parsed.tail === "string" ? parsed.tail : "",
       story: parsed.story
         && typeof parsed.story.summary === "string"

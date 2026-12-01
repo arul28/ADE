@@ -24,6 +24,7 @@ import {
   FALLBACK_CHAIN_TRIGGERS,
   parseFallbackChain,
   parseFallbackChainState,
+  parseFallbackTriggers,
   parseFallbackStepSpec,
 } from "../../desktop/src/shared/chatFallbackChain";
 import { githubSlugUrl, isGitRemoteAddress } from "../../desktop/src/shared/accountSettingsScope";
@@ -3632,7 +3633,8 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
                            program is not installed). Without --on, set keeps the
                            chain's current triggers. After a failure that is not a
                            limit there is no reset: the left model counts as
-                           failed for 30 minutes (return and "wait" use that).
+                           failed for 30 minutes (return uses that; "wait" tries
+                           it once more then, and stops if it fails again).
                            A Stop, a tool error or any other failure never moves.
 
   A step is skipped (the notice says why) when its provider is not signed in
@@ -39054,19 +39056,15 @@ export const CHAT_FALLBACK_VERBS: ReadonlySet<string> = new Set(["show", "get", 
  */
 export function parseFallbackTriggerFlags(values: string[]): string[] {
   const known = new Set<string>(FALLBACK_CHAIN_TRIGGERS);
-  const triggers = new Set<string>(["usage_limit"]);
-  for (const word of values.flatMap((value) => value.split(",")).map((part) => part.trim().toLowerCase().replace(/[-\s]+/g, "_"))) {
-    if (!word) continue;
-    if (word === "all") {
-      for (const trigger of FALLBACK_CHAIN_TRIGGERS) triggers.add(trigger);
-      continue;
-    }
-    if (!known.has(word)) {
-      throw new CliUsageError(`Unknown --on trigger '${word}'. Use: ${FALLBACK_CHAIN_TRIGGERS.join(", ")}, or all.`);
-    }
-    triggers.add(word);
+  const words = values
+    .flatMap((value) => value.split(","))
+    .map((part) => part.trim().toLowerCase().replace(/[-\s]+/g, "_"))
+    .filter(Boolean);
+  const unknown = words.find((word) => word !== "all" && !known.has(word));
+  if (unknown) {
+    throw new CliUsageError(`Unknown --on trigger '${unknown}'. Use: ${FALLBACK_CHAIN_TRIGGERS.join(", ")}, or all.`);
   }
-  return FALLBACK_CHAIN_TRIGGERS.filter((trigger) => triggers.has(trigger));
+  return parseFallbackTriggers(words.includes("all") ? FALLBACK_CHAIN_TRIGGERS : words);
 }
 
 /**

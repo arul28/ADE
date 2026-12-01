@@ -216,6 +216,7 @@ import {
   type CtoPendingSettledAction,
   type CtoProviderThreadRefreshReason,
 } from "./ctoThreadSettle";
+import { createCtoFallbackChainAdopt, type LegacyCtoFallbackPlace } from "./ctoFallbackChainAdopt";
 import { createCtoHistoryReader } from "../cto/ctoHistoryReader";
 import {
   buildCtoHistoryBlock,
@@ -255,7 +256,8 @@ import {
   parseSideSlashCommand,
   sideChatUnavailableReason,
 } from "../../../shared/sideChat";
-import { turnBusyReason, turnFailureKind, turnTriggerOf, type ChatSideChatOutcome, type TurnBusyReason, type TurnFailureKind, type TurnTrigger } from "../analytics/agentTurnProductAnalytics";
+import { turnTriggerOf, type ChatSideChatOutcome, type TurnTrigger } from "../analytics/agentTurnProductAnalytics";
+import { turnBusyReason, turnFailureKind, type TurnBusyReason, type TurnFailureKind } from "./turnFailure";
 import { createSideChatService, sideChatReadOnlySettings } from "./sideChatService";
 import {
   createChatProviderFork,
@@ -1369,16 +1371,12 @@ import {
 import {
   emptyFallbackChainState,
   FALLBACK_CHAIN_REMOVED_MESSAGE,
-  fallbackChainTriggers,
-  FALLBACK_CHAIN_RETRY_MS,
-  fallbackModelLabel,
   isEmptyFallbackChainState,
   parseFallbackChain,
   parseFallbackChainState,
   type AgentChatFallbackChain,
   type AgentChatFallbackChainInput,
   type AgentChatFallbackChainState,
-  type AgentChatFallbackStepInput,
   type AgentChatFallbackChainView,
   type AgentChatGetFallbackChainArgs,
   type AgentChatSetFallbackChainArgs,
@@ -1570,7 +1568,7 @@ import {
 } from "../../../shared/crossMachineHandoff";
 import { gitRemoteIdentity, isSameGitRepository, resolveGithubSshAliasUrl } from "../github/githubSshAlias";
 import { stripAnsi } from "../../../shared/ansiStrip";
-import type { createCtoStateService, CtoStateService } from "../cto/ctoStateService";
+import type { createCtoStateService } from "../cto/ctoStateService";
 import type { CtoMemoryService } from "../cto/ctoMemoryService";
 import type { CtoLearnedPayload } from "../cto/ctoLearningService";
 import type { IssueTracker } from "../cto/issueTracker";
@@ -5943,6 +5941,8 @@ type ManagedChatSession = {
    * or null when it is none. Spent by the turn's `done`. In memory only.
    */
   turnFallbackFailure?: FallbackFailure | null;
+  /** The failed turn's error names a usage limit only in its words (`isUsageLimitFailureText`). Spent by its `done`. */
+  turnUsageLimitByText?: boolean;
   /**
    * What started the chat's latest turn (`turnTriggerOf`), from the newest
    * `user_message` that opened one. Read by the settle for the turn events'
@@ -6297,7 +6297,9 @@ type ManagedChatSession = {
    * (`PersistedChatState.ctoFallback`), until `adoptCtoFallbackChain` turns it
    * into the fallback chain's place. Written back while it waits.
    */
-  legacyCtoFallback?: { index: number; since: number | null; retryAt: number | null } | null;
+  legacyCtoFallback?: LegacyCtoFallbackPlace | null;
+  /** CTO only: see CtoFallbackChainAdoptSession.ctoChainAdoptedAwaitingReconcile. In memory only. */
+  ctoChainAdoptedAwaitingReconcile?: boolean;
   /**
    * CTO only: the account choice from Settings (modelPreferences.instanceId,
    * "" for the default) this thread was last moved to. The choice is applied
@@ -24341,6 +24343,7 @@ export function createAgentChatService(args: {
       managed.turnErrorKind = null;
       managed.turnErrorBusyReason = null;
       managed.turnFallbackFailure = null;
+      managed.turnUsageLimitByText = false;
       // The rules, skills and notes as this turn found them: its "Learned" row
       // is the difference at its end.
       if (managed.session.identityKey === "cto") ctoMemoryService?.beginLearningTurn();
@@ -26541,17 +26544,28 @@ export function createAgentChatService(args: {
    * unavailable, out of credits, no access, CLI missing) moves the chat down
    * its chain when the chain has that trigger on. A usage limit already took
    * its own path (`armUsageLimitAutoResume`); a Stop is `interrupted`, never
-   * `failed`; any other failure is no trigger.
+   * `failed`; any other failure is no trigger. A limit only the error's words
+   * name, with no structured signal, takes the usage-limit path here, for a
+   * chat with a chain (the CTO's backup list moved on those too).
    */
   const maybeMoveChainOnFailedTurn = (
     managed: ManagedChatSession,
     done: Extract<AgentChatEvent, { type: "done" }>,
   ): void => {
-    const failure = done.status === "failed" ? managed.turnFallbackFailure ?? null : null;
+    const failed = done.status === "failed";
+    const failure = failed ? managed.turnFallbackFailure ?? null : null;
+    const limitByText = failed && managed.turnUsageLimitByText === true;
     managed.turnFallbackFailure = null;
-    if (!failure || isUsageLimitTurn(done, managed.usageLimitResume?.turnId)) return;
+    managed.turnUsageLimitByText = false;
+    if (done.status === "completed") chatFallbackChains.noteTurnCompleted(managed);
+    if (isUsageLimitTurn(done, managed.usageLimitResume?.turnId)) return;
     try {
-      chatFallbackChains.onTurnFailed(managed, done.turnId ?? null, failure);
+      // `armUsageLimitAutoResume` skips a limit already queued, moving or answered.
+      if (limitByText && chatFallbackChains.applies(managed)) {
+        armUsageLimitAutoResume(managed, done.turnId ?? null);
+        return;
+      }
+      if (failure) chatFallbackChains.onTurnFailed(managed, done.turnId ?? null, failure);
     } catch (error) {
       logger.warn("agent_chat.fallback_chain_failure_move_failed", { sessionId: managed.session.id, error: getErrorMessage(error) });
     }
@@ -26605,13 +26619,15 @@ export function createAgentChatService(args: {
         managed.turnErrorCategory = turnErrorCategory;
         // Only the kind leaves the machine; the words it is read from do not.
         const turnErrorText = [decoratedEvent.message, decoratedEvent.detail].filter(Boolean).join("\n");
-        managed.turnErrorKind = turnFailureKind(turnErrorCategory, turnErrorText);
-        managed.turnErrorBusyReason = turnBusyReason(managed.turnErrorKind, turnErrorText);
-        managed.turnFallbackFailure = fallbackTriggerOfFailure({
-          kind: managed.turnErrorKind,
+        managed.turnErrorKind = turnFailureKind(turnErrorCategory, turnErrorText, {
           provider: managed.session.provider,
           errorInfo: decoratedEvent.errorInfo,
         });
+        managed.turnErrorBusyReason = turnBusyReason(managed.turnErrorKind, turnErrorText);
+        managed.turnFallbackFailure = fallbackTriggerOfFailure(managed.turnErrorKind);
+        // A limit only the words say ("quota exceeded", a 429 that names a
+        // quota): no structured signal armed it below.
+        managed.turnUsageLimitByText = !isUsageLimitChatError(decoratedEvent) && isUsageLimitFailureText(turnErrorText);
         // A provider whose plan refusal covers all of it (Kimi Code outside
         // the subscription): its status says so until a turn works, the
         // sign-in changes or a refresh, so the picker stops offering it. Only
@@ -32811,8 +32827,12 @@ export function createAgentChatService(args: {
     if (persisted?.reportedRestartLossIds?.length) managed.reportedRestartLossIds = [...persisted.reportedRestartLossIds];
     if (persisted?.claudeFreshThreadPending === true) managed.claudeFreshThreadPending = true;
     if (managed.session.identityKey === "cto") {
-      const refreshPending = persisted?.ctoRefreshPending;
-      if (refreshPending && CTO_REFRESH_REASONS.has(refreshPending)) managed.ctoRefreshPending = refreshPending;
+      // An older build's backup switch owed the thread a refresh too ("model_fallback").
+      const storedRefresh: string | undefined = persisted?.ctoRefreshPending;
+      const refreshPending = storedRefresh === "model_fallback" ? "manual" : storedRefresh;
+      if (refreshPending && CTO_REFRESH_REASONS.has(refreshPending)) {
+        managed.ctoRefreshPending = refreshPending as CtoProviderThreadRefreshReason;
+      }
       if (typeof persisted?.ctoAccountApplied === "string") managed.ctoAccountApplied = persisted.ctoAccountApplied;
       const fallback = persisted?.ctoFallback;
       if (fallback && Number.isInteger(fallback.index) && fallback.index >= 0) {
@@ -70133,8 +70153,12 @@ export function createAgentChatService(args: {
     }
     if (await maybeHandleClaudeOutputStyleSlashCommand(args)) return;
     // The CTO's backup list from an older build (or one a home move
-    // brought) becomes its fallback chain before anything reads the chain.
-    if (!options?.preparedMessage && managed.session.identityKey === "cto") adoptCtoFallbackChain(managed);
+    // brought) becomes its fallback chain before anything reads the chain,
+    // and a main model changed under the chain's place is taken in.
+    if (!options?.preparedMessage && managed.session.identityKey === "cto") {
+      adoptCtoFallbackChain(managed);
+      syncCtoChainPlaceWithMain(managed);
+    }
     // A chat on a fallback step whose left model's limit has reset, with
     // "return when reset" on, starts this turn on that model again (before
     // the prepare reads the model).
@@ -76237,8 +76261,13 @@ export function createAgentChatService(args: {
       ? [`Earlier, on ${carried.fromName}:`, carried.tail, text].filter((part) => part.length > 0).join("\n")
       : text;
     const cto = (await listIdentitySessions("cto"))[0];
-    if (!cto) return { tail: carriedText(""), routines: [], fallbackChain: null };
+    if (!cto) return { tail: carriedText(""), routines: [], fallbackChain: pendingCtoFallbackChain() };
     const managed = managedSessions.get(cto.sessionId) ?? ensureManagedSession(cto.sessionId);
+    // A chain still waiting for this CTO chat (an older build's list, an
+    // earlier move's chain) is its chain: it is taken first, so the copy
+    // never carries "no chain" over it.
+    adoptCtoFallbackChain(managed);
+    const fallbackChain = pendingCtoFallbackChain() ?? chatFallbackChains.portableInput(managed);
     const sinceMove = carried ? collectConversationEntries(managed, { sinceIso: carried.restoredAt }) : null;
     const tail = sinceMove && sinceMove.length < 40
       ? carriedText(formatConversationTranscript(sinceMove))
@@ -76255,32 +76284,17 @@ export function createAgentChatService(args: {
         ...(item.paused ? { paused: true } : {}),
         ...(item.check ? { check: item.check } : {}),
       }));
-    return { tail, routines, fallbackChain: portableCtoFallbackChain(managed) };
+    return { tail, routines, fallbackChain };
   };
 
-  /**
-   * The CTO chat's chain as a home move carries it: a named account by its
-   * email (account ids are this machine's own; with none known the step runs
-   * on the new home's default account), most room as `auto`. No steps when
-   * it has none, so the new home clears an older one.
-   */
-  const portableCtoFallbackChain = (managed: ManagedChatSession): AgentChatFallbackChainInput => {
-    const chain = managed.session.fallbackChain;
-    if (!chain?.steps.length) return { steps: [] };
-    return {
-      steps: chain.steps.map((step) => {
-        const email = step.account?.kind === "account" ? providerAccountEmail(step.provider, step.account.instanceId) : null;
-        const account = step.account?.kind === "most_room" ? "auto" : email;
-        return {
-          modelId: step.modelId,
-          ...(step.reasoningEffort ? { reasoningEffort: step.reasoningEffort } : {}),
-          ...(account ? { account } : {}),
-        };
-      }),
-      end: chain.end,
-      returnWhenReset: chain.returnWhenReset,
-      triggers: fallbackChainTriggers(chain),
-    };
+  /** A chain still waiting for the CTO chat here (it could not take it yet), as the copy carries it; null with none. */
+  const pendingCtoFallbackChain = (): AgentChatFallbackChainInput | null => {
+    try {
+      return ctoStateService?.readPendingFallbackChain()?.chain ?? null;
+    } catch (error) {
+      logger.warn("agent_chat.cto_fallback_chain_read_failed", { error: getErrorMessage(error) });
+      return null;
+    }
   };
 
   /**
@@ -78500,31 +78514,36 @@ export function createAgentChatService(args: {
           });
         }
       }
-      // Before the reconcile reads where the chain has the thread.
-      if (args.identityKey === "cto") adoptCtoFallbackChain(managed);
+      // Before the reconcile reads where the chain has the thread: a chain
+      // waiting for the CTO, and a main model changed under its place.
+      if (args.identityKey === "cto") {
+        adoptCtoFallbackChain(managed);
+        syncCtoChainPlaceWithMain(managed);
+      }
       if (args.identityKey === "cto" && ctoStateService && (managed.session.status !== "active" || ctoOnIneligibleProvider)) {
         const prefs = ctoStateService.getIdentity().modelPreferences;
-        const desiredModelId =
-          (typeof args.modelId === "string" && args.modelId.trim().length ? args.modelId.trim() : null)
-          ?? prefs?.modelId
-          ?? null;
+        const explicitModel = typeof args.modelId === "string" && args.modelId.trim().length ? args.modelId.trim() : null;
+        const desiredModelId = explicitModel ?? prefs?.modelId ?? null;
         const desiredReasoning = normalizeReasoningEffort(
           args.reasoningEffort ?? prefs?.reasoningEffort ?? managed.session.reasoningEffort ?? null,
         ) ?? null;
         // On a fallback step after a limit, the main model stays the preference
         // but the thread stays where the chain moved it; only an explicit pick
         // moves it (and, as on any chat, removes the chain).
-        const onFallback = Boolean(managed.session.fallbackChainState?.origin)
-          && !(typeof args.modelId === "string" && args.modelId.trim());
+        const onFallback = Boolean(managed.session.fallbackChainState?.origin) && !explicitModel;
+        // A chain just carried over (an older build's list, a home move) is the
+        // chain after the main model: putting the thread on that model keeps it.
+        const keepsAdoptedChain = managed.ctoChainAdoptedAwaitingReconcile === true && !explicitModel;
+        managed.ctoChainAdoptedAwaitingReconcile = false;
         const modelDiffers = Boolean(desiredModelId && desiredModelId !== managed.session.modelId);
         const reasoningDiffers = desiredReasoning !== (managed.session.reasoningEffort ?? null);
         if (!onFallback && (modelDiffers || reasoningDiffers)) {
           try {
-            await updateSession({
+            await applySessionUpdate({
               sessionId: managed.session.id,
               ...(desiredModelId ? { modelId: desiredModelId } : {}),
               reasoningEffort: desiredReasoning,
-            });
+            }, { keepsChain: keepsAdoptedChain, releasesLimit: true });
           } catch (error) {
             logger.warn("agent_chat.cto_model_reconcile_failed", {
               sessionId: managed.session.id,
@@ -78860,131 +78879,14 @@ export function createAgentChatService(args: {
     usageLimitMovedTurnIds,
   });
 
-  /**
-   * The CTO chat takes a chain waiting for it (`ctoStateService.
-   * readPendingFallbackChain`): the backup list of a build from before the
-   * CTO used the chain, or the chain a home move brought. It replaces the
-   * chat's chain once, then leaves the sidecar, so a second load does
-   * nothing. A step this machine cannot run as the CTO (unknown model, a
-   * provider the CTO cannot run on, a repeat) is left out with a log line; a
-   * named account this machine does not have is dropped from its step, which
-   * then runs on the default account. An older build's "on a backup now"
-   * (`legacyCtoFallback`) becomes the chain's place, with its return planned.
-   * Only a chat owned elsewhere keeps it waiting, for the next try.
-   */
-  const adoptCtoFallbackChain = (managed: ManagedChatSession): void => {
-    if (!ctoStateService || managed.session.identityKey !== "cto" || managed.closed || managed.deleted) return;
-    const sessionId = managed.session.id;
-    let pending: ReturnType<CtoStateService["readPendingFallbackChain"]>;
-    try {
-      pending = ctoStateService.readPendingFallbackChain();
-    } catch (error) {
-      logger.warn("agent_chat.cto_fallback_chain_read_failed", { sessionId, error: getErrorMessage(error) });
-      return;
-    }
-    if (!pending) {
-      if (managed.legacyCtoFallback) {
-        // On a backup of a list that is gone: nothing to place it on.
-        managed.legacyCtoFallback = null;
-        persistChatState(managed);
-      }
-      return;
-    }
-    const { source } = pending;
-    for (const entry of pending.dropped) {
-      logger.warn("agent_chat.cto_fallback_step_dropped", { sessionId, source, model: entry, reason: "No model this build knows." });
-    }
-    const steps = pending.chain.steps.map((step): AgentChatFallbackStepInput => {
-      const account = typeof step.account === "string" ? step.account.trim() : "";
-      if (!account || /^(auto|most[_ -]?room)$/i.test(account)) return step;
-      const descriptor = getModelById(step.modelId) ?? resolveModelAlias(step.modelId);
-      const provider = descriptor ? resolveProviderGroupForModel(descriptor) : null;
-      let known = false;
-      try {
-        known = Boolean(provider && isProviderInstanceProvider(provider)
-          && !getMachineProviderInstanceStore().resolve(provider, account).fellBack);
-      } catch {
-        known = false;
-      }
-      if (known) return step;
-      logger.warn("agent_chat.cto_fallback_account_dropped", { sessionId, source, modelId: step.modelId });
-      const { account: _account, ...rest } = step;
-      return rest;
-    });
-    const dropped = new Set<number>();
-    try {
-      if (!steps.length) {
-        if (managed.session.fallbackChain) chatFallbackChains.set({ sessionId, chain: null });
-      } else {
-        chatFallbackChains.set({ sessionId, chain: { ...pending.chain, steps } }, {
-          onInvalidStep: (index, message) => {
-            dropped.add(index);
-            logger.warn("agent_chat.cto_fallback_step_dropped", { sessionId, source, step: index + 1, reason: message });
-          },
-        });
-      }
-    } catch (error) {
-      if (!steps.length || dropped.size < steps.length) {
-        // Owned elsewhere now, or a save that failed: it stays for the next try.
-        logger.warn("agent_chat.cto_fallback_chain_adopt_failed", { sessionId, source, error: getErrorMessage(error) });
-        return;
-      }
-      // Every step was left out: there is nothing to keep.
-    }
-    const legacy = source === "backup_list" ? managed.legacyCtoFallback ?? null : null;
-    if (legacy && managed.session.fallbackChain && !dropped.has(legacy.index) && legacy.index < steps.length) {
-      placeCtoOnLegacyBackup(managed, legacy, legacy.index - [...dropped].filter((index) => index < legacy.index).length);
-    }
-    managed.legacyCtoFallback = null;
-    persistChatState(managed);
-    try {
-      ctoStateService.clearPendingFallbackChain();
-    } catch (error) {
-      logger.warn("agent_chat.cto_fallback_chain_clear_failed", { sessionId, error: getErrorMessage(error) });
-    }
-    logger.info("agent_chat.cto_fallback_chain_adopted", {
-      sessionId,
-      source,
-      steps: managed.session.fallbackChain?.steps.length ?? 0,
-      dropped: dropped.size + pending.dropped.length,
-    });
-  };
-
-  /**
-   * An older build left the CTO on one of its backups: the chain takes over
-   * from that step, with the main model as the one it left and the return
-   * that build planned (its reset, else 30 minutes after the move).
-   */
-  const placeCtoOnLegacyBackup = (
-    managed: ManagedChatSession,
-    legacy: NonNullable<ManagedChatSession["legacyCtoFallback"]>,
-    stepIndex: number,
-  ): void => {
-    const main = ctoStateService?.getIdentity().modelPreferences ?? null;
-    const mainDescriptor = main?.modelId ? getModelById(main.modelId) ?? resolveModelAlias(main.modelId) : undefined;
-    if (!main?.modelId || !mainDescriptor || managed.session.modelId === mainDescriptor.id) return;
-    const provider = resolveProviderGroupForModel(mainDescriptor);
-    const returnAtMs = legacy.retryAt ?? (legacy.since ?? Date.now()) + FALLBACK_CHAIN_RETRY_MS;
-    managed.session.fallbackChainState = {
-      ...(managed.session.fallbackChainState ?? emptyFallbackChainState()),
-      stepIndex,
-      origin: {
-        provider,
-        modelId: mainDescriptor.id,
-        model: main.model,
-        reasoningEffort: main.reasoningEffort ?? null,
-        instanceId: isProviderInstanceProvider(provider)
-          ? main.instanceId?.trim() || currentDefaultInstanceId(provider) || null
-          : null,
-        label: fallbackModelLabel(provider, mainDescriptor.id, main.model),
-      },
-      returnAt: new Date(returnAtMs).toISOString(),
-    };
-    emitTransientChatEnvelope(managed.session.id, {
-      type: "session_meta_updated",
-      fallbackChainState: managed.session.fallbackChainState,
-    });
-  };
+  /** The CTO chat's chain as DAEX carries it over (`ctoFallbackChainAdopt.ts`). */
+  const { adoptCtoFallbackChain, syncCtoChainPlaceWithMain } = createCtoFallbackChainAdopt<ManagedChatSession>({
+    logger,
+    ctoState: ctoStateService ?? null,
+    chains: chatFallbackChains,
+    persistChatState: (managed) => persistChatState(managed),
+    currentDefaultInstanceId,
+  });
 
   /** The settings "Refresh context" button and `cto_state.refreshContext`. */
   const refreshCtoContext = async (): Promise<CtoRefreshContextResult> => {
@@ -84337,6 +84239,9 @@ export function createAgentChatService(args: {
     if (copilotPermissionMode !== undefined || copilotContextTier !== undefined || copilotAutoTier !== undefined) {
       emitSessionModeMeta(managed);
     }
+    // The CTO's settings write its main model first: picking the step it is
+    // on keeps the thread there as its main model (the chain starts over).
+    if (!policy.keepsChain && managed.session.identityKey === "cto") syncCtoChainPlaceWithMain(managed);
     persistChatState(managed);
     if (removedFallbackChain) {
       emitTransientChatEnvelope(sessionId, {

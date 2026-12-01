@@ -1,8 +1,7 @@
 import { getMachineProviderInstanceStore } from "../../../../../ade-cli/src/services/providerInstances/providerInstanceStore";
 import { getProviderRuntimeHealth } from "../ai/providerRuntimeHealth";
-import { codexErrorKind } from "../ai/providerVersionRejection";
-import type { TurnFailureKind } from "../analytics/agentTurnProductAnalytics";
 import type { Logger } from "../logging/logger";
+import type { TurnFailureKind } from "./turnFailure";
 import { getErrorMessage, nowIso } from "../shared/utils";
 import { pickAlternateInstanceForLimitedChat } from "../usage/accountBalance";
 import { BRAND } from "../../../shared/brand";
@@ -14,6 +13,7 @@ import {
   fallbackAllowedStepProviders,
   fallbackChainTriggers,
   FALLBACK_CHAIN_RETRY_MS,
+  FALLBACK_CHAIN_RETRY_TEXT,
   FALLBACK_PROVIDER_TRAITS,
   fallbackChainUnsupportedReason,
   fallbackChatProviderId,
@@ -38,9 +38,10 @@ import {
   type AgentChatFallbackChainView,
   type AgentChatFallbackModelRef,
   type AgentChatFallbackSkip,
+  type AgentChatFallbackChainInput,
   type AgentChatFallbackStep,
-  type AgentChatFallbackTrigger,
   type AgentChatGetFallbackChainArgs,
+  type FallbackFailureTrigger,
   type FallbackChainInputContext,
   type AgentChatPortableFallbackPlace,
   type AgentChatSetFallbackChainArgs,
@@ -81,10 +82,16 @@ export type PendingUsageLimitMove = {
   | { kind: "chain"; limitedModelKey: string; failure?: FallbackFailure }
 );
 
-/** A trigger other than a usage limit: no reset is published, so it counts for 30 minutes. */
-export type FallbackFailure = Exclude<AgentChatFallbackTrigger, "usage_limit">;
+/** A trigger other than a usage limit: no reset is published, so it counts for `FALLBACK_CHAIN_RETRY_MS`. */
+export type FallbackFailure = FallbackFailureTrigger;
 
-/** The failed turn's kind (`turnFailureKind`) as a chain trigger. A usage limit has its own path. */
+/**
+ * Which chain trigger a failed turn's kind (`turnFailureKind`: Codex's typed
+ * error, the runtime's category, then the error's words) is. Any other kind
+ * (a tool error, a context overflow, a lost thread, a network blip, a busy
+ * thread) is no trigger. A usage limit has its own path
+ * (`armUsageLimitAutoResume`).
+ */
 const KIND_TRIGGERS: Partial<Record<TurnFailureKind, FallbackFailure>> = {
   server_overloaded: "overloaded",
   model_unavailable: "model_unavailable",
@@ -95,48 +102,8 @@ const KIND_TRIGGERS: Partial<Record<TurnFailureKind, FallbackFailure>> = {
   cli_missing: "cli_missing",
 };
 
-/**
- * Codex's typed `codexErrorInfo` (`formatCodexErrorInfo` keeps it as a
- * string on the error event), for the causes its words may not name.
- */
-const CODEX_ERROR_TRIGGERS: Readonly<Record<string, FallbackFailure>> = {
-  serveroverloaded: "overloaded",
-  internalservererror: "overloaded",
-  policycapacityunavailable: "overloaded",
-  modelnotfound: "model_unavailable",
-  apikeyspendlimitexceeded: "budget",
-  projectspendlimitexceeded: "budget",
-  organizationspendlimitexceeded: "budget",
-  unauthorized: "access",
-};
-
-/**
- * Which chain trigger a failed turn's error is, or null when it is none of
- * them (a tool error, a context overflow, a lost thread, a network blip, a
- * busy thread). Read from the same kind every failed turn already gets
- * (`turnFailureKind`: the runtime's category, then the error's words), the
- * one the CTO's backup list moved on before the chain; Codex's typed error
- * goes first. A usage limit never comes out here: it moves through
- * `armUsageLimitAutoResume`.
- */
-export function fallbackTriggerOfFailure(args: {
-  kind: TurnFailureKind | null | undefined;
-  provider: string;
-  errorInfo?: unknown;
-}): FallbackFailure | null {
-  if (args.provider === "codex" && typeof args.errorInfo === "string" && args.errorInfo.trim()) {
-    let info: unknown = args.errorInfo.trim();
-    if (typeof info === "string" && info.startsWith("{")) {
-      try {
-        info = JSON.parse(info);
-      } catch {
-        // Not JSON: read it as the bare variant name.
-      }
-    }
-    const typed = CODEX_ERROR_TRIGGERS[codexErrorKind(info) ?? ""];
-    if (typed) return typed;
-  }
-  return args.kind ? KIND_TRIGGERS[args.kind] ?? null : null;
+export function fallbackTriggerOfFailure(kind: TurnFailureKind | null | undefined): FallbackFailure | null {
+  return kind ? KIND_TRIGGERS[kind] ?? null : null;
 }
 
 /**
@@ -294,6 +261,13 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
   const fallbackReturnsInFlight = new Set<string>();
   /** Limited turns the chain's end already answered (wait or stop). */
   const fallbackChainEndedTurnIds = new Set<string>();
+  /**
+   * Chats whose chain ended in `wait` after a failure that is not a limit
+   * and armed its one retry. A second such failure before a turn completes
+   * ends as `stop`: with no reset to wait for, retrying every 30 minutes
+   * would never end. In memory: a restart allows one more retry at most.
+   */
+  const failureRetryArmed = new Set<string>();
 
   /**
    * Whether a usage limit on this chat moves it down its chain. Never a chat
@@ -807,6 +781,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
         continue;
       }
       progress.switched = true;
+      failureRetryArmed.delete(sessionId);
       if (turnId) deps.rememberBoundedId(deps.usageLimitMovedTurnIds, turnId, 256);
       // A newer save (or a model change) overtook the move after the switch:
       // the chat stays where it landed, the new chain's state is not touched,
@@ -858,7 +833,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
           ...skipLines(skipped),
           ...(returnAt
             ? [leavingOrigin && failure
-              ? `It tries ${from.label} again in 30 minutes.`
+              ? `It tries ${from.label} again in ${FALLBACK_CHAIN_RETRY_TEXT}.`
               : `It goes back to ${(leavingOrigin ? from : state.origin)?.label ?? "its own model"} after its limit resets.`]
             : []),
         ].join("\n"),
@@ -918,23 +893,31 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     logger.info("agent_chat.fallback_chain_ended", { sessionId, end, skipped: skipped.length, ...(failure ? { failure } : {}) });
     if (failure) {
       // No limit to wait at: `stop` lets the chat go as a failed turn does
-      // with no chain; `wait` tries this model again in 30 minutes, through
-      // the same resume a limit arms (it honours Don't continue too).
-      const retries = end === "wait" && sessionAutoContinueAtUsageLimit(managed.session);
+      // with no chain; `wait` tries this model again once, after
+      // FALLBACK_CHAIN_RETRY_MS, through the same resume a limit arms (it
+      // honours Don't continue too). A failure again before a turn completes
+      // ends as `stop`.
+      const retriedAlready = failureRetryArmed.has(sessionId);
+      const stops = end === "stop" || retriedAlready;
+      const retries = !stops && sessionAutoContinueAtUsageLimit(managed.session);
       emitChatEvent(managed, {
         type: "system_notice",
         noticeKind: "info",
-        message: end === "stop"
-          ? `${from.label} failed (${reasonText}) and no fallback model is left. Send a message to try again.`
+        message: stops
+          ? end === "wait"
+            ? `${from.label} failed again (${reasonText}) and no fallback model is left. Send a message to try again.`
+            : `${from.label} failed (${reasonText}) and no fallback model is left. Send a message to try again.`
           : retries
-            ? `${from.label} failed (${reasonText}) and no fallback model is left. Trying it again in 30 minutes.`
+            ? `${from.label} failed (${reasonText}) and no fallback model is left. Trying it again in ${FALLBACK_CHAIN_RETRY_TEXT}.`
             : `${from.label} failed (${reasonText}) and no fallback model is left. Paused until you send a message.`,
         ...(skipped.length ? { detail: skipLines(skipped).join("\n") } : {}),
       });
-      if (end === "stop" || compactOnly) {
+      if (stops || compactOnly) {
+        failureRetryArmed.delete(sessionId);
         await releaseAfterFailure(managed);
         return;
       }
+      if (retries) failureRetryArmed.add(sessionId);
       deps.publishUsageLimitResumeArm(managed, turnId, null, { retryAtMs: nowMs + FALLBACK_CHAIN_RETRY_MS });
       return;
     }
@@ -1041,15 +1024,33 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
       lastMove: { at: nowIso(), outcome: "returned", from: from.label, toStepIndex: null, to: origin.label, skipped: [] },
     });
     deps.usageLimitMovedFrom.get(sessionId)?.delete(origin.instanceId ?? "");
+    failureRetryArmed.delete(sessionId);
     logger.info("agent_chat.fallback_chain_returned", { sessionId, provider: origin.provider, modelId: origin.modelId });
     emitChatEvent(managed, {
       type: "system_notice",
       noticeKind: "info",
       message: `Back on ${origin.label}.`,
       detail: originFailure
-        ? `It failed (${FALLBACK_TRIGGER_COPY[originFailure].reason}) 30 minutes ago, so ${BRAND.NAME} moved this chat back from ${from.label} to try it again.`
+        ? `It failed (${FALLBACK_TRIGGER_COPY[originFailure].reason}) ${FALLBACK_CHAIN_RETRY_TEXT} ago, so ${BRAND.NAME} moved this chat back from ${from.label} to try it again.`
         : `Its usage limit has reset, so ${BRAND.NAME} moved this chat back from ${from.label}.`,
     });
+  };
+
+  /** A turn of this chat completed: a failure from here on gets its one retry again. */
+  const noteTurnCompleted = (managed: M): void => {
+    failureRetryArmed.delete(managed.session.id);
+  };
+
+  /**
+   * DAEX's own correction of where the chat stands on its chain (the CTO's
+   * place from an older build, its main model changed while on a step). It
+   * switches nothing and moves nothing.
+   */
+  const setPlace = (
+    managed: M,
+    place: Pick<AgentChatFallbackChainState, "stepIndex" | "origin" | "returnAt">,
+  ): void => {
+    setState(managed, { ...(managed.session.fallbackChainState ?? emptyFallbackChainState()), ...place });
   };
 
   /** A person's own account switch decides where the chat runs: a planned return is dropped. */
@@ -1097,13 +1098,42 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     ...chain,
     steps: chain.steps.map((step) => {
       if (step.account?.kind !== "account") return step;
-      // A `missing:` account (it arrived here without a match) keeps the email it came with.
-      const email = deps.providerAccountEmail(step.provider, step.account.instanceId)
-        ?? (missingFallbackAccountEmail(step.account)?.includes("@") ? missingFallbackAccountEmail(step.account) : null);
+      const email = portableAccountEmail(step);
       const { accountLabel: _label, ...rest } = step;
       return email ? { ...rest, accountLabel: email } : rest;
     }),
   });
+
+  /** A named account's email as it travels; a `missing:` account (it arrived here without a match) keeps the email it came with. */
+  const portableAccountEmail = (step: AgentChatFallbackStep): string | null => {
+    if (step.account?.kind !== "account") return null;
+    const missing = missingFallbackAccountEmail(step.account);
+    return deps.providerAccountEmail(step.provider, step.account.instanceId) ?? (missing?.includes("@") ? missing : null);
+  };
+
+  /**
+   * The chat's chain as a caller would set it on another machine (a CTO home
+   * move): a named account by its email (with none known, the step runs on
+   * that machine's default account), most room as `auto`. No steps when the
+   * chat has no chain.
+   */
+  const portableInput = (managed: M): AgentChatFallbackChainInput => {
+    const chain = managed.session.fallbackChain;
+    if (!chain?.steps.length) return { steps: [] };
+    return {
+      steps: chain.steps.map((step) => {
+        const account = step.account?.kind === "most_room" ? "auto" : portableAccountEmail(step);
+        return {
+          modelId: step.modelId,
+          ...(step.reasoningEffort ? { reasoningEffort: step.reasoningEffort } : {}),
+          ...(account ? { account } : {}),
+        };
+      }),
+      end: chain.end,
+      returnWhenReset: chain.returnWhenReset,
+      triggers: fallbackChainTriggers(chain),
+    };
+  };
 
   /**
    * Where the chat stands on its chain, when it is on a backup, as it travels
@@ -1227,19 +1257,49 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
    * any chat it may change the model of, but no step may be a switch it
    * could not make itself (`updateSession`'s permission ceiling). Starting a
    * new chain forgets where an old one had moved the chat; the limits it saw
-   * stay. `onInvalidStep` (DAEX's own carry-over only, never a caller's save)
-   * leaves out a step that fails a check instead of refusing the chain.
+   * stay.
    */
-  const set = (
+  const set = (args: AgentChatSetFallbackChainArgs): AgentChatFallbackChainView => {
+    const result = applyChain(args, {});
+    // Only a carry-over can leave every step out; a caller's save throws first.
+    if (!result) throw new AdeExpectedError("No step of this fallback chain could be kept.", "user");
+    return result;
+  };
+
+  /**
+   * A chain DAEX carries over by itself (the CTO's old backup list, the chain
+   * a CTO home move brought), never a caller's save: a step that fails a
+   * check is left out (`onInvalidStep`), a named account this machine does
+   * not have is dropped from its step (`onAccountDropped`), and `top` names
+   * the model the chain comes after when it is not the chat's own (the CTO's
+   * main model while the thread is elsewhere). Null when no step could be
+   * kept; the chat's chain is then left as it was.
+   */
+  const carryOver = (
+    args: { sessionId: string; chain: AgentChatFallbackChainInput },
+    options: {
+      top?: { modelId: string; instanceId: string | null } | null;
+      onInvalidStep: NonNullable<FallbackChainInputContext["onInvalidStep"]>;
+      onAccountDropped?: FallbackChainInputContext["onAccountDropped"];
+    },
+  ): AgentChatFallbackChainView | null => applyChain(args, { ...options, carry: true });
+
+  const applyChain = (
     { sessionId, chain, runtimeActor }: AgentChatSetFallbackChainArgs,
-    options: { onInvalidStep?: FallbackChainInputContext["onInvalidStep"] } = {},
-  ): AgentChatFallbackChainView => {
+    options: {
+      carry?: boolean;
+      top?: { modelId: string; instanceId: string | null } | null;
+      onInvalidStep?: FallbackChainInputContext["onInvalidStep"];
+      onAccountDropped?: FallbackChainInputContext["onAccountDropped"];
+    },
+  ): AgentChatFallbackChainView | null => {
     const normalizedSessionId = typeof sessionId === "string" ? sessionId.trim() : "";
     if (!normalizedSessionId) throw new AdeExpectedError("chat.setFallbackChain needs { sessionId, chain }.", "user");
     deps.assertChatRuntimeOwnedHere(normalizedSessionId, "set the fallback chain of");
     const managed = deps.ensureManagedSession(normalizedSessionId);
     const unsupported = fallbackChainUnsupportedReason(managed.session);
     const previousState = managed.session.fallbackChainState ?? null;
+    failureRetryArmed.delete(normalizedSessionId);
     if (chain === null || chain === undefined) {
       if (unsupported && !managed.session.fallbackChain) throw new AdeExpectedError(unsupported, "user");
       delete managed.session.fallbackChain;
@@ -1253,10 +1313,13 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     // The chain's top: the chat's own model, or the model a chain already
     // moved it away from while it runs on a step (that step may stay listed).
     const onStepNow = previousState?.stepIndex != null && previousState.origin ? previousState.origin : null;
+    const top = options.top ?? (onStepNow
+      ? { modelId: onStepNow.modelId, instanceId: onStepNow.instanceId }
+      : { modelId: managed.session.modelId ?? null, instanceId: currentRun.instanceId });
     const normalized = normalizeFallbackChainInput(chain, {
       provider: managed.session.provider,
-      topModelId: onStepNow ? onStepNow.modelId : managed.session.modelId ?? null,
-      topInstanceId: onStepNow ? onStepNow.instanceId : currentRun.instanceId,
+      topModelId: top.modelId,
+      topInstanceId: top.instanceId,
       defaultInstanceId: (provider) => deps.currentDefaultInstanceId(provider) ?? null,
       validateEffort: (provider, effort, descriptor) => deps.validateReasoningEffort({ provider, effort, descriptor }),
       resolveAccount: (provider, value) => {
@@ -1267,13 +1330,19 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
           : null;
       },
       refuseStepProvider: (provider) => fallbackStepProviderRefusal(managed.session, provider),
-      ...(options.onInvalidStep ? { onInvalidStep: options.onInvalidStep } : {}),
+      ...(options.carry
+        ? {
+          ...(options.onInvalidStep ? { onInvalidStep: options.onInvalidStep } : {}),
+          onUnknownAccount: "default" as const,
+          ...(options.onAccountDropped ? { onAccountDropped: options.onAccountDropped } : {}),
+        }
+        : {}),
       ...(runtimeActor?.kind === "agent"
         ? { assertStepAllowed: (modelId: string) => deps.assertAgentModelSwitchCeiling(managed, runtimeActor, modelId) }
         : {}),
     });
     // Only a carry-over that left every step out gets here.
-    if (!normalized.steps.length) throw new AdeExpectedError("No step of this fallback chain could be kept.", "user");
+    if (!normalized.steps.length) return null;
     // No triggers sent keeps the chain's own (an older client's save must
     // not turn off what another one turned on).
     const triggers = normalized.triggers ?? fallbackChainTriggers(managed.session.fallbackChain);
@@ -1305,6 +1374,7 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     unsupportedReason: (managed: M): string | null => fallbackChainUnsupportedReason(managed.session),
     endAnsweredTurn,
     onTurnFailed,
+    noteTurnCompleted,
     pendingMoveOwnsRestart,
     setPendingMove,
     queueMove,
@@ -1314,10 +1384,13 @@ export function createChatFallbackChain<M extends ChatFallbackChainSession>(deps
     moveDown,
     maybeReturn,
     cancelReturn,
+    setPlace,
     portable,
+    portableInput,
     arrivedChain,
     arrivedState,
     get,
     set,
+    carryOver,
   };
 }

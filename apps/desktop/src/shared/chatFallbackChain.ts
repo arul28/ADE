@@ -4,7 +4,6 @@ import { unknownModelHint } from "./launchModelRule";
 import { getModelById, resolveModelAlias, resolveProviderGroupForModel, type ModelDescriptor } from "./modelRegistry";
 import {
   CTO_LIVE_REDIRECT_PROVIDERS,
-  providerSupportsLiveRedirect,
   type AgentChatProvider,
   type AgentChatRuntimeActor,
   type AgentChatSpawnKind,
@@ -34,6 +33,9 @@ export const FALLBACK_CHAIN_MAX_STEPS = 6;
 
 /** Without a published reset, a model left at a limit counts as limited for this long. */
 export const FALLBACK_CHAIN_RETRY_MS = 30 * 60_000;
+
+/** `FALLBACK_CHAIN_RETRY_MS` as notices and the CLI say it ("30 minutes"). */
+export const FALLBACK_CHAIN_RETRY_TEXT = `${FALLBACK_CHAIN_RETRY_MS / 60_000} minutes`;
 
 /**
  * Which account runs a step. Only for providers with several accounts in
@@ -76,6 +78,9 @@ export type AgentChatFallbackTrigger =
   | "access"
   | "cli_missing";
 
+/** A trigger other than a usage limit: no reset is published, so it counts for `FALLBACK_CHAIN_RETRY_MS`. */
+export type FallbackFailureTrigger = Exclude<AgentChatFallbackTrigger, "usage_limit">;
+
 /** Every trigger, in the order the editor and the CLI list them. */
 export const FALLBACK_CHAIN_TRIGGERS: readonly AgentChatFallbackTrigger[] = [
   "usage_limit", "overloaded", "model_unavailable", "budget", "access", "cli_missing",
@@ -84,7 +89,10 @@ export const FALLBACK_CHAIN_TRIGGERS: readonly AgentChatFallbackTrigger[] = [
 /** A chain's triggers when it names none. */
 export const DEFAULT_FALLBACK_CHAIN_TRIGGERS: readonly AgentChatFallbackTrigger[] = ["usage_limit"];
 
-/** What the editor, the CLI and notices call each trigger. */
+/**
+ * What the editor, the CLI and notices call each trigger: the source of
+ * every client's copy (the iPhone's labels match these).
+ */
 export const FALLBACK_TRIGGER_COPY: Readonly<Record<AgentChatFallbackTrigger, { label: string; line: string; reason: string }>> = {
   usage_limit: {
     label: "Usage limit",
@@ -120,6 +128,11 @@ export const FALLBACK_TRIGGER_COPY: Readonly<Record<AgentChatFallbackTrigger, { 
 
 const TRIGGER_SET: ReadonlySet<string> = new Set(FALLBACK_CHAIN_TRIGGERS);
 
+/** A trigger other than a usage limit, by its stored name. */
+export function isFallbackFailureTrigger(value: unknown): value is FallbackFailureTrigger {
+  return typeof value === "string" && value !== "usage_limit" && TRIGGER_SET.has(value);
+}
+
 /**
  * Triggers read defensively: unknown values dropped, `usage_limit` always
  * first, the rest in `FALLBACK_CHAIN_TRIGGERS` order, no repeats. Anything
@@ -144,15 +157,14 @@ export function fallbackChainTriggers(chain: Pick<AgentChatFallbackChain, "trigg
  * runtime's category, then the error's own words), so the text-read triggers
  * hold for all of them when the provider's words say so; typed signals
  * (Codex's `codexErrorInfo`, Copilot's `errorType`, Cursor's error kinds)
- * sharpen some. `usage_limit` follows `reportsUsageLimit`. `cli_missing`
- * needs a program of the provider's own: Cursor and Pi run inside DAEX's SDK
- * workers, so they have none to be missing.
+ * sharpen some. `usage_limit` follows `reportsUsageLimit`, `cli_missing`
+ * follows `hasOwnCli`.
  */
 export function providerDetectsFallbackTrigger(provider: string | null | undefined, trigger: AgentChatFallbackTrigger): boolean {
   const id = fallbackChatProviderId(provider);
   if (!id) return false;
   if (trigger === "usage_limit") return FALLBACK_PROVIDER_TRAITS[id].reportsUsageLimit;
-  if (trigger === "cli_missing") return id !== "cursor" && id !== "pi";
+  if (trigger === "cli_missing") return FALLBACK_PROVIDER_TRAITS[id].hasOwnCli;
   return true;
 }
 
@@ -226,8 +238,8 @@ export type AgentChatFallbackLimitedRun = {
   /** ISO instant it counts as limited until: the published reset, else 30 minutes after the limit. */
   until: string;
   resetKnown: boolean;
-  /** Why the chat left it, when it was not a usage limit (always 30 minutes then). */
-  failure?: Exclude<AgentChatFallbackTrigger, "usage_limit">;
+  /** Why the chat left it, when it was not a usage limit (always `FALLBACK_CHAIN_RETRY_MS` then). */
+  failure?: FallbackFailureTrigger;
 };
 
 export type AgentChatFallbackSkipReason =
@@ -280,7 +292,7 @@ export type AgentChatFallbackChainState = {
     turnId: string | null;
     since: string;
     limitedModelKey: string;
-    failure?: Exclude<AgentChatFallbackTrigger, "usage_limit">;
+    failure?: FallbackFailureTrigger;
   } | null;
 };
 
@@ -355,21 +367,29 @@ export type AgentChatGetFallbackChainArgs = {
  * CLI signed in cannot take a step on it. Claude and Codex are checked by
  * account; Cursor, OpenCode and Pi can run on keys, and Devin can run in its
  * cloud, so only a failed sign-in rules them out.
+ *
+ * `hasOwnCli`: a program of the provider's own runs the chat, so "CLI
+ * missing" is a failure DAEX can see for it. Cursor and Pi run inside
+ * DAEX's SDK workers, so they have none to be missing.
  */
-export const FALLBACK_PROVIDER_TRAITS: Readonly<Record<ChatProviderId, { reportsUsageLimit: boolean; needsOwnCli: boolean }>> = {
-  claude: { reportsUsageLimit: true, needsOwnCli: false },
-  codex: { reportsUsageLimit: true, needsOwnCli: false },
-  cursor: { reportsUsageLimit: true, needsOwnCli: false },
-  droid: { reportsUsageLimit: true, needsOwnCli: true },
-  opencode: { reportsUsageLimit: true, needsOwnCli: false },
-  pi: { reportsUsageLimit: false, needsOwnCli: false },
-  muse: { reportsUsageLimit: false, needsOwnCli: true },
-  qwen: { reportsUsageLimit: false, needsOwnCli: true },
-  kimi: { reportsUsageLimit: false, needsOwnCli: true },
-  grok: { reportsUsageLimit: false, needsOwnCli: true },
-  copilot: { reportsUsageLimit: true, needsOwnCli: true },
-  devin: { reportsUsageLimit: false, needsOwnCli: false },
-  antigravity: { reportsUsageLimit: true, needsOwnCli: true },
+export const FALLBACK_PROVIDER_TRAITS: Readonly<Record<ChatProviderId, {
+  reportsUsageLimit: boolean;
+  needsOwnCli: boolean;
+  hasOwnCli: boolean;
+}>> = {
+  claude: { reportsUsageLimit: true, needsOwnCli: false, hasOwnCli: true },
+  codex: { reportsUsageLimit: true, needsOwnCli: false, hasOwnCli: true },
+  cursor: { reportsUsageLimit: true, needsOwnCli: false, hasOwnCli: false },
+  droid: { reportsUsageLimit: true, needsOwnCli: true, hasOwnCli: true },
+  opencode: { reportsUsageLimit: true, needsOwnCli: false, hasOwnCli: true },
+  pi: { reportsUsageLimit: false, needsOwnCli: false, hasOwnCli: false },
+  muse: { reportsUsageLimit: false, needsOwnCli: true, hasOwnCli: true },
+  qwen: { reportsUsageLimit: false, needsOwnCli: true, hasOwnCli: true },
+  kimi: { reportsUsageLimit: false, needsOwnCli: true, hasOwnCli: true },
+  grok: { reportsUsageLimit: false, needsOwnCli: true, hasOwnCli: true },
+  copilot: { reportsUsageLimit: true, needsOwnCli: true, hasOwnCli: true },
+  devin: { reportsUsageLimit: false, needsOwnCli: false, hasOwnCli: true },
+  antigravity: { reportsUsageLimit: true, needsOwnCli: true, hasOwnCli: true },
 };
 
 /** The provider as a key of `FALLBACK_PROVIDER_TRAITS`, or null for one the chain does not know. */
@@ -411,11 +431,34 @@ export function fallbackAllowedStepProviders(session: { identityKey?: string | n
   return session.identityKey === "cto" ? [...CTO_LIVE_REDIRECT_PROVIDERS] : null;
 }
 
-/** Why `provider` cannot be one of this chat's steps, or null when it can. */
+/** Why `provider` cannot be one of this chat's steps (`fallbackAllowedStepProviders`), or null when it can. */
 export function fallbackStepProviderRefusal(session: { identityKey?: string | null }, provider: string): string | null {
-  if (session.identityKey !== "cto" || providerSupportsLiveRedirect(provider)) return null;
-  const allowed = CTO_LIVE_REDIRECT_PROVIDERS.map((id) => usageLimitResumeProviderLabel(id));
-  return `the CTO runs only on ${allowed.slice(0, -1).join(", ")} or ${allowed.at(-1)}, so ${usageLimitResumeProviderLabel(provider)} cannot be one of its backups`;
+  const allowed: readonly string[] | null = fallbackAllowedStepProviders(session);
+  if (!allowed || allowed.includes(provider.trim().toLowerCase())) return null;
+  return `the CTO runs only on ${fallbackProviderListText(allowed)}, so ${usageLimitResumeProviderLabel(provider)} cannot be one of its backups`;
+}
+
+/** "Claude, Codex, Cursor, OpenCode or Copilot". */
+export function fallbackProviderListText(providers: readonly string[]): string {
+  const labels = providers.map((id) => usageLimitResumeProviderLabel(id));
+  return labels.length > 1 ? `${labels.slice(0, -1).join(", ")} or ${labels.at(-1)}` : labels[0] ?? "";
+}
+
+/** What an older host says when it refuses a chain on the CTO (it kept its own backup list then). */
+const OLDER_HOST_CTO_REFUSAL = /CTO has its own fallback models/i;
+
+/**
+ * A host's refusal of a chain, as a client shows it. An older CTO home
+ * refuses any chain on the CTO with words about a list this build no longer
+ * has; the fix is an update on that computer.
+ */
+export function fallbackChainRefusalText(message: string): string;
+export function fallbackChainRefusalText(message: string | null | undefined): string | null;
+export function fallbackChainRefusalText(message: string | null | undefined): string | null {
+  if (!message) return null;
+  return OLDER_HOST_CTO_REFUSAL.test(message)
+    ? `Update ${BRAND.NAME} on the CTO's computer to edit its fallback chain.`
+    : message;
 }
 
 /**
@@ -563,13 +606,13 @@ export function fallbackRunSkip(args: {
   limited: readonly AgentChatFallbackLimitedRun[];
   nowMs: number;
   /** Why the chat is moving now, when it is not a usage limit. */
-  failure?: AgentChatFallbackTrigger | null;
+  failure?: FallbackFailureTrigger | null;
 }): { reason: "same_account" | "still_limited"; detail: string } | null {
   const key = fallbackRunKey(args.provider, args.instanceId);
   const providerLabel = usageLimitResumeProviderLabel(args.provider);
   const hasAccounts = isProviderInstanceProvider(args.provider);
   if (key === args.limitedKey && args.modelKey === args.limitedModelKey) {
-    const what = args.failure && args.failure !== "usage_limit"
+    const what = args.failure
       ? `just failed (${FALLBACK_TRIGGER_COPY[args.failure].reason})`
       : "just hit the limit";
     return {
@@ -586,7 +629,7 @@ export function fallbackRunSkip(args: {
     if (left.failure) {
       return {
         reason: "still_limited",
-        detail: `this chat left it less than 30 minutes ago (${FALLBACK_TRIGGER_COPY[left.failure].reason})`,
+        detail: `this chat left it less than ${FALLBACK_CHAIN_RETRY_TEXT} ago (${FALLBACK_TRIGGER_COPY[left.failure].reason})`,
       };
     }
     return {
@@ -665,10 +708,8 @@ export function parseFallbackChain(value: unknown): AgentChatFallbackChain | nul
 }
 
 /** A failure a chain can move on other than a usage limit, read back defensively. */
-function readFailure(value: unknown): Exclude<AgentChatFallbackTrigger, "usage_limit"> | null {
-  return typeof value === "string" && value !== "usage_limit" && TRIGGER_SET.has(value)
-    ? value as Exclude<AgentChatFallbackTrigger, "usage_limit">
-    : null;
+function readFailure(value: unknown): FallbackFailureTrigger | null {
+  return isFallbackFailureTrigger(value) ? value : null;
 }
 
 function parseModelRef(value: unknown): AgentChatFallbackModelRef | null {
@@ -881,6 +922,14 @@ export type FallbackChainInputContext = {
    * CTO's backup list from before the chain), never for a caller's save.
    */
   onInvalidStep?: (index: number, message: string) => void;
+  /**
+   * `"default"`: a named account this machine does not have is left off its
+   * step (reported to `onAccountDropped`), which then runs on the provider's
+   * default account. Only for chains DAEX carries over by itself (the CTO's
+   * old backup list, a CTO home move); a caller's save is refused instead.
+   */
+  onUnknownAccount?: "default";
+  onAccountDropped?: (index: number) => void;
 };
 
 const plainMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -953,18 +1002,21 @@ export function normalizeFallbackChainInput(
     }
     if (rule?.kind === "most_room") account = { kind: "most_room" };
     else if (rule?.kind === "named") {
-      let resolved: { instanceId: string; label: string } | null;
+      let resolved: { instanceId: string; label: string } | null = null;
       try {
         resolved = ctx.resolveAccount(provider, rule.value);
       } catch (error) {
-        throw new AdeExpectedError(`${position}: ${plainMessage(error)}`, "user");
+        if (ctx.onUnknownAccount !== "default") throw new AdeExpectedError(`${position}: ${plainMessage(error)}`, "user");
       }
-      if (!resolved) {
+      if (resolved) {
+        account = { kind: "account", instanceId: resolved.instanceId };
+        // What people read for it (never the raw id), so clients need no lookup.
+        accountLabel = resolved.label;
+      } else if (ctx.onUnknownAccount === "default") {
+        ctx.onAccountDropped?.(index);
+      } else {
         throw new AdeExpectedError(`${position}: no ${providerLabel} account '${rule.value}' on this machine. \`daex providers accounts list\` lists them.`, "user");
       }
-      account = { kind: "account", instanceId: resolved.instanceId };
-      // What people read for it (never the raw id), so clients need no lookup.
-      accountLabel = resolved.label;
     }
     const accountKey = account?.kind === "account" ? account.instanceId : account?.kind ?? "";
     const key = `${descriptor.id}@${accountKey}`;
@@ -1016,6 +1068,30 @@ export function normalizeFallbackChainInput(
   return { steps, end: chain.end === "stop" ? "stop" : "wait", returnWhenReset: chain.returnWhenReset === true, triggers, notes };
 }
 
+/**
+ * A chain as a caller (or a CTO home move) sends it, read back defensively:
+ * steps with a model id, each with an optional effort and an account as a
+ * string (`auto`, an id or an email). No steps means "no chain". Null when
+ * the value is not a chain at all.
+ */
+export function parseFallbackChainInput(value: unknown): AgentChatFallbackChainInput | null {
+  if (!isRecord(value) || !Array.isArray(value.steps)) return null;
+  const steps = value.steps.flatMap((raw): AgentChatFallbackStepInput[] => {
+    if (!isRecord(raw)) return [];
+    const modelId = readString(raw.modelId);
+    if (!modelId) return [];
+    const reasoningEffort = readString(raw.reasoningEffort);
+    const account = readString(raw.account);
+    return [{ modelId, ...(reasoningEffort ? { reasoningEffort } : {}), ...(account ? { account } : {}) }];
+  });
+  return {
+    steps,
+    end: value.end === "stop" ? "stop" : "wait",
+    returnWhenReset: value.returnWhenReset === true,
+    ...(Array.isArray(value.triggers) ? { triggers: parseFallbackTriggers(value.triggers) } : {}),
+  };
+}
+
 /** Plain lines describing a chain, for `daex chat fallback show --text` and notices. */
 export function describeFallbackChain(
   chain: AgentChatFallbackChain | null | undefined,
@@ -1033,7 +1109,7 @@ export function describeFallbackChain(
   lines.push(chain.end === "stop"
     ? "At the end: stop and wait for you."
     : triggers.length > 1
-      ? "At the end: wait for the limit to reset (30 minutes after any other failure), then continue."
+      ? `At the end: wait for the limit to reset (after any other failure, try once more in ${FALLBACK_CHAIN_RETRY_TEXT}), then continue.`
       : "At the end: wait for the limit to reset, then continue.");
   if (chain.returnWhenReset) lines.push("Returns to the chat's own model once its limit resets.");
   if (state?.origin) {

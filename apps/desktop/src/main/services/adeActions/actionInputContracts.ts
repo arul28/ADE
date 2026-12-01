@@ -14,6 +14,8 @@ import {
 } from "../../../shared/adeCloud";
 import { ADE_ACCOUNT_DELETE_MACHINE_CONFIRMATION } from "../../../shared/types/account";
 import { PROVIDER_CONTEXT_PROVIDER_IDS } from "../../../shared/types/providerContext";
+import { CTO_LIVE_REDIRECT_PROVIDERS } from "../../../shared/types/chat";
+import { fallbackProviderListText } from "../../../shared/chatFallbackChain";
 
 const sessionActivityValueInput = SESSION_ACTIVITY_VALUES.map((value) => `"${value}"`).join(" | ");
 const providerContextProviderInput = PROVIDER_CONTEXT_PROVIDER_IDS.map((value) => `"${value}"`).join(" | ");
@@ -869,7 +871,9 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex actions run chat.getFallbackChain --input-json '{\"sessionId\":\"chat-123\"}' --json",
     },
     setFallbackChain: {
-      description: "Set or clear a chat's fallback chain. At a usage limit (and, per chain, at the other failures named in `triggers`) the chat moves to the next step that can run, keeps the conversation and continues. `triggers` absent keeps the chain's current ones; usage_limit is always on. Up to 6 steps; account rules only on Claude and Codex steps. On the CTO, steps must be Claude, Codex, Cursor, OpenCode or Copilot models. Refused on subagents and side chats. A later model change by a person or an agent removes the chain.",
+      description: "Set or clear a chat's fallback chain. At a usage limit (and, per chain, at the other failures named in `triggers`) the chat moves to the next step that can run, keeps the conversation and continues. `triggers` absent keeps the chain's current ones; usage_limit is always on. Up to 6 steps; account rules only on Claude and Codex steps. "
+        + `On the CTO, steps must be ${fallbackProviderListText(CTO_LIVE_REDIRECT_PROVIDERS)} models. `
+        + "Refused on subagents and side chats. A later model change by a person or an agent removes the chain.",
       input: "object { sessionId: string, chain: { steps: [{ modelId: string, reasoningEffort?: string, account?: \"auto\" | <account id or email> }], end?: \"wait\" | \"stop\", returnWhenReset?: boolean, triggers?: (\"usage_limit\" | \"overloaded\" | \"model_unavailable\" | \"budget\" | \"access\" | \"cli_missing\")[] } | null }",
       example: "daex actions run chat.setFallbackChain --input-json '{\"sessionId\":\"chat-123\",\"chain\":{\"steps\":[{\"modelId\":\"openai/gpt-6.2-sol\",\"reasoningEffort\":\"high\"}],\"end\":\"wait\",\"returnWhenReset\":true}}' --json",
     },

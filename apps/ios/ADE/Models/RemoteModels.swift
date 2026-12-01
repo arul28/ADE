@@ -1340,14 +1340,15 @@ enum AgentChatFallbackTrigger: String, CaseIterable, Identifiable {
 
   var id: String { rawValue }
 
+  /// Desktop `FALLBACK_TRIGGER_COPY[trigger].label`, word for word.
   var title: String {
     switch self {
     case .usageLimit: return "Usage limit"
     case .overloaded: return "Provider overloaded"
     case .modelUnavailable: return "Model unavailable"
-    case .budget: return "Budget reached"
-    case .access: return "No access to the model"
-    case .cliMissing: return "Provider CLI missing"
+    case .budget: return "Out of credits"
+    case .access: return "No access"
+    case .cliMissing: return "CLI missing"
     }
   }
 

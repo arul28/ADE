@@ -8615,7 +8615,6 @@ final class ADETests: XCTestCase {
     service.configureConnectedTransportForTesting()
 
     XCTAssertEqual(service.hostCompatibilityMode, .full)
-    XCTAssertFalse(service.supportsChatFallbackChain(sessionId: "cto-1"))
     do {
       _ = try await service.getChatFallbackChain(sessionId: "cto-1")
       XCTFail("An unadvertised chain read must be refused before transport")

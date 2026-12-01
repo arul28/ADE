@@ -15,37 +15,61 @@ struct CtoBrainPage: View {
   @State private var showingHomeChooser = false
   @State private var accounts: [ProviderAccount] = []
   @State private var accountBusy = false
+  /// A new main model picked in the picker, handled once the picker is gone.
+  @State private var queuedMainPick: CtoMainModelPick?
+  /// A new main model that would remove the chain, waiting for the person's yes.
+  @State private var confirmingMainPick: CtoMainModelPick?
 
   private var accent: Color { live.look.ctoAccent }
 
   /// Claude or Codex: the providers with more than one login per machine.
-  private var accountProvider: ProviderAccountProvider? { ProviderAccountProvider(rawValue: currentProvider) }
+  private var accountProvider: ProviderAccountProvider? { ProviderAccountProvider(rawValue: mainProvider) }
   /// The accounts that can run the CTO. The row shows only with two or more.
   private var usableAccounts: [ProviderAccount] { accounts.filter(\.canTakeChats) }
   private var currentAccountId: String? {
-    store.ctoSession?.instanceId
-      ?? store.identity?.modelPreferences?.instanceId
+    store.identity?.modelPreferences?.instanceId
+      // On a backup the thread runs another login for now.
+      ?? (runningOnBackup ? nil : store.ctoSession?.instanceId)
       ?? usableAccounts.first(where: \.isDefault)?.id
   }
 
-  private var currentModelId: String {
-    store.ctoSession?.modelId ?? store.ctoSession?.model
-      ?? store.identity?.modelPreferences?.modelId ?? store.identity?.modelPreferences?.model ?? ""
+  /// The main model is the person's pick (the identity preference), not the
+  /// thread's: after a limit the thread can be on a backup for now.
+  private var mainModelId: String {
+    nonEmptyTrimmed(store.identity?.modelPreferences?.modelId) ?? liveModelId ?? store.identity?.modelPreferences?.model ?? ""
   }
 
-  private var currentProvider: String {
-    store.ctoSession?.provider ?? store.identity?.modelPreferences?.provider ?? "claude"
+  private var mainProvider: String {
+    if let preferences = store.identity?.modelPreferences, nonEmptyTrimmed(preferences.modelId) != nil { return preferences.provider }
+    return store.ctoSession?.provider ?? store.fallbackChainView?.provider ?? store.identity?.modelPreferences?.provider ?? "claude"
   }
+
+  private var mainReasoningEffort: String? {
+    if let preferences = store.identity?.modelPreferences { return preferences.reasoningEffort }
+    return store.ctoSession?.reasoningEffort
+  }
+
+  /// The model the CTO's thread runs on now.
+  private var liveModelId: String? {
+    nonEmptyTrimmed(store.ctoSession?.modelId ?? store.ctoSession?.model) ?? nonEmptyTrimmed(store.fallbackChainView?.modelId)
+  }
+
+  private var runningOnBackup: Bool {
+    guard let liveModelId, !mainModelId.isEmpty else { return false }
+    return !workModelIdsEquivalent(liveModelId, mainModelId)
+  }
+
+  private var chainBackupCount: Int { store.fallbackChainView?.fallbackChain?.steps.count ?? 0 }
 
   var body: some View {
     List {
       Section {
-        Button { if !store.isFixture { pickingMain = true } } label: {
-          modelRow(provider: currentProvider, modelId: currentModelId, placeholder: "Pick a model", trailing: modelBusy ? AnyView(ProgressView().controlSize(.small)) : AnyView(chevron))
+        Button { pickingMain = true } label: {
+          modelRow(provider: mainProvider, modelId: mainModelId, placeholder: "Pick a model", trailing: modelBusy ? AnyView(ProgressView().controlSize(.small)) : AnyView(chevron))
         }
         .buttonStyle(.plain)
         .disabled(modelBusy)
-        .accessibilityLabel("Main model, \(currentModelId.isEmpty ? "none" : ctoChainModelName(currentModelId))")
+        .accessibilityLabel("Main model, \(mainModelId.isEmpty ? "none" : ctoChainModelName(mainModelId))\(runningOnBackup ? ", on \(ctoChainModelName(liveModelId ?? "")) for now" : "")")
         if usableAccounts.count >= 2 {
           accountRow
         }
@@ -96,24 +120,46 @@ struct CtoBrainPage: View {
     .scrollContentBackground(.hidden)
     .background(ADEColor.pageBackground.ignoresSafeArea())
     .ctoSettingsPage(title: "Brain", store: store)
-    .task(id: currentProvider) { await loadAccounts() }
+    .task(id: mainProvider) { await loadAccounts() }
     // Read again when the home changes, or comes online, or learns the calls.
     .task(id: "\(store.fallbackChainAvailability)|\(store.ctoSession?.sessionId ?? "")") { await store.loadFallbackChain() }
-    .sheet(isPresented: $pickingMain) {
+    .sheet(isPresented: $pickingMain, onDismiss: handleQueuedMainPick) {
       WorkModelPickerSheet(
-        currentModelId: currentModelId,
-        currentProvider: currentProvider,
-        currentReasoningEffort: store.ctoSession?.reasoningEffort ?? "",
+        currentModelId: mainModelId,
+        currentProvider: mainProvider,
+        currentReasoningEffort: mainReasoningEffort ?? "",
         currentCodexFastMode: store.ctoSession?.effectiveFastMode ?? false,
         lanes: [],
         commandScope: .project,
         isBusy: modelBusy,
         modelFilter: { providerSupportsLiveRedirect($0.provider) },
+        cloudCatalog: ctoFixtureModelCatalog(isFixture: store.isFixture),
         onSelect: { option, reasoning, _, fastMode in
-          Task { @MainActor in await setMain(option, reasoning: reasoning, fastMode: fastMode) }
+          let pick = CtoMainModelPick(option: option, reasoning: reasoning, fastMode: fastMode)
+          if workModelIdsEquivalent(option.id, mainModelId) {
+            // The thinking level or Fast of the main model: keeps the chain,
+            // and the picker stays open for the next tweak.
+            Task { @MainActor in await setMain(pick) }
+          } else {
+            // A new main model: the picker closes, then it asks or applies.
+            queuedMainPick = pick
+            pickingMain = false
+          }
         }
       )
       .environmentObject(syncPublishes.service)
+    }
+    .alert(
+      "Change the main model?",
+      isPresented: Binding(get: { confirmingMainPick != nil }, set: { if !$0 { confirmingMainPick = nil } }),
+      presenting: confirmingMainPick
+    ) { pick in
+      Button("Cancel", role: .cancel) {}
+      Button("Change model", role: .destructive) {
+        Task { @MainActor in await setMain(pick) }
+      }
+    } message: { _ in
+      Text("This removes the CTO's fallback chain (\(chainBackupCount) backup\(chainBackupCount == 1 ? "" : "s")). Changing only the thinking level keeps it.")
     }
     .sheet(isPresented: $editingChain) {
       if let view = store.fallbackChainView {
@@ -135,13 +181,14 @@ struct CtoBrainPage: View {
     Section {
       switch store.fallbackChainAvailability {
       case .needsUpdate:
-        ctoChainNoteRow(SyncService.fallbackChainNeedsUpdateMessage, systemImage: "arrow.down.circle")
+        ctoChainNoteRow(CtoStore.fallbackChainNeedsHomeUpdateMessage, systemImage: "arrow.down.circle")
       case .offline:
         ctoChainNoteRow("Connect the CTO's home machine to see its fallback chain.", systemImage: "wifi.slash")
       case .available:
         if let view = store.fallbackChainView {
           if !view.supported {
-            ctoChainNoteRow(view.unsupportedReason ?? "This chat can't use a fallback chain.", systemImage: "nosign")
+            // Only a home from before the CTO's chain refuses one on the CTO.
+            ctoChainNoteRow(CtoStore.fallbackChainNeedsHomeUpdateMessage, systemImage: "arrow.down.circle")
           } else {
             CtoFallbackChainStatus(view: view, accent: accent)
             ForEach(Array((view.fallbackChain?.steps ?? []).enumerated()), id: \.offset) { index, step in
@@ -191,9 +238,17 @@ struct CtoBrainPage: View {
   private func modelRow(provider: String, modelId: String, placeholder: String, trailing: AnyView) -> some View {
     HStack(spacing: 12) {
       WorkProviderLogo(provider: provider, size: 30)
-      Text(modelId.isEmpty ? placeholder : ctoChainModelName(modelId))
-        .foregroundStyle(ADEColor.textPrimary)
-        .lineLimit(1)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(modelId.isEmpty ? placeholder : ctoChainModelName(modelId))
+          .foregroundStyle(ADEColor.textPrimary)
+          .lineLimit(1)
+        if runningOnBackup, let liveModelId {
+          Text("On \(ctoChainModelName(liveModelId)) for now")
+            .font(.footnote)
+            .foregroundStyle(ADEColor.textMuted)
+            .lineLimit(1)
+        }
+      }
       Spacer(minLength: 8)
       trailing
     }
@@ -267,24 +322,72 @@ struct CtoBrainPage: View {
     ADEHaptics.light()
   }
 
+  /// A new main model, once its picker has closed: with a chain, a model that
+  /// is neither the main nor the backup the CTO runs on now asks first (the
+  /// change removes the chain). The backup it is on becomes the main and the
+  /// chain stays.
   @MainActor
-  private func setMain(_ option: WorkModelOption, reasoning: String?, fastMode: Bool) async {
-    guard let sync = store.isFixture ? nil : SyncService.shared else { return }
+  private func handleQueuedMainPick() {
+    guard let pick = queuedMainPick else { return }
+    queuedMainPick = nil
+    if chainBackupCount > 0, !workModelIdsEquivalent(pick.option.id, liveModelId) {
+      confirmingMainPick = pick
+    } else {
+      Task { @MainActor in await setMain(pick) }
+    }
+  }
+
+  /// Desktop `CtoPage.handleModelChange`: the identity preference first (the
+  /// lasting record of the pick), then the thread. On a backup, a thinking
+  /// level change of the main model waits in the preference for the chain's
+  /// return, since moving the thread now would be a model change.
+  @MainActor
+  private func setMain(_ pick: CtoMainModelPick) async {
+    let option = pick.option
+    let previous = store.identity?.modelPreferences
+    let previousMainId = mainModelId
+    let reasoning = nonEmptyTrimmed(pick.reasoning)
+    var preferences = CtoModelPreferences(
+      provider: option.provider,
+      model: ctoModelPreferenceName(option.id),
+      reasoningEffort: reasoning,
+      modelId: option.id
+    )
+    // The login stays when the provider does (the host keeps it on a patch without one).
+    if let previous, providerFamilyKey(previous.provider) == providerFamilyKey(option.provider) {
+      preferences.instanceId = previous.instanceId
+    }
+    var patch = CtoIdentityPatch()
+    patch.modelPreferences = preferences
+
     modelBusy = true
     defer { modelBusy = false }
+    guard await store.updateIdentity(patch) else { return }
+    if store.isFixture {
+      applyFixtureMainPick(option, previousMainId: previousMainId)
+      ADEHaptics.light()
+      return
+    }
+    guard let sync = SyncService.shared else { return }
     do {
       let session: AgentChatSessionSummary
       if let existing = store.ctoSession { session = existing } else { session = try await sync.ensureCtoSession() }
-      let nextReasoning = reasoning ?? ""
-      _ = try await sync.updateChatSession(
-        sessionId: session.sessionId,
-        modelId: option.id,
-        reasoningEffort: nextReasoning == (session.reasoningEffort ?? "") ? nil : nextReasoning,
-        codexFastMode: fastMode == session.effectiveFastMode ? nil : fastMode
-      )
+      let keepsChainStep = store.fallbackChainView?.fallbackChainState?.origin != nil
+        && workModelIdsEquivalent(option.id, previousMainId)
+      if !keepsChainStep {
+        let sameModel = workModelIdsEquivalent(option.id, session.modelId)
+        let nextReasoning = reasoning ?? ""
+        _ = try await sync.updateChatSession(
+          sessionId: session.sessionId,
+          modelId: option.id,
+          // As on desktop: the effort goes with the model the thread already runs.
+          reasoningEffort: sameModel && nextReasoning != (session.reasoningEffort ?? "") ? nextReasoning : nil,
+          codexFastMode: pick.fastMode == session.effectiveFastMode ? nil : pick.fastMode
+        )
+      }
       store.ctoSession = try await sync.ensureCtoSession()
       await store.reloadIdentity()
-      // A model change can drop a step that names the new model; read the chain again.
+      // A model change removes the chain, a move to its backup clears the return: read it again.
       await store.loadFallbackChain()
       store.savedTick += 1
       ADEHaptics.light()
@@ -292,6 +395,22 @@ struct CtoBrainPage: View {
       store.errorText = ctoShortError(error, fallback: "Couldn't switch the model")
       ADEHaptics.error()
     }
+  }
+
+  /// What the home does to the chain, for the fixture: a new model removes
+  /// it; the backup the CTO is on becomes the main and the chain stays.
+  @MainActor
+  private func applyFixtureMainPick(_ option: WorkModelOption, previousMainId: String) {
+    guard var view = store.fallbackChainView else { return }
+    if workModelIdsEquivalent(option.id, view.modelId) {
+      view.fallbackChainState = nil
+    } else if !workModelIdsEquivalent(option.id, previousMainId) {
+      view.fallbackChain = nil
+      view.fallbackChainState = nil
+      view.provider = providerFamilyKey(option.provider)
+      view.modelId = option.id
+    }
+    store.fallbackChainView = view
   }
 
   @ViewBuilder
@@ -351,515 +470,15 @@ struct CtoBrainPage: View {
   }
 }
 
-// MARK: - Chain helpers
-
-/// A model's name as the catalog has it, else a readable form of its id.
-func ctoChainModelName(_ modelId: String) -> String {
-  if let title = WorkModelMentionDirectory.shared.entry(for: modelId)?.title, !title.isEmpty { return title }
-  return prettyWorkChatModelName(modelId)
+/// One pick from the Brain page's main model picker.
+struct CtoMainModelPick {
+  let option: WorkModelOption
+  let reasoning: String?
+  let fastMode: Bool
 }
 
-/// "At the end: wait for the reset · goes back when it resets".
-func ctoChainEndSummary(_ chain: AgentChatFallbackChain) -> String {
-  var parts = [chain.end == "stop" ? "At the end it stops and waits for you" : "At the end it waits for the limit to reset"]
-  if chain.returnWhenReset { parts.append("it goes back to its own model once that resets") }
-  let extra = chain.triggers.filter { $0 != .usageLimit }
-  if !extra.isEmpty {
-    parts.append("also moves on for: " + extra.map { $0.title.lowercased() }.joined(separator: ", "))
-  }
-  return parts.joined(separator: "; ") + "."
-}
-
-/// The named account a step runs on, as people read it.
-func ctoChainAccountName(_ rule: AgentChatFallbackAccountRule?, label: String?, accounts: [ProviderAccount]) -> String? {
-  switch rule {
-  case nil: return nil
-  case .mostRoom: return "Most room left"
-  case let .account(instanceId):
-    if let account = accounts.first(where: { $0.id == instanceId }) { return account.displayName }
-    if let label = nonEmptyTrimmed(label) { return label }
-    if instanceId.hasPrefix("missing:") {
-      let email = String(instanceId.dropFirst("missing:".count))
-      return email.isEmpty ? "An account not on this computer" : "\(email) (not on this computer)"
-    }
-    return "A named account"
-  }
-}
-
-/// The CTO home's logins of one provider (preview data in a fixture).
-@MainActor
-func ctoChainLoadAccounts(_ provider: ProviderAccountProvider, isFixture: Bool) async -> [ProviderAccount] {
-  #if DEBUG
-  if isFixture { return ProviderAccountsPreviewData.accounts.filter { $0.provider == provider.rawValue } }
-  #endif
-  // The home's accounts, not the focused machine's: the chain runs on the home.
-  guard let host = SyncService.shared?.ctoProviderAccountsHost(), host.supportsProviderAccounts else { return [] }
-  return (try? await ProviderAccountsClient(host: host).list(provider)) ?? []
-}
-
-private func ctoChainDate(_ value: String?) -> Date? {
-  guard let value else { return nil }
-  let fractional = ISO8601DateFormatter()
-  fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-  return fractional.date(from: value) ?? ISO8601DateFormatter().date(from: value)
-}
-
-@ViewBuilder
-private func ctoChainNoteRow(_ text: String, systemImage: String) -> some View {
-  HStack(alignment: .firstTextBaseline, spacing: 12) {
-    Image(systemName: systemImage)
-      .foregroundStyle(ADEColor.textMuted)
-      .frame(width: 30)
-      .accessibilityHidden(true)
-    Text(text)
-      .font(.subheadline)
-      .foregroundStyle(ADEColor.textSecondary)
-      .fixedSize(horizontal: false, vertical: true)
-  }
-  .frame(minHeight: 44)
-  .accessibilityElement(children: .combine)
-}
-
-/// "On backup 1" while the chain has moved the CTO, or the live limit on its own model.
-struct CtoFallbackChainStatus: View {
-  let view: AgentChatFallbackChainView
-  let accent: Color
-
-  var body: some View {
-    if let index = view.activeStepIndex, let step = view.fallbackChain?.steps[index] {
-      HStack(alignment: .firstTextBaseline, spacing: 12) {
-        Image(systemName: "arrow.uturn.down.circle.fill")
-          .foregroundStyle(accent)
-          .frame(width: 30)
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 2) {
-          Text("On backup \(index + 1): \(ctoChainModelName(step.modelId))")
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(ADEColor.textPrimary)
-          if let detail {
-            Text(detail)
-              .font(.footnote)
-              .foregroundStyle(ADEColor.textSecondary)
-          }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-      }
-      .frame(minHeight: 44)
-      .accessibilityElement(children: .combine)
-    } else if view.limitedNow {
-      ctoChainNoteRow("Its own model is at a usage limit now.", systemImage: "hourglass")
-    }
-  }
-
-  private var detail: String? {
-    var parts: [String] = []
-    if let origin = view.fallbackChainState?.origin {
-      let name = origin.label ?? origin.modelId.map(ctoChainModelName) ?? origin.model
-      if let name { parts.append("Moved from \(name)") }
-    }
-    if view.fallbackChain?.returnWhenReset == true, let back = ctoChainDate(view.fallbackChainState?.returnAt) {
-      parts.append("goes back \(back.formatted(.relative(presentation: .named)))")
-    }
-    return parts.isEmpty ? nil : parts.joined(separator: "; ")
-  }
-}
-
-/// One step on the Brain page (read-only).
-struct CtoFallbackStepSummaryRow: View {
-  let step: AgentChatFallbackStep
-  let index: Int
-  let isActive: Bool
-  let accent: Color
-
-  var body: some View {
-    HStack(spacing: 12) {
-      WorkProviderLogo(provider: step.provider, size: 30)
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(ctoChainModelName(step.modelId))
-          .foregroundStyle(ADEColor.textPrimary)
-          .lineLimit(1)
-        if let detail = ctoChainStepDetail(step, accounts: []) {
-          Text(detail)
-            .font(.footnote)
-            .foregroundStyle(ADEColor.textMuted)
-            .lineLimit(1)
-            .truncationMode(.middle)
-        }
-      }
-      Spacer(minLength: 8)
-      if isActive {
-        Text("Now")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(accent)
-          .padding(.horizontal, 8)
-          .padding(.vertical, 3)
-          .background(accent.opacity(0.14), in: Capsule())
-      } else {
-        Text("\(index + 1)")
-          .font(.footnote.monospacedDigit())
-          .foregroundStyle(ADEColor.textMuted)
-      }
-    }
-    .frame(minHeight: 44)
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel("Backup \(index + 1), \(ctoChainModelName(step.modelId))\(ctoChainStepDetail(step, accounts: []).map { ", \($0)" } ?? "")\(isActive ? ", in use now" : "")")
-  }
-}
-
-/// "High · work@example.com": a step's effort and account rule.
-func ctoChainStepDetail(_ step: AgentChatFallbackStep, accounts: [ProviderAccount]) -> String? {
-  var parts: [String] = []
-  if let effort = step.reasoningEffort { parts.append(workReasoningEffortDisplayName(effort)) }
-  if let account = ctoChainAccountName(step.account, label: step.accountLabel, accounts: accounts) { parts.append(account) }
-  return parts.isEmpty ? nil : parts.joined(separator: " · ")
-}
-
-// MARK: - Editor
-
-/// Edits the CTO chat's fallback chain: the backups in order, each one's effort
-/// and (Claude, Codex) account, what happens at the end, the return, and what
-/// moves it on. Saved through `chat.setFallbackChain` on the CTO's home.
-struct CtoFallbackChainEditor: View {
-  let view: AgentChatFallbackChainView
-  let accent: Color
-  let isFixture: Bool
-  /// Answers the host's sentence when it refuses, else nil.
-  let onSave: (AgentChatFallbackChain?) async -> String?
-
-  private struct DraftStep: Identifiable, Equatable {
-    let id = UUID()
-    var step: AgentChatFallbackStep
-  }
-
-  @Environment(\.dismiss) private var dismiss
-  @State private var rows: [DraftStep]
-  @State private var end: String
-  @State private var returnWhenReset: Bool
-  @State private var triggers: Set<AgentChatFallbackTrigger>
-  @State private var saving = false
-  @State private var errorText: String?
-  @State private var adding = false
-  @State private var accounts: [String: [ProviderAccount]] = [:]
-
-  init(view: AgentChatFallbackChainView, accent: Color, isFixture: Bool, onSave: @escaping (AgentChatFallbackChain?) async -> String?) {
-    self.view = view
-    self.accent = accent
-    self.isFixture = isFixture
-    self.onSave = onSave
-    let chain = view.fallbackChain
-    _rows = State(initialValue: (chain?.steps ?? []).map { DraftStep(step: $0) })
-    _end = State(initialValue: chain?.end ?? "wait")
-    _returnWhenReset = State(initialValue: chain?.returnWhenReset ?? false)
-    _triggers = State(initialValue: Set(chain?.triggers ?? [.usageLimit]))
-  }
-
-  private var allowedProviders: [String] {
-    (view.allowedStepProviders?.isEmpty == false ? view.allowedStepProviders! : ctoLiveRedirectProviders).map(providerFamilyKey)
-  }
-
-  private var draft: AgentChatFallbackChain {
-    AgentChatFallbackChain(
-      steps: rows.map(\.step),
-      end: end,
-      returnWhenReset: returnWhenReset,
-      updatedAt: view.fallbackChain?.updatedAt,
-      triggers: AgentChatFallbackTrigger.allCases.filter { triggers.contains($0) }
-    )
-  }
-
-  private var changed: Bool {
-    let next = draft
-    guard let original = view.fallbackChain else { return !next.steps.isEmpty }
-    return original.steps != next.steps || original.end != next.end
-      || original.returnWhenReset != next.returnWhenReset || original.triggers != next.triggers
-  }
-
-  var body: some View {
-    NavigationStack {
-      List {
-        if let errorText {
-          Section {
-            Label {
-              Text(errorText).fixedSize(horizontal: false, vertical: true)
-            } icon: {
-              Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            }
-            .font(.subheadline)
-          }
-        }
-
-        if view.activeStepIndex != nil || view.limitedNow {
-          Section { CtoFallbackChainStatus(view: view, accent: accent) }
-        }
-
-        stepsSection
-        endSection
-        if let supported = view.supportedTriggers {
-          triggersSection(supported)
-        }
-      }
-      .listStyle(.insetGrouped)
-      .scrollContentBackground(.hidden)
-      .background(ADEColor.pageBackground.ignoresSafeArea())
-      .navigationTitle("Fallback chain")
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button("Cancel") { dismiss() }
-            .disabled(saving)
-        }
-        ToolbarItem(placement: .confirmationAction) {
-          if saving {
-            ProgressView().accessibilityLabel("Saving")
-          } else {
-            Button("Save") { Task { await save() } }
-              .fontWeight(.semibold)
-              .disabled(!changed)
-          }
-        }
-      }
-      .interactiveDismissDisabled(changed || saving)
-      .task { await loadAccounts() }
-      .sheet(isPresented: $adding) {
-        WorkModelPickerSheet(
-          currentModelId: "",
-          currentProvider: view.provider,
-          lanes: [],
-          commandScope: .project,
-          isBusy: false,
-          modelFilter: { allowedProviders.contains(providerFamilyKey($0.provider)) },
-          onSelect: { option, reasoning, _, _ in
-            let effort = nonEmptyTrimmed(reasoning)
-            rows.append(DraftStep(step: AgentChatFallbackStep(modelId: option.id, provider: providerFamilyKey(option.provider), reasoningEffort: effort)))
-            errorText = nil
-          }
-        )
-        .environmentObject(SyncMenuSafePublisher.shared.service)
-      }
-    }
-    .tint(accent)
-  }
-
-  // MARK: Sections
-
-  private var stepsSection: some View {
-    Section {
-      ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-        stepRow(index: index, row: row)
-      }
-      .onMove { from, to in rows.move(fromOffsets: from, toOffset: to) }
-      .onDelete { offsets in rows.remove(atOffsets: offsets) }
-
-      if rows.count < fallbackChainMaxSteps {
-        Button { adding = true } label: {
-          Label(rows.isEmpty ? "Add a backup" : "Add another", systemImage: "plus")
-            .foregroundStyle(isFixture ? ADEColor.textMuted : accent)
-            .frame(minHeight: 44, alignment: .leading)
-        }
-        // A fixture has no catalog to pick from.
-        .disabled(isFixture)
-      }
-    } header: {
-      HStack {
-        Text("Backups, in order")
-        Spacer()
-        if rows.count > 1 {
-          EditButton()
-            .font(.subheadline)
-            .textCase(nil)
-            .frame(minHeight: 44)
-        }
-      }
-    } footer: {
-      VStack(alignment: .leading, spacing: 6) {
-        if rows.isEmpty {
-          Text("With no backups, the CTO waits at a usage limit as usual.")
-        } else {
-          Text("Up to \(fallbackChainMaxSteps). The CTO moves down the list when its model stops.")
-        }
-        ForEach(view.notes, id: \.self) { note in
-          Text(note)
-        }
-      }
-    }
-  }
-
-  private var endSection: some View {
-    Section {
-      Picker("When every backup is used", selection: $end) {
-        Text("Wait for the limit to reset").tag("wait")
-        Text("Stop and wait for me").tag("stop")
-      }
-      .pickerStyle(.inline)
-      .labelsHidden()
-
-      Toggle(isOn: $returnWhenReset) {
-        VStack(alignment: .leading, spacing: 2) {
-          Text("Go back when it resets")
-          Text("Between turns, once its own model has room again")
-            .font(.footnote)
-            .foregroundStyle(ADEColor.textMuted)
-        }
-      }
-      .frame(minHeight: 44)
-    } header: {
-      Text("When every backup is used")
-    }
-  }
-
-  private func triggersSection(_ supported: [AgentChatFallbackTrigger]) -> some View {
-    Section {
-      ForEach(AgentChatFallbackTrigger.allCases.filter { $0 == .usageLimit || supported.contains($0) }) { trigger in
-        let locked = trigger == .usageLimit
-        let undetectable = !locked && view.detectableTriggers.map { !$0.contains(trigger) } == true
-        Toggle(isOn: Binding(
-          get: { locked || triggers.contains(trigger) },
-          set: { on in
-            if on { triggers.insert(trigger) } else { triggers.remove(trigger) }
-          }
-        )) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text(trigger.title)
-            if locked {
-              Text("Always on")
-                .font(.footnote)
-                .foregroundStyle(ADEColor.textMuted)
-            } else if undetectable {
-              Text("None of these models report it")
-                .font(.footnote)
-                .foregroundStyle(ADEColor.textMuted)
-            }
-          }
-        }
-        .frame(minHeight: 44)
-        // A trigger no model here can notice stays off, unless it is on and being turned off.
-        .disabled(locked || (undetectable && !triggers.contains(trigger)))
-      }
-    } header: {
-      Text("Move on when…")
-    }
-  }
-
-  // MARK: Rows
-
-  private func stepRow(index: Int, row: DraftStep) -> some View {
-    let step = row.step
-    let providerAccounts = accounts[step.provider] ?? []
-    return HStack(spacing: 12) {
-      WorkProviderLogo(provider: step.provider, size: 30)
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(ctoChainModelName(step.modelId))
-          .foregroundStyle(ADEColor.textPrimary)
-          .lineLimit(1)
-        if let detail = ctoChainStepDetail(step, accounts: providerAccounts) {
-          Text(detail)
-            .font(.footnote)
-            .foregroundStyle(ADEColor.textMuted)
-            .lineLimit(1)
-            .truncationMode(.middle)
-        }
-      }
-      .accessibilityElement(children: .combine)
-      .accessibilityLabel("Backup \(index + 1), \(ctoChainModelName(step.modelId))\(ctoChainStepDetail(step, accounts: providerAccounts).map { ", \($0)" } ?? "")\(view.activeStepIndex == index && view.fallbackChain?.steps[index] == step ? ", in use now" : "")")
-      Spacer(minLength: 8)
-      stepMenu(index: index, row: row, providerAccounts: providerAccounts)
-    }
-    .frame(minHeight: 44)
-  }
-
-  private func stepMenu(index: Int, row: DraftStep, providerAccounts: [ProviderAccount]) -> some View {
-    let step = row.step
-    let tiers = effortTiers(for: step)
-    let usable = providerAccounts.filter(\.canTakeChats)
-    let takesAccount = ProviderAccountProvider(rawValue: step.provider) != nil
-    return ADEMenu {
-      if !tiers.isEmpty {
-        ADEMenu {
-          effortButton(row: row, effort: nil, title: "Model default", checked: step.reasoningEffort == nil)
-          ForEach(tiers, id: \.self) { tier in
-            effortButton(row: row, effort: tier, title: workReasoningEffortDisplayName(tier), checked: step.reasoningEffort == tier)
-          }
-        } label: {
-          Label("Effort", systemImage: "brain")
-        }
-      }
-      if takesAccount && (usable.count >= 2 || step.account != nil) {
-        ADEMenu {
-          accountButton(row: row, rule: nil, title: "Default account", checked: step.account == nil)
-          accountButton(row: row, rule: .mostRoom, title: "Most room left", checked: step.account == .mostRoom)
-          ForEach(usable) { account in
-            accountButton(row: row, rule: .account(instanceId: account.id), title: account.displayName, checked: step.account == .account(instanceId: account.id))
-          }
-        } label: {
-          Label("Account", systemImage: "person.crop.circle")
-        }
-      }
-      if index > 0 {
-        Button { rows.swapAt(index, index - 1) } label: { Label("Move up", systemImage: "arrow.up") }
-      }
-      if index < rows.count - 1 {
-        Button { rows.swapAt(index, index + 1) } label: { Label("Move down", systemImage: "arrow.down") }
-      }
-      Button(role: .destructive) { rows.removeAll { $0.id == row.id } } label: { Label("Remove", systemImage: "trash") }
-    } label: {
-      Image(systemName: "ellipsis.circle")
-        .font(.system(size: 18, weight: .regular))
-        .foregroundStyle(ADEColor.textMuted)
-        .frame(width: 44, height: 44)
-        .contentShape(Rectangle())
-    }
-    .accessibilityLabel("Backup \(index + 1) options")
-  }
-
-  private func effortButton(row: DraftStep, effort: String?, title: String, checked: Bool) -> some View {
-    Button {
-      update(row) { $0.reasoningEffort = effort }
-    } label: {
-      if checked { Label(title, systemImage: "checkmark") } else { Text(title) }
-    }
-  }
-
-  private func accountButton(row: DraftStep, rule: AgentChatFallbackAccountRule?, title: String, checked: Bool) -> some View {
-    Button {
-      update(row) { step in
-        step.account = rule
-        // The name people read; the host's answer replaces it on save.
-        if case .account = rule { step.accountLabel = title } else { step.accountLabel = nil }
-      }
-    } label: {
-      if checked { Label(title, systemImage: "checkmark") } else { Text(title) }
-    }
-  }
-
-  private func update(_ row: DraftStep, _ change: (inout AgentChatFallbackStep) -> Void) {
-    guard let index = rows.firstIndex(where: { $0.id == row.id }) else { return }
-    change(&rows[index].step)
-  }
-
-  /// The efforts the catalog lists for this model, plus the step's own.
-  private func effortTiers(for step: AgentChatFallbackStep) -> [String] {
-    var tiers = WorkModelMentionDirectory.shared.entry(for: step.modelId)?.reasoningTiers ?? []
-    if let effort = step.reasoningEffort, !tiers.contains(effort) { tiers.append(effort) }
-    return tiers
-  }
-
-  @MainActor
-  private func loadAccounts() async {
-    for provider in ProviderAccountProvider.allCases where allowedProviders.contains(provider.rawValue) {
-      accounts[provider.rawValue] = await ctoChainLoadAccounts(provider, isFixture: isFixture)
-    }
-  }
-
-  @MainActor
-  private func save() async {
-    saving = true
-    defer { saving = false }
-    if let message = await onSave(rows.isEmpty ? nil : draft) {
-      errorText = message
-      return
-    }
-    dismiss()
-  }
+/// Desktop stores the bare model name in `modelPreferences.model` while the
+/// catalog id is `family/model`.
+func ctoModelPreferenceName(_ modelId: String) -> String {
+  modelId.split(separator: "/").last.map(String.init) ?? modelId
 }
