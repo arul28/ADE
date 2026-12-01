@@ -20,7 +20,7 @@ import { adeCloudDoBlock, useAdeCloudAccess, useAdeCloudEnabled } from "../../st
 import { isWebClientMode } from "../../lib/webClientMode";
 import { accountCloudLaunchesAvailable } from "../../state/accountCloudLaunches";
 import { cloudRemoteSignInOf, cloudRemoteSignInRefusal } from "../../../shared/accountCloudLaunches";
-import { cloudSignInsNothingSignedIn, type CloudAccountSignInsFacts } from "../../../shared/freeModels";
+import { cloudNothingSignedIn, cloudSignInFactsOfSignIns } from "../../../shared/freeModels";
 import { rootAppStoreApi, useRootAppStore } from "../../state/appStore";
 import { cloudMacOfferOf, cloudMacProviderRefusal, cloudMacTimeAt, type CloudComputerOs } from "../../../shared/cloudMac";
 import { pickCloudDefaultTier } from "../../lib/cloudDefaultTier";
@@ -41,6 +41,7 @@ import { ADE_CLOUD_MACHINE_ID } from "../../../shared/adeCloudMachine";
 import { BRAND } from "../../../shared/brand";
 import { setCloudAdsOn, showCloudAdsAnswerFailure } from "./sponsored/cloudAdsAnswer";
 import { cloudAccountNow } from "../../state/cloudAccountStore";
+import { accountReadStamp, isAccountReadCurrent, useAccountScope } from "../../state/accountScopedStorage";
 export { ADE_CLOUD_MACHINE_ID };
 
 /**
@@ -340,33 +341,37 @@ export const ANTIGRAVITY_NOT_CARRIED_SENTENCE =
  *
  * On ADE Web the same read (`GET /cloud/sign-ins`) also answers whether the
  * account has nothing to run a chat with on DAEX Cloud
- * (`cloudSignInsNothingSignedIn`), for a fresh draft's free default: one read
- * per fresh draft (`freeDefaultDraftKey`), not again on a model change. The
- * answer lives in this hook's state for that draft only, never stored; a
- * failed read is "not known" (null), which keeps today's default.
+ * (`cloudNothingSignedIn`), for a fresh draft's free default: one read per
+ * fresh draft (`freeDefaultDraftKey`), not again on a model change. The
+ * answer belongs to the account and to that draft: the read is keyed on both,
+ * a read that started under another account is not kept, and the answer is
+ * dropped when the draft stops being fresh, so the next fresh draft reads
+ * again. Never stored; a failed read is "not known" (null), which keeps
+ * today's default.
  */
 function useAntigravityCarried(wanted: boolean, freeDefaultDraftKey: string | null): { carried: boolean | null; nothingSignedIn: boolean | null } {
   const [answer, setAnswer] = useState<{ key: string; carried: boolean | null; nothingSignedIn: boolean | null } | null>(null);
-  // A fresh web draft keys the read on the draft, so Antigravity coming and going reads nothing more.
-  const readKey = freeDefaultDraftKey != null ? `draft:${freeDefaultDraftKey}` : wanted ? "antigravity" : null;
+  const scope = useAccountScope();
+  // A fresh web draft keys the read on the draft, so Antigravity coming and
+  // going reads nothing more. Both keys name the account: another account reads again.
+  const base = freeDefaultDraftKey != null ? `draft:${freeDefaultDraftKey}` : wanted ? "antigravity" : null;
+  const readKey = base && scope !== undefined ? `${base}@${scope ?? "signed-out"}` : null;
   const read = useCallback((key: string, isCancelled: () => boolean) => {
+    const stamp = accountReadStamp();
     const desktopRead = window.ade?.cloud?.carriedSignIns;
     // ADE Web reads the account's sign-ins; the server adds `carried` there.
     const webRead = window.ade?.cloudLaunches?.signIns;
     const reply: Promise<{ carried: boolean | null; nothingSignedIn: boolean | null }> = desktopRead
       ? desktopRead().then((value) => ({ carried: typeof value?.antigravity === "boolean" ? value.antigravity : null, nothingSignedIn: null }))
       : webRead
-        ? webRead().then((signIns) => {
-          const full = signIns as CloudAccountSignInsFacts & { carried?: { antigravity?: boolean } | null };
-          return {
-            carried: typeof full.carried?.antigravity === "boolean" ? full.carried.antigravity : null,
-            nothingSignedIn: cloudSignInsNothingSignedIn(full),
-          };
-        })
+        ? webRead().then((signIns) => ({
+          carried: typeof signIns.carried?.antigravity === "boolean" ? signIns.carried.antigravity : null,
+          nothingSignedIn: cloudNothingSignedIn(cloudSignInFactsOfSignIns(signIns)),
+        }))
         : Promise.resolve({ carried: null, nothingSignedIn: null });
     void reply.then(
       (value) => {
-        if (!isCancelled()) setAnswer({ key, ...value });
+        if (!isCancelled() && isAccountReadCurrent(stamp)) setAnswer({ key, ...value });
       },
       // Unknown stays unknown; the next focus reads again (Antigravity only).
       (error: unknown) => {
@@ -375,6 +380,8 @@ function useAntigravityCarried(wanted: boolean, freeDefaultDraftKey: string | nu
     );
   }, []);
   useEffect(() => {
+    // The last draft's or account's answer is not this one's (the next fresh draft reads again).
+    setAnswer(null);
     if (!readKey) return undefined;
     let cancelled = false;
     read(readKey, () => cancelled);

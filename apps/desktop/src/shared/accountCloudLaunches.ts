@@ -8,6 +8,7 @@
 
 import type {
   CloudAccountSignIns,
+  CloudAccountSignInsWithCarried,
   CloudLaunchList,
   CloudLaunchMessage,
   CloudLaunchRecord,
@@ -44,10 +45,9 @@ export type AccountCloudLaunchesBridge = {
   active: () => Promise<CloudLaunchList>;
   /** `deleteComputer`: only after the person saw that someone used its computer (`computerInUse`); without it such a computer is kept. */
   cancel: (launchId: string, options?: { deleteComputer?: boolean }) => Promise<CloudLaunchRecord>;
-  /** The chat starts on a free model (the server's pick) instead of waiting in its sign-in step. */
   messages: (launchId: string) => Promise<{ messages: CloudLaunchMessage[] }>;
   addMessage: (launchId: string, message: { messageId: string; text: string }) => Promise<CloudLaunchMessage>;
-  signIns: () => Promise<CloudAccountSignIns>;
+  signIns: () => Promise<CloudAccountSignInsWithCarried>;
   saveSignIn: (signInId: string, key: string) => Promise<CloudAccountSignIns>;
   removeSignIn: (signInId: string) => Promise<CloudAccountSignIns>;
   models: () => Promise<CloudModelCatalog>;

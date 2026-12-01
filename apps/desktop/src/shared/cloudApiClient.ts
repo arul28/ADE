@@ -298,8 +298,12 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
   }
 
   const launchPath = (launchId: string) => `${CLOUD_PATHS.launches}/${encodeURIComponent(launchId)}`;
-  // This client knows OpenCode Zen's free model at a launch's sign-in step: the server offers it only then.
-  const zenQuery = `${CLOUD_LAUNCH_ZEN_QUERY}=1`;
+  /**
+   * A launch route's path with its query: every launch call says this client
+   * knows OpenCode Zen's free model at a launch's sign-in step
+   * (`CLOUD_LAUNCH_ZEN_QUERY`); the server offers it only then.
+   */
+  const launchUrl = (path: string, ...query: string[]) => `${path}?${[...query, `${CLOUD_LAUNCH_ZEN_QUERY}=1`].join("&")}`;
   const instancePath = (instanceId: string) => `${CLOUD_PATHS.instances}/${encodeURIComponent(instanceId)}`;
   const automationPath = (ruleId: string) => `${CLOUD_PATHS.automations}/${encodeURIComponent(ruleId)}`;
 
@@ -373,10 +377,10 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
      * message, Small).
      */
     startLaunch: (launch: CloudServerLaunchRequest | CloudLaunchStartRequest) =>
-      request<CloudLaunchRecord>("POST", `${CLOUD_PATHS.launches}?${zenQuery}`, { body: launch, timeoutMs: timeoutMs * 4 }),
-    launchStatus: (launchId: string) => request<CloudLaunchRecord>("GET", `${launchPath(launchId)}?${zenQuery}`),
+      request<CloudLaunchRecord>("POST", launchUrl(CLOUD_PATHS.launches), { body: launch, timeoutMs: timeoutMs * 4 }),
+    launchStatus: (launchId: string) => request<CloudLaunchRecord>("GET", launchUrl(launchPath(launchId))),
     /** The caller's launches still in progress (and failures of the last day). */
-    activeLaunches: () => request<CloudLaunchList>("GET", `${CLOUD_PATHS.launches}?active=1&${zenQuery}`),
+    activeLaunches: () => request<CloudLaunchList>("GET", launchUrl(CLOUD_PATHS.launches, "active=1")),
     /** The launch's messages, in order (row 1 is the first message). */
     launchMessages: (launchId: string) => request<{ messages: CloudLaunchMessage[] }>("GET", `${launchPath(launchId)}/messages`),
     /** A message for a chat launch whose chat doesn't exist yet; the same `messageId` is the same message. */
@@ -388,9 +392,9 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
      * that work too. Without it, a used computer is kept (`keptComputerId` on the answer).
      */
     cancelLaunch: (launchId: string, options: { deleteComputer?: boolean } = {}) =>
-      request<CloudLaunchRecord>("DELETE", options.deleteComputer ? `${launchPath(launchId)}?${CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER}&${zenQuery}` : `${launchPath(launchId)}?${zenQuery}`),
+      request<CloudLaunchRecord>("DELETE", options.deleteComputer ? launchUrl(launchPath(launchId), CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER) : launchUrl(launchPath(launchId))),
     /** A chat waiting in its sign-in step starts on a free model instead, the server's pick (409 `launch_not_waiting`, `free_models_consent`, `free_models_unavailable`). */
-    launchFreeModel: (launchId: string) => request<CloudLaunchRecord>("POST", `${launchPath(launchId)}/free-model?${zenQuery}`, { body: {} }),
+    launchFreeModel: (launchId: string) => request<CloudLaunchRecord>("POST", launchUrl(`${launchPath(launchId)}/free-model`), { body: {} }),
 
     /* ---- One computer ---- */
     computer: (instanceId: string) => request<CloudInstance>("GET", instancePath(instanceId)),

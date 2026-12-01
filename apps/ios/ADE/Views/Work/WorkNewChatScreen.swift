@@ -339,27 +339,6 @@ enum WorkNewSessionModePreferences {
 }
 
 /// Desktop `ModeSwitcherPills` parity: compact Chat/CLI toggle for the nav bar.
-/// The DAEX Free Models sheet a DAEX Cloud send opened (`submitOnCloud`),
-/// waiting for its answer: "granted" or "declined" once saved, nil when it
-/// closed with none. It answers once. Used on the main thread only.
-final class WorkCloudFreeModelsAsk: Identifiable {
-  let id = UUID()
-  let modelId: String
-  let modelName: String
-  private var resume: CheckedContinuation<String?, Never>?
-
-  init(modelId: String, modelName: String, resume: CheckedContinuation<String?, Never>) {
-    self.modelId = modelId
-    self.modelName = modelName
-    self.resume = resume
-  }
-
-  func answer(_ consent: String?) {
-    resume?.resume(returning: consent)
-    resume = nil
-  }
-}
-
 struct WorkSessionTypeSwitcher: View {
   @Binding var selection: WorkNewSessionMode
   /// Fired only on an explicit user tap that changes the selection (never on a
@@ -1309,36 +1288,7 @@ struct WorkNewChatScreen: View {
     // "A newer version is out" for the composer's model on the chosen machine.
     .modifier(WorkModelUpgradeRefreshTask(key: modelUpgradeTaskKey) { await refreshModelUpgrade() })
     .task(id: launchAccountsTaskKey) { await loadLaunchAccounts() }
-    .sheet(item: $cloudFreeModelsAsk) { ask in
-      WorkFreeModelsGateSheet(modelId: ask.modelId, modelName: ask.modelName) {
-        switch await cloudSaveFreeModelsConsent(CloudSponsoredState.granted, termsVersion: CloudFreeModelsState.sheetTermsVersion) {
-        case .success(let state):
-          guard state.granted else { return "\(Brand.name) couldn't save that. Try again." }
-          ask.answer(CloudSponsoredState.granted)
-          cloudFreeModelsAsk = nil
-          return nil
-        case .failure(let failure):
-          return failure.message
-        }
-      } onReady: {
-        ask.answer(CloudSponsoredState.granted)
-        cloudFreeModelsAsk = nil
-      } onClose: {
-        ask.answer(nil)
-        cloudFreeModelsAsk = nil
-      } onDecline: {
-        switch await cloudSaveFreeModelsConsent(CloudSponsoredState.declined, termsVersion: CloudFreeModelsState.sheetTermsVersion) {
-        case .success:
-          ask.answer(CloudSponsoredState.declined)
-          cloudFreeModelsAsk = nil
-          return nil
-        case .failure(let failure):
-          return failure.message
-        }
-      }
-      // Swiped away, or the page went: no answer, nothing sent.
-      .onDisappear { ask.answer(nil) }
-    }
+    .workCloudFreeModelsAsk($cloudFreeModelsAsk)
     .sheet(isPresented: $linearIssuePickerPresented) {
       WorkLinearIssuePickerSheet(syncService: syncService, onPick: addLinearLaunchIssue)
     }
@@ -1439,10 +1389,15 @@ struct WorkNewChatScreen: View {
   /// DAEX Cloud sign-ins, its `freeModels`, DAEX Cloud's list), never a
   /// computer: nil while anything is signed in there or it isn't known.
   private var cloudFreeDefaultModelId: String? {
-    guard isCloudSelected, workCloudNothingSignedIn(cloudLaunches.accountSignIns) == true,
-          let listed = cloudLaunches.catalog?.providers.first(where: { $0.provider == "opencode" })?.models.map(\.id)
+    guard isCloudSelected, workCloudNothingSignedIn(WorkCloudSignInFacts(cloudLaunches.accountSignIns)) == true,
+          let listed = cloudOpenCodeModelIds
     else { return nil }
     return workCloudFreeDefaultModelId(freeModels: cloudStore.account?.freeModels, listedModelIds: listed)
+  }
+
+  /// The OpenCode models DAEX Cloud lists for this account (its free models among them); nil before the list is read.
+  private var cloudOpenCodeModelIds: [String]? {
+    cloudLaunches.catalog?.providers.first { $0.provider == "opencode" }?.models.map(\.id)
   }
 
   /// Nothing signed in on the chosen machine: start on its free default (the
@@ -2450,19 +2405,18 @@ struct WorkNewChatScreen: View {
     // sheet asks now. A yes is saved before the send; a no is saved and the
     // same message goes on OpenCode Zen's free model; closing it sends
     // nothing and the draft stays (false restores it).
-    if workAdeFreeModel(modelId: modelId) != nil, cloudStore.account?.freeModels?.granted != true {
+    // Only while they run for this person here (listed, not locked); otherwise the send goes on as it is.
+    if workAdeFreeModel(modelId: modelId) != nil, let free = cloudStore.account?.freeModels,
+       free.available, free.locked == nil, !free.granted {
       let name = cloudProviderEntry?.models.first { $0.id == modelId }?.displayName ?? modelId
       busy = true
-      let answer = await withCheckedContinuation { (resume: CheckedContinuation<String?, Never>) in
-        cloudFreeModelsAsk = WorkCloudFreeModelsAsk(modelId: modelId, modelName: name, resume: resume)
-      }
+      let answer = await workAskCloudFreeModels(modelId: modelId, modelName: name, into: $cloudFreeModelsAsk)
       busy = false
       switch answer {
       case CloudSponsoredState.granted?:
         break
       case CloudSponsoredState.declined?:
-        let listed = cloudLaunches.catalog?.providers.first { $0.provider == "opencode" }?.models.map(\.id) ?? []
-        guard let zen = workCloudFreeDefaultModelId(freeModels: nil, listedModelIds: listed) else {
+        guard let zen = workZenFreeDefaultModelId(listedModelIds: cloudOpenCodeModelIds ?? []) else {
           errorMessage = "Pick a model \(Brand.cloudName) runs."
           return false
         }

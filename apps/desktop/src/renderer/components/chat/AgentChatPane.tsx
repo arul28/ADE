@@ -4,7 +4,6 @@ import { SponsoredDockOutlet, SponsoredOutletsContext, useNewSponsoredOutlets } 
 import { noteFreeModelChatSend, useFreeModelViewer } from "./sponsored/useSponsoredViewer";
 import { isAdeFreeModelId } from "../../../shared/adeFreeModels";
 import { cloudChatFreeDefaultModelId, isFreeModelId } from "../../../shared/freeModels";
-import { askAdeFreeModelsConsentAnswer } from "../shared/ModelPicker/AdeFreeModelsConsentDialog";
 import { msToNextBeat } from "../../lib/workBeat";
 import { sentenceCase } from "../../lib/format";
 import { useServeRemoteBrowserCalls } from "../../lib/remoteBrowserCallHost";
@@ -5446,10 +5445,8 @@ export function AgentChatPane({
   const adeCloudSendRef = useRef<AdeCloudSend | null>(null);
   /** The last ADE Cloud launch this draft started, so a second press of Send in the same moment is the same launch. */
   const adeCloudLastStartRef = useRef<{ key: string; at: number } | null>(null);
-  /** The models ADE Cloud lists for this account, written where they are read (the send callback is defined earlier). */
-  const adeCloudModelIdsRef = useRef<string[] | null>(null);
-  /** A DAEX Free Models sheet opened by Send is on screen: a second press neither asks nor sends. */
-  const adeCloudFreeModelsAskRef = useRef(false);
+  /** `useFreeModelsDraft`'s ask at Send, written where the hook runs (the send callback is defined earlier). */
+  const confirmCloudFreeModelSendRef = useRef<ReturnType<typeof useFreeModelsDraft>["confirmCloudFreeModelSend"] | null>(null);
   /** The open chat's lane kept without a computer, or null (written below, where the chat's binding exists). */
   const freedChatLaneRef = useRef<CloudLaneWithoutComputer | null>(null);
   // The last message this pane queued for a chat whose computer is gone or asleep (`sendThroughCloudQueue`).
@@ -15607,36 +15604,14 @@ export function AgentChatPane({
     if (cloudSend) {
       // Send is off while the label above the box shows; this is the guard.
       if (cloudSend.notice) return;
-      // The first message of a new chat on a DAEX Free Model, with no yes to
-      // their ads yet: the one-time sheet asks now (the free default can pick
-      // one before the person answered). A yes is saved before the send; a no
-      // is saved and the same message goes on OpenCode Zen's free model;
-      // closing it sends nothing and keeps the composer as it is.
-      if (kind === "chat" && isAdeFreeModelId(snapshot.modelId) && cloudAccountNow()?.freeModels?.consent !== "granted") {
-        if (adeCloudFreeModelsAskRef.current) return;
-        adeCloudFreeModelsAskRef.current = true;
-        let answer: Awaited<ReturnType<typeof askAdeFreeModelsConsentAnswer>>;
-        try {
-          answer = await askAdeFreeModelsConsentAnswer();
-        } finally {
-          adeCloudFreeModelsAskRef.current = false;
-        }
-        if (!answer || !paneMountedRef.current) return;
-        if (answer === "declined") {
-          const zenModelId = cloudChatFreeDefaultModelId({
-            freeModels: { available: false },
-            listedModelIds: adeCloudModelIdsRef.current ?? [],
-          });
-          if (!zenModelId || !personModelChangeRef.current?.(zenModelId)) {
-            setError({ message: "Select a model first", kind: "hint" });
-            return;
-          }
-          const zenControls = reconcileDraftModelControls(
-            resolveScopedModelDescriptor(zenModelId, modelCatalogScopeKeyRef.current),
-            { reasoningEffort: snapshot.reasoningEffort, fastMode: false },
-          );
-          snapshot = { ...snapshot, modelId: zenModelId, reasoningEffort: zenControls.reasoningEffort, fastMode: false, fastTier: null, cursorCloudServiceTier: null };
-        }
+      // The first message on a DAEX Free Model with no yes yet asks for it (`useFreeModelsDraft`).
+      if (kind === "chat" && confirmCloudFreeModelSendRef.current) {
+        const confirmed = await confirmCloudFreeModelSendRef.current(snapshot, {
+          stillWanted: () => paneMountedRef.current,
+          onNoFreeModel: () => setError({ message: "Select a model first", kind: "hint" }),
+        });
+        if (!confirmed) return;
+        snapshot = confirmed;
       }
       // Pricing v3: a person's CLI on a cloud computer uses the full price while
       // ads are on. Asked every time, before any computer is made; a chat
@@ -19579,7 +19554,6 @@ export function AgentChatPane({
     const ids = adeCloudModelCatalog.providers.flatMap((provider) => provider.models.map((model) => model.id));
     return ids.length > 0 ? filterCursorModelIdsForDraftKind([...new Set(ids)], workDraftKind, modelCatalogScopeKey) : null;
   }, [adeCloudModelCatalog, modelCatalogScopeKey, workDraftKind]);
-  adeCloudModelIdsRef.current = adeCloudModelIds;
   // ADE Cloud signs a provider in on its own computer (a pass the account
   // keeps, or the setup card's sign-in step), so the sign-ins of the tab's
   // machine, which may be offline, don't gate the picker: every provider ADE
@@ -19742,6 +19716,15 @@ export function AgentChatPane({
   const draftShelfLaneValue = draftLaunchTargetIsAutoCreate
     ? AUTO_CREATE_LANE_OPTION.id
     : (laneId ?? "");
+  // A fresh chat draft the person sends from here: no chat yet, not a
+  // subagent, a scoped chat, a parallel set or a narrowed model list. The
+  // free default (machine, DAEX Cloud and ADE Web's read) runs only for it.
+  const freeDefaultDraftOpen = !selectedSessionId
+    && selectedEvents.length === 0
+    && !chatScope
+    && !subagentView
+    && !parallelChatMode
+    && !modelSelectionConstrained;
   const {
     shelfLanes: adeCloudShelfLanes,
     selectedLane: adeCloudSelectedLane,
@@ -19770,14 +19753,7 @@ export function AgentChatPane({
     navigate,
     visible: isTileVisible,
     // ADE Web: a fresh chat draft reads the account's sign-ins once, for its free default.
-    freeDefaultDraftKey: isWebClientMode()
-      && !selectedSessionId
-      && selectedEvents.length === 0
-      && !chatScope
-      && !subagentView
-      && !parallelChatMode
-      && !modelSelectionConstrained
-      && !(launchAwaitingSession && chatLaunch?.cloud != null)
+    freeDefaultDraftKey: isWebClientMode() && freeDefaultDraftOpen && !(launchAwaitingSession && chatLaunch?.cloud != null)
       ? companionStateKey
       : null,
   });
@@ -20568,12 +20544,6 @@ export function AgentChatPane({
     modelId,
     navigate,
   });
-  const freeDefaultDraftOpen = !selectedSessionId
-    && selectedEvents.length === 0
-    && !chatScope
-    && !subagentView
-    && !parallelDraftActive
-    && !modelSelectionConstrained;
   // A new chat bound for DAEX Cloud, in Chat mode: its free default comes from
   // the account (its DAEX Cloud sign-ins, the read above; its `freeModels`;
   // DAEX Cloud's model list), never from a computer. ADE Web reads the
@@ -20588,7 +20558,7 @@ export function AgentChatPane({
   );
   // Free models (`shared/freeModels.ts`), from the composer machine's status
   // like the sign-in check above, or the account's answer for DAEX Cloud.
-  const { offerFreeModel, handleUseFreeModel } = useFreeModelsDraft({
+  const { offerFreeModel, handleUseFreeModel, confirmCloudFreeModelSend } = useFreeModelsDraft({
     aiStatus,
     availableModelIds: adeCloudFreeDraft && adeCloudModelIds ? adeCloudModelIds : effectiveAvailableModelIds,
     catalogScopeKey: composerModelCatalogScopeKey,
@@ -20604,7 +20574,9 @@ export function AgentChatPane({
     draftKeepsMachineDefaultsRef,
     draftModelChosenRef,
     refreshAvailableModels,
+    cloudModelIds: adeCloudModelIds,
   });
+  confirmCloudFreeModelSendRef.current = confirmCloudFreeModelSend;
 
   // The connection of the provider the card signs in to.
   const signInConnection = providerSignInNeed ? connectionsByProvider?.[providerSignInNeed.provider] ?? null : null;

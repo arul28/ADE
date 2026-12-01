@@ -21,16 +21,20 @@
  * Model) needs no sign-in or key, so it never holds Send here.
  *
  * The same read answers whether the account has nothing to run a chat with
- * on DAEX Cloud (`cloudAccountNothingSignedIn`), for the new chat's free
- * default (`useFreeModelsDraft`). The last answer is kept after the draft
- * moves to a free model (which reads nothing).
+ * on DAEX Cloud (`cloudNothingSignedIn`), for the new chat's free
+ * default (`useFreeModelsDraft`). So it reads while the draft is on a free
+ * model too: a pass or key saved meanwhile takes the free default back.
+ * The answer belongs to the account: it is dropped when the draft stops
+ * being bound for DAEX Cloud and when the account changes, and a read that
+ * started under another account is not kept.
  *
- * Cost: reads only while a draft is bound for ADE Cloud with a provider
- * picked, on open and on the two change events. No timer, no poll.
+ * Cost: reads only while a draft is bound for ADE Cloud, once on open, once
+ * per account, and once per change event. No timer, no poll.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { isProviderLoginProvider, type ProviderLoginProvider } from "../../../shared/types/providerLogins";
-import { cloudAccountNothingSignedIn, isFreeModelId } from "../../../shared/freeModels";
+import { cloudNothingSignedIn, cloudSignInFactsOfAccount, isFreeModelId } from "../../../shared/freeModels";
+import { accountReadStamp, isAccountReadCurrent, useAccountScope } from "../../state/accountScopedStorage";
 import { adeCloudSettingsSearch } from "../settings/SettingsMachineScope";
 import {
   adeCloudProviderSignIn,
@@ -81,21 +85,30 @@ export function useAdeCloudSignInNeed({
   /** The account has nothing a DAEX Cloud computer could run a chat with; null while not known. */
   accountNothingSignedIn: boolean | null;
 } {
+  // The need holds Send only for a model that needs a sign-in; the read runs
+  // for any draft bound for DAEX Cloud (the free default reads it too).
   const active = enabled && Boolean(provider) && !isFreeModelId(modelId);
+  const scope = useAccountScope();
   const [state, setState] = useState<AdeCloudSignInParts | null>(null);
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
-    if (!active) return undefined;
+    if (!enabled) return undefined;
     return onAdeCloudSignInChanged(() => setTick((value) => value + 1));
-  }, [active]);
+  }, [enabled]);
+
+  // Another account, or no draft bound for DAEX Cloud: the last answer is not this one's.
+  useEffect(() => {
+    setState(null);
+  }, [enabled, scope]);
 
   useEffect(() => {
-    if (!active) return undefined;
+    if (!enabled) return undefined;
     let cancelled = false;
+    const stamp = accountReadStamp();
     void readAdeCloudSignInParts().then(
       (next) => {
-        if (!cancelled) setState(next);
+        if (!cancelled && isAccountReadCurrent(stamp)) setState(next);
       },
       (error: unknown) => {
         console.warn("[chat] reading the account's ADE Cloud sign-ins failed", error);
@@ -104,7 +117,7 @@ export function useAdeCloudSignInNeed({
     return () => {
       cancelled = true;
     };
-  }, [active, tick]);
+  }, [enabled, scope, tick]);
 
   const need = useMemo<AdeCloudSignInNeed | null>(() => {
     if (!active || !state || !provider || !isProviderLoginProvider(provider)) return null;
@@ -140,7 +153,7 @@ export function useAdeCloudSignInNeed({
     navigate(`/settings${adeCloudSettingsSearch({ provider: needProvider })}`);
   }, [navigate, needProvider]);
   const accountNothingSignedIn = useMemo(
-    () => (state?.account.state === "ok" ? cloudAccountNothingSignedIn(state.account.status, state.saved) : null),
+    () => (state?.account.state === "ok" ? cloudNothingSignedIn(cloudSignInFactsOfAccount(state.account.status, state.saved)) : null),
     [state],
   );
   return { need, recheck, blockReason, openSignIn, accountNothingSignedIn };

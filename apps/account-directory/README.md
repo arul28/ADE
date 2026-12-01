@@ -988,7 +988,7 @@ every rule: `docs/features/ade-cloud/README.md` (DAEX Free Models).
 
 | Route | What it does |
 | --- | --- |
-| `PUT /cloud/free-models/consent` | `{ consent: "granted" \| "declined", termsVersion? }`, per account, with the hashed email and, for a yes, the terms version the app showed (none: 1; never lowers a newer yes). Answers `CloudFreeModelsState`. |
+| `PUT /cloud/free-models/consent` | `{ consent: "granted" \| "declined", termsVersion? }`, per account, with the hashed email and, for a yes, the terms version the app showed (held to the newest; none or not a whole number: 1; never lowers a newer yes). Answers `CloudFreeModelsState`. |
 | `POST /cloud/free-models/seen` | `{ chatId, device }`: someone has the chat open (their address from `cf-connecting-ip`). |
 | `GET /cloud/free-models/v1/models` | The aliases, in OpenAI's list shape. |
 | `POST /cloud/free-models/v1/chat/completions` | One model call, chat in `X-ADE-Chat-Id`; refusals are OpenAI errors with a `CloudFreeModelsErrorCode`. |
@@ -1011,7 +1011,10 @@ The paid fallback (`src/cloud/freeModelsFallback.ts`, migration `0090`)
 serves `deepseek-v4.1-flash` only, and only for an account whose yes is to
 terms version 2 or newer (they name other model providers); a
 `glm-5.3-flash` call Gravity's capacity refuses, or an older yes's, gets the
-answer it gets without it. Configuration: the
+answer it gets without it. Tried first (`only`, or a chat inside its
+stretch), any refusal there sends the call on to Gravity; after Gravity's
+capacity refused the call, only a refusal of the request itself (400, 413,
+422) reaches the person. A call it never answered counts nowhere. Configuration: the
 secret `OPENROUTER_FREE_MODELS_KEY` (`wrangler secret put
 OPENROUTER_FREE_MODELS_KEY [--env production]`) and the var
 `FREE_MODELS_FALLBACK` (the highest the instant `free_models_fallback`

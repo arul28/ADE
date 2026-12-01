@@ -129,24 +129,42 @@ func workPickFreeDefaultModelId(freeModelIds: [String], preferred: [String]) -> 
 /// preferred (`FREE_MODEL_FALLBACK_DEFAULT_ID` in `shared/modelRegistry.ts`).
 let workFreeModelFallbackDefaultId = "opencode/opencode/big-pickle"
 
+/// What the account has to run a chat with on DAEX Cloud (`CloudSignInFacts`
+/// in `shared/freeModels.ts`): DAEX Cloud's sign-ins not all switched off, a
+/// saved DAEX Cloud key, a Claude pass, a carried sign-in that reaches DAEX Cloud.
+struct WorkCloudSignInFacts: Equatable {
+  let signInsEnabled: Bool
+  let savedKey: Bool
+  let claudePass: Bool
+  let signInOn: Bool
+
+  /// From `GET /cloud/sign-ins` (`cloudSignInFactsOfSignIns`). Nil when not
+  /// known (not read, the vault didn't answer, or a server that leaves
+  /// `carried` out). A server that leaves `carriedOn` out reads every carried
+  /// sign-in as on: the safe side.
+  init?(_ signIns: CloudAccountSignIns?) {
+    guard let signIns, !signIns.unknown, !signIns.carried.isEmpty else { return nil }
+    signInsEnabled = signIns.carriedOn?.enabled ?? true
+    savedKey = signIns.signIns.contains(where: { $0.saved })
+    claudePass = signIns.claudePasses > 0
+    signInOn = (signIns.carriedOn?.providers ?? signIns.carried).values.contains(true)
+  }
+}
+
 /// Whether the account has nothing a DAEX Cloud computer could run a chat
-/// with, from `GET /cloud/sign-ins`: no saved DAEX Cloud key, no Claude pass,
-/// no sign-in carried there. Nil when not known (not read, the vault didn't
-/// answer, or a server that leaves `carried` out). Only `true` starts a new
-/// DAEX Cloud chat on a free model. The desktop's rule is
-/// `cloudAccountNothingSignedIn` in `shared/freeModels.ts`.
-func workCloudNothingSignedIn(_ signIns: CloudAccountSignIns?) -> Bool? {
-  guard let signIns, !signIns.unknown, !signIns.carried.isEmpty else { return nil }
-  return !signIns.signIns.contains(where: { $0.saved })
-    && signIns.claudePasses == 0
-    && !signIns.carried.values.contains(true)
+/// with (`cloudNothingSignedIn` in `shared/freeModels.ts`). Nil when not known,
+/// or when DAEX Cloud's sign-ins are switched off. Only `true` starts a new
+/// DAEX Cloud chat on a free model.
+func workCloudNothingSignedIn(_ facts: WorkCloudSignInFacts?) -> Bool? {
+  guard let facts, facts.signInsEnabled else { return nil }
+  return !facts.savedKey && !facts.claudePass && !facts.signInOn
 }
 
 /// The free model a new DAEX Cloud chat starts on when the account has
 /// nothing to run one with there, or nil (`cloudChatFreeDefaultModelId` in
 /// `shared/freeModels.ts`): the first DAEX Free Model DAEX Cloud lists while
 /// they run for this person and they have not said no (the first message
-/// asks, in `submitOnCloud`), else OpenCode Zen's.
+/// asks, in `submitOnCloud`), else OpenCode Zen's (`workZenFreeDefaultModelId`).
 func workCloudFreeDefaultModelId(freeModels: CloudFreeModelsState?, listedModelIds: [String]) -> String? {
   if let freeModels, freeModels.available, freeModels.locked == nil,
      freeModels.throttle != CloudFreeModelsState.paused,
@@ -155,7 +173,15 @@ func workCloudFreeDefaultModelId(freeModels: CloudFreeModelsState?, listedModelI
       if let id = listedModelIds.first(where: { workAdeFreeModel(modelId: $0)?.alias == model.alias }) { return id }
     }
   }
-  return workPickFreeDefaultModelId(
+  return workZenFreeDefaultModelId(listedModelIds: listedModelIds)
+}
+
+/// OpenCode Zen's free model of `listedModelIds` a new chat starts on
+/// (`zenFreeDefaultModelId` in `shared/freeModels.ts`), nil when none is
+/// listed. The phone has no copy of the model manifest's `defaults.free`, so
+/// it prefers Big Pickle (`FREE_MODEL_FALLBACK_DEFAULT_ID`), else the first listed.
+func workZenFreeDefaultModelId(listedModelIds: [String]) -> String? {
+  workPickFreeDefaultModelId(
     freeModelIds: listedModelIds.filter { workIsFreeModel($0) },
     preferred: [workFreeModelFallbackDefaultId]
   )
@@ -1097,4 +1123,75 @@ func workFreeModelsProgressText(received: Double?, total: Double?) -> String? {
   whole.countStyle = .file
   whole.allowedUnits = [.useMB]
   return "\(part.string(fromByteCount: Int64(received))) of \(whole.string(fromByteCount: Int64(total)))"
+}
+
+/// The DAEX Free Models sheet a DAEX Cloud send opened (`submitOnCloud`),
+/// waiting for its answer: "granted" or "declined" once saved, nil when it
+/// closed with none. It answers once. Used on the main thread only.
+final class WorkCloudFreeModelsAsk: Identifiable {
+  let id = UUID()
+  let modelId: String
+  let modelName: String
+  private var resume: CheckedContinuation<String?, Never>?
+
+  init(modelId: String, modelName: String, resume: CheckedContinuation<String?, Never>) {
+    self.modelId = modelId
+    self.modelName = modelName
+    self.resume = resume
+  }
+
+  func answer(_ consent: String?) {
+    resume?.resume(returning: consent)
+    resume = nil
+  }
+}
+
+/// Opens the gate sheet for `ask` and answers it: Agree and Not now save the
+/// answer (`cloudSaveFreeModelsAnswer`), closing or swiping it away (or the
+/// page going) answers nil.
+struct WorkCloudFreeModelsAskSheet: ViewModifier {
+  @Binding var ask: WorkCloudFreeModelsAsk?
+
+  func body(content: Content) -> some View {
+    content.sheet(item: $ask) { ask in
+      WorkFreeModelsGateSheet(modelId: ask.modelId, modelName: ask.modelName) {
+        await answer(ask, CloudSponsoredState.granted)
+      } onReady: {
+        finish(ask, CloudSponsoredState.granted)
+      } onClose: {
+        finish(ask, nil)
+      } onDecline: {
+        await answer(ask, CloudSponsoredState.declined)
+      }
+      .onDisappear { ask.answer(nil) }
+    }
+  }
+
+  @MainActor
+  private func answer(_ ask: WorkCloudFreeModelsAsk, _ consent: String) async -> String? {
+    if let failure = await cloudSaveFreeModelsAnswer(consent) { return failure }
+    finish(ask, consent)
+    return nil
+  }
+
+  private func finish(_ ask: WorkCloudFreeModelsAsk, _ consent: String?) {
+    ask.answer(consent)
+    self.ask = nil
+  }
+}
+
+extension View {
+  /// `WorkCloudFreeModelsAskSheet`.
+  func workCloudFreeModelsAsk(_ ask: Binding<WorkCloudFreeModelsAsk?>) -> some View {
+    modifier(WorkCloudFreeModelsAskSheet(ask: ask))
+  }
+}
+
+/// Asks for the DAEX Free Models yes through `ask` (the screen's
+/// `workCloudFreeModelsAsk` sheet) and waits for the answer.
+@MainActor
+func workAskCloudFreeModels(modelId: String, modelName: String, into ask: Binding<WorkCloudFreeModelsAsk?>) async -> String? {
+  await withCheckedContinuation { (resume: CheckedContinuation<String?, Never>) in
+    ask.wrappedValue = WorkCloudFreeModelsAsk(modelId: modelId, modelName: modelName, resume: resume)
+  }
 }

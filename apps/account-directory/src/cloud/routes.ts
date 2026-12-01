@@ -2395,7 +2395,11 @@ function launchDepsFor(request: Request, env: CloudEnv, userId: string, provider
           and not exists (select 1 from cloud_computers c where c.user_id = m.user_id and c.machine_key = m.machine_key)
         limit 1
       `).bind(userId).first<{ one: number }>();
-      return { freeModel: reaches && model ? { modelId: model.id, label: model.displayName } : null, ownComputer: own != null };
+      return {
+        freeModel: reaches && model ? { modelId: model.id, label: model.displayName } : null,
+        freeModelsDeclined: free?.consent === "declined",
+        ownComputer: own != null,
+      };
     },
     freeModelGate: async () => {
       const account = await loadAccount(env, userId, ctx.now);
@@ -2403,6 +2407,7 @@ function launchDepsFor(request: Request, env: CloudEnv, userId: string, provider
       if (!free || !free.available) return { kind: "unavailable", message: "DAEX Free Models aren't available for your account here." };
       if (free.locked) return { kind: "unavailable", message: free.locked.sentence };
       if (free.throttle === "paused") return { kind: "unavailable", message: "DAEX Free Models are paused for your account right now." };
+      if (free.consent === "declined") return { kind: "declined" };
       if (free.consent !== "granted") return { kind: "consent" };
       return { kind: "ok" };
     },

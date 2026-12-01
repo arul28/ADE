@@ -166,7 +166,8 @@ The phone sends `mobileChatSlimV1`; the host applies
   DAEX Cloud picked, the account answers instead of a machine
   (`workCloudFreeDefaultModelId`, from `GET /cloud/sign-ins` and the account
   state's `freeModels`). Its first message on a DAEX Free Model with no yes
-  yet opens `WorkFreeModelsGateSheet` from `submitOnCloud`: Agree sends,
+  yet, while they run for the person, opens the gate sheet
+  (`workCloudFreeModelsAsk`) from `submitOnCloud`: Agree sends,
   Not now saves the no (`onDecline`) and sends on Zen, closing keeps the
   draft.
 - `WorkModelPickerSheet` merges providers per group (`workMergedProvidersByKey`,

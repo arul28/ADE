@@ -343,26 +343,35 @@ from a computer (one may not exist yet, and a read never wakes one). The rule
 is `cloudChatFreeDefaultModelId` in `apps/desktop/src/shared/freeModels.ts`
 (iOS: `workCloudFreeDefaultModelId`).
 
-- **Nothing signed in** means no sign-in carried to DAEX Cloud, no saved DAEX
-  Cloud key and no Claude pass. The desktop reads it from the account read its
-  DAEX Cloud sign-in check already makes (`cloudAccountNothingSignedIn`).
-  ADE Web reads `GET /cloud/sign-ins` once for each fresh DAEX Cloud draft
-  (`cloudSignInsNothingSignedIn`, the read `useAdeCloudDraft.ts` makes for
-  Antigravity), kept for that draft only. The phone reads the same route with
-  the model list, again each time the new chat screen opens, and takes the
-  answer of its keys screen's read, save or removal. Not known (a read
+- **Nothing signed in** means no sign-in that reaches DAEX Cloud (carried, with
+  its DAEX Cloud switch on), no saved DAEX Cloud key and no Claude pass. One
+  rule, `cloudNothingSignedIn` over `CloudSignInFacts` (iOS:
+  `workCloudNothingSignedIn` over `WorkCloudSignInFacts`), with one adapter per
+  source. The desktop reads the facts from the account read its DAEX Cloud
+  sign-in check already makes (`cloudSignInFactsOfAccount`), while the draft
+  is bound for DAEX Cloud, on any model, and again on each sign-in change
+  event; the answer is dropped when the draft stops being bound there or the
+  account changes. ADE Web reads `GET /cloud/sign-ins` once for each fresh
+  DAEX Cloud draft and account (`cloudSignInFactsOfSignIns`, the read
+  `useAdeCloudDraft.ts` makes for Antigravity), kept for that draft only. The
+  phone reads the same route with the model list, again each time the new
+  chat screen opens, and takes the answer of its keys screen's read, save or
+  removal. That route's `carriedOn` (from the account setting
+  `providerLogins.cloud`) says which carried sign-ins reach DAEX Cloud; a
+  server without it reads every carried sign-in as on. Not known (a read
   missing or failed, DAEX Cloud sign-ins switched off) keeps today's default.
-  `GET /cloud/sign-ins` names a carried sign-in even when its DAEX Cloud
-  switch is off, so web and phone read that as signed in.
 - **The model** is the first DAEX Free Model DAEX Cloud lists while the account
   state's `freeModels` are available, not locked, not paused and not answered
   `declined` (a yes, or no answer yet); otherwise OpenCode Zen's free model
-  (the manifest's `defaults.free`, else Big Pickle).
+  (`zenFreeDefaultModelId`: the manifest's `defaults.free`, else Big Pickle;
+  the phone has no manifest list and prefers Big Pickle).
 - **The yes is asked at the first message.** When a person sends the first
-  message of a new DAEX Cloud chat on a DAEX Free Model and `freeModels.consent`
-  is not `granted`, Send opens the existing consent sheet once (desktop and
-  web: `askAdeFreeModelsConsentAnswer` in `AgentChatPane`'s cloud send; iPhone:
-  `WorkFreeModelsGateSheet` from `submitOnCloud`). A yes is saved, then the
+  message of a new DAEX Cloud chat on a DAEX Free Model, the account state
+  lists them as available and not locked, and `freeModels.consent` is not
+  `granted`, Send opens the existing consent sheet once (desktop and web:
+  `confirmCloudFreeModelSend` in `useFreeModelsDraft`, called from
+  `AgentChatPane`'s cloud send; iPhone: `workCloudFreeModelsAsk` from
+  `submitOnCloud`). Otherwise the send goes on as it is. A yes is saved, then the
   message goes. A no is saved, the draft moves to the Zen model the rule
   picks, and the same message goes on it with no second press (no Zen model
   listed: nothing is sent). Closing the sheet sends nothing and keeps the
@@ -1040,8 +1049,10 @@ the only caller of `inference.trygravity.ai`.
   `termsVersion`: `CLOUD_FREE_MODELS_TERMS_VERSION` is 2 since the sheet
   says other model providers, reached through OpenRouter, get what these
   chats send the model too (never the IP address or the email hash). A yes
-  is stored with the stated version, a whole number from 1 to the newest;
-  none (an app released before version 2) or anything else is 1. A newer yes
+  is stored with the stated version, held to the newest (an app may show
+  newer terms than the server knows); none (an app released before
+  version 2, which showed version 1: `LEGACY_SHEET_TERMS_VERSION`), zero,
+  a negative or not a whole number is 1. A newer yes
   replaces an older one, and an older one never lowers a newer one. A yes to
   version 1 (`FREE_MODELS_OLDEST_ANSWER_VERSION`) still runs these models on
   Gravity and reads as `granted`; an older version reads as no answer. Only a
@@ -1144,8 +1155,10 @@ the only caller of `inference.trygravity.ai`.
   account the meter slowed or paused, an account whose yes is to terms older
   than `FREE_MODELS_OTHER_PROVIDERS_VERSION` (read from the consent row the
   call already loads; such a call stays on Gravity and nothing is reserved),
-  or a call any rule refused. It counts
-  in the meter and the account's counts as any call. Switch: the instant
+  or a call any rule refused. A call it answered counts in the meter and the
+  account's counts as any call, once (a call Gravity counted before its busy
+  answer is not counted again); a call it refused or never answered counts
+  nowhere. Switch: the instant
   `free_models_fallback` setting (`off` | `on` | `only`, starts `off`), held
   under the deploy variable `FREE_MODELS_FALLBACK`, and off without the
   Worker secret `OPENROUTER_FREE_MODELS_KEY`. At `only`, a call that passed
@@ -1153,7 +1166,14 @@ the only caller of `inference.trygravity.ai`.
   and Gravity is not asked; with no room, the key refused, or an alias it
   doesn't serve, the call goes to Gravity under every account's minute as at
   `on`. From `only` back to `on`, each chat follows the stretch rule below
-  (no other state). It serves `deepseek-v4.1-flash` only
+  (no other state). Tried first (at `only`, or a chat inside its stretch),
+  any refusal there sends the call on to Gravity under every account's
+  minute. Tried after Gravity's capacity refused the call, only a refusal of
+  the request itself (400, 413, 422) is the person's answer
+  (`context_length_exceeded`, too large, or a wrong request with DAEX's words,
+  never OpenRouter's); any other refusal leaves the capacity refusal's
+  answer. An answer passes through as it comes (a stream untouched, as
+  Gravity's). It serves `deepseek-v4.1-flash` only
   (`FALLBACK_MODELS`, one OpenRouter model per alias); a `glm-5.3-flash` call
   Gravity's capacity refuses gets the answer it gets without the fallback
   (Gravity's 429 `provider_rate_limited`, which OpenCode retries, nothing reserved). Routed by price (`FALLBACK_ROUTING`, `:floor`), with
@@ -1182,8 +1202,10 @@ the only caller of `inference.trygravity.ai`.
   (`cloud.free_models.fallback_refused`), emails the owner once a day, and
   skips the fallback for 15 minutes; that call, like the ones after it, gets
   the answer it gets without the fallback. The owner is
-  emailed when every account's day passes half its limit and when it is
-  full, once each per day and limit. The fallback's usage never rides on a
+  emailed when every account's day passes half its limit (after a call
+  settles) and when a reservation failed for every account's room (the
+  day's limit has no room for the next call), once each per day and limit,
+  never in the call's time. The fallback's usage never rides on a
   card (only Gravity's calls' does).
 - **Errors** are OpenAI-shaped (`{error: {message, type, code}}`,
   `CloudFreeModelsErrorCode`). Only Gravity's retry-safe
@@ -1206,7 +1228,10 @@ the only caller of `inference.trygravity.ai`.
 - **Network:** a card request in one of these chats from the network of the
   account's own DAEX Cloud computers (`cloudNetworkOf` `own`) gets no card,
   sends nothing to Gravity and starts no meter over, whatever Pricing v3
-  says; the owner hears of it once a week per account, as under Pricing v3.
+  says; the owner hears of it once a week per account. Under Pricing v3 that
+  is the ad price's note (`ad_cloud_request`); with it off, a DAEX Free
+  Models note and abuse row of its own (`free_models_cloud_request`), which
+  says nothing of a price.
 - **Clean-up and report:** viewer rows go after a day, served chats after a
   week, the fallback's day rows after 35 days (minutes 23 and 53). The daily
   report has a line: requests, accounts, tokens, ads asked and filled in
@@ -1581,16 +1606,18 @@ and cloud automations send it with no computer. Routes:
   that continues a saved chat, a chat already on a free model, or when the
   account can't be read. `POST /cloud/launches/:id/free-model` asks the same
   gate: DAEX Free Models when they can take the chat (409
-  `free_models_consent` while the yes is missing: the client asks, then calls
-  again), Zen's model when they can't. The first message, its files and its id
+  `free_models_consent` while there is no answer yet: the client asks, then
+  calls again), Zen's model when they can't or the account said no to them.
+  The first message, its files and its id
   stay, the computer stays, `chat.switchedFrom` keeps the first choice (a Retry
   that sends it again keeps the move), it runs once per launch, and an outside
   agent (`origin: "mcp"`) is refused. The computer starts the chat on the new
   model on its next read (`cloudLaunchSignInWait.ts`, any free model). Zen is
   offered and taken only for a client that sends `?zenFreeModel=1`
-  (`CLOUD_LAUNCH_ZEN_QUERY`) on its launch calls; an app released before it
-  gets the DAEX Free Model or nothing, and `free_models_unavailable` from the
-  move, as before.
+  (`CLOUD_LAUNCH_ZEN_QUERY`) on its launch calls; any other client gets the
+  DAEX Free Model or nothing, also after a no (the move then answers
+  `free_models_consent`), and `free_models_unavailable` from the move when
+  they can't take the chat.
 - **A failed launch's computer**: a launch that never joined or never finished
   its sign-in loses its computer at the next tick, and a Retry deletes the old
   computer before it makes a new one. The exception is a computer the person

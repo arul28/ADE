@@ -54,13 +54,17 @@ export const FREE_MODELS_OLDEST_ANSWER_VERSION = 1;
  */
 export const FREE_MODELS_OTHER_PROVIDERS_VERSION = 2;
 
+/** The terms an app released before version 2 showed (version 1, Gravity only): a yes that states no version gave it. */
+export const LEGACY_SHEET_TERMS_VERSION = 1;
+
 /**
  * The terms version a yes is stored with: the one the app states it showed,
- * a whole number from 1 to `CLOUD_FREE_MODELS_TERMS_VERSION`. Anything else,
- * or nothing (an app released before version 2), is 1.
+ * held to `CLOUD_FREE_MODELS_TERMS_VERSION` (an app can show newer terms than
+ * this server knows, never fewer than it states). Missing, or not a whole
+ * number of at least 1: `LEGACY_SHEET_TERMS_VERSION`.
  */
 export function statedTermsVersion(value: unknown): number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= CLOUD_FREE_MODELS_TERMS_VERSION ? value : 1;
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 ? Math.min(value, CLOUD_FREE_MODELS_TERMS_VERSION) : LEGACY_SHEET_TERMS_VERSION;
 }
 
 /** Whether the account's yes was given for terms that name other model providers. */

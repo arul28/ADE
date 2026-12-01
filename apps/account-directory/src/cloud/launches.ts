@@ -591,17 +591,25 @@ function signInOfRow(row: LaunchRow): CloudLaunchSignIn | null {
 }
 
 /** What the step shows that only the account knows. */
-export type SignInExtras = { freeModel: { modelId: string; label: string } | null; ownComputer: boolean };
-export type FreeModelGate = { kind: "ok" } | { kind: "consent" } | { kind: "unavailable"; message: string };
+/**
+ * `freeModel`: the DAEX Free Model the step can offer (they reach the
+ * account). `freeModelsDeclined`: the account's stored answer to them is no.
+ */
+export type SignInExtras = { freeModel: { modelId: string; label: string } | null; freeModelsDeclined?: boolean; ownComputer: boolean };
+/** `declined`: they run here, and the account's stored answer is no; `consent`: no answer yet. */
+export type FreeModelGate = { kind: "ok" } | { kind: "consent" } | { kind: "declined" } | { kind: "unavailable"; message: string };
 
 /** The first DAEX Free Model: what a chat switches to from its sign-in step while DAEX Free Models can take it. */
 const SWITCH_FREE_MODEL = ADE_FREE_MODELS[0]!;
 
 /**
  * OpenCode Zen's free model (no key, no ads; OpenCode is in every DAEX Cloud
- * image): what the step offers and switches to when DAEX Free Models can't
- * take the chat (their switch, the country, a lock, a pause). The model a
- * new chat with nothing signed in starts on (`FREE_MODEL_FALLBACK_DEFAULT_ID`).
+ * image): what the step offers and switches to, for a client that knows it,
+ * when DAEX Free Models can't take the chat (their switch, the country, a
+ * lock, a pause) or the account said no to them. Always
+ * `FREE_MODEL_FALLBACK_DEFAULT_ID`: the server has no copy of the model
+ * manifest's `defaults.free`, which a client's new chat prefers
+ * (`zenFreeDefaultModelId`), so the two can name different Zen models.
  */
 const ZEN_SWITCH_MODEL = {
   modelId: FREE_MODEL_FALLBACK_DEFAULT_ID,
@@ -649,9 +657,11 @@ async function withSignInFacts<T extends { signIn?: CloudLaunchSignIn | null; st
   } catch (error) {
     reportCloudFailure("cloud.sign_in_extras_failed", { message: error instanceof Error ? error.name : "unknown" });
   }
-  // DAEX Free Models when they reach the account (the move may still ask for the yes); else Zen's free model,
-  // only for a client that knows it (an older one says "free with ads" under it).
-  const offered = extras ? extras.freeModel ?? (deps.zenFreeModel ? ZEN_SWITCH_MODEL : null) : null;
+  // A client that knows Zen's free model: Zen when DAEX Free Models don't reach the account or it said no
+  // to them; else the DAEX Free Model (the move asks for a missing yes). Any other client: the DAEX Free
+  // Model when they reach the account, else nothing (it says "free with ads" under the offer).
+  const daex = extras?.freeModel && !(deps.zenFreeModel && extras.freeModelsDeclined) ? extras.freeModel : null;
+  const offered = extras ? daex ?? (deps.zenFreeModel ? ZEN_SWITCH_MODEL : null) : null;
   for (const { row, answer } of waiting) {
     const computer = row.instance_id ? await ownedComputer(env, row.user_id, row.instance_id).catch(() => null) : null;
     const request = parseJsonColumn<CloudServerLaunchRequest | null>(row.request_json, null, { launchId: row.launch_id, column: "request_json" });
@@ -1994,11 +2004,12 @@ function keepFreeModelMove(existing: LaunchRow, parsed: ParsedLaunchRequest): Pa
  * first message unchanged, on the same computer: the computer reads the new
  * provider and model on its next read of the launch and starts the chat.
  * The first DAEX Free Model when they can take the chat (409
- * `free_models_consent` while the account's yes is missing, as before);
- * OpenCode Zen's free model when they can't (`ZEN_SWITCH_MODEL`), the one the
- * step's `freeModel` then names, for a client that sends
- * `CLOUD_LAUNCH_ZEN_QUERY` (any other gets 409 `free_models_unavailable`, as
- * before). Once per launch: a later call answers the record as it is.
+ * `free_models_consent` while the account has no answer). For a client that
+ * sends `CLOUD_LAUNCH_ZEN_QUERY`, OpenCode Zen's free model
+ * (`ZEN_SWITCH_MODEL`, the one the step's `freeModel` then names) when they
+ * can't or the account said no to them. Any other client gets 409
+ * `free_models_unavailable` when they can't and `free_models_consent` after a
+ * no. Once per launch: a later call answers the record as it is.
  */
 async function handleFreeModel(request: Request, env: CloudEnv, row: LaunchRow, deps: LaunchRouteDeps): Promise<Response> {
   const body = (await readJson(request)) ?? {};
@@ -2013,11 +2024,13 @@ async function handleFreeModel(request: Request, env: CloudEnv, row: LaunchRow, 
   }
   if (!canSwitchToFreeModel(row, stored)) return fail("launch_not_waiting", "This chat isn't waiting for a sign-in any more.", 409);
   const gate: FreeModelGate = deps.freeModelGate ? await deps.freeModelGate() : { kind: "unavailable", message: "DAEX Free Models aren't available right now." };
-  if (gate.kind === "consent") return fail("free_models_consent", "Turn on DAEX Free Models first.", 409);
-  // An app released before the Zen move: refused as before.
+  // No answer yet: the client asks, then calls again. A client that doesn't know Zen's free model is asked after a no too.
+  if (gate.kind === "consent" || (gate.kind === "declined" && !deps.zenFreeModel)) return fail("free_models_consent", "Turn on DAEX Free Models first.", 409);
+  // A client that doesn't know Zen's free model has no free way out when DAEX Free Models can't take it.
   if (gate.kind === "unavailable" && !deps.zenFreeModel) return fail("free_models_unavailable", gate.message, 409);
-  // DAEX Free Models can't take it (their switch, the country, a lock, a pause): Zen's free model needs no yes.
-  const toModelId = gate.kind === "ok" ? SWITCH_FREE_MODEL.id : ZEN_SWITCH_MODEL.modelId;
+  // DAEX Free Models with the yes; else Zen's free model, which needs no yes.
+  const toDaex = gate.kind === "ok";
+  const toModelId = toDaex ? SWITCH_FREE_MODEL.id : ZEN_SWITCH_MODEL.modelId;
   const chat = stored!.chat!;
   const next: CloudServerLaunchRequest = {
     ...stored!,
@@ -2038,12 +2051,12 @@ async function handleFreeModel(request: Request, env: CloudEnv, row: LaunchRow, 
   noteSignInStep(env, deps, row, "free_model", signInClientOf(request), deps.now);
   // The person watches this DAEX Free Models chat from here (`freeModels.ts`), as with a chat started on one.
   // Zen's free model shows no cards, so there is nothing to watch.
-  if (gate.kind === "ok") {
+  if (toDaex) {
     await noteFreeModelLaunch(env as Parameters<typeof noteFreeModelLaunch>[0], row.user_id, request, row.launch_id, deps.now).catch((error: unknown) => {
       reportCloudFailure("cloud.free_models.launch_note_failed", { message: error instanceof Error ? error.message : "unknown" });
     });
   }
-  logCloud("cloud.launch_free_model", { userId: row.user_id, launchId: row.launch_id, model: gate.kind === "ok" ? "daex" : "zen" });
+  logCloud("cloud.launch_free_model", { userId: row.user_id, launchId: row.launch_id, model: toDaex ? "daex" : "zen" });
   const record = recordOf(latest, deps.now);
   await withSignInFacts(env, [{ row: latest, answer: record }], deps);
   return json(record);

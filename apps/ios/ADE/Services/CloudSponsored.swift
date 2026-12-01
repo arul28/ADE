@@ -616,6 +616,20 @@ func cloudSaveFreeModelsConsent(_ consent: String, termsVersion: Int?) async -> 
   }
 }
 
+/// Saves the answer a DAEX Free Models sheet showed its text with
+/// (`CloudFreeModelsState.sheetTermsVersion`): nil when it held, else the
+/// sentence the sheet shows. A yes holds only when the server's state says yes.
+@MainActor
+func cloudSaveFreeModelsAnswer(_ consent: String) async -> String? {
+  switch await cloudSaveFreeModelsConsent(consent, termsVersion: CloudFreeModelsState.sheetTermsVersion) {
+  case .success(let state):
+    if consent == CloudSponsoredState.granted, !state.granted { return "\(Brand.name) couldn't save that. Try again." }
+    return nil
+  case .failure(let failure):
+    return failure.message
+  }
+}
+
 /// Saves the account's answer and shows it everywhere at once: the state
 /// the server answered, or the sentence to show when it didn't save.
 @MainActor

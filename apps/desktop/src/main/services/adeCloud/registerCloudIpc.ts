@@ -394,7 +394,8 @@ export function registerCloudIpc(args: {
     if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudFreeModelsConsent)) return null;
     if (arg?.consent !== "granted" && arg?.consent !== "declined") throw new AdeExpectedError("Pick yes or no.", "user");
     // The version of the sheet's text the renderer showed; absent when it showed none.
-    const termsVersion = Number.isSafeInteger(arg.termsVersion) && (arg.termsVersion as number) > 0 ? arg.termsVersion as number : undefined;
+    const raw = arg.termsVersion;
+    const termsVersion = typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0 ? raw : undefined;
     const state = await accountApi().freeModelsConsent(arg.consent, termsVersion);
     logger.info("cloud.free_models_consent", { consent: arg.consent });
     sendToAllWindows(IPC.cloudStatusChanged);

@@ -9561,7 +9561,7 @@ describe("ADE Free Models", () => {
     expect(await ask({ country: "US", regionCode: "TX", asn: CLOUD_NET }, "turn-cloud")).toEqual({ ad: null, reason: "unverified" });
     expect([adRequests, harness.row("select calls from cloud_free_model_meters where user_id = ?", OWNER).calls]).toEqual([[], 400]);
     // The owner hears of it, as under Pricing v3.
-    expect(harness.rows("select kind from cloud_abuse_events where user_id = ?", OWNER)).toEqual([{ kind: "ad_cloud_request" }]);
+    expect(harness.rows("select kind from cloud_abuse_events where user_id = ?", OWNER)).toEqual([{ kind: "free_models_cloud_request" }]);
     // From the person's own network: the card, and the meter starts over.
     expect((await ask({ country: "US", regionCode: "TX", asn: 7922 }, "turn-home")).ad).toMatchObject({ brand: "Neon" });
     expect(harness.row("select calls from cloud_free_model_meters where user_id = ?", OWNER).calls).toBe(0);
@@ -9645,7 +9645,7 @@ describe("ADE Free Models", () => {
     it.each<[string, Array<number | undefined>, number]>([
       ["an app that states no version", [undefined], 1],
       ["an app that showed version 2", [2], 2],
-      ["a version past the newest", [99], 1],
+      ["an app that showed terms newer than the server knows", [99], 2],
       ["an older app after a yes to version 2", [2, undefined], 2],
     ])("a yes from %s is stored with the terms it showed", async (_label, versions, stored) => {
       harness.exec("delete from cloud_free_model_consent");

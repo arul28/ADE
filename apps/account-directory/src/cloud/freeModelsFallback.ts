@@ -5,14 +5,17 @@ import { ALL, type GravityEnv } from "./gravity";
 import { utcDay } from "./plans";
 import { heldUnder, isCloudSettingValue, readCloudSettings, type CloudSettingValue, type CloudSettings } from "./settings";
 import { logCloud, readTimeSetting, reportCloudFailure, writeSetting } from "./store";
+import { readRefusal, relayHeaders, relayPlain, tokenCount, watchedStream, type UpstreamRefusal } from "./freeModelsStream";
 
 /**
  * DAEX Free Models' paid fallback: a second upstream (OpenRouter's
  * OpenAI-compatible API) behind the same aliases, for a call that passed
  * every rule of `freeModels.ts` and that Gravity's capacity then refused
  * (Gravity's retry-safe `provider_rate_limited`, or DAEX's own minute for
- * every account together). The person sees the same model name and the same
- * ads; the call counts in the meter and the account's counts as any other.
+ * every account together), or first (the switch at `only`, or a chat inside
+ * its stretch here). The person sees the same model name and the same ads;
+ * a call the fallback answered counts in the meter and the account's counts
+ * as any other.
  *
  * Money is bounded on the server, in integer micros, per UTC day: every
  * account together (`free_models_fallback_daily_usd`) and one account
@@ -30,7 +33,8 @@ import { logCloud, readTimeSetting, reportCloudFailure, writeSetting } from "./s
  * carries no cost. An alias not listed never goes to the fallback: its calls
  * get the answer they get without it.
  */
-export const FALLBACK_MODELS: Record<string, { model: string; prompt: number; completion: number }> = {
+type FallbackPrices = { model: string; prompt: number; completion: number };
+const FALLBACK_MODELS: Record<string, FallbackPrices> = {
   "deepseek-v4.1-flash": { model: "deepseek/deepseek-v4.1-flash-1017", prompt: 0.15, completion: 0.6 },
 };
 
@@ -38,11 +42,11 @@ export const FALLBACK_MODELS: Record<string, { model: string; prompt: number; co
  * How OpenRouter picks the host, as a model id suffix: `:floor`, the lowest
  * price first (flex tiers included), the next cheapest when one is down.
  */
-export const FALLBACK_ROUTING = ":floor";
+const FALLBACK_ROUTING = ":floor";
 
 const FALLBACK_BASE = "https://openrouter.ai/api/v1";
 /** The largest request the fallback takes, in bytes as sent. A larger call gets the answer it gets without the fallback. */
-export const FALLBACK_MAX_REQUEST_BYTES = 1024 * 1024;
+const FALLBACK_MAX_REQUEST_BYTES = 1024 * 1024;
 /**
  * A chat the fallback served stays on it this long from the start of its
  * present stretch (its first fallback call since the last stretch ended),
@@ -60,28 +64,36 @@ const PASSED_FIELDS = [
 ] as const;
 
 export type FallbackLimits = { allMicros: number; accountMicros: number };
-export type FallbackReservation = { day: string; userId: string; micros: number; limits: FallbackLimits };
+type FallbackReservation = { day: string; userId: string; micros: number; limits: FallbackLimits };
 
 const usdMicros = (usd: string): number => Math.round(Number(usd) * 1_000_000);
 
 /**
  * The day's two limits while the fallback is on (`on` or `only`), or null
- * while it is off: the `free_models_fallback` setting held under
- * `FREE_MODELS_FALLBACK`, the key set, and no refusal of the key in the last
+ * while it is off (`fallbackMode`) or the key was refused in the last
  * `KEY_REFUSED_PAUSE_MS`.
  */
-export async function fallbackLimits(env: GravityEnv, now: number, settings?: CloudSettings): Promise<FallbackLimits | null> {
-  if (!env.OPENROUTER_FREE_MODELS_KEY?.trim()) return null;
-  const read = settings ?? (await readCloudSettings(env));
-  if (fallbackMode(env, read) === "off") return null;
+export async function fallbackLimits(env: GravityEnv, now: number, settings: CloudSettings): Promise<FallbackLimits | null> {
+  if (fallbackMode(env, settings) === "off") return null;
   if (now - (await readTimeSetting(env, KEY_REFUSED_AT)) < KEY_REFUSED_PAUSE_MS) return null;
-  return { allMicros: usdMicros(read.free_models_fallback_daily_usd), accountMicros: usdMicros(read.free_models_fallback_account_daily_usd) };
+  return { allMicros: usdMicros(settings.free_models_fallback_daily_usd), accountMicros: usdMicros(settings.free_models_fallback_account_daily_usd) };
 }
 
-/** The switch in force: the setting held under its deploy variable (unset or `off`: a hard off). The key aside. */
+const keySet = (env: GravityEnv): boolean => Boolean(env.OPENROUTER_FREE_MODELS_KEY?.trim());
+
+/**
+ * The switch in force: the setting held under its deploy variable (unset or
+ * `off`: a hard off), and `off` with no key.
+ */
 export function fallbackMode(env: GravityEnv, settings: CloudSettings): CloudSettingValue<"free_models_fallback"> {
+  if (!keySet(env)) return "off";
   const ceiling = env.FREE_MODELS_FALLBACK?.trim().toLowerCase();
   return heldUnder("free_models_fallback", settings.free_models_fallback, isCloudSettingValue("free_models_fallback", ceiling) ? ceiling : "off");
+}
+
+/** For the owner page: the deploy variable's ceiling, or `off (no key)` with no key. */
+export function fallbackCeilingLabel(env: GravityEnv): string {
+  return keySet(env) ? env.FREE_MODELS_FALLBACK?.trim().toLowerCase() || "off" : "off (no key)";
 }
 
 /**
@@ -92,18 +104,17 @@ export function fallbackMode(env: GravityEnv, settings: CloudSettings): CloudSet
  * `max_price`; then the settle adds the real cost all the same, and the day
  * can pass its limit by that one call's difference.
  */
-export function worstCaseMicros(alias: string, sent: { bytes: number; maxTokens: number }): number | null {
-  const prices = FALLBACK_MODELS[alias];
-  if (!prices) return null;
+function worstCaseMicros(prices: FallbackPrices, sent: { bytes: number; maxTokens: number }): number {
   return Math.ceil(sent.bytes * prices.prompt + sent.maxTokens * prices.completion);
 }
 
 /**
  * Reserves `micros` against the account's day and every account's day in one
  * statement: both rows or neither, and only while both stay within their
- * limits after it. Two calls at once never both take the last room.
+ * limits after it. Two calls at once never both take the last room. A refusal
+ * for every account's room tells the owner, after the call (`waitUntil`).
  */
-export async function reserveFallback(env: GravityEnv, userId: string, micros: number, limits: FallbackLimits, now: number, waitUntil: CloudWaitUntil): Promise<FallbackReservation | null> {
+async function reserveFallback(env: GravityEnv, userId: string, micros: number, limits: FallbackLimits, now: number, waitUntil: CloudWaitUntil): Promise<FallbackReservation | null> {
   const day = utcDay(now);
   const result = await env.DB.prepare(`
     insert into cloud_free_model_spend (day, user_id, micros, calls)
@@ -113,25 +124,29 @@ export async function reserveFallback(env: GravityEnv, userId: string, micros: n
     on conflict (day, user_id) do update set micros = micros + excluded.micros, calls = calls + 1
   `).bind(day, micros, userId, ALL, day, userId, micros, limits.accountMicros, day, ALL, micros, limits.allMicros).run();
   if ((result.meta?.changes ?? 0) > 0) return { day, userId, micros, limits };
-  // Refused for every account's room: the day is full, and the owner hears of it once per limit.
-  const all = await spentMicros(env, day, ALL);
-  if (all + micros > limits.allMicros) await alertSpend(env, day, all, limits.allMicros, 100, now, waitUntil);
+  // Refused for every account's room: the owner hears of it once per day and limit, never in the call's time.
+  const alert = (async () => {
+    const all = await spentMicros(env, day, ALL);
+    if (all + micros > limits.allMicros) await alertSpend(env, day, all, limits.allMicros, 100, now, waitUntil);
+  })().catch((error: unknown) => {
+    reportCloudFailure("cloud.free_models.fallback_alert_failed", { message: error instanceof Error ? error.message : "unknown" });
+  });
+  waitUntil?.(alert);
   return null;
 }
 
 /** The call ended: its reservation becomes `realMicros`. The owner hears once when the day passes half its limit. */
-export async function settleFallback(env: GravityEnv, reservation: FallbackReservation, realMicros: number, now: number, waitUntil: CloudWaitUntil): Promise<void> {
+async function settleFallback(env: GravityEnv, reservation: FallbackReservation, realMicros: number, now: number, waitUntil: CloudWaitUntil): Promise<void> {
   const delta = Math.max(0, Math.ceil(realMicros)) - reservation.micros;
   await env.DB.prepare("update cloud_free_model_spend set micros = max(0, micros + ?) where day = ? and user_id in (?, ?)")
     .bind(delta, reservation.day, reservation.userId, ALL).run();
   const all = await spentMicros(env, reservation.day, ALL);
   const limit = reservation.limits.allMicros;
-  if (all >= limit) await alertSpend(env, reservation.day, all, limit, 100, now, waitUntil);
-  else if (all * 2 >= limit) await alertSpend(env, reservation.day, all, limit, 50, now, waitUntil);
+  if (all * 2 >= limit && all < limit) await alertSpend(env, reservation.day, all, limit, 50, now, waitUntil);
 }
 
 /** The call never reached the upstream, or the upstream refused it before any work: the reservation and its call go back. */
-export async function giveBackFallback(env: GravityEnv, reservation: FallbackReservation): Promise<void> {
+async function giveBackFallback(env: GravityEnv, reservation: FallbackReservation): Promise<void> {
   await env.DB.prepare("update cloud_free_model_spend set micros = max(0, micros - ?), calls = max(0, calls - 1) where day = ? and user_id in (?, ?)")
     .bind(reservation.micros, reservation.day, reservation.userId, ALL).run();
 }
@@ -150,10 +165,10 @@ async function alertSpend(env: GravityEnv, day: string, micros: number, limitMic
     kind: "free_models_fallback_spend",
     userId: null,
     subject: percent === 100
-      ? "DAEX Free Models: the paid fallback reached today's limit"
+      ? "DAEX Free Models: the paid fallback has no room left today"
       : "DAEX Free Models: the paid fallback passed half of today's limit",
     reason: percent === 100
-      ? "Calls Gravity's capacity refuses wait for Gravity again until midnight UTC (or a higher `free_models_fallback_daily_usd`)."
+      ? "Today's limit for every account together has no room for the next call on the paid fallback. Calls Gravity's capacity refuses wait for Gravity again until midnight UTC (or a higher `free_models_fallback_daily_usd`)."
       : "The paid fallback for DAEX Free Models has spent half of today's limit for every account together.",
     counts: { Day: day, Spent: dollars(micros), Limit: dollars(limitMicros) },
   }, now, waitUntil);
@@ -163,7 +178,7 @@ async function alertSpend(env: GravityEnv, day: string, micros: number, limitMic
  * The upstream refused DAEX's key or its credit: Sentry, one owner email a
  * day per status, and the fallback is skipped for `KEY_REFUSED_PAUSE_MS`.
  */
-export async function noteFallbackRefused(env: GravityEnv, status: number, code: string, now: number, waitUntil: CloudWaitUntil): Promise<void> {
+async function noteFallbackRefused(env: GravityEnv, status: number, code: string, now: number, waitUntil: CloudWaitUntil): Promise<void> {
   reportCloudFailure("cloud.free_models.fallback_refused", { status, code: code || `http_${status}` });
   await writeSetting(env, KEY_REFUSED_AT, String(now), now);
   await sendOwnerAlert(env, {
@@ -197,9 +212,8 @@ function textOnly(messages: unknown): boolean {
  * prompts are refused, and no host above the price ceiling is used. Nothing
  * of the account or the person goes.
  */
-export function fallbackRequest(body: Record<string, unknown>, model: AdeFreeModel): { json: string; bytes: number; stream: boolean; maxTokens: number } | null {
-  const prices = FALLBACK_MODELS[model.alias];
-  if (!prices || !textOnly(body.messages)) return null;
+function fallbackRequest(body: Record<string, unknown>, model: AdeFreeModel, prices: FallbackPrices): { json: string; bytes: number; stream: boolean; maxTokens: number } | null {
+  if (!textOnly(body.messages)) return null;
   const out: Record<string, unknown> = {};
   for (const field of PASSED_FIELDS) if (body[field] !== undefined) out[field] = body[field];
   const reasoning = body.reasoning && typeof body.reasoning === "object" ? (body.reasoning as Record<string, unknown>).effort : undefined;
@@ -217,7 +231,7 @@ export function fallbackRequest(body: Record<string, unknown>, model: AdeFreeMod
 }
 
 /** The fallback's chat completions endpoint and headers. */
-export function fallbackFetch(env: GravityEnv, json: string, stream: boolean, signal: AbortSignal | undefined): Promise<Response> {
+function fallbackFetch(env: GravityEnv, json: string, stream: boolean, signal: AbortSignal | undefined): Promise<Response> {
   return fetch(`${FALLBACK_BASE}/chat/completions`, {
     method: "POST",
     headers: {
@@ -230,8 +244,6 @@ export function fallbackFetch(env: GravityEnv, json: string, stream: boolean, si
   });
 }
 
-const tokens = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0);
-
 /**
  * A call's real cost in micros: the cost the upstream reported in its usage
  * (`usage.cost`, dollars), or with none its tokens at the price ceiling.
@@ -240,23 +252,21 @@ const tokens = (value: unknown): number => (typeof value === "number" && Number.
  * and tool calls; a plain answer's whole body) as output tokens, at the
  * ceiling, never more than the reservation.
  */
-export function realCostMicros(alias: string, usage: Record<string, unknown> | null, sent: { requestBytes: number; answerBytes: number; reserved: number }): number {
-  const prices = FALLBACK_MODELS[alias];
+function realCostMicros(prices: FallbackPrices, usage: Record<string, unknown> | null, sent: { requestBytes: number; answerBytes: number; reserved: number }): number {
   if (usage && typeof usage.cost === "number" && Number.isFinite(usage.cost) && usage.cost >= 0) return Math.ceil(Math.round(usage.cost * 1e9) / 1_000);
-  if (!prices) return sent.reserved;
-  if (usage) return Math.ceil(tokens(usage.prompt_tokens ?? usage.input_tokens) * prices.prompt + tokens(usage.completion_tokens ?? usage.output_tokens) * prices.completion);
+  if (usage) return Math.ceil(tokenCount(usage.prompt_tokens ?? usage.input_tokens) * prices.prompt + tokenCount(usage.completion_tokens ?? usage.output_tokens) * prices.completion);
   return Math.min(sent.reserved, Math.ceil(sent.requestBytes * prices.prompt + sent.answerBytes * prices.completion));
 }
 
 /** The upstream's key or credit refused (`noteFallbackRefused`); a 402 with a wait is its own short limit, not the credit. */
-export function keyRefused(status: number, headers: Headers): boolean {
+function keyRefused(status: number, headers: Headers): boolean {
   return status === 401 || (status === 402 && !headers.get("retry-after"));
 }
 
 /** Lines for the owner's daily report: the day's fallback spend, calls, accounts and the accounts that spent the most, and the UTC month's spend so far. */
 export async function fallbackReportLines(env: GravityEnv, day: string): Promise<string[]> {
   const settings = await readCloudSettings(env);
-  const mode = env.OPENROUTER_FREE_MODELS_KEY?.trim() ? fallbackMode(env, settings) : "off (no key)";
+  const mode = fallbackMode(env, settings);
   const [all, accounts, top, month] = await Promise.all([
     env.DB.prepare("select micros, calls from cloud_free_model_spend where day = ? and user_id = ?").bind(day, ALL).first<{ micros: number; calls: number }>(),
     env.DB.prepare("select count(*) as total from cloud_free_model_spend where day = ? and user_id <> ? and calls > 0").bind(day, ALL).first<{ total: number }>(),
@@ -265,7 +275,7 @@ export async function fallbackReportLines(env: GravityEnv, day: string): Promise
     env.DB.prepare("select coalesce(sum(micros), 0) as micros from cloud_free_model_spend where user_id = ? and day >= ? and day <= ?")
       .bind(ALL, `${day.slice(0, 7)}-01`, day).first<{ micros: number }>(),
   ]);
-  if ((mode === "off" || mode === "off (no key)") && !all?.calls) return [];
+  if (mode === "off" && !all?.calls) return [];
   const topLine = (top.results ?? []).map((row) => `${row.user_id} ${dollars(row.micros)} (${row.calls} calls)`).join(", ");
   return [
     `DAEX Free Models fallback (${mode}; limits ${dollars(usdMicros(settings.free_models_fallback_daily_usd))} a day, ${dollars(usdMicros(settings.free_models_fallback_account_daily_usd))} per account): `
@@ -275,6 +285,108 @@ export async function fallbackReportLines(env: GravityEnv, day: string): Promise
 }
 
 /** For the logs: a fallback call's outcome, never its content. */
-export function logFallback(outcome: string, meta: Record<string, unknown> = {}): void {
+function logFallback(outcome: string, meta: Record<string, unknown> = {}): void {
   logCloud("cloud.free_models.fallback", { outcome, ...meta });
+}
+
+/** One call on the fallback, with what it needs from `freeModels.ts` `handleChat`. */
+export type FallbackCall = {
+  env: GravityEnv;
+  userId: string;
+  chatId: string;
+  body: Record<string, unknown>;
+  model: AdeFreeModel;
+  limits: FallbackLimits;
+  now: number;
+  /** The person's request: stopping it stops the call. */
+  signal: AbortSignal | undefined;
+  /**
+   * `first`: tried before Gravity (the switch at `only`, or a chat inside its
+   * stretch). `after_gravity`: Gravity's capacity already refused the call.
+   */
+  tried: "first" | "after_gravity";
+  /** Counts the call (meter, days, the chat's row), once the fallback answered; a no-op when Gravity counted it. */
+  count: () => Promise<void>;
+  /** The call's tokens, counted as any call's. */
+  recordTokens: (usage: Record<string, unknown>) => Promise<void>;
+  /** Work after the answer: `waitUntil`, or awaited with none. */
+  keep: (work: Promise<unknown>) => Promise<unknown>;
+  waitUntil: CloudWaitUntil;
+  /** The answer to a request the person stopped. */
+  cancelled: () => Response;
+  /** The person's answer to a refusal of the request itself (400, 413, 422), after Gravity's capacity refused it. */
+  refused: (refusal: UpstreamRefusal) => Response;
+};
+
+/**
+ * The call on the paid fallback: its answer, or null when the fallback can't
+ * take it (an alias it doesn't serve, a call it doesn't take, no room, its
+ * key refused, its upstream busy, down, or refusing the call), which leaves
+ * the call the answer it gets without the fallback. Tried first, any refusal
+ * is null, so the call goes on to Gravity. After Gravity's capacity refused
+ * it, only a refusal of the request itself (400, 413, 422) is the person's
+ * answer. A call that wasn't answered is never counted and gives its
+ * reservation back.
+ */
+export async function callFallback(call: FallbackCall): Promise<Response | null> {
+  const { env, model, now } = call;
+  const prices = FALLBACK_MODELS[model.alias];
+  const sent = prices ? fallbackRequest(call.body, model, prices) : null;
+  if (!prices || !sent) return null;
+  const reservation = await reserveFallback(env, call.userId, worstCaseMicros(prices, sent), call.limits, now, call.waitUntil);
+  if (!reservation) {
+    logFallback("no_room");
+    return null;
+  }
+  let answer: Response;
+  try {
+    answer = await fallbackFetch(env, sent.json, sent.stream, call.signal);
+  } catch (error) {
+    // Never reached the upstream (or it never answered): the reservation goes back.
+    await call.keep(giveBackFallback(env, reservation));
+    if (call.signal?.aborted) return call.cancelled();
+    reportCloudFailure("cloud.free_models.fallback_unreachable", { message: error instanceof Error ? error.message : "unknown" });
+    return null;
+  }
+  if (!answer.ok) {
+    // Refused before any work: nothing was spent.
+    await call.keep(giveBackFallback(env, reservation));
+    const refused = await readRefusal(answer);
+    logFallback("refused", { status: refused.status, code: refused.code, tried: call.tried });
+    // DAEX's key or credit refused: the owner's to fix, never the end of the person's turn.
+    if (keyRefused(refused.status, answer.headers)) {
+      await call.keep(noteFallbackRefused(env, refused.status, refused.code, now, call.waitUntil));
+      return null;
+    }
+    if (call.tried === "after_gravity" && (refused.status === 400 || refused.status === 413 || refused.status === 422)) return call.refused(refused);
+    return null;
+  }
+  try {
+    await call.count();
+  } catch (error) {
+    await call.keep(giveBackFallback(env, reservation));
+    await answer.body?.cancel().catch(() => undefined);
+    throw error;
+  }
+  // A new stretch starts only when none is running: the window counts from its first call, never its last.
+  await env.DB.prepare(`
+    update cloud_free_model_chats set fallback_requests = fallback_requests + 1,
+      fallback_since = case when fallback_since is null or fallback_since < ? then ? else fallback_since end
+    where user_id = ? and chat_id = ?
+  `).bind(now - FALLBACK_STICKY_MS, now, call.userId, call.chatId).run();
+  // The reservation becomes the call's real cost, and its tokens count as any call's. Its usage never rides on
+  // the chat's next card: that is Gravity's own calls' usage only.
+  const ended = (usage: Record<string, unknown> | null, answerBytes: number) => call.keep((async () => {
+    await settleFallback(env, reservation, realCostMicros(prices, usage, { requestBytes: sent.bytes, answerBytes, reserved: reservation.micros }), Date.now(), call.waitUntil);
+    if (usage) await call.recordTokens(usage);
+  })());
+  const { headers, streams } = relayHeaders(answer);
+  if (streams) return new Response(watchedStream(answer.body!, ended), { status: answer.status, headers });
+  const text = await answer.text().catch((error: unknown) => {
+    reportCloudFailure("cloud.free_models.fallback_body_failed", { message: error instanceof Error ? error.message : "unknown" });
+    return "";
+  });
+  const relayed = relayPlain(text, answer.status, headers);
+  await ended(relayed.usage, new TextEncoder().encode(text).byteLength);
+  return relayed.response;
 }

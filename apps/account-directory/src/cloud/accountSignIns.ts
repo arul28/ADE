@@ -17,8 +17,9 @@ import {
   type CloudSignInId,
 } from "../../../desktop/src/shared/cloudSignIns";
 import { CLAUDE_PASS_KEY_PREFIX, isProviderLoginProvider } from "../../../desktop/src/shared/types/providerLogins";
+import { PROVIDER_LOGINS_CLOUD_SETTING, readCloudSetting } from "../../../desktop/src/shared/providerLoginsCloudSetting";
 import { randomHex } from "../githubApp/seal";
-import type { CloudAccountSignIn, CloudAccountSignInId, CloudAccountSignInsWithCarried, CloudCarriedSignIns } from "./contract";
+import type { CloudAccountSignIn, CloudAccountSignInId, CloudAccountSignInsWithCarried, CloudCarriedSignIns, CloudCarriedSignInsOn } from "./contract";
 import { readVaultItem, readVaultKeyList, relayFetch, type RelayEnv, type VaultKeyRecord } from "./accountVault";
 import { UNREADABLE_REQUEST_MESSAGE, fail, json, readJson } from "./http";
 import { logCloud } from "./store";
@@ -94,15 +95,61 @@ async function readItems(env: RelayEnv, authorization: string): Promise<VaultIte
   return items;
 }
 
-/** Provider sign-ins carried to ADE Cloud, from the `provider_login` key names only (`<provider>/<origin12>.<slot>`). */
-function carriedOf(keys: Array<{ kind?: unknown; key?: unknown }>): CloudCarriedSignIns {
-  const carried: CloudCarriedSignIns = { antigravity: false };
+/** The carried sign-ins' vault keys by provider, from the `provider_login` key names only (`<provider>/<origin12>.<slot>`). */
+function carriedKeysOf(keys: Array<{ kind?: unknown; key?: unknown }>): Map<string, string[]> {
+  const byProvider = new Map<string, string[]>();
   for (const item of keys) {
     if (item.kind !== PROVIDER_LOGIN_KIND || typeof item.key !== "string") continue;
     const provider = item.key.split("/")[0] ?? "";
-    if (isProviderLoginProvider(provider)) carried[provider] = true;
+    if (isProviderLoginProvider(provider)) byProvider.set(provider, [...(byProvider.get(provider) ?? []), item.key]);
   }
+  return byProvider;
+}
+
+/** Provider sign-ins carried to ADE Cloud. */
+function carriedOf(byProvider: Map<string, string[]>): CloudCarriedSignIns {
+  const carried: CloudCarriedSignIns = { antigravity: false };
+  for (const provider of byProvider.keys()) carried[provider] = true;
   return carried;
+}
+
+/**
+ * The account setting `providerLogins.cloud` from the relay's account
+ * settings (one page of scope `all`), or undefined when it couldn't be read.
+ * Absent from the page: never set (every carried sign-in on).
+ */
+async function readCloudSignInSetting(env: RelayEnv, authorization: string): Promise<ReturnType<typeof readCloudSetting> | undefined> {
+  const relay = relayFetch(env);
+  if (!relay) return undefined;
+  try {
+    const response = await relay.fetch(`${relay.base}/attention/account/settings?scope=all`, {
+      headers: { accept: "application/json", authorization },
+      redirect: "manual",
+      signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      logCloud("cloud.sign_ins_setting_read_refused", { status: response.status });
+      return undefined;
+    }
+    const body = await response.json() as { settings?: Array<{ key?: unknown; value?: unknown; deleted?: unknown }>; truncated?: unknown };
+    const row = (body.settings ?? []).find((setting) => setting.key === PROVIDER_LOGINS_CLOUD_SETTING);
+    if (row) return readCloudSetting(row.deleted === true ? null : row.value);
+    // More pages than one: the setting may be on a later one.
+    return body.truncated === true ? undefined : readCloudSetting(null);
+  } catch (error) {
+    logCloud("cloud.sign_ins_setting_read_failed", { error: error instanceof Error ? error.name : "unknown" });
+    return undefined;
+  }
+}
+
+/** Of the carried sign-ins, the ones the setting leaves on for DAEX Cloud. */
+function carriedOnOf(byProvider: Map<string, string[]>, setting: ReturnType<typeof readCloudSetting>): CloudCarriedSignInsOn {
+  const providers: Partial<Record<string, boolean>> = {};
+  for (const [provider, keys] of byProvider) {
+    if (keys.some((key) => !setting.off.includes(key))) providers[provider] = true;
+  }
+  return { enabled: setting.enabled, providers };
 }
 
 const PROVIDER_LOGIN_KIND = "provider_login";
@@ -115,14 +162,14 @@ const MAX_PASS_READS = 20;
  * credential of the account is opened. On a relay without those routes, the
  * old full read. `carried` comes from key names alone.
  */
-async function readSignInItems(env: RelayEnv, authorization: string): Promise<{ items: VaultItem[] | null; carried: CloudCarriedSignIns | null }> {
+async function readSignInItems(env: RelayEnv, authorization: string): Promise<{ items: VaultItem[] | null; carried: Map<string, string[]> | null }> {
   const listed = await readVaultKeyList(env, authorization, SCOPE);
   if (!listed.ok && listed.reason === "failed") return { items: null, carried: null };
   if (listed.ok) {
     const signInKeys = new Set([...CLOUD_SIGN_INS.map((spec) => cloudSignInVaultKey(spec.id)), LEGACY_CLAUDE_SIGN_IN_KEY]);
     const wanted = listed.value.filter((row: VaultKeyRecord) =>
       (row.kind === KEY_KIND && signInKeys.has(row.key)) || (row.kind === PASS_KIND && row.key.startsWith(CLAUDE_PASS_KEY_PREFIX)));
-    const carried = carriedOf(listed.value);
+    const carried = carriedKeysOf(listed.value);
     if (wanted.filter((row) => row.kind === PASS_KIND).length <= MAX_PASS_READS) {
       const reads = await Promise.all(wanted.map((row) => readVaultItem(env, authorization, row)));
       if (reads.every((read) => read.ok)) {
@@ -134,11 +181,16 @@ async function readSignInItems(env: RelayEnv, authorization: string): Promise<{ 
     return { items, carried };
   }
   const items = await readItems(env, authorization);
-  return { items, carried: items ? carriedOf(items) : null };
+  return { items, carried: items ? carriedKeysOf(items) : null };
 }
 
 async function statusOf(env: RelayEnv, authorization: string): Promise<CloudAccountSignInsWithCarried> {
-  const { items, carried } = await readSignInItems(env, authorization);
+  const [{ items, carried: carriedKeys }, setting] = await Promise.all([
+    readSignInItems(env, authorization),
+    readCloudSignInSetting(env, authorization),
+  ]);
+  const carried = carriedKeys ? carriedOf(carriedKeys) : null;
+  const carriedOn = carriedKeys && setting ? carriedOnOf(carriedKeys, setting) : null;
   const found = new Map<string, number | null>();
   let claudePasses = 0;
   let claudeAt: number | null = null;
@@ -171,7 +223,7 @@ async function statusOf(env: RelayEnv, authorization: string): Promise<CloudAcco
       savedAt: saved ? (claude ? claudeAt ?? found.get(LEGACY_CLAUDE_SIGN_IN_KEY) ?? null : found.get(keyOf) ?? null) : null,
     };
   });
-  return { signIns, claudePasses, unknown: items === null, ...(carried ? { carried } : {}) };
+  return { signIns, claudePasses, unknown: items === null, ...(carried ? { carried } : {}), ...(carriedOn ? { carriedOn } : {}) };
 }
 
 /** One write of one item through the relay. True when it landed. */

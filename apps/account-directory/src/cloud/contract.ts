@@ -3341,8 +3341,10 @@ export type CloudLaunchSignIn = {
    * free model the chat can start on instead
    * (`POST /cloud/launches/:launch/free-model`): the first DAEX Free Model
    * while they reach this account, else OpenCode Zen's free model (only to a
-   * client that sends `CLOUD_LAUNCH_ZEN_QUERY`). Clients show `label` as sent. Null when the chat can't move (a continued chat, a
-   * chat already on a free model) or the account couldn't be read.
+   * client that sends `CLOUD_LAUNCH_ZEN_QUERY`, which also gets Zen's when
+   * the account said no to DAEX Free Models). Clients show `label` as sent.
+   * Null when the chat can't move (a continued chat, a chat already on a free
+   * model) or the account couldn't be read.
    */
   freeModel?: { modelId: string; label: string } | null;
   /** From the server, on a read: the account has DAEX on a computer of its own (sharing its sign-ins skips this step). */
@@ -3383,11 +3385,13 @@ export const CLOUD_SIGN_IN_TOO_MANY_CODES = "That's too many codes for one sign-
  * while it waits in its sign-in step, starts on a free model instead
  * (`CloudLaunchSignIn.freeModel`), with its first message unchanged, on the
  * same computer: the first DAEX Free Model while they can take the chat,
- * else OpenCode Zen's free model. Once per launch: a second call answers the
- * same record. 409 `launch_not_waiting`, `free_models_consent` (the app
- * asks for the Free Models yes, then calls again), or `free_models_unavailable`
- * (the message says why) for a client without `CLOUD_LAUNCH_ZEN_QUERY`, which
- * never gets the Zen move.
+ * else OpenCode Zen's free model; Zen's too after the account said no to
+ * them. Once per launch: a second call answers the same record. 409
+ * `launch_not_waiting`; `free_models_consent` with no answer yet (the app
+ * asks for the Free Models yes, then calls again); for a client without
+ * `CLOUD_LAUNCH_ZEN_QUERY`, which never gets the Zen move, also
+ * `free_models_consent` after a no and `free_models_unavailable` (the message
+ * says why) when they can't take the chat.
  */
 export type CloudLaunchFreeModelErrorCode = "launch_not_waiting" | "free_models_unavailable" | "free_models_consent";
 
@@ -3524,9 +3528,10 @@ export const CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER = "deleteComputer=1";
  * The query field a client sends on every `/cloud/launches` call when it
  * knows OpenCode Zen's free model at the sign-in step: `?zenFreeModel=1`.
  * Only then does `signIn.freeModel` name Zen's model, and does
- * `POST .../free-model` move a chat to it. Without it (an app released
- * before), the step offers a DAEX Free Model or nothing, and the move answers
- * `free_models_unavailable` as before. The precedent is `CLOUD_MODELS_FREE_QUERY`.
+ * `POST .../free-model` move a chat to it (when DAEX Free Models can't take
+ * the chat, or the account said no to them). Without it, the step offers a
+ * DAEX Free Model or nothing, and the move answers `free_models_unavailable`
+ * when they can't take it. The precedent is `CLOUD_MODELS_FREE_QUERY`.
  */
 export const CLOUD_LAUNCH_ZEN_QUERY = "zenFreeModel";
 /**
@@ -3942,7 +3947,15 @@ export type CloudCtoCopySummary = { available: boolean; copy: CloudCtoCopy | nul
  * the vault didn't answer).
  */
 export type CloudCarriedSignIns = { antigravity: boolean } & Partial<Record<string, boolean>>;
-export type CloudAccountSignInsWithCarried = CloudAccountSignIns & { carried?: CloudCarriedSignIns };
+/**
+ * Of the carried sign-ins, the ones that reach a DAEX Cloud computer, from the
+ * account setting `providerLogins.cloud` (`readCloudSetting`): `enabled`
+ * false when all of DAEX Cloud's sign-ins are switched off; `providers` the
+ * providers with a carried sign-in not switched off. Left out when the
+ * setting could not be read: a client then reads every carried sign-in as on.
+ */
+export type CloudCarriedSignInsOn = { enabled: boolean; providers: Partial<Record<string, boolean>> };
+export type CloudAccountSignInsWithCarried = CloudAccountSignIns & { carried?: CloudCarriedSignIns; carriedOn?: CloudCarriedSignInsOn };
 
 /** Linear and Jira requests one account may make in a minute, together. */
 export const CLOUD_INTEGRATION_REQUESTS_PER_MINUTE = 30;

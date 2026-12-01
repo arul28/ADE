@@ -494,16 +494,10 @@ struct WorkModelPickerSheet: View {
     .onChange(of: accountStore.account?.freeModels) { _, _ in rescopeCatalog() }
     .sheet(item: $consentModel) { model in
       WorkFreeModelsGateSheet(modelId: model.id, modelName: model.displayName) {
-        let result = await cloudSaveFreeModelsConsent(CloudSponsoredState.granted, termsVersion: CloudFreeModelsState.sheetTermsVersion)
-        switch result {
-        case .success(let state):
-          guard state.granted else { return "\(Brand.name) couldn't save that. Try again." }
-          consentModel = nil
-          select(model: model, consentConfirmed: true)
-          return nil
-        case .failure(let failure):
-          return failure.message
-        }
+        if let failure = await cloudSaveFreeModelsAnswer(CloudSponsoredState.granted) { return failure }
+        consentModel = nil
+        select(model: model, consentConfirmed: true)
+        return nil
       } onReady: {
         // Unlocked while the sheet was open, and already agreed: picked now.
         // An Agree above already picked it and closed the sheet: nothing twice.
