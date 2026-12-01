@@ -16,9 +16,9 @@ This folder is what runs on it.
 | `~/drive/.daex/env.sh` | Where DAEX's files are; sourced by the boot, the supervisor and every command the server runs (`MAC_EXEC_PRELUDE`). Picks the newer of the template's DAEX and the one `ade brain update` installed. |
 | `~/drive/.daex/boot.sh` | The boot job. The server runs it once per session with the brain's env (`bootMac`). It links the agents' dotfiles to the drive, then starts `supervise.sh` as the NoMac service `daex` and returns within seconds. |
 | `~/drive/.daex/supervise.sh` | The brain's supervisor (the Mac counterpart of `infra/ade-cloud/template/ade-entrypoint.sh`): it unlocks the login keychain, runs `update.sh` once, runs the screen grant before each brain start, and keeps `ade --role cto serve` running with backoff. |
-| `~/drive/.daex/update.sh` | The update at each start: the running build's channel feed (the Beta feed, or the newest stable release; plain release downloads, no GitHub API and no token) names the newest build, and `ade brain update` installs it when it is newer. Bounded (120 s to download, 60 s more once it applies); it never moves back. When the feed can't be read, `ADE_MIN_VERSION` stays the floor. |
+| `~/drive/.daex/update.sh` | The update at each start: the running build's channel feed (the Beta feed, or the newest stable release; plain release downloads, no GitHub API and no token) names the newest build, and `ade brain update` installs the newer of it and `ADE_MIN_VERSION` (the server's floor) when that is newer than the drive's build; it never moves back. Bounded: 120 s to download, then 60 s from the moment the release is staged, and never stopped once it swaps files in. |
 | `~/drive/.daex/screen.sh` | The screen grant: Screen Recording, Accessibility and event posting for each DAEX binary on the drive, so `daex screen` works with nobody there to click Allow. Details below. |
-| `~/drive/.daex/bin/` | `timeout` (and `gtimeout`, a link): a small Perl script with GNU `timeout`'s options and exit codes, since macOS has none. Last on the PATH. |
+| `~/drive/.daex/bin/` | `timeout` (and `gtimeout`, a link): a small Perl script with GNU `timeout`'s options, exit codes and process-group signals, since macOS has none. Last on the PATH. |
 | `~/drive/.daex/ade/` | The template's DAEX release (binary and runtime). |
 | `~/drive/.daex/tools/` | The agents that release pins, baked (`ADE_TOOLS_BAKED_ROOTS`). |
 | `~/drive/.daex/home/` | The dotfiles agents keep in `$HOME` (`.claude`, `.codex`, `.config/gh`, `.ssh`, …), linked from `$HOME` at each boot. |
@@ -60,11 +60,13 @@ its own shells, for DAEX's binaries only, before the session's first capture.
 
 It relies on the provider image: System Integrity Protection off and `sudo`
 with no password. It fails closed and quiet: when System Integrity Protection
-is on, the database has another layout, or a binary's signature gives no
-developer requirement (an Apple binary such as a shell, or an unsigned file),
-it writes nothing, logs one line in `brain-entrypoint.log`, and `daex screen`
-reports that permission is required. It writes only its own three rows, and
-running it again rewrites the same rows.
+is on, the database has another layout, or a binary is not signed by DAEX's
+own Developer ID team (an Apple binary such as a shell, another developer's
+file, or an unsigned one), it writes nothing for it, logs one line in
+`brain-entrypoint.log`, and `daex screen` reports that permission is required.
+It writes only its own three rows, and running it again rewrites the same
+rows. A session counts as granted only when every binary got its grant and the
+privacy daemon restarted; otherwise the next brain start tries again.
 
 ## Script updates
 

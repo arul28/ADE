@@ -18,13 +18,18 @@
 # that path is not covered. The privacy daemon is restarted to read it.
 #
 # It fails closed and quiet: when System Integrity Protection is on, the
-# database has another layout, or the binary's signature can't give a
-# requirement (or names an Apple binary, such as a shell), it writes nothing
-# and logs one line. The screen then reports that permission is required.
-# It writes only its own three rows (Screen Recording, Accessibility, event
-# posting) and its own capture approvals, and running it again rewrites the
-# same ones.
+# database has another layout, or the binary is not signed by DAEX's own
+# Developer ID team (a shell, another developer's file, an unsigned file), it
+# writes nothing for it and logs one line. The screen then reports that
+# permission is required. It writes only its own three rows (Screen
+# Recording, Accessibility, event posting) and its own capture approvals, and
+# running it again rewrites the same ones. A session counts as granted only
+# when every binary got its grant and the privacy daemon restarted; otherwise
+# the next brain start tries again.
 
+# DAEX's Developer ID team, which signs every release binary (the same value
+# as ADE_DEVELOPER_TEAM_ID in apps/desktop/src/main/services/native/nativeHelperPaths.ts).
+daex_team_id="VQ372F39G6"
 daex_tcc_db="/Library/Application Support/com.apple.TCC/TCC.db"
 daex_tcc_columns="service client client_type auth_value auth_reason auth_version csreq policy_id indirect_object_identifier_type indirect_object_identifier indirect_object_code_identity flags last_modified"
 
@@ -78,10 +83,11 @@ daex_grant_screen_to() {
   # macOS records the file's real path: ~/.ade is a link into ~/drive.
   binary=$(realpath "$1" 2>/dev/null) && [ -x "$binary" ] || { echo "the binary is missing"; return 1; }
   requirement=$(codesign -d -r- "$binary" 2>&1 | sed -n 's/^designated => //p')
-  # A developer's signature only: never an Apple binary (a shell, an interpreter) or an unsigned file.
+  # DAEX's own signature only: never an Apple binary (a shell, an interpreter),
+  # another developer's file or an unsigned one.
   case "$requirement" in
-    *"anchor apple generic"*) ;;
-    *) echo "its signature gives no developer requirement"; return 1 ;;
+    *"anchor apple generic"*"certificate leaf[subject.OU] = $daex_team_id"*) ;;
+    *) echo "it is not signed by DAEX's Developer ID"; return 1 ;;
   esac
   case "$requirement" in
     *'identifier "com.apple.'*) echo "it is an Apple binary"; return 1 ;;
@@ -96,17 +102,17 @@ daex_grant_screen_to() {
   daex_approve_capture "$binary" || { echo "the capture approval could not be written"; return 1; }
 }
 
-# Grants each DAEX binary on the drive. Skips the work when the same files
-# were seen this session (a brain restart, an update that changed nothing).
+# Grants each DAEX binary on the drive, once per brain start. Skips the work
+# when the same files were granted this session (a brain restart, an update
+# that changed nothing); a run that did not finish is tried again at the next
+# start.
 daex_grant_screen() {
-  local log="$1" binary label stamp="" granted=0 refusal marker="$HOME/.daex-boot/screen-granted"
+  local log="$1" binary label stamp="" granted=0 failed=0 refusal marker="$HOME/.daex-boot/screen-granted"
   for binary in "$daex_image_ade" "$daex_home_ade"; do
     [ -x "$binary" ] && stamp="$stamp $binary:$(stat -L -f %m:%z "$binary" 2>/dev/null)"
   done
   [ -n "$stamp" ] || return 0
   [ -f "$marker" ] && [ "$(cat "$marker")" = "$stamp" ] && return 0
-  mkdir -p "$(dirname "$marker")"
-  echo "$stamp" > "$marker"
   refusal=$(daex_screen_refusal)
   if [ -n "$refusal" ]; then
     echo "$(date -u +%FT%TZ) screen: no grant: $refusal" >> "$log"
@@ -119,12 +125,20 @@ daex_grant_screen() {
     if refusal=$(daex_grant_screen_to "$binary"); then
       granted=$((granted + 1))
     else
+      failed=$((failed + 1))
       echo "$(date -u +%FT%TZ) screen: no grant for $label: $refusal" >> "$log"
     fi
   done
   [ "$granted" -gt 0 ] || return 0
-  # tccd reads its database when it starts: restart it (launchd starts it again on the next check).
-  sudo -n killall tccd >/dev/null 2>&1 || true
+  # tccd reads its database when it starts: restart it (launchd starts it again
+  # on the next check). None running reads the new rows when it starts.
+  if ! sudo -n killall tccd >/dev/null 2>&1 && pgrep -x tccd >/dev/null 2>&1; then
+    echo "$(date -u +%FT%TZ) screen: the privacy daemon did not restart" >> "$log"
+    return 0
+  fi
   [ -x "$daex_runtime/native/ade-desktop-driver" ] || echo "$(date -u +%FT%TZ) screen: this DAEX carries no screen driver" >> "$log"
   echo "$(date -u +%FT%TZ) screen: granted Screen Recording and Accessibility to $granted DAEX build(s)" >> "$log"
+  [ "$failed" = 0 ] || return 0
+  mkdir -p "$(dirname "$marker")"
+  echo "$stamp" > "$marker"
 }

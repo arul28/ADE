@@ -7,8 +7,8 @@
  * next session boots with them. Then it runs the screen grant once, so a drive
  * whose old supervisor knew no grant gets its screen in this session too.
  *
- * Each script is parsed by bash before any is replaced, and each replace is a
- * rename, so a running supervisor (bash reads a script as it goes) keeps the
+ * Each script is parsed (bash, or perl for bin/timeout) before any is
+ * replaced, and each replace is a rename, so a running supervisor (bash reads a script as it goes) keeps the
  * file it opened. A drive whose scripts a newer DAEX wrote is left alone.
  */
 import { execFile } from "node:child_process";
@@ -52,8 +52,12 @@ async function stageEntry(source: string, destination: string): Promise<string |
   await fs.mkdir(path.dirname(destination), { recursive: true });
   await fs.writeFile(staged, content, { mode: 0o755 });
   await fs.chmod(staged, 0o755);
-  if (destination.endsWith(".sh")) {
-    await execFileAsync("/bin/bash", ["-n", staged], { timeout: 10_000 }).catch(async (error: unknown) => {
+  // Each script is parsed by its own interpreter first: bash for the scripts, perl for bin/timeout.
+  const check = destination.endsWith(".sh")
+    ? ["/bin/bash", "-n"]
+    : content.subarray(0, 32).toString("utf8").startsWith("#!/usr/bin/perl") ? ["/usr/bin/perl", "-c"] : null;
+  if (check) {
+    await execFileAsync(check[0], [check[1], staged], { timeout: 10_000 }).catch(async (error: unknown) => {
       await fs.rm(staged, { force: true });
       throw error;
     });
@@ -92,7 +96,21 @@ export async function refreshCloudMacDriveScripts(input: {
     input.logger.warn("cloud_mac.drive_scripts_refresh_failed", { error: error instanceof Error ? error.message : String(error) });
     return;
   }
-  for (const { from, to } of staged) await fs.rename(from, to);
+  // A rename that fails leaves the rest unrenamed and no stamp: the next start tries again.
+  let renamed = 0;
+  try {
+    for (const { from, to } of staged) {
+      await fs.rename(from, to);
+      renamed += 1;
+    }
+  } catch (error) {
+    await Promise.all(staged.slice(renamed).map(({ from }) => fs.rm(from, { force: true })));
+    input.logger.warn("cloud_mac.drive_scripts_refresh_failed", {
+      error: error instanceof Error ? error.message : String(error),
+      renamed: staged.slice(0, renamed).map(({ to }) => path.relative(driveRoot, to)),
+    });
+    return;
+  }
   if (stamp !== input.version) await fs.writeFile(path.join(driveRoot, VERSION_STAMP), `${input.version}\n`);
   if (staged.length > 0) {
     input.logger.info("cloud_mac.drive_scripts_refreshed", { version: input.version, files: staged.map(({ to }) => path.relative(driveRoot, to)) });
