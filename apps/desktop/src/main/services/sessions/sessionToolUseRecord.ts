@@ -64,7 +64,7 @@ export type SessionToolUseRecord = ReturnType<typeof createSessionToolUseRecord>
 /** Sessions kept at most; the oldest-noted ones go first. Bounds the memory of a long-lived brain. */
 export const SESSION_TOOL_USE_MAX_SESSIONS = 500;
 
-const noUndo = (): void => {};
+const noSettle = (_ok: boolean): void => {};
 
 export function createSessionToolUseRecord(args: {
   now?: () => number;
@@ -168,66 +168,83 @@ export function createSessionToolUseRecord(args: {
     return marks;
   };
 
+  /**
+   * The use of a call that starts now. Answers `settle`, called once when the
+   * call ends: a call that failed (`false`) takes this use back unless another
+   * use of the tool came since; one that worked (`true`) keeps it.
+   */
+  const startUse = (note: SessionToolUseNote): ((ok: boolean) => void) => {
+    const sessionId = note.sessionId?.trim();
+    if (!sessionId) return noSettle;
+    const machineKey = note.machine?.key?.trim() || null;
+    if (note.tool === "machine" && !machineKey) return noSettle;
+    if (callerIsAmbiguous(sessionId)) return noSettle;
+    const at = new Date(now()).toISOString();
+    let sessionUses = uses.get(sessionId);
+    if (!sessionUses) {
+      sessionUses = new Map();
+      uses.set(sessionId, sessionUses);
+      while (uses.size > SESSION_TOOL_USE_MAX_SESSIONS) {
+        const oldest = uses.keys().next().value as string;
+        uses.delete(oldest);
+        shownKeys.delete(oldest);
+      }
+    }
+    const key = sessionToolUseKey({ tool: note.tool, machineKey });
+    const existing = sessionUses.get(key);
+    const written: SessionToolUse = {
+      tool: note.tool,
+      ...(machineKey ? { machineKey, machineName: note.machine?.name ?? null, machinePlatform: note.machine?.platform ?? null } : {}),
+      ...(note.desktopKind ?? existing?.desktopKind ? { desktopKind: note.desktopKind ?? existing?.desktopKind ?? null } : {}),
+      since: existing?.since ?? at,
+      lastUsedAt: at,
+      held: false,
+    };
+    sessionUses.set(key, written);
+    const shown = shownKeys.get(sessionId) ?? "";
+    const addedMark = !shown.split("|").includes(key);
+    if (addedMark) {
+      // Shown from now on; a second use in the same turn pushes nothing.
+      shownKeys.set(sessionId, shown ? `${shown}|${key}` : key);
+      notify([sessionId]);
+    }
+    // Kept only while this call runs: its failure steps back to it.
+    if (existing) previousUse.set(written, existing);
+    return (ok: boolean) => {
+      if (ok) {
+        // Done: nothing will take this use back, so it needs no history.
+        previousUse.delete(written);
+        return;
+      }
+      failedUses.add(written);
+      const current = uses.get(sessionId);
+      // Another use since (a concurrent call) replaced this one: it stands.
+      if (current?.get(key) !== written) return;
+      // Back to the last use whose call did not fail: an overlapping call
+      // that failed first must not come back when this one fails too.
+      let previous = previousUse.get(written);
+      while (previous && failedUses.has(previous)) previous = previousUse.get(previous);
+      if (previous) current.set(key, previous);
+      else current.delete(key);
+      const shownNow = (shownKeys.get(sessionId) ?? "").split("|");
+      if (!shownNow.includes(key)) return;
+      // The next read decides the mark again; push so the row drops it now.
+      shownKeys.set(sessionId, shownNow.filter((entry) => entry && entry !== key).join("|"));
+      notify([sessionId]);
+    };
+  };
+
   return {
     /**
-     * An agent of this session is using a tool. Pushes the session's row when
-     * the use adds a mark. Answers an undo for a call that then failed: it
-     * takes this use back unless another use of the tool came since.
+     * An agent of this session used a tool (a call that is done, or one whose
+     * answer is not awaited). Pushes the session's row when the use adds a mark.
      */
-    noteUse(note: SessionToolUseNote): () => void {
-      const sessionId = note.sessionId?.trim();
-      if (!sessionId) return noUndo;
-      const machineKey = note.machine?.key?.trim() || null;
-      if (note.tool === "machine" && !machineKey) return noUndo;
-      if (callerIsAmbiguous(sessionId)) return noUndo;
-      const at = new Date(now()).toISOString();
-      let sessionUses = uses.get(sessionId);
-      if (!sessionUses) {
-        sessionUses = new Map();
-        uses.set(sessionId, sessionUses);
-        while (uses.size > SESSION_TOOL_USE_MAX_SESSIONS) {
-          const oldest = uses.keys().next().value as string;
-          uses.delete(oldest);
-          shownKeys.delete(oldest);
-        }
-      }
-      const key = sessionToolUseKey({ tool: note.tool, machineKey });
-      const existing = sessionUses.get(key);
-      const written: SessionToolUse = {
-        tool: note.tool,
-        ...(machineKey ? { machineKey, machineName: note.machine?.name ?? null, machinePlatform: note.machine?.platform ?? null } : {}),
-        ...(note.desktopKind ?? existing?.desktopKind ? { desktopKind: note.desktopKind ?? existing?.desktopKind ?? null } : {}),
-        since: existing?.since ?? at,
-        lastUsedAt: at,
-        held: false,
-      };
-      sessionUses.set(key, written);
-      const shown = shownKeys.get(sessionId) ?? "";
-      const addedMark = !shown.split("|").includes(key);
-      if (addedMark) {
-        // Shown from now on; a second use in the same turn pushes nothing.
-        shownKeys.set(sessionId, shown ? `${shown}|${key}` : key);
-        notify([sessionId]);
-      }
-      if (existing) previousUse.set(written, existing);
-      return () => {
-        failedUses.add(written);
-        const current = uses.get(sessionId);
-        // Another use since (a concurrent call) replaced this one: it stands.
-        if (current?.get(key) !== written) return;
-        // Back to the last use whose call did not fail: an overlapping call
-        // that failed first must not come back when this one fails too.
-        let previous = previousUse.get(written);
-        while (previous && failedUses.has(previous)) previous = previousUse.get(previous);
-        if (previous) current.set(key, previous);
-        else current.delete(key);
-        const shownNow = (shownKeys.get(sessionId) ?? "").split("|");
-        if (!shownNow.includes(key)) return;
-        // The next read decides the mark again; push so the row drops it now.
-        shownKeys.set(sessionId, shownNow.filter((entry) => entry && entry !== key).join("|"));
-        notify([sessionId]);
-      };
+    noteUse(note: SessionToolUseNote): void {
+      startUse(note)(true);
     },
+
+    /** A call that uses a tool starts: its mark shows while it runs (`startUse`). */
+    startUse,
 
     /**
      * Says which sessions' stamped calls may really come from another session
