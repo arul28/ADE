@@ -113,12 +113,15 @@ Renderer components are under `renderer/components/`.
   from the copy's own machine, read only while the row is open and the
   machine is online: `project.getCopySize` (this computer's main process) or
   `remoteRuntime.getProjectCopySize` (the brain's `projects.copySize`, behind
-  the `machineProjects.copySize` capability). Both run
+  the `machineProjects.copySize` capability; `remoteBootstrap.ts` keeps only
+  the capabilities its two lists name, and the typecheck fails on one in
+  neither). Both run
   `main/services/storage/projectCopySize.ts` with the project closed, so a
   size read never starts a project's services (PR polling, auto-pull) or
   marks it used. It walks the checkout without its DAEX folder, and the DAEX
-  folder, each bounded (400k entries, 15 s); the machine keeps the answer 5
-  minutes. The local call takes only a folder this computer knows as a
+  folder at its real path (a `.ade` link to `.daex` counts once; a link to
+  another disk counts there), each bounded (400k entries, 15 s); the machine
+  keeps the answer 5 minutes. DAEX on the web shows no sizes. The local call takes only a folder this computer knows as a
   project. A machine too old for `projects.copySize` shows "Update DAEX on
   <machine> to see its size". A DAEX Cloud copy is listed and never read, so
   the page wakes no cloud computer; an offline copy says when the account
