@@ -391,8 +391,16 @@ describe("buildRosterSnapshot", () => {
 
   it("overlays live running/awaiting fidelity for a booted scope", async () => {
     const scopeRegistry = bootedScopes([
-      { sessionId: "chat-run", status: "active", awaitingInput: false, provider: "claude", model: "opus" },
-      { sessionId: "chat-await", status: "idle", nextWakeAt: "2026-01-04T00:00:00Z" },
+      {
+        sessionId: "chat-run",
+        status: "active",
+        awaitingInput: false,
+        provider: "claude",
+        model: "opus",
+        currentTurnStartedAt: "2026-01-03T10:00:00Z",
+        toolUse: [{ tool: "browser", since: "2026-01-03T10:00:05Z", lastUsedAt: "2026-01-03T10:00:05Z", held: false }],
+      },
+      { sessionId: "chat-await", status: "idle", nextWakeAt: "2026-01-04T00:00:00Z", toolUse: [] },
     ]);
     const projects = await buildRosterSnapshot({ projectRegistry, scopeRegistry, hostProjectId: PROJECT_ID });
     const project = projects[0]!;
@@ -406,6 +414,11 @@ describe("buildRosterSnapshot", () => {
     // chat without one carries no field at all.
     expect(byId.get("chat-await")!.nextWakeAt).toBe("2026-01-04T00:00:00Z");
     expect(byId.get("chat-run")).not.toHaveProperty("nextWakeAt");
+    // The chat's tool marks and turn start travel, so a phone's row follows
+    // them between Work refreshes; an empty list travels too (it drops a mark).
+    expect(byId.get("chat-run")!.toolUse?.map((use) => use.tool)).toEqual(["browser"]);
+    expect(byId.get("chat-run")!.currentTurnStartedAt).toBe("2026-01-03T10:00:00Z");
+    expect(byId.get("chat-await")!.toolUse).toEqual([]);
   });
 
   it("tells each lane why its running chats wait on the lane's open PR", async () => {
