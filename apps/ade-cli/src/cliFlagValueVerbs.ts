@@ -226,7 +226,7 @@ function buildCommandFamilyVerbs(): ReadonlyMap<string, ReadonlySet<string>> {
   add(["chat"], [...words(`
     action actions answer archive attach-issue attach-linear attach-linear-issue call catalog
     clear-goal codex-goal codex-goal-status configure continue-on-account create delete delete-goal deleted
-    demote detach-issue detach-linear detach-linear-issue dismiss-takeover events file-rewind fork
+    demote detach-issue detach-linear detach-linear-issue dismiss-takeover events fallback fallback-chain file-rewind fork
     generate-names generate_names goal goal-clear goal-status handoff inbox interrupt issues keep-reporting
     launch launch-cancel launch-status launches linear-issues list list-linear-issues list-subagents ls message
     messages model-catalog models move names notify pending pending-inputs promote read recover recovery
@@ -242,7 +242,8 @@ function buildCommandFamilyVerbs(): ReadonlyMap<string, ReadonlySet<string>> {
     attach attach-issue attach-linear-issue detach detach-issue detach-linear-issue issues attached my-issues
     comment set-state status state assign unlabel remove-label edit update label add-label issue show-issue
     get-issue graphql gql quick-view quick overview picker-data picker search-issues search issue-comments
-    comments create file follow-up relate link project-update project-status inbox notifications`),
+    comments create file follow-up relate link project-update project-status inbox notifications
+    duplicate mark-duplicate comment-edit edit-comment comment-delete delete-comment`),
   ...Object.keys(LINEAR_SET_FIELD_COMMANDS)]);
   add(["tests"], words("actions list log logs run runs stop suites"));
   add(["scene", "scenes"], words("guide help preview"));
