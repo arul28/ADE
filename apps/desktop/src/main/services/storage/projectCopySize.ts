@@ -50,18 +50,18 @@ async function inTurn<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-/** The sizes of `names` under `dir`, in one shared budget. */
-async function measureNames(dir: string, names: readonly string[]): Promise<Part> {
+/** The sizes of `paths`, in one shared budget. */
+async function measurePaths(paths: readonly string[]): Promise<Part> {
   const deadline = Date.now() + BUDGET_MS;
   let entriesLeft = ENTRY_LIMIT;
   let bytes = 0;
   let partial = false;
-  for (const name of names) {
+  for (const target of paths) {
     if (entriesLeft <= 0 || Date.now() >= deadline) {
       partial = true;
       break;
     }
-    const measured = await measureTree(path.join(dir, name), { entryLimit: entriesLeft, deadline });
+    const measured = await measureTree(target, { entryLimit: entriesLeft, deadline });
     bytes += measured.bytes;
     entriesLeft -= measured.entries;
     if (measured.truncated) partial = true;
@@ -69,13 +69,27 @@ async function measureNames(dir: string, names: readonly string[]): Promise<Part
   return { bytes, partial };
 }
 
+/**
+ * The project's DAEX folders where they really are, each once. The data
+ * folder can be a link: `.ade` to `.daex` in the same project (one folder,
+ * counted once), or to another disk (counted there). A link that leads
+ * nowhere counts nothing. Links inside the folder are still not followed.
+ */
+async function daexFolders(rootPath: string, names: readonly string[]): Promise<string[]> {
+  const seen = new Set<string>();
+  for (const name of names) {
+    const real = await fs.realpath(path.join(rootPath, name)).catch(() => null);
+    if (real) seen.add(real);
+  }
+  return [...seen];
+}
+
 async function measure(rootPath: string): Promise<StorageCopySize> {
   // A folder that can't be read throws: the row says the size is not
   // available, and nothing is kept.
   const names = await fs.readdir(rootPath);
-  const daexNames = names.filter(isAdeDirName);
-  const checkoutNames = names.filter((name) => !isAdeDirName(name));
-  const [repo, daex] = await Promise.all([measureNames(rootPath, checkoutNames), measureNames(rootPath, daexNames)]);
+  const checkoutPaths = names.filter((name) => !isAdeDirName(name)).map((name) => path.join(rootPath, name));
+  const [repo, daex] = await Promise.all([measurePaths(checkoutPaths), measurePaths(await daexFolders(rootPath, names.filter(isAdeDirName)))]);
   return {
     repoBytes: repo.bytes,
     repoPartial: repo.partial,

@@ -11,7 +11,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createBudgetCapService, type SpendCapAccountSource } from "./budgetCapService";
 import { createSpendCapAccount, type SpendCapAccountApi } from "./spendCapAccount";
 import type { AccountSpendTotals } from "../../../../../account-directory/src/cloud/contract";
@@ -71,11 +71,19 @@ function setup(options: {
   tempDirs.push(adeHome);
   const rows = new Map<string, unknown>(Object.entries(options.rows ?? {}));
   let signedIn = options.signedIn ?? true;
-  const server = { totals: totalsAnswer(0) as AccountSpendTotals | null, reachable: true, reported: [] as string[], reads: 0 };
+  const server = {
+    totals: totalsAnswer(0) as AccountSpendTotals | null,
+    reachable: true,
+    reported: [] as string[],
+    reads: 0,
+    /** When set, a report is stored at once but its answer waits for this. */
+    holdAnswer: null as Promise<void> | null,
+  };
   const api: SpendCapAccountApi = {
     async reportSpendTurns(report) {
       if (!server.reachable) throw new Error("offline");
       server.reported.push(...report.turns.map((entry) => entry.turnKey));
+      if (server.holdAnswer) await server.holdAnswer;
       return { results: report.turns.map((entry) => ({ turnKey: entry.turnKey, ok: true as const, stored: "inserted" as const })) };
     },
     async spendTotals() {
@@ -193,6 +201,17 @@ describe("checkSpendCap", () => {
     expect((await fresh.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("allow");
     fresh.spend.noteTurn(turn("s2:t2", 2));
     expect((await fresh.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("block");
+
+    // A weekly cap across midnight: Wednesday's answer ($15 this week) still
+    // counts on Thursday while the server is out of reach.
+    const week = setup();
+    week.setCaps([rule({ limit: 20, kind: "usd-per-week" })]);
+    week.server.totals = totalsAnswer(15, 15);
+    expect((await week.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("allow");
+    week.server.reachable = false;
+    week.advance(12 * 60 * 60_000);
+    week.spend.noteTurn(turn("s3:t1", 6, { at: new Date(NOW + 12 * 60 * 60_000 - 60_000).toISOString() }));
+    expect((await week.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("block");
   });
 
   it("counts a turn once when the server's answer already includes it", async () => {
@@ -205,6 +224,26 @@ describe("checkSpendCap", () => {
     env.server.totals = totalsAnswer(6);
     env.advance(2 * 60_000);
     expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("allow");
+
+    // A totals read while the next report is in flight: the server already
+    // stored that turn and counts it ($6 + $3), and its acceptance comes back
+    // after the read. Once accepted, the turn counts once: $9, under $10.
+    let answer!: () => void;
+    env.server.holdAnswer = new Promise<void>((resolve) => { answer = resolve; });
+    env.advance(2 * 60_000);
+    env.spend.noteTurn(turn("s1:t2", 3));
+    await vi.waitFor(() => expect(env.server.reported).toEqual(["s1:t1", "s1:t2"]));
+    env.server.totals = totalsAnswer(9);
+    env.advance(1_000);
+    // Read during the report: that answer may or may not hold the turn.
+    await env.service.checkSpendCap({ surface: "chat", provider: "claude" });
+    env.advance(1_000);
+    answer();
+    await env.spend.flush();
+    const readsBefore = env.server.reads;
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("allow");
+    // The answer read during the report is read again, not trusted as is.
+    expect(env.server.reads).toBe(readsBefore + 1);
   });
 
   it("blocks a plan turn at the plan window's percent, per login when the cap names one", async () => {

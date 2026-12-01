@@ -7841,7 +7841,10 @@ export function createPtyService({
               const timer = setTimeout(() => service.showSessionNotice(sessionId, text), 1_500);
               timer.unref?.();
             })
-            .catch(() => undefined);
+            .catch((error: unknown) => {
+              // The CLI runs either way; only the notice is lost.
+              logger.warn("pty.spend_cap_notice_failed", { error: error instanceof Error ? error.message : String(error) });
+            });
         }
       }
       if (toolTypeHint === "kimi") {

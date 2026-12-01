@@ -165,7 +165,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function readState(file: string): StateFile {
+function readState(file: string, logger: SpendCapAccountDeps["logger"]): StateFile {
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
     if (isRecord(parsed) && parsed.v === 1 && isRecord(parsed.turns) && isRecord(parsed.totals)) {
@@ -176,8 +176,11 @@ function readState(file: string): StateFile {
         totals: parsed.totals as Record<string, KeptTotals>,
       };
     }
-  } catch {
-    // No file yet, or one this version can't read: start empty.
+  } catch (error) {
+    // No file yet is the normal start; a file this version can't read starts empty too, said once.
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      logger?.warn("spend_cap.state_read_failed", { error: error instanceof Error ? error.message : String(error) });
+    }
   }
   return { v: 1, account: null, turns: {}, totals: {} };
 }
@@ -185,7 +188,7 @@ function readState(file: string): StateFile {
 export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccount {
   const now = deps.now ?? Date.now;
   const file = path.join(deps.adeHome, "usage", STATE_FILE);
-  let state = readState(file);
+  let state = readState(file, deps.logger);
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let retryDelay = RETRY_MIN_MS;
   let sending: Promise<void> | null = null;

@@ -4847,7 +4847,9 @@ export async function createAdeRuntime(args: {
         .then((status) => {
           if (status === "ready") budgetCapService.moveLocalCapToAccount();
         })
-        .catch(() => undefined);
+        .catch((error: unknown) => {
+          logger.warn("budgetCap.account_sync_failed", { error: error instanceof Error ? error.message : String(error) });
+        });
     }
     // Cloud tunnel relay (phone → Cloudflare DO → this brain). The store
     // instance is shared with the sync service so the relay candidate in

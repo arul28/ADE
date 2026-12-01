@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSpendTotals } from "../../../../../account-directory/src/cloud/contract";
 import type { BudgetCapConfig } from "../../../shared/types";
 import {
@@ -73,7 +73,7 @@ function toDrafts(rules: CountedSpendCapRule[]): CapDraft[] {
   return rules.map((rule) => ({ ...rule, rowId: `cap-${draftSeq++}` }));
 }
 
-/** The same caps in any order, ignoring row and rule ids: the draft a save just stored. */
+/** The same caps in any order, ignoring row and rule ids: another computer stored this very draft. */
 function sameCaps(rules: readonly CountedSpendCapRule[], caps: readonly CapDraft[]): boolean {
   const shapes = (list: readonly CountedSpendCapRule[]) =>
     list.map((cap) => [cap.kind, cap.provider, Number(cap.limit), cap.chats, cap.automations, cap.counts].join("\u0000")).sort().join("\n");
@@ -138,17 +138,26 @@ export function BudgetCapEditor({
 }) {
   const [caps, setCaps] = useState<CapDraft[]>(() => toDrafts(rules));
   const [dirty, setDirty] = useState(false);
+  // The draft the last Save sent, while no edit has followed it. The store
+  // keeps a cleaned copy (a zero limit dropped, a limit rounded), so the
+  // saved caps can differ from it and still be this save.
+  const submitted = useRef<CapDraft[] | null>(null);
 
   // The stored caps changed (a save here, or another computer, the phone or
   // the web): show them, unless this draft has edits the person has not saved.
-  // A draft equal to the new caps is the save that just landed.
   useEffect(() => {
-    if (dirty && !sameCaps(rules, caps)) return;
+    if (dirty && caps !== submitted.current && !sameCaps(rules, caps)) return;
+    submitted.current = null;
     setCaps(toDrafts(rules));
     setDirty(false);
     // Only a new `rules` resets the draft; an edit must not.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rules]);
+
+  // A failed save leaves the draft unsaved: a later reload must not replace it.
+  useEffect(() => {
+    if (saveError) submitted.current = null;
+  }, [saveError]);
 
   const updateCap = (rowId: string, patch: Partial<CapDraft>) => {
     setCaps((current) => current.map((cap) => {
@@ -318,7 +327,10 @@ export function BudgetCapEditor({
                     type="button"
                     className="ade-modern-btn"
                     data-tone="primary"
-                    onClick={() => void onSave?.(caps.map(({ rowId: _rowId, ...cap }) => ({ ...cap, limit: Number(cap.limit) })))}
+                    onClick={() => {
+                      submitted.current = caps;
+                      void onSave?.(caps.map(({ rowId: _rowId, ...cap }) => ({ ...cap, limit: Number(cap.limit) })));
+                    }}
                     disabled={!dirty || saving || !onSave}
                   >
                     {saving ? "Saving..." : "Save"}

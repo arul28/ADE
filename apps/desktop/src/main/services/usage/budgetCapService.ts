@@ -178,12 +178,18 @@ export function createBudgetCapService({
   }
 
   /** The repository keys while an account cap applies (signed in, a GitHub project); else null. */
+  let accountReadWarned = false;
   function accountKeys(): RepositoryKeys | null {
     if (!account) return null;
     try {
       if (!account.signedIn()) return null;
       return account.repositoryKeys();
-    } catch {
+    } catch (error) {
+      // This computer's own cap applies instead. Said once: every check reads it.
+      if (!accountReadWarned) {
+        accountReadWarned = true;
+        logger.warn("budgetCap.account_read_failed", { error: error instanceof Error ? error.message : String(error) });
+      }
       return null;
     }
   }
