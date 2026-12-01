@@ -219,7 +219,11 @@ prompt is on, as a docked banner in every project window ("⌥ Space is taken by
 another app", dismissal remembered per key). An app that grabs keys itself
 (Alfred, Raycast and the like) takes the key with no refusal, so Settings has
 **Check it**: for 15 s (`QUICK_PROMPT_CHECK_MS`) a press reaches Settings
-instead of opening the box.
+instead of opening the box. On macOS the OS refuses nothing at all: a key
+another app already registered as a global key is accepted too and shows
+Ready (seen on macOS 27 with a second Electron process holding the same
+chord), so there "Taken by another app" and its banner do not appear and
+Check it is the only way to find the clash.
 
 The recorder (`shared/globalAccelerator.ts`) reads the physical key
 (`event.code`), since Option+Space types a no-break space on a Mac, and writes an
@@ -264,7 +268,12 @@ The text stays in the box for every one of them.
 
 ## Gotchas / fragile areas
 
-- The macOS and Linux paths have not run on a real machine; only Windows has.
+- The macOS box has not been opened on a real Mac yet; only Windows has. On
+  macOS 27 (Mac Studio, 2026-12-01) the key registers (the test chord and
+  Option+Space both show Ready), but a key sent by
+  `daex screen` goes to one app and never fires a global key, so no agent can
+  open the box there: the checks below need a person at the keyboard. Linux
+  has not run on a real machine.
   Before `QUICK_PROMPT_ON_BY_DEFAULT` turns on for macOS, a real Mac must show
   that the panel takes the keyboard without bringing DAEX's other windows
   forward and that focus returns to the previous app on hide (else the
