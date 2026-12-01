@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { LaneShareGuestState } from "../../../../shared/laneShareRights";
 import type { LaneShareReceivedEntry } from "../../../../shared/types/laneShare";
 import { parseCodedErrorMessage } from "../../../../shared/codedError";
-import { LANE_SHARING_UNAVAILABLE } from "../../../../shared/laneShareDirectory";
+import { LANE_SHARE_GRANT_ID_PATTERN, LANE_SHARING_UNAVAILABLE } from "../../../../shared/laneShareDirectory";
 import { LANE_SHARE_ERROR_TEXT, LANE_SHARE_PRESET_LABELS, laneShareRightsPreset, sameLaneShareRights } from "../laneShareModel";
 import { logRendererDebugEvent } from "../../../lib/debugLog";
 import { fetchAccountStatus, subscribeAccountStatus } from "../../../lib/account";
@@ -69,14 +69,37 @@ const EMPTY_GUEST_STORE: GuestStore = {
 
 /** This window's share tabs across a reload (sessionStorage: one window, until it closes). */
 const SHARE_TABS_STORAGE_KEY = "daex.laneShareTabs.v1";
+const MAX_SHARE_TABS = 20;
 
 function readStoredShareTabs(): string[] {
   try {
     const parsed: unknown = JSON.parse(window.sessionStorage.getItem(SHARE_TABS_STORAGE_KEY) ?? "[]");
-    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string" && id.length > 0).slice(0, 20) : [];
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const id of parsed) {
+      if (typeof id !== "string" || !LANE_SHARE_GRANT_ID_PATTERN.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+      if (out.length >= MAX_SHARE_TABS) break;
+    }
+    return out;
   } catch {
     return [];
   }
+}
+
+function pruneShareTabs(
+  openTabs: readonly string[],
+  shares: readonly LaneShareReceivedEntry[],
+  pendingInvitesUnavailable: boolean,
+): string[] {
+  const byId = new Map(shares.map((entry) => [entry.grantId, entry]));
+  return openTabs.filter((id) => {
+    const entry = byId.get(id);
+    if (!entry) return pendingInvitesUnavailable;
+    return entry.state === "active" || entry.state === "pending";
+  });
 }
 
 function writeStoredShareTabs(tabs: readonly string[]): void {
@@ -224,14 +247,20 @@ export async function loadLaneShareReceived(options: { force?: boolean; retry?: 
       const result = await api.listReceived();
       if (epoch !== accountEpoch) return;
       receivedFailures = 0;
+      const shares = withHostEnded(result.shares, true);
+      const currentTabs = useLaneShareGuestStore.getState().openTabs;
+      const prunedTabs = pruneShareTabs(currentTabs, shares, result.pendingInvitesUnavailable);
+      const tabsChanged = prunedTabs.length !== currentTabs.length;
       useLaneShareGuestStore.setState({
         receivedFor: readFor(),
-        received: withHostEnded(result.shares, true),
+        received: shares,
         pendingInvitesUnavailable: result.pendingInvitesUnavailable,
         receivedStatus: "ready",
         receivedProblem: null,
         receivedAt: Date.now(),
+        ...(tabsChanged ? { openTabs: prunedTabs } : {}),
       });
+      if (tabsChanged) writeStoredShareTabs(prunedTabs);
     } catch (error) {
       if (epoch !== accountEpoch) return;
       receivedFailures += 1;
@@ -419,9 +448,10 @@ export function selectLaneShareInWork(grantId: string, sessionId: string | null)
 
 /** Puts a share's own tab in the top bar (no-op when it is there). */
 export function openLaneShareTab(grantId: string): void {
+  if (!LANE_SHARE_GRANT_ID_PATTERN.test(grantId)) return;
   const { openTabs } = useLaneShareGuestStore.getState();
   if (openTabs.includes(grantId)) return;
-  const next = [...openTabs, grantId];
+  const next = [...openTabs, grantId].slice(-MAX_SHARE_TABS);
   useLaneShareGuestStore.setState({ openTabs: next });
   writeStoredShareTabs(next);
 }

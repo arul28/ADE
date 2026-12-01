@@ -8,6 +8,7 @@ import type {
 import type { LaneShareGuestState } from "../../../../shared/laneShareRights";
 import type { MachineBoundAgentChatApi } from "../../chat/agentChatApi";
 import { parseCodedErrorMessage } from "../../../../shared/codedError";
+import { logRendererDebugEvent } from "../../../lib/debugLog";
 import { CONSERVATIVE_ATTACHMENT_STAGING_MODE } from "../../chat/chatAttachmentStaging";
 import { boundChatRefusal, boundChatRefusals, sessionFromSummary, type PartialAgentChatApi } from "../../chat/boundAgentChatApi";
 import type { LaneShareGuestConnection, LaneShareGuestConnectionState } from "./laneShareGuestConnection";
@@ -216,11 +217,18 @@ export function createLaneShareGuestAgentChatApi(
     throw lastError;
   };
 
+  /** Sessions whose last `send` saved a draft instead of starting a turn. */
+  const savedAsDraftSessions = new Set<string>();
+  const markSavedAsDraft = (sessionId: unknown) => {
+    if (typeof sessionId === "string" && sessionId) savedAsDraftSessions.add(sessionId);
+  };
+
   /** Without the send right, a message the owner may send becomes a draft for the owner. */
   const sentAsDraft = async (args: Record<string, unknown>): Promise<boolean> => {
     const rights = readGuestState()?.rights;
     if (!rights || rights.speak.send || !rights.speak.drafts) return false;
     await call("chat.createDraft", { originSessionId: args.sessionId, text: args.text });
+    markSavedAsDraft(args.sessionId);
     return true;
   };
 
@@ -234,7 +242,18 @@ export function createLaneShareGuestAgentChatApi(
     if (!code || !LOCK_REFUSAL_CODES.has(code)) return false;
     if (!readGuestState()?.rights.speak.drafts) return false;
     if (typeof args.text !== "string" || !args.text.trim()) return false;
-    await call("chat.createDraft", { originSessionId: args.sessionId, text: args.text });
+    try {
+      await call("chat.createDraft", { originSessionId: args.sessionId, text: args.text });
+    } catch (draftError) {
+      // The owner turned off drafts while this view still cached the old state:
+      // surface the original lock refusal instead of a generic missing-right error.
+      if (parseCodedErrorMessage(draftError).code === "lane_share_right_missing") {
+        logRendererDebugEvent("lane_share.locked_send_draft_right_revoked", { grantId: connection.grantId, lockCode: code });
+        return false;
+      }
+      throw draftError;
+    }
+    markSavedAsDraft(args.sessionId);
     onLockedSendSavedAsDraft?.();
     return true;
   };
@@ -342,7 +361,8 @@ export function createLaneShareGuestAgentChatApi(
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-  } satisfies PartialAgentChatApi;
+    consumeSavedAsDraft: (sessionId: string) => savedAsDraftSessions.delete(sessionId),
+  } satisfies PartialAgentChatApi & Pick<MachineBoundAgentChatApi, "consumeSavedAsDraft">;
 
 
   const dispose = () => {
@@ -353,6 +373,7 @@ export function createLaneShareGuestAgentChatApi(
     subscriptions.clear();
     waiting.clear();
     textRuns.clear();
+    savedAsDraftSessions.clear();
     listeners.clear();
   };
   return Object.assign(api as PartialAgentChatApi as unknown as MachineBoundAgentChatApi, { dispose });

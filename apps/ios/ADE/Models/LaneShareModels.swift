@@ -227,7 +227,7 @@ struct LaneShareRights: Decodable, Equatable {
       "limits": [
         "messagesPerDay": optional(limits.messagesPerDay),
         "messagesTotal": optional(limits.messagesTotal),
-        "endsAt": limits.endsAt.map { Int64($0) as Any } ?? NSNull(),
+        "endsAt": limits.endsAt.map { NSNumber(value: Int64($0.rounded())) as Any } ?? NSNull(),
       ],
       "privacy": ["hideMachines": privacy.hideMachines, "hideModels": privacy.hideModels],
     ]
@@ -683,8 +683,8 @@ enum LaneShareQuickEnd: String, CaseIterable, Identifiable {
     switch self {
     case .hour: return (now.timeIntervalSince1970 + 3600) * 1000
     case .today:
-      let end = Calendar.current.date(bySettingHour: 23, minute: 59, second: 0, of: now) ?? now
-      return end.timeIntervalSince1970 * 1000
+      let end = Calendar.current.date(bySettingHour: 23, minute: 59, second: 59, of: now) ?? now
+      return max(end, now.addingTimeInterval(60)).timeIntervalSince1970 * 1000
     case .week: return (now.timeIntervalSince1970 + 7 * 86_400) * 1000
     case .noEnd: return nil
     }

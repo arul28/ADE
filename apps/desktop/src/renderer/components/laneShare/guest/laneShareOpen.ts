@@ -1,9 +1,17 @@
 import { accountRepoScopeKey } from "../../../../shared/accountSettingsScope";
 import type { OpenProjectBinding } from "../../../../shared/types";
 import type { LaneShareReceivedEntry } from "../../../../shared/types/laneShare";
+import { logRendererDebugEvent } from "../../../lib/debugLog";
 import { useAppStore } from "../../../state/appStore";
+import { sameRepositoryNow } from "../../../state/useRepositoryCopies";
 import { originUrlForBinding, rememberedLocalOrigin } from "../../lanes/laneMachines";
-import { closeLaneShareTab, openLaneShareTab, selectLaneShareInWork } from "./laneShareGuestStore";
+import {
+  closeLaneShareTab,
+  loadLaneShareReceived,
+  openLaneShareTab,
+  selectLaneShareInWork,
+  useLaneShareGuestStore,
+} from "./laneShareGuestStore";
 import { laneShareGuestPath } from "./laneShareGuestRoute";
 
 /**
@@ -29,24 +37,23 @@ function repoKeyOfBinding(binding: OpenProjectBinding | null): string | null {
   return binding ? accountRepoScopeKey(originUrlForBinding(binding)) : null;
 }
 
-/** The place for a share, from the open tabs. Pure apart from the origin memory. */
+function matchesShareRepo(candidateRepoKey: string | null, shareRepoKey: string): boolean {
+  return sameRepositoryNow(candidateRepoKey, shareRepoKey);
+}
+
+/** The place for a share, from the open tabs. Pure apart from the origin memory and account repo aliases. */
 export function laneShareOpenPlace(
   entry: Pick<LaneShareReceivedEntry, "state" | "repoKey">,
   tabs: TabState,
 ): LaneShareOpenPlace {
   const repoKey = entry.repoKey;
   if (entry.state !== "active" || !repoKey) return { kind: "share_tab" };
-  if (repoKeyOfBinding(tabs.projectBinding) === repoKey) return { kind: "active_tab" };
-  const remote = tabs.openRemoteProjectTabs.find((tab) => repoKeyOfBinding(tab) === repoKey);
+  if (matchesShareRepo(repoKeyOfBinding(tabs.projectBinding), repoKey)) return { kind: "active_tab" };
+  const remote = tabs.openRemoteProjectTabs.find((tab) => matchesShareRepo(repoKeyOfBinding(tab), repoKey));
   if (remote) return { kind: "remote_tab", targetId: remote.targetId, projectId: remote.projectId };
-  const root = tabs.openProjectTabRoots.find((rootPath) => accountRepoScopeKey(rememberedLocalOrigin(rootPath)) === repoKey);
+  const root = tabs.openProjectTabRoots.find((rootPath) => matchesShareRepo(accountRepoScopeKey(rememberedLocalOrigin(rootPath)), repoKey));
   if (root) return { kind: "local_tab", rootPath: root };
   return { kind: "share_tab" };
-}
-
-/** True when the project tab in front holds the repository of this share. */
-export function laneShareMatchesBinding(entry: Pick<LaneShareReceivedEntry, "repoKey">, binding: OpenProjectBinding | null): boolean {
-  return Boolean(entry.repoKey) && repoKeyOfBinding(binding) === entry.repoKey;
 }
 
 /** Opens a share where it belongs (see `laneShareOpenPlace`). */
@@ -65,8 +72,21 @@ export async function openLaneShare(
   try {
     if (place.kind === "remote_tab") await state.switchRemoteProject(place.targetId, place.projectId);
     else if (place.kind === "local_tab") await state.switchProjectToPath(place.rootPath);
-  } catch {
+  } catch (error) {
     // The tab did not open: the share's own tab still shows the lane.
+    logRendererDebugEvent("lane_share.open_project_switch_failed", {
+      grantId: entry.grantId,
+      place: place.kind,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    openLaneShareTab(entry.grantId);
+    navigate(laneShareGuestPath(entry.grantId, sessionId));
+    return;
+  }
+  // Confirm the switch actually landed on the matching repository (a concurrent
+  // tab switch can supersede `switchProjectToPath` / `switchRemoteProject`
+  // without throwing); otherwise fall back to the share's own tab.
+  if (place.kind !== "active_tab" && (!entry.repoKey || !matchesShareRepo(repoKeyOfBinding(useAppStore.getState().projectBinding), entry.repoKey))) {
     openLaneShareTab(entry.grantId);
     navigate(laneShareGuestPath(entry.grantId, sessionId));
     return;
@@ -75,4 +95,29 @@ export async function openLaneShare(
   closeLaneShareTab(entry.grantId);
   selectLaneShareInWork(entry.grantId, sessionId);
   navigate("/work");
+}
+
+let openByGrantSeq = 0;
+
+/**
+ * Opens a share from a deeplink (`daex://lane-share/<grant>`): loads the
+ * received list first when it is not cached yet so an already-accepted share
+ * still lands in its open project tab's Work view instead of a duplicate
+ * `/shared` tab.
+ */
+export async function openLaneShareByGrantId(
+  grantId: string,
+  navigate: (path: string) => void,
+): Promise<void> {
+  const seq = ++openByGrantSeq;
+  if (useLaneShareGuestStore.getState().received == null) {
+    await loadLaneShareReceived();
+    if (seq !== openByGrantSeq) return;
+  }
+  const known = useLaneShareGuestStore.getState().received?.find((entry) => entry.grantId === grantId) ?? null;
+  if (known?.state === "active") {
+    await openLaneShare(known, navigate);
+    return;
+  }
+  navigate(laneShareGuestPath(grantId));
 }

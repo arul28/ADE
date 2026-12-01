@@ -73,12 +73,15 @@ final class LaneShareSheetModel {
 
   func load(sync: SyncService) async {
     guard !frozen else { return }
+    let storeKey = LaneShareStatusStore.key(target.machine, sync: sync)
     loading = true
     defer { loading = false }
     do {
       let result = try await sync.listLaneShares(on: target.machine)
       list = result
-      LaneShareStatusStore.shared.store(result, for: target.machine, sync: sync)
+      if LaneShareStatusStore.key(target.machine, sync: sync) == storeKey {
+        LaneShareStatusStore.shared.store(result, forKey: storeKey)
+      }
       problem = nil
       // A person who left the list (stopped elsewhere, ended) drops their edit.
       let ids = Set(shares.map(\.grantId))
@@ -93,6 +96,7 @@ final class LaneShareSheetModel {
   // MARK: Invite
 
   func invite(sync: SyncService) {
+    guard !isBusy, !blocked else { return }
     let address = email.trimmingCharacters(in: .whitespacesAndNewlines)
     guard address.range(of: #"^[^\s@]+@[^\s@]+\.[^\s@]+$"#, options: .regularExpression) != nil else {
       formError = "Enter the email address of the person to invite."
@@ -118,6 +122,7 @@ final class LaneShareSheetModel {
   }
 
   private func sendInvite(_ address: String, rights: LaneShareRights, confirmed: Bool, sync: SyncService) async {
+    guard !isBusy, !blocked else { return }
     busy = "invite"
     formError = nil
     defer { busy = nil }
@@ -146,7 +151,7 @@ final class LaneShareSheetModel {
   // MARK: One person
 
   func save(_ entry: LaneShareGivenEntry, sync: SyncService) {
-    guard isDirty(entry) else { return }
+    guard !isBusy, !blocked, isDirty(entry) else { return }
     let next = shownRights(entry)
     let nextRisk = next.risk
     let wasHigh = entry.rights.map { $0.risk.level == .high } ?? false
@@ -163,6 +168,7 @@ final class LaneShareSheetModel {
   }
 
   private func sendSave(_ entry: LaneShareGivenEntry, rights: LaneShareRights, confirmed: Bool, sync: SyncService) async {
+    guard !isBusy, !blocked else { return }
     busy = "save"
     formError = nil
     defer { busy = nil }
@@ -187,7 +193,10 @@ final class LaneShareSheetModel {
     }
   }
 
-  func resend(_ entry: LaneShareGivenEntry, sync: SyncService) async {
+  /// Returns the resulting grant id (may change if the directory replaced an expired invite).
+  @discardableResult
+  func resend(_ entry: LaneShareGivenEntry, sync: SyncService) async -> String? {
+    guard !isBusy, !blocked else { return nil }
     busy = "resend"
     formError = nil
     defer { busy = nil }
@@ -200,14 +209,17 @@ final class LaneShareSheetModel {
         detail: laneShareEmailNote(result.directory) ?? "The invite to \(entry.receiverEmail ?? "the guest") works for 24 hours."
       )
       await load(sync: sync)
+      return result.grantId
     } catch {
       fail(error)
+      return nil
     }
   }
 
   /// Returns whether the share is gone from this lane's list.
   @discardableResult
   func revoke(_ entry: LaneShareGivenEntry, sync: SyncService) async -> Bool {
+    guard !isBusy, !blocked else { return false }
     busy = "revoke"
     formError = nil
     defer { busy = nil }
@@ -543,22 +555,27 @@ struct LaneShareMoreOptionsLink: View {
 
 struct LaneSharePersonScreen: View {
   @Bindable var model: LaneShareSheetModel
-  let grantId: String
+  @State private var currentGrantId: String
   @Environment(\.dismiss) private var dismiss
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   private var syncService: SyncService { syncPublishes.service }
   /// This screen's own "Stop sharing?", apart from the list's swipe.
   @State private var pendingRevoke: LaneShareGivenEntry?
 
+  init(model: LaneShareSheetModel, grantId: String) {
+    self.model = model
+    _currentGrantId = State(initialValue: grantId)
+  }
+
   var body: some View {
     Group {
-      if let entry = model.share(grantId) {
+      if let entry = model.share(currentGrantId) {
         content(entry)
       } else {
         ADEEmptyStateView(symbol: "person.crop.circle.badge.xmark", title: "No longer shared", message: "This person has no access to the lane now.")
       }
     }
-    .navigationTitle(model.share(grantId)?.receiverEmail ?? "Guest")
+    .navigationTitle(model.share(currentGrantId)?.receiverEmail ?? "Guest")
     .navigationBarTitleDisplayMode(.inline)
     .laneShareRevokeConfirmation($pendingRevoke, model: model, sync: syncService, onRevoked: { dismiss() })
   }
@@ -624,7 +641,11 @@ struct LaneSharePersonScreen: View {
       Section {
         if entry.local && (entry.state == "pending" || entry.inviteExpired()) {
           ADESettingsActionRow(title: "Resend invite", symbol: "envelope.arrow.triangle.branch", disabled: model.isBusy || model.blocked) {
-            Task { await model.resend(entry, sync: syncService) }
+            Task {
+              if let sentGrantId = await model.resend(entry, sync: syncService) {
+                currentGrantId = sentGrantId
+              }
+            }
           }
           .adeSettingsListRow(insets: EdgeInsets())
         }
@@ -693,245 +714,6 @@ struct LaneSharePersonScreen: View {
     if entry.laneState == "archived" { return "The lane is archived, so the share is paused. Unarchive the lane to resume it." }
     if entry.isHereNow && editable { return "Here now. A change applies to their next action." }
     return nil
-  }
-}
-
-// MARK: - More options
-
-/// Every right, in the desktop's groups: when the share ends and what of
-/// yours shows first, then See, Speak, Run, Decide, Tools and Limits.
-struct LaneShareRightsEditor: View {
-  @Binding var rights: LaneShareRights
-  let cliTyping: LaneShareCliTyping?
-  var disabled = false
-
-  private var canRun: Bool { rights.speak.send || rights.run.startChats || rights.run.startCliSessions }
-  private var cliTypingOff: Bool { cliTyping?.available == false }
-
-  var body: some View {
-    List {
-      Section {
-        LaneShareRiskLine(rights: rights.forHost(cliTyping))
-          .adeSettingsListRow()
-      }
-
-      Section {
-        Picker("Ends", selection: quickEnd) {
-          ForEach(LaneShareQuickEnd.allCases) { option in
-            Text(option.title).tag(Optional(option))
-          }
-          if quickEnd.wrappedValue == nil { Text("On a date").tag(nil as LaneShareQuickEnd?) }
-        }
-        .disabled(disabled)
-        .adeSettingsListRow()
-        if rights.limits.endsAt != nil {
-          DatePicker("Ends on", selection: endDate, in: Date().addingTimeInterval(60)..., displayedComponents: [.date, .hourAndMinute])
-            .disabled(disabled)
-            .adeSettingsListRow()
-        }
-        toggle("Hide my machines", hint: "They see no machine name or kind.", \.privacy.hideMachines)
-        toggle("Hide my models", hint: "They see only the models you allow.", \.privacy.hideModels)
-      } header: {
-        ADESettingsHeader("End and privacy")
-      }
-
-      Section {
-        toggle("Chats", \.see.chats)
-        toggle("Subagent chats", \.see.subagentChats)
-        toggle("CLI sessions", \.see.cliSessions)
-        toggle("Shells", hint: "Always read only. A guest never types into or starts a shell.", \.see.shells)
-        toggle("History before the share", hint: "Off: only what happens from now on.", \.see.historyBeforeShare)
-      } header: { ADESettingsHeader("What they see") }
-
-      Section {
-        toggle("Comment on replies", \.speak.comment)
-        toggle("Write drafts", hint: "Only you send a draft.", \.speak.drafts)
-        toggle("Send messages", \.speak.send)
-        toggle("Steer their own turns", \.speak.steer)
-        toggle("Stop or steer any turn", hint: "Yours and other guests' too.", \.speak.interruptAnyTurn)
-      } header: { ADESettingsHeader("What they can say") }
-
-      Section {
-        toggle("Start chats", \.run.startChats)
-        toggle("Start CLI sessions", \.run.startCliSessions)
-        ADESettingsToggleRow(
-          title: "Type into CLI sessions",
-          hint: cliTypingOff
-            ? "Not on a Windows computer: \(Brand.name) cannot tell a CLI from the shell behind it there."
-            : "The same reach as a shell.",
-          isOn: Binding(
-            get: { !cliTypingOff && rights.run.typeInCliSessions },
-            set: { rights.run.typeInCliSessions = $0 }
-          ),
-          disabled: disabled || cliTypingOff
-        )
-        .adeSettingsListRow(insets: EdgeInsets())
-      } header: { ADESettingsHeader("What they can start") }
-
-      if canRun {
-        Section {
-          if rights.run.models.isEmpty {
-            Text("None picked: the chat's current model only, and no new chat or CLI session can start. Add models from \(Brand.name) on a computer.")
-              .font(.system(size: 13))
-              .foregroundStyle(ADEColor.textSecondary)
-              .fixedSize(horizontal: false, vertical: true)
-              .adeSettingsListRow()
-          } else {
-            ForEach(rights.run.models, id: \.self) { model in
-              Text(model)
-                .font(.system(size: 14))
-                .foregroundStyle(ADEColor.textPrimary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .adeSettingsListRow()
-                .swipeActions {
-                  if !disabled {
-                    Button("Remove", role: .destructive) { rights.run.models.removeAll { $0 == model } }
-                  }
-                }
-            }
-          }
-        } header: {
-          ADESettingsHeader("Models", hint: rights.run.models.isEmpty ? nil : "Swipe to remove. Add models from \(Brand.name) on a computer.")
-        }
-        multiPick(
-          "Reasoning levels",
-          empty: "None picked: the chat's current level only.",
-          options: laneShareReasoningLevels,
-          titles: laneShareReasoningTitles,
-          values: \.run.reasoningLevels
-        )
-        multiPick(
-          "Permission modes",
-          empty: "None picked: the chat's current mode only.",
-          options: laneSharePermissionModes,
-          titles: laneShareModeTitles,
-          values: \.run.permissionModes
-        )
-      }
-
-      Section {
-        toggle("Approve the agent's actions", \.decide.approvals)
-        toggle("Answer the agent's questions", \.decide.questions)
-      } header: { ADESettingsHeader("What they can answer") }
-
-      Section {
-        ForEach(laneShareToolDomains.filter { laneShareToolReads[$0]?.isEmpty == false || rights.tool($0) }, id: \.self) { domain in
-          let reads = laneShareToolReads[domain] ?? []
-          ADESettingsToggleRow(
-            title: laneShareToolTitles[domain] ?? domain,
-            hint: reads.first ?? "Gives nothing yet. Turn it off to tidy up.",
-            isOn: Binding(get: { rights.tool(domain) }, set: { rights.tools[domain] = $0 }),
-            // A switch with no reads gives nothing: it shows only while on, so it can be turned off.
-            disabled: disabled || (reads.isEmpty && !rights.tool(domain))
-          )
-          .adeSettingsListRow(insets: EdgeInsets())
-        }
-      } header: { ADESettingsHeader("What they can read") }
-
-      Section {
-        limitRow("Messages a day", hint: "Counted on your computer's day.", \.limits.messagesPerDay)
-        limitRow("Messages in total", hint: nil, \.limits.messagesTotal)
-      } header: { ADESettingsHeader("Message limits") }
-    }
-    .adeSettingsList()
-    .navigationTitle("More options")
-    .navigationBarTitleDisplayMode(.inline)
-  }
-
-  private func toggle(_ title: String, hint: String? = nil, _ keyPath: WritableKeyPath<LaneShareRights, Bool>) -> some View {
-    ADESettingsToggleRow(
-      title: title,
-      hint: hint,
-      isOn: Binding(get: { rights[keyPath: keyPath] }, set: { rights[keyPath: keyPath] = $0 }),
-      disabled: disabled
-    )
-    .adeSettingsListRow(insets: EdgeInsets())
-  }
-
-  private func multiPick(
-    _ title: String,
-    empty: String,
-    options: [String],
-    titles: [String: String],
-    values keyPath: WritableKeyPath<LaneShareRights, [String]>
-  ) -> some View {
-    let values = rights[keyPath: keyPath]
-    // A saved value this list does not name still shows, so it can be turned off.
-    let shown = options + values.filter { !options.contains($0) }
-    return Section {
-      ForEach(shown, id: \.self) { option in
-        Button {
-          if values.contains(option) {
-            rights[keyPath: keyPath].removeAll { $0 == option }
-          } else {
-            rights[keyPath: keyPath].append(option)
-          }
-        } label: {
-          HStack {
-            Text(titles[option] ?? option)
-              .font(.system(size: 15))
-              .foregroundStyle(ADEColor.textPrimary)
-            Spacer()
-            if values.contains(option) {
-              Image(systemName: "checkmark")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(ADEColor.accent)
-            }
-          }
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .accessibilityAddTraits(values.contains(option) ? [.isSelected] : [])
-        .adeSettingsListRow()
-      }
-    } header: {
-      ADESettingsHeader(title, hint: values.isEmpty ? empty : nil)
-    }
-  }
-
-  private func limitRow(_ title: String, hint: String?, _ keyPath: WritableKeyPath<LaneShareRights, Int?>) -> some View {
-    ADESettingsRow(title: title, hint: hint) {
-      TextField("No limit", text: Binding(
-        get: { rights[keyPath: keyPath].map(String.init) ?? "" },
-        set: { text in
-          let digits = text.filter(\.isNumber)
-          rights[keyPath: keyPath] = digits.isEmpty ? nil : min(Int(digits.prefix(7)) ?? 0, 1_000_000)
-        }
-      ))
-      .keyboardType(.numberPad)
-      .multilineTextAlignment(.trailing)
-      .frame(width: 96)
-      .disabled(disabled)
-    }
-    .adeSettingsListRow(insets: EdgeInsets())
-  }
-
-  /// The quick end the current end matches, or nil for a picked date.
-  private var quickEnd: Binding<LaneShareQuickEnd?> {
-    Binding(
-      get: {
-        guard let endsAt = rights.limits.endsAt else { return .noEnd }
-        return pickedQuickEnd.flatMap { picked in picked.at == endsAt ? picked.end : nil }
-      },
-      set: { value in
-        guard let value else { return }
-        let at = value.endsAt()
-        rights.limits.endsAt = at
-        pickedQuickEnd = (value, at)
-      }
-    )
-  }
-
-  /// A quick end is relative to the tap, so the picked one is remembered here.
-  @State private var pickedQuickEnd: (end: LaneShareQuickEnd, at: Double?)?
-
-  private var endDate: Binding<Date> {
-    Binding(
-      get: { rights.limits.endsAt.map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date().addingTimeInterval(3600) },
-      set: { rights.limits.endsAt = ($0.timeIntervalSince1970 * 1000).rounded() }
-    )
   }
 }
 
@@ -1026,6 +808,16 @@ struct LaneShareHeaderButton: View {
   var inToolbar = false
 
   var body: some View {
+    if inToolbar {
+      button
+        .foregroundStyle(state.present ? ADEColor.success : ADEColor.textPrimary)
+    } else {
+      button
+        .buttonStyle(.plain)
+    }
+  }
+
+  private var button: some View {
     Button {
       ADEHaptics.light()
       LaneSharePresenter.shared.present(state.target)
@@ -1033,15 +825,13 @@ struct LaneShareHeaderButton: View {
       if inToolbar {
         Label("Sharing", systemImage: state.present ? "person.2.fill" : "person.2")
       } else {
-        Image(systemName: state.present ? "person.2.fill" : "person.2")
-          .font(.system(size: 15, weight: .semibold))
-          .foregroundStyle(state.present ? ADEColor.success : ADEColor.textSecondary)
-          .frame(width: 32, height: 32)
-          .contentShape(Rectangle())
+        WorkChatGlassCircleLabel(
+          systemName: state.present ? "person.2.fill" : "person.2",
+          glyphSize: 16,
+          tint: state.present ? ADEColor.success : ADEColor.textSecondary
+        )
       }
     }
-    .buttonStyle(.plain)
-    .foregroundStyle(state.present ? ADEColor.success : ADEColor.textPrimary)
     .accessibilityLabel(state.present
       ? "Shared lane, a guest is here now"
       : "Shared lane, \(state.people == 1 ? "1 person has" : "\(state.people) people have") access")
@@ -1060,163 +850,3 @@ extension View {
     }
   }
 }
-
-// MARK: - Previews
-
-#if DEBUG
-enum LaneSharePreviewFixtures {
-  static let now = Date().timeIntervalSince1970 * 1000
-
-  static var shares: [LaneShareGivenEntry] {
-    var collaborate = LaneSharePreset.collaborate.rights
-    collaborate.limits.endsAt = now + 6 * 86_400_000
-    return [
-      LaneShareGivenEntry(
-        grantId: "ls_00000000000000000000000000000001", laneId: "lane-1", receiverEmail: "maya@studio.dev",
-        state: "active", endsAt: collaborate.limits.endsAt, link: "https://ade-app.dev/open?type=lane-share&id=ls_1",
-        rights: collaborate, usage: LaneShareUsage(total: 31, today: 12, messagesLeftToday: 38, messagesLeftTotal: nil, dailyResetAt: nil),
-        connectedDevices: 1
-      ),
-      LaneShareGivenEntry(
-        grantId: "ls_00000000000000000000000000000002", laneId: "lane-1", receiverEmail: "sam.okafor@example.com",
-        state: "pending", inviteExpiresAt: now + 20 * 3_600_000, link: "https://ade-app.dev/open?type=lane-share&id=ls_2",
-        rights: LaneSharePreset.watch.rights, usage: LaneShareUsage(total: 0, today: 0, messagesLeftToday: nil, messagesLeftTotal: nil, dailyResetAt: nil)
-      ),
-      LaneShareGivenEntry(
-        grantId: "ls_00000000000000000000000000000003", laneId: "lane-1", receiverEmail: "ci-bot@example.com",
-        state: "active", rights: LaneSharePreset.watch.rights, createdBy: "agent"
-      ),
-    ]
-  }
-
-  static let target = LaneShareTarget(
-    machine: ProjectCopyMachine(id: "", name: "Mac Studio", projectId: nil, rootPath: nil),
-    laneId: "lane-1",
-    navigationLaneId: "lane-1",
-    laneName: "checkout-redesign"
-  )
-
-  @MainActor
-  static func model() -> LaneShareSheetModel {
-    LaneShareSheetModel(
-      target: target,
-      sync: SyncMenuSafePublisher.shared.service,
-      list: LaneShareListResult(shares: shares, cliTyping: LaneShareCliTyping(available: true, reason: nil)),
-      frozen: true
-    )
-  }
-
-  /// Settings › Sharing across two computers.
-  @MainActor
-  static func sharingPage() -> (SharingEverywhereStore, [ProjectCopyMachine]) {
-    let studio = target.machine
-    let laptop = ProjectCopyMachine(id: "fleet-laptop", name: "MacBook Air", projectId: "p", rootPath: nil)
-    var studioShares = shares
-    for index in studioShares.indices { studioShares[index].laneLabel = "checkout-redesign" }
-    let laptopShare = LaneShareGivenEntry(
-      grantId: "ls_00000000000000000000000000000009", laneId: "lane-9", receiverEmail: "jo@example.com",
-      state: "active", laneLabel: "perf-pass", rights: LaneSharePreset.comment.rights
-    )
-    let store = SharingEverywhereStore(
-      machines: [studio, laptop],
-      reads: [
-        "": .init(value: LaneShareListResult(shares: studioShares), done: true),
-        "fleet-laptop": .init(value: LaneShareListResult(shares: [laptopShare]), done: true),
-      ],
-      frozen: true
-    )
-    return (store, [studio, laptop])
-  }
-}
-
-/// Fixture screens for the simulator:
-///
-///     xcrun simctl launch <udid> com.ade.ios -adePreviewScreen duo-lane-share
-enum LaneSharePreviews {
-  @MainActor
-  static func view(_ name: String) -> AnyView? {
-    switch name {
-    case "duo-lane-share":
-      return AnyView(LaneShareSheetFixture())
-    case "duo-lane-share-person":
-      return AnyView(NavigationStack {
-        LaneSharePersonScreen(model: LaneSharePreviewFixtures.model(), grantId: "ls_00000000000000000000000000000001")
-      })
-    case "duo-lane-share-pending":
-      return AnyView(NavigationStack {
-        LaneSharePersonScreen(model: LaneSharePreviewFixtures.model(), grantId: "ls_00000000000000000000000000000002")
-      })
-    case "duo-lane-share-more":
-      return AnyView(LaneShareRightsFixture())
-    case "duo-settings-sharing":
-      let (store, machines) = LaneSharePreviewFixtures.sharingPage()
-      return AnyView(NavigationStack {
-        SettingsSharingPage(syncService: SyncMenuSafePublisher.shared.service, store: store, machines: machines)
-      })
-    case "duo-lane-share-header":
-      return AnyView(LaneShareHeaderFixture())
-    default:
-      return nil
-    }
-  }
-}
-
-private struct LaneShareSheetFixture: View {
-  @State private var model = LaneSharePreviewFixtures.model()
-  var body: some View {
-    Color(.systemBackground).ignoresSafeArea().sheet(isPresented: .constant(true)) {
-      LaneShareSheet(target: LaneSharePreviewFixtures.target, model: model)
-    }
-  }
-}
-
-private struct LaneShareRightsFixture: View {
-  @State private var rights = LaneSharePreset.collaborate.rights
-  var body: some View {
-    NavigationStack {
-      LaneShareRightsEditor(rights: $rights, cliTyping: LaneShareCliTyping(available: true, reason: nil))
-    }
-  }
-}
-
-/// The chat header mark: shared, and shared with a guest here now.
-private struct LaneShareHeaderFixture: View {
-  var body: some View {
-    NavigationStack {
-      List {
-        Section("Shared, nobody here") {
-          HStack { Text("checkout-redesign"); Spacer(); LaneShareHeaderButton(state: .init(target: LaneSharePreviewFixtures.target, people: 2, present: false)) }
-        }
-        Section("A guest is here now") {
-          HStack { Text("checkout-redesign"); Spacer(); LaneShareHeaderButton(state: .init(target: LaneSharePreviewFixtures.target, people: 2, present: true)) }
-        }
-      }
-      .navigationTitle("Chat header")
-      .toolbar {
-        ToolbarItem(placement: .topBarTrailing) {
-          LaneShareHeaderButton(state: .init(target: LaneSharePreviewFixtures.target, people: 2, present: true), inToolbar: true)
-        }
-      }
-    }
-  }
-}
-
-#Preview("Share sheet") {
-  Color.clear.sheet(isPresented: .constant(true)) {
-    LaneShareSheet(target: LaneSharePreviewFixtures.target, model: LaneSharePreviewFixtures.model())
-  }
-}
-
-#Preview("Person") {
-  let model = LaneSharePreviewFixtures.model()
-  return NavigationStack {
-    LaneSharePersonScreen(model: model, grantId: "ls_00000000000000000000000000000001")
-  }
-}
-
-#Preview("More options") {
-  NavigationStack {
-    LaneShareRightsEditor(rights: .constant(LaneSharePreset.collaborate.rights), cliTyping: nil)
-  }
-}
-#endif

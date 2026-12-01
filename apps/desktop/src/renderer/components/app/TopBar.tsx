@@ -3354,7 +3354,11 @@ export function TopBar({
                   <MusicTabContent active={musicRouteActive} />
                 </ShellNavTab>
               ) : null}
-              <LaneShareTabs activeGrantId={sharedLaneGrantId || null} onNavigate={onNavigate} />
+              <LaneShareTabs
+                activeGrantId={sharedLaneGrantId || null}
+                onBeforeActivate={() => { if (remoteOpenPending) cancelRemoteOpen(); }}
+                onNavigate={onNavigate}
+              />
               {isSettingsTabOpen && (
                 <ShellNavTab
                   active

@@ -69,6 +69,12 @@ export function chatNoticeReducer(current: ChatNotice | null, action: ChatNotice
   if (!action) return null;
   if (typeof action === "string") return failureNotice(action);
   if ("clearIf" in action) return current && action.clearIf(current) ? null : current;
+  if (action.kind === "failure") {
+    const normalized = failureNotice(action.message);
+    if (normalized.kind !== action.kind || normalized.message !== action.message) {
+      return { ...action, ...normalized };
+    }
+  }
   return action;
 }
 

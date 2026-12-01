@@ -19,10 +19,12 @@ import { laneShareGuestPath } from "./laneShareGuestRoute";
  */
 export function LaneShareTabs({
   activeGrantId,
+  onBeforeActivate,
   onNavigate,
 }: {
   /** The grant of the `/shared` page in front, else null. */
   activeGrantId: string | null;
+  onBeforeActivate?: () => void;
   onNavigate?: (path: string, opts?: { replace?: boolean }) => void;
 }) {
   const openTabs = useLaneShareGuestStore((state) => state.openTabs);
@@ -44,6 +46,7 @@ export function LaneShareTabs({
             grantId={grantId}
             entry={entry}
             active={activeGrantId === grantId}
+            onBeforeActivate={onBeforeActivate}
             onNavigate={onNavigate}
           />
         );
@@ -56,11 +59,13 @@ function LaneShareTab({
   grantId,
   entry,
   active,
+  onBeforeActivate,
   onNavigate,
 }: {
   grantId: string;
   entry: LaneShareReceivedEntry | null;
   active: boolean;
+  onBeforeActivate?: () => void;
   onNavigate?: (path: string, opts?: { replace?: boolean }) => void;
 }) {
   const laneName = useLaneShareGuestLaneName(entry ?? { grantId, laneLabel: null });
@@ -72,6 +77,7 @@ function LaneShareTab({
       label={owner ? `${name}, shared by ${owner}` : name}
       className="max-w-[220px]"
       onActivate={() => {
+        onBeforeActivate?.();
         if (!active) onNavigate?.(laneShareGuestPath(grantId));
       }}
       onClose={() => {

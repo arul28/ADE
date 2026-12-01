@@ -1,5 +1,8 @@
 import Foundation
+import os
 import SwiftUI
+
+private let laneShareLog = Logger(subsystem: "com.ade.ios", category: "laneShare")
 
 // The owner's lane sharing on the phone: the same `laneShare.*` actions the
 // desktop's share sheet runs, sent as sync commands to the lane's OWN
@@ -60,16 +63,16 @@ extension SyncService {
       : machineFleet?.connection(for: machine.id)?.commandDescriptor(for: action)
   }
 
-  /// Whether the machine can list its shares for this phone.
+  /// Whether the machine can list its shares for this phone. An ADE Cloud
+  /// computer's lanes can't be shared yet, so we never query it.
   func supportsLaneShareList(on machine: ProjectCopyMachine) -> Bool {
-    laneShareDescriptor("laneShare.list", on: machine)?.policy.allowsPhone == true
+    guard !isCloudFleetKey(machine.isFocused ? focusedMachineKey : machine.id) else { return false }
+    return laneShareDescriptor("laneShare.list", on: machine)?.policy.allowsPhone == true
   }
 
   /// Whether this phone may share lanes of the machine: it answers the
-  /// list and lets this phone (a controlling device) make a share. An ADE
-  /// Cloud computer's lanes can't be shared yet, so they offer nothing.
+  /// list and lets this phone (a controlling device) make a share.
   func supportsLaneSharing(on machine: ProjectCopyMachine) -> Bool {
-    guard !isCloudFleetKey(machine.isFocused ? focusedMachineKey : machine.id) else { return false }
     return supportsLaneShareList(on: machine)
       && laneShareDescriptor("laneShare.create", on: machine)?.policy.allowsPhone == true
   }
@@ -149,7 +152,7 @@ extension SyncService {
       "laneId": target.laneId,
       "receiverEmail": receiverEmail,
       "rights": rights.commandArgs,
-      "endsAt": rights.limits.endsAt.map { Int64($0) as Any } ?? NSNull(),
+      "endsAt": rights.limits.endsAt.map { NSNumber(value: Int64($0.rounded())) as Any } ?? NSNull(),
     ]
     if confirmHighRisk { args["confirmHighRisk"] = true }
     let result = try await sendLaneShareCommand("laneShare.create", args: args, on: target.machine, as: LaneShareCreateResult.self)
@@ -166,7 +169,7 @@ extension SyncService {
     on machine: ProjectCopyMachine
   ) async throws -> LaneShareUpdateRightsResult {
     var args: [String: Any] = ["grantId": grantId, "rights": rights.commandArgs]
-    if endsAtChanged { args["endsAt"] = rights.limits.endsAt.map { Int64($0) as Any } ?? NSNull() }
+    if endsAtChanged { args["endsAt"] = rights.limits.endsAt.map { NSNumber(value: Int64($0.rounded())) as Any } ?? NSNull() }
     if confirmHighRisk { args["confirmHighRisk"] = true }
     let result = try await sendLaneShareCommand("laneShare.updateRights", args: args, on: machine, as: LaneShareUpdateRightsResult.self)
     ProductAnalytics.shared.captureFeature(.laneShare, outcome: .completed)
@@ -209,6 +212,7 @@ final class LaneShareStatusStore {
 
   private(set) var byMachine: [String: Entry] = [:]
   @ObservationIgnored private var reading: Set<String> = []
+  @ObservationIgnored private var failedAt: [String: Date] = [:]
 
   /// One key per machine and project: a project switch never shows another project's shares.
   static func key(_ machine: ProjectCopyMachine, sync: SyncService) -> String {
@@ -221,13 +225,17 @@ final class LaneShareStatusStore {
     byMachine[Self.key(machine, sync: sync)]?.result
   }
 
-  func store(_ result: LaneShareListResult, for machine: ProjectCopyMachine, sync: SyncService) {
-    let key = Self.key(machine, sync: sync)
+  func store(_ result: LaneShareListResult, forKey key: String) {
+    failedAt[key] = nil
     if byMachine[key]?.result != result || byMachine[key] == nil {
       byMachine[key] = Entry(result: result, readAt: Date())
     } else {
       byMachine[key]?.readAt = Date()
     }
+  }
+
+  func store(_ result: LaneShareListResult, for machine: ProjectCopyMachine, sync: SyncService) {
+    store(result, forKey: Self.key(machine, sync: sync))
   }
 
   /// The live shares of one lane, plus its expired invites (they can be sent again).
@@ -236,16 +244,24 @@ final class LaneShareStatusStore {
   }
 
   /// Reads a machine's list when the phone has none or an old one. Quiet: a
-  /// failure leaves what the phone had.
+  /// failure leaves what the phone had and backs off for `staleAfter`.
   func refreshIfStale(_ machine: ProjectCopyMachine, sync: SyncService) {
     let key = Self.key(machine, sync: sync)
-    if let entry = byMachine[key], Date().timeIntervalSince(entry.readAt) < Self.staleAfter { return }
+    let now = Date()
+    if let entry = byMachine[key], now.timeIntervalSince(entry.readAt) < Self.staleAfter { return }
+    if let lastFailure = failedAt[key], now.timeIntervalSince(lastFailure) < Self.staleAfter { return }
     guard !reading.contains(key), sync.supportsLaneShareList(on: machine) else { return }
     reading.insert(key)
     Task { @MainActor in
       defer { reading.remove(key) }
-      if let result = try? await sync.listLaneShares(on: machine) {
-        store(result, for: machine, sync: sync)
+      do {
+        let result = try await sync.listLaneShares(on: machine)
+        // Drop the answer if the focused machine or active project switched while waiting.
+        guard Self.key(machine, sync: sync) == key else { return }
+        store(result, forKey: key)
+      } catch {
+        failedAt[key] = Date()
+        laneShareLog.warning("laneShare.statusRefresh failed: \(error.localizedDescription, privacy: .public)")
       }
     }
   }

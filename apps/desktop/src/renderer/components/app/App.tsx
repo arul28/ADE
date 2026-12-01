@@ -13,9 +13,7 @@ import {
   useLocation,
   useNavigate
 } from "react-router-dom";
-import { laneShareGuestPath } from "../laneShare/guest/laneShareGuestRoute";
-import { openLaneShare } from "../laneShare/guest/laneShareOpen";
-import { useLaneShareGuestStore } from "../laneShare/guest/laneShareGuestStore";
+import { openLaneShareByGrantId } from "../laneShare/guest/laneShareOpen";
 import { shallow } from "zustand/shallow";
 import { useShallow } from "zustand/react/shallow";
 
@@ -1877,9 +1875,7 @@ function AppNavigationBridge() {
       // An invite link. A share I already accepted opens where it belongs (my
       // project's Work tab when I have the repository); anything else opens
       // the share's own page (sign in, accept, or not this account's).
-      const known = useLaneShareGuestStore.getState().received?.find((entry) => entry.grantId === target.grantId) ?? null;
-      if (known?.state === "active") void openLaneShare(known, navigate);
-      else navigate(laneShareGuestPath(target.grantId));
+      void openLaneShareByGrantId(target.grantId, navigate);
       return true;
     }
 

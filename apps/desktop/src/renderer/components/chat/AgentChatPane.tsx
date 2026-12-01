@@ -4746,7 +4746,9 @@ export function AgentChatPane({
   // The chat API this pane talks to. A ref so every callback below reads the
   // current one without joining its dependency list; the scope a pane is given
   // does not change over its life.
-  const agentChatApiRef = useRef<AgentChatApi>(chatScope?.agentChat ?? savedChatAwareAgentChatApi(window.ade?.agentChat));
+  const agentChatApiRef = useRef<AgentChatApi & { consumeSavedAsDraft?: (sessionId: string) => boolean }>(
+    chatScope?.agentChat ?? savedChatAwareAgentChatApi(window.ade?.agentChat),
+  );
   agentChatApiRef.current = chatScope?.agentChat ?? savedChatAwareAgentChatApi(window.ade?.agentChat);
   // A personal chat or a shared lane's chat (`chatScope`): its API is bound
   // to one place, and the pane hides what only a project chat can do (files,
@@ -18375,9 +18377,15 @@ export function AgentChatPane({
             ...(sessionProvider === "cursor" ? { runtime: cursorRuntime } : {}),
           }, chatPin));
           sendTiming.mark("sendResolved");
-          // The account's queue took it (an asleep ADE Cloud computer): its
-          // queued bubble takes this one's place, and goes with a Cancel.
-          if (adeCloudQueueHoldsMessage(sendIdentity?.record.clientSendId ?? "")) setOptimisticOutgoingMessageSynced(null);
+          // The account's queue took it (an asleep ADE Cloud computer), or a
+          // shared lane kept the message as a draft for the owner: drop the
+          // optimistic user bubble since no `user_message` event will arrive.
+          if (
+            adeCloudQueueHoldsMessage(sendIdentity?.record.clientSendId ?? "")
+            || agentChatApiRef.current.consumeSavedAsDraft?.(sessionId)
+          ) {
+            setOptimisticOutgoingMessageSynced(null);
+          }
           // The answer confirms it: this message is not waiting to be retried.
           forgetUnconfirmedSend(identityKey, sendIdentity?.record.clientSendId ?? "");
         } catch (sendError) {

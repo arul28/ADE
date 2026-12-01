@@ -12,9 +12,11 @@ import { settingsRouteFor } from "../../../../shared/settingsManifest";
 import { LaneShareGuestLaneTree } from "./LaneShareGuestShelf";
 import {
   acceptLaneShare,
+  closeLaneShareTab,
   laneShareGuestProblem,
   leaveLaneShare,
   loadLaneShareReceived,
+  openLaneShareTab,
   useLaneShareGuestStore,
   type LaneShareGuestProblem,
 } from "./laneShareGuestStore";
@@ -120,6 +122,7 @@ function OwnShareRedirect({ grantId }: { grantId: string }) {
     const stillLoading = entry?.status === "loading" || (key != null && entry == null);
     if (!share && stillLoading && !waitedLong) return;
     done.current = true;
+    closeLaneShareTab(grantId);
     showToast({
       tone: "info",
       title: "This is your own share link",
@@ -172,8 +175,13 @@ export function LaneShareGuestPage() {
       (result) => {
         if (cancelled) return;
         setLink({ kind: "result", result });
-        // Accepted on another device of this account: the list catches up.
-        if (result.grant?.state === "active") void loadLaneShareReceived({ force: true });
+        // Accepted on another device, or a brand-new invite not yet in the
+        // 5-minute received cache: refresh the list so the sidebar and top-bar
+        // tab show it right away.
+        if (result.grant?.state === "active" || result.grant?.state === "pending") {
+          openLaneShareTab(grantId);
+          void loadLaneShareReceived({ force: true });
+        }
       },
       (error) => { if (!cancelled) setLink({ kind: "problem", problem: laneShareGuestProblem(error) }); },
     );

@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		7C0FFEE00000000000005A0C /* LaneSharePreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0FFEE00000000000005A0B /* LaneSharePreviews.swift */; };
+		7C0FFEE00000000000005A0A /* LaneShareRightsEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0FFEE00000000000005A09 /* LaneShareRightsEditor.swift */; };
 		7C0FFEE00000000000005A08 /* SettingsSharingPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0FFEE00000000000005A07 /* SettingsSharingPage.swift */; };
 		7C0FFEE00000000000005A06 /* LaneShareSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0FFEE00000000000005A05 /* LaneShareSheet.swift */; };
 		7C0FFEE00000000000005A04 /* SyncService+LaneShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0FFEE00000000000005A03 /* SyncService+LaneShare.swift */; };
@@ -640,6 +642,8 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		7C0FFEE00000000000005A0B /* LaneSharePreviews.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LaneSharePreviews.swift; path = ADE/Views/Lanes/LaneSharePreviews.swift; sourceTree = "<group>"; };
+		7C0FFEE00000000000005A09 /* LaneShareRightsEditor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LaneShareRightsEditor.swift; path = ADE/Views/Lanes/LaneShareRightsEditor.swift; sourceTree = "<group>"; };
 		7C0FFEE00000000000005A07 /* SettingsSharingPage.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SettingsSharingPage.swift; path = ADE/Views/Settings/SettingsSharingPage.swift; sourceTree = "<group>"; };
 		7C0FFEE00000000000005A05 /* LaneShareSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LaneShareSheet.swift; path = ADE/Views/Lanes/LaneShareSheet.swift; sourceTree = "<group>"; };
 		7C0FFEE00000000000005A03 /* SyncService+LaneShare.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "SyncService+LaneShare.swift"; path = "ADE/Services/SyncService+LaneShare.swift"; sourceTree = "<group>"; };
@@ -1420,6 +1424,8 @@
 				A1000000000000000000000F /* LaneManageSheet.swift */,
 				C1AE00000000000000A00012 /* LaneMoveSheet.swift */,
 				7C0FFEE00000000000005A05 /* LaneShareSheet.swift */,
+				7C0FFEE00000000000005A09 /* LaneShareRightsEditor.swift */,
+				7C0FFEE00000000000005A0B /* LaneSharePreviews.swift */,
 				C1AE00000000000000A00013 /* LaneMoveModel.swift */,
 				C1AE00000000000000A00015 /* LaneMoveSource.swift */,
 				C1AE00000000000000A00016 /* LaneMoveBackend.swift */,
@@ -2643,6 +2649,8 @@
 				B1000000000000000000000F /* LaneManageSheet.swift in Sources */,
 				C1AE00000000000000B00012 /* LaneMoveSheet.swift in Sources */,
 				7C0FFEE00000000000005A06 /* LaneShareSheet.swift in Sources */,
+				7C0FFEE00000000000005A0A /* LaneShareRightsEditor.swift in Sources */,
+				7C0FFEE00000000000005A0C /* LaneSharePreviews.swift in Sources */,
 				C1AE00000000000000B00013 /* LaneMoveModel.swift in Sources */,
 				C1AE00000000000000B00014 /* LaneMoveRuns.swift in Sources */,
 				C1AE00000000000000B00015 /* LaneMoveSource.swift in Sources */,

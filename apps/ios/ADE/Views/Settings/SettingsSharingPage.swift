@@ -24,7 +24,9 @@ struct SettingsSharingPage: View {
   }
 
   private var machines: [ProjectCopyMachine] {
-    fixtureMachines ?? ProjectCopyMachine.everyLiveCopy(sync: syncService)
+    fixtureMachines ?? ProjectCopyMachine.everyLiveCopy(sync: syncService).filter {
+      !isCloudFleetKey($0.isFocused ? syncService.focusedMachineKey : $0.id)
+    }
   }
 
   var body: some View {
@@ -181,9 +183,12 @@ final class SharingEverywhereStore {
     guard sync.supportsLaneShareList(on: machine) else {
       return { _ in Read(value: LaneShareListResult(shares: []), done: true, outdated: true) }
     }
+    let storeKey = LaneShareStatusStore.key(machine, sync: sync)
     do {
       let result = try await sync.listLaneShares(on: machine)
-      LaneShareStatusStore.shared.store(result, for: machine, sync: sync)
+      if LaneShareStatusStore.key(machine, sync: sync) == storeKey {
+        LaneShareStatusStore.shared.store(result, forKey: storeKey)
+      }
       return { _ in Read(value: result, done: true) }
     } catch let failure as LaneShareFailure where failure.code == "old_host" {
       return { _ in Read(value: LaneShareListResult(shares: []), done: true, outdated: true) }
