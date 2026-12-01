@@ -14,7 +14,8 @@ import { createTestDirectoryLink } from "../../test/symlinks";
 const keychain = new Map<string, string>();
 const securityCalls: string[][] = [];
 const written: string[] = [];
-let failReadsOf: string | null = null;
+/** Services whose every `security` call fails (a locked or hung Keychain). */
+const failing = new Set<string>();
 
 function fakeSecurity(args: string[], input?: string): { status: number; stdout: string } {
   securityCalls.push(args);
@@ -26,7 +27,7 @@ function fakeSecurity(args: string[], input?: string): { status: number; stdout:
     return { status: 0, stdout: "" };
   }
   const service = args[args.indexOf("-s") + 1]!;
-  if (service === failReadsOf) return { status: 36, stdout: "" };
+  if (failing.has(service)) return { status: 36, stdout: "" };
   const value = keychain.get(service);
   if (value === undefined) return { status: 44, stdout: "" };
   return { status: 0, stdout: args.includes("-w") ? `${value}\n` : "" };
@@ -74,7 +75,7 @@ beforeEach(() => {
   keychain.clear();
   securityCalls.length = 0;
   written.length = 0;
-  failReadsOf = null;
+  failing.clear();
   forgetResolvedAdeDirs();
 });
 
@@ -121,14 +122,43 @@ describe("migrateMachineHomeAtStart: Claude Keychain carry for a home that alrea
   it("tries again at the next start when the Keychain did not answer", async () => {
     movedHome(["work"]);
     keychain.set(oldName("work"), login("work"));
-    failReadsOf = oldName("work");
+    failing.add(oldName("work"));
 
     await start();
     expect(keychain.has(newName("work"))).toBe(false);
 
-    failReadsOf = null;
+    failing.clear();
     await start();
     expect(keychain.get(newName("work"))).toBe(login("work"));
+  });
+});
+
+describe("migrateMachineHomeAtStart: a Keychain that does not answer costs a bounded start", () => {
+  it("stops the carry at the first call that fails, without trying the other accounts", async () => {
+    movedHome(["one", "two", "three"]);
+    for (const account of ["one", "two", "three"]) keychain.set(oldName(account), login(account));
+    for (const account of ["one", "two", "three"]) failing.add(newName(account));
+
+    await start();
+
+    // The first account's first call failed; no other account was tried.
+    expect(securityCalls).toHaveLength(1);
+  });
+
+  it("gives up for good after three starts that could not finish", async () => {
+    movedHome(["work"]);
+    keychain.set(oldName("work"), login("work"));
+    failing.add(oldName("work"));
+    const warn = vi.fn();
+
+    for (let attempt = 0; attempt < 3; attempt += 1) await migrateMachineHomeAtStart({ env: {}, logger: { warn } });
+    expect(warn.mock.calls.filter(([event]) => event === "daex_dir.claude_keychain_carry_gave_up")).toHaveLength(1);
+
+    securityCalls.length = 0;
+    failing.clear();
+    await start();
+    expect(securityCalls).toEqual([]);
+    expect(keychain.has(newName("work"))).toBe(false);
   });
 });
 

@@ -188,14 +188,16 @@ export async function migrateMachineHomeAtStart(args: {
   if (outcome.action === "moved" || (outcome.action === "current" && outcome.linked)) {
     // macOS keeps each DAEX Claude account's login under a name hashed from
     // its folder path, which the move changed (`claudeKeychainCarry.ts`).
-    // Also at a later start: a home that moved without the carry gets it
-    // once. After that, one file check.
+    // Also at a later start: a home that moved without the carry gets it,
+    // at most `MAX_CARRY_ATTEMPTS` times. After that, one file read. The log
+    // lines hold counts only: a folder path names the person.
     try {
       const carry = carryClaudeKeychainLoginsOnce(legacyHome, currentHome);
       if (carry?.carried) args.logger?.info?.("daex_dir.claude_keychain_carried", { carried: carry.carried });
-      if (carry?.problems.length) args.logger?.warn?.("daex_dir.claude_keychain_carry_failed", { problems: carry.problems.length });
+      if (carry?.state === "trying") args.logger?.warn?.("daex_dir.claude_keychain_carry_failed", { attempts: carry.attempts });
+      if (carry?.state === "gave-up") args.logger?.warn?.("daex_dir.claude_keychain_carry_gave_up", { attempts: carry.attempts });
     } catch (error) {
-      args.logger?.warn?.("daex_dir.claude_keychain_carry_failed", { error: error instanceof Error ? error.message : String(error) });
+      args.logger?.warn?.("daex_dir.claude_keychain_carry_failed", { error: (error as NodeJS.ErrnoException)?.code ?? "threw" });
     }
   }
   if (outcome.action === "moved" || outcome.action === "current") {
