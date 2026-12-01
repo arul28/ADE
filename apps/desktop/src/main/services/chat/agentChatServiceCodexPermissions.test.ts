@@ -145,6 +145,26 @@ describe("createAgentChatService", () => {
       expect(raised.codexApprovalPolicy).toBe("never");
     });
 
+    it("never raises a chat past its current level on a provider switch that names no level", async () => {
+      const { service } = createService();
+      const chat = await service.createSession({
+        laneId: "lane-1",
+        provider: "codex",
+        model: "gpt-5.5",
+        codexSandbox: "danger-full-access",
+        codexApprovalPolicy: "never",
+      });
+      // The picker moves the chat to Claude with Claude's own control: Ask.
+      await service.updateSession({ sessionId: chat.id, modelId: "anthropic/claude-sonnet-5", claudePermissionMode: "default" });
+
+      // The fallback chain moves it back with no permission fields at all.
+      const back = await service.updateSession({ sessionId: chat.id, modelId: "openai/gpt-5.5" });
+
+      expect(back.provider).toBe("codex");
+      expect(back.codexSandbox).toBe("workspace-write");
+      expect(back.codexApprovalPolicy).toBe("on-request");
+    });
+
     // Devin reads its mode from its own field, then the ACP value, then the
     // generic word (where `default` is Code, which edits). The ceiling must
     // judge the mode Devin will run, by every route an agent has.

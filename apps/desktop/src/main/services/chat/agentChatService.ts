@@ -368,6 +368,7 @@ import {
   buildFittedTranscriptReplay,
   buildTranscriptReplayDocument,
   CODEX_APP_SERVER_INPUT_MAX_CHARS,
+  CROSS_PROVIDER_REPLAY_USER_DIVIDER,
   fitTranscriptReplayTextToBudget,
   replayContextSharePercent,
   replayMaxCharsForProvider,
@@ -448,6 +449,7 @@ import {
   permissionCeilingClamp,
   permissionFieldsForLevel,
   permissionLevelLabel,
+  permissionLevelRank,
   sessionPermissionLevel,
   type PermissionLevel,
   type SessionPermissionFields,
@@ -11532,6 +11534,28 @@ function applyCodexCloudFullAccess(
   session.permissionMode = syncLegacyPermissionMode(session) ?? session.permissionMode;
 }
 
+/**
+ * A move onto another provider that names no permission fields (the fallback
+ * chain, an agent, the CLI) runs at most at the level the chat has now. Each
+ * provider keeps its own fields across a switch, so without this a chain that
+ * moved back to Codex ran with the full access set there before, after the
+ * person had lowered the chat on Claude. Fields at or below the level are kept,
+ * so a return restores the person's own pick there. Kimi has no auto-edit
+ * mode (its dialect refuses one): an auto-edit carried from another ACP agent
+ * runs as Kimi's ask mode, the same fail-closed mapping as the generic word.
+ * `session.provider` is the provider the chat moves to.
+ */
+function capPermissionsForProviderSwitch(session: AgentChatSession, previousProvider: AgentChatProvider): void {
+  const current = sessionPermissionLevel({ ...session, provider: previousProvider }, "ask");
+  const carried = sessionPermissionLevel(session, "full-auto");
+  if (permissionLevelRank(carried) > permissionLevelRank(current)) {
+    Object.assign(session, permissionFieldsForLevel(session.provider, current));
+  }
+  if (session.provider === "kimi" && session.acpPermissionMode === "auto-edit") {
+    session.acpPermissionMode = "default";
+  }
+}
+
 function isSessionCodexFullAuto(
   session: Pick<
     AgentChatSession,
@@ -14310,7 +14334,12 @@ export function createAgentChatService(args: {
    * effort: the worst case of a failed write is one more turn resuming a thread
    * the provider will reject, which is the state we were already in.
    */
-  const forgetProviderThreadPointer = (managed: ManagedChatSession): void => {
+  const forgetProviderThreadPointer = (
+    managed: ManagedChatSession,
+    /** A move to another provider: the old provider's ACP config options go with its session. */
+    options?: { dropAcpConfigSnapshot?: boolean },
+  ): void => {
+    if (options?.dropAcpConfigSnapshot) delete managed.session.acpConfigSnapshot;
     delete managed.session.threadId;
     delete managed.session.piSessionId;
     delete managed.session.piSessionFile;
@@ -14361,6 +14390,7 @@ export function createAgentChatService(args: {
       delete next.piSessionId;
       delete next.piSessionFile;
       delete next.museSessionId;
+      if (options?.dropAcpConfigSnapshot) delete next.acpConfigSnapshot;
       fs.mkdirSync(path.dirname(managed.metadataPath), { recursive: true });
       writeJsonWithPrevious(managed.metadataPath, next, {
         validate: isPersistedChatStateShape,
@@ -19561,6 +19591,29 @@ export function createAgentChatService(args: {
     persistChatState(managed);
   };
 
+  /**
+   * For a turn that failed: restages what it consumed unless the provider
+   * already answered it (any output of the turn means the agent has the
+   * message, and a second copy of the replay would double its history).
+   */
+  const restoreTurnContextIfUnanswered = (
+    managed: ManagedChatSession,
+    consumed: ConsumedTurnContextPrefix | null | undefined,
+    turnId: string,
+  ): void => {
+    if (!consumed) return;
+    if (managed.bufferedText?.turnId === turnId) return;
+    const answered = (eventHistoryBySession.get(managed.session.id) ?? []).some(({ event }) =>
+      (event as { turnId?: unknown }).turnId === turnId
+      && (event.type === "text"
+        || event.type === "reasoning"
+        || event.type === "tool_call"
+        || event.type === "tool_result"
+        || event.type === "command"
+        || event.type === "file_change"));
+    if (!answered) restoreConsumedTurnContext(managed, consumed);
+  };
+
   const consumePendingTurnContextPrefix = (
     managed: ManagedChatSession,
     skip: boolean,
@@ -19578,8 +19631,9 @@ export function createAgentChatService(args: {
       // The restart note is a few short lines and is never cut; the replay and
       // continuity sections share whatever room is left.
       const restartNoteChars = restartNote ? restartNote.length + 64 : 0;
+      const dividerChars = hadReplay ? CROSS_PROVIDER_REPLAY_USER_DIVIDER.length + 2 : 0;
       const budget = Number.isFinite(maxComposedChars)
-        ? Math.max(0, Math.floor(maxComposedChars) - restartNoteChars)
+        ? Math.max(0, Math.floor(maxComposedChars) - restartNoteChars - dividerChars)
         : 0;
       replay = fitTranscriptReplayTextToBudget(replay, budget);
       const reconstructionPrefix = "System context (DAEX continuity, do not echo verbatim):\n";
@@ -19630,6 +19684,9 @@ export function createAgentChatService(args: {
     if (reconstruction) {
       parts.push(`System context (DAEX continuity, do not echo verbatim):\n${reconstruction}`);
     }
+    // Every provider puts the person's message right after this prefix; with
+    // a replay in it, a clear line says where the old transcript ends.
+    if (replay) parts.push(CROSS_PROVIDER_REPLAY_USER_DIVIDER);
     return {
       composed: parts.join("\n\n"),
       replay,
@@ -32026,6 +32083,8 @@ export function createAgentChatService(args: {
     if (managed.runtime?.kind === "cursor") {
       const rt = managed.runtime;
       clearCursorSdkSilenceWatch(rt);
+      // Released here: a run still settling must not release it again.
+      rt.pendingModelSwitchReset = false;
       settleCursorPermissionWaiters(
         managed,
         rt,
@@ -36099,10 +36158,13 @@ export function createAgentChatService(args: {
     const bumpClaudeIdleDeadline = (): void => { /* no-op */ };
     runtime.pauseIdleWatchdog = () => {};
     runtime.resumeIdleWatchdog = () => {};
+    /** The staged context this turn took, until Claude has the message: a failure before then restages it. */
+    let undispatchedTurnContext: ConsumedTurnContextPrefix | null = null;
 
     try {
       const providerSlashCommand = args.providerSlashCommand === true;
       const consumedTurnContext = consumePendingTurnContextPrefix(managed, providerSlashCommand);
+      undispatchedTurnContext = consumedTurnContext;
       // Remember the handoff replay this turn carries: an overflow on a turn
       // that carried one is fixed by shortening the replay, not by compacting.
       if (consumedTurnContext?.replay) {
@@ -36213,6 +36275,7 @@ export function createAgentChatService(args: {
         throw new Error("Claude's live input stream closed before the turn could be dispatched.");
       }
       pushClaudeMessage(managed, runtime, runtime.inputPump, messageToSend);
+      undispatchedTurnContext = null;
       chatSendTiming.mark(managed.session.id, "promptWritten");
       captureTurnBeforeSha(managed);
       settleClaudeInitialInputDispatch(runtime);
@@ -38346,6 +38409,10 @@ export function createAgentChatService(args: {
       }
     } catch (error) {
       const failedBeforeBackendDispatch = Boolean(onBackendDispatched);
+      // Claude never got the message, so the replay and continuity it carried
+      // wait for the next send instead of being lost with this one.
+      if (undispatchedTurnContext) restoreConsumedTurnContext(managed, undispatchedTurnContext);
+      undispatchedTurnContext = null;
       // Read before this branch reaps the session below: a signal ADE sends
       // from here on is its own cleanup, not the cause of the failure.
       const adeSignalledProcess = claudeSubprocessReaper.terminatedByAdeSince(managed.session.id, turnStartedAt);
@@ -40222,10 +40289,12 @@ export function createAgentChatService(args: {
     let acpLaneGuidance: string | null = null;
     /** Whether the background watcher was told this turn began; only then may it hear the end. */
     let backgroundTurnStarted = false;
+    let consumedTurnContext: ConsumedTurnContextPrefix | null = null;
     try {
       const slashRoute = await resolveAcpSlashRoute(managed, runtime, args);
       let prompt = slashRoute.body;
-      const pendingContext = consumePendingTurnContextPrefix(managed, slashRoute.agentCommand)?.composed;
+      consumedTurnContext = consumePendingTurnContextPrefix(managed, slashRoute.agentCommand);
+      const pendingContext = consumedTurnContext?.composed;
       if (pendingContext) prompt = `${pendingContext}\n\n${prompt}`;
       if (devinCloudTurn) {
         // ADE's lane guidance describes this machine (paths, the `ade` CLI);
@@ -40338,6 +40407,7 @@ export function createAgentChatService(args: {
       });
       persistChatState(managed);
     } catch (error) {
+      restoreTurnContextIfUnanswered(managed, consumedTurnContext, turnId);
       markSessionIdleWithFreshCache(managed);
       if (backgroundTurnStarted) runtime.backgroundWork?.turnEnded();
       const message = error instanceof Error ? error.message : String(error);
@@ -41610,9 +41680,12 @@ export function createAgentChatService(args: {
     const outcomePromise = new Promise<MuseTurnOutcome>((resolve) => {
       runtime.turnWaiters.set(turnId, resolve);
     });
+    /** What this turn consumed, until Muse accepts `turn/start`: a failure before then restages it. */
+    let undispatchedTurnContext: ConsumedTurnContextPrefix | null = null;
     try {
       let prompt = args.promptText;
-      const pendingContext = consumePendingTurnContextPrefix(managed, false)?.composed;
+      undispatchedTurnContext = consumePendingTurnContextPrefix(managed, false);
+      const pendingContext = undispatchedTurnContext?.composed;
       if (pendingContext) prompt = `${pendingContext}\n\n${prompt}`;
       if (!runtime.instructionsDelivered) {
         // MSP has no system-prompt field: ADE's framing (or a personal chat's
@@ -41656,6 +41729,7 @@ export function createAgentChatService(args: {
         ifBusy: "queue",
         ...(effort ? { reasoningEffort: effort } : {}),
       }, { commandId: turnId });
+      undispatchedTurnContext = null;
       runtime.instructionsDelivered = true;
       // A Stop that landed while `turn/start` was in flight reached Muse before
       // the turn existed (MSP: an interrupt is admitted, not guaranteed).
@@ -41704,6 +41778,7 @@ export function createAgentChatService(args: {
       persistChatState(managed);
     } catch (error) {
       runtime.turnWaiters.delete(turnId);
+      if (undispatchedTurnContext) restoreConsumedTurnContext(managed, undispatchedTurnContext);
       markSessionIdleWithFreshCache(managed);
       void emitTurnDiffSummaryIfChanged(managed, turnId);
       if (runtime.interrupted) {
@@ -42024,9 +42099,11 @@ export function createAgentChatService(args: {
       state: runtime.eventMapperState,
       status,
     });
+    let consumedTurnContext: ConsumedTurnContextPrefix | null = null;
     try {
       let prompt = args.promptText;
-      const pendingContext = consumePendingTurnContextPrefix(managed, false)?.composed;
+      consumedTurnContext = consumePendingTurnContextPrefix(managed, false);
+      const pendingContext = consumedTurnContext?.composed;
       if (pendingContext) {
         prompt = `${pendingContext}\n\n${prompt}`;
       }
@@ -42054,6 +42131,7 @@ export function createAgentChatService(args: {
       emitChatEvent(managed, doneEvent);
       persistChatState(managed);
     } catch (error) {
+      restoreTurnContextIfUnanswered(managed, consumedTurnContext, turnId);
       markSessionIdleWithFreshCache(managed);
       const message = error instanceof Error ? error.message : String(error);
       const interrupted = !runtime.workerFailed && (runtime.interrupted || isAbortRelatedError(error));
@@ -43025,6 +43103,8 @@ export function createAgentChatService(args: {
     const client = runtime.handle.client;
     const sessionID = runtime.handle.sessionId;
     let startWatchdog: ReturnType<typeof setTimeout> | null = null;
+    /** What this turn consumed; OpenCode refusing the prompt restages it. */
+    let consumedTurnContext: ConsumedTurnContextPrefix | null = null;
     try {
       // Agent (permissions), session rules, and model (with the effort/Fast
       // variant) live on the OpenCode session. They are checked against the
@@ -43056,7 +43136,8 @@ export function createAgentChatService(args: {
           label: attachmentLabels[index]?.token,
         })),
       );
-      const pendingContext = consumePendingTurnContextPrefix(managed, providerSlashCommand)?.composed;
+      consumedTurnContext = consumePendingTurnContextPrefix(managed, providerSlashCommand);
+      const pendingContext = consumedTurnContext?.composed;
       // OpenCode reads every file it is handed, so a reference-only attachment
       // is left to the path hint above instead.
       const files = openCodePromptFiles(resolvedAttachments
@@ -43093,6 +43174,7 @@ export function createAgentChatService(args: {
         await client.session.prompt({ sessionID, text, ...(files.length ? { files } : {}) });
       }
       turn.admittedAt = Date.now();
+      consumedTurnContext = null;
       args.onBackendDispatched?.();
       // OpenCode has the prompt: messages a limit held join its inbox behind it.
       restoreUsageLimitHeldSteers(managed, { promptSentOn: runtime });
@@ -43106,6 +43188,8 @@ export function createAgentChatService(args: {
       if (error instanceof OpenCodeSessionInPersonalStoreError || isOpenCodeNotFoundError(error)) {
         managed.runtimeInvalidated = true;
       }
+      // OpenCode never admitted the prompt, so the next send carries it again.
+      if (consumedTurnContext) restoreConsumedTurnContext(managed, consumedTurnContext);
       finishOpenCodeTurn(managed, runtime, { status: "failed", error });
       // Held messages this turn never sent go next, as turns of their own.
       restoreUsageLimitHeldSteers(managed, { promptSentOn: runtime });
@@ -65059,6 +65143,13 @@ export function createAgentChatService(args: {
       if (pendingModelSwitchReset && managed.runtime === runtime && !managed.closed) {
         refreshReconstructionContext(managed);
         teardownRuntime(managed, "model_switch");
+      } else if (pendingModelSwitchReset && managed.runtime !== runtime) {
+        // A switch to another provider made mid-run gave the chat that
+        // provider's runtime, so no teardown reaches this one: release its
+        // worker here, or it outlives the switch. (A teardown that did reach
+        // it cleared the flag, so this never releases twice.)
+        clearCursorSdkSilenceWatch(runtime);
+        releaseCursorSdkConnection(runtime.poolKey, runtime.poolGeneration);
       }
     }
 
@@ -65886,6 +65977,13 @@ export function createAgentChatService(args: {
       if (pendingModelSwitchReset && managed.runtime === runtime && !managed.closed) {
         refreshReconstructionContext(managed);
         teardownRuntime(managed, "model_switch");
+      } else if (pendingModelSwitchReset && managed.runtime !== runtime) {
+        // A switch to another provider made mid-run gave the chat that
+        // provider's runtime, so no teardown reaches this one: release its
+        // worker here, or it outlives the switch. (A teardown that did reach
+        // it cleared the flag, so this never releases twice.)
+        clearCursorSdkSilenceWatch(runtime);
+        releaseCursorSdkConnection(runtime.poolKey, runtime.poolGeneration);
       }
     }
     return { runId: completedRunId ?? "", status: turnStatus };
@@ -67710,6 +67808,8 @@ export function createAgentChatService(args: {
       restoreUsageLimitHeldSteers(managed, { promptSentOn: runtime });
       return;
     }
+    /** What this turn consumed, until Copilot takes the prompt: a failure before then restages it. */
+    let undispatchedTurnContext: ConsumedTurnContextPrefix | null = null;
     try {
       const prepared = await copilotSdkAttachments(managed, args.resolvedAttachments);
       const attachments = prepared.attachments;
@@ -67744,7 +67844,8 @@ export function createAgentChatService(args: {
             // state, the conversation tail; a lane directive) rides the prompt
             // as it does on every other provider. Copilot never consumed it, so
             // a CTO on Copilot ran without its notes or its own recent turns.
-            const reconstructionContext = consumePendingTurnContextPrefix(managed, false)?.composed;
+            undispatchedTurnContext = consumePendingTurnContextPrefix(managed, false);
+            const reconstructionContext = undispatchedTurnContext?.composed;
             if (reconstructionContext) promptText = `${reconstructionContext}\n\n${promptText}`;
           }
           copilotBreadcrumb("turn sent", {
@@ -67755,6 +67856,7 @@ export function createAgentChatService(args: {
             command: displayPrompt ? displayPrompt.split(/\s/)[0] : null,
           });
           await runtime.sdk.send(managed.session.id, promptText, attachments, undefined, agentMode, displayPrompt);
+          undispatchedTurnContext = null;
           // Copilot has the prompt: messages a limit held queue behind it.
           restoreUsageLimitHeldSteers(managed, { promptSentOn: runtime });
         }
@@ -67789,6 +67891,7 @@ export function createAgentChatService(args: {
       persistDeliveredLaneDirectiveKey(managed, args.laneDirectiveKey);
       persistChatState(managed);
     } catch (error) {
+      if (undispatchedTurnContext) restoreConsumedTurnContext(managed, undispatchedTurnContext);
       runtime.busy = false;
       runtime.activeTurnId = null;
       runtime.turnSettled?.(runtime.interrupted);
@@ -68097,13 +68200,17 @@ export function createAgentChatService(args: {
 
     const turnStartedAt = Date.now();
     let shouldDeliverQueuedSteer = false;
+    let consumedTurnContext: ConsumedTurnContextPrefix | null = null;
     try {
       let composed = args.promptText;
-      const reconstructionContext = consumePendingTurnContextPrefix(managed, false)?.composed;
+      consumedTurnContext = consumePendingTurnContextPrefix(managed, false);
+      const reconstructionContext = consumedTurnContext?.composed;
       if (reconstructionContext) {
         composed = `${reconstructionContext}\n\n${composed}`;
       }
       if (runtime.interrupted) {
+        // Stopped before Droid got the prompt: the next send carries the context.
+        if (consumedTurnContext) restoreConsumedTurnContext(managed, consumedTurnContext);
         setSessionIdle(managed);
         emitChatEvent(managed, { type: "status", turnStatus: "interrupted", turnId });
         for (const ev of mapStopReasonToTerminalEvents({
@@ -68120,6 +68227,8 @@ export function createAgentChatService(args: {
 
       await ensureDroidSessionState(managed, runtime);
       if (runtime.interrupted) {
+        // Stopped before Droid got the prompt: the next send carries the context.
+        if (consumedTurnContext) restoreConsumedTurnContext(managed, consumedTurnContext);
         setSessionIdle(managed);
         emitChatEvent(managed, { type: "status", turnStatus: "interrupted", turnId });
         for (const ev of mapStopReasonToTerminalEvents({
@@ -68218,6 +68327,7 @@ export function createAgentChatService(args: {
     } catch (error) {
       const failedBeforeDispatch = runtime.pendingDispatchAck?.turnId === turnId;
       if (failedBeforeDispatch) runtime.pendingDispatchAck = undefined;
+      restoreTurnContextIfUnanswered(managed, consumedTurnContext, turnId);
       markSessionIdleWithFreshCache(managed);
       const descriptor = resolveSessionModelDescriptor(managed.session);
       const classified = classifyProviderHostError(
@@ -82290,6 +82400,10 @@ export function createAgentChatService(args: {
     // the generic word rewrites the provider's native fields first, then any
     // explicit native field is layered on top.
     const after = { ...managed.session, provider };
+    // The cap the switch itself applies when the update names no level.
+    if (provider !== managed.session.provider && !update.touchesPermissions) {
+      capPermissionsForProviderSwitch(after, managed.session.provider);
+    }
     if (permissionMode !== undefined) applyLegacyPermissionModeToNativeControls(after, permissionMode);
     Object.assign(after, update.nativePermissionPatch);
     // Devin's mode as the update will leave it (an ACP value alone moves it too).
@@ -82610,6 +82724,17 @@ export function createAgentChatService(args: {
     } else if (modelId !== undefined) {
       requestedModel = await resolveRequestedModelSwitch(modelId);
     }
+    // The CTO steers its own running turns, so it may only move to a provider
+    // that can take a message mid-turn (the same rule its thread starts with).
+    if (
+      requestedModel
+      && managed.session.identityKey === "cto"
+      && !providerSupportsLiveRedirect(requestedModel.nextProvider)
+    ) {
+      throw new Error(
+        "The CTO needs a model that can steer a live turn: Claude, Codex, Cursor, OpenCode or Copilot. Pick one of those.",
+      );
+    }
     // New servers are judged against the provider the chat lands on, so a
     // request that changes both is checked as one move.
     const nextCallerMcpServers = requestedMcpServers !== undefined
@@ -82833,13 +82958,19 @@ export function createAgentChatService(args: {
         if (nextProvider === "claude") managed.claudeFreshThreadPending = true;
       }
       if (previousProvider !== nextProvider || freshThreadForRoute) {
-        delete managed.session.threadId;
-        // An ACP session id belongs to the provider that minted it. Carried
-        // onto the next provider, a deliberate switch looks like a session
-        // the agent no longer has (a `new` entry under a stored id), which
-        // warns about a lost conversation and stacks the tail on the full
-        // replay staged below. `runtimeInvalidated` drops the persisted copy.
-        delete managed.seededAcpSessionId;
+        // Every provider's thread pointer goes, in memory and on disk: the
+        // replay staged below carries the conversation. A pointer kept from
+        // an earlier stint on the target (Claude's SDK session, a Cursor
+        // agent, a Muse session) was resumed on a round trip AND got the
+        // replay, so the model saw the history twice. An ACP session id
+        // carried onto the next provider looked like a session the agent no
+        // longer has, warning about a lost conversation.
+        // The old provider's ACP config options go too: they describe a
+        // session that is gone, and the new one reports its own when it opens.
+        if (!freshThreadForRoute) {
+          forgetProviderThreadPointer(managed, { dropAcpConfigSnapshot: true });
+          if (nextProvider === "claude") managed.claudeFreshThreadPending = true;
+        }
         managed.runtimeInvalidated = true;
         managed.acpReasoningEffortInvalidated = false;
         clearDeliveredDirectiveEpoch(managed);
@@ -82853,11 +82984,28 @@ export function createAgentChatService(args: {
             nextProvider,
           );
         }
-      } else if (previousProvider === "codex" && !liveCodexSettings) {
+      } else if (previousProvider === "codex" && !liveCodexSettings && launchRouteChanged) {
+        // A preset brings its own endpoint, which cannot resume the thread the
+        // old route wrote: a new thread starts with the transcript replayed.
+        // Any other Codex-to-Codex switch with no live thread to update keeps
+        // its thread: the next `thread/resume` and every `turn/start` name the
+        // chat's model, so the new model continues the same conversation
+        // (dropping it used to start an empty thread with no replay).
         delete managed.session.threadId;
         managed.runtimeInvalidated = true;
         managed.acpReasoningEffortInvalidated = false;
         clearDeliveredDirectiveEpoch(managed);
+        if (managed.session.identityKey !== "cto") {
+          stageTranscriptReplayOnSession(
+            managed,
+            readTranscriptEnvelopes(managed, { includeBuffered: true }),
+            descriptor?.contextWindow,
+            nextProvider,
+          );
+        }
+      }
+      if (previousProvider !== nextProvider && !touchesPermissions) {
+        capPermissionsForProviderSwitch(managed.session, previousProvider);
       }
       sessionService.updateMeta({
         sessionId,
@@ -82910,6 +83058,15 @@ export function createAgentChatService(args: {
         managed.session.reasoningEffort = validateSessionReasoningEffort({
           provider: nextProvider,
           effort: requested,
+          descriptor,
+          tiers: nextPreset.tiers,
+        });
+      } else if (modelChanged && managed.session.reasoningEffort) {
+        // The level the chat kept must be one the new model offers, or the
+        // model's own default: Droid and Copilot never check it again on send.
+        managed.session.reasoningEffort = validateSessionReasoningEffort({
+          provider: nextProvider,
+          effort: managed.session.reasoningEffort,
           descriptor,
           tiers: nextPreset.tiers,
         });

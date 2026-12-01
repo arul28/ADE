@@ -1,11 +1,13 @@
 import {
   AgentChatEventEnvelope,
   claudeSdkCreateSessionCompat,
+
   createAgentChatService,
   createClaudeStreamFixture,
   createService,
   detectAllAuth,
   fs,
+  installClaudeResponseFixture,
   installRealTranscriptParser,
   makeDefaultClaudeSession,
   mockState,
@@ -1610,6 +1612,50 @@ describe("createAgentChatService", () => {
       expect(updated.provider).toBe("codex");
       expect(persisted.pendingTranscriptReplay).toContain("Seamless replay-fork on model change.");
       expect(persisted.pendingTranscriptReplay).toContain("verbatim replay");
+    });
+
+    it("starts a new Claude thread with the replay on a round trip, never the old one as well", async () => {
+      const { send } = installClaudeResponseFixture({ sdkSessionId: "sdk-round-trip", responseText: "Noted." });
+      const { service } = createService();
+      const session = await service.createSession({ laneId: "lane-1", provider: "claude", model: "sonnet" });
+      await service.sendMessage({ sessionId: session.id, text: "Remember the round trip." }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(readPersistedChatState(session.id).sdkSessionId).toBe("sdk-round-trip"));
+
+      await service.updateSession({ sessionId: session.id, modelId: "openai/gpt-5.5" });
+      const back = await service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
+
+      expect(back.provider).toBe("claude");
+      // Back on Claude, the chat waits for a new thread, across a restart too:
+      // neither its saved SDK session nor the lane's pointer to it is resumed.
+      const persisted = readPersistedChatState(session.id);
+      expect(persisted.claudeFreshThreadPending).toBe(true);
+      expect(persisted.sdkSessionId).toBeUndefined();
+
+      await service.sendMessage({ sessionId: session.id, text: "Still there?" }, { awaitDispatch: true });
+      // The new thread learns the conversation from the replay instead.
+      await vi.waitFor(() => expect(send.mock.calls.some((call) => JSON.stringify(call[0]).includes("Still there?"))).toBe(true));
+      const firstPrompt = send.mock.calls
+        .map((call) => JSON.stringify(call[0]))
+        .find((sent) => sent.includes("Still there?"));
+      expect(firstPrompt).toContain("Remember the round trip.");
+    });
+
+    it("keeps the replay for the next send when the first turn after a switch fails before Claude gets it", async () => {
+      const { service } = createService();
+      const session = await service.createSession({ laneId: "lane-1", provider: "claude", model: "sonnet" });
+      await service.sendMessage({ sessionId: session.id, text: "Carry this across." }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(session.status).toBe("idle"));
+      await service.updateSession({ sessionId: session.id, modelId: "openai/gpt-5.5" });
+      // Claude cannot start: the turn fails before its message is written.
+      vi.mocked(claudeSdkCreateSessionCompat).mockImplementation(() => {
+        throw new Error("Claude Code failed to start.");
+      });
+      await service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
+
+      await service.sendMessage({ sessionId: session.id, text: "First turn on Claude." }).catch(() => undefined);
+      await vi.waitFor(() => expect(session.status).toBe("idle"));
+
+      expect(readPersistedChatState(session.id).pendingTranscriptReplay).toContain("Carry this across.");
     });
 
     it("changes only the model when switching models with independent settings selected", async () => {
