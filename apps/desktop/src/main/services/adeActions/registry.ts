@@ -19,6 +19,7 @@ import { parseGitHubIssueCreateInput, parseGitHubIssueUpdate } from "../../../sh
 import { parseGitHubIssueListState } from "../../../shared/githubIssueList";
 import type { IntegrationConnectRequestResult } from "../../../shared/integrationConnect";
 import type { AdeCardPayload } from "../../../shared/adeCard";
+import type { AgentChatSetFallbackChainArgs } from "../../../shared/chatFallbackChain";
 import { readImageFileAsDataUrl } from "../chat/imageAttachmentConverter";
 import { createAttachmentPartStore, type AttachmentPartArgs, type AttachmentPartStore } from "../chat/chatAttachmentParts";
 import { createHash } from "node:crypto";
@@ -379,6 +380,7 @@ import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/pro
 import { machineSecretTempFiles } from "../secrets/secretTempFiles";
 import { isClaudePromptCacheTtl } from "../../../shared/claudePromptCache";
 import { BRAND } from "../../../shared/brand";
+import { resolveAdeLayout } from "../../../shared/adeLayout";
 
 export { ADE_ACTION_DOMAIN_NAMES } from "./domains";
 export type { AdeActionDomain } from "./domains";
@@ -1741,6 +1743,29 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
       return agentChatService.switchAccount({
         sessionId: requireNonEmptyString(record.sessionId, "sessionId"),
         instanceId: requireNonEmptyString(record.instanceId, "instanceId"),
+      });
+    };
+  }
+  if (typeof base.getFallbackChain === "function") {
+    service.getFallbackChain = (args?: unknown) => {
+      const record = readObjectActionArg(args, "chat.getFallbackChain");
+      return agentChatService.getFallbackChain({
+        sessionId: requireNonEmptyString(record.sessionId, "sessionId"),
+      });
+    };
+  }
+  if (typeof base.setFallbackChain === "function") {
+    service.setFallbackChain = (args?: unknown) => {
+      const record = readObjectActionArg(args, "chat.setFallbackChain");
+      if (!("chain" in record)) {
+        throw new Error("chat.setFallbackChain needs { sessionId, chain } (chain: null clears it).");
+      }
+      // The runtime stamps `runtimeActor` (an agent's chain is checked
+      // against its permission ceiling); a caller-sent one never reaches here.
+      return agentChatService.setFallbackChain({
+        sessionId: requireNonEmptyString(record.sessionId, "sessionId"),
+        chain: (record.chain ?? null) as AgentChatSetFallbackChainArgs["chain"],
+        ...(record.runtimeActor ? { runtimeActor: record.runtimeActor as AgentChatSetFallbackChainArgs["runtimeActor"] } : {}),
       });
     };
   }
@@ -3910,6 +3935,22 @@ function buildLinearIssueTrackerDomainService(runtime: AdeRuntime): OpaqueServic
     },
     async getIssuePickerData() {
       return await tracker.getIssuePickerData();
+    },
+    // The pictures go into this project's cache on this machine, never a
+    // folder the caller names.
+    async fetchIssueImages(args?: unknown) {
+      const actionArgs = asActionRecord(args);
+      const issueId = typeof actionArgs.issueId === "string" ? actionArgs.issueId.trim() : "";
+      if (!issueId) throw new Error("fetchIssueImages requires issueId.");
+      const scope = actionArgs.scope === "issue" || actionArgs.scope === "comments" ? actionArgs.scope : "all";
+      return await tracker.fetchIssueImages({ issueId, scope, cacheDir: resolveAdeLayout(runtime.projectRoot).cacheDir });
+    },
+    async markIssueDuplicate(args?: unknown) {
+      const actionArgs = asActionRecord(args);
+      const issueId = typeof actionArgs.issueId === "string" ? actionArgs.issueId.trim() : "";
+      const duplicateOfId = typeof actionArgs.duplicateOfId === "string" ? actionArgs.duplicateOfId.trim() : "";
+      if (!issueId || !duplicateOfId) throw new Error("markIssueDuplicate requires issueId and duplicateOfId.");
+      return await tracker.markIssueDuplicate({ issueId, duplicateOfId });
     },
   };
 }

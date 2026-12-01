@@ -124,6 +124,12 @@ enum CloudNoComputerPreviews {
       return AnyView(CloudModelsFixture())
     case "duo-cloud-lanes":
       return AnyView(CloudLanesFixture())
+    case "duo-cloud-new-chat-free":
+      // The real New Chat page of an account project with no computer's copy:
+      // it opens on DAEX Cloud, nothing is signed in on the account, and the
+      // DAEX Free Models reach it with no answer yet, so the draft starts on
+      // one; Send opens the one-time sheet (`WorkCloudFreeModelsAskSheet`).
+      return AnyView(CloudFreeNewChatFixture())
     default:
       return nil
     }
@@ -142,6 +148,21 @@ enum CloudNoComputerFixtureData {
       {"provider":"codex","label":"Codex","remoteSignIn":"device","defaultModelId":"openai/gpt-5.1-codex","models":[{"id":"openai/gpt-5.1-codex","displayName":"GPT-5.1 Codex"}]},
       {"provider":"qwen","label":"Qwen","remoteSignIn":"api_key","defaultModelId":"qwen/qwen3-coder","models":[{"id":"qwen/qwen3-coder","displayName":"Qwen3 Coder"}]},
       {"provider":"antigravity","label":"Antigravity","remoteSignIn":"desktop","defaultModelId":"antigravity/gemini-3-pro","models":[{"id":"antigravity/gemini-3-pro","displayName":"Gemini 3 Pro"}]}
+    ]}
+    """#)
+  }
+
+  /// DAEX Cloud's list for a client that knows free models: the DAEX Free
+  /// Models and OpenCode Zen's Big Pickle in OpenCode's group.
+  static var freeCatalog: CloudModelCatalog {
+    decode(#"""
+    {"providers":[
+      {"provider":"claude","label":"Claude","remoteSignIn":"url_paste","defaultModelId":"anthropic/claude-sonnet-4-5","models":[{"id":"anthropic/claude-sonnet-4-5","displayName":"Claude Sonnet 4.5"}]},
+      {"provider":"codex","label":"Codex","remoteSignIn":"device","defaultModelId":"openai/gpt-5.1-codex","models":[{"id":"openai/gpt-5.1-codex","displayName":"GPT-5.1 Codex"}]},
+      {"provider":"opencode","label":"OpenCode","remoteSignIn":"api_key","defaultModelId":"opencode/opencode/big-pickle","models":[
+        {"id":"opencode/ade-free/deepseek-v4.1-flash","displayName":"DeepSeek V4.1 Flash","free":{"source":"ade-free","badge":"ad-supported"}},
+        {"id":"opencode/ade-free/glm-5.3-flash","displayName":"GLM 5.3 Flash","free":{"source":"ade-free","badge":"ad-supported"}},
+        {"id":"opencode/opencode/big-pickle","displayName":"Big Pickle","free":{"source":"opencode-zen","badge":"free"}}]}
     ]}
     """#)
   }
@@ -498,6 +519,44 @@ private struct CloudNewChatFixture: View {
         catalog: CloudNoComputerFixtureData.catalog,
         catalogError: nil,
         entries: []
+      )
+    }
+  }
+}
+
+/// `duo-cloud-new-chat-free`: the real `WorkNewChatScreen` for an account
+/// project, fed only the account server's answers a new person's phone reads
+/// (the account state, `GET /cloud/models?freeModels=1`, `GET /cloud/sign-ins`).
+private struct CloudFreeNewChatFixture: View {
+  init() {
+    let project = AccountProject(
+      id: "ap_" + String(repeating: "f", count: 32), host: "github.com", repoId: nil,
+      repoKey: "repo:github.com/demo-co/storefront", owner: "demo-co", name: "storefront",
+      defaultBranch: "main", addedAt: 1_700_000_000_000, removedAt: nil, mergedInto: nil,
+      aliases: ["repo:github.com/demo-co/storefront"], copies: []
+    )
+    AccountProjectStore.shared.seedPreview(projects: [project], display: [:], phase: .ready, lastSuccessAt: Date())
+    SyncMenuSafePublisher.shared.service.openAccountProjectScope(project.id)
+    let account: CloudPhoneAccount? = try? JSONDecoder().decode(CloudPhoneAccount.self, from: Data(#"{"plan":"free","hours":{"includedMilli":600000,"usedMilli":0,"leftMilli":600000,"percentUsed":0,"state":"none"},"freeModels":{"modelIds":["opencode/ade-free/deepseek-v4.1-flash","opencode/ade-free/glm-5.3-flash"],"available":true,"consent":null,"format":"below_reply"}}"#.utf8))
+    AccountCloudStore.shared.seedPreview(access: nil, account: account)
+    AccountCloudLaunchStore.shared.seedPreview(catalog: CloudNoComputerFixtureData.freeCatalog, catalogError: nil, entries: [])
+    AccountCloudLaunchStore.shared.noteAccountSignIns(CloudNoComputerFixtureData.decode(#"""
+    {"signIns":[{"id":"anthropic","label":"Anthropic API key","providers":["claude"],"method":"key","keyName":"API key","keyUrl":null,"saved":false,"savedAt":null}],
+     "claudePasses":0,"unknown":false,"carried":{"claude":false,"codex":false,"antigravity":false},"carriedOn":{"enabled":true,"providers":{}}}
+    """#), readAt: AccountCloudLaunchStore.shared.signInsStamp())
+  }
+
+  var body: some View {
+    NavigationStack {
+      WorkNewChatScreen(
+        lanes: [],
+        preferredLaneId: nil,
+        activeProjectId: nil,
+        activeProjectRootPath: nil,
+        onStarted: { _, _, _, _, _ in },
+        onCliStarted: { _ in },
+        onRefreshLanes: {},
+        onCloudLaunchStarted: { _ in }
       )
     }
   }

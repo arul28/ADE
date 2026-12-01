@@ -368,11 +368,15 @@ export function cloudPriceNowRate(price: Pick<CloudPrice, "rateMilli">, words: C
  * until when; the full price says the server's reason, ads off included.
  * Null where there are no ads (nothing about ads shows there) or one price.
  * `timeText` words a time ("3:40 PM"); the caller picks the clock.
+ * `chat`: the menu sits in a chat, so with ads on, a computer at the full
+ * price for want of use says the next message brings the price with ads, in
+ * its unit. Without it (a CLI session) the sentence says no chat used it.
  */
 export function cloudPriceWhyLine(
   price: Pick<CloudPrice, "now" | "reason" | "adUntil" | "rateMilli" | "otherRateMilli">,
   view: CloudAdsView | null,
   timeText: (ms: number) => string,
+  chat: { words: CloudUnitWords; unit: CloudRateUnit } | null = null,
 ): string | null {
   if (!view || !view.available) return null;
   if (price.rateMilli === price.otherRateMilli) return null;
@@ -387,6 +391,10 @@ export function cloudPriceWhyLine(
     case "no_ads_here":
       return null;
     case "not_in_use": {
+      if (chat && view.on) {
+        const adRate = price.otherRateMilli <= 0 ? "free" : cloudPriceNowRate({ rateMilli: price.otherRateMilli }, chat.words, chat.unit);
+        return `Full price until your next message. Then ${adRate} with ads.`;
+      }
       const span = windowWords(view.windowMinutes);
       return span ? `Full price: no chat used it ${span}.` : "Full price: no chat used it lately.";
     }

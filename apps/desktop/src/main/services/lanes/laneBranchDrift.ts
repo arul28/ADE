@@ -32,6 +32,8 @@ export type WorktreeStatusPorcelainV2 = {
    * with no upstream, or one whose ref is gone (git then omits `branch.ab`).
    */
   upstreamBehind: number | null;
+  /** HEAD's upstream (`# branch.upstream`, as `origin/main`); absent with none. */
+  upstreamRef?: string;
   /** HEAD's commit (`# branch.oid`); `null` before the first commit. */
   headOid: string | null;
 };
@@ -53,6 +55,7 @@ export function parseWorktreeStatusPorcelainV2(stdout: string): WorktreeStatusPo
   let untracked = 0;
   let headBranchRef: string | null = null;
   let upstreamBehind: number | null = null;
+  let upstreamRef: string | null = null;
   let headOid: string | null = null;
   const nulDelimited = stdout.includes("\0");
   const records = stdout.split(nulDelimited ? "\0" : "\n");
@@ -69,6 +72,11 @@ export function parseWorktreeStatusPorcelainV2(stdout: string): WorktreeStatusPo
       const aheadBehind = /^# branch\.ab \+\d+ -(\d+)$/.exec(record);
       if (aheadBehind) {
         upstreamBehind = Number(aheadBehind[1]);
+        continue;
+      }
+      const upstream = /^# branch\.upstream (.+)$/.exec(record);
+      if (upstream) {
+        upstreamRef = upstream[1]!.trim() || null;
         continue;
       }
       const match = /^# branch\.head (.*)$/.exec(record);
@@ -99,7 +107,17 @@ export function parseWorktreeStatusPorcelainV2(stdout: string): WorktreeStatusPo
     if (stagedCode !== " " && stagedCode !== "." && stagedCode !== "?") staged += 1;
     if (unstagedCode !== " " && unstagedCode !== "." && unstagedCode !== "?") unstaged += 1;
   }
-  return { dirty, changedFileCount, staged, unstaged, untracked, headBranchRef, upstreamBehind, headOid };
+  return {
+    dirty,
+    changedFileCount,
+    staged,
+    unstaged,
+    untracked,
+    headBranchRef,
+    upstreamBehind,
+    ...(upstreamRef ? { upstreamRef } : {}),
+    headOid,
+  };
 }
 
 /**

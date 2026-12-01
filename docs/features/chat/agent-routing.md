@@ -618,10 +618,39 @@ through `forkFromSdkSessionId`) or **brief** (any other pair:
 `generateHandoffBrief()` over the last 12 messages, fallback
 `buildDeterministicHandoffBrief()`).
 
+### Switching a chat's model in place
+
+`updateSession` with a model of another provider keeps the same chat (the
+picker, `daex chat update --model`, a fallback chain move):
+
+- Every native thread pointer goes, in memory and on disk (Claude SDK session,
+  Codex thread, Cursor agent, ACP session and its config options). The next
+  send carries the transcript replay once, so a round trip
+  (Claude → Codex → Claude) starts a fresh thread instead of resuming the old
+  one and replaying on top of it.
+- A first turn that fails before the provider got the message keeps the replay
+  for the next send (every provider).
+- A switch that names no permission level never raises the chat's level
+  (`capPermissionsForProviderSwitch`, `shared/permissionLadder.ts`); Kimi has
+  no auto-edit, so it lands on its ask mode. The reasoning effort is checked
+  against the new model, else the model's default.
+- Codex → Codex with no live thread keeps its thread (the next `turn/start`
+  names the new model); a preset with its own endpoint starts a new thread
+  with the replay.
+- A Cursor run still going on a switch to another provider is stopped (a
+  Cursor Cloud run is cancelled); every other teardown only releases the
+  worker, so a Cloud run lives on and a shutdown leaves a local turn for
+  restart recovery.
+- The CTO may only move to a provider that can steer a live turn; any other
+  switch is refused.
+
 ### Replay budget and the handoff notice
 
 `crossProviderReplayFork.ts`: 3 chars per token, hold back max(32k tokens, 15%
-of window), cap at 60%. Dropped turns produce a notice. Claude-only overflow
+of window), cap at 60%. Dropped turns produce a notice; the first user message
+always stays ahead of the newest turns. A streamed answer replays as one entry,
+a command as its settled row, and tool calls, file changes and attachments as
+one line each. Claude-only overflow
 recovery (`claudeReplayOverflowRecovery.ts`): "prompt is too long" halves the
 budget (floor 2,000 chars) and re-sends once on a fresh provider session.
 

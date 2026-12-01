@@ -189,8 +189,12 @@ struct CloudFreeModelsState: Decodable, Equatable {
   /// (`CLOUD_FREE_MODELS_TERMS_VERSION`).
   static let sheetTitle = "\(Brand.name) Free Models show ads"
   static let sheetLead = "These models are free because each chat that uses one shows ads."
-  static let sheetReceives = "Gravity, our ad partner, receives everything these chats send the model (your messages, the agent's replies, and the files and tool output it reads), your IP address and a hashed copy of your account email, and keeps a license to what is sent."
+  static let sheetReceives = "Gravity, our ad partner, receives everything these chats send the model (your messages, the agent's replies, and the files and tool output it reads), your IP address and a hashed copy of your account email, and keeps a license to what is sent. Other model providers may run these chats too."
   static let sheetRegion = "Available in the US and Canada only."
+  /// The version of the terms the sheet's text above states, sent with every
+  /// answer a sheet saves. Its own number, not the server's newest: bump it
+  /// only with a change to that text the server's terms version matches.
+  static let sheetTermsVersion = 2
 }
 
 /// Why ADE Free Models are locked (`CloudFreeModelsLock`): the Free plan's
@@ -473,7 +477,8 @@ extension CloudServerClient {
   private struct ConsentBody: Encodable { let consent: String; let confirmed: Bool?; let noticeSeen: Bool? }
   private struct SeenBody: Encodable { let instanceId: String; let device: CloudSponsoredDevice }
   private struct HideBody: Encodable { let chatId: String; let turnId: String }
-  private struct FreeConsentBody: Encodable { let consent: String }
+  /// `termsVersion` nil is left out: no sheet was shown with the answer.
+  private struct FreeConsentBody: Encodable { let consent: String; let termsVersion: Int? }
   private struct FreeSeenBody: Encodable { let chatId: String; let device: CloudSponsoredDevice }
   /// `POST /cloud/sponsored/sent` (`CloudAdSentRequest`); `instanceId` an explicit null for a chat on the person's own computer.
   private struct SentBody: Encodable {
@@ -563,8 +568,9 @@ extension CloudServerClient {
 
   /// `PUT /cloud/free-models/consent`: the account's answer to the ADE Free
   /// Models sheet, on every device at once. Answers the account's free models state.
-  func setFreeModelsConsent(_ consent: String) async throws -> CloudFreeModelsState {
-    let body = try JSONEncoder().encode(FreeConsentBody(consent: consent))
+  /// `termsVersion`: the version of the sheet's text shown with it, nil when none was.
+  func setFreeModelsConsent(_ consent: String, termsVersion: Int?) async throws -> CloudFreeModelsState {
+    let body = try JSONEncoder().encode(FreeConsentBody(consent: consent, termsVersion: termsVersion))
     return try decode(CloudFreeModelsState.self, from: try await send("PUT", "cloud/free-models/consent", body: body))
   }
 
@@ -578,14 +584,16 @@ extension CloudServerClient {
 
 /// Saves the account's ADE Free Models answer and shows it everywhere at once:
 /// the state the server answered, or the sentence to show when it didn't save.
+/// `termsVersion`: `CloudFreeModelsState.sheetTermsVersion` when a sheet showed
+/// its text with this answer; nil when none did (the Settings switch's off).
 @MainActor
-func cloudSaveFreeModelsConsent(_ consent: String) async -> Result<CloudFreeModelsState, CloudSponsoredSaveFailure> {
+func cloudSaveFreeModelsConsent(_ consent: String, termsVersion: Int?) async -> Result<CloudFreeModelsState, CloudSponsoredSaveFailure> {
   let generation = AccountCloudStore.shared.generation
   guard let client = await SyncMenuSafePublisher.shared.service.cloudServerClient() else {
     return .failure(CloudSponsoredSaveFailure(message: "Sign in to \(Brand.name), then try again."))
   }
   do {
-    let state = try await client.setFreeModelsConsent(consent)
+    let state = try await client.setFreeModelsConsent(consent, termsVersion: termsVersion)
     guard generation == AccountCloudStore.shared.generation else {
       return .failure(CloudSponsoredSaveFailure(message: "You signed in to another account. Try again."))
     }
@@ -605,6 +613,20 @@ func cloudSaveFreeModelsConsent(_ consent: String) async -> Result<CloudFreeMode
     default:
       return .failure(CloudSponsoredSaveFailure(message: "\(Brand.name) couldn't save that. Try again."))
     }
+  }
+}
+
+/// Saves the answer a DAEX Free Models sheet showed its text with
+/// (`CloudFreeModelsState.sheetTermsVersion`): nil when it held, else the
+/// sentence the sheet shows. A yes holds only when the server's state says yes.
+@MainActor
+func cloudSaveFreeModelsAnswer(_ consent: String) async -> String? {
+  switch await cloudSaveFreeModelsConsent(consent, termsVersion: CloudFreeModelsState.sheetTermsVersion) {
+  case .success(let state):
+    if consent == CloudSponsoredState.granted, !state.granted { return "\(Brand.name) couldn't save that. Try again." }
+    return nil
+  case .failure(let failure):
+    return failure.message
   }
 }
 

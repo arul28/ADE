@@ -17,7 +17,7 @@
  */
 import os from "node:os";
 import { isSecretBearingAdeAction } from "../../../../desktop/src/main/services/adeActions/actionPolicy";
-import { normalizeGitRemoteIdentity, pickLiveCheckout } from "../../../../desktop/src/shared/crossMachineHandoff";
+import { pickLiveCheckout } from "../../../../desktop/src/shared/crossMachineHandoff";
 import { peerGitRemoteIdentity } from "../../../../desktop/src/main/services/github/githubSshAlias";
 import type { AccountProjectView } from "../../../../desktop/src/shared/accountProject";
 import { sameRepository } from "../../../../desktop/src/shared/repositoryAliases";
@@ -665,7 +665,10 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
           ...base,
           projects: records.map((record) => ({
             ...projectSummary(record),
-            origin: normalizeGitRemoteIdentity(record.gitOriginUrl),
+            // The identity the routing matches (`holdsRepositoryVia`), so a
+            // caller naming the project a call went to finds the same one:
+            // an ssh-over-443 origin is GitHub here too.
+            origin: peerGitRemoteIdentity(record.gitOriginUrl),
             lastOpenedAt: record.lastOpenedAt,
             ...(record.catalogVisibility ? { catalogVisibility: record.catalogVisibility } : {}),
             ...(record.exists !== undefined ? { exists: record.exists } : {}),

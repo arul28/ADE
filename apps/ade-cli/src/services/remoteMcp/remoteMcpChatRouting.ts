@@ -98,6 +98,8 @@ export function createChatRouter(deps: {
   onlyMachineRefusal: (only: NonNullable<RemoteMcpConnectionSummary["onlyMachine"]>) => string;
   /** A result's project line and `structuredContent.project` rewritten to name this project. */
   relabelProject: (result: RemoteMcpToolResult, projectId: string) => Promise<RemoteMcpToolResult>;
+  /** The call's cancel signal, when the app can cancel it: a lookup stops with the call. */
+  callSignal?: () => AbortSignal | undefined;
   warn?: (event: string, data?: Record<string, unknown>) => void;
 }) {
   /** Connection and chat id → where it answered, so the next call goes straight there. */
@@ -114,6 +116,7 @@ export function createChatRouter(deps: {
 
   /** Where `sessionId` is (`ade chat locate`); null when the lookup itself failed. */
   const locateChat = async (call: ChatCall, onlyThisMachine: boolean): Promise<LocatedChat | null> => {
+    const signal = deps.callSignal?.();
     try {
       const run = await runAdeForRemote({
         argv: ["chat", "locate", call.sessionId, ...(onlyThisMachine ? ["--this-machine"] : []), "--json"],
@@ -122,7 +125,9 @@ export function createChatRouter(deps: {
         connectionId: call.connection.id,
         connectionLabel: call.connection.label,
         role: "agent",
+        ...(signal ? { signal } : {}),
       });
+      if (run.cancelled) return null;
       // Exit 1 is "not found", and its JSON still says what is known (deleted, offline).
       if (run.exitCode !== 0 && run.exitCode !== 1) return null;
       const located = asRecord(JSON.parse(run.stdout));

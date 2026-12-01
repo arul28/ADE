@@ -138,19 +138,25 @@ export async function fetchThroughRelayWithRetry(
   url: string,
   init: Omit<RequestInit, "signal">,
   timeoutMs: number,
-  options: { retryAfterSend: boolean },
+  /** `cancel`: the app cancelled the call; the request stops and is never retried. */
+  options: { retryAfterSend: boolean; cancel?: AbortSignal },
 ): Promise<Response> {
   const deadline = Date.now() + timeoutMs;
   try {
-    return await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+    return await fetchImpl(url, { ...init, signal: withCancel(AbortSignal.timeout(timeoutMs), options.cancel) });
   } catch (error) {
     const left = deadline - Date.now();
-    if (isTimeoutError(error) || left < 1_000) throw error;
+    if (isTimeoutError(error) || left < 1_000 || options.cancel?.aborted) throw error;
     const code = networkErrorCode(error);
     const nothingSent = code !== null && NOTHING_SENT_CODES.has(code);
     if (!nothingSent && !options.retryAfterSend) throw error;
-    return await fetchImpl(url, { ...init, signal: AbortSignal.timeout(left) });
+    return await fetchImpl(url, { ...init, signal: withCancel(AbortSignal.timeout(left), options.cancel) });
   }
+}
+
+/** A deadline's signal that also aborts on `cancel`. */
+function withCancel(deadline: AbortSignal, cancel: AbortSignal | undefined): AbortSignal {
+  return cancel ? AbortSignal.any([deadline, cancel]) : deadline;
 }
 
 /** Statuses whose response has no body; `new Response` refuses one. */

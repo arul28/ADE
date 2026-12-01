@@ -162,7 +162,14 @@ The phone sends `mobileChatSlimV1`; the host applies
   keys.
 - **Free** reads `freeModels` from `ai.getStatus` on the chat's machine
   (`WorkFreeModels.swift`); **Get free models** runs `ai.pinnedToolDownload`. A
-  machine with nothing signed in starts new chats on the free default.
+  machine with nothing signed in starts new chats on the free default. With
+  DAEX Cloud picked, the account answers instead of a machine
+  (`workCloudFreeDefaultModelId`, from `GET /cloud/sign-ins` and the account
+  state's `freeModels`). Its first message on a DAEX Free Model with no yes
+  yet, while they run for the person, opens the gate sheet
+  (`workCloudFreeModelsAsk`) from `submitOnCloud`: Agree sends,
+  Not now saves the no (`onDecline`) and sends on Zen, closing keeps the
+  draft.
 - `WorkModelPickerSheet` merges providers per group (`workMergedProvidersByKey`,
   because SwiftUI traps on duplicate `ForEach` ids) and is a `LazyVStack`
   (one provider can list hundreds of models). `ModelPickerListRow` is

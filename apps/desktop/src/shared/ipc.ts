@@ -522,6 +522,8 @@ export const IPC = {
   agentChatResumeUsageLimitNow: "ade.agentChat.resumeUsageLimitNow",
   agentChatContinueUsageLimitOnAlternate: "ade.agentChat.continueUsageLimitOnAlternate",
   agentChatSwitchAccount: "ade.agentChat.switchAccount",
+  agentChatGetFallbackChain: "ade.agentChat.getFallbackChain",
+  agentChatSetFallbackChain: "ade.agentChat.setFallbackChain",
   agentChatSetScheduledWorkPaused: "ade.agentChat.scheduledWork.pause",
   agentChatSetScheduledWorkItemPaused: "ade.agentChat.scheduledWork.pauseItem",
   agentChatRunScheduledWorkNow: "ade.agentChat.scheduledWork.runNow",

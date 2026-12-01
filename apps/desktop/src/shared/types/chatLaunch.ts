@@ -230,7 +230,7 @@ export type ChatLaunchCloudState = {
     provider?: string | null;
     /** When the computer stops waiting (ms since epoch); the card says how many minutes are left. */
     expiresAt?: number | null;
-    /** The free model "Start with … instead" moves this launch to, while the account can use DAEX Free Models; null otherwise. */
+    /** The free model "Start with … instead" moves this launch to (the server's pick: a DAEX Free Model, else OpenCode Zen's); null when it can't move. */
     freeModel?: { modelId: string; label: string } | null;
     /** The account has a computer of its own: the card names Share my sign-ins. */
     ownComputer?: boolean;
@@ -263,7 +263,13 @@ export type ChatLaunchSnapshot = {
    * checkout made the lane, after a restart mid-checkout, and from an older brain.
    */
   startSha?: string | null;
-  /** How the lane's start went another way than asked (a failed fetch, a missing branch), in plain words; absent when it did not. */
+  /**
+   * What the caller should know about where the lane started, in plain words:
+   * how the start went another way than asked (a failed fetch, a missing
+   * branch), and for a start from the main checkout's own branch on `local`
+   * or `uncommitted`, that checkout's uncommitted files the lane leaves out
+   * or how far it is behind its upstream. Warnings only. Absent when none.
+   */
   startNotes?: string[];
   worktreePath: string | null;
   /** Default lane template applied to this lane, if any. */

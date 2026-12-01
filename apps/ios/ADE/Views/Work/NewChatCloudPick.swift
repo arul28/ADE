@@ -139,3 +139,82 @@ extension View {
     }
   }
 }
+
+// MARK: - DAEX Cloud's free default and its first message
+
+extension NewChatCloudPick {
+  /// The OpenCode models DAEX Cloud lists for this account (its free models
+  /// among them); nil before the list is read.
+  static func openCodeModelIds(_ cloudLaunches: AccountCloudLaunchStore) -> [String]? {
+    cloudLaunches.catalog?.providers.first { $0.provider == "opencode" }?.models.map(\.id)
+  }
+
+  /// DAEX Cloud's free default for a new chat, from the account only (its
+  /// DAEX Cloud sign-ins, its `freeModels`, DAEX Cloud's list), never a
+  /// computer: nil while anything is signed in there or it isn't known. The
+  /// account state not read yet is not known either: it would read as Zen.
+  static func freeDefaultModelId(cloudStore: AccountCloudStore, cloudLaunches: AccountCloudLaunchStore) -> String? {
+    guard workCloudNothingSignedIn(WorkCloudSignInFacts(cloudLaunches.accountSignIns)) == true,
+          let listed = openCodeModelIds(cloudLaunches), let account = cloudStore.account
+    else { return nil }
+    return workCloudFreeDefaultModelId(freeModels: account.freeModels, listedModelIds: listed)
+  }
+
+  /// Whether a new-chat composer moves to `pick`, the free default DAEX chose
+  /// (Work and the Hub alike): only with nothing starting, in Chat, with no
+  /// model or harness the person picked on this screen, and not over a free
+  /// model they already had. `onFreeDefault`: the composer still runs the free
+  /// default chosen before, which a newer one replaces.
+  static func takesFreeDefault(
+    _ pick: String,
+    modelId: String,
+    onFreeDefault: Bool,
+    pickedByPerson: Bool,
+    hasHarness: Bool,
+    busy: Bool,
+    sessionMode: WorkNewSessionMode
+  ) -> Bool {
+    !busy && sessionMode == .chat && !pickedByPerson && !hasHarness
+      && (onFreeDefault || !workIsFreeModel(modelId))
+      && !(onFreeDefault && modelId == pick)
+  }
+
+  /// What a DAEX Cloud send does after `askFreeModelsIfNeeded`.
+  enum FreeModelsAnswer: Equatable {
+    /// Send as picked.
+    case send
+    /// The person said no to the ads: the same message goes on this OpenCode Zen model.
+    case sendOn(modelId: String)
+    /// Send nothing; the draft stays. A sentence to show, or nil (the sheet closed).
+    case stop(String?)
+  }
+
+  /// The first message on a DAEX Free Model with no yes to its ads yet (the
+  /// free default can pick one before the person answered): the one-time
+  /// sheet asks now, through the screen's `workCloudFreeModelsAsk`. A yes is
+  /// saved before the send; a no is saved and the message goes on OpenCode
+  /// Zen's free model; closing it sends nothing. Only while they run for this
+  /// person here (listed, not locked); otherwise the send goes on as it is.
+  /// The server keeps the answer and refuses a send without one.
+  static func askFreeModelsIfNeeded(
+    modelId: String,
+    modelName: String,
+    cloudStore: AccountCloudStore,
+    cloudLaunches: AccountCloudLaunchStore,
+    into ask: Binding<WorkCloudFreeModelsAsk?>
+  ) async -> FreeModelsAnswer {
+    guard workAdeFreeModel(modelId: modelId) != nil, let free = cloudStore.account?.freeModels,
+          free.available, free.locked == nil, !free.granted else { return .send }
+    switch await workAskCloudFreeModels(modelId: modelId, modelName: modelName, into: ask) {
+    case CloudSponsoredState.granted?:
+      return .send
+    case CloudSponsoredState.declined?:
+      guard let zen = workZenFreeDefaultModelId(listedModelIds: openCodeModelIds(cloudLaunches) ?? []) else {
+        return .stop("Pick a model \(Brand.cloudName) runs.")
+      }
+      return .sendOn(modelId: zen)
+    default:
+      return .stop(nil)
+    }
+  }
+}

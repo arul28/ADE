@@ -279,6 +279,16 @@ is `ade_feature_used` with `feature: "issues"`, `action:
 `renderer/components/app/linear/linearDisplayPreferences.ts`. No value, view,
 team, project or issue crosses; a per-control one-hour dedupe key bounds it.
 
+**Fallback chains.** A chat's fallback chain saved or cleared is
+`ade_feature_used` with `feature: "chat"`, `action: "fallback_chain_set"` and
+`outcome` `enabled` or `disabled`; a usage limit moving a chat down its chain is
+`action: "fallback_chain_moved"` with `completed` or `failed` and
+`mode: "automatic"`. Both are captured in the chat service's chain engine
+(`chatFallbackChainEngine.ts`, through `onFallbackChainOutcome`) with the coarse
+provider family only, never the models, accounts, steps or chat. A one-hour
+dedupe key per action, outcome and provider allows at most one of each an
+hour, under the existing `ade_feature_used` daily budget.
+
 **Budgets.** Capture is lazy and batched, with a hard installation-wide budget
 of 200 events per UTC day (`DEFAULT_DAILY_BUDGET`), tighter per-event budgets
 (`EVENT_DAILY_BUDGETS`) and per-minute caps, deduplication windows and bounded

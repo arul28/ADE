@@ -1,5 +1,10 @@
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
 import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
+import type {
+  AgentChatFallbackChainView,
+  AgentChatGetFallbackChainArgs,
+  AgentChatSetFallbackChainArgs,
+} from "../shared/chatFallbackChain";
 import type { RendererMemorySnapshot } from "../shared/types/rendererMemory";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { ChatDeviceSourcesResult, ChatSetDeviceSourceArgs } from "../shared/types/deviceSources";
@@ -3136,6 +3141,16 @@ declare global {
           args: AgentChatSwitchAccountArgs,
           pin: OpenProjectBinding,
         ) => Promise<AgentChatSwitchAccountResult>;
+        /** The chat's fallback chain and live state. `pin` is the chat's machine copy. */
+        getFallbackChain: (
+          args: AgentChatGetFallbackChainArgs,
+          pin: OpenProjectBinding,
+        ) => Promise<AgentChatFallbackChainView>;
+        /** Sets or (`chain: null`) clears the chat's fallback chain on its own machine. */
+        setFallbackChain: (
+          args: AgentChatSetFallbackChainArgs,
+          pin: OpenProjectBinding,
+        ) => Promise<AgentChatFallbackChainView>;
         setScheduledWorkPaused: (
           args: AgentChatSetScheduledWorkPausedArgs,
           pin: OpenProjectBinding,
@@ -5360,7 +5375,8 @@ declare global {
          * sheet, and a person's look at a chat that uses them (true once the
          * server has it). A missing method means the feature is off here.
          */
-        setFreeModelsConsent?: (consent: CloudSponsoredConsent) => Promise<CloudFreeModelsState | null>;
+        /** `termsVersion`: the version of the sheet's text shown with this answer; left out when none was shown. */
+        setFreeModelsConsent?: (consent: CloudSponsoredConsent, termsVersion?: number) => Promise<CloudFreeModelsState | null>;
         freeModelsSeen?: (input: CloudFreeModelsSeenRequest) => Promise<boolean>;
         /**
          * A tester's pick of who runs their ADE Cloud iPhones (account level,

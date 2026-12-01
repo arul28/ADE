@@ -383,8 +383,11 @@ struct CloudAdPriceWords: Equatable {
   /// server's fields only (`now`, `reason`, `adUntil`): desktop's
   /// `cloudPriceWhyLine`. The price with ads says until when; the full price
   /// says the server's reason, ads off included. Nil where there are no ads
-  /// or one price. `timeText` words a time ("3:40 PM").
-  func whyLine(_ price: CloudShownPrice, timeText: (Double) -> String) -> String? {
+  /// or one price. `timeText` words a time ("3:40 PM"). `inChat`: the
+  /// sheet sits in a chat, so a computer at the full price for want of use
+  /// says the next message brings the price with ads; a CLI session keeps the
+  /// no-chat sentence.
+  func whyLine(_ price: CloudShownPrice, timeText: (Double) -> String, inChat: Bool = false) -> String? {
     guard ads.available, !price.onePrice else { return nil }
     if price.isAd {
       let until = price.adUntil.map(timeText)
@@ -395,6 +398,7 @@ struct CloudAdPriceWords: Equatable {
     case "ads_off": return "Full price: ads are off in Settings."
     case "no_ads_here": return nil
     case "not_in_use":
+      if inChat && ads.on { return nextMessageLine(price) }
       return cloudAdWindowPhrase(ads.windowMinutes).map { "Full price: no chat used it \($0)." } ?? "Full price: no chat used it lately."
     case "cli_session": return "Full price: a CLI session runs here."
     case "automation": return "Full price: an automation runs here."
@@ -402,6 +406,12 @@ struct CloudAdPriceWords: Equatable {
     case "unverified": return "Full price: ads cannot show on this connection."
     default: return "Full price."
     }
+  }
+
+  /// In a chat, a computer at the full price because no chat used it: the
+  /// next message brings the price with ads (desktop's `cloudPriceWhyLine` with `chat`).
+  private func nextMessageLine(_ price: CloudShownPrice) -> String {
+    "Full price until your next message. Then \(price.otherMilli <= 0 ? "free" : per(price.otherMilli, price.unit)) with ads."
   }
 
   // MARK: The notice and the switch

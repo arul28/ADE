@@ -407,7 +407,8 @@ struct CloudLaneStatusSheet: View {
           now: now.timeIntervalSince1970 * 1000,
           job: cloudLaneMoveLine(move, laneName: laneName, tiers: cloudPhoneTiers(store.account?.catalog)),
           setup: setupLine(instance),
-          timeText: { Date(timeIntervalSince1970: $0 / 1000).formatted(date: .omitted, time: .shortened) }
+          timeText: { Date(timeIntervalSince1970: $0 / 1000).formatted(date: .omitted, time: .shortened) },
+          inChat: !inTerminal
         )
         statusCard(model, power: power)
         actions(model, power: power, instance: instance, macPhase: computer.macPhase)

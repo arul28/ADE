@@ -292,7 +292,7 @@ describe("createCtoOperatorTools", () => {
       const interrupted = await (tools.interruptChat as any).execute({ sessionId: "chat-7", machine: "Studio" });
 
       expect(runAction.mock.calls.map(([target, call]) => [(target as typeof studio).machineId, call])).toEqual([
-        ["studio-id", { domain: "chat", action: "steer", args: { sessionId: "chat-7", text: "stop", dispatchMode: "inline" } }],
+        ["studio-id", { domain: "chat", action: "steer", args: { sessionId: "chat-7", text: "stop", dispatchMode: "inline", metadata: { sentBy: { kind: "cto", sessionId: "cto-current" } } } }],
         ["studio-id", { domain: "chat", action: "cancelSteer", args: { sessionId: "chat-7", steerId: "steer-9" } }],
         ["studio-id", { domain: "chat", action: "interrupt", args: { sessionId: "chat-7" } }],
       ]);
@@ -472,6 +472,7 @@ describe("createCtoOperatorTools", () => {
       expect(deps.sendChatMessage).toHaveBeenCalledWith({
         sessionId: "chat-1",
         text: "Inspect the failing tests.",
+        metadata: { sentBy: { kind: "cto", sessionId: "cto-current" } },
       });
       expect(result).toMatchObject({
         success: true,
@@ -539,6 +540,7 @@ describe("createCtoOperatorTools", () => {
       expect(deps.sendChatMessage).toHaveBeenCalledWith({
         sessionId: "chat-1",
         text: "Hello from CTO",
+        metadata: { sentBy: { kind: "cto", sessionId: "cto-current" } },
       });
       expect(result).toMatchObject({ success: true, sessionId: "chat-1" });
     });

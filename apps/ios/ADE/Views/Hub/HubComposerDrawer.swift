@@ -90,6 +90,20 @@ struct HubInlineComposer: View {
   /// The New computer sheet is open. Held here, not in the pill, so a pose
   /// change that draws the pill again keeps it open.
   @State private var cloudComputerMenuOpen = false
+  /// The DAEX Free Models sheet the first message of a DAEX Cloud chat opened.
+  @State var cloudFreeModelsAsk: WorkCloudFreeModelsAsk?
+  /// This layout's own composer: the open DAEX Free Models question it
+  /// recorded (`HubComposerLiveSelection.freeModelsQuestion`) is its own.
+  @State var layoutId = UUID()
+  /// The question the layout before this one had open, asked again here with
+  /// its message once this one appears.
+  @State private var resumedFreeModelsQuestion: HubComposerLiveSelection.FreeModelsQuestion?
+  /// The free model DAEX Cloud's free default put the composer on: never
+  /// saved as the person's pick.
+  @State var cloudFreeDefaultPick: String?
+  /// The person picked a model in this composer: DAEX Cloud's free default
+  /// leaves it alone (Work's rule, `NewChatCloudPick.takesFreeDefault`).
+  @State var modelPickedByPerson = false
   @State var modelId: String = "claude-sonnet-5"
   @State var runtimeMode: String = "default"
   @State var reasoningEffort: String = ""
@@ -169,6 +183,18 @@ struct HubInlineComposer: View {
       _cloudSizeId = State(initialValue: live.cloudSizeId)
       _cloudSizePicked = State(initialValue: live.cloudSizePicked)
       _cloudComputerMenuOpen = State(initialValue: live.computerMenuOpen)
+      _modelPickedByPerson = State(initialValue: live.modelPickedByPerson)
+      _resumedFreeModelsQuestion = State(initialValue: live.freeModelsQuestion)
+      // DAEX Cloud's free default is never saved as the model: it comes from here.
+      if let free = live.cloudFreeDefaultPick {
+        restoredProvider = "opencode"
+        restoredModelId = free
+        _cloudFreeDefaultPick = State(initialValue: free)
+        _provider = State(initialValue: "opencode")
+        _modelId = State(initialValue: free)
+        _reasoningEffort = State(initialValue: "")
+        _codexFastMode = State(initialValue: false)
+      }
     } else if let dest = HubInlineComposer.loadLastDestination() {
       restoredProjectId = dest.projectId
       _pickedProjectId = State(initialValue: dest.projectId)
@@ -402,8 +428,20 @@ struct HubInlineComposer: View {
       }
     }
     .onChange(of: composerSelection) { _, newValue in
+      // DAEX Cloud's free default is DAEX's choice, not the person's.
+      guard !isOnCloudFreeDefault else { return }
       WorkComposerPreferences.save(newValue)
     }
+    // ADE Cloud runs its own models: picked, it moves to one it runs (its
+    // free default first); the account's answer arriving (sign-ins, the model
+    // list) or a start ending runs it again, as on the Work screen.
+    .task(id: cloudFreeDefaultTaskKey) {
+      if pickedAccountCloud { await cloudLaunches.loadCatalogIfNeeded(using: syncService) }
+      guard !Task.isCancelled else { return }
+      pickCloudModelIfNeeded()
+    }
+    .onChange(of: cloudFreeDefaultPick) { _, _ in rememberLiveSelection() }
+    .onChange(of: modelPickedByPerson) { _, _ in rememberLiveSelection() }
     .onChange(of: sessionMode) { _, mode in
       // A CLI start records Linear links only (Work's rule).
       guard mode == .cli else { return }
@@ -421,13 +459,6 @@ struct HubInlineComposer: View {
       rememberLiveSelection()
       // Issue links name things on the previous machine (Work's rule).
       launchIssues.removeAll()
-      // ADE Cloud runs its own models: switch to one it runs when picked.
-      if pickedAccountCloud {
-        Task {
-          await cloudLaunches.loadCatalogIfNeeded(using: syncService)
-          pickCloudModelIfNeeded()
-        }
-      }
     }
     .onChange(of: destinationPickerPresented) { _, _ in rememberLiveSelection() }
     .onChange(of: cloudMac) { _, _ in rememberLiveSelection() }
@@ -443,6 +474,7 @@ struct HubInlineComposer: View {
     // A project added to the account (or read late) is the ADE Cloud pick when there is no primary.
     .onChange(of: accountProjects.liveProjects.map(\.id)) { _, _ in reconcileDestination() }
     .cloudComputerMenuSheet(isPresented: $cloudComputerMenuOpen, choice: cloudPick.choice)
+    .workCloudFreeModelsAsk($cloudFreeModelsAsk)
     .sheet(isPresented: $modelPickerPresented, onDismiss: { composerFocused = true }) {
       WorkModelPickerSheet(
         currentModelId: modelId,
@@ -461,6 +493,9 @@ struct HubInlineComposer: View {
         // ADE Cloud lists its own models, never the connected machine's.
         cloudCatalog: pickedAccountCloud ? (cloudLaunches.catalog ?? .pending) : nil,
         onSelect: { option, pickedReasoning, runtimeProvider, pickedFastMode in
+          // The person's pick: saved, and DAEX Cloud's free default leaves it alone.
+          modelPickedByPerson = true
+          cloudFreeDefaultPick = nil
           selectedModelOption = option
           modelId = option.id
           provider = sessionMode == .chat
@@ -1140,6 +1175,15 @@ struct HubInlineComposer: View {
       runtimeMode = workDefaultRuntimeMode(provider: provider)
     }
     reconcileDestination()
+    // The layout before this one had the DAEX Free Models question open: its
+    // send ended with it, unsent. Ask again here with the same message.
+    if let question = resumedFreeModelsQuestion {
+      resumedFreeModelsQuestion = nil
+      draft = question.text
+      attachments = question.attachments
+      launchIssues = question.issues
+      Task { @MainActor in dispatch() }
+    }
   }
 
   @MainActor
@@ -1248,14 +1292,69 @@ struct HubInlineComposer: View {
     pickedAccountCloud || syncService.isCloudFleetKey(pickedMachineKey ?? syncService.focusedMachineKey)
   }
 
-  /// Keeps the model on one ADE Cloud runs: the last cloud pick, else the
-  /// catalog's default (as the Work screen does).
+  /// What runs DAEX Cloud's free default again: the pick, its answer, a start ending.
+  private var cloudFreeDefaultTaskKey: String {
+    "\(pickedAccountCloud)|\(cloudFreeDefaultModelId ?? "-")|\(busy)|\(sessionMode)"
+  }
+
+  /// DAEX Cloud's free default for a new chat (`NewChatCloudPick.freeDefaultModelId`), while DAEX Cloud is picked.
+  private var cloudFreeDefaultModelId: String? {
+    pickedAccountCloud ? NewChatCloudPick.freeDefaultModelId(cloudStore: cloudStore, cloudLaunches: cloudLaunches) : nil
+  }
+
+  /// The composer still runs the free model DAEX Cloud's free default chose.
+  var isOnCloudFreeDefault: Bool {
+    guard let cloudFreeDefaultPick else { return false }
+    return provider == "opencode" && modelId == cloudFreeDefaultPick
+  }
+
+  /// Keeps the model on one ADE Cloud runs, as the Work screen does: with
+  /// nothing on the account to run a chat there, DAEX Cloud's free default
+  /// unless the person picked a model here (`NewChatCloudPick.takesFreeDefault`);
+  /// else the last cloud pick, else the catalog's default. Off DAEX Cloud, or
+  /// once the free default no longer applies, the remembered model comes back.
   private func pickCloudModelIfNeeded() {
-    guard pickedAccountCloud,
+    if let free = cloudFreeDefaultModelId {
+      if NewChatCloudPick.takesFreeDefault(
+        free, modelId: modelId, onFreeDefault: isOnCloudFreeDefault, pickedByPerson: modelPickedByPerson,
+        hasHarness: false, busy: busy, sessionMode: sessionMode
+      ) {
+        // Set before the fields change, so the save on change sees it.
+        cloudFreeDefaultPick = free
+        useCloudModel(provider: "opencode", modelId: free)
+        return
+      }
+    } else if !busy {
+      revertCloudFreeDefault()
+    }
+    guard pickedAccountCloud, !busy,
           cloudLaunches.catalog?.providers.first(where: { $0.provider == provider })?.models.contains(where: { $0.id == modelId }) != true,
-          let pick = cloudLaunches.defaultModel() else { return }
-    provider = pick.provider
-    modelId = pick.modelId
+          let pick = cloudLaunches.defaultModel()
+    else { return }
+    useCloudModel(provider: pick.provider, modelId: pick.modelId)
+  }
+
+  /// Puts back the remembered model when the free default DAEX Cloud chose no
+  /// longer applies (another machine, something signed in on the account).
+  private func revertCloudFreeDefault() {
+    guard isOnCloudFreeDefault else {
+      cloudFreeDefaultPick = nil
+      return
+    }
+    cloudFreeDefaultPick = nil
+    let saved = WorkComposerPreferences.load()
+    provider = saved?.provider ?? "claude"
+    modelId = saved?.modelId ?? "claude-sonnet-5"
+    runtimeMode = saved?.runtimeMode ?? workDefaultRuntimeMode(provider: provider)
+    reasoningEffort = saved?.reasoningEffort ?? ""
+    codexFastMode = saved?.codexFastMode ?? false
+    selectedModelOption = nil
+  }
+
+  /// Puts the composer on one DAEX Cloud model, with no option, effort or fast mode.
+  func useCloudModel(provider: String, modelId: String) {
+    self.provider = provider
+    self.modelId = modelId
     selectedModelOption = nil
     reasoningEffort = ""
     codexFastMode = false
@@ -1473,6 +1572,8 @@ struct HubInlineComposer: View {
     live.cloudSizeId = cloudSizeId
     live.cloudSizePicked = cloudSizePicked
     live.computerMenuOpen = cloudComputerMenuOpen
+    live.cloudFreeDefaultPick = cloudFreeDefaultPick
+    live.modelPickedByPerson = modelPickedByPerson
   }
 
   // MARK: Last-destination persistence (App Group)
@@ -1544,9 +1645,26 @@ final class HubComposerLiveSelection {
   var cloudSizeId = cloudDefaultStartSizeId
   var cloudSizePicked = false
   var computerMenuOpen = false
+  /// The free model DAEX Cloud's free default put the composer on (never saved as the model).
+  var cloudFreeDefaultPick: String?
+  /// The person picked a model in the composer: the free default leaves it alone.
+  var modelPickedByPerson = false
+  /// The DAEX Free Models question a DAEX Cloud send opened, with its message,
+  /// while it waits for an answer. A pose change ends the layout's send (its
+  /// sheet goes, answering nothing); the next layout asks again with the same
+  /// message, so nothing is sent before the person answers.
+  var freeModelsQuestion: FreeModelsQuestion?
+
+  struct FreeModelsQuestion {
+    /// The layout that asked (`HubInlineComposer.layoutId`): only it clears the question.
+    let owner: UUID
+    let text: String
+    let attachments: [WorkChatInputAttachment]
+    let issues: [WorkLaunchIssue]
+  }
 
   /// Every pick back to its first value: the account left, and its projects,
-  /// machines and DAEX Cloud computers are not the next account's.
+  /// machines, DAEX Cloud computers and answers are not the next account's.
   func reset() {
     projectId = nil
     laneId = ""
@@ -1556,6 +1674,9 @@ final class HubComposerLiveSelection {
     cloudSizeId = cloudDefaultStartSizeId
     cloudSizePicked = false
     computerMenuOpen = false
+    cloudFreeDefaultPick = nil
+    modelPickedByPerson = false
+    freeModelsQuestion = nil
   }
 }
 

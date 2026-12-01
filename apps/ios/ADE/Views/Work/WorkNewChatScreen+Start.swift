@@ -18,7 +18,7 @@ extension WorkNewChatScreen {
     issues: [RemoteJSONValue] = [],
     existingBranch: String? = nil
   ) async -> Bool {
-    let pick = cloudPick
+    var pick = cloudPick
     // Before anything starts: the time left, a CLI, or a sign-in only the desktop can make.
     if let refusal = pick.refusal(opener: opener, cloudStore: cloudStore) {
       errorMessage = refusal
@@ -36,6 +36,10 @@ extension WorkNewChatScreen {
       errorMessage = "Add this project to your account to use \(Brand.cloudName)."
       return false
     }
+    // The first message on a DAEX Free Model asks about its ads first; a no sends it on OpenCode Zen's.
+    guard await askCloudFreeModelsIfNeeded() else { return false }
+    // A no to the ads moved the model: the Mac's refusal reads the one that sends.
+    pick = cloudPick
     guard let entry = cloudProviderEntry, entry.models.contains(where: { $0.id == modelId }) else {
       errorMessage = "Pick a model \(Brand.cloudName) runs."
       return false

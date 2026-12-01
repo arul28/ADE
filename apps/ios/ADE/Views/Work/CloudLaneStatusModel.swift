@@ -180,7 +180,9 @@ func cloudLaneStatusModel(
   now: Double,
   job: CloudLaneStatusLine? = nil,
   setup: String? = nil,
-  timeText: (Double) -> String
+  timeText: (Double) -> String,
+  /// The sheet sits in a chat (not a CLI session): a next message there can bring the price with ads.
+  inChat: Bool = false
 ) -> CloudLaneStatusModel {
   let isMac = instance?.isMac == true
   let macPhase: CloudMacPhase? = isMac ? CloudMacPhase(instance?.mac, state: instance.map { cloudPhoneMachineState(serverStatus: $0.status) }) : nil
@@ -306,7 +308,7 @@ func cloudLaneStatusModel(
       price = CloudLaneStatusPrice(
         text: adWords.rateNow(now),
         other: other,
-        why: adWords.whyLine(now, timeText: timeText),
+        why: adWords.whyLine(now, timeText: timeText, inChat: inChat),
         reduced: other == nil ? nil : now.isAd
       )
     } else if adWords == nil, let rateWhenOn {
@@ -315,7 +317,9 @@ func cloudLaneStatusModel(
   } else if isMac {
     // A Mac costs something only while it is on: waiting, starting, stopping or a failed start say so.
     let idlePhase: CloudMacPhase? = power == .waking ? (macPhase == .queued ? .queued : .starting) : macPhase == .running ? .stopping : macPhase
-    if let idle = cloudMacIdlePriceText(idlePhase) { price = CloudLaneStatusPrice(text: idle, why: rateWhenOn.map(whenOn)) }
+    // A start says what is happening, then the price: nothing is charged before it is on.
+    let idle = idlePhase == .starting ? "Starting. No credits until it is on." : cloudMacIdlePriceText(idlePhase)
+    if let idle { price = CloudLaneStatusPrice(text: idle, why: rateWhenOn.map(whenOn)) }
   }
 
   var facts: [CloudLaneStatusFact] = []
@@ -325,7 +329,8 @@ func cloudLaneStatusModel(
     if let since = live?.awakeSince, since <= now { run.append("On for \(cloudUptimeText(now - since))") }
     if activity?.busy == true {
       let agents = activity?.runningAgents ?? 0
-      run.append(agents > 0 ? (agents == 1 ? "1 agent running" : "\(agents) agents running") : "Working")
+      // Busy with no agent: recent use, setup, a command or a timer due soon; the report names none.
+      run.append(agents > 0 ? (agents == 1 ? "1 agent running" : "\(agents) agents running") : "In use")
     }
     if !run.isEmpty { facts.append(.init(key: "run", label: "This run", text: run.joined(separator: " · "))) }
     if let credits { facts.append(credits) }

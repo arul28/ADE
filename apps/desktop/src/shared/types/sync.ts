@@ -3292,6 +3292,8 @@ export type SyncRemoteCommandAction =
   | "chat.resumeUsageLimitNow"
   | "chat.continueUsageLimitOnAlternate"
   | "chat.switchAccount"
+  | "chat.getFallbackChain"
+  | "chat.setFallbackChain"
   | "chat.setScheduledWorkPaused"
   | "chat.setScheduledWorkItemPaused"
   | "chat.runScheduledWorkNow"

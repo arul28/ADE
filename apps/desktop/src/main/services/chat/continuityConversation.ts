@@ -16,8 +16,12 @@ import type { AgentChatEvent, AgentChatEventEnvelope } from "../../../shared/typ
 const TOOL_ARGS_MAX_CHARS = 240;
 const TOOL_OUTPUT_MAX_CHARS = 320;
 
-/** `dialogue` is what was said; `work` is a tool step, kept only as room allows. */
-type Entry = { text: string; kind: "dialogue" | "work"; fromUser?: boolean };
+/**
+ * `dialogue` is what was said; `work` is a tool step, kept only as room allows.
+ * `task` marks a message that can be the chat's task: the user's, or the CTO's
+ * brief to a chat it started.
+ */
+type Entry = { text: string; kind: "dialogue" | "work"; fromUser?: boolean; task?: boolean };
 
 function clip(value: string, maxChars: number): string {
   const flat = value.replace(/\s+/g, " ").trim();
@@ -46,12 +50,17 @@ function userMessageText(event: Extract<AgentChatEvent, { type: "user_message" }
   return event.text.trim() || event.displayText?.trim() || "";
 }
 
-/** Whether the conversation labels this message as DAEX's ("DAEX (on the user's behalf):") rather than "User:". */
+/**
+ * Whether the conversation labels this message as DAEX's ("DAEX (on the
+ * user's behalf):") rather than "User:". A CTO's message (`sentBy`) is DAEX's;
+ * an app's message through DAEX MCP (`remoteMcp`) is the user's.
+ */
 export function isAdeAuthored(event: Extract<AgentChatEvent, { type: "user_message" }>): boolean {
   const metadata = event.metadata;
   if (!metadata) return false;
   return Boolean(
-    metadata.hostContinuation
+    metadata.sentBy
+    || metadata.hostContinuation
     || metadata.scheduledWake
     || metadata.prWatchWake
     || metadata.terminalWatchWake
@@ -95,6 +104,7 @@ function conversationEntries(envelopes: readonly AgentChatEventEnvelope[]): Entr
         text: adeAuthored ? `DAEX (on the user's behalf):\n${text}` : `User:\n${text}`,
         kind: "dialogue",
         fromUser: !adeAuthored,
+        task: !adeAuthored || event.metadata?.sentBy?.kind === "cto",
       });
       continue;
     }
@@ -148,10 +158,12 @@ export function formatContinuityConversation(
   // Room for the "left out" marker lines between kept entries.
   let used = 16 * 1024;
 
-  // The task (the first user message) and the user's latest message, which
-  // the rebuilt thread is told to answer, are always kept.
+  // The task (the first message from the user, or from the CTO that started
+  // this chat) and the user's latest message, which the rebuilt thread is
+  // told to answer, are always kept.
+  const firstTaskIndex = entries.findIndex((entry) => entry.task);
   const userIndexes = entries.flatMap((entry, index) => (entry.fromUser ? [index] : []));
-  for (const index of [userIndexes[0] ?? -1, userIndexes.at(-1) ?? -1]) {
+  for (const index of [firstTaskIndex, userIndexes.at(-1) ?? -1]) {
     if (index < 0 || keep[index]) continue;
     keep[index] = true;
     used += size(entries[index]!);

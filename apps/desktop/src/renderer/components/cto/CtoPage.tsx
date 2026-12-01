@@ -31,8 +31,7 @@ import { CtoWelcome } from "./CtoWelcome";
 import { useCtoLiveState } from "./useCtoLiveState";
 import { useCtoActivityData } from "./useCtoActivityData";
 import { CtoWaitingOnYou } from "./CtoWaitingOnYou";
-import { openCtoChat } from "./ctoNavigation";
-import { useNavigate } from "react-router-dom";
+import { useCtoNeedOpener } from "./useCtoNeedOpener";
 import {
   CTO_PANEL_DOCK_MIN_WIDTH,
   ctoPageStage,
@@ -527,7 +526,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     libraryOpen: panelShown && panelTab === "library",
   });
   const runningChildren = useMemo(() => activity.children.filter((child) => child.running).length, [activity.children]);
-  const navigate = useNavigate();
+  // A need's chat opens on its own machine: the CTO's home, or the one the need names.
+  const needOpener = useCtoNeedOpener({ needs: activity.needs, ctoPin, pinTargetsTab, active });
   const waitingOnYou = useMemo(
     () => (activity.needs.length || activity.needsError
       ? (
@@ -535,11 +535,12 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
           needs={activity.needs}
           error={activity.needsError}
           onRetry={activity.refresh}
-          onOpen={(need) => openCtoChat(navigate, need.childSessionId, need.laneId, ctoPin, pinTargetsTab)}
+          onOpen={needOpener.open}
+          machineName={needOpener.machineName}
         />
       )
       : null),
-    [activity.needs, activity.needsError, activity.refresh, ctoPin, navigate, pinTargetsTab],
+    [activity.needs, activity.needsError, activity.refresh, needOpener],
   );
 
   const baseAvatarState = welcomeWaking

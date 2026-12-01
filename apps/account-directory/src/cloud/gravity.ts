@@ -48,6 +48,7 @@ import type { CloudWaitUntil } from "./analytics";
 import { gravitySwitches, inferenceReaches, inferenceSwitch, isTester, pricingV3Mode, pricingV3Reaches, switchReaches, type Switches } from "./sponsoredSwitch";
 import { adsOnHere, adsOnOf, cloudNetworkOf, isServerRowId, markNoticeShown, toldHere, countAdProof, nextProofDayAt, noteCloudNetworkProof, noteSendCardRequest, noteUnverified, syncAccountPrices, startMeterOverOnce, turnRequestTargets, type ProofAnswer, type ProofTargets } from "./adPrice";
 import { handleSent } from "./adProof";
+import { sendOwnerAlert } from "./blocks";
 import { ROUTED_AFTER_NO_CARD_MS, ROUTED_KEY_PREFIX, TIMED_KEY_PREFIX, cardRulesOf, claimCardSlot, isServerCardKey, namedByTurn, owedRoutedCard, releaseCardSlot, serverKeySql, slotRetryInMs, slotWaitMs, timedTurnOf, type CardRules, type CardSlot } from "./sponsoredCards";
 import { freeYesHolds, honorFreeGpc, outsideInferenceCountries, readFreeConsent, readFreeModelChat } from "./freeModelsConsent";
 import {
@@ -130,6 +131,10 @@ export type GravityEnv = CloudEnv & {
   GRAVITY_INFERENCE_COUNTRIES?: string;
   /** Gravity's inference API. Default `https://inference.trygravity.ai/v1`. */
   GRAVITY_INFERENCE_BASE?: string;
+  /** Secret. The paid fallback's key (`freeModelsFallback.ts`). Unset: the fallback is off. */
+  OPENROUTER_FREE_MODELS_KEY?: string;
+  /** The highest the `free_models_fallback` setting may go: `off` (default, a hard off), `on` or `only`. */
+  FREE_MODELS_FALLBACK?: string;
   /** The highest the `pricing_v3` setting may go (`adPrice.ts`): `off` (default, a hard off), `testers` or `all`. */
   PRICING_V3?: string;
   /** The highest the `gravity_timed_cards` and `gravity_routed_cards` settings may go (`sponsoredCards.ts`): `off` (default, a hard off), `testers` or `all`. */
@@ -369,6 +374,12 @@ export async function countUnder(env: GravityEnv, day: string, userId: string, k
     on conflict (day, user_id, kind) do update set count = count + 1 where count < ?
   `).bind(day, userId, kind, limit).run();
   return (result.meta?.changes ?? 0) === 1;
+}
+
+/** Gives back one of `countUnder`'s counts: the thing it counted never happened. */
+export async function giveBackCount(env: GravityEnv, day: string, userId: string, kind: string): Promise<void> {
+  await env.DB.prepare("update cloud_sponsored_days set count = count - 1 where day = ? and user_id = ? and kind = ? and count > 0")
+    .bind(day, userId, kind).run();
 }
 
 /** Each request kind's daily count and its limit for one account. */
@@ -772,6 +783,32 @@ function used<T>(read: EarlyRead<T>): T {
   throw read.error;
 }
 
+/** One owner note a week per account for `noteFreeModelsOwnNetwork`. */
+const FREE_MODELS_OWN_NETWORK_ALERT_MS = 7 * 24 * 60 * 60_000;
+
+/**
+ * With Pricing v3 off: a card request for a DAEX Free Models chat came from
+ * the network of the account's own cloud computers. It got no card and
+ * started no meter over; the owner hears once a week per account, with an
+ * abuse row of its own kind. Never blocks.
+ */
+async function noteFreeModelsOwnNetwork(env: GravityEnv, userId: string, asn: number | null, now: number, waitUntil?: CloudWaitUntil): Promise<void> {
+  try {
+    logCloud("cloud.free_models.own_network_request", { userId, asn });
+    await sendOwnerAlert(env, {
+      key: `free_models_cloud_request:${userId}:${Math.floor(now / FREE_MODELS_OWN_NETWORK_ALERT_MS)}`,
+      kind: "free_models_cloud_request",
+      userId,
+      subject: "DAEX Free Models: a card request came from a DAEX Cloud computer's network",
+      reason: "A card request for one of this account's DAEX Free Models chats came from the network of one of this account's own DAEX Cloud computers, not from a phone or laptop. It got no card and started no meter over. Nothing was blocked.",
+      counts: { Network: asn != null ? `AS${asn}` : "unknown" },
+      abuse: true,
+    }, now, waitUntil);
+  } catch (error) {
+    reportCloudFailure("cloud.free_models.own_network_note_failed", { message: error instanceof Error ? error.message : "unknown" });
+  }
+}
+
 /**
  * One card for a turn, shown at the end of its reply. The client asks only
  * while a person has the chat open; every rule is checked again here. An
@@ -937,16 +974,18 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   // An ask with no text asks nothing: no card (a kept one included), no proof, no mark, no notice, no meter
   // start over. Checked before any kept answer is read, so a kept answer never backs an ask that asks nothing.
   if (!messages.length) return none("no_fill");
+  // From the network of the account's own cloud computers: no proof, nothing sent to Gravity, no DAEX Free
+  // Models meter start over. Under Pricing v3 for every chat; with it off, for a DAEX Free Models chat (the
+  // Free plan's cards then keep their own rules). From DAEX Cloud's network otherwise (a VPN there): under
+  // Pricing v3 it counts, and the owner hears of it.
+  const asn = requestNetwork(request);
+  const network = v3 || free ? await cloudNetworkOf(env, userId, asn, now) : null;
+  // The ask at the send is refused the same way, and noted only once: by the ask at the reply's end.
+  if (network === "own") {
+    if (!atSend) await (v3 ? noteUnverified(env, account, targets, asn, now, waitUntil) : noteFreeModelsOwnNetwork(env, userId, asn, now, waitUntil));
+    return none("unverified");
+  }
   if (v3) {
-    // From the network of the account's own cloud computers: no proof, nothing sent to Gravity. From
-    // DAEX Cloud's network otherwise (a VPN there): it counts, and the owner hears of it.
-    const asn = requestNetwork(request);
-    const network = await cloudNetworkOf(env, userId, asn, now);
-    // The ask at the send is refused the same way, and noted only once: by the ask at the reply's end.
-    if (network === "own") {
-      if (!atSend) await noteUnverified(env, account, targets, asn, now, waitUntil);
-      return none("unverified");
-    }
     // The ask at the send proves nothing and delivers no notice: both stay with the ask at the
     // reply's end, made only while the card's place is on screen in a window in front. A timed
     // card delivers no notice either (the notice is a reply's), and its proof counts (and a proof

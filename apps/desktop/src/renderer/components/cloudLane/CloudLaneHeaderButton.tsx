@@ -266,7 +266,7 @@ function CloudLaneStatusMenu({
   const setup = useLaneSetupStatusLine(computer.laneId);
   const mac = computer.os === "mac" || box?.os === "mac";
   const macPhase = box?.os === "mac" ? cloudMacPhaseOf(box.mac, box.status) : computer.macPhase ?? null;
-  const model = cloudLaneStatusModel({ power, os: mac ? "mac" : "linux", box, status, account, now, job, setup, timeText: priceTimeText });
+  const model = cloudLaneStatusModel({ power, os: mac ? "mac" : "linux", box, status, account, now, job, setup, timeText: priceTimeText, inChat: runningKind === "chats" });
   const life = cloudLaneChangesAvailable();
   const held = heldIdleEntry(idle);
   // What the server refuses on this computer (`unsupported`); a Mac shows none of it before the list read says.

@@ -2,6 +2,11 @@ import type { SlowLinkPreference } from "../shared/slowLinkMode";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
 import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
+import type {
+  AgentChatFallbackChainView,
+  AgentChatGetFallbackChainArgs,
+  AgentChatSetFallbackChainArgs,
+} from "../shared/chatFallbackChain";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import type { MessagesIntegrationSettings, MessagesIntegrationStatus } from "../shared/types/messagesIntegration";
 import type { BuiltInBrowserSaveLoginOffer } from "../shared/types/builtInBrowserLoginCapture";
@@ -10418,6 +10423,32 @@ const adeBridge = {
       agentChatSummaryCache.clear();
       return result;
     },
+    getFallbackChain: async (
+      args: AgentChatGetFallbackChainArgs,
+      pin?: OpenProjectBinding | null,
+    ): Promise<AgentChatFallbackChainView> =>
+      await callPinnedOrBoundRuntimeActionOr(
+        pin,
+        "chat",
+        "getFallbackChain",
+        { args },
+        () => ipcRenderer.invoke(IPC.agentChatGetFallbackChain, args),
+      ),
+    setFallbackChain: async (
+      args: AgentChatSetFallbackChainArgs,
+      pin?: OpenProjectBinding | null,
+    ): Promise<AgentChatFallbackChainView> => {
+      agentChatSummaryCache.clear();
+      const result = await callPinnedOrBoundRuntimeActionOr(
+        pin,
+        "chat",
+        "setFallbackChain",
+        { args },
+        () => ipcRenderer.invoke(IPC.agentChatSetFallbackChain, args),
+      );
+      agentChatSummaryCache.clear();
+      return result;
+    },
     setScheduledWorkPaused: async (
       args: AgentChatSetScheduledWorkPausedArgs,
       pin?: OpenProjectBinding | null,
@@ -15028,8 +15059,8 @@ const adeBridge = {
     sponsoredAd: (input: CloudSponsoredAdRequest): Promise<CloudSponsoredAdAnswer> => ipcRenderer.invoke(IPC.cloudSponsoredAd, input),
     sponsoredViewed: (impUrl: string): Promise<boolean> => ipcRenderer.invoke(IPC.cloudSponsoredViewed, { impUrl }),
     // ADE Free Models: account level, no pin (the chat may be on any machine).
-    setFreeModelsConsent: (consent: CloudSponsoredConsent): Promise<CloudFreeModelsState | null> =>
-      ipcRenderer.invoke(IPC.cloudFreeModelsConsent, { consent }),
+    setFreeModelsConsent: (consent: CloudSponsoredConsent, termsVersion?: number): Promise<CloudFreeModelsState | null> =>
+      ipcRenderer.invoke(IPC.cloudFreeModelsConsent, { consent, termsVersion }),
     freeModelsSeen: (input: CloudFreeModelsSeenRequest): Promise<boolean> => ipcRenderer.invoke(IPC.cloudFreeModelsSeen, input),
     openCheckout: (plan?: CloudPaidPlanId, cleanup?: CloudPlanCleanupPick): Promise<CloudOpenCheckoutResult> =>
       ipcRenderer.invoke(IPC.cloudOpenCheckout, plan ? { plan, ...(cleanup ? { cleanup } : {}) } : undefined),

@@ -57,6 +57,11 @@ struct CloudSignInStepDetail: View {
     case sent
   }
 
+  /// The note under "Start with … instead" (`cloudSignInStepWords` on the desktop):
+  /// a DAEX Free Model shows ads, OpenCode Zen's none.
+  static let daexFreeModelNote = "The model is free with ads. The computer is charged as usual, from when this wait started."
+  static let zenFreeModelNote = "The model is free. The computer is charged as usual, from when this wait started."
+
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   @ObservedObject private var launches = AccountCloudLaunchStore.shared
   private var syncService: SyncService { syncPublishes.service }
@@ -155,15 +160,10 @@ struct CloudSignInStepDetail: View {
     .sheet(isPresented: $consentOpen) {
       if let freeModel = signIn.freeModel {
         WorkFreeModelsGateSheet(modelId: freeModel.modelId, modelName: freeModel.label) {
-          switch await cloudSaveFreeModelsConsent(CloudSponsoredState.granted) {
-          case .success(let state):
-            guard state.granted else { return "\(Brand.name) couldn't save that. Try again." }
-            consentOpen = false
-            startOnFreeModel(afterConsent: true)
-            return nil
-          case .failure(let failure):
-            return failure.message
-          }
+          if let failure = await cloudSaveFreeModelsAnswer(CloudSponsoredState.granted) { return failure }
+          consentOpen = false
+          startOnFreeModel(afterConsent: true)
+          return nil
         } onReady: {
           guard consentOpen else { return }
           consentOpen = false
@@ -206,7 +206,8 @@ struct CloudSignInStepDetail: View {
         }
         .buttonStyle(ADEKitButtonStyle())
         .disabled(freeModelBusy)
-        line("The model is free with ads. The computer is charged as usual, from when this wait started.", muted: true)
+        // The server names a DAEX Free Model (ads) or OpenCode Zen's (none): `cloudSignInStepWords`.
+        line(workIsAdeFreeModel(freeModel.modelId) ? Self.daexFreeModelNote : Self.zenFreeModelNote, muted: true)
         if let freeModelError {
           line(freeModelError, tone: ADEColor.danger)
         }

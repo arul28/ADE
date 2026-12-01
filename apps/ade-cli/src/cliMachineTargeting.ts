@@ -20,12 +20,13 @@ import {
   withRemoteShellArgs,
 } from "./cliRemoteWork";
 import { JsonRpcError } from "./jsonrpc";
+import { commandAsPlanned } from "./cliFlagValueVerbs";
 import { THIS_MACHINE_NAME } from "../../desktop/src/shared/machineIdentity";
 import { ADE_CLOUD_NAME } from "../../desktop/src/shared/adeCloudMachine";
 import { BRAND } from "../../desktop/src/shared/brand";
 import { displayLegacyDefaultName } from "../../desktop/src/shared/legacyDefaultNames";
 import { pickLiveCheckout } from "../../desktop/src/shared/crossMachineHandoff";
-import { gitRemoteIdentity } from "../../desktop/src/main/services/github/githubSshAlias";
+import { gitRemoteIdentity, peerGitRemoteIdentity } from "../../desktop/src/main/services/github/githubSshAlias";
 import { samePathOnPlatform } from "../../desktop/src/shared/pathContainment";
 import { PROOF_DUPLICATE_CODE } from "../../desktop/src/shared/proofProvenance";
 import { MAC_DESKTOP_PROOF_BACKEND_NAME } from "../../desktop/src/shared/types/macDesktop";
@@ -212,12 +213,46 @@ function workCopySyncFromCode(value: string): "none" | "discard" | null {
 }
 
 /**
+ * Families with reads the plan repairs (a verb a value flag hid, put first;
+ * cliFlagValueVerbs.ts) whose builder refuses a first word that is none of
+ * its verbs: so the repair only ever changes an argv that fails as typed.
+ */
+const READ_REPAIRED_PRIMARIES: ReadonlySet<string> = new Set(["chat", "secrets", "providers"]);
+
+/**
  * Pull `--machine <name>`, `--all-machines`, `--machine-project <sel>`,
  * `--clone` and (for chat and lanes, while targeting a machine)
  * `--project <sel>` out of a supported command's own arguments into the
  * global options. Unsupported commands keep their flags and fail as before.
+ *
+ * A chat, secrets or providers read whose verb a value flag hid
+ * (`chat --session S read`) is handed on as the plan reads it, verb first
+ * ({@link commandAsPlanned}), so the lookup, the run here and the run there
+ * read one argv. The checks above that read a verb (`secrets` and
+ * `providers` on another machine) skip the values of the flags they know;
+ * the plan moves a verb only when no other word is a verb of the family, so
+ * they read that same verb, or a value and refuse, as they do as typed; and
+ * a planned verb that may not run on another machine hands on the argv as
+ * typed, so its refusal stands. The repair is applied here without a build
+ * first, which is exact only while each of these three builders refuses every
+ * first word missing from its verb set in cliFlagValueVerbs.ts.
+ * Every other command is handed on as typed.
  */
 export function extractMachineTargeting(parsed: ParsedCli): ParsedCli {
+  const targeted = targetAsTyped(parsed);
+  const typed = targeted.command[0]?.toLowerCase() ?? "";
+  const primary = CLI_COMMAND_ALIASES[typed] ?? typed;
+  if (!READ_REPAIRED_PRIMARIES.has(primary)) return targeted;
+  const planned = commandAsPlanned(targeted.command);
+  const onlyVerbs = MACHINE_ONLY_VERBS[primary];
+  if (onlyVerbs && (targeted.options.machine || targeted.options.allMachines)) {
+    const verb = firstStandalonePositional(planned.slice(1))?.toLowerCase() ?? "";
+    if (!onlyVerbs.verbs.includes(verb)) return targeted;
+  }
+  return { ...targeted, command: planned };
+}
+
+function targetAsTyped(parsed: ParsedCli): ParsedCli {
   const typed = parsed.command[0]?.toLowerCase() ?? "";
   const primary = CLI_COMMAND_ALIASES[typed] ?? typed;
   if (!MACHINE_TARGETABLE_PRIMARIES.has(primary)) {
@@ -1397,7 +1432,11 @@ async function executePlanOnAllMachines(
     process.stderr.write(`daex: ${String(roster.message ?? "Other machines are unavailable.")} Showing this machine only.\n`);
   }
   const roots = resolveRoots(options);
-  const localIdentity = gitRemoteIdentity(getGitRemote(roots.projectRoot));
+  const localOrigin = getGitRemote(roots.projectRoot);
+  // A call there is routed by the origin as written (`peerGitRemoteIdentity`);
+  // this machine's canonical form (an ssh alias resolved) names it as well.
+  const localIdentities = new Set([gitRemoteIdentity(localOrigin), peerGitRemoteIdentity(localOrigin)]
+    .filter((identity): identity is string => identity !== null));
   // The project a row came from, as that machine names it. A projects list is
   // its own project column.
   const projectNameOn = (machine: JsonObject | null): string | null => {
@@ -1416,7 +1455,7 @@ async function executePlanOnAllMachines(
     // The checkout the call itself is routed to (see `pickLiveCheckout`), not
     // the first registry entry with this origin.
     const match = pickLiveCheckout(projects
-      .filter((project) => localIdentity !== null && asString(project.origin) === localIdentity)
+      .filter((project) => localIdentities.has(asString(project.origin) ?? ""))
       .map((project) => ({
         name: asString(project.name),
         lastOpenedAt: typeof project.lastOpenedAt === "number" ? project.lastOpenedAt : 0,

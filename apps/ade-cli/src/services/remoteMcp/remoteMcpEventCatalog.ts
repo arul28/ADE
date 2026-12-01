@@ -4,6 +4,7 @@ import {
   type McpEventName,
   type McpHubPosition,
 } from "./remoteMcpEventHub";
+import { MCP_TURN_TRIGGERS } from "./remoteMcpEventSignals";
 
 /**
  * What ADE MCP Events offers and how its arguments and cursors read: the
@@ -40,7 +41,22 @@ const CURSOR_PREFIX = "ade1_";
 
 // ── Event types ───────────────────────────────────────────────────────────────
 
-export const CHAT_EVENT_NAMES = new Set<McpEventName>(["chat.turn_ended", "chat.needs_input", "chat.input_resolved", "chat.deleted"]);
+export const CHAT_EVENT_NAMES = new Set<McpEventName>(MCP_EVENT_NAMES.filter((name) => name.startsWith("chat.")));
+
+/**
+ * The groups `follow`'s `what` names (remoteMcpFollow.ts). `chat.deleted`
+ * always comes: it ends a chat's follow. The CTO's `followChat` names the
+ * same groups (`cto/ctoChatFollows.ts`).
+ */
+export const FOLLOW_GROUPS: Readonly<Record<string, readonly McpEventName[]>> = {
+  turns: ["chat.turn_ended"],
+  input: ["chat.needs_input", "chat.input_resolved"],
+  children: ["chat.child_finished"],
+  notices: ["chat.notified"],
+  proof: ["chat.proof"],
+  limits: ["chat.usage_limit"],
+  prs: ["pr.changed"],
+};
 
 const FILTER_INPUTS = {
   project: { type: "string", description: "A project id or name: only its events." },
@@ -58,19 +74,69 @@ const CHAT_PAYLOAD = {
   parentSessionId: { type: ["string", "null"], description: "Set for a chat that another chat started." },
   projectId: { type: "string" },
   project: { type: ["string", "null"] },
+  accountProjectId: { type: "string", description: "The account's id for the project, the same on every machine." },
   machine: { type: "object", properties: { key: { type: "string" }, name: { type: "string" } } },
+  summary: { type: "string", description: "One plain line to tell the person (at most 200 characters, secrets removed)." },
 };
 
 const DESCRIPTORS: Record<McpEventName, { description: string; inputs: Record<string, unknown>; payload: Record<string, unknown> }> = {
   "chat.turn_ended": {
-    description: "A chat's turn ended: completed, failed or interrupted. Carries the final reply, so no chat_read is needed.",
-    inputs: { ...CHAT_INPUTS, include_reply: { type: "boolean", default: true, description: `Add the turn's final reply (at most ${MAX_REPLY_CHARS.toLocaleString("en-US")} characters).` } },
+    description: "A chat's turn ended: completed, failed or interrupted. Carries the final reply, so no chat_read is needed, "
+      + "and who started the turn (`trigger`).",
+    inputs: {
+      ...CHAT_INPUTS,
+      include_reply: { type: "boolean", default: true, description: `Add the turn's final reply (at most ${MAX_REPLY_CHARS.toLocaleString("en-US")} characters).` },
+      include_quiet: { type: "boolean", default: true, description: "Also quiet turns: no reply on purpose (the CTO's noReply), or a scheduled or DAEX-started turn with no reply. They carry `quiet: true`." },
+    },
     payload: {
       ...CHAT_PAYLOAD,
       turnId: { type: ["string", "null"] },
       outcome: { type: "string", enum: ["completed", "failed", "interrupted"] },
+      trigger: { type: "string", enum: [...MCP_TURN_TRIGGERS], description: "Who started the turn. Absent when unknown (a provider CLI, or a turn from before this brain started)." },
+      quiet: { type: "boolean" },
       error: { type: "string" },
       reply: { type: "object", properties: { text: { type: "string" }, messageId: { type: ["string", "null"] }, truncated: { type: "boolean" } } },
+    },
+  },
+  "chat.child_finished": {
+    description: "A chat that this chat started finished a turn, or a background job it waited on ended.",
+    inputs: CHAT_INPUTS,
+    payload: {
+      ...CHAT_PAYLOAD,
+      kind: { type: "string", enum: ["chat", "background_job"] },
+      status: { type: "string", enum: ["completed", "failed", "stopped", "lost"] },
+      childSessionId: { type: ["string", "null"] },
+      childTitle: { type: ["string", "null"] },
+      childSummary: { type: "string" },
+      childMachineName: { type: "string" },
+    },
+  },
+  "chat.notified": {
+    description: "A chat sent the person a notice (`daex notify`).",
+    inputs: CHAT_INPUTS,
+    payload: { ...CHAT_PAYLOAD, notice: { type: "string" }, body: { type: "string" } },
+  },
+  "chat.proof": {
+    description: "A chat filed proof: a picture or a video. Many at once come as at most 3 events; the last has `more`.",
+    inputs: CHAT_INPUTS,
+    payload: {
+      ...CHAT_PAYLOAD,
+      kind: { type: "string", enum: ["image", "video"] },
+      artifactId: { type: "string" },
+      caption: { type: "string" },
+      more: { type: "integer", description: "More proof filed in the same burst, not told on its own." },
+    },
+  },
+  "chat.usage_limit": {
+    description: "A chat paused at its provider's usage limit, or resumed after it.",
+    inputs: CHAT_INPUTS,
+    payload: {
+      ...CHAT_PAYLOAD,
+      state: { type: "string", enum: ["paused", "resumed"] },
+      provider: { type: "string" },
+      resetAt: { type: ["string", "null"] },
+      resumesAt: { type: ["string", "null"] },
+      autoResume: { type: "boolean", description: "DAEX resumes it at `resumesAt` on its own." },
     },
   },
   "chat.needs_input": {
@@ -112,7 +178,9 @@ const DESCRIPTORS: Record<McpEventName, { description: string; inputs: Record<st
       previousReviewStatus: { type: "string" },
       projectId: { type: "string" },
       project: { type: ["string", "null"] },
+      accountProjectId: CHAT_PAYLOAD.accountProjectId,
       machine: { type: "object", properties: { key: { type: "string" }, name: { type: "string" } } },
+      summary: CHAT_PAYLOAD.summary,
     },
   },
 };
@@ -136,7 +204,17 @@ export type EventFilter = {
   session: string | null;
   includeSubagents: boolean;
   includeReply: boolean;
+  /** Quiet turn ends too (`chat.turn_ended` with `quiet: true`). */
+  includeQuiet: boolean;
+  /**
+   * A chat follow's lane: with `session`, that lane's PR events (`pr.changed`
+   * has no chat) come too. Set from the follow record, never from an app's arguments.
+   */
+  lane?: FollowLane | null;
 };
+
+/** The followed chat's lane, and its project as every machine names it (the account's id, else this machine's). */
+export type FollowLane = { laneId: string; project: string };
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -178,6 +256,7 @@ export function parseFilter(names: readonly McpEventName[], raw: unknown): Event
     session: text("session"),
     includeSubagents: flag("include_subagents", false),
     includeReply: flag("include_reply", true),
+    includeQuiet: flag("include_quiet", true),
   };
 }
 
@@ -203,7 +282,14 @@ export function canonicalJson(value: unknown): string {
 export type McpOccurrence = { eventId: string; name: McpEventName; timestamp: string; data: Record<string, unknown>; cursor?: string | null };
 
 /** One machine's answer to an account-wide read. */
-export type MachineRead = { events: Array<{ occurrence: McpOccurrence; seq: number }>; part: string; truncated: boolean; hasMore: boolean };
+export type MachineRead = {
+  events: Array<{ occurrence: McpOccurrence; seq: number }>;
+  part: string;
+  truncated: boolean;
+  hasMore: boolean;
+  /** The read stopped at a turn end it can't judge yet: read again after this long. */
+  waitMs?: number;
+};
 
 /** This machine's matching events after its part of a cursor (or since `sinceMs` without one). */
 export type ReadHereArgs = { filter: EventFilter; part: string | null; sinceMs: number | null; max: number; maxAgeMs: number | null };
@@ -260,8 +346,8 @@ export function eventsPollToolDefinition() {
   return {
     name: EVENTS_POLL_TOOL_NAME,
     title: "Chat and PR events",
-    description: "What happened on every machine since `cursor`: turns ended (with the final reply), waits on an answer, "
-      + "answers, deleted chats, PR changes (`names`, default all). Omit `cursor` to start now, then pass back each answer's.",
+    description: "What happened on every machine since `cursor`: any event (`names`, default all), each with a `summary`. "
+      + "With no filters it reads what you follow (follow). Omit `cursor` to start now, then pass back each answer's.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -285,6 +371,7 @@ export function eventsPollText(page: {
 }): string {
   const lines = page.events.map((event) => {
     const data = event.data;
+    if (typeof data.summary === "string" && data.summary) return `${event.timestamp} ${event.name}: ${data.summary} ${String(data.sessionId ?? data.url ?? "")}`.trimEnd();
     const what = [data.outcome, data.kind, data.resolution].find((value) => typeof value === "string");
     const title = typeof data.title === "string" && data.title ? ` "${data.title}"` : "";
     return `${event.timestamp} ${event.name}${what ? ` ${String(what)}` : ""}${title} ${String(data.sessionId ?? data.url ?? "")}`.trimEnd();

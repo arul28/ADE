@@ -314,9 +314,8 @@ extension HubInlineComposer {
   ) async -> Bool {
     // A Mac always uses credits, and so does a bigger size picked for a new
     // lane; otherwise the server picks the size and refuses one that needs credits itself.
-    let pick = cloudPick
     // Before anything starts: the time left, a CLI, or a sign-in only the desktop can make.
-    if let refusal = pick.refusal(opener: opener, cloudStore: cloudStore) {
+    if let refusal = cloudPick.refusal(opener: opener, cloudStore: cloudStore) {
       errorMessage = refusal
       return false
     }
@@ -324,6 +323,40 @@ extension HubInlineComposer {
       errorMessage = "Pick a project first."
       return false
     }
+    // The first message on a DAEX Free Model asks about its ads first; a no sends it on OpenCode Zen's.
+    let modelName = cloudLaunches.catalog?.providers.first { $0.provider == provider }?.models.first { $0.id == modelId }?.displayName ?? modelId
+    // An open question is kept with its message for the next layout (a pose
+    // change), which asks again; only this layout's answer clears it.
+    let live = HubComposerLiveSelection.shared
+    let question = HubComposerLiveSelection.FreeModelsQuestion(
+      owner: layoutId, text: rawText, attachments: attachments, issues: issues
+    )
+    let ask = Binding<WorkCloudFreeModelsAsk?>(
+      get: { cloudFreeModelsAsk },
+      set: { opened in
+        cloudFreeModelsAsk = opened
+        if opened != nil { live.freeModelsQuestion = question }
+      }
+    )
+    busy = true
+    let answer = await NewChatCloudPick.askFreeModelsIfNeeded(
+      modelId: modelId, modelName: modelName, cloudStore: cloudStore, cloudLaunches: cloudLaunches, into: ask
+    )
+    if live.freeModelsQuestion?.owner == question.owner { live.freeModelsQuestion = nil }
+    busy = false
+    switch answer {
+    case .send: break
+    case .sendOn(let zen):
+      // As the person's pick (Work's rule): the free default leaves it alone.
+      modelPickedByPerson = true
+      cloudFreeDefaultPick = nil
+      useCloudModel(provider: "opencode", modelId: zen)
+    case .stop(let message):
+      if let message { errorMessage = message }
+      return false
+    }
+    // A no to the ads moved the model: the Mac's refusal reads the one that sends.
+    let pick = cloudPick
     guard let entry = cloudLaunches.catalog?.providers.first(where: { $0.provider == provider }),
           entry.models.contains(where: { $0.id == modelId }) else {
       errorMessage = "Pick a model \(Brand.cloudName) runs."
@@ -357,7 +390,7 @@ extension HubInlineComposer {
       errorMessage = refusal
       return false
     }
-    WorkComposerPreferences.save(composerSelection)
+    if !isOnCloudFreeDefault { WorkComposerPreferences.save(composerSelection) }
     busy = true
     errorMessage = nil
     // The issues go with the message in the desktop's shape; one that can't

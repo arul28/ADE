@@ -41,6 +41,7 @@ files are listed in the provider docs; renderer chat files in
 | `main/services/chat/spawnMissionOwnership.ts`, `parentWakeBatcher.ts`, `childReportText.ts`, `childAncestry.ts`, `shared/sessionSpawnNesting.ts` | Spawns: who a child works for, parent wakes, child reports, orphaned children, Work filing. |
 | `main/services/chat/chatScheduledWorkScheduler.ts`, `claudeCliScheduledWork.ts`, `shared/chatScheduledWork.ts` | Durable scheduled work for chats and tracked Claude CLIs. |
 | `main/services/chat/chatAutoResumeCoordinator.ts`, `shared/chatAutoResume.ts` | Auto-resume after a usage limit. |
+| `main/services/chat/chatFallbackChainEngine.ts`, `shared/chatFallbackChain.ts`, `renderer/components/chat/fallbackChain/` | [Fallback chain per chat](#fallback-chain-per-chat): moves, returns, get/set; the chain's rules; the editor and the composer mark. |
 | `main/services/chat/chatWaitRegistry.ts`, `chatWebhookRegistry.ts` | Event-driven waits; chat webhooks. |
 | `main/services/chat/draftService.ts`, `draftDelivery.ts`, `draftScheduler.ts` | Drafts and scheduled sends ([doc](drafts-and-scheduled-send.md)). |
 | `main/services/chat/sessionNaming.ts`, `sessionMetadataService.ts`, `selfHostedModel.ts` | Titles, lane names, status lines; no automatic call on a self-hosted model. |
@@ -573,8 +574,9 @@ armed for restart.
 
 ### Auto-resume after a usage limit
 
-When a turn dies at a usage limit and the provider published a reset (only
-Claude's plan-quota snapshot and Codex's `account/rateLimits`),
+When a turn dies at a usage limit and the provider published a reset
+(Claude's plan-quota snapshot, Codex's `account/rateLimits`, and the reset
+Antigravity names in its turn outcome, `antigravityTurnOutcome.ts`),
 `chatAutoResumeCoordinator.ts` arms a one-shot at reset + 90 s
 (`source: "auto_resume_limit"`, id `auto-resume:<sessionId>`). Others show
 `no_reset`.
@@ -600,6 +602,98 @@ Claude's plan-quota snapshot and Codex's `account/rateLimits`),
 - User activity cancels only this row (sweep at both dispatch commit points),
   never a user's cron. After two arms against distinct resets: `Paused after 2
   tries`.
+
+### Fallback chain per chat
+
+A chat can carry `fallbackChain` (`shared/chatFallbackChain.ts`): an ordered
+list of backup models (at most 6) after the chat's own model. At a usage
+limit the same chat moves down to the next step that can run, keeping the
+conversation, and continues the interrupted task. It never asks and only goes
+down. A chat with no chain behaves exactly as before.
+
+- **Hook:** `armUsageLimitAutoResume`, the one point every provider's
+  structured limit reaches. Rescue order: Smart balance's same-provider account
+  move first (keeps the model; a failed thread move falls to the chain instead
+  of a new chat), then the chain, then the chain's `end`. The move is a
+  `pendingUsageLimitMoves` entry of `kind: "chain"`: it waits for the limited
+  turn's `done` (2-minute guard), honours the cross-machine move lock, and runs
+  once per limit. A restart mid-wait keeps `fallbackChainState.pendingMove`
+  and runs it after hydration.
+- **The move** (`chatFallbackChainEngine.ts`) goes through the service's one
+  session update (MCP refusal, transcript replay on a provider change, runtime
+  teardown) with the chain's policy, which keeps the chain, lands a
+  cross-provider step on the step's account, and refuses once a newer save or
+  a model change overtook the move. A same-provider step on another account
+  runs the switch's own checks, then moves the thread (`moveChatToAccount`),
+  then switches the model, moving the thread back if that is refused. A move
+  overtaken after the switch leaves the new chain's state alone and sends no
+  continue; a failure after the switch never arms a resume of the model it
+  left. The held queue goes to the new model, else a continue
+  prompt; a compaction-only turn sends `/compact` on the same provider and
+  nothing on a new one. Notice: `Claude ran out. Continued on Codex GPT-6.2.`
+  with the step number and skipped steps in `detail`.
+- **Skipped steps** (kept in `fallbackChainState.lastMove.skipped`): unknown
+  model; provider not signed in / not installed here (runtime health, CLI
+  detection, Claude/Codex account sign-in); the switch refused; the same
+  model on the account that just hit the limit; a model this chat left on an
+  account at a limit whose reset (or 30 minutes) has not passed
+  (`fallbackChainState.limited`, per model). Another model on the same account
+  may run (Claude limits per model); if it is limited at once, the chain moves
+  further down on that limit. Steps only go down, so it cannot loop.
+- **Saved on a paused chat:** a non-empty chain saved while a limit is live
+  (`armed`, `paused`, `no_reset`, `opted_out`; no turn or move running) moves
+  the chat now and cancels the armed resume; with no step that can run, the
+  pause stays exactly as it was.
+- **Editing keeps the place:** a chat on a step the edited chain still lists
+  keeps `origin` and `returnAt` (dropped when return is turned off) at the
+  step's new index; it resets only when that step is gone.
+- **End:** `wait` arms today's auto-resume; `stop` records the limit as
+  `opted_out` (nothing armed; the person turns auto-resume on or switches).
+- **Return:** with `returnWhenReset`, the next send after the left model's
+  reset (30 minutes when unknown) starts on it again, only between turns and
+  never while a limit holds the chat. A person's account switch drops the
+  planned return.
+- **A model change by a person or an agent removes the chain:**
+  `updateSession` returns `fallbackChainRemoved` (the old chain), emits one
+  quiet notice, and `daex chat update --model … --text` prints the same line.
+  Effort-only updates, account switches, and the chain's own moves keep it.
+- Not on the CTO (it has `identity.fallbackModels`, `ctoThreadFallback.ts`),
+  subagents, side chats (`fallbackChainUnsupportedReason`, the one rule the
+  host, the chat view and the session menu use), or provider CLIs in a
+  terminal. Don't continue does
+  not stop the chain (as with Smart balance); a `wait` end then records the
+  limit as `opted_out`, as the ordinary arm does.
+- **Other machines:** a cross-machine move that keeps the model carries the
+  chain in the capsule (`fallbackChain`). A named account travels by its email
+  (`accountLabel`) and maps to the account with that email on the destination;
+  with none it points at a missing account (`missingFallbackAccountId`), so
+  the step skips there. A chat on a backup also carries its place
+  (`fallbackPlace`: the step, the model it left with that account's email,
+  the planned return), so it keeps going down and still goes back; the limits
+  it saw stay behind.
+- Named-account steps carry `accountLabel` (`providerAccountDisplayName`,
+  never the raw id), filled by the host when the chain is saved or arrives,
+  so clients need no lookup and keep no cache of account names.
+- Actions: `chat.getFallbackChain`, `chat.setFallbackChain` (mesh scope: an
+  agent's own chat by default; actor-stamped, so an agent's chain may not
+  name a step the agent could not switch the chat to itself under its
+  permission ceiling). Preload `agentChat.getFallbackChain` /
+  `setFallbackChain` take the chat's `pin`. CLI: `daex chat fallback
+  show|set|clear`. DAEX MCP: through the command tool (`chat fallback show`,
+  and `chat fallback [session]` with no verb, are read-only; `set` / `clear`
+  need full access).
+
+| Provider | Can fall from | Can fall to | Account rule |
+|---|---|---|---|
+| Claude | yes (`rate_limit_event`, result errors) | yes | account or most room |
+| Codex | yes (usage-limit error, `account/rateLimits`) | yes | account or most room |
+| Cursor | yes (SDK rate-limit / out-of-usage) | yes | no |
+| OpenCode | yes (`openCodeUsageLimit`, 429) | yes | no |
+| Copilot | yes (SDK `rate_limit`) | yes | no |
+| Droid | yes (thrown 429 / rate-limit, no reset) | yes | no |
+| Antigravity | yes (ACP turn outcome) | yes | no |
+| Pi, Muse | no structured signal | yes | no |
+| Qwen, Kimi, Grok, Devin | no usage-limit signal | yes | no |
 
 ### Goals
 

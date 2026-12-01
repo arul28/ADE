@@ -325,7 +325,10 @@ export function ChatUserMinimap({
                     <span
                       className={cn(
                         "mb-1 block text-[10px] font-semibold uppercase tracking-wide",
-                        previewEntry.turnOutcome === "failed" ? "text-red-400/90" : "text-amber-400/90",
+                        // Pale shades: light themes remap them to deep ones
+                        // (theming.md, Status tints). No opacity, so 10px text
+                        // clears 4.5:1 on a light popover.
+                        previewEntry.turnOutcome === "failed" ? "text-red-300" : "text-amber-200",
                       )}
                     >
                       {previewOutcomeLabel}

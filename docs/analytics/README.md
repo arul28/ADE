@@ -263,6 +263,22 @@ them in PostHog and update this list in the same branch.
   `ade_marketing_screen_viewed` only) and the visit carries `screen`, the page
   it landed on. Site events before about 2026-10-26 have no `$pathname`, so
   that history cannot be cleaned and reads high.
+- **Site events wait for a person** from the first site deploy after
+  2026-12-01. Scanners claim to be ordinary browsers, so the user-agent
+  filter above misses them. Nothing from the site (events or replay) is sent
+  until the page sees several trusted mouse moves, a touch, a key press or a
+  scroll wheel (`isMarketingVisitorVerified` in
+  `apps/web/src/lib/marketingAnalyticsBrowser.ts`). Events captured before
+  that wait in memory, before any quota or dedupe, and go out with their own
+  page and `timestamp` once it happens; a browser that passed once is
+  remembered. A person who leaves without moving the mouse or touching the
+  page is not counted. Expect site visits to drop to real people from that
+  deploy.
+- **"Filter out internal and test users" also leaves out the `/open` link
+  page** (`screen` is not `open_link`), set 2026-12-01, and new insights have
+  it on by default. That cleans the history for any chart, not only the
+  managed ones: site screen views for the week to 2026-12-01 read 891, not
+  14,380. App, brain and iOS events are untouched.
 - **The home page's primary button changed from download to cloud sign-up**
   from the first site deploy after 2026-11-30. The hero and the last screen
   lead with "Get a free cloud computer for your agents" (`cta_label:

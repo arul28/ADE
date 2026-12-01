@@ -356,14 +356,37 @@ struct CloudAccountSignIns: Decodable, Equatable {
   /// Provider sign-ins carried from ADE desktop to ADE Cloud, by provider
   /// (`carried.antigravity`). Empty when the server left it out.
   let carried: [String: Bool]
+  /// How many Claude passes the account keeps.
+  let claudePasses: Int
+  /// Of `carried`, what reaches DAEX Cloud (`CloudCarriedSignInsOn`): nil from
+  /// a server that leaves it out, which reads every carried sign-in as on.
+  let carriedOn: CloudCarriedSignInsOn?
 
-  private enum CodingKeys: String, CodingKey { case signIns, unknown, carried }
+  private enum CodingKeys: String, CodingKey { case signIns, unknown, carried, claudePasses, carriedOn }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     signIns = c.lenient([CloudAccountSignIn].self, forKey: .signIns) ?? []
     unknown = c.lenient(Bool.self, forKey: .unknown) ?? false
     carried = c.lenient([String: Bool].self, forKey: .carried) ?? [:]
+    claudePasses = c.lenient(Int.self, forKey: .claudePasses) ?? 0
+    carriedOn = c.lenient(CloudCarriedSignInsOn.self, forKey: .carriedOn)
+  }
+}
+
+/// `carriedOn` of `GET /cloud/sign-ins`: `enabled` false when all of DAEX
+/// Cloud's sign-ins are switched off; `providers` the providers with a carried
+/// sign-in still on for DAEX Cloud.
+struct CloudCarriedSignInsOn: Decodable, Equatable {
+  let enabled: Bool
+  let providers: [String: Bool]
+
+  private enum CodingKeys: String, CodingKey { case enabled, providers }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    enabled = c.lenient(Bool.self, forKey: .enabled) ?? true
+    providers = c.lenient([String: Bool].self, forKey: .providers) ?? [:]
   }
 }
 
@@ -389,6 +412,16 @@ enum CloudSignInCodeOutcome: Equatable {
 extension CloudServerClient {
   private struct LaunchList: Decodable { let launches: [CloudLaunchRecord] }
 
+  /// The query field `CLOUD_LAUNCH_ZEN_QUERY` in the server's contract.
+  static let cloudLaunchZenQuery = "zenFreeModel"
+
+  /// A launch call's query: every launch call says this app knows OpenCode
+  /// Zen's free model at the sign-in step (`cloudLaunchZenQuery`), so the
+  /// server may offer it there.
+  private static func launchQuery(_ extra: URLQueryItem...) -> [URLQueryItem] {
+    extra + [URLQueryItem(name: cloudLaunchZenQuery, value: "1")]
+  }
+
   func modelCatalog() async throws -> CloudModelCatalog {
     // This app knows free models (their Free page and consent): the server lists them only for an app that says so.
     try decode(CloudModelCatalog.self, from: try await send("GET", "cloud/models", query: [URLQueryItem(name: "freeModels", value: "1")]))
@@ -412,19 +445,19 @@ extension CloudServerClient {
   func startLaunch(_ body: RemoteJSONValue) async throws -> CloudLaunchRecord {
     let data = try JSONEncoder().encode(body)
     // A Small start takes 30 to 60 s, a slow provider longer (the web waits 120 s too).
-    return try decode(CloudLaunchRecord.self, from: try await send("POST", "cloud/launches", body: data, timeout: 120, resendOnLostConnection: true))
+    return try decode(CloudLaunchRecord.self, from: try await send("POST", "cloud/launches", query: Self.launchQuery(), body: data, timeout: 120, resendOnLostConnection: true))
   }
 
   /// Stops a launch before its agent starts; the server refuses once it has (`launch_started`).
   /// A computer someone used stays (`keptComputerId`) unless `deleteComputer`: sent only after
   /// the person confirmed a cancel whose warning said that work goes too.
   func cancelLaunch(_ launchId: String, deleteComputer: Bool = false) async throws -> CloudLaunchRecord {
-    let query = deleteComputer ? [URLQueryItem(name: "deleteComputer", value: "1")] : []
+    let query = deleteComputer ? Self.launchQuery(URLQueryItem(name: "deleteComputer", value: "1")) : Self.launchQuery()
     return try decode(CloudLaunchRecord.self, from: try await send("DELETE", "cloud/launches/\(segment(launchId))", query: query))
   }
 
   func launch(_ launchId: String) async throws -> CloudLaunchRecord {
-    try decode(CloudLaunchRecord.self, from: try await send("GET", "cloud/launches/\(launchId)"))
+    try decode(CloudLaunchRecord.self, from: try await send("GET", "cloud/launches/\(launchId)", query: Self.launchQuery()))
   }
 
   /// A chat launch's messages, in order (row 1 is the first message).
@@ -446,7 +479,7 @@ extension CloudServerClient {
 
   /// The account's launches still in progress, and failures of the last day.
   func activeLaunches() async throws -> [CloudLaunchRecord] {
-    try decode(LaunchList.self, from: try await send("GET", "cloud/launches", query: [URLQueryItem(name: "active", value: "1")])).launches
+    try decode(LaunchList.self, from: try await send("GET", "cloud/launches", query: Self.launchQuery(URLQueryItem(name: "active", value: "1")))).launches
   }
 
   func accountSignIns() async throws -> CloudAccountSignIns {
@@ -478,11 +511,12 @@ extension CloudServerClient {
   }
 
   /// "Start with … instead": the launch waiting on a sign-in starts its chat
-  /// on the DAEX Free Model the server offered, on the same computer
-  /// (`POST /cloud/launches/:id/free-model`). An account call, with no pin.
+  /// on the free model the server offered (a DAEX Free Model, else OpenCode
+  /// Zen's), on the same computer (`POST /cloud/launches/:id/free-model`).
+  /// An account call, with no pin.
   /// Refusals: `launch_not_waiting`, `free_models_unavailable`, `free_models_consent`.
   func startLaunchOnFreeModel(_ launchId: String) async throws -> CloudLaunchRecord {
-    try decode(CloudLaunchRecord.self, from: try await send("POST", "cloud/launches/\(segment(launchId))/free-model", body: Data("{}".utf8)))
+    try decode(CloudLaunchRecord.self, from: try await send("POST", "cloud/launches/\(segment(launchId))/free-model", query: Self.launchQuery(), body: Data("{}".utf8)))
   }
 
 }
