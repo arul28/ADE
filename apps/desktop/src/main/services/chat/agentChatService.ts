@@ -69521,6 +69521,10 @@ export function createAgentChatService(args: {
     // steer() (which has no disk gate of its own), so checking after the route
     // would let critical/exhausted pressure keep appending user input and
     // driving provider work for active sessions while only idle sends paused.
+    // The route the spend cap was checked on; a CTO that moves back to its
+    // main model below is checked again on that one.
+    const capRoute = (): string => [managed.session.provider, managed.session.modelId ?? managed.session.model ?? "", managed.session.instanceId ?? ""].join("\u0000");
+    let capCheckedRoute: string | null = null;
     if (routableText) {
       const diskDecision = diskPressureMonitor?.canPerform("chat_turn");
       if (diskDecision && !diskDecision.allowed) {
@@ -69563,6 +69567,7 @@ export function createAgentChatService(args: {
           throwForScheduledWakeRefusal(capRefusal);
           return;
         }
+        capCheckedRoute = capRoute();
       }
     }
     // A user-originated message clears the lifecycle markers (settled /
@@ -69625,6 +69630,13 @@ export function createAgentChatService(args: {
     if (!options?.preparedMessage && managed.session.identityKey === "cto" && ctoStateService
       && managed.ctoFallbackIndex == null && !ctoThreadIsBusy(managed)) {
       await applyCtoAccountChoice(managed, ctoStateService.getIdentity().modelPreferences?.instanceId);
+    }
+    if (capCheckedRoute !== null && capRoute() !== capCheckedRoute) {
+      const capRefusal = await spendCap.refuse(managed, args);
+      if (capRefusal) {
+        throwForScheduledWakeRefusal(capRefusal);
+        return;
+      }
     }
     await refreshCtoLiveStateForTurn(args.sessionId);
     if (!options?.preparedMessage) await recoverMissingLaneWorktree(managed);

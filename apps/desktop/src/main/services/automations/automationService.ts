@@ -4576,7 +4576,9 @@ export function createAutomationService({
     // The spend cap (account-wide, `budgetCapService.checkSpendCap`): a cap
     // set to block automations stops the run here, and the run's history says
     // why; the next run checks again.
-    const budgetCheck = await budgetCapServiceRef?.checkSpendCap({
+    // A local model is free and never capped.
+    const localModel = modelDescriptor.authTypes.length > 0 && modelDescriptor.authTypes.every((type) => type === "local");
+    const budgetCheck = localModel ? null : await budgetCapServiceRef?.checkSpendCap({
       surface: "automation",
       provider: resolvedChat?.provider ?? budgetProvider,
       automationRuleId: args.rule.id,

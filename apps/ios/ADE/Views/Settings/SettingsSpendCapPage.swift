@@ -599,16 +599,27 @@ struct SettingsSpendCapEditor: View {
     saving = true
     defer { saving = false }
     let zone = TimeZone.current.identifier
+    // What this Save writes: an edit made while it runs stays unsaved.
+    let snapshot = rules
     func value(_ counts: SpendCapCounts) -> [String: Any]? {
-      let caps = rules.filter { $0.counts == counts && $0.limit > 0 }.map(\.json)
+      let caps = snapshot.filter { $0.counts == counts && $0.limit > 0 }.map(\.json)
       return caps.isEmpty ? nil : ["v": 1, "caps": caps, "timeZone": zone]
     }
+    // Only a row the person changed is written: an untouched row keeps its
+    // zone and any newer value another computer saved.
+    func changed(_ counts: SpendCapCounts) -> Bool {
+      snapshot.filter { $0.counts == counts } != saved.filter { $0.counts == counts }
+    }
     do {
-      try await client.write(scope: repoKeys[0], value: value(.project))
-      try await client.write(scope: "all", value: value(.allProjects))
-      // Older addresses of a renamed repository hold no cap of their own any more.
-      for scope in repoKeys.dropFirst() { try? await client.write(scope: scope, value: nil) }
-      saved = rules
+      if changed(.project) { try await client.write(scope: repoKeys[0], value: value(.project)) }
+      if changed(.allProjects) { try await client.write(scope: "all", value: value(.allProjects)) }
+      // Older addresses of a renamed repository hold no cap of their own any
+      // more. One left behind comes back when the new address is empty, so a
+      // failed removal fails the save.
+      if changed(.project) {
+        for scope in repoKeys.dropFirst() { try await client.write(scope: scope, value: nil) }
+      }
+      saved = snapshot
       note = nil
       timeZone = TimeZone(identifier: zone)
       toast = ADEToastMessage(text: "Spend cap saved. Every computer uses it within a minute.", kind: .info)

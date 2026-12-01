@@ -383,7 +383,8 @@ export function normalizeSpendCapRule(value: unknown, index = 0): SpendCapRule |
   const kind = KINDS.includes(value.kind as SpendCapKind) ? value.kind as SpendCapKind : null;
   if (!kind) return null;
   const provider = typeof value.provider === "string" && /^[a-z][a-z0-9-]{0,31}$/.test(value.provider) ? value.provider : "any";
-  const raw = Number(value.limit);
+  // Only a number or a numeric string: an object here can't be converted (and could throw).
+  const raw = typeof value.limit === "number" || typeof value.limit === "string" ? Number(value.limit) : Number.NaN;
   if (!Number.isFinite(raw) || raw <= 0) return null;
   const limit = percentWindowOf(kind)
     ? Math.min(100, Math.round(raw * 10) / 10)
@@ -524,30 +525,33 @@ function ruleSlot(rule: SpendCapRule): string {
  * the stronger choices win. `changed` is true when the two disagreed.
  */
 export function stricterSpendCaps(a: SpendCapSettings, b: SpendCapSettings): { settings: SpendCapSettings; changed: boolean } {
-  const bySlot = new Map<string, SpendCapRule>();
-  let changed = false;
-  for (const rule of a.caps) bySlot.set(ruleSlot(rule), { ...rule });
-  for (const rule of b.caps) {
-    const slot = ruleSlot(rule);
-    const held = bySlot.get(slot);
-    if (!held) {
-      bySlot.set(slot, { ...rule });
-      changed = true;
-      continue;
+  // Two rules for one slot, in either input, join the same way: the lower
+  // limit and the stronger answer. Distinct slots stay separate.
+  const join = (rules: readonly SpendCapRule[]): Map<string, SpendCapRule> => {
+    const bySlot = new Map<string, SpendCapRule>();
+    for (const rule of rules) {
+      const slot = ruleSlot(rule);
+      const held = bySlot.get(slot);
+      bySlot.set(slot, held
+        ? {
+            ...held,
+            limit: Math.min(held.limit, rule.limit),
+            chats: held.chats === "block" || rule.chats === "block" ? "block" : "warn",
+            automations: held.automations === "block" || rule.automations === "block" ? "block" : "warn",
+          }
+        : { ...rule });
     }
-    const merged: SpendCapRule = {
-      ...held,
-      limit: Math.min(held.limit, rule.limit),
-      chats: held.chats === "block" || rule.chats === "block" ? "block" : "warn",
-      automations: held.automations === "block" || rule.automations === "block" ? "block" : "warn",
-    };
-    if (merged.limit !== held.limit || merged.chats !== held.chats || merged.automations !== held.automations) changed = true;
-    bySlot.set(slot, merged);
-  }
-  for (const rule of a.caps) if (!b.caps.some((other) => ruleSlot(other) === ruleSlot(rule))) changed = true;
+    return bySlot;
+  };
+  const shape = (bySlot: Map<string, SpendCapRule>) =>
+    [...bySlot].map(([slot, rule]) => [slot, rule.limit, rule.chats, rule.automations].join("\u0000")).sort().join("\n");
+  const joined = join([...a.caps, ...b.caps]);
   return {
-    settings: { ...a, caps: [...bySlot.values()].slice(0, SPEND_CAP_MAX_RULES) },
-    changed,
+    settings: { ...a, caps: [...joined.values()].slice(0, SPEND_CAP_MAX_RULES) },
+    // Changed: the join differs from `a`, or `a` has a rule `b` lacks (the two disagreed).
+    changed: a.caps.length !== joined.size
+      || shape(join(a.caps)) !== shape(joined)
+      || a.caps.some((rule) => !b.caps.some((other) => ruleSlot(other) === ruleSlot(rule))),
   };
 }
 

@@ -91,14 +91,19 @@ type KeptTurn = {
   /** When the server last accepted this turn, and the figure it accepted. */
   ackedAt: number | null;
   ackedUsd: number | null;
+  /** The acceptance before that (a correction replaced it): what an older answer holds. */
+  priorAckedAt?: number | null;
+  priorAckedUsd?: number | null;
 };
 
 /**
- * A totals answer. `readAt` is when it came back: a turn the server accepted
- * before then is in it. `recheck`: a report was in flight while it was read,
- * so a turn of that report may or may not be in it; read again before use.
+ * A totals answer. `startedAt` is when its read started: a turn the server
+ * accepted by then is in it (a tie also marks `recheck`), and one accepted later may not be, so it
+ * counts on top (the safe side). `readAt` is when it came back. `recheck`: a
+ * report was in flight or accepted during the read, or a correction was
+ * accepted since; read again before use.
  */
-type KeptTotals = { answer: AccountSpendTotals; readAt: number; recheck?: boolean };
+type KeptTotals = { answer: AccountSpendTotals; readAt: number; startedAt?: number; recheck?: boolean };
 
 type StateFile = {
   v: 1;
@@ -256,8 +261,20 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
     const pending = waiting();
     if (!pending.length) return;
     const owner = state.account;
-    const api = await deps.api().catch(() => null);
-    if (!api) return;
+    let unreachable = false;
+    const api = await deps.api().catch((error: unknown) => {
+      deps.logger?.info("spend_cap.api_unavailable", { error: error instanceof Error ? error.message : String(error) });
+      unreachable = true;
+      return null;
+    });
+    if (!api) {
+      // Signed out (null) waits for a sign-in, which flushes; a failure tries again.
+      if (unreachable && ownedByCurrentAccount()) {
+        scheduleRetry(retryDelay);
+        retryDelay = Math.min(RETRY_MAX_MS, retryDelay * 2);
+      }
+      return;
+    }
     // Another account signed in while the client was made: these rows are not theirs to send.
     if (deps.accountUserId() !== owner) return;
     let backoff: number | null = null;
@@ -301,11 +318,18 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
       for (const [key, kept] of Object.entries(state.totals)) {
         if (kept.readAt >= sentAt) delete state.totals[key];
       }
+      let corrected = false;
       for (const result of answer.results ?? []) {
         const turn = state.turns[result.turnKey];
         if (!turn) continue;
         if (result.ok) {
           const sent = batch.find(([key]) => key === result.turnKey)?.[1];
+          if (turn.ackedAt != null) {
+            // A correction: older answers hold the figure accepted before.
+            turn.priorAckedAt = turn.ackedAt;
+            turn.priorAckedUsd = turn.ackedUsd;
+            corrected = true;
+          }
           turn.ackedAt = ackedAt;
           turn.ackedUsd = sent?.usd ?? turn.usd;
         } else if (result.code === "daily_limit") {
@@ -314,6 +338,9 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
           // Too old or unreadable: the server will never take it. Counted here no more.
           delete state.turns[result.turnKey];
         }
+      }
+      if (corrected) {
+        for (const kept of Object.values(state.totals)) kept.recheck = true;
       }
       retryDelay = RETRY_MIN_MS;
     }
@@ -361,7 +388,7 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
       if (!answer || deps.accountUserId() !== account) return;
       // A report sent or accepted during the read may or may not be in the answer.
       const recheck = reportSentAt != null || lastAckAt >= readStartedAt;
-      state.totals[key] = { answer, readAt: now(), ...(recheck ? { recheck: true } : {}) };
+      state.totals[key] = { answer, readAt: now(), startedAt: readStartedAt, ...(recheck ? { recheck: true } : {}) };
       prune();
       save();
     })().finally(() => reads.delete(key));
@@ -393,9 +420,16 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
     const project = repoKey ? { day: cloneSums(dayAnswer?.project?.day), week: cloneSums(weekAnswer?.project?.week) } : null;
     const allProjects = { day: cloneSums(dayAnswer?.allProjects.day), week: cloneSums(weekAnswer?.allProjects.week) };
     // What an answer could not include: a turn the server had not accepted
-    // when the answer came back, or the part a later correction added.
+    // when its read started, or the part a later correction added.
     const extraOver = (turn: KeptTurn, answer: KeptTotals | null): number => {
-      const included = answer && turn.ackedAt != null && turn.ackedAt <= answer.readAt ? (turn.ackedUsd ?? 0) : 0;
+      const startedAt = answer ? answer.startedAt ?? answer.readAt : null;
+      const included = startedAt == null
+        ? 0
+        : turn.ackedAt != null && turn.ackedAt <= startedAt
+          ? (turn.ackedUsd ?? 0)
+          : turn.priorAckedAt != null && turn.priorAckedAt <= startedAt
+            ? (turn.priorAckedUsd ?? 0)
+            : 0;
       return roundUsd(turn.usd - included);
     };
     for (const turn of owned ? Object.values(state.turns) : []) {
@@ -444,6 +478,7 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
           finishedAt: held?.finishedAt ?? finishedAt,
           ackedAt: held?.ackedAt ?? null,
           ackedUsd: held?.ackedUsd ?? null,
+          ...(held?.priorAckedAt != null ? { priorAckedAt: held.priorAckedAt, priorAckedUsd: held.priorAckedUsd ?? null } : {}),
         };
         prune();
         save();
@@ -457,13 +492,17 @@ export function createSpendCapAccount(deps: SpendCapAccountDeps): SpendCapAccoun
       const maxAgeMs = args.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
       const kept = state.totals[totalsKey(args.repoKey, args.dayStart, args.weekStart)];
       if (!kept || kept.recheck || !(now() - kept.readAt <= maxAgeMs)) {
-        const read = readTotals(args.repoKey, args.dayStart, args.weekStart);
         const waitMs = args.waitMs ?? DEFAULT_WAIT_MS;
-        if (waitMs > 0) {
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          await Promise.race([read, new Promise<void>((resolve) => { timer = setTimeout(resolve, waitMs); })]);
-          if (timer) clearTimeout(timer);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeUp = waitMs > 0 ? new Promise<"late">((resolve) => { timer = setTimeout(() => resolve("late"), waitMs); }) : null;
+        // An answer read while a report was out may or may not hold its turns:
+        // read once more, in the same wait, before it decides anything.
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const read = readTotals(args.repoKey, args.dayStart, args.weekStart);
+          if (!timeUp || (await Promise.race([read, timeUp])) === "late") break;
+          if (!state.totals[totalsKey(args.repoKey, args.dayStart, args.weekStart)]?.recheck) break;
         }
+        if (timer) clearTimeout(timer);
       }
       return view(args.repoKey, args.dayStart, args.weekStart, maxAgeMs);
     },

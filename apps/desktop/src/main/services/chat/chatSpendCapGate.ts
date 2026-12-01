@@ -19,6 +19,7 @@ import type { ChatErrorPresentation } from "../../../shared/chatErrorPresentatio
 import { billingOfAccount, type SpendCapBilling } from "../../../shared/spendCap";
 import type { ProviderInstance } from "../../../shared/types/providerInstances";
 import { providerInstanceHasAccount } from "../../../shared/types/providerInstances";
+import { getModelDescriptorForPermissionMode } from "../../../shared/modelRegistry";
 import type { SpendCapDecision } from "../usage/budgetCapService";
 
 type GateSession = Pick<AgentChatSession, "id" | "provider" | "model" | "modelId" | "instanceId" | "presetId" | "credentialId" | "surface">;
@@ -60,12 +61,15 @@ export function createChatSpendCapGate<M extends { session: GateSession }>(deps:
 
   /**
    * How a chat with no turn on its current route will bill, when its setup
-   * already says: a harness preset on a key (no login) pays per use; a Claude
+   * already says: a local model is free; a harness preset on a key (no login) pays per use; a Claude
    * or Codex chat on a signed-in login with no redirected endpoint runs on
    * the plan. Anything else is unknown.
    */
-  const billingFromSetup = (managed: M): SpendCapBilling => {
+  const billingFromSetup = (managed: M): SpendCapBilling | "free" => {
     try {
+      const modelRef = managed.session.modelId ?? managed.session.model ?? "";
+      const auth = modelRef ? getModelDescriptorForPermissionMode(modelRef)?.authTypes : undefined;
+      if (auth?.length && auth.every((type) => type === "local")) return "free";
       const plan = deps.resolveLaunchPlan(managed);
       if (plan && !plan.instanceId) return "pay_per_use";
       const sessionProvider = managed.session.provider;

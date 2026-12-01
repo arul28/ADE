@@ -167,14 +167,19 @@ export function createBudgetCapService({
   // Config reading
   // ------------------------------------------------------------------
 
-  function readConfig(): BudgetCapConfig {
+  /** The local cap config, or null when it could not be read (not the same as none). */
+  function tryReadConfig(): BudgetCapConfig | null {
     try {
       const snapshot = projectConfigService.get();
       return normalizeBudgetCapConfig(snapshot.local?.usage) ?? {};
     } catch (error) {
       logger.warn("budgetCap.config_read_failed", { error: error instanceof Error ? error.message : String(error) });
-      return {};
+      return null;
     }
+  }
+
+  function readConfig(): BudgetCapConfig {
+    return tryReadConfig() ?? {};
   }
 
   /** The repository keys while an account cap applies (signed in, a GitHub project); else null. */
@@ -265,10 +270,15 @@ export function createBudgetCapService({
     if (!ledger || !projectRoot) return [];
     const generation = spendCapTurnGeneration();
     if (ledgerCache && ledgerCache.weekStart === weekStart && ledgerCache.generation === generation && now() - ledgerCache.at < LEDGER_CACHE_MS) return ledgerCache.rows;
-    const rows = (await ledger.readTurns({ sinceMs: weekStart }).catch((error: unknown) => {
+    let read: AdeTurnUsageRecord[];
+    try {
+      read = await ledger.readTurns({ sinceMs: weekStart });
+    } catch (error) {
+      // This check goes on without it; the next one reads again (nothing kept).
       logger.warn("budgetCap.ledger_read_failed", { error: error instanceof Error ? error.message : String(error) });
       return [];
-    })).filter((row) => row.projectRoot === projectRoot);
+    }
+    const rows = read.filter((row) => row.projectRoot === projectRoot);
     ledgerCache = { at: now(), weekStart, generation, rows };
     return rows;
   }
@@ -464,7 +474,10 @@ export function createBudgetCapService({
     const marker = keys ? moveMarker(keys) : null;
     if (!keys || !account || !marker) return { moved: false, merged: false };
     if (db.getJson<boolean>(marker)) return { moved: false, merged: false };
-    const local = spendCapFromLegacy(readConfig());
+    // A failed read is not "no cap": leave the move for the next try.
+    const config = tryReadConfig();
+    if (!config) return { moved: false, merged: false };
+    const local = spendCapFromLegacy(config);
     if (!local?.caps.length) {
       db.setJson(marker, true);
       return { moved: false, merged: false };

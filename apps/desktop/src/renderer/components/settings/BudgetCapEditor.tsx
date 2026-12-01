@@ -32,7 +32,6 @@ import { useActiveRepositoryTab } from "../../state/repositoryScope";
 import { useAccountStatus } from "../../lib/account";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
-import { captureError } from "../../../shared/sentry/capture";
 
 /**
  * The spend cap (ADE-233), Settings › Project › Agents.
@@ -74,7 +73,7 @@ function toDrafts(rules: CountedSpendCapRule[]): CapDraft[] {
 }
 
 /** The same caps in any order, ignoring row and rule ids: another computer stored this very draft. */
-function sameCaps(rules: readonly CountedSpendCapRule[], caps: readonly CapDraft[]): boolean {
+function sameCaps(rules: readonly CountedSpendCapRule[], caps: readonly CountedSpendCapRule[]): boolean {
   const shapes = (list: readonly CountedSpendCapRule[]) =>
     list.map((cap) => [cap.kind, cap.provider, Number(cap.limit), cap.chats, cap.automations, cap.counts].join("\u0000")).sort().join("\n");
   return rules.length === caps.length && shapes(rules) === shapes(caps);
@@ -163,9 +162,11 @@ export function BudgetCapEditor({
     setCaps((current) => current.map((cap) => {
       if (cap.rowId !== rowId) return cap;
       const next = { ...cap, ...patch };
-      // A percent cap of more than 100 means nothing; a provider that can't count the new kind goes back to "any".
+      // A percent cap of more than 100 means nothing. A new kind the provider
+      // can't count shows "any" in the picker; any other edit keeps the
+      // provider as saved, even one marked "not counted".
       if (percentWindowOf(next.kind) && next.limit > 100) next.limit = 100;
-      if (next.provider !== "any" && !canCap(next.kind, next.provider)) next.provider = "any";
+      if (patch.kind !== undefined && next.provider !== "any" && !canCap(next.kind, next.provider)) next.provider = "any";
       return next;
     }));
     setDirty(true);
@@ -363,10 +364,11 @@ function withCounts(settings: SpendCapSettings | null, counts: SpendCapCounts): 
   return (settings?.caps ?? []).map((rule) => ({ ...rule, counts }));
 }
 
-function settingsOf(rules: CountedSpendCapRule[], counts: SpendCapCounts): SpendCapSettings | null {
+/** One row's rules as stored. A row keeps the zone it was saved in; a new row takes this device's. */
+function settingsOf(rules: CountedSpendCapRule[], counts: SpendCapCounts, timeZone?: string | null): SpendCapSettings | null {
   const caps = rules.filter((rule) => rule.counts === counts).map(({ counts: _counts, ...rule }) => rule);
   if (!caps.length) return null;
-  return normalizeSpendCapSettings({ v: 1, caps, timeZone: deviceTimeZone() });
+  return normalizeSpendCapSettings({ v: 1, caps, timeZone: timeZone ?? deviceTimeZone() });
 }
 
 /**
@@ -380,7 +382,8 @@ export function BudgetCapSettings() {
   const web = isWebClientMode();
   const { status, loading } = useAccountStatus();
   const signedIn = web || status.signedIn;
-  if (repoKeys?.length && signedIn) return <AccountSpendCap repoKeys={repoKeys} />;
+  // Keyed on the repository: another project starts from its own caps, never this draft.
+  if (repoKeys?.length && signedIn) return <AccountSpendCap key={repoKeys.join("\n")} repoKeys={repoKeys} />;
   // The web keeps no cap of its own: it edits the account's, for a GitHub project.
   if (web) return <BudgetSection hint={tab ? "This project has no GitHub repository, so its spend cap lives on the computer that has it. Set it there." : "Open a project to set its spend cap."} />;
   if (loading && repoKeys?.length) return <BudgetSection hint="Loading the spend cap…" />;
@@ -516,8 +519,15 @@ function AccountSpendCap({ repoKeys }: { repoKeys: readonly string[] }) {
     setSaving(true);
     setError(null);
     try {
-      for (const [scope, counts] of [[writeKey, "project"], [ACCOUNT_SCOPE_ALL, "all-projects"]] as const) {
-        const value = settingsOf(rules, counts);
+      const before = loaded?.rules ?? [];
+      const rowsOf = (list: readonly CountedSpendCapRule[], counts: SpendCapCounts) => list.filter((rule) => rule.counts === counts);
+      // Only a row the person changed is written: an untouched row keeps its
+      // zone and any newer value another computer saved.
+      const changed = (counts: SpendCapCounts) => !sameCaps(rowsOf(before, counts), rowsOf(rules, counts));
+      const projectChanged = changed("project");
+      for (const [scope, counts, zone] of [[writeKey, "project", loaded?.projectZone], [ACCOUNT_SCOPE_ALL, "all-projects", loaded?.allZone]] as const) {
+        if (!changed(counts)) continue;
+        const value = settingsOf(rules, counts, zone);
         const answer = value
           ? await store.set({ scope, key: SPEND_CAP_SETTING_KEY, value })
           : store.remove
@@ -525,12 +535,12 @@ function AccountSpendCap({ repoKeys }: { repoKeys: readonly string[] }) {
             : await store.set({ scope, key: SPEND_CAP_SETTING_KEY, value: { v: 1, caps: [] } });
         if (!answer.ok) throw new Error(answer.message);
       }
-      // Older addresses of a renamed repository hold no cap of their own any more.
-      for (const scope of keysId.split("\n").slice(1)) {
-        await store.remove?.({ scope, key: SPEND_CAP_SETTING_KEY }).catch((caught: unknown) => {
-          // The new address already holds the cap; an old one left behind is read only when the new one is empty.
-          captureError(caught, { fingerprint: ["spend-cap", "old-address-remove"], level: "warning", handled: true });
-        });
+      // Older addresses of a renamed repository hold no cap of their own any
+      // more. One left behind comes back when the new address is empty, so a
+      // failed removal fails the save, and Save tries again.
+      for (const scope of projectChanged ? keysId.split("\n").slice(1) : []) {
+        const removed = await store.remove?.({ scope, key: SPEND_CAP_SETTING_KEY });
+        if (removed && !removed.ok) throw new Error(removed.message);
       }
       void store.sync?.();
       setReloadNonce((value) => value + 1);
@@ -539,7 +549,7 @@ function AccountSpendCap({ repoKeys }: { repoKeys: readonly string[] }) {
     } finally {
       setSaving(false);
     }
-  }, [keysId, status, writeKey]);
+  }, [keysId, loaded, status, writeKey]);
 
   if (status === "unavailable") return <ComputerSpendCap reason="account_unavailable" />;
   if (status === "loading" && !loaded) return <BudgetSection hint="Loading the spend cap…" />;

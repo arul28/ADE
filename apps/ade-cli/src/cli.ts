@@ -33848,8 +33848,10 @@ async function runServe(
         let origin: string | null = null;
         try {
           origin = readGitOriginUrl(projectRoot);
-        } catch {
-          origin = null;
+        } catch (error) {
+          // A failed read is not "no GitHub origin": keep nothing, so the next turn reads again.
+          headlessProjectLogger.warn("spend_cap.origin_read_failed", { error: error instanceof Error ? error.message : String(error) });
+          return null;
         }
         const own = accountRepoScopeKey(origin);
         const key = own ? repositoryKeysOnThisComputer(own, brainAccountUserId()).write : null;

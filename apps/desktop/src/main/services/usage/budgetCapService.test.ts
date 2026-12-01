@@ -78,6 +78,8 @@ function setup(options: {
     reads: 0,
     /** When set, a report is stored at once but its answer waits for this. */
     holdAnswer: null as Promise<void> | null,
+    /** When set, a totals read takes the sums when it starts but answers after this. */
+    holdTotals: null as Promise<void> | null,
   };
   const api: SpendCapAccountApi = {
     async reportSpendTurns(report) {
@@ -89,7 +91,9 @@ function setup(options: {
     async spendTotals() {
       server.reads += 1;
       if (!server.reachable) throw new Error("offline");
-      return server.totals;
+      const answer = server.totals;
+      if (server.holdTotals) await server.holdTotals;
+      return answer;
     },
   };
   let clock = NOW;
@@ -240,10 +244,38 @@ describe("checkSpendCap", () => {
     env.advance(1_000);
     answer();
     await env.spend.flush();
+    env.advance(1_000);
     const readsBefore = env.server.reads;
     expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("allow");
     // The answer read during the report is read again, not trusted as is.
     expect(env.server.reads).toBe(readsBefore + 1);
+
+    // A read that starts before a turn is accepted and answers after: its
+    // sums ($9) may lack the turn, so the turn ($3) still counts: $12 blocks.
+    env.setCaps([rule({ limit: 12 })]);
+    let totalsBack!: () => void;
+    env.server.holdTotals = new Promise<void>((resolve) => { totalsBack = resolve; });
+    env.advance(2 * 60_000);
+    const readsBeforeSlow = env.server.reads;
+    const check = env.service.checkSpendCap({ surface: "chat", provider: "claude" });
+    await vi.waitFor(() => expect(env.server.reads).toBe(readsBeforeSlow + 1));
+    env.server.holdTotals = null;
+    env.advance(1_000);
+    env.spend.noteTurn(turn("s1:t3", 3));
+    await env.spend.flush();
+    env.server.totals = totalsAnswer(12);
+    env.advance(1_000);
+    totalsBack();
+    expect((await check).action).toBe("block");
+
+    // A correction ($3 to $5) against an answer that held the first figure:
+    // only the $2 difference adds. $14 stays under $15 while the server is away.
+    env.setCaps([rule({ limit: 15 })]);
+    env.advance(1_000);
+    env.spend.noteTurn(turn("s1:t3", 5));
+    await env.spend.flush();
+    env.server.reachable = false;
+    expect((await env.service.checkSpendCap({ surface: "chat", provider: "claude" })).action).toBe("allow");
   });
 
   it("blocks a plan turn at the plan window's percent, per login when the cap names one", async () => {
