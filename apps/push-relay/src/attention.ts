@@ -2120,33 +2120,59 @@ function attentionDeviceOwnershipDeleteStatements(
   ];
 }
 
+/** Thrown from a prune's change when the document holds no name to remove, so nothing is written. */
+const NO_CUSTOM_NAME_TO_FORGET = new Error("no custom name to forget");
+
 /**
- * Removes the name an account gave a phone that now belongs to another
- * account: `devices[deviceId].customName` goes, and the entry too when the
- * name was all it held; the phone's other overrides stay, as a sign-out
- * leaves them. One statement in the registration's batch, so it commits or
- * rolls back with the move, and a concurrent preferences save, which compares
- * the stored text, retries against the result. `null` for an id a JSON path
- * cannot quote; that name stays until the account clears it.
+ * Removes the name `userId` gave a phone as `deviceId`, once a registration
+ * that took the phone from that entry has committed: `customName` goes, and
+ * the entry too when the name was all it held; the phone's other overrides
+ * stay, as a sign-out leaves them. A document without that name (or without
+ * a row at all) is not written. It never fails the registration: a refused
+ * or failed write is logged and the name stays, hidden (the phone is no
+ * longer on that entry) and clearable with a `null` PATCH. No Live Activity
+ * or other push follows.
  */
-function forgetDeviceCustomNameStatement(
+async function forgetDeviceCustomName(
   env: AttentionRelayEnv,
   userId: string,
   deviceId: string,
-): D1PreparedStatement | null {
-  if (!/^[^"\\\p{Cc}]+$/u.test(deviceId)) return null;
-  const scopePath = `$.devices."${deviceId}"`;
-  const namePath = `${scopePath}.customName`;
-  return env.DB.prepare(`
-    update attention_preferences
-    set payload_json = case
-        when json_extract(json_remove(payload_json, ?), ?) = '{}' then json_remove(payload_json, ?)
-        else json_remove(payload_json, ?)
-      end,
-      updated_at = max(updated_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-    where user_id = ?
-      and case when json_valid(payload_json) then json_type(payload_json, ?) is not null else 0 end
-  `).bind(namePath, scopePath, scopePath, namePath, userId, namePath);
+): Promise<void> {
+  // The scope PATCH refuses this id, so it never holds a name.
+  if (deviceId === "__proto__") return;
+  try {
+    const result = await mutateAttentionPreferences(env, userId, (current) => {
+      const devices = isRecord(current.devices) ? current.devices : {};
+      const entry = Object.prototype.hasOwnProperty.call(devices, deviceId) ? devices[deviceId] : null;
+      if (!isRecord(entry) || !Object.prototype.hasOwnProperty.call(entry, "customName")) {
+        throw NO_CUSTOM_NAME_TO_FORGET;
+      }
+      const { customName: _forgotten, ...rest } = entry;
+      const nextDevices = { ...devices };
+      if (Object.keys(rest).length > 0) nextDevices[deviceId] = rest;
+      else delete nextDevices[deviceId];
+      return { ...current, devices: nextDevices };
+    });
+    if ("response" in result) logDeviceNamePruneFailure(deviceId, `status ${result.response.status}`);
+  } catch (error) {
+    if (error === NO_CUSTOM_NAME_TO_FORGET) return;
+    logDeviceNamePruneFailure(deviceId, error instanceof Error ? error.message : String(error));
+  }
+}
+
+/** A recoverable prune failure, logged like a delivery error: no name, no token, the id's tail. */
+function logDeviceNamePruneFailure(deviceId: string, reason: string): void {
+  try {
+    console.warn(JSON.stringify({
+      ts: new Date().toISOString(),
+      svc: "ade-push-relay",
+      kind: "attention_device_name_prune_failed",
+      device: deviceId.slice(-6),
+      reason: reason.slice(0, 500),
+    }));
+  } catch {
+    console.warn("ade-push-relay attention_device_name_prune_failed");
+  }
 }
 
 /**
@@ -4748,20 +4774,21 @@ async function handleDeviceRegistration(
   ));
   // The install now belongs to this account under this id, so an account it
   // leaves, with or without signing out there first, loses the name it gave
-  // the phone, and so does an older id of it on this account whose row just
-  // went (same push token). This id's own name on this account stays.
+  // the phone, and so does an older id of it on this account (same push
+  // token), whether its row is deleted here or it signed out before. The
+  // pairs are the ones this request already acts on: every ownership row it
+  // read (this id, or this push token; the stale-epoch check above passed for
+  // each, and the batch releases the token's other rows) and every device row
+  // it deletes. This id's own name on this account stays. The names go once
+  // the batch below has committed (`forgetDeviceCustomName`).
   const formerOwners = new Map<string, { userId: string; deviceId: string }>();
   for (const former of [
-    ...(observedOwnership ? [{ userId: observedOwnership.user_id, deviceId }] : []),
+    ...ownershipRows.map((row) => ({ userId: row.user_id, deviceId: row.device_id })),
     ...conflicts.results.map((conflict) => ({ userId: conflict.user_id, deviceId: conflict.device_id })),
   ]) {
     if (former.userId !== userId || former.deviceId !== deviceId) {
       formerOwners.set(`${former.userId}\n${former.deviceId}`, former);
     }
-  }
-  for (const former of formerOwners.values()) {
-    const forget = forgetDeviceCustomNameStatement(env, former.userId, former.deviceId);
-    if (forget) transferStatements.push(forget);
   }
   transferStatements.push(
     env.DB.prepare(`
@@ -4865,6 +4892,13 @@ async function handleDeviceRegistration(
       );
     }
     throw error;
+  }
+  // The move has committed, so none of these entries has a registration any
+  // more, and a name can be stored only with one (`mutateAttentionPreferences`'
+  // `registeredDeviceId`): no rename can put a name back after this. Awaited
+  // here, as this handler has no `waitUntil`; it never throws.
+  for (const former of formerOwners.values()) {
+    await forgetDeviceCustomName(env, former.userId, former.deviceId);
   }
   await deliverAccountLiveActivity(env, userId);
   return json({

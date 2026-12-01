@@ -5,7 +5,11 @@ import { browserMockProviderContextInventory } from "./browserMockProviderContex
 import type { GetProviderContextInventoryArgs } from "../shared/types/providerContext";
 import type { TerminalShellSettings } from "../shared/types/terminalShells";
 import type { ProjectHealthIssue } from "../shared/types/projectHealth";
-import type { AttentionScopePatch } from "../shared/types/attention";
+import {
+  ATTENTION_DEVICE_CUSTOM_NAME_MAX,
+  cleanAttentionDeviceCustomName,
+  type AttentionScopePatch,
+} from "../shared/types/attention";
 import { applyAttentionScopePatchLocally } from "../shared/attention/attentionScope";
 import { playDemoReply, startManualDemoClock, type DemoChildChat } from "./browserMockDemoReplies";
 import { getAppearanceState } from "./state/appearanceStore";
@@ -2265,8 +2269,12 @@ function browserMockPhoneAttention(): Record<string, unknown> {
       if (browserMockFlag("mockPhoneRenameFails")) throw new Error("push relay renameAttentionDevice failed: device not found");
       const device = devices.find((entry) => entry.deviceId === deviceId);
       if (!device) throw new Error("push relay renameAttentionDevice failed: device not found");
-      // The relay's cleaning, roughly: whitespace folds, nothing left clears.
-      const cleaned = customName?.replace(/\s+/g, " ").trim().slice(0, 80) || null;
+      // The relay's rule: over the limit is refused, the rest cleaned, and
+      // nothing left clears.
+      if (customName !== null && customName.trim().length > ATTENTION_DEVICE_CUSTOM_NAME_MAX) {
+        throw new Error("push relay renameAttentionDevice failed: custom name too long");
+      }
+      const cleaned = customName === null ? null : cleanAttentionDeviceCustomName(customName);
       device.customName = cleaned;
       patchScope("devices", deviceId, { customName: cleaned });
       return { customName: cleaned };

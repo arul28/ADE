@@ -33,6 +33,8 @@ export const ipcChannelRedactionMap: Record<string, ReadonlySet<string>> = {
   [IPC.accountRemoveMachine]: new Set(["machineKey"]),
   [IPC.accountForgetMachine]: new Set(["machineKey"]),
   [IPC.accountUnforgetMachine]: new Set(["machineKey"]),
+  // A phone's name is the person's own text, like a computer's.
+  [IPC.attentionRenameDevice]: new Set(["deviceId", "customName"]),
   // A Pi sign-in prompt answer is the credential itself when Pi asks for an
   // API key, so it must never reach a verbose IPC trace.
   [IPC.aiPiLoginSubmit]: new Set(["value"]),

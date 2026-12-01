@@ -432,6 +432,18 @@ export type AttentionAccountDevice = {
 /** A phone's custom name, as long as a computer's. */
 export const ATTENTION_DEVICE_CUSTOM_NAME_MAX = 80;
 
+/**
+ * A typed name the way the relay cleans it (`boundedDisplayText`): control and
+ * format characters out except the joiners, whitespace folded, trimmed; `null`
+ * when nothing readable is left. The rename field uses it to tell whether a
+ * save changes anything, the browser mock to store what the relay would; the
+ * relay still cleans what it stores.
+ */
+export function cleanAttentionDeviceCustomName(value: string): string | null {
+  const cleaned = value.replace(/(?![\u200C\u200D])[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim();
+  return cleaned.replace(/[\u200C\u200D\s]/gu, "") ? cleaned : null;
+}
+
 function trimmedText(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }

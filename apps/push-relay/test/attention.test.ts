@@ -6120,6 +6120,40 @@ describe("account Attention contract", () => {
         untouched: ["devices", "phone-2"],
       },
       {
+        name: "a phone that signs out and registers again here under a new id loses the old id's name",
+        act: async (call) => {
+          await rename(call);
+          await signOut(call);
+          return call("PUT", "/attention/account/devices/phone-2", { ...registration, ownershipEpoch: 2 });
+        },
+        status: 200,
+        scope: overrides,
+        listed: null,
+        alsoListed: [{
+          deviceId: "phone-2",
+          kind: "phone",
+          lastSeenAt: expect.any(String),
+          name: "iPhone",
+          reportedName: "iPhone",
+          customName: null,
+        }],
+        untouched: ["devices", "phone-2"],
+      },
+      {
+        name: "a phone whose id holds a quote loses its name when it moves to another account",
+        act: async (call, database) => {
+          const QUOTED = `/attention/account/devices/${encodeURIComponent('phone"2')}`;
+          const quoted = { ...registration, apnsToken: "cd".repeat(32) };
+          await ok(call("PUT", QUOTED, quoted));
+          await ok(call("PATCH", `/attention/account/preferences/devices/${encodeURIComponent('phone"2')}`, { customName: "Quoted" }));
+          return accountRoute(database, "account-b", "PUT", QUOTED, { ...quoted, ownershipEpoch: 2 });
+        },
+        status: 200,
+        scope: overrides,
+        listed: { name: "iPhone", reportedName: "iPhone", customName: null },
+        untouched: ["devices", 'phone"2'],
+      },
+      {
         name: "a rename that races the phone's move to another account stores nothing",
         act: async (call, database) => {
           await rename(call);

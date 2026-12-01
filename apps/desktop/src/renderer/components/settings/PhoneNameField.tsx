@@ -4,6 +4,7 @@ import { ArrowCounterClockwise, Check, X } from "@phosphor-icons/react";
 import {
   ATTENTION_DEVICE_CUSTOM_NAME_MAX,
   attentionDeviceKindName,
+  cleanAttentionDeviceCustomName,
   type AttentionAccountDevice,
 } from "../../../shared/types";
 import { SettingsTextField } from "./primitives";
@@ -11,17 +12,6 @@ import { SettingsTextField } from "./primitives";
 /** "phone" or "iPad", for copy about one device. */
 export function attentionDeviceKindNoun(phone: Pick<AttentionAccountDevice, "kind">): string {
   return phone.kind === "tablet" ? "iPad" : "phone";
-}
-
-/**
- * A typed name the way the relay cleans it (`boundedDisplayText`): control and
- * format characters out except the joiners, whitespace folded, trimmed; `null`
- * when nothing readable is left. Only for deciding whether a save changes
- * anything; the relay still cleans what it stores.
- */
-function cleanedPhoneName(value: string): string | null {
-  const cleaned = value.replace(/(?![\u200C\u200D])[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim();
-  return cleaned.replace(/[\u200C\u200D\s]/gu, "") ? cleaned : null;
 }
 
 /**
@@ -56,7 +46,7 @@ export function PhoneNameField({
   const [initial] = useState(() => startingPhoneName(phone.name ?? ""));
   const [value, setValue] = useState(initial);
   // An empty field means the name the phone reports, as its placeholder says.
-  const next = cleanedPhoneName(value);
+  const next = cleanAttentionDeviceCustomName(value);
   const unchanged = value === initial
     || next === (phone.customName ?? null)
     || (!phone.customName && next === (phone.reportedName ?? null));

@@ -2462,6 +2462,9 @@ export function registerIpc({
         customName: "[redacted]",
       };
     }
+    if (channel === IPC.attentionRenameDevice) {
+      return { ...record, customName: "[redacted]" };
+    }
     if (channel === IPC.accountGetLocalMachineIdentity) {
       return {
         ...record,

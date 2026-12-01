@@ -850,9 +850,16 @@ function PhoneTargetRow({
     focusPencil.current = true;
     setRenaming(false);
   };
+  const editorBox = useRef<HTMLSpanElement>(null);
   const saveName = (customName: string | null) => {
     void model.renameDevice(phone, customName).then((saved) => {
-      if (saved) closeRename();
+      if (!saved) return;
+      // Each phone saves on its own, so the person may be in another phone's
+      // field by now: the pencil gets the focus back only from this field, or
+      // when it fell to nothing while the field was locked.
+      const active = document.activeElement;
+      focusPencil.current = !active || active === document.body || Boolean(editorBox.current?.contains(active));
+      setRenaming(false);
     });
   };
   const canRename = model.deviceNamesAvailable;
@@ -881,7 +888,9 @@ function PhoneTargetRow({
         </button>
       ) : undefined}
       editor={canRename && renaming ? (
-        <PhoneNameField phone={phone} busy={renameBusy} onSave={saveName} onCancel={closeRename} />
+        <span ref={editorBox} style={{ display: "contents" }}>
+          <PhoneNameField phone={phone} busy={renameBusy} onSave={saveName} onCancel={closeRename} />
+        </span>
       ) : undefined}
       lit={enabled && deviceEnabled && !phonesOff}
       hint={model.loadFailed

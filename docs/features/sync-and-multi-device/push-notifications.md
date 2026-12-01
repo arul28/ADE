@@ -195,16 +195,21 @@ client show the same rows.
   a `devices` value that is not an object counts as no overrides, so the
   names stay and `devices` stays an object.
 - **What drops it.** When the install registers on another account (signed
-  out of the first or not), the registration's batch removes the first
-  account's `customName` for it, and the entry too if the name was all it
-  held; its other overrides stay. The same goes for an older `deviceId` of
+  out of the first or not), the relay removes the first account's
+  `customName` for it right after the registration commits, and the entry
+  too if the name was all it held; its other overrides stay. The same goes for an older `deviceId` of
   the phone on the same account: when the install registers there under a
-  new id with the same push token, the old id's row goes and so does its
-  name (it does not move to the new id). The phone is no longer known by
-  that entry, and the name can't pile up in a document capped at 32,000
-  characters. A
-  `deviceId` holding `"`, `\` or a control character is skipped (no JSON path
-  can quote it), so its name stays until a `null` PATCH clears it.
+  new id with the same push token, whether the old id's row is still there
+  or it signed out first, the old id's name goes (it does not move to the
+  new id). The phone is no longer known by that entry, and the name can't
+  pile up in a document capped at 32,000 characters. The pairs pruned are
+  the ones the registration already acts on (the ownership rows it read by
+  id or push token, and the device rows it deletes). Each is a
+  compare-and-swap save of that account's document, written only when it
+  holds the name. A prune never changes the registration's answer: a failed
+  one is logged (`attention_device_name_prune_failed`) and leaves the name
+  hidden but clearable. No rename can put the name back, because a name is
+  stored only while the phone is registered on that entry.
 - **Settings UI.** `ActivitySettingsControls.tsx` (`PhoneTargetRow`, the
   hook's `renameDevice`) and `PhoneNameField.tsx` (the field). An empty field
   means the reported name; a field that cleans to the stored name closes
