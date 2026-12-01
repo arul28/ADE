@@ -537,9 +537,11 @@ Each machine connection measures itself; nothing is global.
   person's Connect join the dial in flight.
 - **A slow connect says so.** A connect that has not finished in 150 s reads
   "<machine> is taking longer than expected to connect. DAEX is still trying."
-  A DAEX Cloud Mac the connect started gets its own wait (about 8 minutes,
-  from `wokenMachineConnectWaitMs`), since a Mac takes minutes to start. A
-  late success still turns it connected.
+  A DAEX Cloud Mac the connect starts gets its own wait (about 11 minutes:
+  the start request, `CLOUD_WAKE_START_MS`, plus `wokenMachineConnectWaitMs`),
+  armed as the start request goes out (the wake hook's `onStarting`), so a slow
+  start request never reads as a failure. A Mac that never answers still ends
+  in its own failure. A late success still turns it connected.
 - **Reads after a reconnect are cheap.** The conditional result cache
   (`conditionalActionCache.ts`) keeps results with the host's etag across a
   redial, so the first reads after it can come back "not modified". It is

@@ -1067,6 +1067,56 @@ describe("RemoteConnectionService", () => {
       vi.useRealTimers();
     }
 
+    // A Mac this Connect starts: its start request alone can take minutes, and
+    // "connecting" holds through that and the Mac's own wait. A Mac that never
+    // answers still ends in its real failure, not in "still trying".
+    vi.useFakeTimers();
+    const mac = target("cloud-mac", 1_700_000_000);
+    const macRegistry = {
+      list: vi.fn(() => [mac]),
+      get: vi.fn((id: string) => (id === mac.id ? mac : null)),
+    } as unknown as RemoteTargetRegistry;
+    let macUp = false;
+    const macPool = {
+      connect: vi.fn(async (t: RemoteRuntimeTarget) => {
+        if (!macUp) throw new PairedRuntimeTransportUnavailableError("Can't reach cloud-mac.");
+        return connectResult(t);
+      }),
+      disconnect: vi.fn(),
+      onHostStorageWait: vi.fn(() => () => {}),
+      onEntryConnected: vi.fn(() => () => {}),
+      onDialFailed: vi.fn(() => () => {}),
+      onEntryEvicted: vi.fn(() => () => {}),
+      ...poolConnectStateStubs(),
+    } as unknown as RemoteConnectionPool;
+    // The start request goes out (the hook says it starts a Mac) and answers 160 s later.
+    const macWake = vi.fn(async (_t: RemoteRuntimeTarget, use?: { onStarting?: (start: { mac: boolean }) => void }) => {
+      use?.onStarting?.({ mac: true });
+      await new Promise((resolve) => setTimeout(resolve, 160_000));
+      return { mac: true } as const;
+    });
+    const macService = new RemoteConnectionService(macRegistry, macPool, { wakeForUse: macWake });
+    const macStatus = () => macService.snapshot().connections[0];
+    try {
+      const up = macService.connect(mac.id, { explicit: true });
+      await vi.advanceTimersByTimeAsync(160_000 + 3 * 60_000);
+      expect(macStatus()?.state).toBe("connecting");
+      expect(macStatus()?.lastError ?? null).toBeNull();
+      macUp = true;
+      await vi.advanceTimersByTimeAsync(2_000);
+      await up;
+      expect(macStatus()?.state).toBe("connected");
+
+      macUp = false;
+      const failed = expect(macService.connect(mac.id, { explicit: true })).rejects.toThrow(/didn't answer within 6 minutes/);
+      await vi.advanceTimersByTimeAsync(160_000 + 6 * 60_000 + 5_000);
+      await failed;
+      expect(macStatus()?.state).toBe("error");
+      expect(macStatus()?.lastError).toMatch(/didn't answer within 6 minutes/);
+    } finally {
+      vi.useRealTimers();
+    }
+
     // A redial of a machine the maintenance brings back ("reconnecting") keeps saying so past the deadline.
     vi.useFakeTimers();
     const saved = target("redialed-machine", 1_700_000_000);

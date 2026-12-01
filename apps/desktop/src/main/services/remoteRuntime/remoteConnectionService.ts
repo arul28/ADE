@@ -143,7 +143,7 @@ import { isRuntimeTransportTimeoutError, REMOTE_CONNECT_STOPPED_NOTICE } from ".
 import { findMachineProject } from "../../../shared/projectIdentity";
 import { isMachineScopeOlderBrainError, MACHINE_SCOPE_PROJECT_ID, machineScopeDomainAnswered, machineScopeUpdateMessage } from "../../../shared/machineScope";
 // How long a woken machine gets to come back online before the call fails as usual.
-import { wokenMachineConnectWaitMs, type WokeForUse } from "../../../shared/wokenMachine";
+import { CLOUD_WAKE_START_MS, wokenMachineConnectWaitMs, type WokeForUse } from "../../../shared/wokenMachine";
 import { BRAND } from "../../../shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
 import { checkLinkAlive, LINK_PING_TIMEOUT_MS } from "./remoteLinkLiveness";
@@ -198,8 +198,14 @@ type RemoteConnectionServiceOptions = {
    * throws with the reason when it may not (the monthly cap). Asked only for
    * an explicit Connect and for a call that changes something: background
    * reads never wake a box, or an open window would keep it awake forever.
+   * `onStarting`: told as the start request goes out, with whether the
+   * computer is a Mac, before that request answers.
    */
-  wakeForUse?: (target: RemoteRuntimeTarget, use?: { adProof?: { chatId: string; messageId: string } | null; cause?: "machine_call" }) => Promise<WokeForUse>;
+  wakeForUse?: (target: RemoteRuntimeTarget, use?: {
+    adProof?: { chatId: string; messageId: string } | null;
+    cause?: "machine_call";
+    onStarting?: (start: { mac: boolean }) => void;
+  }) => Promise<WokeForUse>;
   /**
    * Whether a cloud computer is asleep or stopped. Asked when a call to it
    * fails the way a sleeping computer fails (its relay tunnel looks open until
@@ -223,8 +229,9 @@ const WOKEN_MACHINE_RETRY_MS = 1_500;
  * (WOKEN_MACHINE_CONNECT_WAIT_MS), the last attempt's initialize and projects list
  * (PAIRED_RUNTIME_HANDSHAKE_TIMEOUT_MS each), and 45 s for the account token, the socket and the hello.
  * Every step has its own timer; this caps their sum, so no path (an account read, a wake, a route that opens and
- * never answers) leaves a machine "connecting" for good. 150 s; a Mac's wake waits its own minutes
- * (`wokenMachineConnectWaitMs`), so a Mac it woke gets that wait instead.
+ * never answers) leaves a machine "connecting" for good. 150 s. A Mac a connect starts gets its own:
+ * its start request (`CLOUD_WAKE_START_MS`) and its minutes to come up (`wokenMachineConnectWaitMs`),
+ * armed as the start goes out, so a slow start request never reads as a failure first.
  */
 const connectingStatusDeadlineMs = (mac: boolean): number => wokenMachineConnectWaitMs(mac) + 2 * PAIRED_RUNTIME_HANDSHAKE_TIMEOUT_MS + 45_000;
 /**
@@ -1487,16 +1494,23 @@ export class RemoteConnectionService {
       return timer;
     };
     let connectingDeadline = quietRedial || reusesOpenLink ? null : armConnectingDeadline(connectingStatusDeadlineMs(false));
+    // A Mac this connect starts: "connecting" holds for its start request and its minutes to come up.
+    let macDeadline = false;
+    const holdForMacStart = () => {
+      if (macDeadline || !connectingDeadline) return;
+      macDeadline = true;
+      clearTimeout(connectingDeadline);
+      connectingDeadline = armConnectingDeadline(connectingStatusDeadlineMs(true) + CLOUD_WAKE_START_MS - (Date.now() - connectingSince));
+    };
     try {
       // Asked even with a pool entry: a sleeping box's relay tunnel can look
       // open until a call times out. Only cloud boxes cost a lookup.
       // No await without a wake hook: a pending connect's timing is part of the disconnect race.
-      const woke = explicit && !unattended && options.wake !== false && this.options.wakeForUse ? await this.wakeForUse(target, { via: "connect" }) : false;
-      // A Mac it started takes minutes to come up: "connecting" holds for its wait, not a Linux computer's.
-      if (connectingDeadline && woke !== true && woke !== false && woke.mac) {
-        clearTimeout(connectingDeadline);
-        connectingDeadline = armConnectingDeadline(connectingStatusDeadlineMs(true) - (Date.now() - connectingSince));
-      }
+      const woke = explicit && !unattended && options.wake !== false && this.options.wakeForUse
+        ? await this.wakeForUse(target, { via: "connect" }, null, ({ mac }) => { if (mac) holdForMacStart(); })
+        : false;
+      // A Mac already coming up (no start request of ours) is told only here.
+      if (woke !== true && woke !== false && woke.mac) holdForMacStart();
       // An explicit connect counts as the person asking for this machine
       // (Connect, Test, Try again, and opening or switching to one of its
       // projects), so it may start the machine's brain. Unattended
@@ -3068,12 +3082,14 @@ export class RemoteConnectionService {
     target: RemoteRuntimeTarget,
     cause: WakeForUseCause,
     adProof: { chatId: string; messageId: string } | null = null,
+    onStarting?: (start: { mac: boolean }) => void,
   ): Promise<WokeForUse> {
     if (!this.options.wakeForUse) return false;
     // A person's Connect, a person's message, or a call a window made: the
     // person's start. Anything else here is a call DAEX or an agent made.
     const startCause: "user" | "machine_call" = cause.via === "connect" || adProof != null || cause.wakeCause === "user" ? "user" : "machine_call";
-    const use = adProof ? { adProof } : startCause === "machine_call" ? { cause: "machine_call" as const } : undefined;
+    const why = adProof ? { adProof } : startCause === "machine_call" ? { cause: "machine_call" as const } : undefined;
+    const use = onStarting ? { ...why, onStarting } : why;
     const woke = await this.options.wakeForUse(target, use);
     if (woke) this.options.logger?.info("remote.cloud_woken_for_use", { targetId: target.id, via: cause.via, action: cause.action ?? null, cause: startCause, mac: woke !== true });
     return woke;
