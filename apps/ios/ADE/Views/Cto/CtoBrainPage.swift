@@ -357,6 +357,11 @@ struct CtoBrainPage: View {
   /// return, since moving the thread now would be a model change.
   @MainActor
   private func setMain(_ pick: CtoMainModelPick, confirmed: Bool = false) async {
+    // One pick at a time: the reads below wait on the home, and a second pick
+    // in that wait could save before this one and then be overwritten by it.
+    guard !modelBusy else { return }
+    modelBusy = true
+    defer { modelBusy = false }
     // The chain may have moved the CTO since this page read it: read the
     // session and the chain again before deciding (as desktop does), so a
     // thinking-level change never goes to a thread now on a backup.
@@ -423,8 +428,6 @@ struct CtoBrainPage: View {
       return
     }
 
-    modelBusy = true
-    defer { modelBusy = false }
     guard await store.updateIdentity(patch) else { return }
     if store.isFixture {
       applyFixtureMainPick(option, previousMainId: previousMainId)
