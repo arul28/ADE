@@ -1035,7 +1035,7 @@ import {
   ORPHAN_SUBAGENT_NO_REPORT_SUMMARY,
 } from "../../../shared/chatOrphanRunReconcile";
 import { turnAlignedSnapshotStart } from "../../../shared/chatSnapshotBoundary";
-import { defaultProviderInstanceId } from "../../../shared/types/providerInstances";
+import { defaultProviderInstanceId, providerInstanceHasAccount } from "../../../shared/types/providerInstances";
 import {
   accountBalanceModelWeight,
   pickAlternateInstanceForLimitedChat,
@@ -26503,6 +26503,26 @@ export function createAgentChatService(args: {
       turnBillingBySession.delete(oldest);
     }
   };
+  /**
+   * How a chat with no finished turn yet will bill, when its setup already
+   * says: a harness preset on a key (no login) pays per use; a Claude or
+   * Codex chat on a signed-in login with no redirected endpoint runs on the
+   * plan. Anything else is unknown, which dollar caps count.
+   */
+  const billingBeforeFirstTurn = (managed: ManagedChatSession): SpendCapBilling => {
+    try {
+      const plan = resolveSessionLaunchPlan(managed);
+      if (plan && !plan.instanceId) return "pay_per_use";
+      const provider = managed.session.provider;
+      if (provider !== "claude" && provider !== "codex") return "unknown";
+      if (provider === "claude" && (process.env.ANTHROPIC_BASE_URL?.trim() || process.env.ANTHROPIC_AUTH_TOKEN?.trim() || process.env.ANTHROPIC_API_KEY?.trim())) return "unknown";
+      if (provider === "codex" && process.env.OPENAI_API_KEY?.trim()) return "unknown";
+      const instance = turnUsageAccounts.lookupInstance(provider, plan?.instanceId ?? managed.session.instanceId ?? null);
+      return instance && providerInstanceHasAccount(instance) ? "plan" : "unknown";
+    } catch {
+      return "unknown";
+    }
+  };
   /** Spend cap warnings already shown, by cap and period: each shows once. */
   const shownSpendCapWarnings = new Set<string>();
 
@@ -26517,7 +26537,7 @@ export function createAgentChatService(args: {
     sent: Pick<AgentChatSendArgs, "text" | "displayText" | "attachments" | "contextAttachments" | "metadata"> | null,
   ): Promise<string | null> => {
     if (!spendCapGate) return null;
-    const billing = turnBillingBySession.get(managed.session.id) ?? "unknown";
+    const billing = turnBillingBySession.get(managed.session.id) ?? billingBeforeFirstTurn(managed);
     // A local model is free and never capped.
     if (billing === "free") return null;
     let decision: SpendCapDecision;

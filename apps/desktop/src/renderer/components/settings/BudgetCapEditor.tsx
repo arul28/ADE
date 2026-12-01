@@ -237,7 +237,8 @@ export function BudgetCapEditor({
                       <div style={{ display: "grid", gap: 4 }}>
                         {spent ? <span style={{ ...noteStyle, color: COLORS.textMuted }} data-testid="spend-cap-spent">{spent}</span> : null}
                         {cap.automationRuleId ? <span style={noteStyle}>Only the automation rule {cap.automationRuleId}.</span> : null}
-                        {cap.kind === "usd-per-run" ? <span style={noteStyle}>{BRAND.NAME} doesn't count a run's dollars yet, so this cap never stops a run.</span> : null}
+                        {cap.kind === "usd-per-run" ? <span style={noteStyle}>Per-run caps aren't counted yet: {BRAND.NAME} doesn't track one run's dollars, so this cap never stops a run. New caps can't be per-run.</span> : null}
+                        {cap.counts === "all-projects" && isDollarKind(cap.kind) ? <span style={noteStyle}>Counts projects on GitHub only: a folder with no GitHub repository doesn't report its dollars.</span> : null}
                         {notCounted ? <span style={noteStyle}>{notCounted}</span> : null}
                       </div>
                       <button
@@ -351,6 +352,8 @@ export function BudgetCapSettings() {
   const { status, loading } = useAccountStatus();
   const signedIn = web || status.signedIn;
   if (repoKeys?.length && signedIn) return <AccountSpendCap repoKeys={repoKeys} />;
+  // The web keeps no cap of its own: it edits the account's, for a GitHub project.
+  if (web) return <BudgetSection hint={tab ? "This project has no GitHub repository, so its spend cap lives on the computer that has it. Set it there." : "Open a project to set its spend cap."} />;
   if (!web && loading && repoKeys?.length) return <BudgetSection hint="Loading the spend cap…" />;
   return <ComputerSpendCap reason={repoKeys?.length ? "signed_out" : "no_repository"} />;
 }
