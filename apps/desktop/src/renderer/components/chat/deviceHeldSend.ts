@@ -28,6 +28,26 @@ function notReached(what: "files" | "comments", machineName: string | null | und
 }
 
 /**
+ * Files saved on another machine that a send copied to the chat's machine, by
+ * the chat's machine, the machine it was saved on and its path there. When
+ * one file of a send can't be copied the send goes nowhere and the box keeps
+ * the old paths, so the next try finds the copies that went (or are still
+ * going) here. Bounded:
+ * a forgotten entry only means one more copy.
+ */
+const copiedForSend = new Map<string, Promise<string>>();
+const MAX_COPIES_KEPT = 200;
+
+function rememberCopyForSend(key: string, copy: Promise<string>): void {
+  copiedForSend.delete(key);
+  copiedForSend.set(key, copy);
+  for (const oldest of copiedForSend.keys()) {
+    if (copiedForSend.size <= MAX_COPIES_KEPT) break;
+    copiedForSend.delete(oldest);
+  }
+}
+
+/**
  * What a send carries that this device kept while the chat's ADE Cloud
  * computer rested goes to that computer now, right before the message (the
  * send wakes it anyway), the way a send reaches an ADE Cloud computer
@@ -94,14 +114,25 @@ export async function prepareDeviceHeldForSend(args: {
         attachments = await Promise.all(attachments.map(async (attachment) => {
           const from = savedElsewhere(attachment);
           if (!from || attachment.type === "image-url") return attachment;
-          const [copy] = await copyDraftAttachmentsToMachine({
-            attachments: [attachment],
-            sourceBinding: from,
-            targetBinding: pin,
-            api,
-            onTarget: onSendMachine,
-          });
-          return copy!;
+          // A file copied for an earlier try of this send is not copied again.
+          const copyKey = `${pin.key}\u0000${from.key}\u0000${attachment.path}`;
+          let copy = copiedForSend.get(copyKey);
+          if (!copy) {
+            const started = copyDraftAttachmentsToMachine({
+              attachments: [attachment],
+              sourceBinding: from,
+              targetBinding: pin,
+              api,
+              onTarget: onSendMachine,
+            }).then(([copied]) => copied!.path);
+            copy = started;
+            rememberCopyForSend(copyKey, started);
+            // A copy that failed is tried again on the next send.
+            started.catch(() => {
+              if (copiedForSend.get(copyKey) === started) copiedForSend.delete(copyKey);
+            });
+          }
+          return { ...attachment, path: await copy };
         }));
       } catch (error) {
         throw notReached("files", args.machineName, error);

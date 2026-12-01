@@ -119,36 +119,36 @@ export async function copyDraftAttachmentsToMachine(args: {
 }): Promise<AgentChatLocalFileRef[]> {
   const api = args.api ?? window.ade.agentChat;
   const onTarget = args.onTarget ?? (<T>(write: (pin: OpenProjectBinding) => Promise<T>) => write(args.targetBinding));
-  const readBack = async (attachment: AgentChatLocalFileRef, sourceBinding: OpenProjectBinding) => {
-    const { dataUrl } = await readAttachmentImageDataUrl(attachment.path, sourceBinding);
-    const filename = attachment.path.split(/[\\/]/).pop() || "attachment.png";
-    return onTarget((pin) => api.saveTempAttachment({ data: stripDataUrlPrefix(dataUrl), filename }, pin));
-  };
-  return Promise.all(args.attachments.map(async (attachment) => {
-    const source = draftAttachmentSource(attachment.path);
-    let path: string;
-    if (source?.kind === "bytes") {
-      ({ path } = await onTarget((pin) => api.saveTempAttachment({ data: source.data, filename: source.filename }, pin)));
-    } else if (source?.kind === "local") {
+  // One run on the target per file: the staging probe and the copy both go
+  // to the pin the route reached (a woken computer's, on a send).
+  const copyOn = async (
+    attachment: AgentChatLocalFileRef,
+    source: ReturnType<typeof draftAttachmentSource>,
+    pin: OpenProjectBinding,
+  ): Promise<{ path: string }> => {
+    const readBack = async (sourceBinding: OpenProjectBinding) => {
+      const { dataUrl } = await readAttachmentImageDataUrl(attachment.path, sourceBinding);
+      const filename = attachment.path.split(/[\\/]/).pop() || "attachment.png";
+      return api.saveTempAttachment({ data: stripDataUrlPrefix(dataUrl), filename }, pin);
+    };
+    if (source?.kind === "bytes") return api.saveTempAttachment({ data: source.data, filename: source.filename }, pin);
+    if (source?.kind === "local") {
       // A path only travels to a host that can copy or stream it; an older
       // host (or a relay route) takes base64 alone. An image can still be
       // read back from the machine it was saved on.
-      const { mode } = await readAttachmentStagingMode(args.targetBinding, api);
-      if (mode === "base64") {
-        if (attachment.type !== "image" || !args.sourceBinding) {
-          throw new Error(`${BRAND.NAME} on that machine can't receive files from this computer; attach it again there`);
-        }
-        ({ path } = await readBack(attachment, args.sourceBinding));
-      } else {
-        ({ path } = await onTarget((pin) => api.stageFileAttachment(
-          { sourcePath: source.sourcePath, filename: source.filename },
-          pin,
-        )));
+      const { mode } = await readAttachmentStagingMode(pin, api);
+      if (mode !== "base64") return api.stageFileAttachment({ sourcePath: source.sourcePath, filename: source.filename }, pin);
+      if (attachment.type !== "image" || !args.sourceBinding) {
+        throw new Error(`${BRAND.NAME} on that machine can't receive files from this computer; attach it again there`);
       }
-    } else {
-      if (!args.sourceBinding) throw new Error("the machine it was attached on is not connected");
-      ({ path } = await readBack(attachment, args.sourceBinding));
+      return readBack(args.sourceBinding);
     }
+    if (!args.sourceBinding) throw new Error("the machine it was attached on is not connected");
+    return readBack(args.sourceBinding);
+  };
+  return Promise.all(args.attachments.map(async (attachment) => {
+    const source = draftAttachmentSource(attachment.path);
+    const { path } = await onTarget((pin) => copyOn(attachment, source, pin));
     if (source) rememberDraftAttachmentSource(path, source);
     rememberAttachmentMachine(path, args.targetBinding);
     return { ...attachment, path };

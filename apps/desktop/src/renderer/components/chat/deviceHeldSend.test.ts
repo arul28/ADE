@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenProjectBinding } from "../../../shared/types";
 import type { AgentChatApi } from "./agentChatApi";
 import { prepareDeviceHeldForSend } from "./deviceHeldSend";
-import { rememberAttachmentMachine } from "./draftAttachmentSources";
+import { rememberAttachmentMachine, rememberDraftAttachmentSource } from "./draftAttachmentSources";
 import { holdAttachmentBytes, releaseHeldAttachments } from "./heldChatAttachments";
 
 const PIN: OpenProjectBinding = { kind: "local", key: "machine-a", rootPath: "/work/widgets", displayName: "Studio" };
@@ -62,10 +62,10 @@ describe("prepareDeviceHeldForSend", () => {
     ]);
   });
 
-  it("a chat's image saved on the tab's machine goes to the chat's machine before the send; a copy that fails sends nothing", async () => {
-    // The chat runs on another computer. The composer saved the paste on the
-    // tab's machine while the chat's machine was not known yet (a new ADE
-    // Cloud lane still being set up).
+  it("a chat's files saved on the tab's machine go to the chat's machine before the send; a copy that fails sends nothing, and its retry copies only that file", async () => {
+    // The chat runs on another computer. The composer saved the paste and the
+    // long text on the tab's machine while the chat's machine was not known
+    // yet (a new DAEX Cloud lane still being set up).
     const TAB: OpenProjectBinding = { kind: "local", key: "local:/work/widgets", rootPath: "/work/widgets", displayName: "This Mac" };
     const CHAT: OpenProjectBinding = {
       kind: "remote",
@@ -77,16 +77,21 @@ describe("prepareDeviceHeldForSend", () => {
       displayName: "widgets",
     };
     const pasted = "/work/widgets/.ade/attachments/shot.png";
+    const longText = "/work/widgets/.ade/attachments/pasted-1.txt";
     const there = "/home/node/widgets/.ade/attachments/notes.txt";
     rememberAttachmentMachine(pasted, TAB);
+    rememberAttachmentMachine(longText, TAB);
+    rememberDraftAttachmentSource(longText, { kind: "bytes", data: "bG9uZw==", filename: "pasted-1.txt" });
     rememberAttachmentMachine(there, CHAT);
     const url = { path: "https://example.com/a.png", type: "image-url" as const, url: "https://example.com/a.png" };
-    // The IPC boundary: reading the image where it was saved, and saving it on the chat's machine.
+    // The IPC boundary: reading the image where it was saved, and saving each file on the chat's machine.
     const getImageDataUrl = vi.fn(async (_path: string, _pin: OpenProjectBinding) => ({ dataUrl: "data:image/png;base64,aW1n" }));
     window.ade = { agentChat: { getImageDataUrl } } as unknown as typeof window.ade;
-    let saves = 0;
+    let textTries = 0;
     const saveTempAttachment = vi.fn(async (file: { data: string; filename: string }, _pin: OpenProjectBinding) => {
-      if (saves++ === 0) throw new Error("Error invoking remote method 'ade.agentChat.saveTempAttachment': Error: relay closed");
+      if (file.filename === "pasted-1.txt" && textTries++ === 0) {
+        throw new Error("Error invoking remote method 'ade.agentChat.saveTempAttachment': Error: relay closed");
+      }
       return { path: `/home/node/widgets/.ade/attachments/copy-${file.filename}` };
     });
     const send = (attachments: Parameters<typeof prepareDeviceHeldForSend>[0]["attachments"]) => prepareDeviceHeldForSend({
@@ -98,22 +103,26 @@ describe("prepareDeviceHeldForSend", () => {
       machineRests: false,
       machineName: "Studio",
     });
-    const box = [{ path: pasted, type: "image" as const }, { path: there, type: "file" as const }, url];
+    const box = [{ path: pasted, type: "image" as const }, { path: longText, type: "file" as const }, { path: there, type: "file" as const }, url];
 
-    // The copy fails: the send refuses in plain words, naming the machine, before any message goes.
+    // One copy fails: the send refuses in plain words, naming the machine, before any message goes.
     const refused = await send(box).then(() => null, (error: unknown) => error);
     expect((refused as Error).message).toMatch(/^Not sent\..*Studio/);
     expect((refused as Error).message).not.toContain("relay closed");
 
-    // Send again: the image goes to the chat's machine and the send names it there; the rest pass as they are.
+    // Send again: both files go by their paths on the chat's machine; the rest pass as they are.
     const ready = await send(box);
     expect(ready.attachments).toEqual([
       { path: "/home/node/widgets/.ade/attachments/copy-shot.png", type: "image" },
+      { path: "/home/node/widgets/.ade/attachments/copy-pasted-1.txt", type: "file" },
       { path: there, type: "file" },
       url,
     ]);
     expect(getImageDataUrl).toHaveBeenCalledWith(pasted, TAB);
-    expect(saveTempAttachment).toHaveBeenLastCalledWith({ data: "aW1n", filename: "shot.png" }, CHAT);
+    // Each file reached the chat's machine once: the image that went on the first try was not copied again.
+    const savesOf = (filename: string) => saveTempAttachment.mock.calls.filter(([file]) => file.filename === filename);
+    expect(savesOf("shot.png")).toEqual([[{ data: "aW1n", filename: "shot.png" }, CHAT]]);
+    expect(savesOf("pasted-1.txt")).toHaveLength(2);
 
     // A send of the copies (the put-back after a later failure) copies nothing again.
     saveTempAttachment.mockClear();
