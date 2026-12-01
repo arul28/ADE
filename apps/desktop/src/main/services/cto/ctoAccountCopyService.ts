@@ -658,15 +658,6 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
     const identity = { ...portable } as Partial<Omit<CtoIdentity, "version" | "updatedAt">>;
     const carriedChain = copy.fallbackChain
       ?? (legacyBackups !== undefined ? ctoLegacyFallbackChainInput(legacyBackups).chain : null);
-    if (carriedChain) {
-      try {
-        args.ctoState.setPendingFallbackChain(carriedChain);
-      } catch (error) {
-        logger.warn("cto.account_copy_fallback_chain_failed", { error: error instanceof Error ? error.message : String(error) });
-        // Not taken without its chain: the next try restores the same copy.
-        return false;
-      }
-    }
     // Account ids are this machine's own: keep the account it already picked
     // for the same provider, instead of falling back to the default one.
     const localPrefs = args.ctoState.getIdentity().modelPreferences;
@@ -680,6 +671,17 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
         logger.warn("cto.account_copy_identity_failed", { error: error instanceof Error ? error.message : String(error) });
         // Not taken without its main model: the staged chain is checked
         // against that model, so the next try restores the pair again.
+        return false;
+      }
+    }
+    // The chain is staged only once the main model it is checked against is
+    // saved: an adoption between the two would read the old main model.
+    if (carriedChain) {
+      try {
+        args.ctoState.setPendingFallbackChain(carriedChain);
+      } catch (error) {
+        logger.warn("cto.account_copy_fallback_chain_failed", { error: error instanceof Error ? error.message : String(error) });
+        // Not taken without its chain: the next try restores the same copy.
         return false;
       }
     }
