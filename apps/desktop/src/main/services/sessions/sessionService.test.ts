@@ -300,6 +300,37 @@ describe("sessionService resume metadata", () => {
         spawnKind: "subagent",
       }),
     }));
+
+    // A CLI ADE cannot resume (Devin: no resume metadata) keeps its parent
+    // from create on, and across the resume hint its exit prints.
+    service.create({
+      sessionId: "session-devin-child",
+      laneId: "lane-1",
+      ptyId: null,
+      tracked: true,
+      title: "Devin CLI child",
+      startedAt: "2026-07-18T04:11:00.000Z",
+      transcriptPath: "/tmp/session-devin-child.log",
+      toolType: "devin",
+      resumeMetadata: {
+        provider: "devin",
+        targetKind: "session",
+        targetId: null,
+        launch: {},
+        orchestrationParentSessionId: "parent-session-1",
+        launchedBySessionId: "parent-session-1",
+        spawnKind: "subagent",
+      },
+    });
+    const devinLineage = {
+      chatSessionId: null,
+      orchestrationParentSessionId: "parent-session-1",
+      launchedBySessionId: "parent-session-1",
+      spawnKind: "subagent",
+    };
+    expect(service.get("session-devin-child")).toEqual(expect.objectContaining({ ...devinLineage, resumeMetadata: null }));
+    service.setResumeCommand("session-devin-child", "devin --resume 3f2a9c");
+    expect(service.get("session-devin-child")).toEqual(expect.objectContaining(devinLineage));
   });
 
   it("preserves Codex approval and sandbox settings when rebuilding the resume command", async () => {

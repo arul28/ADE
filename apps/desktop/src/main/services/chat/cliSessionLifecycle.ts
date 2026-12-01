@@ -142,8 +142,8 @@ export function agentCliRowTitle(title: string | null | undefined, toolType: str
 
 /**
  * A tracked CLI's name, lane and parent chat, as a chat summary gives them for
- * a chat. A CLI has no summary; a chat that started it as a worker is in its
- * resume metadata. Null for a row that is not a tracked CLI.
+ * a chat. A CLI has no summary; a chat that started it as a worker is on its
+ * row (`orchestrationParentSessionId`). Null for a row that is not a tracked CLI.
  */
 export function trackedCliIdentity(
   row: TerminalSessionSummary | null | undefined,
@@ -152,7 +152,9 @@ export function trackedCliIdentity(
   return {
     title: agentCliRowTitle(row.goal ?? row.title, row.toolType),
     laneId: row.laneId ?? null,
-    parentSessionId: row.resumeMetadata?.orchestrationParentSessionId?.trim() || null,
+    parentSessionId: row.orchestrationParentSessionId?.trim()
+      || row.resumeMetadata?.orchestrationParentSessionId?.trim()
+      || null,
   };
 }
 
@@ -266,7 +268,8 @@ export function createCliSessionLifecycle(deps: CliSessionLifecycleDeps) {
         lastActiveAt: settled.lastActivityAt ?? settled.endedAt ?? null,
         snapshot: snapshotOf(settled),
         // Spawned by a chat as its worker: that chat owns it, so it is not listed.
-        hidden: !options.remember || Boolean(settled.resumeMetadata?.orchestrationParentSessionId),
+        hidden: !options.remember
+          || Boolean(settled.orchestrationParentSessionId ?? settled.resumeMetadata?.orchestrationParentSessionId),
       });
     }
     sessionService.deleteSession(settled.id);

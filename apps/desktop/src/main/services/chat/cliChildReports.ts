@@ -191,7 +191,10 @@ export function createCliChildReports(deps: {
   const reportCliChildTurnEnded = async (event: TrackedCliTurnEndedEvent): Promise<void> => {
     if (deps.isClosed()) return;
     if (event.outcome === "needs-input") return;
-    const resultStatus = event.outcome === "failed" ? "failed" as const : "completed" as const;
+    // A turn the person stopped (Ctrl-C, Esc) did not finish its work.
+    const resultStatus = event.outcome === "failed"
+      ? "failed" as const
+      : event.outcome === "interrupted" ? "stopped" as const : "completed" as const;
     const tracked = deps.readTrackedCliRow(event.sessionId);
     const lineage = tracked?.lineage;
     if (!tracked || !lineage) return;
@@ -204,7 +207,7 @@ export function createCliChildReports(deps: {
     const providerMessage = await deps.readProviderMessage(latestRow, lineage.provider);
     const terminalTail = await deps.readTerminalTail(row.id);
     if (deps.isClosed()) return;
-    const summary = composeCliChildReport({ status: resultStatus, exitCode: null, providerMessage, terminalTail });
+    const summary = composeCliChildReport({ status: resultStatus, exitCode: null, providerMessage, terminalTail, scope: "turn" });
     const childTitle = deps.childLabel(row, lineage.provider);
     // No turn-start signal reopened the card a previous report closed (an
     // older pty surface): reopen it now so this report closes a live card.
@@ -241,7 +244,9 @@ export function createCliChildReports(deps: {
       spawnCompletion,
       ctoPrNumber: readChildPullRequestNumber(null, summary),
       routeQuietly: selfReported,
-      wakeText: `Your ${cliChildNoun(lineage.spawnKind)} "${childTitle}" ${resultStatus === "failed" ? "ended a turn on an error" : "finished a turn"} — ${summary}\n`
+      wakeText: `Your ${cliChildNoun(lineage.spawnKind)} "${childTitle}" ${
+        resultStatus === "failed" ? "ended a turn on an error" : resultStatus === "stopped" ? "was stopped mid-turn" : "finished a turn"
+      } — ${summary}\n`
         + `(It is still open at its prompt. Full terminal output: \`daex terminal read ${row.id}\`.)`,
       onParentGone: (reason) => {
         deps.logger.info("agent_chat.cli_child_turn_report_parent_gone", {

@@ -142,8 +142,12 @@ export type TrackedCliTurnEndedEvent = {
   sessionId: string;
   turnStartedAt: string | null;
   endedAt: string;
-  /** `failed`: the CLI said the turn ended on an error (Claude's StopFailure). */
-  outcome: "done" | "needs-input" | "failed";
+  /**
+   * `failed`: the CLI said the turn ended on an error (Claude's StopFailure).
+   * `interrupted`: the person stopped the turn (Ctrl-C, Esc, the CLI's own
+   * cancel); the same rule that makes the row read Stopped.
+   */
+  outcome: "done" | "needs-input" | "failed" | "interrupted";
   source: CliTurnSource;
 };
 

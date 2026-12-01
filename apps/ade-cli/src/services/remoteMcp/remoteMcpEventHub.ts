@@ -283,7 +283,10 @@ export function noteCliTurnEndedForMcp(projectId: string, event: TrackedCliTurnE
     projectId,
     sessionId: event.sessionId,
     turnId: null,
-    data: { outcome: event.outcome === "failed" ? "failed" : "completed", ...surface },
+    data: {
+      outcome: event.outcome === "failed" ? "failed" : event.outcome === "interrupted" ? "interrupted" : "completed",
+      ...surface,
+    },
   });
 }
 

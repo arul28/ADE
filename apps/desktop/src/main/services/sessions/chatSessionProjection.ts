@@ -12,6 +12,7 @@ import { chatGoalFromSnapshot } from "../../../shared/chatGoals";
 import { sanitizeResumeTargetId } from "../../utils/terminalSessionSignals";
 import { getErrorMessage } from "../shared/utils";
 import { activeRemoteWork } from "../../../shared/chatRemoteWork";
+import { chatRuntimeStatusFields } from "../../../shared/chatSessionRuntimeProjection";
 
 type ChatProjectionServices = {
   sessionService: {
@@ -124,21 +125,6 @@ export function fallbackUnprojectedChatSession(
   };
 }
 
-/**
- * An open chat that has run no turn yet, for every provider: no turn ever
- * ended cleanly (`idleSinceAt`), failed, or left a reply, report or preview.
- * Its row reads "Ready", like a CLI's, not "Done": it has finished nothing.
- */
-function chatAwaitingFirstPrompt(session: TerminalSessionSummary, chat: AgentChatSessionSummary): boolean {
-  return chat.status === "idle"
-    && !chat.turnAcceptedAt
-    && !chat.idleSinceAt
-    && !chat.completion
-    && !session.lastTurnFailedAt
-    && !session.lastOutputPreview?.trim()
-    && !chat.lastOutputPreview?.trim();
-}
-
 /** A goal still in play (not reached, cleared, or cancelled), or null. Every provider's record (`chatGoalFromSnapshot`). */
 export function projectActiveGoal(chat: AgentChatSessionSummary): SessionActiveGoal | null {
   const goal = chatGoalFromSnapshot(chat);
@@ -232,65 +218,10 @@ export function projectChatOntoSession(
     ...(chat.cursorCloudAgentId ? { cursorCloudAgentId: chat.cursorCloudAgentId } : {}),
     ...(chat.cursorRuntime ? { cursorRuntime: chat.cursorRuntime } : {}),
   };
-  if (chat.awaitingInput) {
-    const pendingInputItemId = chat.pendingInputItemId ?? session.pendingInputItemId ?? null;
-    return {
-      ...base,
-      runtimeState: "waiting-input",
-      chatIdleSinceAt: null,
-      pendingInputItemId,
-      // `provider_structured` is the claim "there is a structured card the
-      // provider is blocked on", and `canonicalSessionState` treats it as a
-      // needs-you trigger in its OWN right — independent of the item id. So
-      // stamping it with a null item id manufactures a Needs you that names no
-      // card: nothing to answer, and answering the card that just settled does
-      // not clear it, because the answer clears the item id (and the attention
-      // columns) while this source would be re-stamped on the next projection.
-      // With no item id, leave whatever the row already declared alone.
-      ...(pendingInputItemId
-        ? { attentionSource: "provider_structured" as const }
-        : {
-            attentionSource: session.attentionSource === "provider_structured"
-              ? null
-              : session.attentionSource,
-          }),
-    };
-  }
-  if (chat.status === "active") {
-    return {
-      ...base,
-      runtimeState: "running",
-      chatIdleSinceAt: null,
-      pendingInputItemId: null,
-      attentionSource: session.attentionSource === "provider_structured" ? null : session.attentionSource,
-    };
-  }
-  // Accepted but not started: a lazily-started provider runtime is still coming
-  // up, so the chat reads idle. The send already happened, so the turn is in
-  // flight. Without this a just-sent chat is filed as resting ("Done") until the
-  // turn starts.
-  if (chat.status === "idle" && chat.turnAcceptedAt) {
-    return {
-      ...base,
-      currentTurnStartedAt: chat.turnAcceptedAt,
-      runtimeState: "running",
-      chatIdleSinceAt: null,
-      pendingInputItemId: null,
-      attentionSource: session.attentionSource === "provider_structured" ? null : session.attentionSource,
-    };
-  }
-  if (chat.status === "idle" || chat.status === "ended") {
-    return {
-      ...base,
-      runtimeState: "idle",
-      chatIdleSinceAt: chat.idleSinceAt ?? null,
-      pendingInputItemId: null,
-      attentionSource: session.attentionSource === "provider_structured" ? null : session.attentionSource,
-      ...(chatAwaitingFirstPrompt(session, chat) ? { awaitingFirstPrompt: true } : {}),
-      ...(chat.status === "idle" && chat.lastTurnInterrupted ? { lastTurnInterrupted: true } : {}),
-    };
-  }
-  return fallbackUnprojectedChatSession(base);
+  // The shared mapping (`chatRuntimeStatusFields`), so the Lanes overview reads
+  // a chat it only has the summary of the same way.
+  const runtime = chatRuntimeStatusFields(session, chat);
+  return runtime ? { ...base, ...runtime } : fallbackUnprojectedChatSession(base);
 }
 
 export function projectChatSummariesOntoSessions(

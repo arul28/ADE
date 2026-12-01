@@ -250,18 +250,20 @@ export function shouldShowCursorCloudRowBadge(connected: boolean, agentHref: str
  *   5. the AI session summary (not for an agent CLI: it is read off the
  *      transcript),
  *   6. the session goal.
- * An agent CLI with none of these shows its status word alone.
+ * An agent CLI whose only line is its title (a short prompt such as "ok"
+ * names the row and is its preview too) shows its status word instead.
  */
 type SessionPreviewLine = {
   text: string;
   linkify: boolean;
-  source: "ask" | "note" | "output" | "summary" | "goal";
+  source: "ask" | "note" | "output" | "summary" | "goal" | "status";
 };
 
 function getPreviewLine(
   session: TerminalSessionSummary,
   primaryText: string,
   settled: boolean,
+  statusWord: string | null,
 ): SessionPreviewLine | null {
   if (session.attentionRequestedAt) {
     const ask = sanitizeTerminalInlineText(session.attentionMessage, 120);
@@ -291,6 +293,10 @@ function getPreviewLine(
   const goal = preferredSessionLabel(session.goal);
   if (goal && goal !== primaryText) {
     return { text: goal, linkify: false, source: "goal" };
+  }
+  const titleOnly = output === primaryText || goal === primaryText;
+  if (agentCli && titleOnly && statusWord) {
+    return { text: statusWord, linkify: false, source: "status" };
   }
   return null;
 }
@@ -754,7 +760,6 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
   );
   const primaryText = primarySessionLabel(session);
   const settled = canonicalPhase === "settled";
-  const previewLine = getPreviewLine(session, primaryText, settled);
 
   // Snooze/woke never touch the canonical phase — they are read straight off
   // their own columns and handed to the presentation module as an overlay, so
@@ -774,6 +779,7 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
     woke: !snoozed && Boolean(wokeMarker),
     snoozeWakeLabel: snoozed ? snoozeWakeLabel(session.snoozedUntil) : null,
   }, { subagentBusy });
+  const previewLine = getPreviewLine(session, primaryText, settled, presentation?.label ?? null);
 
   // Pulse once when an already-mounted row transitions into the loud Needs-you
   // state. First render stays calm, and motion-safe suppresses it for users who

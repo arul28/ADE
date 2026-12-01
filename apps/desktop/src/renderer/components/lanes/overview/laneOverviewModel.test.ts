@@ -104,7 +104,9 @@ describe("buildLaneChatRows", () => {
     });
     expect(rows.map((row) => [row.sessionId, row.title])).toEqual([["mirrored", "Fix lanes"], ["old-chat", "Old chat"]]);
     expect(rows[1]!.toolType).toBe("codex-chat");
-    expect(rows[1]!.rank).toBe(3);
+    // An ended chat reads as Work reads its completed row: Done, not Stopped.
+    expect(rows[1]!.presentation?.label).toBe("Done");
+    expect(rows[1]!.rank).toBe(2);
   });
 });
 

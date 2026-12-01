@@ -464,6 +464,8 @@ export function composeCliChildReport(args: {
   exitCode: number | null | undefined;
   providerMessage?: string | null;
   terminalTail?: string | null;
+  /** `turn`: one turn of a CLI still open at its prompt; `exit` (default): the process ended. */
+  scope?: "turn" | "exit";
 }): string {
   const body = args.providerMessage?.trim() || args.terminalTail?.trim() || "";
   const exit = typeof args.exitCode === "number" ? `exit code ${args.exitCode}` : null;
@@ -472,6 +474,8 @@ export function composeCliChildReport(args: {
   }
   const lead = args.status === "failed"
     ? `CLI failed${exit ? ` (${exit})` : ""}.`
-    : "CLI session was closed before it exited on its own.";
+    : args.scope === "turn"
+      ? "The turn was stopped before it finished."
+      : "CLI session was closed before it exited on its own.";
   return clipReport(body ? `${lead}\n${body}` : lead);
 }

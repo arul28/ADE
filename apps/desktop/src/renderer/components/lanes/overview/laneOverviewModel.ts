@@ -15,6 +15,7 @@ import {
   type SessionStatusPresentation,
 } from "../../../../shared/sessionStatusPresentation";
 import { parentsWithBusySubagents } from "../../../../shared/sessionSpawnNesting";
+import { chatRuntimeStatusFields } from "../../../../shared/chatSessionRuntimeProjection";
 import { isSessionSnoozed, sessionWokeMarker, snoozeWakeLabel } from "../../../lib/sessionSnooze";
 import {
   chatToolTypeForProvider,
@@ -122,25 +123,25 @@ function rowFromTerminal(row: TerminalSessionSummary, nowMs: number, subagentBus
 
 /** A chat with no terminal row of its own (older chats): read its state from the chat summary. */
 function rowFromChat(chat: AgentChatSessionSummary, nowMs: number): LaneChatRow {
-  // An ended chat reads "Stopped", as its closed terminal row would in Work,
-  // unless a PR watch will still wake it.
-  const stopped = chat.status === "ended" && !chat.activePrWatch;
+  // The Work list's own mapping (`chatRuntimeStatusFields`) on the row this
+  // chat's session would have: running between turns, completed once ended
+  // (how a brain stop ends a resting chat). So a stopped chat reads Stopped
+  // here as it does in Work, and an ended one reads Done, not Stopped.
+  const runtime = chatRuntimeStatusFields({ lastOutputPreview: chat.lastOutputPreview ?? null }, chat);
   const input: SessionCanonicalUiInput = {
-    status: stopped ? "disposed" : "running",
-    runtimeState: stopped
-      ? "exited"
-      : chat.awaitingInput ? "waiting-input" : chat.status === "active" ? "running" : "idle",
+    status: chat.status === "ended" ? "completed" : "running",
+    runtimeState: runtime?.runtimeState ?? "idle",
     toolType: chatToolTypeForProvider(chat.provider),
+    pendingInputItemId: runtime?.pendingInputItemId ?? null,
+    attentionSource: runtime?.attentionSource ?? null,
     lastActivityAt: chat.lastActivityAt ?? null,
     lastOutputPreview: chat.lastOutputPreview ?? null,
+    currentTurnStartedAt: runtime?.currentTurnStartedAt ?? chat.currentTurnStartedAt ?? null,
     activePrWatch: chat.activePrWatch,
-    // A chat that has run no turn reads "Ready", as on the Work list
-    // (`chatAwaitingFirstPrompt` in chatSessionProjection.ts), never "Done".
-    awaitingFirstPrompt: chat.status === "idle"
-      && !chat.turnAcceptedAt
-      && !chat.idleSinceAt
-      && !chat.completion
-      && !chat.lastOutputPreview?.trim(),
+    nextWakeAt: chat.nextWakeAt,
+    usageLimitResume: chat.usageLimitResume ?? null,
+    awaitingFirstPrompt: runtime?.awaitingFirstPrompt === true,
+    ...(runtime?.lastTurnInterrupted ? { lastTurnInterrupted: true } : {}),
     nowMs,
   };
   const state = sessionCanonicalUiState(input);

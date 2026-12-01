@@ -7212,7 +7212,12 @@ export function createPtyService({
       sessionId: entry.sessionId,
       turnStartedAt: transition.turnStartedAt != null ? new Date(transition.turnStartedAt).toISOString() : null,
       endedAt: at,
-      outcome: transition.to === "needs-input" ? "needs-input" : transition.endReason === "failure" ? "failed" : "done",
+      // `cliLastTurnInterrupted` is set for this end just before (`applyCliTurnSignal`).
+      outcome: transition.to === "needs-input"
+        ? "needs-input"
+        : transition.endReason === "failure"
+          ? "failed"
+          : entry.cliLastTurnInterrupted === true ? "interrupted" : "done",
       source: transition.source,
     };
     for (const listener of cliTurnEndedListeners) {
@@ -9916,14 +9921,17 @@ export function createPtyService({
       // Resume launches re-enter create() without args.spawnLineage — recover
       // it from the persisted resume metadata so a resumed spawned CLI keeps
       // its parent env (self-reporting + nested lineage).
+      // The row's own lineage, which a CLI with no resume metadata keeps too.
       const persistedParentSessionId = isTrackedAgentCliToolType(toolTypeHint)
-        ? existingSession?.resumeMetadata?.orchestrationParentSessionId?.trim() || null
+        ? existingSession?.orchestrationParentSessionId?.trim()
+          || existingSession?.resumeMetadata?.orchestrationParentSessionId?.trim()
+          || null
         : null;
       const effectiveSpawnLineage = args.spawnLineage
         ?? (persistedParentSessionId
           ? {
               parentChatSessionId: persistedParentSessionId,
-              spawnKind: existingSession?.resumeMetadata?.spawnKind ?? null,
+              spawnKind: existingSession?.spawnKind ?? existingSession?.resumeMetadata?.spawnKind ?? null,
             }
           : null);
       const contextLaunchEnv = withAdeTerminalContextEnv(baseLaunchEnv, {

@@ -6148,6 +6148,13 @@ type ManagedChatSession = {
    */
   lastTurnInterrupted?: boolean;
   /**
+   * The chat's first message started its title (a `session_title` task), so
+   * the end of that turn writes no status line: a second model call for the
+   * same opening turn. One naming call per chat start, every provider. Cleared
+   * at the next turn end. In memory only.
+   */
+  statusLineCoveredByTitle?: boolean;
+  /**
    * Antigravity only: the end of the reply so far that may start a goal marker
    * split across chunks (`takeAntigravityGoalMarkers`), held off the screen,
    * and the outcome the markers of this turn's reply gave. In memory only.
@@ -24585,6 +24592,11 @@ export function createAgentChatService(args: {
   ): void => {
     if (!turnStartedAt) return;
     if (managed.deleted) return;
+    // The opening turn's title is its naming call (`statusLineCoveredByTitle`).
+    if (managed.statusLineCoveredByTitle === true) {
+      managed.statusLineCoveredByTitle = false;
+      return;
+    }
     // A stopped turn carries no new intent to sum up: no model call (each one
     // is a billed `session_title` task). Checked again a tick later, because
     // some runtimes mark the chat idle just before they emit the `done` that
@@ -26674,9 +26686,13 @@ export function createAgentChatService(args: {
         setSessionPreview(managed, storedEvent.report.summary);
       }
     }
-    if (endsPreviewTextBlock(storedEvent)) managed.previewTextBuffer = null;
-    // A finished turn stores its last line now, not up to a second later.
-    if (storedEvent.type === "done" && managed.previewWriteTimer) {
+    const previewBlockEnded = endsPreviewTextBlock(storedEvent);
+    if (previewBlockEnded) managed.previewTextBuffer = null;
+    // A finished turn stores its last line now, not up to a second later. So
+    // does a text block a tool call ends: the tool can run for a long time
+    // with nothing else to refresh the row, which then sat on the block's
+    // first chunk ("I'll") instead of its whole line (live pass 18, Grok).
+    if ((storedEvent.type === "done" || previewBlockEnded) && managed.previewWriteTimer) {
       clearTimeout(managed.previewWriteTimer);
       managed.previewWriteTimer = null;
       writeSessionPreview(managed);
@@ -58241,13 +58257,16 @@ export function createAgentChatService(args: {
         .map((row) => {
           const source = cliMoveSource(row);
           const provider = cliMoveProvider(row) ?? "";
-          const parentId = row.resumeMetadata?.orchestrationParentSessionId?.trim() || null;
+          // The row's lineage: a CLI with no resume metadata (Devin) keeps it too.
+          const parentId = row.orchestrationParentSessionId?.trim()
+            || row.resumeMetadata?.orchestrationParentSessionId?.trim()
+            || null;
           return {
             row: { ...row, model: row.resumeMetadata?.launch?.model ?? null },
             lineage: {
               laneId: row.laneId,
               orchestrationParentSessionId: parentId,
-              spawnKind: row.resumeMetadata?.spawnKind ?? null,
+              spawnKind: row.spawnKind ?? row.resumeMetadata?.spawnKind ?? null,
               surface: "work",
               provider,
               model: row.resumeMetadata?.launch?.model?.trim() || provider,
@@ -63250,6 +63269,11 @@ export function createAgentChatService(args: {
         : visibleText || trimmed);
     if (!managed.autoTitleSeed && autoTitleSeed) {
       managed.autoTitleSeed = autoTitleSeed;
+      // A chat the person or its runtime already named gets no title call, so
+      // its opening turn still writes a status line.
+      managed.statusLineCoveredByTitle = !sessionIsManuallyNamed(managed)
+        && !managed.runtimeTitleAdopted
+        && !cursorOwnsSessionName(managed.session.cursorCloudAgentId);
       void maybeAutoTitleSession(managed, {
         mode: "initial",
         latestUserText: autoTitleSeed,
@@ -77724,7 +77748,9 @@ export function createAgentChatService(args: {
       ...(liveSession?.status === "idle" && liveManaged?.turnAcceptedAt
         ? { turnAcceptedAt: liveManaged.turnAcceptedAt }
         : {}),
-      ...((liveSession?.status ?? (row.status === "running" ? "idle" : "ended")) === "idle"
+      // Resting, whether idle or ended (a restart ends a resting chat's row):
+      // a stopped last turn reads Stopped until the next turn starts.
+      ...((liveSession?.status ?? (row.status === "running" ? "idle" : "ended")) !== "active"
         && (liveManaged ? liveManaged.lastTurnInterrupted === true : persisted?.lastTurnInterrupted === true)
         ? { lastTurnInterrupted: true }
         : {}),
@@ -84591,7 +84617,7 @@ export function createAgentChatService(args: {
     });
     // A turn that stops on a prompt is not over: the person may answer it, and
     // the same turn then ends again with `done`. The waiter keeps waiting.
-    const turnOver = !event.outcome || event.outcome === "done" || event.outcome === "failed";
+    const turnOver = event.outcome !== "needs-input";
     if (turnOver) {
       settleCliTurnWaiters(event.sessionId, event.outcome === "failed" ? "turn_failed" : "turn_ended");
       // A move queued for this CLI's turn end (`--when-turn-ends`, a batch) runs now.
