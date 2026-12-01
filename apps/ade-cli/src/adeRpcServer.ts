@@ -7947,14 +7947,19 @@ async function runTool(args: {
                   : null;
     // Noted as the call starts, so a slow first call (a navigation, a wait)
     // shows its mark while it runs; a call that fails takes it back.
-    const undoToolUse = toolUseSessionId && usedTool
-      ? runtime.sessionToolUse?.noteUse({
+    const settleToolUse = toolUseSessionId && usedTool
+      ? runtime.sessionToolUse?.startUse({
         sessionId: toolUseSessionId,
         tool: usedTool,
         ...(usedTool === "desktop" ? { desktopKind: hostDesktopKind() } : {}),
       })
       : undefined;
-    if (prepareBeforeCall) await prepareBeforeCall();
+    try {
+      if (prepareBeforeCall) await prepareBeforeCall();
+    } catch (error) {
+      settleToolUse?.(false);
+      throw error;
+    }
     try {
       if (!scopedResultHandled) {
         // Keep in step with `firstDispatchedAdeActionArg`, which guards read.
@@ -7971,7 +7976,7 @@ async function runTool(args: {
       }
     } catch (error) {
       undoBrowserActivityOnFailure?.();
-      undoToolUse?.();
+      settleToolUse?.(false);
       // A stop that failed still ended the recording in the desktop app.
       if (domain === "built_in_browser" && action === "stopRecording") noteBrowserRecording(session, false);
       throw error;
@@ -7982,6 +7987,7 @@ async function runTool(args: {
       if (domain === "cloud_phone") noteCloudPhoneHolderMayHaveMoved();
       else if (SESSION_TOOL_HOLD_DOMAINS.has(domain)) runtime.sessionToolUse?.refreshHolds();
     }
+    settleToolUse?.(true);
     noteBrowserActivityOnSuccess?.();
     // A browser recording runs in the desktop app. The chat's "Recording"
     // status lives here, so the start and the stop are noted as they pass.

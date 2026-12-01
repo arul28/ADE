@@ -117,27 +117,27 @@ describe("sessionToolUseRecord: pushes", () => {
     const h = harness();
     const shown = () => (h.record.forSession({ id: "s1", ...running }) ?? []).map((use) => use.tool);
     // The first browser call of the turn shows its mark while it runs, then fails.
-    const undoFailed = h.record.noteUse({ sessionId: "s1", tool: "browser" });
+    const settleFailed = h.record.startUse({ sessionId: "s1", tool: "browser" });
     expect(shown()).toEqual(["browser"]);
-    undoFailed();
+    settleFailed(false);
     expect(shown()).toEqual([]);
     expect(h.changed.mock.calls).toEqual([[["s1"]], [["s1"]]]);
     // Two calls at once: the slow one fails after the fast one used the browser.
-    const undoSlow = h.record.noteUse({ sessionId: "s1", tool: "browser" });
+    const settleSlow = h.record.startUse({ sessionId: "s1", tool: "browser" });
     h.at(IN_TURN + 1_000);
-    h.record.noteUse({ sessionId: "s1", tool: "browser" });
-    undoSlow();
+    h.record.startUse({ sessionId: "s1", tool: "browser" })(true);
+    settleSlow(false);
     expect(shown()).toEqual(["browser"]);
     // Two calls at once in a new turn, and both fail: the first to fail does not come back.
     const nextTurn = { runtimeState: "running", currentTurnStartedAt: new Date(IN_TURN + 10_000).toISOString() } as const;
     const shownNext = () => (h.record.forSession({ id: "s1", ...nextTurn }) ?? []).map((use) => use.tool);
     h.at(IN_TURN + 20_000);
-    const undoFirst = h.record.noteUse({ sessionId: "s1", tool: "browser" });
+    const settleFirst = h.record.startUse({ sessionId: "s1", tool: "browser" });
     h.at(IN_TURN + 21_000);
-    const undoSecond = h.record.noteUse({ sessionId: "s1", tool: "browser" });
+    const settleSecond = h.record.startUse({ sessionId: "s1", tool: "browser" });
     expect(shownNext()).toEqual(["browser"]);
-    undoFirst();
-    undoSecond();
+    settleFirst(false);
+    settleSecond(false);
     expect(shownNext()).toEqual([]);
   });
 
