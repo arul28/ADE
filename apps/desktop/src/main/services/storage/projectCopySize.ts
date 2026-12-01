@@ -70,16 +70,24 @@ async function measurePaths(paths: readonly string[]): Promise<Part> {
 }
 
 /**
- * The project's DAEX folders where they really are, each once. The data
- * folder can be a link: `.ade` to `.daex` in the same project (one folder,
- * counted once), or to another disk (counted there). A link that leads
- * nowhere counts nothing. Links inside the folder are still not followed.
+ * The project's DAEX folders, by the rules DAEX picks its data folder with
+ * (`chooseAdeDirName`): a real folder is the data folder, and a link beside
+ * it is ignored. Only with no real folder does a link count, where it leads
+ * (another disk), once (`.ade` linked to `.daex` is one folder). A link that
+ * leads nowhere counts nothing. Links inside the folder are never followed.
  */
 async function daexFolders(rootPath: string, names: readonly string[]): Promise<string[]> {
+  const entries = await Promise.all(names.map(async (name) => {
+    const full = path.join(rootPath, name);
+    return { full, stat: await fs.lstat(full).catch(() => null) };
+  }));
+  const real = entries.filter((entry) => entry.stat?.isDirectory()).map((entry) => entry.full);
+  if (real.length) return real;
   const seen = new Set<string>();
-  for (const name of names) {
-    const real = await fs.realpath(path.join(rootPath, name)).catch(() => null);
-    if (real) seen.add(real);
+  for (const entry of entries) {
+    if (!entry.stat?.isSymbolicLink()) continue;
+    const target = await fs.realpath(entry.full).catch(() => null);
+    if (target) seen.add(target);
   }
   return [...seen];
 }

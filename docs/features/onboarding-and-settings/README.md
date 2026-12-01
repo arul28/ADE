@@ -119,8 +119,8 @@ Renderer components are under `renderer/components/`.
   `main/services/storage/projectCopySize.ts` with the project closed, so a
   size read never starts a project's services (PR polling, auto-pull) or
   marks it used. It walks the checkout without its DAEX folder, and the DAEX
-  folder at its real path (a `.ade` link to `.daex` counts once; a link to
-  another disk counts there), each bounded (400k entries, 15 s); the machine
+  folder by DAEX's own pick (a real folder counts and a link beside it does
+  not; with no real folder, a link counts where it leads, once), each bounded (400k entries, 15 s); the machine
   keeps the answer 5 minutes. DAEX on the web shows no sizes. The local call takes only a folder this computer knows as a
   project. A machine too old for `projects.copySize` shows "Update DAEX on
   <machine> to see its size". A DAEX Cloud copy is listed and never read, so
