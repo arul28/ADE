@@ -285,6 +285,9 @@ private struct WorkSessionRowRenderSignature: Equatable {
   /// Setup rail of a chat launch that still owns this row; nil otherwise.
   let launchRail: [ChatLaunchRailSegment]?
   let waitingOnSubagent: Bool
+  /// The live tool-use marks (`liveSessionToolUse`). No clock in it: the rule
+  /// reads only the row's turn state, so it is safe in this signature.
+  let toolUse: [SessionToolUse]
 
   init(
     session: TerminalSessionSummary,
@@ -402,6 +405,8 @@ private struct WorkSessionRowRenderSignature: Equatable {
     self.compact = compact
     self.subagentMark = subagentMark
     self.launchRail = compact ? nil : session.launchRail
+    // A compact row has no line 1, so it draws no marks.
+    self.toolUse = compact ? [] : liveSessionToolUse(session.toolUse, runtimeState: session.runtimeState, currentTurnStartedAt: session.currentTurnStartedAt)
   }
 
   var previewText: String? { previewLine?.text }
@@ -637,6 +642,9 @@ struct WorkSessionRow: View, Equatable {
         subagentMarkView
       }
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+      if !renderSignature.toolUse.isEmpty {
+        WorkSessionToolUseMarks(uses: renderSignature.toolUse)
+      }
       if boardCard {
         // The board's column is the status; the card says when.
         Text(relativeTimestampCompact(renderSignature.activityTimestamp))
@@ -802,6 +810,9 @@ struct WorkSessionRow: View, Equatable {
         // throughout, which is what the subagent glyph here already used.
         lineageMark(font: .caption)
         subagentMarkView
+        if !renderSignature.toolUse.isEmpty {
+          WorkSessionToolUseMarks(uses: renderSignature.toolUse, limit: 5)
+        }
 
         if showsLaneIdentity {
           laneChip
@@ -1106,6 +1117,9 @@ struct WorkSessionRow: View, Equatable {
     }
     if let mark = renderSignature.subagentMark {
       parts.append(mark.accessibilityLabel)
+    }
+    if let tools = sessionToolUseAccessibilityText(renderSignature.toolUse) {
+      parts.append(tools)
     }
     if let model = renderSignature.model, !model.isEmpty {
       parts.append(shortModelLabel(model))

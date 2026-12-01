@@ -7006,6 +7006,11 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
   var crossMachineHandoff: AgentChatCrossMachineHandoffRecord? = nil
   /// Batch move awaiting approval in this caller chat. Older hosts omit it.
   var crossMachineBatchApproval: AgentChatCrossMachineBatchMoveApproval? = nil
+  /// The tools this session is using (desktop `TerminalSessionSummary.toolUse`,
+  /// kept by the brain that runs it). Older hosts omit it: no marks.
+  var toolUse: [SessionToolUse]? = nil
+  /// When the running turn began, for the marks' liveness rule. Older hosts omit it.
+  var currentTurnStartedAt: String? = nil
   /// Client-only: the segmented setup rail of a chat launch that still owns
   /// this row (`workOverlayChatLaunches`). Never on the wire — not in
   /// `CodingKeys` — and nil for every ordinary session.
@@ -7080,6 +7085,8 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
       lhs.claudeTag == rhs.claudeTag,
       lhs.crossMachineHandoff == rhs.crossMachineHandoff,
       lhs.crossMachineBatchApproval == rhs.crossMachineBatchApproval,
+      lhs.toolUse == rhs.toolUse,
+      lhs.currentTurnStartedAt == rhs.currentTurnStartedAt,
       lhs.launchRail == rhs.launchRail
     else { return false }
     return true
@@ -7141,6 +7148,8 @@ extension TerminalSessionSummary {
     case claudeTag
     case crossMachineHandoff
     case crossMachineBatchApproval
+    case toolUse
+    case currentTurnStartedAt
   }
 
   init(from decoder: Decoder) throws {
@@ -7200,6 +7209,9 @@ extension TerminalSessionSummary {
     claudeTag = try? container.decodeIfPresent(String.self, forKey: .claudeTag)
     crossMachineHandoff = try? container.decodeIfPresent(AgentChatCrossMachineHandoffRecord.self, forKey: .crossMachineHandoff)
     crossMachineBatchApproval = try? container.decodeIfPresent(AgentChatCrossMachineBatchMoveApproval.self, forKey: .crossMachineBatchApproval)
+    // Tolerant like the decorations above: a mark this build cannot read drops the marks, never the row.
+    toolUse = try? container.decodeIfPresent([SessionToolUse].self, forKey: .toolUse)
+    currentTurnStartedAt = try? container.decodeIfPresent(String.self, forKey: .currentTurnStartedAt)
   }
 }
 

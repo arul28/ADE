@@ -178,6 +178,10 @@ session's summary.
   <chat> (<machine>)". The top bar shows the phone only when no mark on screen
   claims it (`useCloudPhoneMarkShown`, counted with an IntersectionObserver).
   `cloudPhoneLive` is an account-owned cache.
+- **iPhone.** The Work row draws the same marks on line 1
+  (`apps/ios/ADE/Views/Work/WorkSessionToolUseMarks.swift`, same order, fold and
+  liveness rule) and says them in its VoiceOver label. The phone's price sheet
+  uses the same "no message or reply in its chat" reason as desktop.
 
 ## Work view: `WorkViewArea.tsx`
 

@@ -77,7 +77,7 @@ struct CloudIphoneSheet: View {
     guard let adWords = CloudAdPriceWords(accountStore.account), let price = adWords.pricing.phone,
           price.phoneId == nil || price.phoneId == model.status?.phone?.id else { return nil }
     let shown = CloudShownPrice(phone: price)
-    return (adWords.compactPriceNow(shown), adWords.reasonLine(shown))
+    return (adWords.compactPriceNow(shown), adWords.phoneReasonLine(shown))
   }
 
   @ViewBuilder

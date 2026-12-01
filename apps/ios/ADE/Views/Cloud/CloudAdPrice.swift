@@ -366,6 +366,17 @@ struct CloudAdPriceWords: Equatable {
     }
   }
 
+  /// `reasonLine` for the iPhone (desktop `cloudPhoneFullPriceReasonLine`).
+  /// The phone has the price with ads only while a message or a finished
+  /// reply in the chat that drives it is recent, so "not in use" says that: a
+  /// chat can drive the phone all through a long turn and still bring no proof.
+  func phoneReasonLine(_ price: CloudShownPrice) -> String? {
+    let line = reasonLine(price)
+    guard line != nil, price.reason == "not_in_use" else { return line }
+    guard let span = cloudAdWindowPhrase(ads.windowMinutes) else { return "Full price: no message or reply in its chat lately" }
+    return "Full price: no message or reply in its chat \(span)"
+  }
+
   /// The reason short enough for a row beside a compact price: "CLI session".
   func shortReason(_ price: CloudShownPrice) -> String? {
     guard reasonLine(price) != nil else { return nil }
