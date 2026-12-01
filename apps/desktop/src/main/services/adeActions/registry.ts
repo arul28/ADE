@@ -4719,6 +4719,16 @@ function cloudPhoneServiceFor(runtime: AccountDomainRuntime): CloudPhoneService 
 }
 
 /**
+ * The chat that holds this brain's live cloud iPhone, or null (no phone call
+ * made the service yet, no live run, or no known chat). Read by every
+ * project's tool-use record (`sessionToolUseRecord.ts`): the chat id names a
+ * session of one of them.
+ */
+export function cloudPhoneHolder(): { chatSessionId: string; phoneId: string; since: string } | null {
+  return cloudPhoneServiceSingleton?.holder() ?? null;
+}
+
+/**
  * Whether this brain's live cloud iPhone keeps its cloud computer awake
  * (`CloudPhoneService.keepsComputerAwake`): the computer's keep-awake asks
  * once a minute. False with no read at all until a phone call made the service.

@@ -1,0 +1,115 @@
+import { describe, expect, it, vi } from "vitest";
+import { createSessionToolUseRecord, type SessionToolHold } from "./sessionToolUseRecord";
+
+const TURN_START = "2026-12-01T10:00:00.000Z";
+const BEFORE_TURN = Date.parse("2026-12-01T09:59:00.000Z");
+const IN_TURN = Date.parse("2026-12-01T10:00:30.000Z");
+
+/** A record whose clock and holds the test moves. */
+function harness() {
+  let now = IN_TURN;
+  let holds: SessionToolHold[] = [];
+  const changed = vi.fn<(ids: string[]) => void>();
+  const record = createSessionToolUseRecord({ now: () => now, onChanged: changed });
+  record.setHoldSource("leases", () => holds);
+  return {
+    record,
+    changed,
+    at(ms: number) { now = ms; },
+    hold(next: SessionToolHold[]) { holds = next; },
+  };
+}
+
+const running = { runtimeState: "running", currentTurnStartedAt: TURN_START } as const;
+const idle = { runtimeState: "idle", currentTurnStartedAt: null } as const;
+const waiting = { runtimeState: "waiting-input", currentTurnStartedAt: TURN_START } as const;
+
+describe("sessionToolUseRecord: a session's marks", () => {
+  it.each([
+    { name: "a use in the running turn", useAt: IN_TURN, hold: false, row: running, ended: false, marks: ["browser:false"] },
+    { name: "a use while the turn waits on the person", useAt: IN_TURN, hold: false, row: waiting, ended: false, marks: ["browser:false"] },
+    { name: "a use of an earlier turn", useAt: BEFORE_TURN, hold: false, row: running, ended: false, marks: [] },
+    { name: "a use once the turn ended", useAt: IN_TURN, hold: false, row: idle, ended: false, marks: [] },
+    { name: "a use in a turn whose start is unknown", useAt: BEFORE_TURN, hold: false, row: { runtimeState: "running", currentTurnStartedAt: null }, ended: false, marks: ["browser:false"] },
+    { name: "a hold past the turn", useAt: null, hold: true, row: idle, ended: false, marks: ["ios-simulator:true"] },
+    { name: "a hold and a use of another tool", useAt: IN_TURN, hold: true, row: running, ended: false, marks: ["ios-simulator:true", "browser:false"] },
+    { name: "a hold and a use of the same tool", useAt: IN_TURN, hold: true, row: running, ended: false, tool: "ios-simulator" as const, marks: ["ios-simulator:true"] },
+    { name: "an ended session's hold", useAt: IN_TURN, hold: true, row: running, ended: true, marks: [] },
+  ])("$name", ({ useAt, hold, row, ended, tool, marks }) => {
+    const h = harness();
+    if (useAt != null) {
+      h.at(useAt);
+      h.record.noteUse({ sessionId: "s1", tool: tool ?? "browser" });
+    }
+    if (hold) h.hold([{ sessionId: "s1", tool: "ios-simulator" }]);
+    h.at(IN_TURN);
+    const shown = h.record.forSession({ id: "s1", ended, ...row }) ?? [];
+    expect(shown.map((use) => `${use.tool}:${use.held}`)).toEqual(marks);
+  });
+
+  it("keeps each session's marks to itself, and one mark per tool and machine", () => {
+    const h = harness();
+    h.record.noteUse({ sessionId: "s1", tool: "machine", machine: { key: "mk-a", name: "Studio", platform: "darwin" } });
+    h.record.noteUse({ sessionId: "s1", tool: "machine", machine: { key: "mk-a", name: "Studio", platform: "darwin" } });
+    h.record.noteUse({ sessionId: "s1", tool: "machine", machine: { key: "mk-b", name: "Box", platform: "linux" } });
+    h.hold([{ sessionId: "s2", tool: "desktop", desktopKind: "mac" }]);
+    const rows = h.record.withToolUse([
+      { id: "s1", status: "running", ...running },
+      { id: "s2", status: "running", ...idle },
+      { id: "s3", status: "running", ...running },
+    ]);
+    expect(rows.map((row) => (row.toolUse ?? []).map((use) => `${use.tool}@${use.machineKey ?? "here"}`))).toEqual([
+      ["machine@mk-b", "machine@mk-a"],
+      ["desktop@here"],
+      [],
+    ]);
+  });
+
+  it("drops a released hold at the next read", () => {
+    const h = harness();
+    h.hold([{ sessionId: "s1", tool: "android-emulator" }]);
+    expect(h.record.forSession({ id: "s1", ...idle })).not.toBeNull();
+    h.hold([]);
+    expect(h.record.forSession({ id: "s1", ...idle })).toBeNull();
+  });
+
+  it("after a brain restart shows the holds that survived and no use", () => {
+    const before = harness();
+    before.record.noteUse({ sessionId: "s1", tool: "browser" });
+    before.hold([{ sessionId: "s1", tool: "ios-simulator" }]);
+    // The new brain's record reads the same claim; the old record's uses are gone with it.
+    const after = createSessionToolUseRecord({ now: () => IN_TURN });
+    after.setHoldSource("leases", () => [{ sessionId: "s1", tool: "ios-simulator" }]);
+    expect((after.forSession({ id: "s1", ...running }) ?? []).map((use) => use.tool)).toEqual(["ios-simulator"]);
+  });
+});
+
+describe("sessionToolUseRecord: pushes", () => {
+  it("pushes a session once when a use adds a mark, not on every use", () => {
+    const h = harness();
+    h.record.noteUse({ sessionId: "s1", tool: "browser" });
+    h.record.noteUse({ sessionId: "s1", tool: "browser" });
+    h.record.noteUse({ sessionId: "s1", tool: "app-control" });
+    expect(h.changed.mock.calls).toEqual([[["s1"]], [["s1"]]]);
+  });
+
+  it("pushes the sessions whose holds were taken or let go, and only those", () => {
+    const h = harness();
+    h.hold([{ sessionId: "s1", tool: "ios-simulator" }, { sessionId: "s2", tool: "desktop" }]);
+    h.record.refreshHolds();
+    expect(h.changed).toHaveBeenLastCalledWith(["s1", "s2"]);
+    h.changed.mockClear();
+    h.record.refreshHolds();
+    expect(h.changed).not.toHaveBeenCalled();
+    h.hold([{ sessionId: "s2", tool: "desktop" }]);
+    h.record.refreshHolds();
+    expect(h.changed.mock.calls).toEqual([[["s1"]]]);
+  });
+
+  it("keeps reading the other holds when one source throws", () => {
+    const h = harness();
+    h.record.setHoldSource("broken", () => { throw new Error("gone"); });
+    h.hold([{ sessionId: "s1", tool: "ios-simulator" }]);
+    expect((h.record.forSession({ id: "s1", ...idle }) ?? []).map((use) => use.tool)).toEqual(["ios-simulator"]);
+  });
+});

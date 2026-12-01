@@ -69,14 +69,6 @@ import { cn } from "../ui/cn";
 import { MONO_FONT, toneText } from "../lanes/laneDesignTokens";
 import { BranchIcon, LaneIcon } from "../ui/vcsIcons";
 import { LanePrBadge } from "./LanePrBadge";
-import { LaneAppleDeviceMarker } from "../apple/LaneAppleDeviceMarker";
-import { LaneAndroidDeviceMarker } from "../android/LaneAndroidDeviceMarker";
-import type { LaneAndroidDevice } from "../android/useLaneAndroidDevices";
-import { LaneMacDesktopMarker } from "./LaneMacDesktopMarker";
-import type { DesktopSeatKind } from "../../../shared/types/macDesktop";
-import { LaneWorkToolMarker } from "./LaneWorkToolMarker";
-import { LANE_APP_CONTROL_LABEL, laneBrowserLabel } from "./useLaneWorkToolUse";
-import type { LaneAppleDevice } from "../apple/useLaneAppleDevices";
 import { branchNameFromRef } from "../prs/shared/laneBranchTargets";
 import { lanePrStateColor, lanePrStateLabel, openLanePr } from "../../lib/lanePrBadge";
 import {
@@ -109,12 +101,10 @@ import { SessionStatusSlot } from "./SessionStatusSlot";
 import { useChatLaunchQueuedState, useChatLaunchRowState, useChatLaunchStatusLine } from "../../state/chatLaunchStore";
 import { useComposerDraftPresence } from "../../state/composerDraftPresenceStore";
 import { deriveSessionRowIndicators } from "../../../shared/sessionDraftIndicators";
-import { AgentBrowserPresenceBadge } from "./AgentBrowserPresenceBadge";
+import { SessionToolUseMarks } from "./SessionToolUseMarks";
 import { SessionDevServerBadge } from "./SessionDevServerBadge";
 import { isTrackedAgentCliToolType } from "../../../shared/types/sessions";
 import { SideChatBadge } from "../chat/SideChatBadge";
-import { RemoteWorkBadge } from "../chat/RemoteWorkMarks";
-import { activeRemoteWorkOnRow } from "../../../shared/chatRemoteWork";
 import { SessionStatusLabel } from "./SessionStatusLabel";
 import { GitHubStackBadge } from "../prs/shared/GitHubStackBadge";
 import {
@@ -526,12 +516,7 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
   onOpenLanePrInChat,
   lanePrForeign = false,
   machineMarker = null,
-  laneAppleDevice = null,
-  laneAndroidDevice = null,
-  laneDesktop = null,
   laneCloud = null,
-  laneAppControl = false,
-  laneBrowserTabs = 0,
   suppressStatusLabel = false,
   subagentMark = null,
   subagentBusy = false,
@@ -615,24 +600,8 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
    * row itself shows no machine: only its hover card names it.
    */
   machineMarker?: CrossMachineLaneMarker | null;
-  /**
-   * The Apple device this card's lane holds. Shown beside the lane name only
-   * with `showLaneIdentity`; elsewhere the lane header shows it.
-   */
-  laneAppleDevice?: LaneAppleDevice | null;
-  /** The Android emulator this card's lane holds. Shown like `laneAppleDevice`. */
-  laneAndroidDevice?: LaneAndroidDevice | null;
-  /**
-   * The screen the card's lane holds — the Mac Desktop, or a private or shared
-   * Windows seat — or null when it holds none. Shown like `laneAppleDevice`.
-   */
-  laneDesktop?: DesktopSeatKind | null;
   /** A headerless lane that lives on a cloud: its card carries the cloud mark. */
   laneCloud?: "devin" | "cursor" | null;
-  /** The card's lane has a live App Control app. Shown like `laneAppleDevice`. */
-  laneAppControl?: boolean;
-  /** Browser tabs an agent of the card's lane owns. Shown like `laneAppleDevice`. */
-  laneBrowserTabs?: number;
   /**
    * Drop the status WORD from the row face, keeping the slot's hover actions.
    *
@@ -747,6 +716,8 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
     runtimePin,
   );
   const primaryText = primarySessionLabel(session);
+  // The marks name the session as its row does ("In use by …" on the cloud iPhone).
+  const toolUseSession = session.toolUse?.length ? { ...session, title: primaryText } : null;
   const settled = canonicalPhase === "settled";
   const previewLine = getPreviewLine(session, primaryText, settled);
 
@@ -973,15 +944,6 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
         <span className={cn("min-w-0 truncate", laneAccent ? "" : "text-fg/85")}>
           <LaneNamingLabel laneName={inlineLaneName} naming={namingLane} />
         </span>
-        {laneAppleDevice ? <LaneAppleDeviceMarker device={laneAppleDevice} /> : null}
-        {laneAndroidDevice ? <LaneAndroidDeviceMarker device={laneAndroidDevice} /> : null}
-        {laneDesktop ? <LaneMacDesktopMarker laneId={session.laneId} kind={laneDesktop} /> : null}
-        {laneAppControl ? (
-          <LaneWorkToolMarker tool="app-control" laneId={session.laneId} label={LANE_APP_CONTROL_LABEL} />
-        ) : null}
-        {laneBrowserTabs > 0 ? (
-          <LaneWorkToolMarker tool="browser" laneId={session.laneId} label={laneBrowserLabel(laneBrowserTabs)} />
-        ) : null}
       </span>,
     );
     if (laneNote) {
@@ -1387,13 +1349,14 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
       clockMs={statusClockMs}
     />
   );
-  /* Live activity, not a property of the session: the agent is driving the
-     browser right now. Sits with `machineGlyph`/`gridIndicator` because it
-     answers the same question they do — where is this work happening — and it
-     renders nothing at all when the chat is not browsing. */
-  const browserPresenceGlyph = (
+  /* Live activity, not a property of the session: the tools this session
+     uses right now (a simulator, the browser, another machine…), from its own
+     record, never its lane's. Sits with `gridIndicator` because it answers the
+     same question — where is this work happening — and it renders nothing at
+     all while the session uses no tool. */
+  const toolUseGlyph = (
     <>
-      <AgentBrowserPresenceBadge chatSessionId={session.id} size={11} />
+      <SessionToolUseMarks session={toolUseSession} variant="row" machineName={machineName} />
       {/* The dev servers this chat (or terminal) started; nothing until it has one. */}
       <SessionDevServerBadge
         sessionId={session.id}
@@ -1403,7 +1366,6 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
         size={11}
       />
       <SideChatBadge mainSessionId={session.id} rowSideChatSessionId={session.sideChatSessionId ?? null} size={11} />
-      <RemoteWorkBadge uses={activeRemoteWorkOnRow(session)} size={11} />
     </>
   );
   const gridIndicator = gridBadge ? (
@@ -1664,7 +1626,7 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
           {compactLineageGlyph}
           {cursorCloudLink}
           <SessionProviderLogoStack session={session} size={14} />
-          {browserPresenceGlyph}
+          {toolUseGlyph}
           {/* Compact rows have no line 1, so this is their only seat for it —
               same precedent as `compactLineageGlyph` directly above. */}
           {cloudGlyph}
@@ -1685,7 +1647,7 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
                 {part}
               </React.Fragment>
             ))}
-            {browserPresenceGlyph}
+            {toolUseGlyph}
             {cloudGlyph}
             {gridIndicator}
             {indicatorGlyph}

@@ -43,6 +43,7 @@ export type { AgentChatClaudeUsageArgs, ClaudeUsageReport } from "../claudeUsage
 import type { CursorCloudServiceTier } from "./config";
 import type { ExternalSessionProvider } from "./externalSessions";
 import { BRAND } from "../brand";
+import type { SessionToolUse } from "../sessionToolUse";
 
 /** Plain-language causes the interrupted-turn card renders verbatim. */
 export const CHAT_STOP_REASON_BRAIN_RESTARTED = `the ${BRAND.NAME} brain restarted`;
@@ -2793,6 +2794,8 @@ export type AgentChatEvent =
       title?: string;
       /** The chat's other-machine work changed (`AgentChatRemoteWorkUse`), whole. */
       remoteWork?: AgentChatRemoteWorkUse[];
+      /** The tools the chat uses now changed (`shared/sessionToolUse.ts`), whole; empty when none. */
+      toolUse?: SessionToolUse[];
       manuallyNamed?: boolean;
       claudeTag?: string | null;
       /** What Claude mods draw for this chat right now, whole. Never stored. */
@@ -3831,6 +3834,8 @@ export type AgentChatSessionSummary = PersonalAttachmentRootsField & {
   currentTurnStartedAt?: string | null;
   /** Other machines this chat ran commands on; see `AgentChatRemoteWorkUse`. */
   remoteWork?: AgentChatRemoteWorkUse[] | null;
+  /** The tools this chat uses now (`shared/sessionToolUse.ts`); the header's marks. Absent when none. */
+  toolUse?: SessionToolUse[];
   /**
    * The brain accepted a turn that has not started yet: the provider runtime is
    * still coming up, so `status` stays "idle" for a moment after the send. Set

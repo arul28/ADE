@@ -1,23 +1,9 @@
-import type { AgentChatRemoteWorkUse, AgentChatSessionSummary } from "./types/chat";
+import type { AgentChatRemoteWorkUse } from "./types/chat";
+import { liveSessionToolUse, type SessionToolUse, type SessionToolUseTurn } from "./sessionToolUse";
 
 /** One key per remote-work entry: a chat keeps one per machine AND project there. */
 export function remoteWorkUseKey(use: Pick<AgentChatRemoteWorkUse, "machineKey" | "projectId">): string {
   return `${use.machineKey}:${use.projectId ?? ""}`;
-}
-
-/**
- * The machines a chat is running commands on right now
- * (`ade shell start --machine`): those used since its current turn began.
- * Empty when the chat is not in a turn, so a mark shows only while the work
- * is happening there.
- */
-export function activeRemoteWork(
-  chat: Pick<AgentChatSessionSummary, "remoteWork" | "status" | "currentTurnStartedAt"> | null | undefined,
-): AgentChatRemoteWorkUse[] {
-  if (!chat?.remoteWork?.length || chat.status !== "active") return [];
-  const turnStart = Date.parse(chat.currentTurnStartedAt ?? "");
-  return chat.remoteWork.filter((use) =>
-    !Number.isFinite(turnStart) || Date.parse(use.lastStartedAt) >= turnStart);
 }
 
 /**
@@ -144,12 +130,16 @@ export function remoteAndroidEmulatorUses(
 
 /**
  * Of a session row's remote work (`TerminalSessionSummary.remoteWork`), the
- * machines its current turn uses right now (`remoteWorkActiveMachineKeys`).
+ * machines it uses right now: those its live tool marks name
+ * (`TerminalSessionSummary.toolUse`), by the one rule every mark follows
+ * (`liveSessionToolUse`).
  */
 export function activeRemoteWorkOnRow(
-  row: { remoteWork?: AgentChatRemoteWorkUse[]; remoteWorkActiveMachineKeys?: string[] } | null | undefined,
+  row: (SessionToolUseTurn & { remoteWork?: AgentChatRemoteWorkUse[] | null; toolUse?: readonly SessionToolUse[] | null }) | null | undefined,
 ): AgentChatRemoteWorkUse[] {
-  const active = row?.remoteWorkActiveMachineKeys;
-  if (!active?.length) return [];
-  return (row?.remoteWork ?? []).filter((use) => active.includes(use.machineKey));
+  if (!row?.remoteWork?.length) return [];
+  const machines = new Set<string>();
+  for (const use of liveSessionToolUse(row.toolUse, row)) if (use.machineKey) machines.add(use.machineKey);
+  if (!machines.size) return [];
+  return row.remoteWork.filter((use) => machines.has(use.machineKey));
 }

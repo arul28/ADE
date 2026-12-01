@@ -1,0 +1,249 @@
+import {
+  compareSessionToolUse,
+  isSessionToolUseLive,
+  sessionToolUseKey,
+  type SessionToolUse,
+  type SessionToolUseDesktopKind,
+  type SessionToolUseTool,
+  type SessionToolUseTurn,
+} from "../../../shared/sessionToolUse";
+
+/**
+ * The brain's record of which tools each session uses (`shared/sessionToolUse.ts`).
+ *
+ * Two parts, and neither needs a timer:
+ *
+ * - **Uses**, noted where the brain sees an agent's tool call: the action
+ *   dispatch point (simulator, emulator, screen, App Control, browser, cloud
+ *   iPhone) and the `machines.call` forward point (work on another machine).
+ *   Kept in memory only: a use counts for the turn it happened in, and a
+ *   brain restart ends every turn.
+ * - **Holds**, read from the services that hold a tool for a session (a device
+ *   lease, the screen's input lease, the cloud iPhone's holder) every time a
+ *   summary is built. A hold is never copied here, so a mark lasts exactly as
+ *   long as the claim it reads: it survives a brain restart only when the
+ *   claim does, and it goes with a released claim at the next read.
+ *
+ * A session's marks are its holds plus the uses of the turn that runs now
+ * (`isSessionToolUseLive`). Uses of a finished turn are dropped when a read
+ * finds them dead.
+ */
+
+export type SessionToolHold = {
+  sessionId: string;
+  tool: SessionToolUseTool;
+  machineKey?: string | null;
+  machineName?: string | null;
+  machinePlatform?: string | null;
+  desktopKind?: SessionToolUseDesktopKind | null;
+  /** When the hold began (ISO), when the source knows. */
+  since?: string | null;
+};
+
+/** One service's current holds. Must be cheap and synchronous: it runs on every summary build. */
+export type SessionToolHoldSource = () => readonly SessionToolHold[];
+
+export type SessionToolUseNote = {
+  sessionId: string;
+  tool: SessionToolUseTool;
+  /** Another machine the tool ran on (`--machine`). */
+  machine?: { key: string; name: string | null; platform: string | null } | null;
+  desktopKind?: SessionToolUseDesktopKind | null;
+};
+
+/** What a read needs of the session: whether it still runs, and its turn. */
+export type SessionToolUseRow = SessionToolUseTurn & {
+  id: string;
+  /** Ended or archived: a session that no longer runs shows no marks. */
+  ended?: boolean;
+};
+
+export type SessionToolUseRecord = ReturnType<typeof createSessionToolUseRecord>;
+
+/** Sessions kept at most; the oldest-noted ones go first. Bounds the memory of a long-lived brain. */
+export const SESSION_TOOL_USE_MAX_SESSIONS = 500;
+
+export function createSessionToolUseRecord(args: {
+  now?: () => number;
+  /** The live marks of these sessions may have changed: push their rows and headers. */
+  onChanged?: (sessionIds: string[]) => void;
+  logger?: { warn(event: string, data: Record<string, unknown>): void } | null;
+} = {}) {
+  const now = args.now ?? Date.now;
+  const uses = new Map<string, Map<string, SessionToolUse>>();
+  const sources = new Map<string, SessionToolHoldSource>();
+  /** The hold keys each session had at the last `refreshHolds`, to tell which rows to push. */
+  let holdSnapshot = new Map<string, string>();
+  /** The keys each session's last read showed, so a use that adds a key pushes the row. */
+  const shownKeys = new Map<string, string>();
+
+  const readHolds = (): Map<string, SessionToolHold[]> => {
+    const bySession = new Map<string, SessionToolHold[]>();
+    for (const [name, source] of sources) {
+      let holds: readonly SessionToolHold[];
+      try {
+        holds = source();
+      } catch (error) {
+        args.logger?.warn("session_tool_use.hold_source_failed", { source: name, error: error instanceof Error ? error.message : String(error) });
+        continue;
+      }
+      for (const hold of holds) {
+        const sessionId = hold.sessionId?.trim();
+        if (!sessionId) continue;
+        const list = bySession.get(sessionId);
+        if (list) list.push(hold);
+        else bySession.set(sessionId, [hold]);
+      }
+    }
+    return bySession;
+  };
+
+  const keysOf = (entries: Iterable<Pick<SessionToolUse, "tool" | "machineKey">>): string =>
+    [...entries].map((entry) => sessionToolUseKey(entry)).sort().join("|");
+
+  const notify = (sessionIds: string[]) => {
+    if (!sessionIds.length || !args.onChanged) return;
+    try {
+      args.onChanged(sessionIds);
+    } catch (error) {
+      args.logger?.warn("session_tool_use.notify_failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  };
+
+  /** The session's marks: its holds, then the uses still live, merged per tool and machine. */
+  const marksOf = (row: SessionToolUseRow, holds: readonly SessionToolHold[] | undefined): SessionToolUse[] => {
+    const sessionUses = uses.get(row.id);
+    if (row.ended) {
+      uses.delete(row.id);
+      shownKeys.delete(row.id);
+      return [];
+    }
+    const merged = new Map<string, SessionToolUse>();
+    if (sessionUses) {
+      for (const [key, use] of sessionUses) {
+        // A use of a turn that is over never lights again: drop it.
+        if (!isSessionToolUseLive(use, row)) sessionUses.delete(key);
+        else merged.set(key, use);
+      }
+      if (!sessionUses.size) uses.delete(row.id);
+    }
+    const at = new Date(now()).toISOString();
+    for (const hold of holds ?? []) {
+      const key = sessionToolUseKey(hold);
+      const used = merged.get(key);
+      const since = used?.since ?? hold.since ?? at;
+      merged.set(key, {
+        tool: hold.tool,
+        ...(hold.machineKey ? { machineKey: hold.machineKey, machineName: hold.machineName ?? null, machinePlatform: hold.machinePlatform ?? null } : {}),
+        ...(hold.desktopKind ?? used?.desktopKind ? { desktopKind: hold.desktopKind ?? used?.desktopKind ?? null } : {}),
+        since,
+        lastUsedAt: used?.lastUsedAt ?? since,
+        held: true,
+      });
+    }
+    const marks = [...merged.values()].sort(compareSessionToolUse);
+    shownKeys.set(row.id, keysOf(marks));
+    return marks;
+  };
+
+  return {
+    /** An agent of this session just used a tool. Pushes the session's row when the use adds a mark. */
+    noteUse(note: SessionToolUseNote): void {
+      const sessionId = note.sessionId?.trim();
+      if (!sessionId) return;
+      const machineKey = note.machine?.key?.trim() || null;
+      if (note.tool === "machine" && !machineKey) return;
+      const at = new Date(now()).toISOString();
+      let sessionUses = uses.get(sessionId);
+      if (!sessionUses) {
+        sessionUses = new Map();
+        uses.set(sessionId, sessionUses);
+        while (uses.size > SESSION_TOOL_USE_MAX_SESSIONS) {
+          const oldest = uses.keys().next().value as string;
+          uses.delete(oldest);
+          shownKeys.delete(oldest);
+        }
+      }
+      const key = sessionToolUseKey({ tool: note.tool, machineKey });
+      const existing = sessionUses.get(key);
+      sessionUses.set(key, {
+        tool: note.tool,
+        ...(machineKey ? { machineKey, machineName: note.machine?.name ?? null, machinePlatform: note.machine?.platform ?? null } : {}),
+        ...(note.desktopKind ?? existing?.desktopKind ? { desktopKind: note.desktopKind ?? existing?.desktopKind ?? null } : {}),
+        since: existing?.since ?? at,
+        lastUsedAt: at,
+        held: false,
+      });
+      const shown = shownKeys.get(sessionId) ?? "";
+      if (!shown.split("|").includes(key)) {
+        // Shown from now on; a second use in the same turn pushes nothing.
+        shownKeys.set(sessionId, shown ? `${shown}|${key}` : key);
+        notify([sessionId]);
+      }
+    },
+
+    /** A service that holds tools for sessions. `null` removes it. */
+    setHoldSource(name: string, source: SessionToolHoldSource | null): void {
+      if (source) sources.set(name, source);
+      else sources.delete(name);
+    },
+
+    /**
+     * A hold may have been taken or let go (a lease call, a phone read, a
+     * screen event): pushes the rows whose holds changed since the last time.
+     */
+    refreshHolds(): void {
+      const next = new Map<string, string>();
+      for (const [sessionId, holds] of readHolds()) next.set(sessionId, keysOf(holds));
+      const changed: string[] = [];
+      for (const [sessionId, keys] of next) if (holdSnapshot.get(sessionId) !== keys) changed.push(sessionId);
+      for (const sessionId of holdSnapshot.keys()) if (!next.has(sessionId)) changed.push(sessionId);
+      holdSnapshot = next;
+      notify(changed);
+    },
+
+    /** One session's live marks, or null when it has none. */
+    forSession(row: SessionToolUseRow): SessionToolUse[] | null {
+      const marks = marksOf(row, readHolds().get(row.id));
+      return marks.length ? marks : null;
+    },
+
+    /**
+     * Each row with its live marks on `toolUse` (absent when none). Reads the
+     * holds once for the whole list. A row's object is kept when it had no
+     * marks and still has none.
+     */
+    withToolUse<T extends { id: string; status?: string | null; archivedAt?: string | null; runtimeState?: string | null; currentTurnStartedAt?: string | null; toolUse?: SessionToolUse[] }>(rows: T[]): T[] {
+      if (!rows.length) return rows;
+      const holds = sources.size ? readHolds() : new Map<string, SessionToolHold[]>();
+      if (!uses.size && !holds.size) return rows;
+      return rows.map((row) => {
+        if (!uses.has(row.id) && !holds.has(row.id)) return row.toolUse ? withoutToolUse(row) : row;
+        const marks = marksOf({
+          id: row.id,
+          ended: Boolean(row.archivedAt) || (row.status != null && row.status !== "running"),
+          runtimeState: row.runtimeState ?? null,
+          currentTurnStartedAt: row.currentTurnStartedAt ?? null,
+        }, holds.get(row.id));
+        if (marks.length) return { ...row, toolUse: marks };
+        return row.toolUse ? withoutToolUse(row) : row;
+      });
+    },
+
+    /** The session was deleted: forget its uses. */
+    forgetSession(sessionId: string): void {
+      uses.delete(sessionId);
+      shownKeys.delete(sessionId);
+    },
+  };
+}
+
+/** The kind of desktop this host's lane screens are: the mark's glyph. */
+export function hostDesktopKind(platform: NodeJS.Platform = process.platform): SessionToolUseDesktopKind {
+  return platform === "win32" ? "windows" : platform === "linux" ? "linux" : "mac";
+}
+
+function withoutToolUse<T extends { toolUse?: SessionToolUse[] }>(row: T): T {
+  const { toolUse: _dropped, ...rest } = row;
+  return rest as T;
+}

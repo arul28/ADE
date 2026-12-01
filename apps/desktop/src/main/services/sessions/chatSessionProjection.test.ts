@@ -5,6 +5,7 @@ import {
   projectChatOntoSession,
   projectChatSummariesOntoSessions,
 } from "./chatSessionProjection";
+import { createSessionToolUseRecord } from "./sessionToolUseRecord";
 
 function session(): TerminalSessionSummary {
   return {
@@ -88,6 +89,29 @@ describe("chatSessionProjection", () => {
     expect((await listSessionsWithChatProjection(services, { ...args, status: "running", limit: 2 })).map(({ id }) => id))
       .toEqual([liveTerminal.id, archived.id]);
     expect(await listSessionsWithChatProjection(services, { ...args, status: "detached", limit: 1 })).toEqual([]);
+  });
+
+  it.each([
+    { name: "a turn's use while the chat's turn runs", chatStatus: "active" as const, marks: ["browser"] },
+    { name: "no turn's use once the chat is idle", chatStatus: "idle" as const, marks: [] },
+  ])("lists the session's tool marks judged on the chat's own turn: $name", async ({ chatStatus, marks }) => {
+    // The stored row reads idle; only the chat says whether a turn runs.
+    const row = session();
+    const sessionToolUse = createSessionToolUseRecord({ now: () => Date.parse("2026-08-01T10:02:00.000Z") });
+    sessionToolUse.noteUse({ sessionId: row.id, tool: "browser" });
+    const services = {
+      sessionService: { list: () => [row], get: () => null },
+      agentChatService: {
+        listSessions: async () => [chat({ status: chatStatus, currentTurnStartedAt: "2026-08-01T10:01:30.000Z" })],
+        getSessionSummary: async () => null,
+        getSessionIdentityKey: async () => null,
+        getSessionSideChatParentId: async () => null,
+      },
+      sessionToolUse,
+      logger: { warn: () => undefined },
+    };
+    const [listed] = await listSessionsWithChatProjection(services, { laneId: "lane-1" });
+    expect((listed?.toolUse ?? []).map((use) => use.tool)).toEqual(marks);
   });
 
   it("carries the chat's provider account onto the terminal row", () => {

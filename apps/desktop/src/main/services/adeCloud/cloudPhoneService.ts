@@ -746,6 +746,17 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
   };
 
   return {
+    /**
+     * The chat that holds this brain's live phone (it started it or made its
+     * latest call), or null: no live run here, or nobody known. Memory only,
+     * as `liveRun` is. Not an action.
+     */
+    holder(): { chatSessionId: string; phoneId: string; since: string } | null {
+      const chatSessionId = liveRun?.holderChatSessionId?.trim();
+      if (!liveRun || !chatSessionId) return null;
+      return { chatSessionId, phoneId: liveRun.phoneId, since: new Date(liveRun.heldAt).toISOString() };
+    },
+
     /** The phone, its credits and abilities; for a chat's call, what that chat's phones used this period (`chatUse`). */
     async getStatus(args?: unknown): Promise<CloudPhoneStatusView> {
       const client = await deps.provider();

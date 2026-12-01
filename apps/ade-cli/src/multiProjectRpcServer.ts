@@ -105,6 +105,7 @@ import {
 } from "./services/projects/projectRegistry";
 import { ProjectScopeRegistry, type ProjectScope } from "./services/projects/projectScope";
 import type { AdeRuntime } from "./bootstrap";
+import type { SessionToolUseDesktopKind, SessionToolUseTool } from "../../desktop/src/shared/sessionToolUse";
 import type { AndroidEmulatorEvent } from "../../desktop/src/shared/types/androidEmulator";
 import type { AndroidMachineSettingsService } from "../../desktop/src/main/services/android/androidMachineSettingsService";
 import { PersonalChatScope } from "./services/personalChats/personalChatScope";
@@ -1766,6 +1767,23 @@ function remoteWorkCallKind(
   if (call.domain === "mac_desktop") return "desktop";
   if (call.domain === "app_control") return "app_control";
   return null;
+}
+
+/** The tool mark each kind of work on another machine lights (`sessionToolUseRecord.ts`). */
+const REMOTE_WORK_TOOL: Record<NonNullable<ReturnType<typeof remoteWorkCallKind>>, SessionToolUseTool> = {
+  shell: "machine",
+  simulator: "ios-simulator",
+  android: "android-emulator",
+  desktop: "desktop",
+  app_control: "app-control",
+};
+
+/** The account directory's platform of a machine, as the kind of its desktop. */
+function desktopKindOfPlatform(platform: string | null): SessionToolUseDesktopKind {
+  const value = platform?.toLowerCase() ?? "";
+  if (value.startsWith("win")) return "windows";
+  if (value === "linux") return "linux";
+  return "mac";
 }
 
 /** The terminal id in a forwarded pty.create answer. */
@@ -4370,6 +4388,15 @@ export function createMultiProjectRpcRequestHandler(
     }
 
     if (method === "machines.call" || method === "machines.list") {
+      /** The open project runtime with this session's row (a chat or a tracked CLI session). Never boots one. */
+      const locateSessionRuntime = async (sessionId: string): Promise<AdeRuntime | null> => {
+        for (const record of projectRegistry.list()) {
+          const booted = scopeRegistry.getIfBooted(record.projectId);
+          const scope = booted ? await booted.catch(() => null) : null;
+          if (scope?.runtime.sessionService.get(sessionId)) return scope.runtime;
+        }
+        return null;
+      };
       const bridge = options.agentMachineBridge ?? null;
       if (!bridge) {
         throw new JsonRpcError(
@@ -4445,6 +4472,20 @@ export function createMultiProjectRpcRequestHandler(
         // An Android, Desktop or App Control status read with no copy there
         // yet names no device, screen or session, so it is not work there.
         if (callerChat && remoteWorkKind && (remoteWorkKind === "shell" || remoteWorkKind === "simulator" || workCopyLaneId)) {
+          // The caller's "tool in use" mark (`sessionToolUseRecord.ts`): a chat,
+          // or a tracked CLI session (its terminal id), whose row is in a
+          // project this brain already has open.
+          try {
+            const owner = located?.runtime ?? await locateSessionRuntime(callerChat);
+            owner?.sessionToolUse?.noteUse({
+              sessionId: callerChat,
+              tool: REMOTE_WORK_TOOL[remoteWorkKind],
+              machine: { key: answer.machine.machineKey, name: answer.machine.name, platform: answer.machine.platform ?? null },
+              ...(remoteWorkKind === "desktop" ? { desktopKind: desktopKindOfPlatform(answer.machine.platform ?? null) } : {}),
+            });
+          } catch (error) {
+            console.warn("[remote-work] could not mark the session's work on another machine", error);
+          }
           try {
             located?.runtime.agentChatService?.noteRemoteWork({
               terminalId: remoteWorkKind === "shell" ? remoteWorkCreatedTerminalId(answer.result) : null,

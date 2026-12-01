@@ -394,9 +394,9 @@ import { deriveChatSubagentSnapshotsIncremental, deriveTurnDiffSummaries, mergeM
 import { chatTaskListProgress, deriveChatTaskList } from "../../../shared/chatTaskList";
 import { navigateToSpawnedChat } from "./spawnNavigation";
 import { requestChatActionsPane, takeChatActionsPaneRequest } from "./chatActionsPaneRequests";
-import { AgentBrowserPresenceHeaderButton } from "../terminals/AgentBrowserPresenceBadge";
+import { SessionToolUseMarks } from "../terminals/SessionToolUseMarks";
+import { chatToolUseTurn } from "../../../shared/sessionToolUse";
 import { SideChatHeaderButton } from "./SideChatBadge";
-import { RemoteWorkHeaderButton } from "./RemoteWorkMarks";
 import {
   noteSideChat,
   noteSideChatStartFailed,
@@ -404,7 +404,6 @@ import {
   resolveSideChatView,
 } from "./sideChatState";
 import { parseSideSlashCommand, sideChatUnavailableReason } from "../../../shared/sideChat";
-import { LaneDesktopHeaderButton } from "../terminals/LaneMacDesktopMarker";
 import { hasAttachedTerminalShell, useAttachedTerminalShells } from "../terminals/useAttachedTerminalShells";
 import { WORK_HEADER_ICON_BUTTON_CLASS } from "../work/WorkHeaderPaneToggles";
 import { deriveMissionSnapshot, missionHasContent } from "./chatMission";
@@ -12201,6 +12200,7 @@ export function AgentChatPane({
           summaryPatch.subagentTakeoverPromptShownAt = meta.subagentTakeoverPromptShownAt;
         }
         if (meta.remoteWork !== undefined) summaryPatch.remoteWork = meta.remoteWork;
+        if (meta.toolUse !== undefined) summaryPatch.toolUse = meta.toolUse.length ? meta.toolUse : undefined;
         if (Object.keys(summaryPatch).length > 0) {
           patchSessionSummary(envelope.sessionId, summaryPatch);
         }
@@ -12223,6 +12223,7 @@ export function AgentChatPane({
           && key !== "fallbackChain"
           && key !== "fallbackChainState"
           && key !== "remoteWork"
+          && key !== "toolUse"
         );
         if (
           modeChanged
@@ -22150,8 +22151,12 @@ export function AgentChatPane({
     selectedSession?.sideChatParentSessionId,
     selectedSession?.sideChatSessionId,
     selectedSession?.remoteWork,
+    selectedSession?.toolUse,
+    selectedSession?.title,
     selectedSession?.status,
     selectedSession?.currentTurnStartedAt,
+    selectedSession?.turnAcceptedAt,
+    chatMachineName,
     selectedSession?.laneId,
     laneId,
     turnActive,
@@ -22172,17 +22177,24 @@ export function AgentChatPane({
     <>
       {/* Lane sharing (owner view): who has access to this lane, who is here. Same machine as the chat. */}
       {!forceDraft ? <LaneShareHeaderButton pin={chatRuntimePin} laneId={composerDriftLaneId ?? null} laneName={laneDisplayLabel ?? null} sessionId={selectedSessionId ?? null} /> : null}
-      <AgentBrowserPresenceHeaderButton
-        chatSessionId={selectedSessionId}
-        onClick={() => workSidebar.setTool("browser")}
+      {/* The tools this chat uses now, from its own record: a click opens the tool. */}
+      <SessionToolUseMarks
+        session={selectedSession?.toolUse?.length ? {
+          id: selectedSession.sessionId,
+          title: selectedSession.title ?? null,
+          toolUse: selectedSession.toolUse,
+          remoteWork: selectedSession.remoteWork ?? null,
+          ...chatToolUseTurn(selectedSession),
+        } : null}
+        variant="header"
+        machineName={chatMachineName}
+        onOpenTool={(tab) => workSidebar.setTool(tab)}
       />
-      <RemoteWorkHeaderButton session={selectedSession} />
       <SideChatHeaderButton
         mainSessionId={selectedSession?.sideChatParentSessionId ? null : selectedSessionId}
         rowSideChatSessionId={selectedSession?.sideChatSessionId ?? null}
         onClick={() => workSidebar.setTool("side-chat")}
       />
-      <LaneDesktopHeaderButton laneId={laneId} onOpen={(tool) => workSidebar.setTool(tool)} />
       <CloudLaneHeaderButton laneId={headerCloudLaneId} turnRunning={turnActive} />
       {hasAttachedTerminal ? (
         <button

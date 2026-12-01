@@ -44,6 +44,8 @@ import {
   type RemoteWorkPrepareWithinResult,
 } from "../../desktop/src/main/services/remoteWork/remoteWorkCopyService";
 import { createRemoteWorkScratchDir, forgetRemoteWorkScratchTerminal, noteRemoteWorkScratchTerminal, removeRemoteWorkScratchDir } from "../../desktop/src/main/services/remoteWork/remoteWorkScratch";
+import { hostDesktopKind } from "../../desktop/src/main/services/sessions/sessionToolUseRecord";
+import type { SessionToolUseTool } from "../../desktop/src/shared/sessionToolUse";
 import {
   createRemoteWorkFiles,
   RemoteWorkFileError,
@@ -4279,6 +4281,13 @@ const CLOUD_PHONE_SPEND_ACTIONS: ReadonlySet<string> = new Set(CLOUD_PHONE_SPEND
 const CLOUD_PHONE_CHAT_ACTIONS: ReadonlySet<string> = new Set(["getStatus", "stop", "build"]);
 
 /**
+ * Domains whose calls can take or let go of a tool a session holds (a device
+ * lease, the screen's input lease, the cloud iPhone): after each one the
+ * tool-use record checks which rows' holds moved.
+ */
+const SESSION_TOOL_HOLD_DOMAINS: ReadonlySet<string> = new Set(["ios_simulator", "android_emulator", "mac_desktop", "cloud_phone"]);
+
+/**
  * The `cloud` actions that spend money or delete something. The RPC server
  * stamps who is asking on them (see runTool), and each asks for approval
  * unless a person's own client is asking.
@@ -7927,6 +7936,9 @@ async function runTool(args: {
       throw error;
     } finally {
       afterScopedCall?.();
+      // A lease taken or let go, or the cloud iPhone's holder moved: the rows
+      // whose marks that changes are pushed (`sessionToolUseRecord.ts`).
+      if (SESSION_TOOL_HOLD_DOMAINS.has(domain)) runtime.sessionToolUse?.refreshHolds();
     }
     noteBrowserActivityOnSuccess?.();
     // A browser recording runs in the desktop app. The chat's "Recording"
@@ -7975,6 +7987,31 @@ async function runTool(args: {
       } else if (action === "stopRecording" && isRecord(result) && typeof result.proofArtifactId === "string") {
         captureAppControlAnalytics({ analytics: runtime.productAnalyticsService, outcome: "recorded" });
       }
+    }
+    // The session's "tool in use" mark (`sessionToolUseRecord.ts`). A chat or
+    // a tracked CLI session alike: both reach here with their own id.
+    const toolUseSessionId = isUserClient ? null : asOptionalTrimmedString(session.identity.chatSessionId);
+    const usedTool: SessionToolUseTool | null = !toolUseSessionId
+      ? null
+      : drivenDevice === "apple"
+        ? "ios-simulator"
+        : drivenDevice === "android"
+          ? "android-emulator"
+          : drivenDevice === "mac-desktop"
+            ? "desktop"
+            : drivenDevice === "app-control"
+              ? "app-control"
+              : domain === "built_in_browser" && noteBrowserActivityOnSuccess
+                ? "browser"
+                : domain === "cloud_phone" && CLOUD_PHONE_SPEND_ACTIONS.has(action)
+                  ? "cloud-iphone"
+                  : null;
+    if (toolUseSessionId && usedTool) {
+      runtime.sessionToolUse?.noteUse({
+        sessionId: toolUseSessionId,
+        tool: usedTool,
+        ...(usedTool === "desktop" ? { desktopKind: hostDesktopKind() } : {}),
+      });
     }
     if (drivenDevice) {
       // An agent just drove its chat's device or lane display. The desktop

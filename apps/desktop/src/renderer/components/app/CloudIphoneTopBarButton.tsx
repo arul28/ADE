@@ -16,6 +16,7 @@ import {
   useCloudPhoneBackgroundReads,
   useCloudPhoneIdleCountdown,
   useCloudPhoneLive,
+  useCloudPhoneMarkShown,
 } from "../../state/cloudPhoneLive";
 import { useCloudAccount } from "../../state/cloudAccountStore";
 import { useTabCopyPin } from "../../state/repositoryScope";
@@ -28,7 +29,9 @@ import { HeaderSheet } from "./HeaderSheet";
 import { BRAND } from "../../../shared/brand";
 
 /**
- * The ADE Cloud iPhone in the top bar, only while one runs or starts: a phone
+ * The ADE Cloud iPhone in the top bar, only while one runs or starts and no
+ * session on screen carries its mark (that session's mark opens the same
+ * sheet, and says which chat uses it): a phone
  * icon (a dot for its state) that opens what the phone is doing: its model,
  * how long it has been on, the credits left, when it stops with nothing
  * to do, and Keep on / Stop. One phone per account, so it is the same phone
@@ -46,22 +49,12 @@ export function CloudIphoneTopBarButton({ enabled }: { enabled: boolean }) {
   useCloudPhoneBackgroundReads(pin, reads && !isAdeCloudBinding(pin));
   const live = useCloudPhoneLive();
   const up = cloudPhoneIsUp(live);
-  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
-  const open = pos != null;
-  const buttonRef = useRef<HTMLButtonElement | null>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-  // Minutes on the button need a slow tick; the open sheet's countdown a fast one near its end.
-  const { now, stopAt, warn } = useCloudPhoneIdleCountdown(live, up, open);
-  const close = useCallback(() => setPos(null), []);
-  const toggle = () => {
-    const el = buttonRef.current;
-    if (open || !el) return close();
-    // Hangs under the button, in the viewport frame the sheet is written in.
-    const frame = fixedFrameOf(null);
-    const rect = fixedRect(frame, el.getBoundingClientRect());
-    setPos({ top: rect.bottom + 6, right: Math.max(8, fixedViewport(frame).width - rect.right) });
-  };
-  if (!reads || !up) return null;
+  // A session on screen that drives the phone carries it (`SessionToolUseMarks`): the top bar then shows nothing.
+  const markShown = useCloudPhoneMarkShown();
+  const sheet = useCloudIphoneSheetAnchor();
+  // Minutes on the button need a slow tick; the open sheet keeps its own.
+  const { now, warn } = useCloudPhoneIdleCountdown(live, up && !markShown, false);
+  if (!reads || !up || (markShown && !sheet.open)) return null;
   const starting = live.status?.phone?.state === "starting";
   const left = cloudPhoneMinutesLeft(live, now);
   const title = starting
@@ -70,20 +63,20 @@ export function CloudIphoneTopBarButton({ enabled }: { enabled: boolean }) {
   return (
     <>
       <button
-        ref={buttonRef}
+        ref={sheet.buttonRef}
         type="button"
         aria-label={`${BRAND.CLOUD_NAME} iPhone`}
         aria-haspopup="dialog"
-        aria-expanded={open}
+        aria-expanded={sheet.open}
         title={title}
         data-cloud-iphone-button=""
         data-state={starting ? "starting" : warn ? "warn" : "on"}
         className={cn(
           "ade-shell-control relative inline-flex h-[20px] w-[20px] shrink-0 items-center justify-center transition-[background-color,color,border-color,box-shadow] duration-150",
-          open && "text-accent",
+          sheet.open && "text-accent",
         )}
         style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
-        onClick={toggle}
+        onClick={sheet.toggle}
       >
         <DeviceMobile size={13} weight="regular" />
         <span
@@ -94,19 +87,71 @@ export function CloudIphoneTopBarButton({ enabled }: { enabled: boolean }) {
           )}
         />
       </button>
-      <HeaderSheet
-        open={open}
-        panelRef={panelRef}
-        icon={<DeviceMobile size={15} weight="regular" className="shrink-0 text-fg/80" />}
-        title={`${BRAND.CLOUD_NAME} iPhone`}
-        ariaLabelledBy="cloud-iphone-sheet-title"
-        width="w-[300px]"
-        panelStyle={pos ? { top: pos.top, right: pos.right, left: "auto" } : undefined}
-        onClose={close}
-      >
-        <CloudIphoneDetails now={now} warn={warn} stopAt={stopAt} pin={pin} onDone={close} />
-      </HeaderSheet>
+      {sheet.pos ? <CloudIphoneSheet pos={sheet.pos} pin={pin} onClose={sheet.close} /> : null}
     </>
+  );
+}
+
+/** The sheet's width (`w-[300px]`). */
+const SHEET_WIDTH_PX = 300;
+
+/** Where the sheet hangs: its top, and its right edge or its left one. */
+export type CloudIphoneSheetPos = { top: number; right: number; left?: undefined } | { top: number; left: number; right?: undefined };
+
+/** Where the phone's sheet hangs: under the button that opened it. */
+export function useCloudIphoneSheetAnchor() {
+  const [pos, setPos] = useState<CloudIphoneSheetPos | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const close = useCallback(() => setPos(null), []);
+  const toggle = useCallback(() => {
+    const el = buttonRef.current;
+    if (!el) return;
+    setPos((current) => {
+      if (current) return null;
+      // Hangs under the button, in the viewport frame the sheet is written in:
+      // right-aligned to it, or left-aligned where that would leave the screen
+      // (a mark on a Work row, at the window's left).
+      const frame = fixedFrameOf(null);
+      const rect = fixedRect(frame, el.getBoundingClientRect());
+      if (rect.right < SHEET_WIDTH_PX + 8) return { top: rect.bottom + 6, left: Math.max(8, rect.left) };
+      return { top: rect.bottom + 6, right: Math.max(8, fixedViewport(frame).width - rect.right) };
+    });
+  }, []);
+  return { pos, open: pos != null, buttonRef, close, toggle };
+}
+
+/**
+ * The phone's sheet: what it does now, its price, and Keep on / Stop. Opened
+ * from the top bar or from the mark of a session that drives it; `inUseBy`
+ * names that session ("Fix login (Studio Mac)").
+ */
+export function CloudIphoneSheet({
+  pos,
+  pin,
+  onClose,
+  inUseBy = null,
+}: {
+  pos: CloudIphoneSheetPos;
+  pin: OpenProjectBinding | null;
+  onClose: () => void;
+  inUseBy?: string | null;
+}) {
+  const live = useCloudPhoneLive();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const { now, stopAt, warn } = useCloudPhoneIdleCountdown(live, cloudPhoneIsUp(live), true);
+  return (
+    <HeaderSheet
+      open
+      panelRef={panelRef}
+      icon={<DeviceMobile size={15} weight="regular" className="shrink-0 text-fg/80" />}
+      title={`${BRAND.CLOUD_NAME} iPhone`}
+      ariaLabelledBy="cloud-iphone-sheet-title"
+      width="w-[300px]"
+      panelStyle={pos.left != null ? { top: pos.top, left: pos.left, right: "auto" } : { top: pos.top, right: pos.right, left: "auto" }}
+      onClose={onClose}
+    >
+      <CloudIphoneDetails now={now} warn={warn} stopAt={stopAt} pin={pin} inUseBy={inUseBy} onDone={onClose} />
+    </HeaderSheet>
   );
 }
 
@@ -115,12 +160,14 @@ function CloudIphoneDetails({
   warn,
   stopAt,
   pin,
+  inUseBy,
   onDone,
 }: {
   now: number;
   warn: boolean;
   stopAt: number | null;
   pin: OpenProjectBinding | null;
+  inUseBy: string | null;
   onDone: () => void;
 }) {
   const live = useCloudPhoneLive();
@@ -153,6 +200,7 @@ function CloudIphoneDetails({
     { label: "Device", value: `${model.label} · iOS 27` },
     { label: "State", value: starting ? (phone.queueUntil ? "Waiting for a free phone" : "Starting") : "On" },
   ];
+  if (inUseBy) rows.push({ label: "In use by", value: inUseBy });
   if (!starting && phone.readyAt) rows.push({ label: "On for", value: `${formatPhoneSpan(now - phone.readyAt, false)} of ${CLOUD_PHONE_MAX_MINUTES / 60} h at most` });
   // Pricing v3: what it costs now, and why the full price when ads are on.
   const price = cloudPhonePriceWords(account, words, phone.state === "ready");

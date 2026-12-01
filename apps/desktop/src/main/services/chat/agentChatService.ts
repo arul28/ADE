@@ -15,6 +15,9 @@ import {
   type RemoteWorkChatEnded,
   type RemoteWorkTurnRelease,
 } from "../../../shared/chatRemoteWork";
+import { chatToolUseTurn, type SessionToolUse } from "../../../shared/sessionToolUse";
+import type { SessionToolUseRecord } from "../sessions/sessionToolUseRecord";
+import type { AgentChatSessionStatus } from "../../../shared/types/chat";
 import { createWarmIdleCompactionScheduler } from "./warmIdleCompactionScheduler";
 import { formatContinuityConversation, isAdeAuthored } from "./continuityConversation";
 import { droidSessionInPlanMode, museSessionInPlanMode, nativeModeBesideWord, settleDroidPlanMode, syncPermissionWordAfterNativeUpdate } from "./sessionPermissionControls";
@@ -13240,6 +13243,8 @@ export function createAgentChatService(args: {
    * never handed to the next test that happens to share a lane path.
    */
   acpSessionPool?: Parameters<typeof openAcpSession>[0]["pool"];
+  /** Which tools each session uses now (`sessionToolUseRecord.ts`): each summary's `toolUse`, the header's marks. */
+  sessionToolUse?: Pick<SessionToolUseRecord, "forSession"> | null;
 }) {
   const runtimeBudget = args.runtimeBudget ?? createChatRuntimeBudget();
   const museQuota = args.museQuota ?? createMuseQuotaStore();
@@ -75050,6 +75055,34 @@ export function createAgentChatService(args: {
     );
   };
 
+  /**
+   * The chat's live tool marks, by the same rule its Work row uses: a chat
+   * that ended or was archived has none; a turn accepted but not started yet
+   * counts as running from its acceptance.
+   */
+  const chatToolUse = (
+    sessionId: string,
+    state: { status: AgentChatSessionStatus; currentTurnStartedAt: string | null; turnAcceptedAt: string | null; archived: boolean },
+  ): SessionToolUse[] | null => args.sessionToolUse?.forSession({
+    id: sessionId,
+    ended: state.archived || state.status === "ended",
+    ...chatToolUseTurn(state),
+  }) ?? null;
+
+  /** The tools a loaded chat uses changed: its open headers update with no list read. Host-wired. */
+  const publishToolUse = (sessionId: string): void => {
+    const managed = managedSessions.get(sessionId);
+    if (!managed) return;
+    const session = managed.session;
+    const toolUse = chatToolUse(sessionId, {
+      status: session.status,
+      currentTurnStartedAt: session.status === "active" ? session.currentTurnStartedAt ?? null : null,
+      turnAcceptedAt: managed.turnAcceptedAt ?? null,
+      archived: Boolean(sessionService.get(sessionId)?.archivedAt),
+    });
+    emitTransientChatEnvelope(sessionId, { type: "session_meta_updated", toolUse: toolUse ?? [] });
+  };
+
   const summarizeSessionRow = async (
     row: ReturnType<ReturnType<typeof createSessionService>["list"]>[number],
     scope: SummaryCallScope = createSummaryCallScope(),
@@ -75266,8 +75299,15 @@ export function createAgentChatService(args: {
     );
     // The live chat's chain when it is loaded, else the saved one.
     const chainSource = liveSession ?? persisted;
+    const toolUse = chatToolUse(row.id, {
+      status: liveSession?.status ?? (row.status === "running" ? "idle" : "ended"),
+      currentTurnStartedAt: liveSession?.status === "active" ? liveSession.currentTurnStartedAt ?? null : null,
+      turnAcceptedAt: liveSession?.status === "idle" ? liveManaged?.turnAcceptedAt ?? null : null,
+      archived: Boolean(row.archivedAt),
+    });
     return {
       ...(remoteWork?.length ? { remoteWork } : {}),
+      ...(toolUse ? { toolUse } : {}),
       sessionId: row.id,
       laneId: row.laneId,
       provider,
@@ -88943,6 +88983,7 @@ ${schedule.prompt}`
     noteRemoteWork,
     noteRemoteWorkCleaned,
     releaseRemoteWorkForLane,
+    publishToolUse,
     disposeAll,
     forceDisposeAll,
     updateSession: updateSessionAndRememberDefaults,

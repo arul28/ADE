@@ -22,6 +22,7 @@ import type {
   AgentChatRemoteWorkUse,
 } from "./chat";
 import type { ClaudePromptCache } from "../claudePromptCache";
+import type { SessionToolUse } from "../sessionToolUse";
 import type { SessionActivePrWatch } from "../prWatch";
 import type { ModelId } from "./core";
 import type { LaneLinearIssue, LaneType } from "./lanes";
@@ -538,8 +539,12 @@ export type TerminalSessionSummary = {
   sideChatSessionId?: string;
   /** Other machines the chat ran commands on (`ade shell start --machine`); their shells join the terminal tool. */
   remoteWork?: AgentChatRemoteWorkUse[];
-  /** Of those, the machines the current turn uses right now (`shared/chatRemoteWork.ts`). Drives the card's mark. */
-  remoteWorkActiveMachineKeys?: string[];
+  /**
+   * The tools this session uses now (`shared/sessionToolUse.ts`): live uses
+   * only, from the brain that runs the session. Absent when none. Every "tool
+   * in use" mark reads this.
+   */
+  toolUse?: SessionToolUse[];
   /**
    * Identity key of the spawn parent, when the parent is an IDENTITY
    * session rather than an ordinary chat (today the only one is the CTO, whose
