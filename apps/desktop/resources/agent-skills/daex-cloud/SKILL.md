@@ -130,6 +130,7 @@ warnings; using the computer, or "Keep it" in Settings › DAEX Cloud, keeps it.
 `iphone` is in the status only when the account has the DAEX Cloud iPhone.
 Without it, the account has none: don't offer it. With it,
 `daex devices use ios@cloud`, then `daex apple …` (daex-apple).
+On a DAEX Cloud Mac it is no choice: that Mac runs the simulator itself (`daex apple` as it is).
 
 - It spends the account's credits while it runs, building included
   (`credits.iphonePerMinute` a minute; `iphone.creditsUsed` this period). They

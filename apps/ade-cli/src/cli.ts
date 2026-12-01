@@ -72,7 +72,7 @@ import {
   restingCloudChatLocation,
   type ChatLocateReport,
 } from "./cliChatLocate";
-import { isDevicesCommand, runDevicesCommand, withChatDeviceChoice } from "./cliDevices";
+import { CLOUD_MAC_RUNS_ITS_OWN_SIMULATOR, isDevicesCommand, runDevicesCommand, withChatDeviceChoice } from "./cliDevices";
 import { cloudIphoneHelpTail, cloudMachineAppleCommand, runCloudIphoneCommand } from "./cliCloudIphone";
 import {
   isNoneValue,
@@ -44470,6 +44470,8 @@ async function runCli(
       const help = await runParsedCli(extractMachineTargeting({ ...chosen, command: ["apple", ...cloudCommand] }));
       return { ...help, output: `${help.output}${await cloudIphoneHelpTail(chosen)}` };
     }
+    // A cloud Mac runs its own simulator: `--machine cloud` would charge the cloud iPhone on top.
+    if (isAdeCloudMac()) throw new CliUsageError(CLOUD_MAC_RUNS_ITS_OWN_SIMULATOR);
     await applyAccountProjectSelector(chosen.options);
     return await withShellScopeFor(chosen.options, async () => await runCloudIphoneCommand(chosen, cloudCommand));
   }

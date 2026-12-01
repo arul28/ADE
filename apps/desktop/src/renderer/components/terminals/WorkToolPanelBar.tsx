@@ -12,7 +12,7 @@ import type { CatalogCardView } from "./useWorkToolCatalog";
 import type { ToolMachine, ToolMachines } from "./useToolMachines";
 import { MachineOsMark } from "./workToolTileMarks";
 import { BRAND } from "../../../shared/brand";
-import { cloudAdsViewOf, cloudPricingOf, cloudRateCompact, cloudRateText, type CloudRatePair } from "../../../shared/cloudAdPriceWords";
+import { cloudAdsViewOf, cloudPricingOf, cloudRateCompactCounted, cloudRateText, type CloudRatePair } from "../../../shared/cloudAdPriceWords";
 import { cloudUnitWords } from "../../../shared/cloudUnitWords";
 import { useCloudAccount } from "../../state/cloudAccountStore";
 
@@ -199,7 +199,7 @@ function useCloudIphonePrice(listed: boolean): { short: string; full: string } |
   const words = cloudUnitWords(account);
   const view = cloudPricingOf(account) ? cloudAdsViewOf(account) : null;
   const pair: CloudRatePair = { fullMilli, adMilli: view ? phone?.adMilliPerMinute ?? null : null };
-  return { short: cloudRateCompact(pair, view, words, "minute"), full: cloudRateText(pair, view, words, "minute") };
+  return { short: cloudRateCompactCounted(pair, view, words, "minute"), full: cloudRateText(pair, view, words, "minute") };
 }
 
 const CHIP_CLASS = cn(WORK_TOOL_CHROME_CHIP, "h-6 shrink-0 rounded-full px-2.5");

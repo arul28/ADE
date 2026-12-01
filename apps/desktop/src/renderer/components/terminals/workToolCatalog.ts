@@ -132,14 +132,20 @@ export function machinesForKind(
     .map(({ machine }) => machine);
 }
 
-/** The machine this chat's device of `kind` is on: its choice, else the chat's own machine. */
+/**
+ * The machine this chat's device of `kind` is on: its choice, else the chat's
+ * own machine. A saved `ios@cloud` on a DAEX Cloud Mac chat is set aside, as
+ * the CLI sets it aside there: that Mac runs its own simulator.
+ */
 export function chosenMachineFor(
   kind: DeviceKind,
   sources: ChatDeviceSources | null,
   machines: readonly ToolMachine[],
 ): ToolMachine | null {
   const choice = sources?.[kind];
-  if (choice?.kind === "cloud") return ADE_CLOUD_TOOL_MACHINE;
+  if (choice?.kind === "cloud") {
+    return chatCloudKind(machines) === "mac" ? machines.find((machine) => machine.isChat) ?? null : ADE_CLOUD_TOOL_MACHINE;
+  }
   if (choice) {
     const listed = machines.find((machine) => sameMachineKey(machine.key, choice.machineKey));
     if (listed) return listed;

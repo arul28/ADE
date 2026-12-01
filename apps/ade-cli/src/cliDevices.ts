@@ -21,7 +21,9 @@ import {
   type ChatDeviceSources,
   type DeviceKind,
 } from "../../desktop/src/shared/types/deviceSources";
-import { flagNamesOutsideFreeText } from "./cliMachineTargeting";
+import { isAdeCloudComputer, isAdeCloudMac } from "../../desktop/src/main/services/adeCloud/cloudComputerRules";
+import { CLOUD_MAC_NAME } from "../../desktop/src/shared/cloudMac";
+import { CLOUD_COMPUTER_LIST_BUDGET_MS, CLOUD_COMPUTER_LIST_REQUEST, cloudComputerKeysOf, flagNamesOutsideFreeText } from "./cliMachineTargeting";
 import { cloudPhoneAbilityLines } from "./cliCloudIphone";
 import {
   CLI_COMMAND_ALIASES,
@@ -135,6 +137,14 @@ function isAgentCliTerminal(chat: string): boolean {
   return process.env[SESSION_ACTIVITY_SESSION_ID_ENV]?.trim() === chat;
 }
 
+/**
+ * On a DAEX Cloud Mac the Mac's own simulator is the only cloud choice: the
+ * cloud iPhone would charge on top of the Mac's minutes. `use ios@cloud` and
+ * `--machine cloud` refuse with it, and a saved `ios@cloud` is set aside.
+ */
+export const CLOUD_MAC_RUNS_ITS_OWN_SIMULATOR =
+  `This chat's ${CLOUD_MAC_NAME} runs the simulator itself; the ${BRAND.CLOUD_NAME} iPhone would charge on top. Use \`daex apple\` as it is.`;
+
 const AGENT_CLI_KEEPS_NO_CHOICE =
   `A device choice is kept for ${BRAND.NAME} chats; this session is an agent CLI in a terminal. Pass --machine <name> on each device command instead.`;
 
@@ -231,6 +241,11 @@ export async function withChatDeviceChoice(parsed: ParsedCli): Promise<{ parsed:
   const choice = sources[kind];
   if (!choice) return asTyped;
   if (choice.kind === "cloud") {
+    // A saved `ios@cloud` from before: on a cloud Mac the command runs on the Mac itself.
+    if (isAdeCloudMac()) {
+      process.stderr.write(`· ${CLOUD_MAC_RUNS_ITS_OWN_SIMULATOR}\n`);
+      return asTyped;
+    }
     process.stderr.write(`· ios@cloud (this chat's device: the ${BRAND.CLOUD_NAME} iPhone; daex devices use ios@here for this machine)\n`);
     return { parsed, cloudIphone: true };
   }
@@ -255,21 +270,41 @@ type RosterMachine = {
   note: string | null;
 };
 
-type Roster = { machines: RosterMachine[]; note: string | null };
+/**
+ * `cloudKeys`: the account's DAEX Cloud computers, read only when asked and
+ * on a cloud computer (null there when the read failed; an empty set otherwise).
+ */
+type Roster = { machines: RosterMachine[]; note: string | null; cloudKeys: ReadonlySet<string> | null };
 
-async function readRoster(options: GlobalOptions, includeProjects: boolean): Promise<Roster> {
+/** The account's DAEX Cloud computers' keys, inside a budget; null when the list did not answer. A read: it wakes nothing. */
+async function readCloudKeys(request: (method: string, params: JsonObject) => Promise<unknown>): Promise<ReadonlySet<string> | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const answer = await Promise.race([
+    request("cloud.call", { ...CLOUD_COMPUTER_LIST_REQUEST }).catch(() => null),
+    new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), CLOUD_COMPUTER_LIST_BUDGET_MS); timer.unref?.(); }),
+  ]).finally(() => clearTimeout(timer));
+  const body = isRecord(answer) && isRecord(answer.result) ? answer.result : answer;
+  return isRecord(body) && Array.isArray(body.machines) ? cloudComputerKeysOf(answer) : null;
+}
+
+async function readRoster(options: GlobalOptions, includeProjects: boolean, withCloudKeys = false): Promise<Roster> {
   let client;
   try {
     client = await connectMachineRuntimeDaemon(options, options.socketPath?.trim() || null, { allowSpawn: false });
   } catch (error) {
     throw new CliUsageError(`${BRAND.NAME}'s brain is not running on this machine, so no device can be read (${errorText(error)}). Open ${BRAND.NAME}, or run \`daex brain start\`.`);
   }
+  const live = client;
   try {
-    const roster = await client.request("machines.list", includeProjects ? { includeProjects, projectsBudgetMs: MACHINE_PROJECTS_BUDGET_MS } : { includeProjects }).catch((error: unknown) => ({ state: "unavailable", message: errorText(error) }));
+    const [roster, cloudKeys] = await Promise.all([
+      client.request("machines.list", includeProjects ? { includeProjects, projectsBudgetMs: MACHINE_PROJECTS_BUDGET_MS } : { includeProjects }).catch((error: unknown) => ({ state: "unavailable", message: errorText(error) })),
+      withCloudKeys && isAdeCloudComputer() ? readCloudKeys((method, params) => live.request(method, params)) : Promise.resolve(new Set<string>()),
+    ]);
     if (!isRecord(roster) || roster.state !== "ok") {
       const state = isRecord(roster) ? asString(roster.state) : null;
       return {
         machines: [],
+        cloudKeys,
         note: state === "signed_out"
           ? `Not signed in to a ${BRAND.NAME} account here, so only this machine is listed (daex login).`
           : `Other machines are unavailable: ${asString(isRecord(roster) ? roster.message : null) ?? "no answer"}.`,
@@ -289,7 +324,7 @@ async function readRoster(options: GlobalOptions, includeProjects: boolean): Pro
         note: asString(machine.note),
       }];
     });
-    return { machines, note: null };
+    return { machines, note: null, cloudKeys };
   } finally {
     client.close();
   }
@@ -476,7 +511,7 @@ async function listDevices(options: GlobalOptions, only: DeviceKind | null): Pro
   const notes: string[] = [];
   const kindsFor = (platform: string | null) => DEVICE_KINDS.filter((kind) => (!only || kind === only) && deviceKindRunsOnPlatform(kind, platform));
   // Under ADE MCP the app picks the machine itself; the list is this machine's.
-  const roster: Roster = underRemoteMcp() ? { machines: [], note: null } : await readRoster(options, true);
+  const roster: Roster = underRemoteMcp() ? { machines: [], note: null, cloudKeys: new Set<string>() } : await readRoster(options, true);
   if (roster.note) notes.push(roster.note);
   const self = roster.machines.find((machine) => machine.isThisMachine) ?? null;
   const hereName = self?.name ?? os.hostname();
@@ -635,6 +670,7 @@ async function useDevice(options: GlobalOptions, typed: string): Promise<{ value
   if (source.kind === "cloud") {
     const id = formatDeviceId(parsed.id);
     if (kind !== "ios") throw new CliToolError(`${BRAND.CLOUD_NAME} has no ${DEVICE_KIND_NOUN[kind]}; ${id} is not a device.`, { id });
+    if (isAdeCloudMac()) throw new CliToolError(CLOUD_MAC_RUNS_ITS_OWN_SIMULATOR, { id });
     const status = await readCloudIphoneStatus(single);
     if (!status.ok && isCloudPhoneMissingAnswer(status.error)) throw new CliToolError(ADE_CLOUD_IPHONE_NEEDS_UPDATE, { id });
     if (!status.ok) throw new CliToolError(`The ${BRAND.CLOUD_NAME} iPhone couldn't be read (${firstSentence(status.error)}).`, { id });
@@ -650,10 +686,20 @@ async function useDevice(options: GlobalOptions, typed: string): Promise<{ value
   }
   let target: RosterMachine | null = null;
   if (source.kind === "machine") {
-    const roster = await readRoster(single, false);
+    const roster = await readRoster(single, false, true);
     if (!roster.machines.length) throw new CliUsageError(roster.note ?? `No machines on your ${BRAND.NAME} account answered.`);
     const machine = matchMachine(roster.machines, source.machine);
-    if (!machine.isThisMachine) target = machine;
+    if (!machine.isThisMachine) {
+      // A cloud chat uses its own computer or the person's own machines, never another DAEX Cloud computer.
+      if (roster.cloudKeys === null) {
+        throw new CliToolError(`Couldn't check whether ${machine.name} is a ${BRAND.CLOUD_NAME} computer, so the choice was not kept. Run it again.`, { machine: machine.key });
+      }
+      const key = machine.key.toLowerCase();
+      if ([...roster.cloudKeys].some((cloudKey) => cloudKey.toLowerCase() === key)) {
+        throw new CliUsageError(`${machine.name} is another ${BRAND.CLOUD_NAME} computer. A chat on ${BRAND.CLOUD_NAME} uses its own computer (daex devices use ${kind}@here) or one of your own machines.`);
+      }
+      target = machine;
+    }
   }
   if (target && !deviceKindRunsOnPlatform(kind, target.platform)) {
     throw new CliUsageError(`${target.name} can't run an ${DEVICE_KIND_NOUN[kind]}: they run on a Mac. daex devices --kind ${kind} --text lists the ones you can use.`);
@@ -693,7 +739,8 @@ async function currentDevices(options: GlobalOptions): Promise<{ value: JsonObje
     }),
     "This chat's devices",
   );
-  return { value: { chat: owner.chat, sources }, text: `${table}\nChange one: daex devices use <kind>@<machine|here>, or ios@cloud for the ${BRAND.CLOUD_NAME} iPhone.\n` };
+  const cloudHint = isAdeCloudMac() ? "" : `, or ios@cloud for the ${BRAND.CLOUD_NAME} iPhone`;
+  return { value: { chat: owner.chat, sources }, text: `${table}\nChange one: daex devices use <kind>@<machine|here>${cloudHint}.\n` };
 }
 
 export async function runDevicesCommand(parsed: ParsedCli): Promise<{ output: string; exitCode: number }> {
@@ -761,6 +808,8 @@ export async function readCloudIphoneStatus(options: GlobalOptions): Promise<Clo
  */
 async function cloudIphoneRows(options: GlobalOptions, only: DeviceKind | null): Promise<{ rows: DeviceEntry[]; note: string | null }> {
   if (only && only !== "ios") return { rows: [], note: null };
+  // A cloud Mac runs its own simulator: the cloud iPhone is no choice there.
+  if (isAdeCloudMac()) return { rows: [], note: null };
   const status = await readCloudIphoneStatus(options);
   if (!status.ok) {
     // A brain older than the cloud iPhone has none to read: say so, an update fixes it.
