@@ -35,10 +35,10 @@ export type ToolMachine = {
   isCloudIphone?: boolean;
 };
 
-/** The ADE Cloud iPhone as a chip in the iPhone's "runs on" row. Only the iPhone has it. */
+/** The DAEX Cloud iPhone as a chip in the iPhone's "runs on" row. Only the iPhone has it. */
 export const ADE_CLOUD_TOOL_MACHINE: ToolMachine = {
   key: "ade-cloud",
-  name: BRAND.CLOUD_NAME,
+  name: `${BRAND.CLOUD_NAME} iPhone`,
   platform: "darwin",
   online: true,
   isChat: false,
@@ -273,7 +273,9 @@ export function useToolMachines(runtimePin: OpenProjectBinding | null, active: b
     out.sort((a, b) => rank(a) - rank(b));
     const chatMachine = out.find((machine) => machine.isChat) ?? null;
     if (chatMachine && !chatMachine.platform && hostPlatform) chatMachine.platform = hostPlatform;
-    if (cloudIphone === "on") out.push(ADE_CLOUD_TOOL_MACHINE);
+    // A chat on a DAEX Cloud Mac runs its own simulators at no extra cost: the cloud iPhone would charge on top.
+    const onCloudMac = Boolean(chatMachine?.adeCloud && chatMachine.platform === "darwin");
+    if (cloudIphone === "on" && !onCloudMac) out.push(ADE_CLOUD_TOOL_MACHINE);
     return { machines: out, read, cloudIphone, cloudIphoneLinkLost };
     // `bindingKey` stands for the binding's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps

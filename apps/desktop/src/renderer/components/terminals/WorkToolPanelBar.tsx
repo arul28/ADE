@@ -1,15 +1,20 @@
-import { CloudArrowUp, HandGrabbing, HandPalm } from "@phosphor-icons/react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { CaretDown, CloudArrowUp, HandGrabbing, HandPalm } from "@phosphor-icons/react";
 import { useId, type CSSProperties } from "react";
 import type { DeviceKind } from "../../../shared/types/deviceSources";
 import { sameMachineKey } from "../../../shared/machineAddress";
 import { cn } from "../ui/cn";
+import { MENU_CONTENT_CLASS, MENU_ITEM_CLASS } from "../ui/paneMenuTokens";
 import { Spinner } from "../ui/Spinner";
 import { WORK_TOOL_CHROME_CHIP, WORK_TOOL_CHROME_ROW } from "./workToolChrome";
-import { DEVICE_KINDS, machinesForKind, railMachineName } from "./workToolCatalog";
+import { chatCloudKind, DEVICE_KINDS, machinesForKind, railMachineName } from "./workToolCatalog";
 import type { CatalogCardView } from "./useWorkToolCatalog";
 import type { ToolMachine, ToolMachines } from "./useToolMachines";
 import { MachineOsMark } from "./workToolTileMarks";
 import { BRAND } from "../../../shared/brand";
+import { cloudAdsViewOf, cloudPricingOf, cloudRateCompact, cloudRateText, type CloudRatePair } from "../../../shared/cloudAdPriceWords";
+import { cloudUnitWords } from "../../../shared/cloudUnitWords";
+import { useCloudAccount } from "../../state/cloudAccountStore";
 
 /** The tool as a note to the agent names it. */
 export function toolNoun(tile: Pick<CatalogCardView, "kind" | "label">): string {
@@ -184,6 +189,22 @@ function rowNote(args: { enabled: boolean; asking: boolean; viewOnly: boolean; c
   return null;
 }
 
+/** The DAEX Cloud iPhone's price, from the server's numbers: short for its chip, whole for its tooltip. Null until the account is read. */
+function useCloudIphonePrice(listed: boolean): { short: string; full: string } | null {
+  const account = useCloudAccount(listed);
+  if (!listed || !account) return null;
+  const phone = account.catalog?.phone ?? null;
+  const fullMilli = phone?.milliPerMinute ?? account.credits?.phoneMilliPerMinute ?? null;
+  if (fullMilli == null || !Number.isFinite(fullMilli) || fullMilli < 0) return null;
+  const words = cloudUnitWords(account);
+  const view = cloudPricingOf(account) ? cloudAdsViewOf(account) : null;
+  const pair: CloudRatePair = { fullMilli, adMilli: view ? phone?.adMilliPerMinute ?? null : null };
+  return { short: cloudRateCompact(pair, view, words, "minute"), full: cloudRateText(pair, view, words, "minute") };
+}
+
+const CHIP_CLASS = cn(WORK_TOOL_CHROME_CHIP, "h-6 shrink-0 rounded-full px-2.5");
+const CHIP_CHOSEN_CLASS = "bg-[color-mix(in_srgb,var(--tool-color)_16%,transparent)] text-fg shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--tool-color)_55%,transparent)]";
+
 function MachineRow({
   tile,
   kind,
@@ -212,10 +233,26 @@ function MachineRow({
   const noteId = useId();
   // Only the machines that can run it: a machine that can't is not a choice.
   const able = machinesForKind(kind, machines, tile.machine);
+  const cloudIphonePrice = useCloudIphonePrice(able.some((machine) => machine.isCloudIphone));
   if (!able.length) return null;
   const enabled = asking || canChoose;
   const noun = toolNoun(tile);
-  const note = rowNote({ enabled, asking, viewOnly, chooseUnavailableReason });
+  // A chat on a DAEX Cloud Mac runs its simulators on that Mac: it is the one
+  // choice, and the person's own Macs wait in a small "Other" menu.
+  const onCloudMac = kind === "ios" && chatCloudKind(machines) === "mac";
+  const main = onCloudMac ? able.filter((machine) => machine.isChat || machine.isCloudIphone) : able;
+  const others = onCloudMac ? able.filter((machine) => !main.includes(machine)) : [];
+  const isChosen = (machine: ToolMachine) => Boolean(tile.machine && sameMachineKey(tile.machine.key, machine.key));
+  const isBusy = (machine: ToolMachine) => Boolean(pendingMachineKey && sameMachineKey(pendingMachineKey, machine.key));
+  const note = rowNote({ enabled, asking, viewOnly, chooseUnavailableReason })
+    ?? (onCloudMac && tile.machine?.isChat ? "This chat's Mac runs the simulator. No extra cost." : null);
+  const chipTitle = (machine: ToolMachine) => {
+    if (isBusy(machine)) return `Switching the ${noun} to ${machine.name}…`;
+    const title = machineChipTitle({ noun, machine, chosen: isChosen(machine), asking, enabled, viewOnly, chooseUnavailableReason });
+    return machine.isCloudIphone && cloudIphonePrice ? `${title ? `${title} ` : ""}It uses ${cloudIphonePrice.full}.` : title;
+  };
+  const chosenOther = others.find(isChosen) ?? null;
+  const busyOther = others.find(isBusy) ?? null;
   return (
     <div className={cn(WORK_TOOL_CHROME_ROW, "@container gap-1 px-3")} data-testid="work-tool-machine-bar">
       <span className="mr-1 shrink-0 font-sans text-[12px] text-muted-fg">
@@ -224,12 +261,9 @@ function MachineRow({
       {/* The chips keep their width (scrolling only past the row's); the note gets what is left (never less than
           a few words) and truncates. Its whole text describes the choices, so a screen reader hears it on them. */}
       <div role="radiogroup" aria-label={`${tile.label} runs on`} aria-describedby={note ? noteId : undefined} className="flex min-w-0 flex-[0_1_auto] items-center gap-1 overflow-x-auto [scrollbar-width:none]">
-        {able.map((machine) => {
-          const chosen = Boolean(tile.machine && sameMachineKey(tile.machine.key, machine.key));
-          const busy = Boolean(pendingMachineKey && sameMachineKey(pendingMachineKey, machine.key));
-          const title = busy
-            ? `Switching the ${noun} to ${machine.name}…`
-            : machineChipTitle({ noun, machine, chosen, asking, enabled, viewOnly, chooseUnavailableReason });
+        {main.map((machine) => {
+          const chosen = isChosen(machine);
+          const busy = isBusy(machine);
           return (
             <button
               key={machine.key}
@@ -240,24 +274,57 @@ function MachineRow({
               // A switch still out holds the row: one answer, not one per click.
               disabled={(!enabled && !chosen) || (Boolean(pendingMachineKey) && !busy && !chosen)}
               onClick={() => { if (!chosen && !pendingMachineKey) onPick(machine); }}
-              title={title}
-              className={cn(
-                WORK_TOOL_CHROME_CHIP,
-                "h-6 shrink-0 rounded-full px-2.5",
-                chosen
-                  ? "bg-[color-mix(in_srgb,var(--tool-color)_16%,transparent)] text-fg shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--tool-color)_55%,transparent)]"
-                  : "text-fg/70",
-                !machine.online && "opacity-55",
-              )}
+              title={chipTitle(machine)}
+              className={cn(CHIP_CLASS, chosen ? CHIP_CHOSEN_CLASS : "text-fg/70", !machine.online && "opacity-55")}
               data-machine-key={machine.key}
             >
               {busy ? <Spinner /> : <MachineOsMark machine={machine} size={12} />}
               <span className="min-w-0 max-w-[140px] truncate">{railMachineName(machine)}</span>
+              {machine.isCloudIphone && cloudIphonePrice ? <span className="text-[10.5px] text-muted-fg">{cloudIphonePrice.short}</span> : null}
               {!machine.online ? <span className="text-[10.5px] text-muted-fg">offline</span> : null}
             </button>
           );
         })}
-        {kind === "ios" && cloudIphoneNeedsUpdate ? (
+        {others.length ? (
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <button
+                type="button"
+                aria-label={chosenOther ? `${tile.label} runs on ${chosenOther.name}. Other machines` : "Other machines"}
+                disabled={(!enabled && !chosenOther) || (Boolean(pendingMachineKey) && !busyOther && !chosenOther)}
+                title={chosenOther ? chipTitle(chosenOther) : `Run the ${noun} on one of your own Macs instead`}
+                className={cn(CHIP_CLASS, chosenOther ? CHIP_CHOSEN_CLASS : "text-fg/70")}
+                data-testid="work-tool-machine-other"
+              >
+                {busyOther ? <Spinner /> : chosenOther ? <MachineOsMark machine={chosenOther} size={12} /> : null}
+                <span className="min-w-0 max-w-[140px] truncate">{chosenOther ? railMachineName(chosenOther) : "Other"}</span>
+                <CaretDown size={10} weight="bold" aria-hidden="true" />
+              </button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content align="start" sideOffset={6} className={MENU_CONTENT_CLASS}>
+                {others.map((machine) => {
+                  const chosen = isChosen(machine);
+                  return (
+                    <DropdownMenu.Item
+                      key={machine.key}
+                      className={MENU_ITEM_CLASS}
+                      disabled={chosen || !enabled || Boolean(pendingMachineKey)}
+                      onSelect={() => onPick(machine)}
+                      title={chipTitle(machine)}
+                      data-machine-key={machine.key}
+                    >
+                      <MachineOsMark machine={machine} size={12} />
+                      <span className="min-w-0 flex-1 truncate">{railMachineName(machine)}</span>
+                      {!machine.online ? <span className="text-[10.5px] text-muted-fg">offline</span> : null}
+                    </DropdownMenu.Item>
+                  );
+                })}
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        ) : null}
+        {kind === "ios" && cloudIphoneNeedsUpdate && !onCloudMac ? (
           <span className="inline-flex h-6 shrink-0 items-center gap-1 px-1.5 font-sans text-[11.5px] text-muted-fg/70" title={cloudIphoneUpdateLine(machines)}>
             <CloudArrowUp size={12} weight="bold" aria-label={cloudIphoneUpdateLine(machines)} />
             <span className="hidden @[480px]:inline">{BRAND.CLOUD_NAME}: update {chatMachineName(machines)}</span>

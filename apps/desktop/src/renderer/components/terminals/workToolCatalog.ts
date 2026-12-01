@@ -102,6 +102,13 @@ export function machineRunsKind(kind: DeviceKind, machine: ToolMachine): boolean
   return deviceKindRunsOnPlatform(kind, machine.platform);
 }
 
+/** The chat's DAEX Cloud computer: a Mac, a Linux computer, or none (the chat is on a computer of the person's). */
+export function chatCloudKind(machines: readonly ToolMachine[]): "mac" | "linux" | null {
+  const chat = machines.find((machine) => machine.isChat && machine.adeCloud === true);
+  if (!chat) return null;
+  return chat.platform === "darwin" ? "mac" : "linux";
+}
+
 /** The machines a device kind can run on, the chat's own first; offline ones only when chosen. */
 export function machinesForKind(
   kind: DeviceKind,

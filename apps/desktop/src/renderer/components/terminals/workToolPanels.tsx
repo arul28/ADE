@@ -47,12 +47,13 @@ import { WorkToolPickMachineState, WorkToolStartState } from "./workToolStartSta
 import { cloudIphoneUpdateLine } from "./WorkToolPanelBar";
 import type { DeviceKind } from "../../../shared/types/deviceSources";
 import type { RemoteWorkCopyUse } from "../../../shared/chatRemoteWork";
-import { machineRunsKind, workCopyUseOn } from "./workToolCatalog";
+import { chatCloudKind, machineRunsKind, workCopyUseOn } from "./workToolCatalog";
 import type { ToolMachine, ToolMachines } from "./useToolMachines";
 import { WorkToolReadOnlyView } from "./WorkToolReadOnlyView";
 import { isWebCodecsAvailable } from "../device/h264StreamPlayer";
 import { macDesktopWebApi } from "../chat/macDesktopWebStream";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
+import { BRAND } from "../../../shared/brand";
 
 /** App Control loads when its tool is first opened; the chat pane shares the chunk. */
 const ChatAppControlPanel = lazy(() => import("../chat/ChatAppControlPanel")
@@ -256,26 +257,23 @@ function chatOnAdeCloud(machines: readonly ToolMachine[]): boolean {
   return machines.some((machine) => machine.isChat && machine.adeCloud === true);
 }
 
-/** The chat's DAEX Cloud computer as the pick screen names it: a Mac, a Linux computer, or none. */
-function chatCloudKind(machines: readonly ToolMachine[]): "mac" | "linux" | null {
-  const chat = machines.find((machine) => machine.isChat && machine.adeCloud === true);
-  if (!chat) return null;
-  return chat.platform === "darwin" ? "mac" : "linux";
-}
-
 /** The machines other than the chat's that can run `kind`, offline ones too, one press each. */
 function PickMachine({ kind, deviceChoice }: WorkToolPanelProps & { kind: DeviceKind }) {
   const { choose } = deviceChoice;
   const able = deviceChoice.machines.filter((machine) => !machine.isChat && machineRunsKind(kind, machine));
+  const onAdeCloud = chatCloudKind(deviceChoice.machines);
+  let note: string | null = null;
+  if (kind === "ios" && deviceChoice.cloudIphone === "update") note = cloudIphoneUpdateLine(deviceChoice.machines);
+  else if (kind === "android" && onAdeCloud === "mac") note = `Use your own computer here, or start a lane on a Large ${BRAND.CLOUD_NAME} computer.`;
   return (
     <WorkToolPickMachineState
       kind={kind}
-      onAdeCloud={chatCloudKind(deviceChoice.machines)}
+      onAdeCloud={onAdeCloud}
       machines={able}
       read={deviceChoice.read}
       viewOnly={deviceChoice.viewOnly}
       onChoose={choose ? (machine) => choose(kind, machine) : null}
-      note={kind === "ios" && deviceChoice.cloudIphone === "update" ? cloudIphoneUpdateLine(deviceChoice.machines) : null}
+      note={note}
     />
   );
 }

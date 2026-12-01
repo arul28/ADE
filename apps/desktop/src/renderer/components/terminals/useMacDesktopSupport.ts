@@ -3,6 +3,7 @@ import type { OpenProjectBinding } from "../../../shared/types";
 import type { MacDesktopStatus } from "../../../shared/types/macDesktop";
 import { useAppStore } from "../../state/appStore";
 import { adeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
+import { effectiveRuntimeBinding } from "../../lib/chatMachineRouting";
 import { BRAND } from "../../../shared/brand";
 import { CLOUD_MAC_NAME } from "../../../shared/cloudMac";
 
@@ -19,7 +20,9 @@ export function macDesktopUnsupportedText(
 ): string | null {
   if (status.supported) return null;
   if (status.driver?.state === "missing") {
-    return adeCloudLaneForBinding(pin)?.os === "mac"
+    // No pin is the tab's bound project, which may itself be on a cloud Mac.
+    const machine = effectiveRuntimeBinding(pin, useAppStore.getState().projectBinding);
+    return adeCloudLaneForBinding(machine)?.os === "mac"
       ? `Not on ${CLOUD_MAC_NAME}s yet`
       : `${BRAND.NAME} on this lane's machine is missing its screen driver. Update ${BRAND.NAME} there, then restart it.`;
   }

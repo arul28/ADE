@@ -144,12 +144,13 @@ export function CloudToolGate({
     );
   }, [instanceId, refresh]);
 
-  // A click wakes once; a reopened tab shows the button instead.
+  // A click wakes once; a reopened tab shows the button instead. A tool that
+  // doesn't run on this computer (Apple on a Linux one) never wakes it.
   useEffect(() => {
-    if (!down || outOfHours || unwakeable || !openedByPerson || !instanceId || wakeTriedFor.current === instanceId) return;
+    if (!needsComputer || !down || outOfHours || unwakeable || !openedByPerson || !instanceId || wakeTriedFor.current === instanceId) return;
     wakeTriedFor.current = instanceId;
     wake();
-  }, [down, instanceId, openedByPerson, outOfHours, unwakeable, wake]);
+  }, [down, instanceId, needsComputer, openedByPerson, outOfHours, unwakeable, wake]);
 
   if (!needsComputer || !box || (!down && !waking && box.state !== "starting")) return <>{children}</>;
   // ADE Cloud is one machine: the lane's computer is "This lane's computer", never its own name.
