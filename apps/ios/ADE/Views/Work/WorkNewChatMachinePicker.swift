@@ -193,16 +193,15 @@ struct WorkNewChatMachineDropdown: View {
   var computer: CloudComputerChoice? = nil
 
   @ScaledMetric(relativeTo: .subheadline) private var scaledText: CGFloat = 13
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  /// 13 pt at the default size, up to 21 pt.
-  private var textSize: CGFloat { min(scaledText, 21) }
+  /// 13 pt at the default size, up to `workPillMaxTextSize`.
+  private var textSize: CGFloat { min(scaledText, workPillMaxTextSize) }
   private var scale: CGFloat { textSize / 13 }
   private var pillHeight: CGFloat { (34 * scale).rounded() }
 
   var body: some View {
     let joined = computer != nil && selected.isCloud
-    HStack(spacing: 0) {
+    CloudJoinedPill(computer: joined ? computer : nil, textSize: textSize, pillHeight: pillHeight) {
       ADEMenu {
         let connected = options.filter { !$0.isCloud && ($0.isPrimary || $0.isLive) }
         if !connected.isEmpty {
@@ -256,24 +255,8 @@ struct WorkNewChatMachineDropdown: View {
       .accessibilityLabel("Machine")
       .accessibilityValue(selected.name)
       .accessibilityHint("Choose where this chat runs.")
-      if joined, let computer {
-        CloudPillDivider(pillHeight: pillHeight)
-          .transition(.opacity)
-        CloudComputerSegment(choice: computer, textSize: textSize, pillHeight: pillHeight)
-          .transition(reduceMotion ? .opacity : .asymmetric(
-            insertion: .scale(scale: 0.6, anchor: .leading).combined(with: .opacity),
-            removal: .opacity
-          ))
-      }
     }
     .frame(minHeight: joined ? max(44, pillHeight) : pillHeight)
-    .background {
-      Capsule(style: .continuous)
-        .fill(ADEKit.surface)
-        .overlay(Capsule(style: .continuous).strokeBorder(ADEKit.edge, lineWidth: 0.75))
-        .frame(height: pillHeight)
-    }
-    .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(.snappy(duration: 0.32, extraBounce: 0.04)), value: joined)
     .adeInspectable(joined ? "Work.NewChat.CloudPill" : "Work.NewChat.MachinePill")
   }
 

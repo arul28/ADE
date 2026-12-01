@@ -885,7 +885,7 @@ struct CloudServerClient {
     do { return try JSONDecoder().decode(type, from: data) } catch { throw Failure.unreadable }
   }
 
-  /// One call to the account server; `AccountCloudLaunches.swift` adds the launch routes.
+  /// One call to the account server; `CloudLaunchContract.swift` adds the launch routes.
   func send(
     _ method: String,
     _ path: String,

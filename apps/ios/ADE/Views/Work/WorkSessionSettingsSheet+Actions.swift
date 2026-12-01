@@ -80,8 +80,8 @@ extension WorkSessionSettingsSheet {
     var cursorModeId: String?
     var runtimeChanged = false
 
-    switch summary.provider {
-    case "claude":
+    switch WorkPermissionFamily(summary.provider) {
+    case .claude:
       if selectedRuntimeMode != initialRuntimeMode {
         runtimeChanged = true
         let wire = workRuntimeWireFields(provider: summary.provider, mode: selectedRuntimeMode)
@@ -89,7 +89,7 @@ extension WorkSessionSettingsSheet {
         interactionMode = wire.interactionMode
         claudePermissionMode = wire.claudePermissionMode
       }
-    case "codex":
+    case .codex:
       if selectedRuntimeMode != initialRuntimeMode {
         runtimeChanged = true
         let wire = workRuntimeWireFields(provider: summary.provider, mode: selectedRuntimeMode)
@@ -98,21 +98,21 @@ extension WorkSessionSettingsSheet {
         codexSandbox = wire.codexSandbox
         codexConfigSource = wire.codexConfigSource
       }
-    case "opencode":
+    case .opencode:
       if selectedRuntimeMode != initialRuntimeMode {
         runtimeChanged = true
         let wire = workRuntimeWireFields(provider: summary.provider, mode: selectedRuntimeMode)
         opencodePermissionMode = wire.opencodePermissionMode
         permissionMode = wire.permissionMode
       }
-    case "droid", "factory":
+    case .droid:
       if selectedRuntimeMode != initialRuntimeMode {
         runtimeChanged = true
         let wire = workRuntimeWireFields(provider: "droid", mode: selectedRuntimeMode)
         droidPermissionMode = wire.droidPermissionMode
         permissionMode = wire.permissionMode
       }
-    case "muse":
+    case .muse:
       if selectedRuntimeMode != initialRuntimeMode {
         runtimeChanged = true
         let wire = workRuntimeWireFields(provider: summary.provider, mode: selectedRuntimeMode)
@@ -120,26 +120,26 @@ extension WorkSessionSettingsSheet {
         interactionMode = wire.interactionMode
         permissionMode = wire.permissionMode
       }
-    case "copilot":
+    case .copilot:
       if selectedRuntimeMode != initialRuntimeMode {
         runtimeChanged = true
         let wire = workRuntimeWireFields(provider: summary.provider, mode: selectedRuntimeMode)
         copilotPermissionMode = wire.copilotPermissionMode
       }
-    case "cursor":
+    case .cursor:
       if selectedRuntimeMode != initialRuntimeMode {
         runtimeChanged = true
         let wire = workRuntimeWireFields(provider: summary.provider, mode: selectedRuntimeMode)
         permissionMode = wire.permissionMode
         cursorModeId = wire.cursorModeId
       }
-    case "pi":
+    case .pi:
       if selectedRuntimeMode != initialRuntimeMode {
         runtimeChanged = true
         let wire = workRuntimeWireFields(provider: summary.provider, mode: selectedRuntimeMode)
         permissionMode = wire.permissionMode
       }
-    case "qwen", "kimi", "grok", "antigravity", "devin":
+    case .acp, .devin:
       if selectedRuntimeMode != initialRuntimeMode {
         runtimeChanged = true
         let wire = workRuntimeWireFields(provider: summary.provider, mode: selectedRuntimeMode)

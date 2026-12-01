@@ -78,11 +78,6 @@ let cloudQueueSizeId = "small"
 /// The size a new cloud lane starts at when the phone names none: the
 /// server's default (`CloudLaunchStartRequest.sizeId`, left out is Small).
 let cloudDefaultStartSizeId = "small"
-
-/// The catalog's size a new Linux cloud lane asks for (`cloudDefaultStartSizeId`); nil before the catalog is read.
-func cloudLinuxStartTier(_ account: CloudPhoneAccount?) -> CloudPhoneTier? {
-  cloudPhoneTiers(account?.catalog).first { $0.id == cloudDefaultStartSizeId }
-}
 /// A kept lane's last size when it was a DAEX Cloud Mac (`CloudLaneWithoutComputer.sizeId`).
 let cloudMacSizeId = "mac"
 

@@ -407,6 +407,11 @@ struct WorkComposerControlsRow: View {
   /// before its summary arrives): no dot beats a wrong one.
   var showsAccessControl: Bool = true
 
+  /// The model pill's small marks (effort, Fast, the chevron) grow with its
+  /// name, up to the composer's cap.
+  @ScaledMetric(relativeTo: .caption) private var markSize: CGFloat = 10
+  @ScaledMetric(relativeTo: .caption) private var chevronSize: CGFloat = 9
+
   var body: some View {
     HStack(spacing: 8) {
       if showsAccessControl {
@@ -512,23 +517,23 @@ struct WorkComposerControlsRow: View {
             .foregroundStyle(ADEColor.textMuted.opacity(0.5))
           // Short ("High"): the model name gives way first.
           Text(reasoningLabel)
-            .font(.system(size: 10, weight: .medium))
+            .font(.system(size: markSize, weight: .medium))
             .foregroundStyle(ADEColor.textMuted)
             .lineLimit(1)
             .fixedSize()
         }
         if fastModeEnabled {
           Image(systemName: "bolt.fill")
-            .font(.system(size: 10, weight: .bold))
+            .font(.system(size: markSize, weight: .bold))
             .foregroundStyle(ADEColor.warning)
         } else if !fastModeAllowed {
           // Locked for this account: a muted, slashed bolt. No text, no banner.
           Image(systemName: "bolt.slash.fill")
-            .font(.system(size: 10, weight: .semibold))
+            .font(.system(size: markSize, weight: .semibold))
             .foregroundStyle(ADEColor.textMuted.opacity(0.45))
         }
         Image(systemName: "chevron.down")
-          .font(.system(size: 9, weight: .bold))
+          .font(.system(size: chevronSize, weight: .bold))
           .foregroundStyle(ADEColor.textMuted)
       }
       .padding(.horizontal, 8)

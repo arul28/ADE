@@ -11855,6 +11855,9 @@ final class SyncService: ObservableObject {
     forgetAccountAutoPairAttempts()
     // Starts this phone runs name the account's machines, lanes and chats.
     WorkPhoneLaunches.shared.removeAll(store: chatLaunchStore)
+    WorkHeldModelPickStore.shared.removeAll()
+    // The Hub composer's kept destination names them too.
+    HubComposerLiveSelection.shared.reset()
     remoteCursorProfilePersistTask?.cancel()
     remoteCursorProfilePersistTask = nil
     pendingRemoteProfileDbVersion = nil
@@ -13019,10 +13022,16 @@ final class SyncService: ObservableObject {
     }
   }
 
-  func attachLinearIssueToChat(chatSessionId: String, issue: NormalizedLinearIssue) async throws {
+  /// `target` names the chat's machine and project when the caller holds
+  /// them (a start); nil reads the chat's own scope.
+  func attachLinearIssueToChat(
+    chatSessionId: String,
+    issue: NormalizedLinearIssue,
+    target: (projectId: String?, rootPath: String?)? = nil
+  ) async throws {
     let action = "lanes.attachLinearIssueToSession"
     try requireInvokableChatAction(action, sessionId: chatSessionId)
-    let scope = chatCommandScope(for: chatSessionId)
+    let scope = target ?? chatCommandScope(for: chatSessionId)
     _ = try await sendChatCommand(
       action: action,
       payload: AttachLinearIssueToSessionPayload(
@@ -13037,11 +13046,15 @@ final class SyncService: ObservableObject {
   /// Records GitHub issues on a chat session (and its lane) through the same
   /// link the desktop composer's attach writes. The payload is the lane-link
   /// shape, not GitHub's REST shape.
-  func attachGitHubIssueToChat(chatSessionId: String, issues: [GitHubIssueLinkPayload]) async throws {
+  func attachGitHubIssueToChat(
+    chatSessionId: String,
+    issues: [GitHubIssueLinkPayload],
+    target: (projectId: String?, rootPath: String?)? = nil
+  ) async throws {
     guard !issues.isEmpty else { return }
     let action = "lanes.attachGitHubIssueToSession"
     try requireInvokableChatAction(action, sessionId: chatSessionId)
-    let scope = chatCommandScope(for: chatSessionId)
+    let scope = target ?? chatCommandScope(for: chatSessionId)
     _ = try await sendChatCommand(
       action: action,
       payload: AttachGitHubIssueToSessionPayload(chatSessionId: chatSessionId, issues: issues),
@@ -16041,6 +16054,14 @@ final class SyncService: ObservableObject {
     laneId: String,
     provider: String,
     permissionMode: String? = nil,
+    // The provider's own mode beside the word (`AgentChatLaunchCliArgs`).
+    // A host keeps Muse's and Devin's for their own provider and drops a
+    // mismatched one, but refuses a Droid mode on any other provider, so
+    // send each only for its provider (`WorkRuntimeWireFields` does). An
+    // older host drops them all and runs the word, never a looser mode.
+    droidPermissionMode: String? = nil,
+    musePermissionMode: String? = nil,
+    devinPermissionMode: String? = nil,
     title: String? = nil,
     initialInput: String? = nil,
     modelId: String? = nil,
@@ -16054,7 +16075,9 @@ final class SyncService: ObservableObject {
     rows: Int? = nil,
     targetProjectId: String? = nil,
     targetProjectRootPath: String? = nil,
-    fallbackToActiveProjectScope: Bool = true
+    fallbackToActiveProjectScope: Bool = true,
+    /// A start's own id for this command (`sendCommand`).
+    commandId: String? = nil
   ) async throws -> StartCliSessionResult {
     var args: [String: Any] = [
       "laneId": laneId,
@@ -16079,6 +16102,13 @@ final class SyncService: ObservableObject {
     }
     if let permissionMode, !permissionMode.isEmpty {
       args["permissionMode"] = permissionMode
+    }
+    for (key, value) in [
+      ("droidPermissionMode", droidPermissionMode),
+      ("musePermissionMode", musePermissionMode),
+      ("devinPermissionMode", devinPermissionMode),
+    ] {
+      if let value, !value.isEmpty { args[key] = value }
     }
     if let title, !title.isEmpty {
       args["title"] = title
@@ -16110,6 +16140,7 @@ final class SyncService: ObservableObject {
       targetProjectId: targetProjectId,
       targetProjectRootPath: targetProjectRootPath,
       fallbackToActiveProjectScope: fallbackToActiveProjectScope,
+      commandId: commandId,
       as: StartCliSessionResult.self
     )
   }
@@ -16229,7 +16260,10 @@ final class SyncService: ObservableObject {
     // A path with no setup step of its own (a chat in a new lane) asks the
     // host to run the default lane template in the background. Older hosts
     // ignore it.
-    setUpLane: Bool = false
+    setUpLane: Bool = false,
+    /// A start's own id for this create, kept across its Retry. The
+    /// placeholder branch comes from it, so a repeat sends the same args.
+    commandId: String? = nil
   ) async throws -> LaneSummary {
     var args: [String: Any] = [
       "name": name,
@@ -16247,7 +16281,7 @@ final class SyncService: ObservableObject {
       args["autoNamedBranch"] = true
       // An older host ignores the flag but still takes `ade/<8 hex>` as a
       // placeholder to rename; a current one swaps it for its own pattern.
-      args["branchName"] = "ade/" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(8))
+      args["branchName"] = "ade/" + String((commandId ?? UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased().prefix(8))
     }
     if let startPoint, !startPoint.isEmpty {
       args["startPoint"] = startPoint
@@ -16263,6 +16297,7 @@ final class SyncService: ObservableObject {
       args: args,
       targetProjectId: targetProjectId,
       targetProjectRootPath: targetProjectRootPath,
+      commandId: commandId,
       as: LaneSummary.self
     )
   }
@@ -17145,7 +17180,11 @@ final class SyncService: ObservableObject {
     return payload.recents
   }
 
-  func listChatSessions(laneId: String) async throws -> [AgentChatSessionSummary] {
+  func listChatSessions(
+    laneId: String,
+    targetProjectId: String? = nil,
+    targetProjectRootPath: String? = nil
+  ) async throws -> [AgentChatSessionSummary] {
     try await sendDecodableCommand(
       action: "chat.listSessions",
       // Work must see the identity marker even though identity rows are never
@@ -17157,8 +17196,35 @@ final class SyncService: ObservableObject {
         "includeArchived": true,
         "includeIdentity": true,
       ],
+      targetProjectId: targetProjectId,
+      targetProjectRootPath: targetProjectRootPath,
       as: [AgentChatSessionSummary].self
     )
+  }
+
+  /// The send ids of a chat's newest user messages, read from its machine
+  /// (nil for a message an older host wrote without one).
+  func fetchUserMessageSendIds(
+    sessionId: String,
+    targetProjectId: String?,
+    targetProjectRootPath: String?
+  ) async throws -> [String?] {
+    let raw = try await sendCommand(
+      action: "chat.getChatEventHistoryPage",
+      // The bytes before the end of the transcript: its newest page.
+      args: ["sessionId": sessionId, "beforeOffset": Int(Int32.max), "maxBytes": syncChatHistoryTailPageMaxBytes],
+      disconnectOnTimeout: false,
+      timeoutNanoseconds: 8_000_000_000,
+      targetProjectId: targetProjectId,
+      targetProjectRootPath: targetProjectRootPath
+    )
+    guard let page = chatThreadDecodeOlderPage(raw, requestedSessionId: sessionId), !page.unavailable else {
+      throw NSError(domain: "ADE", code: 28, userInfo: [NSLocalizedDescriptionKey: "Could not read the chat."])
+    }
+    return page.events.compactMap { event -> String?? in
+      guard case .userMessage = event.envelope.event else { return nil }
+      return .some(event.envelope.userMessageClientSendId)
+    }
   }
 
   func createChatSession(
@@ -17192,7 +17258,10 @@ final class SyncService: ObservableObject {
     targetProjectRootPath: String? = nil,
     pendingDisplayName: String? = nil,
     presetId: String? = nil,
-    instanceId: String? = nil
+    instanceId: String? = nil,
+    /// A start's own id for this create, kept across its Retry: the host's
+    /// ledger answers a repeat by the first create's result. Nil makes one.
+    commandId requestedCommandId: String? = nil
   ) async throws -> AgentChatSessionSummary {
     let (args, trimmedModel) = chatSessionCreateArgs(
       laneId: laneId,
@@ -17230,7 +17299,7 @@ final class SyncService: ObservableObject {
     // offline path (it's not host-advertised as queueable while disconnected),
     // so enqueue it explicitly here.
     if !canSendLiveRequests() {
-      let commandId = makeRequestId()
+      let commandId = requestedCommandId ?? makeRequestId()
       try enqueueOperation(
         kind: "command",
         action: "chat.create",
@@ -17252,7 +17321,7 @@ final class SyncService: ObservableObject {
       ))
       throw QueuedRemoteCommandError(action: "chat.create")
     }
-    let commandId = makeRequestId()
+    let commandId = requestedCommandId ?? makeRequestId()
     return try await performLiveChatCreationWithoutReplay {
       let response = try await performCommandRequest(
         action: "chat.create",
@@ -17433,11 +17502,6 @@ final class SyncService: ObservableObject {
     }
     if let permissionMode, !permissionMode.isEmpty {
       args["permissionMode"] = permissionMode
-    } else if providerFamilyKey(provider) == "copilot", let word = workCopilotPermissionWord(copilotPermissionMode) {
-      // A host older than `copilotPermissionMode` drops the level and, with no
-      // word either, starts the chat at full-auto. The word keeps it at the
-      // pick or stricter; a newer host runs the level itself.
-      args["permissionMode"] = word
     }
     if let interactionMode, !interactionMode.isEmpty {
       args["interactionMode"] = interactionMode
@@ -26602,6 +26666,7 @@ final class SyncService: ObservableObject {
     targetProjectRootPath: String? = nil,
     fallbackToActiveProjectScope: Bool = true,
     keepsProjectForRuntimeAction: Bool = false,
+    commandId: String? = nil,
     as type: T.Type
   ) async throws -> T {
     let response = try await sendCommand(
@@ -26612,7 +26677,8 @@ final class SyncService: ObservableObject {
       targetProjectId: targetProjectId,
       targetProjectRootPath: targetProjectRootPath,
       fallbackToActiveProjectScope: fallbackToActiveProjectScope,
-      keepsProjectForRuntimeAction: keepsProjectForRuntimeAction
+      keepsProjectForRuntimeAction: keepsProjectForRuntimeAction,
+      commandId: commandId
     )
     if let payload = response as? [String: Any], payload["queued"] as? Bool == true {
       throw QueuedRemoteCommandError(action: action)
@@ -27004,7 +27070,8 @@ final class SyncService: ObservableObject {
       args: rawArgs,
       targetProjectId: rawTargetProjectId,
       targetProjectRootPath: rawTargetProjectRootPath,
-      timeoutNanoseconds: timeoutNanoseconds
+      timeoutNanoseconds: timeoutNanoseconds,
+      commandId: commandId
     ) {
     case .routed(let result): return result
     case .focused(let projectId, let rootPath, let focusedArgs):
@@ -27086,7 +27153,11 @@ final class SyncService: ObservableObject {
     attemptedLiveFailurePolicy: SyncAttemptedLiveFailurePolicy = .enqueueSafely,
     /// A machine-wide action that still acts in one project of the focused
     /// machine (an answer read from a chat there): its target project goes along.
-    keepsProjectForRuntimeAction: Bool = false
+    keepsProjectForRuntimeAction: Bool = false,
+    /// A caller's own command id, for a create it may send again: the host's
+    /// ledger answers a repeated id with the same args by the first call's
+    /// result (waiting while it runs). Nil makes a new id.
+    commandId requestedCommandId: String? = nil
   ) async throws -> Any {
     let targetProjectId: String?
     let targetProjectRootPath: String?
@@ -27096,7 +27167,8 @@ final class SyncService: ObservableObject {
       args: rawArgs,
       targetProjectId: rawTargetProjectId,
       targetProjectRootPath: rawTargetProjectRootPath,
-      timeoutNanoseconds: timeoutNanoseconds
+      timeoutNanoseconds: timeoutNanoseconds,
+      commandId: requestedCommandId
     ) {
     case .routed(let result): return result
     case .focused(let projectId, let rootPath, let focusedArgs):
@@ -27108,7 +27180,7 @@ final class SyncService: ObservableObject {
     if !commandIsRuntimeScoped(action) && !fallbackToActiveProjectScope && syncNormalizedCommandScopeValue(targetProjectId) == nil {
       throw NSError(domain: "ADE", code: 26, userInfo: [NSLocalizedDescriptionKey: "This action needs the lane's project scope. Refresh lanes and try again."])
     }
-    let commandId = makeRequestId()
+    let commandId = requestedCommandId ?? makeRequestId()
     if canSendLiveRequests() {
       do {
         return try await performCommandRequest(
@@ -27156,7 +27228,7 @@ final class SyncService: ObservableObject {
     guard policy.queueable == true else {
       throw NSError(domain: "ADE", code: 15, userInfo: [NSLocalizedDescriptionKey: "This action requires a live connection to the machine."])
     }
-    let queuedCommandId = makeRequestId()
+    let queuedCommandId = requestedCommandId ?? makeRequestId()
     try enqueueOperation(
       kind: "command",
       action: action,
@@ -31131,7 +31203,8 @@ extension SyncService {
     args: [String: Any],
     targetProjectId: String?,
     targetProjectRootPath: String?,
-    timeoutNanoseconds: UInt64?
+    timeoutNanoseconds: UInt64?,
+    commandId: String? = nil
   ) async throws -> SyncFleetTargetResolution {
     var args = args
     var targetProjectId = targetProjectId
@@ -31168,7 +31241,8 @@ extension SyncService {
         args: args,
         projectId: route.projectId,
         projectRootPath: route.rootPath,
-        timeoutNanoseconds: timeoutNanoseconds
+        timeoutNanoseconds: timeoutNanoseconds,
+        commandId: commandId
       )
       // Lane replies from another machine carry its lanes: tag them, so the
       // next command on one of them goes back to that machine. A `lanes.*` or

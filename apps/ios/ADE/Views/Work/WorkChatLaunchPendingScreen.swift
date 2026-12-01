@@ -79,12 +79,7 @@ struct WorkChatLaunchPendingScreen: View {
           // first message, the setup card, then the messages queued after it.
           WorkChatLaunchSetupCard(
             launch: snapshot,
-            actions: WorkChatLaunchCardActions(
-              onDelete: { Task { await perform(snapshot.runByPhone ? .discard : .delete) } },
-              onRetry: { Task { await perform(.retry) } },
-              onStartNow: { Task { await perform(.startNow) } },
-              onOpenChat: { Task { await perform(.openChat) } }
-            ),
+            actions: cardActions,
             busyAction: busyAction,
             wakingName: store.localState(launchId: launchId).wakingName
           )
@@ -224,44 +219,63 @@ struct WorkChatLaunchPendingScreen: View {
 
   // MARK: Card actions
 
+  /// What the card's buttons do. A start this phone runs answers from its
+  /// own record, with no machine command; a machine's launch asks it.
+  private var cardActions: WorkChatLaunchCardActions {
+    if let run = WorkPhoneLaunches.shared.run(launchId: launchId) {
+      // The card offers no Delete or Start now for a start this phone runs.
+      return WorkChatLaunchCardActions(
+        onDelete: {},
+        onRetry: { run.retry() },
+        onStartNow: {},
+        onOpenChat: { Task { await perform(.openChat) { await run.openChatAfterFailedSend() } } },
+        onDiscard: {
+          guard WorkPhoneLaunches.shared.discard(launchId: launchId, store: store) else { return }
+          ADEHaptics.medium()
+          onDiscarded()
+        },
+        onOpenLane: { openLane(of: run) }
+      )
+    }
+    return WorkChatLaunchCardActions(
+      onDelete: {
+        Task {
+          await perform(.delete) {
+            // A refusal (the agent already started) shows below in the
+            // machine's own words; the launch is read again by then.
+            try await syncService.cancelChatLaunch(launchId: launchId)
+            ADEHaptics.medium()
+            onDeleted()
+          }
+        }
+      },
+      onRetry: { Task { await perform(.retry) { try await syncService.retryChatLaunch(launchId: launchId) } } },
+      onStartNow: { Task { await perform(.startNow) { try await syncService.startChatLaunchNow(launchId: launchId) } } }
+    )
+  }
+
+  /// Runs one button's work, one at a time, with its spinner.
   @MainActor
-  private func perform(_ action: WorkChatLaunchCardAction) async {
+  private func perform(_ action: WorkChatLaunchCardAction, _ work: @MainActor () async throws -> Void) async {
     guard busyAction == nil else { return }
     busyAction = action
     errorMessage = nil
     defer { busyAction = nil }
-    // A start this phone runs: its own record answers, no host command.
-    if let run = WorkPhoneLaunches.shared.run(launchId: launchId) {
-      switch action {
-      case .retry: run.retry()
-      case .openChat: await run.openChatAfterFailedSend()
-      case .discard, .delete, .cancel:
-        WorkPhoneLaunches.shared.discard(launchId: launchId)
-        ADEHaptics.medium()
-        onDiscarded()
-      case .startNow, .startAnyway: break
-      }
-      return
-    }
     do {
-      switch action {
-      case .discard, .openChat:
-        break
-      case .cancel, .delete:
-        // A host refusal (the agent already started) surfaces below with the
-        // host's own words; the service has re-read the launch by then.
-        try await syncService.cancelChatLaunch(launchId: launchId)
-        ADEHaptics.medium()
-        onDeleted()
-      case .retry:
-        try await syncService.retryChatLaunch(launchId: launchId)
-      case .startNow, .startAnyway:
-        try await syncService.startChatLaunchNow(launchId: launchId)
-      }
+      try await work()
     } catch {
       ADEHaptics.error()
       errorMessage = error.localizedDescription
     }
+  }
+
+  /// The lane a start may have left its agent in, on the start's machine.
+  private func openLane(of run: WorkPhoneLaunchRun) {
+    guard let laneId = run.openableLaneId(
+      focusedMachineKey: syncService.focusedMachineKey,
+      target: WorkPhoneLaunches.shared.target(launchId: launchId)
+    ) else { return }
+    syncService.requestedLaneNavigation = LaneNavigationRequest(laneId: laneId)
   }
 
   /// Pushed launch events reach peers of the ACTIVE project. A launch started
@@ -425,18 +439,11 @@ struct WorkChatLaunchGate<Content: View>: View {
         .workSessionNavigationChrome(mode: navigationChrome, title: "Deleted", trailingControls: { EmptyView() })
       }
     } else {
-      content(phoneHandOver ?? currentPhoneHandOver)
+      content(phoneHandOver ?? WorkPhoneLaunches.shared.handOver(launchId: sessionId))
         .transition(.opacity)
         .onAppear { lockHandOverIfSettled() }
         .onChange(of: canHandOver) { _, _ in lockHandOverIfSettled() }
     }
-  }
-
-  /// The hand-over of a start this phone ran, once it ended. A route named by
-  /// the real session id needs none (it already is that chat).
-  private var currentPhoneHandOver: WorkPhoneLaunchHandOver? {
-    guard let entry = syncService.chatLaunchEntry(sessionId: sessionId), entry.snapshot.runByPhone else { return nil }
-    return WorkPhoneLaunches.shared.handOver(launchId: entry.launchId)
   }
 
   private var canHandOver: Bool {
@@ -446,8 +453,14 @@ struct WorkChatLaunchGate<Content: View>: View {
     )
   }
 
+  /// A start this phone ran hands over only on its own page (the route's
+  /// id is its launch id); a route under the real chat or terminal id
+  /// already is that session. Once shown, its record goes.
   private func lockHandOverIfSettled() {
-    if phoneHandOver == nil, let current = currentPhoneHandOver { phoneHandOver = current }
+    if phoneHandOver == nil, let handOver = WorkPhoneLaunches.shared.handOver(launchId: sessionId) {
+      phoneHandOver = handOver
+      WorkPhoneLaunches.shared.finish(launchId: sessionId, store: syncService.chatLaunchStore)
+    }
     if !handedOver && canHandOver { handedOver = true }
   }
 

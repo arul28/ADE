@@ -1,10 +1,10 @@
 import {
+  AGENT_CHAT_ACP_PERMISSION_MODE_VALUES,
+  AGENT_CHAT_COPILOT_AUTO_TIER_VALUES,
+  AGENT_CHAT_COPILOT_CONTEXT_TIER_VALUES,
   AGENT_CHAT_COPILOT_PERMISSION_MODE_VALUES,
   AGENT_CHAT_DEVIN_PERMISSION_MODE_VALUES,
   AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES,
-  type AgentChatAcpPermissionMode,
-  type AgentChatCopilotAutoTier,
-  type AgentChatCopilotContextTier,
 } from "../../../shared/types";
 import type {
   AgentChatCreateArgs,
@@ -57,10 +57,6 @@ function asOptionalBoolean(value: unknown): boolean | undefined {
 function oneOf<T extends string>(value: unknown, values: readonly T[]): T | undefined {
   return typeof value === "string" && (values as readonly string[]).includes(value) ? value as T : undefined;
 }
-
-const COPILOT_CONTEXT_TIER_VALUES = ["default", "long_context"] as const satisfies readonly AgentChatCopilotContextTier[];
-const COPILOT_AUTO_TIER_VALUES = ["efficiency", "balance", "intelligence"] as const satisfies readonly AgentChatCopilotAutoTier[];
-const ACP_PERMISSION_MODE_VALUES = ["plan", "default", "auto-edit", "auto", "yolo"] as const satisfies readonly AgentChatAcpPermissionMode[];
 
 function requireString(value: unknown, message: string): string {
   const parsed = asTrimmedString(value);
@@ -165,30 +161,24 @@ export function parseAgentChatCreateFields(value: Record<string, unknown>): Omit
   // Each provider's own mode and tiers, so a launch (the cloud computer's, a
   // phone's start through sync) gets what the person picked, not only the
   // generic word. A value outside the provider's list is left out; the chat
-  // then reads its mode from the generic word as before. `createSession`
-  // decides when Muse's or Droid's mode and the word disagree (plan wins) and
-  // applies the agent's permission ceiling to all of them. Copilot, ACP and
-  // Devin let their own mode win there, so beside a generic `plan` only a mode
-  // whose word is `plan` is kept (Devin's Ask is one): plan wins on every
-  // provider, never the looser field.
-  const planWord = parsed.permissionMode === "plan";
-  const keep = <T extends string>(mode: T | undefined, planModes: readonly string[] = ["plan"]): T | undefined =>
-    planWord && mode !== undefined && !planModes.includes(mode) ? undefined : mode;
+  // then reads its mode from the generic word as before. Only values are
+  // checked here: `createSession` decides when a provider's own mode and the
+  // word disagree (plan wins, `sessionPermissionControls.ts`) and applies the
+  // agent's permission ceiling to all of them, on every create path.
   const musePermissionMode = oneOf(value.musePermissionMode, AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES);
   if (musePermissionMode) parsed.musePermissionMode = musePermissionMode;
-  const copilotPermissionMode = keep(oneOf(value.copilotPermissionMode, AGENT_CHAT_COPILOT_PERMISSION_MODE_VALUES));
+  const copilotPermissionMode = oneOf(value.copilotPermissionMode, AGENT_CHAT_COPILOT_PERMISSION_MODE_VALUES);
   if (copilotPermissionMode) parsed.copilotPermissionMode = copilotPermissionMode;
-  const copilotContextTier = oneOf(value.copilotContextTier, COPILOT_CONTEXT_TIER_VALUES);
+  const copilotContextTier = oneOf(value.copilotContextTier, AGENT_CHAT_COPILOT_CONTEXT_TIER_VALUES);
   if (copilotContextTier) parsed.copilotContextTier = copilotContextTier;
   if (value.copilotAutoTier === null) parsed.copilotAutoTier = null;
   else {
-    const copilotAutoTier = oneOf(value.copilotAutoTier, COPILOT_AUTO_TIER_VALUES);
+    const copilotAutoTier = oneOf(value.copilotAutoTier, AGENT_CHAT_COPILOT_AUTO_TIER_VALUES);
     if (copilotAutoTier) parsed.copilotAutoTier = copilotAutoTier;
   }
-  const acpPermissionMode = keep(oneOf(value.acpPermissionMode, ACP_PERMISSION_MODE_VALUES));
+  const acpPermissionMode = oneOf(value.acpPermissionMode, AGENT_CHAT_ACP_PERMISSION_MODE_VALUES);
   if (acpPermissionMode) parsed.acpPermissionMode = acpPermissionMode;
-  // `legacyPermissionModeFromDevinPermissionMode`: Plan and Ask both say `plan`.
-  const devinPermissionMode = keep(oneOf(value.devinPermissionMode, AGENT_CHAT_DEVIN_PERMISSION_MODE_VALUES), ["plan", "ask"]);
+  const devinPermissionMode = oneOf(value.devinPermissionMode, AGENT_CHAT_DEVIN_PERMISSION_MODE_VALUES);
   if (devinPermissionMode) parsed.devinPermissionMode = devinPermissionMode;
   if ("cursorModeId" in value) parsed.cursorModeId = value.cursorModeId == null ? null : asTrimmedString(value.cursorModeId) ?? null;
   if ("cursorConfigValues" in value) parsed.cursorConfigValues = parseCursorConfigValues(value.cursorConfigValues);

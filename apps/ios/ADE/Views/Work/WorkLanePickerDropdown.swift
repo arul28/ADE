@@ -28,7 +28,7 @@ struct WorkLanePickerDropdown: View {
   @State private var searchQuery = ""
   /// The trigger's text and icons follow the text size, up to about 1.6x.
   @ScaledMetric(relativeTo: .subheadline) private var scaledText: CGFloat = 13
-  private var scale: CGFloat { min(scaledText, 21) / 13 }
+  private var scale: CGFloat { min(scaledText, workPillMaxTextSize) / 13 }
   private func scaled(_ size: CGFloat) -> CGFloat { (size * scale).rounded() }
 
   private var isAutoCreateSelected: Bool {

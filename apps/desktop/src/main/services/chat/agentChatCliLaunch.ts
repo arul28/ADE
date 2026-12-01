@@ -3,16 +3,11 @@ import {
   buildCliIdentityResumeMetadata,
   buildTrackedCliLaunchCommand,
   isLaunchProfile,
-  isMusePermissionMode,
   LAUNCH_PROFILE_TITLE,
   LAUNCH_PROFILE_TOOL_TYPE,
+  trackedCliNativeModes,
 } from "../../../shared/cliLaunch";
-import {
-  isAgentChatDevinPermissionMode,
-  isAgentChatDroidPermissionMode,
-  type AgentChatLaunchCliArgs,
-  type AgentChatLaunchCliResult,
-} from "../../../shared/types/chat";
+import type { AgentChatLaunchCliArgs, AgentChatLaunchCliResult } from "../../../shared/types/chat";
 import type { createLaneService } from "../lanes/laneService";
 import type { createPtyService } from "../pty/ptyService";
 import { awaitCliProviderLogin } from "../providerLogins/providerLoginHooks";
@@ -110,17 +105,7 @@ export async function launchAgentChatCli(
   const permissionMode = arg.permissionMode ?? "full-auto";
   // A provider's own mode, when the caller picked one the word cannot carry
   // (Droid AGI, Devin Ask). Raw action args are checked here, not trusted.
-  const nativeModes = {
-    ...(provider === "droid" && isAgentChatDroidPermissionMode(arg.droidPermissionMode)
-      ? { droidPermissionMode: arg.droidPermissionMode }
-      : {}),
-    ...(provider === "muse" && isMusePermissionMode(arg.musePermissionMode)
-      ? { musePermissionMode: arg.musePermissionMode }
-      : {}),
-    ...(provider === "devin" && isAgentChatDevinPermissionMode(arg.devinPermissionMode)
-      ? { devinPermissionMode: arg.devinPermissionMode }
-      : {}),
-  };
+  const nativeModes = trackedCliNativeModes(provider, arg);
 
   await prepareHarnessLaunch({
     provider: providerKey,

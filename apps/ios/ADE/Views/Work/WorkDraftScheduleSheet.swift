@@ -149,6 +149,12 @@ struct WorkDraftScheduleSheet: View {
     return value.isEmpty ? nil : value
   }
 
+  /// The draft carries one generic word, which the machine applies as the
+  /// new chat's `permissionMode` when the send fires (`createChatAndSend`);
+  /// it has no field for a provider's own mode, and a mode name there (AGI)
+  /// reads as no word at all. So a scheduled Droid AGI start sends the word
+  /// a start from the word alone has always kept (`default`, as desktop's
+  /// `cliPermissionModeForProvider` does), not Droid's auto-high.
   private var permissionMode: String? {
     guard let provider = normalizedProvider else { return nil }
     let value = workCliPermissionMode(provider: provider, runtimeMode: runtimeMode)

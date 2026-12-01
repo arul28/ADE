@@ -156,13 +156,22 @@ struct ChatLaunchStage: Codable, Equatable, Identifiable {
 /// (`AgentChatContextAttachment`). The host's object is kept whole, so a
 /// message queued from the phone sends back exactly what it holds; the bubble
 /// reads its identifier and title.
+/// The trackers an opening message's issue can come from (`type`).
+enum ChatLaunchIssueKind: String {
+  case linear = "linear_issue"
+  case github = "github_issue"
+  case jira = "jira_issue"
+}
+
 struct ChatLaunchIssueContext: Codable, Equatable, Identifiable {
   let raw: [String: RemoteJSONValue]
+  let kind: ChatLaunchIssueKind
 
   init?(raw: [String: RemoteJSONValue]) {
-    guard case .string(let type)? = raw["type"], ["linear_issue", "github_issue", "jira_issue"].contains(type),
+    guard case .string(let type)? = raw["type"], let kind = ChatLaunchIssueKind(rawValue: type),
           case .object? = raw["issue"] else { return nil }
     self.raw = raw
+    self.kind = kind
   }
 
   init(from decoder: Decoder) throws {
@@ -188,25 +197,22 @@ struct ChatLaunchIssueContext: Codable, Equatable, Identifiable {
     return nil
   }
 
-  var type: String {
-    if case .string(let type)? = raw["type"] { return type }
-    return ""
-  }
+  var type: String { kind.rawValue }
 
   var id: String { "\(type):\(text("id") ?? identifier)" }
 
   /// `ABC-12`, `owner/repo#12` or `PROJ-12`, as the issue pickers show it.
   var identifier: String {
-    switch type {
-    case "github_issue":
+    switch kind {
+    case .github:
       let number: String = {
         if case .number(let value)? = issue["number"] { return String(Int(value)) }
         return text("number") ?? ""
       }()
       return "\(text("owner") ?? "")/\(text("repo") ?? "")#\(number)"
-    case "jira_issue":
+    case .jira:
       return text("key") ?? ""
-    default:
+    case .linear:
       return text("identifier") ?? ""
     }
   }
@@ -214,18 +220,18 @@ struct ChatLaunchIssueContext: Codable, Equatable, Identifiable {
   var title: String { text("title") ?? "" }
 
   var providerLabel: String {
-    switch type {
-    case "github_issue": return "GitHub"
-    case "jira_issue": return "Jira"
-    default: return "Linear"
+    switch kind {
+    case .github: return "GitHub"
+    case .jira: return "Jira"
+    case .linear: return "Linear"
     }
   }
 
   var symbolName: String {
-    switch type {
-    case "github_issue": return "smallcircle.filled.circle"
-    case "jira_issue": return "square.stack.3d.up"
-    default: return "circle.dashed"
+    switch kind {
+    case .github: return "smallcircle.filled.circle"
+    case .jira: return "square.stack.3d.up"
+    case .linear: return "circle.dashed"
     }
   }
 }
@@ -686,7 +692,7 @@ extension ChatLaunchRequest {
         piProfileId: piMetadata?.profileId,
         piProviderId: piMetadata?.providerId,
         piModelId: piMetadata?.modelId,
-        permissionMode: wire.permissionMode,
+        permissionMode: wire.permissionWord,
         interactionMode: wire.interactionMode,
         claudePermissionMode: wire.claudePermissionMode,
         codexApprovalPolicy: wire.codexApprovalPolicy,

@@ -1,12 +1,8 @@
 // First: folds DAEX_* env vars into the ADE_* names the code reads (shared/envAliases.ts).
 import "../../desktop/src/shared/envAliasesInit";
 import {
+  clampCliNativePermissionModes,
   clampGenericPermissionMode,
-  permissionFieldsForLevel,
-  permissionLevelForDevin,
-  permissionLevelForDroid,
-  permissionLevelForMuse,
-  permissionLevelRank,
   type PermissionLevel,
 } from "../../desktop/src/shared/permissionLadder";
 import { MUTATION_ADE_TOOLS, READ_ONLY_ADE_TOOLS } from "./adeToolAccess";
@@ -175,6 +171,7 @@ import {
   buildTrackedCliLaunchCommand,
   deriveTrackedCliInitialInputSessionMeta,
   isLaunchProfile,
+  isMusePermissionMode,
   isTrackedCliPermissionMode,
   LAUNCH_PROFILE_TITLE,
   LAUNCH_PROFILE_TOOL_TYPE,
@@ -238,6 +235,7 @@ import {
   AGENT_CHAT_PERMISSION_MODE_VALUES,
   CTO_REACTION_EMOJIS,
   CTO_REACT_TOOL_DESCRIPTION,
+  isAgentChatDevinPermissionMode,
   isAgentChatDroidPermissionMode,
 } from "../../desktop/src/shared/types/chat";
 import { resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
@@ -7866,15 +7864,29 @@ async function runTool(args: {
       }
       if (action === "launchCli" && actor?.kind === "agent") {
         // A terminal agent has no chat record to clamp later, so its
-        // permission word (full-auto when omitted) is capped here.
+        // permission word (full-auto when omitted) is capped here, and so are
+        // Droid's, Muse's and Devin's own modes, which win over the word when
+        // the CLI starts. A value that is no mode is dropped, as
+        // `launchAgentChatCli` would drop it.
         const ceiling = await agentCliPermissionCeiling(runtime, session, null);
         if (ceiling) {
+          const {
+            droidPermissionMode: droid,
+            musePermissionMode: muse,
+            devinPermissionMode: devin,
+            ...launchArgs
+          } = scopedObjectArgs;
           scopedObjectArgs = {
-            ...scopedObjectArgs,
+            ...launchArgs,
             permissionMode: clampGenericPermissionMode(
               asOptionalTrimmedString(scopedObjectArgs.permissionMode) ?? "full-auto",
               ceiling,
             ),
+            ...clampCliNativePermissionModes({
+              droidPermissionMode: isAgentChatDroidPermissionMode(droid) ? droid : null,
+              musePermissionMode: isMusePermissionMode(muse) ? muse : null,
+              devinPermissionMode: isAgentChatDevinPermissionMode(devin) ? devin : null,
+            }, ceiling),
           };
         }
       }
@@ -8087,20 +8099,17 @@ async function runTool(args: {
     const permissionMode = clampLaunchProfilePermissionMode(provider, cliCeiling
       ? clampGenericPermissionMode(defaultPermissionMode, cliCeiling) as AgentChatPermissionMode
       : defaultPermissionMode);
-    const droidPermissionMode = cliCeiling && requestedDroidPermissionMode
-      && permissionLevelRank(permissionLevelForDroid(requestedDroidPermissionMode)) > permissionLevelRank(cliCeiling)
-      ? permissionFieldsForLevel("droid", cliCeiling).droidPermissionMode
-      : requestedDroidPermissionMode;
-    // Same ceiling rule as Droid: an agent's Muse child never runs above it.
-    const musePermissionMode = cliCeiling && requestedMusePermissionMode
-      && permissionLevelRank(permissionLevelForMuse(requestedMusePermissionMode)) > permissionLevelRank(cliCeiling)
-      ? permissionFieldsForLevel("muse", cliCeiling).musePermissionMode
-      : requestedMusePermissionMode;
-    // Same ceiling rule for Devin's own terminal mode.
-    const devinPermissionMode = cliCeiling && requestedDevinPermissionMode
-      && permissionLevelRank(permissionLevelForDevin(requestedDevinPermissionMode)) > permissionLevelRank(cliCeiling)
-      ? permissionFieldsForLevel("devin", cliCeiling).devinPermissionMode
-      : requestedDevinPermissionMode;
+    // Droid's, Muse's and Devin's own modes win over the word, so they are capped too.
+    const requestedNativeModes = {
+      droidPermissionMode: requestedDroidPermissionMode,
+      musePermissionMode: requestedMusePermissionMode,
+      devinPermissionMode: requestedDevinPermissionMode,
+    };
+    const {
+      droidPermissionMode,
+      musePermissionMode,
+      devinPermissionMode,
+    } = cliCeiling ? clampCliNativePermissionModes(requestedNativeModes, cliCeiling) : requestedNativeModes;
     // A parentless CLI launched by a bound agent records who launched it. This
     // is a passive fact: it does not nest the session or wake the launcher.
     // The CTO is not an agent launcher, so it records nothing here.

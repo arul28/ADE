@@ -1776,11 +1776,23 @@ struct WorkRootListScreen: View, Equatable {
     }
   }
 
-  /// The terminal a CLI start this phone ran made, in place of its page:
-  /// another machine's streams from that machine, as its row opens it.
+  /// How a terminal a start just made opens, from its row's machine.
+  private func startedTerminalOpening(_ session: TerminalSessionSummary) -> WorkStartedTerminalOpening {
+    guard workIsRemoteMachineTerminalRow(session) else { return .focused }
+    return startedRemoteTerminalContext(for: session).map(WorkStartedTerminalOpening.streamed) ?? .throughRow(laneId: session.laneId)
+  }
+
+  /// How a terminal a start this phone ran opens (`terminalOpening`, the
+  /// Hub's rule too); a hand-over with no machine reads its row's.
+  private func phoneLaunchTerminalOpening(_ handOver: WorkPhoneLaunchHandOver, session: TerminalSessionSummary) -> WorkStartedTerminalOpening {
+    handOver.terminalOpening(sync: syncService) ?? startedTerminalOpening(session)
+  }
+
+  /// The terminal a CLI start this phone ran made, in place of its page.
   @ViewBuilder
-  private func phoneLaunchTerminalView(_ session: TerminalSessionSummary, inColumn: Bool) -> some View {
-    if !workIsRemoteMachineTerminalRow(session) {
+  private func phoneLaunchTerminalView(_ session: TerminalSessionSummary, handOver: WorkPhoneLaunchHandOver, inColumn: Bool) -> some View {
+    switch phoneLaunchTerminalOpening(handOver, session: session) {
+    case .focused:
       WorkSessionDestinationView(
         sessionId: session.id,
         initialOpeningPrompt: nil,
@@ -1796,7 +1808,7 @@ struct WorkRootListScreen: View, Equatable {
         onDuoToggleSidebar: inColumn ? { toggleDuoSessionsColumn() } : nil,
         onDuoBack: inColumn ? { duoClearSelection() } : nil
       )
-    } else if let remote = startedRemoteTerminalContext(for: session) {
+    case .streamed(let remote):
       TerminalSessionScreen(
         session: remote.session,
         laneName: workSessionLaneDisplayName(remote.session, lanes: lanes),
@@ -1804,10 +1816,9 @@ struct WorkRootListScreen: View, Equatable {
         remoteTerminal: remote
       )
       .environmentObject(syncService)
-    } else {
-      // That machine's link can't stream terminals: open it as its row does.
+    case .throughRow(let laneId):
       ADEEmptyStateView(symbol: "terminal", title: "CLI started", message: "It runs on its machine.") {
-        Button("Open") { openRemoteMachineTerminal(sessionId: session.id, laneId: session.laneId) }
+        Button("Open") { openRemoteMachineTerminal(sessionId: session.id, laneId: laneId) }
           .buttonStyle(.borderedProminent)
       }
       .adeScreenBackground()
@@ -1854,37 +1865,17 @@ struct WorkRootListScreen: View, Equatable {
     // start this phone ran hands over to the chat or terminal it made, in
     // place of its page.
     WorkChatLaunchGate(sessionId: route.sessionId) { handOver in
-      if let terminal = handOver?.terminal {
-        phoneLaunchTerminalView(terminal, inColumn: inColumn)
+      if let handOver, let terminal = handOver.terminal {
+        phoneLaunchTerminalView(terminal, handOver: handOver, inColumn: inColumn)
       } else {
-      let sessionId = handOver?.sessionId ?? route.sessionId
-      WorkSessionDestinationView(
-        sessionId: sessionId,
-        initialOpeningPrompt: handOver != nil ? handOver?.openingPrompt : route.openingPrompt,
-        // The start sent the first message itself.
-        initialOpeningPromptDispatchHandled: handOver != nil || route.openingPromptDispatchHandled,
-        initialOpeningDeliveryState: handOver != nil ? handOver?.deliveryState : route.openingDeliveryState,
-        initialOpeningAttachments: handOver?.attachments ?? route.openingAttachments,
-        initialSession: handOver?.chat.map { makeOptimisticSession(for: $0) } ?? initialSession,
-        initialChatSummary: handOver?.chat
-          ?? chatSummaries[sessionId]
-          ?? workRemoteMachineRosterChat(sessionId: sessionId, in: inputs.remoteMachineRepos)?.rosterChatSummary
-          ?? liveRemote?.chat.rosterChatSummary,
-        transitionNamespace: routeTransitionNamespace,
-        isLive: workDestinationIsLive(sessionId: sessionId, remoteChat: route.remoteChat),
-        navigationChrome: inColumn ? .column : .pushedDetail,
-        // `sessionPresentationTaskKey` goes nil once a screen is pushed off the
-        // root, so `workOrderedLanes` stops refreshing there — fall back to the
-        // live `lanes` when the presentation-derived order isn't available.
-        lanes: workOrderedLanes.isEmpty ? lanes : workOrderedLanes,
-        crossProjectContext: route.remoteChat,
-        duoPane: inColumn ? duoPane : nil,
-        duoPaneOpen: inColumn && duoPane.isOpen,
-        duoShowsSidebar: inColumn && duoShowsSessionList,
-        onDuoToggleSidebar: inColumn ? { toggleDuoSessionsColumn() } : nil,
-        onDuoBack: inColumn ? { duoClearSelection() } : nil
-      )
-      .equatable()
+        focusedChatDestination(
+          route,
+          handOver: handOver,
+          initialSession: initialSession,
+          liveRemote: liveRemote,
+          transitionNamespace: routeTransitionNamespace,
+          inColumn: inColumn
+        )
       }
     }
     .id(route.openId)
@@ -1911,6 +1902,45 @@ struct WorkRootListScreen: View, Equatable {
     .environmentObject(dictationController)
   }
 
+  /// The chat a route shows, or the chat a start this phone ran handed over.
+  private func focusedChatDestination(
+    _ route: WorkSessionRoute,
+    handOver: WorkPhoneLaunchHandOver?,
+    initialSession: TerminalSessionSummary?,
+    liveRemote: (repo: WorkRemoteMachineRepo, chat: RemoteRosterChat)?,
+    transitionNamespace: Namespace.ID?,
+    inColumn: Bool
+  ) -> some View {
+    let sessionId = handOver?.sessionId ?? route.sessionId
+    return WorkSessionDestinationView(
+      sessionId: sessionId,
+      initialOpeningPrompt: handOver != nil ? handOver?.openingPrompt : route.openingPrompt,
+      // The start sent the first message itself.
+      initialOpeningPromptDispatchHandled: handOver != nil || route.openingPromptDispatchHandled,
+      initialOpeningDeliveryState: handOver != nil ? handOver?.deliveryState : route.openingDeliveryState,
+      initialOpeningAttachments: handOver?.attachments ?? route.openingAttachments,
+      initialSession: handOver?.chat.map { makeOptimisticSession(for: $0) } ?? initialSession,
+      initialChatSummary: handOver?.chat
+        ?? chatSummaries[sessionId]
+        ?? workRemoteMachineRosterChat(sessionId: sessionId, in: inputs.remoteMachineRepos)?.rosterChatSummary
+        ?? liveRemote?.chat.rosterChatSummary,
+      transitionNamespace: transitionNamespace,
+      isLive: workDestinationIsLive(sessionId: sessionId, remoteChat: route.remoteChat),
+      navigationChrome: inColumn ? .column : .pushedDetail,
+      // `sessionPresentationTaskKey` goes nil once a screen is pushed off the
+      // root, so `workOrderedLanes` stops refreshing there — fall back to the
+      // live `lanes` when the presentation-derived order isn't available.
+      lanes: workOrderedLanes.isEmpty ? lanes : workOrderedLanes,
+      crossProjectContext: route.remoteChat,
+      duoPane: inColumn ? duoPane : nil,
+      duoPaneOpen: inColumn && duoPane.isOpen,
+      duoShowsSidebar: inColumn && duoShowsSessionList,
+      onDuoToggleSidebar: inColumn ? { toggleDuoSessionsColumn() } : nil,
+      onDuoBack: inColumn ? { duoClearSelection() } : nil
+    )
+    .equatable()
+  }
+
   @ViewBuilder
   private func newChatDestination(_ route: WorkNewChatRoute) -> some View {
     WorkNewChatScreen(
@@ -1924,8 +1954,7 @@ struct WorkRootListScreen: View, Equatable {
         optimisticSessions[sessionId] = makeOptimisticSession(for: summary)
         chatSummaries[sessionId] = summary
         syncService.cacheChatSummary(summary)
-        // Left meanwhile: the chat shows in the list only (the screen sent
-        // its opener itself, see `pageShows`).
+        // Left meanwhile: the chat shows in the list only.
         guard newChatPageShows() else {
           Task { @MainActor in await reload(refreshRemote: true) }
           return
@@ -1952,24 +1981,17 @@ struct WorkRootListScreen: View, Equatable {
           return
         }
         selectedSessionTransitionId = nil
-        // Started on another machine: its terminal streams from that machine,
-        // exactly like tapping its row. When that machine's link cannot stream
-        // terminals, the row's own fallback focuses the machine and opens it.
-        if workIsRemoteMachineTerminalRow(session) {
-          if let remote = startedRemoteTerminalContext(for: session) {
-            await showNewChatRoute(WorkSessionRoute(sessionId: session.id, remoteTerminal: remote))
-          } else {
-            // Leave the compose page; the open lands once that machine is focused.
-            if duoLayout.isWide { duoComposeRoute = nil } else { path = NavigationPath() }
-            openRemoteMachineTerminal(sessionId: session.id, laneId: session.laneId)
-          }
-          Task { @MainActor in
-            await reload(refreshRemote: true)
-          }
-          return
+        switch startedTerminalOpening(session) {
+        case .focused:
+          optimisticSessions[session.id] = session
+          await showNewChatRoute(WorkSessionRoute(sessionId: session.id))
+        case .streamed(let remote):
+          await showNewChatRoute(WorkSessionRoute(sessionId: session.id, remoteTerminal: remote))
+        case .throughRow(let laneId):
+          // Leave the compose page; the open lands once that machine is focused.
+          if duoLayout.isWide { duoComposeRoute = nil } else { path = NavigationPath() }
+          openRemoteMachineTerminal(sessionId: session.id, laneId: laneId)
         }
-        optimisticSessions[session.id] = session
-        await showNewChatRoute(WorkSessionRoute(sessionId: session.id))
         Task { @MainActor in
           await reload(refreshRemote: true)
         }
@@ -2008,8 +2030,7 @@ struct WorkRootListScreen: View, Equatable {
         // Checked again after the yield: a tap in that turn may have left.
         guard newChatPageShows() else { return }
         openCloudLaunch(launchId)
-      },
-      pageShows: { newChatPageShows() }
+      }
     )
     .onAppear { newChatPagesShown += 1 }
     .onDisappear { newChatPagesShown = max(0, newChatPagesShown - 1) }

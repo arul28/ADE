@@ -696,6 +696,7 @@ private struct CloudLaneStatusFixture: View {
   @EnvironmentObject private var syncService: SyncService
   @State private var open = false
   @State private var seeded = false
+  @State private var live: CloudComputerLiveStatus?
 
   private static let deviceId = "preview-cloud-lane-device"
   private static let machineKey = "mk-cloud-lane"
@@ -722,6 +723,16 @@ private struct CloudLaneStatusFixture: View {
     .sheet(isPresented: $open) {
       CloudLaneStatusSheet(fleetKey: fleetKey, turnRunning: true)
     }
+    // The seeded status read: no account server answers here.
+    .environment(\.cloudLaneStatusReader, CloudLaneStatusReader { [live] _ in
+      CloudLaneStatusReader.Calls(
+        status: { _ in
+          guard let live else { throw URLError(.badServerResponse) }
+          return live
+        },
+        moves: { [] }
+      )
+    })
     .task {
       seed()
       seeded = true
@@ -744,8 +755,11 @@ private struct CloudLaneStatusFixture: View {
       status = "running"
       extra = #","os":"mac","mac":{"state":"running","since":\#(now - 600_000),"drive":{"sizeGb":20,"usedGb":7.5}}"#
     }
+    // An awake computer and the Mac take the ids the seeded account prices
+    // (`CloudPreviews`), so their sheets show the price line.
+    let instanceId = kind == .awake ? "zodqsue74s" : kind == .mac ? "mac0running" : "inst-lane-1"
     // A Mac as the server lists one (`macInstanceOf`: type mac, 6 CPU, 8 GB, 20 GB).
-    let instance = #"{"id":"inst-lane-1","name":"cloud-lane-1","status":"\#(status)","pastDue":false,"type":"\#(kind == .mac ? "mac" : "standard")","resources":{"cpu":\#(kind == .mac ? 6 : 4),"memory":8,"disk":20},"metadata":{"ade_machine_key":"\#(Self.machineKey)","ade_lane_id":"lane-1","ade_lane_name":"\#(CloudNoComputerFixtureData.longLaneName)","ade_project_origin":"github.com/octocat/hello-world"},"laneWork":{"unpushed":false,"prState":"open","checkedAt":\#(now - 420_000)}\#(extra)}"#
+    let instance = #"{"id":"\#(instanceId)","name":"cloud-lane-1","status":"\#(status)","pastDue":false,"type":"\#(kind == .mac ? "mac" : "standard")","resources":{"cpu":\#(kind == .mac ? 6 : 4),"memory":8,"disk":20},"metadata":{"ade_machine_key":"\#(Self.machineKey)","ade_lane_id":"lane-1","ade_lane_name":"\#(CloudNoComputerFixtureData.longLaneName)","ade_project_origin":"github.com/octocat/hello-world"},"laneWork":{"unpushed":false,"prState":"open","checkedAt":\#(now - 420_000)}\#(extra)}"#
     if let decoded = try? JSONDecoder().decode(CloudServerInstance.self, from: Data(instance.utf8)) {
       sync.cloudServerInstances = [decoded]
     }
@@ -761,7 +775,7 @@ private struct CloudLaneStatusFixture: View {
     let liveJSON = kind == .awake || kind == .mac
       ? #"{"status":"running","awakeSince":\#(now - 2_520_000),"activity":{"busy":true,"runningAgents":1},"memory":"healthy","disk":{"usedBytes":6400000000,"limitBytes":20000000000}}"#
       : #"{"status":"\#(status)","disk":{"usedBytes":6400000000,"limitBytes":20000000000}}"#
-    CloudLaneStatusSheet.previewLive = try? JSONDecoder().decode(CloudComputerLiveStatus.self, from: Data(liveJSON.utf8))
+    live = try? JSONDecoder().decode(CloudComputerLiveStatus.self, from: Data(liveJSON.utf8))
   }
 }
 #endif

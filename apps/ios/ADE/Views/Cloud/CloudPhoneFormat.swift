@@ -1177,8 +1177,7 @@ enum CloudMacWords {
 
   /// The Mac's two prices a minute; one price (the full one twice) without an ad price.
   static func ratePair(_ offer: CloudMacOffer) -> CloudRatePair {
-    let full = Int(offer.creditMilliPerMinute.rounded())
-    return CloudRatePair(fullMilli: full, adMilli: offer.adCreditMilliPerMinute.map { Int($0.rounded()) } ?? full)
+    CloudRatePair(fullMilli: offer.creditMilliPerMinute, adMilli: offer.adCreditMilliPerMinute)
   }
 
   /// The rate a Mac uses now: its ad price while ads are on (and two prices show), else the full one.
@@ -1212,11 +1211,6 @@ enum CloudMacWords {
     let now = rateNow(offer, ad: ad)
     if now == offer.creditMilliPerMinute { return "\(full) of Mac" }
     return "up to \(minutesText(includedMilli, per: now)) of Mac with ads · \(full) with no ads"
-  }
-
-  /// A Mac's price now from the server's row, which carries it an hour (its minute rate times 60), per minute.
-  static func pricePerMinute(_ price: CloudPricingState.Price) -> CloudPricingState.Price {
-    CloudPricingState.Price(now: price.now, reason: price.reason, rateMilli: price.rateMilli / 60, otherRateMilli: price.otherRateMilli / 60, instanceId: price.instanceId, phoneId: price.phoneId, adUntil: price.adUntil)
   }
 
   /// Why `provider` can't start on a Mac (`cloudMacProviderRefusal`), or nil.

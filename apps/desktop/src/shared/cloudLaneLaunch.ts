@@ -103,7 +103,11 @@ const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stri
 export const CLOUD_LAUNCH_CUT_MARK = "\n\n[Cut to fit the size limit.]";
 /** A start whose own settings alone are over the cap. The phone says the same (`cloudLaunchTooBigMessage`). */
 export const CLOUD_LAUNCH_TOO_BIG_MESSAGE = `This chat's settings are too big for ${BRAND.CLOUD_NAME}.`;
-/** A text is never cut shorter than this many characters. */
+/**
+ * A text is never cut shorter than this many characters. The phone keeps the
+ * same number (`cloudLaunchCutFloor` in `apps/ios/ADE/Services/AccountCloudLaunches.swift`);
+ * change both together.
+ */
 const CLOUD_LAUNCH_CUT_FLOOR = 256;
 
 /** Every text inside an issue: its description, comments and so on. */

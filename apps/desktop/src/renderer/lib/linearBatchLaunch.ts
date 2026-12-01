@@ -44,9 +44,10 @@ import type { HarnessPresetBody } from "../../shared/harnessPresets";
 import { githubIssueDetailToLaneIssue, type GitHubIssueDetail } from "../components/issues/githubIssueStore";
 import {
   buildChatLaunchNativePayload,
+  cliNativeModeFields,
   cliPermissionModeFromNativeControls,
   defaultNativeControls,
-  devinModeFromControls,
+  resolveChatRuntimeProvider,
 } from "./nativeLaunchControls";
 
 /** Whether an issue launches the in-process chat SDK or a tracked CLI agent. */
@@ -753,12 +754,13 @@ export async function runBatchLaunch(
           ...(batchLaunchSupportsFastMode(config.modelId) ? { fastMode: config.fastMode } : {}),
           permissionMode: config.permissionMode ?? cliPermissionModeFromNativeControls(config.modelId, nativeControls),
           // The provider's own mode, as the Work CLI launch sends it: the word
-          // alone starts Droid AGI as auto-medium and Devin Ask as Plan.
-          ...(config.permissionMode == null && provider === "droid" && nativeControls.droidPermissionMode
-            ? { droidPermissionMode: nativeControls.droidPermissionMode }
-            : {}),
-          ...(config.permissionMode == null && provider === "devin"
-            ? { devinPermissionMode: devinModeFromControls(nativeControls, "cli") }
+          // alone starts Droid AGI as auto-medium and Devin Ask as Plan. The
+          // form shows the controls of `config.modelId`'s provider, so its mode
+          // goes only when that provider is the one that starts. A Custom pick
+          // can run another harness, whose own mode the form never showed; its
+          // stale default (Droid auto-high) would beat a narrower word.
+          ...(config.permissionMode == null && resolveChatRuntimeProvider(config.modelId) === provider
+            ? cliNativeModeFields(provider, nativeControls)
             : {}),
           kickoffPrompt: cliIssueKickoffPrompt(issue, config.kickoffPrompt),
           ...("linearIssue" in issue.createLaneLink ? { linearIssues: [issue.createLaneLink.linearIssue] } : {}),

@@ -3,12 +3,8 @@ import SwiftUI
 
 private let workLaunchIssueLinkLog = Logger(subsystem: "com.ade.ios", category: "WorkLaunch")
 
-/// An issue the next launch starts with, picked from the composer's ⋯ menu.
-///
-/// The phone used to offer Linear alone, in a strip above the composer, and
-/// only for a CLI start. Desktop's composer offers every connected tracker from
-/// one "Issue context" menu, for a chat and a CLI alike; this is the phone's
-/// half of that, so both surfaces say the same thing about the same launch.
+/// An issue the next launch starts with, picked from the composer's ⋯ menu
+/// ("Issue context", for a chat and a CLI alike, as desktop's composer).
 enum WorkLaunchIssue: Identifiable, Equatable {
   case linear(NormalizedLinearIssue)
   case github(GitHubIssueRow, owner: String, repo: String)
@@ -94,19 +90,24 @@ extension WorkLaunchIssue {
   /// the desktop's shape). A DAEX Cloud start sends it with the first message:
   /// the computer adds the issue to the prompt and links it to the chat.
   var contextAttachment: RemoteJSONValue? {
-    let type: String
+    launchContext.map { .object($0.raw) }
+  }
+
+  /// The issue as a launch's opening message lists it (`ChatLaunchPrompt`).
+  var launchContext: ChatLaunchIssueContext? {
+    let kind: ChatLaunchIssueKind
     let encoded: Data?
     switch self {
     case .linear(let issue):
-      type = "linear_issue"
+      kind = .linear
       encoded = try? JSONEncoder().encode(SyncService.LinearIssueAttachPayload(issue: issue))
     case .github:
-      type = "github_issue"
+      kind = .github
       encoded = githubIssuePayload.flatMap { try? JSONEncoder().encode($0) }
     }
     guard let encoded, let issue = try? JSONDecoder().decode(RemoteJSONValue.self, from: encoded) else { return nil }
-    return .object([
-      "type": .string(type),
+    return ChatLaunchIssueContext(raw: [
+      "type": .string(kind.rawValue),
       "issue": issue,
       "source": .string("manual"),
       "attachedAt": .string(Date().ISO8601Format()),
@@ -214,20 +215,26 @@ func workLaunchChatOpener(_ text: String, issues: [WorkLaunchIssue]) -> String {
 
 /// Records the picked issues on a new chat (and its lane) the way desktop's
 /// attach does: the lane's linked issues and a PR's "Closes" references. The
-/// calls follow the chat's own scope (`chatCommandScope`), so a chat on
-/// another machine takes its links there. A failed link never costs the
-/// chat; false makes the start's step warn.
+/// calls go to the start's machine and project. A failed link never costs
+/// the chat; false makes the start's step warn.
 @MainActor
-func workLinkLaunchIssues(_ issues: [WorkLaunchIssue], sessionId: String, syncService: SyncService) async -> Bool {
+func workLinkLaunchIssues(
+  _ issues: [WorkLaunchIssue],
+  sessionId: String,
+  syncService: SyncService,
+  targetProjectId: String?,
+  targetProjectRootPath: String?
+) async -> Bool {
+  let target = (projectId: targetProjectId, rootPath: targetProjectRootPath)
   var linkedAll = true
   for issue in issues {
     do {
       switch issue {
       case .linear(let linear):
-        try await syncService.attachLinearIssueToChat(chatSessionId: sessionId, issue: linear)
+        try await syncService.attachLinearIssueToChat(chatSessionId: sessionId, issue: linear, target: target)
       case .github:
         if let payload = issue.githubIssuePayload {
-          try await syncService.attachGitHubIssueToChat(chatSessionId: sessionId, issues: [payload])
+          try await syncService.attachGitHubIssueToChat(chatSessionId: sessionId, issues: [payload], target: target)
         }
       }
     } catch {

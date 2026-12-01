@@ -107,6 +107,21 @@ final class WorkPendingUploadPreviewStore {
     }
   }
 
+  /// Re-keys each image from one set of refs onto the next (the phone's
+  /// copy, then the machine's path; a new lane's path after a Retry).
+  /// Positional: a count mismatch releases the old ones instead.
+  func move(_ refs: [AgentChatFileRef], to saved: [AgentChatFileRef]) {
+    guard refs.count == saved.count else {
+      release(refs)
+      return
+    }
+    for (ref, savedRef) in zip(refs, saved) where ref.path != savedRef.path {
+      guard let image = imagesByPath[ref.path] else { continue }
+      removeEntry(forPath: ref.path)
+      store(image, forPath: savedRef.path)
+    }
+  }
+
   func image(forPath path: String) -> UIImage? {
     imagesByPath[path]
   }
@@ -131,6 +146,20 @@ final class WorkPendingUploadPreviewStore {
   private func removeEntry(forPath path: String) {
     guard imagesByPath.removeValue(forKey: path) != nil else { return }
     insertionOrder.removeAll { $0 == path }
+  }
+}
+
+/// The refs a DAEX Cloud launch's first message shows its files with, from
+/// the phone's own attachments at Send: an image under a phone-only path
+/// whose thumbnail the pending-upload store holds (no machine has it yet),
+/// any other file by its name.
+@MainActor
+func workCloudLaunchShownFiles(_ attachments: [WorkChatInputAttachment]) -> [AgentChatFileRef] {
+  attachments.map { attachment in
+    if attachment.kind == .image, attachment.image != nil {
+      return WorkPendingUploadPreviewStore.shared.register([attachment])[0]
+    }
+    return AgentChatFileRef(path: attachment.filename, type: "file")
   }
 }
 

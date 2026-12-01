@@ -17,13 +17,16 @@ import UIKit
 /// machine and lane pills stop at theirs.
 let workComposerMaxDynamicType: DynamicTypeSize = .accessibility1
 
-/// The prompt's body font, capped as `workComposerMaxDynamicType` (UIKit's
-/// `accessibilityMedium` is SwiftUI's `accessibility1`). The field sets it
-/// itself, so its text, pills, placeholder and line heights all agree.
+/// The largest text the pills above a prompt box draw (machine, lane, the
+/// cloud computer and its line): 13 pt at the default size grows to this.
+let workPillMaxTextSize: CGFloat = 21
+
+/// The prompt's body font, capped at `workComposerMaxDynamicType`. The field
+/// sets it itself, so its text, pills, placeholder and line heights all agree.
 @MainActor
 func workComposerBodyFont(_ traits: UITraitCollection? = nil) -> UIFont {
   let category = traits?.preferredContentSizeCategory ?? UIApplication.shared.preferredContentSizeCategory
-  let capped = category == .unspecified ? UIContentSizeCategory.large : min(category, .accessibilityMedium)
+  let capped = category == .unspecified ? UIContentSizeCategory.large : min(category, UIContentSizeCategory(workComposerMaxDynamicType))
   return UIFont.preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: capped))
 }
 

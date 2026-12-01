@@ -174,10 +174,21 @@ struct CloudPricingState: Decodable, Equatable {
   AccountCloudStore.shared.account?.pricing
 }
 
-/// What a size costs, from the catalog (`multiplierMilli` full, `adMultiplierMilli` with ads).
+/// What a size, a Mac or the iPhone costs, in thousandths of a credit unit
+/// per its unit: the full price and the price with ads (the full one again
+/// with no ad price). Exact: a Mac's rate a minute can be a fraction.
 struct CloudRatePair: Equatable {
-  let fullMilli: Int
-  let adMilli: Int
+  let fullMilli: Double
+  let adMilli: Double
+
+  init(fullMilli: Double, adMilli: Double?) {
+    self.fullMilli = max(0, fullMilli)
+    self.adMilli = max(0, adMilli ?? fullMilli)
+  }
+
+  init(fullMilli: Int, adMilli: Int?) {
+    self.init(fullMilli: Double(fullMilli), adMilli: adMilli.map(Double.init))
+  }
 }
 
 /// The unit of a rate: computers by the hour, the iPhone and the Mac by the minute.
@@ -186,6 +197,45 @@ enum CloudRateUnit {
 
   var long: String { self == .hour ? "an hour" : "a minute" }
   var short: String { self == .hour ? "/h" : "/min" }
+}
+
+/// A server price row (`CloudPricingState.Price`) as it shows: both rates
+/// exact, in thousandths per its unit. A computer's row comes an hour; a
+/// Mac's comes an hour too (its minute rate x 60) and reads a minute, the
+/// phone's one per-minute conversion; the iPhone's row comes a minute.
+struct CloudShownPrice: Equatable {
+  let isAd: Bool
+  let reason: String?
+  let adUntil: Double?
+  let unit: CloudRateUnit
+  /// The rate paid now, and the other one.
+  let nowMilli: Double
+  let otherMilli: Double
+
+  init(computer row: CloudPricingState.Price, mac: Bool) {
+    self.init(row, unit: mac ? .minute : .hour, per: mac ? 60 : 1)
+  }
+
+  init(phone row: CloudPricingState.Price) {
+    self.init(row, unit: .minute, per: 1)
+  }
+
+  private init(_ row: CloudPricingState.Price, unit: CloudRateUnit, per: Double) {
+    isAd = row.isAd
+    reason = row.reason
+    adUntil = row.adUntil
+    self.unit = unit
+    nowMilli = Double(row.rateMilli) / per
+    otherMilli = Double(row.otherRateMilli) / per
+  }
+
+  /// Its two prices as a pair.
+  var pair: CloudRatePair {
+    isAd ? CloudRatePair(fullMilli: otherMilli, adMilli: nowMilli) : CloudRatePair(fullMilli: nowMilli, adMilli: otherMilli)
+  }
+
+  /// One price: nothing about ads to say.
+  var onePrice: Bool { nowMilli == otherMilli }
 }
 
 /// Every Pricing v3 word on the phone. Built from the account's
@@ -213,80 +263,92 @@ struct CloudAdPriceWords: Equatable {
 
   // MARK: Numbers
 
-  /// Shown credits from thousandths at the server's scale: "4,180", "8", "2.5".
-  /// Whole numbers with a thousands comma; tenths only when the value isn't whole.
-  func number(_ milli: Int) -> String { cloudCredits(milli, scale: pricing.creditScale) }
+  /// A rate's shown number at the server's scale: "8", "2.5", "0.83",
+  /// "1,200". Rounded to the nearest hundredth, as desktop
+  /// (`cloudRateNumber`): not down like a balance, so 8.333 shows "8.33".
+  /// Every price on the phone shows its number here.
+  func number(_ milli: Double) -> String {
+    let shown = ((max(0, milli) / 1000 * Double(pricing.creditScale)) * 100).rounded() / 100
+    return shown.formatted(.number.precision(.fractionLength(0...2)).locale(Locale(identifier: "en_US")))
+  }
 
   /// "8 credits", "1 credit".
-  func credits(_ milli: Int) -> String {
+  func credits(_ milli: Double) -> String {
     let shown = number(milli)
     return "\(shown) \(shown == "1" ? "credit" : "credits")"
   }
 
+  private func per(_ milli: Double, _ unit: CloudRateUnit) -> String {
+    "\(credits(milli)) \(unit.long)"
+  }
+
   // MARK: Prices (every place that shows one)
 
-  /// A size's or the iPhone's price as the account pays it now, with the
-  /// other price beside it: "8 credits an hour with ads · 10 with no ads",
-  /// "10 credits an hour · 8 with ads", "10 credits an hour", "Free",
-  /// "Free with ads · 5 credits an hour with no ads".
+  /// A size's, a Mac's or the iPhone's price with the account's ads switch,
+  /// the other price beside it where ads exist and the two differ (desktop's
+  /// `cloudRateText`): "8 credits an hour with ads · 10 with no ads", "10
+  /// credits an hour · 8 with ads", "10 credits an hour", "Free", "Free with
+  /// ads · 5 credits an hour with no ads".
   func rate(_ pair: CloudRatePair, unit: CloudRateUnit = .hour) -> String {
-    let full = pair.fullMilli, ad = pair.adMilli
-    if full == 0 { return "Free" }
-    guard pricing.showsTwoPrices, ad != full else {
-      return single(ads.on && ads.available ? ad : full, unit)
-    }
-    if ads.on {
-      return ad == 0
-        ? "Free with ads · \(credits(full)) \(unit.long) with no ads"
-        : "\(credits(ad)) \(unit.long) with ads · \(number(full)) with no ads"
-    }
-    return ad == 0
-      ? "\(credits(full)) \(unit.long) · Free with ads"
-      : "\(credits(full)) \(unit.long) · \(number(ad)) with ads"
+    twoPrices(pair, unit, adFirst: ads.on)
   }
 
   /// The compact form for a narrow place: "8/h with ads", "10/h", "Free", "4/min with ads".
   func compactRate(_ pair: CloudRatePair, unit: CloudRateUnit = .hour) -> String {
-    let full = pair.fullMilli, ad = pair.adMilli
-    if full == 0 { return "Free" }
-    let withAds = pricing.showsTwoPrices && ads.on && ad != full
-    let now = withAds ? ad : full
-    if now == 0 { return "Free with ads" }
-    return "\(number(now))\(unit.short)\(withAds ? " with ads" : "")"
+    compact(pair, unit, withAds: ads.on)
   }
 
-  private func single(_ milli: Int, _ unit: CloudRateUnit) -> String {
-    milli == 0 ? "Free" : "\(credits(milli)) \(unit.long)"
+  /// `adFirst`: the price with ads leads (the switch is on, or the computer pays it now).
+  private func twoPrices(_ pair: CloudRatePair, _ unit: CloudRateUnit, adFirst: Bool) -> String {
+    let full = pair.fullMilli, ad = pair.adMilli
+    let single = full == 0 ? "Free" : per(full, unit)
+    guard ads.available, ad != full else { return single }
+    if adFirst {
+      return ad == 0 ? "Free with ads · \(single) with no ads" : "\(per(ad, unit)) with ads · \(number(full)) with no ads"
+    }
+    return "\(single) · \(ad == 0 ? "Free" : number(ad)) with ads"
+  }
+
+  private func compact(_ pair: CloudRatePair, _ unit: CloudRateUnit, withAds leadsAd: Bool) -> String {
+    let withAds = ads.available && pair.adMilli != pair.fullMilli && leadsAd
+    let value = withAds ? pair.adMilli : pair.fullMilli
+    if value == 0 { return withAds ? "Free with ads" : "Free" }
+    return "\(number(value))\(unit.short)\(withAds ? " with ads" : "")"
   }
 
   // MARK: What a computer (or the iPhone) costs now
 
-  /// Line 1 of a computer's price, from the server's `rateMilli` (now) and `otherRateMilli`.
-  func priceNow(_ price: CloudPricingState.Price, unit: CloudRateUnit = .hour) -> String {
-    let now = price.rateMilli, other = price.otherRateMilli
-    guard pricing.showsTwoPrices, now != other, price.reason != "no_ads_here" else { return single(now, unit) }
-    if price.isAd {
-      return now == 0
-        ? "Free with ads · \(credits(other)) \(unit.long) with no ads"
-        : "\(credits(now)) \(unit.long) with ads · \(number(other)) with no ads"
-    }
-    return other == 0
-      ? "\(credits(now)) \(unit.long) · Free with ads"
-      : "\(credits(now)) \(unit.long) · \(number(other)) with ads"
+  /// Line 1 of a computer's price, from the server's row: the price it pays
+  /// now first (desktop's `cloudPriceNowText`).
+  func priceNow(_ price: CloudShownPrice) -> String {
+    twoPrices(price.pair, price.unit, adFirst: price.isAd)
   }
 
   /// The compact form of what it costs now: "8/h with ads", "10/h".
-  func compactPriceNow(_ price: CloudPricingState.Price, unit: CloudRateUnit = .hour) -> String {
-    let withAds = price.isAd && pricing.showsTwoPrices && price.rateMilli != price.otherRateMilli
-    if price.rateMilli == 0 { return withAds ? "Free with ads" : "Free" }
-    return "\(number(price.rateMilli))\(unit.short)\(withAds ? " with ads" : "")"
+  func compactPriceNow(_ price: CloudShownPrice) -> String {
+    compact(price.pair, price.unit, withAds: price.isAd)
+  }
+
+  /// Only the price paid now: "4 credits a minute", "8 credits an hour",
+  /// "Free" (desktop's `cloudPriceNowRate`, the lane menu's first line).
+  func rateNow(_ price: CloudShownPrice) -> String {
+    price.nowMilli <= 0 ? "Free" : per(price.nowMilli, price.unit)
+  }
+
+  /// The other price beside `rateNow`, as the desktop lane menu says it: a
+  /// bare number when the price now carries the unit, the whole rate when
+  /// the price now is Free. Nil with one price.
+  func otherPrice(_ price: CloudShownPrice) -> String? {
+    guard ads.available, !price.onePrice else { return nil }
+    let other = price.otherMilli <= 0 ? "Free" : price.nowMilli <= 0 ? per(price.otherMilli, price.unit) : number(price.otherMilli)
+    return "\(other) \(price.isAd ? "with no ads" : "with ads")"
   }
 
   /// Line 2: why its price is not the one the switch suggests: the full
   /// price while ads are on, or the ad price while ads are off. Nil otherwise.
-  func reasonLine(_ price: CloudPricingState.Price) -> String? {
+  func reasonLine(_ price: CloudShownPrice) -> String? {
     // Two equal rates (a paid plan's Small, an iPhone started before Pricing v3): one price, no reason.
-    guard ads.available, price.rateMilli != price.otherRateMilli else { return nil }
+    guard ads.available, !price.onePrice else { return nil }
     // Ads off, yet the ad price: an ad window still open (another place or
     // app, a Free Models chat, an older app's Small) really charges it.
     guard ads.on else { return price.isAd ? Self.adTimeLine : nil }
@@ -305,7 +367,7 @@ struct CloudAdPriceWords: Equatable {
   }
 
   /// The reason short enough for a row beside a compact price: "CLI session".
-  func shortReason(_ price: CloudPricingState.Price) -> String? {
+  func shortReason(_ price: CloudShownPrice) -> String? {
     guard reasonLine(price) != nil else { return nil }
     if !ads.on { return "until ad time ends" }
     switch price.reason {
@@ -313,8 +375,32 @@ struct CloudAdPriceWords: Equatable {
     case "automation": return "automation"
     case "outside_agent": return "outside agent"
     case "not_in_use": return "no chat in use"
-    case "unverified": return "full price"
     default: return "full price"
+    }
+  }
+
+  /// Why a computer has the price it has now, in one sentence, from the
+  /// server's fields only (`now`, `reason`, `adUntil`): desktop's
+  /// `cloudPriceWhyLine`. The price with ads says until when; the full price
+  /// says the server's reason, ads off included. Nil where there are no ads
+  /// or one price. `timeText` words a time ("3:40 PM").
+  func whyLine(_ price: CloudShownPrice, timeText: (Double) -> String) -> String? {
+    guard ads.available, !price.onePrice else { return nil }
+    if price.isAd {
+      let until = price.adUntil.map(timeText)
+      if !ads.on { return until.map { "Price with ads until \($0)." } ?? Self.adTimeLine }
+      return until.map { "Price with ads until \($0), or later while you keep chatting." } ?? "Price with ads."
+    }
+    switch price.reason {
+    case "ads_off": return "Full price: ads are off in Settings."
+    case "no_ads_here": return nil
+    case "not_in_use":
+      return cloudAdWindowPhrase(ads.windowMinutes).map { "Full price: no chat used it \($0)." } ?? "Full price: no chat used it lately."
+    case "cli_session": return "Full price: a CLI session runs here."
+    case "automation": return "Full price: an automation runs here."
+    case "outside_agent": return "Full price: an outside agent works here."
+    case "unverified": return "Full price: ads cannot show on this connection."
+    default: return "Full price."
     }
   }
 
@@ -341,10 +427,10 @@ struct CloudAdPriceWords: Equatable {
   var noticeTitle: String { offer(on: ads.saysOn) }
   var noticeKeep: String { ads.saysOn ? Self.keepAds : Self.turnOnAds }
 
-  /// The notice and the question say, in plain words, that ads turn off any time (the desktop's line).
   /// Why a computer has the ad price while the account's ads are off (the
   /// desktop's line): it names no cause, as several open an ad window.
   static let adTimeLine = "This computer keeps the price with ads until its current ad time ends."
+  /// The notice and the question say, in plain words, that ads turn off any time (the desktop's line).
   static let noticeFineLine = "One ad under a finished reply. You can turn ads off any time in Settings\u{00A0}›\u{00A0}\(Brand.cloudName)."
   /// The data line (today's consent facts). The phone sends the hashed email
   /// only with App Tracking Transparency allowed (`CloudSponsoredTracking`).
@@ -431,103 +517,6 @@ func cloudAdWindowPhrase(_ minutes: Int) -> String? {
   if minutes < 60 || minutes == 90 { return "for \(minutes) minutes" }
   if minutes % 60 == 0 && minutes < 1440 { return "for \(minutes / 60) hours" }
   return nil
-}
-
-// MARK: - A lane computer's menu: the price now and one sentence why
-
-/// "1 credit", "2.5 credits", "0.83 credits": a rate's count, exact to the
-/// hundredth and never rounded down like a balance (`words.count` on desktop),
-/// so a rate never reads lower than it is. `milli` in thousandths of the
-/// Medium-hour unit; `scale` the account's shown scale.
-func cloudRateCount(_ milli: Double, scale: Int) -> String {
-  let shown = cloudRateNumber(milli, scale: scale)
-  return "\(shown) \(shown == "1" ? "credit" : "credits")"
-}
-
-/// The number part of `cloudRateCount` (`cloudRateNumber` on desktop): "8", "2.5".
-func cloudRateNumber(_ milli: Double, scale: Int) -> String {
-  let shown = ((max(0, milli) / 1000 * Double(max(1, scale))) * 100).rounded() / 100
-  return shown.formatted(.number.precision(.fractionLength(0...2)).locale(Locale(identifier: "en_US")))
-}
-
-/// A product's price, both prices where they differ (`cloudRateText` on
-/// desktop, word for word): the first is the price paid with the setting now
-/// (`leadAd`, default the account's ads switch), the second the other one.
-/// `ads` nil (no Pricing v3, or a caller that shows one price): one price.
-func cloudRateText(fullMilli: Double, adMilli: Double?, ads: CloudPricingState.Ads?, scale: Int, unit: CloudRateUnit = .hour, leadAd: Bool? = nil) -> String {
-  let full = max(0, fullMilli)
-  let ad = adMilli.map { max(0, $0) }
-  let per: (Double) -> String = { "\(cloudRateCount($0, scale: scale)) \(unit.long)" }
-  let single = full == 0 ? "Free" : per(full)
-  guard let ads, ads.available, let ad, ad != full else { return single }
-  if leadAd ?? ads.on {
-    if ad == 0 { return "Free with ads · \(full == 0 ? "Free" : per(full)) with no ads" }
-    return "\(per(ad)) with ads · \(cloudRateNumber(full, scale: scale)) with no ads"
-  }
-  return "\(single) · \(ad == 0 ? "Free" : cloudRateNumber(ad, scale: scale)) with ads"
-}
-
-/// A Mac's or a computer's price now with the rates as fractions (a Mac's
-/// row comes an hour and reads a minute: its rate / 60, kept exact).
-struct CloudLanePriceNow: Equatable {
-  let isAd: Bool
-  let reason: String?
-  let rateMilli: Double
-  let otherRateMilli: Double
-  let adUntil: Double?
-
-  init(_ price: CloudPricingState.Price, perMinute: Bool) {
-    isAd = price.isAd
-    reason = price.reason
-    rateMilli = Double(price.rateMilli) / (perMinute ? 60 : 1)
-    otherRateMilli = Double(price.otherRateMilli) / (perMinute ? 60 : 1)
-    adUntil = price.adUntil
-  }
-}
-
-extension CloudAdPriceWords {
-  /// "4 credits a minute", "8 credits an hour", "Free": only the price paid now (`cloudPriceNowRate`).
-  func priceNowRate(_ rateMilli: Double, unit: CloudRateUnit) -> String {
-    rateMilli <= 0 ? "Free" : "\(cloudRateCount(rateMilli, scale: pricing.creditScale)) \(unit.long)"
-  }
-
-  /// The other price beside the price now, as the desktop menu says it: a
-  /// bare number when the price now carries the unit, the whole rate when
-  /// the price now is Free. Nil with one price.
-  func otherPrice(_ price: CloudLanePriceNow, unit: CloudRateUnit) -> String? {
-    guard pricing.ads.available, price.rateMilli != price.otherRateMilli else { return nil }
-    let other = price.otherRateMilli <= 0
-      ? "Free"
-      : price.rateMilli <= 0 ? priceNowRate(price.otherRateMilli, unit: unit) : cloudRateNumber(price.otherRateMilli, scale: pricing.creditScale)
-    return "\(other) \(price.isAd ? "with no ads" : "with ads")"
-  }
-
-  /// Why a computer has the price it has now, in one sentence, from the
-  /// server's fields only (`now`, `reason`, `adUntil`): `cloudPriceWhyLine`
-  /// on desktop, word for word. The price with ads says until when; the full
-  /// price says the server's reason, ads off included. Nil where there are
-  /// no ads or one price. `timeText` words a time ("3:40 PM").
-  func whyLine(_ price: CloudLanePriceNow, timeText: (Double) -> String) -> String? {
-    guard pricing.ads.available, price.rateMilli != price.otherRateMilli else { return nil }
-    if price.isAd {
-      let until = price.adUntil.map(timeText)
-      if !pricing.ads.on {
-        return until.map { "Ads are off, but an earlier ad time keeps the price with ads until \($0)." } ?? Self.adTimeLine
-      }
-      return until.map { "Price with ads until \($0), or later while you keep chatting." } ?? "Price with ads."
-    }
-    switch price.reason {
-    case "ads_off": return "Full price: ads are off in Settings."
-    case "no_ads_here": return nil
-    case "not_in_use":
-      return cloudAdWindowPhrase(pricing.ads.windowMinutes).map { "Full price: no chat used it \($0)." } ?? "Full price: no chat used it lately."
-    case "cli_session": return "Full price: a CLI session runs here."
-    case "automation": return "Full price: an automation runs here."
-    case "outside_agent": return "Full price: an outside agent works here."
-    case "unverified": return "Full price: ads cannot show on this connection."
-    default: return "Full price."
-    }
-  }
 }
 
 /// What a DAEX Cloud Mac costs while it isn't on (`cloudMacIdlePriceText`): nil while it runs.
@@ -665,11 +654,6 @@ func cloudStartSize(tierId: String?) -> CloudStartSize {
   return tierId == "small" ? .small : .usesCredits
 }
 
-extension CloudStartSize {
-  /// `cloudStartSize(tierId:)`, for a view whose own `cloudStartSize` hides that name.
-  init(tierId: String?) { self = cloudStartSize(tierId: tierId) }
-}
-
 /// The size an account-server computer runs at, from its kind and shape.
 func cloudStartSize(of instance: CloudServerInstance?, account: CloudPhoneAccount?) -> CloudStartSize {
   guard let instance else { return .unknown }
@@ -681,7 +665,7 @@ func cloudStartSize(of instance: CloudServerInstance?, account: CloudPhoneAccoun
 
 /// Pricing v3: a Small computer still runs at 0 credits. On a paid plan Small
 /// never uses credits; on Free it is free while ads are on here. With no
-/// `pricing` in the answer (the switch off, an older server): never, as before.
+/// `pricing` in the answer (the switch off, an older server): never.
 func cloudSmallRunsAtZero(_ account: CloudPhoneAccount) -> Bool {
   guard let pricing = account.pricing, !cloudFreePlanRefused(account) else { return false }
   return account.currentPlanId != "free" || (pricing.ads.available && pricing.ads.on)

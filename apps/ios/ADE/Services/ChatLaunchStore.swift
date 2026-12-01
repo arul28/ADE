@@ -143,11 +143,11 @@ final class ChatLaunchStore: ObservableObject {
 
   /// The launch whose chat runs under `sessionId`. For a chat launch the
   /// session id is the launch id, so the direct lookup is the common case.
+  /// A start the phone runs (a CLI's too) opens only on its launch's page:
+  /// its chat's or terminal's own id is that session, never its start.
   func entry(sessionId: String) -> ChatLaunchEntry? {
-    // A CLI start the phone runs opens on its launch's page too.
-    func opensPage(_ entry: ChatLaunchEntry) -> Bool { entry.snapshot.kind == .chat || entry.snapshot.runByPhone }
-    if let direct = entries[sessionId], opensPage(direct) { return direct }
-    return entries.values.first { opensPage($0) && $0.sessionId == sessionId }
+    if let direct = entries[sessionId], direct.snapshot.kind == .chat || direct.snapshot.runByPhone { return direct }
+    return entries.values.first { $0.snapshot.kind == .chat && !$0.snapshot.runByPhone && $0.sessionId == sessionId }
   }
 
   func snapshot(launchId: String) -> ChatLaunchSnapshot? {

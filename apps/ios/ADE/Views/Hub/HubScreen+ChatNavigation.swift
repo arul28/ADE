@@ -273,34 +273,51 @@ private struct HubChatCover: View {
         case .activated(let sessionStub):
           // A chat still being launched into a new lane shows its setup
           // first, then hands over to the chat for the same session id. A
-          // start this phone ran hands over to the chat it made, in place.
+          // start this phone ran hands over to the chat or terminal it made,
+          // in place.
           WorkChatLaunchGate(sessionId: target.chat.id) { handOver in
-          WorkSessionDestinationView(
-            sessionId: handOver?.sessionId ?? target.chat.id,
-            initialOpeningPrompt: handOver?.openingPrompt,
-            // The start sent the first message itself.
-            initialOpeningPromptDispatchHandled: handOver != nil,
-            initialOpeningDeliveryState: handOver?.deliveryState,
-            initialOpeningAttachments: handOver?.attachments ?? [],
-            // A chat roster row is authoritative enough to render and
-            // subscribe before CRR catches up. CLI rows intentionally pass nil
-            // here so the destination hydrates their real PTY-backed row.
-            initialSession: handOver == nil ? sessionStub : nil,
-            // A chat on another machine has no host summary on this phone;
-            // its roster row names the provider and model the composer shows.
-            initialChatSummary: handOver?.chat ?? (hubChatTargetIsOnOtherMachine(target, focusedMachineKey: syncService.focusedMachineKey)
-              ? target.chat.rosterChatSummary
-              : nil),
-            transitionNamespace: nil,
-            isLive: true,
-            navigationChrome: .pushedDetail,
-            lanes: target.lane.map { [$0.asLaneSummary()] } ?? [],
-            crossProjectContext: hubChatCoverCrossProjectContext(
-              target: target,
-              focusedMachineKey: syncService.focusedMachineKey,
-              isActiveProject: syncService.isActiveProject(target.project)
-            )
-          )
+            // A terminal on a machine that is not the focused one (now, not
+            // at Send) streams from that machine when its link can (Work's
+            // rule, `terminalOpening`).
+            switch handOver?.terminalOpening(sync: syncService) {
+            case .streamed(let remote):
+              TerminalSessionScreen(session: remote.session, laneName: remote.session.laneName, leading: .back, remoteTerminal: remote)
+                .environmentObject(syncService)
+            case .throughRow:
+              ADEEmptyStateView(
+                symbol: "terminal",
+                title: "CLI started",
+                message: "It runs on its machine. Open the project there to see it."
+              )
+              .adeScreenBackground()
+            case .focused, nil:
+              WorkSessionDestinationView(
+                sessionId: handOver?.sessionId ?? target.chat.id,
+                initialOpeningPrompt: handOver?.openingPrompt,
+                // The start sent the first message itself.
+                initialOpeningPromptDispatchHandled: handOver != nil,
+                initialOpeningDeliveryState: handOver?.deliveryState,
+                initialOpeningAttachments: handOver?.attachments ?? [],
+                // A chat roster row is authoritative enough to render and
+                // subscribe before CRR catches up. CLI rows intentionally pass nil
+                // here so the destination hydrates their real PTY-backed row.
+                initialSession: handOver != nil ? handOver?.terminal : sessionStub,
+                // A chat on another machine has no host summary on this phone;
+                // its roster row names the provider and model the composer shows.
+                initialChatSummary: handOver != nil ? handOver?.chat : (hubChatTargetIsOnOtherMachine(target, focusedMachineKey: syncService.focusedMachineKey)
+                  ? target.chat.rosterChatSummary
+                  : nil),
+                transitionNamespace: nil,
+                isLive: true,
+                navigationChrome: .pushedDetail,
+                lanes: target.lane.map { [$0.asLaneSummary()] } ?? [],
+                crossProjectContext: hubChatCoverCrossProjectContext(
+                  target: target,
+                  focusedMachineKey: syncService.focusedMachineKey,
+                  isActiveProject: syncService.isActiveProject(target.project)
+                )
+              )
+            }
           }
           .id(target.id)
         case .failed(let message):

@@ -214,8 +214,8 @@ struct CloudMachineFacts: View {
         // Pricing v3: what it costs now while awake, and why it has the full price while ads are on.
         // A Mac's row comes an hour from the server and reads a minute.
         if machine.isAwake, let adWords = CloudAdPriceWords(accountStore.account), let listed = adWords.pricing.computer(machine.instanceId) {
-          let price = machine.isMac ? CloudMacWords.pricePerMinute(listed) : listed
-          fact("Price", adWords.priceNow(price, unit: machine.isMac ? .minute : .hour))
+          let price = CloudShownPrice(computer: listed, mac: machine.isMac)
+          fact("Price", adWords.priceNow(price))
           if let reason = adWords.reasonLine(price) {
             GridRow {
               Color.clear.frame(width: 1, height: 1)

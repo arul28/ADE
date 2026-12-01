@@ -2,9 +2,11 @@ import type {
   AgentChatCodexApprovalPolicy,
   AgentChatCodexConfigSource,
   AgentChatCodexSandbox,
+  AgentChatDevinPermissionMode,
   AgentChatDroidPermissionMode,
   AgentChatEventEnvelope,
   AgentChatEventHistoryPage,
+  AgentChatMusePermissionMode,
   AgentChatPermissionMode,
   AgentChatSpawnKind,
 } from "./chat";
@@ -2954,6 +2956,10 @@ export type SyncStartCliSessionArgs = {
   provider: SyncCliLaunchProvider;
   permissionMode?: AgentChatPermissionMode | null;
   droidPermissionMode?: AgentChatDroidPermissionMode | null;
+  /** Muse's own mode; the host keeps it only for a Muse start (`trackedCliNativeModes`). */
+  musePermissionMode?: AgentChatMusePermissionMode | null;
+  /** Devin's terminal mode; the host keeps it only for a Devin start. */
+  devinPermissionMode?: AgentChatDevinPermissionMode | null;
   title?: string | null;
   initialInput?: string | null;
   cols?: number;

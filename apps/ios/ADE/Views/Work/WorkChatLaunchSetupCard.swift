@@ -328,9 +328,11 @@ struct WorkChatLaunchSetupCard: View {
         deleteConfirmationPresented = true
       case .discard:
         // Nothing of it is on the machine any more: no question to ask.
-        actions.onDelete()
+        actions.onDiscard()
       case .openChat:
         actions.onOpenChat()
+      case .openLane:
+        actions.onOpenLane()
       case .retry:
         actions.onRetry()
       case .startNow, .startAnyway:
@@ -351,6 +353,9 @@ enum WorkChatLaunchCardAction: Hashable {
   case discard
   /// A start the phone runs whose chat exists but whose first message failed.
   case openChat
+  /// A start the phone runs that may have made its agent in its lane, but
+  /// can't tell: look there instead of starting it twice.
+  case openLane
 
   var title: String {
     switch self {
@@ -361,6 +366,7 @@ enum WorkChatLaunchCardAction: Hashable {
     case .delete: return "Delete"
     case .discard: return "Discard"
     case .openChat: return "Open chat"
+    case .openLane: return "Open lane"
     }
   }
 
@@ -373,6 +379,7 @@ enum WorkChatLaunchCardAction: Hashable {
     case .delete: return "trash"
     case .discard: return "xmark"
     case .openChat: return "bubble.left"
+    case .openLane: return "rectangle.stack"
     }
   }
 }
@@ -382,19 +389,24 @@ struct WorkChatLaunchCardActions {
   var onRetry: () -> Void
   var onStartNow: () -> Void
   var onOpenChat: () -> Void = {}
+  var onDiscard: () -> Void = {}
+  var onOpenLane: () -> Void = {}
 }
 
 /// Which buttons the card offers. Running: Start now (while the environment
 /// runs) and Cancel. Failed: Retry, Start anyway (lane exists and the
 /// environment is what failed), Delete. A start the phone runs offers nothing
-/// while it runs (its calls cannot be taken back mid-way), and Retry plus
-/// Discard, or Open chat once its chat exists, when it failed.
+/// while it runs (its calls cannot be taken back mid-way). When it failed:
+/// Retry (unless a step may have happened and can't be checked), then Open
+/// chat once its chat exists, Open lane when its agent may run there, or
+/// Discard.
 func workChatLaunchCardActions(_ launch: ChatLaunchSnapshot) -> [WorkChatLaunchCardAction] {
   guard !launch.agentStarted else { return [] }
   if launch.runByPhone {
     guard launch.phase == .failed else { return [] }
-    let retry: [WorkChatLaunchCardAction] = launch.retryBlocked ? [] : [.retry]
-    return retry + [launch.sessionCreated ? .openChat : .discard]
+    if launch.sessionCreated { return launch.retryBlocked ? [.openChat] : [.retry, .openChat] }
+    if launch.retryBlocked { return launch.laneCreated ? [.openLane, .discard] : [.discard] }
+    return [.retry, .discard]
   }
   switch launch.phase {
   case .running, .awaitingClient:

@@ -125,7 +125,6 @@ import {
 import {
   devinPermissionModeFromAcpPermissionMode,
   devinPermissionModeFromLegacyPermissionMode,
-  legacyPermissionModeFromDevinPermissionMode,
   musePermissionModeFromLegacyPermissionMode,
   nativePermissionToCliMode,
   resolveModelPermissionValue,
@@ -686,8 +685,9 @@ import {
 } from "../../../shared/claudeSessionQuota";
 import {
   applyUnifiedPermissionToNativeControls,
+  cliNativeModeFields,
+  cliPermissionModeForProvider,
   defaultNativeControls,
-  devinModeFromControls,
   openCodePermissionModeForDevin,
   summarizeNativeControls as summarizeNativeLaunchControls,
 } from "../../lib/nativeLaunchControls";
@@ -2699,17 +2699,6 @@ function legacyPermissionModeToDroidPermissionMode(
   if (mode === "default") return "auto-medium";
   if (mode === "full-auto") return "auto-high";
   return undefined;
-}
-
-function cliPermissionModeFromNativeControls(provider: CliProvider, controls: NativeControlState): AgentChatPermissionMode {
-  // A Devin terminal has Normal, which a chat reads as Ask.
-  if (provider === "devin") {
-    return legacyPermissionModeFromDevinPermissionMode(devinModeFromControls(controls, "cli")) ?? "default";
-  }
-  // AGI rides `droidPermissionMode` on the launch; the word keeps the narrower
-  // rung it always had for any reader of the word alone.
-  if (provider === "droid" && controls.droidPermissionMode === "agi") return "default";
-  return summarizeNativeLaunchControls(provider, controls).permissionMode ?? "default";
 }
 
 function formatWorkCliAttachmentManifest(attachments: AgentChatFileRef[]): string {
@@ -15058,11 +15047,9 @@ export function AgentChatPane({
         startupDelayMs: workCliStartupDelayMs,
         runtimeCliLaunch: {
           provider,
-          permissionMode: cliPermissionModeFromNativeControls(provider, prepared.nativeControls),
-          // Droid's own level, so AGI reaches the terminal as picked.
-          ...(provider === "droid" && prepared.nativeControls.droidPermissionMode
-            ? { droidPermissionMode: prepared.nativeControls.droidPermissionMode }
-            : {}),
+          permissionMode: cliPermissionModeForProvider(provider, prepared.nativeControls),
+          // Droid's level and Devin's terminal mode, so AGI, Normal, Ask and Smart reach the CLI as picked.
+          ...cliNativeModeFields(provider, prepared.nativeControls),
           ...(cliSessionId ? { sessionId: cliSessionId } : {}),
           model: launchTarget.launchModelId,
           reasoningEffort,
@@ -15089,7 +15076,7 @@ export function AgentChatPane({
           fastMode: fastModeAllowedForComposer && supportsFastMode && prepared.fastMode,
         })
       : runtimeModel;
-    const permissionMode = cliPermissionModeFromNativeControls(provider, prepared.nativeControls);
+    const permissionMode = cliPermissionModeForProvider(provider, prepared.nativeControls);
     const cliPrompt = buildWorkCliInitialPrompt({
       text: prepared.finalText,
       attachments: prepared.selectedAttachments,
@@ -15104,12 +15091,8 @@ export function AgentChatPane({
       runtimeCliLaunch: {
         provider,
         permissionMode,
-        // Devin's own terminal mode, so Normal, Ask and Smart reach the CLI as picked.
-        ...(provider === "devin" ? { devinPermissionMode: devinModeFromControls(prepared.nativeControls, "cli") } : {}),
-        // Droid's own level, so AGI reaches the terminal as picked.
-        ...(provider === "droid" && prepared.nativeControls.droidPermissionMode
-          ? { droidPermissionMode: prepared.nativeControls.droidPermissionMode }
-          : {}),
+        // Droid's level and Devin's terminal mode, so AGI, Normal, Ask and Smart reach the CLI as picked.
+        ...cliNativeModeFields(provider, prepared.nativeControls),
         ...(cliSessionId ? { sessionId: cliSessionId } : {}),
         model: launchModel,
         reasoningEffort: prepared.reasoningEffort,

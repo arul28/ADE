@@ -135,25 +135,28 @@ function tint(color: string, alpha: number): string {
 /**
  * A machine's platform logo. `platform` is a `MachinePlatform` or any raw hint
  * `machinePlatform` reads ("darwin", "win32-x64"…). An unknown platform draws
- * `fallback` (a plain desktop when `true`), else nothing.
+ * `fallback` (a plain desktop when `true`), else nothing. `title` names the
+ * logo for a screen reader where no text beside it says the platform.
  */
 export function MachinePlatformLogo({
   platform,
   size,
   weight = "fill",
   fallback = false,
+  title,
 }: {
   platform: string | null | undefined;
   size: number;
   weight?: "fill" | "bold";
   fallback?: boolean;
+  title?: string;
 }) {
-  const props = { size, weight };
+  const props = { size, weight, className: "shrink-0", ...(title ? { role: "img", "aria-label": title } : {}) };
   const kind = machinePlatform(platform);
   if (kind === "mac") return <PhosphorAppleLogo {...props} />;
   if (kind === "windows") return <WindowsLogo {...props} />;
   // Tux, the real Linux mark (Phosphor's LinuxLogo is not it).
-  if (kind === "linux") return <BrandMark brand="linux" size={size} />;
+  if (kind === "linux") return <BrandMark brand="linux" size={size} {...(title ? { title } : {})} />;
   return fallback ? <Desktop {...props} /> : null;
 }
 
