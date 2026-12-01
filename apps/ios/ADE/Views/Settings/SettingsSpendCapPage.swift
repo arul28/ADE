@@ -596,8 +596,9 @@ struct SettingsSpendCapEditor: View {
       totalsNote = nil
       return
     }
-    let projectRowZone = projectZone ?? allZone ?? .current
-    let allRowZone = allZone ?? projectZone ?? .current
+    // Each row counts in the zone Save gives it: its own, else the phone's.
+    let projectRowZone = projectZone ?? .current
+    let allRowZone = allZone ?? .current
     let starts = SpendCapPeriods.starts(zone: projectRowZone)
     do {
       var read = try await client.totals(repoKey: repoKey, day: starts.day, week: starts.week)

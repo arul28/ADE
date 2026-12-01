@@ -69521,10 +69521,11 @@ export function createAgentChatService(args: {
     // steer() (which has no disk gate of its own), so checking after the route
     // would let critical/exhausted pressure keep appending user input and
     // driving provider work for active sessions while only idle sends paused.
-    // The route the spend cap was checked on; a CTO that moves back to its
-    // main model below is checked again on that one.
+    // A new turn (never a steer) asks the spend cap, on the route the turn
+    // will really use: the check runs after the last await before the turn
+    // starts (a CTO may move back to its main model first).
     const capRoute = (): string => [managed.session.provider, managed.session.modelId ?? managed.session.model ?? "", managed.session.instanceId ?? ""].join("\u0000");
-    let capCheckedRoute: string | null = null;
+    let capCheckDue = false;
     if (routableText) {
       const diskDecision = diskPressureMonitor?.canPerform("chat_turn");
       if (diskDecision && !diskDecision.allowed) {
@@ -69561,15 +69562,7 @@ export function createAgentChatService(args: {
           emitLaunchRouteSendFailure(managed, args, signedOut);
           return;
         }
-        // The spend cap, before a new turn starts (never for a steer).
-        // The route as it was when checked: one that changes during the check is checked again below.
-        const checkedRoute = capRoute();
-        const capRefusal = await spendCap.refuse(managed, args);
-        if (capRefusal) {
-          throwForScheduledWakeRefusal(capRefusal);
-          return;
-        }
-        capCheckedRoute = checkedRoute;
+        capCheckDue = true;
       }
     }
     // A user-originated message clears the lifecycle markers (settled /
@@ -69633,15 +69626,18 @@ export function createAgentChatService(args: {
       && managed.ctoFallbackIndex == null && !ctoThreadIsBusy(managed)) {
       await applyCtoAccountChoice(managed, ctoStateService.getIdentity().modelPreferences?.instanceId);
     }
-    if (capCheckedRoute !== null && capRoute() !== capCheckedRoute) {
+    await refreshCtoLiveStateForTurn(args.sessionId);
+    if (!options?.preparedMessage) await recoverMissingLaneWorktree(managed);
+    // The route can change while the check waits; the turn starts only on a
+    // route the cap has answered for.
+    for (let checkedRoute: string | null = null; capCheckDue && checkedRoute !== capRoute();) {
+      checkedRoute = capRoute();
       const capRefusal = await spendCap.refuse(managed, args);
       if (capRefusal) {
         throwForScheduledWakeRefusal(capRefusal);
         return;
       }
     }
-    await refreshCtoLiveStateForTurn(args.sessionId);
-    if (!options?.preparedMessage) await recoverMissingLaneWorktree(managed);
     assertUsageLimitReleased(managed, options?.releasingHeldSteer);
     if (options?.releasingHeldSteer) assertExpectedTurn(managed, args.expectedTurnId);
     const prepared = options?.preparedMessage

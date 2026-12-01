@@ -281,7 +281,8 @@ export function createBudgetCapService({
     }
     // One folder can be spelled two ways (case and separators on Windows and macOS).
     const rootKey = pathKey(projectRoot);
-    const rows = read.filter((row) => row.projectRoot != null && pathKey(row.projectRoot) === rootKey);
+    // A row from disk may hold anything; only a string root can match.
+    const rows = read.filter((row) => typeof row.projectRoot === "string" && pathKey(row.projectRoot) === rootKey);
     ledgerCache = { at: now(), weekStart, generation, rows };
     return rows;
   }
