@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import type { OpenProjectBinding } from "../../../shared/types";
 import type { ChatDeviceSources, DeviceKind } from "../../../shared/types/deviceSources";
 import { normalizeChatDeviceSources } from "../../../shared/types/deviceSources";
@@ -8,6 +8,7 @@ import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { ipcErrorMessage } from "../../lib/format";
 import { isAdeCloudComputer, machineLabelForBinding } from "../../state/adeCloudLaneIndex";
+import { useRemoteConnectionMark } from "../../state/projectMachines";
 import { showToast } from "../app/toast/toastStore";
 import { BRAND } from "../../../shared/brand";
 
@@ -242,6 +243,20 @@ export function useChatDeviceSources(
     readEntry(ensureEntry(sessionId, pin));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, sessionId, pinKey]);
+  // A read that failed (the machine was away) leaves the choice unknown. When
+  // the connection to the chat's machine comes back (a new connection mark,
+  // e.g. a cloud computer's brain after a wake), read again. No timer.
+  const connectionMark = useRemoteConnectionMark(pin?.kind === "remote" ? pin.targetId : null);
+  const lastMarkRef = useRef(connectionMark);
+  useEffect(() => {
+    const previous = lastMarkRef.current;
+    lastMarkRef.current = connectionMark;
+    if (!connectionMark || previous === connectionMark) return;
+    if (!active || !sessionId) return;
+    const entry = ensureEntry(sessionId, pin);
+    if (entry.sources == null && !entry.unsupported) readEntry(entry);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectionMark, active, sessionId, pinKey]);
   const refresh = useCallback(() => {
     if (sessionId) readEntry(ensureEntry(sessionId, pin));
     // eslint-disable-next-line react-hooks/exhaustive-deps
