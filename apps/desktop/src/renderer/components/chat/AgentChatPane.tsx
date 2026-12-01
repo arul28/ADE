@@ -18136,11 +18136,14 @@ export function AgentChatPane({
         machineRests: chatComputerRestingRef.current,
         machineName: chatMachineNameRef.current,
       });
-      if (deviceHeld.stagedHeldPaths.length) {
-        for (const path of deviceHeld.stagedHeldPaths) sentHeldAttachmentPathsRef.current.add(path);
+      // Copied files (held here, or saved on another machine) go by their paths on the chat's machine.
+      if (deviceHeld.attachments !== attachmentsSnapshot) {
         attachmentsSnapshot = deviceHeld.attachments;
         unsentRestoreAtSend.attachments = attachmentsSnapshot;
         if (!isLiteralSlashCommand) selectedAttachmentsForOptimistic = attachmentsSnapshot;
+      }
+      if (deviceHeld.stagedHeldPaths.length) {
+        for (const path of deviceHeld.stagedHeldPaths) sentHeldAttachmentPathsRef.current.add(path);
         releaseSentHeldAttachments(sentHeldAttachmentPathsRef.current, optimisticOutgoingMessageRef.current, attachmentsRef.current);
       }
       const commentsHandedOver = deviceHeld.commentsHandedOver;
