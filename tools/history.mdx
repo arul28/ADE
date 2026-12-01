@@ -4,11 +4,11 @@ description: "A per-project timeline with two surfaces: a commit graph for each 
 icon: "clock-rotate-left"
 ---
 
-The **History** tab is your project's timeline. It has two surfaces sharing one page: a **Commits** view — a GitKraken-style commit graph for the focused lane — and an **Activity** view that merges operations, chat sessions, and CTO sessions into one feed. Use it to recover context, audit agent work, or recover from a lane that wandered off.
+The **History** tab is your project's timeline. It has two surfaces sharing one page: a **Commits** view, a GitKraken-style commit graph for the focused lane, and an **Activity** view that merges operations, chat sessions, and CTO sessions into one feed. Use it to recover context, audit agent work, or recover from a lane that wandered off.
 
 ## Commits
 
-The Commits surface draws the commit DAG for whichever lane you pick from the toolbar. Each row shows the short SHA, optional `HEAD` and merge pills, branch ref pills, the subject, the author, and a relative timestamp — laid out as a virtualized graph that stays fast on long histories.
+The Commits surface draws the commit DAG for whichever lane you pick from the toolbar. Each row shows the short SHA, optional `HEAD` and merge pills, branch ref pills, the subject, the author, and a relative timestamp: laid out as a virtualized graph that stays fast on long histories.
 
 Right-click any commit (or use the actions strip in the detail panel) for a full set of git actions:
 
@@ -27,7 +27,7 @@ Right-click any commit (or use the actions strip in the detail panel) for a full
   </Card>
 </CardGroup>
 
-A search box above the graph supports bare text plus prefixed keys — `message:`, `author:` (or `@`), `commit:` (or `#`), `branch:`, `parent:`, and filters like `is:merge`, `is:local`, `is:pushed`. The Commits toolbar also carries a **lane git actions** menu for fetch, pull, push, rename, archive, rebase, and other lane-scoped operations without leaving History.
+A search box above the graph supports bare text plus prefixed keys: `message:`, `author:` (or `@`), `commit:` (or `#`), `branch:`, `parent:`, and filters like `is:merge`, `is:local`, `is:pushed`. The Commits toolbar also carries a **lane git actions** menu for fetch, pull, push, rename, archive, rebase, and other lane-scoped operations without leaving History.
 
 <Tip>
 The Commits view also exposes per-lane **undo / redo** for the last HEAD-changing operation. DAEX re-reads HEAD before it touches git and refuses if the branch moved since, so a reset never clobbers work you did afterward.
@@ -35,7 +35,7 @@ The Commits view also exposes per-lane **undo / redo** for the last HEAD-changin
 
 ## Activity
 
-The Activity surface is a unified feed. It combines recorded **operations** — discrete, typed actions that changed state — with synthesized rows pulled from chat sessions and CTO snapshots, sorted newest-first.
+The Activity surface is a unified feed. It combines recorded **operations** (discrete, typed actions that changed state) with synthesized rows pulled from chat sessions and CTO snapshots, sorted newest-first.
 
 | Source | Examples |
 |--------|----------|
@@ -45,10 +45,14 @@ The Activity surface is a unified feed. It combines recorded **operations** — 
 | **Chat sessions** | Agent chats, with provider, model, and status. |
 | **CTO** | CTO chat sessions with their provider, model, and status. |
 
-Pick from three view modes — **Graph** (per-lane swimlanes), **List** (a sortable table), or **Compact** (one dense line per event). A **scope** selector sets how much detail shows (Key → Standard → Detailed → All), and you can further filter by lane, category, status, and time range, or search across labels, kinds, and metadata. Running events auto-refresh while the tab is focused.
+Pick from three view modes: **Graph** (per-lane swimlanes), **List** (a sortable table), or **Compact** (one dense line per event). A **scope** selector sets how much detail shows (Key → Standard → Detailed → All), and you can further filter by lane, category, status, and time range, or search across labels, kinds, and metadata. Running events auto-refresh while the tab is focused.
+
+<Frame caption="Activity in Graph mode for all lanes: one swimlane per lane, with each chat's status.">
+  <img src="/media/current/history.jpg" alt="History's Activity view in Graph mode with three chat events across three lanes" />
+</Frame>
 
 <Note>
-Synthesized chat and CTO rows are rebuilt on every refresh for display only — they're never written into the operations table, and they don't appear in an export.
+Synthesized chat and CTO rows are rebuilt on every refresh for display only: they're never written into the operations table, and they don't appear in an export.
 </Note>
 
 ## Export
@@ -69,7 +73,7 @@ Export the operations history to **CSV or JSON** with the current lane and statu
 </AccordionGroup>
 
 <Note>
-History is local project evidence — it makes agent work inspectable. The Commits view reads real `git log`; it doesn't replace Git history or GitHub review.
+History is local project evidence: it makes agent work inspectable. The Commits view reads real `git log`; it doesn't replace Git history or GitHub review.
 </Note>
 
 <CardGroup cols={2}>

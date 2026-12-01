@@ -1,0 +1,74 @@
+---
+title: "Grok"
+description: "Run xAI's Grok CLI in DAEX as a chat or in a terminal, with your Grok login or an xAI API key."
+icon: "x-twitter"
+---
+
+Grok is xAI's coding agent CLI. DAEX runs its own pinned copy for each machine, downloaded the first time it is needed, with Grok's self-update turned off, and drives chats over the Agent Client Protocol (ACP).
+
+<Frame caption="Grok in Settings › Providers: its sign-in, status and models on this machine.">
+  <img src="/media/current/provider-grok.jpg" alt="The Grok page in DAEX Settings › Providers" />
+</Frame>
+
+## Connect
+
+<Steps>
+  <Step title="Open Settings › Providers › Grok">
+    Pick the machine at the top. An existing `grok login` on that machine (in `GROK_HOME`, default `~/.grok`) is reused.
+  </Step>
+  <Step title="Sign in or add a key">
+    Choose **Sign in** to run `grok login` (a device code) with DAEX's copy, or add an xAI API key (`XAI_API_KEY`) in the **API keys** panel. A login wins over the key.
+  </Step>
+</Steps>
+
+- **DAEX Cloud.** Sign-ins from your computers reach your cloud computers. You can also save an xAI API key for DAEX Cloud.
+
+## Chat and CLI
+
+| Surface | How DAEX runs it | What DAEX sees |
+|---|---|---|
+| **Chat** | `grok agent stdio` on DAEX's shared ACP host. | Typed events: turns, tool calls, subagents, approvals, compaction, usage and cost. |
+| **CLI** | The `grok` program in a DAEX terminal. | The screen only. Turn status is read from output and quiet time. |
+
+## Permission modes
+
+| Mode | What it does | Chat | CLI |
+|---|---|:-:|:-:|
+| **Plan** | Read-only planning. In chats Grok runs in its asking mode with DAEX's plan guidance. | Yes | Yes |
+| **Ask** | Asks before every write and command. | Yes | Yes |
+| **Accept edits** | Edits run without asking; commands still ask. | Yes | Yes |
+| **Auto** | Grok judges which actions are safe and asks for the rest. | Yes | Yes |
+| **Full access** | Nothing prompts. In chats DAEX approves each request for you and records it in the transcript. | Yes | Yes |
+
+Grok can read permission rules from your Claude Code settings. DAEX turns that off for its Grok sessions, so a Claude `defaultMode` never quietly loosens Grok, and it posts a notice if Grok writes or runs something without asking in an asking mode. See [Permissions](/configuration/permissions).
+
+## Models
+
+The picker lists the models Grok reports for your account, with reasoning effort. Grok can also run on another source through a [custom provider](/configuration/ai-providers#custom-providers).
+
+## Known limits
+
+- Grok chats take images on recent models; older ones (such as grok-4.5) drop the image, and the chat says so. Audio is not supported.
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Grok shows as not signed in">
+    Choose **Sign in** again and approve the device code, or check `XAI_API_KEY`. Then choose **Refresh**.
+  </Accordion>
+  <Accordion title="A notice says the session ran unsupervised">
+    Grok wrote or ran something without asking while in an asking mode. That can also come from an "always allow" you gave in Grok's own CLI for this project. Check the transcript, and switch to Plan or Ask if needed.
+  </Accordion>
+  <Accordion title="Grok ignored an image">
+    The model you picked does not take images. Switch to a newer Grok model.
+  </Accordion>
+</AccordionGroup>
+
+<CardGroup cols={2}>
+  <Card title="AI providers" icon="brain" href="/configuration/ai-providers">
+    Sign-ins, API keys, custom providers and free models.
+  </Card>
+  <Card title="Agents and models" icon="robot" href="/concepts/agents-and-models">
+    All 13 agents, chats vs CLI sessions, and the model picker.
+  </Card>
+</CardGroup>

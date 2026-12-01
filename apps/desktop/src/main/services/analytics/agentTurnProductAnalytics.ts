@@ -13,6 +13,8 @@ import { derivedEventId } from "./analyticsEventId";
 import { detectInstallSource } from "./installSource";
 import { classifyProviderAccountRefusal } from "../../../shared/providerAccountRefusal";
 import { isFreeModelId } from "../../../shared/freeModels";
+import { isRestartResumeScheduleId } from "../../../shared/chatScheduledWork";
+import type { AgentChatEventMetadata } from "../../../shared/types/chat";
 
 type AgentTurnAnalytics = Pick<ProductAnalyticsService, "captureInternal">;
 
@@ -479,6 +481,10 @@ export const TURN_FAILURE_KINDS = [
   // Cursor Cloud Agents). Read before the category: these refusals also say
   // "authentication required" and carry a 403.
   "plan",
+  // A resume of a conversation the provider no longer has (Claude's "No
+  // conversation found with session ID", an ACP agent's "Unknown sessionId"):
+  // a fresh thread fixes it, not a retry or a sign-in.
+  "session_lost",
   "other",
 ] as const;
 export type TurnFailureKind = (typeof TURN_FAILURE_KINDS)[number];
@@ -490,11 +496,22 @@ export type TurnFailureKind = (typeof TURN_FAILURE_KINDS)[number];
  */
 const TEXT_KINDS: ReadonlyArray<readonly [RegExp, TurnFailureKind]> = [
   // A turn sent while one runs. First: the message can quote the running turn's error.
-  [/turn (?:is )?already active|already has an active (?:writer|run)|is still responding/i, "busy"],
+  [/turn (?:is )?already active|already has an active (?:writer|run)|is still responding|wait for the current answer to finish/i, "busy"],
+  // A resumed conversation the provider has lost. Above the timeout and network
+  // rows: the message carries a session id, never a cause of its own.
+  [/no conversation found with session id|unknown session ?id|session (?:id )?not found|conversation not found|thread not found|no rollout found/i, "session_lost"],
+  // Claude Code refuses to skip permission prompts as root (a container, sudo).
+  [/cannot be used with root\/sudo privileges/i, "permission"],
+  // Copilot's sandbox refusing a path or host (its remediation sentence).
+  [/review copilot's sandbox policy|allow outbound network access in copilot's sandbox/i, "permission"],
+  // Copilot's typed `policy` error, in its diagnostics line: an organisation
+  // or plan policy that turned the feature or model off. Signing in again does not fix it.
+  [/(?:^|\s·\s)type policy$/im, "plan"],
   // A conversation or an answer the model could not fit (OpenCode's compaction
   // too). Above the usage limit, whose "limit reached" also matches
   // "context limit reached" and "output token limit reached".
-  [/context (?:length|window|limit)|prompt is too long|input is too long|too many (?:input )?tokens|maximum context|context_length_exceeded|exceeds? (?:the )?(?:model'?s? )?(?:maximum )?context|output token limit|compaction (?:summary|produced)|still truncated|max_context|exceeds processor budget/i, "context_too_long"],
+  // Copilot's typed `context_limit` reaches here as its diagnostics' "type context_limit".
+  [/context[ _](?:length|window|limit)|prompt is too long|input is too long|too many (?:input )?tokens|maximum context|context_length_exceeded|exceeds? (?:the )?(?:model'?s? )?(?:maximum )?context|output token limit|compaction (?:summary|produced)|still truncated|max_context|exceeds processor budget/i, "context_too_long"],
   // A plan's usage limit. Codex writes "You’ve hit your usage limit" with a typographic apostrophe.
   [/usage limit|limit (?:has been )?reached|hit your (?:\w+ )?limit/i, "rate_limit"],
   // An account with no money left.
@@ -511,8 +528,12 @@ const TEXT_KINDS: ReadonlyArray<readonly [RegExp, TurnFailureKind]> = [
   [/ECONNRESET|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|network (?:error|request failed)|getaddrinfo/i, "network"],
   // Last: many of the errors above also say that something timed out. ADE's
   // own waits say "did not answer within".
-  [/timed? ?out|timeout|deadline exceeded|ETIMEDOUT|did not answer within|did not (?:become ready|respond) in time/i, "timeout"],
+  // Claude's "Subprocess initialization did not complete within 60000ms".
+  [/timed? ?out|timeout|deadline exceeded|ETIMEDOUT|did not (?:answer|complete) within|did not (?:become ready|respond) in time/i, "timeout"],
 ];
+
+/** An account out of money, in the words a plan refusal can also carry (`classifyProviderAccountRefusal`). */
+const NO_CREDITS = /insufficient (?:account )?(?:funds|credits?|balance)|(?:run|ran) out of credits|payment required|add credits/i;
 
 /**
  * A failed turn's `error_kind`, from the provider classifier's category and the
@@ -529,7 +550,9 @@ export function turnFailureKind(
   // A plan refusal reads as a sign-in to the classifier (a 403, "authentication
   // required"), but signing in again does not fix it. A rate limit that also
   // offers an upgrade stays a rate limit.
-  if (refusal === "plan" && fromCategory !== "rate_limit") return "plan";
+  // An account with no credits left is a plan refusal to the card, but its
+  // kind stays `budget`, as it was before the refusal table named it.
+  if (refusal === "plan" && fromCategory !== "rate_limit") return NO_CREDITS.test(words) ? "budget" : "plan";
   // A category the classifier is sure of (a sign-in, a rate limit) wins; the
   // words only refine its two catch-alls.
   if (fromCategory !== "network" && fromCategory !== "other") return fromCategory;
@@ -539,6 +562,45 @@ export function turnFailureKind(
   const fromText = TEXT_KINDS.find(([pattern]) => pattern.test(words))?.[1];
   if (fromText) return fromText;
   return fromCategory;
+}
+
+/**
+ * Why a `busy` turn was refused, as a closed `busy_reason`: another process
+ * holds the thread's writer (Codex's "thread … already has an active writer",
+ * often a second app-server after a version switch), or a turn of this chat is
+ * still running. Null for any other kind. Only the reason leaves, never the text.
+ */
+export type TurnBusyReason = "writer_lock" | "turn_active";
+export function turnBusyReason(kind: TurnFailureKind | null | undefined, text: string | null | undefined): TurnBusyReason | null {
+  if (kind !== "busy") return null;
+  return /already has an active writer/i.test(text ?? "") ? "writer_lock" : "turn_active";
+}
+
+/**
+ * What started a turn, as a closed `trigger` on its turn events: a person's
+ * message, DAEX continuing a chat a restart cut off, a scheduled wake (the
+ * agent's own wake, a routine, a usage-limit auto-resume), an automation run,
+ * or any other host-sent message (a relay, a subagent report, a recovery).
+ * Without it a restart resume that failed read as a person's failed message.
+ */
+export const TURN_TRIGGERS = ["user", "restart_resume", "scheduled_wake", "automation", "other"] as const;
+export type TurnTrigger = (typeof TURN_TRIGGERS)[number];
+
+/**
+ * The trigger of the turn a `user_message` starts, from its host-set metadata.
+ * `personAuthored` is the chat service's own reading of the same metadata
+ * (`isPersonAuthoredUserMessage`).
+ */
+export function turnTriggerOf(
+  metadata: AgentChatEventMetadata | null | undefined,
+  personAuthored: boolean,
+): TurnTrigger {
+  if (metadata?.automationRun) return "automation";
+  const scheduleId = metadata?.scheduledWake?.scheduleId;
+  if (scheduleId !== undefined) return isRestartResumeScheduleId(scheduleId) ? "restart_resume" : "scheduled_wake";
+  // Resume now on a usage limit is a person's press.
+  if (metadata?.usageLimitResume === "manual") return "user";
+  return personAuthored ? "user" : "other";
 }
 
 function failedTurnKind(event: AgentChatTurnSettledEvent): TurnFailureKind {
@@ -552,6 +614,7 @@ export function captureAgentTurnSettledAnalytics(args: {
 }): void {
   const { analytics, projectId, event } = args;
   const feature = event.sessionSurface === "automation" ? "automations" : "chat";
+  const trigger: TurnTrigger | null = event.sessionSurface === "automation" ? "automation" : event.trigger ?? null;
   const outcome = event.status === "completed"
     ? "completed"
     : event.status === "interrupted"
@@ -580,6 +643,7 @@ export function captureAgentTurnSettledAnalytics(args: {
       costUsd: event.costUsd ?? null,
       durationMs: event.durationMs ?? null,
       errorKind: event.status === "failed" ? failedTurnKind(event) : null,
+      trigger,
     },
   });
 
@@ -617,6 +681,7 @@ export function captureAgentTurnSettledAnalytics(args: {
       outcome,
       provider: event.provider,
       source: "runtime",
+      ...(trigger ? { trigger } : {}),
     },
   });
 
@@ -647,6 +712,7 @@ export function captureAgentTurnSettledAnalytics(args: {
   }
 
   if (event.status !== "failed") return;
+  const errorKind = failedTurnKind(event);
   analytics.captureInternal({
     event: "ade_error",
     surface: "api",
@@ -656,7 +722,9 @@ export function captureAgentTurnSettledAnalytics(args: {
     minimumIntervalMs: 24 * 60 * 60_000,
     properties: {
       feature,
-      error_kind: failedTurnKind(event),
+      error_kind: errorKind,
+      ...(errorKind === "busy" && event.errorBusyReason ? { busy_reason: event.errorBusyReason } : {}),
+      ...(trigger ? { trigger } : {}),
       outcome: "failure",
       recoverable: true,
       source: "runtime",

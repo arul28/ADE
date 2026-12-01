@@ -76,6 +76,8 @@ async function walkDocs(dir, docFiles) {
   }
 }
 
+const docsStaticPrefixPattern = /^\/docs\/(?:media|assets|logo)\//;
+
 export function normalizeTarget(rawTarget, fromFile) {
   const stripped = rawTarget.split("#")[0]?.split("?")[0] ?? "";
   if (stripped === "…" || stripped === "...") return null;
@@ -87,7 +89,11 @@ export function normalizeTarget(rawTarget, fromFile) {
   }
 
   if (stripped.startsWith("/")) {
-    return { absolute: stripped, source: rawTarget, fromFile };
+    // The docs are served under ade-app.dev/docs, so a static file in the
+    // repo's media/, assets/ or logo/ folder is also reachable as
+    // /docs/<folder>/... (the form component image props need).
+    const absolute = docsStaticPrefixPattern.test(stripped) ? stripped.slice("/docs".length) : stripped;
+    return { absolute, source: rawTarget, fromFile };
   }
 
   // `fromFile` is already a forward-slash route id, so posix path maths applies
@@ -145,6 +151,10 @@ function collectConfigTargets(config) {
 
 const inlineHrefPattern = /\b(?:href|src)=["']([^"']+)["']/g;
 const markdownLinkPattern = /!?\[[^\]]*\]\(([^)]+)\)/g;
+// Mintlify rewrites `<img src>` and markdown images to its CDN, but passes a
+// component's image prop (`<Card img="...">`) to the browser untouched. A
+// root path there resolves against ade-app.dev, not the /docs mount, and 404s.
+const componentImagePattern = /<[A-Z][A-Za-z]*\b[^>]*?\b(?:img|image)=["']([^"']+)["']/g;
 const leakedAgentMarkupPattern = /<\/(?:invoke|content)>|<parameter\b|antml:/g;
 
 function lineNumberForIndex(content, index) {
@@ -174,7 +184,17 @@ async function validateLinks({ docFiles, routeSet, docsConfig, errors }) {
       }
     }
 
-    for (const pattern of [inlineHrefPattern, markdownLinkPattern]) {
+    if (file.endsWith(".mdx")) {
+      componentImagePattern.lastIndex = 0;
+      let imageMatch;
+      while ((imageMatch = componentImagePattern.exec(content)) !== null) {
+        const rawTarget = imageMatch[1]?.trim() ?? "";
+        if (!rawTarget.startsWith("/") || docsStaticPrefixPattern.test(rawTarget)) continue;
+        errors.push(`${file}:${lineNumberForIndex(content, imageMatch.index)}: component image ${rawTarget} 404s under the /docs mount; write /docs${rawTarget}`);
+      }
+    }
+
+    for (const pattern of [inlineHrefPattern, markdownLinkPattern, componentImagePattern]) {
       pattern.lastIndex = 0;
       let match;
       while ((match = pattern.exec(content)) !== null) {

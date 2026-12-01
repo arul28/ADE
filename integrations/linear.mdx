@@ -4,7 +4,7 @@ description: "Connect a Linear workspace to browse and search issues, attach the
 icon: "layers"
 ---
 
-Connect Linear when your planning and review loop already runs through Linear issues. Once connected, you can browse and search issues from inside DAEX, attach an issue to a lane or a chat, and let DAEX carry that link through the branch name, commit messages, and the PR — so Linear links the work back to the issue. An optional live-status round-trip reflects an agent's progress back into Linear.
+Connect Linear when your planning and review loop already runs through Linear issues. Once connected, you can browse and search issues from inside DAEX, attach an issue to a lane or a chat, and let DAEX carry that link through the branch name, commit messages, and the PR, so Linear links the work back to the issue. An optional live-status round-trip reflects an agent's progress back into Linear.
 
 ## What the integration does
 
@@ -16,7 +16,7 @@ Connect Linear when your planning and review loop already runs through Linear is
     Connect a Linear issue to a lane or chat. DAEX derives the lane and branch name and attaches the issue as context.
   </Card>
   <Card title="Commit & PR linkbacks" icon="code-pull-request">
-    Connected lanes prefix commits with the issue reference and seed the PR title and body so Linear links the work back — and closes the issue on merge if you choose.
+    Connected lanes prefix commits with the issue reference and seed the PR title and body so Linear links the work back, and closes the issue on merge if you choose.
   </Card>
   <Card title="Live status (optional)" icon="arrow-right-arrow-left">
     When enabled, DAEX moves the issue to In Progress on launch, comments the PR link, and marks it Done on merge.
@@ -32,23 +32,19 @@ Connect from **Settings &rarr; Integrations**, or from the CTO's Settings sheet.
     The primary path. DAEX opens a Linear sign-in and stores the resulting token, refreshing it for you. The sign-in session is short-lived, so finish it promptly.
   </Step>
   <Step title="Personal API key">
-    The alternative — paste a key that doesn't expire. Good for headless or automated setups.
+    The alternative: paste a key that doesn't expire. Good for headless or automated setups.
   </Step>
   <Step title="Test with one issue">
     Attach an issue to a lane and confirm it shows up in the lane and in chat context.
   </Step>
 </Steps>
 
-<Frame caption="The Linear quick view: issues, projects, and a one-click agent launch.">
-  <img src="/media/current/linear.jpg" alt="The Linear quick view in DAEX" />
-</Frame>
-
 <Tip>
 You can also connect from a chat. When an agent needs Linear, it shows a connect card in the chat with the same two paths. DAEX checks the key with Linear and saves it for the project. The agent never sees it.
 </Tip>
 
 <Note>
-Until a token is stored, the integration stays dormant — nothing polls and nothing binds. Connecting is a deliberate act.
+Until a token is stored, the integration stays dormant, nothing polls and nothing binds. Connecting is a deliberate act.
 </Note>
 
 ## From issue to PR
@@ -63,7 +59,7 @@ The everyday flow starts with an issue and ends with a linked PR.
     The agent implements in its worktree. Commit messages are auto-prefixed with the issue reference.
   </Step>
   <Step title="Open a PR">
-    The PR title and body are seeded from the issue, with a `Fixes` or `Refs` magic word so Linear links — and optionally closes — the issue on merge.
+    The PR title and body are seeded from the issue, with a `Fixes` or `Refs` magic word so Linear links, and optionally closes, the issue on merge.
   </Step>
   <Step title="Live status (optional)">
     With the live-status round-trip enabled, DAEX moves the issue to In Progress on launch, comments the PR link, and marks it Done on merge.
@@ -72,10 +68,10 @@ The everyday flow starts with an issue and ends with a linked PR.
 
 ### Launch several issues at once
 
-From the issue browser you can multi-select issues and launch them together — one lane per issue, optionally with an agent kickoff prompt each. Failures are isolated so one bad issue doesn't stop the rest, and you can retry just the ones that failed.
+From the issue browser you can multi-select issues and launch them together: one lane per issue, optionally with an agent kickoff prompt each. Failures are isolated so one bad issue doesn't stop the rest, and you can retry just the ones that failed.
 
 <Note>
-Linear triggers in [Automations](/tools/automations) are context-only. There is no autonomous issue-routing engine — any Linear write from an automation is an explicit rule action.
+Linear triggers in [Automations](/tools/automations) are context-only. There is no autonomous issue-routing engine: any Linear write from an automation is an explicit rule action.
 </Note>
 
 ## Good CTO prompts with Linear

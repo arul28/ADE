@@ -32,7 +32,7 @@ import {
   type RenderCache,
 } from "../../lib/stableIdentity";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowBendUpRight, ArrowLeft, CaretDown, CircleNotch, ClockCountdown, CloudArrowUp, Desktop, DeviceMobile, DownloadSimple, GitDiff, GitFork, Hourglass, Lightning, Plus, Terminal, Trash, TreeStructure, X } from "@phosphor-icons/react";
+import { ArrowBendUpRight, ArrowLeft, CaretDown, CircleNotch, ClockCountdown, CloudArrowUp, Desktop, DeviceMobile, DownloadSimple, GitDiff, GitFork, Hourglass, Lightning, Plus, Terminal, Trash, TreeStructure, Warning, X } from "@phosphor-icons/react";
 import { proofDrawerFocus, type ProofDrawerFocus } from "../../../shared/proofDrawerModel";
 import { providerSupportsPerTaskStop } from "../../../shared/chatStopModes";
 import {
@@ -14617,7 +14617,7 @@ export function AgentChatPane({
       const primaryLane = findPrimaryDraftLane(executionLanes);
       if (!primaryLane) {
         const loadingMessage = draftLaneCatalogLoadingMessageRef.current;
-        throw new Error(loadingMessage ?? "Auto-create requires a primary lane.");
+        throw new Error(loadingMessage ?? "Auto-create requires the main checkout.");
       }
       const configured = draftNewLaneConfigRef.current ?? pendingRendererRef.current;
       pendingRendererRef.current = null;
@@ -22381,6 +22381,25 @@ export function AgentChatPane({
       ) : null}
     </>
   ) : null;
+  // The brain refuses every send while the chat waits on its recovery card
+  // (`assertContinuityDispatchAllowed`), so Send is off and says where to go
+  // instead of failing after the press. Read off the session summary.
+  const continuityRecovery = composerSessionId ? renderedSession?.continuityRecovery ?? null : null;
+  const continuityRecoverySendBlockReason = continuityRecovery?.state === "required"
+    ? continuityRecovery.supersededBySessionId
+      ? "This chat continues in a new chat. Send from there."
+      : "This chat couldn't reconnect. Choose Try again or Start a new chat in the card above."
+    : null;
+  const continuityRecoveryChip = continuityRecoverySendBlockReason ? (
+    <StatusChip
+      tone="warning"
+      icon={<Warning size={10} weight="bold" />}
+      label="Send is off"
+      tooltip={continuityRecoverySendBlockReason}
+      detail={continuityRecovery?.supersededBySessionId ? "Moved to a new chat" : "Reconnect this chat first"}
+      testId="chat-continuity-send-blocked-chip"
+    />
+  ) : null;
   const takeoverBanner = composerSessionId
     && selectedSession?.spawnKind === "subagent"
     && selectedSession.orchestrationParentSessionId
@@ -22863,7 +22882,7 @@ export function AgentChatPane({
             onRemoveBuiltInBrowserContext={removeBuiltInBrowserContext}
             onOpenAiSettings={openProviderSignIn}
             aboveComposerSlot={composerAboveSlot}
-            sendBlockedReason={sendBlockedReason ?? signInSendBlockReason ?? adeCloudSignInBlockReason ?? adeCloudNotice?.message ?? deletedComputerFacts?.blocked?.message ?? null}
+            sendBlockedReason={sendBlockedReason ?? continuityRecoverySendBlockReason ?? signInSendBlockReason ?? adeCloudSignInBlockReason ?? adeCloudNotice?.message ?? deletedComputerFacts?.blocked?.message ?? null}
             onSendBlocked={handleSendBlocked}
             sendBlockExempt={sendRunsWithoutSignIn}
             onOpenLinearSettings={openLinearSettings}
@@ -23162,6 +23181,7 @@ export function AgentChatPane({
       )}
     >
       <StatusStrip className="min-w-0 flex-1">
+        {continuityRecoveryChip}
         {lifecyclePill}
         {usageLimitChip}
         <ChatSlowLinkChip />

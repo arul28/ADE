@@ -3555,6 +3555,8 @@ export function createMultiProjectRpcRequestHandler(
         || action === "pairMachine"
         || action === "renameMachine"
         || action === "deleteMachine"
+        || action === "forgetMachine"
+        || action === "unforgetMachine"
       ) {
         reconcileAccountOwnership(currentAccountOwnerUserId());
         const machineDirectory = accountMachineDirectory();
@@ -3578,6 +3580,22 @@ export function createMultiProjectRpcRequestHandler(
             typeof actionArgs.machine === "string" ? actionArgs.machine : "",
             actionArgs.customName,
           );
+          return { domain: "account", action, result, statusHints: {} };
+        }
+        if (action === "forgetMachine" || action === "unforgetMachine") {
+          // "Forget" hides a computer from the account's list on every device
+          // (it stays signed in); "Show again" lists it again. People only for
+          // Forget, like Remove: an agent asks the person instead.
+          if (action === "forgetMachine" && callerIdentityIsAgent(callerIdentity())) {
+            throw new JsonRpcError(
+              JsonRpcErrorCode.policyDenied,
+              "account.forgetMachine is not available to agents. Ask the user to forget the machine in Settings or with `daex machines forget` in their own terminal.",
+            );
+          }
+          const machineKey = typeof actionArgs.machine === "string" ? actionArgs.machine : "";
+          const result = action === "forgetMachine"
+            ? await machineDirectory.forgetMachine(machineKey)
+            : await machineDirectory.unforgetMachine(machineKey);
           return { domain: "account", action, result, statusHints: {} };
         }
         if (action === "deleteMachine") {

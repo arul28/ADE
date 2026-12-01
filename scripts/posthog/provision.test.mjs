@@ -91,8 +91,10 @@ test("dashboard queries match the bounded instrumentation semantics", () => {
   assert.equal(ingestedVolume.name, "30-day ingested analytics volume · events 1–26");
   assert.equal(ingestedVolume.query.source.series.length, 26);
   assert.equal(ingestedVolume.query.source.trendsFilter.formula, "A+B+C+D+E+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U+V+W+X+Y+Z");
-  const remainingVolume = findInsight("monthly-analytics-volume-overflow");
-  assert.equal(remainingVolume.query.source.series.at(-1).event, "$identify");
+  const volumeCards = dashboardSpec.dashboards
+    .flatMap((dashboard) => dashboard.insights)
+    .filter((managedInsight) => managedInsight.key.startsWith("monthly-analytics-volume"));
+  assert.equal(volumeCards.at(-1).query.source.series.at(-1).event, "$identify");
 });
 
 test("config requires HTTPS and a numeric project ID", () => {

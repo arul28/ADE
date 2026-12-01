@@ -1,4 +1,10 @@
 import { recordAccountChangeMarks } from "../account/accountChangeMarks";
+import {
+  accountMachineKeyHeaders,
+  isLocalMachineForgotten,
+  readMachineSignOutAnswer,
+  reportMachineSignedOut,
+} from "../account/accountMachineSignOut";
 import type { AccountAccessTokenOptions } from "../account/accountAuthService";
 import { createHash, createHmac } from "node:crypto";
 import {
@@ -413,6 +419,12 @@ export function createPushRelayClient(args: {
   baseUrl?: string;
   getAccountAccessToken?: (options?: AccountAccessTokenOptions) => Promise<string | null>;
   getAccountUserId?: () => string | null;
+  /**
+   * This computer's account machine key, sent as `X-ADE-Machine-Key` on
+   * account-authorized requests so a computer removed from the account is told
+   * so. Defaults to the key in this computer's shared identity file.
+   */
+  getAccountMachineKey?: () => string | null;
 }) {
   const baseUrl = (args.baseUrl ?? process.env.ADE_PUSH_RELAY_URL?.trim() ?? "").trim() || DEFAULT_RELAY_URL;
 
@@ -526,6 +538,7 @@ export function createPushRelayClient(args: {
           };
         }
         headers.authorization = `Bearer ${token}`;
+        Object.assign(headers, accountMachineKeyHeaders(args.getAccountMachineKey?.()));
       }
 
       const controller = new AbortController();
@@ -663,6 +676,13 @@ export function createPushRelayClient(args: {
       expectedAccountUserId,
     });
     if (response.status === 401) return { asked: false };
+    // This computer was removed from the account and signed out: say so to
+    // the brain, which signs it out, and answer "could not ask".
+    const signedOut = readMachineSignOutAnswer(response.status, response.body);
+    if (signedOut) {
+      reportMachineSignedOut({ revokedAt: signedOut.revokedAt, source: "push_relay" });
+      return { asked: false };
+    }
     if (options?.couldNotAsk?.includes(response.status)) return { asked: false };
     if (options?.allowStatuses?.includes(response.status)) {
       return { asked: true, status: response.status, body: response.body ?? {} };
@@ -864,6 +884,9 @@ export function createPushRelayClient(args: {
       if (!args.getAccountAccessToken) return null;
       const expectedAccountUserId = args.getAccountUserId?.() ?? undefined;
       if (!expectedAccountUserId) return null;
+      // A computer hidden from the account's list stays signed in but
+      // publishes no Activity until it is listed again.
+      if (isLocalMachineForgotten()) return null;
       await claimMachine();
       const response = await request("POST", machinePath("/attention"), {
         body: payload,

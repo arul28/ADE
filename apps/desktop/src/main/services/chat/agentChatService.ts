@@ -173,6 +173,7 @@ import {
   discoverClaudePlugins,
   discoverClaudeOutputStyles,
   readClaudeOutputStyleSelection,
+  readClaudeOutputStyleSelectionAsync,
   readClaudeWorkflowSizeGuideline,
   resolveClaudeOutputStyle,
   writeClaudeOutputStyleSelection,
@@ -251,7 +252,7 @@ import {
   parseSideSlashCommand,
   sideChatUnavailableReason,
 } from "../../../shared/sideChat";
-import { turnFailureKind, type ChatSideChatOutcome, type TurnFailureKind } from "../analytics/agentTurnProductAnalytics";
+import { turnBusyReason, turnFailureKind, turnTriggerOf, type ChatSideChatOutcome, type TurnBusyReason, type TurnFailureKind, type TurnTrigger } from "../analytics/agentTurnProductAnalytics";
 import { createSideChatService, sideChatReadOnlySettings } from "./sideChatService";
 import {
   createChatProviderFork,
@@ -1309,8 +1310,11 @@ import {
   getProviderRuntimeHealth,
   reportProviderRuntimeAuthFailure,
   reportProviderRuntimeFailure,
+  reportProviderRuntimePlanRefusal,
   reportProviderRuntimeReady,
+  type ProviderRuntimeHealthProvider,
 } from "../ai/providerRuntimeHealth";
+import { savedSignInPresent } from "../ai/providerConnectionStatus";
 import { resolveAdeLayout } from "../../../shared/adeLayout";
 import { buildDeeplink, type DeeplinkTarget } from "../../../shared/deeplinks";
 import {
@@ -3992,6 +3996,23 @@ const CLAUDE_KEYCHAIN_RETRY_NOTICE = "Claude's sign-in was busy — retrying onc
  */
 const CLAUDE_KEYCHAIN_RETRY_DELAY_MS = 15_000;
 
+/**
+ * Restart resumes started within one stagger window. More wait for the
+ * scheduler's next busy retry (20 s), so ten cut-off chats start over about a
+ * minute instead of ten provider processes at once.
+ */
+const MAX_RESTART_RESUMES_AT_ONCE = 3;
+/**
+ * Providers whose `plan` refusal means the whole provider, named as the plan
+ * refusal's sentence names it. Cursor's (Cloud Agents only) and Copilot's (one
+ * model) cover less, so they stay out.
+ */
+const PLAN_WIDE_REFUSAL_LABELS: Partial<Record<AgentChatProvider, string>> = {
+  kimi: "Kimi Code",
+  antigravity: "Antigravity",
+};
+const RESTART_RESUME_STAGGER_WINDOW_MS = 15_000;
+
 /** A chat rebuilds a lost provider thread by itself at most once in this long. */
 const CONTINUITY_AUTO_RECOVERY_INTERVAL_MS = 10 * 60_000;
 /** How long that rebuild waits for the turn that lost the thread to settle. */
@@ -5844,6 +5865,14 @@ type ManagedChatSession = {
   turnErrorCategory?: AgentChatTurnErrorCategory | null;
   /** The same failure as `error_kind` (`turnFailureKind`), from the category and the error's words. */
   turnErrorKind?: TurnFailureKind | null;
+  /** A `busy` failure's closed `busy_reason` (`turnBusyReason`); null for any other kind. */
+  turnErrorBusyReason?: TurnBusyReason | null;
+  /**
+   * What started the chat's latest turn (`turnTriggerOf`), from the newest
+   * `user_message` that opened one. Read by the settle for the turn events'
+   * `trigger`. In memory only.
+   */
+  turnTrigger?: TurnTrigger;
   /**
    * The chat's personal profile changed while its provider process was
    * mid-turn (`adoptLegacyPersonalSessionAsAssistant`). That process was built
@@ -12486,6 +12515,10 @@ export type AgentChatTurnSettledEvent = Readonly<{
   errorCategory?: AgentChatTurnErrorCategory | null;
   /** On a failed turn, its closed `error_kind` (`turnFailureKind`); otherwise null. */
   errorKind?: TurnFailureKind | null;
+  /** On a `busy` failed turn, why (`turnBusyReason`); otherwise null. */
+  errorBusyReason?: TurnBusyReason | null;
+  /** What started the turn (`turnTriggerOf`); null when no message of it was seen. */
+  trigger?: TurnTrigger | null;
 }>;
 
 type AgentChatAutomationService = {
@@ -14071,6 +14104,39 @@ export function createAgentChatService(args: {
     return presetId
       ? `This chat's custom provider could not be used, so the message was not sent. ${reason}`
       : `This chat's saved key could not be used, so the message was not sent. ${reason}`;
+  };
+
+  /** The health proof the Claude sign-in refusal last used: one proof refuses at most one send. */
+  let claudeSignInRefusalProof: string | null = null;
+
+  /**
+   * A person's send to a Claude chat that DAEX already knows cannot sign in:
+   * this run's Claude health says a chat, a warm-up or a check was refused
+   * (`auth-failed`), and no saved sign-in is on disk or in the environment now.
+   * The send then gets the sign-in card at once instead of a Claude process
+   * that fails after its start-up (up to a minute on Windows). Nothing slow
+   * runs here: the health is in memory and the saved sign-in is a file read.
+   * Only the default Claude home: a chat on another account, a custom
+   * provider, a saved key or a DAEX Claude pass has its own sign-in. Each
+   * proof refuses once, so a sign-in DAEX cannot see (an `apiKeyHelper` fixed
+   * since) costs at most one refused send before the next one really runs.
+   */
+  const claudeKnownSignedOutReason = async (
+    managed: ManagedChatSession,
+    metadata?: AgentChatSendArgs["metadata"],
+  ): Promise<string | null> => {
+    if (managed.session.provider !== "claude") return null;
+    if (metadata?.scheduledWake || !isPersonAuthoredUserMessage(metadata)) return null;
+    const health = getProviderRuntimeHealth("claude");
+    if (health?.state !== "auth-failed" || claudeSignInRefusalProof === health.checkedAt) return null;
+    if (managed.session.presetId?.trim() || managed.session.credentialId?.trim()) return null;
+    if (sessionConfigHome(managed) || claudePassAccountOf(managed, "use")) return null;
+    if (await savedSignInPresent("claude")) return null;
+    // Read again after the await: a sign-in may have landed meanwhile.
+    const current = getProviderRuntimeHealth("claude");
+    if (current?.state !== "auth-failed" || current.checkedAt !== health.checkedAt) return null;
+    claudeSignInRefusalProof = health.checkedAt;
+    return CLAUDE_RUNTIME_AUTH_ERROR;
   };
 
   /** Ends a turn that never started because its route could not be resolved. */
@@ -24059,6 +24125,7 @@ export function createAgentChatService(args: {
       managed.turnReasoningEffort = managed.session.reasoningEffort ?? null;
       managed.turnErrorCategory = null;
       managed.turnErrorKind = null;
+      managed.turnErrorBusyReason = null;
       // The rules, skills and notes as this turn found them: its "Learned" row
       // is the difference at its end.
       if (managed.session.identityKey === "cto") ctoMemoryService?.beginLearningTurn();
@@ -26246,6 +26313,11 @@ export function createAgentChatService(args: {
         steerId: decoratedEvent.steerId ?? null,
       });
     }
+    if (decoratedEvent.type === "user_message") {
+      // The turn's `trigger`: a person's message (a steer too: the person now
+      // waits on the turn), or one DAEX sent (a restart resume, a wake).
+      managed.turnTrigger = turnTriggerOf(decoratedEvent.metadata, isPersonAuthoredUserMessage(decoratedEvent.metadata));
+    }
     if (decoratedEvent.type === "error") {
       // Every provider's failed turn reaches the transcript through here, but
       // not every provider logs it on its way: an OpenCode turn that failed in
@@ -26267,10 +26339,17 @@ export function createAgentChatService(args: {
       if (turnErrorCategory !== "unknown" || !managed.turnErrorCategory) {
         managed.turnErrorCategory = turnErrorCategory;
         // Only the kind leaves the machine; the words it is read from do not.
-        managed.turnErrorKind = turnFailureKind(
-          turnErrorCategory,
-          [decoratedEvent.message, decoratedEvent.detail].filter(Boolean).join("\n"),
-        );
+        const turnErrorText = [decoratedEvent.message, decoratedEvent.detail].filter(Boolean).join("\n");
+        managed.turnErrorKind = turnFailureKind(turnErrorCategory, turnErrorText);
+        managed.turnErrorBusyReason = turnBusyReason(managed.turnErrorKind, turnErrorText);
+        // A provider whose plan refusal covers all of it (Kimi Code outside
+        // the subscription): its status says so until a turn works, the
+        // sign-in changes or a refresh, so the picker stops offering it. Only
+        // the machine's default account of it, which the status describes.
+        const planWideLabel = PLAN_WIDE_REFUSAL_LABELS[managed.session.provider];
+        if (managed.turnErrorKind === "plan" && planWideLabel && !sessionConfigHome(managed)) {
+          reportProviderRuntimePlanRefusal(managed.session.provider as ProviderRuntimeHealthProvider, `Your plan doesn't include ${planWideLabel}.`);
+        }
       }
       logger.warn("agent_chat.turn_error", {
         sessionId: managed.session.id,
@@ -26675,8 +26754,10 @@ export function createAgentChatService(args: {
       const servedModelId = event.servedModel ? getModelById(event.servedModel)?.id : undefined;
       const errorCategory = event.status === "failed" ? managed.turnErrorCategory ?? null : null;
       const errorKind = event.status === "failed" ? managed.turnErrorKind ?? null : null;
+      const errorBusyReason = event.status === "failed" ? managed.turnErrorBusyReason ?? null : null;
       managed.turnErrorCategory = null;
       managed.turnErrorKind = null;
+      managed.turnErrorBusyReason = null;
       onTurnSettled({
         sessionId: managed.session.id,
         turnId: event.turnId,
@@ -26689,6 +26770,8 @@ export function createAgentChatService(args: {
         durationMs: turnStartedMs === undefined ? null : Math.max(0, Date.now() - turnStartedMs),
         errorCategory,
         errorKind,
+        errorBusyReason,
+        trigger: managed.turnTrigger ?? null,
       });
     } catch (error) {
       logger.warn("agent_chat.turn_settled_callback_failed", {
@@ -55301,7 +55384,7 @@ export function createAgentChatService(args: {
         : null;
       const initialClaudeOutputStyle = effectiveProvider === "claude"
         ? normalizePersistedOutputStyle(requestedClaudeOutputStyle)
-          ?? readClaudeOutputStyleSelection(launchContext.laneWorktreePath)
+          ?? await readClaudeOutputStyleSelectionAsync(launchContext.laneWorktreePath)
         : null;
 
     const normalizedGoal = typeof requestedGoal === "string" && requestedGoal.trim().length
@@ -69437,6 +69520,12 @@ export function createAgentChatService(args: {
         if (blocked) {
           emitLaunchRouteSendFailure(managed, args, blocked);
           throwForScheduledWakeRefusal(blocked);
+          return;
+        }
+        const signedOut = await claudeKnownSignedOutReason(managed, args.metadata);
+        if (signedOut) {
+          logger.info("agent_chat.claude_send_refused_signed_out", { sessionId: managed.session.id });
+          emitLaunchRouteSendFailure(managed, args, signedOut);
           return;
         }
       }
@@ -86197,6 +86286,21 @@ export function createAgentChatService(args: {
     persistChatState(managed);
   };
 
+  /**
+   * Restart resumes (other than `exceptScheduleId`) that fired in the last
+   * stagger window and are still running. Counted by fire time, not by turn
+   * end: a resumed turn can work for an hour, and only the start is the load.
+   */
+  const restartResumesStartedRecently = (exceptScheduleId: string): number => {
+    const since = Date.now() - RESTART_RESUME_STAGGER_WINDOW_MS;
+    let count = 0;
+    for (const row of scheduledWorkScheduler?.list() ?? []) {
+      if (row.id === exceptScheduleId || row.status !== "fired" || !isUpdateResumeScheduledWork(row)) continue;
+      if ((row.lastFiredAt ?? 0) >= since) count += 1;
+    }
+    return count;
+  };
+
   let fallbackScheduledWorkState: unknown = null;
   scheduledWorkScheduler = createScheduledWorkScheduler({
     loadState: () => db?.getJson(scheduledWorkStateKey) ?? fallbackScheduledWorkState,
@@ -86219,6 +86323,12 @@ export function createAgentChatService(args: {
     },
     shouldDefer: (schedule) => {
       if (getCrossMachineMoveLock(schedule.sessionId, "scheduled_work")) return true;
+      // Continue chats after restarts fires every cut-off chat at startup;
+      // each one starts a provider process. A few at a time: the rest wait
+      // for the scheduler's next retry (the same quiet hold as a busy chat).
+      if (isUpdateResumeScheduledWork(schedule) && restartResumesStartedRecently(schedule.id) >= MAX_RESTART_RESUMES_AT_ONCE) {
+        return true;
+      }
       // An old CTO home keeps its routines armed but quiet: the CTO runs on
       // its new home, which took them from the account copy. A new home holds
       // them until the old home's copy has landed.

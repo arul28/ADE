@@ -963,6 +963,28 @@ export function syntheticGithubPrId(coords: PrGithubCoords): string {
 }
 
 /**
+ * `value` as coordinates, or an error naming `action` and the missing part.
+ * Every `*ByGithub` read checks its input with this, so a call without a repo
+ * owner, name or PR number is refused in words instead of a TypeError.
+ */
+export function requirePrGithubCoords(value: unknown, action: string): PrGithubCoords {
+  const record = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const text = (field: unknown) => typeof field === "string" && field.trim().length > 0 ? field.trim() : null;
+  const repoOwner = text(record.repoOwner);
+  if (!repoOwner) throw new Error(`${action} requires repoOwner.`);
+  const repoName = text(record.repoName);
+  if (!repoName) throw new Error(`${action} requires repoName.`);
+  // Some callers hold the number as text ("123"); the reads already took either.
+  const githubPrNumber = typeof record.githubPrNumber === "string" && /^\d+$/.test(record.githubPrNumber.trim())
+    ? Number(record.githubPrNumber.trim())
+    : record.githubPrNumber;
+  if (typeof githubPrNumber !== "number" || !Number.isSafeInteger(githubPrNumber) || githubPrNumber <= 0) {
+    throw new Error(`${action} requires a positive integer githubPrNumber.`);
+  }
+  return { repoOwner, repoName, githubPrNumber };
+}
+
+/**
  * Reverse of `syntheticGithubPrId`: "gh:owner/repo#num" → coords (else null).
  *
  * The owner and repo groups match GitHub's OWN name grammar, and that strictness

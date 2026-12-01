@@ -105,6 +105,14 @@ export type ProductAnalyticsException = {
   releaseVersion?: string | null;
   /** Which ADE process: main, renderer, brain. */
   process?: string | null;
+  /** The log line's event name (Sentry tag `log.event`) when a log line raised it. */
+  logEvent?: string | null;
+  /**
+   * A few of the log line's attributes (`EXCEPTION_DETAIL_KEYS` in
+   * exceptionProductAnalytics.ts), only short slugs and finite numbers. The
+   * policy checks each again.
+   */
+  details?: Record<string, string | number> | null;
 };
 
 export type ProductAnalyticsAiGeneration = {
@@ -122,6 +130,8 @@ export type ProductAnalyticsAiGeneration = {
   durationMs?: number | null;
   /** A failed turn's closed `error_kind` (`TURN_FAILURE_KINDS`); anything else is dropped. */
   errorKind?: string | null;
+  /** What started the turn, a closed `trigger` (`TURN_TRIGGERS`); anything else is dropped. */
+  trigger?: string | null;
 };
 
 export type ProductAnalyticsCaptureResult = {

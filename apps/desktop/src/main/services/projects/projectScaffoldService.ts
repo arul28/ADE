@@ -18,9 +18,9 @@ import type {
   MyGitHubRepoSummary,
 } from "../../../shared/types/core";
 import { codedError } from "../../../shared/codedError";
-import { AdeExpectedError } from "../../../shared/expectedError";
+import { AdeExpectedError, expectedErrorKind, markExpected } from "../../../shared/expectedError";
 import { isFsAccessRefusal } from "../../../shared/fsAccessRefusal";
-import { gitCommandError, runGit } from "../git/git";
+import { GitTimeoutError, gitCommandError, isGitRemoteSignInFailure, runGit } from "../git/git";
 import { githubAuthHeaderGitEnv, githubHttpsRemoteOwner } from "../git/gitTransportAuth";
 import { isAdeCloudComputer } from "../adeCloud/cloudComputerRules";
 import type { Logger } from "../logging/logger";
@@ -49,6 +49,22 @@ const GITIGNORE_CONTENT = [
 ].join("\n");
 
 const REPO_LIST_CACHE_TTL_MS = 60_000;
+
+const CLONE_TIMEOUT_MESSAGE =
+  "The clone took longer than 5 minutes and was stopped. Try again on a faster connection, or clone it in a terminal and open the folder.";
+
+/** Why a clone failed, in the closed set its analytics carry. */
+export type ProjectCloneFailureKind = "timeout" | "auth" | "network" | "exists" | "other";
+
+/** The kind of each failed `git clone`, set where git's own output is still at hand. */
+const cloneFailureKinds = new WeakMap<Error, ProjectCloneFailureKind>();
+
+/** The closed kind of a clone failure thrown by {@link createProjectScaffoldService}'s `cloneRepository`. */
+export function projectCloneFailureKind(error: unknown): ProjectCloneFailureKind {
+  if (!(error instanceof Error)) return "other";
+  if ((error as Error & { code?: unknown }).code === "target_exists") return "exists";
+  return cloneFailureKinds.get(error) ?? "other";
+}
 
 function validateProjectName(name: string): string {
   const trimmed = (name ?? "").trim();
@@ -445,9 +461,21 @@ export function createProjectScaffoldService({
         timeoutMs: 5 * 60_000,
         env: cloneEnv,
       });
+      if (cloneRes.timedOut) {
+        // Git's output then is only "Cloning into '…'…", which says nothing.
+        const error = markExpected(new GitTimeoutError(CLONE_TIMEOUT_MESSAGE, cloneRes.stalled === true), "network");
+        cloneFailureKinds.set(error, "timeout");
+        throw error;
+      }
       if (cloneRes.exitCode !== 0) {
-        // Git repeats the clone URL, query and all, so a token in it would reach the banner.
-        throw new Error(redactGitOutput(cloneRes.stderr.trim()) || `git clone failed (exit ${cloneRes.exitCode})`);
+        // `gitCommandError` scrubs git's text (it repeats the clone URL, query
+        // and all), adds the sign-in hint, and marks an unreachable remote expected.
+        const raw = cloneRes.stderr.trim() || `git clone failed (exit ${cloneRes.exitCode})`;
+        const error = gitCommandError(raw);
+        const signIn = isGitRemoteSignInFailure(raw);
+        if (signIn && !expectedErrorKind(error)) markExpected(error, "user");
+        cloneFailureKinds.set(error, signIn ? "auth" : expectedErrorKind(error) === "network" ? "network" : "other");
+        throw error;
       }
 
       await recordCloudCredentialHelper(rootPath);

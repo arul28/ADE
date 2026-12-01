@@ -2,7 +2,8 @@ import { useCallback } from "react";
 import { ShieldWarning, UserCircle } from "@phosphor-icons/react";
 import { useLocation, type NavigateFunction } from "react-router-dom";
 import { accountSessionBanner, accountSessionState, useAccountStatus } from "../../lib/account";
-import { describeThisComputerRefusal } from "../../lib/thisComputerRefusal";
+import { describeThisComputerRefusal, formatRemovalDate } from "../../lib/thisComputerRefusal";
+import { REMOVED_FROM_ACCOUNT_ACTION_LABEL, removedFromAccountNotice } from "../../../shared/accountDirectory";
 import { useReconnectThisComputer } from "../../hooks/useReconnectThisComputer";
 import { useThisComputerRefusal } from "../../hooks/useThisComputerRefusal";
 import { APP_BANNER_PRIORITY, useAppBanner, type BannerModel } from "../ui/notice";
@@ -66,6 +67,18 @@ function useAccountBannerModel(navigate: NavigateFunction): BannerModel | null {
   // the account page is the Account section of Settings.
   if (location.pathname === "/account" || location.pathname.startsWith("/account/")) return null;
   if (location.pathname === "/settings" && new URLSearchParams(location.search).get("tab") === "account") return null;
+
+  // Signed out because another device removed this computer: say why.
+  if (copy && status?.signedOutNotice?.reason === "removed_from_account") {
+    return {
+      id: "account-removed-from-account",
+      tone: "warning",
+      icon: ACCOUNT_ICON,
+      title: removedFromAccountNotice(formatRemovalDate(status.signedOutNotice.removedAt)),
+      actions: [{ label: REMOVED_FROM_ACCOUNT_ACTION_LABEL, onClick: goToAccount, variant: "primary" }],
+      dismiss: false,
+    };
+  }
 
   if (copy) {
     return {

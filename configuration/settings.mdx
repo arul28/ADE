@@ -30,7 +30,7 @@ Settings opens on **General**. The sidebar groups the rest by what they belong t
 
 **Settings › Account › Delete account** deletes your DAEX account and its DAEX Cloud data, from the desktop, DAEX Web or the iPhone. When a build of DAEX is too old to keep working, DAEX shows **Update DAEX to keep working** with a button that installs the update; your lanes, chats and saved work stay where they are.
 
-**Settings › Keyboard** rebinds any shortcut, saved on this computer, and sets up nine Quick slots: hold ⌥⌘ (Ctrl+Shift on Windows) and tap 1–9 to run one. Quick slots and your launch defaults (provider, model, mode) follow your DAEX account to every machine. **Settings › Deleted & Archived › Recently deleted** lists the lanes and chats you deleted, from every computer, while their agent still has its copy. **Reopen** brings a chat back with its history, and **Restore** brings a lane back with its chats.
+**Settings › Keyboard** rebinds any shortcut, saved on this computer, and sets up nine Quick slots: hold ⌥⌘ (Ctrl+Shift on Windows) and tap 1-9 to run one. Quick slots and your launch defaults (provider, model, mode) follow your DAEX account to every machine. **Settings › Deleted & Archived › Recently deleted** lists the lanes and chats you deleted, from every computer, while their agent still has its copy. **Reopen** brings a chat back with its history, and **Restore** brings a lane back with its chats.
 
 **Continue chats after restarts** is one setting per machine, in **Settings › Chat › Restarts**. Old Settings links still land on the right page.
 
@@ -50,23 +50,23 @@ To reuse another project's secrets, run `daex secrets copy --from <folder or own
 
 ## First-run setup
 
-When you open a project for the first time, DAEX shows a setup dashboard — a single page of status cards rather than a blocking step-by-step wizard. It detects your stack and suggests config so you don't have to write it by hand:
+When you open a project for the first time, DAEX shows a setup dashboard: a single page of status cards rather than a blocking step-by-step wizard. It detects your stack and suggests config so you don't have to write it by hand:
 
-- **Developer tools** — checks for `git` and the GitHub CLI.
-- **Stack detection** — looks for `package.json`, `Cargo.toml`, `go.mod`, `pyproject.toml`, a `Makefile`, `docker-compose`, and `.github/workflows/`, then suggests processes, test commands, and stacks.
-- **AI runtimes** — a compact band to set up the major provider runtimes.
-- **GitHub and Linear** — optional cards for repository auth and Linear connection.
-- **Existing worktrees** — import git branches you already have as lanes in one click.
+- **Developer tools**: checks for `git` and the GitHub CLI.
+- **Stack detection**: looks for `package.json`, `Cargo.toml`, `go.mod`, `pyproject.toml`, a `Makefile`, `docker-compose`, and `.github/workflows/`, then suggests processes, test commands, and stacks.
+- **AI runtimes**: a compact band to set up the major provider runtimes.
+- **GitHub and Linear**: optional cards for repository auth and Linear connection.
+- **Existing worktrees**: import git branches you already have as lanes in one click.
 
 Nothing here blocks you. You can skip any card and re-run setup later.
 
 ## Recommended first pass
 
-Only the first step is required to start running agents — the rest unlock GitHub, Linear, and mobile workflows.
+Only the first step is required to start running agents: the rest unlock GitHub, Linear, and mobile workflows.
 
 <Steps>
   <Step title="Verify one provider">
-    In **Providers**, make sure at least one of Claude Code, Codex, Cursor, Factory Droid, or OpenCode is green. That's all you need to start a lane chat.
+    In **Providers**, make sure at least one of DAEX's 13 agents (Claude Code, Codex, Cursor, Droid, OpenCode, Pi, Muse, Qwen, Kimi, Grok, Copilot, Devin, Antigravity) is green. That's all you need to start a lane chat.
   </Step>
   <Step title="Connect GitHub">
     Do this for PR creation, CI state, comments, and merge workflows.
@@ -84,7 +84,7 @@ Only the first step is required to start running agents — the rest unlock GitH
 
 ## Shared vs. local config
 
-DAEX splits project configuration into two files: shared, version-controlled team config (`.ade/ade.yaml`) and a per-user, gitignored overlay (`.ade/local.yaml`). Saving shared config triggers a trust confirmation, since shared settings can introduce commands that run on every teammate's machine. Anything with a secret — provider keys, GitHub and Linear tokens — stays in a local encrypted store and is never committed.
+DAEX splits project configuration into two files: shared, version-controlled team config (`.ade/ade.yaml`) and a per-user, gitignored overlay (`.ade/local.yaml`). Saving shared config triggers a trust confirmation, since shared settings can introduce commands that run on every teammate's machine. Anything with a secret (provider keys, GitHub and Linear tokens) stays in a local encrypted store and is never committed.
 
 <CardGroup cols={2}>
   <Card title="AI providers" icon="brain" href="/configuration/ai-providers">

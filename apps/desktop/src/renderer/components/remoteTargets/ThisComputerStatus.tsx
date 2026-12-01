@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBrainRepair } from "../../hooks/useBrainRepair";
 import { useReconnectThisComputer } from "../../hooks/useReconnectThisComputer";
 import { useThisComputerRefusal } from "../../hooks/useThisComputerRefusal";
-import { describeThisComputerRefusal } from "../../lib/thisComputerRefusal";
+import { describeThisComputerRefusal, formatRemovalDate } from "../../lib/thisComputerRefusal";
+import { SHOW_IN_MY_MACHINES_LABEL, forgottenThisComputerNotice } from "../../../shared/accountDirectory";
 import { BrainRepairButton } from "../settings/BrainRepairButton";
 import { COLORS, SANS_FONT, outlineButton } from "../lanes/laneDesignTokens";
 import { isBrainAccountSessionFailure } from "../../../shared/types";
@@ -87,7 +88,7 @@ export function ThisComputerStatus({
     };
   }, [refresh]);
 
-  const { refusal, refresh: refreshRefusal } = useThisComputerRefusal();
+  const { refusal, forgottenAt, refresh: refreshRefusal } = useThisComputerRefusal();
   const reconnect = useReconnectThisComputer({
     onSettled: () => {
       refreshRefusal();
@@ -132,7 +133,17 @@ export function ThisComputerStatus({
   // The refusal read comes from this machine's sync snapshot; the card's own
   // read comes from the brain's publisher. Either one naming a refusal puts the
   // shared flow's button on the card.
-  const refusalCopy = refusal && reconnect.available ? describeThisComputerRefusal(refusal) : null;
+  const refusalCopy = refusal && reconnect.available
+    ? describeThisComputerRefusal(refusal)
+    // Hidden from the list with "Forget" (still signed in): the same flow
+    // lists it again.
+    : forgottenAt != null && accountSignedIn && reconnect.available
+      ? {
+          title: forgottenThisComputerNotice(formatRemovalDate(new Date(forgottenAt).toISOString())),
+          detail: "",
+          action: SHOW_IN_MY_MACHINES_LABEL,
+        }
+      : null;
   const cardWantsReconnect = Boolean(
     card?.action.label
       && card.action.label !== "Repair"
@@ -142,7 +153,7 @@ export function ThisComputerStatus({
   const reconnectView = reconnect.available && (refusalCopy || cardWantsReconnect)
     ? reconnect.view({
         label: refusalCopy?.action ?? card?.action.label ?? "Reconnect this computer",
-        detail: refusalCopy?.detail,
+        detail: refusalCopy?.detail || undefined,
       })
     : null;
   const reconnectOutcome = reconnect.outcome;

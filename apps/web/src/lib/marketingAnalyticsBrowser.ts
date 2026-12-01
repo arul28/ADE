@@ -78,7 +78,7 @@ function browserStorage(): StorageLike | null {
  * blockers drop requests to PostHog's own domain, and much of ADE's audience
  * runs one. Elsewhere (previews, local dev) the configured host is used.
  */
-const FIRST_PARTY_HOSTS = new Set(["ade-app.dev", "www.ade-app.dev"]);
+const FIRST_PARTY_HOSTS = new Set(["daex.dev", "www.daex.dev", "ade-app.dev", "www.ade-app.dev"]);
 
 function firstPartyPostHogHost(): string | null {
   if (typeof window === "undefined") return null;
@@ -239,9 +239,11 @@ export function setMarketingAnalyticsEnabled(enabled: boolean): void {
   if (!enabled) analytics?.reset();
   window.dispatchEvent(new CustomEvent(PREFERENCE_EVENT, { detail: { enabled } }));
   if (enabled) {
-    analytics?.captureAppOpened();
     const screen = normalizeMarketingScreen(window.location.pathname);
-    if (screen) analytics?.captureScreen(screen);
+    if (screen) {
+      analytics?.captureAppOpened(screen);
+      analytics?.captureScreen(screen);
+    }
   }
 }
 
@@ -265,8 +267,8 @@ export function installMarketingAnalyticsPreferenceApi(): void {
   });
 }
 
-export function captureMarketingAppOpened(): void {
-  analytics?.captureAppOpened();
+export function captureMarketingAppOpened(screen: MarketingScreen): void {
+  analytics?.captureAppOpened(screen);
 }
 
 export function captureMarketingScreen(screen: MarketingScreen): void {

@@ -1,10 +1,10 @@
 ---
 title: "daex CLI"
-description: "The daex command is the typed control plane for DAEX from any shell — the same lanes, chats, PRs, and tests, scriptable for humans and agents alike."
+description: "The daex command is the typed control plane for DAEX from any shell: the same lanes, chats, PRs, and tests, scriptable for humans and agents alike."
 icon: "terminal"
 ---
 
-`daex` is the typed control plane for DAEX. Everything you do in the desktop app — create lanes, run agents, ship PRs, kick off tests, attach Linear issues — has a CLI command, so you can drive DAEX from any shell. Agents running inside DAEX use the same commands, which is how they inspect and operate the workspace they live in.
+`daex` is the typed control plane for DAEX. Everything you do in the desktop app (create lanes, run agents, ship PRs, kick off tests, attach Linear issues) has a CLI command, so you can drive DAEX from any shell. Agents running inside DAEX use the same commands, which is how they inspect and operate the workspace they live in.
 
 <Note>
 The command used to be `ade`, and `ade` still works as an alias for `daex`, so existing scripts and habits keep running.
@@ -77,7 +77,7 @@ daex lanes list --json   # stable JSON for scripts and agents
   </Accordion>
 
   <Accordion title="Linear" icon="list-check">
-    Attach and update Linear issues through DAEX's own Linear connection — no API key needed.
+    Attach and update Linear issues through DAEX's own Linear connection, no API key needed.
 
     ```bash
     daex lanes create --name ENG-431 --issue-id ENG-431 --start-chat --provider codex --type subagent
@@ -89,7 +89,7 @@ daex lanes list --json   # stable JSON for scripts and agents
 
   <Accordion title="Account & machines" icon="user">
     Link this machine to your DAEX account so you can reach it from DAEX desktop,
-    the web client, and iOS. `daex connect` is idempotent — re-running it on a
+    the web client, and iOS. `daex connect` is idempotent: re-running it on a
     connected machine just prints status.
 
     ```bash
@@ -105,15 +105,15 @@ daex lanes list --json   # stable JSON for scripts and agents
     daex logout                              # undo the account half of connect
     ```
 
-    The machine row is published by the running brain, not by this command — so
+    The machine row is published by the running brain, not by this command: so
     the brain must stay running for the machine to remain reachable. Full
     walkthrough, including running the brain on a Linux server:
     [Connect a machine](/getting-started/connect-machine).
 
     Removing a machine from your account is deliberate and terminal: heartbeats
     never re-register it, and its Activity, notifications, and Live Activities
-    stop. `daex machines reconnect` is the way back. It takes no selector — it
-    always re-pairs the machine you run it on — and it needs proof of a freshly
+    stop. `daex machines reconnect` is the way back. It takes no selector: it
+    always re-pairs the machine you run it on, and it needs proof of a freshly
     completed interactive sign-in, so it prompts for one when the account
     directory asks and finishes the re-pair as soon as that lands. Only once the
     directory accepts does it lift the push gate, so Activity, alerts, and
@@ -159,7 +159,7 @@ daex lanes list --json   # stable JSON for scripts and agents
 </AccordionGroup>
 
 <Note>
-Prefer typed commands — they validate arguments and return stable fields. Reach for `daex actions run <domain.action>` only when no typed command covers the workflow yet.
+Prefer typed commands: they validate arguments and return stable fields. Reach for `daex actions run <domain.action>` only when no typed command covers the workflow yet.
 </Note>
 
 ## Full reference

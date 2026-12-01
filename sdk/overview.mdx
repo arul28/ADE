@@ -1,6 +1,6 @@
 ---
 title: "DAEX SDK"
-description: "Embed DAEX chat in your own app. A sidecar runtime, durable named threads, and optional React UI — published as @daex-dev/sdk and @daex-dev/chat-ui."
+description: "Embed DAEX chat in your own app. A sidecar runtime, durable named threads, and optional React UI: published as @daex-dev/sdk and @daex-dev/chat-ui."
 icon: "cube"
 ---
 
@@ -10,13 +10,13 @@ This is not DAEX desktop or personal chats in the DAEX app. Those stay first-par
 
 <CardGroup cols={2}>
   <Card title="Install" icon="download" href="/sdk/install">
-    `npm install @daex-dev/sdk` — Node 22, then a 10-line client.
+    `npm install @daex-dev/sdk`: Node 22, then a 10-line client.
   </Card>
   <Card title="Quickstart" icon="rocket" href="/sdk/quickstart">
     Open a thread, send a message, resume by key after a restart.
   </Card>
   <Card title="MCP servers" icon="plug" href="/sdk/mcp">
-    Inject your tools. Strict mode is enforced only on Claude — read the honesty table.
+    Inject your tools. Strict mode is enforced only on Claude: read the honesty table.
   </Card>
   <Card title="Chat UI" icon="comments" href="/sdk/chat-ui">
     React components that render the conversation for *your* users.
@@ -42,7 +42,7 @@ flowchart TB
   Host["Your app"]
   Sdk["@daex-dev/sdk"]
   Ui["@daex-dev/chat-ui"]
-  Runtime["ade runtime --profile embedded"]
+  Runtime["daex runtime run --profile embedded"]
 
   Host --> Sdk
   Host --> Ui
@@ -83,7 +83,7 @@ SDK 0.5.1 supports runtime `>=1.2.82 <2.0.0`. The lower bound did **not** move a
 - **Attachment roots that fail the whole open.** `checkAttachmentRoot(path, home)` and `filterAttachmentRoots(list, home)` test a root before you send it, so one bad entry no longer locks every chat. An identical list is not sent again. See [Where a path may point](/sdk/threads#where-a-path-may-point).
 - **A host hook for removals.** `registerDaexIpc({ onThreadRemoved })` fires for every delete and archive the served client reports, whoever made it, so your chat list stays exact. It follows a client swapped per account as soon as the bridge serves a call. See [Electron](/sdk/electron#hosts-with-many-threads).
 - **A cost preference for new chats.** `models.defaultModel({ prefer })` and `pickDefaultModel(models, { prefer })` rank a provider's models yourself, so a host can start on Sonnet instead of the provider's most expensive default. See [`pickDefaultModel`](/sdk/reference#pickdefaultmodel).
-- **Less noise from an embedded runtime.** Four lines an embedded runtime printed on every start — the role-ceiling sentence, its `brain.role_ceiling_below_cto` warning, and the two "could not bound runtime log" lines — are gone from runtime 1.2.83. An older runtime still prints them.
+- **Less noise from an embedded runtime.** Four lines an embedded runtime printed on every start (the role-ceiling sentence, its `brain.role_ceiling_below_cto` warning, and the two "could not bound runtime log" lines) are gone from runtime 1.2.83. An older runtime still prints them.
 - **Docs.** `ModelCatalogEntry.provider` now points at `isSupportedProvider`; the retry and edit docs say the rollback does not cover the disk and how to find the files yourself; the activity-label docs now state that a bare MCP key is compared with the tool's own name, with an example.
 
 ## What's new in 0.4

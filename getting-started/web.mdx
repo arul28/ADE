@@ -1,0 +1,97 @@
+---
+title: "Use DAEX in the browser"
+description: "DAEX runs in any modern browser at app.ade-app.dev with nothing to install: free DAEX Cloud computers, every machine on your account, and what still needs the desktop app."
+icon: "globe"
+---
+
+DAEX on the web is the full DAEX workspace in a browser tab. There is nothing to install. Open [app.ade-app.dev](https://app.ade-app.dev), sign in, and you get the same Work, Lanes, PRs and Files you would on the desktop.
+
+<Card title="Open DAEX in your browser" icon="arrow-up-right-from-square" href="https://app.ade-app.dev" horizontal>
+  app.ade-app.dev. Free, no download.
+</Card>
+
+<Frame caption="The same Work tab as the desktop app: lanes and chats on the left, a new task set to run on DAEX Cloud.">
+  <img src="/media/current/work-tab.jpg" alt="DAEX's Work tab with three lanes and the composer set to run on DAEX Cloud, size Small" />
+</Frame>
+
+## Sign in
+
+The web needs a DAEX account; there is no guest view. Sign in with an email code, Google, GitHub or Apple. The same account signs in the desktop app and the iPhone app, so everything you start in the browser shows up there too.
+
+<Frame>
+  <img src="/media/current/web-sign-in.jpg" alt="The DAEX sign-in page at app.ade-app.dev with Google, GitHub, Apple and email" />
+</Frame>
+
+Your sign-in lasts in that browser profile. Signing out closes every connection and removes what the browser kept for your account.
+
+## Two places your work can run
+
+The browser never runs agents itself. It drives machines:
+
+<CardGroup cols={2}>
+  <Card title="DAEX Cloud" icon="cloud" href="/cloud/overview">
+    Always there. Each cloud lane gets its own Linux computer, so you can work with no computer of your own and close the tab while agents keep going.
+  </Card>
+  <Card title="Your own computers" icon="laptop">
+    Any Mac, PC or Linux box signed in to the same account and online shows up by itself, over DAEX Relay. Chats and terminals run on that machine.
+  </Card>
+</CardGroup>
+
+<Frame caption="Every new chat's Run on menu lists DAEX Cloud and your own computers.">
+  <img src="/media/current/run-on-menu.jpg" alt="The Run on menu listing This computer, Studio Mac and DAEX Cloud" />
+</Frame>
+
+### With no computer of your own
+
+The first time you sign in, Home shows **Get started with DAEX**:
+
+1. **Connect GitHub.** DAEX reads your repositories and opens pull requests with it.
+2. **Add a project.** Pick a repository. It stays on GitHub; DAEX works on a copy.
+3. **Send your first chat.** The first message starts a computer on DAEX Cloud for it.
+
+A sleeping cloud computer is not offline. Its saved chats, terminal copies, Git summary, files and history stay readable, and reading never wakes it. Sending a message or running a command wakes it, and the page never waits: you can close the tab and the message is delivered once the computer is up. See [DAEX Cloud](/cloud/overview).
+
+### With your own computers
+
+Install DAEX on a computer and sign in, or run [`daex connect`](/getting-started/connect-machine) on a server. It then appears in the browser by itself. A project tab follows its copies: if the computer you were using goes offline, the tab moves to a copy on another connected computer, else to DAEX Cloud, and moves back when the computer returns.
+
+An offline computer of your own does not show in Work, Lanes or Home.
+
+## What works in the browser
+
+- Agent chats and CLI sessions on any machine, with every connected agent and model.
+- Lanes, Git, diffs, Files (read and edit) and History.
+- Pull requests: review, CI, comments and merge.
+- Terminals on your machines and on cloud lanes.
+- The CTO, Linear and Jira.
+- **Settings › DAEX Cloud**: plan, credits, computers, billing and sizes.
+- Links: `daex link ... --web` and **Open in web** in lane and session menus open straight to a lane or chat.
+
+## What needs the desktop app
+
+The browser has no access to your computer's own screen, files or programs, so some things stay in the desktop app:
+
+- DAEX's built-in browser, computer use and the iOS Simulator drawer. App Control can watch but not drive.
+- Desktop notifications, opening files in your own editor, revealing them in Finder or Explorer, a local shell, and dropping files from your computer.
+- Viewing Passwords and secrets (use the desktop or iPhone app).
+- Deleting a cloud lane, changing its size, and freeing its computer.
+- Sharing a lane you own (opening a lane someone shared with you works).
+
+<Tip>
+Want the desktop app too? [Install DAEX](/getting-started/install) on macOS, Windows or Linux. Once it is signed in, that computer appears in the browser next to DAEX Cloud.
+</Tip>
+
+## Supported browsers
+
+Use a current version of Chrome, Edge, Firefox or Safari, on a computer, tablet or phone. DAEX keeps your sign-in and connection details in the browser's own storage, so clearing site data signs you out. Private windows work, but forget everything when you close them.
+
+The web has no separate beta: it updates minutes after a change ships, so it is always the newest DAEX.
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Your first task on a free DAEX Cloud computer.
+  </Card>
+  <Card title="Plans and pricing" icon="credit-card" href="/cloud/pricing">
+    What DAEX Cloud costs, and what is free.
+  </Card>
+</CardGroup>
