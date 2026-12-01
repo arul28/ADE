@@ -308,6 +308,25 @@ describe("machine trust reset migration", () => {
     // The next launch, now with desktop evidence, never erases them either.
     expect(runMachineTrustResetMigration({ adeDir, secretsDir }, DESKTOP_HOME).removedFiles).toEqual([]);
     expect(fs.readFileSync(path.join(secretsDir, "sync-paired-devices.json"), "utf8")).toBe(pairing);
+
+    // A CLI-only home whose grant file was last written before the account
+    // trust model shipped holds pre-account grants: that file still goes,
+    // and the brain restarts so no process keeps honoring it.
+    const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-trust-reset-"));
+    const legacySecrets = path.join(legacyDir, "secrets");
+    fs.mkdirSync(legacySecrets, { recursive: true });
+    const legacyFile = path.join(legacySecrets, "sync-paired-devices.json");
+    fs.writeFileSync(legacyFile, pairing, "utf8");
+    const beforeTrustModel = new Date("2026-06-01T00:00:00Z");
+    fs.utimesSync(legacyFile, beforeTrustModel, beforeTrustModel);
+    fs.writeFileSync(path.join(legacySecrets, "remote-machines.json"), "{}\n", "utf8");
+    expect(runMachineTrustResetMigration({ adeDir: legacyDir, secretsDir: legacySecrets }, { desktopUsedHomeBefore: false })).toMatchObject({
+      didRun: true,
+      restartRequired: true,
+      removedFiles: ["sync-paired-devices.json"],
+    });
+    expect(fs.existsSync(legacyFile)).toBe(false);
+    expect(fs.existsSync(path.join(legacySecrets, "remote-machines.json"))).toBe(true);
   });
 
   it("keeps restart pending across relaunch until service restart is confirmed", () => {

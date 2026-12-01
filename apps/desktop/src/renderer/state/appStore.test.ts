@@ -958,6 +958,28 @@ describe("appStore", () => {
       expect(useAppStore.getState().lanesLoading).toBe(false);
     });
 
+    it("a fresh lane read queued behind a failing status read still runs, and the status read's callers still see the failure", async () => {
+      // A lane lifecycle event (a lane the CTO just made) queues a fresh read
+      // while a status read is out. That read failing must not drop the fresh
+      // one, and must not turn into a success for the callers that asked for
+      // status the fresh read never measured.
+      useAppStore.setState({ project: { rootPath: "/p/queued", displayName: "Queued", baseRef: "main" } as any, lanes: [] } as any);
+      bindTabCopy();
+      let failStatusRead!: (error: Error) => void;
+      (window.ade.lanes.list as any)
+        .mockImplementationOnce(() => new Promise((_resolve, reject) => { failStatusRead = reject; }))
+        .mockResolvedValueOnce([{ id: "lane-new", name: "Made by the CTO", status: { ahead: 0, behind: 0 } }]);
+
+      const statusRead = useAppStore.getState().refreshLanes({ includeStatus: true, includeSnapshots: false });
+      const freshRead = useAppStore.getState().refreshLanes({ includeStatus: false, includeSnapshots: false, fresh: true });
+      failStatusRead(new Error("brain unreachable"));
+
+      await expect(statusRead).rejects.toThrow(/brain unreachable/);
+      await expect(freshRead).rejects.toThrow(/brain unreachable/);
+      expect(window.ade.lanes.list).toHaveBeenCalledTimes(2);
+      expect(useAppStore.getState().lanes.map((lane) => lane.id)).toEqual(["lane-new"]);
+    });
+
     it("refreshLanes keeps what a status read measured through a read without status, and takes what that read changed", async () => {
       useAppStore.setState({ project: { rootPath: "/p/measured", displayName: "Measured", baseRef: "main" } as any });
       bindTabCopy();

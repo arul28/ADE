@@ -44,7 +44,7 @@ one-shots, terminals):
 - `apps/ade-cli/src/commands/tools.ts`: `daex tools`.
 - `apps/desktop/src/main/services/tools/agentToolDemand.ts`: which tools a
   machine fetches at startup. `agentToolsCacheService.ts`: the desktop launch
-  pass.
+  pass. `agentToolSignInFetch.ts`: the same rule after a sign-in.
 - `apps/desktop/src/main/services/ai/pinnedProviderTools.ts`: provider → tool
   map, the blocker sentence, `requirePinnedProviderExecutable`.
 - `apps/desktop/src/main/services/ai/claudeFallForward.ts`,
@@ -333,6 +333,13 @@ sign. OpenCode is also fetched when no agent is set up, since its free models
 are the only chat such a person can start. `ADE_TOOLS_PREFETCH` narrows it:
 `signals` (default), `used` (recent use only, for a DAEX Cloud computer whose
 sign-ins were all copied in) or `off`.
+
+A sign-in after launch runs the same rule (`agentToolSignInFetch.ts`, 1 s
+debounce): a login change, a key saved for Muse, Devin or Antigravity, or a
+provider status read (one scan at most every 30 s). This covers a CLI-only
+machine that had no sign-ins at startup. A status-read scan never restarts a
+tool whose last download failed; only that provider's own sign-in or the
+user's Retry does.
 
 ### Downloading on demand
 
