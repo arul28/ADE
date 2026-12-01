@@ -1,6 +1,7 @@
 import { Suspense, createElement, lazy, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { LaneDiffMode } from "../../../shared/types";
 import { isTrackedAgentCliToolType } from "../../../shared/types";
+import { terminalSessionCanResume } from "../../../shared/cliLaunch";
 import type { BrowserTabMentionTarget } from "../../../shared/browserTabMention";
 import { useWorkSurfaceMountRef, workSurfaceKey } from "../../lib/workToolOnScreen";
 import { useAndroidStatusWatch } from "../../lib/androidStatusWatch";
@@ -315,7 +316,8 @@ function WorkTerminalTool({
     const resumableEnded = Boolean(
       endedSession
       && endedSession.tracked !== false
-      && isTrackedAgentCliToolType(endedSession.toolType),
+      && isTrackedAgentCliToolType(endedSession.toolType)
+      && terminalSessionCanResume(endedSession),
     );
     if (endedSession) {
       return (

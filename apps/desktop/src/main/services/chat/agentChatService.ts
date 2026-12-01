@@ -1177,7 +1177,7 @@ import type {
 } from "../../../shared/types/chatMentions";
 import type { RuntimeProcessSummary } from "../../../shared/types/sessions";
 import { formatWorkingDuration } from "../../../shared/sessionStatusPresentation";
-import { normalizeSessionStatusNote } from "../../../shared/sessionStatusNote";
+import { isStatusLineNonAnswer, normalizeSessionStatusNote } from "../../../shared/sessionStatusNote";
 import {
   createChatRuntimeBudget,
   type ChatRuntimeBudget,
@@ -20670,7 +20670,8 @@ export function createAgentChatService(args: {
         providerAccount: sessionProviderAccount(managed),
       }),
       normalizeTitle: normalizeSuggestedLaneTitle,
-      normalizeStatusLine: normalizeSessionStatusNote,
+      // A shrug ("Insufficient context for status") keeps the row's last line.
+      normalizeStatusLine: (value) => (isStatusLineNonAnswer(value) ? null : normalizeSessionStatusNote(value)),
       applyTitle: (managed, title) =>
         setUserChosenGeneratedSessionTitle(managed, title),
       setStatusNote: (sessionId, note) => sessionService.setStatusNote(sessionId, note),

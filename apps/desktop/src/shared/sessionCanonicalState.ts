@@ -684,7 +684,10 @@ export function sessionStatusBucket(args: {
   // "running" between turns, so `runtimeState` is the live signal that says a
   // turn is actually in flight.
   if (args.lastTurnFailedAt && args.runtimeState !== "running") return "ended";
-  if (args.status === "running") return "running";
+  // A chat or CLI at its prompt between turns keeps a "running" row; only a
+  // turn in flight is work. Counting the row made every lane with an open,
+  // idle chat spin in the Lanes list (live pass 15).
+  if (args.status === "running") return args.runtimeState === "idle" ? "ended" : "running";
   return "ended";
 }
 

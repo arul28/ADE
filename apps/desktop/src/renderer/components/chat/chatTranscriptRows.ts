@@ -1921,6 +1921,43 @@ function shouldMergeTextRows(
   return !previous.turnId && !next.turnId && !previous.itemId && !next.itemId;
 }
 
+/** How far back a late fragment looks: the turn end's receipts, then the reply's own rows. */
+const ENDED_TURN_RECEIPT_ROWS = 6;
+const ENDED_TURN_REPLY_SCAN_ROWS = 40;
+
+/**
+ * The text row a fragment continues when it arrives after its own turn's
+ * `done`: the same turn, the same message, with only that turn's receipts
+ * (the `done`, an interrupt receipt, a notice) after it. -1 otherwise.
+ */
+function endedTurnTextRowIndex(
+  rows: readonly ChatTranscriptRenderEnvelope[],
+  event: Extract<AgentChatEvent, { type: "text" }>,
+): number {
+  const turnId = event.turnId;
+  if (!turnId) return -1;
+  let index = rows.length - 1;
+  let doneIndex = -1;
+  for (; index >= 0 && index >= rows.length - ENDED_TURN_RECEIPT_ROWS; index -= 1) {
+    const candidate = rows[index]!.event;
+    if (candidate.type === "done") {
+      if (candidate.turnId === turnId) doneIndex = index;
+      break;
+    }
+    if (candidate.type === "text" || candidate.type === "user_message") return -1;
+    const candidateTurnId = (candidate as { turnId?: string }).turnId;
+    if (candidateTurnId && candidateTurnId !== turnId) return -1;
+  }
+  if (doneIndex < 0) return -1;
+  for (index = doneIndex - 1; index >= 0 && index >= doneIndex - ENDED_TURN_REPLY_SCAN_ROWS; index -= 1) {
+    const candidate = rows[index]!.event;
+    if (candidate.type === "user_message" || candidate.type === "done") return -1;
+    if (candidate.type !== "text") continue;
+    return candidate.turnId === turnId && shouldMergeTextRows(candidate, event) ? index : -1;
+  }
+  return -1;
+}
+
 function buildCollapseKey(
   prefix: string,
   event: { turnId?: string; itemId?: string; logicalItemId?: string },
@@ -3695,6 +3732,21 @@ export function appendCollapsedChatTranscriptEvent(
         },
       };
       return;
+    }
+    // The last words of a reply that a Stop cut: the turn's `done` went out
+    // at once, and the provider flushed the rest of its stream after it
+    // (live pass 15: Claude's "ander in l" showed as a turn of its own). They
+    // join the reply they belong to, in place, so no index moves.
+    const lateIndex = endedTurnTextRowIndex(rows, event);
+    if (lateIndex >= 0) {
+      const target = rows[lateIndex]!;
+      if (target.event.type === "text") {
+        rows[lateIndex] = {
+          ...target,
+          event: { ...target.event, text: `${target.event.text}${event.text}` },
+        };
+        return;
+      }
     }
   }
 

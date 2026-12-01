@@ -100,11 +100,12 @@ const SESSION_METADATA_STATUS_RULES = `statusLine — what is currently being do
 - Derive this only from the latest assistant output (the last two or three paragraphs of what the agent just said or did).
 - A concise current progress or outcome line, at most 72 characters and ideally ${MAX_NAMING_WORDS} words or fewer.
 - State only what that latest output supports. Never invent a completion, blocker, test result, or decision.
+- When that output does not show clearly what the agent did or is doing, return an empty string. Never write about missing context, your own uncertainty, or reviewing the output.
 - No quotes, emoji, or trailing punctuation.`;
 
 export const SESSION_METADATA_SYSTEM_PROMPT = `You name the visible metadata for a software development chat in DAEX.
 ${SESSION_METADATA_JSON_INSTRUCTION}
-Always fill all three fields. Current metadata is context only; the user's explicit regenerate choice permits replacing it.
+Always fill chatTitle and laneName; statusLine may be empty, as its rules say. Current metadata is context only; the user's explicit regenerate choice permits replacing it.
 
 ${SESSION_METADATA_TITLE_RULES}
 

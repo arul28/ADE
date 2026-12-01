@@ -830,6 +830,7 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
   const staleAgeHours = getStaleRunningCliSessionAgeHours(session);
   const importedFrom = readImportedFrom(session);
   const isHighlighted = Boolean(isSelected || isMultiSelected);
+  const [pointerOnRow, setPointerOnRow] = React.useState(false);
   // Lane accent survives the surface purge for exactly one job: the warm flash
   // when an AI-generated title lands. That is an event, not a state.
   const laneAccent = lane?.color ?? null;
@@ -1627,12 +1628,18 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
         "group/v2-row relative w-full select-none overflow-hidden rounded-md text-left outline-none transition-[background-color,opacity] duration-100",
         launchRowJustAppeared && "ade-launch-row-enter",
         disabledReason ? "cursor-default" : "cursor-pointer",
-        isHighlighted ? "bg-fg/[0.06]" : "hover:bg-fg/[0.05]",
+        // The hover fill follows the pointer's own moves, not CSS `:hover`: a
+        // selected row that moves to another group (Ready to Working) slides
+        // another row under a still cursor, and that row's hover fill, a shade
+        // off the selected one, read as the selection jumping (live pass 15).
+        isHighlighted ? "bg-fg/[0.06]" : pointerOnRow && "bg-fg/[0.05]",
         isMultiSelected && "ring-1 ring-accent/35",
       )}
       {...(disabledReason
         ? { "aria-label": `${primaryText}: ${disabledReason}` }
         : { "aria-label": primaryText })}
+      onPointerMove={pointerOnRow ? undefined : () => setPointerOnRow(true)}
+      onPointerLeave={pointerOnRow ? () => setPointerOnRow(false) : undefined}
       {...pressActivation((event) => {
         // Selecting loads this session into the very area the card floats over,
         // so the card gets out of the way the moment the row is acted on.

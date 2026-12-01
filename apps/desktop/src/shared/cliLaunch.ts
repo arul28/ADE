@@ -686,6 +686,20 @@ export function launchProfileForTerminalSession(
   return null;
 }
 
+/**
+ * False for an ended Devin terminal with no captured session id. Devin is
+ * resumed only by the id DAEX adopted from its session store while it ran
+ * (`devinSessionCapture.ts`); `devin -c` is the folder's latest session,
+ * which can be a chat's, so with no id there is nothing safe to offer.
+ */
+export function terminalSessionCanResume(
+  session: Pick<TerminalSessionSummary, "resumeMetadata" | "resumeCommand" | "toolType">,
+): boolean {
+  if (launchProfileForTerminalSession(session) !== "devin") return true;
+  if (session.resumeMetadata?.targetId?.trim()) return true;
+  return /(?:^|\s)(?:--resume|-r)(?:=|\s+)[^\s-]/.test(session.resumeCommand ?? "");
+}
+
 export function withCodexNoAltScreen(command: string): string {
   const trimmed = command.trim();
   if (!/^codex(?:\s|$)/.test(trimmed)) return trimmed;
@@ -1420,6 +1434,7 @@ export function buildTrackedCliLaunchCommand(args: {
       ...(initialPrompt && !promptRidesInArgv
         ? { initialInput: initialPrompt, initialInputDelayMs: 750 }
         : {}),
+      ...(promptRidesInArgv ? { promptInArgs: true } : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
@@ -1552,6 +1567,7 @@ export function buildTrackedCliLaunchCommand(args: {
       command: "/bin/bash",
       args: ["-lc", startupCommand],
       startupCommand,
+      ...(prompt ? { promptInArgs: true } : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
@@ -1651,6 +1667,7 @@ export function buildTrackedCliLaunchCommand(args: {
       ...(initialPrompt && !promptRidesInArgv
         ? { initialInput: initialPrompt, initialInputDelayMs: 750 }
         : {}),
+      ...(promptRidesInArgv ? { promptInArgs: true } : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
@@ -1766,6 +1783,7 @@ export function buildTrackedCliLaunchCommand(args: {
         { platform: "linux" },
       ),
       ...(assignedSessionId ? { assignedSessionId } : {}),
+      ...(initialPrompt ? { promptInArgs: true } : {}),
       customInstructions: copilotInstructions,
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
@@ -1804,6 +1822,9 @@ export function buildTrackedCliLaunchCommand(args: {
         ],
         { platform: "linux" },
       ),
+      // A bare `/plan` or `/ask` only switches the mode; the person's prompt
+      // after it starts a turn (live pass 15: a Plan launch stayed Ready).
+      ...(initialPrompt ? { promptInArgs: true } : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
@@ -1837,6 +1858,7 @@ export function buildTrackedCliLaunchCommand(args: {
         ],
         { platform: "linux" },
       ),
+      ...(antigravityFirstMessage ? { promptInArgs: true } : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
@@ -1861,6 +1883,7 @@ export function buildTrackedCliLaunchCommand(args: {
     command: "opencode",
     args: opencode.args,
     startupCommand: opencode.startupCommand,
+    ...(initialPrompt ? { promptInArgs: true } : {}),
     ...(opencodeEnv ? { env: opencodeEnv } : {}),
   };
 }

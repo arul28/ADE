@@ -307,6 +307,8 @@ import {
   type PinnedCliProvider,
   type PinnedProviderCli,
 } from "./pinnedProviderCli";
+import { listDevinSessionCandidates, selectDevinLaunchSession } from "./devinSessionCapture";
+import { providerDisplayLabel } from "../../../shared/pendingInputLabels";
 import { antigravityCredentialEnv, readAntigravitySettings } from "../ai/antigravityAuth";
 import { ensureCliFolderTrust } from "./cliFolderTrust";
 import { readCliLaunchSignIn, signedOutScreenIn, SIGN_IN_REFUSALS, SIGNED_OUT_SCREENS } from "./cliSignInGate";
@@ -2802,14 +2804,7 @@ function hasProviderStorageBackfillEvidence(provider: TerminalResumeProvider, te
 }
 
 function resumeProviderDisplayName(provider: TerminalResumeProvider): string {
-  if (provider === "codex") return "Codex";
-  if (provider === "claude") return "Claude";
-  if (provider === "cursor") return "Cursor";
-  if (provider === "droid") return "Droid";
-  if (provider === "opencode") return "OpenCode";
-  if (provider === "pi") return "Pi";
-  if (provider === "muse") return "Muse";
-  return "Agent";
+  return providerDisplayLabel(provider, "Agent");
 }
 
 const MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
@@ -2825,6 +2820,8 @@ const RESUME_SCAN_INTERVAL_MS = 250;
 /** Muse writes its session folder at TUI start; the tail covers a slow first launch. */
 const MUSE_CAPTURE_POLL_DELAYS_MS = [1_500, 4_000, 10_000, 25_000, 60_000] as const;
 const MUSE_CAPTURE_MAX_START_DELTA_MS = 120_000;
+/** Devin opens its session at the first message, which can come long after the TUI starts. */
+const DEVIN_CAPTURE_POLL_DELAYS_MS = [3_000, 10_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_200_000] as const;
 
 type TranscriptRolloverState = {
   version: typeof TRANSCRIPT_ROLLOVER_STATE_VERSION;
@@ -6497,6 +6494,83 @@ export function createPtyService({
     timers.add(hardTimeout);
   };
 
+  /** A Devin terminal's last capture attempt, run as its process exits (`closeEntry`). */
+  const devinFinalCaptures = new Map<string, () => void>();
+
+  /**
+   * Adopt the session Devin opened for a tracked terminal launch. Devin takes
+   * no id at launch and prints none at exit, and it creates the session only
+   * once the first message is sent, so this polls for longer than Kimi's
+   * capture and tries once more as the process exits. The proof is the
+   * session's lock file naming this terminal's pid (`devinSessionCapture.ts`);
+   * with no proof nothing is adopted, and Resume says so.
+   */
+  const scheduleDevinSessionIdCaptureBestEffort = (
+    sessionId: string,
+    cwd: string,
+    startedAt: string,
+    ptyPid: number | null,
+  ): void => {
+    const startedAtMs = Date.parse(startedAt);
+    const sinceMs = Number.isFinite(startedAtMs) ? startedAtMs : Date.now();
+    let done = false;
+    const timers = new Set<NodeJS.Timeout>();
+    const finish = (): void => {
+      done = true;
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      devinFinalCaptures.delete(sessionId);
+    };
+    const attempt = (index: number): void => {
+      if (done) return;
+      const session = sessionService.get(sessionId);
+      if (!session || sanitizeResumeTargetId(session.resumeMetadata?.targetId ?? null)) {
+        finish();
+        return;
+      }
+      const excludedIds = new Set<string>();
+      for (const other of sessionService.list({ limit: null })) {
+        if (other.id === sessionId) continue;
+        const targetId = resumeTargetIdForProvider(other, "devin");
+        if (targetId) excludedIds.add(targetId);
+      }
+      const found = selectDevinLaunchSession({
+        candidates: listDevinSessionCandidates({ cwd, sinceMs }),
+        ptyPid,
+        excludedIds,
+      });
+      if (!found) return;
+      sessionService.setResumeCommand(sessionId, buildTrackedCliResumeCommand({
+        provider: "devin",
+        targetKind: "session",
+        targetId: found.id,
+        launch: {},
+      }));
+      logger.info("pty.devin_session_id_captured_live", { sessionId, devinSessionId: found.id, attempt: index });
+      finish();
+    };
+    const safeAttempt = (index: number): void => {
+      try {
+        attempt(index);
+      } catch (err) {
+        logger.warn("pty.devin_session_id_capture_failed", { sessionId, attempt: index, err: String(err) });
+      }
+    };
+    devinFinalCaptures.set(sessionId, () => {
+      safeAttempt(-1);
+      finish();
+    });
+    DEVIN_CAPTURE_POLL_DELAYS_MS.forEach((delayMs, index) => {
+      const last = index === DEVIN_CAPTURE_POLL_DELAYS_MS.length - 1;
+      const timer = setTimeout(() => {
+        safeAttempt(index + 1);
+        if (last) finish();
+      }, delayMs);
+      timer.unref?.();
+      timers.add(timer);
+    });
+  };
+
   const flushPendingPtyOutput = (entry: PtyEntry): void => {
     const trailing = takeCanonicalPtyOutput(entry, "", true);
     if (trailing) entry.processOutputData?.(trailing);
@@ -6507,6 +6581,8 @@ export function createPtyService({
     if (!entry) return;
     if (entry.disposed) return;
     flushPendingPtyOutput(entry);
+    // Before the row ends: Devin's lock file still names this process.
+    devinFinalCaptures.get(entry.sessionId)?.();
     // After the CLI's own last words (Kimi 2.8.1: `Model "…" is not configured
     // in config.toml`), before the output closes.
     const initialInputExitNotice = entry.initialInputExitNotice;
@@ -11683,6 +11759,16 @@ export function createPtyService({
         // Kimi takes no session id at launch, so the id has to be adopted from
         // the file it writes. Fresh launches only: a resume already knows its id.
         scheduleKimiSessionIdCaptureBestEffort(sessionId, cwd, startedAt);
+      }
+      if (!existingSession && toolTypeHint === "devin" && cwd) {
+        // Only a direct launch is the process that holds Devin's session; a
+        // CLI typed into a shell (first-use download) has another pid.
+        scheduleDevinSessionIdCaptureBestEffort(
+          sessionId,
+          cwd,
+          startedAt,
+          launchedDirectCommand && typeof pty.pid === "number" ? pty.pid : null,
+        );
       }
       if (isClaudeTrackedCliToolType(toolTypeHint) && cwd) {
         scheduleClaudeRuntimeTitleCaptureBestEffort(

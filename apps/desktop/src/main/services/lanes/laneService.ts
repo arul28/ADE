@@ -182,6 +182,7 @@ import { resolveAdeLayout } from "../../../shared/adeLayout";
 import { pruneKeptDeletedChatFiles, readLaneChatRecords, recordChatsDeletedWithLane } from "../chat/deletedChats";
 import { keepDeletedChatFiles } from "../chat/deletedChatFiles";
 import { retireCursorSdkWorkspace } from "../chat/cursorSdkPool";
+import { releaseOpenCodeDirectory } from "../opencode/openCodeServer";
 import { requireNormalizedUuid } from "../../../shared/uuid";
 import {
   classifyMissingLaneBranchDriftKind,
@@ -3283,6 +3284,7 @@ export function createLaneService({
   ): Promise<number> => {
     const candidates = await listUnregisteredWorktreeCandidates(prefetchedWorktrees);
     let recoveredCount = 0;
+    const adoptedLaneIds: string[] = [];
 
     for (const candidate of candidates) {
       const worktreePath = normAbs(candidate.path);
@@ -3346,6 +3348,7 @@ export function createLaneService({
         });
       }
       recoveredCount += 1;
+      adoptedLaneIds.push(laneId);
     }
 
     if (recoveredCount > 0) {
@@ -3354,6 +3357,11 @@ export function createLaneService({
         projectRoot,
         count: recoveredCount,
       });
+      // The Lanes page and the Work list re-read only on a lane event, and an
+      // adoption used to send none (live pass 15: a CLI-made lane, adopted
+      // here mid-create, was missing for 10 minutes). No toast: an adopted
+      // row can be a raced copy that its create folds away a moment later.
+      announceLaneSetChanged(adoptedLaneIds);
     }
     return recoveredCount;
   };
@@ -3668,6 +3676,7 @@ export function createLaneService({
     }
 
     let removedCount = 0;
+    const mergedLaneIds: string[] = [];
     for (const [pathKey, group] of groups) {
       if (group.length < 2) continue;
       // Never dedupe under an in-flight create; the row set is still settling.
@@ -3687,6 +3696,7 @@ export function createLaneService({
           mergeDuplicateLaneInto(keeper.id, duplicate.id);
           db.run("commit");
           removedCount += 1;
+          mergedLaneIds.push(duplicate.id, keeper.id);
         } catch (error) {
           try {
             db.run("rollback");
@@ -3704,8 +3714,20 @@ export function createLaneService({
         projectRoot,
         count: removedCount,
       });
+      announceLaneSetChanged(mergedLaneIds);
     }
   };
+
+  /**
+   * A lane row came or went without a person doing it (an adoption, a raced
+   * copy folded into its keeper): every lane list re-reads. `lanes-invalidated`
+   * names no transition, so no toast claims one.
+   */
+  function announceLaneSetChanged(laneIds: readonly string[]): void {
+    for (const laneId of new Set(laneIds)) {
+      broadcastLifecycleEvent({ type: "lanes-invalidated", laneId, laneName: "" });
+    }
+  }
 
   /** Look up the active (non-archived) primary lane. */
   const getActivePrimaryLane = (): { id: string; branch_ref: string } | undefined => {
@@ -4485,6 +4507,7 @@ export function createLaneService({
         const laneColor = allocateLaneColorForProject(laneId);
         db.run("begin immediate");
         let absorbedRowsInTransaction = 0;
+        const absorbedLaneIds: string[] = [];
         let cloudLaneClaimed = false;
         try {
           // Checked again under the write lock: a create that raced this one
@@ -4533,12 +4556,17 @@ export function createLaneService({
             logger.info("laneService.absorbed_raced_adoption_row", { laneId, racedLaneId: raced.id });
             mergeDuplicateLaneInto(laneId, raced.id);
             absorbedRowsInTransaction += 1;
+            absorbedLaneIds.push(raced.id);
           }
 
           db.run("commit");
           absorbedRacedAdoptionRows = absorbedRowsInTransaction;
           // The row counts now; the claim only covered the insert.
           releaseCloudLaneClaim(cloudLaneClaimed, laneId);
+          // The raced copy was in every list that read it; they re-read now
+          // rather than at this create's own `lane-created`, which waits on
+          // the upstream push.
+          if (absorbedLaneIds.length) announceLaneSetChanged([...absorbedLaneIds, laneId]);
         } catch (txError) {
           try {
             db.run("rollback");
@@ -5774,6 +5802,18 @@ export function createLaneService({
    * to stop, and the caller's port-lease release is what actually needs the
    * processes gone.
    */
+  /** Best-effort: every OpenCode server lets go of a lane folder that is about to move or go. */
+  const releaseOpenCodeLaneFolder = async (laneId: string, folder: string): Promise<void> => {
+    try {
+      await releaseOpenCodeDirectory(folder, logger);
+    } catch (error) {
+      logger.warn("lane.release_opencode_folder_failed", {
+        laneId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
   const stopLaneRuntimeWork = async (laneId: string): Promise<void> => {
     const warn = (step: string, error: unknown): void => {
       logger.warn("lane_runtime_teardown.step_failed", {
@@ -6255,6 +6295,11 @@ export function createLaneService({
           return { detail: `warning: ${err instanceof Error ? err.message : String(err)}` };
         }
       });
+
+      // Not a named step either (the dialog's step list is shared). OpenCode
+      // servers outlive the lane's chats and keep watchers in its folder;
+      // Windows then refuses the rename below for as long as they run.
+      if (hasWorktree && row.worktree_path) await releaseOpenCodeLaneFolder(laneId, row.worktree_path);
 
       // Brief grace period so kernel-level handle releases settle on macOS before
       // git tries to unlink the worktree directory.
@@ -7801,6 +7846,7 @@ export function createLaneService({
 
           db.run("commit");
           laneInserted = true;
+          if (racedAdoptionRows.length) announceLaneSetChanged([...racedAdoptionRows.map((row) => row.id), laneId]);
           // The row counts now; the claim only covered the insert.
           releaseCloudLaneClaim(cloudLaneClaimed, laneId);
         } catch (txError) {
@@ -9095,6 +9141,7 @@ export function createLaneService({
             warnings.push(`Environment cleanup did not finish: ${error instanceof Error ? error.message : String(error)}`);
           }
         }
+        await releaseOpenCodeLaneFolder(args.laneId, normalizedWorktree);
 
         let worktreeRemoved = !fs.existsSync(normalizedWorktree);
         if (!worktreeRemoved) {

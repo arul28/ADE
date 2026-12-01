@@ -10,6 +10,7 @@ import { holdToolInstallsWhileRunning } from "../../../../../ade-cli/src/service
 import { OpenCode, type OpenCodeClient, type OpenCodeEvent } from "@opencode/client";
 import type { Logger } from "../logging/logger";
 import { userProcessEnv } from "../shared/hostRuntimeEnv";
+import { isPathInside } from "../shared/pathCompare";
 import { resolveAdeOpenCodeIsolationPaths, type OpenCodeIsolationPaths } from "../../../shared/opencodeDataHome";
 import {
   quoteWindowsCmdArg,
@@ -1051,6 +1052,57 @@ export function shutdownOpenCodeServers(filter: { key?: string } = {}, logger?: 
     if (filter.key && key !== filter.key) continue;
     void pending.then((entry) => closeEntry(entry, "shutdown", logger), () => {});
   }
+}
+
+const LANE_FOLDER_RELEASE_REQUEST_MS = 5_000;
+
+/**
+ * A lane folder is being deleted or reclaimed: make every running server let
+ * go of it. A server keeps a location loaded (with file watchers on the folder
+ * and its `.agents/skills`) after the chat that used it is gone, and on
+ * Windows those handles held a deleted lane's folder for 50 s (live pass 15).
+ *
+ * A profile server nobody holds is closed: it would idle out a minute later
+ * anyway. Every other server, the shared one included, evicts the loaded
+ * locations at or under the folder (`debug.location.evict` disposes that
+ * location's services; the next use boots them fresh). A server too old to
+ * evict, with no holder, is closed instead.
+ */
+export async function releaseOpenCodeDirectory(
+  folder: string,
+  logger?: Logger | null,
+): Promise<{ evicted: number; closed: number }> {
+  const root = path.resolve(folder);
+  let evicted = 0;
+  let closed = 0;
+  await Promise.all([...serverEntries.values()].map(async (entry) => {
+    if (entry.closed) return;
+    if (!entry.shared && entry.refCount === 0) {
+      closeEntry(entry, "lane_folder_released", logger);
+      closed += 1;
+      return;
+    }
+    try {
+      const signal = AbortSignal.timeout(LANE_FOLDER_RELEASE_REQUEST_MS);
+      const loaded = await entry.client.debug.location.list({ signal });
+      for (const ref of loaded) {
+        if (!isPathInside(ref.directory, root)) continue;
+        await entry.client.debug.location.evict({ location: { directory: ref.directory } }, { signal });
+        evicted += 1;
+      }
+    } catch (error) {
+      logger?.warn("opencode.lane_folder_release_failed", {
+        profile: entry.key,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      if (entry.refCount === 0 && !entry.closed) {
+        closeEntry(entry, "lane_folder_released", logger);
+        closed += 1;
+      }
+    }
+  }));
+  if (evicted || closed) logger?.info("opencode.lane_folder_released", { evicted, closed });
+  return { evicted, closed };
 }
 
 /**
