@@ -10,6 +10,11 @@ and hear back when a child they started finishes. The words agents see
 
 - `apps/ade-cli/src/cliMachineTargeting.ts`, `cliChatLocate.ts`,
   `cliRemoteWork.ts` — CLI targeting, chat location, work-copy sends.
+- `apps/ade-cli/src/cliFlagValueVerbs.ts` — a read-only command typed with a
+  value flag before its subcommand (`chat --session <id> status`) is read
+  subcommand-first; targeting hands on that order, so it reaches the same
+  machine as the usual spelling. A command that changes anything is never
+  reordered.
 - `apps/ade-cli/src/services/account/machineBridge.ts`,
   `agentMachineBridge.ts` — brain-to-brain pools and `machines.call`.
 - `apps/desktop/src/main/services/remoteWork/` — `remoteWorkCopyService.ts`

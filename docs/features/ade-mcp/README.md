@@ -28,7 +28,7 @@ All under `apps/ade-cli/src/services/remoteMcp/` unless noted.
 | `remoteMcpOAuth.ts`, `remoteMcpOAuthRoutes.ts`, `remoteMcpKnownApps.ts` | Stateless registration, redirect rules, PKCE, pending sign-ins and codes, the pages; which app a sign-in is. |
 | `remoteMcpTools.ts` | Typed tools: inputs, argv, JSON trimming, `next` hints, result shapes, `printsAgentOutput`. |
 | `remoteMcpImages.ts` | Pictures both ways: `files_read`/`proof_review` image blocks, saving a call's `images`, checking `attach`. |
-| `remoteMcpCommandPolicy.ts` | Which commands each access level runs; argv splitting; log redaction. |
+| `remoteMcpCommandPolicy.ts` | Which commands each access level runs; argv splitting; log redaction. The CLI's own flag-before-subcommand repair (`cliFlagValueVerbs.ts`) uses its read check, so a command wrongly listed as a read here can also run from a mistyped CLI line. |
 | `remoteMcpRunner.ts` | Runs the CLI as a child of the brain: no shell, role by access, timeout, output cap, tree kill. |
 | `remoteMcpStore.ts`, `remoteMcpAccount.ts`, `remoteMcpShared.ts` | Connections in the account vault (hashes only) and the legacy-file migration; the account secret and settings keys; the machine's one service instance. |
 | `remoteMcpForward.ts`, `remoteMcpHttp.ts`, `remoteMcpChatRouting.ts`, `remoteMcpProjects.ts` | The account's computers and forwarding; brain→relay requests, retry rules and the replay guard; chat-id routing; project resolution, and sending a call to a computer that holds the project. |
