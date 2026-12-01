@@ -135,13 +135,14 @@ func workRuntimeModeOptions(provider: String, surface: WorkRuntimeModeSurface = 
       WorkRuntimeModeOption(id: "full-auto", title: "Full access"),
     ]
   // The ACP providers take the desktop's OpenCode picker
-  // (`OPENCODE_PERMISSION_OPTIONS`), sent as the generic word.
+  // (`openCodePermissionOptionsFor`), sent as the generic word, without
+  // "Config": none of them has a config-files mode
+  // (`PROVIDER_CONFIG_FILE_PERMISSIONS`).
   case .acp:
     return [
       WorkRuntimeModeOption(id: "plan", title: "Plan"),
       WorkRuntimeModeOption(id: "edit", title: "Edit"),
       WorkRuntimeModeOption(id: "full-auto", title: "Full auto"),
-      WorkRuntimeModeOption(id: "config-toml", title: "Config"),
     ]
   // Devin's modes under Devin's names: a terminal's `--permission-mode` four
   // plus Ask and Plan (`DEVIN_CLI_PERMISSION_OPTIONS`), a chat's five

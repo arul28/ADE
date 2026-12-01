@@ -63,10 +63,14 @@ Paths are under `apps/desktop/src/`.
 string branch for discovered runtimes. Each has two surfaces: **chat** (DAEX
 drives an SDK or protocol and gets typed events) and **CLI** (the provider's own
 program in a DAEX terminal; profile in `LAUNCH_PROFILE_TOOL_TYPE`). CLI turn
-status comes from `main/services/pty/cliTurnSignals.ts`: Claude Code hooks
-(`claude-hooks`), Codex OSC 7501 (`codex-osc`) and Antigravity OSC 7501
-(`antigravity-osc`, with `AGY_CLI_OSC7501=on`) are exact; every other CLI is
-`heuristic` (output and quiet time).
+status comes from `main/services/pty/cliTurnSignals.ts` (a barrel over
+`pty/turnSignals/*`). Exact sources: Claude Code hooks (`claude-hooks`),
+Copilot's HTTP hooks (`copilot-hooks`), Codex OSC 7501 (`codex-osc`),
+Antigravity OSC 7501 (`antigravity-osc`, with `AGY_CLI_OSC7501=on`), the
+vendor OSC 7501 reports of Droid, Pi, Muse, Qwen, Kimi, Grok and Devin
+(`vendor-osc`), and OpenCode's server events (`opencode-events`). Cursor is
+`heuristic` (output and quiet time). See
+[Exact turn status](../terminals-and-sessions/pty-and-sessions.md#exact-turn-status-for-agent-clis).
 
 | Provider | Chat runtime | Adapter |
 |---|---|---|

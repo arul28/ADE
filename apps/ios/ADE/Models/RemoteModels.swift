@@ -815,8 +815,9 @@ struct LaneCreator: Codable, Equatable, Hashable {
 }
 
 /// The lane's "made by" words, as the desktop Lanes overview says them: "by
-/// you", "by Codex" (the agent's provider; its chat title when no provider is
-/// known), "by <automation name>", "with daex". Nil for unknown.
+/// you", "by Codex" (the agent's provider; "by an agent" when no provider is
+/// known, as desktop keeps the chat's title for its tooltip), "by <automation
+/// name>", "with daex". Nil for unknown.
 func laneCreatorPhrase(_ creator: LaneCreator?) -> String? {
   guard let creator, creator.isKnown else { return nil }
   switch creator.kind {
@@ -826,7 +827,7 @@ func laneCreatorPhrase(_ creator: LaneCreator?) -> String? {
     if let name = ADESharedTheme.providerDisplayName(for: creator.provider) {
       return "by \(name)"
     }
-    return creator.label.map { "by \($0)" } ?? "by an agent"
+    return "by an agent"
   case "automation":
     return creator.label.map { "by \($0)" } ?? "by an automation"
   case "cli":
@@ -6819,6 +6820,63 @@ struct AgentChatModelInfo: Codable, Equatable, Identifiable {
   var supportedContextTiers: [String]? = nil
   var contextWindow: Int? = nil
   var longContextWindow: Int? = nil
+  /// Copilot Auto only: the profiles the machine's Copilot account may pick.
+  var copilotAutoTiers: [AgentChatCopilotAutoTierOption]? = nil
+}
+
+/// One Copilot Auto profile as the account's Copilot reports it (desktop
+/// `AgentChatCopilotAutoTierOption`): `standard`, `high`, `max` or
+/// `intelligence`. A tier Copilot lists but refuses for this plan comes with
+/// `enabled: false` and its reason. Decodes from anything: a bad row reads as
+/// an empty tier, which the picker leaves out.
+struct AgentChatCopilotAutoTierOption: Codable, Equatable, Hashable {
+  var tier: String
+  var label: String
+  var description: String? = nil
+  var enabled: Bool = true
+  var reason: String? = nil
+  /// High and Max run several passes, each a billed model request.
+  var multiPass: Bool = false
+
+  private enum CodingKeys: String, CodingKey { case tier, label, description, enabled, reason, multiPass }
+
+  init(tier: String, label: String, description: String? = nil, enabled: Bool = true, reason: String? = nil, multiPass: Bool = false) {
+    self.tier = tier
+    self.label = label
+    self.description = description
+    self.enabled = enabled
+    self.reason = reason
+    self.multiPass = multiPass
+  }
+
+  init(from decoder: Decoder) throws {
+    guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
+      tier = ""
+      label = ""
+      return
+    }
+    func text(_ key: CodingKeys) -> String? {
+      let value = ((try? c.decodeIfPresent(String.self, forKey: key)) ?? nil)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      return value?.isEmpty == false ? value : nil
+    }
+    tier = text(.tier)?.lowercased() ?? ""
+    label = text(.label) ?? ""
+    description = text(.description)
+    enabled = ((try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? nil) ?? true
+    reason = text(.reason)
+    multiPass = ((try? c.decodeIfPresent(Bool.self, forKey: .multiPass)) ?? nil) ?? false
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(tier, forKey: .tier)
+    try c.encode(label, forKey: .label)
+    try c.encodeIfPresent(description, forKey: .description)
+    try c.encode(enabled, forKey: .enabled)
+    try c.encodeIfPresent(reason, forKey: .reason)
+    try c.encode(multiPass, forKey: .multiPass)
+  }
 }
 
 extension AgentChatModelInfo {
@@ -6868,6 +6926,8 @@ struct AgentChatModelCatalogModel: Codable, Equatable, Identifiable {
   var supportedContextTiers: [String]? = nil
   var contextWindow: Int? = nil
   var longContextWindow: Int? = nil
+  /// Copilot Auto only: the profiles the machine's Copilot account may pick.
+  var copilotAutoTiers: [AgentChatCopilotAutoTierOption]? = nil
 }
 
 struct AgentChatModelCatalogSubsection: Codable, Equatable, Identifiable {

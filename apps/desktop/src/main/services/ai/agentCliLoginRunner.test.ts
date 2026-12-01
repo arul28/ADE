@@ -145,19 +145,22 @@ describe("agentCliLoginRunner with a dead saved Droid login", () => {
   const backups = () => fs.readdirSync(home).filter((name) => name.startsWith(LOGIN_BACKUP_PREFIX));
 
   it.each([
-    // verdict, the card's word, how it ends, then: state, CLI ran, the files after, backups left
-    ["signed-out", false, "new-login", "succeeded", true, ["new-sealed", "new-key"], 0],
-    ["signed-out", false, "cancel", "cancelled", true, ["old-sealed", "old-key"], 0],
-    ["signed-out", false, "exit-1", "failed", true, ["old-sealed", "old-key"], 0],
+    // verdict, the card's word, how it ends, then: state, CLI ran, the files after, backups left,
+    // and whether the account's shared copy left every computer
+    ["signed-out", false, "new-login", "succeeded", true, ["new-sealed", "new-key"], 0, true],
+    ["signed-out", false, "cancel", "cancelled", true, ["old-sealed", "old-key"], 0, true],
+    ["signed-out", false, "exit-1", "failed", true, ["old-sealed", "old-key"], 0, true],
     // The CLI wrote a file before it failed: both kept, the old login in its backup.
-    ["signed-out", false, "stray-key-then-exit-1", "failed", true, [null, "stray-key"], 1],
-    ["unknown", true, "cancel", "cancelled", true, ["old-sealed", "old-key"], 0],
+    ["signed-out", false, "stray-key-then-exit-1", "failed", true, [null, "stray-key"], 1, true],
+    // A check that could not finish (offline) moves only this computer's copy aside.
+    ["unknown", true, "cancel", "cancelled", true, ["old-sealed", "old-key"], 0, false],
     // A login that works, or one nobody refused: signed in, the CLI never runs.
-    ["signed-in", true, "none", "succeeded", false, ["old-sealed", "old-key"], 0],
-    ["unknown", false, "none", "succeeded", false, ["old-sealed", "old-key"], 0],
-  ] as const)("check %s, refused by the card %s, ending %s: %s", async (verdict, rejected, ending, state, spawned, after, left) => {
+    ["signed-in", true, "none", "succeeded", false, ["old-sealed", "old-key"], 0, false],
+    ["unknown", false, "none", "succeeded", false, ["old-sealed", "old-key"], 0, false],
+  ] as const)("check %s, refused by the card %s, ending %s: %s", async (verdict, rejected, ending, state, spawned, after, left, retired) => {
     const cli = fakePty();
     const spawn = vi.fn(() => cli.pty);
+    const retireDeadAccountCopy = vi.fn(async () => {});
     const runner = createAgentCliLoginRunner({
       resolveCli: () => ({ kind: "ready", cli: { command: "/tools/droid", leadingArgs: [], env: {} } }),
       baseEnv: () => ({}),
@@ -166,11 +169,13 @@ describe("agentCliLoginRunner with a dead saved Droid login", () => {
       readSavedLogin: async () => ({ signedIn: Boolean(read("auth.v2.file")), fingerprint: `${read("auth.v2.file")}|${read("auth.v2.key")}` }),
       verifySavedLogin: async () => verdict,
       setAsideSavedLogin: () => setAsideLoginFiles(files()),
+      retireDeadAccountCopy,
       pollMs: 100,
     });
     const { loginId } = await runner.start({ provider: "droid", savedLoginRejected: rejected });
     await vi.advanceTimersByTimeAsync(0);
     expect(spawn).toHaveBeenCalledTimes(spawned ? 1 : 0);
+    expect(retireDeadAccountCopy).toHaveBeenCalledTimes(retired ? 1 : 0);
     if (spawned) expect(read("auth.v2.file")).toBeNull();
 
     if (ending === "new-login") {

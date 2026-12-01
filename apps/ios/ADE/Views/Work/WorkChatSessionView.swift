@@ -1048,6 +1048,8 @@ struct WorkChatSessionView: View {
   /// through `/goal` as a message and need none of these.
   var onSetCodexGoal: ((String) -> Void)? = nil
   var onSetCodexGoalPaused: ((Bool) -> Void)? = nil
+  /// Codex only: mark the goal `complete` (reached) or `blocked` by hand.
+  var onMarkCodexGoalOutcome: ((String) -> Void)? = nil
   var onClearCodexGoal: (() -> Void)? = nil
   /// Goal controls for every other provider with goals (`chat.editGoal`,
   /// `pauseGoal` / `resumeGoal`, `clearGoal`), sent to the chat's machine. Nil
@@ -2599,6 +2601,11 @@ struct WorkChatSessionView: View {
     }
   }
 
+  /// Marking the goal reached or blocked by hand: Codex's `markOutcome` only.
+  func goalOutcomeAction(_ goal: WorkChatGoalModel) -> ((String) -> Void)? {
+    goal.provider == .codex ? onMarkCodexGoalOutcome : nil
+  }
+
   /// Claude's goal lives in its own `/goal` command, sent like a typed one
   /// between turns (desktop `sendClaudeGoalCommand`).
   func sendClaudeGoalCommand(_ argument: String) {
@@ -2658,7 +2665,8 @@ struct WorkChatSessionView: View {
           turnActive: sessionStatus == "active" || isStreamingTurn,
           onEdit: goalEditAction(goal),
           onClear: goalClearAction(goal),
-          onSetPaused: goalPauseAction(goal)
+          onSetPaused: goalPauseAction(goal),
+          onMarkOutcome: goalOutcomeAction(goal)
         )
         .workChatGlass(in: Capsule(style: .continuous))
         .frame(maxWidth: .infinity, alignment: .leading)

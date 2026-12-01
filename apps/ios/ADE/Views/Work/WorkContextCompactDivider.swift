@@ -79,9 +79,12 @@ struct WorkContextCompactDivider: View {
         HStack(spacing: 6) {
           hairline
           Image(systemName: failed ? "exclamationmark.circle" : "rectangle.compress.vertical")
-          Button { expanded.toggle() } label: { Text(title(at: context.date)) }
+          // The title takes its width before the hairlines do, so a short
+          // line ("Nothing to compact yet") never wraps between them.
+          Button { expanded.toggle() } label: { Text(title(at: context.date)).lineLimit(1) }
             .buttonStyle(.plain)
             .disabled(providerSummary == nil)
+            .layoutPriority(1)
           if !isInProgress && !failed && !nothingToCompact { Text(trigger + countLabel).foregroundStyle(ADEColor.textMuted) }
           if failed, let onRetry { Button("Retry", action: onRetry).buttonStyle(.plain) }
           hairline

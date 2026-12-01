@@ -1,6 +1,9 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { mergeGrokConfigMcp } from "./laneMcpConfigFile";
+import { mergeGrokConfigMcp, syncLaneMcpFile } from "./laneMcpConfigFile";
 
 // The table DAEX appends for `linear`, written out by hand.
 const TABLE = "[mcp_servers.\"linear\"]\nurl = \"https://mcp.linear.app/mcp\"\n";
@@ -38,5 +41,37 @@ describe("mergeGrokConfigMcp", () => {
     expect(merge.kind).toBe(expected.kind);
     expect(merge.collisions).toEqual(expected.collisions);
     if ("text" in expected) expect(merge.kind === "write" ? merge.text : null).toBe(expected.text);
+  });
+});
+
+describe("syncLaneMcpFile", () => {
+  // A lane's `.grok` that links to the person's own `~/.grok`: a write through
+  // it would give every project this lane's servers.
+  it("leaves a config whose folder links out of the lane", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "daex-lane-mcp-"));
+    try {
+      const shared = path.join(root, "home", ".grok");
+      const lane = path.join(root, "lane");
+      fs.mkdirSync(shared, { recursive: true });
+      fs.mkdirSync(lane);
+      const sharedText = "[ui]\ntheme = \"dark\"\n";
+      fs.writeFileSync(path.join(shared, "config.toml"), sharedText, "utf8");
+      // A junction needs no privilege on Windows; elsewhere it is a plain link.
+      fs.symlinkSync(shared, path.join(lane, ".grok"), "junction");
+
+      const result = await syncLaneMcpFile({
+        provider: "grok",
+        folder: lane,
+        servers: { linear: { type: "http", url: "https://mcp.linear.app/mcp" } },
+        homeDir: path.join(root, "home"),
+      });
+
+      expect(result.leftAlone).toBe("outside");
+      expect(result.written).toEqual([]);
+      expect(fs.readFileSync(path.join(shared, "config.toml"), "utf8")).toBe(sharedText);
+      expect(fs.readdirSync(shared)).toEqual(["config.toml"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

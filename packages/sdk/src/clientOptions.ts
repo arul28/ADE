@@ -226,8 +226,9 @@ export type ThreadOpenOptions = {
   /**
    * MCP servers to attach to this thread.
    *
-   * Refused outright by providers with no MCP surface (Pi), so a thread never
-   * opens silently tool-less. Read {@link DaexThread.mcpCapability} afterwards
+   * A server whose transport the provider has no client for (SSE on Codex,
+   * Pi, Muse and Antigravity) is refused outright, so a thread never opens
+   * silently without it. Read {@link DaexThread.mcpCapability} afterwards
    * for what the provider actually delivered.
    *
    * Supplying servers also turns on strict mode unless you set
@@ -264,9 +265,9 @@ export type ThreadOpenOptions = {
    * | droid    | best-effort | tools appearing only after the first sweep     |
    * | opencode | best-effort | the global OpenCode config dir (for auth)      |
    * | muse     | best-effort | ~/.config/muse and a trusted `.mcp.json`       |
-   * | copilot  | best-effort | its mcp-config.json and the workspace `.mcp.json` |
+   * | copilot  | best-effort | its built-in servers (GitHub's), and a server added after the thread opened |
    * | kimi     | best-effort | servers in Kimi's own mcp.json                 |
-   * | antigravity | best-effort | its mcp_config.json (stdio servers only)    |
+   * | antigravity | best-effort | its mcp_config.json; no SSE, and a web server that needs a header or a key in its URL is left out |
    * | pi       | best-effort | servers a person's own Pi extension registers (no SSE transport) |
    * | qwen, grok, devin | best-effort | servers in the agent's own MCP config; Devin Cloud gets none |
    *

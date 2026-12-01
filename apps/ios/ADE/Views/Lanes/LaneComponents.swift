@@ -665,13 +665,26 @@ struct LaneDuoDetailLayout<Dashboard: View, Git: View>: View {
           .lineLimit(2)
           .accessibilityAddTraits(.isHeader)
         // Who made the lane, as the desktop overview says it ("by you",
-        // "by Codex", "with daex"); nothing when unknown.
-        (Text(verbatim: lane.branchRef).font(.subheadline.monospaced())
-          + Text(verbatim: machineName.map { $0.isEmpty ? "" : "  ·  \($0)" } ?? "").font(.subheadline)
-          + Text(verbatim: laneCreatorPhrase(lane.createdBy).map { "  ·  \($0)" } ?? "").font(.subheadline))
-          .foregroundStyle(ADEColor.textSecondary)
-          .lineLimit(1)
-          .truncationMode(.middle)
+        // "by Codex", "with daex"); nothing when unknown. A long branch
+        // shortens in the middle; the machine and the creator stay whole.
+        let suffix = [
+          machineName.flatMap { $0.isEmpty ? nil : $0 },
+          laneCreatorPhrase(lane.createdBy),
+        ].compactMap { $0 }.map { "  ·  \($0)" }.joined()
+        HStack(spacing: 0) {
+          Text(verbatim: lane.branchRef)
+            .font(.subheadline.monospaced())
+            .lineLimit(1)
+            .truncationMode(.middle)
+          if !suffix.isEmpty {
+            Text(verbatim: suffix)
+              .font(.subheadline)
+              .lineLimit(1)
+              .layoutPriority(1)
+          }
+        }
+        .foregroundStyle(ADEColor.textSecondary)
+        .accessibilityElement(children: .combine)
         stateLine
       }
       Spacer(minLength: 0)

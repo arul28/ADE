@@ -1214,8 +1214,43 @@ struct WorkSessionDestinationView: View {
         }
       },
       embedded: embedded,
-      accountFooter: chatAccountFooter
+      accountFooter: chatAccountFooter,
+      onSetGoal: chatInfoSetGoalAction,
+      setGoalLockedReason: chatInfoSetGoalLockedReason
     )
+  }
+
+  /// A provider whose goal is a `/goal` turn takes a new one between turns
+  /// only (desktop `GoalCard` `locked`): the row says so while a turn runs.
+  private var chatInfoSetGoalLockedReason: String? {
+    guard let summary = composerChatSummary,
+          WorkChatGoalControls.forProvider(summary.provider)?.betweenTurns == true
+    else { return nil }
+    let turnActive = liveTurnActiveHint == true
+      || normalizedWorkChatSessionStatus(session: session, summary: chatSummary) == "active"
+    guard turnActive else { return nil }
+    let name = ADESharedTheme.providerDisplayName(for: summary.provider) ?? "The agent"
+    return "\(name) takes a goal between turns."
+  }
+
+  /// Chat Info's "Set a goal" (desktop `GoalCard` with no goal): the chat's
+  /// provider has goals, the chat's own machine takes `chat.setGoal` (the
+  /// brain picks the engine: Codex's goal API, a `/goal` turn, Muse's MSP), and
+  /// no goal is in force; a live goal has the composer chip instead.
+  private var chatInfoSetGoalAction: ((String) -> Void)? {
+    guard let summary = composerChatSummary,
+          WorkChatGoalControls.forProvider(summary.provider) != nil,
+          syncService.supportsChatRemoteAction("chat.setGoal", sessionId: sessionId)
+    else { return nil }
+    let frame = threadModel?.frame
+    let live = workChatGoalModel(
+      provider: summary.provider,
+      claudeGoal: frame.map(\.claudeGoal) ?? summary.claudeGoal,
+      codexGoal: summary.codexGoal,
+      chatGoal: frame.map(\.chatGoal) ?? summary.chatGoal
+    )
+    guard live == nil else { return nil }
+    return { objective in Task { await runChatGoalAction("chat.setGoal", objective: objective) } }
   }
 
   /// Which login this chat runs on, and the switch to another one, both on the
@@ -2594,6 +2629,11 @@ struct WorkSessionDestinationView: View {
     let setCodexGoalPausedAction: ((Bool) -> Void)? = syncService.supportsChatRemoteAction("chat.setCodexGoalStatus", sessionId: session.id)
       ? { paused in Task { await setCodexGoalStatus(paused ? "paused" : "active") } }
       : nil
+    // Mark it reached (`complete`) or `blocked` by hand (desktop `GoalCard`
+    // `onMarkOutcome`, Codex's profile `markOutcome`).
+    let markCodexGoalOutcomeAction: ((String) -> Void)? = syncService.supportsChatRemoteAction("chat.setCodexGoalStatus", sessionId: session.id)
+      ? { status in Task { await setCodexGoalStatus(status) } }
+      : nil
     let clearCodexGoalAction: (() -> Void)? = syncService.supportsChatRemoteAction("chat.clearCodexGoal", sessionId: session.id)
       ? { Task { await clearCodexGoal() } }
       : nil
@@ -2884,6 +2924,7 @@ struct WorkSessionDestinationView: View {
       onSetPrWatch: setPrWatchAction,
       onSetCodexGoal: setCodexGoalAction,
       onSetCodexGoalPaused: setCodexGoalPausedAction,
+      onMarkCodexGoalOutcome: markCodexGoalOutcomeAction,
       onClearCodexGoal: clearCodexGoalAction,
       onEditChatGoal: editChatGoalAction,
       onSetChatGoalPaused: setChatGoalPausedAction,

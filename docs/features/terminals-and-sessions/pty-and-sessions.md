@@ -143,7 +143,8 @@ a shell-wrapped one). Never put Claude flags in a shell's argv: bash reads
 ### Exact turn status for agent CLIs
 
 DAEX does not guess the turn of a CLI that reports it. Each entry holds a turn
-tracker (`PtyEntry.cliTurn`, `pty/cliTurnSignals.ts`) with phase `working`,
+tracker (`PtyEntry.cliTurn`; `pty/cliTurnSignals.ts` is the barrel over one
+module per source in `pty/turnSignals/`, all feeding `turnState.ts`) with phase `working`,
 `idle` or `needs-input`, read by the runtime state, the Work row,
 `daex chat status` (`getCliTurnStatus`), settle and the roster.
 
@@ -157,6 +158,7 @@ tracker (`PtyEntry.cliTurn`, `pty/cliTurnSignals.ts`) with phase `working`,
 | Droid 1.23 | OSC `7501;state=working:app=droid`, sent only after the PTY answers its startup `7501;?` probe within 150 ms (`VENDOR_OSC_TURN_CLIS`); no env switch | `state=done`, `error` (failure), `idle` | `state=blocked` with `kind=permission` or `kind=question` |
 | Pi 1.7 | OSC `7501;state=working` (pi-tui program status; DAEX sets `PI_PROGRAM_STATUS=1`) | `state=done`, `error`, `idle` | `state=blocked`: an extension dialog or login (Pi asks no tool approvals) |
 | Muse 1.4.25, Kimi 2.8.1, Grok 1.0.92, Devin 3000.15.14 | OSC `7501;state=working` from the main agent (`VENDOR_OSC_TURN_CLIS`). Muse, Kimi and Grok send it only after a terminal answers their `7501;?` probe, which the PTY does at once (`OSC_7501_PROBE_REPLY`); Kimi also gets `PI_PROGRAM_STATUS=1` (pi-tui). Devin's binary has no probe; what turns its reports on is unchecked. A report with an `id=` pair is a subagent's and is ignored. Read from the binaries, not yet seen live. | `state=done`, `error` (failure), `idle` | `state=blocked` with `kind=permission` (approval), `kind=question`, or `kind=auth` (sign-in) |
+| Qwen 0.28.7 | OSC `7501;state=working` (`app=qwen-code`), always while its output is a terminal; no probe, no switch | `state=done`, `error` (failure), `idle` (also a cancelled turn) | `state=blocked` with `kind=auth`, `permission` or `question` |
 | Others | output (heuristic) | 12.5 s of quiet (heuristic) | the Jev screen check, `daex chat ask` |
 
 - **Claude hooks.** A tracked Claude launch gets `--settings` with DAEX's hooks (merged into inline `--settings` JSON; a settings *file* is left alone and keeps heuristics). Hooks are exec form (`ADE_CLI_PATH __ade-cli-turn-hook claude <id>`, async), so a Windows `.cmd` shim gets none. `apps/ade-cli/src/cliTurnHook.ts` sends only event metadata (never the transcript path or a full prompt or reply) to `session.reportCliTurnSignal`, never starts a brain, and exits within 5 s. A per-launch `ADE_CLI_TURN_HOOK_TOKEN` rejects reports from other CLIs.
@@ -248,12 +250,23 @@ resume command cannot carry) and `regenerateAgentCliTitle`. See
 
 Never a raw `pty.write(text + "\r")`:
 
-1. `Ctrl-U` + `Ctrl-E` clear partial input.
-2. Bracketed paste (`ESC[200~…ESC[201~`).
-3. 64-byte chunks, 5 ms apart.
-4. `\r` after the provider delay (25 ms default, Codex 180 ms, Cursor 500 ms).
+1. `Ctrl-E` (the End key for Copilot, whose `Ctrl-E` opens a picker before the
+   first message) then `Ctrl-U` clear partial input.
+2. The text. Codex, Muse and Devin always get a bracketed paste
+   (`ESC[200~…ESC[201~`); so does text with a line break or tab for a CLI
+   whose prompt DAEX does not read. Everything else is typed in 64-byte
+   chunks, 5 ms apart.
+3. `\r` as its own keystroke after the CLI's delay (`agentCliSubmitDelayMs`):
+   25 ms after typed text, 100 ms after a paste, 250 ms for Kimi and
+   Antigravity (their paste-burst detectors turn a quick Enter into a line
+   break), 500 ms for Cursor.
 
-Codex is the exception to step 4 (`submitCodexPaste`, `pty/codexPasteSubmit.ts`).
+The stop key is per CLI too (`pty/agentCliKeys.ts`, used by `interruptAgentCli`):
+Esc for most; Esc twice for OpenCode and Devin (Devin's only mid-turn, since
+at an idle prompt it opens the revert picker); Ctrl-C for Cursor, Copilot and
+Grok, where Esc does not stop a turn.
+
+Codex is the exception to step 3 (`submitCodexPaste`, `pty/codexPasteSubmit.ts`).
 On Windows it reads a paste key by key, about 1.5 s for 3 KB, and an Enter
 sent before the paste lands joins it: the prompt stays unsent. So the Enter
 waits until the composer shows the paste (its `[Pasted Content N chars]` chip

@@ -2101,9 +2101,23 @@ struct WorkChatGoalChip: View {
   var onEdit: ((String) -> Void)? = nil
   var onClear: (() -> Void)? = nil
   var onSetPaused: ((Bool) -> Void)? = nil
+  /// Codex only: mark the goal `complete` (reached) or `blocked` by hand.
+  var onMarkOutcome: ((String) -> Void)? = nil
 
   @State private var sheetPresented = false
   @State private var pulse = false
+
+  /// Tall enough to open on every control the sheet offers (and the goal's
+  /// last-check line), so Clear is never below the fold.
+  private var sheetHeight: CGFloat {
+    var rows = 0
+    if onEdit != nil { rows += 1 }
+    if onSetPaused != nil, goal.provider != .claude { rows += 1 }
+    if onMarkOutcome != nil { rows += goal.status == "blocked" ? 1 : 2 }
+    if onClear != nil { rows += 1 }
+    let hasDetail = goal.currentWork?.isEmpty == false || goal.lastReason?.isEmpty == false || goal.notReportedNote != nil
+    return 240 + (hasDetail ? 56 : 0) + CGFloat(rows) * 58
+  }
 
   /// Amber while working toward the goal, grey when paused.
   private var dotColor: Color { goal.paused ? ADEColor.textMuted : ADEColor.warning }
@@ -2152,9 +2166,10 @@ struct WorkChatGoalChip: View {
         turnActive: turnActive,
         onEdit: onEdit,
         onClear: onClear,
-        onSetPaused: onSetPaused
+        onSetPaused: onSetPaused,
+        onMarkOutcome: onMarkOutcome
       )
-      .presentationDetents([.height(340), .medium])
+      .presentationDetents([.height(sheetHeight), .large])
       .presentationDragIndicator(.visible)
     }
   }
@@ -2166,6 +2181,7 @@ private struct WorkChatGoalSheet: View {
   let onEdit: ((String) -> Void)?
   let onClear: (() -> Void)?
   let onSetPaused: ((Bool) -> Void)?
+  let onMarkOutcome: ((String) -> Void)?
 
   @Environment(\.dismiss) private var dismiss
   @State private var editing = false
@@ -2268,6 +2284,25 @@ private struct WorkChatGoalSheet: View {
                 Label(resumes ? "Resume" : "Pause", systemImage: resumes ? "play.fill" : "pause.fill")
               }
               .disabled(controlsLocked)
+            }
+            // Desktop `GoalCard`: blocked or reached by hand, until it is reached.
+            if let onMarkOutcome, goal.status != "complete", goal.status != "reached" {
+              if goal.status != "blocked" {
+                Button {
+                  onMarkOutcome("blocked")
+                  dismiss()
+                } label: {
+                  Label("Mark blocked", systemImage: "exclamationmark.circle")
+                }
+                .disabled(editLocked)
+              }
+              Button {
+                onMarkOutcome("complete")
+                dismiss()
+              } label: {
+                Label("Mark reached", systemImage: "checkmark.circle")
+              }
+              .disabled(editLocked)
             }
             if let onClear {
               Button(role: .destructive) {

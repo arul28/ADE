@@ -3309,6 +3309,99 @@ struct WorkChatInfoHairline: View {
   }
 }
 
+/// Chat Info's "Set a goal" row (desktop `GoalCard` with no goal): a quiet
+/// row that opens a field in place; Set goal sends it on one line.
+struct WorkChatInfoSetGoalRow: View {
+  /// A turn is running and the provider takes a goal between turns.
+  var lockedReason: String? = nil
+  let onSet: (String) -> Void
+  @State private var editing = false
+  @State private var draft = ""
+  @FocusState private var fieldFocused: Bool
+
+  private var objective: String {
+    draft
+      .replacingOccurrences(of: "\\s*[\\r\\n]+\\s*", with: " ", options: .regularExpression)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  var body: some View {
+    if editing {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 6) {
+          Image(systemName: "target")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(ADEColor.warning)
+          Text("New goal")
+            .font(.caption2.weight(.semibold))
+            .textCase(.uppercase)
+            .foregroundStyle(ADEColor.textMuted)
+        }
+        TextField("e.g. All tests pass", text: $draft, axis: .vertical)
+          .lineLimit(1...4)
+          .font(.subheadline)
+          .focused($fieldFocused)
+          .padding(10)
+          .background(ADEColor.border.opacity(0.18), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+          .accessibilityIdentifier("Work.ChatInfo.GoalField")
+        HStack(spacing: 12) {
+          Spacer(minLength: 0)
+          Button("Cancel") {
+            editing = false
+            draft = ""
+          }
+          .font(.subheadline)
+          .foregroundStyle(ADEColor.textSecondary)
+          .frame(minHeight: 44)
+          Button("Set goal") {
+            let text = objective
+            guard !text.isEmpty else { return }
+            ADEHaptics.light()
+            onSet(text)
+            editing = false
+            draft = ""
+          }
+          .font(.subheadline.weight(.semibold))
+          .disabled(objective.isEmpty || lockedReason != nil)
+          .frame(minHeight: 44)
+        }
+        if let lockedReason {
+          Text(lockedReason)
+            .font(.caption)
+            .foregroundStyle(ADEColor.textMuted)
+        }
+      }
+      .onAppear { fieldFocused = true }
+    } else {
+      Button {
+        editing = true
+      } label: {
+        HStack(spacing: 6) {
+          Image(systemName: "plus")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(ADEColor.warning)
+          Text("Set a goal")
+            .font(.subheadline)
+            .foregroundStyle(ADEColor.textSecondary)
+          Spacer(minLength: 0)
+          if lockedReason != nil {
+            Text("after this turn")
+              .font(.caption)
+              .foregroundStyle(ADEColor.textMuted)
+          }
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .opacity(lockedReason == nil ? 1 : 0.55)
+      }
+      .buttonStyle(.plain)
+      .disabled(lockedReason != nil)
+      .accessibilityHint(lockedReason ?? "The agent keeps working across turns until it is true.")
+      .accessibilityIdentifier("Work.ChatInfo.SetGoal")
+    }
+  }
+}
+
 /// Nothing live, only finished rows: the section folds to its header line
 /// ("Subagents · 2 done"), which opens the finished list (desktop's
 /// `onlyEarlier`). The finished count, or nil when the section does not fold.
@@ -3362,6 +3455,12 @@ struct WorkChatInfoDetailsSheet: View {
   /// Pinned below the sections and never scrolled away: the chat's account
   /// row (desktop's drawer footer). Shown with the empty line too.
   var accountFooter: AnyView? = nil
+  /// "Set a goal" at the top of Info (desktop `GoalCard` with no goal): set
+  /// only when the chat's provider has goals, its machine takes
+  /// `chat.setGoal`, and no goal is in force (the composer chip holds a live one).
+  var onSetGoal: ((String) -> Void)? = nil
+  /// Set while a turn runs on a provider that takes a goal between turns.
+  var setGoalLockedReason: String? = nil
   @AppStorage private var paneUiRaw: String
   @AppStorage private var paneClearedRaw: String
   @State private var showAllSections: Set<String> = []
@@ -3400,9 +3499,13 @@ struct WorkChatInfoDetailsSheet: View {
     proof: [ComputerUseArtifactSummary] = [],
     onShowProof: (() -> Void)? = nil,
     embedded: Bool = false,
-    accountFooter: AnyView? = nil
+    accountFooter: AnyView? = nil,
+    onSetGoal: ((String) -> Void)? = nil,
+    setGoalLockedReason: String? = nil
   ) {
     self.accountFooter = accountFooter
+    self.onSetGoal = sections.contains(.info) ? onSetGoal : nil
+    self.setGoalLockedReason = setGoalLockedReason
     self.proof = sections.contains(.agents) ? proof : []
     self.onShowProof = onShowProof
     self.embedded = embedded
@@ -3638,6 +3741,14 @@ struct WorkChatInfoDetailsSheet: View {
     Group {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
+          if let onSetGoal {
+            WorkChatInfoSetGoalRow(lockedReason: setGoalLockedReason, onSet: onSetGoal)
+              .padding(.top, 6)
+              .padding(.bottom, isEmpty ? 0 : 10)
+            if !isEmpty {
+              WorkChatInfoHairline()
+            }
+          }
           if isEmpty {
             Text(sections.emptyMessage)
               .font(.footnote)

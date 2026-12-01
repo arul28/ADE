@@ -523,7 +523,8 @@ func workPreviewChatSessionView(
   isStreaming: Bool = false,
   ctoLive: CtoLiveModel? = nil,
   modelUpgradeCandidates: [String]? = nil,
-  chatGoal: ChatGoal? = nil
+  chatGoal: ChatGoal? = nil,
+  codexGoal: AgentChatCodexGoal? = nil
 ) -> WorkChatSessionView {
   var summary = WorkPreviewData.chatSummary
   if let provider {
@@ -532,6 +533,7 @@ func workPreviewChatSessionView(
     summary.modelId = nil
   }
   summary.chatGoal = chatGoal
+  summary.codexGoal = codexGoal
   if isSideChat {
     summary.sessionId = "preview-side-chat"
     summary.title = "Side chat"
@@ -631,6 +633,13 @@ func workPreviewChatSessionView(
     view.onSetChatGoalPaused = { _ in }
     view.onClearChatGoal = {}
   }
+  if codexGoal != nil {
+    // The machine advertises Codex's goal actions, so the sheet shows them.
+    view.onSetCodexGoal = { _ in }
+    view.onSetCodexGoalPaused = { _ in }
+    view.onMarkCodexGoalOutcome = { _ in }
+    view.onClearCodexGoal = {}
+  }
   return view
 }
 
@@ -657,6 +666,14 @@ enum WorkProviderRowsPreviewData {
     at(12, 1, .userMessage(text: "/goal Every Work row reads the same state on the phone and the desktop", attachments: nil, turnId: "turn-1", steerId: nil, deliveryState: nil, processed: true)),
     at(12, 2, .chatGoalUpdated(goal: goal, turnId: "turn-1")),
     at(3, 3, .assistantText(text: "I matched Stopped and Ready on the phone's rows. Two rows still read Done after a stop, so I'm checking the restart path next.", turnId: "turn-1", itemId: "a1")),
+  ]
+
+  /// `chat-goal-codex`: a manual compact that found nothing to compact yet
+  /// (a note, no Retry), then the agent's reply under the live goal.
+  static let codexGoalTranscript: [WorkChatEnvelope] = [
+    at(12, 1, .userMessage(text: "/compact", attachments: nil, turnId: "turn-1", steerId: nil, deliveryState: nil, processed: true)),
+    at(12, 2, .contextCompact(summary: "state:failed\nfailReason:nothing_to_compact", isInProgress: false, postTokens: nil, turnId: "turn-1", compactionId: "compact-1")),
+    at(3, 3, .assistantText(text: "I matched Stopped and Ready on the phone's rows. Two rows still read Done after a stop, so I'm checking the restart path next.", turnId: "turn-2", itemId: "a1")),
   ]
 
   static let autoReviewTranscript: [WorkChatEnvelope] = [
@@ -1666,6 +1683,10 @@ enum ADEPreviewScreen: String, CaseIterable {
   /// An OpenCode chat with a goal (the shared `ChatGoal` record) in the
   /// composer's goal chip. `-adePreviewOpenGoal` opens its sheet.
   case chatGoal = "chat-goal"
+  /// A Codex chat with a live `thread/goal` and a compact that had nothing to
+  /// compact yet; `-adePreviewOpenGoal` opens the goal sheet with Pause, Mark
+  /// blocked, Mark reached and Clear.
+  case chatGoalCodex = "chat-goal-codex"
   /// A Codex chat with auto-review rows: blocked with "Approve anyway" and
   /// "Why" open (`-adePreviewOpenWhy`), approved, and still checking.
   case chatAutoReview = "chat-auto-review"
@@ -1704,6 +1725,8 @@ enum ADEPreviewScreen: String, CaseIterable {
   /// The real model picker with fixture Custom harnesses. See
   /// `WorkModelPickerPreviewHost`.
   case modelPicker = "model-picker"
+  /// A Copilot chat on Auto with the account's reported tiers (`copilotAutoTiers`).
+  case modelPickerCopilot = "model-picker-copilot"
   /// The picker on a machine with nothing signed in: it opens on the Free
   /// page listing OpenCode Zen's free models. See `WorkFreeModelsPreviewHost`.
   case modelPickerFree = "model-picker-free"
@@ -2104,6 +2127,20 @@ struct ADEPreviewScreenHost: View {
       }
       .environmentObject(WorkPreviewData.syncService)
       .environmentObject(WorkPreviewData.dictationController)
+    case .chatGoalCodex:
+      NavigationStack {
+        workPreviewChatSessionView(
+          transcript: WorkProviderRowsPreviewData.codexGoalTranscript,
+          provider: "codex",
+          codexGoal: AgentChatCodexGoal(
+            objective: "Every Work row reads the same state on the phone and the desktop",
+            status: "active",
+            tokensUsed: 182_000
+          )
+        )
+      }
+      .environmentObject(WorkPreviewData.syncService)
+      .environmentObject(WorkPreviewData.dictationController)
     case .chatAutoReview:
       NavigationStack {
         workPreviewChatSessionView(
@@ -2141,6 +2178,8 @@ struct ADEPreviewScreenHost: View {
       }
     case .modelPicker:
       WorkModelPickerPreviewHost()
+    case .modelPickerCopilot:
+      WorkCopilotAutoPickerPreviewHost()
     case .modelPickerFree:
       WorkFreeModelsPickerPreviewHost(opencode: .ready)
     case .modelPickerFreeSetup:
@@ -2458,6 +2497,62 @@ private struct WorkCrossMachineHandoffCardsPreviewHost: View {
 /// The real model picker with fixture Custom harnesses, presented as the sheet
 /// the phone shows. The host has no catalog, so the Custom rail and pane are
 /// what this fixture proves.
+/// `model-picker-copilot`: a Copilot chat on Auto, with the machine's
+/// account tiers on the Auto row (`copilotAutoTiers`): Standard, High (the
+/// pick, several passes), Max refused for the plan, and Intelligence.
+private struct WorkCopilotAutoPickerPreviewHost: View {
+  init() {
+    let tiers: [[String: Any]] = [
+      ["tier": "standard", "label": "Standard", "enabled": true, "multiPass": false],
+      ["tier": "high", "label": "High", "enabled": true, "multiPass": true],
+      ["tier": "max", "label": "Max", "enabled": false, "multiPass": true, "reason": "Not on this Copilot plan"],
+      ["tier": "intelligence", "label": "Intelligence", "enabled": true, "multiPass": false],
+    ]
+    func model(_ id: String, _ name: String, extra: [String: Any] = [:]) -> [String: Any] {
+      [
+        "id": id, "runtimeModelId": id.split(separator: "/").last.map(String.init) ?? id,
+        "provider": "copilot", "providerKey": "github-copilot", "groupKey": "copilot",
+        "displayName": name, "isDefault": id.hasSuffix("/auto"), "family": "github-copilot",
+        "supportsTools": true, "isAvailable": true, "connected": true,
+      ].merging(extra) { _, new in new }
+    }
+    let json: [String: Any] = [
+      "fetchedAt": "2026-11-30T00:00:00.000Z",
+      "groups": [[
+        "key": "copilot", "displayName": "GitHub Copilot", "providers": [[
+          "key": "github-copilot", "displayName": "GitHub Copilot", "badgeColor": "#8250DF", "modelCount": 2,
+          "subsections": [["key": "github-copilot", "label": "GitHub Copilot", "models": [
+            model("github-copilot/auto", "Auto", extra: ["copilotAutoTiers": tiers]),
+            model("github-copilot/gpt-5.5", "GPT-5.5"),
+          ]]],
+        ]],
+      ]],
+    ]
+    if let data = try? JSONSerialization.data(withJSONObject: json),
+       let catalog = try? JSONDecoder().decode(AgentChatModelCatalog.self, from: data) {
+      // The picker reads the environment's service, the fixture one here.
+      WorkPreviewData.syncService.seedPreviewChatModelCatalog(catalog)
+      SyncMenuSafePublisher.shared.service.seedPreviewChatModelCatalog(catalog)
+    } else {
+      assertionFailure("The Copilot Auto preview catalog does not decode")
+    }
+  }
+
+  var body: some View {
+    NavigationStack {
+      WorkModelPickerSheet(
+        currentModelId: "github-copilot/auto",
+        currentProvider: "copilot",
+        isBusy: false,
+        currentCopilotAutoTier: "high",
+        onSelectCopilotTiers: { _, _ in },
+        onSelect: { _, _, _, _ in }
+      )
+      .environmentObject(WorkPreviewData.syncService)
+    }
+  }
+}
+
 private struct WorkModelPickerPreviewHost: View {
   var body: some View {
     NavigationStack {
@@ -3401,7 +3496,9 @@ struct WorkChatInfoPreviewHost: View {
             return nil
           }
         )
-      )
+      ),
+      // No goal yet, and the machine takes `chat.setGoal`.
+      onSetGoal: { _ in }
     )
   }
 }

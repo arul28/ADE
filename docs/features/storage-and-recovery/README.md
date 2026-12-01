@@ -451,8 +451,9 @@ safely"); each step is isolated:
 Runs go to the journal and `storage.maintenance_completed`. Settings also shows
 provider history on this machine (DAEX deletes only its own copies of chats from
 deleted lanes), a reminder at 25 chats / 100 MB from deleted lanes, and
-**Recently deleted** chats and lanes (`deleted_chats` rows,
-`refs/ade/deleted-lanes/` for 30 days; reads every online copy of the project,
+**Recently deleted** chats and lanes (`deleted_chats` rows;
+DAEX's own copy of each chat's record and transcript in
+`.ade/cache/deleted-chats/<id>/` and `refs/ade/deleted-lanes/`, both for 30 days; reads every online copy of the project,
 never waking a resting cloud computer). See
 [Recently deleted chats](../chat/README.md#recently-deleted-chats).
 

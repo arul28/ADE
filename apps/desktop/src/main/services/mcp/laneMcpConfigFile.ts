@@ -449,9 +449,41 @@ export type LaneMcpFileResult = {
   sse: string[];
   /** Left out: the person's own server in that file has the name. */
   collisions: string[];
-  /** The file is unreadable to DAEX, changed while read, or Git tracks it, so DAEX left it alone. */
-  leftAlone: "unreadable" | "tracked" | null;
+  /**
+   * DAEX left the file alone: unreadable to it or changed while read, tracked
+   * by Git, or (`outside`) it or its folder links out of the lane, such as a
+   * `.grok` that points at the person's own `~/.grok`.
+   */
+  leftAlone: "unreadable" | "tracked" | "outside" | null;
 };
+
+/**
+ * The file and its folder are the lane's own: neither is a link that leads
+ * out of `folder`. A write through a linked folder would change the person's
+ * shared settings for every project, and a rename over a linked file would
+ * replace their link. A folder not made yet is the lane's.
+ */
+function fileStaysInLane(folder: string, file: string): boolean {
+  try {
+    if (fs.lstatSync(file).isSymbolicLink()) return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+  }
+  let laneReal: string;
+  let dirReal: string;
+  try {
+    laneReal = fs.realpathSync.native(folder);
+  } catch {
+    return false;
+  }
+  try {
+    dirReal = fs.realpathSync.native(path.dirname(file));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+  const relative = path.relative(laneReal, dirReal);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
 
 const queues = new Map<string, Promise<unknown>>();
 
@@ -507,6 +539,10 @@ async function syncNow(
   const owned = readOwned(provider, folder);
   // Nothing to add and nothing of DAEX's to take out: no file read, no git.
   if (!Object.keys(desired).length && !Object.keys(owned.servers).length && !owned.created) return result;
+  if (!fileStaysInLane(folder, file)) {
+    result.leftAlone = "outside";
+    return result;
+  }
 
   const readText = (): string | null => {
     try {

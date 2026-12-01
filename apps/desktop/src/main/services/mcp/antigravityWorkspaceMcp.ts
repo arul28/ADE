@@ -186,8 +186,8 @@ export type AntigravityWorkspaceMcpResult = {
   sse: string[];
   /** Left out: the person's own server has the name. */
   collisions: string[];
-  /** The file is not plain JSON, or Git tracks it, so DAEX left it alone. */
-  leftAlone: "unreadable" | "tracked" | null;
+  /** The file is not plain JSON, Git tracks it, or it links out of the lane, so DAEX left it alone. */
+  leftAlone: "unreadable" | "tracked" | "outside" | null;
 };
 
 /** The chat line for servers the workspace file could not carry; null when none. */
@@ -200,6 +200,8 @@ export function antigravityWorkspaceMcpNotice(result: AntigravityWorkspaceMcpRes
     lines.push(`${BRAND.NAME} left ${ANTIGRAVITY_WORKSPACE_MCP_RELATIVE} as it is (it is not plain JSON, or it changed while ${BRAND.NAME} read it), so Antigravity gets no web MCP servers from ${BRAND.NAME} here.`);
   } else if (result.leftAlone === "tracked") {
     lines.push(`${ANTIGRAVITY_WORKSPACE_MCP_RELATIVE} is committed in this repository, so ${BRAND.NAME} adds no web MCP servers to it.`);
+  } else if (result.leftAlone === "outside") {
+    lines.push(`${ANTIGRAVITY_WORKSPACE_MCP_RELATIVE} links outside this lane, so ${BRAND.NAME} adds no web MCP servers to it (they would change your settings for every project).`);
   }
   return lines.length ? lines.join(" ") : null;
 }

@@ -36,7 +36,12 @@ files are listed in the provider docs; renderer chat files in
 | `renderer/state/adeCloudChatQueue.ts`, `renderer/state/cloudSavedChats.ts` | The account's message queue for an asleep or deleted DAEX Cloud chat. |
 | `main/services/chat/sideChatService.ts`, `shared/sideChat.ts`, `sideChatClaudeCut.ts`, `piForkCut.ts` | Side chats (`/side`). |
 | `main/services/chat/chatProviderFork.ts`, `crossMachineForkTransport.ts`, `codexEphemeralFork.ts`, `shared/crossMachineHandoff.ts` | Native forks and cross-machine fork transport. |
-| `main/services/chat/deletedChats.ts`, `cliSessionLifecycle.ts`, `cliCrossMachineMove.ts` | Recently deleted chats; tracked agent CLI lifecycle and moves. |
+| `main/services/chat/deletedChats.ts`, `deletedChatFiles.ts`, `deletedChatLocator.ts`, `cliSessionLifecycle.ts`, `cliCrossMachineMove.ts` | Recently deleted chats (DAEX's kept copy under `.ade/cache/deleted-chats/<id>/` for 30 days; where the agent's copy is); tracked agent CLI lifecycle and moves. |
+| `shared/providerCapabilities.ts`, `shared/providerCapabilityTables.ts`, `shared/providerSupport.ts` | [Provider capability profiles](#provider-capability-profiles): one profile per provider and surface, the tables read from it, and the support levels. |
+| `shared/chatGoals.ts`, `main/services/chat/chatGoalTracker.ts`, `renderer/components/chat/GoalCard.tsx`, `main/services/pty/cliGoalTracker.ts` | [Goals](#goals): the record and its event folding, DAEX's own record for providers that keep none, the card, a Claude terminal's `/goal`. |
+| `main/services/chat/gitFileRewindPlan.ts`, `rewindPointMatch.ts` | File rewind: what DAEX's Git restore may put back for a message; matching an agent's own rewind points to the chat's messages. |
+| `main/services/chat/generatedMediaWatcher.ts`, `shared/generatedMedia.ts`, `renderer/components/chat/GeneratedMediaCard.tsx` | [Generated media](#generated-media). |
+| `shared/chatSessionRuntimeProjection.ts`, `shared/titleDelimiters.ts` | The Work-row fields a chat's live state decides; the one cleanup for every chat and CLI title. |
 | `main/services/chat/agentCliWakes.ts`, `agentCliTyping.ts`, `main/services/pty/cliStatusInspector.ts` | Wakes and typed text for tracked agent CLIs; idle-terminal check. |
 | `main/services/chat/spawnMissionOwnership.ts`, `parentWakeBatcher.ts`, `childReportText.ts`, `childAncestry.ts`, `shared/sessionSpawnNesting.ts` | Spawns: who a child works for, parent wakes, child reports, orphaned children, Work filing. |
 | `main/services/chat/chatScheduledWorkScheduler.ts`, `claudeCliScheduledWork.ts`, `shared/chatScheduledWork.ts` | Durable scheduled work for chats and tracked Claude CLIs. |
@@ -62,8 +67,9 @@ files are listed in the provider docs; renderer chat files in
 | `main/services/chat/hostSleepChipTracker.ts`, `shared/hostSleepNotice.ts` | "Paused — computer asleep". |
 | `main/services/runtime/brainUnplannedRestart.ts`, `liveTurnProjects.ts`, `renderer/components/app/BrainRestartNotice.tsx` | Continuing chats after an unplanned brain restart. |
 | `main/services/chat/providerThreadMove.ts`, `providerResumeClassifier.ts`, `continuityConversation.ts` | Moving a thread between accounts; resume failure classes; continuity summaries. |
-| `main/services/chat/claudeInputPump.ts`, `buildClaudeV2Message.ts`, `claudeSdkCompat.ts`, `claudeSubprocessReaper.ts`, `claudeMcpConfigFile.ts`, `claudeOutputStyles.ts` | Claude runtime pieces. |
-| `main/services/chat/codexAppServerPool.ts`, `codexPlanHandoff.ts`, `codexErrorPresentation.ts`, `codexThreadSample.ts` | Codex runtime pieces. |
+| `main/services/chat/claudeInputPump.ts`, `buildClaudeV2Message.ts`, `claudeSdkCompat.ts`, `claudeSubprocessReaper.ts`, `claudeMcpConfigFile.ts`, `claudeOutputStyles.ts`, `claudeMachineLaunch.ts` | Claude runtime pieces; this machine's Claude settings applied at each launch. |
+| `main/services/chat/codexAppServerPool.ts`, `codexPlanHandoff.ts`, `codexErrorPresentation.ts`, `codexThreadSample.ts`, `shared/codexAutoReview.ts` | Codex runtime pieces; Codex's auto-review cards and "Approve anyway". |
+| `main/services/chat/droidLoopScheduledWork.ts`, `shared/copilotAutoTier.ts`, `shared/copilotShellAuth.ts`, `renderer/components/chat/CopilotShellAuthCard.tsx` | Droid's loops mirrored into DAEX's scheduler; Copilot Auto profiles; Copilot shell password prompts. |
 | `main/services/chat/cursorSdk*.ts`, `cursorCloud*.ts`, `cloudAgentsService.ts` | Cursor adapter, Cursor Cloud, cloud agents. |
 | `main/services/chat/droidSdk*.ts`, `piSdk*.ts`, `piSession*.ts`, `copilotSdk*.ts`, `acpHost/`, `main/services/opencode/*` | Other provider adapters (see provider docs). |
 | `main/services/chat/museSdkHost.ts`, `museSdkEventMapper.ts` | Muse adapter. Chat renames reach Muse only when the host grants `sessionRename` (Windows hosts do not). The mapper tells narration from the answer by `messagePhase` and shows Muse's settled-only kinds (`systemNotice`, `earlierHistory`, `backgroundTerminalCompletion`) as quiet notices or as updates to the row they belong to. |
@@ -445,7 +451,15 @@ a residual, `unsupported`).
 The chat profile covers steer (`inline`, `interrupt`, `queueReorder`,
 `liveRedirect`), stop (`background`, `keepQueue`, `perTask`), `goals`,
 `subagents`, `compaction`, `rewind` and `mcp`. The CLI profile covers
-`turnState`, `mcpAtLaunch` and `goals`. The old tables are views of it:
+`turnState`, `mcpAtLaunch`, `goals`, `signIn` and `skills`. The support words
+(`Support`, `none`, `ProviderId`) live in `shared/providerSupport.ts`, so both
+table modules import them without importing each other.
+`shared/providerCapabilityTables.ts` (re-exported by `providerCapabilities.ts`)
+holds the per-provider tables outside the surface profiles: gates a surface
+reads (`PROVIDER_CONFIG_FILE_PERMISSIONS`, `PROVIDER_SHELL_PASSWORD_PROMPTS`,
+`PROVIDER_MEDIA[…].generated`) and records of each provider's decision
+(`PROVIDER_USAGE_LIMIT_RESUME`, `PROVIDER_RATE_LIMIT_RECOVERY`,
+`PROVIDER_AUTO_TIERS`, `PROVIDER_APPROVAL_REVIEWER`). The old tables are views of the profiles:
 `ACTIVE_TURN_DISPATCH_MODES`, `queuedSteersCanReorder`,
 `activeTurnInlineCarriesAttachments`, `activeTurnInterruptContinues`,
 `CTO_LIVE_REDIRECT_PROVIDERS` (a provider must have `liveRedirect` and a
@@ -1363,12 +1377,20 @@ events (`externalChatHistoryImport.ts`); imported tool turns get a `done`
 
 ## Recently deleted chats
 
-Deleting a chat removes DAEX's record and transcript, never the agent's own
-copy. Settings › Deleted & Archived › Recently deleted (`daex chat deleted
-list|reopen`) reads those copies back (`deletedChats.ts`).
+Deleting a chat never touches the agent's own copy. Settings › Deleted &
+Archived › Recently deleted (`daex chat deleted list|reopen`) reads those
+copies back (`deletedChats.ts`; `deletedChatLocator.ts` finds them, and a chat
+whose copy is gone leaves the list).
 
 - A row is written just before the delete; `deleted_chats` stays on this machine
   (excluded from CRR sync). The delete returns `{ recoverable }`.
+- **DAEX keeps its own copy too** (`deletedChatFiles.ts`). The agent's copy
+  holds the messages only; DAEX's record and transcript hold the tool cards,
+  compaction dividers, notices and turn stats. A delete the person can undo
+  moves both to `.ade/cache/deleted-chats/<id>/`, and a reopen puts the
+  transcript back. They go when the chat leaves the list or after 30 days
+  (`DELETED_CHAT_FILES_KEEP_DAYS`, the same window as a deleted lane;
+  `pruneKeptChatFiles` runs from the lane lifecycle scan).
 - **Reopen** goes through the external-session import (same lane continues;
   another lane is a copy). **Remove from list** is user-only
   (`chat.removeDeletedChats`).
@@ -1410,7 +1432,7 @@ are refused with a pointer to `daex terminal write`.
 | --- | --- |
 | `send` | Typed at a free prompt (`deliverWakeToSession`); busy → a durable queued wait (`delivery: "queued"`, cancel with `daex chat wait --cancel`). No attachments. |
 | `steer` | Typed now, even mid-turn. |
-| `interrupt` | Presses the cancel key (Esc; Esc twice for OpenCode; Ctrl-C for Cursor); nothing at a free prompt. |
+| `interrupt` | Presses the CLI's own stop key (`pty/agentCliKeys.ts`): Esc; Esc twice for OpenCode and Devin; Ctrl-C for Cursor, Copilot and Grok. Nothing at a free prompt. |
 | `restart` | Stops, waits up to 5 s, resumes in the same row. |
 | `update` | Title/pin are row settings; model, effort, fast and permission go on the resume launch and relaunch the CLI (refused mid-turn or when the CLI cannot carry the setting). |
 | `switch-account` | Claude and Codex: copies the conversation into the new account's config home and relaunches. |

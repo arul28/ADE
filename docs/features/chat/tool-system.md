@@ -59,7 +59,9 @@ dropped from the sync wire. Clients read typed fields.
   prefix).
 - On Windows, Pi's `bash` runs in Git Bash: the user's own `shellPath` in Pi's
   `settings.json` wins; with none, DAEX reads Git Bash in as the default
-  (`findWindowsGitBash`, `withPiDefaultShellPath`), never writing the file.
+  (`findWindowsGitBash` in `main/services/ai/windowsGitBash.ts`, by install
+  location only, never a `bash.exe` found by name; `withPiDefaultShellPath`),
+  never writing the file.
   Without Git Bash, Pi picks its own shell, which can be WSL's `bash.exe`, and
   the worker logs that once. The Pi worker's environment keeps `ProgramFiles`,
   which Pi needs to find Git Bash itself. A Pi CLI in a DAEX terminal gets the

@@ -25,6 +25,7 @@ import {
   writePersistedChatState,
 } from "./agentChatService.testHarness";
 import { writeJsonWithPrevious } from "../state/durableFile";
+import { openFreshKvDb } from "../../../test/freshKvDb";
 import { afterEach, describe, expect, it, test, vi } from "vitest";
 import { symlinksSupported } from "../../../test/symlinks";
 import { ChatRuntimeOwnedElsewhereError, resolveAdeHomeForOwnership } from "./chatRuntimeOwnership";
@@ -1003,6 +1004,37 @@ describe("createAgentChatService", () => {
       expect(fs.existsSync(dedicatedTranscriptPath)).toBe(false);
       expect(fs.existsSync(mainTranscriptPath)).toBe(false);
       await expect(service.getSessionSummary(session.id)).resolves.toBeNull();
+    });
+
+    it("leaves a recoverable chat's history in place when keeping it fails", async () => {
+      const db = await openFreshKvDb(path.join(tmpRoot, "kept-chat.db"), { debug() {}, info() {}, warn() {}, error() {} } as never);
+      try {
+        const { service, sessionService } = createService({ db });
+        const session = await service.createSession({
+          laneId: "lane-1",
+          provider: "opencode",
+          model: "",
+          modelId: "opencode/anthropic/claude-sonnet-5",
+        });
+        const metadataPath = path.join(tmpRoot, ".ade", "cache", "chat-sessions", `${session.id}.json`);
+        const dedicatedTranscriptPath = path.join(tmpRoot, ".ade", "transcripts", "chat", `${session.id}.jsonl`);
+        await service.dispose({ sessionId: session.id });
+        // A chat that reached its agent (it names the agent's session), so Recently deleted keeps it.
+        fs.writeFileSync(metadataPath, JSON.stringify({ sessionId: session.id, provider: "opencode", providerSessionId: "ses_kept1" }), "utf8");
+        fs.mkdirSync(path.dirname(dedicatedTranscriptPath), { recursive: true });
+        fs.writeFileSync(dedicatedTranscriptPath, "{\"event\":\"done\"}\n", "utf8");
+        // A file where the kept folder goes: the move fails, as on a full disk.
+        fs.writeFileSync(path.join(tmpRoot, ".ade", "cache", "deleted-chats"), "", "utf8");
+
+        await service.deleteSession({ sessionId: session.id });
+
+        expect(sessionService.get(session.id)).toBeNull();
+        expect(db.get<{ id: string }>("select id from deleted_chats where id = ?", [session.id])?.id).toBe(session.id);
+        expect(fs.readFileSync(dedicatedTranscriptPath, "utf8")).toBe("{\"event\":\"done\"}\n");
+        expect(fs.existsSync(metadataPath)).toBe(true);
+      } finally {
+        db.close();
+      }
     });
 
     it("disposes running chats before purging them", async () => {

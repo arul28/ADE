@@ -138,7 +138,7 @@ export type AgentChatHostConfigLevel = "applied" | "best-effort" | "ignored";
  * | --- | --- | --- |
  * | codex | yes (`enabled_tools`) | yes (`disabled_tools`) |
  * | claude | refused | yes (removed from the model's context) |
- * | cursor, droid, opencode, muse, pi | refused | refused |
+ * | every other provider | refused | refused |
  *
  * Needs a runtime advertising `capabilities.personalChats.mcpToolFilters`;
  * an older one would drop the fields, so the SDK refuses to send them there.
@@ -168,9 +168,10 @@ export type McpServerConfig =
  * What the provider could actually do with a caller's MCP request.
  *
  * Mirrors `AgentChatMcpCapability` in chat.ts. Only DAEX's Claude adapter can
- * enforce strict mode outright; the rest are best-effort with a named residual,
- * and Pi has no MCP surface at all (a thread that asks for `mcpServers` on Pi
- * is refused by the runtime rather than silently opened without them).
+ * enforce strict mode outright; the rest are best-effort with a named residual.
+ * A server whose transport the provider has no client for (SSE on Codex, Pi,
+ * Muse and Antigravity) is refused by the runtime rather than silently dropped
+ * from the thread.
  *
  * Read `strictRequested` FIRST, then `level`. `level` and `residual` describe
  * strict mode, so they only make a claim when strict mode was requested; on a

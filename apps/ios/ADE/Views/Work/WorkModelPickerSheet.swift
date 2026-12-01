@@ -2239,29 +2239,47 @@ struct ModelPickerListRow: View {
   /// Copilot's Auto profiles, in place of the effort pills. Only one profile is
   /// active; a change the runtime has not confirmed yet says so under it.
   private var copilotAutoProfilePills: some View {
+    let options = workCopilotAutoTierOptions(reported: model.copilotAutoTiers, selected: selectedCopilotAutoTier)
+    let active = options.first { workCopilotAutoTierMatches(selectedCopilotAutoTier, $0.tier) }
     VStack(alignment: .leading, spacing: 4) {
-      HStack(spacing: 8) {
-        ForEach(workCopilotAutoTiers, id: \.self) { tier in
-          let isActiveTier = workCopilotAutoTierMatches(selectedCopilotAutoTier, tier)
-          Button {
-            onSelectCopilotAutoTier(tier)
-          } label: {
-            Text(workCopilotAutoTierLabel(tier))
-              .font(.system(size: 12.5, weight: isActiveTier ? .semibold : .medium))
-              .foregroundStyle(isActiveTier ? ADEColor.textPrimary : ADEColor.textSecondary)
-              .padding(.horizontal, 10)
-              .padding(.vertical, 4)
-              .background(isActiveTier ? ADEColor.accent.opacity(0.14) : Color.clear, in: Capsule())
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(options, id: \.tier) { option in
+            let isActiveTier = option.tier == active?.tier
+            Button {
+              onSelectCopilotAutoTier(option.tier)
+            } label: {
+              Text(option.label)
+                .font(.system(size: 12.5, weight: isActiveTier ? .semibold : .medium))
+                .foregroundStyle(isActiveTier ? ADEColor.textPrimary : ADEColor.textSecondary)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .frame(minHeight: 28)
+                .background(isActiveTier ? ADEColor.accent.opacity(0.14) : Color.clear, in: Capsule())
+                .opacity(option.enabled ? 1 : 0.4)
+            }
+            .buttonStyle(.plain)
+            .disabled(!option.enabled)
+            .accessibilityLabel("\(model.displayName) · Auto profile \(option.label)")
+            .accessibilityHint(option.enabled ? (option.multiPass ? "Several passes per message." : "") : (option.reason ?? "Not on this Copilot plan."))
+            .accessibilityAddTraits(isActiveTier ? .isSelected : [])
           }
-          .buttonStyle(.plain)
-          .accessibilityLabel("\(model.displayName) · Auto profile \(workCopilotAutoTierLabel(tier))")
-          .accessibilityAddTraits(isActiveTier ? .isSelected : [])
         }
       }
       if copilotAutoTierPending, selectedCopilotAutoTier != nil {
         Text("applies from the next message")
           .font(.system(size: 11.5))
           .foregroundStyle(ADEColor.textMuted)
+      } else if active?.multiPass == true {
+        Text("Several passes per message")
+          .font(.system(size: 11.5))
+          .foregroundStyle(ADEColor.textMuted)
+      } else if let refused = options.first(where: { !$0.enabled }) {
+        Text("\(refused.label): \(refused.reason ?? "not on this plan")")
+          .font(.system(size: 11.5))
+          .foregroundStyle(ADEColor.textMuted)
+          .lineLimit(2)
       }
     }
   }

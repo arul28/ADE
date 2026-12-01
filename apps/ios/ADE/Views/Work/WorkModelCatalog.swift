@@ -37,6 +37,9 @@ struct WorkModelOption: Identifiable, Hashable {
   /// The catalog's window size for the default tier and, when given, the long tier.
   var contextWindow: Int? = nil
   var longContextWindow: Int? = nil
+  /// Copilot Auto only: the profiles the machine's Copilot account may pick
+  /// (`copilotAutoTiers`). Empty when the brain did not report them.
+  var copilotAutoTiers: [AgentChatCopilotAutoTierOption] = []
 
   init(
     id: String,
@@ -1200,6 +1203,7 @@ private func workCatalogModelOption(
   option.contextTiers = model.supportedContextTiers ?? []
   option.contextWindow = model.contextWindow
   option.longContextWindow = model.longContextWindow
+  option.copilotAutoTiers = model.copilotAutoTiers ?? []
   return option
 }
 
@@ -2047,6 +2051,7 @@ private func workDynamicModelOption(
   option.contextTiers = model.supportedContextTiers ?? []
   option.contextWindow = model.contextWindow
   option.longContextWindow = model.longContextWindow
+  option.copilotAutoTiers = model.copilotAutoTiers ?? []
   return option
 }
 

@@ -753,12 +753,17 @@ enum WorkModelMentionDetector {
         PermissionOption("allowAll", "Full access", short: "Full", full, .red, "Runs every tool call without asking."),
       ]
     default:
-      return [
+      let generic = [
         PermissionOption("plan", "Plan", plan, .purple, "Read-only plan agent."),
         PermissionOption("edit", "Edit", edit, .amber, "Allows edits; asks for the rest."),
         PermissionOption("full-auto", "Full auto", short: "Full", full, .red, "Allows every configured tool."),
-        PermissionOption("config-toml", "Config", config, .slate, "Uses the config files on the machine."),
       ]
+      // "Config" only where the provider has a config-files mode (OpenCode),
+      // or for a provider this build does not know (desktop
+      // `modelPermissionOptions`, `PROVIDER_CONFIG_FILE_PERMISSIONS`).
+      let withoutConfig: Set<String> = ["pi", "qwen", "kimi", "grok", "copilot", "devin", "antigravity"]
+      if withoutConfig.contains((provider ?? "").lowercased()) { return generic }
+      return generic + [PermissionOption("config-toml", "Config", config, .slate, "Uses the config files on the machine.")]
     }
   }
 

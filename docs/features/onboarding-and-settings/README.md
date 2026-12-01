@@ -729,7 +729,14 @@ doctor** does.
   "needs sign-in" there. Droid's login is encrypted: the status read reads
   "unknown" and offers no Droid models until a chat, Re-check or
   `droid doctor --checks auth`, run once in the background per saved login
-  (`droidSavedLoginVerdict`), says it works. A turn that fails with the
+  (`droidSavedLoginVerdict`), says it works. Droid has no login command, and
+  with a saved login its TUI opens a session instead of its login menu, so a
+  fresh Droid sign-in first moves the dead login into a backup folder beside
+  it (`agentCliLoginSetAside.ts`): dropped once the new login lands, put back
+  when the sign-in is cancelled or fails. The account's copy of that login is
+  retired from every computer only when the check says signed out; an
+  "unknown" check (offline, a locked store) moves only this computer's copy
+  aside. A turn that fails with the
   vendor's own sign-in error (`classifyProviderAccountRefusal`: "Authentication
   required", "No access token available", a 401) flips the provider to "Sign
   in needed" on that machine at once, also when the agent ends the turn

@@ -17,6 +17,7 @@ import type { CrossMachineHandoffTransport } from "../../desktop/src/main/servic
 import type { AccountRollupFetcher } from "../../desktop/src/main/services/usage/usageTrackingService";
 import type { AccountResetCreditSpender } from "../../desktop/src/main/services/usage/accountUsageLiveRefresh";
 import { DELETED_LANE_KEEP_DAYS } from "../../desktop/src/shared/laneCleanup";
+import { normalizeLaneCreator } from "../../desktop/src/shared/laneCreator";
 import { COPILOT_AUTO_TIER_INPUT_VALUES, normalizeCopilotAutoTier } from "../../desktop/src/shared/copilotAutoTier";
 import { stripAnsiWithOptions } from "../../desktop/src/shared/ansiStrip";
 import {
@@ -38630,8 +38631,22 @@ function formatLaneDetail(value: unknown): string {
     ["linear issue", linearLabels[0] ?? null],
     ["linear links", linearLabels.length > 1 ? linearLabels.slice(1).join(", ") : null],
     ["status", lane.status ?? root.rebaseStatus],
+    ["made by", laneCreatorText(lane.createdBy)],
     ["worktree", lane.worktreePath],
   ]);
+}
+
+/** Who the lane's record says made it (`LaneSummary.createdBy`), as the Lanes page's "by …"; null when unknown. */
+function laneCreatorText(value: unknown): string | null {
+  const creator = normalizeLaneCreator(value);
+  if (!creator) return null;
+  if (creator.kind === "agent") {
+    const who = creator.provider ? `agent (${creator.provider})` : "agent";
+    return creator.label ? `${who}, chat "${creator.label}"` : who;
+  }
+  if (creator.kind === "automation") return creator.label ? `automation "${creator.label}"` : "automation";
+  if (creator.kind === "cli") return `${BRAND.CLI} in a terminal`;
+  return "the person";
 }
 
 /**

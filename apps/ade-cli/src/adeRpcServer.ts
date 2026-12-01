@@ -6319,7 +6319,9 @@ function mapLaneSummary(lane: Record<string, unknown>): Record<string, unknown> 
     linearIssue: projectLaneLinearIssue(lane.linearIssue),
     linearIssueLinks,
     status: lane.status,
-    createdFrom: lane.createdFrom
+    createdFrom: lane.createdFrom,
+    // Who made the lane (`LaneCreator`), as the Lanes page shows it.
+    createdBy: lane.createdBy
   };
 }
 

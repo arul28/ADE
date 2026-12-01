@@ -464,7 +464,10 @@ export function createAgentCliLoginRunner(deps: AgentCliLoginRunnerDeps) {
         finish(record, { state: "failed", message: `${spec.label}'s saved sign-in no longer works, and ${BRAND.NAME} can't replace it here.` });
         return;
       }
-      await deps.retireDeadAccountCopy?.(provider).catch(() => undefined);
+      // The account's copy leaves every computer only on the provider's own
+      // "signed out". A check that could not finish (offline, a locked
+      // credential store) moves this computer's copy aside and no more.
+      if (verdict === "signed-out") await deps.retireDeadAccountCopy?.(provider).catch(() => undefined);
       if (!isLive(record)) return;
       try {
         record.setAside = deps.setAsideSavedLogin(provider, record.env);
