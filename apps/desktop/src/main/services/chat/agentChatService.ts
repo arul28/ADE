@@ -62217,6 +62217,9 @@ export function createAgentChatService(args: {
    * failure or a link to a "(recovered)" chat.
    */
   const recoverCtoInPlace = (managed: ManagedChatSession): CtoRefreshContextResult => {
+    // The refresh forgets the saved provider pointers: never for a CTO another
+    // live brain runs, whose own thread they are.
+    assertChatRuntimeOwnedHere(managed.session.id, "refresh the thread of");
     const recovery = managed.session.continuityRecovery;
     const refresh = refreshCtoProviderThread(managed, "manual");
     if (refresh.refreshed && recovery) {

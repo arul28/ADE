@@ -1496,7 +1496,18 @@ describe("createAgentChatService", () => {
       ["message", (service: any, sessionId: string) => service.messageSession({ sessionId, text: "continue", kind: "auto" })],
       ["interrupt", (service: any, sessionId: string) => service.interrupt({ sessionId })],
       ["resume", (service: any, sessionId: string) => service.resumeSession({ sessionId })],
-    ])("refuses to %s it, starts no provider process, and keeps the owner's stamp", async (_label, act) => {
+      // A CTO's in-place recovery forgets the saved provider pointers, which
+      // are the owner's thread.
+      ["recover", (service: any, sessionId: string) => {
+        writePersistedChatState(sessionId, {
+          ...readPersistedChatState(sessionId),
+          identityKey: "cto",
+          threadId: "owner-thread",
+          continuityRecovery: { state: "required", reason: "unknown", provider: "codex", originalThreadId: "owner-thread", at: new Date().toISOString() },
+        });
+        return service.recoverContinuity({ sessionId, mode: "start_new_chat" });
+      }],
+    ])("refuses to %s it, starts no provider process, and keeps the owner's stamp", async (label, act) => {
       const { service, sessionId } = await secondBrainOnChat(true);
       const threadsBefore = mockState.codexThreadCounter;
       const turnsBefore = mockState.codexTurnCounter;
@@ -1508,6 +1519,7 @@ describe("createAgentChatService", () => {
       expect(mockState.codexThreadCounter).toBe(threadsBefore);
       expect(mockState.codexTurnCounter).toBe(turnsBefore);
       expect(readPersistedChatState(sessionId).runtimeOwner).toMatchObject({ brainId: OWNER.brainId, pid: OWNER.pid });
+      if (label === "recover") expect(readPersistedChatState(sessionId).threadId).toBe("owner-thread");
       service.forceDisposeAll();
     });
 
