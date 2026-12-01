@@ -401,6 +401,7 @@ import { createAutomationService, dispatchLaneAutomation } from "../../desktop/s
 import { createAutomationPlannerService } from "../../desktop/src/main/services/automations/automationPlannerService";
 import {
   cloudPhoneHolder,
+  watchCloudPhoneHolder,
   createAutomationAdeActionLookup,
   getAdeActionDomainServices,
   requestSessionAttentionForRuntime,
@@ -1690,6 +1691,8 @@ export async function createAdeRuntime(args: {
       const holder = cloudPhoneHolder();
       return holder ? [{ sessionId: holder.chatSessionId, tool: "cloud-iphone" as const, since: holder.since }] : [];
     });
+    // A phone call from any project's chat may move the holder off one of this project's rows.
+    teardown.push(watchCloudPhoneHolder(() => sessionToolUse.refreshHolds()));
     const processRegistry = createProcessRegistryService({
       db,
       logger,

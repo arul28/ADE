@@ -95,6 +95,7 @@ import {
   isUserOnlyAdeAction,
   laneEnvironmentSetupDeps,
   listAllowedAdeActionNames,
+  noteCloudPhoneHolderMayHaveMoved,
   scopeAccountStatusForRole,
 } from "../../desktop/src/main/services/adeActions/registry";
 import { adeActionCallerRefusal } from "../../desktop/src/main/services/adeActions/actionPolicy";
@@ -4282,10 +4283,11 @@ const CLOUD_PHONE_CHAT_ACTIONS: ReadonlySet<string> = new Set(["getStatus", "sto
 
 /**
  * Domains whose calls can take or let go of a tool a session holds (a device
- * lease, the screen's input lease, the cloud iPhone): after each one the
- * tool-use record checks which rows' holds moved.
+ * lease, the screen's input lease): after each one this project's tool-use
+ * record checks which rows' holds moved. The cloud iPhone is the machine's,
+ * so its calls tell every open project (`noteCloudPhoneHolderMayHaveMoved`).
  */
-const SESSION_TOOL_HOLD_DOMAINS: ReadonlySet<string> = new Set(["ios_simulator", "android_emulator", "mac_desktop", "cloud_phone"]);
+const SESSION_TOOL_HOLD_DOMAINS: ReadonlySet<string> = new Set(["ios_simulator", "android_emulator", "mac_desktop"]);
 
 /**
  * The `cloud` actions that spend money or delete something. The RPC server
@@ -7938,7 +7940,8 @@ async function runTool(args: {
       afterScopedCall?.();
       // A lease taken or let go, or the cloud iPhone's holder moved: the rows
       // whose marks that changes are pushed (`sessionToolUseRecord.ts`).
-      if (SESSION_TOOL_HOLD_DOMAINS.has(domain)) runtime.sessionToolUse?.refreshHolds();
+      if (domain === "cloud_phone") noteCloudPhoneHolderMayHaveMoved();
+      else if (SESSION_TOOL_HOLD_DOMAINS.has(domain)) runtime.sessionToolUse?.refreshHolds();
     }
     noteBrowserActivityOnSuccess?.();
     // A browser recording runs in the desktop app. The chat's "Recording"

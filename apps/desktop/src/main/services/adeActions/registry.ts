@@ -4729,6 +4729,30 @@ export function cloudPhoneHolder(): { chatSessionId: string; phoneId: string; si
 }
 
 /**
+ * The tool-use records of every open project, told when the cloud iPhone's
+ * holder may have moved. The phone is the machine's, so a call from one
+ * project's chat can take it from, or stop it under, another project's chat.
+ */
+const cloudPhoneHolderWatchers = new Set<() => void>();
+
+/** Calls `onChange` each time the cloud iPhone's holder may have moved. Answers the unwatch. */
+export function watchCloudPhoneHolder(onChange: () => void): () => void {
+  cloudPhoneHolderWatchers.add(onChange);
+  return () => cloudPhoneHolderWatchers.delete(onChange);
+}
+
+/** A cloud iPhone call ran: every open project checks which rows the holder moved off or onto. */
+export function noteCloudPhoneHolderMayHaveMoved(): void {
+  for (const onChange of cloudPhoneHolderWatchers) {
+    try {
+      onChange();
+    } catch (error) {
+      console.warn("[cloud-phone] a project could not refresh its cloud iPhone mark", error);
+    }
+  }
+}
+
+/**
  * Whether this brain's live cloud iPhone keeps its cloud computer awake
  * (`CloudPhoneService.keepsComputerAwake`): the computer's keep-awake asks
  * once a minute. False with no read at all until a phone call made the service.

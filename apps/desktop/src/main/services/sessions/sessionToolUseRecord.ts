@@ -25,8 +25,7 @@ import {
  *   claim does, and it goes with a released claim at the next read.
  *
  * A session's marks are its holds plus the uses of the turn that runs now
- * (`isSessionToolUseLive`). Uses of a finished turn are dropped when a read
- * finds them dead.
+ * (`isSessionToolUseLive`). A session's uses go when it ends or is deleted.
  */
 
 export type SessionToolHold = {
@@ -119,14 +118,11 @@ export function createSessionToolUseRecord(args: {
       return [];
     }
     const merged = new Map<string, SessionToolUse>();
-    if (sessionUses) {
-      for (const [key, use] of sessionUses) {
-        // A use of a turn that is over never lights again: drop it.
-        if (!isSessionToolUseLive(use, row)) sessionUses.delete(key);
-        else merged.set(key, use);
-      }
-      if (!sessionUses.size) uses.delete(row.id);
-    }
+    // A use that is not live now is skipped, never deleted: a read whose turn
+    // state is a guess (a chat with no summary reads idle) must not erase the
+    // marks of a turn that still runs. One entry per tool and machine, and the
+    // session cap, bound what stays.
+    for (const [key, use] of sessionUses ?? []) if (isSessionToolUseLive(use, row)) merged.set(key, use);
     const at = new Date(now()).toISOString();
     for (const hold of holds ?? []) {
       const key = sessionToolUseKey(hold);
