@@ -636,6 +636,12 @@ export type CloudMacState = {
     /** As the last stop saved it; null before its first save. */
     usedGb: number | null;
     savedAt: number | null;
+    /**
+     * While it runs: the drive as this run's brain last reported it (bytes,
+     * `at` when the server got it). Absent before this run's first report,
+     * while it isn't running, and from an older server.
+     */
+    live?: CloudMacDriveReport & { at: number };
   };
 };
 
@@ -724,7 +730,16 @@ export type CloudComputerActivityReport = {
    * An older brain leaves it out.
    */
   openTerminals?: number;
+  /**
+   * A DAEX Cloud Mac's drive (`~/drive`) now, in bytes, read with a statfs.
+   * Sent with the report it rides; a Mac's brain sends a new report when its
+   * use moves by a whole percent of the drive. A Linux computer and an older
+   * brain leave it out.
+   */
+  drive?: CloudMacDriveReport;
 };
+
+export type CloudMacDriveReport = { usedBytes: number; totalBytes: number };
 
 /** How hard a computer pushes one of its limits, as the provider reads it. */
 export type CloudResourcePressure = "healthy" | "pressure" | "critical";
@@ -753,7 +768,11 @@ export type CloudComputerStatus = {
   memory: CloudResourcePressure | null;
   /** The provider thinks it was killed for using too much memory. */
   outOfMemory: boolean;
-  /** Its disk as the provider last measured it (bytes), or null. */
+  /**
+   * Its disk as the provider last measured it (bytes), or null. A DAEX Cloud
+   * Mac: its drive as this run's brain last reported it (`limitBytes` is the
+   * drive's size), null when it isn't running or this run sent none yet.
+   */
   disk: { usedBytes: number; limitBytes: number | null; at: number } | null;
   readAt: number;
 };

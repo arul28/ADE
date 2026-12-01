@@ -48,6 +48,7 @@ import {
   type CloudComputerAction,
   type CloudExecResult,
   type CloudInstance,
+  type CloudMacDriveReport,
   type CloudMacStartFailure,
   type CloudMacState,
   type CloudMacStateName,
@@ -184,8 +185,39 @@ export function macMetadataOf(row: Pick<ComputerRow, "mac_metadata_json">): Reco
   }
 }
 
+/** What `macLiveDrive` reads of a row. */
+export type MacLiveDriveRow = Pick<ComputerRow, "mac_state" | "mac_session_id" | "mac_drive_live_used_bytes" | "mac_drive_live_total_bytes" | "mac_drive_live_at" | "mac_drive_live_session">;
+
+/**
+ * The drive as this run's brain last reported it, or null: only while the
+ * Mac runs, and only from the session it runs now. A number from an earlier
+ * run (the session changed, or none runs) is never shown as live; the saved
+ * number (`drive.usedGb`) stands for a stopped Mac.
+ */
+export function macLiveDrive(row: Partial<MacLiveDriveRow>): (CloudMacDriveReport & { at: number }) | null {
+  if (row.mac_state !== "running" || !row.mac_session_id || row.mac_drive_live_session !== row.mac_session_id) return null;
+  const used = row.mac_drive_live_used_bytes;
+  const total = row.mac_drive_live_total_bytes;
+  const at = row.mac_drive_live_at;
+  if (used == null || total == null || at == null || !(total > 0)) return null;
+  return { usedBytes: used, totalBytes: total, at };
+}
+
+/**
+ * Keeps a Mac's drive from its brain's report, with the session it has now
+ * (`macLiveDrive` reads it only from that session, and only once it runs). A
+ * brain's first report can come before the tick marks the Mac running, so a
+ * starting Mac's report counts too; a Mac with no session keeps nothing.
+ */
+export async function recordMacLiveDrive(env: Pick<CloudEnv, "DB">, instanceId: string, drive: CloudMacDriveReport, now: number): Promise<void> {
+  await env.DB.prepare(`
+    update cloud_computers set mac_drive_live_used_bytes = ?, mac_drive_live_total_bytes = ?, mac_drive_live_at = ?, mac_drive_live_session = mac_session_id
+    where instance_id = ? and provider = 'nomac' and mac_session_id is not null and deleted_at is null
+  `).bind(drive.usedBytes, drive.totalBytes, now, instanceId).run();
+}
+
 /** What `macStateForClient` reads of a row. */
-export type MacFactsRow = Pick<ComputerRow, "provider" | "mac_state" | "mac_state_at" | "mac_start_failed" | "mac_drive_used_bytes" | "mac_drive_saved_at" | "status_changed_at">;
+export type MacFactsRow = Pick<ComputerRow, "provider" | "mac_state" | "mac_state_at" | "mac_start_failed" | "mac_drive_used_bytes" | "mac_drive_saved_at" | "status_changed_at"> & Partial<MacLiveDriveRow>;
 
 /**
  * The Mac's state for clients (`CloudInstance.mac`). `personStopped`: its stop
@@ -195,6 +227,7 @@ export function macStateForClient(row: MacFactsRow, personStopped = false): Clou
   const state = (row.mac_state as CloudMacStateName | null) ?? "stopped";
   const failed = row.mac_start_failed as CloudMacStartFailure | null;
   const failedSentence = failed && Object.hasOwn(CLOUD_MAC_START_FAILED_SENTENCES, failed) ? CLOUD_MAC_START_FAILED_SENTENCES[failed] : null;
+  const live = macLiveDrive(row);
   return {
     state,
     since: row.mac_state_at ?? row.status_changed_at,
@@ -206,6 +239,7 @@ export function macStateForClient(row: MacFactsRow, personStopped = false): Clou
       sizeGb: CLOUD_MAC_SHAPE.driveGb,
       usedGb: row.mac_drive_used_bytes == null ? null : Math.round((row.mac_drive_used_bytes / 1e9) * 10) / 10,
       savedAt: row.mac_drive_saved_at ?? null,
+      ...(live ? { live } : {}),
     },
   };
 }

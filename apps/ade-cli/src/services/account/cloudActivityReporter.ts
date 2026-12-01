@@ -14,14 +14,18 @@
  * a report older than the stretch awake. While it names full-price work it
  * goes again every `WORK_REPORT_REFRESH_MS`: the server keeps nothing while
  * Pricing v3 is off, so work already running when it turns on is priced
- * within that time. One report is in flight at a time;
+ * within that time. On a DAEX Cloud Mac each report carries the drive's use
+ * (`readDrive`, a statfs at the check), and a move of a whole percent of the
+ * drive since the last mark is a change too: its fixed drive's fill shows in
+ * the lane's menu, while small writes send nothing. One report is in flight at a time;
  * a failed one is sent again with a later check: the next one at first, then
  * spaced out (up to every 8th check) while it keeps failing, as against an
  * older server with no activity route. A failing streak logs once, and again
  * only when its error changes.
  */
 
-import type { CloudComputerActivityReport, CloudFullPriceWork } from "../../../../account-directory/src/cloud/contract";
+import fs from "node:fs";
+import type { CloudComputerActivityReport, CloudFullPriceWork, CloudMacDriveReport } from "../../../../account-directory/src/cloud/contract";
 import {
   AGENT_CLI_PROCESS_NAMES,
   CLOUD_UNTOUCHED_IDLE_MS,
@@ -60,6 +64,25 @@ export function cloudFullPriceWork(facts: Pick<CloudBusyFacts, "chats" | "termin
 /** How often a report naming full-price work goes again with nothing changed (`noteIdle`). */
 export const WORK_REPORT_REFRESH_MS = 10 * 60_000;
 
+/**
+ * A drive's use now (a statfs: no spawn, no walk), or null when it can't be
+ * read. Used is all but the space free to use, as the storage guard counts
+ * free space, so the menu's share matches the guard's 5% line.
+ */
+export function readDriveSpace(target: string): CloudMacDriveReport | null {
+  try {
+    const stats = fs.statfsSync(target);
+    if (!(stats.blocks > 0)) return null;
+    const totalBytes = stats.blocks * stats.bsize;
+    return { usedBytes: Math.max(0, totalBytes - stats.bavail * stats.bsize), totalBytes };
+  } catch {
+    return null;
+  }
+}
+
+/** The drive's use moves the report only by this share of the drive (1%): small writes send nothing. */
+const DRIVE_REPORT_STEP = 0.01;
+
 export type CloudActivityReporter = {
   /** One busy read's facts: the agents working now. Sends nothing; the next check's idle facts carry it. Never throws. */
   noteAgents(facts: Pick<CloudBusyFacts, "chats" | "terminals">): void;
@@ -72,12 +95,16 @@ export function createCloudActivityReporter(deps: {
   send: (instanceId: string, report: CloudComputerActivityReport) => Promise<unknown>;
   logger?: { warn(event: string, data?: unknown): void };
   now?: () => number;
+  /** A DAEX Cloud Mac's drive, read at each check; absent on a Linux computer. */
+  readDrive?: () => CloudMacDriveReport | null;
 }): CloudActivityReporter {
   const now = deps.now ?? Date.now;
   let runningAgents = 0;
   let fullPriceWork: CloudFullPriceWork[] = [];
   // Every terminal open now, a shell too: a launch's sign-in wait is free only while none is (`signInWait.ts` on the server).
   let openTerminals = 0;
+  // The drive's use at its last mark: the key moves only when the use moves a step from it.
+  let driveMark: number | null = null;
   let sentKey: string | null = null;
   let inFlight = false;
   let queued: { report: CloudComputerActivityReport; key: string } | null = null;
@@ -92,7 +119,7 @@ export function createCloudActivityReporter(deps: {
   const keyOf = (report: CloudComputerActivityReport, awakeSince: number) => {
     const work = report.fullPriceWork ?? [];
     const refresh = work.length ? `|${Math.floor(report.reportedAt / WORK_REPORT_REFRESH_MS)}` : "";
-    return `${awakeSince}|${report.busy}|${report.runningAgents}|${report.idleSince ?? ""}|${work.join(",")}${refresh}|${(report.openTerminals ?? 0) > 0 ? "t" : ""}`;
+    return `${awakeSince}|${report.busy}|${report.runningAgents}|${report.idleSince ?? ""}|${work.join(",")}${refresh}|${(report.openTerminals ?? 0) > 0 ? "t" : ""}|${driveMark ?? ""}`;
   };
 
   const flush = (report: CloudComputerActivityReport, key: string): void => {
@@ -142,6 +169,9 @@ export function createCloudActivityReporter(deps: {
     },
     noteIdle(idle) {
       try {
+        const drive = deps.readDrive?.() ?? null;
+        if (!drive) driveMark = null;
+        else if (driveMark == null || Math.abs(drive.usedBytes - driveMark) >= drive.totalBytes * DRIVE_REPORT_STEP) driveMark = drive.usedBytes;
         const report: CloudComputerActivityReport = {
           busy: idle.busy,
           idleSince: idle.busy ? null : idle.idleSince,
@@ -150,6 +180,7 @@ export function createCloudActivityReporter(deps: {
           reportedAt: now(),
           fullPriceWork,
           openTerminals,
+          ...(drive ? { drive } : {}),
         };
         const key = keyOf(report, idle.awakeSince);
         if (key === sentKey) return;

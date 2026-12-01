@@ -230,6 +230,30 @@ export function cloudMacDriveText(mac: Pick<CloudMacState, "drive"> | null | und
 }
 
 /**
+ * What happens as a running Mac's drive fills, shown with its live line from
+ * 80% used. True today: the agent's rules ask it to keep the drive small, and
+ * the storage guard stops new turns and CLI sessions at 5% free
+ * (`diskPressureThresholdsForSize`, 1 GB of the 20 GB drive).
+ */
+export const CLOUD_MAC_DRIVE_FILLING_NEXT = "The agent is told to keep this drive small. New agent work pauses when only 5% of it is free.";
+
+/**
+ * A running Mac's drive as this run's brain reported it ("17 of 20 GB used"),
+ * and whether it is filling (80% used or more, as the menu's warn tone); null
+ * while it isn't running or the server sent none from this run.
+ */
+export function cloudMacLiveDriveText(mac: Pick<CloudMacState, "state" | "drive"> | null | undefined): { text: string; filling: boolean } | null {
+  const live = mac?.state === "running" ? mac.drive?.live : null;
+  if (!live || !(live.totalBytes > 0)) return null;
+  const gib = 1024 ** 3;
+  const gb = (bytes: number) => {
+    const value = bytes / gib;
+    return value >= 10 ? Math.round(value) : Math.round(value * 10) / 10;
+  };
+  return { text: `${gb(Math.min(live.usedBytes, live.totalBytes))} of ${gb(live.totalBytes)} GB used`, filling: live.usedBytes / live.totalBytes >= 0.8 };
+}
+
+/**
  * Why `provider` can't start here on a Mac, or null: the catalog lists only
  * the exceptions, each with the server's sentence.
  */
