@@ -70,10 +70,17 @@ export type ChatLaunchEntry = {
   waitingForWake?: string | null;
 };
 
+/** Who hid a launch from the slide-out: the person, or the slide-out itself. */
+export type ChatLaunchDismissal = "person" | "automatic";
+
 type ChatLaunchState = {
   entries: Record<string, ChatLaunchEntry>;
-  /** Launches this window's slide-out was told to stop showing. */
-  dismissed: Record<string, true>;
+  /**
+   * Launches this window's slide-out was told to stop showing: by the person
+   * (its close), or automatically (seen succeed in its chat, or a finished row
+   * leaving). An automatic one ends when the launch fails, so its Retry comes back.
+   */
+  dismissed: Record<string, ChatLaunchDismissal>;
   /**
    * Launches whose stand-in no longer bridges: the Work roster has listed their real
    * chat, the chat was deleted (`retireChatLaunchBridgesForSession`), or reads ended
@@ -335,11 +342,29 @@ function noticeComputersLeft(changes: readonly LeftChange[]): void {
 
 /* ── Mutations ──────────────────────────────────────────────────────────── */
 
+/** `dismissed` less the automatic dismissals of launches that have failed since. */
+function automaticDismissalsEndedByFailure(
+  dismissed: Record<string, ChatLaunchDismissal>,
+  entries: Record<string, ChatLaunchEntry>,
+): Record<string, ChatLaunchDismissal> {
+  let next: Record<string, ChatLaunchDismissal> | null = null;
+  for (const [launchId, by] of Object.entries(dismissed)) {
+    if (by !== "automatic" || entries[launchId]?.snapshot.phase !== "failed") continue;
+    next ??= { ...dismissed };
+    delete next[launchId];
+  }
+  return next ?? dismissed;
+}
+
 function setEntries(mutate: (entries: Record<string, ChatLaunchEntry>) => Record<string, ChatLaunchEntry> | null): void {
   chatLaunchStore.setState((state) => {
     const next = mutate(state.entries);
     if (!next || next === state.entries) return state;
-    return { entries: next, bridgeRetired: retiredWithin(state.bridgeRetired, next) };
+    return {
+      entries: next,
+      bridgeRetired: retiredWithin(state.bridgeRetired, next),
+      dismissed: automaticDismissalsEndedByFailure(state.dismissed, next),
+    };
   });
 }
 
@@ -699,14 +724,15 @@ export function hydrateChatLaunchFromHost(launchId: string | null | undefined, b
   });
 }
 
-export function dismissChatLaunches(launchIds: readonly string[]): void {
+/** A person's dismissal is kept for good; an automatic one never replaces it. */
+export function dismissChatLaunches(launchIds: readonly string[], by: ChatLaunchDismissal = "person"): void {
   if (launchIds.length === 0) return;
   chatLaunchStore.setState((state) => {
     const next = { ...state.dismissed };
     let changed = false;
     for (const id of launchIds) {
-      if (next[id]) continue;
-      next[id] = true;
+      if (next[id] === "person" || next[id] === by) continue;
+      next[id] = by;
       changed = true;
     }
     return changed ? { dismissed: next } : state;

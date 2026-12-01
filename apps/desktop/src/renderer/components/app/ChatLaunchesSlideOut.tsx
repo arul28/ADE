@@ -10,6 +10,7 @@ import {
   dismissChatLaunches,
   getChatLaunchOriginClientId,
   useChatLaunchSelector,
+  type ChatLaunchDismissal,
   type ChatLaunchEntry,
 } from "../../state/chatLaunchStore";
 import { STANDARD_EASE } from "../../lib/motion";
@@ -52,7 +53,7 @@ export const CHAT_LAUNCH_SLIDE_OUT_AUTO_DISMISS_MS = 3_000;
 /** The launches the slide-out shows, oldest first: this window's, not cancelled, dismissed or watched. */
 export function selectSlideOutLaunches(
   entries: Record<string, ChatLaunchEntry>,
-  dismissed: Record<string, true>,
+  dismissed: Record<string, ChatLaunchDismissal>,
   watched: Record<string, number>,
   originClientId: string,
 ): ChatLaunchSnapshot[] {
@@ -242,7 +243,7 @@ export function ChatLaunchesSlideOut() {
   useEffect(() => {
     if (cornerHeld || anyRunning || succeededIds.length === 0) return undefined;
     const ids = [...succeededIds];
-    const timer = window.setTimeout(() => dismissChatLaunches(ids), CHAT_LAUNCH_SLIDE_OUT_AUTO_DISMISS_MS);
+    const timer = window.setTimeout(() => dismissChatLaunches(ids, "automatic"), CHAT_LAUNCH_SLIDE_OUT_AUTO_DISMISS_MS);
     return () => window.clearTimeout(timer);
     // `succeededKey` stands in for the id list.
     // eslint-disable-next-line react-hooks/exhaustive-deps

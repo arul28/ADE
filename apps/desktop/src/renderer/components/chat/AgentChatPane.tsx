@@ -6074,7 +6074,8 @@ export function AgentChatPane({
   // the read-only effects below key off `readableSessionId`, which is null
   // for exactly that window.
   const { chatLaunch, launchAwaitingSession, launchQueuesComposer, launchRoutesSends } = useChatLaunchPaneState(lockSessionId, renderedSessionId);
-  useWatchChatLaunch(chatLaunch, isTileVisible);
+  // A subagent drill-in shows that subagent's events, not the main thread's setup.
+  useWatchChatLaunch(chatLaunch, isTileVisible && !subagentView);
   const readableSessionId = launchAwaitingSession ? null : selectedSessionId;
   const launchAwaitingSessionRef = useRef(launchAwaitingSession);
   launchAwaitingSessionRef.current = launchAwaitingSession;

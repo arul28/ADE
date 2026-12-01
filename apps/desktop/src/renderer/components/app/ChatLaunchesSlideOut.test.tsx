@@ -117,9 +117,9 @@ describe("ChatLaunchesSlideOut", () => {
     expect(screen.queryByTestId("chat-launches-slide-out")).toBeNull();
   });
 
-  it("keeps a failed launch until it is dismissed with X", () => {
+  it("keeps a failed launch until it is dismissed with X, and brings back one that fails after it left on its own", () => {
     vi.useFakeTimers();
-    applyChatLaunchSnapshot(BINDING, launch("ok", "cli", "background", { phase: "completed", agentStarted: true }));
+    applyChatLaunchSnapshot(BINDING, launch("ok", "cli", "background", { phase: "running", agentStarted: true }));
     applyChatLaunchSnapshot(BINDING, launch("bad", "chat", "background", {
       phase: "failed",
       error: "fetch failed",
@@ -134,6 +134,14 @@ describe("ChatLaunchesSlideOut", () => {
     expect(rows.map((row) => row.getAttribute("data-launch-id"))).toEqual(["bad"]);
     fireEvent.click(screen.getByRole("button", { name: "Dismiss launches" }));
     expect(screen.queryByTestId("chat-launches-slide-out")).toBeNull();
+    // "ok" left on its own once its agent started; its host then restarted
+    // before setup ended. It comes back for its Retry; "bad", closed by the
+    // person, stays closed.
+    act(() => {
+      applyChatLaunchSnapshot(BINDING, launch("ok", "cli", "background", { sequence: 9, phase: "failed", agentStarted: true, error: "host restarted" }));
+      applyChatLaunchSnapshot(BINDING, launch("bad", "chat", "background", { sequence: 9, phase: "failed", error: "fetch failed again" }));
+    });
+    expect(screen.getAllByTestId("chat-launch-row").map((row) => row.getAttribute("data-launch-id"))).toEqual(["ok"]);
   });
 
   it("cancels a CLI launch still fetching when the slide-out is dismissed, and leaves one past fetch alone", () => {

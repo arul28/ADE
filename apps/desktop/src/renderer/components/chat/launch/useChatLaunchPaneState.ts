@@ -120,7 +120,8 @@ export function useChatLaunchPaneLifecycle({
  * here. Keyed on the launch id, and set before paint, so the slide-out never
  * flashes a launch its own chat just opened. A launch the person saw finish
  * here is done for the slide-out too: leaving the chat later does not bring
- * it back as "ready". A failed one comes back, for its Retry.
+ * it back as "ready". If it fails later (its host restarted before setup
+ * ended), that dismissal ends and the slide-out shows it again, for its Retry.
  */
 export function useWatchChatLaunch(chatLaunch: ChatLaunchSnapshot | null, onScreen: boolean): void {
   const launchId = chatLaunch?.launchId ?? null;
@@ -130,6 +131,6 @@ export function useWatchChatLaunch(chatLaunch: ChatLaunchSnapshot | null, onScre
     return watchChatLaunch(launchId);
   }, [launchId, onScreen]);
   useEffect(() => {
-    if (launchId && onScreen && succeeded) dismissChatLaunches([launchId]);
+    if (launchId && onScreen && succeeded) dismissChatLaunches([launchId], "automatic");
   }, [launchId, onScreen, succeeded]);
 }
