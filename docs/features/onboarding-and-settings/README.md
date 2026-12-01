@@ -93,7 +93,22 @@ Renderer components are under `renderer/components/`.
   `ProjectWelcomeSidePanels.tsx`: the projectless home (hero, actions, machine
   list, widget grid). The Projects card lists the account's projects
   (`homeProjectRows.ts`, `useHomeAccountProjects.ts`); folders on no account
-  project follow under "Only on <computer>".
+  project follow, one folded line per computer ("12 folders only on
+  windows") that opens on a press. A loose folder in a system temp location
+  (`isSystemTempPath` in `renderer/lib/pathUtils.ts`: macOS `/tmp`,
+  `/var/folders`; Linux `/tmp`, `/var/tmp`; Windows `%TEMP%`) never shows; the
+  iPhone Hub uses the same rule (`hubIsSystemTempPath`). The card's "N more"
+  and its search button open the Projects dialog, which searches name,
+  `owner/name` and folder path across account projects, hidden ones and loose
+  folders (typing focuses it, Escape clears it).
+- `settings/projects/ProjectsSettingsPage.tsx`: **Settings › Projects** (You).
+  Every account project opens to its copies: computer, folder, main mark,
+  last used (what that machine reports), the space DAEX keeps there
+  (`storage.getSnapshot` through the copy's own pin, read only while the row
+  is open and the machine is online; this computer's copy only for a project
+  this window has open), and Remove (the top bar's remove window, on that
+  copy). A DAEX Cloud copy is listed and never read, so the page wakes no
+  cloud computer; an offline copy says when the account last saw it.
 - `components/home/`: the widget home. `homeGridPack.ts` fits widgets without
   scroll; `homeLayout.ts` keeps named layouts per computer. Main side
   `main/services/home/` behind `ade.home.*`.
@@ -494,7 +509,7 @@ saves. Groups and tabs are `SETTINGS_GROUPS` and `SETTINGS_TABS` in
 | Group | Saves to | Tabs |
 |---|---|---|
 | **General** | — | General (where Settings opens) |
-| **You** | your account | Account, Usage, Sharing (desktop only) |
+| **You** | your account | Account, Usage, Sharing (desktop only), Projects |
 | **App** | your account, or this computer where noted | Chat, Providers, Integrations, DAEX Cloud, DAEX MCP, Notifications, Appearance, Behaviour, Apple devices, Android devices, Keyboard, Passwords & Secrets |
 | **Project** | the open project, on its machine | Lanes, Agents, Deleted & Archived, Disk space, Location |
 | **System** | this computer or the picked machine | Machines, Advanced |
