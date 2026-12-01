@@ -94,21 +94,28 @@ Renderer components are under `renderer/components/`.
   list, widget grid). The Projects card lists the account's projects
   (`homeProjectRows.ts`, `useHomeAccountProjects.ts`); folders on no account
   project follow, one folded line per computer ("12 folders only on
-  windows") that opens on a press. A loose folder in a system temp location
+  windows") that opens on a press. Its "Hide all" hides every folder of the
+  group from this computer's list (`homeHiddenProjects.ts`, by location key,
+  with Undo); opening one lists it again. A loose folder in a system temp location
   (`isSystemTempPath` in `renderer/lib/pathUtils.ts`: macOS `/tmp`,
   `/var/folders`; Linux `/tmp`, `/var/tmp`; Windows `%TEMP%`) never shows; the
   iPhone Hub uses the same rule (`hubIsSystemTempPath`). The card's "N more"
   and its search button open the Projects dialog, which searches name,
   `owner/name` and folder path across account projects, hidden ones and loose
-  folders (typing focuses it, Escape clears it).
+  folders (typing focuses it, Escape clears it). The iPhone Hub searches name
+  and `owner/name` (never paths) and folds its "Only on" sections the same way.
 - `settings/projects/ProjectsSettingsPage.tsx`: **Settings › Projects** (You).
   Every account project opens to its copies: computer, folder, main mark,
-  last used (what that machine reports), the space DAEX keeps there
-  (`storage.getSnapshot` through the copy's own pin, read only while the row
-  is open and the machine is online; this computer's copy only for a project
-  this window has open), and Remove (the top bar's remove window, on that
+  last used (what that machine reports), its size as "Repo X · DAEX Y"
+  (`storage.getCopySize` through the copy's own pin, read only while the row
+  is open and the machine is online: the checkout folder without its DAEX
+  folder, walked with `measureTree` at most every 5 minutes and bounded, plus
+  the Disk space total), and Remove (the top bar's remove window, on that
   copy). A DAEX Cloud copy is listed and never read, so the page wakes no
   cloud computer; an offline copy says when the account last saw it.
+  `storage.getCopySize` is the one call a window may make on a local project
+  it has not opened (`isCopySizeRead` in `runtimeBridge.ts`), only for a
+  folder this computer registered as a project, with no arguments.
 - `components/home/`: the widget home. `homeGridPack.ts` fits widgets without
   scroll; `homeLayout.ts` keeps named layouts per computer. Main side
   `main/services/home/` behind `ade.home.*`.
