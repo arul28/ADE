@@ -80,6 +80,11 @@ const HUMAN_SIGNALS = ["pointermove", "pointerdown", "touchstart", "keydown", "w
 
 let humanVerified = false;
 let humanWatchInstalled = false;
+/** Windows watched for a person: this page, and the same-origin live demo frame. */
+const watchedWindows = new Set<Window>();
+/** This page load's arrival may become the first touch once, after a person shows up. */
+let arrivalUsed = false;
+let persistArrivalFirstTouch: (() => void) | null = null;
 
 function readHumanFlag(): boolean {
   try {
@@ -92,12 +97,20 @@ function readHumanFlag(): boolean {
 function markHuman(): void {
   if (humanVerified) return;
   humanVerified = true;
-  for (const type of HUMAN_SIGNALS) window.removeEventListener(type, onHumanSignal, { capture: true });
+  for (const target of watchedWindows) {
+    try {
+      for (const type of HUMAN_SIGNALS) target.removeEventListener(type, onHumanSignal, { capture: true });
+    } catch {
+      // A frame that navigated away has nothing left to remove.
+    }
+  }
+  watchedWindows.clear();
   try {
     window.localStorage.setItem(HUMAN_STORAGE_KEY, "true");
   } catch {
     // Remembered for this page load only.
   }
+  if (safePreferenceRead()) persistArrivalFirstTouch?.();
   analytics?.releaseHeld();
   window.dispatchEvent(new CustomEvent(HUMAN_EVENT));
 }
@@ -133,7 +146,28 @@ function watchForHuman(): void {
     humanVerified = true;
     return;
   }
-  for (const type of HUMAN_SIGNALS) window.addEventListener(type, onHumanSignal, { capture: true, passive: true });
+  listenForHuman(window);
+}
+
+function listenForHuman(target: Window): void {
+  if (watchedWindows.has(target)) return;
+  watchedWindows.add(target);
+  for (const type of HUMAN_SIGNALS) target.addEventListener(type, onHumanSignal, { capture: true, passive: true });
+}
+
+/**
+ * The live demo is a same-origin frame, and its mouse, keys and wheel never
+ * reach this page: watch it with the same rules, so a person who only uses the
+ * demo counts.
+ */
+export function watchMarketingFrameForHuman(frame: Window | null | undefined): void {
+  // Already a person (this page, or this browser before): nothing to watch.
+  if (!frame || isMarketingVisitorVerified()) return;
+  try {
+    listenForHuman(frame);
+  } catch {
+    // A cross-origin frame cannot be watched.
+  }
 }
 
 /** Whether this page has seen a person (or this browser did before). */
@@ -231,19 +265,31 @@ function landingContext(): (() => Record<string, string>) | undefined {
   }
   const sessionLanding = landing;
   // This page load's arrival can be the first touch once. After an opt-out
-  // clears it, a later opt-in on the same page does not bring it back.
-  let arrivalSeen = false;
+  // clears it, a later opt-in on the same page does not bring it back. It is
+  // written only once the page has seen a person (`markHuman`); until then the
+  // held events carry it from memory.
+  persistArrivalFirstTouch = () => {
+    if (arrivalUsed) return;
+    arrivalUsed = true;
+    try {
+      if (!window.localStorage.getItem(FIRST_TOUCH_STORAGE_KEY)) {
+        window.localStorage.setItem(FIRST_TOUCH_STORAGE_KEY, JSON.stringify(firstTouchProperties(arrival)));
+      }
+    } catch {
+      // Without local storage the first touch lives for this page load only.
+    }
+  };
   return () => {
     let firstTouch: Record<string, string> | null = null;
     try {
       const stored = window.localStorage.getItem(FIRST_TOUCH_STORAGE_KEY);
       if (stored) {
         firstTouch = JSON.parse(stored) as Record<string, string>;
-      } else if (!arrivalSeen) {
+        arrivalUsed = true;
+      } else if (!arrivalUsed) {
         firstTouch = firstTouchProperties(arrival);
-        window.localStorage.setItem(FIRST_TOUCH_STORAGE_KEY, JSON.stringify(firstTouch));
+        if (humanVerified) persistArrivalFirstTouch?.();
       }
-      arrivalSeen = true;
     } catch {
       firstTouch = null;
     }
@@ -326,7 +372,10 @@ export function setMarketingAnalyticsEnabled(enabled: boolean): void {
     // Keep the in-page API stable when storage is unavailable.
     preferenceOverride = enabled;
   }
-  if (!enabled) analytics?.reset();
+  if (!enabled) {
+    analytics?.reset();
+    arrivalUsed = true;
+  }
   window.dispatchEvent(new CustomEvent(PREFERENCE_EVENT, { detail: { enabled } }));
   if (enabled) {
     const screen = normalizeMarketingScreen(window.location.pathname);
@@ -352,7 +401,10 @@ export function installMarketingAnalyticsPreferenceApi(): void {
     if (event.key !== PREFERENCE_STORAGE_KEY) return;
     preferenceOverride = undefined;
     const enabled = safePreferenceRead();
-    if (!enabled) analytics?.reset();
+    if (!enabled) {
+      analytics?.reset();
+      arrivalUsed = true;
+    }
     window.dispatchEvent(new CustomEvent(PREFERENCE_EVENT, { detail: { enabled } }));
   });
 }
