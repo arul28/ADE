@@ -259,7 +259,7 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
 
   // ── Project: the open project, on the machine that owns it ──────────────
   { id: "lanes-git", label: "Lanes", description: "How new lanes start, and every lane in this project.", group: "project" },
-  { id: "project-agents", label: "Agents", description: "What agents keep about this project: PR chat transcripts.", group: "project" },
+  { id: "project-agents", label: "Agents", description: "What agents keep about this project and what they may spend: PR chat transcripts and the spend cap.", group: "project" },
   { id: "deleted", label: "Deleted & Archived", description: "Lanes and chats you deleted or archived, on every computer.", group: "project" },
   { id: "storage", label: "Disk space", description: `The space this project takes, and what ${BRAND.NAME} cleans up on its own.`, group: "project" },
   { id: "location", label: "Location", description: "Where this project lives, and anything that needs fixing there.", group: "project" },
@@ -1481,11 +1481,13 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
   {
     id: "agents.budget",
     label: "Spend cap",
-    keywords: ["budget", "cost", "limit", "dollars", "spend"],
-    tab: "agents",
+    keywords: ["budget", "cost", "limit", "dollars", "spend", "cap", "block", "warn"],
+    tab: "project-agents",
     anchor: "budget-cap",
-    scope: "machine-repo",
-    web: "hidden",
+    // The account's, per repository (`shared/spendCap.ts`); a folder with no
+    // GitHub repository keeps this computer's cap.
+    scope: "account-repo",
+    web: "account",
     group: "Budget",
   },
   {
