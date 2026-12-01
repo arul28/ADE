@@ -322,6 +322,7 @@ function targetAsTyped(parsed: ParsedCli): ParsedCli {
   let machineProject: string | null = null;
   let projectAlias: string | null = null;
   let machineClone = false;
+  let machineNoWake = false;
   let cloudSize: string | null = null;
   let cloudOs: string | null = null;
   let workCopySync: "none" | "discard" | null = null;
@@ -379,6 +380,8 @@ function targetAsTyped(parsed: ParsedCli): ParsedCli {
     if (flag === "--machine-project") { machineProject = takeValue(); continue; }
     if (flag === "--all-machines" && inline == null) { allMachines = true; continue; }
     if (flag === "--clone" && inline == null && MACHINE_CLONE_PRIMARIES.has(primary)) { machineClone = true; continue; }
+    // A sleeping cloud computer stays asleep: the command fails instead of starting it.
+    if (flag === "--no-wake" && inline == null) { machineNoWake = true; continue; }
     // A one-off command that needs no code: no copy of it, no repository there.
     if (flag === "--no-code" && inline == null && workCopyVerb && primary === "shell") { scratch = true; continue; }
     // The size of a new ADE Cloud computer (`--machine cloud`); no chat or lane verb has a --size of its own.
@@ -405,6 +408,7 @@ function targetAsTyped(parsed: ParsedCli): ParsedCli {
   }
   if (machine && allMachines) throw new CliUsageError("Use --machine <name> or --all-machines, not both.");
   if (machineClone && !machine) throw new CliUsageError("--clone sets the repository up on another machine; add --machine <name>.");
+  if (machineNoWake && !machine) throw new CliUsageError("--no-wake keeps a sleeping cloud computer asleep for a --machine command; add --machine <name>.");
   const usesWorkCopy = workCopyVerb && !commandFlags.has("--lane") && !commandFlags.has("--lane-id");
   if (codeChosen && !usesWorkCopy) {
     throw new CliUsageError(`${codeChosen} is for your code there; leave out --lane to use it.`);
@@ -466,6 +470,7 @@ function targetAsTyped(parsed: ParsedCli): ParsedCli {
       allMachines,
       machineProject: machineProject ?? projectAlias,
       machineClone,
+      ...(machineNoWake ? { machineNoWake: true } : {}),
       // No --size stays null: the brain picks the person's saved size for new lanes.
       ...(cloudLane ? { cloudSize: sizeId, ...(cloudOs === "mac" ? { cloudOs: "mac" as const } : {}) } : {}),
       ...(usesWorkCopy
@@ -587,6 +592,23 @@ function remoteCallLabel(method: string, params: JsonObject | undefined): string
   return call?.domain != null && call.action != null ? `${call.domain}.${call.action}` : null;
 }
 
+/**
+ * A line for one `machines/wakeProgress` notice (`MachineWakeProgress`): a
+ * sleeping cloud computer this command started, and the wait for it.
+ */
+export function wakeProgressLine(progress: unknown): string | null {
+  if (!isRecord(progress) || typeof progress.machine !== "string") return null;
+  const name = progress.machine;
+  const seconds = typeof progress.elapsedMs === "number" ? Math.round(progress.elapsedMs / 1000) : 0;
+  const elapsed = seconds >= 60 ? `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s` : `${seconds}s`;
+  if (progress.state === "starting") {
+    return `· ${name} is asleep: starting it${progress.mac === true ? " (a Mac takes a few minutes)" : ""}…`;
+  }
+  if (progress.state === "waiting") return `· still starting ${name}… ${elapsed}`;
+  if (progress.state === "online") return `· ${name} is up (${elapsed}).`;
+  return null;
+}
+
 /** How often a long call to another machine says it is still waiting. */
 const REMOTE_WAIT_PROGRESS_EVERY_MS = 30_000;
 
@@ -626,6 +648,11 @@ export async function createMachineRemoteConnection(
   const socketPathOverride = options.socketPath?.trim() || null;
   const socketPath = await resolveMachineRuntimeSocketPath(socketPathOverride);
   const socketClient = await connectMachineRuntimeDaemon(options, socketPathOverride);
+  // A command that starts a sleeping cloud computer waits for it: say so on stderr, as it goes.
+  socketClient.onNotification("machines/wakeProgress", (progress) => {
+    const line = wakeProgressLine(progress);
+    if (line) process.stderr.write(`${line}\n`);
+  });
   let originCache: { value: string | null } | null = null;
   const localOriginUrl = (): string | null => {
     originCache ??= { value: getGitRemote(roots.projectRoot) };
@@ -647,6 +674,7 @@ export async function createMachineRemoteConnection(
         request: { method, params: withoutLocalPaths(params) },
         timeoutMs: options.timeoutMs,
         ...(options.machineClone ? { clone: true } : {}),
+        ...(options.machineNoWake ? { wake: false } : {}),
       }, longBudgetMs != null ? { timeoutMs: Math.max(options.timeoutMs, longBudgetMs + 60_000) } : undefined);
       const machineName = isRecord(answer) && isRecord(answer.machine) ? asString(answer.machine.name) : null;
       return { result: isRecord(answer) && "result" in answer ? answer.result : answer, machineName };

@@ -925,6 +925,8 @@ export type GlobalOptions = {
   projectSelector?: string | null;
   /** `--clone`: set the repository up on that machine when it is missing. */
   machineClone?: boolean;
+  /** `--no-wake`: a sleeping cloud computer stays asleep, and the command fails instead of starting it. */
+  machineNoWake?: boolean;
   /** `--size` with `--machine cloud`: the new ADE Cloud computer's size (the person's saved size for new lanes when unset). */
   cloudSize?: string | null;
   /** `--os mac` with `--machine cloud`: a DAEX Cloud Mac for this start only (never a saved default). */
@@ -3017,6 +3019,9 @@ ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
   Files made there that git does not track (a generated .xcodeproj, a pushed
   file) stay through a sync; edits there to the repo's files refuse it.
   --no-code needs no commit or push, only a project open in ${BRAND.NAME} there.
+  A sleeping ${BRAND.CLOUD_NAME} computer starts for a command that does work
+  there and the command waits for it (a Mac takes a few minutes); a read never
+  starts one. --no-wake keeps it asleep and fails instead.
   The shell runs in the background there; no list on that machine shows it.
   To move a file, use daex files push|pull --machine <name> (see daex files
   --help), never base64 or echo inside a shell command.
@@ -33381,8 +33386,10 @@ async function runServe(
           const resolved = resolveAccountProject({ kind: "id", id }, readAccountProjectState(path.dirname(projectRegistry.path)).projects);
           return resolved.kind === "found" ? resolved : null;
         },
-        // A call to a sleeping cloud box wakes it with the account's key.
+        // A call that does work on a sleeping cloud box wakes it with the account's key.
         wakeForUse: async (machine) => (await getCloudBrainAccess()).wakeForUse(machine),
+        // A read of one says it is asleep, from the account, with no wake.
+        asleepForUse: async (machine) => (await getCloudBrainAccess()).asleep(machine),
       }),
     );
     return agentMachineBridge;
@@ -33570,6 +33577,8 @@ async function runServe(
         caller: { chatSessionId: null, permissionLevel: null },
         ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
         ...(input.clone ? { clone: true } : {}),
+        // A move's own steps start a sleeping cloud computer; its dialog's preview (a read) doesn't.
+        ...(input.wake ? { wake: true } : {}),
       }),
       // A timeout or a dropped connection after sending (machineBridge's
       // MachineCallTimeoutError / MachineConnectionDroppedError, matched by
