@@ -231,7 +231,7 @@ session's summary.
   (`applyRosterToolUse`, `workProjectionRevision`). A list the phone cannot
   read clears that chat's marks, and a Work list asked for before a chat's
   roster update never writes over it. The phone's price sheet
-  uses the same "no message or reply in its chat" reason as desktop.
+  uses the same reason as desktop: "Full price until the next message or reply in its chat".
 
 ## Work view: `WorkViewArea.tsx`
 

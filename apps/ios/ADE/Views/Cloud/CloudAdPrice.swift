@@ -373,8 +373,8 @@ struct CloudAdPriceWords: Equatable {
   func phoneReasonLine(_ price: CloudShownPrice) -> String? {
     let line = reasonLine(price)
     guard line != nil, price.reason == "not_in_use" else { return line }
-    guard let span = cloudAdWindowPhrase(ads.windowMinutes) else { return "Full price: no message or reply in its chat lately" }
-    return "Full price: no message or reply in its chat \(span)"
+    // What brings the price with ads back, never a claim about the past.
+    return "Full price until the next message or reply in its chat"
   }
 
   /// The reason short enough for a row beside a compact price: "CLI session".
