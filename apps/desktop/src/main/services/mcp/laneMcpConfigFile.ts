@@ -269,7 +269,7 @@ type LaneMcpSpec = {
   extraCollisions?: (homeDir: string) => Set<string>;
 };
 
-export const LANE_MCP_SPECS: Readonly<Record<LaneMcpSyncProvider, LaneMcpSpec>> = {
+const LANE_MCP_SPECS:Readonly<Record<LaneMcpSyncProvider, LaneMcpSpec>> = {
   kimi: {
     relative: LANE_MCP_FILES.kimi,
     mapEntry: (server) => laneMcpEntry("kimi", server),
@@ -419,9 +419,11 @@ export function daexOwnedLaneMcpNames(provider: LaneMcpSyncProvider, folder: str
     return names; // No file: nothing of DAEX's is in it.
   }
   if (provider === "grok") {
-    const normalized = text.replace(/\r\n/gu, "\n");
+    // The same whole-table test the merge uses to take a table out again.
     for (const [name, server] of Object.entries(owned.servers)) {
-      if (typeof server.table === "string" && normalized.includes(server.table)) names.add(name);
+      const table = typeof server.table === "string" ? server.table : null;
+      if (!table) continue;
+      if ([table, table.replace(/\n/gu, "\r\n")].some((variant) => findWholeGrokTable(text, variant) !== null)) names.add(name);
     }
     return names;
   }

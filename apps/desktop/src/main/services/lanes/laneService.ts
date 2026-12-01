@@ -1612,6 +1612,11 @@ export type LaneDeleteTeardownDeps = {
     persistChatRecordsForLane?: (laneId: string) => number;
     /** `deleting`: the lane is going, so each closed chat writes nothing after its close. */
     disposeForLane: (laneId: string, options?: { deleting?: boolean }) => Promise<number>;
+    /**
+     * The delete ended (done, failed or stopped): drops the closed chats
+     * `disposeForLane` kept tombstoned, so a kept lane's chats reopen from disk.
+     */
+    releaseDeletingChats?: (laneId: string) => number;
     /** The lane's chats' work on other machines is removed there (not awaited). */
     releaseRemoteWorkForLane?: (laneId: string, ended: "archived" | "deleted") => void;
   };
@@ -6870,6 +6875,12 @@ export function createLaneService({
       throw error;
     } finally {
       branchesBeingDeleted.delete(laneId);
+      // After the chat files moved (or stayed, for a failed or stopped delete).
+      try {
+        teardownDeps?.agentChatService?.releaseDeletingChats?.(laneId);
+      } catch (error) {
+        logger.warn("lane.delete.release_deleting_chats_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
+      }
       deleteGitWrite.end();
       storageLock.release();
       // A deleted folder keeps refusing workers while it stays gone.

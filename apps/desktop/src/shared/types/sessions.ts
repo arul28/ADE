@@ -833,7 +833,7 @@ export type PtyCreateArgs = {
    * servers into a private copy and makes the line copy it instead; a launch
    * without it starts with no DAEX MCP servers.
    */
-  droidSettings?: Record<string, unknown> | null;
+  droidSettings?: Record<string, unknown>;
   /**
    * Main-process only: the person's first prompt for a CLI launch built
    * outside `runtimeCliLaunch` (DAEX's RPC and sync launches). It names the

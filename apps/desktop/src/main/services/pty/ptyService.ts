@@ -245,7 +245,6 @@ import {
   cliTurnQuietEndAllowed,
   isHookCliTurnSource,
   cliTurnHooksOverdue,
-  CLI_TURN_HOOK_COMMAND,
   CLI_TURN_HOOK_SOCKET_ENV,
   oscTurnSignalFor,
   VENDOR_OSC_TURN_CLIS,
@@ -8691,23 +8690,20 @@ export function createPtyService({
 
   /**
    * A resume that is a command line only. `droidSettings` are those of the
-   * launch rebuilt from the session's resume metadata (null: none).
-   * `undefined` means the session has no metadata, only a saved line.
+   * launch rebuilt from the session's resume metadata (null: none). A session
+   * with no metadata, only a saved line, passes
+   * `legacyDroidLaunchLineSettings(command)`: it was saved before launches
+   * carried Droid's settings as data.
    */
   const legacyResumeLaunch = (
     command: string,
-    droidSettings?: Record<string, unknown> | null,
-  ): TrackedCliLaunchCommand => {
-    // Only for sessions saved before launches carried Droid's settings as
-    // data, with no resume metadata to rebuild them from: read the saved line.
-    const settings = droidSettings === undefined ? legacyDroidLaunchLineSettings(command) : droidSettings;
-    return {
-      startupCommand: command,
-      args: [],
-      ...directShellLaunchForCommandLine(command),
-      ...(settings ? { droidSettings: settings } : {}),
-    };
-  };
+    droidSettings: Record<string, unknown> | null,
+  ): TrackedCliLaunchCommand => ({
+    startupCommand: command,
+    args: [],
+    ...directShellLaunchForCommandLine(command),
+    ...(droidSettings ? { droidSettings } : {}),
+  });
 
   /** Idempotent: the Windows builder already emitted the same entry. */
   const withProviderInstanceEnv = <T extends TrackedCliLaunchCommand | null>(
@@ -8976,7 +8972,7 @@ export function createPtyService({
         const rebuilt = metadata?.provider === "grok" || metadata?.provider === "droid"
           ? buildTrackedCliResumeLaunchCommand(metadata, metadataOverrides, { platform: process.platform })
           : null;
-        const legacy = legacyResumeLaunch(command, metadata ? rebuilt?.droidSettings ?? null : undefined);
+        const legacy = legacyResumeLaunch(command, metadata ? rebuilt?.droidSettings ?? null : legacyDroidLaunchLineSettings(command));
         const grokEnv = metadata?.provider === "grok" ? rebuilt?.env : undefined;
         return grokEnv ? { ...legacy, env: { ...(legacy.env ?? {}), ...grokEnv } } : legacy;
       }
@@ -12790,7 +12786,7 @@ export function createPtyService({
             : (() => {
                 if (!metadata) {
                   const command = normalizeResumeCommand(session.resumeCommand, session.toolType);
-                  return command ? legacyResumeLaunch(command) : null;
+                  return command ? legacyResumeLaunch(command, legacyDroidLaunchLineSettings(command)) : null;
                 }
                 const rebuilt = buildTrackedCliResumeLaunchCommand(metadata, resumeOverrides, { platform: "linux" });
                 return rebuilt.startupCommand ? legacyResumeLaunch(rebuilt.startupCommand, rebuilt.droidSettings ?? null) : null;

@@ -44,6 +44,15 @@ function exists(filePath: string): boolean {
   }
 }
 
+/** One chat's transcript in each form, in the order a keep prefers them: dedicated, compressed, legacy. */
+function chatTranscriptFilePaths(layout: KeptChatLayout, id: string): string[] {
+  return [
+    path.join(layout.chatTranscriptsDir, `${id}.jsonl`),
+    path.join(layout.chatTranscriptsDir, `${id}.jsonl.gz`),
+    ...legacyChatTranscriptPaths(layout.transcriptsDir, id),
+  ];
+}
+
 /**
  * Every file of DAEX's own copy of one chat in the project's `.ade` folder:
  * its record (and the record's last-known-good copy) and its transcript in
@@ -54,9 +63,7 @@ export function chatOwnFilePaths(layout: KeptChatLayout, sessionId: string): str
   return [
     path.join(layout.chatSessionsDir, `${id}.json`),
     path.join(layout.chatSessionsDir, `${id}.json.lkg`),
-    path.join(layout.chatTranscriptsDir, `${id}.jsonl`),
-    path.join(layout.chatTranscriptsDir, `${id}.jsonl.gz`),
-    ...legacyChatTranscriptPaths(layout.transcriptsDir, id),
+    ...chatTranscriptFilePaths(layout, id),
   ];
 }
 
@@ -74,18 +81,15 @@ function moveFile(from: string, to: string): void {
 /**
  * Moves a deleted chat's record and transcript into its kept folder. The
  * dedicated transcript wins; a chat that only ever had the legacy copy keeps
- * that one. Returns true when a transcript was kept. Throws on a failed move:
- * the caller's own delete removes whatever stayed behind.
+ * that one. Returns true when a transcript was kept. Throws on a failed move,
+ * and the caller then leaves the chat's files where they are (a part already
+ * moved stays in the kept folder), never removes them.
  */
 export function keepDeletedChatFiles(layout: KeptChatLayout, sessionId: string): boolean {
   const dir = keptDirFor(layout, sessionId);
   if (!dir) return false;
   const id = sessionId.trim();
-  const transcript = [
-    path.join(layout.chatTranscriptsDir, `${id}.jsonl`),
-    path.join(layout.chatTranscriptsDir, `${id}.jsonl.gz`),
-    ...legacyChatTranscriptPaths(layout.transcriptsDir, id),
-  ].find(exists) ?? null;
+  const transcript = chatTranscriptFilePaths(layout, id).find(exists) ?? null;
   const record = path.join(layout.chatSessionsDir, `${id}.json`);
   if (!transcript && !exists(record)) return false;
   // A kept copy from an earlier delete of the same id is older than this one.

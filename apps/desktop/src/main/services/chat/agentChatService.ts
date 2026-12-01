@@ -992,6 +992,8 @@ import {
   cursorSessionRunsInCloud,
   unsupportedActiveTurnDispatchModeMessage,
   waitingOnYouDescription,
+  CHAT_PROVIDER_IDS,
+  type ChatProviderId,
   type AcpChatProvider,
   type AgentChatAcpConfigSnapshot,
   type AgentChatAcpPermissionMode,
@@ -9409,28 +9411,26 @@ function attachmentRootsField(value: unknown): { attachmentRoots?: string[] } {
  * the rest read "AI Chat" while Codex read "Codex Chat".
  */
 function defaultChatSessionTitle(provider: AgentChatProvider): string {
-  const name = Object.hasOwn(CHAT_TITLE_NAMES, provider)
-    ? CHAT_TITLE_NAMES[provider as keyof typeof CHAT_TITLE_NAMES]
+  const name = Object.hasOwn(CHAT_TITLE_NAME_OVERRIDES, provider)
+    ? CHAT_TITLE_NAME_OVERRIDES[provider as keyof typeof CHAT_TITLE_NAME_OVERRIDES]
     : providerDisplayLabel(provider, "AI");
   return `${name} chat`;
 }
 
-/** The short names the Work list's own labels use ("Copilot chat", "Muse chat"). */
-const CHAT_TITLE_NAMES = {
-  claude: "Claude",
-  codex: "Codex",
-  cursor: "Cursor",
-  droid: "Droid",
-  opencode: "OpenCode",
-  pi: "Pi",
-  muse: "Muse",
-  qwen: "Qwen",
-  kimi: "Kimi",
-  grok: "Grok",
+/**
+ * The short names the Work list's own labels use ("Copilot chat", "Muse
+ * chat") where they differ from the provider's display name.
+ */
+const CHAT_TITLE_NAME_OVERRIDES = {
   copilot: "Copilot",
-  devin: "Devin",
-  antigravity: "Antigravity",
-} satisfies Record<AgentChatProvider, string>;
+  muse: "Muse",
+} satisfies Partial<Record<ChatProviderId, string>>;
+
+// A provider missing from `CHAT_PROVIDER_IDS` would have no placeholder title
+// in DEFAULT_SESSION_TITLES_NORMALIZED below: this fails to compile until it is listed.
+type NamedAgentChatProvider = keyof { [K in AgentChatProvider as string extends K ? never : K]: true };
+const everyProviderHasDefaultTitle: [Exclude<NamedAgentChatProvider, ChatProviderId>] extends [never] ? true : never = true;
+void everyProviderHasDefaultTitle;
 
 function handoffProviderLabel(provider: AgentChatProvider): string {
   return providerDisplayLabel(provider, String(provider));
@@ -9447,7 +9447,7 @@ const DEFAULT_SESSION_TITLES_NORMALIZED = new Set(
     "OpenCode Chat",
     "Open Code Chat",
     "Muse Chat",
-    ...(Object.keys(CHAT_TITLE_NAMES) as AgentChatProvider[]).map(defaultChatSessionTitle),
+    ...CHAT_PROVIDER_IDS.map(defaultChatSessionTitle),
   ].map((title) => title.toLowerCase()),
 );
 const CURSOR_RUNTIME_AUTH_ERROR =
@@ -80913,13 +80913,55 @@ export function createAgentChatService(args: {
     return written;
   };
 
+  /** Lane id → the chats its running delete closed and tombstoned (`disposeForLane`). */
+  const deletingChatsByLane = new Map<string, Map<string, ManagedChatSession>>();
+
+  /**
+   * Tombstones a chat a lane delete closed and keeps it in the map until the
+   * delete ends, so a call that reaches the chat meanwhile gets the tombstone
+   * and writes nothing, instead of rebuilding a live chat from disk that
+   * writes into the lane mid-delete. Never replaces a different live object.
+   */
+  const holdDeletingChat = (laneId: string, sessionId: string, closing: ManagedChatSession): void => {
+    closing.deleted = true;
+    const current = managedSessions.get(sessionId);
+    if (current && current !== closing) return;
+    managedSessions.set(sessionId, closing);
+    let held = deletingChatsByLane.get(laneId);
+    if (!held) {
+      held = new Map();
+      deletingChatsByLane.set(laneId, held);
+    }
+    held.set(sessionId, closing);
+  };
+
+  /**
+   * The lane delete ended (done, failed or stopped): drops the tombstones
+   * `disposeForLane` held. After a failed or stopped delete the chats reopen
+   * from disk; after a done one their rows are gone, as for any deleted chat.
+   * Never throws.
+   */
+  const releaseDeletingChats = (laneId: string): number => {
+    const held = deletingChatsByLane.get(laneId);
+    if (!held) return 0;
+    deletingChatsByLane.delete(laneId);
+    let released = 0;
+    for (const [sessionId, tombstone] of held) {
+      if (managedSessions.get(sessionId) !== tombstone) continue;
+      managedSessions.delete(sessionId);
+      released += 1;
+    }
+    return released;
+  };
+
   /**
    * Closes every chat of a lane. `deleting`: the lane is being deleted, and
    * its chats' files move to the kept folder right after
    * (`keepDeletedChatFiles`). Each closed chat is then tombstoned, so the
    * title and summary its close started (`finishSession`), or its agent's late
    * exit, write nothing: they used to rewrite an idle Codex chat's record and
-   * transcript in the lane's old place mid-delete (live pass 16).
+   * transcript in the lane's old place mid-delete (live pass 16). The
+   * tombstones stay in the map until `releaseDeletingChats`.
    */
   const disposeForLane = async (laneId: string, options: { deleting?: boolean } = {}): Promise<number> => {
     const sessionIds = Array.from(new Set(
@@ -80935,13 +80977,7 @@ export function createAgentChatService(args: {
         await dispose({ sessionId });
         disposed += 1;
         // After the close wrote its final record and transcript, which the keep moves.
-        // The tombstone stays on the object late writers hold; the map drops
-        // it (as a force close does), so a cancelled or failed lane delete
-        // reopens the chat from disk instead of leaving it "deleted" until restart.
-        if (options.deleting && closing) {
-          closing.deleted = true;
-          if (managedSessions.get(sessionId) === closing) managedSessions.delete(sessionId);
-        }
+        if (options.deleting && closing) holdDeletingChat(laneId, sessionId, closing);
       } catch (error) {
         const managed = managedSessions.get(sessionId);
         const message = `${sessionId}: ${error instanceof Error ? error.message : String(error)}`;
@@ -80951,11 +80987,13 @@ export function createAgentChatService(args: {
         if (!managed || managed.closed || managed.deleted) {
           logger.warn("agent_chat.lane_dispose_failed_but_closed", { sessionId, laneId, error: message });
           disposed += 1;
+          if (options.deleting && closing) holdDeletingChat(laneId, sessionId, closing);
           continue;
         }
         try {
           forceDisposeManagedSession(managed, "Session force-closed during lane deletion.");
           disposed += 1;
+          if (options.deleting) holdDeletingChat(laneId, sessionId, managed);
           logger.warn("agent_chat.lane_dispose_forced", { sessionId, laneId, error: message });
         } catch (forceError) {
           errors.push(`${message}; force close failed: ${forceError instanceof Error ? forceError.message : String(forceError)}`);
@@ -90208,10 +90246,10 @@ export function createAgentChatService(args: {
    * An ACP agent with no checkpoints of its own (Kimi, Antigravity) gets the
    * files-only rewind. Devin Cloud works on Devin's computer, so it keeps the
    * dialect's refusal: nothing here to restore. Every other ACP chat goes
-   * through its dialect's checkpoints (`rewindAcpChat`).
+   * through its dialect's checkpoints (`rewindAcpChat`). One per ACP provider.
    */
-  const rewindAcpProviderChat: RewindStrategy = async (managed, messageId, dryRun) => {
-    const dialect = acpDialectFor(managed.session.provider as AcpChatProvider);
+  const rewindAcpProviderChat = (provider: AcpChatProvider): RewindStrategy => async (managed, messageId, dryRun) => {
+    const dialect = acpDialectFor(provider);
     if (!dialect.rewind && !isDevinCloudAcpSession(managed.session)) {
       return rewindFilesOnly(managed, messageId, dryRun, dialect.displayName);
     }
@@ -90280,11 +90318,11 @@ export function createAgentChatService(args: {
     opencode: rewindOpenCodeChat,
     pi: rewindPiChat,
     muse: rewindMuseChat,
-    qwen: rewindAcpProviderChat,
-    kimi: rewindAcpProviderChat,
-    grok: rewindAcpProviderChat,
-    devin: rewindAcpProviderChat,
-    antigravity: rewindAcpProviderChat,
+    qwen: rewindAcpProviderChat("qwen"),
+    kimi: rewindAcpProviderChat("kimi"),
+    grok: rewindAcpProviderChat("grok"),
+    devin: rewindAcpProviderChat("devin"),
+    antigravity: rewindAcpProviderChat("antigravity"),
     copilot: rewindCopilotChat,
   } satisfies Record<AgentChatProvider, RewindStrategy>;
 
@@ -93205,6 +93243,7 @@ ${schedule.prompt}`
     listArchivedWorkingChats,
     persistChatRecordsForLane,
     disposeForLane,
+    releaseDeletingChats,
     getChatTranscript,
     getChatTranscriptPage,
     getChatEventHistory,

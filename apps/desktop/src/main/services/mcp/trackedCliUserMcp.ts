@@ -258,7 +258,7 @@ export async function resolveTrackedCliUserMcp(args: {
     ...(args.presetEnv ?? {}),
   };
   const projectRoot = args.projectRoot ?? mainCheckoutOf(cwd);
-  const registryFor = (): CallerMcpServers => {
+  const launchRegistry = (): CallerMcpServers => {
     try {
       return trackedCliRegistryServers({ provider, cwd, projectRoot: projectRoot ?? cwd, env });
     } catch (error) {
@@ -271,13 +271,13 @@ export async function resolveTrackedCliUserMcp(args: {
   };
   try {
     if (args.provider === "copilot") {
-      const registry = registryFor();
+      const registry = launchRegistry();
       const servers = Object.fromEntries(Object.entries(registry).map(([name, server]) => [name, copilotFileServer(server)]));
       return Object.keys(servers).length ? { copilotConfigPath: writeClaudeMcpConfigFile(servers, "copilot") } : null;
     }
     // Qwen keeps the servers its own settings name; DAEX's file adds the registry's.
     if (args.provider === "qwen") {
-      const servers = Object.fromEntries(Object.entries(registryFor()).map(([name, server]) => [name, qwenFileServer(server)]));
+      const servers = Object.fromEntries(Object.entries(launchRegistry()).map(([name, server]) => [name, qwenFileServer(server)]));
       return Object.keys(servers).length ? { qwenConfigPath: writeClaudeMcpConfigFile(servers, "qwen") } : null;
     }
     // Muse takes servers only as `-c mcpServers.<name>=<json>` on the command
@@ -285,7 +285,7 @@ export async function resolveTrackedCliUserMcp(args: {
     // registry stdio server whose definition carries no value and needs no env
     // goes; Muse keeps the servers its own config names.
     if (args.provider === "muse") {
-      const servers = Object.entries(registryFor()).flatMap(([name, server]) => {
+      const servers = Object.entries(launchRegistry()).flatMap(([name, server]) => {
         if (server.type !== "stdio" || Object.keys(server.env ?? {}).length) return [];
         const serverArgs = [...(server.args ?? [])];
         return codexEntryCarriesSecret({ command: server.command, args: serverArgs })
@@ -296,7 +296,7 @@ export async function resolveTrackedCliUserMcp(args: {
     }
     if (args.provider === "codex") {
       const overlay = await resolveCodexUserServers(launcher, { env, cwd, skipNames: new Set(["computer_use"]) });
-      const registry = Object.fromEntries(Object.entries(registryFor())
+      const registry = Object.fromEntries(Object.entries(launchRegistry())
         .filter(([name]) => name !== "computer_use")
         .map(([name, server]) => [name, codexOverlayServer(server)]));
       const merged = { ...overlay, ...registry };
@@ -309,7 +309,7 @@ export async function resolveTrackedCliUserMcp(args: {
       projectRoots: projectRoot ? [projectRoot] : [],
       settingSources: ["user", "local"],
     });
-    const registry = Object.fromEntries(Object.entries(registryFor()).map(([name, server]) => [name, claudeFileServer(server)]));
+    const registry = Object.fromEntries(Object.entries(launchRegistry()).map(([name, server]) => [name, claudeFileServer(server)]));
     const servers = { ...userServers, ...registry };
     return Object.keys(servers).length ? { claudeConfigPath: writeClaudeMcpConfigFile(servers) } : null;
   } catch (error) {
@@ -323,33 +323,31 @@ export async function resolveTrackedCliUserMcp(args: {
 }
 
 /**
- * Runs `fn` with the registry's servers for a terminal of `provider` in
- * `args.cwd` (with its trimmed cwd). Null for an empty cwd, and null when
- * resolving or `fn` fails (sync or async): the CLI still starts with the
- * servers its own config gives it, and the failure is reported.
+ * Reports a failure to give a terminal of `provider` the registry's servers.
+ * The CLI still starts with the servers its own config gives it. Null.
  */
-function withRegistryServers<T>(
-  provider: RegistryProvider,
-  args: { cwd: string; projectRoot?: string | null },
-  fn: (registry: CallerMcpServers, cwd: string) => T,
-): T | null {
+function registryServersFailed(provider: RegistryProvider, error: unknown): null {
+  captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", provider], tags: { provider } });
+  return null;
+}
+
+/**
+ * The registry's servers for a terminal of `provider` in `args.cwd`. Null for
+ * an empty cwd, and null (reported) when resolving them fails. Each caller
+ * catches its own work on them.
+ */
+function registryFor(provider: RegistryProvider, args: { cwd: string; projectRoot?: string | null }): CallerMcpServers | null {
   const cwd = args.cwd.trim();
   if (!cwd) return null;
-  const failed = (error: unknown): null => {
-    captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", provider], tags: { provider } });
-    return null;
-  };
   try {
-    const registry = trackedCliRegistryServers({
+    return trackedCliRegistryServers({
       provider,
       cwd,
       projectRoot: args.projectRoot ?? mainCheckoutOf(cwd) ?? cwd,
       env: process.env,
     });
-    const result = fn(registry, cwd);
-    return result instanceof Promise ? (result.catch(failed) as T) : result;
   } catch (error) {
-    return failed(error);
+    return registryServersFailed(provider, error);
   }
 }
 
@@ -361,8 +359,13 @@ function withRegistryServers<T>(
  * config: the TUI has no per-launch way to take them.
  */
 export async function syncAntigravityTerminalMcp(args: { cwd: string; projectRoot?: string | null }): Promise<AntigravityWorkspaceMcpResult | null> {
-  return await withRegistryServers("antigravity", args, (registry, cwd) =>
-    syncLaneMcpFile({ provider: "antigravity", folder: cwd, servers: registry }));
+  const registry = registryFor("antigravity", args);
+  if (!registry) return null;
+  try {
+    return await syncLaneMcpFile({ provider: "antigravity", folder: args.cwd.trim(), servers: registry });
+  } catch (error) {
+    return registryServersFailed("antigravity", error);
+  }
 }
 
 /**
@@ -376,8 +379,13 @@ export async function syncLaneTerminalMcp(args: {
   cwd: string;
   projectRoot?: string | null;
 }): Promise<LaneMcpFileResult | null> {
-  return await withRegistryServers(args.provider, args, (registry, cwd) =>
-    syncLaneMcpFile({ provider: args.provider, folder: cwd, servers: registry }));
+  const registry = registryFor(args.provider, args);
+  if (!registry) return null;
+  try {
+    return await syncLaneMcpFile({ provider: args.provider, folder: args.cwd.trim(), servers: registry });
+  } catch (error) {
+    return registryServersFailed(args.provider, error);
+  }
 }
 
 /**
@@ -388,8 +396,13 @@ export async function syncLaneTerminalMcp(args: {
  * that server's private config file, as a DAEX OpenCode chat's do.
  */
 export function openCodeTerminalMcpServers(args: { cwd: string; projectRoot?: string | null }): Record<string, OpenCodeMcpServerConfig> | null {
-  return withRegistryServers("opencode", args, (registry) =>
-    (Object.keys(registry).length ? callerMcpServersToOpenCodeConfig(registry) : null));
+  const registry = registryFor("opencode", args);
+  if (!registry || !Object.keys(registry).length) return null;
+  try {
+    return callerMcpServersToOpenCodeConfig(registry);
+  } catch (error) {
+    return registryServersFailed("opencode", error);
+  }
 }
 
 /** How long a Cursor terminal's plugin folder is kept; Cursor reads it at startup. */
@@ -462,8 +475,9 @@ export function writeCursorMcpPlugin(args: {
   cwd: string;
   projectRoot?: string | null;
 }): { pluginDir: string; env: Record<string, string>; serverCount: number } | null {
-  return withRegistryServers("cursor", args, (registry) => {
-    if (!Object.keys(registry).length) return null;
+  const registry = registryFor("cursor", args);
+  if (!registry || !Object.keys(registry).length) return null;
+  try {
     const env: Record<string, string> = {};
     let counter = 0;
     const nextVariable = () => `DAEX_MCP_VALUE_${++counter}`;
@@ -493,7 +507,9 @@ export function writeCursorMcpPlugin(args: {
       captureError(error, { fingerprint: ["mcp", "tracked_cli_config_prune"], tags: { provider: "cursor" } });
     }
     return { pluginDir, env, serverCount: Object.keys(servers).length };
-  });
+  } catch (error) {
+    return registryServersFailed("cursor", error);
+  }
 }
 
 /** A registry server as Droid's `mcp.mcpServers` names it (droid 1.23 runtime settings). */
@@ -556,7 +572,9 @@ export function writeDroidLaunchSettingsWithMcp(args: {
   cwd: string;
   projectRoot?: string | null;
 }): string | null {
-  return withRegistryServers("droid", args, (registry) => {
+  const registry = registryFor("droid", args);
+  if (!registry) return null;
+  try {
     const servers = Object.fromEntries(Object.entries(registry).map(([name, server]) => [name, droidSettingsServer(server)]));
     if (!Object.keys(servers).length) return null;
     const existing = args.settings.mcp && typeof args.settings.mcp === "object" && !Array.isArray(args.settings.mcp)
@@ -570,7 +588,9 @@ export function writeDroidLaunchSettingsWithMcp(args: {
       mcp: { ...existing, mcpServers: { ...servers, ...existingServers } },
     };
     return writePrivateLaunchFile("droid", "json", `${JSON.stringify(merged, null, 2)}\n`);
-  });
+  } catch (error) {
+    return registryServersFailed("droid", error);
+  }
 }
 
 /**
@@ -583,7 +603,9 @@ export function writeDroidLaunchSettingsWithMcp(args: {
  * Pi never reads a registry value as a variable or a command.
  */
 export function writePiMcpExtension(args: { cwd: string; projectRoot?: string | null }): string | null {
-  return withRegistryServers("pi", args, (registry) => {
+  const registry = registryFor("pi", args);
+  if (!registry) return null;
+  try {
     const literal = (value: string): string => {
       const escaped = value.replace(/\$/gu, "$$$$");
       return escaped.startsWith("!") ? `$${escaped}` : escaped;
@@ -616,5 +638,7 @@ export function writePiMcpExtension(args: { cwd: string; projectRoot?: string | 
       "",
     ].join("\n");
     return writePrivateLaunchFile("pi", "mjs", source);
-  });
+  } catch (error) {
+    return registryServersFailed("pi", error);
+  }
 }

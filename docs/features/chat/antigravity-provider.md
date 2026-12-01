@@ -361,7 +361,7 @@ nothing into the wizard (not the theme either). While it shows, the Work row
 says "Antigravity needs you to accept Google's terms once on this computer",
 a first message waits (however long the wizard takes) and goes in once agy's
 prompt opens, and a message sent meanwhile is refused untyped
-(`runLaunchDialogStep` in `ptyService.ts`). It happens once per computer and
+(`runStep` in `pty/launchDialogAnswerer.ts`). It happens once per computer and
 Google account (agy saves the answer with the account). DAEX still answers
 agy's folder-trust dialog ("Yes, I trust this folder"), a safety prompt it
 cannot pre-trust, also when it follows the wizard. The sign-in and color

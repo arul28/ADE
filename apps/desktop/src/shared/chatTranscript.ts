@@ -210,6 +210,22 @@ export type UserMessageChatEvent = Extract<AgentChatEvent, { type: "user_message
  */
 type CanonicalSteerRow = { event: UserMessageChatEvent; timestamp: string };
 
+type SteerDeliveringNotice = Extract<AgentChatEvent, { type: "system_notice" }> & { steerId: string };
+
+/**
+ * "Delivering your queued message...": a staged message, named by its steer
+ * id, left DAEX's queue for the provider. The one test every reader uses.
+ * The notice carries no marker of its own (and saved transcripts have none),
+ * so it is told apart by its word. Takes any chat event, the renderer's row
+ * events too.
+ */
+export function isSteerDeliveringNotice(
+  event: { type: string; steerId?: string; message?: unknown } | null | undefined,
+): event is SteerDeliveringNotice {
+  if (event?.type !== "system_notice") return false;
+  return Boolean(event.steerId?.trim()) && typeof event.message === "string" && /\bdelivering\b/i.test(event.message);
+}
+
 /**
  * One steer is one message, but the host writes its row once per lifecycle
  * state on the same steerId (`queued` then `delivered`, `accepted` then
@@ -230,20 +246,6 @@ type CanonicalSteerRow = { event: UserMessageChatEvent; timestamp: string };
  * when the row folds into its steer's canonical row. Rows without a steerId
  * (and, with `sessionId`, rows of other sessions) are not in the map.
  */
-type SteerDeliveringNotice = Extract<AgentChatEvent, { type: "system_notice" }> & { steerId: string };
-
-/**
- * "Delivering your queued message...": a staged message, named by its steer
- * id, left DAEX's queue for the provider. The one test every reader uses.
- * The notice carries no marker of its own (and saved transcripts have none),
- * so it is told apart by its word.
- */
-export function isSteerDeliveringNotice(event: { type: string } | null | undefined): event is SteerDeliveringNotice {
-  if (event?.type !== "system_notice") return false;
-  const notice = event as Extract<AgentChatEvent, { type: "system_notice" }>;
-  return Boolean(notice.steerId?.trim()) && /\bdelivering\b/i.test(notice.message);
-}
-
 export function canonicalSteerRows(
   envelopes: readonly AgentChatEventEnvelope[],
   options?: { sessionId?: string },

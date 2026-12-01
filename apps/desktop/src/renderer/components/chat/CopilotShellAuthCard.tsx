@@ -105,10 +105,11 @@ const CopilotShellAuthPromptRow = memo(function CopilotShellAuthPromptRow(props:
           showToast({ id: `copilot-shell-auth:${sessionId}`, title: "That prompt already closed", message: "The command finished or stopped waiting before the answer arrived.", tone: "warning" });
         }
       }, (error: unknown) => {
-        // A failure: the error template, with the caught error behind Details
-        // and Report. The typed answer never rides along, even if an error
-        // were to quote it.
-        const hide = (text: string) => (typed ? text.split(typed).join("•••") : text);
+        // A failure: the error template, with only the error's kind behind
+        // Report. The typed answer never rides along, even if an error were
+        // to quote it, raw or JSON-escaped.
+        const escaped = typed ? JSON.stringify(typed).slice(1, -1) : "";
+        const hide = (text: string) => (typed ? text.split(escaped).join("•••").split(typed).join("•••") : text);
         showToast({
           id: `copilot-shell-auth:${sessionId}`,
           tone: "error",
@@ -117,7 +118,7 @@ const CopilotShellAuthPromptRow = memo(function CopilotShellAuthPromptRow(props:
           report: {
             surface: "copilot_shell_auth",
             code: "shell_auth_answer_failed",
-            technicalDetail: hide(error instanceof Error ? error.message : String(error)),
+            technicalDetail: error instanceof Error ? error.name : typeof error,
           },
         });
       })

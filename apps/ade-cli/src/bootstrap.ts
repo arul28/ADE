@@ -3904,6 +3904,7 @@ export async function createAdeRuntime(args: {
         listArchivedWorkingChats: agentChatService.listArchivedWorkingChats,
         persistChatRecordsForLane: (laneId) => agentChatService.persistChatRecordsForLane(laneId),
         disposeForLane: (laneId, options) => agentChatService.disposeForLane(laneId, options),
+        releaseDeletingChats: (laneId) => agentChatService.releaseDeletingChats(laneId),
         releaseRemoteWorkForLane: (laneId, ended) => agentChatService.releaseRemoteWorkForLane(laneId, ended),
       };
       lateSettle.bind(createSettleWiring({

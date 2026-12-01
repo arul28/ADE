@@ -92,7 +92,7 @@ export function withCliFolderTrustArgs(
 const CLAUDE_FULL_ACCESS_PATTERN = /(?:^|\s)(?:--dangerously-skip-permissions|--permission-mode[\s=]+["']?bypassPermissions)(?=["'\s]|$)/;
 
 /** A Claude terminal launched at Full access (`--dangerously-skip-permissions`, or bypass mode). */
-export function claudeLaunchIsFullAccess(command: string | null, args: string[], startupCommand: string): boolean {
+function claudeLaunchIsFullAccess(command: string | null, args: string[], startupCommand: string): boolean {
   const direct = isClaudeBinaryCommand(command) ? args : [];
   if (direct.includes("--dangerously-skip-permissions")) return true;
   const modeIndex = direct.findIndex((arg) => arg === "--permission-mode");

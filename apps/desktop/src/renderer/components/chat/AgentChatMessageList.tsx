@@ -3821,7 +3821,7 @@ function renderEvent(
     // Codex 0.172 sends a verdict; a row from before that read as approved.
     const verdict = isStarted ? null : event.verdict ?? "approved";
     const blocked = verdict === "denied";
-    const label = verdict ? AUTO_REVIEW_VERDICT_LABEL[verdict] : "Auto-review checking";
+    const label = verdict ? AUTO_REVIEW_VERDICT_LABEL[verdict] ?? "Auto-review approved" : "Auto-review checking";
     const reviewId = event.reviewId;
     const canApprove = blocked && event.overridable === true && reviewId != null && options?.onApproval != null;
     return (
@@ -4107,7 +4107,7 @@ function renderEvent(
       ? Math.round(goal.percentComplete)
       : null;
     const status = goal?.status ?? "cleared";
-    const action = status === "active" && percent != null ? `Goal ${percent}% done` : GOAL_ROW_ACTION[status];
+    const action = status === "active" && percent != null ? `Goal ${percent}% done` : GOAL_ROW_ACTION[status] ?? "Goal set";
     const message = goal && goal.status !== "cleared" && objective ? `${action}: ${objective}` : action;
     return (
       <div className="inline-flex max-w-[var(--chat-content-width,52rem)] items-center gap-2 rounded-lg border border-amber-400/16 bg-amber-500/[0.055] px-2.5 py-1.5 font-sans text-[length:calc(var(--chat-font-size)*10.5/14)] text-amber-100/78">

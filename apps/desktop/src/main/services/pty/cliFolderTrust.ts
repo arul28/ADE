@@ -642,7 +642,7 @@ export function ensureGrokProgramStatus(
   const file = path.join(home, "config.toml");
   // The home is the "folder": a missing one means Grok never ran there. The
   // file sits inside it, so the temp-folder rule never applies.
-  const result = runWrite("cli_program_status", "grok", {
+  const result = runWrite(PROGRAM_STATUS_EVENTS, "grok", {
     file,
     folder: home,
     cacheLabel: "grok-program-status",
@@ -726,8 +726,12 @@ type TrustTarget = {
   cacheLabel?: string;
 };
 
+/** The log events of one kind of write. */
+const FOLDER_TRUST_EVENTS = { written: "cli_folder_trust.written", skipped: "cli_folder_trust.skipped" } as const;
+const PROGRAM_STATUS_EVENTS = { written: "cli_program_status.written", skipped: "cli_program_status.skipped" } as const;
+
 function runWrite(
-  event: "cli_folder_trust" | "cli_program_status",
+  events: typeof FOLDER_TRUST_EVENTS | typeof PROGRAM_STATUS_EVENTS,
   provider: CliProvider,
   target: TrustTarget,
   logger: TrustLogger | undefined,
@@ -750,9 +754,9 @@ function runWrite(
     failure = error;
     result = "failed";
   }
-  if (result === "written") logger?.info?.(`${event}.written`, { provider, file });
+  if (result === "written") logger?.info?.(events.written, { provider, file });
   else if (result === "unparseable" || result === "failed" || result === "contended") {
-    logger?.warn?.(`${event}.skipped`, {
+    logger?.warn?.(events.skipped, {
       provider,
       file,
       reason: result,
@@ -777,12 +781,17 @@ type TrustScope = {
   everyHome: boolean;
 };
 
+/** The providers with a trust write, in the order a new lane writes them. */
+const TRUST_WRITER_ORDER = ["claude", "codex", "copilot", "droid", "kimi", "qwen"] as const satisfies readonly CliProvider[];
+
+type TrustWriter = (scope: TrustScope) => TrustTarget[];
+
 /**
  * The trust writes per provider, for both entry points: a spawn
  * (`ensureCliFolderTrust`) and a new lane (`ensureCliFolderTrustForNewLane`).
- * The key order is the order a new lane writes them in.
+ * Keyed on exactly `TRUST_WRITER_ORDER`.
  */
-const TRUST_WRITERS: Partial<Record<CliProvider, (scope: TrustScope) => TrustTarget[]>> = {
+const TRUST_WRITERS: Partial<Record<CliProvider, TrustWriter>> = {
   claude: ({ env, folders, everyHome }) => (everyHome ? claudeConfigFiles(env) : [claudeConfigFileForLaunch(env)])
     .flatMap((file) => folders.map((folder) => ({ file, folder, write: (options) => addClaudeFolderTrust(file, folder, options) }))),
   codex: ({ env, projectRoot, everyHome }) => (everyHome ? codexConfigFiles(env) : [path.join(codexConfigHome({ env }), "config.toml")])
@@ -804,7 +813,7 @@ const TRUST_WRITERS: Partial<Record<CliProvider, (scope: TrustScope) => TrustTar
     const file = qwenTrustedFoldersFile(env);
     return [{ file, folder: laneRoot, write: (options) => addQwenFolderTrust(file, { projectRoot, laneRoot }, options) }];
   },
-};
+} satisfies Record<(typeof TRUST_WRITER_ORDER)[number], TrustWriter>;
 
 export type CliFolderTrustArgs = {
   provider: CliProvider;
@@ -828,7 +837,7 @@ export function ensureCliFolderTrust(args: CliFolderTrustArgs): { launchArgs: st
   const { provider, laneRoot, projectRoot, env, logger } = args;
   const folders = uniqueFiles([laneRoot, ...(args.cwd?.trim() ? [args.cwd] : [])]);
   const targets = TRUST_WRITERS[provider]?.({ env, laneRoot, projectRoot, folders, everyHome: false }) ?? [];
-  for (const target of targets) runWrite("cli_folder_trust", provider, target, logger, { createIfMissing: true });
+  for (const target of targets) runWrite(FOLDER_TRUST_EVENTS, provider, target, logger, { createIfMissing: true });
   // Not trust, but the same add-only write at the same spawn: Grok's turn
   // state over OSC 7501 on Windows (`ensureGrokProgramStatus`).
   if (provider === "grok") ensureGrokProgramStatus(env, logger);
@@ -865,9 +874,11 @@ export function ensureCliFolderTrustForNewLane(args: {
   const env = args.env ?? process.env;
   const { laneRoot, projectRoot, logger } = args;
   const scope: TrustScope = { env, laneRoot, projectRoot, folders: [laneRoot], everyHome: true };
-  for (const [provider, writers] of Object.entries(TRUST_WRITERS) as Array<[CliProvider, (scope: TrustScope) => TrustTarget[]]>) {
+  for (const provider of TRUST_WRITER_ORDER) {
+    const writers = TRUST_WRITERS[provider];
+    if (!writers) continue;
     try {
-      for (const target of writers(scope)) runWrite("cli_folder_trust", provider, target, logger, { createIfMissing: false });
+      for (const target of writers(scope)) runWrite(FOLDER_TRUST_EVENTS, provider, target, logger, { createIfMissing: false });
     } catch (error) {
       logger?.warn?.("cli_folder_trust.lane_failed", { error: error instanceof Error ? error.message : String(error) });
     }

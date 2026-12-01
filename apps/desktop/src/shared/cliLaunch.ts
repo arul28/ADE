@@ -1511,7 +1511,7 @@ export function buildTrackedCliLaunchCommand(args: {
     // running a turn on the guidance and naming the thread after it. The
     // person's AGENTS.md is a separate layer and stays; their own
     // `developer_instructions` is put back in front at spawn
-    // (`withCodexDeveloperInstructions`, ptyService.ts).
+    // (`withCodexDeveloperInstructions`, pty/cliLaunchArgs.ts).
     const codexGuidance = cliSystemGuidanceBlock(sessionGuidance, activityGuidance);
     const initialInput = initialPrompt;
     const commandArgs: string[] = [
@@ -2781,7 +2781,7 @@ function permissionModeToCursorFlags(permissionMode: AgentChatPermissionMode | n
 }
 
 /** The `--settings` overlay of a Droid launch: its mode, model and effort. */
-export function droidLaunchSettings(args: {
+function droidLaunchSettings(args: {
   permissionMode: AgentChatPermissionMode | null | undefined;
   droidPermissionMode?: AgentChatDroidPermissionMode | null;
   model?: string | null;

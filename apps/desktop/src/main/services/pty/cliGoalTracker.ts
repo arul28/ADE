@@ -41,7 +41,6 @@ export type CliGoalTracker<E extends CliGoalEntry> = {
   /** Sets the goal; the row hears of a change in condition or status only. */
   set(entry: E, goal: CliGoalState | null): void;
   cancelReachedCheck(entry: E): void;
-  scheduleReachedCheck(entry: E): void;
   /** One Claude hook's meaning for the terminal's goal. */
   applyClaudeHook(entry: E, payload: Record<string, unknown>): void;
   /** Follows the line the person types, for a submitted `/goal …`. */
@@ -158,5 +157,5 @@ export function createCliGoalTracker<E extends CliGoalEntry>(deps: CliGoalTracke
     entry.cliGoalTypedLine = submitted ? "" : line.slice(-4_096);
   };
 
-  return { set, cancelReachedCheck, scheduleReachedCheck, applyClaudeHook, noteTypedLine };
+  return { set, cancelReachedCheck, applyClaudeHook, noteTypedLine };
 }
