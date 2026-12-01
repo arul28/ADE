@@ -1296,6 +1296,56 @@ describe("automationService integration", () => {
     service.dispose();
   });
 
+  it("pauses lane.created rules during a burst of new lanes until lanes stop coming", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-11-30T12:00:00Z"));
+    const { db } = createInMemoryAdeDb();
+    const logger = { ...createLogger(), error: vi.fn() };
+    // A lane.created rule that matches none of these lanes, so no run starts;
+    // each dispatch still looks the lane up once.
+    const rule = {
+      id: "on-release-lane",
+      name: "On release lane",
+      trigger: { type: "lane.created" as const, namePattern: "Release*" },
+      actions: [{ type: "run-command" as const, command: "echo lane", timeoutMs: 10_000 }],
+      enabled: true,
+    };
+    const getLaneBaseAndBranch = vi.fn(() => ({ baseRef: "main", branchRef: "feature", worktreePath: "/tmp" }));
+    const service = createAutomationService({
+      db: db as any,
+      logger,
+      projectId: "proj",
+      projectRoot: "/tmp",
+      laneService: { list: async () => [], getLaneWorktreePath: () => "/tmp", getLaneBaseAndBranch } as any,
+      projectConfigService: {
+        get: () => ({ trust: { sharedHash: "", localHash: "" }, effective: { automations: [rule], providerMode: "guest" } }),
+      } as any,
+    });
+    const newLane = (n: number) => service.onLaneCreated({ laneId: `lane-${n}`, laneName: `Feature ${n}` });
+    try {
+      for (let n = 0; n < 20; n += 1) newLane(n);
+      expect(getLaneBaseAndBranch).toHaveBeenCalledTimes(12);
+      expect(logger.error).toHaveBeenCalledTimes(1);
+      expect(logger.error).toHaveBeenCalledWith("automations.lane_created.paused", expect.objectContaining({ limit: 12 }));
+
+      // Lanes still coming keep it paused, past the first ten minutes.
+      vi.setSystemTime(Date.now() + 9 * 60_000);
+      newLane(20);
+      vi.setSystemTime(Date.now() + 9 * 60_000);
+      newLane(21);
+      expect(getLaneBaseAndBranch).toHaveBeenCalledTimes(12);
+
+      // Ten quiet minutes later the rules hear new lanes again.
+      vi.setSystemTime(Date.now() + 10 * 60_000 + 1);
+      newLane(22);
+      expect(getLaneBaseAndBranch).toHaveBeenCalledTimes(13);
+      expect(logger.error).toHaveBeenCalledTimes(1);
+    } finally {
+      service.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("dispatches commit trigger and logs the run", async () => {
     const { db, raw } = createInMemoryAdeDb();
     const logger = createLogger();
