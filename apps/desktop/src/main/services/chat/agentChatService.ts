@@ -75144,6 +75144,33 @@ export function createAgentChatService(args: {
     ...chatToolUseTurn(state),
   }) ?? null;
 
+  /**
+   * True when a call stamped with this chat may really come from another chat.
+   * Kimi, Grok, Devin and Antigravity chats of one lane can share one agent
+   * process (`acpSessionPool`), and every command that process runs carries
+   * the id of the chat that started it. While another live chat of the same
+   * provider runs on the lane, a tool call (or a lease) naming this chat cannot
+   * be told apart, so the tool-use record shows nothing for it: no mark rather
+   * than a mark on the wrong chat. A provider with a process per chat (Qwen,
+   * Pi, Codex, Claude, ...) is never ambiguous.
+   */
+  const toolCallerIsAmbiguous = (sessionId: string): boolean => {
+    const own = managedSessions.get(sessionId);
+    if (!own) return false;
+    const ownRuntime = own.runtime?.kind === "acp" ? own.runtime : null;
+    const provider = own.session.provider;
+    const pooled = ownRuntime
+      ? !ownRuntime.session.dialect.oneProcessPerSession
+      : isAcpChatProvider(provider) && !acpDialectFor(provider).oneProcessPerSession;
+    if (!pooled) return false;
+    for (const other of managedSessions.values()) {
+      if (other === own || other.runtime?.kind !== "acp") continue;
+      if (other.runtime.session.dialect.oneProcessPerSession) continue;
+      if (other.session.provider === provider && other.session.laneId === own.session.laneId) return true;
+    }
+    return false;
+  };
+
   /** The tools a loaded chat uses changed: its open headers update with no list read. Host-wired. */
   const publishToolUse = (sessionId: string): void => {
     const managed = managedSessions.get(sessionId);
@@ -75382,7 +75409,9 @@ export function createAgentChatService(args: {
     });
     return {
       ...(remoteWork?.length ? { remoteWork } : {}),
-      ...(toolUse ? { toolUse } : {}),
+      // Always sent, even empty: a summary with none is an older brain's, whose
+      // other-machine mark clients read from `remoteWork` (`sessionToolUseOf`).
+      toolUse: toolUse ?? [],
       sessionId: row.id,
       laneId: row.laneId,
       provider,
@@ -89074,6 +89103,7 @@ ${schedule.prompt}`
     noteRemoteWorkCleaned,
     releaseRemoteWorkForLane,
     publishToolUse,
+    toolCallerIsAmbiguous,
     disposeAll,
     forceDisposeAll,
     updateSession: updateSessionAndRememberDefaults,

@@ -2,6 +2,7 @@ import React from "react";
 import { adeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
 import { laneDisplayName, sessionLaneDisplayName } from "../../../shared/laneDisplayName";
 import { stripDefaultLaneBranchPrefix } from "../../../shared/laneBranchName";
+import { sessionToolUseOf } from "../../../shared/chatRemoteWork";
 import { memoWithLatestHandlers } from "../../lib/stableIdentity";
 import {
   Alarm,
@@ -717,7 +718,8 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
   );
   const primaryText = primarySessionLabel(session);
   // The marks name the session as its row does ("In use by …" on the cloud iPhone).
-  const toolUseSession = session.toolUse?.length ? { ...session, title: primaryText } : null;
+  const rowToolUse = sessionToolUseOf(session, "row");
+  const toolUseSession = rowToolUse?.length ? { ...session, toolUse: [...rowToolUse], title: primaryText } : null;
   const settled = canonicalPhase === "settled";
   const previewLine = getPreviewLine(session, primaryText, settled);
 

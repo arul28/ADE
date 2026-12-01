@@ -103,7 +103,7 @@ export type AndroidEmulatorService = AndroidEmulatorServiceApi & {
   /** The machine's remote viewer cap in kbit/s: the relay's ceiling for pacing. */
   streamRemoteBitrateKbpsCap: () => number;
   /** The chats holding an emulator's device lease now (`device/deviceLease.ts`). */
-  deviceLeaseHoldingChats: () => Array<{ chat: string; acquiredAt: string }>;
+  deviceLeaseHoldingChats: () => Array<{ chat: string; acquiredAt: string; target: string | null }>;
 };
 
 /** How old a cached "not usable" acceleration answer may be for an emulator step. */

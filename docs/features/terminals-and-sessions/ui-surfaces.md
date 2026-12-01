@@ -178,6 +178,25 @@ session's summary.
   <chat> (<machine>)". The top bar shows the phone only when no mark on screen
   claims it (`useCloudPhoneMarkShown`, counted with an IntersectionObserver).
   `cloudPhoneLive` is an account-owned cache.
+- **A wrong mark is worse than none.** Kimi, Grok, Devin and Antigravity chats
+  share one agent process per lane and login (`acpSessionPool.ts`), and a tool
+  call from that process carries the chat id of whichever chat started it. So
+  while two or more such chats of one provider are open on one lane, none of
+  them records uses or shows marks, holds included (`toolCallerIsAmbiguous`,
+  the record's caller guard). Not supported for that case; a lone chat of
+  those providers gets its marks. Qwen and Pi run one process per chat. A Pi
+  chat whose activity scope does not resolve gets no chat id, so no mark.
+- **Glyphs.** A brand tool shows the real mark the tools pane ships
+  (`workToolBrandMarks.tsx`): Apple for the iOS Simulator and a Mac, Android,
+  Windows, Tux. App Control and the browser use the pane's duotone icons, the
+  cloud iPhone its cloud mark. Rows draw them at the line's 13 px icon size.
+  The tooltip names the tool and what it is on: "iOS Simulator · iPhone 17
+  Pro" (the leased device, `target`), "Browser · Studio Mac".
+- **Older brains.** A brain from before the record sends no `toolUse`. Rows
+  then read its `remoteWorkActiveMachineKeys` and the chat header its
+  `remoteWork`, both under the turn rule, so it shows its other-machine marks
+  and no device marks (`sessionToolUseOf`). A current brain keeps sending
+  `remoteWorkActiveMachineKeys` so an older app keeps its badge.
 
 ## Work view: `WorkViewArea.tsx`
 

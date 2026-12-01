@@ -3102,11 +3102,11 @@ export async function createAdeRuntime(args: {
     // The tools a session holds past its turn: a device lease, the screen's input lease.
     if (iosSimulatorService) {
       sessionToolUse.setHoldSource("ios-simulator", () =>
-        iosSimulatorService.deviceLeaseHoldingChats().map(({ chat, acquiredAt }) => ({ sessionId: chat, tool: "ios-simulator" as const, since: acquiredAt })));
+        iosSimulatorService.deviceLeaseHoldingChats().map(({ chat, acquiredAt, target }) => ({ sessionId: chat, tool: "ios-simulator" as const, since: acquiredAt, target })));
     }
     if (androidEmulatorService) {
       sessionToolUse.setHoldSource("android-emulator", () =>
-        androidEmulatorService.deviceLeaseHoldingChats().map(({ chat, acquiredAt }) => ({ sessionId: chat, tool: "android-emulator" as const, since: acquiredAt })));
+        androidEmulatorService.deviceLeaseHoldingChats().map(({ chat, acquiredAt, target }) => ({ sessionId: chat, tool: "android-emulator" as const, since: acquiredAt, target })));
     }
     if (macDesktopService) {
       const desktopKind = hostDesktopKind();
@@ -3759,6 +3759,8 @@ export async function createAdeRuntime(args: {
     if (agentChatService) {
       const toolUseChats = agentChatService;
       notifyChatToolUse.current = (sessionId) => toolUseChats.publishToolUse(sessionId);
+      // Chats that share an agent process (Kimi, Grok, Devin, Antigravity on one lane) show no marks.
+      sessionToolUse.setCallerGuard((sessionId) => toolUseChats.toolCallerIsAmbiguous(sessionId));
       // A restored deleted lane takes back the chats its delete kept.
       const restoreChats = agentChatService;
       laneService.setOnDeletedLaneRestored((args) => restoreChats.reopenDeletedChatsWithLane(args));

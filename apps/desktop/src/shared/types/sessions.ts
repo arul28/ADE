@@ -546,6 +546,12 @@ export type TerminalSessionSummary = {
    */
   toolUse?: SessionToolUse[];
   /**
+   * Sent only by brains older than the tool-use record: the machines in
+   * `remoteWork` the current turn uses. Read only by `sessionToolUseOf`, so a
+   * row from such a brain keeps its other-machine mark.
+   */
+  remoteWorkActiveMachineKeys?: string[];
+  /**
    * Identity key of the spawn parent, when the parent is an IDENTITY
    * session rather than an ordinary chat (today the only one is the CTO, whose
    * key is `"cto"`). Stamped host-side by `chatSessionProjection`, never derived

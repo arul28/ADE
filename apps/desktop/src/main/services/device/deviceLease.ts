@@ -298,11 +298,11 @@ export function createDeviceLeases(options: { now?: () => number } = {}) {
     },
 
     /** The chats that hold a turn now, as the server stamped them (a lapsed lease is let go first). */
-    holdingChats(): Array<{ chat: string; acquiredAt: string }> {
-      const out: Array<{ chat: string; acquiredAt: string }> = [];
+    holdingChats(): Array<{ chat: string; acquiredAt: string; key: string }> {
+      const out: Array<{ chat: string; acquiredAt: string; key: string }> = [];
       for (const key of [...leases.keys()]) {
         const lease = live(key);
-        if (lease?.chat) out.push({ chat: lease.chat, acquiredAt: new Date(lease.acquiredAtMs).toISOString() });
+        if (lease?.chat) out.push({ chat: lease.chat, acquiredAt: new Date(lease.acquiredAtMs).toISOString(), key });
       }
       return out;
     },

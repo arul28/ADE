@@ -5,10 +5,11 @@
  * `?mockToolUse=1` turns it on. Without the flag nothing here runs.
  *  - The first chat runs a turn that uses the browser and runs commands on
  *    "Studio Mac", and it holds the iOS Simulator and the cloud iPhone.
- *  - The second chat holds the Android emulator and, in its running turn,
- *    used the Mac desktop, App Control and the browser: five marks, so its
- *    row folds the last ones into "+N".
+ *  - The second chat holds the Android emulator and an extra simulator and,
+ *    in its running turn, used the Mac desktop, App Control, the browser and
+ *    "Studio Mac": six marks, so its row and its header fold into "+N".
  *  - The third chat used the browser in a turn that has ended: no mark.
+ *  - The fourth chat drives a Windows desktop and works on a Linux machine.
  * `?mockToolUse=phone-free`: the phone is on and no chat holds it, so the
  * top bar shows it.
  */
@@ -34,14 +35,14 @@ export function applyBrowserMockToolUse(api: AnyApi, deps: { sessions: any[] }):
   const iso = (ms: number) => new Date(ms).toISOString();
   const turnStart = iso(now - 120_000);
   const studio = { machineKey: "mk_studio_mac", machineName: "Studio Mac", machinePlatform: "darwin" };
-  const chats = deps.sessions.filter(isChatRow).slice(0, 3);
-  const [first, second, third] = chats;
+  const chats = deps.sessions.filter(isChatRow).slice(0, 4);
+  const [first, second, third, fourth] = chats;
   const phoneHolder = which === "phone-free" ? null : first?.id ?? null;
 
   const uses = new Map<string, any[]>();
   if (first) {
     uses.set(first.id, [
-      { tool: "ios-simulator", since: iso(now - 600_000), lastUsedAt: iso(now - 30_000), held: true },
+      { tool: "ios-simulator", target: "iPhone 17 Pro", since: iso(now - 600_000), lastUsedAt: iso(now - 30_000), held: true },
       { tool: "browser", since: iso(now - 90_000), lastUsedAt: iso(now - 20_000), held: false },
       ...(phoneHolder ? [{ tool: "cloud-iphone", since: iso(now - 300_000), lastUsedAt: iso(now - 10_000), held: true }] : []),
       { tool: "machine", ...studio, since: iso(now - 80_000), lastUsedAt: iso(now - 15_000), held: false },
@@ -58,7 +59,8 @@ export function applyBrowserMockToolUse(api: AnyApi, deps: { sessions: any[] }):
   }
   if (second) {
     uses.set(second.id, [
-      { tool: "android-emulator", since: iso(now - 900_000), lastUsedAt: iso(now - 400_000), held: true },
+      { tool: "ios-simulator", target: "iPad Air 13-inch", since: iso(now - 950_000), lastUsedAt: iso(now - 450_000), held: true },
+      { tool: "android-emulator", target: "Pixel 9 Pro", since: iso(now - 900_000), lastUsedAt: iso(now - 400_000), held: true },
       { tool: "desktop", desktopKind: "mac", since: iso(now - 100_000), lastUsedAt: iso(now - 40_000), held: false },
       { tool: "app-control", since: iso(now - 70_000), lastUsedAt: iso(now - 35_000), held: false },
       { tool: "browser", since: iso(now - 60_000), lastUsedAt: iso(now - 5_000), held: false },
@@ -68,6 +70,12 @@ export function applyBrowserMockToolUse(api: AnyApi, deps: { sessions: any[] }):
   if (third) {
     // Used in a turn that ended: the row's own state darkens it.
     uses.set(third.id, [{ tool: "browser", since: iso(now - 4_000_000), lastUsedAt: iso(now - 3_900_000), held: false }]);
+  }
+  if (fourth) {
+    uses.set(fourth.id, [
+      { tool: "desktop", desktopKind: "windows", since: iso(now - 200_000), lastUsedAt: iso(now - 12_000), held: true },
+      { tool: "machine", machineKey: "mk_build_box", machineName: "Build box", machinePlatform: "linux", since: iso(now - 90_000), lastUsedAt: iso(now - 8_000), held: false },
+    ]);
   }
   for (const row of chats) {
     row.toolUse = uses.get(row.id) ?? [];
