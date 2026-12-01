@@ -337,12 +337,14 @@ export function UsageLimitsBand({
     windows: snapshot?.windows,
     statuses: snapshot?.providerStatus,
   }), [providerConnections, snapshot?.windows, snapshot?.providerStatus]);
-  // Signed-in providers whose limits DAEX does not read: a line and a link to
-  // where the provider shows them.
+  // Signed-in providers with no reading that DAEX reads only some of the time
+  // (Antigravity: agy failed, is not downloaded, or has no account quota): a
+  // line and a link to where the provider shows them, never an error.
   const elsewhereProviders = useMemo(
     () => (Object.keys(USAGE_READ_ELSEWHERE) as UsageProvider[])
-      .filter((provider) => providerConnection(providerConnections, provider)?.authAvailable === true),
-    [providerConnections],
+      .filter((provider) => !visibleProviders.includes(provider)
+        && providerConnection(providerConnections, provider)?.authAvailable === true),
+    [providerConnections, visibleProviders],
   );
 
   const windowsByProvider = useMemo(() => {
@@ -509,6 +511,7 @@ function ProviderLimitsRow({
     : null;
 
   const usageUrl = status?.accountUrl ?? usageProviderAccountUrl(provider);
+  const moreLink = USAGE_READ_ELSEWHERE[provider]?.more ?? null;
   const sourceLine = providerSourceLine(status, nowMs);
   const freshness = providerFreshness(status, accounts, provider, nowMs);
   // One row per account, each with that account's own windows stacked.
@@ -610,12 +613,23 @@ function ProviderLimitsRow({
         // looked identical to one that never would.
         <div className="usage-footnote px-1.5">Waiting for the first reading</div>
       )}
+      {moreLink && rows.length > 0 ? (
+        <div className="usage-footnote px-1.5">
+          <button
+            type="button"
+            onClick={() => openExternalUrl(moreLink.url)}
+            className="underline underline-offset-2 hover:text-fg"
+          >
+            {moreLink.label}
+          </button>
+        </div>
+      ) : null}
       </div>
     </section>
   );
 }
 
-/** A provider DAEX reads no limits for (`USAGE_READ_ELSEWHERE`): its logo, one line, and the provider's page. */
+/** A provider with no reading here (`USAGE_READ_ELSEWHERE`): its logo, one line, and the provider's page. */
 function ReadElsewhereRow({ provider }: { provider: UsageProvider }) {
   const providerLabel = humanizeProvider(provider);
   const url = usageProviderAccountUrl(provider);
@@ -640,7 +654,7 @@ function ReadElsewhereRow({ provider }: { provider: UsageProvider }) {
       </div>
       <div className="usage-provider-body">
         <div className="usage-footnote px-1.5">
-          {`${providerLabel} doesn't share usage with ${BRAND.NAME}. ${elsewhere?.where ?? ""}`}
+          {`${BRAND.NAME} has no ${providerLabel} reading on this machine. ${elsewhere?.where ?? ""}`}
           {(elsewhere?.links ?? []).map((link) => (
             <span key={link.url}>
               {" "}

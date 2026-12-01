@@ -15,6 +15,7 @@
  */
 import {
   LIVE_QUOTA_PROVIDERS,
+  USAGE_READ_ELSEWHERE,
   type AiProviderConnections,
   type UsageAccount,
   type UsageAccountMachine,
@@ -345,8 +346,9 @@ export function buildAccountRows(
 }
 
 const CLAUDE_AND_CODEX = ["claude", "codex"] as const;
-// Antigravity has no chip: DAEX reads no Antigravity usage (`USAGE_READ_ELSEWHERE`).
-const EXTRA_QUOTA_PROVIDERS = ["cursor", "copilot", "grok", "opencode"] as const;
+// Antigravity joins once it has a reading; its reading is read only while a
+// usage surface is on screen, so its chip shows the last one.
+const EXTRA_QUOTA_PROVIDERS = ["cursor", "copilot", "grok", "opencode", "antigravity"] as const;
 
 export type LiveQuotaVisibility = {
   connections: AiProviderConnections | null | undefined;
@@ -356,6 +358,9 @@ export type LiveQuotaVisibility = {
 
 function extraQuotaVisible(provider: UsageProvider, input: LiveQuotaVisibility): boolean {
   if (input.windows?.some((window) => window.provider === provider)) return true;
+  // With no reading, a provider with a fallback line shows that line
+  // (`USAGE_READ_ELSEWHERE`), never an empty row or a status.
+  if (USAGE_READ_ELSEWHERE[provider]) return false;
   if (input.statuses?.[provider]) return true;
   // Copilot and Grok sign-in is the settings connection. Cursor's connection
   // flag is an API key, not the IDE plan session, and OpenCode is not on that

@@ -12,8 +12,8 @@ Under `apps/desktop/src/main/services/usage/` unless noted.
 - `usageTrackingService.ts`: the live quota snapshot (poll, cadence, backoff,
   carry-forward, cache) and `getAdeUsageStats`. `usageProviderStrategies.ts`:
   per-provider quota polls. `providerQuotaParsers.ts`: payload normalization.
-  `extraProviderQuota.ts`, `museLiveQuota.ts`: Cursor, Copilot, Grok, OpenCode,
-  Kimi and Muse.
+  `extraProviderQuota.ts`, `museLiveQuota.ts`, `antigravityLiveQuota.ts`:
+  Cursor, Copilot, Grok, OpenCode, Kimi, Muse and Antigravity.
 - `sharedUsageTracking.ts`: one tracker per DAEX home. `bootedUsageScope.ts`:
   unbound windows borrow a booted brain scope.
 - `accountBalance.ts`: smart balance. `windowAutoStart.ts`: auto-start windows.
@@ -92,6 +92,14 @@ login per machine.
 | OpenCode | `OPENCODE_API_KEY` or an OpenCode/Zen key in `auth.json`, else the Go console login in `opencode.db` | `opencode.ai/zen/go/v1/usage`, or the console status with `x-org-id` |
 | Kimi | Kimi Code's own token file, found as Kimi does (`shared/kimiCodeLogin.ts`); keyring logins not read | `{base}/usages` and `{base}/me` |
 | Muse | none; readings arrive over MSP from a running Muse chat (`usage/read`, `usage/changed`) | none (in-process only) |
+| Antigravity | none read by DAEX; agy uses its own sign-in (`antigravityLiveQuota.ts`) | `agy -p /usage` then `agy -p /credits` (`--output-format json`), headless from the pinned copy, 20 s each with a tree kill |
+
+Antigravity is read on demand only: a read starts agy twice, so it runs while
+a usage surface is on screen (the poll context's `onScreen`, from the demand
+lease) or on a Refresh, at most once per 5 min (1 min for a Refresh), one at a
+time, and never on the timer or at launch. Other polls keep the snapshot's
+reading and its age. With no reading the popover shows a line and links to
+Google's page (`USAGE_READ_ELSEWHERE`), never an error.
 
 Gemini, Droid, Pi and Qwen have no remaining-quota source; their spend comes
 from history. Droid session credits come from the Factory API only with an

@@ -224,6 +224,7 @@ import {
   pollOpenCodeQuota,
 } from "./extraProviderQuota";
 import { createMuseQuotaStore, type MuseQuotaStore } from "./museLiveQuota";
+import { createAntigravityQuotaReader } from "./antigravityLiveQuota";
 import { PROVIDER_DISPLAY_NAME } from "../../../shared/providers";
 import { localDayKey, localDayOffset, localDayStart } from "./localDay";
 import { buildTurnUsageLedgerSummary, repriceTurnForUserPrices, type TurnUsageLedger } from "./turnUsageLedger";
@@ -4491,10 +4492,11 @@ export function createUsageTrackingService({
   // Cursor session and would call the network from unrelated quota tests.
   // Production has no VITEST, so the real pollers run there. An injected poller
   // still runs under test.
+  const extraPollsDisabled = () => process.env.VITEST === "true" && process.env.ADE_USAGE_EXTRA_PROVIDERS !== "1";
   const defaultExtraPoll = (
     poll: (context: UsageProviderPollContext) => Promise<UsageProviderPollResult>,
   ): ((context?: UsageProviderPollContext) => Promise<UsageProviderPollResult>) => (context) => {
-    if (process.env.VITEST === "true" && process.env.ADE_USAGE_EXTRA_PROVIDERS !== "1") {
+    if (extraPollsDisabled()) {
       return Promise.resolve({ disposition: "not_signed_in", windows: [], errors: [] });
     }
     return poll(context ?? { reason: "automatic" });
@@ -4507,6 +4509,10 @@ export function createUsageTrackingService({
   // Muse's reading is pushed by its chat runtime (MSP `usage/read` and
   // `usage/changed`); the poll only publishes the latest one, no I/O.
   const runMuseUsagePoll = dependencies?.pollMuseUsage ?? (() => museQuota.poll());
+  // Antigravity's reading is agy's own `/usage`, read only while a usage
+  // surface is on screen or on a Refresh, cached 5 min (antigravityLiveQuota.ts).
+  const antigravityQuota = createAntigravityQuotaReader();
+  const runAntigravityUsagePoll = defaultExtraPoll(antigravityQuota.poll);
   const providerStrategies: UsageProviderStrategy[] = [
     { provider: "claude", poll: (context) => runClaudeUsagePoll(context) },
     { provider: "codex", poll: (context) => runCodexUsagePoll(context) },
@@ -4516,6 +4522,7 @@ export function createUsageTrackingService({
     { provider: "opencode", poll: (context) => runOpenCodeUsagePoll(context) },
     { provider: "kimi", poll: (context) => runKimiUsagePoll(context) },
     { provider: "muse", poll: (context) => runMuseUsagePoll(context) },
+    { provider: "antigravity", poll: (context) => runAntigravityUsagePoll(context) },
   ];
   /**
    * A caller that injects any ledger scanner is a harness isolating the
@@ -5792,7 +5799,11 @@ export function createUsageTrackingService({
             };
           }
           try {
-            const result = await strategy.poll({ reason, previousSnapshot: lastSnapshot });
+            const result = await strategy.poll({
+              reason,
+              previousSnapshot: lastSnapshot,
+              onScreen: demandLeaseUntilMs > Date.now(),
+            });
             if (result.disposition === "preserve_previous" || result.disposition === "not_signed_in") {
               if (result.disposition === "not_signed_in") {
                 providerFailureCount[strategy.provider] = 0;
@@ -5978,12 +5989,18 @@ export function createUsageTrackingService({
           dailyUsage7d.codex = codexResult.dailyUsage7d;
           cachedDaily7d = dailyUsage7d;
         }
-        // Antigravity's usage is not read (see LIVE_QUOTA_PROVIDERS), so a line
-        // a cached snapshot carried from an older build is dropped.
+        // Antigravity's AI credits line (antigravityLiveQuota.ts): replaced by a
+        // read that ran, kept through a poll that read nothing, dropped on a sign-out.
+        const antigravityPollEntry = resultsByProvider.get("antigravity");
+        const antigravityResult: UsageProviderPollResult | null = antigravityPollEntry && !antigravityPollEntry.skipped
+          ? antigravityPollEntry.result
+          : null;
+        const keepAntigravityMessages = antigravityPollEntry != null && !antigravityResult && !antigravityPollEntry.absent;
         const providerMessages = [
           ...(lastSnapshot.providerMessages ?? []).filter((message) => message.provider !== "codex"
-            && message.provider !== "antigravity"),
+            && (message.provider !== "antigravity" || keepAntigravityMessages)),
           ...(codexResult.providerMessages ?? []),
+          ...(antigravityResult?.providerMessages ?? []),
         ];
         let spendControlReached = codexResult.spendControlReached;
         if (typeof spendControlReached !== "boolean" && (codexPollEntry?.skipped || codexResult.windows.length === 0)) {
@@ -6166,8 +6183,14 @@ export function createUsageTrackingService({
     // A poll that has not finished (a fresh launch, or the first one still
     // waiting out the launch quiet period) leaves the panel empty: the person
     // is looking at it, so poll now. A completed poll that legitimately found
-    // no windows is not a reason to poll again on every open.
-    if (!hasCompletedPoll || nowMs - Date.parse(snapshot.lastPolledAt) > ACTIVE_POLL_INTERVAL_MS) {
+    // no windows is not a reason to poll again on every open. Antigravity is
+    // read only while a surface is on screen, so its reading being past its
+    // cache is a reason too.
+    if (
+      !hasCompletedPoll
+      || nowMs - Date.parse(snapshot.lastPolledAt) > ACTIVE_POLL_INTERVAL_MS
+      || (!extraPollsDisabled() && antigravityQuota.wantsRead(nowMs))
+    ) {
       void poll({ reason: "automatic" }).catch(() => {});
     }
     // Someone is looking at limits: pull the other machines' readings too, so a

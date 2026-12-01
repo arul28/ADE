@@ -21,6 +21,7 @@ checked on 2026-11-29 without a sign-in. Re-verify when the pin moves.
 | `apps/desktop/src/main/services/chat/acpHost/acpScratchDirs.ts` | Per-launch temp dirs. |
 | `apps/desktop/src/main/services/externalSessions/discoverAntigravity.ts`, `externalSessions/events/antigravity.ts` | Import of past agy conversations. |
 | `apps/desktop/src/main/services/ai/antigravityAuth.ts` | Signed-in check, credential env, DAEX's own settings. |
+| `apps/desktop/src/main/services/usage/antigravityLiveQuota.ts` | Usage limits and AI credits from headless `agy -p /usage` and `/credits`, read only while a usage surface is on screen. |
 | `apps/desktop/src/main/services/ai/antigravitySignIn.ts` | Sign-in runner. |
 | `apps/desktop/src/renderer/components/settings/providers/bodies/AntigravitySignIn.tsx` | Settings sign-in panel. |
 | `apps/desktop/src/shared/cliLaunch.ts` (`antigravity`), `apps/desktop/src/main/services/pty/pinnedProviderCli.ts` | Terminal launch lines. |
@@ -28,13 +29,16 @@ checked on 2026-11-29 without a sign-in. Re-verify when the pin moves.
 
 ## Gotchas
 
-- **Google's terms set the line.** Antigravity's Additional Terms (item 6,
-  antigravity.google/terms) call reaching the service through third-party
-  software with Antigravity's OAuth a breach, and the FAQ keeps headless
-  `agy -p` for scripting and CI. DAEX therefore talks to Antigravity only
-  through Google's own `agy`: ACP (`agy acp`, the documented editor path) for
-  chats, the model list and sign-in, and the TUI in terminals. It runs no
-  headless `agy -p` or `agy models`, reads no usage, and never accepts
+- **Google's terms set the line.** DAEX talks to Antigravity only through
+  Google's own, unmodified `agy`, never with agy's OAuth token directly. The
+  rewritten Additional Terms (section 6, antigravity.google/terms) permit
+  running the unmodified harness through its supported interfaces, including
+  the CLI in headless mode and calling it from another harness. So DAEX uses
+  ACP (`agy acp`, the documented editor path) for chats, the model list and
+  sign-in; the TUI in terminals; and headless `agy -p /usage` and
+  `agy -p /credits` for the limits popover (below). The FAQ still says
+  wrapping agy is not supported on consumer plans; the owner chose to read
+  usage anyway (2026-11-30). DAEX runs no `agy models` and never accepts
   Google's terms for the person.
 - **The login is the user's own.** DAEX never passes `--gemini-dir` or
   `--app-data-dir`; sign-in and conversations are shared with `agy` in a
@@ -104,14 +108,32 @@ checked on 2026-11-29 without a sign-in. Re-verify when the pin moves.
   prompt). `session/new` names only the current model's levels, so other
   models keep the levels they last had (from a chat, or from the older
   `agy models` list, revision 3, still kept) and get none otherwise.
-- Usage: none. `agy acp` reports no quota, and the old headless
-  `agy -p /usage` / `/credits` reads are gone (Google's FAQ keeps headless
-  `agy` for scripting and CI, and Google asked another ACP client, T3 Code,
-  to drop Antigravity usage reporting). The limits popover shows an
-  Antigravity row only when signed in, with a line and links to Google's
-  own places: Settings › Models in Antigravity (antigravity.google/docs/plans)
-  and agy's `/usage` (antigravity.google/docs/cli/commands/usage)
-  (`USAGE_READ_ELSEWHERE` in `shared/types/usage.ts`). No top-bar chip.
+- Usage limits: `agy acp` reports no quota, so DAEX runs agy's own
+  `agy -p /usage --output-format json` and then `agy -p /credits` headless,
+  from the pinned copy in a temp folder (`usage/antigravityLiveQuota.ts`).
+  Neither sends a prompt or opens a conversation (`num_turns` 0, every token
+  count 0; rechecked on 1.5.20, 2026-11-30). Each group's weekly and 5-hour
+  buckets become the weekly and 5-hour windows (the group closest to its limit,
+  each group's use in the breakdown); a credit balance above 0 is a line on
+  the row.
+  - **Only while someone looks.** The read runs when the limits popover, the
+    welcome usage band or Settings › Usage is on screen (each notes demand;
+    the poll context's `onScreen`) or the person presses Refresh, never on the
+    tracker's timer or at launch. A reading (or a failed read) is kept 5 min;
+    Refresh reads again after 1 min. One read at a time, each `agy -p` killed
+    with its process tree after 20 s. Every other poll keeps the snapshot's
+    reading and its age, with no I/O.
+  - **Per machine.** The reader runs in the brain of the machine whose agy
+    sign-in it reads, like Claude's and Codex's; a reading belongs to that
+    machine's sign-in method and a sign-out drops it. Nothing is stored on
+    the account server.
+  - **Fallback.** With no reading (agy not downloaded, a key sign-in with no
+    account quota, or a failed read), a signed-in Antigravity shows a line
+    and links to Google's own places instead of an error: Settings › Models
+    in Antigravity (antigravity.google/docs/plans) and agy's `/usage`
+    (antigravity.google/docs/cli/commands/usage) (`USAGE_READ_ELSEWHERE` in
+    `shared/types/usage.ts`). With a reading, the row ends with "More on
+    Google's page". The top-bar chip shows the last reading.
 - `session/new` returns `_meta.antigravity.tier` (`{ name, id, upgradeUri }`);
   its name is the turn account's plan.
 - Usage arrives on the prompt result. agy's `inputTokens` excludes cached
