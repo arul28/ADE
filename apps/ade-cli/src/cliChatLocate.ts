@@ -99,8 +99,9 @@ export function chatIdForLookup(parsed: ParsedCli): string | null {
   if (options.machine || options.allMachines || options.headless) return null;
   // Through ADE MCP the MCP layer routes, with the app's own token.
   if (process.env.ADE_REMOTE_MCP_CONNECTION_ID?.trim()) return null;
+  // `parsed` comes from machine targeting, which hands on the argv
+  // `buildChatPlan` reads, so both agree on the subcommand and the id.
   const args = parsed.command.slice(1);
-  // Read the way `buildChatPlan` reads it, so both agree on the subcommand and the id.
   const sub = firstPositional(args)?.toLowerCase() ?? "";
   let id: string | null;
   if (sub === "fallback" || sub === "fallback-chain") {

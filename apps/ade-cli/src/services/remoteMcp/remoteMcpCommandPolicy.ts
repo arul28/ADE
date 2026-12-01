@@ -125,8 +125,10 @@ const READ_ONLY_COMMANDS: ReadonlyMap<string, ReadonlySet<string> | true> = new 
   ["automations webhook", new Set(["list", "deliveries", "delivery"])],
   ["tests", new Set(["list", "runs", "logs"])],
   ["proof", new Set(["status", "list", "broken", "review"])],
-  ["usage", new Set(["limits", "limit", "left", "snapshot", "stats", "prices", "turns"])],
+  ["usage", new Set(["limits", "limit", "left", "snapshot", "stats", "turns"])],
   ["usage budget", new Set(["get", "check", "cumulative"])],
+  // `usage prices set` changes what a model costs; list and get read it.
+  ["usage prices", new Set(["list", "get"])],
   ["storage", new Set(["snapshot", "actions"])],
   ["archive", new Set(["list", "summary"])],
   ["skill", new Set(["list", "show"])],
@@ -152,9 +154,15 @@ const CHAT_FALLBACK_WRITE_VERBS: ReadonlySet<string> = new Set(["set", "clear", 
 
 /** Commands whose `<command> <word>` names a nested group, not a subcommand. */
 const NESTED_GROUPS: ReadonlySet<string> = new Set([
-  "prs stacks", "github issue", "github app-auth", "automations webhook", "usage budget", "providers accounts",
+  "prs stacks", "github issue", "github app-auth", "automations webhook", "usage budget", "usage prices", "providers accounts",
   "chat deleted", "chat fallback", "lanes deleted", "lane deleted",
 ]);
+
+/**
+ * Nested groups that list when no verb follows (`usage prices --text`). Only
+ * flags may follow then: the CLI reads the first other word as the verb.
+ */
+const NESTED_GROUPS_LISTED_BARE: ReadonlySet<string> = new Set(["usage prices"]);
 
 type RemoteCommandVerdict =
   | { ok: true; args: string[] }
@@ -663,6 +671,9 @@ function checkReadOnly(args: string[], words: readonly string[]): RemoteCommandV
     const allowed = READ_ONLY_COMMANDS.get(group);
     const sub = args[2];
     if (allowed instanceof Set && sub && allowed.has(sub)) return { ok: true, args };
+    if (NESTED_GROUPS_LISTED_BARE.has(group) && args.slice(2).every((word) => word.startsWith("-") && word !== "--")) {
+      return { ok: true, args };
+    }
     return refuse();
   }
   if (command === "search" && args.some((word) => SEARCH_WRITE_FLAGS.has(word))) return refuse();

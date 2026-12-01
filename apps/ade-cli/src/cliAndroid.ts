@@ -279,6 +279,12 @@ const ANDROID_VERB_ALIASES: Readonly<Record<string, string>> = {
   windows: "window",
 };
 
+/** Every verb `ade android` takes, every spelling: its flag table's and its aliases'. */
+export const ANDROID_VERBS: ReadonlySet<string> = new Set([
+  ...Object.keys(ANDROID_VERB_FLAGS),
+  ...Object.keys(ANDROID_VERB_ALIASES),
+]);
+
 /**
  * The input verbs that take `--no-record` (`ade apple`'s): this call does not
  * start an automatic recording. A recording that runs still shows it.

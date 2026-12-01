@@ -98,6 +98,7 @@ import { buildGithubIssuePlan } from "./cliGithubIssue";
 import { buildJiraPlan } from "./cliJira";
 import { buildIssuePlan } from "./cliIssue";
 import { buildCodePlan, buildMessagesPlan, buildPasswordsPlan, formatPasswords, formatPasswordsCode, formatSecretsExec } from "./cliPasswords";
+import { flagValueVerbRepair, withFlagValueVerbsMoved } from "./cliFlagValueVerbs";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -1978,7 +1979,11 @@ function buildHelpPlan(
 }
 
 function helpKeyWithSubcommand(primaryKey: string, args: readonly string[]): string {
-  const subcommand = args.find((arg) => arg !== "--" && !arg.startsWith("-"));
+  // The verb a value flag written before it hid, by the plan's rule, so
+  // `linear --issue-id X issue --help` names `linear issue`, not `linear x`.
+  // Help runs nothing, so the move needs no failed build and may name a write.
+  const words = withFlagValueVerbsMoved([primaryKey, ...args])?.slice(1) ?? args;
+  const subcommand = words.find((arg) => arg !== "--" && !arg.startsWith("-"));
   if (!subcommand) return primaryKey;
   const normalizedSubcommand = subcommand.toLowerCase();
   if (primaryKey === "new" && normalizedSubcommand === "cli") return "new chat";
@@ -9894,6 +9899,18 @@ function resolveStashSelectionForCli(listResult: unknown, stashRef: string | nul
   );
 }
 
+/** `ade git stash <action>`: the tool each action calls. */
+const GIT_STASH_TOOL_BY_ACTION: Record<string, string> = {
+  push: "stash_push",
+  save: "stash_push",
+  list: "list_stashes",
+  ls: "list_stashes",
+  apply: "stash_apply",
+  pop: "stash_pop",
+  drop: "stash_drop",
+  clear: "stash_clear",
+};
+
 function buildGitPlan(args: string[]): CliPlan {
   const sub = firstStandalonePositional(args) ?? "status";
   if (sub === "actions") {
@@ -10182,17 +10199,7 @@ function buildGitPlan(args: string[]): CliPlan {
     const stashRef = readValue(args, ["--ref", "--stash-ref"]) ?? firstPositional(args);
     const message = readValue(args, ["--message", "-m"]);
     const includeUntracked = !readFlag(args, ["--tracked-only"]);
-    const toolNameByAction: Record<string, string> = {
-      push: "stash_push",
-      save: "stash_push",
-      list: "list_stashes",
-      ls: "list_stashes",
-      apply: "stash_apply",
-      pop: "stash_pop",
-      drop: "stash_drop",
-      clear: "stash_clear",
-    };
-    const toolName = toolNameByAction[action];
+    const toolName = GIT_STASH_TOOL_BY_ACTION[action];
     if (!toolName) throw new CliUsageError(`Unknown stash action '${action}'. Use push, list, apply, pop, drop or clear (daex help git).`);
     const stashRefTool =
       toolName === "stash_apply" || toolName === "stash_pop" || toolName === "stash_drop";
@@ -10589,6 +10596,18 @@ function publishableArtifact(artifact: JsonObject) {
   };
 }
 
+/** `ade prs <verb> <pr>` verbs that call one PR action with the PR id alone. */
+const PR_SCALAR_ACTIONS: Record<string, string> = {
+  status: "getStatus",
+  files: "getFiles",
+  "action-runs": "getActionRuns",
+  reviews: "getReviews",
+  threads: "getReviewThreads",
+  deployments: "getDeployments",
+  github: "openInGitHub",
+  "conflict-analysis": "getConflictAnalysis",
+};
+
 function buildPrPlan(args: string[], explicitProjectRoot: string | null = null): CliPlan {
   const sub = firstPositional(args) ?? "list";
   if (sub === "actions")
@@ -10907,22 +10926,12 @@ function buildPrPlan(args: string[], explicitProjectRoot: string | null = null):
     };
   }
 
-  const scalarPrActions: Record<string, string> = {
-    status: "getStatus",
-    files: "getFiles",
-    "action-runs": "getActionRuns",
-    reviews: "getReviews",
-    threads: "getReviewThreads",
-    deployments: "getDeployments",
-    github: "openInGitHub",
-    "conflict-analysis": "getConflictAnalysis",
-  };
-  if (scalarPrActions[sub]) {
+  if (PR_SCALAR_ACTIONS[sub]) {
     const id = requireValue(prId ?? firstPositional(args), "prId");
     return {
       kind: "execute",
       label: `PR ${sub}`,
-      steps: [actionArgsListStep("result", "pr", scalarPrActions[sub]!, [id])],
+      steps: [actionArgsListStep("result", "pr", PR_SCALAR_ACTIONS[sub]!, [id])],
     };
   }
   if (sub === "update-description")
@@ -14535,6 +14544,7 @@ function buildChatPlan(args: string[]): CliPlan {
       steps,
     };
   }
+  // A verb added here must be added to the `chat` verb set in cliFlagValueVerbs.ts (machine targeting relies on it).
   return refuseUnknownSubcommand("chat", "chat", sub);
 }
 
@@ -22980,6 +22990,7 @@ function buildSecretsPlan(args: string[], target: { remote: boolean } = { remote
       steps: [listActionsStep("result", "project_secret")],
     };
   }
+  // A verb added here must be added to the `secrets` verb set in cliFlagValueVerbs.ts (machine targeting relies on it).
   throw new CliUsageError("secrets supports list, get, set, copy, request, delete, or actions.");
 }
 
@@ -23139,6 +23150,7 @@ function buildProvidersPlan(args: string[], machineName: string | null = null): 
     };
   }
   if (group !== "accounts" && group !== "account") {
+    // A verb added here must be added to the `providers` verb set in cliFlagValueVerbs.ts (machine targeting relies on it).
     throw new CliUsageError(
       "providers supports `status`, `accounts <list|add|remove|default>` or `actions`.",
     );
@@ -25452,13 +25464,35 @@ function versionOutput(): string {
   return `${BRAND.LEGACY_CLI} ${VERSION}\n`;
 }
 
+type CliPlanOptions = Pick<GlobalOptions, "socketPath" | "projectRoot"> & Partial<Pick<GlobalOptions, "json" | "machine" | "machineProject" | "machineWorkCopy">>;
+
+/**
+ * The plan for `command`. When that fails with a usage error and a value flag
+ * hid the verb, the plan of the verb-first argv if it only reads; a command
+ * that changes anything, or a read whose verb-first build fails too, keeps
+ * the error as typed, with where its verb goes (cliFlagValueVerbs.ts).
+ */
 function buildCliPlan(
   command: string[],
-  options: Pick<GlobalOptions, "socketPath" | "projectRoot"> & Partial<Pick<GlobalOptions, "json" | "machine" | "machineProject" | "machineWorkCopy">> = {
-    socketPath: null,
-    projectRoot: null,
-  },
+  options: CliPlanOptions = { socketPath: null, projectRoot: null },
 ): CliPlan {
+  try {
+    return buildCliPlanAsTyped(command, options);
+  } catch (error) {
+    const repair = error instanceof CliUsageError ? flagValueVerbRepair(command) : null;
+    if (!repair) throw error;
+    const typedError = new CliUsageError(`${(error as CliUsageError).message} ${repair.hint}`);
+    if (!repair.reads) throw typedError;
+    try {
+      return buildCliPlanAsTyped(repair.command, options);
+    } catch (repairedError) {
+      // The verb-first build's own error would describe an argv nobody typed.
+      throw repairedError instanceof CliUsageError ? typedError : repairedError;
+    }
+  }
+}
+
+function buildCliPlanAsTyped(command: string[], options: CliPlanOptions): CliPlan {
   const args = [...command];
   if (args[0] === "--version" || args[0] === "-v") {
     return { kind: "help", text: versionOutput() };
@@ -45346,6 +45380,9 @@ async function runCli(
     if (isChatLocateCommand(parsed.command)) return await runChatLocate(parsed);
     if (isDevicesCommand(parsed.command)) return await runDevicesCommand(parsed);
     if (!parsed.options.machine) {
+      // `parsed.command` is the argv the plan reads: machine targeting puts
+      // first a read's verb that a value flag hid, so a chat found elsewhere
+      // is sent the same command whichever way it was typed.
       const sessionId = chatIdForLookup(parsed);
       return sessionId ? await runChatHereThenElsewhere(parsed, sessionId) : await runParsedCli(parsed);
     }
@@ -46297,6 +46334,14 @@ export {
   BROWSER_VALUE_FLAGS,
   MAC_DESKTOP_VALUE_FLAGS,
   VALUE_CARRIER_FLAGS,
+  // The tables cliFlagValueVerbs.ts builds verb sets from.
+  BROWSER_SESSION_ACTION_MODES,
+  CHAT_SELF_REPORT_SUBCOMMANDS,
+  CLOUD_ON_COMPUTER_PLANS,
+  GIT_STASH_TOOL_BY_ACTION,
+  LINEAR_SET_FIELD_COMMANDS,
+  PR_SCALAR_ACTIONS,
+  SCHEDULED_WORK_OPERATIONS,
   buildCliPlan,
   resolveSnoozeUntilIso,
   checkLinearReadiness,
