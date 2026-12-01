@@ -1731,15 +1731,21 @@ let droidSavedLoginChecking: string | null = null;
  */
 const DROID_UNKNOWN_ANSWER_TTL_MS = 5 * 60_000;
 
-function noteDroidSavedLoginAnswer(stampBefore: string, answer: CliSignInLiveCheck): void {
+/**
+ * Keeps a check's answer for the login on disk; false when the answer is not
+ * that login's (a sign-in landed while the check ran), so nothing may act on it.
+ */
+function noteDroidSavedLoginAnswer(stampBefore: string, answer: CliSignInLiveCheck): boolean {
   // A live login can be renewed by the check itself, which rewrites its file:
   // the answer holds for the files as the check left them too.
   const stampAfter = droidSavedLoginStamp();
-  droidSavedLoginAnswer = { stamp: stampAfter, state: answer.state, reason: answer.reason, at: Date.now() };
   if (stampAfter !== stampBefore && answer.state === "signed-out") {
     // A sign-in landed while the check ran: its answer is not this login's.
     droidSavedLoginAnswer = null;
+    return false;
   }
+  droidSavedLoginAnswer = { stamp: stampAfter, state: answer.state, reason: answer.reason, at: Date.now() };
+  return true;
 }
 
 /**
@@ -1778,7 +1784,8 @@ export function droidSavedLoginVerdict(): CliSignInLiveCheck | null {
     .then((doctor) => {
       if (droidSavedLoginChecking === stamp) droidSavedLoginChecking = null;
       const answer: CliSignInLiveCheck = doctor ?? { state: "unknown", reason: "Droid could not check its sign-in." };
-      noteDroidSavedLoginAnswer(stamp, answer);
+      // An old login's "signed out" must not mark the new one signed out.
+      if (!noteDroidSavedLoginAnswer(stamp, answer)) return;
       if (answer.state === "signed-in") reportProviderRuntimeReady("droid");
       if (answer.state === "signed-out") {
         reportProviderRuntimeAuthFailure("droid", answer.reason ?? "Droid's saved sign-in no longer works. Sign in to Droid again.");
@@ -1810,8 +1817,8 @@ export async function checkCliSignInLive(cli: "claude" | "codex" | "droid"): Pro
     const doctor = await droidDoctorSignIn(pinned);
     if (doctor) {
       // The status read's background check keys on the same login.
-      noteDroidSavedLoginAnswer(stamp, doctor);
-      return doctor;
+      if (noteDroidSavedLoginAnswer(stamp, doctor)) return doctor;
+      return { state: "unknown", reason: `Droid signed in again while ${BRAND.NAME} checked. Check again.` };
     }
     // A copy whose doctor gave no answer this can read: the check is that it
     // runs and its saved sign-in is there.
