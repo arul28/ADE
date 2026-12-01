@@ -129,7 +129,7 @@ and wakes you if you are idle. Two opt-outs, used only when the user asks:
   to you when it finishes.
 - `--no-parent`: a separate top-level chat that does not report back.
 
-DAEX Free Models (`opencode/ade-free/<alias>`) run only in a chat of its own:
+A DAEX Free Model (`opencode/ade-free/<alias>`) runs only in a chat of its own:
 a chat you start under yourself on one is refused at creation (with or
 without `--no-report`), and so is your message to such a chat linked to you.
 Use `--no-parent` for one, and only when the user asks.

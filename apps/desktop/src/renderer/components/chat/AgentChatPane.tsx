@@ -7600,31 +7600,6 @@ export function AgentChatPane({
   // subagent view. Memoized so the transcript list keeps its memo.
   // A subagent's transcript, or a chat ADE started under another one: nobody's to show a card in.
   const isSubagentView = subagentView != null || Boolean(selectedSession?.orchestrationParentSessionId) || selectedSession?.spawnKind === "subagent";
-  const chatCloudInstanceId = chatCloudLane?.instanceId ?? null;
-  // Pricing v3: the account's cloud iPhone when this chat holds it (the brain
-  // that drives it names the chat that started it or made its latest call).
-  // Ads and the proof below follow it, on any machine. A boolean and a string
-  // from the two stores, so the pane re-renders only when the answer changes.
-  const phonePriced = useCloudAccountPhonePriced(!isSubagentView && renderedSessionId != null);
-  const heldPhoneId = useCloudPhoneHeldBy(isSubagentView ? null : renderedSessionId, phonePriced);
-  // Only the brain that drives the phone names its chat. The chat reads the
-  // phone through its own machine when it opens and when each turn ends (its
-  // agent starts and drives the phone in turns), also on the tab's machine:
-  // the top bar's 30 s read is too late for the message sent right after. One
-  // read per turn end, only for an account with the phone; nothing while a
-  // turn runs, no timer.
-  const renderedChatPinRef = useRef(renderedChatRuntimePin);
-  renderedChatPinRef.current = renderedChatRuntimePin;
-  const phoneReadAtTurnEnd = phonePriced
-    && renderedSessionId != null
-    && !isSubagentView
-    && renderedChatPinKey != null
-    // ADE Cloud as a machine has no brain to ask (a computer's own pin does).
-    && !isAdeCloudBinding(renderedChatRuntimePin);
-  useEffect(() => {
-    if (!phoneReadAtTurnEnd || turnActive) return;
-    void readCloudPhoneStatus(renderedChatPinRef.current).catch(() => undefined);
-  }, [phoneReadAtTurnEnd, renderedSessionId, renderedChatPinKey, turnActive]);
   // An ADE Free Models chat (`shared/adeFreeModels.ts`), on any machine: it
   // runs only while someone has it open, so the open pane tells the account
   // server (account level, by chat id), and its replies get sponsored cards.
@@ -7651,6 +7626,32 @@ export function AgentChatPane({
   // keeps the subagent rule above. A send's proof and timed-card presence
   // follow the slot.
   const sponsoredSlotHidden = subagentView != null || (isSubagentView && !freeModelChat);
+  const chatCloudInstanceId = chatCloudLane?.instanceId ?? null;
+  // Pricing v3: the account's cloud iPhone when this chat holds it (the brain
+  // that drives it names the chat that started it or made its latest call).
+  // Ads and the proof below follow it, on any machine, in every chat that
+  // shows the card. A boolean and a string from the two stores, so the pane
+  // re-renders only when the answer changes.
+  const phonePriced = useCloudAccountPhonePriced(!sponsoredSlotHidden && renderedSessionId != null);
+  const heldPhoneId = useCloudPhoneHeldBy(sponsoredSlotHidden ? null : renderedSessionId, phonePriced);
+  // Only the brain that drives the phone names its chat. The chat reads the
+  // phone through its own machine when it opens and when each turn ends (its
+  // agent starts and drives the phone in turns), also on the tab's machine:
+  // the top bar's 30 s read is too late for the message sent right after. One
+  // read per turn end, only for an account with the phone; nothing while a
+  // turn runs, no timer.
+  const renderedChatPinRef = useRef(renderedChatRuntimePin);
+  renderedChatPinRef.current = renderedChatRuntimePin;
+  const phoneReadAtTurnEnd = phonePriced
+    && renderedSessionId != null
+    && !sponsoredSlotHidden
+    && renderedChatPinKey != null
+    // ADE Cloud as a machine has no brain to ask (a computer's own pin does).
+    && !isAdeCloudBinding(renderedChatRuntimePin);
+  useEffect(() => {
+    if (!phoneReadAtTurnEnd || turnActive) return;
+    void readCloudPhoneStatus(renderedChatPinRef.current).catch(() => undefined);
+  }, [phoneReadAtTurnEnd, renderedSessionId, renderedChatPinKey, turnActive]);
   const cloudAdsProofRef = useRef<CloudAdsProofTarget>({ sessionId: null, instanceId: null, phoneId: null });
   cloudAdsProofRef.current = sponsoredSlotHidden
     ? { sessionId: null, instanceId: null, phoneId: null }

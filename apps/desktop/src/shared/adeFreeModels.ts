@@ -95,15 +95,15 @@ export function chatReportsToParent(session: {
   return session?.spawnKind === "subagent" && Boolean(session.orchestrationParentSessionId?.trim());
 }
 
-const OWN_CHAT_RULE = `${BRAND.NAME} Free Models run only in a chat of its own, not in a chat that reports to another chat.`;
+const OWN_CHAT_RULE = `A ${BRAND.NAME} Free Model runs only in a chat of its own, not in a chat that reports to another chat.`;
 /** A turn of a chat that reports to a parent, or a model switch to one there. */
 export const ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE = `${OWN_CHAT_RULE} Take this chat over (Stop reports), or start a new chat.`;
 /** A parent's message to its chat on one that does not report: told to the parent's agent. */
 export const ADE_FREE_MODELS_PARENT_MESSAGE_REFUSED =
-  `${BRAND.NAME} Free Models run only in a chat of its own, so this chat takes no messages from its parent chat. Use another model for a chat that works for you.`;
+  `A ${BRAND.NAME} Free Model runs only in a chat of its own, so this chat takes no messages from its parent chat. Use another model for a chat that works for you.`;
 /** A new chat on one with a parent that it reports to, or that an agent starts under itself (`daex chat create`). */
 export const ADE_FREE_MODELS_REPORTING_CREATE_MESSAGE =
-  `${BRAND.NAME} Free Models run only in a chat of its own. Start this chat with no parent chat (--no-parent in the CLI), or pick another model.`;
+  `A ${BRAND.NAME} Free Model runs only in a chat of its own. Start this chat with no parent chat (--no-parent in the CLI), or pick another model.`;
 /** Making a chat on one report to a parent (Report back, `daex chat promote`, `daex chat set-parent`). */
 export const ADE_FREE_MODELS_REPORTING_CHANGE_MESSAGE = `${OWN_CHAT_RULE} Pick another model for this chat first.`;
 /** The model picker's line on a Free Models row in a chat that reports to its parent. */

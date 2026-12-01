@@ -320,8 +320,10 @@ export const ModelPicker = memo(function ModelPicker({
   const adeFreeLockedRef = useRef(adeFreeLocked);
   adeFreeLockedRef.current = adeFreeLocked;
   const adeFreeBlocked = adeFreeIdsKey !== "" && adeFreeModelsBlockedInChat;
-  const adeFreeBlockedRef = useRef(adeFreeBlocked);
-  adeFreeBlockedRef.current = adeFreeBlocked;
+  // The chat's own answer, not the picker's account state: a closed picker
+  // drops that state, and a pick that waited on a sheet checks the chat again.
+  const adeFreeBlockedInChatRef = useRef(adeFreeModelsBlockedInChat);
+  adeFreeBlockedInChatRef.current = adeFreeModelsBlockedInChat;
   // The chat's block wins over the account's lock: unlocking would not let this chat run them.
   const adeFreeLock = useMemo<AdeFreeRowLock | null>(() => {
     if (adeFreeBlocked) return { line: ADE_FREE_MODELS_REPORTING_ROW_LINE, dimmed: true };
@@ -585,20 +587,24 @@ export const ModelPicker = memo(function ModelPicker({
           ...(options.serviceTier === "fast" ? { serviceTier: "standard" as const } : {}),
         }
         : options;
-      const commit = () => {
-        if (selection) onChange(modelId, selection);
-        else onChange(modelId);
-      };
       // A chat that reports to its parent never runs one: say why, pick nothing.
-      if (isAdeFreeModelId(modelId) && adeFreeBlockedRef.current) {
+      const refusedInThisChat = (): boolean => {
+        if (!isAdeFreeModelId(modelId) || !adeFreeBlockedInChatRef.current) return false;
         showToast({
           id: "model-picker-ade-free-blocked",
           tone: "warning",
           title: "This model is not available in this chat",
           message: ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE,
         });
-        return;
-      }
+        return true;
+      };
+      // Also after a sheet: the chat may have started to report while it was open.
+      const commit = () => {
+        if (refusedInThisChat()) return;
+        if (selection) onChange(modelId, selection);
+        else onChange(modelId);
+      };
+      if (refusedInThisChat()) return;
       // A locked ADE Free Model is never picked: the unlock sheet first, then
       // the consent sheet if the account hasn't said yes, then the pick.
       if (isAdeFreeModelId(modelId) && adeFreeLockedRef.current) {
@@ -614,9 +620,7 @@ export const ModelPicker = memo(function ModelPicker({
       if (isAdeFreeModelId(modelId) && adeFreeConsentRef.current !== "granted") {
         setOpen(false);
         void askAdeFreeModelsConsent().then((granted) => {
-          if (!granted) return;
-          if (selection) onChange(modelId, selection);
-          else onChange(modelId);
+          if (granted) commit();
         });
         return;
       }
