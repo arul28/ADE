@@ -3233,6 +3233,40 @@ describe("createAgentChatService", () => {
       expect(persisted.provider).toBe("opencode");
     });
 
+    // A chat that reports to its parent shows no sponsored card, and the first
+    // message of an agent's chat comes from the parent. Neither is created on
+    // a free model.
+    it("refuses a free-model chat under a parent when it would report or an agent starts it", async () => {
+      const { service, sessionService } = createService();
+      const parent = await service.createSession({ laneId: "lane-1", provider: "claude", model: "sonnet" });
+      const freeModelChild = {
+        laneId: "lane-1",
+        provider: "opencode" as const,
+        model: "",
+        modelId: "opencode/ade-free/deepseek-v4.1-flash",
+        orchestrationParentSessionId: parent.id,
+      };
+      const chatStateFiles = () => fs.readdirSync(path.join(tmpRoot, ".ade", "cache", "chat-sessions"))
+        .filter((file) => file.endsWith(".json"));
+      const filesBefore = chatStateFiles();
+
+      await expect(service.createSession({ ...freeModelChild, spawnKind: "subagent" }))
+        .rejects.toThrow(/free model/i);
+      await expect(service.createSession({
+        ...freeModelChild,
+        spawnKind: "peer",
+        runtimeActor: { kind: "agent", chatSessionId: parent.id },
+      })).rejects.toThrow(/free model/i);
+
+      expect((await service.listSessions("lane-1")).map((row) => row.sessionId)).toEqual([parent.id]);
+      expect(sessionService.create).toHaveBeenCalledTimes(1);
+      expect(chatStateFiles()).toEqual(filesBefore);
+
+      // A person's own peer chat under the same parent may use the free model.
+      const peer = await service.createSession({ ...freeModelChild, spawnKind: "peer" });
+      expect(peer).toMatchObject({ modelId: freeModelChild.modelId, spawnKind: "peer" });
+    });
+
     // The resume case from issue 1205: reopening a thread by key sends no first
     // message, so if the persona is not persisted nothing carries it back.
     it("re-applies host instructions and settingSources after a reconstruct", async () => {

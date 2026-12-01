@@ -979,7 +979,8 @@ function buildSlashCommands(
 
 // Clipped when it gives up width, so its label never runs over the next chip.
 const COMPOSER_TOOLBAR_PICKER_TRIGGER = "max-w-[min(9.5rem,34vw)] shrink min-w-0 overflow-hidden";
-const COMPOSER_MODEL_TRIGGER = "ade-chat-composer-model-trigger max-w-[min(9.5rem,34vw)] shrink min-w-[4.5rem]";
+// Its width limit follows the width of the prompt box (`.ade-chat-composer-model-trigger` in `index.css`).
+const COMPOSER_MODEL_TRIGGER = "ade-chat-composer-model-trigger shrink min-w-[4.5rem]";
 
 /**
  * Which machine this chat is executing on, next to the model and thinking-level
@@ -2517,6 +2518,7 @@ function AgentChatComposerImpl({
   providerRuntimeMissing,
   allowCliOnlyModels = false,
   offersAdeFreeModels = false,
+  adeFreeModelsBlockedInChat = false,
   openCodeAssumed = false,
   listsHarnessPresets = true,
   onOpenHarnessSettings,
@@ -2761,6 +2763,8 @@ function AgentChatComposerImpl({
   allowCliOnlyModels?: boolean;
   /** The model picker may offer ADE Free Models (a chat a person watches; see ModelPicker). */
   offersAdeFreeModels?: boolean;
+  /** The chat reports to its parent: its picker shows ADE Free Models as unavailable (see ModelPicker). */
+  adeFreeModelsBlockedInChat?: boolean;
   /** The chat runs where OpenCode is always there (a new chat on ADE Cloud; see ModelPicker). */
   openCodeAssumed?: boolean;
   /** False on a tracked-CLI launch, where a preset would be dropped anyway. */
@@ -9001,6 +9005,7 @@ function AgentChatComposerImpl({
             catalogScopeKey={modelCatalogScopeKey}
             allowCliOnlyModels={allowCliOnlyModels}
             offersAdeFreeModels={offersAdeFreeModels}
+            adeFreeModelsBlockedInChat={adeFreeModelsBlockedInChat}
             openCodeAssumed={openCodeAssumed}
             listsHarnessPresets={listsHarnessPresets}
             {...(onOpenHarnessSettings ? { onOpenHarnessSettings } : {})}
@@ -9065,7 +9070,7 @@ function AgentChatComposerImpl({
         />
       ) : null}
     </div>
-  ), [activeHarnessPreset, activeHarnessPresetId, adeCloudLane, allowCliOnlyModels, availableModelIds, composerMachineName, constrainModelSelection, copilotAutoTier, copilotAutoTierPending, copilotContextTier, cursorCloudServiceTier, cursorCloudSessionActive, cursorRuntime, daybreakControl, effectiveFastTier, effortSelectionLocked, fastModeActive, fastModeAllowed, fastModeSupported, fastModeUnavailableReason, fastTier, fixedModelLabel, handleReasoningEffortPickerChange, hideModelControls, laneMove, modelAccessory, listsHarnessPresets, machineChipAction, modelCatalogScopeKey, modelEmptyLabel, modelHint.chip, modelId, modelPickerOpenRequestKey, modelRuntimePin, modelSelectionLocked, nativeControlPanel, offersAdeFreeModels, openCodeAssumed, onCopilotAutoTierChange, onCopilotContextTierChange, onCursorCloudServiceTierChange, onFastModeChange, onFastModeLocked, onModelChange, onModelPickerOpenRequestHandled, onOpenAiSettings, onOpenHarnessSettings, onParallelSlotExecutionModeChange, onParallelSlotFastModeChange, onParallelSlotModelChange, onParallelSlotReasoningChange, parallelChatMode, parallelConfiguringIndex, parallelLaunchBusy, parallelModelSlots, parallelSlotExecutionMode, parallelSlotExecutionModeOptions, providerAuthStatus, providerRuntimeMissing, reasoningEffort, reasoningModelId, reasoningTiers, runtimeCatalogTick, sessionId, turnActive, ultrathinkControl]);
+  ), [activeHarnessPreset, activeHarnessPresetId, adeCloudLane, allowCliOnlyModels, availableModelIds, composerMachineName, constrainModelSelection, copilotAutoTier, copilotAutoTierPending, copilotContextTier, cursorCloudServiceTier, cursorCloudSessionActive, cursorRuntime, daybreakControl, effectiveFastTier, effortSelectionLocked, fastModeActive, fastModeAllowed, fastModeSupported, fastModeUnavailableReason, fastTier, fixedModelLabel, handleReasoningEffortPickerChange, hideModelControls, laneMove, modelAccessory, listsHarnessPresets, machineChipAction, modelCatalogScopeKey, modelEmptyLabel, modelHint.chip, modelId, modelPickerOpenRequestKey, modelRuntimePin, modelSelectionLocked, nativeControlPanel, offersAdeFreeModels, adeFreeModelsBlockedInChat, openCodeAssumed, onCopilotAutoTierChange, onCopilotContextTierChange, onCursorCloudServiceTierChange, onFastModeChange, onFastModeLocked, onModelChange, onModelPickerOpenRequestHandled, onOpenAiSettings, onOpenHarnessSettings, onParallelSlotExecutionModeChange, onParallelSlotFastModeChange, onParallelSlotModelChange, onParallelSlotReasoningChange, parallelChatMode, parallelConfiguringIndex, parallelLaunchBusy, parallelModelSlots, parallelSlotExecutionMode, parallelSlotExecutionModeOptions, providerAuthStatus, providerRuntimeMissing, reasoningEffort, reasoningModelId, reasoningTiers, runtimeCatalogTick, sessionId, turnActive, ultrathinkControl]);
   const contextUsageDial = useMemo(() => (!parallelChatMode && usageViewModel ? (
 
       <ContextUsageDial

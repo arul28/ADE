@@ -4723,6 +4723,12 @@ button, [role="button"] {
   line-height: 1;
 }
 
+/* The model name is cut short in a narrow prompt box; a wide box (the rule
+   at 561px below) has room for the whole name. */
+.ade-chat-composer-model-trigger {
+  max-width: min(9.5rem, 34vw);
+}
+
 .ade-chat-composer-footer :is(
   [data-model-picker-trigger],
   [data-reasoning-effort-picker-trigger],
@@ -4952,6 +4958,10 @@ button, [role="button"] {
   .ade-chat-composer-fast-toggle {
     min-width: 2.75rem;
     padding-inline: 0.375rem;
+  }
+
+  .ade-chat-composer-model-trigger {
+    max-width: 16rem;
   }
 }
 

@@ -1294,6 +1294,19 @@ the only caller of `inference.trygravity.ai`.
   over like a request that went, a day's requests' worth of times.
 - **Not for unattended work:** a DAEX Cloud automation can't be saved with
   one of these models, and a run of an older rule fails with the reason.
+- **Only a chat of its own:** where a card can show, these models run; where
+  it can't, they don't. A chat that reports to a parent chat (`subagent`
+  with a parent, `chatReportsToParent` in `shared/adeFreeModels.ts`) shows no
+  card, so no client sends its look (`/cloud/free-models/seen`) and its brain
+  refuses its turns, a switch to one of these models, and making such a chat
+  report; the model pickers list them greyed with the reason. A new chat on
+  one is refused, on the model the chat would store, when it would report or
+  an agent starts it under itself (`--no-parent` makes a chat of its own). A
+  chat that stopped reports to its parent (`peer`) is its own: it runs them
+  with cards, and its parent's message is refused with its own sentence, so
+  it never becomes a helper again. A chat of its own keeps its look while the
+  person reads one of its subagents' transcripts. The apps and the chat's
+  brain hold this rule.
 - **Network:** a card request in one of these chats from the network of the
   account's own DAEX Cloud computers (`cloudNetworkOf` `own`) gets no card,
   sends nothing to Gravity and starts no meter over, whatever Pricing v3

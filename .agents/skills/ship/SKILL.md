@@ -221,6 +221,16 @@ blockers until captured; never mark them proven from simulated tests. A stack
 entry cannot reach `ready-stacked` while any of them is required at its position
 and still uncaptured — record it as `blocked` with the scenario id, or defer it
 to a named higher layer in `deferredProofScenarios`.
+Before you record any platform proof as external or uncaptured, list the
+account's machines and devices (`daex machines list --projects --text`, `daex
+devices --text`). If a suitable one is online, capture the proof there
+yourself with `--machine` (skills **daex-cli-control-plane**,
+**daex-computer-use**); you need the person's yes for that machine once
+(`daex chat ask`, naming it and why), and while it is unanswered the scenario
+stays `blocked` with that question as its next step. Leave for the person
+only what needs their hands (a keypress no DAEX surface can make, such as a
+global shortcut on a Mac; a permission or password prompt; a clean-host
+install), as a short concrete list in the blocked summary.
 
 **Demo proof gate.** Before the merge, ask: would this change make a good
 demo? A new feature or a visible improvement someone would want to see in
