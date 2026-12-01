@@ -35,6 +35,8 @@ export const SETTINGS_TAB_IDS = [
   // Lanes you shared with other accounts, lanes shared with you, and the
   // rights a new share starts from.
   "sharing",
+  // Every project on the account and its copies on each computer.
+  "projects",
   "chat",
   "agents",
   // GitHub, Linear, Jira and the MCP servers, on one page. It took in the
@@ -182,7 +184,7 @@ export function isThisComputerOnlyTab(tab: SettingsTabId): boolean {
  * You pages that follow no machine at all: the account's own data, read
  * through this desktop's brain. They show no "settings for <remote>" banner.
  */
-export const ACCOUNT_ONLY_TAB_IDS: readonly SettingsTabId[] = ["ade-mcp", "ade-cloud", "sharing"];
+export const ACCOUNT_ONLY_TAB_IDS: readonly SettingsTabId[] = ["ade-mcp", "ade-cloud", "sharing", "projects"];
 
 export function isAccountOnlyTab(tab: SettingsTabId): boolean {
   return ACCOUNT_ONLY_TAB_IDS.includes(tab);
@@ -219,6 +221,7 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   { id: "account", label: "Account", group: "account" },
   { id: "stats", label: "Usage", description: "Spend and pacing across your providers and machines.", group: "account" },
   { id: "sharing", label: "Sharing", description: "Lanes you share with other people, and lanes they share with you.", group: "account" },
+  { id: "projects", label: "Projects", description: "Every project on your account, and its copy on each computer.", group: "account" },
 
   // ── App ─────────────────────────────────────────────────────────────────
   { id: "chat", label: "Chat", description: "How the chat transcript reads, and what the composer does.", group: "app" },
@@ -411,6 +414,19 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     scope: "account",
     web: "hidden",
     group: "Sharing",
+  },
+
+  // ── Projects ─────────────────────────────────────────────────────────────
+  // The account's list; each copy's size is read from its own machine.
+  {
+    id: "projects.list",
+    label: "Your projects",
+    keywords: ["projects", "repositories", "repos", "copies", "computers", "folders", "where", "disk", "size", "space", "remove", "main copy", "last used"],
+    tab: "projects",
+    anchor: "projects-list",
+    scope: "account",
+    web: "account",
+    group: "Projects",
   },
 
   // ── MCP servers ──────────────────────────────────────────────────────────

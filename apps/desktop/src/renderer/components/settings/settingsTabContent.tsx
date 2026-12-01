@@ -29,6 +29,7 @@ import { KeepAwakeSection } from "./KeepAwakeSection";
 import { TerminalShellSection } from "./TerminalShellSection";
 import { AdeMcpPage } from "./AdeMcpPage";
 import { SharingSettingsPage } from "../laneShare/SharingSettingsPage";
+import { ProjectsSettingsPage } from "./projects/ProjectsSettingsPage";
 import { BackgroundServiceSection } from "./BackgroundServiceSection";
 import { CaptureGestureSection } from "./CaptureGestureSection";
 import { LinearIntegrationSection } from "./LinearIntegrationSection";
@@ -632,6 +633,9 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   // Account-wide lists read through the tab's bound runtime (it asks the
   // account directory); edits of a share go to the machine that holds it.
   sharing: [{ entryIds: "tab", render: () => <SettingsColumn wide><SharingSettingsPage /></SettingsColumn> }],
+  // The account's projects. The list is the account's (no pin); each copy's
+  // size is read through that copy's own pin (`ProjectsSettingsPage`).
+  projects: [{ entryIds: "tab", render: () => <SettingsColumn wide><ProjectsSettingsPage /></SettingsColumn> }],
   // Passwords & Secrets is the account's, read on this computer: its brain
   // answers through `passwords.call`, with or without a project open, and
   // whichever machine the project tab is bound to.
