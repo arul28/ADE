@@ -255,20 +255,25 @@ function landingContext(): (() => Record<string, string>) | undefined {
     landing = null;
   }
   const arrival = readMarketingLanding(window.location.href, document.referrer);
-  if (!landing) {
-    landing = marketingLandingProperties(arrival);
+  // A new landing is written to session storage only once the page has seen
+  // a person, like the first touch below.
+  let landingSaved = landing !== null;
+  const sessionLanding = landing ?? marketingLandingProperties(arrival);
+  const saveLanding = () => {
+    if (landingSaved) return;
+    landingSaved = true;
     try {
-      window.sessionStorage.setItem(LANDING_STORAGE_KEY, JSON.stringify(landing));
+      window.sessionStorage.setItem(LANDING_STORAGE_KEY, JSON.stringify(sessionLanding));
     } catch {
       // Without session storage the landing lives for this page load only.
     }
-  }
-  const sessionLanding = landing;
+  };
   // This page load's arrival can be the first touch once. After an opt-out
   // clears it, a later opt-in on the same page does not bring it back. It is
   // written only once the page has seen a person (`markHuman`); until then the
   // held events carry it from memory.
   persistArrivalFirstTouch = () => {
+    saveLanding();
     if (arrivalUsed) return;
     arrivalUsed = true;
     try {
@@ -281,6 +286,7 @@ function landingContext(): (() => Record<string, string>) | undefined {
   };
   return () => {
     let firstTouch: Record<string, string> | null = null;
+    if (humanVerified) saveLanding();
     try {
       const stored = window.localStorage.getItem(FIRST_TOUCH_STORAGE_KEY);
       if (stored) {
