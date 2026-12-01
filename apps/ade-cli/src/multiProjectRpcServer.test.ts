@@ -5030,3 +5030,54 @@ describe("calls from another machine's agents", () => {
     desktop.handler.dispose();
   });
 });
+
+describe("machines.call: the calling chat's tool mark", () => {
+  const STUDIO = { machineKey: "mk-studio", name: "Studio", platform: "darwin" };
+  const shellThere = { name: "run_ade_action", arguments: { domain: "pty", action: "create", args: { remoteWork: {} } } };
+  const statusThere = { name: "run_ade_action", arguments: { domain: "android_emulator", action: "status", args: { remoteWork: {} } } };
+
+  // The mark shows while the call runs there, and stays only when it worked there.
+  it.each([
+    { name: "a shell there that starts", request: shellThere, outcome: "answers" as const, during: ["machine@mk-studio"], after: ["machine@mk-studio"] },
+    { name: "a shell there that fails", request: shellThere, outcome: "fails" as const, during: ["machine@mk-studio"], after: [] },
+    { name: "a status read with no copy there", request: statusThere, outcome: "answers" as const, during: ["android-emulator@mk-studio"], after: [] },
+  ])("$name", async ({ request, outcome, during: expectedDuring, after }) => {
+    const { createSessionToolUseRecord } = await import("../../desktop/src/main/services/sessions/sessionToolUseRecord");
+    const record = createSessionToolUseRecord();
+    const turn = { runtimeState: "running", currentTurnStartedAt: new Date(Date.now() - 60_000).toISOString() } as const;
+    const marks = () => (record.forSession({ id: "caller-chat", ...turn }) ?? []).map((use) => `${use.tool}@${use.machineKey}`);
+    let during: string[] | null = null;
+    const call = vi.fn(async (input: { onSend?: (machine: typeof STUDIO) => void }) => {
+      input.onSend?.(STUDIO);
+      // The mark is noted on the runtime that owns the chat, a tick after the send.
+      await new Promise((resolve) => setImmediate(resolve));
+      during = marks();
+      if (outcome === "fails") throw new Error("Studio went offline.");
+      return { machine: STUDIO, project: null, result: {} };
+    });
+    const { registry } = createRegistry();
+    const handler = createMultiProjectRpcRequestHandler({
+      serverVersion: "test",
+      projectRegistry: registry,
+      scopeRegistry: { get: vi.fn(), getIfBooted: () => null, dispose: vi.fn(), disposeAll: vi.fn() } as unknown as ProjectScopeRegistry,
+      agentMachineBridge: { call, listMachines: vi.fn() } as never,
+      crossScopeChats: { locateChat: async () => ({ runtime: { sessionToolUse: record }, scope: null }) } as never,
+      getAccountUserId: () => "user-1",
+    });
+    try {
+      await handler({ jsonrpc: "2.0", id: 0, method: "ade/initialize", params: { identity: { role: "agent", chatSessionId: "caller-chat" } } });
+      const answer = handler({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "machines.call",
+        params: { machine: "Studio", scope: { kind: "machine" }, request: { method: "ade/actions/call", params: request } },
+      });
+      if (outcome === "fails") await expect(answer).rejects.toThrow(/went offline/);
+      else await answer;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect({ during, after: marks() }).toEqual({ during: expectedDuring, after });
+    } finally {
+      handler.dispose();
+    }
+  });
+});

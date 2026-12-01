@@ -102,6 +102,8 @@ export type AndroidEmulatorService = AndroidEmulatorServiceApi & {
   streamRelaySource: AppleStreamOwningService;
   /** The machine's remote viewer cap in kbit/s: the relay's ceiling for pacing. */
   streamRemoteBitrateKbpsCap: () => number;
+  /** The chats holding an emulator's device lease now (`device/deviceLease.ts`). */
+  deviceLeaseHoldingChats: () => Array<{ chat: string; acquiredAt: string; target: string | null }>;
 };
 
 /** How old a cached "not usable" acceleration answer may be for an emulator step. */
@@ -782,6 +784,7 @@ export function createAndroidEmulatorService(deps: AndroidEmulatorServiceDeps): 
   const service: AndroidEmulatorService = {
     streamRelaySource: laneStreams.relaySource,
     streamRemoteBitrateKbpsCap: laneStreams.remoteBitrateKbpsCap,
+    deviceLeaseHoldingChats: agent.leaseHoldingChats,
 
     getSdkSetupPlan: setup.getSdkSetupPlan,
     installSdk: setup.installSdk,

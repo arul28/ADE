@@ -44,6 +44,8 @@ import {
   type RemoteWorkPrepareWithinResult,
 } from "../../desktop/src/main/services/remoteWork/remoteWorkCopyService";
 import { createRemoteWorkScratchDir, forgetRemoteWorkScratchTerminal, noteRemoteWorkScratchTerminal, removeRemoteWorkScratchDir } from "../../desktop/src/main/services/remoteWork/remoteWorkScratch";
+import { hostDesktopKind } from "../../desktop/src/main/services/sessions/sessionToolUseRecord";
+import type { SessionToolUseTool } from "../../desktop/src/shared/sessionToolUse";
 import {
   createRemoteWorkFiles,
   RemoteWorkFileError,
@@ -93,6 +95,7 @@ import {
   isUserOnlyAdeAction,
   laneEnvironmentSetupDeps,
   listAllowedAdeActionNames,
+  noteCloudPhoneHolderMayHaveMoved,
   scopeAccountStatusForRole,
 } from "../../desktop/src/main/services/adeActions/registry";
 import { adeActionCallerRefusal } from "../../desktop/src/main/services/adeActions/actionPolicy";
@@ -4279,6 +4282,14 @@ const CLOUD_PHONE_SPEND_ACTIONS: ReadonlySet<string> = new Set(CLOUD_PHONE_SPEND
 const CLOUD_PHONE_CHAT_ACTIONS: ReadonlySet<string> = new Set(["getStatus", "stop", "build"]);
 
 /**
+ * Domains whose calls can take or let go of a tool a session holds (a device
+ * lease, the screen's input lease): after each one this project's tool-use
+ * record checks which rows' holds moved. The cloud iPhone is the machine's,
+ * so its calls tell every open project (`noteCloudPhoneHolderMayHaveMoved`).
+ */
+const SESSION_TOOL_HOLD_DOMAINS: ReadonlySet<string> = new Set(["ios_simulator", "android_emulator", "mac_desktop"]);
+
+/**
  * The `cloud` actions that spend money or delete something. The RPC server
  * stamps who is asking on them (see runTool), and each asks for approval
  * unless a person's own client is asking.
@@ -7905,7 +7916,50 @@ async function runTool(args: {
       const { connectionSignal: _callerSupplied, ...leaseArgs } = scopedObjectArgs;
       scopedObjectArgs = session.connectionSignal ? { ...leaseArgs, connectionSignal: session.connectionSignal } : leaseArgs;
     }
-    if (prepareBeforeCall) await prepareBeforeCall();
+    const drivenDevice = isUserClient
+      ? null
+      : domain === "ios_simulator" && APPLE_AGENT_DRIVING_ACTIONS.has(action)
+        ? "apple"
+        : domain === "mac_desktop" && MAC_DESKTOP_AGENT_DRIVING_ACTIONS.has(action)
+          ? "mac-desktop"
+          : domain === "app_control" && APP_CONTROL_AGENT_DRIVING_ACTIONS.has(action)
+            ? "app-control"
+            : domain === "android_emulator" && ANDROID_AGENT_DRIVING_ACTIONS.has(action)
+              ? "android"
+              : null;
+    // The session's "tool in use" mark (`sessionToolUseRecord.ts`). A chat or
+    // a tracked CLI session alike: both reach here with their own id.
+    const toolUseSessionId = isUserClient ? null : asOptionalTrimmedString(session.identity.chatSessionId);
+    const usedTool: SessionToolUseTool | null = !toolUseSessionId
+      ? null
+      : drivenDevice === "apple"
+        ? "ios-simulator"
+        : drivenDevice === "android"
+          ? "android-emulator"
+          : drivenDevice === "mac-desktop"
+            ? "desktop"
+            : drivenDevice === "app-control"
+              ? "app-control"
+              : domain === "built_in_browser" && noteBrowserActivityOnSuccess
+                ? "browser"
+                : domain === "cloud_phone" && CLOUD_PHONE_SPEND_ACTIONS.has(action)
+                  ? "cloud-iphone"
+                  : null;
+    // Noted as the call starts, so a slow first call (a navigation, a wait)
+    // shows its mark while it runs; a call that fails takes it back.
+    const settleToolUse = toolUseSessionId && usedTool
+      ? runtime.sessionToolUse?.startUse({
+        sessionId: toolUseSessionId,
+        tool: usedTool,
+        ...(usedTool === "desktop" ? { desktopKind: hostDesktopKind() } : {}),
+      })
+      : undefined;
+    try {
+      if (prepareBeforeCall) await prepareBeforeCall();
+    } catch (error) {
+      settleToolUse?.(false);
+      throw error;
+    }
     try {
       if (!scopedResultHandled) {
         // Keep in step with `firstDispatchedAdeActionArg`, which guards read.
@@ -7922,12 +7976,18 @@ async function runTool(args: {
       }
     } catch (error) {
       undoBrowserActivityOnFailure?.();
+      settleToolUse?.(false);
       // A stop that failed still ended the recording in the desktop app.
       if (domain === "built_in_browser" && action === "stopRecording") noteBrowserRecording(session, false);
       throw error;
     } finally {
       afterScopedCall?.();
+      // A lease taken or let go, or the cloud iPhone's holder moved: the rows
+      // whose marks that changes are pushed (`sessionToolUseRecord.ts`).
+      if (domain === "cloud_phone") noteCloudPhoneHolderMayHaveMoved();
+      else if (SESSION_TOOL_HOLD_DOMAINS.has(domain)) runtime.sessionToolUse?.refreshHolds();
     }
+    settleToolUse?.(true);
     noteBrowserActivityOnSuccess?.();
     // A browser recording runs in the desktop app. The chat's "Recording"
     // status lives here, so the start and the stop are noted as they pass.
@@ -7956,17 +8016,6 @@ async function runTool(args: {
         }
       }
     }
-    const drivenDevice = isUserClient
-      ? null
-      : domain === "ios_simulator" && APPLE_AGENT_DRIVING_ACTIONS.has(action)
-        ? "apple"
-        : domain === "mac_desktop" && MAC_DESKTOP_AGENT_DRIVING_ACTIONS.has(action)
-          ? "mac-desktop"
-          : domain === "app_control" && APP_CONTROL_AGENT_DRIVING_ACTIONS.has(action)
-            ? "app-control"
-            : domain === "android_emulator" && ANDROID_AGENT_DRIVING_ACTIONS.has(action)
-              ? "android"
-              : null;
     if (domain === "app_control") {
       // Coarse usage facts only: the outcome, never the lane, chat or app. A
       // recording counts once it was filed as proof.

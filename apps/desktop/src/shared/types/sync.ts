@@ -1,3 +1,4 @@
+import type { SessionToolUse } from "../sessionToolUse";
 import type {
   AgentChatCodexApprovalPolicy,
   AgentChatCodexConfigSource,
@@ -1460,6 +1461,14 @@ export type SyncRosterChat = {
    */
   maxSequence?: number;
   historyGeneration?: number;
+  /**
+   * Agent chats of a booted project: the tools the chat uses
+   * (`shared/sessionToolUse.ts`, possibly empty) and the start of its running
+   * turn, so a client's row marks follow the chat between Work refreshes.
+   * Absent when the brain does not know (an unbooted project, an older brain).
+   */
+  toolUse?: SessionToolUse[];
+  currentTurnStartedAt?: string | null;
 };
 
 export type SyncRosterLane = {

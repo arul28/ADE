@@ -1908,6 +1908,10 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
       return await leaseFlow.requestInputLease(args);
     },
 
+    agentLeaseHolders(): string[] {
+      return leases.list().filter((lease) => lease.holder === "agent").map((lease) => lease.holderId);
+    },
+
     async takeControl(args: MacDesktopTakeoverArgs): Promise<MacDesktopLeaseState> {
       assertSupported();
       const laneId = args.laneId.trim();

@@ -395,8 +395,9 @@ most every 5 s), never held.
 
 ## "An agent is using the browser"
 
-A pulsing globe (session card, header, Work tools tab, iOS Tools sheet) shows a
-chat driving the browser. Presence is derived from `built_in_browser.*` commands
+A pulsing globe (Work tools tab, iOS Tools sheet) shows a chat driving the
+browser; the session's row and header show a browser mark from the brain's
+record instead ([tool-use marks](../terminals-and-sessions/ui-surfaces.md#tool-use-marks)). Presence is derived from `built_in_browser.*` commands
 that carry a chat, never announced (`builtInBrowserPresence.ts`): expires 20 s
 after the last command, held while recording or watched (10 min cap), cleared
 on tab close, capability revoke or login handoff. Desktop gets `agent-presence`

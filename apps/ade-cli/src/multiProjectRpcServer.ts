@@ -10,6 +10,7 @@ import { resolveCurrentCliEntry } from "./lib/cliDelegation";
 import { isInsideTempFolder } from "../../desktop/src/main/services/shared/pathCompare";
 import { checkHostReachability } from "./services/sync/hostReachabilityCheck";
 import { ACTION_NOT_CALLABLE_CODE, encodeCodedErrorMessage } from "../../desktop/src/shared/codedError";
+import { captureError } from "../../desktop/src/shared/sentry/capture";
 import { markExpected } from "../../desktop/src/shared/expectedError";
 import { createAdeRpcRequestHandler } from "./adeRpcServer";
 import { conditionalActionResult } from "./conditionalActionResult";
@@ -105,6 +106,7 @@ import {
 } from "./services/projects/projectRegistry";
 import { ProjectScopeRegistry, type ProjectScope } from "./services/projects/projectScope";
 import type { AdeRuntime } from "./bootstrap";
+import type { SessionToolUseDesktopKind, SessionToolUseTool } from "../../desktop/src/shared/sessionToolUse";
 import type { AndroidEmulatorEvent } from "../../desktop/src/shared/types/androidEmulator";
 import type { AndroidMachineSettingsService } from "../../desktop/src/main/services/android/androidMachineSettingsService";
 import { PersonalChatScope } from "./services/personalChats/personalChatScope";
@@ -1766,6 +1768,23 @@ function remoteWorkCallKind(
   if (call.domain === "mac_desktop") return "desktop";
   if (call.domain === "app_control") return "app_control";
   return null;
+}
+
+/** The tool mark each kind of work on another machine lights (`sessionToolUseRecord.ts`). */
+const REMOTE_WORK_TOOL: Record<NonNullable<ReturnType<typeof remoteWorkCallKind>>, SessionToolUseTool> = {
+  shell: "machine",
+  simulator: "ios-simulator",
+  android: "android-emulator",
+  desktop: "desktop",
+  app_control: "app-control",
+};
+
+/** The account directory's platform of a machine, as the kind of its desktop. */
+function desktopKindOfPlatform(platform: string | null): SessionToolUseDesktopKind {
+  const value = platform?.toLowerCase() ?? "";
+  if (value.startsWith("win")) return "windows";
+  if (value === "linux") return "linux";
+  return "mac";
 }
 
 /** The terminal id in a forwarded pty.create answer. */
@@ -4370,6 +4389,15 @@ export function createMultiProjectRpcRequestHandler(
     }
 
     if (method === "machines.call" || method === "machines.list") {
+      /** The open project runtime with this session's row (a chat or a tracked CLI session). Never boots one. */
+      const locateSessionRuntime = async (sessionId: string): Promise<AdeRuntime | null> => {
+        for (const record of projectRegistry.list()) {
+          const booted = scopeRegistry.getIfBooted(record.projectId);
+          const scope = booted ? await booted.catch(() => null) : null;
+          if (scope?.runtime.sessionService.get(sessionId)) return scope.runtime;
+        }
+        return null;
+      };
       const bridge = options.agentMachineBridge ?? null;
       if (!bridge) {
         throw new JsonRpcError(
@@ -4421,6 +4449,39 @@ export function createMultiProjectRpcRequestHandler(
       // back with every report; only that report is accepted here.
       const startsOwnChild = Boolean(callerChat && parentSlot?.read() === callerChat);
       const wakeToken = startsOwnChild ? randomBytes(24).toString("base64url") : null;
+      // A shell, device, screen or App Control session this chat drives there.
+      const remoteWorkKind = callerChat ? remoteWorkCallKind(forwardMethod, forwardParams) : null;
+      // The caller's "tool in use" mark (`sessionToolUseRecord.ts`): a chat, or
+      // a tracked CLI session (its terminal id), whose row is in a project this
+      // brain has open; a project that is not running is never started for it.
+      // Shown as the request goes there, counted for the turn the call began
+      // in (a slow answer never marks a later turn), and taken back when the
+      // call fails or turns out not to be work there.
+      const calledAt = Date.now();
+      let remoteUse: Promise<((ok: boolean) => void) | null> | null = null;
+      const startRemoteUse = (target: { machineKey: string; name: string; platform?: string | null }): void => {
+        // Once: a replay goes to the same machine.
+        if (!callerChat || !remoteWorkKind || remoteUse) return;
+        const note = {
+          sessionId: callerChat,
+          tool: REMOTE_WORK_TOOL[remoteWorkKind],
+          machine: { key: target.machineKey, name: target.name, platform: target.platform ?? null },
+          ...(remoteWorkKind === "desktop" ? { desktopKind: desktopKindOfPlatform(target.platform ?? null) } : {}),
+          usedAt: calledAt,
+        };
+        remoteUse = (located?.runtime ? Promise.resolve(located.runtime) : locateSessionRuntime(callerChat))
+          .then((owner) => owner?.sessionToolUse?.startUse(note) ?? null)
+          .catch((error: unknown) => {
+            captureError(error, { level: "warning", tags: { area: "session_tool_use", step: "note_remote_use" }, fingerprint: ["session_tool_use", "note_remote_use"] });
+            return null;
+          });
+      };
+      let remoteUseSettled = false;
+      const settleRemoteUse = (ok: boolean): void => {
+        if (!remoteUse || remoteUseSettled) return;
+        remoteUseSettled = true;
+        void remoteUse.then((settle) => settle?.(ok));
+      };
       try {
         const answer = await bridge.call({
           machine,
@@ -4440,16 +4501,16 @@ export function createMultiProjectRpcRequestHandler(
           ...(typeof params.wake === "boolean" ? { wake: params.wake } : {}),
           // A start this call made: the caller hears how long it waits (`daex … --machine` prints it).
           onWakeProgress: (progress) => notifier?.("machines/wakeProgress", progress),
+          onSend: startRemoteUse,
         });
-        // A shell this chat started in its work copy there: the chat's views
-        // show which machine it is working on.
-        const remoteWorkKind = callerChat ? remoteWorkCallKind(forwardMethod, forwardParams) : null;
         // Bookkeeping for the chat's views: the call already ran there, so a
         // failure here is logged and never turns it into a failed call.
         const workCopyLaneId = remoteWorkKind ? remoteWorkCopyLaneId(answer.result) : null;
         // An Android, Desktop or App Control status read with no copy there
         // yet names no device, screen or session, so it is not work there.
-        if (callerChat && remoteWorkKind && (remoteWorkKind === "shell" || remoteWorkKind === "simulator" || workCopyLaneId)) {
+        const workedThere = Boolean(callerChat && remoteWorkKind && (remoteWorkKind === "shell" || remoteWorkKind === "simulator" || workCopyLaneId));
+        settleRemoteUse(workedThere);
+        if (callerChat && remoteWorkKind && workedThere) {
           try {
             located?.runtime.agentChatService?.noteRemoteWork({
               terminalId: remoteWorkKind === "shell" ? remoteWorkCreatedTerminalId(answer.result) : null,
@@ -4495,6 +4556,7 @@ export function createMultiProjectRpcRequestHandler(
         }
         return answer;
       } catch (error) {
+        settleRemoteUse(false);
         const code = isRecord(error) && typeof error.code === "string" ? error.code : null;
         throw new JsonRpcError(
           JsonRpcErrorCode.invalidRequest,
