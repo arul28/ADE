@@ -338,7 +338,10 @@ export function cloudLaneStatusModel(input: {
       const two = view?.available === true && now.rateMilli !== now.otherRateMilli;
       price = {
         text: cloudPriceNowRate(now, words, unit),
-        other: two ? `${now.otherRateMilli <= 0 ? "Free" : cloudRateNumber(now.otherRateMilli, words)} ${now.now === "ad" ? "with no ads" : "with ads"}` : null,
+        // The other price: a bare number when the price now carries the unit, the whole rate when the price now is Free.
+        other: two
+          ? `${now.otherRateMilli <= 0 ? "Free" : now.rateMilli <= 0 ? cloudPriceNowRate({ rateMilli: now.otherRateMilli }, words, unit) : cloudRateNumber(now.otherRateMilli, words)} ${now.now === "ad" ? "with no ads" : "with ads"}`
+          : null,
         why: cloudPriceWhyLine(now, view, input.timeText),
         reduced: two ? now.now === "ad" : null,
       };

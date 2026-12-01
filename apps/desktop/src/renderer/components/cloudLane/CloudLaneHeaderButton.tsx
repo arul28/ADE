@@ -294,7 +294,8 @@ function CloudLaneStatusMenu({
       className="ade-cx-menu adecl-status-menu"
       zIndex={Z_LAYERS.contextMenu}
       onKeyDown={menu.closeOnEscape}
-      remeasureKey={`${box ? 1 : 0}${loading ? 1 : 0}${statusFailed ? 1 : 0}${model.facts.length}${model.alerts.length}${model.job ? 1 : 0}${model.setup ? 1 : 0}${detailsOpen ? 1 : 0}`}
+      // Anything that adds or drops a block: a change of state (stopping → asleep brings the resting lines and Wake now), the price, Details.
+      remeasureKey={`${power}:${startable ? 1 : 0}${box ? 1 : 0}${loading ? 1 : 0}${statusFailed ? 1 : 0}:${model.facts.length}:${model.alerts.length}:${model.restingLines.length}:${model.details.length}${model.price ? 1 : 0}${model.price?.why ? 1 : 0}${model.job ? 1 : 0}${model.setup ? 1 : 0}${detailsOpen ? 1 : 0}`}
     >
       <div ref={menu.menuRef} style={{ display: "contents" }}>
         <div className="adecl-status-head" role="presentation">

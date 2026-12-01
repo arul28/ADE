@@ -30,6 +30,12 @@ export type ChatDeviceSourcesState = {
   sources: ChatDeviceSources | null;
   /** The chat's machine cannot keep a choice (no brain, an older one, a CLI session). */
   unsupported: boolean;
+  /**
+   * The brain's whole choice map has come back (a read, or a switch's answer).
+   * A switch shows its one kind at once, before that: `sources` then holds that
+   * kind only, and the other kinds are still unknown.
+   */
+  loaded: boolean;
 };
 
 type Entry = ChatDeviceSourcesState & {
@@ -44,7 +50,7 @@ type Entry = ChatDeviceSourcesState & {
 };
 
 const entries = new Map<string, Entry>();
-const EMPTY_STATE: ChatDeviceSourcesState = { sources: null, unsupported: false };
+const EMPTY_STATE: ChatDeviceSourcesState = { sources: null, unsupported: false, loaded: false };
 const MAX_ENTRIES = 64;
 
 function entryKey(sessionId: string, pin: OpenProjectBinding | null): string {
@@ -52,7 +58,7 @@ function entryKey(sessionId: string, pin: OpenProjectBinding | null): string {
 }
 
 function emit(entry: Entry): void {
-  entry.snapshot = { sources: entry.sources, unsupported: entry.unsupported };
+  entry.snapshot = { sources: entry.sources, unsupported: entry.unsupported, loaded: entry.loaded };
   for (const listener of entry.listeners) listener();
 }
 
@@ -108,6 +114,7 @@ function readEntry(entry: Entry): void {
       if (seq !== entry.readSeq) return;
       entry.sources = normalizeChatDeviceSources(answer?.sources) ?? {};
       entry.unsupported = false;
+      entry.loaded = true;
       emit(entry);
     })
     .catch((error: unknown) => {
@@ -191,6 +198,7 @@ export async function setChatDeviceSource(args: {
     if (mine === entry.writeSeq) {
       entry.readSeq += 1;
       entry.sources = normalizeChatDeviceSources(answer?.sources) ?? {};
+      entry.loaded = true;
       emit(entry);
     }
     return true;
@@ -200,6 +208,8 @@ export async function setChatDeviceSource(args: {
       entry.sources = previous;
       emit(entry);
     }
+    // The switch cancelled a first read still out: read once more, so the other kinds become known.
+    if (mine === entry.writeSeq && !entry.loaded && !entry.unsupported) readEntry(entry);
     showToast({
       // One toast per chat: a second failure replaces it instead of stacking.
       id: `chat-device-source-failed:${entryKey(args.sessionId, args.pin)}`,
@@ -254,12 +264,12 @@ export function useChatDeviceSources(
     if (!connectionMark || previous === connectionMark) return;
     if (!active || !sessionId) return;
     const entry = ensureEntry(sessionId, pin);
-    if (entry.sources == null && !entry.unsupported) readEntry(entry);
+    if (!entry.loaded && !entry.unsupported) readEntry(entry);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectionMark, active, sessionId, pinKey]);
   const refresh = useCallback(() => {
     if (sessionId) readEntry(ensureEntry(sessionId, pin));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, pinKey]);
-  return { sources: state.sources, unsupported: state.unsupported, refresh };
+  return { sources: state.sources, unsupported: state.unsupported, loaded: state.loaded, refresh };
 }

@@ -176,7 +176,8 @@ export function useWorkToolCatalogState(args: {
      * its machine can't keep one). Until then a kind missing from
      * `chosenRemote` is not known to be on the chat's machine.
      */
-    choicesKnown: !sessionId || deviceSources.unsupported || deviceSources.sources != null,
+    // A switch's own kind shows at once, but the other kinds are known only once the brain's map came back.
+    choicesKnown: !sessionId || deviceSources.unsupported || deviceSources.loaded,
     chooseDeviceMachine,
     /** Per kind, the machine a switch is going to now; the row shows it busy and takes no other pick. */
     pendingMachineKeys,
