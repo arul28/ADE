@@ -111,13 +111,19 @@ export type AdeCliAutoInstall = {
   outcome: "installed" | "already-available";
   command: string;
   /**
-   * When the one-time check that an `ade` ADE installed also has its `daex`
-   * twin ran (adeCliAutoInstall.ts). Unset on machines settled before `daex`.
-   * No longer read: it read PATH and could mark a machine done without its `daex`.
+   * Not read by any code. Kept so saved state that carries it, and two tests
+   * that still set it, type-check; the test step removes it.
    */
   daexAliasCheckedAt?: string;
-  /** When the second check, made from the install folder's files, found `daex` there or nothing of ours to add it beside. */
+  /** When the `daex` check, made from the install folder's files, found `daex` there or nothing of ours to add it beside. */
   daexAliasCheckedV2At?: string;
+  /**
+   * The app version whose launch last ran the installer (the first install, or
+   * a run to add `daex`). The `daex` step runs it at most once per app
+   * version, so an installer that fails, or writes no `daex`, is not re-run on
+   * every launch; an update tries again.
+   */
+  daexAliasAttemptVersion?: string;
 };
 
 export type GlobalState = {

@@ -120,13 +120,45 @@ export function spawnWarnings(args: {
   return warnings;
 }
 
+const CURSOR_MODE_IDS: ReadonlySet<string> = new Set(["agent", "default", "ask", "plan", "full-auto"]);
+
+/**
+ * Whether the session carries the field its provider's runtime picks its mode
+ * from. Where it does not (a session from an older brain, a mode left to a
+ * config file), the ladder would read a default `ask` the chat may not run.
+ */
+function runtimePermissionFieldsPresent(session: SessionPermissionFields): boolean {
+  switch (session.provider) {
+    case "claude": return Boolean(session.claudePermissionMode);
+    case "codex": return Boolean(session.codexSandbox && session.codexApprovalPolicy);
+    case "cursor": {
+      // With no mode of its own, Cursor reads the generic word, else the OpenCode one.
+      const mode = session.cursorModeId?.trim().toLowerCase();
+      return mode ? CURSOR_MODE_IDS.has(mode) : session.permissionMode != null;
+    }
+    case "droid": return Boolean(session.droidPermissionMode);
+    case "copilot": return Boolean(session.copilotPermissionMode);
+    case "opencode": return Boolean(session.opencodePermissionMode) && session.opencodePermissionMode !== "config-toml";
+    case "muse": return Boolean(session.musePermissionMode);
+    case "pi": return session.permissionMode != null;
+    case "devin": return Boolean(session.devinPermissionMode || session.acpPermissionMode || session.permissionMode);
+    default:
+      // ACP chats: their own mode, else the generic word. Kimi runs `edit` as
+      // its default mode, which the ladder would read as auto-edit.
+      if (session.acpPermissionMode) return true;
+      return session.permissionMode != null && !(session.provider === "kimi" && session.permissionMode === "edit");
+  }
+}
+
 /**
  * The access a new chat really runs with, read from its native permission
  * fields by the same ladder the permission ceiling uses. "unknown" when the
  * answer depends on something DAEX cannot read (a Codex config.toml, an
- * OpenCode config, a provider the ladder does not know).
+ * OpenCode config, Droid's settings, a provider the ladder does not know) or
+ * the session lacks the field its runtime reads.
  */
 export function spawnedChatAccess(session: SessionPermissionFields): PermissionLevel | "unknown" {
+  if (!runtimePermissionFieldsPresent(session)) return "unknown";
   const level = sessionPermissionLevel(session, "plan");
   return level === sessionPermissionLevel(session, "full-auto") ? level : "unknown";
 }

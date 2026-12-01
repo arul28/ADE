@@ -26,6 +26,7 @@ function child(overrides: Partial<CtoChildFacts> = {}): CtoChildFacts {
     pendingText: null,
     pendingSeenAt: null,
     quietOnPurpose: false,
+    lastTurnReported: false,
     pr: null,
     lastWords: "Opened PR #12.",
     ...overrides,

@@ -1676,7 +1676,7 @@ function findRegisteredProjectRef(
   const typedRoot = readOptionalString(params.rootPath);
   const rootPath = typedRoot ? expandRemoteHome(typedRoot) : typedRoot;
   if (projectId) {
-    return projectRegistry.get(projectId) ?? projectRegistry.get(projectRegistry.resolveMovedProjectId(projectId) ?? "");
+    return projectRegistry.getFollowingMoves(projectId);
   }
   return rootPath ? projectRegistry.findAtRootPath(rootPath) : null;
 }
@@ -2284,7 +2284,7 @@ export function createMultiProjectRpcRequestHandler(
     const raw = params[EXPECTED_REPOSITORY_PARAM];
     if (raw === undefined) return;
     const expected = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-    const record = projectRegistry.get(projectId) ?? projectRegistry.get(projectRegistry.resolveMovedProjectId(projectId) ?? "");
+    const record = projectRegistry.getFollowingMoves(projectId);
     let origin: string | null = record?.gitOriginUrl ?? null;
     try {
       if (record) origin = readCheckoutOriginUrl(record.rootPath) ?? origin;

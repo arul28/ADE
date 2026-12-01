@@ -258,8 +258,9 @@ export type ChatLaunchSnapshot = {
   /** The ref the lane branches from, e.g. `origin/main`. */
   baseRef: string | null;
   /**
-   * The commit the new lane started at, once its checkout made it. Absent for
-   * an imported branch, after a restart mid-checkout, and from an older brain.
+   * The commit the new lane started at, once its checkout made it. Null when
+   * the lane has no recorded start (an imported branch); absent before the
+   * checkout made the lane, after a restart mid-checkout, and from an older brain.
    */
   startSha?: string | null;
   /** How the lane's start went another way than asked (a failed fetch, a missing branch), in plain words; absent when it did not. */

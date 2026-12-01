@@ -23,6 +23,7 @@ All under `apps/ade-cli/src/services/remoteMcp/` unless noted.
 |---|---|
 | `remoteMcpService.ts` | The server: HTTP router (stateless Streamable HTTP, JSON answers), token checks (`authenticate`), OAuth endpoints, Settings actions. |
 | `remoteMcpProtocol.ts` | MCP JSON-RPC: tools, the `daex://commands` resource, prompts, run limits. |
+| `remoteMcpRunSlots.ts` | The run slots: the per-machine and per-connection caps and the line a call waits in for a slot. |
 | `remoteMcpOAuth.ts`, `remoteMcpOAuthRoutes.ts`, `remoteMcpKnownApps.ts` | Stateless registration, redirect rules, PKCE, pending sign-ins and codes, the pages; which app a sign-in is. |
 | `remoteMcpTools.ts` | Typed tools: inputs, argv, JSON trimming, `next` hints, result shapes, `printsAgentOutput`. |
 | `remoteMcpCommandPolicy.ts` | Which commands each access level runs; argv splitting; log redaction. |
@@ -139,10 +140,12 @@ call under its own policy. No new trust between brains.
 - Budget: the tool's timeout + 30 s, at most 10 minutes.
 - `machine: "all"` on `projects_list`, `chat_list`, `inbox`, `usage_limits`,
   `lanes_list` runs on every included computer (six at a time) and returns one
-  row per computer. These are reads, so each computer gets 20 s (a write would
-  get 60 s); one that looks online but does not answer (asleep, a half-open
-  socket) gets the row "<name>: no answer in 20 s (it may be asleep)" and the
-  others' rows stand.
+  row per computer. Each computer, the answering one included, gets 30 s:
+  20 s to answer plus the 10 s a busy one may keep the call in line for a run
+  slot. One that does not answer in time (asleep, busy, stuck, a half-open
+  socket) gets the row "<name> didn't answer within 30s. It may still be
+  running the call." and the others' rows stand; the answering machine's own
+  run goes on to finish in the background.
 - Online state comes from the account directory (cached 15 s).
 
 ## Typed tools

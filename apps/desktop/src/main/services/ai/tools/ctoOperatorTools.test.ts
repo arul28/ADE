@@ -41,6 +41,7 @@ const issueFixture = {
 function buildDeps(overrides: Partial<CtoOperatorToolDeps> = {}): CtoOperatorToolDeps {
   return {
     currentSessionId: "cto-current",
+    logger: { warn: vi.fn() },
     defaultLaneId: "lane-1",
     defaultReasoningEffort: "medium",
     resolveExecutionLane: vi.fn().mockResolvedValue("lane-1"),

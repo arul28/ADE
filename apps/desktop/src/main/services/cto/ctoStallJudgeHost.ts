@@ -49,9 +49,9 @@ export type CtoStallJudgeHostDeps = {
   ownedByAnotherBrain: (sessionId: string) => boolean;
   prForLane: (laneId: string) => PrSummary | null;
   /**
-   * The child's last finished turn ended cleanly and its report for that turn
-   * reached this CTO no earlier than `movedAt`. Memory only and cheap; false
-   * when that cannot be shown here.
+   * The child (a subagent) completed its last finished turn and its report for
+   * that turn woke this CTO no earlier than `movedAt` (`ctoChildReports.ts`).
+   * Memory only and cheap; false when that cannot be shown here.
    */
   childReportDelivered: (ctoSessionId: string, childSessionId: string, movedAt: string) => boolean;
   defaultTitle: (provider: AgentChatProvider) => string;

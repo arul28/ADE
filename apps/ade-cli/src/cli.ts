@@ -477,6 +477,7 @@ import { accountProjectsOnThisComputer, repositoryKeysOnThisComputer, sameReposi
 import { noteAccountProjectListChanged } from "./services/projects/accountProjectListChanges";
 import { provideAccountProjectMainHandler } from "./services/projects/accountProjectMain";
 import {
+  isLocalProjectId,
   parseAccountProjectSelector,
   recordMatchesAccountProject,
   resolveAccountProject,
@@ -7424,9 +7425,6 @@ function resolveCliPathArg(value: string): string {
   return path.resolve(value);
 }
 
-/** A machine registry's project id (`deriveProjectId`). */
-const LOCAL_PROJECT_ID_PATTERN = /^project_[0-9a-f]{24}$/;
-
 const GLOBAL_VALUE_FLAG_HANDLERS: Record<CliGlobalValueFlag, (options: GlobalOptions, value: string) => void> = {
   "--project-root": (options, value) => {
     const resolved = resolveCliPathArg(value);
@@ -7434,7 +7432,7 @@ const GLOBAL_VALUE_FLAG_HANDLERS: Record<CliGlobalValueFlag, (options: GlobalOpt
     // account project id or `owner/name` with no such folder names the
     // account's project, and a local id (`project_<24 hex>`) a project of the
     // machine's registry (both resolved in `applyAccountProjectSelector`).
-    if (!fs.existsSync(resolved) && (parseAccountProjectSelector(value) || LOCAL_PROJECT_ID_PATTERN.test(value.trim()))) {
+    if (!fs.existsSync(resolved) && (parseAccountProjectSelector(value) || isLocalProjectId(value))) {
       options.projectSelector = value.trim();
       options.projectRoot = null;
       return;
@@ -15608,9 +15606,17 @@ function readAllStdinSync(): string {
  * Stdin to its end, refused past `bound.maxBytes`. `readFileSync(0)` failed
  * with EAGAIN when stdin was a non-blocking pipe whose writer had not caught
  * up (a large `stdin` from ADE MCP did it at ~230 KB), so this reads in a
- * loop, pausing briefly while the pipe is empty.
+ * loop, pausing briefly while the pipe is empty. On a terminal it says once
+ * per run how to end the input, so the command does not wait with no word.
  */
+let terminalReadHintShown = false;
+
 function readStdinSync(bound?: { maxBytes: number; label: string }): string {
+  if (process.stdin.isTTY && !terminalReadHintShown) {
+    terminalReadHintShown = true;
+    const finish = process.platform === "win32" ? "Ctrl-Z, then Enter" : "Ctrl-D";
+    process.stderr.write(`Reading from the terminal. Press ${finish} to finish.\n`);
+  }
   const chunks: Buffer[] = [];
   const pause = new Int32Array(new SharedArrayBuffer(4));
   let total = 0;
@@ -15668,26 +15674,48 @@ function promptPasswordSync(prompt: string): string {
   try {
     const chunks: Buffer[] = [];
     const buf = Buffer.alloc(1);
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    // An arrow or other special key arrives as ESC, then `[` or `O`, then
+    // bytes up to a final one in @..~; the whole sequence is dropped.
+    let escape: "none" | "start" | "sequence" = "none";
     while (true) {
       let bytes = 0;
       try {
         bytes = fs.readSync(0, buf, 0, 1, null);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (code === "EAGAIN" || code === "EINTR") continue;
+        if (code === "EAGAIN" || code === "EINTR") {
+          Atomics.wait(pause, 0, 0, 5);
+          continue;
+        }
         break;
       }
       if (bytes === 0) break;
       const byte = buf[0]!;
+      if (escape === "start") {
+        escape = byte === 0x5b || byte === 0x4f ? "sequence" : "none";
+        continue;
+      }
+      if (escape === "sequence") {
+        if (byte >= 0x40 && byte <= 0x7e) escape = "none";
+        continue;
+      }
       if (byte === 0x03) {
         process.stderr.write("\n");
         throw new CliUsageError("password entry cancelled.");
       }
-      if (byte === 0x0a || byte === 0x0d) break;
+      // Enter, or Ctrl-D (end of input).
+      if (byte === 0x0a || byte === 0x0d || byte === 0x04) break;
       if (byte === 0x7f || byte === 0x08) {
         if (chunks.length > 0) chunks.pop();
         continue;
       }
+      if (byte === 0x1b) {
+        escape = "start";
+        continue;
+      }
+      // Other control keys (Tab, Ctrl-letters) are never part of a secret.
+      if (byte < 0x20) continue;
       chunks.push(Buffer.from(buf.subarray(0, 1)));
     }
     process.stderr.write("\n");
@@ -15700,10 +15728,14 @@ function promptPasswordSync(prompt: string): string {
 }
 
 /**
- * A secret given with a `--…-stdin` flag. On a terminal it asks for one line
- * without echo (instead of waiting for Ctrl-D with the token on screen); a
- * pipe is read to its end as before. The typed answer is kept, so a run sent
- * again to another machine does not ask twice.
+ * The token for `--notify-token-stdin` (`chat launch`, `chat create`),
+ * `chat notify --token-stdin` and `jira connect --token-stdin` (or
+ * `--api-token-stdin`). On a terminal it asks for
+ * one line without echo; a pipe is read to its end. The typed answer is kept,
+ * so a run sent again to another machine does not ask twice.
+ *
+ * It has its own cache, apart from `stdinTextRead`: a typed token must never
+ * reach another stdin reader (a prompt text, for example) as its text.
  */
 let secretTypedRead: string | null = null;
 
@@ -16641,7 +16673,7 @@ async function runChatHereThenElsewhere(
   // Outside any project (the home folder, a plain folder) the run here can only
   // fail, and only after it read stdin (`chat notify --token-stdin`): find the
   // chat first.
-  const lookFirst = await isOutsideAnyProject(parsed);
+  const lookFirst = await shouldFindChatOnAccountFirst(parsed);
   if (!lookFirst) {
     try {
       local = await runParsedCli(parsed);
@@ -16692,7 +16724,7 @@ async function runChatHereThenElsewhere(
   }
   if (!match) chatLookupMiss = report;
   if (!match && report.deleted) process.stderr.write(`${chatDeletedSentence(sessionId, report.deleted)}\n`);
-  // Not found anywhere: run here after all, for the same answer as before.
+  // Not found anywhere: run here after all, so the answer is this machine's own.
   if (lookFirst) return await runParsedCli(parsed);
   if (failure) throw failure;
   const hint = chatOtherMachineHint(process.argv.slice(2));
@@ -16701,11 +16733,12 @@ async function runChatHereThenElsewhere(
 }
 
 /**
- * True when the command's project folder is not a DAEX project, or is one that
- * can never be one (the home folder, a filesystem root). A personal chat
- * command does not use the folder.
+ * Whether to look for the chat on the account before running the command
+ * here: true when the command's project folder is not a DAEX project, or is
+ * one that can never be one (the home folder, a filesystem root). False for a
+ * personal chat command, which does not use the folder.
  */
-async function isOutsideAnyProject(parsed: ReturnType<typeof extractMachineTargeting>): Promise<boolean> {
+async function shouldFindChatOnAccountFirst(parsed: ReturnType<typeof extractMachineTargeting>): Promise<boolean> {
   if (parsed.command.includes("--personal")) return false;
   const { projectRoot } = resolveRoots(parsed.options);
   if (!hasAdeDirIn(projectRoot)) return true;
@@ -24021,21 +24054,9 @@ function hasLinearFieldInput(input: LinearFieldInput): boolean {
   return Object.values(input).some((value) => (Array.isArray(value) ? value.length > 0 : value !== undefined));
 }
 
-/** `Updated ADE-12: Title` plus the state line and URL; `fallbackId` when the action returns nothing. */
-/** One comment of an issue read, as "author · date" then its whole body. */
-function linearCommentText(comment: JsonObject): string | null {
-  const body = asString(comment.body)?.trim();
-  if (!body) return null;
-  const user = isRecord(comment.user) ? comment.user : null;
-  const author = asString(comment.authorName) ?? asString(user?.displayName) ?? asString(user?.name) ?? "someone";
-  const at = asString(comment.createdAt);
-  return `${author}${at ? ` · ${at}` : ""}\n${body}`;
-}
-
 /**
  * `daex linear issue <id> --text`: the facts, then the whole description (the
- * generic key-value view cut it at 96 characters), then any comments the read
- * carried.
+ * generic key-value view cut it at 96 characters).
  */
 function formatLinearIssueText(result: unknown, fallbackId: string): string {
   const value = unwrapActionEnvelope(result);
@@ -24055,19 +24076,10 @@ function formatLinearIssueText(result: unknown, fallbackId: string): string {
     ["labels", "url"],
   );
   const description = asString(issue.description)?.trim();
-  const rawComments = isRecord(issue.raw) && isRecord(issue.raw.comments) ? issue.raw.comments.nodes : null;
-  const commentSource: unknown[] = Array.isArray(issue.comments)
-    ? issue.comments
-    : Array.isArray(rawComments) ? rawComments : [];
-  const comments = commentSource.filter(isRecord).map(linearCommentText).filter((text): text is string => Boolean(text));
-  return [
-    facts,
-    "",
-    description || "(no description)",
-    ...(comments.length ? ["", `Comments (${comments.length})`, ...comments.flatMap((text) => ["", text])] : []),
-  ].join("\n");
+  return [facts, "", description || "(no description)"].join("\n");
 }
 
+/** `Updated ADE-12: Title` plus the state line and URL; `fallbackId` when the action returns nothing. */
 function formatLinearIssueWrite(verb: string, fallbackId: string | null = null): (result: unknown) => string {
   return (result) => {
     const value = isRecord(result) ? result : {};
@@ -44640,7 +44652,7 @@ async function applyAccountProjectSelector(options: GlobalOptions): Promise<void
   const remote = Boolean(options.machine?.trim()) || Boolean(options.allMachines);
   const typed = options.projectSelector?.trim() || (remote ? options.machineProject?.trim() : null) || null;
   if (!typed) return;
-  if (LOCAL_PROJECT_ID_PATTERN.test(typed)) {
+  if (isLocalProjectId(typed)) {
     // A project id of a machine's own registry: the other machine matches it
     // against its projects; here it is this computer's project with that id.
     if (remote) {
@@ -44650,8 +44662,7 @@ async function applyAccountProjectSelector(options: GlobalOptions): Promise<void
     }
     const { ProjectRegistry } = await import("./services/projects/projectRegistry");
     const registry = new ProjectRegistry(resolveMachineAdeLayout());
-    const moved = registry.get(typed) ? null : registry.resolveMovedProjectId(typed);
-    const record = registry.get(moved ?? typed);
+    const record = registry.getFollowingMoves(typed);
     if (!record) {
       throw new CliUsageError(
         `--project-root ${typed}: there is no folder and no project with that id on this computer. \`daex projects list\` shows the ids.`,

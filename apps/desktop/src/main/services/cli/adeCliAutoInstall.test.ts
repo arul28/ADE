@@ -54,6 +54,7 @@ function harness(args: {
       runAdeCliAutoInstall({
         adeCli: { getStatus, installForUser },
         logger: log,
+        appVersion: "1.0.0",
         readState: () => state,
         writeState: (next) => {
           state = next;

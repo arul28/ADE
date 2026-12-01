@@ -16,7 +16,7 @@ import {
   type RemoteWorkTurnRelease,
 } from "../../../shared/chatRemoteWork";
 import { createWarmIdleCompactionScheduler } from "./warmIdleCompactionScheduler";
-import { formatContinuityConversation } from "./continuityConversation";
+import { formatContinuityConversation, isAdeAuthored } from "./continuityConversation";
 import { probeClaudeKeychainLogin } from "../ai/providerCredentialSources";
 import { providerLoginGeneration, providerModelsGeneration } from "../ai/providerLoginChanged";
 import { providerLoginGate, type ProviderLoginRestartOptions } from "../providerLogins/providerLoginHooks";
@@ -1481,6 +1481,7 @@ import { createHostSleepChipTracker, sessionTurnInFlight } from "./hostSleepChip
 import { ChatWakeDeferredError, createChatWaitRegistry, type ChatWaitRegistry } from "./chatWaitRegistry";
 import type { CtoStallJudge } from "../cto/ctoStallJudge";
 import { createCtoStallJudgeHost } from "../cto/ctoStallJudgeHost";
+import { ctoChildReportDelivered } from "../cto/ctoChildReports";
 import { createChatWebhookRegistry, type ChatWebhookRegistry } from "./chatWebhookRegistry";
 import { createAgentCliTyping } from "./agentCliTyping";
 import { createAgentCliWakes } from "./agentCliWakes";
@@ -16549,6 +16550,7 @@ export function createAgentChatService(args: {
     const automationRuleToggle = automationService?.toggle;
     return {
         currentSessionId: sessionId,
+        logger,
         defaultLaneId: laneId,
         defaultReasoningEffort: reasoningEffort,
         resolveExecutionLane: resolveCtoExecutionLane,
@@ -73698,28 +73700,34 @@ export function createAgentChatService(args: {
   const buildContinuityCapsule = (managed: ManagedChatSession): string => {
     const envelopes = readContinuityEnvelopes(managed);
     const conversation = formatContinuityConversation(envelopes, CONTINUITY_CONVERSATION_BUDGET_BYTES);
-    // Only a message the person wrote is "the user's"; a wake, a report, a relay
-    // or a parent's dispatch is host- or agent-authored and is named as such.
+    // A message is "the user's" only when the person wrote it and the
+    // conversation below labels it "User:" too (`isAdeAuthored`). A wake, a
+    // report, a relay, a board move or a parent's dispatch is handled if it
+    // still needs doing, not answered as the user asking.
     let lastUserIndex = -1;
     let lastPersonIndex = -1;
     for (let index = envelopes.length - 1; index >= 0 && lastPersonIndex < 0; index -= 1) {
       const event = envelopes[index]!.event;
       if (event.type !== "user_message" || event.metadata?.kind === "continuity_recovery") continue;
       if (lastUserIndex < 0) lastUserIndex = index;
-      if (isPersonAuthoredUserMessage(event.metadata)) lastPersonIndex = index;
+      if (!isAdeAuthored(event) && isPersonAuthoredUserMessage(event.metadata)) lastPersonIndex = index;
     }
     const answeredAfter = (index: number) =>
       envelopes.slice(index + 1).some((entry) => entry.event.type === "text");
+    let pending: "person" | "other" | null = null;
+    if (lastPersonIndex >= 0 && !answeredAfter(lastPersonIndex)) pending = "person";
+    else if (lastUserIndex >= 0 && !answeredAfter(lastUserIndex)) pending = "other";
+    const pendingLine = {
+      person: "The user's last message has not been answered yet: answer it now.",
+      other: "The last message was sent on the user's behalf by DAEX or another chat, and was not handled yet: handle it if it still needs doing. It is not the user asking you something.",
+      none: "Wait for the user's next message; do not repeat finished work.",
+    }[pending ?? "none"];
     const row = sessionService.get(managed.session.id);
     const lane = laneService.getLaneBaseAndBranch(managed.session.laneId);
     return [
       "This chat's earlier AI session could not be reopened: the provider no longer has it.",
       "DAEX kept its own copy of the conversation, and here it is. Carry on exactly where it left off.",
-      lastPersonIndex >= 0 && !answeredAfter(lastPersonIndex)
-        ? "The user's last message has not been answered yet: answer it now."
-        : lastUserIndex >= 0 && !answeredAfter(lastUserIndex)
-          ? "The last message came from DAEX or another agent, not from the user, and was not handled yet: handle it if it still needs doing. It is not the user asking you something."
-          : "Wait for the user's next message; do not repeat finished work.",
+      pendingLine,
       "Before you change files, check their current state, since work may have happened since.",
       "",
       `Chat: ${truncateContinuityText(row?.title?.trim() || defaultChatSessionTitle(managed.session.provider), 512)}`,
@@ -75359,46 +75367,16 @@ export function createAgentChatService(args: {
   // nudge:"); the CTO's "Waiting on you" lines live there too
   // (`cto/ctoStallJudgeHost.ts`).
 
-  /**
-   * The newest child report in each CTO's in-memory event ring, by child: the
-   * `spawn_completed` notice a CTO report writes once its wake went through.
-   * Built in one walk of the ring and kept until the ring changes (a push
-   * grows it, a trim replaces it), so a judge pass reads each CTO's ring at
-   * most once. Weak, so a released ring is not kept alive.
-   */
-  const ctoChildReportsByRing = new WeakMap<
-    AgentChatEventEnvelope[],
-    { length: number; reports: Map<string, { turnId: string; status: AgentChatSpawnCompletion["status"]; atMs: number }> }
-  >();
-  /**
-   * Did the child's report for its last finished turn reach this CTO, after
-   * the child last moved, with that turn ended cleanly? Memory only: false
-   * when the child is not loaded here, or the CTO's ring was released or
-   * trimmed past the report (a restart, a quiet CTO). The judge then nudges.
-   */
-  const ctoChildReportDelivered = (ctoSessionId: string, childSessionId: string, movedAt: string): boolean => {
-    const turnId = managedSessions.get(childSessionId)?.lastFinishedTurnId?.trim();
-    if (!turnId) return false;
-    const ring = eventHistoryBySession.get(ctoSessionId);
-    if (!ring) return false;
-    let index = ctoChildReportsByRing.get(ring);
-    if (!index || index.length !== ring.length) {
-      const reports: NonNullable<typeof index>["reports"] = new Map();
-      for (const envelope of ring) {
-        const event = envelope.event;
-        if (event.type !== "system_notice" || event.status !== "spawn_completed") continue;
-        const completion = (event.detail as { spawnCompletion?: AgentChatSpawnCompletion } | undefined)?.spawnCompletion;
-        const reportTurnId = completion?.childTurnId?.trim();
-        if (!completion?.childSessionId || !reportTurnId) continue;
-        reports.set(completion.childSessionId, { turnId: reportTurnId, status: completion.status, atMs: Date.parse(envelope.timestamp) });
-      }
-      index = { length: ring.length, reports };
-      ctoChildReportsByRing.set(ring, index);
-    }
-    const report = index.reports.get(childSessionId);
-    // A report older than the child's last move is about an earlier state.
-    return Boolean(report && report.turnId === turnId && report.status === "completed" && report.atMs >= Date.parse(movedAt));
-  };
+  // The child's last finished turn and the CTO's ring are memory only: a child
+  // not loaded here, or a CTO ring released or trimmed past the report, reads
+  // as not reported and the judge nudges (`cto/ctoChildReports.ts`).
+  const ctoChildReportDeliveredHere = (ctoSessionId: string, childSessionId: string, movedAt: string): boolean =>
+    ctoChildReportDelivered({
+      ring: eventHistoryBySession.get(ctoSessionId),
+      childSessionId,
+      childTurnId: managedSessions.get(childSessionId)?.lastFinishedTurnId,
+      movedAt,
+    });
 
   const ctoStallJudgeHost = createCtoStallJudgeHost({
     logger,
@@ -75429,7 +75407,7 @@ export function createAgentChatService(args: {
     listCtoChats: () => listIdentitySessions("cto"),
     ownedByAnotherBrain: (sessionId) => chatOwnedByAnotherBrain(sessionId),
     prForLane: (laneId) => prService?.getForLane(laneId) ?? null,
-    childReportDelivered: ctoChildReportDelivered,
+    childReportDelivered: ctoChildReportDeliveredHere,
     defaultTitle: defaultChatSessionTitle,
     wakeCto: async (ctoSessionId, text) => {
       await messageSession({

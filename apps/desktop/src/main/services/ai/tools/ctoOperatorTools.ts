@@ -71,6 +71,8 @@ import { collectLivePullRequests } from "../../cto/ctoLivePullRequests";
 import type { createSessionService } from "../../sessions/sessionService";
 import { parseSnoozeDeadline } from "../../sessions/sessionRequestValidation";
 import type { CtoMemoryService } from "../../cto/ctoMemoryService";
+import type { Logger } from "../../logging/logger";
+import { findUsageAccount } from "../../usage/usageAccountId";
 import { getErrorMessage, isRecord, nowIso, parseIsoToEpoch } from "../../shared/utils";
 import { buildAdePrUrl } from "../../../../shared/deeplinks";
 import { normalizeLaneStart } from "../../../../shared/laneStart";
@@ -88,6 +90,8 @@ import {
 
 export interface CtoOperatorToolDeps {
   currentSessionId: string;
+  /** Warnings from reads a tool can live without (an account name for a new chat). */
+  logger: Pick<Logger, "warn">;
   defaultLaneId: string;
   defaultReasoningEffort?: string | null;
   resolveExecutionLane: (args: {
@@ -375,6 +379,20 @@ function deriveChatProvider(args: { modelId?: string | null }): { provider: Agen
     return { provider: "opencode", model: args.modelId?.trim() || "" };
   }
   return resolveChatProviderForDescriptor(descriptor);
+}
+
+/**
+ * How many issues the searches matched in all: the sum of their totals, the
+ * count fetched when every search fit in one page, else null (unknown).
+ */
+function searchTotal(
+  results: ReadonlyArray<{ totalCount?: number | null; pageInfo: { hasNextPage: boolean } }>,
+  fetched: number,
+): number | null {
+  if (results.every((result) => typeof result.totalCount === "number")) {
+    return results.reduce((sum, result) => sum + (result.totalCount ?? 0), 0);
+  }
+  return results.some((result) => result.pageInfo.hasNextPage) ? null : fetched;
 }
 
 function buildIssueBrief(issue: Awaited<ReturnType<IssueTracker["fetchIssueById"]>>): string {
@@ -751,13 +769,14 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
   /** A new chat's account name from the cached usage snapshot; null when it has none or the read fails. */
   const accountLabelFor = async (session: { provider?: string | null; instanceId?: string | null }): Promise<string | null> => {
     const instanceId = session.instanceId?.trim();
-    if (!instanceId || !deps.usageService) return null;
+    const provider = session.provider?.trim();
+    if (!instanceId || !provider || !deps.usageService) return null;
     try {
       const snapshot = await deps.usageService.getUsageSnapshot() as UsageSnapshot | null;
-      const account = (snapshot?.accounts ?? []).find((entry) =>
-        entry.instanceId === instanceId && entry.provider === session.provider);
-      return account?.label?.trim() || null;
-    } catch {
+      return findUsageAccount(snapshot?.accounts, provider, instanceId)?.label?.trim() || null;
+    } catch (error) {
+      // The spawn already happened; only its account name is missing.
+      deps.logger.warn("cto.spawn_account_label_failed", { provider, error: getErrorMessage(error) });
       return null;
     }
   };
@@ -2265,9 +2284,9 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
   // ---------------------------------------------------------------------------
 
   defineLazyTool(tools, "listLinearIssues", () => linear({
-    description: "List or search Linear issues. With no filters it lists every team's open issues (started and unstarted). Narrow with projectSlugs, teamKey, query (title, description or an identifier like ABC-12) and stateTypes (triage, backlog, unstarted, started, completed, canceled). Archived issues are left out.",
+    description: "List or search Linear issues. With no filters it lists every team's open issues (started and unstarted). Narrow with projectSlugs, teamKey, query (title, description or an identifier like ABC-12) and stateTypes (triage, backlog, unstarted, started, completed, canceled). Archived issues are left out. totalAvailable is null when the search gives no total.",
     inputSchema: z.object({
-      projectSlugs: z.array(z.string()).optional(),
+      projectSlugs: z.array(z.string()).max(10).optional(),
       teamKey: z.string().trim().min(1).optional().describe("Team key, e.g. ENG."),
       query: z.string().trim().min(1).optional().describe("Words or an issue identifier to search for."),
       stateTypes: z.array(z.string()).optional(),
@@ -2286,18 +2305,19 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
           totalAvailable = issues.length;
         } else {
           // One search per project (or one across all teams), each bounded by the limit.
+          // Team keys are upper case in Linear, and its team filter matches exactly.
           const results = await Promise.all((slugs.length > 0 ? slugs : [null]).map((projectSlug) => tracker.searchIssues({
             projectSlug,
-            teamKey: teamKey ?? null,
+            teamKey: teamKey?.toUpperCase() ?? null,
             query: query ?? null,
             stateTypes: states,
             first: limit,
             includeArchived: false,
           })));
           issues = results.flatMap((result) => result.issues);
-          totalAvailable = results.every((result) => typeof result.totalCount === "number")
-            ? results.reduce((sum, result) => sum + (result.totalCount ?? 0), 0)
-            : results.some((result) => result.pageInfo.hasNextPage) ? null : issues.length;
+          // Several projects merge newest first, so the first one cannot fill the limit alone.
+          if (results.length > 1) issues.sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
+          totalAvailable = searchTotal(results, issues.length);
         }
         const limited = issues.slice(0, limit);
         return {
