@@ -168,6 +168,12 @@ func workSessionActiveGoal(
   summary: AgentChatSessionSummary?
 ) -> SessionActiveGoal? {
   guard let summary else { return session.activeGoal }
+  // The shared record wins when the brain sends it (desktop `chatGoalFromSnapshot`);
+  // a reached goal leaves the row.
+  if let shared = summary.chatGoal, shared.isLive {
+    guard shared.status != "reached" else { return nil }
+    return SessionActiveGoal(provider: summary.provider, objective: shared.objective, status: shared.status)
+  }
   if let codex = summary.codexGoal, codex.isLive {
     return SessionActiveGoal(
       provider: "codex",

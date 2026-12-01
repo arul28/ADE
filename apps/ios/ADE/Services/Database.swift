@@ -93,6 +93,9 @@ final class DatabaseService {
     let runtimeState: String
     let resumeCommand: String?
     let resumeMetadata: TerminalResumeMetadata?
+    /// The column's lineage on its own: the brain stores lineage alone for a
+    /// CLI with no resume record (a Devin CLI), which `resumeMetadata` cannot read.
+    let spawnLineage: TerminalSpawnLineage?
     let chatIdleSinceAt: String?
     let chatSessionId: String?
     let pendingInputItemId: String?
@@ -1386,7 +1389,11 @@ final class DatabaseService {
           } else {
             sqlite3_bind_null(statement, 21)
           }
-          try bindOptionalJson(persistableResumeMetadata(from: session), to: statement, index: 22)
+          if let metadata = persistableResumeMetadata(from: session) {
+            try bindOptionalJson(metadata, to: statement, index: 22)
+          } else {
+            try bindOptionalJson(persistableSpawnLineage(from: session), to: statement, index: 22)
+          }
           sqlite3_bind_int(statement, 23, session.manuallyNamed == true ? 1 : 0)
           if let chatIdleSinceAt = session.chatIdleSinceAt {
             try bindText(chatIdleSinceAt, to: statement, index: 24)
@@ -2163,6 +2170,7 @@ final class DatabaseService {
       runtimeState: stringValue(statement, index: 19) ?? runtimeState(for: stringValue(statement, index: 10) ?? "unknown"),
       resumeCommand: stringValue(statement, index: 20),
       resumeMetadata: decodeJson(stringValue(statement, index: 21), as: TerminalResumeMetadata.self),
+      spawnLineage: decodeJson(stringValue(statement, index: 21), as: TerminalSpawnLineage.self),
       chatIdleSinceAt: stringValue(statement, index: 22),
       chatSessionId: stringValue(statement, index: 23),
       pendingInputItemId: stringValue(statement, index: 24),
@@ -2228,9 +2236,10 @@ final class DatabaseService {
       chatIdleSinceAt: row.chatIdleSinceAt,
       chatSessionId: row.chatSessionId,
       pendingInputItemId: row.pendingInputItemId,
-      orchestrationParentSessionId: row.resumeMetadata?.orchestrationParentSessionId,
-      launchedBySessionId: row.resumeMetadata?.launchedBySessionId,
-      spawnKind: row.resumeMetadata?.spawnKind
+      orchestrationParentSessionId: row.resumeMetadata?.orchestrationParentSessionId
+        ?? row.spawnLineage?.orchestrationParentSessionId,
+      launchedBySessionId: row.resumeMetadata?.launchedBySessionId ?? row.spawnLineage?.launchedBySessionId,
+      spawnKind: row.resumeMetadata?.spawnKind ?? row.spawnLineage?.spawnKind
     )
   }
 
@@ -2244,6 +2253,19 @@ final class DatabaseService {
     metadata.launchedBySessionId = session.launchedBySessionId ?? metadata.launchedBySessionId
     metadata.spawnKind = session.spawnKind ?? metadata.spawnKind
     return metadata
+  }
+
+  /// A session with no resume metadata keeps its lineage alone in the column,
+  /// the shape the brain writes (`serializeResumeMetadata`), so a Devin CLI
+  /// launched by a chat still nests under it after hydration.
+  private func persistableSpawnLineage(from session: TerminalSessionSummary) -> TerminalSpawnLineage? {
+    guard session.resumeMetadata == nil else { return nil }
+    let lineage = TerminalSpawnLineage(
+      orchestrationParentSessionId: session.orchestrationParentSessionId,
+      launchedBySessionId: session.launchedBySessionId,
+      spawnKind: session.spawnKind
+    )
+    return lineage.isEmpty ? nil : lineage
   }
 
   func updateSessionTitle(sessionId: String, title: String) throws {

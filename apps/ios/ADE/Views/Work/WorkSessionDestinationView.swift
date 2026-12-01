@@ -95,7 +95,8 @@ func workChatBlocksManualCompactSend(
 func workChatManualSteerDispatchModes(
   session: TerminalSessionSummary?,
   summary: AgentChatSessionSummary?,
-  hostSupportsOpenCodeSteer: Bool
+  hostSupportsOpenCodeSteer: Bool,
+  hostHasProviderProfiles: Bool = false
 ) -> [WorkActiveSendMode] {
   let provider = summary?.provider ?? workChatProviderFamilyFromToolType(session?.toolType)
   guard let provider else { return [] }
@@ -107,7 +108,8 @@ func workChatManualSteerDispatchModes(
   return WorkActiveSendCapability.forSession(
     provider: provider,
     runsInCloud: runsInCloud,
-    hostSupportsOpenCodeSteer: hostSupportsOpenCodeSteer
+    hostSupportsOpenCodeSteer: hostSupportsOpenCodeSteer,
+    hostHasProviderProfiles: hostHasProviderProfiles
   ).atomicDispatchModes
 }
 
@@ -948,8 +950,16 @@ struct WorkSessionDestinationView: View {
     return workChatManualSteerDispatchModes(
       session: session,
       summary: composerChatSummary ?? chatSummary,
-      hostSupportsOpenCodeSteer: syncService.supportsOpenCodeInboxSteer
+      hostSupportsOpenCodeSteer: syncService.supportsOpenCodeInboxSteer,
+      hostHasProviderProfiles: hostHasProviderProfiles
     )
+  }
+
+  /// The chat's brain builds its steer table from the provider profiles. Read
+  /// as "the chat's own machine advertises `chat.setGoal`", which shipped in
+  /// the same brain; an older brain refuses the newer modes.
+  var hostHasProviderProfiles: Bool {
+    syncService.supportsChatRemoteAction("chat.setGoal", sessionId: sessionId)
   }
 
   /// Lane id the header menu acts on. Resolved against the loaded lane list so
@@ -2567,6 +2577,18 @@ struct WorkSessionDestinationView: View {
     let clearCodexGoalAction: (() -> Void)? = syncService.supportsChatRemoteAction("chat.clearCodexGoal", sessionId: session.id)
       ? { Task { await clearCodexGoal() } }
       : nil
+    // The shared goal actions, one per concept, for every other provider with
+    // goals; each gated on the chat's own machine advertising it.
+    let editChatGoalAction: ((String) -> Void)? = syncService.supportsChatRemoteAction("chat.editGoal", sessionId: session.id)
+      ? { objective in Task { await runChatGoalAction("chat.editGoal", objective: objective) } }
+      : nil
+    let setChatGoalPausedAction: ((Bool) -> Void)? = syncService.supportsChatRemoteAction("chat.pauseGoal", sessionId: session.id)
+      && syncService.supportsChatRemoteAction("chat.resumeGoal", sessionId: session.id)
+      ? { paused in Task { await runChatGoalAction(paused ? "chat.pauseGoal" : "chat.resumeGoal") } }
+      : nil
+    let clearChatGoalAction: (() -> Void)? = syncService.supportsChatRemoteAction("chat.clearGoal", sessionId: session.id)
+      ? { Task { await runChatGoalAction("chat.clearGoal") } }
+      : nil
     let inputLockMessage: String? = nil
     let openLaneAction: (() -> Void)? = showsLaneActions ? { openSessionLane() } : nil
     // Wired per mode, not per provider, so a provider that gains or loses a
@@ -2843,8 +2865,12 @@ struct WorkSessionDestinationView: View {
       onSetCodexGoal: setCodexGoalAction,
       onSetCodexGoalPaused: setCodexGoalPausedAction,
       onClearCodexGoal: clearCodexGoalAction,
+      onEditChatGoal: editChatGoalAction,
+      onSetChatGoalPaused: setChatGoalPausedAction,
+      onClearChatGoal: clearChatGoalAction,
       compactComposer: compactComposer,
       liveRedirectOnlySends: liveRedirectOnlySends,
+      hostHasProviderProfiles: hostHasProviderProfiles,
       isPersonalChat: personalChat,
       attachmentsAvailable: personalChat
         ? syncService.supportsViewerRemoteAction("personalChats.saveTempAttachment")
@@ -4070,6 +4096,7 @@ extension WorkSessionDestinationView {
         hasUsageLimitResume: usageLimitResume != nil,
         pendingInputItemId: hostPendingInputItemId,
         claudeGoal: summary?.claudeGoal,
+        chatGoal: summary?.chatGoal,
         orchestrationParentSessionId: summary?.orchestrationParentSessionId,
         rowEndedAtCandidates: [
           summary?.idleSinceAt,

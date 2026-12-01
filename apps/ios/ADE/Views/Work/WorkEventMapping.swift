@@ -519,6 +519,10 @@ func makeWorkChatEvent(from event: AgentChatEvent) -> WorkChatEvent {
     return .claudeGoalUpdated(goal: goal, turnId: turnId)
   case .claudeGoalCleared(let turnId):
     return .claudeGoalCleared(turnId: turnId)
+  case .goalUpdated(let goal, let turnId):
+    return .chatGoalUpdated(goal: goal, turnId: turnId)
+  case .goalCleared(let turnId):
+    return .chatGoalCleared(turnId: turnId)
   case .promptSuggestion(let suggestion, let turnId):
     return .promptSuggestion(text: suggestion, turnId: turnId)
   case .contextCompact(
@@ -558,9 +562,19 @@ func makeWorkChatEvent(from event: AgentChatEvent) -> WorkChatEvent {
       turnId: turnId,
       compactionId: compactionId ?? turnId
     )
-  case .autoApprovalReview(_, let reviewStatus, let action, let review, let turnId):
-    let summary = [reviewStatus.rawValue.capitalized, action, review].compactMap { $0 }.joined(separator: "\n")
-    return .autoApprovalReview(summary: summary, turnId: turnId)
+  case .autoApprovalReview(_, let reviewStatus, let action, let review, let turnId, let detail):
+    return .autoApprovalReview(
+      review: WorkAutoApprovalReview(
+        started: reviewStatus == .started,
+        verdict: detail?.verdict,
+        riskLevel: detail?.riskLevel,
+        action: action?.trimmingCharacters(in: .whitespacesAndNewlines),
+        rationale: review?.trimmingCharacters(in: .whitespacesAndNewlines),
+        reviewId: detail?.reviewId,
+        overridable: detail?.overridable == true
+      ),
+      turnId: turnId
+    )
   case .webSearch(let query, let action, let actions, let results, _, let itemId, let logicalItemId, let turnId, let status):
     return .webSearch(query: query, action: action, actions: actions, results: results, status: toolStatus(from: status), itemId: workStableTimelineItemId(itemId: itemId, logicalItemId: logicalItemId), turnId: turnId)
   case .codexImageGeneration(let itemId, let turnId, let prompt, let revisedPrompt, let result, let savedPath, let resultOriginalBytes, let resultOmittedBytes, let status):

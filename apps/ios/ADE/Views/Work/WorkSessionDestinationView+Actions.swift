@@ -1951,6 +1951,16 @@ extension WorkSessionDestinationView {
     }
   }
 
+  /// One shared goal action (`chat.editGoal`, `pauseGoal`, `resumeGoal`,
+  /// `clearGoal`) on this chat's machine.
+  @MainActor
+  func runChatGoalAction(_ action: String, objective: String? = nil) async {
+    await runCodexGoalAction {
+      try await syncService.sendChatGoalCommand(action, sessionId: sessionId, objective: objective)
+      return nil
+    }
+  }
+
   @MainActor
   private func runCodexGoalAction(_ body: () async throws -> AgentChatCodexGoal?) async {
     do {

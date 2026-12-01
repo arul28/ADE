@@ -512,6 +512,8 @@ struct WorkChatSummaryRenderContext: Equatable {
   let contextWindowFallback: Int?
   let claudeGoal: AgentChatClaudeGoal?
   let codexGoal: AgentChatCodexGoal?
+  /// The shared goal record (`ChatGoal`) of every other provider with goals.
+  var chatGoal: ChatGoal? = nil
   /// Copilot's context tier, Auto profile, and whether a profile change is still pending.
   let copilotContextTier: String
   let copilotAutoTier: String?
@@ -620,6 +622,7 @@ struct WorkChatSummaryRenderContext: Equatable {
     self.contextWindowFallback = workContextWindowFallback(modelId: summary.modelId, model: summary.model)
     self.claudeGoal = summary.claudeGoal
     self.codexGoal = summary.codexGoal
+    self.chatGoal = summary.chatGoal
     self.copilotContextTier = workCopilotContextTier(summary.copilotContextTier)
     self.copilotAutoTier = summary.copilotAutoTier
     self.copilotAutoTierPending = summary.copilotAutoTierPending == true
@@ -1039,6 +1042,12 @@ struct WorkChatSessionView: View {
   var onSetCodexGoal: ((String) -> Void)? = nil
   var onSetCodexGoalPaused: ((Bool) -> Void)? = nil
   var onClearCodexGoal: (() -> Void)? = nil
+  /// Goal controls for every other provider with goals (`chat.editGoal`,
+  /// `pauseGoal` / `resumeGoal`, `clearGoal`), sent to the chat's machine. Nil
+  /// when that brain lacks the command.
+  var onEditChatGoal: ((String) -> Void)? = nil
+  var onSetChatGoalPaused: ((Bool) -> Void)? = nil
+  var onClearChatGoal: (() -> Void)? = nil
   var compactComposer = false
   /// The CTO identity session, which may never queue: the host rewrites a
   /// queued delivery on that session into the provider's first live-redirect
@@ -1046,6 +1055,9 @@ struct WorkChatSessionView: View {
   /// wait the brain never honors. Deliberately its own flag rather than a
   /// second meaning for `showsLaneActions`, which only governs lane/PR chrome.
   var liveRedirectOnlySends = false
+  /// The chat's brain takes every steer mode its provider profile lists
+  /// (`WorkActiveSendCapability.forProfileHost`).
+  var hostHasProviderProfiles = false
   var isPersonalChat: Bool = false
   var attachmentsAvailable: Bool = true
   var personalModelCatalogAvailable: Bool = true
@@ -1517,7 +1529,8 @@ struct WorkChatSessionView: View {
         cursorRuntime: chatSummaryContext.cursorRuntime,
         cursorCloudAgentId: chatSummaryContext.cursorCloudAgentId
       ),
-      hostSupportsOpenCodeSteer: syncServiceReference.service?.supportsOpenCodeInboxSteer ?? false
+      hostSupportsOpenCodeSteer: syncServiceReference.service?.supportsOpenCodeInboxSteer ?? false,
+      hostHasProviderProfiles: hostHasProviderProfiles
     )
   }
 
@@ -2532,11 +2545,40 @@ struct WorkChatSessionView: View {
   /// wins over the summary's, and a Codex chat reads its `thread/goal`.
   var composerGoal: WorkChatGoalModel? {
     let claude: AgentChatClaudeGoal? = frame.map(\.claudeGoal) ?? chatSummaryContext.claudeGoal
+    let shared: ChatGoal? = frame.map(\.chatGoal) ?? chatSummaryContext.chatGoal
     return workChatGoalModel(
       provider: chatSummaryContext.provider,
       claudeGoal: claude,
-      codexGoal: chatSummaryContext.codexGoal
+      codexGoal: chatSummaryContext.codexGoal,
+      chatGoal: shared
     )
+  }
+
+  /// The goal chip's controls per engine: Claude's `/goal` message, Codex's
+  /// `thread/goal` actions, or the shared `chat.*Goal` actions gated by the
+  /// provider's goal row.
+  func goalEditAction(_ goal: WorkChatGoalModel) -> ((String) -> Void)? {
+    switch goal.provider {
+    case .claude: return { condition in sendClaudeGoalCommand(condition) }
+    case .codex: return onSetCodexGoal
+    case .chat: return goal.controls?.edit == true ? onEditChatGoal : nil
+    }
+  }
+
+  func goalClearAction(_ goal: WorkChatGoalModel) -> (() -> Void)? {
+    switch goal.provider {
+    case .claude: return { sendClaudeGoalCommand("clear") }
+    case .codex: return onClearCodexGoal
+    case .chat: return goal.controls?.clear == true ? onClearChatGoal : nil
+    }
+  }
+
+  func goalPauseAction(_ goal: WorkChatGoalModel) -> ((Bool) -> Void)? {
+    switch goal.provider {
+    case .claude: return nil
+    case .codex: return onSetCodexGoalPaused
+    case .chat: return goal.controls?.pauseResume == true ? onSetChatGoalPaused : nil
+    }
   }
 
   /// Claude's goal lives in its own `/goal` command, sent like a typed one
@@ -2596,13 +2638,9 @@ struct WorkChatSessionView: View {
         WorkChatGoalChip(
           goal: goal,
           turnActive: sessionStatus == "active" || isStreamingTurn,
-          onEdit: goal.provider == .claude
-            ? { condition in sendClaudeGoalCommand(condition) }
-            : onSetCodexGoal,
-          onClear: goal.provider == .claude
-            ? { sendClaudeGoalCommand("clear") }
-            : onClearCodexGoal,
-          onSetPaused: goal.provider == .codex ? onSetCodexGoalPaused : nil
+          onEdit: goalEditAction(goal),
+          onClear: goalClearAction(goal),
+          onSetPaused: goalPauseAction(goal)
         )
         .workChatGlass(in: Capsule(style: .continuous))
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2895,7 +2933,8 @@ struct WorkChatSessionView: View {
               transcriptScroller.scrollToLatest(animated: true, reason: "composer-sent")
             },
             hasSendableThreadComments: hasSendableThreadComments,
-            sendGate: crossMachineSendGate
+            sendGate: crossMachineSendGate,
+            hostHasProviderProfiles: hostHasProviderProfiles
           )
         }
         .overlay(alignment: .topTrailing) {
@@ -3987,12 +4026,14 @@ func workChatActiveSendCapability(
   provider: String,
   liveRedirectOnly: Bool,
   runsInCloud: Bool = false,
-  hostSupportsOpenCodeSteer: Bool
+  hostSupportsOpenCodeSteer: Bool,
+  hostHasProviderProfiles: Bool = false
 ) -> WorkActiveSendCapability {
   let capability = WorkActiveSendCapability.forSession(
     provider: provider,
     runsInCloud: runsInCloud,
-    hostSupportsOpenCodeSteer: hostSupportsOpenCodeSteer
+    hostSupportsOpenCodeSteer: hostSupportsOpenCodeSteer,
+    hostHasProviderProfiles: hostHasProviderProfiles
   )
   guard liveRedirectOnly else { return capability }
   let liveRedirectModes = capability.modes.filter { $0 != .queue }
@@ -4053,6 +4094,8 @@ private struct WorkChatComposerCard: View {
   /// machine asks where the message goes). False keeps the draft untouched
   /// and shows no failure, because nothing was sent.
   var sendGate: (@MainActor (String) async -> Bool)? = nil
+  /// See `WorkChatSessionView.hostHasProviderProfiles`.
+  var hostHasProviderProfiles = false
 
   var body: some View {
     WorkChatComposerDraftInput(
@@ -4090,7 +4133,8 @@ private struct WorkChatComposerCard: View {
       onSendWithCompaction: onSendWithCompaction,
       onSent: onSent,
       hasSendableThreadComments: hasSendableThreadComments,
-      sendGate: sendGate
+      sendGate: sendGate,
+      hostHasProviderProfiles: hostHasProviderProfiles
     )
   }
 }
@@ -4147,6 +4191,8 @@ private struct WorkChatComposerDraftInput: View {
   /// machine asks where the message goes). False keeps the draft untouched
   /// and shows no failure, because nothing was sent.
   var sendGate: (@MainActor (String) async -> Bool)? = nil
+  /// See `WorkChatSessionView.hostHasProviderProfiles`.
+  var hostHasProviderProfiles = false
 
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   private var syncService: SyncService { syncPublishes.service }
@@ -4269,7 +4315,8 @@ private struct WorkChatComposerDraftInput: View {
         cursorRuntime: chatSummary.cursorRuntime,
         cursorCloudAgentId: chatSummary.cursorCloudAgentId
       ),
-      hostSupportsOpenCodeSteer: syncService.supportsOpenCodeInboxSteer
+      hostSupportsOpenCodeSteer: syncService.supportsOpenCodeInboxSteer,
+      hostHasProviderProfiles: hostHasProviderProfiles
     )
     // A draft the live turn cannot carry (Cursor with attachments) is not
     // offered "Send during turn"; the default falls to "Send after turn".

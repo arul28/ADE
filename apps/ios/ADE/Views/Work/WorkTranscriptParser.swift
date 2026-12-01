@@ -1052,10 +1052,18 @@ func parseWorkChatTranscript(_ raw: String) -> [WorkChatEnvelope] {
           compactionId: workContextCompactMergeId(from: eventDict, turnId: turnId)
         )
       case "auto_approval_review":
-        let action = optionalString(eventDict["action"])
-        let review = optionalString(eventDict["review"])
-        let status = stringValue(eventDict["reviewStatus"]).replacingOccurrences(of: "_", with: " ").capitalized
-        event = .autoApprovalReview(summary: [status, action, review].compactMap { $0 }.joined(separator: "\n"), turnId: turnId)
+        event = .autoApprovalReview(
+          review: WorkAutoApprovalReview(
+            started: optionalString(eventDict["reviewStatus"]) == "started",
+            verdict: optionalString(eventDict["verdict"]),
+            riskLevel: optionalString(eventDict["riskLevel"]),
+            action: optionalString(eventDict["action"]),
+            rationale: optionalString(eventDict["review"]),
+            reviewId: optionalString(eventDict["reviewId"]),
+            overridable: (eventDict["overridable"] as? Bool) == true
+          ),
+          turnId: turnId
+        )
       case "web_search":
         event = .webSearch(
           query: stringValue(eventDict["query"]),

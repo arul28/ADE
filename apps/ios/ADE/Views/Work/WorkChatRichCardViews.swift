@@ -2511,6 +2511,117 @@ struct WorkResolvedApprovalChip: View {
   }
 }
 
+/// One Codex auto-review row (desktop's `auto_approval_review` row): the
+/// verdict and risk, what was reviewed, "Why" for the reviewer's rationale,
+/// and "Approve anyway" on a denied action Codex lets the person override.
+/// Approve anyway answers through `chat.respondToInput` with
+/// `codex-auto-review:<reviewId>`, so it reaches the chat's machine by its pin
+/// like any approval. Codex records it and the next try still goes through
+/// auto-review, so the row stays as it is.
+struct WorkAutoReviewRow: View {
+  let review: WorkAutoApprovalReview
+  /// False on a read-only or unreachable chat: the button is then not offered.
+  var approveEnabled: Bool = true
+  var onApproveAnyway: (@MainActor (String) async -> Void)? = nil
+
+  @State private var whyExpanded = false
+  @State private var approveSent = false
+
+  private var tint: Color { review.blocked ? ADEColor.warning : ADEColor.accent.opacity(0.75) }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 8) {
+        if review.started {
+          ProgressView()
+            .controlSize(.mini)
+            .accessibilityHidden(true)
+        } else {
+          Image(systemName: review.blocked ? "exclamationmark.shield.fill" : "checkmark.shield.fill")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(tint)
+            .accessibilityHidden(true)
+        }
+        Text(review.headline)
+          .font(.caption2.monospaced().weight(.medium))
+          .foregroundStyle(tint)
+          .lineLimit(1)
+          .minimumScaleFactor(0.85)
+        Spacer(minLength: 4)
+        if let itemId = review.approveAnywayItemId, approveEnabled, let onApproveAnyway {
+          Button {
+            guard !approveSent else { return }
+            approveSent = true
+            ADEHaptics.light()
+            Task { await onApproveAnyway(itemId) }
+          } label: {
+            Text(approveSent ? "Approval sent" : "Approve anyway")
+              .font(.caption2.weight(.medium))
+              .foregroundStyle(ADEColor.warning)
+              .padding(.horizontal, 8)
+              .padding(.vertical, 3)
+              .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                  .stroke(ADEColor.warning.opacity(0.35), lineWidth: 0.6)
+              )
+              .fixedSize()
+          }
+          .buttonStyle(.plain)
+          .disabled(approveSent)
+          .accessibilityHint("Approves one retry. Codex reads it in the running turn, or on its next one.")
+          .accessibilityIdentifier("Work.Chat.AutoReview.ApproveAnyway")
+        }
+      }
+      // What the reviewer looked at, on its own line so a long command keeps
+      // its head and tail on a phone.
+      if let action = review.action, !action.isEmpty {
+        Text(action)
+          .font(.caption2.monospaced())
+          .foregroundStyle(ADEColor.textMuted)
+          .lineLimit(2)
+          .truncationMode(.middle)
+      }
+      if let rationale = review.rationale, !rationale.isEmpty {
+        Button {
+          whyExpanded.toggle()
+        } label: {
+          Text(whyExpanded ? "Hide why" : "Why")
+            .font(.caption2)
+            .foregroundStyle(ADEColor.textMuted)
+        }
+        .buttonStyle(.plain)
+        if whyExpanded {
+          Text(rationale)
+            .font(.caption2)
+            .foregroundStyle(ADEColor.textSecondary)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 6)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .fill((review.blocked ? ADEColor.warning : ADEColor.accent).opacity(0.05))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .stroke((review.blocked ? ADEColor.warning : ADEColor.accent).opacity(0.18), lineWidth: 0.5)
+    )
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel([review.headline, review.action].compactMap { $0 }.joined(separator: ". "))
+    .accessibilityIdentifier("Work.Chat.AutoReview")
+    #if DEBUG
+    // `-adePreviewScreen chat-auto-review -adePreviewOpenWhy`: a blocked row opens its "Why".
+    .onAppear {
+      if review.blocked, ProcessInfo.processInfo.arguments.contains("-adePreviewOpenWhy") { whyExpanded = true }
+    }
+    #endif
+  }
+}
+
 /// Rich proposed-plan card — per-step checklist with status icon/color and a
 /// progress meter. Replaces the generic "Status: text" bullet list so plans
 /// feel like a plan, not a dumped array.

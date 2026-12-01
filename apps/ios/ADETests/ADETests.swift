@@ -14843,9 +14843,10 @@ final class ADETests: XCTestCase {
     )
     var cursorCloudSummary = makeAgentChatSessionSummary(provider: "cursor", status: "active")
     cursorCloudSummary.cursorCloudAgentId = "cloud-agent-1"
+    // SDK 1.5.2 steers a Cursor Cloud run too, so a cloud chat keeps inline.
     XCTAssertEqual(
       workChatManualSteerDispatchModes(session: nil, summary: cursorCloudSummary, hostSupportsOpenCodeSteer: true),
-      [.interrupt]
+      [.inline, .interrupt]
     )
     // Host pin wins: leftover agent id on a local session must keep inline.
     cursorCloudSummary.cursorRuntime = "local"

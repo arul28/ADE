@@ -288,6 +288,13 @@ func workCanonicalSessionState(
   if chat && !lastTurnFailed.isEmpty && !chatTurnLive {
     return CanonicalSessionState(phase: .failed)
   }
+  // A live agent CLI whose own turn signal said the turn ended on an error
+  // (Pi's or agy's OSC 7501 `error`, OpenCode's `session.execution.failed`,
+  // Claude's StopFailure): failed at its prompt, not done. The brain sets the
+  // marker at that end and clears it when the next turn starts. Mirrors desktop.
+  if !chat && !lastTurnFailed.isEmpty && runtimeLower == "idle" {
+    return CanonicalSessionState(phase: .failed)
+  }
 
   let silentPastStale = isSilentPast(lastActivityAt, now: now, thresholdSeconds: sessionStaleAfterSeconds)
 
@@ -509,6 +516,12 @@ func workSessionRowPresentation(
   // turn that hit the limit.
   let usageLimit = workUsageLimitResumeModel(for: summary, now: now)
   let usageLimitStatus = workUsageLimitRowStatus(usageLimit, now: now)
+  let restingWord = workSessionRestingWord(
+    phase: phase,
+    resolvedKind: resolved.kind,
+    lastTurnInterrupted: session.lastTurnInterrupted == true || summary?.lastTurnInterrupted == true,
+    awaitingFirstPrompt: session.awaitingFirstPrompt == true || workChatAwaitingFirstPrompt(session: session, summary: summary)
+  )
   let slot = workSessionStatusSlot(
     session: session,
     phase: phase,
@@ -518,7 +531,8 @@ func workSessionRowPresentation(
     waitingOnSubagent: waitingOnSubagent,
     usageLimitStatus: usageLimitStatus,
     currentTurnStartedAt: summary?.currentTurnStartedAt,
-    restingPrWatch: state.restingOnPrWatch ? summary?.activePrWatch : nil
+    restingPrWatch: state.restingOnPrWatch ? summary?.activePrWatch : nil,
+    restingWord: restingWord
   )
   // Whether the usage-limit overlay actually took the slot is the slot
   // function's own answer, not something to re-derive from the rendered glyph:
@@ -526,13 +540,54 @@ func workSessionRowPresentation(
   // and inferring ownership from it would silently hand the row back its red
   // "Failed" capsule the day it does.
   let usageLimitOwnsSlot = slot.ownedByUsageLimit
+  // "Stopped" and "Ready" are quiet words, not the emerald Done: the row
+  // drops the capsule and the dot goes neutral with them.
+  let restingWordOwnsSlot = restingWord != nil && slot.presentation == restingWord
 
   return WorkSessionRowPresentation(
     phase: phase,
-    badge: usageLimitOwnsSlot ? nil : badge,
-    tone: usageLimitOwnsSlot ? (usageLimitStatus?.tone ?? .neutral) : resolved.presentation.tone,
+    badge: usageLimitOwnsSlot || restingWordOwnsSlot ? nil : badge,
+    tone: usageLimitOwnsSlot
+      ? (usageLimitStatus?.tone ?? .neutral)
+      : (restingWordOwnsSlot ? .neutral : resolved.presentation.tone),
     status: slot.presentation
   )
+}
+
+/// The quiet word a resting row says instead of "Done" (desktop
+/// `sessionStatusPresentation` and `terminalAttention`):
+/// - "Stopped": the person stopped its last turn (`lastTurnInterrupted`), at
+///   rest or after a restart ended the chat;
+/// - "Ready": a chat or CLI that has run no turn yet (`awaitingFirstPrompt`):
+///   it has finished nothing.
+func workSessionRestingWord(
+  phase: CanonicalSessionPhase,
+  resolvedKind: SessionBadgeKind?,
+  lastTurnInterrupted: Bool,
+  awaitingFirstPrompt: Bool
+) -> WorkSessionStatusPresentation? {
+  if lastTurnInterrupted && (phase == .ready || phase == .idle || phase == .ended) {
+    return WorkSessionStatusPresentation(label: "Stopped", tone: .neutral, glyph: nil, showsElapsed: false, prominent: false, kind: nil)
+  }
+  if awaitingFirstPrompt && resolvedKind == .done && phase != .settled {
+    return WorkSessionStatusPresentation(label: "Ready", tone: .neutral, glyph: nil, showsElapsed: false, prominent: false, kind: nil)
+  }
+  return nil
+}
+
+/// Desktop `chatAwaitingFirstPrompt`: an open chat that has run no turn yet:
+/// no turn ever ended cleanly, failed, or left a reply, report or preview.
+/// Read off the chat summary for rows the database hands back without the
+/// brain's live `awaitingFirstPrompt`.
+func workChatAwaitingFirstPrompt(session: TerminalSessionSummary, summary: AgentChatSessionSummary?) -> Bool {
+  guard let summary, summary.rosterDerived != true else { return false }
+  return summary.status == "idle"
+    && summary.currentTurnStartedAt == nil
+    && (summary.idleSinceAt ?? "").isEmpty
+    && summary.completion == nil
+    && (session.lastTurnFailedAt ?? "").isEmpty
+    && (session.lastOutputPreview ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    && (summary.lastOutputPreview ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 }
 
 /// The phases whose status slot the usage-limit overlay may take.
@@ -585,7 +640,8 @@ private func workSessionStatusSlot(
   waitingOnSubagent: Bool,
   usageLimitStatus: WorkUsageLimitRowStatus?,
   currentTurnStartedAt: String?,
-  restingPrWatch: SessionActivePrWatch?
+  restingPrWatch: SessionActivePrWatch?,
+  restingWord: WorkSessionStatusPresentation? = nil
 ) -> (presentation: WorkSessionStatusPresentation?, ownedByUsageLimit: Bool) {
   // needsYou skips the overlay gate entirely and falls straight through to the
   // phase table below, which already says "Needs you" in amber.
@@ -683,6 +739,22 @@ private func workSessionStatusSlot(
       prominent: false,
       kind: nil,
       activityReportUpdatedAt: restingPrWatch.startedAt
+    ), false)
+  }
+
+  // A resting row the person stopped, or one that has run no turn yet.
+  if let restingWord { return (restingWord, false) }
+
+  // The hand a CLI's sign-in raised names what it waits on (desktop
+  // `terminalAttention`).
+  if phase == .needsYou, session.signInNeeded != nil {
+    return (WorkSessionStatusPresentation(
+      label: "Sign in needed",
+      tone: resolved.presentation.tone,
+      glyph: resolved.presentation.glyph,
+      showsElapsed: resolved.presentation.showsElapsed,
+      prominent: resolved.presentation.prominent,
+      kind: resolved.kind
     ), false)
   }
 

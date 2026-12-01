@@ -522,7 +522,8 @@ func workPreviewChatSessionView(
   providerSignInMachineName: String? = nil,
   isStreaming: Bool = false,
   ctoLive: CtoLiveModel? = nil,
-  modelUpgradeCandidates: [String]? = nil
+  modelUpgradeCandidates: [String]? = nil,
+  chatGoal: ChatGoal? = nil
 ) -> WorkChatSessionView {
   var summary = WorkPreviewData.chatSummary
   if let provider {
@@ -530,6 +531,7 @@ func workPreviewChatSessionView(
     summary.model = provider
     summary.modelId = nil
   }
+  summary.chatGoal = chatGoal
   if isSideChat {
     summary.sessionId = "preview-side-chat"
     summary.title = "Side chat"
@@ -553,7 +555,8 @@ func workPreviewChatSessionView(
       transcript: transcript,
       artifacts: [WorkPreviewData.artifact],
       provider: WorkPreviewData.chatSummary.provider,
-      isStreaming: isStreaming
+      isStreaming: isStreaming,
+      chatGoal: chatGoal
     ),
     artifacts: [WorkPreviewData.artifact],
     cardExpansionSnapshot: WorkCardExpansionState(expandedIds: ["cmd-1"]),
@@ -622,7 +625,65 @@ func workPreviewChatSessionView(
   view.providerSignInHost = providerSignInHost
   if let providerSignInMachineName { view.providerSignInMachineName = providerSignInMachineName }
   if let modelUpgradeCandidates { view.loadModelUpgradeCandidates = { modelUpgradeCandidates } }
+  if chatGoal != nil {
+    // The machine advertises the shared goal actions, so the sheet shows them.
+    view.onEditChatGoal = { _ in }
+    view.onSetChatGoalPaused = { _ in }
+    view.onClearChatGoal = {}
+  }
   return view
+}
+
+/// Fixtures for `chat-goal` and `chat-auto-review`.
+@MainActor
+enum WorkProviderRowsPreviewData {
+  static let goal = ChatGoal(
+    objective: "Every Work row reads the same state on the phone and the desktop",
+    status: "active",
+    checks: 2,
+    lastReason: "Two rows still read Done after a stop."
+  )
+
+  private static func at(_ minutesAgo: Int, _ sequence: Int, _ event: WorkChatEvent) -> WorkChatEnvelope {
+    WorkChatEnvelope(
+      sessionId: WorkPreviewData.chatSummary.sessionId,
+      timestamp: WorkPreviewData.iso(minutesAgo: minutesAgo),
+      sequence: sequence,
+      event: event
+    )
+  }
+
+  static let goalTranscript: [WorkChatEnvelope] = [
+    at(12, 1, .userMessage(text: "/goal Every Work row reads the same state on the phone and the desktop", attachments: nil, turnId: "turn-1", steerId: nil, deliveryState: nil, processed: true)),
+    at(12, 2, .chatGoalUpdated(goal: goal, turnId: "turn-1")),
+    at(3, 3, .assistantText(text: "I matched Stopped and Ready on the phone's rows. Two rows still read Done after a stop, so I'm checking the restart path next.", turnId: "turn-1", itemId: "a1")),
+  ]
+
+  static let autoReviewTranscript: [WorkChatEnvelope] = [
+    at(9, 1, .userMessage(text: "Clean the build folder and rerun the iOS tests", attachments: nil, turnId: "turn-1", steerId: nil, deliveryState: nil, processed: true)),
+    at(8, 2, .autoApprovalReview(review: WorkAutoApprovalReview(
+      started: false,
+      verdict: "denied",
+      riskLevel: "high",
+      action: "rm -rf ~/Library/Developer/Xcode/DerivedData",
+      rationale: "The command deletes a folder outside the workspace that other projects share. The request named only this project's build folder.",
+      reviewId: "review-1",
+      overridable: true
+    ), turnId: "turn-1")),
+    at(7, 3, .autoApprovalReview(review: WorkAutoApprovalReview(
+      started: false,
+      verdict: "approved",
+      riskLevel: "low",
+      action: "rm -rf build",
+      rationale: "Deletes this project's build folder only.",
+      reviewId: "review-2"
+    ), turnId: "turn-1")),
+    at(6, 4, .assistantText(text: "Auto-review blocked deleting the shared DerivedData folder, so I removed this project's build folder instead and started the tests.", turnId: "turn-1", itemId: "a1")),
+    at(1, 5, .autoApprovalReview(review: WorkAutoApprovalReview(
+      started: true,
+      action: "xcodebuild test -scheme ADE"
+    ), turnId: "turn-1")),
+  ]
 }
 
 #Preview("Work chat") {
@@ -670,7 +731,8 @@ func workPreviewThreadModel(
   transcript: [WorkChatEnvelope],
   artifacts: [ComputerUseArtifactSummary],
   provider: String,
-  isStreaming: Bool = false
+  isStreaming: Bool = false,
+  chatGoal: ChatGoal? = nil
 ) -> ChatThreadModel {
   let key = ChatThreadKey(machineKey: "preview", sessionId: sessionId, scope: .project("preview"))
   let model = ChatThreadModel(key: key, engine: ChatThreadEngine(key: key, store: nil), registry: nil)
@@ -707,6 +769,7 @@ func workPreviewThreadModel(
     streamingAssistantMessageId: nil,
     activityPresentation: nil,
     claudeGoal: nil,
+    chatGoal: chatGoal,
     latestReasoningCardId: nil,
     isReasoningLive: false,
     transcriptIndicatesActiveTurn: snapshot.transcriptIndicatesActiveTurn,
@@ -1538,6 +1601,16 @@ enum ADEPreviewScreen: String, CaseIterable {
   /// The real Work tab list seeded with lanes, subagents, CLI rows and PR
   /// badges. See `WorkListPreviewHost`.
   case workList = "work-list"
+  /// The Work list's row states from the provider work: Stopped, Ready, Sign
+  /// in needed, a CLI's own failure, and a goal on an OpenCode row. See
+  /// `WorkListPreviewData.statesFixture`.
+  case workListStates = "work-list-states"
+  /// An OpenCode chat with a goal (the shared `ChatGoal` record) in the
+  /// composer's goal chip. `-adePreviewOpenGoal` opens its sheet.
+  case chatGoal = "chat-goal"
+  /// A Codex chat with auto-review rows: blocked with "Approve anyway" and
+  /// "Why" open (`-adePreviewOpenWhy`), approved, and still checking.
+  case chatAutoReview = "chat-auto-review"
   /// The New Chat page with fixture lanes and Claude/Codex limits. See
   /// `WorkNewChatPreviewHost` in `WorkNewChatScreen.swift`.
   case newChat = "new-chat"
@@ -1930,6 +2003,27 @@ struct ADEPreviewScreenHost: View {
       WorkComposerCloudRestingMentionsPreviewHost()
     case .workList:
       WorkListPreviewHost()
+    case .workListStates:
+      WorkListPreviewHost(states: true)
+    case .chatGoal:
+      NavigationStack {
+        workPreviewChatSessionView(
+          transcript: WorkProviderRowsPreviewData.goalTranscript,
+          provider: "opencode",
+          chatGoal: WorkProviderRowsPreviewData.goal
+        )
+      }
+      .environmentObject(WorkPreviewData.syncService)
+      .environmentObject(WorkPreviewData.dictationController)
+    case .chatAutoReview:
+      NavigationStack {
+        workPreviewChatSessionView(
+          transcript: WorkProviderRowsPreviewData.autoReviewTranscript,
+          provider: "codex"
+        )
+      }
+      .environmentObject(WorkPreviewData.syncService)
+      .environmentObject(WorkPreviewData.dictationController)
     case .newChat:
       WorkNewChatPreviewHost()
     case .newChatDeepSeek:
@@ -2687,6 +2781,8 @@ final class WorkRootPreviewFixture {
 ///     -adeWorkFixturePushChatAfter <s>   push the first chat after <s> seconds
 ///     -adeWorkFixtureUnread 0            no unread Activity item (badge off)
 struct WorkListPreviewHost: View {
+  /// `work-list-states`: the provider-work row states instead of the usual list.
+  var states = false
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   private var syncService: SyncService { syncPublishes.service }
   @StateObject private var drawer = ActivityDrawerModel()
@@ -2717,7 +2813,7 @@ struct WorkListPreviewHost: View {
     guard !seeded else { return }
     let defaults = UserDefaults.standard
     syncService.pinActiveProjectForPreview(projectId: WorkListPreviewData.projectId)
-    let fixture = WorkListPreviewData.fixture()
+    let fixture = states ? WorkListPreviewData.statesFixture() : WorkListPreviewData.fixture()
     let pushAfter = defaults.double(forKey: "adeWorkFixturePushChatAfter")
     if pushAfter > 0 {
       fixture.pushChatSessionId = WorkListPreviewData.parentChatId
@@ -2849,6 +2945,32 @@ enum WorkListPreviewData {
     var minutesAgo: Int
     var preview: String
     var parentId: String? = nil
+    /// The shared goal record on the chat's summary (`chatGoal`).
+    var goal: ChatGoal? = nil
+  }
+
+  /// `work-list-states`: one lane per new row state from the provider work:
+  /// a chat the person stopped ("Stopped"), a chat and a CLI that have run no
+  /// turn ("Ready"), a CLI waiting on its sign-in ("Sign in needed"), a CLI
+  /// whose turn ended on its own error ("Failed"), and an OpenCode chat with
+  /// a goal on its row.
+  static func statesFixture() -> WorkRootPreviewFixture {
+    let rows: [Row] = [
+      Row(id: "wl-state-goal", lane: hub, title: "Ship the Work header redesign", provider: "opencode", model: "opencode/claude-sonnet-5",
+          state: "running", minutesAgo: 1, preview: "Moving the overflow menu into the header row.",
+          goal: ChatGoal(objective: "The Work header fits on one row on every phone size", status: "active", checks: 2)),
+      Row(id: "wl-state-stopped", lane: hub, title: "Rename the lane picker", provider: "droid", model: "droid/claude-sonnet-5",
+          state: "stopped", minutesAgo: 6, preview: "Renamed 4 of 9 call sites."),
+      Row(id: "wl-state-ready", lane: perf, title: "New chat", provider: "qwen", model: "qwen/qwen3-coder",
+          state: "ready", minutesAgo: 2, preview: ""),
+      Row(id: "wl-state-cli-ready", lane: perf, title: "devin", provider: "devin", model: "devin",
+          state: "cli-ready", minutesAgo: 3, preview: ""),
+      Row(id: "wl-state-cli-signin", lane: sim, title: "kimi", provider: "kimi", model: "kimi",
+          state: "cli-signin", minutesAgo: 1, preview: "Model: not set"),
+      Row(id: "wl-state-cli-failed", lane: sim, title: "pi", provider: "pi", model: "pi",
+          state: "cli-failed", minutesAgo: 4, preview: "Error: the model refused the request."),
+    ]
+    return fixture(rows: rows, lanes: [hub, perf, sim])
   }
 
   private static let rows: [Row] = [
@@ -2962,23 +3084,35 @@ enum WorkListPreviewData {
       let running = row.state == "running" || row.state == "cli-running"
       let needsYou = row.state == "needs-you"
       let snoozed = row.state == "snoozed"
+      // A CLI at its prompt: its process runs, its turn does not.
+      let cliAtPrompt = row.state == "cli-ready" || row.state == "cli-failed" || row.state == "cli-signin"
       let at = iso(row.minutesAgo)
+      let preview: String? = row.preview.isEmpty ? nil : row.preview
       var session = WorkPreviewData.sessionFixture(
         id: row.id,
         lane: row.lane,
         title: row.title,
         toolType: isCli ? row.provider : "\(row.provider)-chat",
-        status: running || needsYou ? "running" : "ended",
-        runtimeState: needsYou ? "waiting-input" : (running ? "active" : "exited"),
+        status: running || needsYou || cliAtPrompt ? "running" : "ended",
+        runtimeState: needsYou ? "waiting-input" : (running ? "active" : (cliAtPrompt ? "idle" : "exited")),
         startedAt: at,
-        endedAt: running || needsYou ? nil : at,
-        preview: row.preview,
-        summary: row.preview
+        endedAt: running || needsYou || cliAtPrompt ? nil : at,
+        preview: preview,
+        summary: preview
       )
       session.lastActivityAt = at
       if snoozed {
         session.snoozedAt = at
         session.snoozedUntil = iso(-180)
+      }
+      switch row.state {
+      case "stopped": session.lastTurnInterrupted = true
+      case "ready", "cli-ready": session.awaitingFirstPrompt = true
+      case "cli-failed": session.lastTurnFailedAt = at
+      case "cli-signin":
+        session.attentionRequestedAt = at
+        session.signInNeeded = TerminalSignInNeed(provider: row.provider, reason: "signed-out-screen")
+      default: break
       }
       if let parentId = row.parentId {
         session.spawnKind = .subagent
@@ -3000,6 +3134,12 @@ enum WorkListPreviewData {
       summary.provider = row.provider
       summary.model = row.model
       summary.awaitingInput = needsYou
+      summary.chatGoal = row.goal
+      if row.state == "stopped" { summary.lastTurnInterrupted = true }
+      if row.state == "ready" {
+        summary.status = "idle"
+        summary.lastOutputPreview = nil
+      }
       if let parentId = row.parentId {
         summary.spawnKind = .subagent
         summary.orchestrationParentSessionId = parentId

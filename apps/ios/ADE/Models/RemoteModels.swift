@@ -1453,7 +1453,13 @@ struct AgentChatSessionSummary: Codable, Identifiable, Equatable {
   var claudeGoal: AgentChatClaudeGoal? = nil
   /// Codex `thread/goal` state mirrored by the paired host. Older hosts omit it.
   var codexGoal: AgentChatCodexGoal? = nil
+  /// The goal of a provider with no goal record of its own (Muse, OpenCode,
+  /// Cursor, the ACP agents). Older brains omit it.
+  var chatGoal: ChatGoal? = nil
   var status: String
+  /// The resting chat's last turn was stopped (ended `interrupted`); its row
+  /// reads Stopped, not Done. Older brains omit it.
+  var lastTurnInterrupted: Bool? = nil
   /// Start of the currently active provider turn; nil when no turn is running.
   var currentTurnStartedAt: String? = nil
   var idleSinceAt: String?
@@ -1596,6 +1602,8 @@ struct AgentChatSessionSummary: Codable, Identifiable, Equatable {
       lhs.completion == rhs.completion,
       lhs.claudeGoal == rhs.claudeGoal,
       lhs.codexGoal == rhs.codexGoal,
+      lhs.chatGoal == rhs.chatGoal,
+      lhs.lastTurnInterrupted == rhs.lastTurnInterrupted,
       lhs.identityKey == rhs.identityKey,
       lhs.surface == rhs.surface,
       lhs.automationId == rhs.automationId,
@@ -3599,6 +3607,27 @@ enum AgentChatTodoStatus: String, Codable, Equatable {
   }
 }
 
+/// What Codex 0.172's auto-review said about one action (desktop
+/// `auto_approval_review` fields, `shared/codexAutoReview.ts`). All optional:
+/// a row from an older brain carries none and reads as approved.
+struct AgentChatAutoReviewDetail: Equatable, Hashable {
+  /// Codex's review id. With a denied verdict and `overridable`, the person may
+  /// approve it anyway through `chat.respondToInput` with
+  /// `codexAutoReviewItemId(reviewId)`.
+  var reviewId: String?
+  /// `approved`, `denied`, `timedOut` or `aborted`.
+  var verdict: String?
+  /// `low`, `medium`, `high` or `critical`.
+  var riskLevel: String?
+  var overridable: Bool
+}
+
+/// The `respondToInput` item id that approves the denied review `reviewId`
+/// (desktop `codexAutoReviewItemId`).
+func codexAutoReviewItemId(_ reviewId: String) -> String {
+  "codex-auto-review:\(reviewId)"
+}
+
 enum AgentChatAutoApprovalReviewStatus: String, Codable, Equatable {
   case started
   case completed
@@ -3668,10 +3697,11 @@ struct AgentChatCodexGoal: Codable, Equatable {
 
 /// A chat's live goal projected onto its Work row (desktop `SessionActiveGoal`).
 struct SessionActiveGoal: Codable, Equatable, Hashable {
-  /// `"codex"` or `"claude"`.
+  /// The chat's provider id. Older brains send only `"codex"` or `"claude"`.
   var provider: String
   var objective: String
-  /// Codex goal status; Claude goals are always `active` while they exist.
+  /// `active` or `paused` (`ChatGoalStatus`); older brains send Codex's own
+  /// words (`usage_limited`).
   var status: String
 }
 
@@ -3682,6 +3712,89 @@ struct AgentChatClaudeGoal: Codable, Equatable {
   var tokensAtStart: Int
   var lastReason: String?
   var updatedAt: Double
+}
+
+/// The chat's goal for every provider that has one (desktop `ChatGoal` in
+/// `shared/chatGoals.ts`). Codex and Claude (and Copilot, which rides Claude's
+/// events) still send their own records; the rest send this one, on the
+/// summary (`chatGoal`) and as `goal_updated` / `goal_cleared` events.
+///
+/// Every field decodes on its own, so a goal shape a newer host adds never
+/// fails the summary or event it rides on. A record without an objective or
+/// with a status this build does not know is not live.
+struct ChatGoal: Codable, Equatable, Hashable {
+  var objective: String
+  /// `active`, `paused`, `reached`, `blocked` or `cleared`.
+  var status: String
+  /// Epoch milliseconds of the last change the brain saw.
+  var updatedAt: Double = 0
+  /// False when the provider reports no goal status back (Grok, Antigravity),
+  /// or before its first goal read answers: the record is what DAEX sent.
+  var statusReported: Bool = true
+  var tokensUsed: Double? = nil
+  var timeUsedSeconds: Double? = nil
+  var checks: Int? = nil
+  var lastReason: String? = nil
+  var percentComplete: Double? = nil
+  var currentWork: String? = nil
+  /// The provider's own status word when it is not one of ours.
+  var providerStatus: String? = nil
+
+  private enum CodingKeys: String, CodingKey {
+    case objective, status, updatedAt, statusReported, tokensUsed, timeUsedSeconds
+    case checks, lastReason, percentComplete, currentWork, providerStatus
+  }
+
+  init(
+    objective: String,
+    status: String,
+    updatedAt: Double = 0,
+    statusReported: Bool = true,
+    tokensUsed: Double? = nil,
+    timeUsedSeconds: Double? = nil,
+    checks: Int? = nil,
+    lastReason: String? = nil,
+    percentComplete: Double? = nil,
+    currentWork: String? = nil,
+    providerStatus: String? = nil
+  ) {
+    self.objective = objective
+    self.status = status
+    self.updatedAt = updatedAt
+    self.statusReported = statusReported
+    self.tokensUsed = tokensUsed
+    self.timeUsedSeconds = timeUsedSeconds
+    self.checks = checks
+    self.lastReason = lastReason
+    self.percentComplete = percentComplete
+    self.currentWork = currentWork
+    self.providerStatus = providerStatus
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    func text(_ key: CodingKeys) -> String? {
+      let value = ((try? c.decodeIfPresent(String.self, forKey: key)) ?? nil)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      return value?.isEmpty == false ? value : nil
+    }
+    objective = text(.objective) ?? ""
+    status = text(.status) ?? ""
+    updatedAt = ((try? c.decodeIfPresent(Double.self, forKey: .updatedAt)) ?? nil) ?? 0
+    statusReported = ((try? c.decodeIfPresent(Bool.self, forKey: .statusReported)) ?? nil) != false
+    tokensUsed = (try? c.decodeIfPresent(Double.self, forKey: .tokensUsed)) ?? nil
+    timeUsedSeconds = (try? c.decodeIfPresent(Double.self, forKey: .timeUsedSeconds)) ?? nil
+    checks = ((try? c.decodeIfPresent(Double.self, forKey: .checks)) ?? nil).map { Int($0) }
+    lastReason = text(.lastReason)
+    percentComplete = (try? c.decodeIfPresent(Double.self, forKey: .percentComplete)) ?? nil
+    currentWork = text(.currentWork)
+    providerStatus = text(.providerStatus)
+  }
+
+  /// Desktop `chatGoalIsLive`: an objective, and a known status other than cleared.
+  var isLive: Bool {
+    !objective.isEmpty && ["active", "paused", "reached", "blocked"].contains(status)
+  }
 }
 
 /// Lifecycle state for a context-compaction event. Hosts emit `started` when
@@ -4965,6 +5078,10 @@ enum AgentChatEvent: Decodable, Equatable {
   case commandLifecycle(commandUuid: String, status: String, preview: String?, steerId: String?, turnId: String?)
   case claudeGoalUpdated(goal: AgentChatClaudeGoal, turnId: String?)
   case claudeGoalCleared(turnId: String?)
+  /// The chat's goal for every provider without a record of its own
+  /// (`goal_updated`). A goal that is not live reads as cleared.
+  case goalUpdated(goal: ChatGoal, turnId: String?)
+  case goalCleared(turnId: String?)
   case activity(activity: AgentChatActivityKind, detail: String?, turnId: String?)
   case stepBoundary(stepNumber: Int, turnId: String?)
   case todoUpdate(items: [AgentChatTodoItem], turnId: String?)
@@ -5051,7 +5168,7 @@ enum AgentChatEvent: Decodable, Equatable {
   case webSearch(query: String, action: String?, actions: [CodexWebSearchAction]?, results: [CodexWebSearchResult]?, resultsTotal: Int?, itemId: String, logicalItemId: String?, turnId: String?, status: String)
   case codexImageGeneration(itemId: String, turnId: String?, prompt: String?, revisedPrompt: String?, result: String?, savedPath: String?, resultOriginalBytes: Int?, resultOmittedBytes: Int?, status: String)
   case codexImageView(itemId: String, turnId: String?, path: String?, url: String?, title: String?, urlOriginalBytes: Int?, urlOmittedBytes: Int?, status: String)
-  case autoApprovalReview(targetItemId: String, reviewStatus: AgentChatAutoApprovalReviewStatus, action: String?, review: String?, turnId: String?)
+  case autoApprovalReview(targetItemId: String, reviewStatus: AgentChatAutoApprovalReviewStatus, action: String?, review: String?, turnId: String?, verdict: AgentChatAutoReviewDetail? = nil)
   case promptSuggestion(suggestion: String, turnId: String?)
   case planText(text: String, turnId: String?, itemId: String?)
   /// A completed provider/model transition recorded in this chat's transcript.
@@ -5325,6 +5442,13 @@ extension AgentChatEvent {
     case resultsTotal
     case reviewStatus
     case review
+    case reviewId
+    case verdict
+    case riskLevel
+    case overridable
+    case mediaKind
+    case paths
+    case jobId
     case suggestion
     case targetItemId
     case resolution
@@ -5625,6 +5749,16 @@ extension AgentChatEvent {
       self = .claudeGoalCleared(
         turnId: try container.decodeIfPresent(String.self, forKey: .turnId)
       )
+    case "goal_updated":
+      let turnId = (try? container.decodeIfPresent(String.self, forKey: .turnId)) ?? nil
+      // Desktop `reduceChatGoalEvent`: a goal that is not live clears it.
+      if let goal = (try? container.decodeIfPresent(ChatGoal.self, forKey: .goal)) ?? nil, goal.isLive {
+        self = .goalUpdated(goal: goal, turnId: turnId)
+      } else {
+        self = .goalCleared(turnId: turnId)
+      }
+    case "goal_cleared":
+      self = .goalCleared(turnId: (try? container.decodeIfPresent(String.self, forKey: .turnId)) ?? nil)
     case "activity":
       self = .activity(
         activity: try container.decode(AgentChatActivityKind.self, forKey: .activity),
@@ -5981,12 +6115,72 @@ extension AgentChatEvent {
         status: try container.decode(String.self, forKey: .status)
       )
     case "auto_approval_review":
+      // Codex 0.172's verdict fields, each on its own so a newer shape drops
+      // the field and never the row.
+      let detail = AgentChatAutoReviewDetail(
+        reviewId: (try? decodeNonEmptyString(forKey: .reviewId)) ?? nil,
+        verdict: (try? decodeNonEmptyString(forKey: .verdict)) ?? nil,
+        riskLevel: (try? decodeNonEmptyString(forKey: .riskLevel)) ?? nil,
+        overridable: ((try? container.decodeIfPresent(Bool.self, forKey: .overridable)) ?? nil) == true
+      )
       self = .autoApprovalReview(
         targetItemId: try container.decode(String.self, forKey: .targetItemId),
         reviewStatus: try container.decode(AgentChatAutoApprovalReviewStatus.self, forKey: .reviewStatus),
         action: try container.decodeIfPresent(String.self, forKey: .action),
         review: try container.decodeIfPresent(String.self, forKey: .review),
-        turnId: try container.decodeIfPresent(String.self, forKey: .turnId)
+        turnId: try container.decodeIfPresent(String.self, forKey: .turnId),
+        verdict: detail
+      )
+    case "generated_media":
+      // Media any provider generated (desktop `GeneratedMediaCard`). An image
+      // takes the image-generation card the phone already draws; a video or a
+      // 3D model reads as the tool that made it, with its saved file.
+      let itemId = try container.decode(String.self, forKey: .itemId)
+      let turnId = (try? container.decodeIfPresent(String.self, forKey: .turnId)) ?? nil
+      let mediaKind = ((try? container.decodeIfPresent(String.self, forKey: .mediaKind)) ?? nil) ?? "image"
+      let status = ((try? container.decodeIfPresent(String.self, forKey: .status)) ?? nil) ?? "completed"
+      let prompt = (try? decodeNonEmptyString(forKey: .prompt)) ?? nil
+      let paths = ((try? container.decodeIfPresent([String].self, forKey: .paths)) ?? nil) ?? []
+      let url = (try? decodeNonEmptyString(forKey: .url)) ?? nil
+      let error = (try? decodeNonEmptyString(forKey: .error)) ?? nil
+      if mediaKind == "image" {
+        self = .codexImageGeneration(
+          itemId: itemId,
+          turnId: turnId,
+          prompt: prompt,
+          revisedPrompt: nil,
+          result: url,
+          savedPath: paths.first,
+          resultOriginalBytes: (try? container.decodeIfPresent(Int.self, forKey: .urlOriginalBytes)) ?? nil,
+          resultOmittedBytes: (try? container.decodeIfPresent(Int.self, forKey: .urlOmittedBytes)) ?? nil,
+          status: status
+        )
+        return
+      }
+      let tool = ((try? decodeNonEmptyString(forKey: .tool)) ?? nil)
+        ?? (mediaKind == "video" ? "generate_video" : "generate_3d_model")
+      if status == "running" {
+        self = .toolCall(
+          tool: tool,
+          args: .string(prompt ?? (mediaKind == "video" ? "Generating video" : "Generating 3D model")),
+          itemId: itemId,
+          logicalItemId: nil,
+          parentItemId: nil,
+          turnId: turnId
+        )
+        return
+      }
+      let lines = paths + [url, error, prompt.map { "Prompt: \($0)" }].compactMap { $0 }
+      self = .toolResult(
+        tool: tool,
+        result: .string(lines.isEmpty ? (status == "failed" ? "Generation failed" : "Generated") : lines.joined(separator: "\n")),
+        itemId: itemId,
+        logicalItemId: nil,
+        parentItemId: nil,
+        turnId: turnId,
+        status: status,
+        sources: nil,
+        sourceRefsOmittedForMobile: nil
       )
     case "prompt_suggestion":
       self = .promptSuggestion(
@@ -6048,6 +6242,8 @@ extension AgentChatEvent {
     case .commandLifecycle: return "command_lifecycle"
     case .claudeGoalUpdated: return "claude_goal_updated"
     case .claudeGoalCleared: return "claude_goal_cleared"
+    case .goalUpdated: return "goal_updated"
+    case .goalCleared: return "goal_cleared"
     case .activity: return "activity"
     case .stepBoundary: return "step_boundary"
     case .todoUpdate: return "todo_update"
@@ -6850,6 +7046,57 @@ struct TerminalResumeMetadata: Codable, Equatable {
   var spawnKind: AgentChatSpawnKind? = nil
 }
 
+/// The spawn lineage alone, as the brain stores it in a session's
+/// `resume_metadata_json` column when the CLI has no resume record (a Devin
+/// CLI, or any CLI before it reports a session id): `{ orchestrationParentSessionId,
+/// launchedBySessionId, spawnKind }` with no provider or launch. The full
+/// `TerminalResumeMetadata` decode refuses that shape, so lineage reads from
+/// this one instead. Each field decodes on its own.
+struct TerminalSpawnLineage: Codable, Equatable {
+  var orchestrationParentSessionId: String? = nil
+  var launchedBySessionId: String? = nil
+  var spawnKind: AgentChatSpawnKind? = nil
+
+  init(orchestrationParentSessionId: String? = nil, launchedBySessionId: String? = nil, spawnKind: AgentChatSpawnKind? = nil) {
+    self.orchestrationParentSessionId = orchestrationParentSessionId
+    self.launchedBySessionId = launchedBySessionId
+    self.spawnKind = spawnKind
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case orchestrationParentSessionId, launchedBySessionId, spawnKind
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    func id(_ key: CodingKeys) -> String? {
+      let value = ((try? c.decodeIfPresent(String.self, forKey: key)) ?? nil)?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      return value?.isEmpty == false ? value : nil
+    }
+    orchestrationParentSessionId = id(.orchestrationParentSessionId)
+    launchedBySessionId = id(.launchedBySessionId)
+    spawnKind = (try? c.decodeIfPresent(AgentChatSpawnKind.self, forKey: .spawnKind)) ?? nil
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encodeIfPresent(orchestrationParentSessionId, forKey: .orchestrationParentSessionId)
+    try c.encodeIfPresent(launchedBySessionId, forKey: .launchedBySessionId)
+    try c.encodeIfPresent(spawnKind, forKey: .spawnKind)
+  }
+
+  var isEmpty: Bool { orchestrationParentSessionId == nil && launchedBySessionId == nil && spawnKind == nil }
+}
+
+/// Why a tracked agent CLI waits on its sign-in (desktop `TerminalSignInNeed`).
+/// Only what the row needs; extra fields are ignored.
+struct TerminalSignInNeed: Codable, Equatable {
+  var provider: String? = nil
+  /// `no-login`, `signed-out-screen` or `refused`.
+  var reason: String? = nil
+}
+
 struct FilesQuickOpenItem: Codable, Identifiable, Equatable {
   var id: String { path }
   var path: String
@@ -6940,6 +7187,16 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
   var pendingInputItemId: String? = nil
   /// Live-only Codex non-blocking steering question. Older hosts omit it.
   var steeringInput: Bool? = nil
+  /// Live-only: a tracked agent CLI, or an open chat, that has not run a turn
+  /// yet. The row reads "Ready", not "Done". Older brains and database rows
+  /// omit it.
+  var awaitingFirstPrompt: Bool? = nil
+  /// A resting chat or tracked CLI whose last turn was stopped. The row reads
+  /// "Stopped", not "Done". Older brains and database rows omit it.
+  var lastTurnInterrupted: Bool? = nil
+  /// Live-only: a tracked agent CLI waits on its provider's sign-in on the
+  /// terminal's machine; the row reads "Sign in needed". Older brains omit it.
+  var signInNeeded: TerminalSignInNeed? = nil
   /// Present when this Work row is a Cursor Cloud chat. Cursor owns that
   /// agent's name, so ADE hides Rename.
   var cursorCloudAgentId: String? = nil
@@ -7041,6 +7298,9 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
       lhs.chatSessionId == rhs.chatSessionId,
       lhs.pendingInputItemId == rhs.pendingInputItemId,
       lhs.steeringInput == rhs.steeringInput,
+      lhs.awaitingFirstPrompt == rhs.awaitingFirstPrompt,
+      lhs.lastTurnInterrupted == rhs.lastTurnInterrupted,
+      lhs.signInNeeded == rhs.signInNeeded,
       lhs.cursorCloudAgentId == rhs.cursorCloudAgentId,
       lhs.cursorRuntime == rhs.cursorRuntime,
       lhs.parentIdentityKey == rhs.parentIdentityKey,
@@ -7102,6 +7362,9 @@ extension TerminalSessionSummary {
     case chatSessionId
     case pendingInputItemId
     case steeringInput
+    case awaitingFirstPrompt
+    case lastTurnInterrupted
+    case signInNeeded
     case cursorCloudAgentId
     case cursorRuntime
     case parentIdentityKey
@@ -7159,6 +7422,10 @@ extension TerminalSessionSummary {
     chatSessionId = try container.decodeIfPresent(String.self, forKey: .chatSessionId)
     pendingInputItemId = try container.decodeIfPresent(String.self, forKey: .pendingInputItemId)
     steeringInput = try container.decodeIfPresent(Bool.self, forKey: .steeringInput)
+    // Tolerant: these decorate the row and must never drop it.
+    awaitingFirstPrompt = (try? container.decodeIfPresent(Bool.self, forKey: .awaitingFirstPrompt)) ?? nil
+    lastTurnInterrupted = (try? container.decodeIfPresent(Bool.self, forKey: .lastTurnInterrupted)) ?? nil
+    signInNeeded = (try? container.decodeIfPresent(TerminalSignInNeed.self, forKey: .signInNeeded)) ?? nil
     cursorCloudAgentId = try container.decodeIfPresent(String.self, forKey: .cursorCloudAgentId)
     cursorRuntime = try container.decodeIfPresent(String.self, forKey: .cursorRuntime)
     parentIdentityKey = try container.decodeIfPresent(String.self, forKey: .parentIdentityKey)
