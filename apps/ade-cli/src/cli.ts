@@ -30977,9 +30977,10 @@ async function runServe(
   // project opens, and send a receipt the last brain could not. One failed
   // read when this computer was never wiped.
   if (!embedded) {
-    await finishMachineWipe({
+    const wipeResume = await finishMachineWipe({
       adeHome: layout.adeDir,
       platform: process.platform,
+      projectRoots: () => new ProjectRegistry(layout).list().map((project) => project.rootPath),
       sendReceipt: (receipt) => postMachineWipeReceipt(receipt),
       run: systemCommandRunner,
       logger: headlessProjectLogger,
@@ -30987,7 +30988,14 @@ async function runServe(
       headlessProjectLogger.warn("account.machine_wipe_resume_failed", {
         error: error instanceof Error ? error.message : String(error),
       });
+      return "pending" as const;
     });
+    // The wipe swept but could not record it: DAEX must not run over a home
+    // the next start would sweep again. A home it cannot write is unusable anyway.
+    if (wipeResume === "unsaved") {
+      headlessProjectLogger.error("account.machine_wipe_resume_unsaved", {});
+      throw new Error(`${BRAND.NAME} could not record that this computer's wipe finished, so it did not start. Check that ${layout.adeDir} can be written, then start ${BRAND.NAME} again.`);
+    }
   }
   // `--profile` was read at the top of the function, before the identity notes.
   const projectRegistry = new ProjectRegistry(layout);

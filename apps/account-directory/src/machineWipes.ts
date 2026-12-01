@@ -112,7 +112,13 @@ async function recordMachineWipe(
       on conflict(user_id, machine_key) do update set
         device_id = coalesce(?3, machine_wipes.device_id),
         name = coalesce(?4, machine_wipes.name),
-        pubkey = coalesce(?5, machine_wipes.pubkey),
+        -- The re-paired computer's current key, read from its roster row in
+        -- this batch: a receipt is verified against the key it holds now.
+        pubkey = coalesce(
+          (select m.pubkey from machines m where m.user_id = ?1 and m.machine_key = ?2),
+          ?5,
+          machine_wipes.pubkey
+        ),
         nonce = ?6,
         requested_at = ?7,
         requested_by = ?8,

@@ -31,6 +31,8 @@ export type MachineWipeMarker = {
   pendingCarriedSignIns: unknown[];
   /** The record of copied sign-ins is there and could not be read; it is kept until it can be. */
   carriedSignInsUnreadable: boolean;
+  /** The project list is there and could not be read; it is kept until it can be. */
+  projectListUnreadable: boolean;
   /** macOS: DAEX's keychain items are not confirmed gone yet. */
   keychainPending: boolean;
   /** A folder could not be listed, or the wipe has not run to its end yet. */

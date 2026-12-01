@@ -159,6 +159,31 @@ describe("runMachineWipe", () => {
     expect(JSON.parse(fs.readFileSync(markerPath, "utf8"))).toMatchObject({ nonce: "n0nce-2", desktopCleared: false });
   });
 
+  it("keeps an unreadable project list, and sweeps those projects once a later start can read it", async () => {
+    const { home, project, privateKey } = fixture();
+    const sent: string[] = [];
+    let readable = false;
+    const { deps } = wipeDeps({ home, project, privateKey, sendReceipt: async (receipt) => { sent.push(receipt.nonce); return true; } });
+    const flaky = {
+      ...deps,
+      projectRoots: () => {
+        if (!readable) throw new Error("projects.json: unsupported version");
+        return [project];
+      },
+    };
+    await runMachineWipe(flaky, WIPE);
+    expect(fs.existsSync(path.join(home, "projects.json"))).toBe(true);
+    expect(await finishMachineWipe(flaky)).toBe("pending");
+    expect(fs.existsSync(path.join(project, ".ade/ade.db"))).toBe(true);
+    expect(sent).toEqual([]);
+
+    readable = true;
+    expect(await finishMachineWipe(flaky)).toBe("finished");
+    expect(fs.existsSync(path.join(project, ".ade/ade.db"))).toBe(false);
+    expect(fs.existsSync(path.join(home, "projects.json"))).toBe(false);
+    expect(sent).toEqual(["n0nce"]);
+  });
+
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("holds the receipt while something is left, and sends it once a later start removes it", async () => {
     const { home, project, privateKey } = fixture();
     // A folder whose contents cannot be removed stands in for a file Windows holds open.

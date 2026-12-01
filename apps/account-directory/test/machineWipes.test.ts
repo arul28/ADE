@@ -1,7 +1,7 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { handleRequest } from "../src/directory";
-import { machineWipeReceiptMessage } from "../src/machineWipes";
+import { machineWipeReceiptMessage, requestMachineWipe } from "../src/machineWipes";
 import { activityRelayStub, makeEnv, mintFreshAuthToken, mintToken, registerBody, request } from "./helpers";
 import { sqliteD1 } from "./sqliteD1";
 
@@ -97,11 +97,25 @@ describe("sign out and wipe a computer", () => {
 
     // The same key back on the roster (a re-pair) and wiped again is a new,
     // unfinished wipe with a new nonce, never "wiped" from the last one.
-    expect((await registerAs(await mintFreshAuthToken("user_1"), "laptop", laptop.pubkey, { pairing: true })).status).toBe(200);
-    const again = await call(request("DELETE", "/account/machines/laptop?wipe=1&from=desk", owner));
-    expect(await again.json()).toMatchObject({ wipe: { state: "pending", confirmedAt: null } });
-    const second = await (await registerAs(owner, "laptop", laptop.pubkey)).json() as { wipe: { nonce: string } };
+    // It came back with a new identity key: the new wipe checks that one.
+    const reborn = machineKeyPair();
+    expect((await registerAs(await mintFreshAuthToken("user_1"), "laptop", reborn.pubkey, { pairing: true })).status).toBe(200);
+    // The race: this request read the roster before the re-pair (no row), and
+    // the batch runs after it. The wipe must still check the key the
+    // computer holds now, read inside the batch.
+    const again = await requestMachineWipe(data.DB, { userId: "user_1", machineKey: "laptop", existing: null, from: "desk" });
+    expect(again).toMatchObject({ state: "pending", confirmedAt: null });
+    const second = await (await registerAs(owner, "laptop", reborn.pubkey)).json() as { wipe: { nonce: string } };
     expect(second.wipe.nonce).not.toBe(refusal.wipe.nonce);
+    const confirm = await call(new Request("https://directory.test/account/machines/laptop/wipe-receipt", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        nonce: second.wipe.nonce,
+        signature: sign(null, Buffer.from(machineWipeReceiptMessage("laptop", second.wipe.nonce)), reborn.privateKey).toString("base64"),
+      }),
+    }));
+    expect(confirm.status).toBe(200);
   });
 
   it.each([

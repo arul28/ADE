@@ -325,6 +325,26 @@ function readCarriedSignIns(adeHome: string): AppliedEntry[] | "unreadable" {
   return fs.existsSync(path.join(adeHome, CARRIED_SIGN_INS_DIR, "applied.json")) ? "unreadable" : [];
 }
 const CARRIED_SIGN_INS_DIR = "provider-logins";
+/** The machine's project list (`machineLayout.ts` `projectsPath`), kept while it cannot be read. */
+const PROJECT_LIST_FILE = "projects.json";
+
+/** The home entries a sweep must leave while the wipe still has to read them. */
+function heldHomeEntries(marker: MachineWipeMarker): string[] {
+  return [
+    ...(marker.carriedSignInsUnreadable ? [CARRIED_SIGN_INS_DIR] : []),
+    ...(marker.projectListUnreadable ? [PROJECT_LIST_FILE] : []),
+  ];
+}
+
+/** The project roots, or "unreadable" when the list is there and cannot be read. */
+function readProjectRoots(projectRoots: () => string[], logger: MachineWipeDeps["logger"]): string[] | "unreadable" {
+  try {
+    return [...new Set(projectRoots().filter((root) => typeof root === "string" && root.trim()))];
+  } catch (error) {
+    logger.warn("account.machine_wipe_projects_unreadable", { error: error instanceof Error ? error.message : String(error) });
+    return "unreadable";
+  }
+}
 
 /**
  * Codex, Pi, Kimi, Qwen, OpenCode, Antigravity, Copilot: take each carried
@@ -367,6 +387,7 @@ function readMarker(adeHome: string): MachineWipeMarker | null {
       leftovers: Array.isArray(parsed.leftovers) ? parsed.leftovers : [],
       pendingCarriedSignIns: Array.isArray(parsed.pendingCarriedSignIns) ? parsed.pendingCarriedSignIns : [],
       carriedSignInsUnreadable: parsed.carriedSignInsUnreadable === true,
+      projectListUnreadable: parsed.projectListUnreadable === true,
       keychainPending: parsed.keychainPending === true,
     };
   } catch {
@@ -396,6 +417,7 @@ function wipeIsComplete(marker: MachineWipeMarker): boolean {
   return marker.leftovers.length === 0
     && marker.pendingCarriedSignIns.length === 0
     && !marker.carriedSignInsUnreadable
+    && !marker.projectListUnreadable
     && !marker.keychainPending
     && !marker.sweepIncomplete
     && !marker.resweepProjectRoots;
@@ -423,13 +445,10 @@ export async function runMachineWipe(
     deps.logger.warn("account.machine_wipe_receipt_unsigned", { error: error instanceof Error ? error.message : String(error) });
   }
   // 2. What the wipe needs that lives in the home it deletes: the project
-  // list and the record of copied sign-ins.
-  let roots: string[] = [];
-  try {
-    roots = [...new Set(deps.projectRoots().filter((root) => typeof root === "string" && root.trim()))];
-  } catch (error) {
-    deps.logger.warn("account.machine_wipe_projects_unreadable", { error: error instanceof Error ? error.message : String(error) });
-  }
+  // list and the record of copied sign-ins. Either one that cannot be read is
+  // kept, and the wipe stays unfinished, until a later start can read it.
+  const listed = readProjectRoots(deps.projectRoots, deps.logger);
+  const roots = listed === "unreadable" ? [] : listed;
   const carried = readCarriedSignIns(deps.adeHome);
   const marker: MachineWipeMarker = {
     version: 1,
@@ -442,6 +461,7 @@ export async function runMachineWipe(
     resweepProjectRoots: roots,
     pendingCarriedSignIns: carried === "unreadable" ? [] : carried,
     carriedSignInsUnreadable: carried === "unreadable",
+    projectListUnreadable: listed === "unreadable",
     keychainPending: deps.platform === "darwin",
     sweepIncomplete: true,
   };
@@ -459,8 +479,8 @@ export async function runMachineWipe(
   }
   marker.pendingCarriedSignIns = await removeCarriedSignIns(marker.pendingCarriedSignIns as AppliedEntry[]);
 
-  // 3. DAEX data. An unreadable record of copied sign-ins stays until it can be read.
-  const swept = sweepDaexData(deps, roots, marker.carriedSignInsUnreadable ? [CARRIED_SIGN_INS_DIR] : []);
+  // 3. DAEX data. An unreadable record stays until it can be read.
+  const swept = sweepDaexData(deps, roots, heldHomeEntries(marker));
   marker.leftovers = swept.leftovers;
   marker.sweepIncomplete = swept.unreadable;
 
@@ -486,10 +506,10 @@ export async function runMachineWipe(
  * never wiped.
  */
 export async function finishMachineWipe(
-  deps: Pick<MachineWipeDeps, "adeHome" | "platform" | "sendReceipt" | "logger" | "run">,
-): Promise<void> {
+  deps: Pick<MachineWipeDeps, "adeHome" | "platform" | "sendReceipt" | "logger" | "run" | "projectRoots">,
+): Promise<"none" | "finished" | "pending" | "unsaved"> {
   const marker = readMarker(deps.adeHome);
-  if (!marker) return;
+  if (!marker) return "none";
   if (wipeIsComplete(marker)) {
     // Cleanup is finished: never sweep again (DAEX may be in use since). Only
     // a receipt that did not go out is retried.
@@ -497,7 +517,20 @@ export async function finishMachineWipe(
       marker.receipt = null;
       writeMarker(deps.adeHome, marker, deps.logger);
     }
-    return;
+    return "finished";
+  }
+  if (marker.projectListUnreadable) {
+    const listed = readProjectRoots(deps.projectRoots, deps.logger);
+    if (listed !== "unreadable") {
+      const recovered = {
+        ...marker,
+        resweepProjectRoots: [...new Set([...(marker.resweepProjectRoots ?? []), ...listed])],
+        projectListUnreadable: false,
+      };
+      // Saved before the sweep removes the list it came from.
+      if (!writeMarker(deps.adeHome, recovered, deps.logger)) return "unsaved";
+      Object.assign(marker, recovered);
+    }
   }
   if (marker.carriedSignInsUnreadable) {
     const carried = readCarriedSignIns(deps.adeHome);
@@ -505,14 +538,14 @@ export async function finishMachineWipe(
       // Saved before anything removes them or their record, or a stop in
       // between would lose them.
       const recovered = { ...marker, pendingCarriedSignIns: [...marker.pendingCarriedSignIns, ...carried], carriedSignInsUnreadable: false };
-      if (!writeMarker(deps.adeHome, recovered, deps.logger)) return;
+      if (!writeMarker(deps.adeHome, recovered, deps.logger)) return "unsaved";
       Object.assign(marker, recovered);
     }
   }
   marker.pendingCarriedSignIns = await removeCarriedSignIns(marker.pendingCarriedSignIns as AppliedEntry[]);
   // Projects are swept again, never by replaying a path the last sweep saved:
   // what git tracks may have changed since.
-  const swept = sweepDaexData(deps, marker.resweepProjectRoots ?? [], marker.carriedSignInsUnreadable ? [CARRIED_SIGN_INS_DIR] : []);
+  const swept = sweepDaexData(deps, marker.resweepProjectRoots ?? [], heldHomeEntries(marker));
   marker.resweepProjectRoots = swept.dirtyRoots.size > 0 ? [...swept.dirtyRoots] : null;
   const leftovers = [...swept.leftovers];
   for (const target of marker.leftovers) {
@@ -524,7 +557,9 @@ export async function finishMachineWipe(
   marker.leftovers = [...new Set(leftovers)];
   marker.sweepIncomplete = swept.unreadable;
   if (marker.keychainPending && deps.platform === "darwin") marker.keychainPending = !clearKeychain(deps.run);
-  writeMarker(deps.adeHome, marker, deps.logger);
+  // Unsaved, the disk still says "unfinished" and the next start would sweep
+  // again over whatever DAEX wrote since. The caller must not resume DAEX.
+  if (!writeMarker(deps.adeHome, marker, deps.logger)) return "unsaved";
   if (marker.receipt && wipeIsComplete(marker) && await deps.sendReceipt(marker.receipt).catch(() => false)) {
     marker.receipt = null;
     writeMarker(deps.adeHome, marker, deps.logger);
@@ -536,6 +571,7 @@ export async function finishMachineWipe(
     keychainPending: marker.keychainPending,
     receiptPending: marker.receipt !== null,
   });
+  return wipeIsComplete(marker) ? "finished" : "pending";
 }
 
 /** POST the receipt to the account directory. No bearer: this computer signed out. */
