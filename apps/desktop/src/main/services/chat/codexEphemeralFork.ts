@@ -141,19 +141,29 @@ export async function forkCodexThreadInEphemeralAppServer(args: {
     args.signal?.addEventListener("abort", onAbort, { once: true });
   });
   stopped.catch(() => {});
+  let forkedThreadId: string;
   try {
-    return await Promise.race([fork, deadline, stopped]);
+    forkedThreadId = await Promise.race([fork, deadline, stopped]);
   } finally {
     if (timer) clearTimeout(timer);
     if (onAbort) args.signal?.removeEventListener("abort", onAbort);
     reader.close();
-    if (args.signal?.aborted) {
-      // Nothing resumes the fork after a Stop, so its lock need not be waited out.
+    // A Stop during the exit waits below ends them too: nothing resumes the
+    // fork after a Stop, so its lock need not be waited out.
+    let onStopDuringExit: (() => void) | null = null;
+    const stoppedDuringExit = new Promise<boolean>((resolve) => {
+      onStopDuringExit = () => resolve(false);
+      args.signal?.addEventListener("abort", onStopDuringExit, { once: true });
+    });
+    const killNow = () => {
       try {
         terminateChildProcessTree(proc, null);
       } catch {
         // Already gone.
       }
+    };
+    if (args.signal?.aborted) {
+      killNow();
     } else {
       // The caller resumes the new thread in another process next, so the lock
       // must be gone before this returns: wait for the exit, not just the signal.
@@ -162,9 +172,12 @@ export async function forkCodexThreadInEphemeralAppServer(args: {
       const exitedCleanly = await Promise.race([
         exited.then(() => true),
         new Promise<boolean>((resolve) => { graceTimer = setTimeout(() => resolve(false), EXIT_GRACE_MS); }),
+        stoppedDuringExit,
       ]);
       if (graceTimer) clearTimeout(graceTimer);
-      if (!exitedCleanly) {
+      if (args.signal?.aborted) {
+        if (!exitedCleanly) killNow();
+      } else if (!exitedCleanly) {
         let killTimer: NodeJS.Timeout | null = null;
         try {
           killTimer = terminateChildProcessTree(proc, null);
@@ -175,11 +188,16 @@ export async function forkCodexThreadInEphemeralAppServer(args: {
         const exitedAfterKill = await Promise.race([
           exited.then(() => true),
           new Promise<boolean>((resolve) => { killWaitTimer = setTimeout(() => resolve(false), KILL_WAIT_MS); }),
+          stoppedDuringExit,
         ]);
         if (killWaitTimer) clearTimeout(killWaitTimer);
         if (exitedAfterKill && killTimer) clearTimeout(killTimer);
         args.logger.warn("agent_chat.codex_fork_host_killed", { sessionId: args.sessionId, exited: exitedAfterKill });
       }
     }
+    if (onStopDuringExit) args.signal?.removeEventListener("abort", onStopDuringExit);
   }
+  // Stopped while the process was exiting: the fork is not handed over.
+  if (args.signal?.aborted) throw new Error("The fork was stopped.");
+  return forkedThreadId;
 }
