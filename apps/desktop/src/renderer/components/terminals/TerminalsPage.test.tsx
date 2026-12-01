@@ -2048,8 +2048,7 @@ describe("TerminalsPage chat session activation", () => {
       value: {
         agentChat: { delete: agentChatDelete },
         builtInBrowser: { onEvent: vi.fn(() => vi.fn()) },
-        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()) },
-        lanes: { delete: laneDelete },
+        lanes: { onLifecycleEvent: vi.fn(() => vi.fn()), delete: laneDelete },
         sessions: { delete: sessionDelete },
       },
     });
