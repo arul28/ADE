@@ -3320,6 +3320,12 @@ export function createAccountAuthService(args: {
       await response.body?.cancel().catch(() => {});
       // 204: kept. 400 and 429 will answer the same next time, so stop asking.
       if (response.status === 204 || response.status === 400 || response.status === 429) {
+        // Mark it only while the same sign-in holds this token: after a sign-out
+        // and a new sign-in (or a refresh) the next beat uploads the current one.
+        if (readSession()?.refreshToken?.trim() !== refreshToken) {
+          logger.info("account.grant_escrow_stale", { status: response.status });
+          return;
+        }
         writeGrantEscrowMarker({ userId: record.userId, via: "upload", machineKey });
         grantEscrowFailedAtMs = null;
         logger.info("account.grant_escrowed", { status: response.status });

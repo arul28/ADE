@@ -86,7 +86,7 @@ export type LifecycleCampaign = {
  */
 export function openRowSql(alias: string, occurrenceSql: string): string {
   return `not exists (select 1 from lifecycle_email_log l where l.user_id = ${alias}.user_id and l.campaign_id = ? and l.occurrence = ${occurrenceSql}
-    and not ((l.outcome in ('failed', 'skipped_cap') and l.claimed_at < ? and l.attempts < 3) or (l.outcome = 'sending' and l.claimed_at < ?)))`;
+    and not ((((l.outcome = 'failed' and l.attempts < 3) or l.outcome = 'skipped_cap') and l.claimed_at < ?) or (l.outcome = 'sending' and l.claimed_at < ?)))`;
 }
 export const RETRY_AFTER_MS = DAY_MS;
 export const CLAIM_TIMEOUT_MS = 10 * 60_000;

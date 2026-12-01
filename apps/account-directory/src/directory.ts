@@ -865,7 +865,8 @@ async function upsertMachine(
   args: { userId: string; input: RegisterInput; nowMs: number },
 ): Promise<boolean> {
   if (await touchUnchangedMachine(env, args)) return true;
-  const result = await upsertMachineStatement(env, args).run();
+  // A plain beat never lists a computer that was forgotten after its gate read.
+  const result = await upsertMachineStatement(env, args, { unlessForgotten: true }).run();
   return (result.meta?.changes ?? 0) > 0;
 }
 
@@ -892,8 +893,10 @@ async function upsertForgottenMachine(
 function upsertMachineStatement(
   env: Env,
   args: { userId: string; input: RegisterInput; nowMs: number },
+  options: { unlessForgotten?: boolean } = {},
 ): D1PreparedStatement {
   const { input } = args;
+  const unlessForgotten = options.unlessForgotten === true;
   return env.DB.prepare(`
     insert into machines (
       user_id, machine_key, device_id, name, platform, device_type, pubkey,
@@ -908,8 +911,9 @@ function upsertMachineStatement(
       (select nullif(trim(c.name), '') from cloud_computers c
         where c.user_id = ? and c.machine_key = ? and c.deleted_at is null
         order by c.created_at desc limit 1)
-     where exists (select 1 from machines where user_id = ? and machine_key = ?)
-        or (select count(*) from machines where user_id = ?) < ?
+     where (exists (select 1 from machines where user_id = ? and machine_key = ?)
+        or (select count(*) from machines where user_id = ?) < ?)
+       ${unlessForgotten ? "and not exists (select 1 from forgotten_machines where user_id = ? and machine_key = ?)" : ""}
     on conflict(user_id, machine_key) do update set
       device_id = excluded.device_id,
       -- coalesce, and not excluded.hardware_id: an anchor is optional on every
@@ -980,6 +984,7 @@ function upsertMachineStatement(
     input.machineKey,
     args.userId,
     MAX_MACHINES_PER_ACCOUNT,
+    ...(unlessForgotten ? [args.userId, input.machineKey] : []),
     input.retainRelayEndpoints ? 1 : 0,
   );
 }
@@ -1192,6 +1197,15 @@ async function handleRegister(
   const upserted = gate.forgottenAt !== null
     ? await upsertForgottenMachine(env, { userId, input, nowMs })
     : await upsertMachine(env, { userId, input, nowMs });
+  if (!upserted && gate.forgottenAt === null) {
+    // Forget landed between the gate and the write: answer as a forgotten beat.
+    const forgotten = await env.DB.prepare("select forgotten_at from forgotten_machines where user_id = ? and machine_key = ?")
+      .bind(userId, input.machineKey).first<{ forgotten_at: number }>();
+    if (forgotten) {
+      if (gate.repair) await pairingProof.release();
+      return json({ ...machineRecord(registerInputRow(userId, input, nowMs)), forgotten: true, forgottenAt: forgotten.forgotten_at });
+    }
+  }
   if (!upserted) {
     // Another machine took the last slot after the gate looked. The revocation
     // still stands, and the grant goes back for the retry.
