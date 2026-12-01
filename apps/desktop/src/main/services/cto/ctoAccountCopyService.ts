@@ -678,6 +678,9 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
         args.ctoState.updateIdentity(identity);
       } catch (error) {
         logger.warn("cto.account_copy_identity_failed", { error: error instanceof Error ? error.message : String(error) });
+        // Not taken without its main model: the staged chain is checked
+        // against that model, so the next try restores the pair again.
+        return false;
       }
     }
     const steps: Array<[string, () => void]> = [
