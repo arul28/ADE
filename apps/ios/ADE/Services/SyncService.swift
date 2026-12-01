@@ -19206,6 +19206,58 @@ final class SyncService: ObservableObject {
     )
   }
 
+  /// Said when the chat's machine runs a DAEX from before fallback chains.
+  static let fallbackChainNeedsUpdateMessage = "Update \(Brand.name) on this chat's computer to edit its fallback chain."
+
+  /// Whether the chat's own machine runs `chat.getFallbackChain` and
+  /// `chat.setFallbackChain`. An older brain lists neither (both are optional
+  /// mobile actions), and the phone then shows the chain as unavailable.
+  func supportsChatFallbackChain(sessionId: String) -> Bool {
+    supportsChatRemoteAction("chat.getFallbackChain", sessionId: sessionId)
+      && supportsChatRemoteAction("chat.setFallbackChain", sessionId: sessionId)
+  }
+
+  /// Refuses before anything is sent when the chat's machine lacks `action`,
+  /// or (for the focused machine) when this device may not call it now.
+  private func requireChatFallbackChainAction(_ projectAction: String, sessionId: String) throws -> String {
+    let action = chatActionName(projectAction, sessionId: sessionId)
+    guard supportsChatRemoteAction(projectAction, sessionId: sessionId) else {
+      throw NSError(domain: "ADE", code: 15, userInfo: [NSLocalizedDescriptionKey: Self.fallbackChainNeedsUpdateMessage])
+    }
+    if remoteChatConnection(for: sessionId) == nil {
+      try requireInvokableRemoteAction(action)
+    }
+    return action
+  }
+
+  /// `chat.getFallbackChain`: the chat's chain, where it stands, and what its
+  /// steps may run on. Goes to the chat's own machine.
+  func getChatFallbackChain(sessionId: String) async throws -> AgentChatFallbackChainView {
+    let action = try requireChatFallbackChainAction("chat.getFallbackChain", sessionId: sessionId)
+    let scope = chatCommandScope(for: sessionId)
+    return try await sendDecodableChatCommand(
+      action: action,
+      payload: AgentChatSessionIdRequest(sessionId: sessionId),
+      targetProjectId: scope.projectId,
+      targetProjectRootPath: scope.rootPath,
+      as: AgentChatFallbackChainView.self
+    )
+  }
+
+  /// `chat.setFallbackChain`: saves the chain (`nil` clears it). The host
+  /// checks every step and answers the saved view, or throws its sentence.
+  func setChatFallbackChain(sessionId: String, chain: AgentChatFallbackChainInput?) async throws -> AgentChatFallbackChainView {
+    let action = try requireChatFallbackChainAction("chat.setFallbackChain", sessionId: sessionId)
+    let scope = chatCommandScope(for: sessionId)
+    return try await sendDecodableChatCommand(
+      action: action,
+      payload: AgentChatSetFallbackChainRequest(sessionId: sessionId, chain: chain),
+      targetProjectId: scope.projectId,
+      targetProjectRootPath: scope.rootPath,
+      as: AgentChatFallbackChainView.self
+    )
+  }
+
   func archiveChatSession(sessionId: String) async throws {
     let scope = chatCommandScope(for: sessionId)
     _ = try await sendChatCommand(
