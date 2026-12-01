@@ -7,6 +7,8 @@ import {
   cloudLaneJobGrowsDiskOnly,
   cloudLaneJobIsLive,
   cloudLaneJobStageIds,
+  CLOUD_WORK_UNREAD_MESSAGE,
+  cloudRestingWorkState,
   type CloudLaneDeleteResult,
   type CloudLaneFreeResult,
   type CloudLaneJobSnapshot,
@@ -151,6 +153,9 @@ async function readComputer(api: CloudApiClient, instanceId: string): Promise<Cl
   }
 }
 
+/** A lane delete's refusals that mean "not now" (`cloudMachineRefusal`'s, for the web). */
+const DELETE_WAIT_CODES = new Set(["try_again", "work_changed", "computer_awake", "backup_not_current", "backup_never_saved"]);
+
 /** Wakes (or starts) a computer, trying again for a few seconds while it is still changing state. */
 async function wakeThroughTransition(api: CloudApiClient, instanceId: string): Promise<void> {
   const deadline = Date.now() + WAKE_RETRY_MS;
@@ -166,9 +171,11 @@ async function wakeThroughTransition(api: CloudApiClient, instanceId: string): P
 }
 
 /** Deletes a computer and waits until the server says it is gone (a 404 or `deleted`). False when it isn't yet. */
-async function deleteComputerConfirmed(api: CloudApiClient, instanceId: string, keepLane = false): Promise<boolean> {
+async function deleteComputerConfirmed(api: CloudApiClient, instanceId: string, keepLane = false, onlyIfRestedAt?: number): Promise<boolean> {
   try {
-    await api.deleteComputer(instanceId, keepLane ? { keepLane: { branchRef: null } } : { reason: "user" });
+    await api.deleteComputer(instanceId, keepLane
+      ? { keepLane: { branchRef: null } }
+      : { reason: "user", ...(typeof onlyIfRestedAt === "number" ? { onlyIfRestedAt } : {}) });
   } catch (error) {
     // A computer already gone is what a delete wants.
     if (!isNotFound(error)) throw error;
@@ -212,7 +219,20 @@ export function createWebCloudLaneLife(deps: WebCloudLaneLifeDeps) {
     }
   };
 
-  const workStateWith = async (api: CloudApiClient, instanceId: string): Promise<CloudLaneWorkState> => {
+  /**
+   * As the desktop's (`cloudLaneAccount.ts`): a computer at rest saved with
+   * every lane answers from its backups with no wake, a Mac that isn't on is
+   * never started for it, and any other computer runs the check there.
+   * `instance`: the computer as just read (undefined: read it here).
+   */
+  const workStateWith = async (api: CloudApiClient, instanceId: string, instance?: CloudInstance | null): Promise<CloudLaneWorkState> => {
+    const read = instance !== undefined ? instance : await readComputer(api, instanceId).catch(() => null);
+    // Not read (the read failed, or it is gone): unknown, with no machine call, which could start it.
+    if (!read) return { unpushed: null, unpushedLanes: [], message: CLOUD_WORK_UNREAD_MESSAGE };
+    const resting = await cloudRestingWorkState(read, read?.metadata[CLOUD_MACHINE_KEY_METADATA] ?? null, (machineKey) => api.laneBackups(null, machineKey), (error) => {
+      forwardSignalToSentry("web.cloud_lane_work_backups_read_failed", { message: errorText(error) }, "cloud_lane_work_backups_read_failed", "info");
+    });
+    if (resting) return resting;
     const ran = await runPushWork(api, instanceId, true);
     if (!ran.tally) return { unpushed: null, unpushedLanes: [], message: ran.error ?? `${BRAND.NAME} couldn't read this computer's work.` };
     // An older computer answers counts without the lane list: it can't say, so the caller warns.
@@ -285,7 +305,7 @@ export function createWebCloudLaneLife(deps: WebCloudLaneLifeDeps) {
       }
     },
 
-    deleteLane: async (args: { instanceId: string; skipCheck?: boolean; keepChats?: boolean; keepLane?: boolean }): Promise<CloudLaneDeleteResult> => {
+    deleteLane: async (args: { instanceId: string; skipCheck?: boolean; keepChats?: boolean; keepLane?: boolean; onlyIfRestedAt?: number }): Promise<CloudLaneDeleteResult> => {
       const api = need();
       const refuse = (message: string, state: CloudLaneWorkState | null = null, retryLater = false): CloudLaneDeleteResult => ({
         ok: false,
@@ -302,7 +322,7 @@ export function createWebCloudLaneLife(deps: WebCloudLaneLifeDeps) {
       const machineKey = instance?.metadata[CLOUD_MACHINE_KEY_METADATA] ?? null;
       // "Delete anyway" keeps the lane and its chats, and checks, saves and pushes nothing.
       const keepLane = args.keepLane === true;
-      const state = args.skipCheck || keepLane || !instance ? null : await workStateWith(api, args.instanceId);
+      const state = args.skipCheck || keepLane || !instance ? null : await workStateWith(api, args.instanceId, instance);
       // Without the person's go-ahead (`skipCheck`), work that may not be on GitHub keeps the lane.
       if (state && state.unpushed !== false) {
         return refuse(state.unpushed
@@ -311,10 +331,11 @@ export function createWebCloudLaneLife(deps: WebCloudLaneLifeDeps) {
       }
       let gone: boolean;
       try {
-        gone = await deleteComputerConfirmed(api, args.instanceId, keepLane);
+        // A check read from the saved copy holds only while the computer still rests from that rest (the server refuses otherwise).
+        gone = await deleteComputerConfirmed(api, args.instanceId, keepLane, keepLane ? undefined : args.onlyIfRestedAt ?? state?.restedAt);
       } catch (error) {
-        // A Mac still saving its drive (`try_again`): a wait, not a failure.
-        return refuse(errorText(error), state, error instanceof CloudApiError && error.code === "try_again");
+        // A Mac still saving its drive (`try_again`), or a computer used since the check: a wait, not a failure.
+        return refuse(errorText(error), state, error instanceof CloudApiError && DELETE_WAIT_CODES.has(error.code));
       }
       if (!gone) return refuse(DELETE_UNCONFIRMED, state);
       // The chats go after the computer, so a turn that saves a last part can't bring one back.

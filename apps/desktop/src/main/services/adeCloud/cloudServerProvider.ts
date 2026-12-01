@@ -96,6 +96,8 @@ export type CloudDeleteContext = {
   reason?: string;
   /** The lane the computer was made for stays, as a lane without a computer (`CloudLaneWithoutComputer`). */
   keepLane?: { branchRef: string | null } | null;
+  /** Delete only while the computer still rests from this rest (`backups.restedAt`); else 409 and nothing goes. */
+  onlyIfRestedAt?: number;
 };
 
 const BAD_RESPONSE = `${BRAND.CLOUD_NAME} answered with something ${BRAND.NAME} could not read.`;
@@ -312,6 +314,7 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
           who: context?.who ?? deps.deviceName?.() ?? null,
           reason: context?.reason ?? "user",
           ...(context?.keepLane ? { keepLane: { branchRef: context.keepLane.branchRef } } : {}),
+          ...(typeof context?.onlyIfRestedAt === "number" ? { onlyIfRestedAt: context.onlyIfRestedAt } : {}),
         },
       });
     },

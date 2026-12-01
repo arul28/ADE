@@ -117,6 +117,9 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  * the same kind answers 409 `computer_deleting` too. A server that honors
  * `onlyIfSaved` says so on the instance (`deleteOnlyIfSaved`); a client
  * sends it only then, because an older server ignores it.
+ * `{ onlyIfRestedAt }` (the `backups.restedAt` a work check read the lane's
+ * work from): the same guard for any delete, and the rest must still be that
+ * one; else 409 `work_changed` (or the codes above), and nothing is deleted.
  * `POST /cloud/instances` with `{ moveFromInstanceId }` gives the new computer
  * that computer's disk (a move). A move never counts against the computer
  * limit (its computer replaces the old one).
@@ -515,7 +518,12 @@ export type CloudInstance = {
    * lane's work saved (a cleanup may delete it with no wake), and the lanes
    * its last save couldn't save, each with why. Null before its first report.
    */
-  backups?: { saved: boolean; problems: CloudBackupProblem[] } | null;
+  /**
+   * `restedAt`: when it began the rest its backups are from (any start
+   * ends it); a delete that sends it back as `onlyIfRestedAt` goes only while
+   * that rest holds. Absent from an older server.
+   */
+  backups?: { saved: boolean; problems: CloudBackupProblem[]; restedAt?: number | null } | null;
   /** The files git ignores on it, as it last read them: no saved copy holds them. Null before its first read. */
   ignoredFiles?: CloudIgnoredFiles | null;
   /**

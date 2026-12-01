@@ -1188,6 +1188,8 @@ export type CloudMachineActionArgs = {
    * caller pushed its work first.
    */
   keepLane?: { branchRef: string | null } | null;
+  /** For `delete`: go only while the computer still rests from this rest (`CloudLaneDeleteOptions.onlyIfRestedAt`). */
+  onlyIfRestedAt?: number;
 };
 
 export type CloudMachineActionResult = {
