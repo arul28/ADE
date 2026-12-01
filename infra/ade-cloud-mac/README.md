@@ -52,7 +52,11 @@ each session starts a new macOS. So `screen.sh` writes the grants into the
 system's privacy database before each brain start. macOS holds the brain
 responsible for the driver it starts, so the grant is for the brain binaries
 (the template's and the updated one), by real path and tied to the file's own
-code signature.
+code signature. macOS also shows an alert at a binary's first capture, and
+again each month, asking to let it "bypass the system private window picker"
+(replayd's approvals file in the user's Library). Nobody can answer it on a
+cloud Mac, so `screen.sh` writes the same answer the provider image writes for
+its own shells, for DAEX's binaries only, before the session's first capture.
 
 It relies on the provider image: System Integrity Protection off and `sudo`
 with no password. It fails closed and quiet: when System Integrity Protection

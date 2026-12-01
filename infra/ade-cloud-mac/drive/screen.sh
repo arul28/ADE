@@ -22,10 +22,44 @@
 # requirement (or names an Apple binary, such as a shell), it writes nothing
 # and logs one line. The screen then reports that permission is required.
 # It writes only its own three rows (Screen Recording, Accessibility, event
-# posting) and running it again rewrites the same rows.
+# posting) and its own capture approvals, and running it again rewrites the
+# same ones.
 
 daex_tcc_db="/Library/Application Support/com.apple.TCC/TCC.db"
 daex_tcc_columns="service client client_type auth_value auth_reason auth_version csreq policy_id indirect_object_identifier_type indirect_object_identifier indirect_object_code_identity flags last_modified"
+
+# macOS also asks a person, at a binary's first capture and again each month,
+# to let it "bypass the system private window picker" (replayd's approvals,
+# per binary path). The provider image answers that for its own shells with a
+# reminder date far away; this writes the same answer for DAEX's binaries. It
+# is the user's own file and only DAEX's entries change. replayd reads it at
+# the session's first capture, so it is written before the brain starts.
+daex_screen_approvals="$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
+daex_approve_capture() {
+  local key=":$1" entry now result=1
+  case "$1" in *:*) return 1 ;; esac
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  entry=$(mktemp "${TMPDIR:-/tmp}/daex-approval.XXXXXX") || return 1
+  # Dates as plist XML: PlistBuddy's own date parsing differs between macOS versions.
+  cat > "$entry" <<APPROVAL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>kScreenCaptureAlertableUsageCount</key><integer>1</integer>
+<key>kScreenCaptureApprovalLastAlerted</key><date>$now</date>
+<key>kScreenCaptureApprovalLastUsed</key><date>$now</date>
+<key>kScreenCapturePrivacyHintDate</key><date>2100-01-01T00:00:00Z</date>
+<key>kScreenCapturePrivacyHintPolicy</key><integer>3153600000</integer>
+</dict></plist>
+APPROVAL
+  mkdir -p "$(dirname "$daex_screen_approvals")"
+  /usr/libexec/PlistBuddy -c "Delete $key" "$daex_screen_approvals" >/dev/null 2>&1
+  /usr/libexec/PlistBuddy -c "Add $key dict" -c "Merge $entry $key" "$daex_screen_approvals" >/dev/null 2>&1 \
+    && /usr/libexec/PlistBuddy -c "Print $key:kScreenCapturePrivacyHintDate" "$daex_screen_approvals" >/dev/null 2>&1 \
+    && result=0
+  rm -f "$entry"
+  return "$result"
+}
 
 # Why the Mac takes no grant, or nothing when it does.
 daex_screen_refusal() {
@@ -59,6 +93,7 @@ daex_grant_screen_to() {
     sudo -n sqlite3 "$daex_tcc_db" "insert or replace into access ($(echo "$daex_tcc_columns" | tr ' ' ',')) values ('$service', '$client', 1, 2, 4, 1, X'$blob', NULL, 0, 'UNUSED', NULL, 0, strftime('%s','now'))" >/dev/null 2>&1 \
       || { echo "the privacy database refused the write"; return 1; }
   done
+  daex_approve_capture "$binary" || { echo "the capture approval could not be written"; return 1; }
 }
 
 # Grants each DAEX binary on the drive. Skips the work when the same files
