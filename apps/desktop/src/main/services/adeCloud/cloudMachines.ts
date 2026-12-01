@@ -494,7 +494,12 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
         case "delete": {
           try {
             const keepLane = args.keepLane ? { branchRef: args.keepLane.branchRef ?? null } : null;
-            await client.deleteInstance(instanceId, { who: args.who ?? null, reason: keepLane ? "freed" : "user", ...(keepLane ? { keepLane } : {}) });
+            await client.deleteInstance(instanceId, {
+              who: args.who ?? null,
+              reason: keepLane ? "freed" : "user",
+              ...(keepLane ? { keepLane } : {}),
+              ...(typeof args.onlyIfRestedAt === "number" ? { onlyIfRestedAt: args.onlyIfRestedAt } : {}),
+            });
           } catch (error) {
             // A box already gone is what a delete wants.
             if (!(error instanceof CloudProviderError && error.status === 404)) throw error;
