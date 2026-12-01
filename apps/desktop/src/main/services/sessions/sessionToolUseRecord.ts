@@ -79,6 +79,9 @@ export function createSessionToolUseRecord(args: {
   let holdSnapshot = new Map<string, string>();
   /** The keys each session's last read showed, so a use that adds a key pushes the row. */
   const shownKeys = new Map<string, string>();
+  /** For a failed call's undo: the use each use replaced, and the uses whose call failed. */
+  const previousUse = new WeakMap<SessionToolUse, SessionToolUse>();
+  const failedUses = new WeakSet<SessionToolUse>();
   /** True for a session whose stamped calls may come from another session (`setCallerGuard`). */
   let callerGuard: ((sessionId: string) => boolean) | null = null;
 
@@ -206,15 +209,22 @@ export function createSessionToolUseRecord(args: {
         shownKeys.set(sessionId, shown ? `${shown}|${key}` : key);
         notify([sessionId]);
       }
+      if (existing) previousUse.set(written, existing);
       return () => {
+        failedUses.add(written);
         const current = uses.get(sessionId);
         // Another use since (a concurrent call) replaced this one: it stands.
         if (current?.get(key) !== written) return;
-        if (existing) current.set(key, existing);
+        // Back to the last use whose call did not fail: an overlapping call
+        // that failed first must not come back when this one fails too.
+        let previous = previousUse.get(written);
+        while (previous && failedUses.has(previous)) previous = previousUse.get(previous);
+        if (previous) current.set(key, previous);
         else current.delete(key);
-        if (!addedMark) return;
+        const shownNow = (shownKeys.get(sessionId) ?? "").split("|");
+        if (!shownNow.includes(key)) return;
         // The next read decides the mark again; push so the row drops it now.
-        shownKeys.set(sessionId, (shownKeys.get(sessionId) ?? "").split("|").filter((entry) => entry && entry !== key).join("|"));
+        shownKeys.set(sessionId, shownNow.filter((entry) => entry && entry !== key).join("|"));
         notify([sessionId]);
       };
     },

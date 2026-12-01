@@ -128,6 +128,17 @@ describe("sessionToolUseRecord: pushes", () => {
     h.record.noteUse({ sessionId: "s1", tool: "browser" });
     undoSlow();
     expect(shown()).toEqual(["browser"]);
+    // Two calls at once in a new turn, and both fail: the first to fail does not come back.
+    const nextTurn = { runtimeState: "running", currentTurnStartedAt: new Date(IN_TURN + 10_000).toISOString() } as const;
+    const shownNext = () => (h.record.forSession({ id: "s1", ...nextTurn }) ?? []).map((use) => use.tool);
+    h.at(IN_TURN + 20_000);
+    const undoFirst = h.record.noteUse({ sessionId: "s1", tool: "browser" });
+    h.at(IN_TURN + 21_000);
+    const undoSecond = h.record.noteUse({ sessionId: "s1", tool: "browser" });
+    expect(shownNext()).toEqual(["browser"]);
+    undoFirst();
+    undoSecond();
+    expect(shownNext()).toEqual([]);
   });
 
   it("keeps reading the other holds when one source throws", () => {
