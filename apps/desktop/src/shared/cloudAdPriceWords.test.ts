@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CLOUD_AD_TIME_HOLDS_LINE, cloudAdsViewOf, cloudFullPriceReasonLine, cloudPriceWhyLine } from "./cloudAdPriceWords";
+import { cloudUnitWords } from "./cloudUnitWords";
 
 const view = (ads: { available?: boolean; on: boolean }) =>
   cloudAdsViewOf({
@@ -63,5 +64,16 @@ describe("the computer menu's reason for its price", () => {
     const reasons = ["ads_off", "not_in_use", "cli_session", "automation", "outside_agent", "unverified", null];
     const lines = reasons.map((reason) => cloudPriceWhyLine(full(reason), view({ on: true }), at));
     expect(new Set(lines).size).toBe(reasons.length);
+  });
+
+  // In a chat the next message brings the price with ads: the line names that price instead of the time no chat used it.
+  it.each([
+    ["an ad price in credits", 8000, /\b8\b/],
+    ["a free ad price", 0, /\bfree\b/i],
+  ])("in a chat, a computer no chat used names %s", (_name, otherRateMilli, rate) => {
+    const price = { ...FULL, otherRateMilli, adUntil: null };
+    const inChat = cloudPriceWhyLine(price, view({ on: true }), at, { words: cloudUnitWords(null), unit: "hour" });
+    expect(inChat).toMatch(rate);
+    expect(inChat).not.toBe(cloudPriceWhyLine(price, view({ on: true }), at));
   });
 });

@@ -348,6 +348,12 @@ export function useRemoteConnectionMark(targetId: string | null): string {
   return useSyncExternalStore(subscribe, () => remoteConnectionMarkNow(targetId), () => "");
 }
 
+/** `useRemoteTargetPhase` read once, for a timer that runs outside render. */
+export function remoteTargetPhaseNow(targetId: string | null): RemoteConnectionPhase {
+  if (!targetId) return "offline";
+  return connectionPhaseKind(sharedSnapshot?.connections.find((entry) => entry.target.id === targetId));
+}
+
 /** `useRemoteConnectionMark` read once, for a timer that runs outside render. */
 export function remoteConnectionMarkNow(targetId: string | null): string {
   if (!targetId) return "";

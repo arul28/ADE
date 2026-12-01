@@ -694,7 +694,8 @@ struct CloudLaneHeaderStateButton: View {
     guard let adWords = CloudAdPriceWords(store.account),
           let listed = adWords.pricing.computer(syncService.cloudServerInstance(fleetKey: fleetKey)?.id) else { return nil }
     let price = mac ? CloudMacWords.pricePerMinute(listed) : listed
-    return (adWords.priceNow(price, unit: mac ? .minute : .hour), adWords.reasonLine(price))
+    let unit: CloudRateUnit = mac ? .minute : .hour
+    return (adWords.priceNow(price, unit: unit), adWords.reasonLine(price, chatUnit: inTerminal ? nil : unit))
   }
 
   /// A doing action: wakes the lane's computer. A failure shows as the
