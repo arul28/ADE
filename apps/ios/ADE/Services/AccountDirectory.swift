@@ -316,6 +316,23 @@ struct AccountMachineWipe: Codable, Equatable, Identifiable, Hashable {
   let confirmedAt: Double?
   /// `pending`, `delivered` or `wiped`.
   let state: String
+  /// What it reported it could not remove (codes, never paths). Absent from an older directory.
+  let gaps: [String]?
+
+  /// The same words as the desktop's `MACHINE_WIPE_GAP_LABELS` (`apps/desktop/src/shared/machineWipe.ts`).
+  private static let gapLabels: [String: String] = [
+    "held_files": "files another program held open",
+    "unreadable_folder": "folders it could not read",
+    "linked_data_folder": "a project's \(Brand.name) folder kept elsewhere through a link",
+    "nested_git": "a git repository inside a \(Brand.name) folder",
+    "unverified_project_files": "CTO memory git could not confirm was uncommitted",
+    "unsafe_project_root": "a project at the home or disk root",
+    "home_not_recognised": "a \(Brand.name) home it did not recognise",
+    "carried_sign_ins": "provider sign-ins copied from your account",
+    "keychain": "keychain items",
+    "keychain_shared": "keychain items another \(Brand.name) install on it shares",
+    "desktop_window_data": "the in-app browser's sign-ins",
+  ]
 
   var id: String { machineKey }
   var displayName: String { name?.isEmpty == false ? name! : "Unnamed computer" }
@@ -325,7 +342,12 @@ struct AccountMachineWipe: Codable, Equatable, Identifiable, Hashable {
       let date = Date(timeIntervalSince1970: ms / 1000)
       return RelativeDateTimeFormatter().localizedString(for: date, relativeTo: Date())
     }
-    if state == "wiped", let confirmedAt { return "Signed out and wiped \(ago(confirmedAt))" }
+    if state == "wiped", let confirmedAt {
+      let left = (gaps ?? []).compactMap { Self.gapLabels[$0] }
+      return left.isEmpty
+        ? "Signed out and wiped \(ago(confirmedAt))"
+        : "Signed out and wiped \(ago(confirmedAt)) · not removed: \(left.joined(separator: "; "))"
+    }
     if state == "delivered", let deliveredAt { return "Signed out · wiping since \(ago(deliveredAt)), waiting for its receipt" }
     return "Signed out \(ago(requestedAt)) · wipe waits until it is online"
   }

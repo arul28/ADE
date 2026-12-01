@@ -442,6 +442,9 @@ export function parseAccountMachineWipe(raw: unknown): AdeAccountMachineWipe | n
     deliveredAt: time(raw.deliveredAt),
     confirmedAt: time(raw.confirmedAt),
     state,
+    gaps: Array.isArray(raw.gaps)
+      ? raw.gaps.filter((gap): gap is string => typeof gap === "string" && /^[a-z][a-z_]{0,39}$/.test(gap)).slice(0, 20)
+      : [],
   };
 }
 

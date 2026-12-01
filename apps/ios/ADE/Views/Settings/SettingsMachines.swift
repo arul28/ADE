@@ -953,9 +953,11 @@ struct SettingsMachinePage: View {
 /// `MACHINE_WIPE_REMOVES` / `MACHINE_WIPE_KEEPS` (`apps/desktop/src/shared/machineWipe.ts`).
 func settingsMachineWipeMessage(_ name: String) -> String {
   """
-  \(name) is taken off your account now: it can no longer rejoin, reach your other computers or publish Activity, even if it never comes back online. The next time it is online, \(Brand.name) signs it out and erases the API keys it saved, provider sign-ins it copied in from your account, pairing secrets, \(Brand.name) chats, sessions, CTO memory, logs and caches, and the in-app browser's sign-ins.
+  \(name) is taken off your account now: it can no longer rejoin, reach your other computers or publish Activity, even if it never comes back online. The next time it is online, \(Brand.name) signs it out and erases the API keys it saved, provider sign-ins it copied in from your account, pairing secrets and \(Brand.name)'s keychain items (those another \(Brand.name) install on it shares stay), \(Brand.name) chats, sessions, CTO memory, logs and caches in each project's \(Brand.name) folder, personal chats including their workspace folders, and the in-app browser's sign-ins.
 
-  Left in place: your repositories, source files, git history and lane worktrees, files your projects commit, and provider sign-ins made on that computer outside \(Brand.name) (~/.claude, ~/.codex and the like).
+  Left in place: your repositories, source files, git history, lane worktrees and remote work copies (they can hold unpushed commits), anything your projects commit, a project's \(Brand.name) folder kept elsewhere through a link (not followed; reported), and provider sign-ins made on that computer outside \(Brand.name) (~/.claude, ~/.codex and the like).
+
+  Anything it cannot remove is listed here afterwards.
   """
 }
 

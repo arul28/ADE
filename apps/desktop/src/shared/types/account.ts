@@ -180,6 +180,8 @@ export type AdeAccountMachineWipe = {
   confirmedAt: number | null;
   /** `pending`: not seen since. `delivered`: it got the wipe, no receipt yet. `wiped`: its receipt arrived. */
   state: "pending" | "delivered" | "wiped";
+  /** What it reported it could not remove (`MACHINE_WIPE_GAPS` codes); empty before its receipt. */
+  gaps: string[];
 };
 
 /** Stable identities used to recognize this computer in the account directory. */

@@ -73,7 +73,8 @@ describe("sign out and wipe a computer", () => {
     const receipt = (signature: string) => call(new Request("https://directory.test/account/machines/laptop/wipe-receipt", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ nonce: refusal.wipe.nonce, signature }),
+      // What it could not remove travels with the receipt; anything not a code is dropped.
+      body: JSON.stringify({ nonce: refusal.wipe.nonce, signature, gaps: ["held_files", "/Users/someone/secret path", "keychain_shared"] }),
     }));
     const message = Buffer.from(machineWipeReceiptMessage("laptop", refusal.wipe.nonce));
     // Another computer's key cannot mark it wiped.
@@ -83,7 +84,7 @@ describe("sign out and wipe a computer", () => {
 
     const signed = await receipt(sign(null, message, laptop.privateKey).toString("base64"));
     expect(signed.status).toBe(200);
-    expect((await listed()).wipes?.[0]).toMatchObject({ state: "wiped", confirmedAt: expect.any(Number) });
+    expect((await listed()).wipes?.[0]).toMatchObject({ state: "wiped", confirmedAt: expect.any(Number), gaps: ["held_files", "keychain_shared"] });
 
     // Done means done: the old key stays revoked for this account, with no wipe to hand out.
     const after = await registerAs(owner, "laptop", laptop.pubkey);

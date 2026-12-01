@@ -4,18 +4,25 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { finishMachineWipe, machineWipeReceiptMessage, runMachineWipe } from "./machineWipe";
+import { claudeKeychainServiceName } from "../../../../desktop/src/main/services/ai/providerCredentialSources";
+import { DAEX_SHARED_KEYCHAIN_SERVICES, finishMachineWipe, machineWipeReceiptMessage, runMachineWipe } from "./machineWipe";
 
 /**
  * "Sign out and wipe" on the wiped computer. The contract is the line between
- * DAEX's data and the person's: everything DAEX keeps goes, and a project's
- * own files, git data, committed DAEX files and lane worktrees never do. The
- * receipt is signed with the identity key before that key is deleted.
+ * DAEX's data and the person's: only what DAEX writes goes, once; the
+ * person's files, git data, lanes and anything reached through a link never
+ * do, and what is left is reported, never retried.
+ *
+ * Every test runs on a temp folder with a stubbed command runner and a fake
+ * user home: nothing here reaches this computer's keychain or home.
  */
 
 const roots: string[] = [];
 afterEach(() => {
-  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+  for (const root of roots.splice(0)) {
+    execFileSync("chmod", ["-R", "u+rwx", root]);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 function write(file: string, text = "x"): void {
@@ -23,147 +30,264 @@ function write(file: string, text = "x"): void {
   fs.writeFileSync(file, text);
 }
 
+const left = (dir: string) => fs.readdirSync(dir).sort();
+const read = (file: string) => fs.readFileSync(file, "utf8");
+
+/** git with the developer's own config (hooks, excludes) kept out. */
+function git(cwd: string, args: string[]): void {
+  execFileSync("git", args, { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" } });
+}
+
+function commit(cwd: string, files: string[]): void {
+  git(cwd, ["init", "-q"]);
+  git(cwd, ["add", "-f", ...files]);
+  git(cwd, ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+}
+
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "daex-wipe-"));
   roots.push(root);
-  const home = path.join(root, ".daex");
-  for (const file of ["secrets/credentials.json.enc", "secrets/sync-paired-devices.json", "ade.db", "personal-chats/state/a.json", "provider-logins/state.json", "runtime/brain.jsonl", "runtime/brain-run/1.json", "tools/@openai/codex/bin", "worktrees/lane-a/src.ts", "projects.json"]) {
+  const userHome = path.join(root, "user");
+  const home = path.join(userHome, ".daex");
+  for (const file of ["secrets/credentials.json.enc", "ade.db", "personal-chats/workspaces/w1/notes.md", "provider-logins/state.json", "runtime/brain.jsonl", "runtime/brain-run/1.json", "tools/@openai/codex/bin", "worktrees/lane-a/src.ts", "projects.json"]) {
     write(path.join(home, file));
   }
-  const project = path.join(root, "repo");
+  const project = path.join(userHome, "src", "repo");
   write(path.join(project, "src/index.ts"), "export {};");
-  for (const file of ["ade.db", "transcripts/chat/1.jsonl", "transcripts/README.md", "cto/memory.md", "secrets/api-keys.v1.bin", "cache/x", "local.yaml", "skills/review.md", "templates/pr.md", "worktrees/lane-b/src/feature.ts", "ade.yaml"]) {
+  for (const file of ["ade.db", "ade.db-wal", "transcripts/chat/1.jsonl", "transcripts/README.md", "cto/memory.md", "secrets/api-keys.v1.bin", "cache/x", "local.yaml", "skills/review.md", "templates/pr.md", "worktrees/lane-b/src/feature.ts", "remote-work/abc123/unpushed.ts", "ade.yaml", "unknown-tool/data"]) {
     write(path.join(project, ".ade", file));
   }
-  // The developer's own git config (hooks, excludes) stays out of the fixture.
-  const git = (gitArgs: string[]) => execFileSync("git", gitArgs, {
-    cwd: project,
-    env: { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" },
-  });
-  git(["init", "-q"]);
-  // A project that commits a file DAEX would otherwise treat as its own.
-  // A committed file inside a DAEX-local folder keeps only itself.
-  git(["add", "-f", "src/index.ts", ".ade/skills/review.md", ".ade/ade.yaml", ".ade/transcripts/README.md"]);
-  git(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
+  commit(project, ["src/index.ts", ".ade/skills/review.md", ".ade/ade.yaml", ".ade/transcripts/README.md"]);
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-  return { root, home, project, publicKey, privateKey };
+  return { root, userHome, home, project, publicKey, privateKey };
 }
 
 const quiet = { info: () => {}, warn: () => {} };
+const WIPE = { baseUrl: "https://directory.test", machineKey: "laptop", nonce: "n0nce", requestedAt: 1 };
 
-/**
- * Every test goes through here. The command runner is always a stub: on a
- * real Mac the wipe's `security delete-generic-password` would reach this
- * computer's own keychain. A stubbed macOS answers "no item left" (44).
- */
+/** The deps every test uses: a stubbed runner (answering "no item left") and a fake user home. */
 function wipeDeps(args: {
   home: string;
-  project: string;
+  userHome: string;
+  projects: string[];
   privateKey: ReturnType<typeof generateKeyPairSync>["privateKey"];
-  sendReceipt?: (receipt: { machineKey: string; nonce: string; signature: string }) => Promise<boolean>;
-  signOut?: () => void;
+  platform?: NodeJS.Platform;
+  otherDaexHomes?: string[];
+  securityStatus?: number;
 }) {
   const commands: string[][] = [];
+  const receipts: Array<{ nonce: string; signature: string; gaps: string[] }> = [];
   return {
     commands,
+    receipts,
     deps: {
       adeHome: args.home,
-      platform: "darwin" as const,
-      projectRoots: () => [args.project],
+      platform: args.platform ?? "darwin",
+      userHome: args.userHome,
+      otherDaexHomes: () => args.otherDaexHomes ?? [],
+      projectRoots: () => args.projects,
       signReceipt: (message: string) => sign(null, Buffer.from(message), args.privateKey).toString("base64"),
-      signOut: args.signOut ?? (() => {}),
-      sendReceipt: args.sendReceipt ?? (async () => true),
+      signOut: () => {},
+      sendReceipt: async (receipt: { nonce: string; signature: string }, gaps: string[]) => {
+        receipts.push({ nonce: receipt.nonce, signature: receipt.signature, gaps });
+        return true;
+      },
       run: (command: string, commandArgs: string[]) => {
         commands.push([command, ...commandArgs]);
-        return { status: 44 };
+        return { status: args.securityStatus ?? 44 };
       },
       logger: quiet,
     },
   };
 }
 
-const WIPE = { baseUrl: "https://directory.test", machineKey: "laptop", nonce: "n0nce", requestedAt: 1 };
-
-describe("runMachineWipe", () => {
-  it("removes DAEX's data, keeps the person's, and the next start sends a receipt only this computer could sign", async () => {
-    const { home, project, publicKey, privateKey } = fixture();
-    const sent: Array<{ machineKey: string; nonce: string; signature: string }> = [];
-    let signedOut = 0;
-    const { deps, commands } = wipeDeps({
-      home,
-      project,
-      privateKey,
-      signOut: () => { signedOut += 1; },
-      // The first upload fails (offline), the next one goes through.
-      sendReceipt: async (receipt) => { sent.push(receipt); return sent.length > 1; },
-    });
+describe("runMachineWipe and the first start after it", () => {
+  it("removes only DAEX's entries, keeps the person's, and sends a signed receipt", async () => {
+    const { userHome, home, project, publicKey, privateKey } = fixture();
+    const { deps, receipts } = wipeDeps({ home, userHome, projects: [project], privateKey });
     await runMachineWipe(deps, WIPE);
+    expect(receipts).toEqual([]);
+    // Written while the wiping brain stops: the first start sweeps it too.
+    write(path.join(project, ".ade/transcripts/chat/late.jsonl"));
+    expect(await finishMachineWipe(deps)).toBe("finished");
 
-    expect(signedOut).toBe(1);
-    const left = (dir: string) => fs.readdirSync(dir).sort();
     expect(left(home)).toEqual(["machine-wiped.json", "runtime", "tools", "worktrees"]);
     expect(left(path.join(home, "runtime"))).toEqual(["brain-run"]);
-    expect(fs.existsSync(path.join(home, "worktrees/lane-a/src.ts"))).toBe(true);
-    // The project: its own files and git data, committed DAEX files, shared assets and lanes stay.
-    expect(left(path.join(project, ".ade"))).toEqual(["ade.yaml", "skills", "templates", "transcripts", "worktrees"]);
+    // Kept: committed files, lanes, remote work copies, shared assets and anything not DAEX's.
+    expect(left(path.join(project, ".ade"))).toEqual(["ade.yaml", "remote-work", "skills", "templates", "transcripts", "unknown-tool", "worktrees"]);
     expect(left(path.join(project, ".ade/transcripts"))).toEqual(["README.md"]);
-    expect(fs.readFileSync(path.join(project, "src/index.ts"), "utf8")).toBe("export {};");
+    expect(read(path.join(project, ".ade/remote-work/abc123/unpushed.ts"))).toBe("x");
+    expect(read(path.join(project, "src/index.ts"))).toBe("export {};");
     expect(fs.existsSync(path.join(project, ".git/HEAD"))).toBe(true);
-    expect(fs.existsSync(path.join(project, ".ade/worktrees/lane-b/src/feature.ts"))).toBe(true);
-    // Only DAEX's own keychain services, through the runner it was given.
-    expect(commands.map((command) => command.at(-1))).toEqual([
-      "com.ade.desktop.api-keys.v1",
-      "com.ade.runtime.credentials.file-store-key.v1",
-      "com.ade.runtime.credentials.v1",
-    ]);
 
-    // This brain's chats can still write while it stops: no receipt until
-    // the next start has swept once more.
-    expect(sent).toEqual([]);
-    write(path.join(project, ".ade/transcripts/chat/late.jsonl"));
-    write(path.join(home, "ade.db"));
-    await finishMachineWipe(deps);
-    expect(left(path.join(project, ".ade/transcripts"))).toEqual(["README.md"]);
-    expect(fs.existsSync(path.join(home, "ade.db"))).toBe(false);
-    expect(sent).toHaveLength(1);
-    expect(verify(null, Buffer.from(machineWipeReceiptMessage("laptop", "n0nce")), publicKey, Buffer.from(sent[0]!.signature, "base64"))).toBe(true);
-
-    // Cleanup is done; only the upload is retried. DAEX in use since (a new
-    // sign-in, new chats) is never swept again.
-    write(path.join(home, "ade.db"));
-    await finishMachineWipe(deps);
-    expect(fs.existsSync(path.join(home, "ade.db"))).toBe(true);
-    expect(sent).toHaveLength(2);
-    await finishMachineWipe(deps);
-    expect(sent).toHaveLength(2);
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]!.gaps).toEqual([]);
+    expect(verify(null, Buffer.from(machineWipeReceiptMessage("laptop", "n0nce")), publicKey, Buffer.from(receipts[0]!.signature, "base64"))).toBe(true);
   });
 
-  it("keeps the desktop's cleared flag when the brain saves progress", async () => {
-    const { home, project, privateKey } = fixture();
-    const markerPath = path.join(home, "machine-wiped.json");
-    // The desktop sees the first marker and records its own cleanup while the brain is still wiping.
-    const { deps } = wipeDeps({
-      home,
-      project,
-      privateKey,
-      signOut: () => {
-        fs.writeFileSync(markerPath, JSON.stringify({ ...JSON.parse(fs.readFileSync(markerPath, "utf8")), desktopCleared: true }));
-      },
-    });
+  // Audit 1: a linked DAEX folder is never entered, wherever it leads.
+  it.skipIf(process.platform === "win32").each([
+    ["`.daex -> ..` in a folder of repositories", (parent: string) => {
+      write(path.join(parent, "agents/README.md"), "a sibling repository");
+      write(path.join(parent, "cache/main.go"), "another sibling repository");
+      return { target: "..", kept: [path.join(parent, "agents/README.md"), path.join(parent, "cache/main.go")] };
+    }],
+    ["`.daex -> ../other-repo`", (parent: string) => {
+      write(path.join(parent, "other-repo/secrets/prod.env"), "its own gitignored secret");
+      write(path.join(parent, "other-repo/cache/build.bin"), "its own gitignored cache");
+      return { target: "../other-repo", kept: [path.join(parent, "other-repo/secrets/prod.env"), path.join(parent, "other-repo/cache/build.bin")] };
+    }],
+    ["`.daex -> .` (the project itself)", (_parent: string, project: string) => {
+      write(path.join(project, "secrets/dev.env"), "the project's own gitignored secret");
+      write(path.join(project, "cache/x"), "the project's own cache");
+      return { target: ".", kept: [path.join(project, "secrets/dev.env"), path.join(project, "cache/x")] };
+    }],
+  ] as Array<[string, (parent: string, project: string) => { target: string; kept: string[] }]>)("never enters a linked DAEX folder: %s", async (_label, layout) => {
+    const { userHome, home, privateKey } = fixture();
+    const parent = path.join(userHome, "code");
+    const project = path.join(parent, "linked");
+    write(path.join(project, "main.ts"), "keep");
+    const { target, kept } = layout(parent, project);
+    fs.symlinkSync(target, path.join(project, ".daex"), "dir");
+    const { deps, receipts } = wipeDeps({ home, userHome, projects: [project], privateKey });
     await runMachineWipe(deps, WIPE);
-    expect(JSON.parse(fs.readFileSync(markerPath, "utf8"))).toMatchObject({ desktopCleared: true });
-
-    // A later wipe (signed in again, wiped again) starts its own desktop cleanup.
-    const { deps: next } = wipeDeps({ home, project, privateKey });
-    await runMachineWipe(next, { ...WIPE, nonce: "n0nce-2" });
-    expect(JSON.parse(fs.readFileSync(markerPath, "utf8"))).toMatchObject({ nonce: "n0nce-2", desktopCleared: false });
+    await finishMachineWipe(deps);
+    for (const file of kept) expect(fs.existsSync(file), file).toBe(true);
+    expect(fs.lstatSync(path.join(project, ".daex")).isSymbolicLink()).toBe(true);
+    expect(receipts[0]!.gaps).toContain("linked_data_folder");
   });
 
-  it("keeps an unreadable project list, and sweeps those projects once a later start can read it", async () => {
-    const { home, project, privateKey } = fixture();
-    const sent: string[] = [];
+  // Audit 2: nothing is deleted after the first sweep; what is left is reported.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("never deletes again on a later start, even what was held before", async () => {
+    const { userHome, home, project, privateKey } = fixture();
+    const held = path.join(home, "secrets");
+    fs.chmodSync(held, 0o500);
+    const { deps, receipts } = wipeDeps({ home, userHome, projects: [project], privateKey });
+    await runMachineWipe(deps, WIPE);
+    expect(await finishMachineWipe(deps)).toBe("finished");
+    expect(receipts[0]!.gaps).toContain("held_files");
+
+    // The person signs back in later and saves an API key where the held file was.
+    fs.chmodSync(held, 0o700);
+    write(path.join(held, "new-api-keys.bin"), "theirs");
+    write(path.join(project, ".ade/transcripts/chat/new.jsonl"), "theirs");
+    await finishMachineWipe(deps);
+    await finishMachineWipe(deps);
+    expect(read(path.join(held, "new-api-keys.bin"))).toBe("theirs");
+    expect(read(path.join(project, ".ade/transcripts/chat/new.jsonl"))).toBe("theirs");
+    expect(receipts).toHaveLength(1);
+  });
+
+  it("clears the keychain once; a failure is reported, never retried on a later start", async () => {
+    const { userHome, home, project, privateKey } = fixture();
+    const { deps, commands, receipts } = wipeDeps({ home, userHome, projects: [project], privateKey, securityStatus: 1 });
+    await runMachineWipe(deps, WIPE);
+    const afterWipe = commands.length;
+    expect(afterWipe).toBeGreaterThan(0);
+    await finishMachineWipe(deps);
+    await finishMachineWipe(deps);
+    expect(commands).toHaveLength(afterWipe);
+    expect(receipts[0]!.gaps).toContain("keychain");
+  });
+
+  // Audit 3 is the remote-work assertion in the first test.
+
+  // Audit 4: a DAEX folder that is its own repository, and an entry holding one.
+  it("keeps a DAEX folder's own repository and anything holding a .git", async () => {
+    const { userHome, home, privateKey } = fixture();
+    const project = path.join(userHome, "submodule-project");
+    write(path.join(project, ".ade/cache/committed-in-ade.txt"), "tracked by .ade's own repository");
+    write(path.join(project, ".ade/transcripts/chat/1.jsonl"));
+    write(path.join(project, ".ade/agents/vendored/.git/HEAD"), "ref: refs/heads/main");
+    write(path.join(project, ".ade/agents/vendored/lib.ts"), "keep");
+    commit(path.join(project, ".ade"), ["cache/committed-in-ade.txt"]);
+    const { deps, receipts } = wipeDeps({ home, userHome, projects: [project], privateKey });
+    await runMachineWipe(deps, WIPE);
+    await finishMachineWipe(deps);
+    expect(fs.existsSync(path.join(project, ".ade/.git/HEAD"))).toBe(true);
+    expect(read(path.join(project, ".ade/cache/committed-in-ade.txt"))).toBe("tracked by .ade's own repository");
+    expect(read(path.join(project, ".ade/agents/vendored/lib.ts"))).toBe("keep");
+    expect(fs.existsSync(path.join(project, ".ade/transcripts"))).toBe(false);
+    expect(receipts[0]!.gaps).toContain("nested_git");
+  });
+
+  // Audit 5: keychain items other DAEX installs share; DAEX's own Claude items.
+  it("leaves shared keychain items when another DAEX home exists, and always removes this home's Claude account items", async () => {
+    const { userHome, home, project, privateKey } = fixture();
+    write(path.join(home, "provider-homes/claude-work/.claude.json"), "{}");
+    const { deps, commands, receipts } = wipeDeps({ home, userHome, projects: [project], privateKey, otherDaexHomes: [path.join(userHome, ".daex-alpha")] });
+    await runMachineWipe(deps, WIPE);
+    await finishMachineWipe(deps);
+    const services = commands.map((command) => command.at(-1));
+    for (const shared of DAEX_SHARED_KEYCHAIN_SERVICES) expect(services).not.toContain(shared);
+    expect(services).toContain(claudeKeychainServiceName(path.join(home, "provider-homes/claude-work")));
+    expect(services).toContain(claudeKeychainServiceName(path.join(userHome, ".ade/provider-homes/claude-work")));
+    expect(receipts[0]!.gaps).toContain("keychain_shared");
+  });
+
+  it("removes shared keychain items when this is the only DAEX home", async () => {
+    const { userHome, home, project, privateKey } = fixture();
+    const { deps, commands } = wipeDeps({ home, userHome, projects: [project], privateKey });
+    await runMachineWipe(deps, WIPE);
+    expect(commands.map((command) => command.at(-1))).toEqual([...DAEX_SHARED_KEYCHAIN_SERVICES]);
+  });
+
+  // Audit 6: macOS compares names without case.
+  it("on macOS keeps a committed file whose folder's case differs on disk", async () => {
+    const { userHome, home, privateKey } = fixture();
+    const project = path.join(userHome, "mixed-case");
+    write(path.join(project, ".ade/cto/identity.yaml"), "committed");
+    commit(project, [".ade/cto/identity.yaml"]);
+    fs.renameSync(path.join(project, ".ade/cto"), path.join(project, ".ade/CTO-tmp"));
+    fs.renameSync(path.join(project, ".ade/CTO-tmp"), path.join(project, ".ade/CTO"));
+    write(path.join(project, ".ade/CTO/MEMORY.md"), "local memory");
+    const { deps } = wipeDeps({ home, userHome, projects: [project], privateKey, platform: "darwin" });
+    await runMachineWipe(deps, WIPE);
+    await finishMachineWipe(deps);
+    expect(read(path.join(project, ".ade/CTO/identity.yaml"))).toBe("committed");
+    expect(fs.existsSync(path.join(project, ".ade/CTO/MEMORY.md"))).toBe(false);
+  });
+
+  // Audit 7: a home or project at the user's home is never swept.
+  it("refuses a DAEX home that is the user's home, and a project at the user's home", async () => {
+    const { userHome, privateKey } = fixture();
+    write(path.join(userHome, "secrets/keep.txt"), "the person's");
+    write(path.join(userHome, "projects.json"), "{}");
+    write(path.join(userHome, "Documents/thesis.md"), "the person's");
+    write(path.join(userHome, ".ade/cache/x"), "a DAEX folder at the home");
+    const { deps, receipts } = wipeDeps({ home: userHome, userHome, projects: [userHome], privateKey });
+    await runMachineWipe(deps, WIPE);
+    await finishMachineWipe(deps);
+    expect(read(path.join(userHome, "secrets/keep.txt"))).toBe("the person's");
+    expect(read(path.join(userHome, "Documents/thesis.md"))).toBe("the person's");
+    expect(fs.existsSync(path.join(userHome, ".ade/cache/x"))).toBe(true);
+    expect(receipts[0]!.gaps).toEqual(expect.arrayContaining(["home_not_recognised", "unsafe_project_root"]));
+  });
+
+  it("on a home the desktop app uses, waits for the app's one attempt and reports its failure", async () => {
+    const { userHome, home, project, privateKey } = fixture();
+    write(path.join(home, "runtime/desktop-app.json"), "{}");
+    const { deps, receipts } = wipeDeps({ home, userHome, projects: [project], privateKey });
+    await runMachineWipe(deps, WIPE);
+    expect(await finishMachineWipe(deps)).toBe("pending");
+    expect(receipts).toEqual([]);
+
+    const markerPath = path.join(home, "machine-wiped.json");
+    fs.writeFileSync(markerPath, JSON.stringify({ ...JSON.parse(read(markerPath)), desktopAttempted: true, desktopCleared: false }));
+    expect(await finishMachineWipe(deps)).toBe("finished");
+    expect(receipts[0]!.gaps).toContain("desktop_window_data");
+
+    // A later wipe of this computer starts its own desktop attempt.
+    write(path.join(home, "secrets/again"));
+    const { deps: next } = wipeDeps({ home, userHome, projects: [project], privateKey });
+    await runMachineWipe(next, { ...WIPE, nonce: "n0nce-2" });
+    expect(JSON.parse(read(markerPath))).toMatchObject({ nonce: "n0nce-2", desktopAttempted: false });
+  });
+
+  it("blocks DAEX while the project list cannot be read, then sweeps once it can", async () => {
+    const { userHome, home, project, privateKey } = fixture();
     let readable = false;
-    const { deps } = wipeDeps({ home, project, privateKey, sendReceipt: async (receipt) => { sent.push(receipt.nonce); return true; } });
+    const { deps, receipts } = wipeDeps({ home, userHome, projects: [project], privateKey });
     const flaky = {
       ...deps,
       projectRoots: () => {
@@ -173,107 +297,28 @@ describe("runMachineWipe", () => {
     };
     await runMachineWipe(flaky, WIPE);
     expect(fs.existsSync(path.join(home, "projects.json"))).toBe(true);
-    // A full sweep is still owed: DAEX must not start over it.
     expect(await finishMachineWipe(flaky)).toBe("blocked");
     expect(fs.existsSync(path.join(project, ".ade/ade.db"))).toBe(true);
-    expect(sent).toEqual([]);
 
     readable = true;
     expect(await finishMachineWipe(flaky)).toBe("finished");
     expect(fs.existsSync(path.join(project, ".ade/ade.db"))).toBe(false);
     expect(fs.existsSync(path.join(home, "projects.json"))).toBe(false);
-    expect(sent).toEqual(["n0nce"]);
+    expect(receipts).toHaveLength(1);
   });
 
-  it("on a home the desktop app uses, holds the receipt until the app cleared its window data", async () => {
-    const { home, project, privateKey } = fixture();
-    write(path.join(home, "runtime/desktop-app.json"), "{}");
-    const sent: string[] = [];
-    const { deps } = wipeDeps({ home, project, privateKey, sendReceipt: async (receipt) => { sent.push(receipt.nonce); return true; } });
-    await runMachineWipe(deps, WIPE);
-    expect(await finishMachineWipe(deps)).toBe("pending");
-    expect(sent).toEqual([]);
-
-    const markerPath = path.join(home, "machine-wiped.json");
-    fs.writeFileSync(markerPath, JSON.stringify({ ...JSON.parse(fs.readFileSync(markerPath, "utf8")), desktopCleared: true }));
-    expect(await finishMachineWipe(deps)).toBe("finished");
-    expect(sent).toEqual(["n0nce"]);
-  });
-
-  it.skipIf(process.platform === "win32")("sweeps a project's DAEX folder kept on another disk through its link", async () => {
-    const { root, home, privateKey } = fixture();
-    // The supported layout: the project's only DAEX folder is a link.
-    const project = path.join(root, "linked-project");
-    write(path.join(project, "src/app.ts"), "keep");
-    const elsewhere = path.join(root, "external-disk/.daex");
-    write(path.join(elsewhere, "transcripts/chat/2.jsonl"));
-    write(path.join(elsewhere, "cto/MEMORY.md"));
-    write(path.join(elsewhere, "worktrees/lane-c/src.ts"));
-    fs.symlinkSync(elsewhere, path.join(project, ".daex"), "dir");
-    const { deps } = wipeDeps({ home, project, privateKey });
-    await runMachineWipe(deps, WIPE);
-    expect(fs.readdirSync(elsewhere)).toEqual(["worktrees"]);
-    expect(fs.existsSync(path.join(elsewhere, "worktrees/lane-c/src.ts"))).toBe(true);
-  });
-
-  it("when git cannot answer, holds CTO memory for a later start that can ask git, and keeps the receipt until then", async () => {
-    const { root, home, privateKey } = fixture();
-    const project = path.join(root, "no-git-yet");
+  it("when git cannot answer, keeps CTO memory and reports it", async () => {
+    const { userHome, home, privateKey } = fixture();
+    const project = path.join(userHome, "broken-git");
     write(path.join(project, ".ade/cto/MEMORY.md"));
     write(path.join(project, ".ade/cache/x"));
-    const sent: string[] = [];
-    const { deps } = wipeDeps({ home, project, privateKey, sendReceipt: async (receipt) => { sent.push(receipt.nonce); return true; } });
-    await runMachineWipe(deps, WIPE);
-    expect(await finishMachineWipe(deps)).toBe("pending");
-    expect(fs.readdirSync(path.join(project, ".ade"))).toEqual(["cto"]);
-    expect(sent).toEqual([]);
-
-    execFileSync("git", ["init", "-q"], { cwd: project, env: { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" } });
-    expect(await finishMachineWipe(deps)).toBe("finished");
-    expect(fs.readdirSync(path.join(project, ".ade"))).toEqual([]);
-    expect(sent).toEqual(["n0nce"]);
-  });
-
-  it.skipIf(process.platform === "win32")("never enters a .daex link DAEX ignores (beside a real .ade, leading into another repository)", async () => {
-    const { root, home, project, privateKey } = fixture();
-    const other = path.join(root, "other-repo");
-    write(path.join(other, "src/main.ts"), "keep");
-    write(path.join(other, "cache/data.bin"), "keep");
-    execFileSync("git", ["init", "-q"], { cwd: other, env: { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" } });
-    fs.symlinkSync(other, path.join(project, ".daex"), "dir");
-    const { deps } = wipeDeps({ home, project, privateKey });
+    // A repository git cannot read (a gitdir pointer to nowhere) stands in for dubious ownership.
+    write(path.join(project, ".git"), `gitdir: ${path.join(userHome, "missing-gitdir")}\n`);
+    const { deps, receipts } = wipeDeps({ home, userHome, projects: [project], privateKey });
     await runMachineWipe(deps, WIPE);
     await finishMachineWipe(deps);
-    expect(fs.readFileSync(path.join(other, "src/main.ts"), "utf8")).toBe("keep");
-    expect(fs.readFileSync(path.join(other, "cache/data.bin"), "utf8")).toBe("keep");
-    expect(fs.existsSync(path.join(other, ".git"))).toBe(true);
-  });
-
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("holds the receipt while something is left, and sends it once a later start removes it", async () => {
-    const { home, project, privateKey } = fixture();
-    // A folder whose contents cannot be removed stands in for a file Windows holds open.
-    const held = path.join(project, ".ade/cache");
-    fs.chmodSync(held, 0o500);
-    const sent: string[] = [];
-    const { deps } = wipeDeps({ home, project, privateKey, sendReceipt: async (receipt) => { sent.push(receipt.nonce); return true; } });
-    await runMachineWipe(deps, WIPE);
-    await finishMachineWipe(deps);
-    expect(fs.existsSync(path.join(held, "x"))).toBe(true);
-    expect(sent).toEqual([]);
-
-    // The person signs in here again and works; the wipe is still unfinished.
-    // A later start retries only what was left, never their new chats.
-    write(path.join(project, ".ade/transcripts/chat/new.jsonl"));
-    write(path.join(home, "ade.db"));
-    await finishMachineWipe(deps);
-    expect(fs.existsSync(path.join(project, ".ade/transcripts/chat/new.jsonl"))).toBe(true);
-    expect(fs.existsSync(path.join(home, "ade.db"))).toBe(true);
-    expect(sent).toEqual([]);
-
-    fs.chmodSync(held, 0o700);
-    await finishMachineWipe(deps);
-    expect(fs.existsSync(held)).toBe(false);
-    expect(fs.existsSync(path.join(project, ".ade/transcripts/chat/new.jsonl"))).toBe(true);
-    expect(sent).toEqual(["n0nce"]);
+    expect(fs.existsSync(path.join(project, ".ade/cto/MEMORY.md"))).toBe(true);
+    expect(fs.existsSync(path.join(project, ".ade/cache"))).toBe(false);
+    expect(receipts[0]!.gaps).toContain("unverified_project_files");
   });
 });

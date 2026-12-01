@@ -15,10 +15,11 @@ import { writeTextAtomic } from "../shared/utils";
  * Event driven: one `fs.watch` on the home folder (no timer), plus one read
  * at start for a wipe that ran while the app was closed.
  *
- * Done is recorded only when every clear worked and the marker says so; a
- * failure leaves it unfinished for the next launch, and the app relaunches
- * only after a successful write, so a file it cannot write never loops it.
- * One attempt per launch.
+ * One attempt, ever, per wipe: a later launch may come after the person
+ * signed back in, and clearing then would remove their new sign-ins. The
+ * attempt and whether it cleared everything are recorded in the marker (a
+ * failure is reported with the receipt). The app relaunches only after that
+ * record is written, so a file it cannot write never loops it.
  */
 export function startMachineWipeWatch(args: {
   adeHome: string;
@@ -34,7 +35,7 @@ export function startMachineWipeWatch(args: {
   const readMarker = (): MachineWipeMarker | null => {
     try {
       const parsed = JSON.parse(fs.readFileSync(markerPath, "utf8")) as MachineWipeMarker;
-      return parsed?.version === 1 ? parsed : null;
+      return parsed?.version === 2 ? parsed : null;
     } catch {
       return null;
     }
@@ -43,22 +44,22 @@ export function startMachineWipeWatch(args: {
   const handle = async (): Promise<void> => {
     if (handling || attempted || disposed) return;
     const marker = readMarker();
-    if (!marker || marker.desktopCleared) return;
+    if (!marker || marker.desktopAttempted) return;
     handling = true;
     attempted = true;
     args.logger.warn("desktop.machine_wipe_clearing", { wipedAt: marker.wipedAt });
+    let cleared = true;
     try {
       await args.clearWindowData();
     } catch (error) {
-      // Left unfinished: the next launch clears again.
+      // Reported with the receipt; never tried again.
+      cleared = false;
       args.logger.warn("desktop.machine_wipe_clear_failed", { error: error instanceof Error ? error.message : String(error) });
-      handling = false;
-      return;
     }
     // Re-read: the brain may have rewritten the marker (its receipt) meanwhile.
     const latest = readMarker() ?? marker;
     try {
-      writeTextAtomic(markerPath, `${JSON.stringify({ ...latest, desktopCleared: true }, null, 2)}\n`, { mode: 0o600 });
+      writeTextAtomic(markerPath, `${JSON.stringify({ ...latest, desktopAttempted: true, desktopCleared: cleared }, null, 2)}\n`, { mode: 0o600 });
     } catch (error) {
       // Cleared, but unrecorded: relaunching would clear and relaunch forever.
       args.logger.warn("desktop.machine_wipe_marker_write_failed", { error: error instanceof Error ? error.message : String(error) });

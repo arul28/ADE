@@ -24,6 +24,10 @@ create table if not exists machine_wipes (
   delivered_at integer,
   -- The machine's signed receipt.
   confirmed_at integer,
+  -- What the computer reported it could not remove (a JSON array of codes,
+  -- `MACHINE_WIPE_GAPS`): a held file, a linked data folder, shared keychain
+  -- items. Never paths. Sent with the receipt.
+  gaps text,
   primary key(user_id, machine_key)
 );
 

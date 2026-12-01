@@ -49,6 +49,8 @@ export type MachineWipeStatus = {
   /** The computer's signed receipt arrived: its DAEX data is gone. */
   confirmedAt: number | null;
   state: "pending" | "delivered" | "wiped";
+  /** What the computer reported it could not remove (codes, never paths); empty before its receipt. */
+  gaps: string[];
 };
 
 type WipeRow = {
@@ -58,7 +60,17 @@ type WipeRow = {
   requested_at: number;
   delivered_at: number | null;
   confirmed_at: number | null;
+  gaps: string | null;
 };
+
+/** At most this many gap codes, each a short snake_case code. */
+const MAX_GAPS = 20;
+const GAP_CODE = /^[a-z][a-z_]{0,39}$/;
+
+function parseGaps(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((gap): gap is string => typeof gap === "string" && GAP_CODE.test(gap)))].slice(0, MAX_GAPS);
+}
 
 function statusOf(row: WipeRow): MachineWipeStatus {
   return {
@@ -69,6 +81,13 @@ function statusOf(row: WipeRow): MachineWipeStatus {
     deliveredAt: row.delivered_at,
     confirmedAt: row.confirmed_at,
     state: row.confirmed_at != null ? "wiped" : row.delivered_at != null ? "delivered" : "pending",
+    gaps: (() => {
+      try {
+        return row.gaps ? parseGaps(JSON.parse(row.gaps)) : [];
+      } catch {
+        return [];
+      }
+    })(),
   };
 }
 
@@ -129,7 +148,8 @@ async function recordMachineWipe(
         requested_at = ?7,
         requested_by = ?8,
         delivered_at = null,
-        confirmed_at = null
+        confirmed_at = null,
+        gaps = null
       -- A finished wipe starts over only when the computer is back on the
       -- roster (it re-paired). A retry after the row went keeps the finished
       -- result: the wiped computer holds no key to sign a new receipt with.
@@ -149,7 +169,7 @@ async function recordMachineWipe(
     db.prepare("delete from machines where user_id = ? and machine_key = ?").bind(args.userId, args.machineKey),
   ]);
   const row = await db.prepare(`
-    select machine_key, device_id, name, requested_at, delivered_at, confirmed_at
+    select machine_key, device_id, name, requested_at, delivered_at, confirmed_at, gaps
       from machine_wipes
      where user_id = ? and machine_key = ?
   `).bind(args.userId, args.machineKey).first<WipeRow>();
@@ -245,7 +265,7 @@ export async function pendingWipeForRegister(
 
 export async function listMachineWipes(db: D1Database, userId: string, nowMs: number): Promise<MachineWipeStatus[]> {
   const rows = (await db.prepare(`
-    select machine_key, device_id, name, requested_at, delivered_at, confirmed_at
+    select machine_key, device_id, name, requested_at, delivered_at, confirmed_at, gaps
       from machine_wipes
      where user_id = ? and requested_at > ?
      order by requested_at desc
@@ -335,10 +355,12 @@ export async function handleWipeReceipt(request: Request, db: D1Database, machin
     return jsonResponse({ error: "receipt signature does not match this computer", code: "wipe_receipt_invalid" }, 403);
   }
   // Compare and write in one statement: a second receipt changes nothing.
+  // The gaps are the computer's word (not covered by the signature, which it
+  // made before it knew them); they only ever weaken the "wiped" claim.
   await db.prepare(`
     update machine_wipes
-       set confirmed_at = ?, delivered_at = coalesce(delivered_at, ?)
+       set confirmed_at = ?, delivered_at = coalesce(delivered_at, ?), gaps = ?
      where user_id = ? and machine_key = ? and nonce = ? and confirmed_at is null
-  `).bind(nowMs, nowMs, row.user_id, machineKey, nonce).run();
+  `).bind(nowMs, nowMs, JSON.stringify(parseGaps(record?.gaps)), row.user_id, machineKey, nonce).run();
   return jsonResponse({ ok: true, confirmedAt: nowMs });
 }

@@ -633,33 +633,51 @@ decides; the computers only carry it out.
    account can put any key on its own roster. No new poll: the wipe rides the
    heartbeat the brain already makes, and the one it makes at every start.
 3. The brain (`machineWipe.ts`) signs the receipt with its machine identity
-   key and writes `machine-wiped.json` before it deletes anything. It signs
-   out, removes the sign-ins DAEX copied in from the account, deletes the DAEX
-   home except `tools`, `bin`, `sock`, `worktrees` and `runtime/brain-run`,
-   and in each project's DAEX folder keeps lane `worktrees`, shared assets and
-   each file git tracks (only that file, never untracked files beside it; when
-   git cannot answer, only the entries DAEX keeps out of git go). It deletes
-   DAEX's macOS keychain items and stops. Names compare case-insensitively on
-   Windows. The receipt, `POST /account/machines/:key/wipe-receipt` (no
+   key and writes `machine-wiped.json` before it deletes anything, signs out,
+   and removes the sign-ins DAEX copied in from the account. Its deletion
+   rules put the person's files first:
+   - **Allowlist only.** In a project's DAEX folder only DAEX's own entries
+     go (`DAEX_PROJECT_ENTRIES`: `ade.db*`, `transcripts`, `cache`,
+     `secrets`, `cto`, `agents`, `context`, `history`, `reflections`,
+     `artifacts`, `attachments`, `local*.yaml`), minus anything git tracks
+     (asked with `git -C <folder>`, so a folder that is its own repository or
+     submodule answers for itself), minus anything holding a `.git`. Lane
+     `worktrees`, `remote-work` (worktrees with unpushed agent commits),
+     templates, skills and anything unknown stay. When git cannot answer,
+     `cto` stays and is reported.
+   - **Never follow a link.** A linked DAEX folder is never entered (it may
+     lead to `..`, another repository or the project itself) and is reported;
+     links inside DAEX's entries are unlinked, never followed.
+   - **Delete only on the first sweep.** The wiping brain sweeps, and the
+     first start after it sweeps once more, before DAEX can be used again.
+     After that nothing is ever deleted; a held file or a failed keychain
+     delete is reported, never retried over data made since.
+   - **Only a recognised home.** The home is swept only when it is named like
+     a DAEX home and holds DAEX state, never the user's home, a folder
+     holding it, or a filesystem root; a project root at those is skipped.
+     Home `tools`, `bin`, `sock`, `worktrees` and `runtime/brain-run` stay;
+     personal chats, including their workspace folders, go.
+   - **Keychain (macOS).** DAEX's own Claude account items (named after their
+     folders in this home, both spellings, with overflow parts) always go.
+     The items every DAEX install shares go only when this is the only DAEX
+     home on the computer.
+   - Names compare without case on Windows and macOS.
+   What is left travels with the receipt as gap codes (`MACHINE_WIPE_GAPS`,
+   never paths), and the machine list shows "Signed out and wiped … · not
+   removed: …". The receipt, `POST /account/machines/:key/wipe-receipt` (no
    bearer; Ed25519 over `daex-machine-wipe-receipt-v1\n<key>\n<nonce>`
-   against the `pubkey` copied at request time; compare-then-write in one
-   statement; no receipt without a key), never goes from the wiping brain:
-   the next start sweeps everything once more (before DAEX can be used again);
-   every later start retries only the exact paths left, judged again against
-   the keep rules and git, plus a busy or unreadable record and the keychain,
-   so it never sweeps over chats made since. The receipt goes only once
-   nothing is left, and on a home the desktop app uses (`runtime/desktop-app.json`)
-   only after the app cleared its window data. A start that cannot record its
-   sweep, or still owes a full sweep (an unreadable home, project list or
-   copied-sign-ins record), does not start DAEX. A project's DAEX folder that is
-   a link to another disk is swept through the link. Without a durable marker
-   nothing is deleted. The OS credential deletes run only through a command
-   runner the caller passes (`systemCommandRunner` in production).
+   against the stored `pubkey`; compare-then-write in one statement; no
+   receipt without a key), goes from the first start after its sweep. A start
+   that cannot record that sweep, or cannot run it yet (an unreadable home,
+   project list or copied-sign-ins record), does not start DAEX. The OS
+   credential deletes run only through a command runner the caller passes
+   (`systemCommandRunner` in production).
 4. The desktop app watches the DAEX home for the marker (`fs.watch`, no
-   timer), clears every session's storage, cache and auth cache (the in-app
-   browser's sign-ins), records that only when every clear worked, and
-   relaunches signed out only after that record is written
-   (`machineWipeDesktop.ts`).
+   timer) and, once per wipe, clears every session's storage, cache and auth
+   cache (the in-app browser's sign-ins), records the attempt, and relaunches
+   signed out (`machineWipeDesktop.ts`). On a home the desktop app uses
+   (`runtime/desktop-app.json`) the receipt waits for that attempt; a failed
+   one is a gap, never retried.
 5. Every other computer's heartbeat answer carries `wipedDeviceIds` (the 50
    newest, no time window); the brain drops any pairing with those devices and
    closes their live sockets, on a project host and on the projectless

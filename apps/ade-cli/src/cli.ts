@@ -741,7 +741,14 @@ import {
   syncAccountAnalyticsIdentity,
 } from "./services/account/accountAuthService";
 import { getSharedAccountAttestationConfig, getSharedAccountAuthService, getSharedAccountDirectoryBaseUrl, setAccountConfigRootSkip } from "./services/account/sharedAccountAuthService";
-import { finishMachineWipe, postMachineWipeReceipt, runMachineWipe, systemCommandRunner } from "./services/account/machineWipe";
+import {
+  finishMachineWipe,
+  otherDaexHomesOnThisComputer,
+  postMachineWipeReceipt,
+  runMachineWipe,
+  systemCommandRunner,
+  wipeUserHome,
+} from "./services/account/machineWipe";
 import { createRemoteProviderSignIn, type ClaudePassRunner } from "./services/account/remoteProviderSignIn";
 import { startCloudBootLaunch, takeCloudLaunch } from "./services/account/cloudBootLaunch";
 import { createProviderReady } from "./services/account/cloudLaunchSignInWait";
@@ -841,7 +848,7 @@ import { createHelpCatalog, filterHelpTextForScope } from "./help/catalog";
 import { remoteCommandAvailability } from "./services/remoteMcp/remoteMcpCommandPolicy";
 import { isSyntheticCallerId, syntheticCallerId } from "../../desktop/src/shared/syntheticCallerId";
 import { formatProofDuration, hasDrawerOwner, proofIdleCutLabel } from "../../desktop/src/shared/proofProvenance";
-import { ADE_DIR_NAMES, hasAdeDirIn, resolveLaneAdeDir, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
+import { ADE_DIR_NAMES, defaultHomeSpellings, hasAdeDirIn, resolveLaneAdeDir, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
 
 /** The catalogue's names for the `mcp servers` help, wrapped to fit the terminal's usual width. */
 function catalogueNameLines(): string {
@@ -30988,7 +30995,9 @@ async function runServe(
         ]);
         setOpenCodeCredentialWriter(createOpenCodeCarryWriter(headlessProjectLogger));
       },
-      sendReceipt: (receipt) => postMachineWipeReceipt(receipt),
+      sendReceipt: (receipt, gaps) => postMachineWipeReceipt(receipt, gaps),
+      userHome: wipeUserHome(),
+      otherDaexHomes: () => otherDaexHomesOnThisComputer(layout.adeDir, [...defaultHomeSpellings(null), ...defaultHomeSpellings("alpha")]),
       run: systemCommandRunner,
       logger: headlessProjectLogger,
     }).catch((error: unknown) => {
@@ -34816,7 +34825,9 @@ async function runServe(
             projectRoots: () => projectRegistry.list().map((project) => project.rootPath),
             signReceipt: wipe.signReceipt,
             signOut: () => brainAccountAuthService.signOut(),
-            sendReceipt: (receipt) => postMachineWipeReceipt(receipt),
+            sendReceipt: (receipt, gaps) => postMachineWipeReceipt(receipt, gaps),
+      userHome: wipeUserHome(),
+      otherDaexHomes: () => otherDaexHomesOnThisComputer(layout.adeDir, [...defaultHomeSpellings(null), ...defaultHomeSpellings("alpha")]),
             run: systemCommandRunner,
             logger: headlessProjectLogger,
           }, wipe).catch((error: unknown) => {

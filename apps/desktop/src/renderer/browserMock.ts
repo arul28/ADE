@@ -6889,6 +6889,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
             deliveredAt: null,
             confirmedAt: null,
             state: "pending" as const,
+            gaps: [],
           };
           mockMachineWipes.set(machineKey, wipe);
           return { ok: true as const, machineKey, wipe };
