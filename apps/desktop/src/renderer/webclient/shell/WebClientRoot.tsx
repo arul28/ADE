@@ -1,5 +1,4 @@
 import { createAccountSentPromptHistory, SentPromptHistoryContext } from "../../components/chat/chatPromptHistory";
-import { noteAccountMachinesForUpdating } from "../../components/remoteTargets/useMachineUpdatingState";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { parseDeeplink, type DeeplinkTarget } from "../../../shared/deeplinks";
 import type { WebClientEnvironmentRecord, WebRelayAccess, AdeSyncClient } from "../sync";
@@ -306,7 +305,32 @@ export function WebClientRoot({
   useEffect(() => accountClient.onMachinesChanged(() => setAccount(accountClient.getSnapshot())), [accountClient]);
   // Every surface's "Updating <machine>…" follows the directory's install
   // announcements from this list too (a machine updated from the phone).
-  useEffect(() => noteAccountMachinesForUpdating(account.machines), [account.machines]);
+  // Loaded after the first screen: the module brings the account and machine
+  // state with it, which would put the first load past its size budget
+  // (`scripts/check-webclient-entry.mjs`). The list goes with when this effect
+  // saw it, so a list another screen read meanwhile isn't replaced. A load that
+  // fails (a dropped connection) is tried again a few times.
+  useEffect(() => {
+    const machines = account.machines;
+    const readAtMs = Date.now();
+    let current = true;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    const note = (attempt: number) => {
+      void import("../../components/remoteTargets/useMachineUpdatingState")
+        .then(({ noteAccountMachinesForUpdating }) => {
+          if (current) noteAccountMachinesForUpdating(machines, readAtMs);
+        })
+        .catch((error: unknown) => {
+          console.warn("[ade-web] couldn't load the machine update status", error);
+          if (current && attempt < 3) retry = setTimeout(() => note(attempt + 1), 5_000 * 4 ** attempt);
+        });
+    };
+    note(0);
+    return () => {
+      current = false;
+      if (retry) clearTimeout(retry);
+    };
+  }, [account.machines]);
 
   const applyAccountPrivacy = useCallback(async (
     snapshot: BrowserAccountSnapshot,
