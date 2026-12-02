@@ -40,7 +40,7 @@ import { savedChatsMachineKey } from "../../../shared/cloudSavedChats";
 import { runAdeCloudAccountCall, type AdeCloudAccountCallFn } from "../../../shared/adeCloud/accountCalls";
 import { createAdeCloudSyncClient } from "./adeCloudSyncClient";
 import type { AdeCloudBridge } from "../../../shared/adeCloud/chatQueue";
-import { CLOUD_CHAT_MESSAGE_ID_PATTERN, tookBackForDroppedControls, type CloudChatSendAnswer, type CloudChatSendRequest } from "../../../shared/adeCloudMachine";
+import { CLOUD_CHAT_MESSAGE_ID_PATTERN, droppedControlsAnswer, type CloudChatSendAnswer, type CloudChatSendRequest } from "../../../shared/adeCloudMachine";
 import { isCloudTierId } from "../../../shared/cloudTiers";
 import { CloudApiError } from "../../../shared/cloudApiClient";
 import { CLOUD_CHAT_MESSAGE_MAX_CHARS, cloudChatMessageSettingsOf, isCloudRefusalCode } from "../../../../../account-directory/src/cloud/contract";
@@ -1352,7 +1352,8 @@ export function createFederatedWebAdapter({
           ...(settings ? { settings } : {}),
           ...(sizeId ? { sizeId } : {}),
         });
-        if (await tookBackForDroppedControls(api, { machineKey, chatId, messageId, settings }, result, (event, meta) => console.warn(`[cloud] ${event}`, meta))) return { state: "unsupported" };
+        const dropped = await droppedControlsAnswer(api, { machineKey, chatId, messageId, settings }, result, (event, meta) => console.warn(`[cloud] ${event}`, meta));
+        if (dropped) return dropped;
         return { state: "sent", messageId: result.message.messageId, wake: { state: result.wake.state, launchId: result.wake.launchId ?? null } };
       } catch (error) {
         if (error instanceof CloudApiError) {

@@ -366,9 +366,10 @@ server with `ADE_ACCOUNT_DIRECTORY_URL`.
   (`picksChangeAccessLevel`). A model switch alone keeps the level, and so
   does a pick of the same level. Such a message runs only where the controls
   were applied:
-  - **Send:** a computer whose last boot report lacks `chat_controls` answers
-    `409 update_needed` before any wake check, and the client wakes and sends
-    directly.
+  - **Send:** the server refuses with `409 update_needed`, before any wake
+    check, when the computer's last boot report lacks `chat_controls`. The
+    client then wakes it and sends directly. With no boot report yet, or a
+    message held for a move, the drain decides.
   - **Drain:** a computer that reads without `chat_controls` in
     `x-ade-computer-features` (an image rolled back) never lists or claims the
     message. It fails with a sentence.

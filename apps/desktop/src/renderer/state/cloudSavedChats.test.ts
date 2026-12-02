@@ -4,7 +4,7 @@ import type { CloudSavedChatPage, CloudSavedChatRow } from "../../shared/cloudSa
 import type { AgentChatEventEnvelope, OpenProjectBinding } from "../../shared/types";
 import type { AgentChatApi } from "../components/chat/agentChatApi";
 import { prependOlderChatHistoryPage, readOlderHistoryBatch, resolveMergedSnapshotHistoryCursor, resolveSnapshotHistoryCursor } from "../components/chat/chatHistoryWindow";
-import { CLOUD_SEND_ANSWER_WAIT_MS, clearQueuedChatPicks, peekQueuedChatPicks, queuedSendSettings, replaceCloudConnectionTargets, replaceSavedChatLocations, savedChatSnapshot, withSavedChatReads } from "./cloudSavedChats";
+import { CLOUD_SEND_ANSWER_WAIT_MS, clearQueuedChatPicks, queuedSendSettings, replaceCloudConnectionTargets, replaceSavedChatLocations, savedChatSnapshot, withSavedChatReads } from "./cloudSavedChats";
 
 const PIN = {
   kind: "remote",
@@ -267,7 +267,7 @@ describe("a model change for a chat whose ADE Cloud computer is asleep", () => {
     // The chat reads as the picked model's agent until the computer saves its own row.
     expect((await api.getSummary({ sessionId: "chat-1" }, PIN))?.provider).toBe(shows);
     // The message carries the model and every control, and says whether the computer must apply them.
-    const { modelId, settings } = queuedSendSettings(RESTING.row, peekQueuedChatPicks("chat-1"));
+    const { modelId, settings } = queuedSendSettings(RESTING, null);
     expect(modelId).toBe(pick.modelId);
     const { modelId: _model, ...controls } = pick;
     expect(settings?.controls).toEqual(controls);

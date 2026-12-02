@@ -1901,12 +1901,8 @@ export function cloudLaneColorOf(value: unknown): string | null {
   return typeof value === "string" && CLOUD_LANE_COLOR.test(value.trim()) ? value.trim().toLowerCase() : null;
 }
 
-/** The text settings a saved chat row carries: each a short plain word or id. */
-const CLOUD_CHAT_ROW_TEXT_SETTINGS = [
-  "modelId",
-  "presetId",
-  "reasoningEffort",
-  "executionMode",
+/** The agent controls a queued message can carry: each a short word, as the chat's own settings name them. */
+export const CLOUD_CHAT_MESSAGE_CONTROL_TEXT = [
   "interactionMode",
   "permissionMode",
   "claudePermissionMode",
@@ -1920,9 +1916,24 @@ const CLOUD_CHAT_ROW_TEXT_SETTINGS = [
   "copilotAutoTier",
   "musePermissionMode",
   "acpPermissionMode",
-  "cursorModeId",
-  "cursorCloudServiceTier",
   "devinPermissionMode",
+  "cursorModeId",
+] as const;
+
+export type CloudChatMessageControlText = (typeof CLOUD_CHAT_MESSAGE_CONTROL_TEXT)[number];
+
+/** The controls whose chat field takes null as a value of its own ("none"); any other control is a word or left out. */
+const CLOUD_CHAT_MESSAGE_NULLABLE_CONTROLS = ["interactionMode", "copilotAutoTier", "cursorModeId"] as const satisfies readonly CloudChatMessageControlText[];
+type CloudChatMessageNullableControl = (typeof CLOUD_CHAT_MESSAGE_NULLABLE_CONTROLS)[number];
+
+/** The text settings a saved chat row carries: each a short plain word or id. */
+const CLOUD_CHAT_ROW_TEXT_SETTINGS = [
+  "modelId",
+  "presetId",
+  "reasoningEffort",
+  "executionMode",
+  ...CLOUD_CHAT_MESSAGE_CONTROL_TEXT,
+  "cursorCloudServiceTier",
 ] as const;
 
 type CloudChatRowTextSetting = (typeof CLOUD_CHAT_ROW_TEXT_SETTINGS)[number];
@@ -2222,27 +2233,6 @@ export type CloudChatMessageState = "queued" | "sending" | "waiting_for_sign_in"
 /** A file sent with a message: uploaded first to a draft launch (`PUT /cloud/launches/:launch/files/:file`). */
 export type CloudChatMessageAttachment = CloudLaunchAttachment & { launchId: string };
 
-/** The agent controls a queued message can carry: each a short word, as the chat's own settings name them. */
-export const CLOUD_CHAT_MESSAGE_CONTROL_TEXT = [
-  "interactionMode",
-  "permissionMode",
-  "claudePermissionMode",
-  "codexApprovalPolicy",
-  "codexSandbox",
-  "codexConfigSource",
-  "opencodePermissionMode",
-  "droidPermissionMode",
-  "copilotPermissionMode",
-  "copilotContextTier",
-  "copilotAutoTier",
-  "musePermissionMode",
-  "acpPermissionMode",
-  "devinPermissionMode",
-  "cursorModeId",
-] as const;
-
-type CloudChatMessageControlText = (typeof CLOUD_CHAT_MESSAGE_CONTROL_TEXT)[number];
-
 /** Most Cursor config values one message carries. */
 const CONTROL_CURSOR_VALUES_MAX = 32;
 
@@ -2251,8 +2241,10 @@ const CONTROL_CURSOR_VALUES_MAX = 32;
  * permission and approval words) and the rest of what the composer sets for
  * that agent. The same fields as the chat's `updateSession`.
  */
-export type CloudChatMessageControls = Partial<Record<CloudChatMessageControlText, string | null>> & {
-  cursorConfigValues?: Record<string, string | number | boolean>;
+export type CloudChatMessageControls = Partial<Record<Exclude<CloudChatMessageControlText, CloudChatMessageNullableControl>, string>>
+  & Partial<Record<CloudChatMessageNullableControl, string | null>> & {
+  /** Null clears the chat's Cursor values. */
+  cursorConfigValues?: Record<string, string | number | boolean> | null;
 };
 
 /**
@@ -2274,7 +2266,10 @@ export type CloudChatMessageSettings = {
    * keep it): a computer that can't apply them (no `chat_controls` in its
    * boot report, `CLOUD_COMPUTER_FEATURES`) must not send the message. The
    * server refuses such a send (`update_needed`, so the app sends it
-   * itself), or fails it when such a computer drains it. Left out: the
+   * itself), or fails it when such a computer drains it. For a chat whose
+   * computer is gone it refuses unless the new computer's image applies
+   * them, and while a launch already continues the chat, whose later
+   * messages carry no settings (`controls_need_computer`). Left out: the
    * controls keep the level, and an older computer may send without them.
    */
   controlsRequired?: boolean;
@@ -2291,17 +2286,22 @@ const PRESET_ID_TEXT = /^[A-Za-z0-9._:/-]+$/;
 /** A Cursor config key: a short plain word. */
 const CURSOR_CONFIG_KEY = /^[A-Za-z0-9._:/-]{1,80}$/;
 
+function isNullableControl(key: CloudChatMessageControlText): key is CloudChatMessageNullableControl {
+  return (CLOUD_CHAT_MESSAGE_NULLABLE_CONTROLS as readonly string[]).includes(key);
+}
+
 function cloudChatMessageControlsOf(value: unknown): CloudChatMessageControls | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   const controls: CloudChatMessageControls = {};
   for (const key of CLOUD_CHAT_MESSAGE_CONTROL_TEXT) {
     const entry = record[key];
-    if (entry === null) controls[key] = null;
+    if (entry === null && isNullableControl(key)) controls[key] = null;
     else if (typeof entry === "string" && SETTING_TEXT.test(entry)) controls[key] = entry;
   }
   const cursor = record.cursorConfigValues;
-  if (cursor && typeof cursor === "object" && !Array.isArray(cursor)) {
+  if (cursor === null) controls.cursorConfigValues = null;
+  else if (cursor && typeof cursor === "object" && !Array.isArray(cursor)) {
     const values: Record<string, string | number | boolean> = {};
     for (const [key, entry] of Object.entries(cursor as Record<string, unknown>).slice(0, CONTROL_CURSOR_VALUES_MAX)) {
       if (!CURSOR_CONFIG_KEY.test(key)) continue;
@@ -2311,6 +2311,22 @@ function cloudChatMessageControlsOf(value: unknown): CloudChatMessageControls | 
     controls.cursorConfigValues = values;
   }
   return Object.keys(controls).length > 0 ? controls : null;
+}
+
+/**
+ * Whether a message's required controls (`controlsRequired`) all survived
+ * the check (`cloudChatMessageSettingsOf`). A control left out (a value this
+ * server can't read, or a field it doesn't know, from a newer app) would let
+ * the message run at a level the person didn't pick, so such a send is
+ * refused instead. True when no controls are required.
+ */
+export function cloudChatMessageRequiredControlsKept(raw: unknown, checked: CloudChatMessageSettings | null): boolean {
+  const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+  if (record?.controlsRequired !== true) return true;
+  if (checked?.controlsRequired !== true) return false;
+  const sent = record.controls && typeof record.controls === "object" ? record.controls as Record<string, unknown> : {};
+  const kept: Record<string, unknown> = checked.controls ?? {};
+  return Object.entries(sent).every(([key, value]) => value === undefined || key in kept);
 }
 
 /**

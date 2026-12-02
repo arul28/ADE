@@ -278,12 +278,7 @@ export function savedChatHistoryPage(page: CloudSavedChatPage, sessionId: string
  */
 export function savedChatSummary(location: SavedChatLocation): AgentChatSessionSummary {
   const row = location.row;
-  const nowMs = Date.now();
-  // Each send's picks show until the computer saves a newer row (it applied them before the message).
-  const sentPicks = (sentChatPicks.get(location.chatId) ?? [])
-    .filter((sent) => row.updatedAt < sent.sentAtMs && nowMs - sent.sentAtMs < SENT_PICKS_MAX_MS)
-    .map((sent) => sent.picks);
-  const picks: QueuedChatPicks = Object.assign({}, ...sentPicks, queuedChatPicks.get(location.chatId));
+  const picks = shownChatPicks(location);
   const fields: Partial<AgentChatSessionSummary> = { ...savedChatSettingsSummaryFields(row) };
   if (picks.modelId) fields.modelId = picks.modelId;
   // A null preset pick leaves the preset: the saved one must not show beside the new model.
@@ -299,7 +294,7 @@ export function savedChatSummary(location: SavedChatLocation): AgentChatSessionS
     laneId: row.laneId ?? "unknown",
     // A picked model of another agent moves the chat there (the computer
     // switches it before the message), so the chat reads as that agent.
-    provider: (picks.modelId ? chatProviderForModel(picks.modelId) : null) ?? row.provider ?? "claude",
+    provider: pickedChatProvider(row, picks) ?? "claude",
     model: picks.modelId ?? row.model ?? "",
     title: row.title,
     status: "idle",
@@ -315,6 +310,8 @@ export function savedChatSummary(location: SavedChatLocation): AgentChatSessionS
 /** The agent controls a pick carries (`CloudChatMessageControls`): its access fields and the rest the composer sets. */
 type ControlField = (typeof CLOUD_CHAT_MESSAGE_CONTROL_TEXT)[number] | "cursorConfigValues";
 const CONTROL_FIELDS: readonly ControlField[] = [...CLOUD_CHAT_MESSAGE_CONTROL_TEXT, "cursorConfigValues"];
+/** The controls that set a chat's access. Every one is a control the queue carries: this fails to compile otherwise. */
+const ACCESS_CONTROL_FIELDS: readonly ControlField[] = SESSION_PERMISSION_FIELDS;
 
 /**
  * The settings a person picked for a resting ADE Cloud chat; each key only
@@ -333,9 +330,14 @@ function controlPicksOf(picks: Partial<Pick<AgentChatUpdateSessionArgs, ControlF
 }
 
 /** The agent a model runs on (`claude`, `codex`, ...), or null for a model this window doesn't know. */
-export function chatProviderForModel(modelId: string): string | null {
+function chatProviderForModel(modelId: string): string | null {
   const descriptor = resolveModelDescriptorWithRuntimeCatalog(modelId) ?? getModelById(modelId);
   return descriptor ? resolveProviderGroupForModel(descriptor) : null;
+}
+
+/** The chat's agent once the picks apply: a picked model's own, else the saved row's. Null when neither is known. */
+export function pickedChatProvider(row: Pick<CloudSavedChatRow, "provider">, picks: { modelId?: string | null } | null): string | null {
+  return (picks?.modelId ? chatProviderForModel(picks.modelId) : null) ?? row.provider ?? null;
 }
 
 /**
@@ -350,6 +352,31 @@ const queuedChatPicks = new Map<string, QueuedChatPicks>();
 /** This chat's picks since its last send, or null. They stay until a send carries them. */
 export function peekQueuedChatPicks(chatId: string): QueuedChatPicks | null {
   return queuedChatPicks.get(chatId) ?? null;
+}
+
+/**
+ * The picks the composer shows for a resting chat: those earlier queued sends
+ * carried that its computer has not saved yet (each shows until the computer
+ * saves a newer row, which has them applied), then the picks since. Every
+ * queued send carries all of them, so a message runs at the settings the
+ * person sees or not at all: one sent after a message whose access level was
+ * refused is refused the same way, never sent at the older level.
+ */
+export function shownChatPicks(location: ChatPicksPlace): QueuedChatPicks {
+  return Object.assign({}, ...unsavedSentPicks(location), queuedChatPicks.get(location.chatId));
+}
+
+/** A chat by id, with its saved row as far as this window has one. */
+type ChatPicksPlace = { chatId: string; row: Pick<CloudSavedChatRow, "provider"> & { settings?: CloudSavedChatRow["settings"]; updatedAt?: number } };
+
+/** The picks earlier queued sends carried that the chat's computer has not saved a newer row for yet, oldest first. */
+function unsavedSentPicks(location: ChatPicksPlace): QueuedChatPicks[] {
+  const nowMs = Date.now();
+  // With no saved row here, every send's picks still count.
+  const savedAt = location.row.updatedAt ?? 0;
+  return (sentChatPicks.get(location.chatId) ?? [])
+    .filter((sent) => savedAt < sent.sentAtMs && nowMs - sent.sentAtMs < SENT_PICKS_MAX_MS)
+    .map((sent) => sent.picks);
 }
 
 /** A send carried the picks: drop them. */
@@ -369,16 +396,25 @@ const SENT_PICKS_MAX_MS = 24 * 60 * 60 * 1000;
 const SENT_PICKS_MAX_SENDS = 20;
 
 /**
- * The account's queue took a send that carries the picks: drop them, but
- * show them until the computer saves a newer row, which has them applied.
- * Without this the composer goes back to the older saved settings meanwhile.
+ * The account's queue took a send that carried `sent` (the chat's picks as
+ * the send read them): drop those, but show them until the computer saves a
+ * newer row, which has them applied. Without this the composer goes back to
+ * the older saved settings meanwhile. A pick made while the send was out
+ * (another value, or a new key) stays for the next send.
  */
-export function noteQueuedChatPicksSent(chatId: string): void {
-  const picks = queuedChatPicks.get(chatId);
-  queuedChatPicks.delete(chatId);
-  if (!picks) return;
+export function noteQueuedChatPicksSent(chatId: string, sent: QueuedChatPicks | null): void {
+  const current = queuedChatPicks.get(chatId);
+  if (!current || !sent) return;
+  const picks: QueuedChatPicks = {};
+  const left: QueuedChatPicks = {};
+  for (const [key, value] of Object.entries(current)) {
+    Object.assign(Object.is(value, sent[key as keyof QueuedChatPicks]) ? picks : left, { [key]: value });
+  }
+  if (Object.keys(left).length > 0) queuedChatPicks.set(chatId, left);
+  else queuedChatPicks.delete(chatId);
+  if (Object.keys(picks).length === 0) return;
   const nowMs = Date.now();
-  const sends = (sentChatPicks.get(chatId) ?? []).filter((sent) => nowMs - sent.sentAtMs < SENT_PICKS_MAX_MS);
+  const sends = (sentChatPicks.get(chatId) ?? []).filter((entry) => nowMs - entry.sentAtMs < SENT_PICKS_MAX_MS);
   sends.push({ picks, sentAtMs: nowMs });
   // Past the cap, the oldest send folds into the next one, so each field keeps its latest choice.
   while (sends.length > SENT_PICKS_MAX_SENDS) {
@@ -417,37 +453,53 @@ export function picksChangeAccessLevel(
   picks: QueuedChatPicks,
 ): boolean {
   const controls = controlPicksOf(picks);
-  if (!SESSION_PERMISSION_FIELDS.some((key) => controls[key as keyof typeof controls] !== undefined)) return false;
+  if (!ACCESS_CONTROL_FIELDS.some((key) => controls[key] !== undefined)) return false;
   const from = row.provider ?? null;
   const to = picks.modelId ? chatProviderForModel(picks.modelId) : from;
   if (!from || !to) return true;
   const switched: SessionPermissionFields = { ...(savedChatSettingsSummaryFields({ settings: row.settings ?? null }) as SessionPermissionFields), provider: to };
   if (to !== from) capPermissionsForProviderSwitch(switched, from);
+  // The same fields as the chat's own (after a switch's cap): nothing changes, whatever the ladder can read.
+  const own = switched as Record<string, unknown>;
+  if (ACCESS_CONTROL_FIELDS.every((key) => controls[key] === undefined || controls[key] === (own[key] ?? null))) return false;
   const picked: SessionPermissionFields = { ...switched, ...(controls as SessionPermissionFields) };
-  // Read with both answers for a posture the ladder can't read, so a posture only one side can read never matches.
-  return !(["plan", "full-auto"] as const).every((unknown) => sessionPermissionLevel(picked, unknown) === sessionPermissionLevel(switched, unknown));
+  const before = readableLevel(switched);
+  const after = readableLevel(picked);
+  return before === null || after === null || before !== after;
+}
+
+/** A chat's access level, or null when the ladder can't read its posture (its answer is the fallback it was given). */
+function readableLevel(fields: SessionPermissionFields): ReturnType<typeof sessionPermissionLevel> | null {
+  const level = sessionPermissionLevel(fields, "plan");
+  return level === sessionPermissionLevel(fields, "full-auto") ? level : null;
 }
 
 /**
- * What a queued send carries of the picks: the model, and the settings
- * (`CloudChatMessageSettings`) with the controls and whether they are
- * required. `compactFirst` is the message's own choice.
+ * What a queued send to a chat carries: the picks its composer shows
+ * (`shownChatPicks`), then `extra` (the box's own, on the composer's send),
+ * as the model and the settings (`CloudChatMessageSettings`), with the
+ * controls and whether they are required. They are when the picks change
+ * the saved access level, and also while an earlier send's access pick is
+ * not saved yet: the chat may run at that one by now. `compactFirst` is the
+ * message's own choice.
  */
 export function queuedSendSettings(
-  row: Pick<CloudSavedChatRow, "provider"> & { settings?: CloudSavedChatRow["settings"] },
-  picks: QueuedChatPicks | null,
+  location: ChatPicksPlace,
+  extra: QueuedChatPicks | null,
   compactFirst?: boolean,
 ): { modelId: string | null; settings: CloudChatMessageSettings | null } {
-  const { modelId, presetId, reasoningEffort, fastMode, fastTier } = picks ?? {};
-  const controls = picks ? controlPicksOf(picks) : {};
+  const picks: QueuedChatPicks = { ...shownChatPicks(location), ...extra };
+  const { modelId, presetId, reasoningEffort, fastMode, fastTier } = picks;
+  const controls = controlPicksOf(picks);
   const hasControls = Object.keys(controls).length > 0;
+  const accessUnsaved = unsavedSentPicks(location).some((sent) => ACCESS_CONTROL_FIELDS.some((key) => sent[key] !== undefined));
   const settings: CloudChatMessageSettings = {
     ...(presetId !== undefined ? { presetId } : {}),
     ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
     ...(fastMode !== undefined ? { fastMode } : {}),
     ...(fastTier !== undefined ? { fastTier } : {}),
-    ...(hasControls ? { controls: controls as CloudChatMessageControls } : {}),
-    ...(hasControls && picks && picksChangeAccessLevel(row, picks) ? { controlsRequired: true } : {}),
+    ...(hasControls ? { controls } : {}),
+    ...(hasControls && (accessUnsaved || picksChangeAccessLevel(location.row, picks)) ? { controlsRequired: true } : {}),
     ...(typeof compactFirst === "boolean" ? { compactFirst } : {}),
   };
   return { modelId: modelId ?? null, settings: Object.keys(settings).length > 0 ? settings : null };
@@ -543,8 +595,11 @@ export type SavedChatReach = {
  * Cloud connection, which the saved list leaves out while it reads live.
  */
 export type SavedChatQueueTarget = Pick<SavedChatLocation, "machineKey" | "chatId"> & {
-  /** Its saved settings tell whether picked controls change the access level (`picksChangeAccessLevel`). */
-  row: Pick<CloudSavedChatRow, "provider" | "model"> & { settings?: CloudSavedChatRow["settings"] };
+  /**
+   * Its saved settings tell whether picked controls change the access level (`picksChangeAccessLevel`), and
+   * when it was saved, which earlier sends' picks it has applied (`shownChatPicks`).
+   */
+  row: Pick<CloudSavedChatRow, "provider" | "model"> & { settings?: CloudSavedChatRow["settings"]; updatedAt?: number };
 };
 
 /**
@@ -752,19 +807,34 @@ export function withSavedChatReads(
     }
   };
   /**
-   * Applies the picks a direct send takes (`takeQueuedChatPicks`) before its
-   * message. A failed apply keeps them for the next send (a newer pick of the
-   * same key wins). It stops the message only when the picks set the chat's
-   * access: a message must never run at a level other than the one the
-   * person picked. Anything else goes on the chat's current settings.
+   * Applies, before a direct send's message, the picks a queued send would
+   * have carried (`queuedSendSettings`): those earlier queued sends carried
+   * that the chat's saved row does not have yet, then the ones it takes
+   * (`takeQueuedChatPicks`). A failed apply keeps the taken ones for the next
+   * send (a newer pick of the same key wins). It stops the message on the
+   * queue's own rule: when the picks change the chat's access level
+   * (`picksChangeAccessLevel`), or an earlier send's access pick is not saved
+   * yet. A message must never run at a level other than the one the person
+   * picked. Anything else goes on the chat's current settings. With no saved
+   * row known, earlier sends' picks are left out (a live chat has them) and
+   * any access pick counts as a change.
    */
-  const applyTakenPicks = async (chatId: string, picks: QueuedChatPicks, apply: () => Promise<unknown>): Promise<void> => {
+  const applyDirectSendPicks = async (
+    chatId: string,
+    location: ChatPicksPlace | null,
+    apply: (picks: QueuedChatPicks) => Promise<unknown>,
+  ): Promise<void> => {
+    const taken = takeQueuedChatPicks(chatId);
+    const unsaved = location ? unsavedSentPicks(location) : [];
+    if (!taken && unsaved.length === 0) return;
+    const picks: QueuedChatPicks = Object.assign({}, ...unsaved, taken);
     try {
-      await apply();
+      await apply(picks);
     } catch (error) {
-      queuedChatPicks.set(chatId, { ...picks, ...queuedChatPicks.get(chatId) });
+      if (taken) queuedChatPicks.set(chatId, { ...taken, ...queuedChatPicks.get(chatId) });
       console.warn("[cloud] the picked chat settings were not applied", error instanceof Error ? error.message : String(error));
-      if (SESSION_PERMISSION_FIELDS.some((key) => picks[key as keyof QueuedChatPicks] !== undefined)) throw error;
+      const accessUnsaved = unsaved.some((sent) => ACCESS_CONTROL_FIELDS.some((key) => sent[key] !== undefined));
+      if (accessUnsaved || picksChangeAccessLevel(location?.row ?? { provider: null }, picks)) throw error;
     }
   };
   const savedReads: Pick<AgentChatApi, "getEventHistory" | "getEventHistoryPage" | "getSummary" | "send" | "steer" | "updateSession" | "delete"> = {
@@ -820,10 +890,7 @@ export function withSavedChatReads(
       // asleep computer does not answer.
       if (!location || !reach || !(isSavedChatsMachineId(location.machineId) || isCloudConnectionTarget(location.machineId))) {
         // Picks made while the chat rested reach it before this send.
-        const picks = takeQueuedChatPicks(args.sessionId);
-        if (picks) {
-          await applyTakenPicks(args.sessionId, picks, () => wakeOnRefusal(pin, args.sessionId, (callPin) => api.updateSession({ sessionId: args.sessionId, ...picks }, callPin)));
-        }
+        await applyDirectSendPicks(args.sessionId, location, (picks) => wakeOnRefusal(pin, args.sessionId, (callPin) => api.updateSession({ sessionId: args.sessionId, ...picks }, callPin)));
         const target = args.clientSendId && reach?.queueSend ? cloudConnectionQueueTarget(pin, args.sessionId) : null;
         if (!target || !reach?.queueSend) return wakeOnRefusal(pin, args.sessionId, (callPin) => api.send(args, callPin));
         return sendToCloudComputer(target, reach.queueSend, args, pin);
@@ -835,8 +902,7 @@ export function withSavedChatReads(
       // have carried reach the chat first.
       const reachedPin = await reach.pinFor(location);
       const sendPin = reachedPin ?? pin;
-      const picks = takeQueuedChatPicks(location.chatId);
-      if (picks) await applyTakenPicks(location.chatId, picks, () => api.updateSession({ sessionId: args.sessionId, ...picks }, sendPin));
+      await applyDirectSendPicks(location.chatId, location, (picks) => api.updateSession({ sessionId: args.sessionId, ...picks }, sendPin));
       if (!reachedPin) return api.send(args, pin);
       const result = await api.send(args, reachedPin);
       reach.reached(location);
@@ -850,9 +916,11 @@ export function withSavedChatReads(
       const location = locate(args.sessionId, pin);
       if (location?.computerGone) throw new Error(SAVED_CHAT_COMPUTER_GONE_MESSAGE);
       // Settings that go with a send to a resting ADE Cloud chat (the model,
-      // the effort, Fast, a preset): the next send carries them, so this call
-      // never wakes the computer and the send never waits for it. Other
-      // changes still reach the computer.
+      // the effort, Fast, a preset, the agent's controls and access level):
+      // the next send from this window carries them, so this call never wakes
+      // the computer and the send never waits for it. Until then they live in
+      // this window only; another device shows and sends at the saved
+      // settings. Other changes still reach the computer.
       if (location && reach?.queueSend && updateCarriedByQueue(args)
         && (isSavedChatsMachineId(location.machineId) || isCloudConnectionTarget(location.machineId))) {
         notePicks(location.chatId, args);

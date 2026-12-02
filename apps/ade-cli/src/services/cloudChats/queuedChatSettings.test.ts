@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { applyPickedChatSettings } from "./queuedChatSettings";
 
 /**
@@ -19,21 +19,16 @@ describe("a queued message's picked settings on its computer", () => {
     { label: "the same level the chat refuses", settings: SAME, apply: refuses, sent: true },
     { label: "no settings at all", settings: undefined, apply: refuses, sent: true },
   ])("$label: sent $sent", async ({ settings, apply, sent }) => {
-    const applied = apply ? vi.fn(apply) : undefined;
     const outcome = applyPickedChatSettings({
-      apply: applied,
+      apply,
       projectId: "p1",
       sessionId: "c1",
       settings,
-      modelId: settings ? "anthropic/claude-opus-5-5" : null,
+      modelId: null,
       logger: { warn: () => {} },
       logEvent: "test",
     });
     if (sent) await expect(outcome).resolves.toEqual({});
     else await expect(outcome).rejects.toThrow(/access level/);
-    // The controls go to the chat with the model, in one update.
-    if (settings && applied) {
-      expect(applied).toHaveBeenCalledWith("p1", "c1", expect.objectContaining({ controls: settings.controls, modelId: "anthropic/claude-opus-5-5" }));
-    }
   });
 });

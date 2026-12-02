@@ -29,7 +29,7 @@ import { IPC } from "../../../shared/ipc";
 import { isGravityUrl, type CloudFreeModelsSeenRequest, type CloudFreeModelsState, type CloudAdProofAnswer, type CloudAdSentRequest, type CloudAdStartedRequest, type CloudSponsoredAdAnswer, type CloudSponsoredAdRequest, type CloudSponsoredHideRequest, type CloudSponsoredSeenRequest, type CloudSponsoredState, type CloudSponsoredRefusal } from "../../../shared/adeCloud";
 import type { CloudPhoneState } from "../../../../../account-directory/src/cloud/contract";
 import { CloudApiError, cloudSponsoredRefusalOf, createCloudApiClient } from "../../../shared/cloudApiClient";
-import { CLOUD_CHAT_MESSAGE_ID_PATTERN, tookBackForDroppedControls, type CloudChatSendAnswer } from "../../../shared/adeCloudMachine";
+import { CLOUD_CHAT_MESSAGE_ID_PATTERN, droppedControlsAnswer, type CloudChatSendAnswer } from "../../../shared/adeCloudMachine";
 import { isCloudTierId } from "../../../shared/cloudTiers";
 import { isCloudPhoneProviderChoice, type CloudPhoneProviderChoiceAnswer } from "../../../shared/cloudPhone";
 import { CLOUD_CHAT_MESSAGE_MAX_CHARS, cloudChatMessageSettingsOf, isCloudRefusalCode, type CloudCarriedSignIns, type CloudLaneBackup, type CloudLaunchRecord, type CloudModelCatalog } from "../../../../../account-directory/src/cloud/contract";
@@ -482,7 +482,8 @@ export function registerCloudIpc(args: {
         ...(settings ? { settings } : {}),
         ...(sizeId ? { sizeId } : {}),
       });
-      if (await tookBackForDroppedControls(api, { machineKey, chatId, messageId, settings }, result, (event, meta) => logger.warn(event, meta))) return { state: "unsupported" };
+      const dropped = await droppedControlsAnswer(api, { machineKey, chatId, messageId, settings }, result, (event, meta) => logger.warn(event, meta));
+      if (dropped) return dropped;
       logger.info("cloud.chat_message_sent", { wake: result.wake.state });
       // This computer wakes (or is up) for the message: the chat's link comes
       // back as it does, not after the asleep recheck. A launch or a move goes

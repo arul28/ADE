@@ -25,7 +25,6 @@
 import path from "node:path";
 import {
   type CloudChatMessageAttachment,
-  type CloudChatMessageSettings,
   type CloudComputerQueuedMessage,
 } from "../../../../account-directory/src/cloud/contract";
 import type { CloudApiClient } from "../../../../desktop/src/shared/cloudApiClient";
@@ -39,7 +38,7 @@ import { SIGN_IN_WAIT_MS, waitForSignIn, type SignInWaitDeps } from "../account/
 import { saveCloudFiles, withAttachmentPaths, type SavedCloudFile } from "./cloudAttachmentFiles";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
-import { applyPickedChatSettings } from "./queuedChatSettings";
+import { applyPickedChatSettings, type ApplyChatSettings } from "./queuedChatSettings";
 
 type Logger = {
   info: (event: string, meta?: Record<string, unknown>) => void;
@@ -76,7 +75,7 @@ export type CloudChatQueueDeps = {
    * (its `updateSession`) before the message goes. Chats only: a CLI ignores
    * them. Left out, nothing is applied.
    */
-  applyChatSettings?: (projectId: string, sessionId: string, settings: CloudChatMessageSettings & { modelId?: string | null }) => Promise<void>;
+  applyChatSettings?: ApplyChatSettings;
   /** `cli`: a tracked agent CLI whose process runs here; `cli_ended`: its process is gone; else a chat. */
   sessionKind?: (projectId: string, sessionId: string) => Promise<"chat" | "cli" | "cli_ended">;
   /** Types the text at the CLI's prompt (`typeIntoAgentCliWhenFree` with `holdUntilFree`). */

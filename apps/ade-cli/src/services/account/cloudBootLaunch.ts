@@ -76,7 +76,7 @@ import type { HeadlessApprovalResult } from "./cloudHeadlessApproval";
 import { deliverQueuedMessagesWithRetry, isFinalRefusal } from "./cloudLaunchMessages";
 import { SIGN_IN_STAGE, waitForProviderSignIn, type ProviderReady } from "./cloudLaunchSignInWait";
 import { BRAND } from "../../../../desktop/src/shared/brand";
-import { applyPickedChatSettings } from "../cloudChats/queuedChatSettings";
+import { applyPickedChatSettings, type ApplyChatSettings } from "../cloudChats/queuedChatSettings";
 import { resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 import { isAdeCloudMac } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 
@@ -156,7 +156,7 @@ export type CloudBootLaunchDeps = {
    */
   typeIntoCli?: (projectId: string, sessionId: string, message: { text: string; clientMessageId: string }) => Promise<"delivered" | "held" | "deferred" | "ended">;
   /** Fork-continue: the person's picked settings, applied to the restored chat before its message (the queue's own apply). */
-  applyChatSettings?: (projectId: string, sessionId: string, settings: CloudChatMessageSettings & { modelId?: string | null }) => Promise<void>;
+  applyChatSettings?: ApplyChatSettings;
   /**
    * Fork-continue (`continueChat`): restores the saved chat in its lane here,
    * with the same chat id (`cloudChatRestore.ts`). Left out, a continue
@@ -1049,7 +1049,8 @@ async function follow(
             projectId,
             sessionId: restored.sessionId,
             settings: pending.settings,
-            modelId: pending.settings ? pending.modelId : null,
+            modelId: pending.modelId,
+            modelAloneApplies: false,
             logger,
             logEvent: "cloud_boot_launch.continue_settings_failed",
             logMeta: { launchId },

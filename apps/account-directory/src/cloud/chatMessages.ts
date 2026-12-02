@@ -9,6 +9,7 @@ import {
   CLOUD_CHAT_MESSAGES_OPEN_PER_CHAT,
   CLOUD_CHAT_MESSAGES_PER_MINUTE,
   CLOUD_COMPUTER_FEATURES_HEADER,
+  cloudChatMessageRequiredControlsKept,
   cloudChatMessageSettingsOf,
   cloudLaneColorOf,
   type CloudChatMessageAddResult,
@@ -73,6 +74,7 @@ const OPEN_STATES = "('queued', 'sending', 'waiting_for_sign_in')";
  * chat's access level, and only a computer with `chat_controls` applies them.
  */
 const CONTROLS_FEATURE = "chat_controls";
+const CONTROLS_NOT_CARRIED_MESSAGE = "DAEX Cloud can't carry the access level you picked with a queued message.";
 const CONTROLS_UPDATE_NEEDED_MESSAGE = "This computer runs an older DAEX that can't change a chat's access level while it sleeps.";
 const CONTROLS_DRAIN_FAILED_MESSAGE = "This computer's DAEX is too old to change the chat's access level, so the message wasn't sent. Send it again: it goes straight to the computer now.";
 const CONTROLS_NEW_COMPUTER_MESSAGE = "This chat continues on a new DAEX Cloud computer, which can't change its access level with a message yet. Send it without changing the access level, then change it once the chat runs there.";
@@ -89,14 +91,25 @@ function namesFeature(list: string | null | undefined, feature: string): boolean
  * a Mac updates at each start) said so in its boot report. Unknown is no.
  */
 async function launchImageAppliesControls(env: CloudEnv, onMac: boolean): Promise<boolean> {
-  // A continue launch is made on the beta channel (`sendThroughLaunch`).
-  const template = onMac ? MAC_TEMPLATE_VERSION : channelTemplate(await readUpdateTargets(env), "beta");
+  if (onMac) {
+    // A Mac takes the beta feed's DAEX at each start: the newest beta Mac start says what a new one runs now
+    // (a feed rolled back shows from its next Mac start on).
+    const newest = await env.DB.prepare(`
+      select ade_features from cloud_computers
+      where template_version = ? and channel = 'beta' and ade_version_at is not null
+      order by ade_version_at desc limit 1
+    `).bind(MAC_TEMPLATE_VERSION).first<{ ade_features: string | null }>();
+    return namesFeature(newest?.ade_features ?? null, CONTROLS_FEATURE);
+  }
+  // A Linux image holds its DAEX (an update moves a computer to another image): any computer on the beta image that
+  // reported the feature speaks for it. A continue launch is made on the beta channel (`sendThroughLaunch`).
+  const template = channelTemplate(await readUpdateTargets(env), "beta");
   if (!template) return false;
   const known = await env.DB.prepare(`
     select 1 as known from cloud_computers
-    where template_version = ? and (? = 0 or channel = 'beta') and instr(',' || coalesce(ade_features, '') || ',', ',${CONTROLS_FEATURE},') > 0
+    where template_version = ? and instr(',' || coalesce(ade_features, '') || ',', ',${CONTROLS_FEATURE},') > 0
     limit 1
-  `).bind(template, onMac ? 1 : 0).first<{ known: number }>();
+  `).bind(template).first<{ known: number }>();
   return known != null;
 }
 
@@ -607,8 +620,12 @@ type SendInput = {
 type InsertWhere = { instanceId: string | null; launchId: string | null; viaLaunch: boolean };
 
 /** The answer's word that the controls were kept (`CloudChatMessageAddResult.controlsKept`). */
-function controlsKeptOf(input: Pick<SendInput, "settings">): { controlsKept?: true } {
-  return input.settings?.controls ? { controlsKept: true } : {};
+function controlsKeptOf(message: { settings?: CloudChatMessageSettings | null }): { controlsKept?: true } {
+  return message.settings?.controls ? { controlsKept: true } : {};
+}
+/** A send whose controls change the chat's access level: it runs only where they are applied. A CLI ignores them. */
+function requiresControls(input: Pick<SendInput, "settings">, chat: Pick<QueueTarget, "kind">): boolean {
+  return input.settings?.controlsRequired === true && chat.kind !== "cli";
 }
 type Inserted = { row: ChatMessageRow; created: boolean };
 
@@ -695,6 +712,11 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
 
   const chat = await resolveTarget(env, userId, machineKey, chatId);
   if (!chat) return notFound();
+  // A required control this server can't keep: the app sends the message itself, with the controls (`update_needed`).
+  // A CLI ignores controls, so its message goes without them.
+  if (chat.kind !== "cli" && !cloudChatMessageRequiredControlsKept(body.settings, settings)) {
+    return fail("update_needed", CONTROLS_NOT_CARRIED_MESSAGE, 409);
+  }
   const keys = await userKeys(env, userId, now);
   if (!keys) return unavailable();
 
@@ -711,7 +733,7 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
     return json({
       message: await messageOf(env, keys, repeat, stored),
       wake,
-      ...(stored.settings?.controls ? { controlsKept: true } : {}),
+      ...controlsKeptOf(stored),
     } satisfies CloudChatMessageAddResult, 200);
   }
 
@@ -733,8 +755,7 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
   // Required controls, for a computer whose last boot report said it can't apply them: the app wakes it and sends
   // itself, before any wake check (a proof) runs. No report yet, or a held send (the new computer's report is
   // not in), is decided when the computer drains it (`routeComputerMessages`).
-  const controlsRequired = input.settings?.controlsRequired === true && chat.kind !== "cli";
-  if (computer && controlsRequired && !held && computer.ade_version_at != null && !namesFeature(computer.ade_features, CONTROLS_FEATURE)) {
+  if (computer && requiresControls(input, chat) && !held && computer.ade_version_at != null && !namesFeature(computer.ade_features, CONTROLS_FEATURE)) {
     return fail("update_needed", CONTROLS_UPDATE_NEEDED_MESSAGE, 409);
   }
   if (computer) {
@@ -767,7 +788,8 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
     }
     const wake: CloudWakeOutcome = { state: held && askTo ? "awake" : checked.state };
     logCloud("cloud.chat_message_queued", { userId, instanceId: computer.instance_id, wake: wake.state });
-    return json({ message: await messageOf(env, keys, row), wake, ...controlsKeptOf(input) } satisfies CloudChatMessageAddResult, created ? 201 : 200);
+    // Another request with the same id may have stored the message first: the answer is about the stored one.
+    return json({ message: await messageOf(env, keys, row), wake, ...controlsKeptOf(created ? input : await openBody(keys, row)) } satisfies CloudChatMessageAddResult, created ? 201 : 200);
   }
   return await sendThroughLaunch(env, keys, userId, chat, input, deps);
 }
@@ -804,7 +826,7 @@ async function sendThroughLaunch(env: CloudEnv, keys: UserKeys, userId: string, 
   if (!chat.lane_id || !UUID_PATTERN.test(chat.lane_id)) {
     return gone("This chat's computer is gone and DAEX doesn't know its lane, so it can't continue it. Start a new chat in the lane.");
   }
-  const controlsRequired = input.settings?.controlsRequired === true && chat.kind !== "cli";
+  const controlsRequired = requiresControls(input, chat);
   const running = await activeContinueLaunch(env, userId, chat.lane_id, chat.chat_id);
   if (running) {
     // A launch's later messages carry no settings: a changed access level would not go with this one.
@@ -877,12 +899,18 @@ async function sendThroughLaunch(env: CloudEnv, keys: UserKeys, userId: string, 
   const record = await started.clone().json() as CloudLaunchRecord;
   // Another send started it first: this message rides along as one more launch message.
   if (record.launchId !== parsed.launchId) {
+    // Its later messages carry no settings, as with a launch found running above.
+    if (controlsRequired) return fail("controls_need_computer", CONTROLS_MOVING_MESSAGE, 409);
     const latest = await env.DB.prepare("select * from cloud_launches where launch_id = ?").bind(record.launchId).first<LaunchRow>();
     if (latest) return await addToLaunch(env, keys, userId, chat, input, latest, now);
   }
-  const { row } = await insertRow(env, keys, userId, chat, input, { instanceId: null, launchId: record.launchId, viaLaunch: true }, now);
+  const { row, created } = await insertRow(env, keys, userId, chat, input, { instanceId: null, launchId: record.launchId, viaLaunch: true }, now);
   logCloud("cloud.chat_message_launch", { userId, launchId: record.launchId });
-  return json({ message: await messageOf(env, keys, row), wake: { state: "launching", launchId: record.launchId }, ...controlsKeptOf(input) } satisfies CloudChatMessageAddResult, 201);
+  return json({
+    message: await messageOf(env, keys, row),
+    wake: { state: "launching", launchId: record.launchId },
+    ...controlsKeptOf(created ? input : await openBody(keys, row)),
+  } satisfies CloudChatMessageAddResult, 201);
 }
 
 async function addToLaunch(env: CloudEnv, keys: UserKeys, userId: string, chat: QueueTarget, input: SendInput, launch: LaunchRow, now: number): Promise<Response> {
@@ -946,10 +974,10 @@ async function handleCancel(env: CloudEnv, userId: string, machineKey: string, c
 
 /* ---- Computer routes: /cloud/instances/:id/messages[/:msg[/claim]] ---- */
 
-async function computerMessageOf(env: CloudEnv, keys: UserKeys, row: ChatMessageRow): Promise<CloudComputerQueuedMessage> {
+async function computerMessageOf(env: CloudEnv, keys: UserKeys, row: ChatMessageRow, opened?: MessageBody): Promise<CloudComputerQueuedMessage> {
   const target = await resolveTarget(env, row.user_id, row.machine_key, row.chat_id);
   const facts = target ? await target.facts(keys) : null;
-  const body = await openBody(keys, row);
+  const body = opened ?? await openBody(keys, row);
   return {
     ...(await messageOf(env, keys, row, body)),
     ...(body.settings ? { settings: body.settings } : {}),
@@ -984,8 +1012,10 @@ export async function routeComputerMessages(request: Request, env: CloudEnv, com
   if (!keys) return unavailable();
   // This read's own word, not the last boot report: an image rolled back since then names none.
   const appliesControls = namesFeature(request.headers.get(CLOUD_COMPUTER_FEATURES_HEADER), CONTROLS_FEATURE);
-  const refusesControls = async (row: ChatMessageRow): Promise<boolean> =>
-    !appliesControls && row.state === "queued" && (await openBody(keys, row)).settings?.controlsRequired === true;
+  // A message whose controls this reader can't apply. Queued, it fails (the person sends it again). Claimed (a newer
+  // DAEX here took it, then the computer went back to an older one), it is neither listed nor claimed again: it may
+  // have been sent already, so only its own claim's report ends it, or the unsent-message cleanup.
+  const needsControls = (body: MessageBody): boolean => !appliesControls && body.settings?.controlsRequired === true;
   if (rest.length === 0) {
     if (request.method !== "GET") return messageNotFound();
     // Queued messages and ones this computer claimed but never finished (a restart mid-send), oldest first.
@@ -995,12 +1025,13 @@ export async function routeComputerMessages(request: Request, env: CloudEnv, com
         and not (state = 'queued' and ${MOVE_HOLDS_MESSAGES_SQL})
       order by created_at, seq limit ?
     `).bind(computer.instance_id, computer.user_id, CLOUD_CHAT_MESSAGES_LIST_MAX).all<ChatMessageRow>()).results ?? [];
-    const sendable: ChatMessageRow[] = [];
+    const sendable: Array<{ row: ChatMessageRow; body: MessageBody }> = [];
     for (const row of rows) {
-      if (await refusesControls(row)) await failForControls(env, computer, row, now);
-      else sendable.push(row);
+      const body = await openBody(keys, row);
+      if (!needsControls(body)) sendable.push({ row, body });
+      else if (row.state === "queued") await failForControls(env, computer, row, now);
     }
-    return json({ messages: await Promise.all(sendable.map((row) => computerMessageOf(env, keys, row))) });
+    return json({ messages: await Promise.all(sendable.map(({ row, body }) => computerMessageOf(env, keys, row, body))) });
   }
   const messageId = rest[0]!;
   if (!LAUNCH_MESSAGE_ID.test(messageId) || rest.length > 2) return messageNotFound();
@@ -1010,8 +1041,9 @@ export async function routeComputerMessages(request: Request, env: CloudEnv, com
   if (rest.length === 2) {
     if (rest[1] !== "claim" || request.method !== "POST") return messageNotFound();
     // A claim from a list read before this computer's DAEX changed: the same refusal as the list's.
-    const before = await computerRow(env, computer, messageId);
-    if (before && await refusesControls(before)) {
+    const before = appliesControls ? null : await computerRow(env, computer, messageId);
+    if (before && needsControls(await openBody(keys, before))) {
+      if (before.state !== "queued") return fail("message_taken", CONTROLS_UPDATE_NEEDED_MESSAGE, 409, { state: before.state });
       await failForControls(env, computer, before, now);
       return fail("message_taken", CONTROLS_DRAIN_FAILED_MESSAGE, 409, { state: "failed" });
     }

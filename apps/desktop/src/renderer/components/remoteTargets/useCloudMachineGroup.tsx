@@ -24,10 +24,11 @@ import { wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
 const CLOUD_ROW_CATCH_UP_REFRESH_MS = 15_000;
 /**
  * How long a running box's row may lag (still asleep) before the list stops
- * re-reading. A DAEX Cloud Mac's brain starts minutes after the Mac reads
- * running, so a Mac's row gets its whole start (`wokenMachineConnectWaitMs`).
+ * re-reading: as long as a woken computer gets to come back
+ * (`wokenMachineConnectWaitMs`). Its DAEX starts minutes after it reads
+ * running, a Mac's longest.
  */
-const cloudRowCatchUpMs = (mac: boolean) => (mac ? wokenMachineConnectWaitMs(true) : 3 * 60_000);
+const cloudRowCatchUpMs = (mac: boolean) => wokenMachineConnectWaitMs(mac);
 
 /** What a row in the ADE Cloud group carries beyond the ordinary row. */
 export type RowExtras = {
