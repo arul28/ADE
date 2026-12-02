@@ -316,7 +316,7 @@ export function createFileLogger(
       if (!ensureLogDir()) return;
       await rotateIfNeeded(bytes);
       await writePayload(payload);
-      estimatedFileSize = (estimatedFileSize ?? 0) + bytes;
+      if (estimatedFileSize !== null) estimatedFileSize += bytes;
     } catch {
       // Last ditch: avoid crashing the app on log write failures.
     } finally {
@@ -373,7 +373,7 @@ export function createFileLogger(
     try {
       if (!ensureLogDir()) return;
       fs.appendFileSync(logFilePath, payload);
-      estimatedFileSize = (estimatedFileSize ?? 0) + Buffer.byteLength(payload, "utf8");
+      if (estimatedFileSize !== null) estimatedFileSize += Buffer.byteLength(payload, "utf8");
     } catch {
       // Same contract as flush(): never crash the app over a log write.
     }

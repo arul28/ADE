@@ -10326,6 +10326,7 @@ app.whenReady().then(async () => {
         // cannot turn a later plain quit into a relaunch. app.exit honors it.
         if (reason === "relaunch") app.relaunch();
         else if (await installOnQuit.install(plannedInstall)) return true;
+        if (autoUpdateService.isBackgroundInstallInProgress()) return false;
         requestAppShutdown({ reason, exitCode: 0 });
         return true;
       } finally {

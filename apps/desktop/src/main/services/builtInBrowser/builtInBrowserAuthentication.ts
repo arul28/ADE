@@ -235,7 +235,12 @@ export function configureBuiltInBrowserAuthentication(args: {
   };
 
   const settleAll = (by: HttpAuthSettledBy): void => {
-    for (const entry of [...queue]) settle(entry, null, by);
+    const entries = queue.splice(0, queue.length);
+    if (entries.length === 0) return;
+    // Entries are already removed from `queue`, so `settle` sees
+    // `wasPending = false` and never opens intermediate local prompts.
+    for (const entry of entries) settle(entry, null, by);
+    notify();
   };
 
   function promptLocally(): void {
