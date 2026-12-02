@@ -2,6 +2,7 @@ import { peekLocalSyncStatus } from "../../lib/localSyncStatusReader";
 import { describeMachineUpdatingDetail } from "../../../shared/machineUpdating";
 import { machineUpdatingVerdictForTargetNow } from "../remoteTargets/useMachineUpdatingState";
 import { SponsoredReplySlot } from "./sponsored/SponsoredReplySlot";
+import { compactSponsoredTailEvents } from "./sponsored/sponsoredTurn";
 import { SponsoredDockOutlet, SponsoredOutletsContext, useNewSponsoredOutlets } from "./sponsored/sponsoredOutlets";
 import { noteFreeModelChatSend, useFreeModelViewer } from "./sponsored/useSponsoredViewer";
 import { ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE, chatReportsToParent, isAdeFreeModelId } from "../../../shared/adeFreeModels";
@@ -320,9 +321,14 @@ import {
   MAX_BACKGROUND_CHAT_SESSION_RESIDENT_BYTES,
   MAX_SELECTED_CHAT_SESSION_RESIDENT_BYTES,
   MAX_SELECTED_CHAT_SESSION_RESIDENT_EVENTS,
+  appendNewerChatHistoryPage,
+  detachedLiveBufferSeed,
+  isChatHistoryWindowPage,
+  type ChatHistoryWindowPage,
   mergeChatHistoryRead,
   mergeOlderChatHistoryPageWithCap,
   olderHistoryCursorAfterTrim,
+  planChatHistoryWindowJump,
   readOlderHistoryBatch,
   resolveSnapshotHistoryCursor,
   residentChatEventBytes,
@@ -336,6 +342,7 @@ const NO_NESTING: ReadonlyMap<string, string> = new Map();
 /** A pane locked to one chat has no spawned children in its session list. */
 const NO_SPAWNED_CHAT_SESSIONS: readonly AgentChatSessionSummary[] = [];
 const NO_PENDING_STEERS: PendingSteerEntry[] = [];
+const NO_CHAT_EVENTS: AgentChatEventEnvelope[] = [];
 
 export {
   advanceOlderHistoryCursor,
@@ -5052,6 +5059,16 @@ export function AgentChatPane({
   const [olderHistoryCursorBySession, setOlderHistoryCursorBySession] = useState<Record<string, number>>({});
   const [olderHistoryLoadingBySession, setOlderHistoryLoadingBySession] = useState<Record<string, boolean>>({});
   const [olderHistoryErrorBySession, setOlderHistoryErrorBySession] = useState<Record<string, string | null>>({});
+  /**
+   * Where a detached window's next NEWER page starts (`afterOffset`): set by
+   * a jump to an event far back (`jumpToHistoryEvent`) and by a capped older
+   * page that dropped rows of known position. Read only while the chat is in
+   * `detachedHistorySessionIds`; no entry means the window has no known way
+   * down, and reaching its bottom reads the newest window instead.
+   */
+  const [newerHistoryCursorBySession, setNewerHistoryCursorBySession] = useState<Record<string, number>>({});
+  const [newerHistoryLoadingBySession, setNewerHistoryLoadingBySession] = useState<Record<string, boolean>>({});
+  const [newerHistoryErrorBySession, setNewerHistoryErrorBySession] = useState<Record<string, string | null>>({});
   // Set when a history read could not reach the session's bound runtime. The
   // rendered transcript is kept as-is (it is real, just possibly behind) and a
   // later pass renders a catch-up hairline from this flag.
@@ -5928,6 +5945,13 @@ export function AgentChatPane({
   const detachedHistorySessionsRef = useRef<Set<string>>(new Set());
   const detachedLiveEventsBySessionRef = useRef<Record<string, AgentChatEventEnvelope[]>>({});
   /**
+   * Bounded snapshot of the live tail kept while a chat is detached from the
+   * tail, so `SponsoredReplySlot` stays pointed at the real latest turn (and
+   * any new turns arriving while detached) instead of the old slice on screen.
+   */
+  const detachedSponsoredTailBySessionRef = useRef<Record<string, AgentChatEventEnvelope[]>>({});
+  const [detachedSponsoredTailVersion, setDetachedSponsoredTailVersion] = useState(0);
+  /**
    * Reactive mirror of `detachedHistorySessionsRef`, read only by the stall
    * banner. A detached view's resident window is a historical slice, and live
    * events buffer in `detachedLiveEventsBySessionRef` instead — so the window's
@@ -5939,6 +5963,27 @@ export function AgentChatPane({
     () => new Set(),
   );
   const olderHistoryCursorRef = useRef<Record<string, number>>({});
+  /** Mirror of `newerHistoryCursorBySession` for the async paths. */
+  const newerHistoryCursorRef = useRef<Record<string, number>>({});
+  const newerHistoryInFlightRef = useRef<Map<string, number>>(new Map());
+  /**
+   * Chats, by route (pin key, or the tab's binding) and id, whose host
+   * answered a window or newer request with a plain older page: it predates
+   * them. Jumps there page older from the tail instead, as before.
+   */
+  const historyWindowUnsupportedRoutesRef = useRef<Set<string>>(new Set());
+  /**
+   * Detached windows whose newer fill (find asked for the whole chat) stopped:
+   * the next page would have dropped rows from the window's top. A reader's
+   * own scroll down still pages on.
+   */
+  const newerFillCappedSessionsRef = useRef<Set<string>>(new Set());
+  /**
+   * Bumped per chat each time the view moves to another part of its history
+   * (a jump, a newer page, a detach, a rejoin). A tail read that started
+   * before the move must not put the old view back when it lands.
+   */
+  const historyNavigationBySessionRef = useRef<Map<string, number>>(new Map());
   /**
    * Chats whose resident head a trim dropped while no paging position is
    * known. They have older history whatever their oldest row says: a row with
@@ -7709,20 +7754,31 @@ export function AgentChatPane({
   cloudAdsProofRef.current = sponsoredSlotHidden
     ? { sessionId: null, instanceId: null, phoneId: null }
     : { sessionId: renderedSessionId, instanceId: chatCloudInstanceId, phoneId: heldPhoneId };
+  const selectedDetachedFromTail = Boolean(
+    !subagentView
+    && renderedSessionId
+    && detachedHistorySessionIds.has(renderedSessionId),
+  );
+  const sponsoredEvents = useMemo(() => {
+    if (!selectedDetachedFromTail || !renderedSessionId) return selectedEventsForDisplay;
+    void detachedSponsoredTailVersion;
+    return detachedSponsoredTailBySessionRef.current[renderedSessionId] ?? NO_CHAT_EVENTS;
+  }, [selectedDetachedFromTail, renderedSessionId, selectedEventsForDisplay, detachedSponsoredTailVersion]);
   const sponsoredSlot = useMemo(
     () => (sponsoredSlotHidden ? null : (
       <SponsoredReplySlot
         key={renderedSessionId ?? "none"}
         instanceId={chatCloudInstanceId}
         sessionId={renderedSessionId}
-        events={selectedEventsForDisplay}
+        events={sponsoredEvents}
         turnActive={turnActive}
         paneVisible={isTileVisible}
+        tailDetached={selectedDetachedFromTail}
         freeModelChat={freeModelChat}
         phoneId={heldPhoneId}
       />
     )),
-    [sponsoredSlotHidden, chatCloudInstanceId, renderedSessionId, selectedEventsForDisplay, turnActive, isTileVisible, freeModelChat, heldPhoneId],
+    [sponsoredSlotHidden, chatCloudInstanceId, renderedSessionId, sponsoredEvents, turnActive, isTileVisible, selectedDetachedFromTail, freeModelChat, heldPhoneId],
   );
   // A live turn that has gone quiet is worth saying out loud (see
   // `turnStallSilenceMs`). The tick runs only while a turn is active, so a
@@ -9684,10 +9740,15 @@ export function AgentChatPane({
       detachedHistorySessionsRef.current.clear();
       setDetachedHistorySessionIds(new Set());
       detachedLiveEventsBySessionRef.current = {};
+      detachedSponsoredTailBySessionRef.current = {};
       loadedHistoryRef.current.clear();
       // With the rows gone, a kept position would page from where they ended.
       olderHistoryCursorRef.current = {};
       setOlderHistoryCursorBySession((prev) => (Object.keys(prev).length ? {} : prev));
+      newerHistoryCursorRef.current = {};
+      setNewerHistoryCursorBySession((prev) => (Object.keys(prev).length ? {} : prev));
+      setNewerHistoryErrorBySession((prev) => (Object.keys(prev).length ? {} : prev));
+      newerFillCappedSessionsRef.current.clear();
       if (trimmedHeadSessionsRef.current.size) {
         trimmedHeadSessionsRef.current.clear();
         setTrimmedHeadSessionIds(new Set());
@@ -9732,6 +9793,10 @@ export function AgentChatPane({
       detachedLiveEventsBySessionRef.current,
       retainedSessionIds,
     );
+    detachedSponsoredTailBySessionRef.current = pruneSessionRecord(
+      detachedSponsoredTailBySessionRef.current,
+      retainedSessionIds,
+    );
     const detachedBefore = detachedHistorySessionsRef.current.size;
     for (const sessionId of [...detachedHistorySessionsRef.current]) {
       if (!retainedSessionIds.has(sessionId)) detachedHistorySessionsRef.current.delete(sessionId);
@@ -9756,6 +9821,10 @@ export function AgentChatPane({
       if (!retainedSessionIds.has(sessionId)) olderHistoryCursorRecoveryAtRef.current.delete(sessionId);
     }
     olderHistoryCursorRef.current = pruneSessionRecord(olderHistoryCursorRef.current, retainedSessionIds);
+    newerHistoryCursorRef.current = pruneSessionRecord(newerHistoryCursorRef.current, retainedSessionIds);
+    for (const sessionId of [...newerFillCappedSessionsRef.current]) {
+      if (!retainedSessionIds.has(sessionId)) newerFillCappedSessionsRef.current.delete(sessionId);
+    }
     for (const sessionId of [...loadedHistoryRef.current]) {
       if (!retainedSessionIds.has(sessionId)) {
         loadedHistoryRef.current.delete(sessionId);
@@ -9765,6 +9834,9 @@ export function AgentChatPane({
     setOlderHistoryCursorBySession((prev) => pruneSessionRecord(prev, retainedSessionIds));
     setOlderHistoryLoadingBySession((prev) => pruneSessionRecord(prev, retainedSessionIds));
     setOlderHistoryErrorBySession((prev) => pruneSessionRecord(prev, retainedSessionIds));
+    setNewerHistoryCursorBySession((prev) => pruneSessionRecord(prev, retainedSessionIds));
+    setNewerHistoryLoadingBySession((prev) => pruneSessionRecord(prev, retainedSessionIds));
+    setNewerHistoryErrorBySession((prev) => pruneSessionRecord(prev, retainedSessionIds));
     setSyncPendingBySession((prev) => pruneSessionRecord(prev, retainedSessionIds));
     for (const sessionId of [...missingHistorySessionsRef.current]) {
       if (!retainedSessionIds.has(sessionId)) missingHistorySessionsRef.current.delete(sessionId);
@@ -9939,15 +10011,52 @@ export function AgentChatPane({
     ));
   }, []);
 
+  const applyNewerHistoryCursor = useCallback((sessionId: string, cursor: number | null) => {
+    if (cursor == null) {
+      if (sessionId in newerHistoryCursorRef.current) {
+        const next = { ...newerHistoryCursorRef.current };
+        delete next[sessionId];
+        newerHistoryCursorRef.current = next;
+      }
+      setNewerHistoryCursorBySession((prev) => {
+        if (!(sessionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      setNewerHistoryErrorBySession((prev) => (prev[sessionId] ? { ...prev, [sessionId]: null } : prev));
+      return;
+    }
+    newerHistoryCursorRef.current = { ...newerHistoryCursorRef.current, [sessionId]: cursor };
+    setNewerHistoryCursorBySession((prev) => (
+      prev[sessionId] === cursor ? prev : { ...prev, [sessionId]: cursor }
+    ));
+  }, []);
+
+  /** A page still out from the old head now sits above a gap: it must not merge. */
+  const bumpHeadTrim = useCallback((sessionId: string) => {
+    headTrimCountRef.current.set(sessionId, (headTrimCountRef.current.get(sessionId) ?? 0) + 1);
+  }, []);
+
+  /** The view moved in the chat's history: a tail read already out is stale (historyNavigationBySessionRef). */
+  const noteHistoryNavigation = useCallback((sessionId: string) => {
+    historyNavigationBySessionRef.current.set(sessionId, (historyNavigationBySessionRef.current.get(sessionId) ?? 0) + 1);
+  }, []);
+
+  /** The route a history read goes to: the chat's pin, else the tab's machine. */
+  const historyRouteKey = useCallback((pin: OpenProjectBinding | null | undefined): string => (
+    pin?.key ?? activeProjectBindingKeyRef.current ?? ""
+  ), []);
+
   /**
    * A resident trim dropped this chat's head: the paging position no longer
    * sits above the oldest row held (see olderHistoryCursorAfterTrim), and the
    * chat has older history whatever its new oldest row says.
    */
   const noteOlderHistoryHeadTrim = useCallback((sessionId: string) => {
-    headTrimCountRef.current.set(sessionId, (headTrimCountRef.current.get(sessionId) ?? 0) + 1);
+    bumpHeadTrim(sessionId);
     applyOlderHistoryCursor(sessionId, null, true);
-  }, [applyOlderHistoryCursor]);
+  }, [applyOlderHistoryCursor, bumpHeadTrim]);
 
   /**
    * Whether a chat's resident window takes the selected-chat caps: the chat on
@@ -9961,6 +10070,30 @@ export function AgentChatPane({
     || sessionId === lockSessionId
     || recentlyViewedChatIdsRef.current.includes(sessionId)
   ), [lockSessionId]);
+
+  /** The resident caps of a chat's window (keepsSelectedResidentWindow). */
+  const residentCapsFor = useCallback((sessionId: string): { maxEvents: number; maxBytes: number } => (
+    keepsSelectedResidentWindow(sessionId)
+      ? { maxEvents: MAX_SELECTED_CHAT_SESSION_RESIDENT_EVENTS, maxBytes: MAX_SELECTED_CHAT_SESSION_RESIDENT_BYTES }
+      : { maxEvents: MAX_BACKGROUND_CHAT_SESSION_EVENTS, maxBytes: MAX_BACKGROUND_CHAT_SESSION_RESIDENT_BYTES }
+  ), [keepsSelectedResidentWindow]);
+
+  /**
+   * Detach this chat's view from the live tail. The live buffer starts with
+   * the rows of `held` that keep its open cards and queued steers on screen
+   * (detachedLiveBufferSeed); live rows then add to it until the view rejoins.
+   */
+  const detachHistoryView = useCallback((sessionId: string, held: AgentChatEventEnvelope[]) => {
+    noteHistoryNavigation(sessionId);
+    detachedHistorySessionsRef.current.add(sessionId);
+    setDetachedHistorySessionIds(new Set(detachedHistorySessionsRef.current));
+    const seed = detachedLiveBufferSeed(held, deriveRuntimeState(held));
+    if (seed.length) detachedLiveEventsBySessionRef.current[sessionId] = seed;
+    else delete detachedLiveEventsBySessionRef.current[sessionId];
+    const sponsoredSeed = compactSponsoredTailEvents(held);
+    if (sponsoredSeed.length) detachedSponsoredTailBySessionRef.current[sessionId] = sponsoredSeed;
+    else delete detachedSponsoredTailBySessionRef.current[sessionId];
+  }, [noteHistoryNavigation]);
 
   const clearSessionView = useCallback((sessionId: string) => {
     // Drop the retention subscription first: it exists only to keep this
@@ -9977,14 +10110,16 @@ export function AgentChatPane({
     missingHistorySessionsRef.current.delete(sessionId);
     setSyncPendingBySession((prev) => (sessionId in prev ? { ...prev, [sessionId]: false } : prev));
     delete detachedLiveEventsBySessionRef.current[sessionId];
+    delete detachedSponsoredTailBySessionRef.current[sessionId];
     eventsBySessionRef.current = { ...eventsBySessionRef.current, [sessionId]: [] };
     applyOlderHistoryCursor(sessionId, null, false);
+    applyNewerHistoryCursor(sessionId, null);
     setOlderHistoryErrorBySession((prev) => ({ ...prev, [sessionId]: null }));
     setEventsBySession((prev) => ({ ...prev, [sessionId]: [] }));
     setTurnActiveBySession((prev) => ({ ...prev, [sessionId]: false }));
     setPendingInputsBySession((prev) => ({ ...prev, [sessionId]: [] }));
     setPendingSteersBySession((prev) => ({ ...prev, [sessionId]: [] }));
-  }, [applyOlderHistoryCursor]);
+  }, [applyNewerHistoryCursor, applyOlderHistoryCursor]);
 
   const applyCachedSessionView = useCallback((sessionId: string): boolean => {
     const cached = readAgentChatSessionViewCache(sessionId);
@@ -10031,6 +10166,7 @@ export function AgentChatPane({
       detachedLiveEventsBySessionRef.current[sessionId] ?? [],
     );
     const historyRouteKey = historyPin?.key ?? activeProjectBindingKeyRef.current;
+    const navigationAtStart = historyNavigationBySessionRef.current.get(sessionId) ?? 0;
     const heldResume = historyResumeBySessionRef.current.get(sessionId);
     // A resumed read keeps the paging position the pane holds, so it only
     // resumes from a known one. With the position lost (a read that fell back
@@ -10171,6 +10307,10 @@ export function AgentChatPane({
         historyResumeBySessionRef.current.delete(sessionId);
       }
 
+      // The view moved in the chat's history while this read was out (a jump
+      // to a search hit, say): the read's tail would undo that move.
+      if ((historyNavigationBySessionRef.current.get(sessionId) ?? 0) !== navigationAtStart) return;
+
       // If real-time events have already been received for this session
       // (via flushQueuedEvents), the snapshot may be stale by a few events.
       // Merge by event identity and stream overlap. Sequence numbers are only
@@ -10213,6 +10353,7 @@ export function AgentChatPane({
       if (detachedHistorySessionsRef.current.delete(sessionId)) {
         setDetachedHistorySessionIds(new Set(detachedHistorySessionsRef.current));
       }
+      applyNewerHistoryCursor(sessionId, null);
       if (windowFull) {
         backfillCappedSessionsRef.current.add(sessionId);
       } else {
@@ -10220,7 +10361,8 @@ export function AgentChatPane({
       }
       missingHistorySessionsRef.current.delete(sessionId);
       delete detachedLiveEventsBySessionRef.current[sessionId];
-      if (trimmedHead) headTrimCountRef.current.set(sessionId, (headTrimCountRef.current.get(sessionId) ?? 0) + 1);
+      delete detachedSponsoredTailBySessionRef.current[sessionId];
+      if (trimmedHead) bumpHeadTrim(sessionId);
       applyOlderHistoryCursor(sessionId, historyCursor, trimmedHead || undefined);
       setSyncPendingBySession((prev) => (prev[sessionId] ? { ...prev, [sessionId]: false } : prev));
       setOlderHistoryErrorBySession((prev) => (
@@ -10268,7 +10410,7 @@ export function AgentChatPane({
       // permanently blocked re-entry until the chat received a new event.
       loadedHistoryRef.current.delete(sessionId);
     }
-  }, [isBoundScopePane, applyOlderHistoryCursor, clearSessionView, initialSessionSummary, keepsSelectedResidentWindow, lockSessionId]);
+  }, [isBoundScopePane, applyNewerHistoryCursor, applyOlderHistoryCursor, bumpHeadTrim, clearSessionView, initialSessionSummary, keepsSelectedResidentWindow, lockSessionId]);
 
   /**
    * Resolves `true` once the backoff elapses, or `false` if the wait was
@@ -10358,14 +10500,8 @@ export function AgentChatPane({
     if (olderHistoryInFlightRef.current.has(sessionId)) return;
     if (typeof agentChatApiRef.current.getEventHistoryPage !== "function") return;
     const requestId = ++olderHistoryRequestSequenceRef.current;
-    const requestRouteKey = pin?.key ?? activeProjectBindingKeyRef.current;
-    const keepsSelectedWindow = keepsSelectedResidentWindow(sessionId);
-    const maxEvents = keepsSelectedWindow
-      ? MAX_SELECTED_CHAT_SESSION_RESIDENT_EVENTS
-      : MAX_BACKGROUND_CHAT_SESSION_EVENTS;
-    const maxResidentBytes = keepsSelectedWindow
-      ? MAX_SELECTED_CHAT_SESSION_RESIDENT_BYTES
-      : MAX_BACKGROUND_CHAT_SESSION_RESIDENT_BYTES;
+    const requestRouteKey = historyRouteKey(pin);
+    const { maxEvents, maxBytes: maxResidentBytes } = residentCapsFor(sessionId);
     // A head trim while the walk is out drops the cursor (noteOlderHistoryHeadTrim)
     // but not the walk: readOlderHistoryBatch checks its rows against the held
     // list after every page and ends the batch when they no longer join it.
@@ -10377,7 +10513,7 @@ export function AgentChatPane({
       !olderHistoryPaneUnmountedRef.current
       && olderHistoryInFlightRef.current.get(sessionId) === requestId
       && cursorHolds()
-      && (chatRuntimePinRef.current?.key ?? activeProjectBindingKeyRef.current) === requestRouteKey
+      && historyRouteKey(chatRuntimePinRef.current) === requestRouteKey
       && renderedSessionIdRef.current === sessionId
     );
     // A read that crosses the network (a chat on another machine, or a tab
@@ -10419,7 +10555,7 @@ export function AgentChatPane({
       const { events: olderEvents, nextCursor } = batch;
       if (olderEvents.length) {
         const existing = eventsBySessionRef.current[sessionId] ?? [];
-        const { events: merged, hitResidentCap } = mergeOlderChatHistoryPageWithCap({
+        const { events: merged, hitResidentCap, droppedNewerCursor } = mergeOlderChatHistoryPageWithCap({
           older: olderEvents,
           existing,
           maxEvents,
@@ -10433,11 +10569,11 @@ export function AgentChatPane({
           return true;
         }
         if (hitResidentCap) {
-          if (!detachedHistorySessionsRef.current.has(sessionId)) {
-            detachedHistorySessionsRef.current.add(sessionId);
-            setDetachedHistorySessionIds(new Set(detachedHistorySessionsRef.current));
-          }
-          delete detachedLiveEventsBySessionRef.current[sessionId];
+          // A new detachment buffers live rows from here; a window already
+          // detached keeps the rows it buffered (its way back to the tail).
+          if (!detachedHistorySessionsRef.current.has(sessionId)) detachHistoryView(sessionId, existing);
+          // The dropped newest rows: paged back down when their place is known.
+          applyNewerHistoryCursor(sessionId, droppedNewerCursor);
         }
         if (merged !== existing) {
           eventsBySessionRef.current = { ...eventsBySessionRef.current, [sessionId]: merged };
@@ -10513,7 +10649,229 @@ export function AgentChatPane({
         setOlderHistoryLoadingBySession((prev) => ({ ...prev, [sessionId]: false }));
       }
     }
-  }, [applyOlderHistoryCursor, keepsSelectedResidentWindow, loadHistory, lockSessionId, waitBeforeOlderHistoryRetry]);
+  }, [applyNewerHistoryCursor, applyOlderHistoryCursor, detachHistoryView, historyRouteKey, loadHistory, lockSessionId, residentCapsFor, waitBeforeOlderHistoryRetry]);
+
+  /**
+   * A detached window rejoined the live tail (`rejoin`): it is the chat's
+   * live window again. The live rows it buffered are in `events`; the runtime
+   * state, the view cache and the paging marks follow it.
+   */
+  const reattachHistoryWindow = useCallback((
+    sessionId: string,
+    events: AgentChatEventEnvelope[],
+    olderCursor: number | null,
+    maxEvents: number,
+  ) => {
+    noteHistoryNavigation(sessionId);
+    if (detachedHistorySessionsRef.current.delete(sessionId)) {
+      setDetachedHistorySessionIds(new Set(detachedHistorySessionsRef.current));
+    }
+    delete detachedLiveEventsBySessionRef.current[sessionId];
+    delete detachedSponsoredTailBySessionRef.current[sessionId];
+    newerFillCappedSessionsRef.current.delete(sessionId);
+    applyNewerHistoryCursor(sessionId, null);
+    applyOlderHistoryCursor(sessionId, olderCursor, olderCursor == null);
+    const derived = deriveRuntimeState(events);
+    writeAgentChatSessionViewCache(sessionId, events, derived, olderCursor, maxEvents, false, olderCursor == null);
+    eventsBySessionRef.current = { ...eventsBySessionRef.current, [sessionId]: events };
+    setEventsBySession((prev) => ({ ...prev, [sessionId]: events }));
+    const sessionSummary = sessionsRef.current.find((entry) => entry.sessionId === sessionId)
+      ?? (initialSessionSummary?.sessionId === sessionId ? initialSessionSummary : null);
+    setTurnActiveBySession((prev) => ({ ...prev, [sessionId]: resolveTurnActive(events, derived.turnActive, sessionSummary) }));
+    setPendingInputsBySession((prev) => ({ ...prev, [sessionId]: derived.pendingInputs }));
+    setPendingSteersBySession((prev) => ({ ...prev, [sessionId]: derived.pendingSteers }));
+  }, [applyNewerHistoryCursor, applyOlderHistoryCursor, initialSessionSummary, noteHistoryNavigation]);
+
+  /**
+   * Go to the event with persisted sequence `eventSeq`, which the held rows
+   * do not have (a search hit or deep link into a long chat). One request
+   * reads a bounded window around it (`aroundSequence`); paging back from the
+   * tail page by page could not reach a hit past the resident cap. The window
+   * joins the held rows when it reaches them, else it replaces them, detached
+   * from the live tail, with cursors both ways (`planChatHistoryWindowJump`).
+   *
+   * A host that predates the window read, a saved copy, or a failed read
+   * falls back to one older page, as the list's jump did before.
+   */
+  const jumpToHistoryEvent = useCallback(async (
+    sessionId: string,
+    pin: OpenProjectBinding | null,
+    eventSeq: number,
+  ) => {
+    const routeKey = historyRouteKey(pin);
+    const unsupportedKey = `${routeKey}\0${sessionId}`;
+    const api = agentChatApiRef.current;
+    if (
+      historyWindowUnsupportedRoutesRef.current.has(unsupportedKey)
+      || typeof api.getEventHistoryPage !== "function"
+      || !Number.isFinite(eventSeq)
+    ) {
+      await loadOlderHistory(sessionId, pin);
+      return;
+    }
+    // A page already out moves the cursor; the list asks again once it lands.
+    if (olderHistoryInFlightRef.current.has(sessionId)) return;
+    const requestId = ++olderHistoryRequestSequenceRef.current;
+    const isCurrentRequest = () => (
+      !olderHistoryPaneUnmountedRef.current
+      && olderHistoryInFlightRef.current.get(sessionId) === requestId
+      && historyRouteKey(chatRuntimePinRef.current) === routeKey
+      && renderedSessionIdRef.current === sessionId
+    );
+    olderHistoryInFlightRef.current.set(sessionId, requestId);
+    setOlderHistoryLoadingBySession((prev) => ({ ...prev, [sessionId]: true }));
+    /** Show the host's window around the event (planChatHistoryWindowJump). */
+    const applyWindow = (page: ChatHistoryWindowPage) => {
+      const { maxEvents, maxBytes } = residentCapsFor(sessionId);
+      const wasDetached = detachedHistorySessionsRef.current.has(sessionId);
+      const held = eventsBySessionRef.current[sessionId] ?? [];
+      const plan = planChatHistoryWindowJump({
+        window: page,
+        held,
+        heldOlderCursor: olderHistoryCursorRef.current[sessionId],
+        heldDetached: wasDetached,
+        buffered: detachedLiveEventsBySessionRef.current[sessionId],
+        maxEvents,
+        maxBytes,
+      });
+      // Any older page still walking from the old rows sits above a gap now,
+      // and a tail read still out would put the old rows back.
+      bumpHeadTrim(sessionId);
+      noteHistoryNavigation(sessionId);
+      newerFillCappedSessionsRef.current.delete(sessionId);
+      if (plan.kind === "rejoin") {
+        reattachHistoryWindow(sessionId, plan.events, plan.olderCursor, maxEvents);
+        return;
+      }
+      const detaches = plan.kind === "detach" || plan.hitResidentCap;
+      if (detaches && !wasDetached) detachHistoryView(sessionId, held);
+      applyOlderHistoryCursor(sessionId, plan.olderCursor, false);
+      applyNewerHistoryCursor(sessionId, detaches ? plan.newerCursor : null);
+      eventsBySessionRef.current = { ...eventsBySessionRef.current, [sessionId]: plan.events };
+      setEventsBySession((prev) => ({ ...prev, [sessionId]: plan.events }));
+      // A detached window is not cached (see writeAgentChatSessionViewCache).
+      writeAgentChatSessionViewCache(sessionId, plan.events, undefined, plan.olderCursor, maxEvents, detaches);
+    };
+    // Set when the window read cannot serve the jump; the older-page walk
+    // runs after the in-flight mark below is released.
+    let fallBack = false;
+    try {
+      const page = await withChatPin(chatApiPin(pin, isBoundScopePaneRef.current), (chatPin) => api.getEventHistoryPage({
+        sessionId,
+        // An older host ignores `aroundSequence` and answers this older page.
+        beforeOffset: Math.max(0, olderHistoryCursorRef.current[sessionId] ?? 0),
+        aroundSequence: Math.floor(eventSeq),
+        maxBytes: CHAT_HISTORY_PAGE_MAX_BYTES,
+      }, chatPin));
+      if (!isCurrentRequest()) return;
+      if (page.unavailable === true || page.sessionId !== sessionId || page.sessionFound === false) {
+        fallBack = true;
+      } else if (!isChatHistoryWindowPage(page)) {
+        if (page.savedCopy !== true) historyWindowUnsupportedRoutesRef.current.add(unsupportedKey);
+        fallBack = true;
+      } else {
+        applyWindow(page);
+      }
+    } catch (error) {
+      console.warn("[chat] history window read failed", error);
+      fallBack = true;
+    } finally {
+      if (olderHistoryInFlightRef.current.get(sessionId) === requestId) {
+        olderHistoryInFlightRef.current.delete(sessionId);
+        setOlderHistoryLoadingBySession((prev) => ({ ...prev, [sessionId]: false }));
+      }
+    }
+    if (fallBack && !olderHistoryPaneUnmountedRef.current && renderedSessionIdRef.current === sessionId) {
+      await loadOlderHistory(sessionId, pin);
+    }
+  }, [applyNewerHistoryCursor, applyOlderHistoryCursor, bumpHeadTrim, detachHistoryView, historyRouteKey, loadOlderHistory, noteHistoryNavigation, reattachHistoryWindow, residentCapsFor]);
+
+  /**
+   * Page NEWER history below a detached window (`afterOffset`), toward the
+   * live tail. The page that reaches the transcript's end rejoins the tail
+   * with the live rows buffered meanwhile (`appendNewerChatHistoryPage`). A
+   * host that cannot page newer reads the newest window instead.
+   */
+  const loadNewerHistory = useCallback(async (
+    sessionId: string,
+    pin: OpenProjectBinding | null,
+    options?: { fill?: boolean },
+  ) => {
+    if (!detachedHistorySessionsRef.current.has(sessionId)) return;
+    if (options?.fill && newerFillCappedSessionsRef.current.has(sessionId)) return;
+    const cursor = newerHistoryCursorRef.current[sessionId];
+    if (cursor == null) return;
+    if (newerHistoryInFlightRef.current.has(sessionId)) return;
+    const api = agentChatApiRef.current;
+    if (typeof api.getEventHistoryPage !== "function") return;
+    const routeKey = historyRouteKey(pin);
+    const requestId = ++olderHistoryRequestSequenceRef.current;
+    const isCurrentRequest = () => (
+      !olderHistoryPaneUnmountedRef.current
+      && newerHistoryInFlightRef.current.get(sessionId) === requestId
+      && newerHistoryCursorRef.current[sessionId] === cursor
+      && detachedHistorySessionsRef.current.has(sessionId)
+      && historyRouteKey(chatRuntimePinRef.current) === routeKey
+      && renderedSessionIdRef.current === sessionId
+    );
+    newerHistoryInFlightRef.current.set(sessionId, requestId);
+    setNewerHistoryLoadingBySession((prev) => ({ ...prev, [sessionId]: true }));
+    setNewerHistoryErrorBySession((prev) => (prev[sessionId] ? { ...prev, [sessionId]: null } : prev));
+    try {
+      const page = await withChatPin(chatApiPin(pin, isBoundScopePaneRef.current), (chatPin) => api.getEventHistoryPage({
+        sessionId,
+        // An older host ignores `afterOffset` and answers an empty page here.
+        beforeOffset: 0,
+        afterOffset: cursor,
+        maxBytes: CHAT_HISTORY_PAGE_MAX_BYTES,
+      }, chatPin));
+      if (!isCurrentRequest()) return;
+      if (page.unavailable === true) throw new Error("Chat runtime is temporarily unavailable.");
+      if (page.sessionId !== sessionId) throw new Error("Newer-message page did not match this chat.");
+      if (!isChatHistoryWindowPage(page)) {
+        if (page.savedCopy !== true) historyWindowUnsupportedRoutesRef.current.add(`${routeKey}\0${sessionId}`);
+        applyNewerHistoryCursor(sessionId, null);
+        void loadHistory(sessionId, { force: true, pin });
+        return;
+      }
+      if (page.hasNewer && page.endOffset <= cursor) throw new Error("Newer-message cursor did not advance.");
+      const { maxEvents, maxBytes } = residentCapsFor(sessionId);
+      const next = appendNewerChatHistoryPage({
+        page,
+        held: eventsBySessionRef.current[sessionId] ?? [],
+        buffered: detachedLiveEventsBySessionRef.current[sessionId],
+        heldOlderCursor: olderHistoryCursorRef.current[sessionId],
+        maxEvents,
+        maxBytes,
+      });
+      if (options?.fill && next.trimmedHead && !next.rejoined) {
+        // Leave the window as it is: the reader may be reading its top.
+        newerFillCappedSessionsRef.current.add(sessionId);
+        return;
+      }
+      if (next.trimmedHead) bumpHeadTrim(sessionId);
+      noteHistoryNavigation(sessionId);
+      if (next.rejoined) {
+        reattachHistoryWindow(sessionId, next.events, next.olderCursor, maxEvents);
+        return;
+      }
+      if (next.trimmedHead) applyOlderHistoryCursor(sessionId, next.olderCursor, next.olderCursor == null);
+      applyNewerHistoryCursor(sessionId, next.newerCursor);
+      eventsBySessionRef.current = { ...eventsBySessionRef.current, [sessionId]: next.events };
+      setEventsBySession((prev) => ({ ...prev, [sessionId]: next.events }));
+    } catch (error) {
+      if (!isCurrentRequest()) return;
+      setNewerHistoryErrorBySession((prev) => ({
+        ...prev,
+        [sessionId]: error instanceof Error && error.message.trim() ? error.message : "Couldn’t load newer messages.",
+      }));
+    } finally {
+      if (newerHistoryInFlightRef.current.get(sessionId) === requestId) {
+        newerHistoryInFlightRef.current.delete(sessionId);
+        setNewerHistoryLoadingBySession((prev) => ({ ...prev, [sessionId]: false }));
+      }
+    }
+  }, [applyNewerHistoryCursor, applyOlderHistoryCursor, bumpHeadTrim, historyRouteKey, loadHistory, noteHistoryNavigation, reattachHistoryWindow, residentCapsFor]);
 
   // Cancel pending paging retries when the selection moves or the pane
   // unmounts, so no timer outlives the view that scheduled it.
@@ -11200,6 +11558,7 @@ export function AgentChatPane({
       if (released.length) {
         eventsBySessionRef.current = pruneSessionRecord(eventsBySessionRef.current, keep);
         detachedLiveEventsBySessionRef.current = pruneSessionRecord(detachedLiveEventsBySessionRef.current, keep);
+        detachedSponsoredTailBySessionRef.current = pruneSessionRecord(detachedSponsoredTailBySessionRef.current, keep);
         for (const sessionId of released) {
           loadedHistoryRef.current.delete(sessionId);
           historyResumeBySessionRef.current.delete(sessionId);
@@ -11211,6 +11570,8 @@ export function AgentChatPane({
           // ended, and an older page landing before the re-read would sit
           // above a gap that never loads.
           applyOlderHistoryCursor(sessionId, null, false);
+          applyNewerHistoryCursor(sessionId, null);
+          newerFillCappedSessionsRef.current.delete(sessionId);
           headTrimCountRef.current.delete(sessionId);
           olderHistoryCursorRecoveryAtRef.current.delete(sessionId);
         }
@@ -11239,7 +11600,7 @@ export function AgentChatPane({
     if (!departed.length) return;
     for (const sessionId of departed) releaseRetainedChatSession(sessionId);
     clearAgentChatSessionViewCacheForSessions(departed);
-  }, [applyOlderHistoryCursor, initialSessionId, isWorkDraftComposer, lockSessionId, lockedSingleSessionMode, selectedSessionId, sessions]);
+  }, [applyNewerHistoryCursor, applyOlderHistoryCursor, initialSessionId, isWorkDraftComposer, lockSessionId, lockedSingleSessionMode, selectedSessionId, sessions]);
 
   // Stay true until this open has seeded the source chat's model. The catalog
   // can arrive without it; treating that fallback as a user choice would keep
@@ -11568,8 +11929,12 @@ export function AgentChatPane({
     if (!shouldRecoverLiveTranscript && selectedEvents.length > 0) return undefined;
 
     let disposed = false;
+    // A view detached from the tail shows old history on purpose (a jump, or
+    // paging past the cap): a tail re-read would replace it. Its live rows
+    // buffer meanwhile, and Jump to latest reads the tail again.
+    const viewDetached = () => detachedHistorySessionsRef.current.has(readableSessionId);
     const recover = (options?: { skipWhenLive?: boolean }) => {
-      if (disposed) return;
+      if (disposed || viewDetached()) return;
       // A live subscription plus retention already delivers the transcript, so
       // re-reading it while events are flowing is pure cost.
       if (
@@ -11623,7 +11988,7 @@ export function AgentChatPane({
         // The live subscription is delivering, so the re-read is skipped.
         delayMs = baseIntervalMs;
       } else {
-        void loadHistory(readableSessionId, { force: true });
+        if (!viewDetached()) void loadHistory(readableSessionId, { force: true });
         delayMs = Math.min(
           delayMs * 2,
           isTileActive ? ACTIVE_TURN_RECOVERY_MAX_INTERVAL_MS : BACKGROUND_TURN_RECOVERY_MAX_INTERVAL_MS,
@@ -11893,6 +12258,19 @@ export function AgentChatPane({
           ...detachedLiveEventsBySessionRef.current,
           [sessionId]: liveEvents,
         };
+        const sponsoredTail = detachedSponsoredTailBySessionRef.current[sessionId] ?? [];
+        const mergedSponsoredTail = mergeAgentChatLiveEvents(sponsoredTail, sessionQueue);
+        if (mergedSponsoredTail !== sponsoredTail) {
+          const compactedSponsoredTail = compactSponsoredTailEvents(mergedSponsoredTail);
+          const unchanged = compactedSponsoredTail.length === sponsoredTail.length
+            && compactedSponsoredTail.every((entry, index) => entry === sponsoredTail[index]);
+          if (!unchanged) {
+            detachedSponsoredTailBySessionRef.current[sessionId] = compactedSponsoredTail;
+            if (sessionId === renderedSessionIdRef.current) {
+              setDetachedSponsoredTailVersion((v) => v + 1);
+            }
+          }
+        }
         derivationEventsBySession.set(sessionId, liveEvents);
         touchedSessionIds.add(sessionId);
         continue;
@@ -11982,6 +12360,15 @@ export function AgentChatPane({
 
   const returnHistoryToLatest = useCallback((sessionId: string, pin: OpenProjectBinding | null) => {
     if (!sessionId || !detachedHistorySessionsRef.current.has(sessionId)) return;
+    // Cancel any in-flight older/newer/jump page reads so they cannot land
+    // first, bump `historyNavigationBySessionRef`, and make `loadHistory`
+    // discard this explicit return to the live tail.
+    if (olderHistoryInFlightRef.current.delete(sessionId)) {
+      setOlderHistoryLoadingBySession((prev) => (prev[sessionId] ? { ...prev, [sessionId]: false } : prev));
+    }
+    if (newerHistoryInFlightRef.current.delete(sessionId)) {
+      setNewerHistoryLoadingBySession((prev) => (prev[sessionId] ? { ...prev, [sessionId]: false } : prev));
+    }
     // Keep buffering live events until the authoritative tail snapshot lands.
     // loadHistory clears detached state only after a successful hydrate, so a
     // transient remote failure leaves the historical window retryable.
@@ -21287,6 +21674,20 @@ export function AgentChatPane({
       ? () => returnHistoryToLatest(renderedSessionId, renderedChatRuntimePin)
       : undefined,
   );
+  const listLoadNewerHistory = useLatestCallback(
+    !subagentView && renderedSessionId
+      ? (options?: { fill?: boolean }) => {
+          void loadNewerHistory(renderedSessionId, renderedChatRuntimePin, options);
+        }
+      : undefined,
+  );
+  const listJumpToHistoryEvent = useLatestCallback(
+    !subagentView && renderedSessionId
+      ? (eventSeq: number) => {
+          void jumpToHistoryEvent(renderedSessionId, renderedChatRuntimePin, eventSeq);
+        }
+      : undefined,
+  );
   const listRevealChatTerminal = useLatestCallback(revealChatTerminal);
   // Both close over the draft, so each keystroke made them new and re-rendered
   // every mounted transcript row.
@@ -24241,6 +24642,24 @@ export function AgentChatPane({
                         autoFillOlderHistory={(chatRuntimePin ?? projectBinding)?.kind !== "remote"}
                         onRetryOlderHistory={listRetryOlderHistory}
                         onReturnToLatest={listReturnToLatest}
+                        hasNewerHistory={Boolean(
+                          !subagentView
+                          && renderedSessionId
+                          && detachedHistorySessionIds.has(renderedSessionId)
+                          && newerHistoryCursorBySession[renderedSessionId] != null,
+                        )}
+                        loadingNewerHistory={Boolean(
+                          !subagentView
+                          && renderedSessionId
+                          && newerHistoryLoadingBySession[renderedSessionId],
+                        )}
+                        newerHistoryError={
+                          !subagentView && renderedSessionId
+                            ? newerHistoryErrorBySession[renderedSessionId] ?? null
+                            : null
+                        }
+                        onLoadNewerHistory={listLoadNewerHistory}
+                        onJumpToHistoryEvent={listJumpToHistoryEvent}
                         respondingApprovalIds={respondingApprovalIds}
                         pendingApprovalIds={pendingApprovalIds}
                         laneId={laneId}

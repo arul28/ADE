@@ -1029,3 +1029,58 @@ final class WorkCommandRedactionTests: XCTestCase {
     }
   }
 }
+
+final class WorkMarkdownTableCopyTests: XCTestCase {
+  /// Copy as Text: space-aligned columns in a code fence, aligned the way the
+  /// separator row says, CJK and emoji counted as two columns (T3 Code #44055).
+  /// Copy as Markdown: a padded GFM table that keeps the alignment.
+  func testMarkdownTableCopiesAsAlignedTextAndMarkdown() {
+    let blocks = parseMarkdownBlocks("""
+    | Step | **Tool** | Result |
+    | :--- | :-: | ---: |
+    | Read | `read` | 1 file |
+    | 編集 | edit | 👍🏽 |
+    """)
+    guard case .table(let headers, let rows, let alignments)? = blocks.first?.kind else {
+      return XCTFail("Expected a table, got \(blocks)")
+    }
+    XCTAssertEqual(alignments, [.left, .center, .right])
+
+    XCTAssertEqual(workMarkdownTableAlignedText(headers: headers, rows: rows, alignments: alignments), """
+    ```
+    Step  Tool  Result
+    ----  ----  ------
+    Read  read  1 file
+    編集  edit      👍🏽
+    ```
+    """)
+    XCTAssertEqual(workMarkdownTableMarkdown(headers: headers, rows: rows, alignments: alignments), """
+    | Step | **Tool** | Result |
+    | :--- | :------: | -----: |
+    | Read |  `read`  | 1 file |
+    | 編集 |   edit   |     👍🏽 |
+    """)
+
+    // A short row is padded, a cell holding a fence pushes the fence longer,
+    // a keycap is two columns and a plain digit one.
+    let fenced = workMarkdownTableAlignedText(
+      headers: ["Key", "Note"],
+      rows: [["1\u{FE0F}\u{20E3}"], ["7", "`a ``` b`"]]
+    )
+    // A pictograph that defaults to text is one column; asking for the emoji
+    // form with U+FE0F makes it two, as an emoji-presentation one always is.
+    XCTAssertEqual(workMonospaceWidth("©"), 1)
+    XCTAssertEqual(workMonospaceWidth("™"), 1)
+    XCTAssertEqual(workMonospaceWidth("©\u{FE0F}"), 2)
+    XCTAssertEqual(workMonospaceWidth("👍"), 2)
+    XCTAssertEqual(workMonospaceWidth("🇺🇸"), 2)
+    XCTAssertEqual(fenced, """
+    ````
+    Key  Note
+    ---  -------
+    1️⃣
+    7    a ``` b
+    ````
+    """)
+  }
+}

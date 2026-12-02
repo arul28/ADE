@@ -1584,8 +1584,12 @@ import {
   omittedHistoryRowMayHoldMessage,
   readTranscriptHistoryPage,
   readEnvelopesBackToSequence,
+  readTranscriptHistoryPageAfterOffset,
   readTranscriptHistoryPageBeforeSequence,
+  readTranscriptHistoryWindowAroundSequence,
+  type TranscriptHistoryNewerPageRead,
   type TranscriptHistoryPageRead,
+  type TranscriptHistoryWindowRead,
 } from "./chatTranscriptHistoryPager";
 import { extractLeadingSlashCommand, isProviderSlashCommandInput } from "../../../shared/chatSlashCommands";
 import {
@@ -19351,6 +19355,11 @@ export function createAgentChatService(args: {
    * page window (such pages return no events but still move the cursor).
    * The transcript is append-only and pages are bounded by `beforeOffset`,
    * so concurrent appends never affect the pages being read.
+   *
+   * `aroundSequence` answers a bounded window around one event instead (a
+   * search hit far back), and `afterOffset` the NEWER page from a byte
+   * offset; both add `endOffset`/`hasNewer`, which a client reads to tell
+   * this host from one that predates them (that one answers the older page).
    */
   const getChatEventHistoryPage = async (
     sessionId: string,
@@ -19362,6 +19371,14 @@ export function createAgentChatService(args: {
        * whose cached log trims its oldest rows and so cannot keep a byte cursor.
        */
       beforeSequence?: number;
+      /**
+       * A bounded window around the row with this persisted sequence, with
+       * cursors both ways (`readTranscriptHistoryWindowAroundSequence`). Wins
+       * over every other cursor.
+       */
+      aroundSequence?: number;
+      /** The NEWER page that starts at this byte offset (`readTranscriptHistoryPageAfterOffset`). */
+      afterOffset?: number;
       maxBytes?: number;
       signal?: AbortSignal;
     },
@@ -19389,8 +19406,14 @@ export function createAgentChatService(args: {
     const beforeSequence = typeof beforeSequenceRaw === "number" && Number.isFinite(beforeSequenceRaw)
       ? Math.floor(beforeSequenceRaw)
       : null;
-    if (beforeSequence == null && beforeOffset <= 0) return emptyPage(true);
-    if (beforeSequence != null && beforeSequence <= 1) return emptyPage(true);
+    const finiteInteger = (value: unknown): number | null =>
+      typeof value === "number" && Number.isFinite(value) ? Math.floor(value) : null;
+    const aroundSequence = finiteInteger(options?.aroundSequence);
+    const afterOffsetRaw = finiteInteger(options?.afterOffset);
+    const afterOffset = aroundSequence == null && afterOffsetRaw != null ? Math.max(0, afterOffsetRaw) : null;
+    const pagesNewer = aroundSequence != null || afterOffset != null;
+    if (!pagesNewer && beforeSequence == null && beforeOffset <= 0) return emptyPage(true);
+    if (!pagesNewer && beforeSequence != null && beforeSequence <= 1) return emptyPage(true);
 
     let transcriptPath = await resolveTranscriptPathForSessionId(trimmedId, options.signal);
     if (!transcriptPath) return emptyPage(true);
@@ -19399,25 +19422,19 @@ export function createAgentChatService(args: {
     // (a usable next cursor or `hasMore: false`) holds only if it judges rows
     // by this same predicate.
     const visibleToClient = (entry: AgentChatEventEnvelope): boolean => !isCodexSubagentTranscriptEnvelope(entry);
-    const readPage = async (readPath: string): Promise<TranscriptHistoryPageRead> =>
-      beforeSequence != null
-        ? await readTranscriptHistoryPageBeforeSequence({
-          transcriptPath: readPath,
-          sessionId: trimmedId,
-          beforeSequence,
-          maxBytes: options?.maxBytes,
-          signal: options.signal,
-          isVisible: visibleToClient,
-        })
-        : await readTranscriptHistoryPage({
-          transcriptPath: readPath,
-          sessionId: trimmedId,
-          beforeOffset,
-          maxBytes: options?.maxBytes,
-          signal: options.signal,
-        });
+    const readPage = async (
+      readPath: string,
+    ): Promise<TranscriptHistoryPageRead | TranscriptHistoryNewerPageRead | TranscriptHistoryWindowRead> => {
+      const common = { transcriptPath: readPath, sessionId: trimmedId, maxBytes: options?.maxBytes, signal: options.signal };
+      if (aroundSequence != null) return await readTranscriptHistoryWindowAroundSequence({ ...common, aroundSequence });
+      if (afterOffset != null) return await readTranscriptHistoryPageAfterOffset({ ...common, afterOffset });
+      if (beforeSequence != null) {
+        return await readTranscriptHistoryPageBeforeSequence({ ...common, beforeSequence, isVisible: visibleToClient });
+      }
+      return await readTranscriptHistoryPage({ ...common, beforeOffset });
+    };
 
-    let page: TranscriptHistoryPageRead;
+    let page: Awaited<ReturnType<typeof readPage>>;
     try {
       page = await readPage(transcriptPath);
     } catch (error) {
@@ -19446,6 +19463,9 @@ export function createAgentChatService(args: {
       ...(offsetsAligned ? { envelopeStartOffsets: page.envelopeStartOffsets.filter((_, index) => visible[index]) } : {}),
       hasMore: page.hasMore,
       sessionFound: true,
+      // Newer-direction cursors: present only on a window or newer page, so a
+      // client can tell this host answered the request it sent.
+      ...("endOffset" in page ? { endOffset: page.endOffset, hasNewer: page.hasNewer } : {}),
     };
   };
 

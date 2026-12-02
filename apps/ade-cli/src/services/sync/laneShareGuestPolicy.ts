@@ -170,8 +170,8 @@ export const LANE_SHARE_GUEST_COMMANDS: Readonly<Record<string, LaneShareGuestCo
     needs: always,
     kind: "read",
   },
-  "chat.getChatEventHistoryPage": { scope: "session", kinds: CHAT, args: ["beforeOffset", "beforeSequence", "maxBytes"], needs: always, kind: "read" },
-  "agentChat.getEventHistoryPage": { scope: "session", kinds: CHAT, args: ["beforeOffset", "beforeSequence", "maxBytes"], needs: always, kind: "read" },
+  "chat.getChatEventHistoryPage": { scope: "session", kinds: CHAT, args: ["beforeOffset", "beforeSequence", "aroundSequence", "afterOffset", "maxBytes"], needs: always, kind: "read" },
+  "agentChat.getEventHistoryPage": { scope: "session", kinds: CHAT, args: ["beforeOffset", "beforeSequence", "aroundSequence", "afterOffset", "maxBytes"], needs: always, kind: "read" },
   // The host also checks that `agentId`/`taskId` is a subagent of this chat
   // (`laneShareGuestSubagentBelongs`) before the provider sees it.
   "chat.getSubagentTranscript": {

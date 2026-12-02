@@ -4,7 +4,8 @@ import type { JiraIssueListState, JiraIssueSummary } from "../../../shared/types
 import type { OpenProjectBinding } from "../../../shared/types";
 import { parseJiraError, jiraErrorMessage } from "../../../shared/jiraErrors";
 import { subscribeIssueCreated } from "../../lib/issueCreateRequests";
-import { useJiraIssueList, useJiraProjects } from "./jiraIssueStore";
+import { prefetchJiraIssue, useJiraIssueList, useJiraProjects } from "./jiraIssueStore";
+import { intentTargetProps, useIntentTarget } from "../../hooks/useIntentTarget";
 import { relativeWhen } from "../../lib/format";
 import { LinearAssigneeAvatar } from "../app/LinearIssueBrowserRows";
 import { JiraStatusIcon } from "../lanes/jiraBrand";
@@ -84,6 +85,11 @@ export function JiraIssuesPane({
   const [projectConfigRefresh, setProjectConfigRefresh] = useState(0);
   const [selectedProjectKey, setSelectedProjectKey] = useState("");
   const projectCatalog = useJiraProjects(true, siteUrl, pin);
+  // Resting on a row reads the whole issue, under the key and machine (`pin`,
+  // the one the viewer is handed) the viewer reads.
+  const setRowIntent = useIntentTarget((key: string) => {
+    prefetchJiraIssue(projectRoot, { provider: "jira", siteUrl, key }, pin);
+  });
   const availableProjects = useMemo(() => projectCatalog.projects.length
     ? projectCatalog.projects
     : boundProjectKeys.map((key) => ({ key, name: key, id: key, avatarUrl: null })), [boundProjectKeys, projectCatalog.projects]);
@@ -260,7 +266,12 @@ export function JiraIssuesPane({
                       {isLaunchSelected(issue.key) ? <Check size={10} weight="bold" className="text-accent-fg" /> : null}
                     </span>
                   </button>
-                  <button type="button" className="flex min-w-0 flex-1 items-start gap-2 text-left" onClick={() => setSelectedKey(issue.key)}>
+                  <button
+                    type="button"
+                    className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                    onClick={() => setSelectedKey(issue.key)}
+                    {...intentTargetProps(setRowIntent, issue.key)}
+                  >
                     <span className="mt-[2px]"><JiraStatusIcon category={issue.status.category} /></span>
                     <span className="min-w-0 flex-1">
                       <span className="line-clamp-2 text-[12.5px] leading-snug text-fg/90">{issue.title}</span>

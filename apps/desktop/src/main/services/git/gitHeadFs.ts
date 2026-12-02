@@ -1,0 +1,214 @@
+import fs from "node:fs";
+import path from "node:path";
+
+/**
+ * The answer of {@link readHeadShaViaFs}:
+ * - `ok`: the commit `HEAD` names, read from the files git writes.
+ * - `missing`: the worktree folder is gone. Do not ask git.
+ * - `unborn`: `HEAD` names a branch with no commit yet. `git rev-parse HEAD`
+ *   fails here too, so do not ask git.
+ * - `fallback`: the layout is not the plain one this reader knows (reftable,
+ *   a redirected `GIT_DIR`, an odd file, an I/O error). Ask git.
+ */
+export type HeadShaFsResult =
+  | { status: "ok"; sha: string }
+  | { status: "missing" }
+  | { status: "unborn" }
+  | { status: "fallback"; reason: string };
+
+const OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const MAX_SYMREF_HOPS = 5;
+/** A bigger `packed-refs` goes to git instead of into memory on every poll. */
+const MAX_PACKED_REFS_BYTES = 16 * 1024 * 1024;
+/** `HEAD`, `.git`, `commondir` and loose refs are one line each. */
+const MAX_SMALL_FILE_BYTES = 64 * 1024;
+
+function errCode(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException | null)?.code;
+}
+
+function firstLine(text: string): string {
+  return text.split(/\r?\n/, 1)[0]?.trim() ?? "";
+}
+
+/** A layout this reader does not handle; the caller asks git. */
+class FsHeadFallback extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+  }
+}
+
+/**
+ * Open with O_NONBLOCK (POSIX only; 0 on Windows) so a FIFO at a git path
+ * never blocks the poll, then accept only a regular file.
+ */
+const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
+
+async function readRegularFile(file: string, maxBytes: number): Promise<string> {
+  const handle = await fs.promises.open(file, OPEN_FLAGS);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new FsHeadFallback("not_regular_file");
+    if (stat.size > maxBytes) throw new FsHeadFallback("file_too_big");
+    const buffer = Buffer.alloc(Math.min(maxBytes, Math.max(stat.size, 0)));
+    let totalRead = 0;
+    while (totalRead < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, totalRead, buffer.length - totalRead, totalRead);
+      if (bytesRead === 0) break;
+      totalRead += bytesRead;
+    }
+    return buffer.subarray(0, totalRead).toString("utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
+function readSmallFile(file: string): Promise<string> {
+  return readRegularFile(file, MAX_SMALL_FILE_BYTES);
+}
+
+/** A safe ref name under `refs/`: no traversal, no absolute path, no NUL or backslash. */
+function isSafeRefName(ref: string): boolean {
+  if (!ref.startsWith("refs/")) return false;
+  if (ref.includes("\0") || ref.includes("\\") || ref.includes(":")) return false;
+  if (path.posix.isAbsolute(ref) || path.win32.isAbsolute(ref)) return false;
+  return ref.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+}
+
+type GitDirs = { gitDir: string; commonDir: string };
+
+async function resolveGitDirs(worktreePath: string): Promise<GitDirs | HeadShaFsResult> {
+  const dotGit = path.join(worktreePath, ".git");
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.stat(dotGit);
+  } catch (error) {
+    if (errCode(error) === "ENOENT" || errCode(error) === "ENOTDIR") {
+      // No `.git`: if the folder is gone, skip. If the folder is still there,
+      // git walks up to a parent repository; keep that old answer.
+      try {
+        await fs.promises.access(worktreePath);
+      } catch {
+        return { status: "missing" };
+      }
+      return { status: "fallback", reason: "no_dot_git" };
+    }
+    return { status: "fallback", reason: "dot_git_unreadable" };
+  }
+  let gitDir = dotGit;
+  if (!stat.isDirectory()) {
+    if (!stat.isFile()) return { status: "fallback", reason: "dot_git_odd" };
+    const match = /^gitdir:\s*(.+)$/.exec(firstLine(await readSmallFile(dotGit)));
+    const pointer = match?.[1]?.trim();
+    if (!pointer || pointer.includes("\0")) return { status: "fallback", reason: "dot_git_file_odd" };
+    gitDir = path.resolve(worktreePath, pointer);
+  }
+  // Git honors `commondir` in a `.git` folder too, not only in a linked worktree's admin folder.
+  let commonDir = gitDir;
+  try {
+    const common = firstLine(await readSmallFile(path.join(gitDir, "commondir")));
+    if (common && !common.includes("\0")) commonDir = path.resolve(gitDir, common);
+  } catch (error) {
+    if (errCode(error) !== "ENOENT") return { status: "fallback", reason: "commondir_unreadable" };
+  }
+  return { gitDir, commonDir };
+}
+
+/**
+ * One loose ref file: its first line, or null when absent (a folder of that
+ * name holds other refs, so it is absent too). A symlink goes to git, which
+ * reads its target as a ref name, not as a file path.
+ */
+async function readLooseRef(file: string): Promise<string | null> {
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.lstat(file);
+  } catch (error) {
+    const code = errCode(error);
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw error;
+  }
+  if (stat.isSymbolicLink()) throw new FsHeadFallback("loose_ref_symlink");
+  if (stat.isDirectory()) return null;
+  if (!stat.isFile()) throw new FsHeadFallback("loose_ref_not_regular");
+  try {
+    return firstLine(await readSmallFile(file));
+  } catch (error) {
+    if (errCode(error) === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function readPackedRef(commonDir: string, ref: string): Promise<string | null | "too_big"> {
+  const file = path.join(commonDir, "packed-refs");
+  let text: string;
+  try {
+    text = await readRegularFile(file, MAX_PACKED_REFS_BYTES);
+  } catch (error) {
+    if (errCode(error) === "ENOENT") return null;
+    if (error instanceof FsHeadFallback && error.reason === "file_too_big") return "too_big";
+    throw error;
+  }
+  const suffix = ` ${ref}`;
+  for (const raw of text.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (!line || line.startsWith("#") || line.startsWith("^")) continue;
+    if (!line.endsWith(suffix)) continue;
+    const oid = line.slice(0, line.length - suffix.length);
+    return OID_RE.test(oid) ? oid : null;
+  }
+  return null;
+}
+
+/**
+ * Read the commit `HEAD` names in `worktreePath` from `.git` files, with no git
+ * process. Handles a plain repository, a linked worktree (`.git` file with
+ * `gitdir:`, plus `commondir`), loose refs, `packed-refs` and short symbolic
+ * ref chains. Anything else answers `fallback` so the caller runs
+ * `git rev-parse HEAD`.
+ */
+export async function readHeadShaViaFs(worktreePath: string): Promise<HeadShaFsResult> {
+  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) {
+    return { status: "fallback", reason: "git_env_redirect" };
+  }
+  try {
+    const dirs = await resolveGitDirs(worktreePath);
+    if ("status" in dirs) return dirs;
+    const { gitDir, commonDir } = dirs;
+
+    let head: string;
+    try {
+      head = firstLine(await readSmallFile(path.join(gitDir, "HEAD")));
+    } catch {
+      return { status: "fallback", reason: "head_unreadable" };
+    }
+    if (OID_RE.test(head)) return { status: "ok", sha: head };
+    if (!head.startsWith("ref:")) return { status: "fallback", reason: "head_odd" };
+
+    let ref = head.slice(4).trim();
+    if (ref === "refs/heads/.invalid") return { status: "fallback", reason: "reftable" };
+    try {
+      await fs.promises.access(path.join(commonDir, "reftable"));
+      return { status: "fallback", reason: "reftable" };
+    } catch {
+      // Files backend.
+    }
+
+    for (let hop = 0; hop < MAX_SYMREF_HOPS; hop += 1) {
+      if (!isSafeRefName(ref)) return { status: "fallback", reason: "ref_name_unsafe" };
+      let value = await readLooseRef(path.join(gitDir, ref));
+      if (value === null && commonDir !== gitDir) value = await readLooseRef(path.join(commonDir, ref));
+      if (value === null) {
+        const packed = await readPackedRef(commonDir, ref);
+        if (packed === "too_big") return { status: "fallback", reason: "packed_refs_too_big" };
+        return packed ? { status: "ok", sha: packed } : { status: "unborn" };
+      }
+      if (OID_RE.test(value)) return { status: "ok", sha: value };
+      if (!value.startsWith("ref:")) return { status: "fallback", reason: "loose_ref_odd" };
+      ref = value.slice(4).trim();
+    }
+    return { status: "fallback", reason: "symref_too_deep" };
+  } catch (error) {
+    return { status: "fallback", reason: error instanceof FsHeadFallback ? error.reason : "io_error" };
+  }
+}

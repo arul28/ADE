@@ -818,6 +818,7 @@ import type {
   AutoLaneIdentitySuggestion,
   AgentChatEventEnvelope,
   AgentChatEventHistoryPage,
+  AgentChatEventHistoryPageArgs,
   AgentChatEventHistorySnapshot,
   AgentChatGetSummaryArgs,
   AgentChatHandoffArgs,
@@ -11063,17 +11064,15 @@ const adeBridge = {
       return ipcRenderer.invoke(IPC.agentChatGetEventHistory, args);
     },
     getEventHistoryPage: async (
-      args: {
-        sessionId: string;
-        beforeOffset: number;
-        maxBytes?: number;
-      },
+      args: AgentChatEventHistoryPageArgs,
       pin?: OpenProjectBinding | null,
     ): Promise<AgentChatEventHistoryPage> => {
       const historyPageArgs = {
         sessionId: args.sessionId,
         beforeOffset: args.beforeOffset,
         ...(args.maxBytes != null ? { maxBytes: args.maxBytes } : {}),
+        ...(args.aroundSequence != null ? { aroundSequence: args.aroundSequence } : {}),
+        ...(args.afterOffset != null ? { afterOffset: args.afterOffset } : {}),
       };
       if (pin) {
         return callPinnedRuntimeAction<AgentChatEventHistoryPage>(pin, "chat", "getChatEventHistoryPage", {
@@ -11100,7 +11099,7 @@ const adeBridge = {
           unavailable: true,
         };
       }
-      return ipcRenderer.invoke(IPC.agentChatGetEventHistoryPage, args);
+      return ipcRenderer.invoke(IPC.agentChatGetEventHistoryPage, historyPageArgs);
     },
     /**
      * The chat's goal, every provider with goals: one runtime action per

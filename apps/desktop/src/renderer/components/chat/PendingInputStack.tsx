@@ -1,6 +1,10 @@
 import { useState } from "react";
+import { Warning } from "@phosphor-icons/react";
 import type { PendingInputRequest } from "../../../shared/types";
+import { hasHiddenApprovalChars } from "../../../shared/approvalText";
+import { redactCommandLine } from "../../../shared/secretRedaction";
 import { cn } from "../ui/cn";
+import { approvalRequestDetail } from "./approvalRequestDetail";
 
 /** How many waiting cards the stack lists before it folds the rest into "+N more". */
 export const PENDING_INPUT_STACK_VISIBLE = 3;
@@ -15,8 +19,26 @@ export function pendingInputAskerName(request: PendingInputRequest): string {
   return request.subagent?.name ?? "Main agent";
 }
 
+function pendingInputProse(request: PendingInputRequest): string | null {
+  return request.description ?? request.title ?? request.questions[0]?.question ?? null;
+}
+
 function pendingInputSummary(request: PendingInputRequest): string {
-  return (request.description ?? request.title ?? request.questions[0]?.question ?? "Waiting for you").trim();
+  // Masked like the card it opens: the prose can quote a command and its secret.
+  return redactCommandLine(pendingInputProse(request) ?? "Waiting for you").trim();
+}
+
+const PENDING_INPUT_HIDDEN_CHARS_HINT =
+  "Has characters a screen does not draw, such as a carriage return or a direction mark. Open the card to see each one named.";
+
+/**
+ * True when the card holds a character a screen would not draw, in its prose
+ * or in the command or path it asks about. A one-line row cannot name them,
+ * and its trim drops some, so the row shows a mark instead.
+ */
+function pendingInputHasHiddenChars(request: PendingInputRequest): boolean {
+  return hasHiddenApprovalChars(pendingInputProse(request))
+    || hasHiddenApprovalChars(approvalRequestDetail(request)?.text);
 }
 
 /**
@@ -57,6 +79,17 @@ export function PendingInputStack({
                 )}
               >
                 <span className="shrink-0 font-semibold">{pendingInputAskerName(entry.request)}</span>
+                {pendingInputHasHiddenChars(entry.request) ? (
+                  <span
+                    role="img"
+                    aria-label={PENDING_INPUT_HIDDEN_CHARS_HINT}
+                    title={PENDING_INPUT_HIDDEN_CHARS_HINT}
+                    className="inline-flex shrink-0 self-center text-warning"
+                    data-testid="pending-input-hidden-chars"
+                  >
+                    <Warning size={12} weight="fill" aria-hidden />
+                  </span>
+                ) : null}
                 <span className="min-w-0 truncate text-fg/50">{pendingInputSummary(entry.request)}</span>
               </button>
             </li>

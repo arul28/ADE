@@ -31,6 +31,7 @@ import {
 } from "./linear/linearListModel";
 import { LinearIssueAdeStatusCell, type LinearIssueAdeStatus } from "./linear/adeStatus";
 import { LinearPrChips } from "./linear/LinearPrChips";
+import { intentTargetProps } from "../../hooks/useIntentTarget";
 
 export const ISSUE_ROW_HEIGHT = 40;
 export const CONTEXT_ROW_HEIGHT = 40;
@@ -354,6 +355,7 @@ export const LinearBrowserIssueRow = React.memo(function LinearBrowserIssueRow({
   onToggleCheck,
   onToggleChildren,
   onSelect,
+  onIntent,
 }: {
   row: LinearListIssueRow;
   layout: LinearRowLayout;
@@ -367,6 +369,11 @@ export const LinearBrowserIssueRow = React.memo(function LinearBrowserIssueRow({
   onToggleCheck: (issueId: string, rowKey: string, event: React.MouseEvent) => void;
   onToggleChildren: (issueId: string) => void;
   onSelect: (issueId: string, rowKey: string) => void;
+  /**
+   * Resting on the row (pointer or focus): the issue id on enter, `null` on
+   * leave. Pass `useIntentTarget`'s stable setter so the row stays memoized.
+   */
+  onIntent?: (issueId: string | null) => void;
 }) {
   const { issue, depth } = row;
   const { fields } = layout;
@@ -401,6 +408,7 @@ export const LinearBrowserIssueRow = React.memo(function LinearBrowserIssueRow({
         checked ? "bg-accent/[0.08]" : active ? "bg-fg/[0.055]" : "hover:bg-fg/[0.03]",
       )}
       onClick={() => { if (!busy) onSelect(issue.id, row.key); }}
+      {...(onIntent && !busy ? intentTargetProps(onIntent, issue.id) : {})}
       onKeyDown={(event) => {
         // Keys on the checkbox (or a chip) inside the row belong to that control.
         if (busy || event.target !== event.currentTarget) return;

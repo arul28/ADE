@@ -62,10 +62,14 @@ export type ModelListRowProps = {
   reservesSignInSlot?: boolean;
   onSelect: (modelId: string) => void;
   onToggleFavorite: (modelId: string) => void;
-  onFocus?: () => void;
+  /** The row's position in its list, handed back to `onFocus`. */
+  index?: number;
+  /** Takes the row's index, so one stable handler serves every row. */
+  onFocus?: (index: number) => void;
   onCopyId?: (modelId: string) => void;
   onViewDocs?: (modelId: string) => void;
-  onSignIn?: () => void;
+  /** Takes the row's model, so one stable handler serves every row. */
+  onSignIn?: (model: ModelDescriptor) => void;
   /**
    * Whether *this row's* chip reads as on. Fast mode is one bit on the surface,
    * but it only applies to the model it was enabled for — the parent derives
@@ -132,10 +136,11 @@ export const ModelListRow = memo(function ModelListRow({
   reservesSignInSlot = false,
   onSelect,
   onToggleFavorite,
+  index = 0,
   onFocus,
   onCopyId,
   onViewDocs,
-  onSignIn,
+  onSignIn: onSignInForModel,
   fastModeOn = false,
   onFastModeChange,
   fastTier = null,
@@ -152,6 +157,11 @@ export const ModelListRow = memo(function ModelListRow({
   lockedLine = null,
   lockedDimmed = false,
 }: ModelListRowProps) {
+  const onSignIn = useMemo(
+    () => (onSignInForModel ? () => onSignInForModel(model) : undefined),
+    [model, onSignInForModel],
+  );
+  const handleFocus = useMemo(() => (onFocus ? () => onFocus(index) : undefined), [index, onFocus]);
   const sub = subProviderLabel(model);
   const showCopilotContextChip = Boolean(onCopilotContextTierChange)
     && model.family === "github-copilot"
@@ -353,7 +363,7 @@ export const ModelListRow = memo(function ModelListRow({
           }`}
           data-model-id={model.id}
           data-active={isActive ? "true" : undefined}
-          onFocus={onFocus}
+          onFocus={handleFocus}
           onClick={handleSelect}
           onKeyDown={handleRowKeyDown}
           className={cn(

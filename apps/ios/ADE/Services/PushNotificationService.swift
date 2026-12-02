@@ -502,6 +502,15 @@ final class PushNotificationService: ObservableObject {
             || (accountMuteOwnerIsCurrent && accountMutedSessionIds.contains(sessionId))
     }
 
+    /// Every chat muted on this device right now: the set `isSessionMuted`
+    /// answers from. The Work list observes the service once and hands each
+    /// row its answer from this set.
+    var mutedSessionIdsSnapshot: Set<String> {
+        var ids = Set(prefs.mutedSessionIds)
+        if accountMuteOwnerIsCurrent { ids.formUnion(accountMutedSessionIds) }
+        return ids
+    }
+
     /// Signed in, a mute is a statement about the chat and lands on every
     /// device through the account's per-chat route. Signed out, it stays the
     /// per-device list it always was.
