@@ -9,6 +9,7 @@ import type {
   WIPNode,
 } from "./timelineTypes";
 import { getLaneTrackColor } from "./eventTaxonomy";
+import { laneDisplayName } from "../../../shared/laneDisplayName";
 
 // ── Constants ────────────────────────────────────────────────────
 export const ROW_HEIGHT = 40;
@@ -70,7 +71,7 @@ function crossLanePath(
 
 export function useTimelineLayout(
   events: TimelineEvent[],
-  lanes: Array<{ id: string; name: string; color: string | null }>,
+  lanes: Array<{ id: string; name: string; color: string | null; laneType?: string | null }>,
   wipNodes: WIPNode[],
 ): GraphLayout {
   return useMemo(() => {
@@ -102,7 +103,7 @@ export function useTimelineLayout(
         const color = getLaneTrackColor(lane.color, colIdx);
         tracks.push({
           laneId: lane.id,
-          laneName: lane.name,
+          laneName: laneDisplayName(lane),
           color,
           columnIndex: colIdx,
           visible: true,

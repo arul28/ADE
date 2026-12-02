@@ -19,6 +19,7 @@ import type {
 } from "./timelineTypes";
 import { DEFAULT_COLUMNS } from "./timelineTypes";
 import { getEventMeta } from "./eventTaxonomy";
+import { laneDisplayName } from "../../../shared/laneDisplayName";
 import type { EventCategory, EventImportance } from "./eventTaxonomy";
 import {
   fetchSupplementalTimelineRecords,
@@ -66,6 +67,11 @@ function metadataDisplayLabel(
   return fallback;
 }
 
+/** An operation's lane as the UI names it (the primary lane is "Main checkout"). */
+function operationLaneName(op: OperationRecord): string | null {
+  return op.laneName == null ? null : laneDisplayName({ name: op.laneName, laneType: op.laneType });
+}
+
 /** Enrich a raw OperationRecord into a TimelineEvent with resolved metadata. */
 export function enrichEvent(op: OperationRecord): TimelineEvent {
   const meta = getEventMeta(op.kind);
@@ -84,6 +90,7 @@ export function enrichEvent(op: OperationRecord): TimelineEvent {
   }
   return {
     ...op,
+    laneName: operationLaneName(op),
     label: metadataDisplayLabel(parsed, meta.label),
     category: meta.category,
     iconName: meta.iconName,
@@ -382,7 +389,7 @@ const createTimelineState: StateCreator<TimelineStore> = (set, get) => {
     }
     const wipNodes: WIPNode[] = Array.from(runningByLane.entries()).map(([laneId, ops]) => ({
       laneId: laneId === "__project__" ? "" : laneId,
-      laneName: ops[0]?.laneName ?? "Project",
+      laneName: (ops[0] ? operationLaneName(ops[0]) : null) ?? "Project",
       operations: ops,
       color: "#F59E0B",
     }));

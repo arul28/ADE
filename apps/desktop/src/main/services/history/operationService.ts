@@ -12,6 +12,7 @@ const OPERATION_COLUMNS = `
   o.id as id,
   o.lane_id as laneId,
   l.name as laneName,
+  l.lane_type as laneType,
   o.kind as kind,
   o.started_at as startedAt,
   o.ended_at as endedAt,

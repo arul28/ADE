@@ -372,9 +372,25 @@ struct WorkRootSyncInputs: Equatable {
     // The fixture has no machine to probe Cursor credentials on; show the entry
     // so the overflow menu can be screenshotted whole.
     if WorkRootPreviewFixture.active != nil { showsCursorCloud = true }
-    // Nor any other machine; add one so the filter panel's Machine row shows.
+    // Nor any other machine; add a Mac Studio and three DAEX Cloud lane
+    // computers through the real builder, so the filter panel's Machine row
+    // shows, with DAEX Cloud folded into one choice.
     if WorkRootPreviewFixture.active != nil, machineFilterOptions.count == 1 {
-      machineFilterOptions.append(WorkMachineFilterOption(id: "preview-studio", name: "Mac Studio", isLive: true))
+      let previewRepo = { (key: String, name: String) in
+        WorkRemoteMachineRepo(machineKey: key, machineName: name, projectId: "preview", rootPath: nil, lanes: [], chats: [])
+      }
+      machineFilterOptions = workMachineFilterOptions(
+        primaryName: sync.focusedMachineDisplayName,
+        primaryIsLive: isLive,
+        remote: [
+          previewRepo("preview-studio", "Mac Studio"),
+          previewRepo("preview-cloud-1", "ade-cloud-lane-1"),
+          previewRepo("preview-cloud-2", "ade-cloud-lane-2"),
+          previewRepo("preview-cloud-3", "ade-cloud-lane-3"),
+        ],
+        isLive: { _ in true },
+        isCloud: { $0.hasPrefix("preview-cloud-") }
+      )
     }
     #endif
   }
