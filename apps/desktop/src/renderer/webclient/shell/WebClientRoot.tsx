@@ -1,5 +1,4 @@
 import { createAccountSentPromptHistory, SentPromptHistoryContext } from "../../components/chat/chatPromptHistory";
-import { noteAccountMachinesForUpdating } from "../../components/remoteTargets/useMachineUpdatingState";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { parseDeeplink, type DeeplinkTarget } from "../../../shared/deeplinks";
 import type { WebClientEnvironmentRecord, WebRelayAccess, AdeSyncClient } from "../sync";
@@ -306,7 +305,20 @@ export function WebClientRoot({
   useEffect(() => accountClient.onMachinesChanged(() => setAccount(accountClient.getSnapshot())), [accountClient]);
   // Every surface's "Updating <machine>…" follows the directory's install
   // announcements from this list too (a machine updated from the phone).
-  useEffect(() => noteAccountMachinesForUpdating(account.machines), [account.machines]);
+  // Loaded after the first screen: the module brings the account and machine
+  // state with it, which would put the first load past its size budget
+  // (`scripts/check-webclient-entry.mjs`). Only the newest list is noted.
+  useEffect(() => {
+    let current = true;
+    void import("../../components/remoteTargets/useMachineUpdatingState")
+      .then(({ noteAccountMachinesForUpdating }) => {
+        if (current) noteAccountMachinesForUpdating(account.machines);
+      })
+      .catch((error: unknown) => console.warn("[ade-web] couldn't load the machine update status", error));
+    return () => {
+      current = false;
+    };
+  }, [account.machines]);
 
   const applyAccountPrivacy = useCallback(async (
     snapshot: BrowserAccountSnapshot,
