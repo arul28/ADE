@@ -1,26 +1,33 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HashRouter, useLocation, useNavigate } from "react-router-dom";
 import { AppearanceRoot } from "../components/app/AppearanceRoot";
 import { DialogHost } from "../components/ui/dialog/confirm";
 import { ToastStack } from "../components/app/toast/ToastStack";
 import { WorkStartSurface } from "../components/terminals/WorkStartSurface";
-import type { AgentChatSession, OpenProjectBinding, ProjectInfo } from "../../shared/types";
+import type { OpenProjectBinding, ProjectInfo } from "../../shared/types";
 import { QUICK_PROMPT_COPY, type QuickPromptOpenInMain, type QuickPromptShow } from "../../shared/quickPrompt";
 import { QUICK_PROMPT_ROUTE_HASH } from "../../shared/quickPromptRoute";
 import { laneDisplayName } from "../../shared/laneDisplayName";
-import { rootAppStoreApi, selectActiveProjectStateKey, useAppStore } from "../state/appStore";
-import { parseStoredAppearance, USER_PREFERENCES_STORAGE_KEY } from "../state/appearanceStore";
+import { reloadSavedUserPreferences, rootAppStoreApi, useAppStore } from "../state/appStore";
+import { useCrossMachineLaneSync } from "../state/crossMachineLanes";
+import { useAccountSettingsSync } from "../lib/useAccountSettingsSync";
+import { isDraftLaunchJobTerminal } from "../lib/draftLaunchJobs";
 import { displayZoomToLevel, getStoredZoomLevel, zoomFactorForDisplay } from "../lib/zoom";
-import type { AgentChatSessionCreatedOptions } from "../components/chat/AgentChatPane";
+import { COMPOSER_TEXT_SELECTOR } from "../components/chat/launch/chatLaunchDock";
+import type { QuickPromptDraftHost, QuickPromptDraftLaunch } from "../components/chat/AgentChatPane";
 import type { WorkPtyLaunchResult } from "../components/terminals/cliLaunch";
 
 /** The route the pop-up lives on; anything else is opened in a project window. */
 const POPUP_PATH = QUICK_PROMPT_ROUTE_HASH.slice(1);
 /** How long "Started" stays before the pop-up hides on its own. */
 const STARTED_HIDE_MS = 4_000;
+/** The Work new-chat box (`AgentChatPane`'s empty draft). */
+const COMPOSER_SELECTOR = "[data-chat-composer-wrapper]";
+/** Its editable text: on screen once the box takes typing. */
+const COMPOSER_EDITOR_SELECTOR = `${COMPOSER_SELECTOR} ${COMPOSER_TEXT_SELECTOR}`;
 /** Selectors for what the pointer may click; the rest of the window lets clicks through. */
 const SOLID_SELECTOR = [
-  "[data-chat-composer-wrapper]",
+  COMPOSER_SELECTOR,
   "[data-quick-prompt-solid]",
   "[role='alert']",
   "[role='status']",
@@ -33,10 +40,7 @@ const SOLID_SELECTOR = [
 ].join(",");
 /** Something open over the box that Escape should close first. */
 const OPEN_LAYER_SELECTOR = "[role='menu'], [role='listbox'], [role='dialog'], [data-composer-overflow-menu]";
-/** A launch still on its way in this page (`DraftLaunchJobStatus`). */
-const ACTIVE_LAUNCH_STATUSES = new Set(["naming-lane", "creating-lane", "starting-session", "sending-prompt"]);
-
-type Started = { laneId: string; laneName: string; sessionId: string; pin: OpenProjectBinding | null };
+type Started = QuickPromptDraftLaunch;
 type View = { kind: "waiting" } | { kind: "no-project" } | { kind: "composer" } | { kind: "started"; started: Started };
 
 function popupBridge() {
@@ -54,17 +58,11 @@ function applyStoredZoom(): number {
   return zoomFactorForDisplay(display);
 }
 
-/** The theme and interface settings the main window saved, read again at each show. */
-function refreshAppearance(): void {
-  try {
-    const raw = window.localStorage.getItem(USER_PREFERENCES_STORAGE_KEY);
-    if (raw) rootAppStoreApi.setState(parseStoredAppearance(JSON.parse(raw) as Record<string, unknown>));
-  } catch {
-    // The appearance read at load stays.
-  }
-}
-
-/** The window session main bound to this pop-up, applied to the store as a project window applies its own. */
+/**
+ * The window session main bound to this pop-up, applied to the store as a
+ * project window applies its own: the remote branch mirrors AppShell's
+ * `applyProjectState` for a project on another machine.
+ */
 function applyWindowSession(session: { project: ProjectInfo | null; binding: OpenProjectBinding | null } | null): boolean {
   const store = useAppStore.getState();
   const remote = session?.binding?.kind === "remote" ? session.binding : null;
@@ -93,7 +91,7 @@ function nextFrame(): Promise<void> {
 async function composerPainted(isCurrent: () => boolean, limitMs: number): Promise<void> {
   const startedAt = performance.now();
   while (isCurrent() && performance.now() - startedAt < limitMs) {
-    if (document.querySelector("[data-chat-composer-wrapper] [contenteditable='true'], [data-chat-composer-wrapper] textarea")) break;
+    if (document.querySelector(COMPOSER_EDITOR_SELECTOR)) break;
     await nextFrame();
   }
   // Two frames: the box has been laid out and painted, not only mounted.
@@ -102,7 +100,7 @@ async function composerPainted(isCurrent: () => boolean, limitMs: number): Promi
 }
 
 function focusComposer(): void {
-  const editor = document.querySelector<HTMLElement>("[data-chat-composer-wrapper] [contenteditable='true'], [data-chat-composer-wrapper] textarea");
+  const editor = document.querySelector<HTMLElement>(COMPOSER_EDITOR_SELECTOR);
   editor?.focus();
 }
 
@@ -131,10 +129,17 @@ function QuickPromptPopup() {
   const [composerKey, setComposerKey] = useState(0);
   const seqRef = useRef<number | null>(null);
   const lanes = useAppStore((s) => s.lanes);
-  const projectKey = useAppStore((s) => (s.project || s.projectBinding ? selectActiveProjectStateKey(s) : null));
-  // The pin each new chat was started on, as the box reports it.
-  const pinsBySessionRef = useRef(new Map<string, OpenProjectBinding | null>());
+  // The press's project as main keys it (`QuickPromptShow`), handed back with
+  // an open so main finds the window that shows that project.
+  const [projectKey, setProjectKey] = useState<string | null>(null);
   const [draftMachineId, setDraftMachineId] = useState<string | null>(null);
+  // On screen, what a DAEX window runs while in use runs here too, and it
+  // stops while the pop-up is hidden: other machines' lanes for "Run on", and
+  // the account's settings, so a pick here (a DAEX Cloud size) is the
+  // account's answer on every machine.
+  const [visible, setVisible] = useState(false);
+  useCrossMachineLaneSync(visible);
+  useAccountSettingsSync(visible);
 
   // ── Main's show: read the window session, draw the box, then say ready.
   useEffect(() => {
@@ -143,8 +148,12 @@ function QuickPromptPopup() {
     const offShow = bridge.onShow((show: QuickPromptShow) => {
       seqRef.current = show.seq;
       const isCurrent = () => seqRef.current === show.seq;
+      // Saved preferences first, so nothing here writes back a stale copy of
+      // what another window changed meanwhile, and the sync starts from them.
+      reloadSavedUserPreferences();
+      setProjectKey(show.projectKey);
+      setVisible(true);
       void (async () => {
-        refreshAppearance();
         const zoomFactor = applyStoredZoom();
         if (viewRef.current.kind === "started") setComposerKey((key) => key + 1);
         let session: { project: ProjectInfo | null; binding: OpenProjectBinding | null } | null = null;
@@ -174,6 +183,7 @@ function QuickPromptPopup() {
     });
     const offHidden = bridge.onHidden(() => {
       seqRef.current = null;
+      setVisible(false);
       if (viewRef.current.kind === "started") {
         setView({ kind: "composer" });
         setComposerKey((key) => key + 1);
@@ -182,7 +192,7 @@ function QuickPromptPopup() {
     // Main gives the window the keyboard after it shows; the box takes it.
     const onFocus = () => {
       bridge.hold(false);
-      if (viewRef.current.kind === "composer" && !document.activeElement?.closest("[data-chat-composer-wrapper]")) focusComposer();
+      if (viewRef.current.kind === "composer" && !document.activeElement?.closest(COMPOSER_SELECTOR)) focusComposer();
     };
     window.addEventListener("focus", onFocus);
     return () => {
@@ -263,7 +273,7 @@ function QuickPromptPopup() {
     let busy = false;
     const check = () => {
       const scopes = rootAppStoreApi.getState().draftLaunchJobsByScope;
-      const next = Object.values(scopes).some((jobs) => jobs.some((job) => ACTIVE_LAUNCH_STATUSES.has(job.status)));
+      const next = Object.values(scopes).some((jobs) => jobs.some((job) => !isDraftLaunchJobTerminal(job.status)));
       if (next === busy) return;
       busy = next;
       bridge.setBusy(next);
@@ -272,19 +282,19 @@ function QuickPromptPopup() {
     return rootAppStoreApi.subscribe(check);
   }, []);
 
-  const onSessionCreated = useCallback((session: AgentChatSession, options?: AgentChatSessionCreatedOptions) => {
-    if (options && "runtimePin" in options) pinsBySessionRef.current.set(session.id, options.runtimePin ?? null);
-  }, []);
-
-  const onDraftLaunched = useCallback((launch: Started) => {
-    const pin = launch.pin ?? pinsBySessionRef.current.get(launch.sessionId) ?? useAppStore.getState().projectBinding ?? null;
-    // The lane as every screen names it (the primary lane is "Main checkout").
-    const lane = useAppStore.getState().lanes.find((entry) => entry.id === launch.laneId);
-    const laneName = lane ? laneDisplayName(lane) : launch.laneName;
-    setView({ kind: "started", started: { ...launch, laneName, pin } });
-  }, []);
+  // A chat the box started: "Started", with the machine its launch went to.
+  // Never a guess: with no machine recorded, Open is not offered.
+  const popupHost = useMemo<QuickPromptDraftHost>(() => ({
+    onDraftLaunched: (launch) => {
+      // The lane as every screen names it (the primary lane is "Main checkout").
+      const lane = useAppStore.getState().lanes.find((entry) => entry.id === launch.laneId);
+      const laneName = lane ? laneDisplayName(lane) : launch.laneName;
+      setView({ kind: "started", started: { ...launch, laneName } });
+    },
+  }), []);
 
   const openStarted = useCallback((started: Started) => {
+    if (!started.pin) return;
     const open: QuickPromptOpenInMain = {
       kind: "chat",
       sessionId: started.sessionId,
@@ -297,7 +307,7 @@ function QuickPromptPopup() {
 
   const showsComposer = view.kind === "composer" || view.kind === "started";
   return (
-    <div className="flex h-full w-full flex-col items-stretch" data-quick-prompt-popup="">
+    <div className="flex h-full w-full flex-col items-stretch">
       <RouteForwarder projectKey={projectKey} />
       {view.kind === "no-project" ? (
         <NoProjectPlate onOpen={() => void popupBridge()?.openInMain({ kind: "route", route: "/work", projectKey: null })} />
@@ -324,21 +334,22 @@ function QuickPromptPopup() {
             draftKind="chat"
             draftMachineId={draftMachineId}
             lanes={lanes}
-            onOpenChatSession={onSessionCreated}
+            onOpenChatSession={noteSessionCreated}
             onLaunchPtySession={launchPtyRefused}
             onDraftMachineChange={setDraftMachineId}
-            suppressDraftLaunchNavigation
-            popupDraftLayout
-            onDraftLaunched={onDraftLaunched}
+            popupHost={popupHost}
           />
         </div>
       ) : null}
-      <div className="pointer-events-none absolute inset-x-0 bottom-3 flex flex-col items-center gap-2" data-quick-prompt-toasts="">
+      <div className="pointer-events-none absolute inset-x-0 bottom-3 flex flex-col items-center gap-2">
         <ToastStack />
       </div>
     </div>
   );
 }
+
+/** A started chat reaches the pop-up through `popupHost`; nothing opens here. */
+function noteSessionCreated(): void {}
 
 /** The pop-up starts chats only: a terminal is never started from it. */
 async function launchPtyRefused(): Promise<WorkPtyLaunchResult> {
@@ -370,7 +381,9 @@ function StartedCard({ started, onOpen, onNewPrompt }: { started: Started; onOpe
       >
         <div className="min-w-0 flex-1">
           <div className="text-[13px] font-medium text-fg">{QUICK_PROMPT_COPY.started}</div>
-          <div className="truncate text-[12px] text-muted-fg">{QUICK_PROMPT_COPY.startedWhere(started.laneName, machineName)}</div>
+          <div className="truncate text-[12px] text-muted-fg">
+            {started.pin ? QUICK_PROMPT_COPY.startedWhere(started.laneName, machineName) : QUICK_PROMPT_COPY.startedMachineUnknown}
+          </div>
         </div>
         <button
           type="button"
@@ -379,14 +392,16 @@ function StartedCard({ started, onOpen, onNewPrompt }: { started: Started; onOpe
         >
           {QUICK_PROMPT_COPY.newPrompt}
         </button>
-        <button
-          type="button"
-          autoFocus
-          className="rounded-md bg-accent px-3 py-1 text-[12px] font-medium text-accent-fg transition-opacity hover:opacity-90"
-          onClick={onOpen}
-        >
-          {QUICK_PROMPT_COPY.startedOpen}
-        </button>
+        {started.pin ? (
+          <button
+            type="button"
+            autoFocus
+            className="rounded-md bg-accent px-3 py-1 text-[12px] font-medium text-accent-fg transition-opacity hover:opacity-90"
+            onClick={onOpen}
+          >
+            {QUICK_PROMPT_COPY.startedOpen}
+          </button>
+        ) : null}
       </div>
     </div>
   );

@@ -28,16 +28,20 @@ import {
  * store is a per-window view over the same values — so hydrating anywhere else
  * would apply the account's theme to one window and leave the next stale.
  *
- * Mounted once, from `App`. Every dependency degrades quietly: no preload
+ * Mounted once, from `App` (and in the quick prompt pop-up). Every dependency degrades quietly: no preload
  * bridge (the hosted web client), no account, or no brain each mean this
  * machine keeps its local copy and syncs the next time it can.
  *
  * `getProjectRemote` returns null because no account-repo preference lives in
  * the app store yet. The registry supports them; the resolver gains a real
  * remote on the day one appears.
+ *
+ * `active` false stops it: the quick prompt pop-up runs it only while it is
+ * on screen, and reads the saved preferences again before each start.
  */
-export function useAccountSettingsSync(): void {
+export function useAccountSettingsSync(active = true): void {
   useEffect(() => {
+    if (!active) return undefined;
     let signedIn = false;
     let accountUserId: string | null = null;
     // Per-device settings (Apple devices) file under this computer's sync
@@ -99,5 +103,5 @@ export function useAccountSettingsSync(): void {
       registerAccountSettingsSync(null);
       stop();
     };
-  }, []);
+  }, [active]);
 }

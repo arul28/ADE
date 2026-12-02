@@ -1676,6 +1676,16 @@ export type AgentChatPaneComposerHandle = {
   addBuiltInBrowserContext: (item: unknown) => void;
 };
 
+/** A chat the quick prompt pop-up's draft started. `pin` is the machine it was sent to; null when the launch never recorded one. */
+export type QuickPromptDraftLaunch = { laneId: string; laneName: string; sessionId: string; pin: OpenProjectBinding | null };
+
+/**
+ * The quick prompt pop-up as the host of a Work draft: the box and its launch
+ * shelf only, at the top (no wordmark, no activity panel, no Shell), and a
+ * chat it starts is handed to `onDraftLaunched` instead of opening.
+ */
+export type QuickPromptDraftHost = { onDraftLaunched: (launch: QuickPromptDraftLaunch) => void };
+
 export type AgentChatSessionCreatedOptions = {
   activate?: boolean;
   source?: "chat" | "draft-launch" | "handoff";
@@ -4563,8 +4573,7 @@ export function AgentChatPane({
   presentation,
   embeddedWorkLayout = false,
   suppressDraftLaunchNavigation = false,
-  onDraftLaunched,
-  popupDraftLayout = false,
+  popupHost,
   layoutVariant = "standard",
   isTileActive = true,
   isTileVisible = isTileActive,
@@ -4654,17 +4663,8 @@ export function AgentChatPane({
   embeddedWorkLayout?: boolean;
   /** Embedded Lanes work pane owns selection in place; don't route after draft launch. */
   suppressDraftLaunchNavigation?: boolean;
-  /**
-   * A host that is not the Work tab (the quick prompt pop-up): a chat this
-   * draft started is handed here instead of opening, with the pin it was
-   * started on when the launch knows it.
-   */
-  onDraftLaunched?: (launch: { laneId: string; laneName: string; sessionId: string; pin: OpenProjectBinding | null }) => void;
-  /**
-   * The quick prompt pop-up's draft: the box and its launch shelf only, at
-   * the top (no wordmark, no activity panel).
-   */
-  popupDraftLayout?: boolean;
+  /** The quick prompt pop-up hosts this draft (`QuickPromptDraftHost`). */
+  popupHost?: QuickPromptDraftHost;
   layoutVariant?: "standard" | "grid-tile";
   isTileActive?: boolean;
   /** Visible grid tiles hydrate transcripts even when they are not the focused tile. */
@@ -4751,6 +4751,8 @@ export function AgentChatPane({
   aboveComposer?: React.ReactNode;
   ambientTurnContext?: () => string | null;
 }) {
+  const onDraftLaunched = popupHost?.onDraftLaunched;
+  const popupDraftLayout = popupHost != null;
   // The chat API this pane talks to. A ref so every callback below reads the
   // current one without joining its dependency list; the scope a pane is given
   // does not change over its life.
@@ -14485,6 +14487,7 @@ export function AgentChatPane({
       sessionId: job.sessionId!,
       draftKind: job.draftKind,
       jobId: job.id,
+      pin: job.pin,
       ...(job.draftKind === "chat" ? { firstMessage: prepareDraftLaunch(job.snapshot) } : {}),
       composerHandoff,
     });
@@ -16118,6 +16121,7 @@ export function AgentChatPane({
         autoOpen: false,
         createdAtMs: Date.now(),
         snapshot,
+        pin: launchBinding,
       },
       ...current.map((entry) => (entry.mode === "foreground" ? { ...entry, autoOpen: false } : entry)),
     ]));
@@ -16271,6 +16275,17 @@ export function AgentChatPane({
         sessionId: openedSession.id,
         session: openedSession,
       }, cloudPin, opensChat);
+      if (onDraftLaunched && opensChat) {
+        // The quick prompt pop-up shows the chat started and opens it on request.
+        openLaunchedDraftSession({
+          laneId: openedSession.laneId,
+          laneName: laneOnLaunchMachine(openedSession.laneId, cloudOnTab, chatMachineLanes, lanes)?.name ?? openedSession.laneId,
+          sessionId: openedSession.id,
+          draftKind: "chat",
+          jobId,
+          pin: launchBinding,
+        });
+      }
       return true;
     } catch (cloudError) {
       let message = cursorCloudErrorMessage(cloudError);
@@ -16299,7 +16314,9 @@ export function AgentChatPane({
     draftLaunchTargetIsAutoCreate,
     laneId,
     modelId,
+    onDraftLaunched,
     onLaneChange,
+    openLaunchedDraftSession,
     patchDraftLaunchJob,
     pinnedLinearIssue?.identifier,
     projectBinding?.key,
@@ -16399,6 +16416,7 @@ export function AgentChatPane({
         autoOpen: false,
         createdAtMs: Date.now(),
         snapshot,
+        pin: launchBinding,
       },
       ...current.map((entry) => (entry.mode === "foreground" ? { ...entry, autoOpen: false } : entry)),
     ]));
@@ -16506,6 +16524,17 @@ export function AgentChatPane({
         sessionId: openedSession.id,
         session: openedSession,
       }, cloudPin, opensChat);
+      if (onDraftLaunched && opensChat) {
+        // The quick prompt pop-up shows the chat started and opens it on request.
+        openLaunchedDraftSession({
+          laneId: openedSession.laneId,
+          laneName: laneOnLaunchMachine(openedSession.laneId, cloudOnTab, chatMachineLanes, lanes)?.name ?? openedSession.laneId,
+          sessionId: openedSession.id,
+          draftKind: "chat",
+          jobId,
+          pin: launchBinding,
+        });
+      }
       return true;
     } catch (cloudError) {
       let message = devinCloudErrorMessage(cloudError);
@@ -16533,7 +16562,9 @@ export function AgentChatPane({
     interactionMode,
     laneId,
     modelId,
+    onDraftLaunched,
     onLaneChange,
+    openLaunchedDraftSession,
     patchDraftLaunchJob,
     projectBinding,
     reasoningEffort,
@@ -23539,6 +23570,7 @@ export function AgentChatPane({
                     sessionId: job.sessionId!,
                     draftKind: job.draftKind,
                     jobId: job.id,
+                    pin: job.pin,
                   })}
                 >
                   View

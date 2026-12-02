@@ -14,6 +14,7 @@ import type {
   AppControlContextItem,
   BuiltInBrowserContextItem,
   IosElementContextItem,
+  OpenProjectBinding,
 } from "../../shared/types";
 import type { CursorCloudServiceTier } from "../../shared/types/config";
 
@@ -145,6 +146,12 @@ export type DraftLaunchJob = {
   snapshot: DraftLaunchSnapshot;
   /** `markNewDraftRequests()` at the send; a later request means the person moved on. */
   newDraftMarkAtSend?: NewDraftRequestMark;
+  /**
+   * The machine the launch was sent to (the binding it went out on), recorded
+   * at the send, so opening its chat later goes there and never to whatever
+   * the tab shows by then. Absent on a job kept from before it was recorded.
+   */
+  pin?: OpenProjectBinding | null;
 };
 
 /**

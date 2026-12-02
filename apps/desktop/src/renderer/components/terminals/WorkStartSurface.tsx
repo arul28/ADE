@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { isAdeCloudBinding } from "../../../shared/adeCloud/binding";
 import { CircleNotch } from "@phosphor-icons/react";
 import type {
@@ -10,7 +10,7 @@ import type { WorkDraftKind } from "../../state/appStore";
 import { selectLanesLoadError, useAppStore, useRootAppStore } from "../../state/appStore";
 import { defaultLaneId } from "../../lib/laneSelection";
 import { useActiveStartOn } from "../../state/repositoryScope";
-import { AgentChatPane, type AgentChatSessionCreatedOptions } from "../chat/AgentChatPane";
+import { AgentChatPane, type AgentChatSessionCreatedOptions, type QuickPromptDraftHost } from "../chat/AgentChatPane";
 import type { WorkPtyLaunchArgs, WorkPtyLaunchResult } from "./cliLaunch";
 import type {
   ExternalSessionImportResult,
@@ -45,10 +45,8 @@ type WorkStartSurfaceProps = {
   initialModelId?: string | null;
   onInitialLinearIssueContextConsumed?: () => void;
   suppressDraftLaunchNavigation?: boolean;
-  /** The quick prompt pop-up: a chat this draft started is handed here instead of opening (`AgentChatPane`). */
-  onDraftLaunched?: ComponentProps<typeof AgentChatPane>["onDraftLaunched"];
-  /** The quick prompt pop-up: the box and its launch shelf only, chats only (no Shell). */
-  popupDraftLayout?: boolean;
+  /** The quick prompt pop-up hosts this draft: chats only, and a started chat goes to it (`QuickPromptDraftHost`). */
+  popupHost?: QuickPromptDraftHost;
 };
 
 export function WorkStartSurface({
@@ -69,8 +67,7 @@ export function WorkStartSurface({
   initialModelId = null,
   onInitialLinearIssueContextConsumed,
   suppressDraftLaunchNavigation = false,
-  onDraftLaunched,
-  popupDraftLayout = false,
+  popupHost,
 }: WorkStartSurfaceProps) {
   const globallySelectedLaneId = useAppStore((s) => s.selectedLaneId);
   const projectBinding = useAppStore((s) => s.projectBinding);
@@ -225,9 +222,8 @@ export function WorkStartSurface({
           forceDraftMode
           draftContextTargetId={draftContextTargetId}
           embeddedWorkLayout
-          suppressDraftLaunchNavigation={suppressDraftLaunchNavigation}
-          onDraftLaunched={onDraftLaunched}
-          popupDraftLayout={popupDraftLayout}
+          suppressDraftLaunchNavigation={suppressDraftLaunchNavigation || popupHost != null}
+          popupHost={popupHost}
           workDraftKind={draftKind}
           initialLinearIssueContext={initialLinearIssueContext}
           initialLinearIssueContextSource={initialLinearIssueContextSource}
@@ -238,7 +234,7 @@ export function WorkStartSurface({
           onShowChatDraft={onShowChatDraft}
           onImportedSession={onImportedSession}
           onOpenExistingImportedSession={onOpenExistingImportedSession}
-          onOpenShellSession={popupDraftLayout ? undefined : launchShell}
+          onOpenShellSession={popupHost ? undefined : launchShell}
           availableLanes={lanes}
           onLaneChange={setLaneAndSync}
           initialDraftMachineId={draftMachineId}
