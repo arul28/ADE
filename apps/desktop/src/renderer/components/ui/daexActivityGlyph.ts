@@ -38,8 +38,8 @@ export const DAEX_ACTIVITY_KINDS: readonly DaexActivityKind[] = [
 
 export const GLYPH_CELL_W = 32;
 export const GLYPH_CELL_H = 24;
-export const GLYPH_LOOP_SECONDS = 4;
-export const GLYPH_FPS = 20;
+const GLYPH_LOOP_SECONDS = 4;
+const GLYPH_FPS = 20;
 export const GLYPH_FRAMES = GLYPH_LOOP_SECONDS * GLYPH_FPS; // 80 frames (one every 50 ms)
 
 export type GlyphStroke = {
@@ -239,7 +239,6 @@ function buildStrip(kind: DaexActivityKind): readonly ActivityGlyphFrame[] {
 
   for (let frame = 0; frame < GLYPH_FRAMES; frame += 1) {
     const ph = frame / GLYPH_FRAMES; // [0, 1)
-    const t = ph * GLYPH_LOOP_SECONDS; // [0, 4)
     const xOffset = GLYPH_CELL_W * frame;
 
     if (kind === "editing") {
@@ -268,15 +267,17 @@ function buildStrip(kind: DaexActivityKind): readonly ActivityGlyphFrame[] {
     let rot = 0;
     let ox = 0;
     let oy = 0;
-    if ((kind === "working" || kind === "compacting" || kind === "retrying") && mix > 0.25) {
-      // Whole-turn multiples across the 4s loop so frame 79 wraps cleanly to 0.
+    if (kind === "working" || kind === "compacting" || kind === "retrying") {
+      // Monotonic full turn(s) across the active window [0.12, 0.90] so the
+      // glyph accelerates smoothly out of upright æ and lands upright at 2π*k
+      // with zero jump or reverse unwinding.
       const turns = kind === "retrying" ? 2 : 1;
-      rot = ph * Math.PI * 2 * turns * mix;
-    } else if (kind === "searching" && mix > 0.25) {
+      rot = smoothstep((ph - 0.12) / 0.78) * Math.PI * 2 * turns;
+    } else if (kind === "searching") {
       const orbit = ph * Math.PI * 4;
       ox = Math.cos(orbit) * 0.08 * mix;
       oy = Math.sin(orbit) * 0.06 * mix;
-    } else if (kind === "subagent" && mix > 0.35) {
+    } else if (kind === "subagent") {
       oy = Math.sin(ph * Math.PI * 4) * 0.04 * mix;
     }
 
@@ -286,7 +287,7 @@ function buildStrip(kind: DaexActivityKind): readonly ActivityGlyphFrame[] {
     for (let i = 0; i < SAMPLE_COUNT; i += 1) {
       const tx = target[i]![0];
       let ty = target[i]![1];
-      if (kind === "thinking" && mix > 0.15) {
+      if (kind === "thinking") {
         const u = i / (SAMPLE_COUNT - 1);
         ty = Math.sin(u * Math.PI * 3 - ph * Math.PI * 6) * 0.44 * Math.sin(u * Math.PI);
       }
@@ -297,7 +298,7 @@ function buildStrip(kind: DaexActivityKind): readonly ActivityGlyphFrame[] {
 
     const strokes: GlyphStroke[] = [];
     if (kind === "command" && mix > 0.65) {
-      const blink = Math.floor(t * 2.5) % 2 === 0 ? 0.96 : 0.26;
+      const blink = Math.floor(ph * 10) % 2 === 0 ? 0.96 : 0.26;
       strokes.push({ d: polylinePath(points, xOffset, 0, 21), opacity: 0.94, strokeWidth: BASE_STROKE_WIDTH });
       strokes.push({ d: polylinePath(points, xOffset, 22, SAMPLE_COUNT - 1), opacity: blink, strokeWidth: BASE_STROKE_WIDTH });
     } else if (kind === "web_searching" && mix > 0.65) {
@@ -349,9 +350,4 @@ export function getActivityGlyphStrip(kind: DaexActivityKind): readonly Activity
     stripCache.set(kind, cached);
   }
   return cached;
-}
-
-/** Frame 0 (resting æ) for static / reduced-motion surfaces. */
-export function getRestingActivityGlyphFrame(kind: DaexActivityKind): ActivityGlyphFrame {
-  return getActivityGlyphStrip(kind)[0]!;
 }

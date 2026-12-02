@@ -7,7 +7,7 @@ import SwiftUI
 /// Ports desktop `deriveLatestActivity` behaviour (see
 /// apps/desktop/src/renderer/components/chat/AgentChatMessageList.tsx:2500)
 /// against the existing `WorkChatEvent` shapes. Does not add new envelope
-/// payloads. Respects Reduce Motion by falling back to a static dot.
+/// payloads. Respects Reduce Motion by falling back to the static DAEX "æ" mark.
 struct WorkActivityIndicator: View {
   let transcript: [WorkChatEnvelope]
   /// Derived by the thread engine off the main actor. When present the view
@@ -16,8 +16,6 @@ struct WorkActivityIndicator: View {
   let isStreaming: Bool
   var toolCount: Int = 0
   var onOpenActivity: (() -> Void)? = nil
-
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   /// Anchors the elapsed label to when the streaming turn began. Held in
   /// `@State` so it survives transcript re-renders; only re-derived when the
@@ -434,7 +432,9 @@ struct WorkActivityIndicator: View {
     let tokens = normalized.split { !$0.isLetter && !$0.isNumber }.map(String.init)
     if tokens.contains(where: { ["agent", "task", "subagent", "delegate"].contains($0) })
       || normalized.contains("spawn_agent")
+      || normalized.contains("spawnagent")
       || normalized.contains("spawn_chat")
+      || normalized.contains("spawn_worker")
       || normalized.contains("invoke_subagent")
     {
       return .subagent
@@ -442,14 +442,21 @@ struct WorkActivityIndicator: View {
     if normalized.contains("web") || normalized.contains("browser") || normalized.contains("fetch_url") || normalized.contains("read_url") {
       return .webSearching
     }
+    if normalized == "create"
+      || normalized.contains("write")
+      || normalized.contains("edit")
+      || normalized.contains("patch")
+      || normalized.contains("apply_diff")
+      || normalized.contains("replace_file")
+      || normalized.contains("search_replace")
+    {
+      return .editing
+    }
     if normalized.contains("grep") || normalized.contains("glob") || normalized.contains("search") || normalized.contains("find") || normalized.contains("list_") {
       return .searching
     }
     if normalized.contains("bash") || normalized.contains("shell") || normalized.contains("command") || normalized.contains("exec") {
       return .command
-    }
-    if normalized.contains("write") || normalized.contains("edit") || normalized.contains("patch") || normalized.contains("apply_diff") {
-      return .editing
     }
     if normalized.contains("read") || normalized.contains("view_file") {
       return .reading
@@ -489,13 +496,15 @@ struct DaexActivityGlyphView: View {
 
   private var width: CGFloat { height * (32.0 / 24.0) }
 
+  private static let beatEpoch = Date(timeIntervalSinceReferenceDate: 0)
+
   var body: some View {
     if reduceMotion || scenePhase != .active {
       glyphCanvas(at: 0)
         .frame(width: width, height: height)
         .accessibilityHidden(true)
     } else {
-      TimelineView(.periodic(from: .now, by: 1.0 / 20.0)) { context in
+      TimelineView(.periodic(from: Self.beatEpoch, by: 1.0 / 20.0)) { context in
         let seconds = context.date.timeIntervalSinceReferenceDate
         let phase = (seconds.truncatingRemainder(dividingBy: 4.0) + 4.0)
           .truncatingRemainder(dividingBy: 4.0) / 4.0
@@ -703,14 +712,16 @@ private enum DaexActivityGlyphGeometry {
     let mix = smoothstep(rawMix)
 
     var rot = 0.0, ox = 0.0, oy = 0.0
-    if (kind == .working || kind == .compacting || kind == .retrying) && mix > 0.25 {
+    if kind == .working || kind == .compacting || kind == .retrying {
+      // Monotonic full turn(s) across [0.12, 0.90] so the glyph accelerates
+      // smoothly out of upright æ and lands upright at 2π*k with zero jump.
       let turns = kind == .retrying ? 2.0 : 1.0
-      rot = ph * .pi * 2.0 * turns * mix
-    } else if kind == .searching && mix > 0.25 {
+      rot = smoothstep((ph - 0.12) / 0.78) * .pi * 2.0 * turns
+    } else if kind == .searching {
       let orbit = ph * .pi * 4.0
       ox = cos(orbit) * 0.08 * mix
       oy = sin(orbit) * 0.06 * mix
-    } else if kind == .subagent && mix > 0.35 {
+    } else if kind == .subagent {
       oy = sin(ph * .pi * 4.0) * 0.04 * mix
     }
 
@@ -720,7 +731,7 @@ private enum DaexActivityGlyphGeometry {
     for i in 0..<sampleCount {
       let tx = target[i].x
       var ty = target[i].y
-      if kind == .thinking && mix > 0.15 {
+      if kind == .thinking {
         let u = Double(i) / Double(sampleCount - 1)
         ty = sin(u * .pi * 3.0 - ph * .pi * 6.0) * 0.44 * sin(u * .pi)
       }

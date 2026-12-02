@@ -2287,11 +2287,11 @@ export function formatElapsedSeconds(totalSeconds: number): string {
   return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
 }
 
-const SUBAGENT_TOOL_RE = /(?:^|[._:/-])(agent|task|subagent|spawn_agent|spawn_chat|invoke_subagent|delegate)(?:$|[._:/-])/;
+const SUBAGENT_TOOL_RE = /(?:^|[._:/-])(agent|task|subagent|spawn_?agent|spawn_?chat|spawn_?worker|invoke_?subagent|delegate)(?:$|[._:/-])/;
 const SEARCH_TOOL_RE = /(grep|glob|ripgrep|find_by_name|find_files|search|list_dir|list_files)/;
 const WEB_TOOL_RE = /(web_?search|web_?fetch|search_web|fetch_url|read_url|browser)/;
 const EXEC_TOOL_RE = /(?:^|[._:/-])(bash|shell|exec|exec_command|run_command|terminal)(?:$|[._:/-])/;
-const WRITE_TOOL_RE = /(?:^|[._:/-])(edit|edit_file|write|write_file|write_to_file|replace_file_content|multi_replace_file_content|apply_patch|apply_diff|notebook_edit)(?:$|[._:/-])/;
+const WRITE_TOOL_RE = /(?:^|[._:/-])(edit|edit_file|write|write_file|write_to_file|replace_file_content|multi_replace_file_content|search_replace|apply_?patch|apply_diff|notebook_edit)(?:$|[._:/-])/;
 const READ_TOOL_RE = /(?:^|[._:/-])(read|read_file|view_file|cat|open_file)(?:$|[._:/-])/;
 
 function activityKindFromRunningTool(entries: readonly ChatWorkLogEntry[]): DaexActivityKind | null {
@@ -2304,12 +2304,20 @@ function activityKindFromRunningTool(entries: readonly ChatWorkLogEntry[]): Daex
     if (entry.entryKind !== "tool" || !entry.toolName) continue;
     const raw = entry.toolName.trim();
     const lower = raw.toLowerCase();
-    if (SUBAGENT_TOOL_RE.test(lower)) return "subagent";
     const meta = getToolMeta(raw);
+    if (
+      SUBAGENT_TOOL_RE.test(lower)
+      || meta.label === "Spawn Agent"
+      || meta.label === "Spawn"
+      || meta.label === "Delegate"
+      || meta.label === "Delegate Batch"
+    ) {
+      return "subagent";
+    }
     if (meta.category === "web" || WEB_TOOL_RE.test(lower)) return "web_searching";
+    if (meta.category === "write" || meta.label === "Patch" || WRITE_TOOL_RE.test(lower)) return "editing";
     if (SEARCH_TOOL_RE.test(lower)) return "searching";
-    if (meta.category === "exec" || EXEC_TOOL_RE.test(lower)) return "command";
-    if (meta.category === "write" || WRITE_TOOL_RE.test(lower)) return "editing";
+    if (meta.category === "exec" || meta.label === "Shell" || EXEC_TOOL_RE.test(lower)) return "command";
     if (meta.category === "read" || READ_TOOL_RE.test(lower)) return "reading";
   }
   return null;
@@ -2342,8 +2350,6 @@ export function resolveWorkingIndicatorKind(
       return "reading";
     case "spawning_agent":
       return "subagent";
-    case "tool_calling":
-      return activityKindFromRunningTool(activeToolEntries) ?? "working";
     default:
       return activityKindFromRunningTool(activeToolEntries) ?? "working";
   }
@@ -10046,7 +10052,7 @@ function AgentChatMessageListMain({
   const workingActivityKind = resolveWorkingIndicatorKind(
     latestActivity?.activity ?? null,
     wakingIndicator ? EMPTY_WORK_LOG_ENTRIES : transcriptToolActivity.activeEntries,
-    { waking: wakingIndicator, retrying: Boolean(activeProviderRetryActivity) },
+    { waking: wakingIndicator || Boolean(agentSetupWait), retrying: Boolean(activeProviderRetryActivity) },
   );
   const streamingIndicator = liveTurnIndicator || wakingIndicator ? (
     <motion.div

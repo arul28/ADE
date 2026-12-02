@@ -12,42 +12,19 @@ import {
 
 export type { DaexActivityKind } from "./daexActivityGlyph";
 
-/**
- * Standalone DAEX æ-morph activity glyph.
- *
- * Pre-baked as an 80-frame horizontal SVG strip (4 s at 20 fps — the shared
- * 50 ms `workBeat` in `lib/workBeat.ts`) slid behind a one-frame window by a
- * compositor-only `translateX` on an HTML `<span>` wrapper (Chromium cannot
- * composite a transform on `<svg>` directly). Zero main-thread JS per frame,
- * zero path-morph repaints, and stays off the stepped loop clock
- * (`data-loop-clock="off"`).
- *
- * When the window is unfocused or the glyph is scrolled off-screen
- * (`data-resting`), the CSS loop is removed so nobody pays frames for a hidden
- * indicator; frame 0 is the crisp resting DAEX "æ" mark.
- */
-export const ActivityGlyph = memo(function ActivityGlyph({
-  activity = "working",
-  resting: restingProp,
+const ActivityGlyphStrip = memo(function ActivityGlyphStrip({
+  activity,
+  resting,
   className,
   "data-testid": testId,
+  rootRef,
 }: {
-  activity?: DaexActivityKind;
-  /** Pass when an ancestor already tracks focus + visibility; otherwise tracked internally. */
-  resting?: boolean;
+  activity: DaexActivityKind;
+  resting: boolean;
   className?: string;
   "data-testid"?: string;
+  rootRef?: RefObject<HTMLSpanElement>;
 }) {
-  const managed = restingProp === undefined;
-  const focused = useWindowFocused();
-  const rootRef = useRef<HTMLSpanElement | null>(null);
-  const onScreen = useOnScreen(rootRef, managed);
-  const resting = managed ? !focused || !onScreen : restingProp;
-
-  useLayoutEffect(() => {
-    if (managed && !resting) alignLoopsToBeat(rootRef.current);
-  }, [managed, resting, activity]);
-
   const strip = getActivityGlyphStrip(activity);
   return (
     <span
@@ -101,6 +78,80 @@ export const ActivityGlyph = memo(function ActivityGlyph({
   );
 });
 
+const ManagedActivityGlyph = memo(function ManagedActivityGlyph({
+  activity,
+  className,
+  "data-testid": testId,
+}: {
+  activity: DaexActivityKind;
+  className?: string;
+  "data-testid"?: string;
+}) {
+  const focused = useWindowFocused();
+  const rootRef = useRef<HTMLSpanElement>(null);
+  const onScreen = useOnScreen(rootRef);
+  const resting = !focused || !onScreen;
+
+  useLayoutEffect(() => {
+    if (!resting) alignLoopsToBeat(rootRef.current);
+  }, [resting, activity]);
+
+  return (
+    <ActivityGlyphStrip
+      rootRef={rootRef}
+      activity={activity}
+      resting={resting}
+      className={className}
+      data-testid={testId}
+    />
+  );
+});
+
+/**
+ * Standalone DAEX æ-morph activity glyph.
+ *
+ * Pre-baked as an 80-frame horizontal SVG strip (4 s at 20 fps — the shared
+ * 50 ms `workBeat` in `lib/workBeat.ts`) slid behind a one-frame window by a
+ * compositor-only `translateX` on an HTML `<span>` wrapper (Chromium cannot
+ * composite a transform on `<svg>` directly). Zero main-thread JS per frame,
+ * zero path-morph repaints, and stays off the stepped loop clock
+ * (`data-loop-clock="off"`).
+ *
+ * When the window is unfocused or the glyph is scrolled off-screen
+ * (`data-resting`), the CSS loop is removed so nobody pays frames for a hidden
+ * indicator; frame 0 is the crisp resting DAEX "æ" mark.
+ */
+export const ActivityGlyph = memo(function ActivityGlyph({
+  activity = "working",
+  resting: restingProp,
+  className,
+  "data-testid": testId,
+}: {
+  activity?: DaexActivityKind;
+  /** Pass when an ancestor already tracks focus + visibility; otherwise tracked internally. */
+  resting?: boolean;
+  className?: string;
+  "data-testid"?: string;
+}) {
+  if (restingProp !== undefined) {
+    return (
+      <ActivityGlyphStrip
+        activity={activity}
+        resting={restingProp}
+        className={className}
+        data-testid={testId}
+      />
+    );
+  }
+  return (
+    <ManagedActivityGlyph
+      activity={activity}
+      className={className}
+      data-testid={testId}
+    />
+  );
+});
+
 /**
  * A live agent working status: the DAEX æ-morph glyph for the current activity
  * paired with a compositor-sheened label.
@@ -120,8 +171,8 @@ export const ThinkingIndicator = memo(function ThinkingIndicator({
   className?: string;
 }) {
   const focused = useWindowFocused();
-  const rootRef = useRef<HTMLSpanElement | null>(null);
-  const onScreen = useOnScreen(rootRef, true);
+  const rootRef = useRef<HTMLSpanElement>(null);
+  const onScreen = useOnScreen(rootRef);
   const resting = !focused || !onScreen;
   // The loops start when the indicator mounts, when a new label or activity
   // lands, and when the rest ends (they were `animation: none`). Each time
@@ -138,7 +189,7 @@ export const ThinkingIndicator = memo(function ThinkingIndicator({
       data-activity-kind={activity}
       data-loop-clock="off"
     >
-      <ActivityGlyph activity={activity} resting={resting} />
+      <ActivityGlyphStrip activity={activity} resting={resting} />
       <span key={label} className="ade-thinking-label relative min-w-0 truncate font-medium">
         {label}
         {/* The bright copy is the window's `::before` (`content: attr(data-label)`), so the label's text is in the DOM once. */}
@@ -154,10 +205,9 @@ export const ThinkingIndicator = memo(function ThinkingIndicator({
  * surface. True until the first answer, and always where the browser has no
  * IntersectionObserver, so the loops never start late.
  */
-function useOnScreen(ref: RefObject<Element | null>, enabled: boolean): boolean {
+function useOnScreen(ref: RefObject<Element | null>): boolean {
   const [onScreen, setOnScreen] = useState(true);
   useEffect(() => {
-    if (!enabled) return undefined;
     const element = ref.current;
     if (!element || typeof IntersectionObserver !== "function") return undefined;
     const observer = new IntersectionObserver((entries) => {
@@ -166,6 +216,6 @@ function useOnScreen(ref: RefObject<Element | null>, enabled: boolean): boolean 
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [ref, enabled]);
+  }, [ref]);
   return onScreen;
 }

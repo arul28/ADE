@@ -18,6 +18,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect } from "./cdp-client.mjs";
 import { findPage, positionalArgs } from "./target.mjs";
+import {
+  GLYPH_CELL_H,
+  GLYPH_CELL_W,
+  GLYPH_FRAMES,
+  getActivityGlyphStrip,
+} from "../../../apps/desktop/src/renderer/components/ui/daexActivityGlyph.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.CDP_PORT ?? 9222);
@@ -32,14 +38,19 @@ const dutyPulse = '<span class="inline-flex motion-safe:animate-pulse"><span cla
 const breathe = '<span data-loop-clock="off" class="motion-safe:animate-[ade-session-working-breathe_2600ms_step-end_infinite]">Working</span>';
 const svgSpinner = '<svg class="animate-spin" width="14" height="14" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="2" fill="none" stroke-dasharray="20 20"/></svg>';
 // The chat's working indicator (components/ui/ThinkingIndicator.tsx): an
-// 80-frame 20 fps DAEX æ-morph strip stepped along + label sheen, all stepped
-// at 20/s on the compositor and off the step clock (`data-loop-clock="off"`,
-// so "css" and "clock" measure the same thing).
-const glyphStrip = () => Array.from({ length: 80 }, (_, frame) => {
-  const x = 32 * frame;
-  return `<path d="M${x + 7} 8 C${x + 11} 4 ${x + 17} 4 ${x + 16} 12 C${x + 15} 20 ${x + 8} 20 ${x + 7} 14 C${x + 11} 11 ${x + 21} 11 ${x + 25} 10 C${x + 26} 6 ${x + 20} 4 ${x + 17} 9 C${x + 15} 14 ${x + 19} 20 ${x + 25} 16" stroke="currentColor" stroke-opacity="0.7" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>`;
+// 80-frame 20 fps DAEX æ-morph strip built from the real `getActivityGlyphStrip`
+// generator + label sheen, all stepped at 20/s on the compositor and off the
+// step clock (`data-loop-clock="off"`, so "css" and "clock" measure the same thing).
+const glyphStrip = (kind = "working") => getActivityGlyphStrip(kind).map((frame) => {
+  const strokes = frame.strokes
+    .map((s) => `<path d="${s.d}" stroke="currentColor" stroke-opacity="${s.opacity}" stroke-width="${s.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/>`)
+    .join("");
+  const eyes = (frame.eyes ?? [])
+    .map((e) => `<ellipse cx="${e.cx}" cy="${e.cy}" rx="${e.rx}" ry="${e.ry}" fill="currentColor" fill-opacity="${e.opacity}"/>`)
+    .join("");
+  return `<g>${strokes}${eyes}</g>`;
 }).join("");
-const thinking = () => `<span class="ade-thinking-indicator inline-flex items-center gap-[0.45em] text-violet-300/80" data-loop-clock="off"><span class="ade-activity-glyph relative inline-block h-[1.2em] w-[1.6em] shrink-0 overflow-hidden"><span class="ade-thinking-glyph-strip absolute inset-y-0 left-0"><svg viewBox="0 0 2560 24" class="h-full w-full" fill="none">${glyphStrip()}</svg></span></span><span class="ade-thinking-label relative min-w-0 truncate font-medium">Working<span class="ade-thinking-sheen-window" data-label="Working" aria-hidden="true"></span></span></span>`;
+const thinking = (kind = "working") => `<span class="ade-thinking-indicator inline-flex items-center gap-[0.45em] text-violet-300/80" data-loop-clock="off"><span class="ade-activity-glyph relative inline-block h-[1.2em] w-[1.6em] shrink-0 overflow-hidden"><span class="ade-thinking-glyph-strip absolute inset-y-0 left-0"><svg viewBox="0 0 ${GLYPH_CELL_W * GLYPH_FRAMES} ${GLYPH_CELL_H}" class="h-full w-full" fill="none">${glyphStrip(kind)}</svg></span></span><span class="ade-thinking-label relative min-w-0 truncate font-medium">Working<span class="ade-thinking-sheen-window" data-label="Working" aria-hidden="true"></span></span></span>`;
 const CASES = {
   "header-pulse": '<span style="display:inline-block;width:6px;height:6px;border-radius:3px;background:#3c3;animation:activity-hdr-pulse 3s step-end infinite"></span>',
   // What a chat shows while its agent works: the thinking dots, a pulsing dot,
@@ -50,9 +61,9 @@ const CASES = {
   breathe: `${breathe}${breathe}${breathe}`,
   "svg-spinner": svgSpinner,
   shimmer: '<span class="ade-thinking-shimmer font-medium">Claude is thinking</span>',
-  // One running chat, and three side by side (split view).
-  thinking: thinking(0),
-  thinking3: `${thinking(1)}${thinking(2)}${thinking(3)}`,
+  // One running chat, and three side by side (split view, including subagent eyes).
+  thinking: thinking("working"),
+  thinking3: `${thinking("working")}${thinking("thinking")}${thinking("subagent")}`,
   "lane-spin": `<span class="inline-flex motion-safe:animate-[spin_3s_steps(180)_infinite]">${svgSpinner.replace(' class="animate-spin"', "")}</span>`,
 };
 const AS_CSS = "<style>#ade-loop-cost *, #ade-loop-cost *::before, #ade-loop-cost *::after { animation-iteration-count: 10000000 !important; }</style>";

@@ -3,7 +3,6 @@ import {
   DAEX_ACTIVITY_KINDS,
   GLYPH_FRAMES,
   getActivityGlyphStrip,
-  getRestingActivityGlyphFrame,
 } from "./daexActivityGlyph";
 import { resolveWorkingIndicatorKind } from "../chat/AgentChatMessageList";
 import type { ChatWorkLogEntry } from "../chat/chatTranscriptRows";
@@ -24,7 +23,6 @@ describe("daexActivityGlyph", () => {
       const strip = getActivityGlyphStrip(kind);
       expect(strip).toHaveLength(GLYPH_FRAMES);
       expect(getActivityGlyphStrip(kind)).toBe(strip);
-      expect(getRestingActivityGlyphFrame(kind)).toBe(strip[0]);
 
       for (const frame of strip) {
         expect(frame.strokes.length).toBeGreaterThan(0);
