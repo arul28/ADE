@@ -26,7 +26,11 @@ import type {
 } from "./cursorSdkProtocol";
 import {
   CURSOR_SDK_COMPACT_SKIPPED_KEY,
+  CURSOR_SDK_SHELL_OUTPUT_EVENT,
   type CursorSdkCompactSkipped,
+  type CursorSdkShellOutputWireEvent,
+  type CursorSdkGoalReading,
+  cursorSdkGoalFromCheckpoint,
   isCursorSdkBusyErrorText,
   isCursorSdkNothingToSummarizeText,
   CURSOR_SDK_TURN_TELEMETRY_KEY,
@@ -53,6 +57,7 @@ import {
   summarizeCursorHook,
 } from "./cursorSdkPolicy";
 import { ensureCursorSdkUserHook } from "./cursorSdkHooks";
+import { createCursorSdkShellOutputBuffer } from "./cursorSdkShellOutput";
 import {
   createCursorSdkRunTelemetry,
   cursorPreCompactHookEnabled,
@@ -809,10 +814,24 @@ async function sendPrompt(payload: CursorSdkSendPrompt): Promise<unknown> {
   const message = summarize ? null : await cursorSdkSendMessage(payload.promptText, payload.images);
   const mode = payload.mode ?? cursorSdkLocalAgentMode(initState.policy);
   const idempotencyKey = trimIdempotencyKey(payload.idempotencyKey);
+  // A running shell call's output, live. The run is known once `send` returns;
+  // a chunk posted before that has no run id, which the main process reads as
+  // the active turn's, as it does for every local event.
+  let shellOutputRun: { id: string; agentId: string } | null = null;
+  const shellOutput = createCursorSdkShellOutputBuffer((callId, text) => {
+    const event: CursorSdkShellOutputWireEvent = { type: CURSOR_SDK_SHELL_OUTPUT_EVENT, call_id: callId, text };
+    post({
+      type: "sdk_event",
+      event,
+      runtime: "local",
+      ...(shellOutputRun ? { runId: shellOutputRun.id, agentId: shellOutputRun.agentId } : {}),
+    });
+  });
   const sendOptions: SendOptionsWithAdeMode = {
     model: buildCursorModelSelection(payload.modelSdkId, payload.modelParams),
     mode,
     ...(idempotencyKey ? { idempotencyKey } : {}),
+    onDelta: ({ update }) => shellOutput.onDelta(update),
     // `local.force` expires a stuck active persisted run before starting this
     // message as a new follow-up. ADE's recovery re-send sets it after a run
     // went silent or died on the wire. A normal send must not expire a run that
@@ -841,12 +860,15 @@ async function sendPrompt(payload: CursorSdkSendPrompt): Promise<unknown> {
     ...(sdkRequestId ? { sdkRequestId } : {}),
   });
   const run = currentRun;
+  shellOutputRun = { id: run.id, agentId: run.agentId };
   // Hold a terminal ERROR status until after `wait()` so we can enrich it with
   // the run result/store detail (the streamed status often carries no detail).
   let heldErrorEvent: Record<string, unknown> | null = null;
   let streamErrorDetail: CursorSdkErrorDetail | undefined;
   try {
     for await (const event of run.stream()) {
+      // Output a shell call printed goes out before the event that follows it.
+      shellOutput.flushBefore(event);
       if (!heldErrorEvent && isTerminalErrorStatusEvent(event)) {
         heldErrorEvent = { ...(event as unknown as Record<string, unknown>) };
         continue;
@@ -880,7 +902,10 @@ async function sendPrompt(payload: CursorSdkSendPrompt): Promise<unknown> {
       },
     });
   }
+  shellOutput.flush();
   const settled: SdkRunResult = cursorSdkResultWithStreamFailure(await run.wait(), streamErrorDetail, "local");
+  // `wait()` can settle after a last delta the stream no longer carried.
+  shellOutput.flush();
   const settledStatus = settled && typeof settled === "object" ? (settled as { status?: unknown }).status : undefined;
   const errored = heldErrorEvent != null || settledStatus === "error";
   const compactionEnd = runTelemetry.endRun(
@@ -942,6 +967,8 @@ async function sendPrompt(payload: CursorSdkSendPrompt): Promise<unknown> {
       ...(runFailure.errorDetail ? { errorDetail: runFailure.errorDetail } : {}),
     });
   }
+  // One-shot callers (titles, commit messages) have no goal card.
+  const goal = payload.resetConversation ? undefined : await readLocalGoal(run.agentId);
   post({
     type: "run_result",
     result,
@@ -951,9 +978,47 @@ async function sendPrompt(payload: CursorSdkSendPrompt): Promise<unknown> {
     ...(sdkRequestId ? { sdkRequestId } : {}),
     ...(runFailure.errorCode ? { errorCode: runFailure.errorCode } : {}),
     ...(runFailure.errorDetail ? { errorDetail: runFailure.errorDetail } : {}),
+    ...(goal !== undefined ? { goal } : {}),
   });
   currentRun = null;
   return result;
+}
+
+/** A checkpoint read slower than this leaves the goal unread for the turn. */
+const LOCAL_GOAL_READ_TIMEOUT_MS = 2_000;
+const TIMED_OUT = Symbol("timed_out");
+
+/**
+ * The agent's goal after a run, from the latest checkpoint the SDK saved
+ * (`checkpointStore.loadLatest`, one local store read per turn end). Cursor's
+ * stream drops `create_goal` / `update_goal`, so this is how DAEX sees a goal
+ * and its status. Undefined when the read fails or is slow: the host then
+ * leaves the goal as it is.
+ */
+async function readLocalGoal(agentId: string): Promise<CursorSdkGoalReading | null | undefined> {
+  const checkpoints = localAgentPlatform?.checkpointStore;
+  if (!checkpoints || typeof checkpoints.loadLatest !== "function") return undefined;
+  const timeout: { timer: NodeJS.Timeout | null } = { timer: null };
+  try {
+    const checkpoint = await Promise.race([
+      checkpoints.loadLatest(agentId),
+      new Promise<typeof TIMED_OUT>((resolve) => {
+        timeout.timer = setTimeout(() => resolve(TIMED_OUT), LOCAL_GOAL_READ_TIMEOUT_MS);
+      }),
+    ]);
+    if (checkpoint === TIMED_OUT) return undefined;
+    return cursorSdkGoalFromCheckpoint(checkpoint);
+  } catch (error) {
+    post({
+      type: "log",
+      level: "debug",
+      message: "Cursor SDK goal read from the latest checkpoint failed.",
+      detail: { agentId, error: errorMessage(error) },
+    });
+    return undefined;
+  } finally {
+    if (timeout.timer) clearTimeout(timeout.timer);
+  }
 }
 
 async function cancelRun(): Promise<void> {
@@ -965,24 +1030,77 @@ async function cancelRun(): Promise<void> {
 }
 
 /**
- * Push a message into the live local run.
+ * Push a message into the live run.
  *
- * Only `currentRun` is eligible. Cloud runs are tracked separately in
- * `cloudRuns` and are never reached from here, so a cloud turn reports
- * `unsupported` and falls back to the queue.
+ * Without `cloudRunId` only `currentRun` (the local run) is eligible. With it,
+ * the Cursor Cloud run of that id in `cloudRuns` is steered (SDK 1.5.2:
+ * `client.steerRun`), see `steerCloudRun`.
  *
  * `Run.steer` is declared optional by the SDK, so a build without the method
  * reports `unsupported` too. Never throw for a missing channel: the caller's
  * fallback is a normal follow-up message, and an exception here would lose text
  * the user already typed.
  */
-async function steerRun(text: string): Promise<{ outcome: CursorSdkSteerOutcome }> {
+async function steerRun(text: string, cloudRunId?: string | null): Promise<{ outcome: CursorSdkSteerOutcome }> {
+  if (cloudRunId) return steerCloudRun(text, cloudRunId);
   const run = currentRun;
   if (!run || typeof run.steer !== "function") return { outcome: "unsupported" };
   const outcome = await run.steer(text);
   // The SDK's union is the two terminal values; anything else is treated as a
   // refusal so the host keeps ownership of the message.
   return { outcome: outcome === "complete_delivered" ? "complete_delivered" : "revert_to_followup" };
+}
+
+/**
+ * Steer a running Cursor Cloud run (SDK 1.5.2: `Run.steer` calls
+ * `client.steerRun(agentId, { prompt, delivery: "steer", runId })`).
+ *
+ * - `steered` → `complete_delivered`: the running turn has the message.
+ * - `queued` (the server made it a follow-up run instead): DAEX tracks only the
+ *   run it started, so the queued run is cancelled and the host sends the
+ *   message itself (`revert_to_followup`). If that cancel fails, or the server
+ *   named no run, the server still owns the message, so it is reported as
+ *   delivered rather than sent a second time.
+ * - An account without cloud steering (`FeatureUnavailableError`,
+ *   `feature_unavailable`) or any other error → `unsupported`: the host
+ *   stages the message and says so.
+ */
+async function steerCloudRun(text: string, cloudRunId: string): Promise<{ outcome: CursorSdkSteerOutcome }> {
+  const run = cloudRuns.get(cloudRunId)?.run;
+  if (!run || typeof run.steer !== "function") return { outcome: "unsupported" };
+  let outcome: Awaited<ReturnType<NonNullable<SdkRun["steer"]>>>;
+  try {
+    outcome = await run.steer(text);
+  } catch (error) {
+    const unavailable = isCursorSdkFeatureUnavailableText(errorMessage(error), errorCode(error))
+      || (error instanceof Error && error.name === "FeatureUnavailableError");
+    post({
+      type: "log",
+      level: unavailable ? "info" : "warn",
+      message: unavailable ? "Cursor Cloud steering is not available for this account" : "Cursor Cloud steer failed",
+      detail: { runId: cloudRunId, error: errorMessage(error), code: errorCode(error) ?? null },
+    });
+    return { outcome: "unsupported" };
+  }
+  if (outcome === "complete_delivered") return { outcome };
+  if (outcome === "revert_to_followup") return { outcome };
+  const queuedRun = outcome.run;
+  if (!queuedRun) {
+    post({ type: "log", level: "warn", message: "Cursor Cloud queued a steer as a follow-up run it did not name", detail: { runId: cloudRunId } });
+    return { outcome: "complete_delivered" };
+  }
+  try {
+    await queuedRun.cancel();
+    return { outcome: "revert_to_followup" };
+  } catch (error) {
+    post({
+      type: "log",
+      level: "warn",
+      message: "Cursor Cloud queued a steer as a follow-up run and it could not be cancelled",
+      detail: { runId: cloudRunId, queuedRunId: queuedRun.id, error: errorMessage(error) },
+    });
+    return { outcome: "complete_delivered" };
+  }
 }
 
 async function updatePolicy(policy: CursorSdkPermissionPolicy): Promise<void> {
@@ -1428,7 +1546,7 @@ async function dispatch(req: CursorSdkWorkerRequest): Promise<unknown> {
       await cancelRun();
       return {};
     case "steer":
-      return steerRun(req.payload.text);
+      return steerRun(req.payload.text, req.payload.cloudRunId);
     case "dispose":
       await dispose();
       return {};

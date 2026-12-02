@@ -94,7 +94,7 @@ can force `diff` or `conflict`.
 
 - `CodeViewer` (Monaco), `MarkdownViewer` (Preview↔Source; preview shows the dirty buffer when edited), `CsvViewer` (Table↔Source, Source only for a round-trippable payload).
 - `ImageViewer`: fit/zoom/pan; SVG Source is read-only and the picture is drawn only through `<img>`, so SVG script never runs. TIFF/HEIC convert to JPEG on a Mac (`app.convertImageToJpeg`, `sips`), else the open-externally card.
-- `MermaidViewer` (strict-mode render, keeps the last good render on error), `FontViewer` (bytes as a `FontFace`, never a URL fetch), `MediaViewer` (size-capped Blob URL), `PdfViewer`, Office viewers ([README › Office previews](./README.md#office-previews)), `DocumentViewer` (legacy Office: open in the OS default app), `LargeTextViewer`, `BinaryViewer`, `DiffViewer`.
+- `MermaidViewer` (strict-mode render, keeps the last good render on error), `FontViewer` (bytes as a `FontFace`, never a URL fetch), `MediaViewer` (size-capped Blob URL), `Model3dViewer` (GLB/glTF/FBX/USDZ/OBJ/STL with three.js, lazy-loaded; [chat › Generated media](../chat/README.md#generated-media)), `PdfViewer`, Office viewers ([README › Office previews](./README.md#office-previews)), `DocumentViewer` (legacy Office: open in the OS default app), `LargeTextViewer`, `BinaryViewer`, `DiffViewer`.
 
 Follow-up chunks use `readFileRange` through `ViewerProps.files` (the pinned
 API), never `window.ade.files`.

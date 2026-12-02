@@ -22,12 +22,14 @@ import { useAppStore } from "../../state/appStore";
 import {
   foreignLaneKey,
   machineBlockedReason,
+  personMachineCount,
   shouldShowMachineChips,
   useAllMachineLanes,
 } from "../../state/laneMachineRouting";
 import { HistoryLanePicker, type HistoryLanePickerGroup } from "./HistoryLanePicker";
 import { useMachineLabelForMachine } from "../cloudLane/useMachineLabelForMachine";
 import { ADE_CLOUD_NAME, isAccountAnsweredPin } from "../../../shared/adeCloud/binding";
+import { ADE_CLOUD_MACHINE_ID } from "../../../shared/adeCloudMachine";
 import type { HistorySurface } from "./timelineTypes";
 import { cn } from "../ui/cn";
 import { Banner } from "../ui/notice";
@@ -250,10 +252,11 @@ export function TimelineToolbar({
   // the project spans more than one. Option values are lane row keys — the
   // bare id on the tab's machine, `machineId:laneId` elsewhere.
   const allMachineLanes = useAllMachineLanes(surface === "commits");
-  const multiMachine = shouldShowMachineChips(allMachineLanes.machines.length);
+  const multiMachine = shouldShowMachineChips(personMachineCount(allMachineLanes.machines));
+  const hasMultipleUnderlyingMachines = allMachineLanes.machines.length > 1;
   const machineLabelFor = useMachineLabelForMachine();
   const laneGroups = useMemo<HistoryLanePickerGroup[]>(() => {
-    if (!multiMachine) {
+    if (!hasMultipleUnderlyingMachines) {
       return [{
         key: "current",
         machineName: "",
@@ -274,15 +277,30 @@ export function TimelineToolbar({
         disabledReason: machine.isActiveBinding || isAccountAnsweredPin(machine.pin) ? null : machineBlockedReason(machine),
         options,
       };
-      // ADE Cloud is one machine: its readable lane computers share one group.
-      const cloudGroup = group.machineName === ADE_CLOUD_NAME && group.disabledReason == null
-        ? groups.find((other) => other.machineName === ADE_CLOUD_NAME && other.disabledReason == null)
-        : undefined;
-      if (cloudGroup) cloudGroup.options = [...cloudGroup.options, ...options];
-      else groups.push(group);
+      // ADE Cloud is one machine: its lane computers share one group, decided
+      // by the machine (`isAdeCloud`), never by its label. Readable lanes win:
+      // a computer that can't be read now (redialling) only shows, blocked,
+      // while no cloud lane can be read.
+      if (!machine.isAdeCloud) {
+        groups.push(group);
+        continue;
+      }
+      const cloudGroup = groups.find((other) => other.key === ADE_CLOUD_MACHINE_ID);
+      if (!cloudGroup) {
+        groups.push({ ...group, key: ADE_CLOUD_MACHINE_ID, machineName: ADE_CLOUD_NAME });
+      } else if (group.disabledReason == null && cloudGroup.disabledReason != null) {
+        cloudGroup.disabledReason = null;
+        cloudGroup.options = options;
+      } else if ((group.disabledReason == null) === (cloudGroup.disabledReason == null)) {
+        cloudGroup.options = [...cloudGroup.options, ...options];
+      }
+    }
+    // Single person-machine (e.g. only DAEX Cloud lane computers): flat list, no heading.
+    if (!multiMachine && groups.length === 1) {
+      groups[0]!.machineName = "";
     }
     return groups;
-  }, [allMachineLanes, lanes, machineLabelFor, multiMachine]);
+  }, [allMachineLanes, hasMultipleUnderlyingMachines, lanes, machineLabelFor, multiMachine]);
   const laneSelectValue = focusLaneId
     ? focusLaneMachineId ? foreignLaneKey(focusLaneMachineId, focusLaneId) : focusLaneId
     : "";

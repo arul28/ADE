@@ -14978,9 +14978,10 @@ final class ADETests: XCTestCase {
     )
     var cursorCloudSummary = makeAgentChatSessionSummary(provider: "cursor", status: "active")
     cursorCloudSummary.cursorCloudAgentId = "cloud-agent-1"
+    // SDK 1.5.2 steers a Cursor Cloud run too, so a cloud chat keeps inline.
     XCTAssertEqual(
       workChatManualSteerDispatchModes(session: nil, summary: cursorCloudSummary, hostSupportsOpenCodeSteer: true),
-      [.interrupt]
+      [.inline, .interrupt]
     )
     // Host pin wins: leftover agent id on a local session must keep inline.
     cursorCloudSummary.cursorRuntime = "local"
@@ -22075,6 +22076,22 @@ final class ADETests: XCTestCase {
       providerId: "openai-codex",
       modelId: "gpt-5.4/preview"
     ))
+  }
+
+  /// The machine's Copilot Auto tiers (`copilotAutoTiers` on the Auto model)
+  /// decode from the brain's list, a bad row never fails it, and they drive
+  /// the phone's Auto pills; an older brain that reports none keeps Standard
+  /// and Intelligence.
+  func testCopilotAutoTiersFromTheMachineDecodeAndDriveThePicker() throws {
+    let json = #"{"id":"github-copilot/auto","displayName":"Auto","isDefault":true,"copilotAutoTiers":[{"tier":"standard","label":"Standard","enabled":true,"multiPass":false},{"tier":"max","label":"Max","enabled":false,"reason":"Not on this plan","multiPass":true},7,{"tier":"efficiency","label":"Efficiency"}]}"#
+    let model = try JSONDecoder().decode(AgentChatModelInfo.self, from: Data(json.utf8))
+    let options = workCopilotAutoTierOptions(reported: model.copilotAutoTiers ?? [], selected: "standard")
+    XCTAssertEqual(options.map(\.tier), ["standard", "max"])
+    XCTAssertEqual(options.last?.enabled, false)
+    XCTAssertEqual(options.last?.reason, "Not on this plan")
+    XCTAssertEqual(workCopilotAutoTierOptions(reported: [], selected: nil).map(\.tier), ["balance", "intelligence"])
+    // A saved tier the list lacks stays shown, so it is not lost.
+    XCTAssertEqual(workCopilotAutoTierOptions(reported: [], selected: "high").map(\.tier), ["balance", "intelligence", "high"])
   }
 
   func testPiHostCatalogKeepsCanonicalAndRuntimeModelMetadata() {

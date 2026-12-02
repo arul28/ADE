@@ -2995,6 +2995,13 @@ function migrate(db: MigrationDb, rawDb: DatabaseSyncType) {
       foreign key(parent_lane_id) references lanes(id)
     )
   `);
+  // Who made the lane (`LaneCreator` JSON: person / agent / automation / cli),
+  // written once at creation; null for unknown. `lanes` is a phone-critical
+  // CRR, so the column is only ever added (cr-sqlite's begin/commit alter in
+  // `safeAddColumn`), never in the create above, and iOS adds the same
+  // nullable column (DatabaseBootstrap.sql + Database.swift `ensureColumn`):
+  // a phone without it fails to apply the lane changes that carry it.
+  safeAddColumn(db, "alter table lanes add column created_by_json text");
   db.run("create index if not exists idx_lanes_project_id on lanes(project_id)");
   db.run("create index if not exists idx_lanes_project_type on lanes(project_id, lane_type)");
   db.run("create index if not exists idx_lanes_project_parent on lanes(project_id, parent_lane_id)");
@@ -4432,6 +4439,11 @@ function migrate(db: MigrationDb, rawDb: DatabaseSyncType) {
   // the host; null on every older row, which reads as the host's own user. A
   // nullable column, so an older peer defers it like the columns above.
   safeAddColumn(db, "alter table prompt_stashes add column author_json text");
+  // 1 when the person wrote the draft on a person's surface (the desktop, a
+  // paired phone or web client), so its delivery counts as theirs. Set only
+  // by the host from the caller's connection; an edit from anywhere else
+  // clears it. Nullable, so an older peer defers it like the columns above.
+  safeAddColumn(db, "alter table prompt_stashes add column created_by_person integer");
   // Local-only (LOCAL_ONLY_CRR_EXCLUDED_TABLES): the host's own lane share rights.
   ensureLaneShareRightsSchema(db);
   db.run("create index if not exists idx_prompt_stashes_created on prompt_stashes(created_at)");

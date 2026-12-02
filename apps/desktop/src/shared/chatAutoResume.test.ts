@@ -16,6 +16,7 @@ import {
   nextRestartResumeStreak,
   restartResumeHold,
   chatRestartResumePrompt,
+  cliRestartMessage,
   cliRestartResumePrompt,
   restartCauseForChat,
 } from "./chatAutoResume";
@@ -199,6 +200,22 @@ describe("restart resume streak and hold", () => {
     ["names an open question before the setting", { ...base, continueEnabled: false, awaitingUser: true }, "awaiting_user"],
   ] as const)("hold: %s", (_label, args, hold) => {
     expect(restartResumeHold(args)).toBe(hold);
+  });
+
+  // A reopened CLI's message spends a turn: only one that was not idle gets one.
+  const cli = { stoppedForGood: false, midTurn: false, awaitingUser: false, guessedTurn: false };
+  it.each([
+    ["an idle CLI reopens silently", cli, null],
+    ["a turn or background agents at work continue", { ...cli, midTurn: true }, "continue"],
+    ["a CLI waiting on the person hears what happened", { ...cli, awaitingUser: true }, "inform"],
+    ["a turn guessed from output hears what happened", { ...cli, guessedTurn: true }, "inform"],
+    ["at work and waiting continues", { ...cli, midTurn: true, awaitingUser: true }, "continue"],
+    ["a stop for good says nothing", { ...cli, stoppedForGood: true, midTurn: true, awaitingUser: true }, null],
+    ["a never-prompted CLI says nothing, whatever its row said", { ...cli, neverPrompted: true, awaitingUser: true, guessedTurn: true, midTurn: true }, null],
+    ["a vendor's consent or first-run prompt is no wait on the person", { ...cli, awaitingUser: true, vendorPrompt: true }, null],
+    ["a turn guessed from output still hears what happened beside a vendor prompt", { ...cli, awaitingUser: true, vendorPrompt: true, guessedTurn: true }, "inform"],
+  ] as const)("CLI restart message: %s", (_label, state, message) => {
+    expect(cliRestartMessage(state)).toBe(message);
   });
 });
 

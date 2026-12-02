@@ -145,7 +145,10 @@ extension WorkRootListScreen {
     )
     let selectedStatusSnapshot = selectedStatus
     let selectedLaneIdSnapshot = selectedLaneId
-    let machineFilterSnapshot = workParseMachineFilter(machineFilterStorage)
+    let machineFilterSnapshot = workExpandMachineFilter(
+      workParseMachineFilter(machineFilterStorage),
+      options: inputs.machineFilterOptions
+    )
     let searchTextSnapshot = searchText
     let outputSearchBySessionId = workSessionOutputSearchIndexBySessionId(
       buffers: searchTextSnapshot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [:] : syncService.terminalBuffers

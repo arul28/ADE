@@ -14,7 +14,8 @@
  * Everything resolves and downloads in the process it runs in, so callers run
  * it on the machine that owns the lane: the PTY host lives there already.
  */
-import { pinnedToolDownload } from "../../../../../ade-cli/src/services/tools/onDemand";
+import path from "node:path";
+import { pinnedToolDownload, warnPinnedToolFetch } from "../../../../../ade-cli/src/services/tools/onDemand";
 import { getPinnedToolStatus, resolvePinnedTool } from "../../../../../ade-cli/src/services/tools/pinnedTool";
 import { CODEX_NO_UPDATE_CHECK_ARGS, PINNED_PROVIDER_TOOLS, codexLinuxShellArgs, pinnedToolSelfUpdateEnv } from "../../../shared/pinnedToolSpawnEnv";
 import type { TerminalToolType } from "../../../shared/types";
@@ -288,6 +289,51 @@ function startDownloads(provider: PinnedCliProvider): Promise<void> | null {
   return pending.length ? Promise.all(pending).then(() => undefined) : null;
 }
 
+/** Tools already logged as running their previous pin in this process. */
+const previousPinLogged = new Set<string>();
+
+/**
+ * A terminal about to run a copy that is already here: record the use, and
+ * when the copy is the previous pin (an update moved the pin and the new one
+ * is not downloaded yet), start the current pin's download behind it and say
+ * so once. Without this a terminal-only tool never counted as used, so the
+ * startup fetch skipped it and the previous copy ran with nothing logged.
+ * Never awaited, never throws.
+ */
+function refreshReadyPinnedCli(provider: PinnedCliProvider, cli: PinnedProviderCli): void {
+  if (provider === "muse") return; // Muse keeps its own fetch and use record.
+  for (const { tool } of PROVIDER_CLIS[provider].tools) {
+    try {
+      const resolved = resolvePinnedTool(tool);
+      const runsPrevious = resolved?.previous === true
+        && [cli.command, ...cli.leadingArgs].some((part) => isInsideDir(part, resolved.dir));
+      // Records the use; downloads only when the current pin is missing here.
+      const download = pinnedToolDownload(tool);
+      if (runsPrevious && !previousPinLogged.has(tool)) {
+        previousPinLogged.add(tool);
+        warnPinnedToolFetch("tools.previous_pin_running", {
+          tool,
+          provider,
+          runningVersion: resolved.version,
+          pinnedVersion: getPinnedToolStatus(tool).version,
+          downloading: download != null,
+        });
+      }
+    } catch (error) {
+      warnPinnedToolFetch("tools.terminal_refresh_failed", {
+        tool,
+        provider,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}
+
+function isInsideDir(candidate: string, dir: string): boolean {
+  const relative = path.relative(path.resolve(dir), path.resolve(candidate));
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
 /** The one sentence for a CLI that cannot run here. */
 function blockerSentence(provider: PinnedCliProvider): string {
   if (provider === "muse") {
@@ -328,7 +374,10 @@ export function pinnedProviderCliStateSentence(provider: PinnedCliProvider): str
 export function pinnedProviderCliState(provider: PinnedCliProvider): PinnedProviderCliState {
   const label = PROVIDER_CLIS[provider].label;
   const cli = resolvePinnedProviderCli(provider);
-  if (cli) return { kind: "ready", cli };
+  if (cli) {
+    refreshReadyPinnedCli(provider, cli);
+    return { kind: "ready", cli };
+  }
   const done = startDownloads(provider);
   if (done) return { kind: "downloading", label, done };
   return { kind: "blocked", label, message: blockerSentence(provider) };

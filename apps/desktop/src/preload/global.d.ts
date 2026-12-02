@@ -7,6 +7,7 @@ import type {
 } from "../shared/chatFallbackChain";
 import type { RendererMemorySnapshot } from "../shared/types/rendererMemory";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
+import type { ProviderMachineSettingsSnapshot, ProviderMachineSettingsUpdate, ProviderMachineSettingsUpdateResult } from "../shared/providerMachineSettings";
 import type { ChatDeviceSourcesResult, ChatSetDeviceSourceArgs } from "../shared/types/deviceSources";
 import type { AccountProjectChangeResult, AccountProjectListResult } from "../shared/accountProject";
 import type { AccountCloudLaunchesBridge, CloudLaunchFreeModelResult, CloudRemoteSignInStatus } from "../shared/accountCloudLaunches";
@@ -116,6 +117,12 @@ import type {
   ClaudePluginUiGetArgs,
   ClaudePluginUiSnapshot,
 } from "../shared/claudePluginUi";
+import type {
+  CopilotShellAuthAnswerArgs,
+  CopilotShellAuthAnswerResult,
+  CopilotShellAuthGetArgs,
+  CopilotShellAuthPrompt,
+} from "../shared/copilotShellAuth";
 import type {
   AppleDeviceAttachArgs,
   AppleDeviceStartArgs,
@@ -381,7 +388,7 @@ import type {
   AgentToolsCacheSnapshot,
   AgentChatApproveArgs,
   AgentChatArchiveArgs,
-  AgentChatCodexClearGoalArgs,
+  AgentChatGoalArgs,
   AgentChatCodexRealtimeStartArgs,
   AgentChatCodexRealtimeStartResult,
   AgentChatCodexRealtimeStopArgs,
@@ -390,7 +397,6 @@ import type {
   AgentChatCodexResetMemoryArgs,
   AgentChatCodexTerminateBackgroundTerminalArgs,
   AgentChatCodexGetGoalArgs,
-  AgentChatCodexSetGoalArgs,
   AgentChatCodexSetGoalStatusArgs,
   AgentChatCreateArgs,
   AgentChatCreateAndSendArgs,
@@ -494,6 +500,7 @@ import type {
   AgentChatCancelScheduledWorkResult,
   AgentChatClaudePlugin,
   AgentChatClaudePluginsArgs,
+  AgentChatCodexHook,
   AgentChatCodexPlugin,
   AgentChatCodexPluginsArgs,
   AgentChatReloadClaudePluginsArgs,
@@ -909,6 +916,8 @@ import type {
   PtyCreateArgs,
   PtyCreateResult,
   PtyDisposeArgs,
+  PtyReleaseSignInHoldArgs,
+  PtyReleaseSignInHoldResult,
   PtyDisposeResult,
   PtyResumeSessionArgs,
   PtyResumeSessionResult,
@@ -1923,6 +1932,9 @@ declare global {
          */
         getContinueAfterRestart: (pin?: OpenProjectBinding | null) => Promise<{ enabled: boolean }>;
         setContinueAfterRestart: (enabled: boolean, pin?: OpenProjectBinding | null) => Promise<{ enabled: boolean }>;
+        /** Provider behavior on one machine (`shared/providerMachineSettings.ts`); null pin is This computer. */
+        getProviderMachineSettings: (pin?: OpenProjectBinding | null) => Promise<ProviderMachineSettingsSnapshot>;
+        setProviderMachineSettings: (update: ProviderMachineSettingsUpdate, pin?: OpenProjectBinding | null) => Promise<ProviderMachineSettingsUpdateResult>;
         /**
          * The update track a machine saved (`~/.ade/update-track.json`), or
          * null when it follows its build. Unpinned: This computer.
@@ -1938,9 +1950,11 @@ declare global {
         ensureMuseBinary: (pin?: OpenProjectBinding | null) => Promise<MuseBinaryStatus>;
         /**
          * ADE's pinned copy of a provider's tool on the machine `pin` names.
+         * `open`: a model surface opened the provider's page, so that machine
+         * starts a missing copy it shows signs of using (an older host ignores it).
          * Optional: an older preload predates it, so callers guard.
          */
-        pinnedToolStatus?: (args: { provider: string }, pin?: OpenProjectBinding | null) => Promise<PinnedProviderToolStatus>;
+        pinnedToolStatus?: (args: { provider: string; open?: boolean }, pin?: OpenProjectBinding | null) => Promise<PinnedProviderToolStatus>;
         /**
          * What a provider's agent receives when a lane chat starts on the
          * machine `pin` names. Optional: an older preload predates it.
@@ -3209,6 +3223,10 @@ declare global {
           args: AgentChatCodexPluginsArgs | undefined,
           pin: OpenProjectBinding,
         ) => Promise<AgentChatCodexPlugin[]>;
+        listCodexHooks: (
+          args: AgentChatCodexPluginsArgs | undefined,
+          pin: OpenProjectBinding,
+        ) => Promise<AgentChatCodexHook[]>;
         reloadClaudePlugins: (
           args: AgentChatReloadClaudePluginsArgs,
           pin: OpenProjectBinding,
@@ -3293,6 +3311,11 @@ declare global {
         claudePluginUi?: {
           get: (args: ClaudePluginUiGetArgs, pin: OpenProjectBinding) => Promise<ClaudePluginUiSnapshot>;
           act: (args: ClaudePluginUiActArgs, pin: OpenProjectBinding) => Promise<ClaudePluginUiActResult>;
+        };
+        /** Copilot shell password prompts, on the chat's machine. Absent in a client that shows none. */
+        copilotShellAuth?: {
+          get: (args: CopilotShellAuthGetArgs, pin: OpenProjectBinding) => Promise<CopilotShellAuthPrompt[]>;
+          answer: (args: CopilotShellAuthAnswerArgs, pin: OpenProjectBinding) => Promise<CopilotShellAuthAnswerResult>;
         };
         threadComments: {
           list: (args: ChatThreadCommentListArgs, pin: OpenProjectBinding) => Promise<ChatThreadComment[]>;
@@ -3380,21 +3403,24 @@ declare global {
           },
           pin: OpenProjectBinding,
         ) => Promise<AgentChatEventHistoryPage>;
+        /**
+         * The chat's goal, every provider whose profile has goals. Each call
+         * goes to the chat's machine by `pin`; answers with the goal on record.
+         */
+        goal: {
+          set: (args: AgentChatGoalArgs, pin: OpenProjectBinding) => Promise<import("../shared/chatGoals").ChatGoal | null>;
+          edit: (args: AgentChatGoalArgs, pin: OpenProjectBinding) => Promise<import("../shared/chatGoals").ChatGoal | null>;
+          pause: (args: AgentChatGoalArgs, pin: OpenProjectBinding) => Promise<import("../shared/chatGoals").ChatGoal | null>;
+          resume: (args: AgentChatGoalArgs, pin: OpenProjectBinding) => Promise<import("../shared/chatGoals").ChatGoal | null>;
+          clear: (args: AgentChatGoalArgs, pin: OpenProjectBinding) => Promise<import("../shared/chatGoals").ChatGoal | null>;
+        };
         codex: {
           getGoal: (
             args: AgentChatCodexGetGoalArgs,
             pin: OpenProjectBinding,
           ) => Promise<CodexThreadGoal | null>;
-          setGoal: (
-            args: AgentChatCodexSetGoalArgs,
-            pin: OpenProjectBinding,
-          ) => Promise<CodexThreadGoal | null>;
           setGoalStatus: (
             args: AgentChatCodexSetGoalStatusArgs,
-            pin: OpenProjectBinding,
-          ) => Promise<CodexThreadGoal | null>;
-          clearGoal: (
-            args: AgentChatCodexClearGoalArgs,
             pin: OpenProjectBinding,
           ) => Promise<CodexThreadGoal | null>;
           /** Experimental: relay a WebRTC offer for Codex voice; returns the SDP answer. */
@@ -4730,6 +4756,11 @@ declare global {
           args: SetDefaultTerminalShellArgs,
           pin?: OpenProjectBinding | null,
         ) => Promise<TerminalShellSettings>;
+        /** End a tracked CLI's wait on its sign-in, on the CLI's machine (`signInNeeded`). */
+        releaseSignInHold: (
+          args: PtyReleaseSignInHoldArgs,
+          pin?: OpenProjectBinding | null,
+        ) => Promise<PtyReleaseSignInHoldResult>;
         setDataSubscriptions: (
           args: { ptyIds: string[] },
           pin: OpenProjectBinding,

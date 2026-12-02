@@ -41,6 +41,7 @@ import {
   type HostSleepNoticeShape,
 } from "../../../shared/hostSleepNotice";
 import { isLegacyProviderRetryNotice } from "../../../shared/providerRetryPresentation";
+import { isDroppedSteerDeliveryState, isSettledSteerDeliveryState, isSteerDeliveringNotice } from "../../../shared/chatTranscript";
 import { groupStoppedSubagentResultCards, subagentResultKey, subagentSpawnKey } from "./chatSubagentCardGrid";
 import { groupedEnvelopeTurnId } from "./chatTranscriptTurnFolds";
 import { computerUseEntryWroteImage } from "./chatComputerUseRows";
@@ -99,6 +100,8 @@ export type ChatWorkLogEntry = {
   output?: string;
   /** Characters cut from the front of a long live `output` (`LIVE_WORK_LOG_OUTPUT_MAX_CHARS`). */
   outputOmittedChars?: number;
+  /** The command event's `outputMode`, read by the merge into an earlier row and not kept. */
+  outputMode?: "whole" | "tail";
   localUrls?: ReadonlyArray<ChatLocalhostUrl>;
   cwd?: string;
   query?: string;
@@ -1694,11 +1697,24 @@ type MergedWorkLogOutput = { output: string; omitted: number; scan: OutputUrlSca
 /**
  * `mergeStreamingText` for a row's output, aware of the part a trim already
  * dropped: a provider that resends the whole output so far still reads as a
- * resend, not as new text to append.
+ * resend, not as new text to append. `mode` is the event's `outputMode`.
  */
-function mergeWorkLogOutput(previous: ChatWorkLogEntry, incoming: string): MergedWorkLogOutput {
+function mergeWorkLogOutput(
+  previous: ChatWorkLogEntry,
+  incoming: string,
+  mode?: ChatWorkLogEntry["outputMode"],
+): MergedWorkLogOutput {
   const existing = previous.output ?? "";
   const omitted = previous.outputOmittedChars ?? 0;
+  if (
+    mode === "whole"
+    || (mode === "tail" && !omitted && incoming.length >= existing.length && incoming.endsWith(existing))
+  ) {
+    // The whole output, or the end of it for a row that holds only its end.
+    return mergeWorkLogOutput({ ...previous, output: "", outputOmittedChars: 0 }, incoming);
+  }
+  // A tail the row does not end with: the row already has more than it.
+  if (mode === "tail") incoming = "";
   const previousScan = outputUrlScanByEntry.get(previous)
     ?? scanAppendedOutputUrls(EMPTY_OUTPUT_URL_SCAN, existing);
   let output: string;
@@ -1920,6 +1936,43 @@ function shouldMergeTextRows(
   return !previous.turnId && !next.turnId && !previous.itemId && !next.itemId;
 }
 
+/** How far back a late fragment looks: the turn end's receipts, then the reply's own rows. */
+const ENDED_TURN_RECEIPT_ROWS = 6;
+const ENDED_TURN_REPLY_SCAN_ROWS = 40;
+
+/**
+ * The text row a fragment continues when it arrives after its own turn's
+ * `done`: the same turn, the same message, with only that turn's receipts
+ * (the `done`, an interrupt receipt, a notice) after it. -1 otherwise.
+ */
+function endedTurnTextRowIndex(
+  rows: readonly ChatTranscriptRenderEnvelope[],
+  event: Extract<AgentChatEvent, { type: "text" }>,
+): number {
+  const turnId = event.turnId;
+  if (!turnId) return -1;
+  let index = rows.length - 1;
+  let doneIndex = -1;
+  for (; index >= 0 && index >= rows.length - ENDED_TURN_RECEIPT_ROWS; index -= 1) {
+    const candidate = rows[index]!.event;
+    if (candidate.type === "done") {
+      if (candidate.turnId === turnId) doneIndex = index;
+      break;
+    }
+    if (candidate.type === "text" || candidate.type === "user_message") return -1;
+    const candidateTurnId = (candidate as { turnId?: string }).turnId;
+    if (candidateTurnId && candidateTurnId !== turnId) return -1;
+  }
+  if (doneIndex < 0) return -1;
+  for (index = doneIndex - 1; index >= 0 && index >= doneIndex - ENDED_TURN_REPLY_SCAN_ROWS; index -= 1) {
+    const candidate = rows[index]!.event;
+    if (candidate.type === "user_message" || candidate.type === "done") return -1;
+    if (candidate.type !== "text") continue;
+    return candidate.turnId === turnId && shouldMergeTextRows(candidate, event) ? index : -1;
+  }
+  return -1;
+}
+
 function buildCollapseKey(
   prefix: string,
   event: { turnId?: string; itemId?: string; logicalItemId?: string },
@@ -2030,6 +2083,7 @@ function buildCommandWorkLogEvent(
       label: event.source === "userShell" ? "User shell" : "Shell",
       command: event.command,
       output: event.output,
+      ...(event.outputMode ? { outputMode: event.outputMode } : {}),
       cwd: event.cwd,
       tone: deriveTone(event.status, "info"),
       status: event.status,
@@ -2223,7 +2277,7 @@ function mergeFileChanges(
 function mergeWorkLogEntries(previous: ChatWorkLogEntry, next: ChatWorkLogEntry): ChatWorkLogEntry {
   const merged = typeof previous.output !== "string" && typeof next.output !== "string"
     ? undefined
-    : mergeWorkLogOutput(previous, next.output ?? "");
+    : mergeWorkLogOutput(previous, next.output ?? "", next.outputMode);
   const mergedOutput = merged?.output;
 
   const changedFiles = mergeFileChanges(previous.changedFiles, next.changedFiles);
@@ -2237,10 +2291,11 @@ function mergeWorkLogEntries(previous: ChatWorkLogEntry, next: ChatWorkLogEntry)
     ? previous.label
     : (next.label || previous.label);
 
-  const { outputOmittedChars: _previousOmitted, ...previousRest } = previous;
+  const { outputOmittedChars: _previousOmitted, outputMode: _previousMode, ...previousRest } = previous;
+  const { outputMode: _outputMode, ...nextRest } = next;
   return withLocalhostUrls({
     ...previousRest,
-    ...next,
+    ...nextRest,
     createdAt: previous.createdAt,
     label,
     tone: next.status === "failed" ? "error" : next.tone ?? previous.tone,
@@ -3238,6 +3293,10 @@ export function appendCollapsedChatTranscriptEvent(
   // A restart resume's "Woke at" line: the restart notice already says the
   // agent continues.
   if (event.type === "scheduled_work_update" && isRestartResumeScheduleId(event.id)) return;
+  // A permission DAEX answered itself in Full access (an ACP chat saved before
+  // those stopped being written): a bare "Accepted" card per tool call, with
+  // the tool's own row already beside it (ADE-303).
+  if (event.type === "approval_request" && readRecord(event.detail)?.autoApproved === true) return;
 
   if (event.type === "user_message") {
     const steerId = event.steerId?.trim();
@@ -3246,6 +3305,38 @@ export function appendCollapsedChatTranscriptEvent(
       : undefined;
     const existingIndex = steerId ? context?.userMessageRowIndexBySteer.get(steerId) : undefined;
     const existing = existingIndex != null ? rows[existingIndex] : null;
+    // A message that waited in a queue and now reaches the agent: its bubble
+    // belongs where the agent took it (the start of its own turn, or, for
+    // Copilot's queue, the point its `user.message` arrived), not where it
+    // was queued inside the turn that was running then. Codex stamps the
+    // queued row with that running turn; DAEX's own queue stamps none. Leave
+    // the old spot and append here with what the queued row carried.
+    if (
+      context
+      && existingIndex != null
+      && existing?.event.type === "user_message"
+      && existing.event.deliveryState === "queued"
+      && (
+        event.deliveryState === "inline"
+        || (event.deliveryState === "delivered" && Boolean(event.turnId) && event.turnId !== existing.event.turnId)
+      )
+    ) {
+      const queuedEvent = existing.event;
+      removeCollapsedTranscriptRow(rows, context, existingIndex);
+      appendCollapsedChatTranscriptEvent(rows, {
+        ...envelope,
+        event: {
+          ...queuedEvent,
+          ...event,
+          text: event.text || queuedEvent.text,
+          displayText: event.displayText ?? queuedEvent.displayText,
+          attachments: event.attachments ?? queuedEvent.attachments,
+          contextAttachments: event.contextAttachments ?? queuedEvent.contextAttachments,
+          metadata: event.metadata ?? queuedEvent.metadata,
+        },
+      }, rowKey, context);
+      return;
+    }
     if (existingIndex != null && existing?.event.type === "user_message") {
       rows[existingIndex] = {
         ...existing,
@@ -3534,6 +3625,15 @@ export function appendCollapsedChatTranscriptEvent(
     context?.errorKeysByTurn.add(semanticKey);
   }
 
+  // A goal that ended is said once, by its `goal_reached` / `goal_blocked`
+  // notice; the goal event beside it only moves the goal's state.
+  if (
+    (event.type === "goal_updated" || event.type === "codex_goal_updated" || event.type === "claude_goal_cleared")
+    && event.announced === true
+  ) {
+    return;
+  }
+
   if (event.type === "system_notice") {
     // Automatic retries are live provider health, not conversation content.
     // Hide this legacy durable shape during replay so old transcripts upgrade
@@ -3649,6 +3749,21 @@ export function appendCollapsedChatTranscriptEvent(
         },
       };
       return;
+    }
+    // The last words of a reply that a Stop cut: the turn's `done` went out
+    // at once, and the provider flushed the rest of its stream after it
+    // (live pass 15: Claude's "ander in l" showed as a turn of its own). They
+    // join the reply they belong to, in place, so no index moves.
+    const lateIndex = endedTurnTextRowIndex(rows, event);
+    if (lateIndex >= 0) {
+      const target = rows[lateIndex]!;
+      if (target.event.type === "text") {
+        rows[lateIndex] = {
+          ...target,
+          event: { ...target.event, text: `${target.event.text}${event.text}` },
+        };
+        return;
+      }
     }
   }
 
@@ -3789,6 +3904,28 @@ export function appendCollapsedChatTranscriptEvent(
         title: event.title ?? previous.title,
       };
       rows[index] = { ...rows[index]!, imageViewSiblings: nextSiblings };
+      return;
+    }
+  }
+  if (event.type === "generated_media") {
+    // A background job settles turns after it started (OpenCode
+    // `generate_video`), often with no turn of its own: the update lands on
+    // the card it started, by item id alone, and the card keeps its place.
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      const previous = rows[index]!;
+      if (previous.event.type !== "generated_media" || previous.event.itemId !== event.itemId) continue;
+      rows[index] = {
+        ...previous,
+        event: {
+          ...previous.event,
+          ...event,
+          turnId: previous.event.turnId ?? event.turnId,
+          prompt: event.prompt ?? previous.event.prompt,
+          paths: event.paths?.length ? event.paths : previous.event.paths,
+          posterPath: event.posterPath ?? previous.event.posterPath,
+          url: event.url ?? previous.event.url,
+        },
+      };
       return;
     }
   }
@@ -3991,6 +4128,23 @@ export function appendCollapsedChatTranscriptEvent(
       timestamp: envelope.timestamp,
       event: toContextCompactChatEvent(incoming),
     });
+    return;
+  }
+
+  // ── Codex auto-review: ONE row per review ──
+  // The verdict replaces the "checking" row it settles (same review id),
+  // whatever order they arrive in, so the spinner never outlives its review.
+  if (event.type === "auto_approval_review") {
+    const reviewKey = event.reviewId?.trim() || event.targetItemId;
+    const reviewRowKey = `auto-review:${reviewKey}`;
+    const existingIndex = rows.findIndex((candidate) => candidate.key === reviewRowKey);
+    if (existingIndex >= 0) {
+      const existing = rows[existingIndex]!.event;
+      if (existing.type === "auto_approval_review" && existing.reviewStatus === "completed" && event.reviewStatus !== "completed") return;
+      rows[existingIndex] = { ...rows[existingIndex]!, timestamp: envelope.timestamp, event };
+      return;
+    }
+    rows.push({ key: reviewRowKey, timestamp: envelope.timestamp, event });
     return;
   }
 
@@ -4623,7 +4777,29 @@ function rowDrawsVisibleItem({ event }: ChatTranscriptRenderEnvelope): boolean {
 export function filterVisibleTranscriptRows(
   rows: readonly ChatTranscriptRenderEnvelope[],
 ): ChatTranscriptRenderEnvelope[] {
-  return foldQuietNoticeLines(foldSpawnCompletionLines(foldSelfHealedFailures(rows.filter(rowDrawsVisibleItem))));
+  return foldQuietNoticeLines(foldSpawnCompletionLines(foldSelfHealedFailures(dropDeliveredSteerNotices(rows.filter(rowDrawsVisibleItem)))));
+}
+
+/**
+ * "Delivering your queued message..." says a staged message is on its way;
+ * once the message itself is in the transcript (its row carries the same
+ * steer id) the notice has nothing left to say, and it used to stay for good.
+ */
+function dropDeliveredSteerNotices(rows: ChatTranscriptRenderEnvelope[]): ChatTranscriptRenderEnvelope[] {
+  let delivered: Set<string> | null = null;
+  for (const { event } of rows) {
+    if (
+      event.type === "user_message"
+      && event.steerId
+      && isSettledSteerDeliveryState(event.deliveryState)
+      && !isDroppedSteerDeliveryState(event.deliveryState)
+    ) {
+      (delivered ??= new Set()).add(event.steerId);
+    }
+  }
+  if (!delivered) return rows;
+  const done = delivered;
+  return rows.filter(({ event }) => !(isSteerDeliveringNotice(event) && done.has(event.steerId)));
 }
 
 type TerminusDoneEvent = Extract<AgentChatEvent, { type: "done" }>;

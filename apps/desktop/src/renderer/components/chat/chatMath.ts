@@ -110,6 +110,68 @@ function rewriteLine(line: string): string {
   return result;
 }
 
+/** Cheap gate: a lone backslash before ASCII punctuation, the only kind markdown eats. */
+const MAYBE_EATEN_BACKSLASH = /\\[!-\/:-@[\]^_`{-~]/;
+/**
+ * A Windows path: a drive (`C:\`), a UNC root (`\\server`), `.\`/`..\`,
+ * `~\` or `%VAR%\`, then everything up to whitespace or a quote.
+ */
+const WINDOWS_PATH_TOKEN = /(?<![\w\\])(?:[A-Za-z]:\\|\\\\(?=[\w.$-])|\.{1,2}\\|~\\|%[A-Za-z_][\w]*%\\)[^\s`<>"']*/g;
+/** One backslash (not part of a pair) before ASCII punctuation other than a backslash. */
+const LONE_ESCAPING_BACKSLASH = /(?<!\\)\\(?=[!-\/:-@[\]^_`{-~])/g;
+
+/**
+ * Keep the backslashes of Windows paths in prose. Markdown reads `\.` as an
+ * escaped `.`, so `C:\Users\me\.ade` showed as `C:\Users\me.ade` (live pass
+ * 15). Inside a path token each lone backslash before punctuation is doubled,
+ * which markdown reads back as one. Code (fences and backtick spans) is left
+ * as written; it never unescapes.
+ */
+export function keepWindowsPathBackslashes(markdown: string): string {
+  if (!MAYBE_EATEN_BACKSLASH.test(markdown)) return markdown;
+  const lines = markdown.split("\n");
+  const fenced = fencedLineMask(markdown);
+  let changed = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    if (fenced[index]) continue;
+    const line = lines[index]!;
+    if (!MAYBE_EATEN_BACKSLASH.test(line)) continue;
+    const next = mapOutsideCodeSpans(line, (text) => text.replace(
+      WINDOWS_PATH_TOKEN,
+      (token) => token.replace(LONE_ESCAPING_BACKSLASH, "\\\\"),
+    ));
+    if (next !== line) {
+      lines[index] = next;
+      changed = true;
+    }
+  }
+  return changed ? lines.join("\n") : markdown;
+}
+
+/** `rewrite` applied to the text between a line's backtick code spans. */
+function mapOutsideCodeSpans(line: string, rewrite: (text: string) => string): string {
+  let result = "";
+  let index = 0;
+  while (index < line.length) {
+    const tick = line.indexOf("`", index);
+    if (tick === -1) {
+      result += rewrite(line.slice(index));
+      break;
+    }
+    result += rewrite(line.slice(index, tick));
+    const run = line.slice(tick).match(/^`+/)![0];
+    const close = line.indexOf(run, tick + run.length);
+    if (close === -1) {
+      result += run;
+      index = tick + run.length;
+      continue;
+    }
+    result += line.slice(tick, close + run.length);
+    index = close + run.length;
+  }
+  return result;
+}
+
 function isEscaped(text: string, at: number): boolean {
   let slashes = 0;
   for (let i = at - 1; i >= 0 && text[i] === "\\"; i -= 1) slashes += 1;

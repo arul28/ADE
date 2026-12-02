@@ -59,7 +59,8 @@ export function createCliChildReports(deps: {
   readTrackedCliRow: (sessionId: string) => { row: TrackedCliRow; lineage: CliChildLineage | null } | null;
   parentSessionReachableHere: (parentSessionId: string) => boolean;
   waitForResumeTargetBackfill: (sessionId: string) => Promise<unknown> | undefined;
-  readProviderMessage: (row: TrackedCliRow, provider: string) => Promise<string | null>;
+  /** `partial`: the turn was stopped; a reply cut short counts (Devin's `sessions.db`). */
+  readProviderMessage: (row: TrackedCliRow, provider: string, options?: { partial?: boolean }) => Promise<string | null>;
   readTerminalTail: (terminalId: string) => Promise<string | null>;
   childLabel: (row: TrackedCliRow, provider: string) => string;
   notifyParentOfSpawn: (sessionId: string, options: { resumed: boolean }) => void;
@@ -191,7 +192,10 @@ export function createCliChildReports(deps: {
   const reportCliChildTurnEnded = async (event: TrackedCliTurnEndedEvent): Promise<void> => {
     if (deps.isClosed()) return;
     if (event.outcome === "needs-input") return;
-    const resultStatus = event.outcome === "failed" ? "failed" as const : "completed" as const;
+    // A turn the person stopped (Ctrl-C, Esc) did not finish its work.
+    const resultStatus = event.outcome === "failed"
+      ? "failed" as const
+      : event.outcome === "interrupted" ? "stopped" as const : "completed" as const;
     const tracked = deps.readTrackedCliRow(event.sessionId);
     const lineage = tracked?.lineage;
     if (!tracked || !lineage) return;
@@ -201,10 +205,19 @@ export function createCliChildReports(deps: {
     if (!deps.parentSessionReachableHere(lineage.parentSessionId)) return;
     await deps.waitForResumeTargetBackfill(row.id);
     const latestRow = deps.readTrackedCliRow(row.id)?.row ?? row;
-    const providerMessage = await deps.readProviderMessage(latestRow, lineage.provider);
-    const terminalTail = await deps.readTerminalTail(row.id);
+    const stopped = resultStatus === "stopped";
+    const readMessage = await deps.readProviderMessage(latestRow, lineage.provider, { partial: stopped });
+    // A stopped turn wrote no closing message: the file's last one is the
+    // previous turn's, already reported, and would read as this turn's.
+    const providerMessage = stopped && readMessage === cliChildTurnReports.get(row.id)?.providerMessage
+      ? null
+      : readMessage;
+    // A stopped turn's screen mixes its own lines with earlier turns' and the
+    // TUI's chrome (live pass 21): with no structured reply, the report says
+    // only that it stopped.
+    const terminalTail = stopped ? null : await deps.readTerminalTail(row.id);
     if (deps.isClosed()) return;
-    const summary = composeCliChildReport({ status: resultStatus, exitCode: null, providerMessage, terminalTail });
+    const summary = composeCliChildReport({ status: resultStatus, exitCode: null, providerMessage, terminalTail, scope: "turn" });
     const childTitle = deps.childLabel(row, lineage.provider);
     // No turn-start signal reopened the card a previous report closed (an
     // older pty surface): reopen it now so this report closes a live card.
@@ -228,7 +241,7 @@ export function createCliChildReports(deps: {
       status: resultStatus,
       summary,
     };
-    cliChildTurnReports.set(row.id, { providerMessage, at: Date.now() });
+    cliChildTurnReports.set(row.id, { providerMessage: readMessage, at: Date.now() });
     cliChildCardsClosedByTurn.add(row.id);
     deps.deliverChildCompletionToParent({
       parentSessionId: lineage.parentSessionId,
@@ -241,7 +254,9 @@ export function createCliChildReports(deps: {
       spawnCompletion,
       ctoPrNumber: readChildPullRequestNumber(null, summary),
       routeQuietly: selfReported,
-      wakeText: `Your ${cliChildNoun(lineage.spawnKind)} "${childTitle}" ${resultStatus === "failed" ? "ended a turn on an error" : "finished a turn"} — ${summary}\n`
+      wakeText: `Your ${cliChildNoun(lineage.spawnKind)} "${childTitle}" ${
+        resultStatus === "failed" ? "ended a turn on an error" : resultStatus === "stopped" ? "was stopped mid-turn" : "finished a turn"
+      } — ${summary}\n`
         + `(It is still open at its prompt. Full terminal output: \`daex terminal read ${row.id}\`.)`,
       onParentGone: (reason) => {
         deps.logger.info("agent_chat.cli_child_turn_report_parent_gone", {

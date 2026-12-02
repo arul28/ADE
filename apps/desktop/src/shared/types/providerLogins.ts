@@ -213,7 +213,7 @@ export type ProviderLoginProviderStatus = {
     present?: boolean | null;
     /** The last Allow that put the sign-in in the account; null before the first. */
     allowedAt: string | null;
-    /** Plain words for the tile, such as "Copied from this computer on Nov 10, 2026. Allow again to update." */
+    /** Plain words for the tile, such as "Your DAEX account has a copy of this sign-in, made on Nov 10, 2026. …" */
     message: string;
   };
   /** Copilot only, on a person's own computer: this computer's GitHub CLI login (P5 G1). Absent elsewhere. */
@@ -262,8 +262,11 @@ export type ProviderLoginGhCliStatus = {
  * - `none`: nothing is in use (none switched on, or the off switch for all).
  * - `kept_local`: a sign-in made here is not in the account yet, so ADE did not overwrite it.
  * - `failed`: ADE could not write it; the next pass tries again.
+ * - `expired`: the account's copy has expired and this computer can't renew
+ *   it, so ADE did not write it (`savedLoginUsability`). A copy written
+ *   earlier stays as it is. The computer it came from has to sign in again.
  */
-export type ProviderLoginApplyState = "applied" | "own" | "key" | "none" | "kept_local" | "failed";
+export type ProviderLoginApplyState = "applied" | "own" | "key" | "none" | "kept_local" | "failed" | "expired";
 
 export type ProviderLoginApplied = {
   /** The provider, or `pi:<sub>` for one Pi sign-in. */

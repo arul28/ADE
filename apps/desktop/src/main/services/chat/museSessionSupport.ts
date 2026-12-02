@@ -529,3 +529,196 @@ export function museDoneEvent(args: {
     ...(args.usage ? { usage: args.usage } : {}),
   };
 }
+
+/*
+ * Muse's conversation rewind (MSP 1.4.25, ADR 50280 D7). The whole family is
+ * experimental: a connection that did not opt into `experimentalApi` gets
+ * `experimentalRequired`. The SDK's `msp.d.ts` ships only the stable surface,
+ * so these shapes come from the 1.4.25-R9361.1 binary's protocol schema, and
+ * a signed-out probe of that build confirmed each method's params and refusals:
+ *
+ * - `session/rewindPoints {sessionId, cursor?, limit?}` pages the loaded
+ *   source's points, newest first: `{sessionId, sourceInstanceId, candidates,
+ *   nextCursor, emptyReason, olderHistoryUnavailable}`.
+ * - `session/rewind {sessionId, sourceInstanceId, commandId,
+ *   publicationCommandId, childSessionId, backgroundTasks, selection}` admits
+ *   one attempt (its id is the `commandId`); 1.4.25 serves `keep` only.
+ * - `session/rewindRead {sessionId, attemptId?, includeWork?}` observes it.
+ * - `session/rewindAttach {sessionId, commandId, attemptId, excludeItems?}`
+ *   attaches this connection to the published child, answering as
+ *   `session/resume` does.
+ *
+ * The rewind publishes a new child session holding the conversation before
+ * the chosen input. It never touches files (Muse's own `/rewind` is "Rewind
+ * conversation"), so DAEX restores those from Git, as for Codex and Grok.
+ */
+
+/** Muse builds whose experimental rewind shapes DAEX checked (above). */
+const MUSE_REWIND_CHECKED_VERSIONS = ["1.4.25"] as const;
+
+/**
+ * True when the Muse host is a build whose experimental rewind DAEX checked.
+ * The experimental surface may change in any build without a schema epoch,
+ * so on another build (one DAEX fell forward to, or the person's own) DAEX
+ * makes no experimental call. Read from the served `serverInfo.version`;
+ * the build's `schema.experimentalFingerprint` would be stricter once 1.4.25's
+ * value is recorded from a live host.
+ */
+export function museRewindBuildChecked(initialize: { serverInfo?: { version?: unknown } | null } | null | undefined): boolean {
+  const version = typeof initialize?.serverInfo?.version === "string" ? initialize.serverInfo.version : "";
+  return MUSE_REWIND_CHECKED_VERSIONS.some((checked) =>
+    new RegExp(`(?:^|[^\\d.])${checked.replaceAll(".", "\\.")}(?![\\d])`, "u").test(version));
+}
+
+/** One rewind point: a user input Muse can rewind the conversation to. */
+export type MuseRewindCandidate = {
+  unitId: string;
+  /** Opaque; `session/rewind` takes it back. */
+  selection: string;
+  /** The picker row's text: the turn's `displayText`, possibly shortened. */
+  displayText: string;
+  /** `exact`, `reviewRequired` or `blocked`; an open set. */
+  capability: string;
+  /** Why a point is blocked, with Muse's count for each reason. */
+  losses: Array<{ reason: string; count: number }>;
+};
+
+export type MuseRewindPointsPage = {
+  sourceInstanceId: string | null;
+  candidates: MuseRewindCandidate[];
+  nextCursor: string | null;
+  /** `notRewindUnit` or `inputsPredateRewindSupport` when the page is empty. */
+  emptyReason: string | null;
+  olderHistoryUnavailable: boolean;
+};
+
+const recordOf = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+const stringOf = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value : null);
+
+export function readMuseRewindPointsPage(value: unknown): MuseRewindPointsPage {
+  const result = recordOf(value) ?? {};
+  const candidates = (Array.isArray(result.candidates) ? result.candidates : []).flatMap((raw): MuseRewindCandidate[] => {
+    const entry = recordOf(raw);
+    const selection = stringOf(entry?.selection);
+    if (!entry || !selection) return [];
+    const losses = (Array.isArray(entry.losses) ? entry.losses : []).flatMap((loss) => {
+      const record = recordOf(loss);
+      const reason = stringOf(record?.reason);
+      return reason ? [{ reason, count: typeof record?.count === "number" ? record.count : 1 }] : [];
+    });
+    return [{
+      unitId: stringOf(entry.unitId) ?? "",
+      selection,
+      displayText: typeof entry.displayText === "string" ? entry.displayText : "",
+      capability: stringOf(entry.capability) ?? "",
+      losses,
+    }];
+  });
+  return {
+    sourceInstanceId: stringOf(result.sourceInstanceId),
+    candidates,
+    nextCursor: stringOf(result.nextCursor),
+    emptyReason: stringOf(result.emptyReason),
+    olderHistoryUnavailable: result.olderHistoryUnavailable === true,
+  };
+}
+
+/** A point DAEX may act on. An unknown capability is never acted on (MSP: open, never actionable). */
+export function isMuseRewindActionable(candidate: MuseRewindCandidate): boolean {
+  return candidate.capability === "exact" || candidate.capability === "reviewRequired";
+}
+
+/** Muse's own words for its blocked reasons (`RewindBlockedReasonV1`), from its TUI. */
+const MUSE_REWIND_LOSS_TEXT: Record<string, string> = {
+  unsupportedschema: "This input uses an unsupported rewind format.",
+  invalidjoin: "This input has no complete rewind boundary.",
+  invalidcut: "The rewind point is invalid.",
+  beforeretainedfloor: "The rewind point is older than retained history.",
+  goalhistorypresent: "Conversations with Goal history cannot be rewound yet.",
+  prefixassetunavailable: "Required attachments are unavailable.",
+  replayinvalid: "Retained history cannot be replayed safely.",
+  pluginbindingunavailable: "The original plugin command is unavailable.",
+};
+
+/** Why Muse will not rewind to a blocked point, in one line. */
+export function museRewindBlockedText(candidate: MuseRewindCandidate): string {
+  const reasons = [...new Set(candidate.losses.map((loss) =>
+    MUSE_REWIND_LOSS_TEXT[loss.reason.replace(/[^a-z]/gi, "").toLowerCase()] ?? loss.reason))];
+  return reasons.length ? reasons.join(" ") : "Muse cannot rewind to that message.";
+}
+
+/** One observed rewind attempt, from `session/rewindRead {attemptId}`. */
+export type MuseRewindAttempt = {
+  /** `preparing`, `closingSource`, `stopping`, `ready`, `attaching`, `attached`, `failed`; open. */
+  phase: string | null;
+  /** `pending`, `published`, `rejected`, `unconfirmed`. */
+  publicationState: string | null;
+  childSessionId: string | null;
+  error: string | null;
+};
+
+export function readMuseRewindAttempt(value: unknown): MuseRewindAttempt | null {
+  const attempt = recordOf(recordOf(value)?.attempt);
+  if (!attempt) return null;
+  const error = recordOf(attempt.error);
+  const stopFailure = recordOf(attempt.stopFailure);
+  return {
+    phase: stringOf(attempt.phase),
+    publicationState: stringOf(attempt.publicationState),
+    childSessionId: stringOf(attempt.childSessionId),
+    error: stringOf(error?.message) ?? stringOf(stopFailure?.firstReason),
+  };
+}
+
+/** `session/rewindRead`'s availability summary: `available`, `empty` or `unavailable` (with a reason). */
+export function readMuseRewindAvailability(value: unknown): { state: string | null; reason: string | null } {
+  const summary = recordOf(recordOf(value)?.rewindAvailability);
+  return { state: stringOf(summary?.state), reason: stringOf(summary?.reason) };
+}
+
+const rewindMatchText = (value: string): string =>
+  value.replace(/\s+/g, " ").trim().replace(/(?:…|\.\.\.)$/, "").trim();
+
+/** Whether a point's row text can be this prompt's: equal, or one a shortened form of the other. */
+function museRewindTextFits(displayText: string, promptText: string): boolean {
+  const shown = rewindMatchText(displayText);
+  const sent = rewindMatchText(promptText);
+  if (!shown || !sent) return false;
+  return shown === sent
+    || (shown.length >= 8 && sent.startsWith(shown))
+    || (sent.length >= 8 && shown.startsWith(sent));
+}
+
+/**
+ * The rewind point for one of the chat's prompts. Muse's points carry no turn
+ * id or time, only the row text DAEX sent as the turn's `displayText`. The
+ * point at the prompt's place counted from the newest (older history can be
+ * missing from Muse's list; the newest end lines up) is taken when its text
+ * fits. Otherwise the prompt is found by its text, the same count of equal
+ * prompts from the newest. Null when neither finds it.
+ *
+ * `prompts` are the chat's prompts oldest first; `candidates` newest first,
+ * as Muse pages them.
+ */
+export function matchMuseRewindCandidate(args: {
+  candidates: readonly MuseRewindCandidate[];
+  prompts: ReadonlyArray<{ id: string; text: string }>;
+  messageId: string;
+}): { candidate: MuseRewindCandidate; newestFirstIndex: number } | null {
+  const index = args.prompts.findIndex((prompt) => prompt.id === args.messageId);
+  if (index < 0) return null;
+  const selected = args.prompts[index]!;
+  const fromNewest = args.prompts.length - 1 - index;
+  const atPlace = args.candidates[fromNewest];
+  // A prompt with no text (attachments only) has nothing to check; its place decides.
+  if (atPlace && (!rewindMatchText(selected.text) || museRewindTextFits(atPlace.displayText, selected.text))) {
+    return { candidate: atPlace, newestFirstIndex: fromNewest };
+  }
+  const selectedText = rewindMatchText(selected.text);
+  if (!selectedText) return null;
+  const sameTextAfter = args.prompts.slice(index + 1).filter((prompt) => rewindMatchText(prompt.text) === selectedText).length;
+  const fitting = args.candidates.flatMap((candidate, position) =>
+    museRewindTextFits(candidate.displayText, selected.text) ? [{ candidate, newestFirstIndex: position }] : []);
+  return fitting[sameTextAfter] ?? null;
+}

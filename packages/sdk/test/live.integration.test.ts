@@ -178,15 +178,15 @@ describe.skipIf(!LIVE_BINARY)("live runtime wire contract", () => {
     expect(summary).not.toHaveProperty("strictMcpConfig");
   });
 
-  it("refuses injected MCP servers on a provider with no MCP surface", async () => {
-    // Must be an error, not a silently tool-less chat.
+  it("refuses an injected MCP server the provider has no transport for", async () => {
+    // Pi has no SSE client. Must be an error, not a silently tool-less chat.
     await expect(
       rawCall("create", {
         provider: "pi",
         model,
-        mcpServers: { probe: { type: "stdio", command: "echo" } },
+        mcpServers: { probe: { type: "sse", url: "https://example.com/sse" } },
       }),
-    ).rejects.toThrow(/pi/i);
+    ).rejects.toThrow(/sse/i);
   });
 
   it("surfaces the capability through the public thread API on create and on resume", async () => {

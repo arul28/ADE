@@ -880,6 +880,9 @@ describe("SessionCard status vocabulary", () => {
           runtimeState: "killed",
           exitCode: null,
           resumeCommand: "claude --resume session-1",
+          // A line of its own: a CLI whose only line is its title shows the
+          // status word there instead.
+          lastOutputPreview: "Interrupted the build",
         })}
         lane={lane}
         isSelected={false}

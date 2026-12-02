@@ -435,6 +435,11 @@ private func combineWorkChatEventSignature(_ event: WorkChatEvent, into hasher: 
     combineOptional(turnId, into: &hasher)
   case .claudeGoalCleared(let turnId):
     combineOptional(turnId, into: &hasher)
+  case .chatGoalUpdated(let goal, let turnId):
+    hasher.combine(goal)
+    combineOptional(turnId, into: &hasher)
+  case .chatGoalCleared(let turnId):
+    combineOptional(turnId, into: &hasher)
   case .tokens(let usage, let turnId, let itemId):
     combineUsageSummary(usage, into: &hasher)
     hasher.combine(turnId)
@@ -448,8 +453,8 @@ private func combineWorkChatEventSignature(_ event: WorkChatEvent, into hasher: 
     combineOptional(postTokens, into: &hasher)
     combineOptional(turnId, into: &hasher)
     combineOptional(compactionId, into: &hasher)
-  case .autoApprovalReview(let summary, let turnId):
-    combineLongTextSignature(summary, into: &hasher)
+  case .autoApprovalReview(let review, let turnId):
+    hasher.combine(review)
     combineOptional(turnId, into: &hasher)
   case .webSearch(let query, let action, let actions, _, let status, let itemId, let turnId):
     combineLongTextSignature(query, into: &hasher)
@@ -5357,18 +5362,21 @@ func eventCard(
         metadata: [],
         isInProgress: isInProgress
       )
-    case .autoApprovalReview(let summary, _):
-      return WorkEventCardModel(
+    case .autoApprovalReview(let review, _):
+      var card = WorkEventCardModel(
         id: envelope.id,
         kind: "autoApproval",
-        title: "Auto-approval review",
-        icon: "shield.lefthalf.filled",
-        tint: .secondary,
+        title: review.headline,
+        icon: review.blocked ? "exclamationmark.shield" : "checkmark.shield",
+        tint: review.blocked ? .warning : .secondary,
         timestamp: envelope.timestamp,
-        body: summary,
+        body: review.summary,
         bullets: [],
-        metadata: []
+        metadata: [],
+        isInProgress: review.started
       )
+      card.autoReview = review
+      return card
     case .webSearch:
       return nil
     case .codexState(let title, let message, let icon, _):
@@ -5870,7 +5878,9 @@ func workTurnId(for event: WorkChatEvent) -> String? {
        .command(_, _, _, _, _, _, _, let turnId),
        .fileChange(_, _, _, _, _, let turnId),
        .claudeGoalUpdated(_, let turnId),
-       .claudeGoalCleared(let turnId):
+       .claudeGoalCleared(let turnId),
+       .chatGoalUpdated(_, let turnId),
+       .chatGoalCleared(let turnId):
     return turnId
   case .tokens(_, let turnId, _):
     return turnId

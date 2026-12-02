@@ -88,15 +88,15 @@ func workChatBlocksManualCompactSend(
 /// on this session. Read off `WorkActiveSendCapability` — the hand mirror of
 /// the desktop's `ACTIVE_TURN_DISPATCH_MODES` — rather than restated here, so
 /// the staged strip and the composer's split send button can never disagree.
-/// Claude and Cursor can both fold a staged row into the live turn or interrupt
-/// with it. A Cursor **Cloud** session withholds `.inline` — `Run.steer` refuses
-/// every call there — so the staged strip matches the composer's split send
-/// button. Everything else has nothing to promote into and keeps the plain
-/// staged row.
+/// Claude and Cursor (local and Cloud) can both fold a staged row into the live
+/// turn or interrupt with it, so the staged strip matches the composer's split
+/// send button. Everything else has nothing to promote into and keeps the
+/// plain staged row.
 func workChatManualSteerDispatchModes(
   session: TerminalSessionSummary?,
   summary: AgentChatSessionSummary?,
-  hostSupportsOpenCodeSteer: Bool
+  hostSupportsOpenCodeSteer: Bool,
+  hostHasProviderProfiles: Bool = false
 ) -> [WorkActiveSendMode] {
   let provider = summary?.provider ?? workChatProviderFamilyFromToolType(session?.toolType)
   guard let provider else { return [] }
@@ -108,7 +108,8 @@ func workChatManualSteerDispatchModes(
   return WorkActiveSendCapability.forSession(
     provider: provider,
     runsInCloud: runsInCloud,
-    hostSupportsOpenCodeSteer: hostSupportsOpenCodeSteer
+    hostSupportsOpenCodeSteer: hostSupportsOpenCodeSteer,
+    hostHasProviderProfiles: hostHasProviderProfiles
   ).atomicDispatchModes
 }
 
@@ -954,8 +955,16 @@ struct WorkSessionDestinationView: View {
     return workChatManualSteerDispatchModes(
       session: session,
       summary: composerChatSummary ?? chatSummary,
-      hostSupportsOpenCodeSteer: syncService.supportsOpenCodeInboxSteer
+      hostSupportsOpenCodeSteer: syncService.supportsOpenCodeInboxSteer,
+      hostHasProviderProfiles: hostHasProviderProfiles
     )
+  }
+
+  /// The chat's brain builds its steer table from the provider profiles. Read
+  /// as "the chat's own machine advertises `chat.setGoal`", which shipped in
+  /// the same brain; an older brain refuses the newer modes.
+  var hostHasProviderProfiles: Bool {
+    syncService.supportsChatRemoteAction("chat.setGoal", sessionId: sessionId)
   }
 
   /// Lane id the header menu acts on. Resolved against the loaded lane list so
@@ -1205,8 +1214,43 @@ struct WorkSessionDestinationView: View {
         }
       },
       embedded: embedded,
-      accountFooter: chatAccountFooter
+      accountFooter: chatAccountFooter,
+      onSetGoal: chatInfoSetGoalAction,
+      setGoalLockedReason: chatInfoSetGoalLockedReason
     )
+  }
+
+  /// A provider whose goal is a `/goal` turn takes a new one between turns
+  /// only (desktop `GoalCard` `locked`): the row says so while a turn runs.
+  private var chatInfoSetGoalLockedReason: String? {
+    guard let summary = composerChatSummary,
+          WorkChatGoalControls.forProvider(summary.provider)?.betweenTurns == true
+    else { return nil }
+    let turnActive = liveTurnActiveHint == true
+      || normalizedWorkChatSessionStatus(session: session, summary: chatSummary) == "active"
+    guard turnActive else { return nil }
+    let name = ADESharedTheme.providerDisplayName(for: summary.provider) ?? "The agent"
+    return "\(name) takes a goal between turns."
+  }
+
+  /// Chat Info's "Set a goal" (desktop `GoalCard` with no goal): the chat's
+  /// provider has goals, the chat's own machine takes `chat.setGoal` (the
+  /// brain picks the engine: Codex's goal API, a `/goal` turn, Muse's MSP), and
+  /// no goal is in force; a live goal has the composer chip instead.
+  private var chatInfoSetGoalAction: ((String) -> Void)? {
+    guard let summary = composerChatSummary,
+          WorkChatGoalControls.forProvider(summary.provider) != nil,
+          syncService.supportsChatRemoteAction("chat.setGoal", sessionId: sessionId)
+    else { return nil }
+    let frame = threadModel?.frame
+    let live = workChatGoalModel(
+      provider: summary.provider,
+      claudeGoal: frame.map(\.claudeGoal) ?? summary.claudeGoal,
+      codexGoal: summary.codexGoal,
+      chatGoal: frame.map(\.chatGoal) ?? summary.chatGoal
+    )
+    guard live == nil else { return nil }
+    return { objective in Task { await runChatGoalAction("chat.setGoal", objective: objective) } }
   }
 
   /// Which login this chat runs on, and the switch to another one, both on the
@@ -2585,8 +2629,25 @@ struct WorkSessionDestinationView: View {
     let setCodexGoalPausedAction: ((Bool) -> Void)? = syncService.supportsChatRemoteAction("chat.setCodexGoalStatus", sessionId: session.id)
       ? { paused in Task { await setCodexGoalStatus(paused ? "paused" : "active") } }
       : nil
+    // Mark it reached (`complete`) or `blocked` by hand (desktop `GoalCard`
+    // `onMarkOutcome`, Codex's profile `markOutcome`).
+    let markCodexGoalOutcomeAction: ((String) -> Void)? = syncService.supportsChatRemoteAction("chat.setCodexGoalStatus", sessionId: session.id)
+      ? { status in Task { await setCodexGoalStatus(status) } }
+      : nil
     let clearCodexGoalAction: (() -> Void)? = syncService.supportsChatRemoteAction("chat.clearCodexGoal", sessionId: session.id)
       ? { Task { await clearCodexGoal() } }
+      : nil
+    // The shared goal actions, one per concept, for every other provider with
+    // goals; each gated on the chat's own machine advertising it.
+    let editChatGoalAction: ((String) -> Void)? = syncService.supportsChatRemoteAction("chat.editGoal", sessionId: session.id)
+      ? { objective in Task { await runChatGoalAction("chat.editGoal", objective: objective) } }
+      : nil
+    let setChatGoalPausedAction: ((Bool) -> Void)? = syncService.supportsChatRemoteAction("chat.pauseGoal", sessionId: session.id)
+      && syncService.supportsChatRemoteAction("chat.resumeGoal", sessionId: session.id)
+      ? { paused in Task { await runChatGoalAction(paused ? "chat.pauseGoal" : "chat.resumeGoal") } }
+      : nil
+    let clearChatGoalAction: (() -> Void)? = syncService.supportsChatRemoteAction("chat.clearGoal", sessionId: session.id)
+      ? { Task { await runChatGoalAction("chat.clearGoal") } }
       : nil
     let inputLockMessage: String? = nil
     let openLaneAction: (() -> Void)? = showsLaneActions ? { openSessionLane() } : nil
@@ -2863,9 +2924,14 @@ struct WorkSessionDestinationView: View {
       onSetPrWatch: setPrWatchAction,
       onSetCodexGoal: setCodexGoalAction,
       onSetCodexGoalPaused: setCodexGoalPausedAction,
+      onMarkCodexGoalOutcome: markCodexGoalOutcomeAction,
       onClearCodexGoal: clearCodexGoalAction,
+      onEditChatGoal: editChatGoalAction,
+      onSetChatGoalPaused: setChatGoalPausedAction,
+      onClearChatGoal: clearChatGoalAction,
       compactComposer: compactComposer,
       liveRedirectOnlySends: liveRedirectOnlySends,
+      hostHasProviderProfiles: hostHasProviderProfiles,
       isPersonalChat: personalChat,
       attachmentsAvailable: personalChat
         ? syncService.supportsViewerRemoteAction("personalChats.saveTempAttachment")
@@ -4130,6 +4196,7 @@ extension WorkSessionDestinationView {
         hasUsageLimitResume: usageLimitResume != nil,
         pendingInputItemId: hostPendingInputItemId,
         claudeGoal: summary?.claudeGoal,
+        chatGoal: summary?.chatGoal,
         orchestrationParentSessionId: summary?.orchestrationParentSessionId,
         rowEndedAtCandidates: [
           summary?.idleSinceAt,

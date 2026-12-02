@@ -68,6 +68,8 @@ final class DatabaseService {
     let behind: Int
     let remoteBehind: Int
     let rebaseInProgress: Bool
+    /// `lanes.created_by_json`; nil for unknown.
+    let createdBy: LaneCreator?
   }
 
   private struct SessionRow {
@@ -93,6 +95,9 @@ final class DatabaseService {
     let runtimeState: String
     let resumeCommand: String?
     let resumeMetadata: TerminalResumeMetadata?
+    /// The column's lineage on its own: the brain stores lineage alone for a
+    /// CLI with no resume record (a Devin CLI), which `resumeMetadata` cannot read.
+    let spawnLineage: TerminalSpawnLineage?
     let chatIdleSinceAt: String?
     let chatSessionId: String?
     let pendingInputItemId: String?
@@ -727,7 +732,8 @@ final class DatabaseService {
              coalesce(s.behind, 0) as behind,
              coalesce(s.remote_behind, -1) as remote_behind,
              coalesce(s.rebase_in_progress, 0) as rebase_in_progress,
-             l.project_id
+             l.project_id,
+             l.created_by_json
         from lanes l
         left join lane_state_snapshots s on s.lane_id = l.id
        where \(projectPredicate) (? = 1 or l.archived_at is null)
@@ -763,7 +769,8 @@ final class DatabaseService {
         ahead: Int(sqlite3_column_int64(statement, 16)),
         behind: Int(sqlite3_column_int64(statement, 17)),
         remoteBehind: Int(sqlite3_column_int64(statement, 18)),
-        rebaseInProgress: sqlite3_column_int(statement, 19) == 1
+        rebaseInProgress: sqlite3_column_int(statement, 19) == 1,
+        createdBy: decodeJson(stringValue(statement, index: 21), as: LaneCreator.self).flatMap { $0.isKnown ? $0 : nil }
       )
     }
 
@@ -805,7 +812,8 @@ final class DatabaseService {
           tags: row.tags,
           folder: row.folder,
           createdAt: row.createdAt,
-          archivedAt: row.archivedAt
+          archivedAt: row.archivedAt,
+          createdBy: row.createdBy
         )
       }
   }
@@ -904,9 +912,11 @@ final class DatabaseService {
           insert into lanes (
             id, project_id, name, description, lane_type, base_ref, branch_ref, worktree_path,
             attached_root_path, is_edit_protected, color, icon, tags_json, folder,
-            status, created_at, archived_at
-          ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            status, created_at, archived_at, created_by_json
+          ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           on conflict(id) do update set
+            -- A list from an older brain carries no creator; keep the one stored.
+            created_by_json = coalesce(excluded.created_by_json, lanes.created_by_json),
             project_id = excluded.project_id,
             name = excluded.name,
             description = excluded.description,
@@ -969,6 +979,7 @@ final class DatabaseService {
           } else {
             sqlite3_bind_null(statement, 17)
           }
+          try bindOptionalJson(lane.createdBy, to: statement, index: 18)
         }
 
         _ = try execute("""
@@ -1386,7 +1397,11 @@ final class DatabaseService {
           } else {
             sqlite3_bind_null(statement, 21)
           }
-          try bindOptionalJson(persistableResumeMetadata(from: session), to: statement, index: 22)
+          if let metadata = persistableResumeMetadata(from: session) {
+            try bindOptionalJson(metadata, to: statement, index: 22)
+          } else {
+            try bindOptionalJson(persistableSpawnLineage(from: session), to: statement, index: 22)
+          }
           sqlite3_bind_int(statement, 23, session.manuallyNamed == true ? 1 : 0)
           if let chatIdleSinceAt = session.chatIdleSinceAt {
             try bindText(chatIdleSinceAt, to: statement, index: 24)
@@ -2163,6 +2178,7 @@ final class DatabaseService {
       runtimeState: stringValue(statement, index: 19) ?? runtimeState(for: stringValue(statement, index: 10) ?? "unknown"),
       resumeCommand: stringValue(statement, index: 20),
       resumeMetadata: decodeJson(stringValue(statement, index: 21), as: TerminalResumeMetadata.self),
+      spawnLineage: decodeJson(stringValue(statement, index: 21), as: TerminalSpawnLineage.self),
       chatIdleSinceAt: stringValue(statement, index: 22),
       chatSessionId: stringValue(statement, index: 23),
       pendingInputItemId: stringValue(statement, index: 24),
@@ -2228,9 +2244,10 @@ final class DatabaseService {
       chatIdleSinceAt: row.chatIdleSinceAt,
       chatSessionId: row.chatSessionId,
       pendingInputItemId: row.pendingInputItemId,
-      orchestrationParentSessionId: row.resumeMetadata?.orchestrationParentSessionId,
-      launchedBySessionId: row.resumeMetadata?.launchedBySessionId,
-      spawnKind: row.resumeMetadata?.spawnKind
+      orchestrationParentSessionId: row.resumeMetadata?.orchestrationParentSessionId
+        ?? row.spawnLineage?.orchestrationParentSessionId,
+      launchedBySessionId: row.resumeMetadata?.launchedBySessionId ?? row.spawnLineage?.launchedBySessionId,
+      spawnKind: row.resumeMetadata?.spawnKind ?? row.spawnLineage?.spawnKind
     )
   }
 
@@ -2244,6 +2261,19 @@ final class DatabaseService {
     metadata.launchedBySessionId = session.launchedBySessionId ?? metadata.launchedBySessionId
     metadata.spawnKind = session.spawnKind ?? metadata.spawnKind
     return metadata
+  }
+
+  /// A session with no resume metadata keeps its lineage alone in the column,
+  /// the shape the brain writes (`serializeResumeMetadata`), so a Devin CLI
+  /// launched by a chat still nests under it after hydration.
+  private func persistableSpawnLineage(from session: TerminalSessionSummary) -> TerminalSpawnLineage? {
+    guard session.resumeMetadata == nil else { return nil }
+    let lineage = TerminalSpawnLineage(
+      orchestrationParentSessionId: session.orchestrationParentSessionId,
+      launchedBySessionId: session.launchedBySessionId,
+      spawnKind: session.spawnKind
+    )
+    return lineage.isEmpty ? nil : lineage
   }
 
   func updateSessionTitle(sessionId: String, title: String) throws {
@@ -2891,6 +2921,13 @@ final class DatabaseService {
     try ensureColumn(
       tableName: "lanes",
       columnName: "folder",
+      definition: "text"
+    )
+    // Who made the lane (`LaneCreator` JSON; null is unknown). The brain writes
+    // it at creation; a changeset that carries it fails to apply without it.
+    try ensureColumn(
+      tableName: "lanes",
+      columnName: "created_by_json",
       definition: "text"
     )
     try ensureColumn(

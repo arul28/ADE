@@ -377,6 +377,7 @@ export function SettingsAgentCliSignIn({
   fallback,
   again = false,
   offered = true,
+  uncertain = false,
 }: {
   ctx: ProvidersViewContext;
   provider: AgentCliLoginProvider;
@@ -384,6 +385,11 @@ export function SettingsAgentCliSignIn({
   fallback: React.ReactNode;
   /** Already signed in: a quieter "Sign in again", to switch accounts or renew the login. */
   again?: boolean;
+  /**
+   * The status read could not tell whether it is signed in ("Unknown"): a
+   * Re-check beside the sign-in, and words that are right either way.
+   */
+  uncertain?: boolean;
   /**
    * False: no button, only the sheet's host. Rendered in the button's place
    * once a status refresh says signed in, so an open sheet is not unmounted
@@ -407,19 +413,35 @@ export function SettingsAgentCliSignIn({
   if (!agentCliSignInSupported()) return <>{fallback}</>;
   if (!offered) return <>{sheet.element}</>;
   const where = isThisMachine ? "this computer" : machineName;
+  const checking = ctx.signInCheckBusy === provider;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      <button
-        type="button"
-        onClick={sheet.open}
-        style={outlineButton({ height: 28, padding: "0 12px", fontSize: 12, alignSelf: "flex-start", ...(again ? { opacity: 0.85 } : {}) })}
-      >
-        <SignIn size={13} /> {again ? "Sign in again" : `Sign in to ${providerLabel}`}
-      </button>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button
+          type="button"
+          onClick={sheet.open}
+          style={outlineButton({ height: 28, padding: "0 12px", fontSize: 12, alignSelf: "flex-start", ...(again ? { opacity: 0.85 } : {}) })}
+        >
+          <SignIn size={13} /> {again ? "Sign in again" : `Sign in to ${providerLabel}`}
+        </button>
+        {uncertain && !again ? (
+          <button
+            type="button"
+            disabled={checking}
+            aria-busy={checking}
+            onClick={() => void ctx.actions.verifySignIn(provider)}
+            style={outlineButton({ height: 28, padding: "0 12px", fontSize: 12, alignSelf: "flex-start" })}
+          >
+            {checking ? "Checking…" : "Re-check"}
+          </button>
+        ) : null}
+      </div>
       <div style={{ fontSize: 10, fontFamily: SANS_FONT, color: COLORS.textMuted, lineHeight: 1.5 }}>
         {again
           ? `Runs ${providerLabel}'s own sign-in again on ${where}, to switch accounts or renew the login. The new login replaces the one it has now.`
-          : `Runs ${providerLabel}'s own sign-in with ${BRAND.NAME}'s copy on ${where} (downloading it first if needed). You approve in the browser, and ${providerLabel} keeps the login in its usual place.`}
+          : uncertain
+            ? `${BRAND.NAME} can't tell from ${where}'s files whether ${providerLabel} is signed in. Re-check asks ${providerLabel} itself; sign in if it says you're not.`
+            : `Runs ${providerLabel}'s own sign-in with ${BRAND.NAME}'s copy on ${where} (downloading it first if needed). You approve in the browser, and ${providerLabel} keeps the login in its usual place.`}
       </div>
       {sheet.element}
     </div>

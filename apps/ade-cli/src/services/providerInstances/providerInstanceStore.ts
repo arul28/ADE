@@ -141,7 +141,52 @@ type RegistryFile = {
   settings: Partial<Record<ProviderInstanceProvider, ProviderInstanceSettings>>;
   /** Preset ids explicitly bound to this machine; absent on older registries. */
   presetBindings: string[];
+  /** Accounts removed here; their config homes, and the chats' threads in them, stay on disk. */
+  removed: RemovedInstanceRecord[];
 };
+
+/**
+ * What the registry keeps of a removed account: where its config home is and
+ * what it was called, so a chat still pointing at it can find its
+ * conversation there and say which account it left. Never a credential.
+ */
+type RemovedInstanceRecord = {
+  id: string;
+  provider: ProviderInstanceProvider;
+  label: string;
+  configHome: string;
+  removedAt: string;
+};
+
+/** Bounded so a machine that adds and removes accounts for years keeps a small file. */
+const MAX_REMOVED_RECORDS = 50;
+
+/**
+ * One config home a chat's provider thread can be in: a listed account, a
+ * removed one, or an account folder on disk the registry no longer names
+ * (removed before removals were recorded).
+ */
+export type ProviderConversationHome = {
+  id: string;
+  label: string;
+  configHome: string;
+  removed: boolean;
+};
+
+function decodeRemovedRecord(value: unknown): RemovedInstanceRecord | null {
+  if (!isRecord(value)) return null;
+  const id = trimmedString(value.id);
+  const provider = value.provider;
+  const configHome = trimmedString(value.configHome);
+  if (!id || !isProviderInstanceProvider(provider) || !configHome) return null;
+  return {
+    id,
+    provider,
+    label: trimmedString(value.label) ?? id,
+    configHome,
+    removedAt: trimmedString(value.removedAt) ?? DEFAULT_INSTANCE_CREATED_AT,
+  };
+}
 
 export type ProviderInstanceStoreChange = {
   reason:
@@ -308,6 +353,7 @@ function emptyFile(): RegistryFile {
     defaults: {},
     settings: {},
     presetBindings: [],
+    removed: [],
   };
 }
 
@@ -441,7 +487,10 @@ export function createProviderInstanceStore(options: CreateProviderInstanceStore
     const presetBindings = Array.isArray(parsed.presetBindings)
       ? [...new Set(parsed.presetBindings.filter((value): value is string => Boolean(trimmedString(value))).map((value) => value.trim()))]
       : [];
-    return { version: REGISTRY_VERSION, instances, defaults, settings, presetBindings };
+    const removed = (Array.isArray(parsed.removed) ? parsed.removed : [])
+      .map(decodeRemovedRecord)
+      .filter((record): record is RemovedInstanceRecord => record !== null);
+    return { version: REGISTRY_VERSION, instances, defaults, settings, presetBindings, removed };
   }
 
   function writeFile(file: RegistryFile): void {
@@ -878,6 +927,19 @@ export function createProviderInstanceStore(options: CreateProviderInstanceStore
       throw new Error("This account is the default. Make another account the default first.");
     }
     file.instances = file.instances.filter((entry) => entry.id !== trimmed);
+    // The chats that ran here keep their threads in this home; a chat that
+    // still points at the account moves its conversation out of it.
+    file.removed = [
+      ...file.removed.filter((entry) => !(entry.id === trimmed && pathsEqual(entry.configHome, record.configHome))),
+      {
+        id: trimmed,
+        provider: record.provider,
+        // Its email, the name every surface showed it by.
+        label: record.account?.email?.trim() || record.label || trimmed,
+        configHome: record.configHome,
+        removedAt: now().toISOString(),
+      },
+    ].slice(-MAX_REMOVED_RECORDS);
     writeFile(file);
     // An instance id can be reused (an older label slug is minted again when
     // the same label comes back), so a stale entry here would report
@@ -1181,6 +1243,62 @@ export function createProviderInstanceStore(options: CreateProviderInstanceStore
     return next;
   }
 
+  /**
+   * Every config home on this machine that can hold one of `provider`'s chat
+   * threads: the listed accounts, then removed ones (recorded, newest
+   * removal first), then account folders under `provider-homes` that nothing
+   * names any more. Removing an account deletes nothing, so its home still
+   * holds the real copy of every conversation that ran there; a move that
+   * reads only the listed accounts copies a stale copy instead.
+   */
+  function conversationHomes(provider: ProviderInstanceProvider): ProviderConversationHome[] {
+    const file = readFile();
+    const homes: ProviderConversationHome[] = [];
+    const add = (home: ProviderConversationHome): void => {
+      if (!home.configHome.trim() || homes.some((entry) => pathsEqual(entry.configHome, home.configHome))) return;
+      homes.push(home);
+    };
+    for (const record of allRecords(file)) {
+      if (record.provider !== provider) continue;
+      add({ id: record.id, label: toPublic(record, file).label, configHome: record.configHome, removed: false });
+    }
+    for (const record of [...file.removed].reverse()) {
+      if (record.provider !== provider) continue;
+      add({ id: record.id, label: record.label, configHome: record.configHome, removed: true });
+    }
+    const root = path.join(options.adeDir, INSTANCE_HOMES_DIR, provider);
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      // No account folders on this machine.
+    }
+    for (const entry of entries.filter((item) => item.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
+      add({ id: entry.name, label: entry.name, configHome: path.join(root, entry.name), removed: true });
+    }
+    return homes;
+  }
+
+  /**
+   * A removed account by the id a chat still records: its name and home, or
+   * null when the id names a listed account or nothing this machine had.
+   */
+  function removedAccount(
+    provider: ProviderInstanceProvider,
+    id: string,
+  ): { id: string; label: string; configHome: string } | null {
+    const requested = typeof id === "string" ? id.trim() : "";
+    if (!requested) return null;
+    const file = readFile();
+    if (findRecord(file, requested, provider)) return null;
+    const recorded = [...file.removed].reverse().find((entry) => entry.provider === provider && entry.id === requested);
+    if (recorded) return { id: recorded.id, label: recorded.label, configHome: recorded.configHome };
+    // Removed before removals were recorded: its folder is all that is left.
+    if (!/^[a-z0-9-]+$/.test(requested)) return null;
+    const configHome = path.join(options.adeDir, INSTANCE_HOMES_DIR, provider, requested);
+    return fs.existsSync(configHome) ? { id: requested, label: requested, configHome } : null;
+  }
+
   function snapshot(): ProviderInstanceRegistry {
     const file = readFile();
     return {
@@ -1221,6 +1339,8 @@ export function createProviderInstanceStore(options: CreateProviderInstanceStore
     setProviderSettings,
     getPresetBindings,
     hasPresetBinding,
+    conversationHomes,
+    removedAccount,
     loginCommand: (id: string): ProviderInstanceLoginCommand => {
       const instance = get(id);
       if (!instance) throw missingAccountError(String(id ?? "").trim());

@@ -1,4 +1,5 @@
 import { providerDisplayLabel } from "./pendingInputLabels";
+import { chatProfileFor, isSupported } from "./providerCapabilities";
 
 /**
  * Canonical chat stop matrix: queue axis × background axis.
@@ -49,10 +50,12 @@ export function providerSupportsStopModeChoice(provider: string | null | undefin
   return String(provider ?? "").trim().length > 0;
 }
 
-/** Providers whose runtime can stop one background task (`chat.stopTask`). */
+/**
+ * Providers whose runtime can stop one background task (`chat.stopTask`): the
+ * provider profile's `stop.perTask` row.
+ */
 export function providerSupportsPerTaskStop(provider: string | null | undefined): boolean {
-  // Muse: MSP `task/stop` for a background task, `subagent/stop` for a subagent.
-  return provider === "claude" || provider === "opencode" || provider === "muse";
+  return isSupported(chatProfileFor(provider).stop.perTask);
 }
 
 /** What each mode stops besides the active turn. */
@@ -96,22 +99,29 @@ export type AgentChatStopModeSupport =
  * - Background work: Claude stops tasks one by one (`stopTask`) or resets the
  *   query; OpenCode stops child sessions and kills its background shells;
  *   Codex ends its background terminals (`thread/backgroundTerminals/clean`);
- *   Muse stops its background tasks (MSP `task/*`).
- *   Cursor, Droid, Pi, and ACP agents expose no way to stop background work.
- * - Keeping the queue: Pi and ACP agents drop queued messages on interrupt, so
- *   a Stop that keeps them cannot be offered there.
+ *   Muse stops its background tasks (MSP `task/*`); Copilot cancels its
+ *   background agents (`cancelAllBackgroundAgents`); Droid kills the
+ *   background processes its session reports (`killBackgroundProcess`); Grok
+ *   kills the commands it moved to the background and Qwen cancels its task
+ *   list (`AcpDialect.stopAllBackground`). Cursor, Pi and the other ACP
+ *   agents expose no way to stop background work.
+ * - Keeping the queue: every provider can. Where DAEX holds the staged queue
+ *   (Cursor, Droid, Pi, the ACP agents) the stop leaves it and the stopped
+ *   turn's end runs it next.
  * - Child chats are ADE chats, so every provider can stop them.
  *
+ * The two provider axes are the profile's `stop.background` and
+ * `stop.keepQueue` rows (`shared/providerCapabilities.ts`).
  * iOS hand-mirrors this table in `WorkChatStopCapability`.
  */
 export function providerStopModeSupport(
   provider: string | null | undefined,
   mode: AgentChatStopMode,
 ): AgentChatStopModeSupport {
-  const key = String(provider ?? "").trim().toLowerCase();
   const name = providerDisplayLabel(provider, "This provider");
-  const stopsBackground = key === "claude" || key === "opencode" || key === "codex" || key === "muse";
-  const keepsQueue = key === "claude" || key === "opencode" || key === "codex" || key === "muse" || key === "cursor" || key === "droid";
+  const { stop } = chatProfileFor(provider);
+  const stopsBackground = isSupported(stop.background);
+  const keepsQueue = isSupported(stop.keepQueue);
   if (stopModeStopsBackground(mode) && !stopsBackground) {
     return { supported: false, reason: `${name} can't stop background work its agent started.` };
   }

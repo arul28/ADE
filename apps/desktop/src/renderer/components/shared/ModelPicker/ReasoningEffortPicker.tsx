@@ -11,6 +11,9 @@ import { resolveModelDescriptorWithRuntimeCatalog } from "./modelCatalog";
 import { DEFAULT_RUNTIME_CATALOG_SCOPE, getSharedRuntimeCatalog } from "./runtimeCatalogCache";
 import { capitalizeWord } from "./modelFacts";
 import { useReasoningByFamily } from "./useReasoningByFamily";
+import type { AgentChatCopilotAutoTier } from "../../../../shared/types/chat";
+import { copilotAutoTierIsMultiPass, copilotAutoTierLabel, copilotAutoTierPickerOptions, normalizeCopilotAutoTier } from "../../../../shared/copilotAutoTier";
+import { openExternalUrl } from "../../../lib/openExternal";
 
 export type ReasoningEffortPickerProps = {
   modelId: string;
@@ -66,9 +69,19 @@ export type ReasoningEffortPickerProps = {
    * under the levels only for a model the signed-in account may use it on.
    * It is a chat setting, not a level, so it stacks on any effort.
    */
-  daybreak?: { active: boolean; onChange: (active: boolean) => void } | null;
-  copilotAutoTier?: "efficiency" | "balance" | "intelligence" | null;
-  onCopilotAutoTierChange?: (tier: "efficiency" | "balance" | "intelligence") => void;
+  daybreak?: {
+    active: boolean;
+    onChange: (active: boolean) => void;
+    /** Codex says the account must enroll first, or the model has no Daybreak (`codexDaybreakBlocked`). */
+    blocked?: { reason: "enrollmentRequired" | "unavailableForModel"; enrollUrl: string | null } | null;
+  } | null;
+  /**
+   * Copilot Auto's profile (Fusion Standard, High, Max, or Intelligence). The
+   * options come from the catalog's Auto row (`copilotAutoTiers`, what this
+   * machine's Copilot account may pick); a saved `balance` reads as Standard.
+   */
+  copilotAutoTier?: AgentChatCopilotAutoTier | "balance" | "efficiency" | null;
+  onCopilotAutoTierChange?: (tier: AgentChatCopilotAutoTier) => void;
   copilotAutoTierPending?: boolean;
   /**
    * Space is tight (a hint chip sits beside the picker): below a wide
@@ -533,10 +546,15 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
 
   const copilotAuto = descriptor?.family === "github-copilot" && descriptor.providerModelId === "auto";
   if (copilotAuto && onCopilotAutoTierChange) {
-    // Copilot retired Efficiency; `balance` is what Copilot now calls Standard.
-    const options = [["balance", "Standard"], ["intelligence", "Intelligence"]] as const;
-    const selected = copilotAutoTier ?? "balance";
-    const selectedLabel = options.find(([value]) => value === selected)?.[1] ?? "Standard";
+    // The account's tiers when its machine reported them; else Standard and
+    // Intelligence. A saved tier the list lacks stays shown, so it is not lost.
+    const selected = normalizeCopilotAutoTier(copilotAutoTier) ?? "standard";
+    const listed = copilotAutoTierPickerOptions(descriptor?.copilotAutoTiers);
+    const options = listed.some((option) => option.tier === selected)
+      ? listed
+      : [...listed, { tier: selected, label: copilotAutoTierLabel(selected), enabled: true, multiPass: copilotAutoTierIsMultiPass(selected) }];
+    const selectedLabel = options.find((option) => option.tier === selected)?.label ?? copilotAutoTierLabel(selected);
+    const selectedMultiPass = options.find((option) => option.tier === selected)?.multiPass === true;
     const handleOptionKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
       let nextIndex: number | null = null;
       if (event.key === "ArrowDown" || event.key === "ArrowRight") {
@@ -552,7 +570,7 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
       event.preventDefault();
       copilotOptionRefs.current[nextIndex]?.focus();
       const next = options[nextIndex];
-      if (next) onCopilotAutoTierChange(next[0]);
+      if (next?.enabled) onCopilotAutoTierChange(next.tier);
     };
     return (
       <Popover.Root open={open} onOpenChange={(next) => setOpen(disabled ? false : next)}>
@@ -571,6 +589,7 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
               className,
             )}
             aria-label="Copilot Auto profile"
+            title={selectedMultiPass ? "Several passes per message; each counts toward your Copilot usage." : undefined}
             aria-haspopup="dialog"
             aria-expanded={open}
           >
@@ -601,30 +620,47 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
               aria-label="Copilot Auto profile"
             >
               <div className="flex items-center justify-between gap-3 px-1 pb-2.5 pt-0.5">
-                <span className="font-sans text-[12px] leading-none text-muted-fg/72">Copilot Auto</span>
+                <span className="font-sans text-[12px] leading-none text-muted-fg/72">Copilot Fusion</span>
                 <span className="shrink-0 font-sans text-[10px] leading-none text-muted-fg/50">Profile</span>
               </div>
               <div className="flex flex-col gap-0.5">
-                {options.map(([value, label], index) => {
-                  const isActive = selected === value;
+                {options.map((option, index) => {
+                  const isActive = selected === option.tier;
+                  // A tier Copilot lists but this plan refuses: shown, not pickable, with its reason.
+                  const note = !option.enabled
+                    ? option.reason ?? "Not available on this Copilot plan."
+                    : option.multiPass
+                      ? "Several passes per message; each counts toward your Copilot usage."
+                      : null;
                   return (
                     <button
-                      key={value}
+                      key={option.tier}
                       type="button"
                       role="radio"
                       aria-checked={isActive}
+                      aria-disabled={!option.enabled || undefined}
+                      disabled={!option.enabled && !isActive}
+                      title={option.description}
                       ref={(el) => { copilotOptionRefs.current[index] = el; }}
                       tabIndex={isActive ? 0 : -1}
                       onKeyDown={(event) => handleOptionKeyDown(event, index)}
-                      onClick={() => { onCopilotAutoTierChange(value); setOpen(false); }}
+                      onClick={() => {
+                        if (!option.enabled) return;
+                        onCopilotAutoTierChange(option.tier);
+                        setOpen(false);
+                      }}
                       className={cn(
-                        "flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left font-sans text-[12px] leading-none outline-none transition-colors duration-150",
+                        "flex w-full flex-col items-stretch gap-1 rounded-lg px-2.5 py-2 text-left font-sans text-[12px] leading-none outline-none transition-colors duration-150",
                         "focus-visible:ring-1 focus-visible:ring-fg/25",
                         isActive ? "bg-fg/[0.06] text-fg" : "text-muted-fg/75 hover:bg-fg/[0.05] hover:text-fg/90",
+                        !option.enabled && "cursor-not-allowed opacity-55 hover:bg-transparent hover:text-muted-fg/75",
                       )}
                     >
-                      <span className="truncate">{label}</span>
-                      {isActive ? <Check size={12} weight="bold" className="shrink-0 text-fg/70" /> : null}
+                      <span className="flex w-full items-center justify-between gap-3">
+                        <span className="truncate">{option.label}</span>
+                        {isActive ? <Check size={12} weight="bold" className="shrink-0 text-fg/70" /> : null}
+                      </span>
+                      {note ? <span className="font-sans text-[10px] leading-4 text-muted-fg/60">{note}</span> : null}
                     </button>
                   );
                 })}
@@ -815,10 +851,24 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
                 tone="daybreak"
                 label="Daybreak"
                 labelClassName="text-fg/85"
-                description="Broader access for authorized cybersecurity work in this chat."
+                description={daybreak.blocked?.reason === "enrollmentRequired"
+                  ? "Your OpenAI account needs to enroll in Daybreak before this chat can use it."
+                  : daybreak.blocked?.reason === "unavailableForModel"
+                    ? "Daybreak isn't available for this model."
+                    : "Broader access for authorized cybersecurity work in this chat."}
                 control={daybreak}
-                disabled={disabled}
+                disabled={disabled || Boolean(daybreak.blocked)}
               />
+            ) : null}
+            {daybreak?.blocked?.enrollUrl ? (
+              <button
+                type="button"
+                data-reasoning-daybreak-enroll="true"
+                onClick={() => openExternalUrl(daybreak.blocked!.enrollUrl!)}
+                className="mt-1 self-start rounded-md px-1 py-1 font-sans text-[11px] font-semibold text-fg/80 underline-offset-2 outline-none hover:underline focus-visible:ring-1 focus-visible:ring-fg/25"
+              >
+                Enroll in Daybreak
+              </button>
             ) : null}
           </div>
         </Popover.Content>

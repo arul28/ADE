@@ -47,13 +47,14 @@ import { isProviderSlashCommandInput } from "./chatSlashCommands";
 import { PI_READ_ONLY_TOOLS, PI_SEARCH_TOOLS } from "./piTools";
 import { resolveClaudeCliModelAlias } from "./claudeCliModels";
 import { grokSupervisionEnv } from "./grokSupervision";
-import { decodeOpenCodeRegistryId, decodePiRegistryId, resolveAcpModelDescriptor } from "./modelRegistry";
+import { decodeOpenCodeRegistryId, decodePiRegistryId, getModelById, resolveAcpModelDescriptor } from "./modelRegistry";
 import { devinPermissionModeFromLegacyPermissionMode, musePermissionModeFromLegacyPermissionMode } from "./modelPermissions";
 import { PI_THINKING_LEVELS } from "./piThinkingLevels";
 import { PROVIDER_DISPLAY_NAME } from "./providers";
 import { commandArrayToLine, parseCommandLine, quoteShellArg } from "./shell";
 import { cutTextAtCodePoint } from "./codePointText";
 import { PRODUCT_NAME_PATTERN } from "./brandNames";
+import { balanceTitleDelimiters } from "./titleDelimiters";
 
 export { PI_THINKING_LEVELS } from "./piThinkingLevels";
 
@@ -86,6 +87,21 @@ export type TrackedCliLaunchCommand = {
    * launch itself starts a turn that no Enter keystroke will mark.
    */
   promptInArgs?: boolean;
+  /**
+   * DAEX's session guidance for a CLI that reads custom instructions from a
+   * directory DAEX names (Copilot: `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`). The
+   * main process writes it to a private file and points the CLI at it
+   * (`withCopilotCustomInstructions`), so it never shows on the screen.
+   */
+  customInstructions?: string;
+  /**
+   * The `--settings` overlay a Droid launch line writes to its temp file
+   * (`droidLaunchSettings`). The PTY host merges DAEX's MCP servers into a
+   * private copy and makes the line copy that file instead
+   * (`withDroidSettingsFile`), so a launch carries its settings as data and
+   * nothing reads them back off the line.
+   */
+  droidSettings?: Record<string, unknown>;
 };
 
 export type CodexComputerUseCliConfig = {
@@ -109,6 +125,10 @@ export type TrackedCliUserMcp = {
   claudeConfigPath?: string | null;
   /** A private ADE-owned file holding Copilot's servers, for `--additional-mcp-config @<path>`. */
   copilotConfigPath?: string | null;
+  /** A private ADE-owned file holding the registry's servers for Qwen, for `--mcp-config <path>`. */
+  qwenConfigPath?: string | null;
+  /** Registry stdio servers with no secret for Muse's `-c mcpServers.<name>=…` (`museMcpServerConfigFlags`). */
+  muse?: readonly MuseCliMcpServer[] | null;
 };
 
 const TOML_BARE_KEY = /^[A-Za-z0-9_-]+$/;
@@ -146,6 +166,9 @@ export function trackedCliUserMcpFlags(provider: string, userMcp: TrackedCliUser
   }
   if (provider === "copilot" && userMcp?.copilotConfigPath) {
     return [`--additional-mcp-config=@${userMcp.copilotConfigPath}`];
+  }
+  if (provider === "qwen" && userMcp?.qwenConfigPath) {
+    return ["--mcp-config", userMcp.qwenConfigPath];
   }
   return [];
 }
@@ -360,7 +383,11 @@ export const LAUNCH_PROFILE_TITLE: Record<LaunchProfile, string> = {
   shell: "Shell",
 };
 
-const TRACKED_CLI_PROMPT_SEED_MIN_LEN = 3;
+/**
+ * A launch prompt the person chose whole names the row even when short ("ok",
+ * live pass 20); the minimum only drops an empty or symbol-only prompt.
+ */
+const TRACKED_CLI_PROMPT_SEED_MIN_LEN = 1;
 const TRACKED_CLI_PROMPT_SEED_MAX_LEN = 180;
 const TRACKED_CLI_PROMPT_TITLE_MAX_LEN = 72;
 
@@ -390,9 +417,26 @@ export function sanitizeTrackedCliPromptSeed(raw: string): string {
 
 const SESSION_GUIDANCE_HEADING = new RegExp(String.raw`^${PRODUCT_NAME_PATTERN} session guidance\b`, "iu");
 
+/** The rule between the person's prompt and the DAEX guidance after it. */
+const WORK_TAB_GUIDANCE_SEPARATOR = "---";
+
+/**
+ * DAEX's guidance where a Work-tab launch prompt carries it: after the
+ * person's prompt, set off by a `---` rule, to the end of the text. Older
+ * launches put the guidance first, ahead of a "User prompt:" label.
+ */
+export const WORK_TAB_GUIDANCE_AFTER_PROMPT = new RegExp(
+  String.raw`\n[ \t]*-{3,}[ \t]*\n\s*${PRODUCT_NAME_PATTERN} session guidance\b[\s\S]*$`,
+  "iu",
+);
+
 function unwrapAdeGuidancePromptForTitle(raw: string): string {
   const text = raw.trim();
   if (!text.length) return "";
+  const guidanceAfter = WORK_TAB_GUIDANCE_AFTER_PROMPT.exec(text);
+  if (guidanceAfter && guidanceAfter.index > 0) {
+    return stripAdeLaneDirectiveForTitle(text.slice(0, guidanceAfter.index));
+  }
   const marker = /\bUser prompt:\s*/iu.exec(text);
   const looksLikeAdeGuidance =
     SESSION_GUIDANCE_HEADING.test(text)
@@ -441,8 +485,14 @@ function stripAdeLaneDirectiveForTitle(raw: string): string {
   return remainder;
 }
 
+/**
+ * The prompt without a filler word in front ("ok, fix the build" is "fix the
+ * build"). A prompt that is only filler ("ok", "hi!") keeps its words: the
+ * strip left an empty title and the row kept "Devin CLI" (live pass 20).
+ */
 function trimPromptLeadIn(raw: string): string {
-  let text = raw.trim();
+  const original = raw.trim();
+  let text = original;
   for (let i = 0; i < 4; i += 1) {
     const next = text
       .replace(/^(?:ok(?:ay)?|so|hey|hi|hello|please|pls|vv)\b[\s,.:;-]*/iu, "")
@@ -450,7 +500,7 @@ function trimPromptLeadIn(raw: string): string {
     if (next === text) break;
     text = next;
   }
-  return text;
+  return /[\p{L}\p{N}]/u.test(text) ? text : original;
 }
 
 function sentenceCase(raw: string): string {
@@ -461,19 +511,21 @@ export function trackedCliTitleFromPromptSeed(seed: string): string {
   const naturalLanguageSlashTitle = seed.startsWith("/") && !isProviderSlashCommandInput(seed)
     ? seed.slice(1).trim()
     : seed;
-  const cleaned = trimPromptLeadIn(naturalLanguageSlashTitle)
-    .replace(/^["'`]+|["'`]+$/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const cleaned = balanceTitleDelimiters(trimPromptLeadIn(naturalLanguageSlashTitle).replace(/\s+/g, " "));
   if (!cleaned) return "";
 
-  const clauseMatch = cleaned.match(/^(.{18,}?[,.!?;:])\s/u);
+  // A colon introduces the real content ("Reply with exactly: ALPHA"), so the
+  // title runs on past it; a cut there named the row "Reply with exactly".
+  const clauseMatch = cleaned.match(/^(.{18,}?[,.!?;])\s/u);
   const clause = clauseMatch?.[1]?.replace(/[,.!?;:]+$/u, "").trim();
   const base = clause && clause.length >= 12 ? clause : cleaned;
   const clipped = base.length > TRACKED_CLI_PROMPT_TITLE_MAX_LEN
     ? cutTextAtCodePoint(base, TRACKED_CLI_PROMPT_TITLE_MAX_LEN).replace(/\s+\S*$/u, "").trim()
     : base;
-  return sentenceCase(clipped || cutTextAtCodePoint(base, TRACKED_CLI_PROMPT_TITLE_MAX_LEN).trim()).replace(/[.?!,:;]+$/u, "");
+  // Again after the cut: a clause or a clip can end inside a quote.
+  return balanceTitleDelimiters(
+    sentenceCase(clipped || cutTextAtCodePoint(base, TRACKED_CLI_PROMPT_TITLE_MAX_LEN).trim()).replace(/[.?!,:;]+$/u, ""),
+  );
 }
 
 export function isLaunchProfilePlaceholderTitle(
@@ -541,18 +593,19 @@ export function isTrackedCliPermissionMode(value: string | null | undefined): va
 
 /**
  * The mode a CLI launch runs for a mode its provider has no tier for. `auto`
- * (an AI reviewer decides approvals) has no Kimi, Pi or Copilot equivalent, so
- * it runs as `edit`, the nearest tier below it (Kimi's `--auto`), instead of
- * refusing the launch: a global or parent `auto` reached these CLIs and failed
- * every retry. Every other mode is returned as it is, for
+ * (an AI reviewer decides approvals) has no Pi or Copilot equivalent, so it
+ * runs as `edit`, the nearest tier below it, instead of refusing the launch: a
+ * global or parent `auto` reached these CLIs and failed every retry. Kimi is
+ * not clamped: its `--yolo` is DAEX's Auto (`permissionModeToKimiFlags`).
+ * Every other mode is returned as it is, for
  * `validateLaunchProfilePermissionMode` to judge. A person who names `auto`
- * for one of these on the command line is still refused (`launchArgs.ts`).
+ * for Pi or Copilot on the command line is still refused (`launchArgs.ts`).
  */
 export function clampLaunchProfilePermissionMode<M extends AgentChatPermissionMode | null | undefined>(
   profile: LaunchProfile,
   permissionMode: M,
 ): M | "edit" {
-  if (permissionMode === "auto" && (profile === "kimi" || profile === "pi" || profile === "copilot")) return "edit";
+  if (permissionMode === "auto" && (profile === "pi" || profile === "copilot")) return "edit";
   return permissionMode;
 }
 
@@ -587,10 +640,9 @@ export function validateLaunchProfilePermissionMode(
     return;
   }
   if (profile === "kimi") {
-    // Kimi's flags are `--plan`, `--auto`, and `--yolo`, which are mutually
-    // exclusive. There is no distinct read-only "edit" tier, and no config
-    // passthrough.
-    if (mode === "auto" || mode === "config-toml") {
+    // Kimi's flags are `--plan`, `--yolo` and `--auto`, which are mutually
+    // exclusive (`permissionModeToKimiFlags`). It has no config passthrough.
+    if (mode === "config-toml") {
       throw new Error(`permissionMode ${mode} is not supported for Kimi CLI sessions.`);
     }
     return;
@@ -672,6 +724,20 @@ export function launchProfileForTerminalSession(
     if (LAUNCH_PROFILE_TOOL_TYPES[profile].includes(toolType)) return profile;
   }
   return null;
+}
+
+/**
+ * False for an ended Devin terminal with no captured session id. Devin is
+ * resumed only by the id DAEX adopted for that terminal (its exit hint, or
+ * `devinSessionCapture.ts`); `devin -c` is the folder's latest session,
+ * which can be a chat's, so with no id there is nothing safe to offer.
+ */
+export function terminalSessionCanResume(
+  session: Pick<TerminalSessionSummary, "resumeMetadata" | "resumeCommand" | "toolType">,
+): boolean {
+  if (launchProfileForTerminalSession(session) !== "devin") return true;
+  if (session.resumeMetadata?.targetId?.trim()) return true;
+  return /(?:^|\s)(?:--resume|-r)(?:=|\s+)[^\s-]/.test(session.resumeCommand ?? "");
 }
 
 export function withCodexNoAltScreen(command: string): string {
@@ -1114,7 +1180,35 @@ export function codexComputerUseMcpFlags(
   ];
 }
 
-function workTabCliPreamblePrompt(
+/** Codex's config key for text it adds as a developer message (0.172 `-c developer_instructions=…`). */
+export const CODEX_DEVELOPER_INSTRUCTIONS_KEY = "developer_instructions";
+
+/**
+ * The heading of DAEX's guidance where a CLI takes it as system text (Codex's
+ * developer instructions, Droid's appended system prompt, Copilot's custom
+ * instructions). Session-file discovery finds DAEX's text by "DAEX session
+ * guidance", so the words stay.
+ */
+const CLI_SYSTEM_GUIDANCE_HEADING =
+  "DAEX session guidance. Treat this as operating guidance for this CLI session.";
+
+/** DAEX's session and activity guidance as one system-text block under its heading. */
+function cliSystemGuidanceBlock(sessionGuidance: string, activityGuidance: string | null | undefined): string {
+  return [
+    CLI_SYSTEM_GUIDANCE_HEADING,
+    "",
+    sessionGuidance,
+    ...(activityGuidance ? ["", activityGuidance] : []),
+  ].join("\n");
+}
+
+/** Whether `arg` is the value of a `-c developer_instructions=…` override. */
+export function isCodexDeveloperInstructionsArg(arg: string | undefined): boolean {
+  return typeof arg === "string" && arg.startsWith(`${CODEX_DEVELOPER_INSTRUCTIONS_KEY}=`);
+}
+
+/** DAEX's guidance block as a Work-tab launch prompt carries it; a CLI child's report strips it from the screen. */
+export function workTabCliPreamblePrompt(
   sessionGuidance: string,
   hasInitialPrompt = false,
 ): string {
@@ -1124,7 +1218,7 @@ function workTabCliPreamblePrompt(
   const launchInstruction = hasInitialPrompt
     ? [
         "DAEX session guidance. Treat this as operating guidance for the CLI session",
-        "and keep it in mind while handling the user prompt below.",
+        "and keep it in mind while handling the user prompt above.",
         "Start working on that user prompt immediately.",
       ].join(" ")
     : [
@@ -1363,7 +1457,7 @@ export function buildTrackedCliLaunchCommand(args: {
       commandArgs.push("--model", model);
     }
     commandArgs.push(...claudeRuntimeEffortFlags(args.reasoningEffort));
-    commandArgs.push(...claudeSessionSettingsFlags(args.fastMode, args.reasoningEffort));
+    commandArgs.push(...claudeSessionSettingsFlags(args.fastMode, args.reasoningEffort, permissionMode));
     // `--mcp-config` takes several values, so a flag must follow it, never the prompt.
     commandArgs.push(...trackedCliUserMcpFlags("claude", args.userMcp));
     const guidance = [sessionGuidance, activityGuidance]
@@ -1402,6 +1496,7 @@ export function buildTrackedCliLaunchCommand(args: {
       ...(initialPrompt && !promptRidesInArgv
         ? { initialInput: initialPrompt, initialInputDelayMs: 750 }
         : {}),
+      ...(promptRidesInArgv ? { promptInArgs: true } : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
@@ -1410,7 +1505,15 @@ export function buildTrackedCliLaunchCommand(args: {
     const codexModel = passthroughModelId
       ? normalizeCliFlagValue(args.model)
       : resolveCodexCliModelForLaunch(args.model);
-    const initialInput = workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance);
+    // DAEX's guidance goes in as Codex's own developer instructions (the
+    // `developer_instructions` config key, a developer message; 0.172), never
+    // as a prompt: a launch with no prompt then sits at Ready instead of
+    // running a turn on the guidance and naming the thread after it. The
+    // person's AGENTS.md is a separate layer and stays; their own
+    // `developer_instructions` is put back in front at spawn
+    // (`withCodexDeveloperInstructions`, pty/cliLaunchArgs.ts).
+    const codexGuidance = cliSystemGuidanceBlock(sessionGuidance, activityGuidance);
+    const initialInput = initialPrompt;
     const commandArgs: string[] = [
       "--no-alt-screen",
       ...modelToCliFlag(codexModel),
@@ -1419,6 +1522,8 @@ export function buildTrackedCliLaunchCommand(args: {
       ...trackedCliUserMcpFlags("codex", args.userMcp),
       ...codexComputerUseMcpFlags(args.codexComputerUse),
       ...permissionModeToCodexFlags(permissionMode),
+      "-c",
+      `${CODEX_DEVELOPER_INSTRUCTIONS_KEY}=${JSON.stringify(codexGuidance)}`,
     ];
     // The launcher is the bare command `codex`. The PTY boundary runs ADE's
     // pinned `codex.exe` directly, but a shell fallback types the line into
@@ -1428,13 +1533,21 @@ export function buildTrackedCliLaunchCommand(args: {
     // a ~2.4KB multi-line ADE preamble with the user's text appended, so
     // passing it as argv corrupts it on every Windows launch. Fall back to the
     // post-launch input path that every other Codex model already uses.
-    const usePromptArg = codexModel === "gpt-5.3-codex" && currentPlatform() !== "win32";
-    if (usePromptArg) commandArgs.push(initialInput);
+    const usePromptArg = Boolean(initialInput) && codexModel === "gpt-5.3-codex" && currentPlatform() !== "win32";
+    if (usePromptArg && initialInput) commandArgs.push(initialInput);
+    // The shell fallback's line leaves the guidance blob off, as Claude's does:
+    // cmd rewrites a long multi-line value (`%NAME%`, newlines, ~8191 cap).
+    const shellArgs = commandArgs.filter(
+      (arg, i, all) => !(arg === "-c" && isCodexDeveloperInstructionsArg(all[i + 1]))
+        && !(all[i - 1] === "-c" && isCodexDeveloperInstructionsArg(arg)),
+    );
     return {
       command: "codex",
       args: commandArgs,
-      startupCommand: commandArrayToLine(["codex", ...commandArgs], { platform: "linux" }),
-      ...(usePromptArg ? { promptInArgs: true } : { initialInput, initialInputDelayMs: 750 }),
+      startupCommand: commandArrayToLine(["codex", ...shellArgs], { platform: "linux" }),
+      ...(usePromptArg
+        ? { promptInArgs: true }
+        : initialInput ? { initialInput, initialInputDelayMs: 750 } : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
@@ -1460,7 +1573,17 @@ export function buildTrackedCliLaunchCommand(args: {
   }
 
   if (args.provider === "droid") {
-    const prompt = workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance);
+    // DAEX's guidance goes in Droid's own system prompt (`--append-system-prompt-file`,
+    // a temp file the launch line writes), so the first message is the
+    // person's prompt alone and an empty launch stays idle.
+    const guidance = cliSystemGuidanceBlock(sessionGuidance, activityGuidance);
+    const prompt = initialPrompt ?? undefined;
+    const droidSettings = droidLaunchSettings({
+      permissionMode,
+      droidPermissionMode: args.droidPermissionMode,
+      model: modelForLaunch,
+      reasoningEffort: args.reasoningEffort,
+    });
     if (currentPlatform() === "win32") {
       // Windows Droid has to run through `powershell.exe -Command <line>` so the
       // settings JSON can be written to a temp file before droid starts, and
@@ -1480,13 +1603,14 @@ export function buildTrackedCliLaunchCommand(args: {
         droidPermissionMode: args.droidPermissionMode,
         model: modelForLaunch,
         reasoningEffort: args.reasoningEffort,
+        guidance,
       });
       return {
         command: "powershell.exe",
         args: ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", startupCommand],
         startupCommand,
-        initialInput: prompt,
-        initialInputDelayMs: 750,
+        droidSettings,
+        ...(prompt ? { initialInput: prompt, initialInputDelayMs: 750 } : {}),
         ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
       };
     }
@@ -1496,11 +1620,14 @@ export function buildTrackedCliLaunchCommand(args: {
       model: modelForLaunch,
       reasoningEffort: args.reasoningEffort,
       prompt,
+      guidance,
     });
     return {
       command: "/bin/bash",
       args: ["-lc", startupCommand],
       startupCommand,
+      droidSettings,
+      ...(prompt ? { promptInArgs: true } : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
@@ -1547,21 +1674,24 @@ export function buildTrackedCliLaunchCommand(args: {
         musePermissionMode: args.musePermissionMode,
       }),
       ...(workspace ? ["--workspace", workspace] : []),
-      ...museMcpServerConfigFlags(args.museMcpServers),
+      ...museMcpServerConfigFlags(args.museMcpServers ?? args.userMcp?.muse),
     ];
-    // Muse has no system-prompt flag, so ADE's guidance rides the first user
-    // message, as it does for Codex. The prompt goes in argv on every
-    // platform: Muse ships only as a native executable (`muse` / `muse.exe`,
-    // never a `.cmd` shim) and the PTY boundary substitutes ADE's pinned
-    // binary path, so the spawn is direct and argv arrives intact. Typing it
-    // into the TUI instead would land it in Muse's first-run "Do you trust
-    // this workspace?" dialog; an argv prompt waits behind that dialog and is
-    // submitted once the user answers (verified against muse 1.4.7).
-    commandArgs.push(workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance));
+    // Muse has no system-prompt flag, so DAEX's guidance rides the first user
+    // message, typed in once Muse's composer is up, as for Codex and Cursor.
+    // Never in argv: a launch held for sign-in, or one that waited for DAEX's
+    // copy of Muse, is typed into a shell as one line, and the shell echoed
+    // the whole guidance onto the screen. Typing waits for the composer
+    // (`providerReadyMarkerVisible`), so it never answers the "Do you trust
+    // this workspace?" dialog (which `--trust-workspace` skips anyway) or
+    // Muse's own sign-in screen. An empty launch stays idle, as Cursor's
+    // does: guidance alone as a first message would run a turn on it.
     return {
       command: MUSE_CLI_COMMAND,
       args: commandArgs,
       startupCommand: commandArrayToLine([MUSE_CLI_COMMAND, ...commandArgs], { platform: "linux" }),
+      ...(initialPrompt
+        ? { initialInput: workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance), initialInputDelayMs: 750 }
+        : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
@@ -1576,6 +1706,7 @@ export function buildTrackedCliLaunchCommand(args: {
     }
     commandArgs.push(...qwenModelFlags(modelForLaunch));
     commandArgs.push(...permissionModeToQwenFlags(permissionMode));
+    commandArgs.push(...trackedCliUserMcpFlags("qwen", args.userMcp));
     commandArgs.push("--append-system-prompt", sessionGuidance);
     // `qwen` is an npm bin, so on Windows it resolves to a `.cmd` shim and the
     // prompt goes through `cmd.exe`, which expands `%NAME%`, flattens newlines,
@@ -1596,6 +1727,7 @@ export function buildTrackedCliLaunchCommand(args: {
       ...(initialPrompt && !promptRidesInArgv
         ? { initialInput: initialPrompt, initialInputDelayMs: 750 }
         : {}),
+      ...(promptRidesInArgv ? { promptInArgs: true } : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
@@ -1687,26 +1819,27 @@ export function buildTrackedCliLaunchCommand(args: {
     commandArgs.push(...copilotReasoningEffortFlags(args.reasoningEffort));
     commandArgs.push(...permissionModeToCopilotFlags(permissionMode));
     commandArgs.push(...trackedCliUserMcpFlags("copilot", args.userMcp));
-    // Copilot has no flag for system text, so ADE's guidance rides in front of
-    // the first message. An empty launch stays idle, as Cursor's does.
-    const copilotFirstMessage = initialPrompt
-      ? workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance)
-      : null;
+    // Copilot has no flag for system text, but it reads custom instructions
+    // from every directory `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` names (its
+    // `instructions/*.instructions.md`; `copilot help environment`, `copilot
+    // instruction list`, 1.0.117). DAEX's guidance goes there, out of view,
+    // instead of riding in front of the first message, which Copilot printed
+    // on screen. The first message is the person's prompt alone.
     // Argv on every platform, as for Grok and Devin: ADE runs its own native
     // `copilot.exe` on Windows, no `.cmd` shim. Copilot holds an `-i` prompt
     // until its MCP servers connect (or it stops waiting, about 30 s in
     // 1.0.117), where a typed one could land before the composer takes it.
+    const copilotInstructions = cliSystemGuidanceBlock(sessionGuidance, activityGuidance);
     return {
       command: "copilot",
-      args: copilotFirstMessage ? [...commandArgs, "-i", copilotFirstMessage] : commandArgs,
-      // The shell fallback types this line; it carries the user's prompt only.
-      // The guidance is several KB of multi-line text with apostrophes, which
-      // the direct argv path carries safely and a typed line does not.
+      args: initialPrompt ? [...commandArgs, "-i", initialPrompt] : commandArgs,
       startupCommand: commandArrayToLine(
         ["copilot", ...commandArgs, ...(initialPrompt ? ["-i", initialPrompt] : [])],
         { platform: "linux" },
       ),
       ...(assignedSessionId ? { assignedSessionId } : {}),
+      ...(initialPrompt ? { promptInArgs: true } : {}),
+      customInstructions: copilotInstructions,
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
@@ -1744,6 +1877,9 @@ export function buildTrackedCliLaunchCommand(args: {
         ],
         { platform: "linux" },
       ),
+      // A bare `/plan` or `/ask` only switches the mode; the person's prompt
+      // after it starts a turn (live pass 15: a Plan launch stayed Ready).
+      ...(initialPrompt ? { promptInArgs: true } : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
@@ -1777,6 +1913,7 @@ export function buildTrackedCliLaunchCommand(args: {
         ],
         { platform: "linux" },
       ),
+      ...(antigravityFirstMessage ? { promptInArgs: true } : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
@@ -1801,6 +1938,7 @@ export function buildTrackedCliLaunchCommand(args: {
     command: "opencode",
     args: opencode.args,
     startupCommand: opencode.startupCommand,
+    ...(initialPrompt ? { promptInArgs: true } : {}),
     ...(opencodeEnv ? { env: opencodeEnv } : {}),
   };
 }
@@ -1907,7 +2045,9 @@ export function resolveCodexCliModelForLaunch(model: string | null | undefined):
   const raw = String(model ?? "").trim();
   if (!raw) return null;
   const slash = raw.indexOf("/");
-  if (slash > 0 && raw.slice(0, slash).toLowerCase() === "openai") {
+  // The registry's `openai/` or the provider's own name (`codex/`).
+  const prefix = slash > 0 ? raw.slice(0, slash).toLowerCase() : "";
+  if (prefix === "openai" || prefix === "codex") {
     return raw.slice(slash + 1).trim() || null;
   }
   return raw;
@@ -2098,8 +2238,10 @@ export function trackedCliNativeModes(
  * refuses `--permission-profile` together with `--approval-mode`, so it is one
  * or the other.
  *
- * Full access is `--approval-mode never`, never `--yolo`: `--yolo` also turns
- * the sandbox off and trusts the workspace, which no ADE mode asks for.
+ * Full access is `--approval-mode never --disable-sandbox` (1.4.25: "Disable
+ * shell filesystem/network sandboxing for this run"): no prompts and no
+ * sandbox, so on Windows Muse needs no sandbox accounts. Not `--yolo`, which
+ * also trusts the workspace and turns on async questions.
  */
 export function musePermissionCliFlags(args: {
   permissionMode: AgentChatPermissionMode | null | undefined;
@@ -2110,6 +2252,7 @@ export function musePermissionCliFlags(args: {
     : musePermissionModeFromLegacyPermissionMode(args.permissionMode);
   if (!mode) return [];
   if (mode === "denyUnmatched") return ["--permission-profile", ":read-only"];
+  if (mode === "allowAll") return ["--approval-mode", museCliApprovalFlag(mode), "--disable-sandbox"];
   return ["--approval-mode", museCliApprovalFlag(mode)];
 }
 
@@ -2209,11 +2352,17 @@ export function claudeRuntimeEffortFlags(reasoningEffort: string | null | undefi
 function claudeSessionSettingsFlags(
   fastMode: boolean | null | undefined,
   reasoningEffort: string | null | undefined,
+  permissionMode?: AgentChatPermissionMode | null,
 ): string[] {
   const settings: Record<string, unknown> = {};
   if (fastMode === true) settings.fastMode = true;
   if (fastMode === false) settings.fastMode = false;
   if (normalizeCliFlagValue(reasoningEffort) === "ultracode") settings.ultracode = true;
+  // Full access has no sandbox: `--dangerously-skip-permissions` stops the
+  // prompts, but a Bash sandbox the person's own settings turned on would
+  // still confine commands. Flag settings outrank user and project settings;
+  // only an organization's managed settings can still require it.
+  if (permissionMode === "full-auto") settings.sandbox = { enabled: false };
   return Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : [];
 }
 
@@ -2227,11 +2376,15 @@ function workTabCliPrompt(
     ? [preamble, "", additionalGuidance].join("\n")
     : preamble;
   if (!initialPrompt) return withAdditionalGuidance;
+  // The person's prompt goes first: Codex (and other CLIs) name a thread after
+  // the start of its first message. DAEX's guidance follows a `---` rule, which
+  // `WORK_TAB_GUIDANCE_AFTER_PROMPT` finds to strip it from titles.
   return [
-    withAdditionalGuidance,
-    "",
-    "User prompt:",
     initialPrompt,
+    "",
+    WORK_TAB_GUIDANCE_SEPARATOR,
+    "",
+    withAdditionalGuidance,
   ].join("\n");
 }
 
@@ -2278,11 +2431,20 @@ function codexResumePermissionFlags(args: {
  * its catalog from the server at auth time — so an id ADE does not recognise is
  * forwarded rather than rejected, and the CLI gives the real error.
  */
-function stripRegistryPrefix(model: string | null | undefined, prefix: string): string | null {
+function stripRegistryPrefix(model: string | null | undefined, ...prefixes: string[]): string | null {
   const raw = normalizeCliFlagValue(model);
   if (!raw) return null;
+  // A registry row's id is a slug, not always the CLI's id (`xai/grok-4-5` is
+  // `grok-4.5`): a row ADE knows by this exact id hands over its own.
+  const row = getModelById(raw);
+  if (row && row.id.toLowerCase() === raw.toLowerCase() && row.providerModelId.trim()) {
+    return row.providerModelId.trim();
+  }
+  // The registry's family prefix (`xai/`, `github-copilot/`) or the DAEX
+  // provider's own name (`grok/`, `copilot/`): `grok/grok-4.5` and
+  // `copilot/auto` reached the CLI whole and it refused them.
   const slash = raw.indexOf("/");
-  if (slash > 0 && raw.slice(0, slash).toLowerCase() === prefix) {
+  if (slash > 0 && prefixes.includes(raw.slice(0, slash).toLowerCase())) {
     return raw.slice(slash + 1).trim() || null;
   }
   return raw;
@@ -2298,17 +2460,17 @@ export function resolveQwenCliModelForLaunch(model: string | null | undefined): 
  * ADE restores the namespace when its own registry prefix stripped it away.
  */
 export function resolveKimiCliModelForLaunch(model: string | null | undefined): string | null {
-  const raw = stripRegistryPrefix(model, "moonshot");
+  const raw = stripRegistryPrefix(model, "moonshot", "kimi");
   if (!raw) return null;
   return raw.includes("/") ? raw : `kimi-code/${raw}`;
 }
 
 export function resolveGrokCliModelForLaunch(model: string | null | undefined): string | null {
-  return stripRegistryPrefix(model, "xai");
+  return stripRegistryPrefix(model, "xai", "grok");
 }
 
 export function resolveCopilotCliModelForLaunch(model: string | null | undefined): string | null {
-  return stripRegistryPrefix(model, "github-copilot");
+  return stripRegistryPrefix(model, "github-copilot", "copilot");
 }
 
 export function resolveDevinCliModelForLaunch(model: string | null | undefined): string | null {
@@ -2469,25 +2631,38 @@ export function copilotReasoningEffortFlags(reasoningEffort: string | null | und
  * Qwen's approval ladder is plan | default | auto-edit | auto | yolo, set with
  * a single `--approval-mode`. `--yolo` is the older spelling of the same
  * setting: passing both makes Qwen reject the launch, so ADE only ever emits
- * `--approval-mode`.
+ * `--approval-mode`. Full access also passes `--sandbox false` (0.28.7 help:
+ * "Run in a sandbox: true, false, docker, podman, sandbox-exec"), so a sandbox
+ * turned on in Qwen's settings does not confine it.
  */
 export function permissionModeToQwenFlags(
   permissionMode: AgentChatPermissionMode | null | undefined,
 ): string[] {
   if (permissionMode == null) return [];
-  if (permissionMode === "full-auto") return ["--approval-mode", "yolo"];
+  if (permissionMode === "full-auto") return ["--approval-mode", "yolo", "--sandbox", "false"];
   if (permissionMode === "auto") return ["--approval-mode", "auto"];
   if (permissionMode === "edit") return ["--approval-mode", "auto-edit"];
   if (permissionMode === "plan") return ["--approval-mode", "plan"];
   return ["--approval-mode", "default"];
 }
 
-/** Kimi's `--plan`, `--auto`, and `--yolo` are mutually exclusive switches. */
+/**
+ * Kimi 2.8.1's modes, broadest last (`permission-mode.ts`, the policy chain in
+ * `permissionPolicyService.ts`): `manual` ("Always Ask", no flag) approves
+ * reads only; `--yolo` ("Ask When Needed") runs routine edits and commands but
+ * still asks before a dangerous command (`rm -rf`, `shutdown`), a sensitive
+ * file or a git control path; `--auto` ("Never Ask") skips that guard and
+ * refuses the agent's questions. So Full access is `--auto` and DAEX's Auto is
+ * `--yolo`. Kimi has no edits-only tier: Edit, which on Kimi's picker is the
+ * ask rung (the OpenCode control), stays on `manual`, never on a mode that
+ * runs commands unasked. The chat maps the same way (`kimi.ts`
+ * `nativeModeValue`).
+ */
 export function permissionModeToKimiFlags(
   permissionMode: AgentChatPermissionMode | null | undefined,
 ): string[] {
-  if (permissionMode === "full-auto") return ["--yolo"];
-  if (permissionMode === "edit") return ["--auto"];
+  if (permissionMode === "full-auto") return ["--auto"];
+  if (permissionMode === "auto") return ["--yolo"];
   if (permissionMode === "plan") return ["--plan"];
   return [];
 }
@@ -2495,13 +2670,15 @@ export function permissionModeToKimiFlags(
 /**
  * Grok's own `--permission-mode` values line up with ADE's ladder one for one.
  * ADE never passes `-w/--worktree`: Grok would create a second git worktree
- * inside the lane worktree ADE already made.
+ * inside the lane worktree ADE already made. Full access also passes
+ * `--sandbox off` (1.0.92; the flag outranks `GROK_SANDBOX` and config, only a
+ * managed requirement beats it), so no sandbox profile confines it.
  */
 export function permissionModeToGrokFlags(
   permissionMode: AgentChatPermissionMode | null | undefined,
 ): string[] {
   if (permissionMode == null) return [];
-  if (permissionMode === "full-auto") return ["--permission-mode", "bypassPermissions"];
+  if (permissionMode === "full-auto") return ["--permission-mode", "bypassPermissions", "--sandbox", "off"];
   if (permissionMode === "auto") return ["--permission-mode", "auto"];
   if (permissionMode === "edit") return ["--permission-mode", "acceptEdits"];
   if (permissionMode === "plan") return ["--permission-mode", "plan"];
@@ -2518,7 +2695,9 @@ export function permissionModeToGrokFlags(
 export function permissionModeToCopilotFlags(
   permissionMode: AgentChatPermissionMode | null | undefined,
 ): string[] {
-  if (permissionMode === "full-auto") return ["--allow-all-tools"];
+  // `--allow-all` (1.0.117) is tools, paths and URLs: `--allow-all-tools`
+  // alone still asked for files outside the lane and for every URL.
+  if (permissionMode === "full-auto") return ["--allow-all"];
   if (permissionMode === "edit") return ["--allow-tool=write"];
   if (permissionMode === "plan") return ["--deny-tool=write", "--deny-tool=shell"];
   return [];
@@ -2589,19 +2768,25 @@ export function permissionModeToAntigravityFlags(
   return ["--settings", JSON.stringify({ agentMode: "" })];
 }
 
+/**
+ * Full access is `--force` (run every command), `--sandbox disabled` (overrides
+ * Cursor's config) and `--approve-mcps` (start the workspace's MCP servers
+ * without asking); all three from `cursor-agent --help` 2026.11.22.
+ */
 function permissionModeToCursorFlags(permissionMode: AgentChatPermissionMode | null | undefined): string[] {
-  if (permissionMode === "full-auto") return ["--force"];
+  if (permissionMode === "full-auto") return ["--force", "--sandbox", "disabled", "--approve-mcps"];
   if (permissionMode === "plan") return ["--mode", "plan"];
   if (permissionMode === "edit") return ["--mode", "ask"];
   return [];
 }
 
-function droidSettingsJson(args: {
+/** The `--settings` overlay of a Droid launch: its mode, model and effort. */
+function droidLaunchSettings(args: {
   permissionMode: AgentChatPermissionMode | null | undefined;
   droidPermissionMode?: AgentChatDroidPermissionMode | null;
   model?: string | null;
   reasoningEffort?: string | null;
-}): string {
+}): Record<string, unknown> {
   const droidPermissionMode = args.droidPermissionMode
     ?? droidPermissionModeFromLegacyPermissionMode(args.permissionMode);
   const sessionDefaultSettings = (() => {
@@ -2632,7 +2817,42 @@ function droidSettingsJson(args: {
     if (model) specDefaults.specModeModel = model;
     if (reasoningEffort) specDefaults.specModeReasoningEffort = reasoningEffort;
   }
-  return JSON.stringify(settings);
+  return settings;
+}
+
+/**
+ * The step of a Droid launch line that writes its settings to the temp file,
+ * POSIX or PowerShell. The builders and `withDroidSettingsFile` share it, so
+ * the line and its rewrite cannot drift apart.
+ */
+function droidSettingsWriteStep(settings: Record<string, unknown>, shell: "posix" | "powershell"): string {
+  const json = JSON.stringify(settings);
+  return shell === "posix"
+    ? `printf %s ${quoteShellArg(json, { platform: "linux" })} > "$ADE_DROID_SETTINGS"`
+    : `[System.IO.File]::WriteAllText($env:ADE_DROID_SETTINGS, ${quotePowerShellArg(json)}, [System.Text.UTF8Encoding]::new($false))`;
+}
+
+/**
+ * A Droid launch line made to copy `privatePath` (DAEX's settings with its MCP
+ * servers merged in) where it would write `settings`, or null when the line
+ * does not write them. Droid reads one `--settings` overlay, and MCP env and
+ * headers can hold secrets, so the line names only the private file's path.
+ */
+export function withDroidSettingsFile(
+  line: string,
+  settings: Record<string, unknown>,
+  privatePath: string,
+): string | null {
+  for (const shell of ["posix", "powershell"] as const) {
+    const step = droidSettingsWriteStep(settings, shell);
+    const at = line.indexOf(step);
+    if (at < 0) continue;
+    const copy = shell === "posix"
+      ? `cp -- ${quoteShellArg(privatePath, { platform: "linux" })} "$ADE_DROID_SETTINGS"`
+      : `Copy-Item -LiteralPath ${quotePowerShellArg(privatePath)} -Destination $env:ADE_DROID_SETTINGS -Force`;
+    return line.slice(0, at) + copy + line.slice(at + step.length);
+  }
+  return null;
 }
 
 /** PowerShell's literal-string quoting. */
@@ -2647,9 +2867,11 @@ function droidPowerShellCommand(args: {
   reasoningEffort?: string | null;
   prompt?: string;
   resumeTarget?: string | null;
+  /** DAEX's guidance for Droid's system prompt; written to a temp file the line removes after. */
+  guidance?: string;
 }): string {
-  const settingsJson = droidSettingsJson(args);
   const droidArgs = ["--settings", "$env:ADE_DROID_SETTINGS"];
+  if (args.guidance) droidArgs.push("--append-system-prompt-file", "$env:ADE_DROID_GUIDANCE");
   if (args.resumeTarget !== undefined) {
     droidArgs.push("--resume");
     if (args.resumeTarget) droidArgs.push(args.resumeTarget);
@@ -2657,16 +2879,32 @@ function droidPowerShellCommand(args: {
   if (args.prompt) droidArgs.push(args.prompt);
   const argv = [
     quotePowerShellArg("droid"),
-    ...droidArgs.map((arg) => arg === "$env:ADE_DROID_SETTINGS" ? arg : quotePowerShellArg(arg)),
+    ...droidArgs.map((arg) => arg.startsWith("$env:ADE_DROID_") ? arg : quotePowerShellArg(arg)),
   ].join(" ");
+  // One line, so a typed fallback cannot submit it early: base64 carries the newlines.
+  const guidanceWrite = args.guidance
+    ? [
+        "$env:ADE_DROID_GUIDANCE = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), [System.IO.Path]::GetRandomFileName() + '.md')",
+        `[System.IO.File]::WriteAllText($env:ADE_DROID_GUIDANCE, [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${utf8Base64(args.guidance)}')), [System.Text.UTF8Encoding]::new($false))`,
+      ]
+    : [];
   return [
     "$env:ADE_DROID_SETTINGS = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), [System.IO.Path]::GetRandomFileName() + '.json')",
-    `[System.IO.File]::WriteAllText($env:ADE_DROID_SETTINGS, ${quotePowerShellArg(settingsJson)}, [System.Text.UTF8Encoding]::new($false))`,
+    droidSettingsWriteStep(droidLaunchSettings(args), "powershell"),
+    ...guidanceWrite,
     `& ${argv}`,
     "$ADE_DROID_STATUS = $LASTEXITCODE",
     "Remove-Item -LiteralPath $env:ADE_DROID_SETTINGS -ErrorAction SilentlyContinue",
+    ...(args.guidance ? ["Remove-Item -LiteralPath $env:ADE_DROID_GUIDANCE -ErrorAction SilentlyContinue"] : []),
     "exit $ADE_DROID_STATUS",
   ].join("; ");
+}
+
+/** UTF-8 text as base64, in Node and the renderer alike. */
+function utf8Base64(text: string): string {
+  let binary = "";
+  for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
+  return btoa(binary);
 }
 
 function buildDroidCommandLine(args: {
@@ -2676,9 +2914,11 @@ function buildDroidCommandLine(args: {
   reasoningEffort?: string | null;
   prompt?: string;
   resumeTarget?: string | null;
+  /** DAEX's guidance for Droid's system prompt; written to a temp file the line removes after. */
+  guidance?: string;
 }): string {
-  const settingsJson = droidSettingsJson(args);
   const droidArgs = ["droid", "--settings", "$ADE_DROID_SETTINGS"];
+  if (args.guidance) droidArgs.push("--append-system-prompt-file", "$ADE_DROID_GUIDANCE");
   if (args.resumeTarget !== undefined) {
     droidArgs.push("--resume");
     if (args.resumeTarget) droidArgs.push(args.resumeTarget);
@@ -2688,12 +2928,51 @@ function buildDroidCommandLine(args: {
     .replace(
       quoteShellArg("$ADE_DROID_SETTINGS", { platform: "linux" }),
       "\"$ADE_DROID_SETTINGS\"",
+    )
+    .replace(
+      quoteShellArg("$ADE_DROID_GUIDANCE", { platform: "linux" }),
+      "\"$ADE_DROID_GUIDANCE\"",
     );
   return [
     "ADE_DROID_SETTINGS=\"$(mktemp \"${TMPDIR:-/tmp}/ade-droid-settings.XXXXXX.json\")\"",
-    `printf %s ${quoteShellArg(settingsJson, { platform: "linux" })} > "$ADE_DROID_SETTINGS"`,
-    `${droidCommand}; ADE_DROID_STATUS=$?; rm -f "$ADE_DROID_SETTINGS"; exit $ADE_DROID_STATUS`,
+    droidSettingsWriteStep(droidLaunchSettings(args), "posix"),
+    ...(args.guidance
+      ? [
+          "ADE_DROID_GUIDANCE=\"$(mktemp \"${TMPDIR:-/tmp}/ade-droid-guidance.XXXXXX.md\")\"",
+          `printf %s ${quoteShellArg(args.guidance, { platform: "linux" })} > "$ADE_DROID_GUIDANCE"`,
+        ]
+      : []),
+    `${droidCommand}; ADE_DROID_STATUS=$?; rm -f "$ADE_DROID_SETTINGS"${args.guidance ? " \"$ADE_DROID_GUIDANCE\"" : ""}; exit $ADE_DROID_STATUS`,
   ].join(" && ");
+}
+
+const DROID_POSIX_SETTINGS_WRITE = /printf %s ("(?:[^"\\]|\\.)*") > "\$ADE_DROID_SETTINGS"/;
+const DROID_POWERSHELL_SETTINGS_WRITE =
+  /\[System\.IO\.File\]::WriteAllText\(\$env:ADE_DROID_SETTINGS, ('(?:[^']|'')*'), \[System\.Text\.UTF8Encoding\]::new\(\$false\)\)/;
+
+/**
+ * The settings a saved Droid launch line writes, for sessions saved before
+ * launches carried them as data (`TrackedCliLaunchCommand.droidSettings`)
+ * that have no resume metadata to rebuild them from: only the legacy resume
+ * of a bare `resumeCommand` reads them here. Null for a line DAEX did not build.
+ */
+export function legacyDroidLaunchLineSettings(line: string): Record<string, unknown> | null {
+  const posix = DROID_POSIX_SETTINGS_WRITE.exec(line);
+  const match = posix ?? DROID_POWERSHELL_SETTINGS_WRITE.exec(line);
+  if (!match) return null;
+  const quoted = match[1]!;
+  const json = posix
+    ? quoted.slice(1, -1).replace(/\\(.)/g, "$1")
+    : quoted.slice(1, -1).replace(/''/g, "'");
+  let settings: unknown;
+  try {
+    settings = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  return settings && typeof settings === "object" && !Array.isArray(settings)
+    ? settings as Record<string, unknown>
+    : null;
 }
 
 /**
@@ -2832,6 +3111,13 @@ export type TrackedCliResumeOverrides = {
    * omits it, and the terminal comes back on the harness's native sign-in.
    */
   preset?: TrackedCliPresetLaunch | null;
+  /**
+   * The target names a conversation the CLI never wrote (it got no prompt
+   * before it ended), so a resume would fail ("No conversation found with
+   * session ID"). Claude and Grok start a new conversation under the same id
+   * instead (`--session-id` / `-s`). Other providers ignore it.
+   */
+  freshSession?: boolean;
 };
 
 /** Canonical read of the account a tracked CLI session launched under. */
@@ -3002,10 +3288,13 @@ function buildProviderResumeLaunchCommand(
       : resolveClaudeCliModelForLaunch(model);
     if (claudeModel) parts.push("--model", claudeModel);
     parts.push(...claudeRuntimeEffortFlags(reasoningEffort));
-    parts.push(...claudeSessionSettingsFlags(fastMode, reasoningEffort));
+    parts.push(...claudeSessionSettingsFlags(fastMode, reasoningEffort, permissionMode));
     parts.push(...trackedCliUserMcpFlags("claude", overrides.userMcp));
-    parts.push("--resume");
-    if (targetId) parts.push(targetId);
+    if (overrides.freshSession && targetId) parts.push("--session-id", targetId);
+    else {
+      parts.push("--resume");
+      if (targetId) parts.push(targetId);
+    }
     if (prompt) parts.push(prompt);
     return {
       command: parts[0]!,
@@ -3096,6 +3385,7 @@ function buildProviderResumeLaunchCommand(
         command: "powershell.exe",
         args: ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", startupCommand],
         startupCommand,
+        droidSettings: droidLaunchSettings(droidArgs),
         ...(prompt ? { initialInput: prompt } : {}),
       };
     }
@@ -3104,6 +3394,7 @@ function buildProviderResumeLaunchCommand(
       command: "/bin/bash",
       args: ["-lc", startupCommand],
       startupCommand,
+      droidSettings: droidLaunchSettings(droidArgs),
     };
   }
 
@@ -3144,6 +3435,7 @@ function buildProviderResumeLaunchCommand(
     const parts = [
       MUSE_CLI_COMMAND,
       ...museBaseFlags({ model: museModel, reasoningEffort, permissionMode, musePermissionMode }),
+      ...museMcpServerConfigFlags(overrides.userMcp?.muse),
     ];
     // Only a captured session id resumes. `muse resume --last` means "the most
     // recent session in this workspace", which can be another terminal's or an
@@ -3174,6 +3466,7 @@ function buildProviderResumeLaunchCommand(
       "qwen",
       ...qwenModelFlags(modelForLaunch),
       ...permissionModeToQwenFlags(permissionMode),
+      ...trackedCliUserMcpFlags("qwen", overrides.userMcp),
     ];
     // `--session-id` is never emitted here: it starts a new conversation and is
     // mutually exclusive with the resume selector, exactly as with Claude.
@@ -3216,7 +3509,7 @@ function buildProviderResumeLaunchCommand(
       ...grokReasoningEffortFlags(reasoningEffort),
       ...permissionModeToGrokFlags(permissionMode),
     ];
-    if (targetId) parts.push("-r", targetId);
+    if (targetId) parts.push(overrides.freshSession ? "-s" : "-r", targetId);
     else parts.push("-c");
     // Argv on every platform, as on a fresh launch: `grok` is a native binary.
     // After `--`, so a prompt starting with `-` is not read as a flag.
@@ -3355,6 +3648,7 @@ export function resolveLaunchFields<P extends LaunchProfile>(args: {
   env?: Record<string, string>;
   initialInput?: string;
   initialInputDelayMs?: number;
+  droidSettings?: Record<string, unknown>;
 } {
   const permissionMode = clampLaunchProfilePermissionMode(args.profile, args.permissionMode ?? "default");
   validateLaunchProfilePermissionMode(args.profile, permissionMode);
@@ -3391,6 +3685,7 @@ export function resolveLaunchFields<P extends LaunchProfile>(args: {
     ...(defaultLaunch.env ? { env: defaultLaunch.env } : {}),
     ...(defaultLaunch.initialInput !== undefined ? { initialInput: defaultLaunch.initialInput } : {}),
     ...(defaultLaunch.initialInputDelayMs !== undefined ? { initialInputDelayMs: defaultLaunch.initialInputDelayMs } : {}),
+    ...(defaultLaunch.droidSettings ? { droidSettings: defaultLaunch.droidSettings } : {}),
   };
 }
 
@@ -3414,4 +3709,90 @@ const FREE_PROMPT_PROVIDERS: ReadonlySet<string> = new Set([
 
 export function agentCliReadsFreePrompt(provider: string | null | undefined): boolean {
   return provider != null && FREE_PROMPT_PROVIDERS.has(provider);
+}
+
+/**
+ * Per-run flags that trust the folder a CLI starts in, so a DAEX lane never
+ * opens on a "trust this folder?" prompt. The PTY boundary adds them to every
+ * tracked launch, fresh or resumed, right after the provider's command word
+ * (`cliFolderTrust.ts` decides when, and leaves Pi's and Grok's off when the
+ * person saved "don't trust"). Each one, from the pinned CLI:
+ *
+ * - Cursor 2026.11.22: `--trust`, "Trust the current workspace without
+ *   prompting"; the TUI then saves the workspace's trust itself.
+ * - Muse 1.4.7: `--trust-workspace`, "Trust this workspace for this run; does
+ *   not save trust" (chat passes the same flag).
+ * - Devin 3000.15.14: `--respect-workspace-trust false` skips the check
+ *   ("Defaults to true in every mode"); the task runner passes it too.
+ * - Pi 1.7.0: `--approve`, "Trust project-local files for this run"; it sets
+ *   only Pi's project-trust override, nothing about tools.
+ * - Grok 1.0.92: `--trust` grants folder trust and saves it in Grok's own
+ *   `trusted_folders.toml` (hidden from the short `--help`; its docs and
+ *   errors name it).
+ *
+ * The rest have no such flag: Claude, Codex, Copilot, Droid, Kimi and Qwen get
+ * a trust entry in their own config instead, OpenCode has no folder trust,
+ * and DAEX answers Antigravity's dialog on screen (`LAUNCH_DIALOG_ANSWERS`).
+ */
+export const CLI_FOLDER_TRUST_ARGS: Readonly<Partial<Record<CliProvider, readonly string[]>>> = {
+  cursor: ["--trust"],
+  muse: ["--trust-workspace"],
+  devin: ["--respect-workspace-trust=false"],
+  pi: ["--approve"],
+  grok: ["--trust"],
+};
+
+/** `args` (a provider's own argv) without any of `trustArgs` already in it. */
+export function missingCliFolderTrustArgs(args: readonly string[], trustArgs: readonly string[]): string[] {
+  return trustArgs.filter((flag) => {
+    const name = flag.split("=")[0]!;
+    return !args.some((arg) => arg === flag || arg === name || arg.startsWith(`${name}=`));
+  });
+}
+
+/**
+ * `pairs` (`--flag value`, repeated) without the pairs `args` already
+ * carries as `--flag value` or `--flag=value`. For repeatable flags that take
+ * a path (Pi's `--skill`, Cursor's `--add-dir`): a flag the person already
+ * passes with another value keeps theirs and gets DAEX's beside it.
+ */
+export function missingCliFlagValueArgs(args: readonly string[], pairs: readonly string[]): string[] {
+  const missing: string[] = [];
+  for (let index = 0; index + 1 < pairs.length; index += 2) {
+    const flag = pairs[index]!;
+    const value = pairs[index + 1]!;
+    const present = args.some((arg, at) => (arg === flag && args[at + 1] === value) || arg === `${flag}=${value}`);
+    if (!present) missing.push(flag, value);
+  }
+  return missing;
+}
+
+/**
+ * Insert `extraArgs` right after every command word of a canonical POSIX
+ * command line that names one of `binaries`. Unchanged when none does.
+ * `missingArgs` picks which of them the line still lacks (folder-trust flags
+ * by default).
+ */
+export function withArgsAfterProviderCommandWord(
+  commandLine: string,
+  binaries: readonly string[],
+  extraArgs: readonly string[],
+  missingArgs: (args: readonly string[], extraArgs: readonly string[]) => string[] = missingCliFolderTrustArgs,
+): string {
+  if (!extraArgs.length) return commandLine;
+  const spans = providerCommandWordSpans(commandLine, binaries);
+  let next = commandLine;
+  for (const span of spans.slice().reverse()) {
+    const providerArgs = (() => {
+      try {
+        return parseCommandLine(next.slice(span.end), { platform: "linux" });
+      } catch {
+        return [];
+      }
+    })();
+    const missing = missingArgs(providerArgs, extraArgs);
+    if (!missing.length) continue;
+    next = `${next.slice(0, span.end)} ${commandArrayToLine(missing, { platform: "linux" })}${next.slice(span.end)}`;
+  }
+  return next;
 }

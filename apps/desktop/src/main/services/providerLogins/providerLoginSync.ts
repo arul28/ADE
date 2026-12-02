@@ -28,7 +28,10 @@
  * the slot, sizes and reason codes.
  */
 
+import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import type { ProviderLoginProvider, ProviderLoginStatus } from "../../../shared/types/providerLogins";
+import { appliedEntryUnchanged } from "./providerLoginApply";
+import { PROVIDER_LOGIN_VAULT_KIND } from "./providerLoginPayload";
 import { onProviderLoginChanged } from "../ai/providerLoginChanged";
 import { withTimeout } from "../shared/withTimeout";
 import { createAccess } from "./providerLoginAccess";
@@ -41,7 +44,7 @@ import { createGate } from "./providerLoginGate";
 import { installProviderLoginGate } from "./providerLoginHooks";
 import { removeProviderLoginState } from "./providerLoginState";
 import { createStatus } from "./providerLoginStatus";
-import { OFF_MESSAGES, createSyncShared, type ProviderLoginSyncDeps, type SyncJobs } from "./providerLoginSyncShared";
+import { OFF_MESSAGES, createSyncShared, isSavedKeySource, type ProviderLoginSyncDeps, type SyncJobs } from "./providerLoginSyncShared";
 import { createTakeover } from "./providerLoginTakeover";
 import { createWrites } from "./providerLoginWrites";
 
@@ -154,6 +157,35 @@ export function createProviderLoginSync(deps: ProviderLoginSyncDeps) {
       if (ticks.length) await pullAccountNow();
       await pass(provider ? [provider] : null);
       return await status(provider);
+    },
+    /**
+     * The provider refused the login on this computer, and a sign-in is about
+     * to replace it (agentCliLoginRunner's dead Droid login). When that login
+     * is the account's copy, written here by apply and unchanged since, and
+     * the account still holds those very bytes, the copy is dead everywhere:
+     * it leaves the account (the person's removal, a tombstone every computer
+     * hears, and its pick goes), so no computer writes it down again and
+     * ADE Cloud stops using it. The fresh login is then captured as the
+     * account's copy. Runs before the files move: "unchanged" reads them.
+     * Returns the key that left, or null. Throws when the account is off.
+     */
+    async retireDeadCopy(provider: ProviderLoginProvider): Promise<string | null> {
+      const accountUserId = deps.accountUserId();
+      const vault = deps.vault();
+      if (deps.staticOff || !accountUserId || !vault) return null;
+      const state = await apply.loadApplied(accountUserId);
+      const rows = vault.list(ACCOUNT_SCOPE_ALL);
+      for (const [place, entry] of Object.entries(state.applied)) {
+        if (entry.provider !== provider || isSavedKeySource(entry.source) || !entry.files.length || !appliedEntryUnchanged(entry)) continue;
+        const row = rows.find((candidate) => candidate.kind === PROVIDER_LOGIN_VAULT_KIND && candidate.key === entry.source && !candidate.deleted);
+        if (!row?.readable) continue;
+        // The account has a newer copy since (renewed elsewhere): that one may work.
+        if (s.metaFor(vault, row)?.contentHash !== entry.contentHash) continue;
+        await writes.remove({ key: entry.source });
+        deps.logger.info("provider_login.dead_copy_retired", { provider, place });
+        return entry.source;
+      }
+      return null;
     },
     /** On ADE sign-out: drop the marks; the vault purge removes the account copy here. */
     forgetAccount(): void {

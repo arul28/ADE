@@ -1,6 +1,8 @@
 import { normalizeCompactionSettings } from "../../../shared/compactionSettings";
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { CLOUD_DEFAULT_TIER_SETTING_KEY } from "../../../shared/cloudTiers";
+import { getProviderMachineSettingsSnapshot, updateProviderMachineSettings } from "../ai/providerMachineSettings";
+import type { ProviderMachineSettingsUpdate } from "../../../shared/providerMachineSettings";
 import { markFeatureFound } from "../onboarding/featureFound";
 import {
   resolveContinueAfterRestart,
@@ -76,7 +78,7 @@ import type {
 } from "../../../shared/types/agentCliLogin";
 import { getLastFetchedAt as getModelsDevLastFetchedAt, refreshNow as refreshModelsDevNow } from "../ai/modelsDevService";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
-import { requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
+import { requestAgentToolForCatalogRead, requestAgentToolForModels, requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
 import { buildHarnessLaunchEnv, listHarnessRouteCatalog, probeOpenCodeKeyModelsInBackground } from "../chat/harnessRouteCatalog";
 import { testHarnessRoute } from "../chat/harnessRouteTest";
 import { resolveHarnessPresetForLaunch } from "../chat/harnessPresetLaunch";
@@ -171,6 +173,7 @@ import {
   claimDraft,
   createDraft,
   deleteDraft,
+  draftArgsFromPerson,
   getDraft,
   listDrafts,
   updateDraft,
@@ -1479,7 +1482,8 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
       // The service owns validation for both text and attachment-only drafts.
       // Keeping the full object intact is essential on the daemon path: this is
       // the path every runtime-backed desktop uses.
-      const created = createDraft(runtime.db, record);
+      // Marked only by the RPC server, for the desktop (`markDraftArgsFromPerson`).
+      const created = createDraft(runtime.db, record, { createdByPerson: draftArgsFromPerson(record) });
       // A newly armed send should not wait for the periodic sweep to be seen.
       // Optional on purpose: re-arming is an optimisation, and a service that
       // cannot do it still picks the row up on its next sweep.
@@ -1495,7 +1499,7 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
     updateDraft: (args?: DraftUpdateArgs) => {
       const record = readObjectActionArg(args, "chat.updateDraft");
       assertDraftTargetHasAnAgent(runtime, record.schedule);
-      const updated = updateDraft(runtime.db, record);
+      const updated = updateDraft(runtime.db, record, { byPerson: draftArgsFromPerson(record) });
       agentChatService.refreshDraftScheduler?.();
       return updated;
     },
@@ -1558,7 +1562,10 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
     },
     getTurnFileDiff: (args?: AgentChatGetTurnFileDiffArgs) => {
       if (!args) throw new Error("Turn file diff args are required.");
-      return getTurnFileDiffFromGit(runtime.projectRoot, args);
+      // The chat's own folder: a lane chat's files are in its worktree.
+      const cwd = (typeof args.sessionId === "string" ? agentChatService.getSessionWorkingDirectory(args.sessionId) : null)
+        ?? runtime.projectRoot;
+      return getTurnFileDiffFromGit(cwd, args);
     },
     saveTempAttachment: (args?: { data?: string; filename?: string }) =>
       saveAgentChatTempAttachment(runtime.projectRoot, args ?? {}),
@@ -1801,8 +1808,12 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
     };
   }
   if (typeof agentChatService.getModelCatalog === "function") {
-    service.modelCatalog = (args?: unknown) =>
-      agentChatService.getModelCatalog(readObjectActionArg(args, "chat.modelCatalog") as never);
+    service.modelCatalog = (args?: unknown) => {
+      const catalogArgs = readObjectActionArg(args, "chat.modelCatalog");
+      // One provider's models asked for: its missing agent starts downloading here.
+      requestAgentToolForCatalogRead(catalogArgs);
+      return agentChatService.getModelCatalog(catalogArgs as never);
+    };
   }
   return service;
 }
@@ -3029,6 +3040,10 @@ function buildAiDomainService(runtime: AdeRuntime): OpaqueService | null {
       writeSavedContinueAfterRestart(args.enabled);
       return { enabled: args.enabled };
     },
+    // This machine's provider behavior (Settings › Providers, scoped to the
+    // machine the page shows). The brain reads the file at each launch.
+    getProviderMachineSettings: () => getProviderMachineSettingsSnapshot(),
+    setProviderMachineSettings: (args?: ProviderMachineSettingsUpdate) => updateProviderMachineSettings(args ?? { patch: {} }),
     opencodeAuthMethods: () => listOpenCodeAuthMethods(buildOpenCodeAuthDeps()),
     opencodeOAuthStart: (args?: { providerId?: string; methodIndex?: number; inputs?: Record<string, string> }) =>
       startOpenCodeOAuth(buildOpenCodeAuthDeps(), {
@@ -3211,8 +3226,12 @@ function buildAiDomainService(runtime: AdeRuntime): OpaqueService | null {
     // Settings rows and chat cards of a chat or lane that lives here.
     // `pinnedToolDownload` starts (or joins) the download and returns at
     // once; callers poll `pinnedToolStatus` for progress.
-    pinnedToolStatus: async (args?: { provider?: string }) => {
+    // `open`: a model surface opened this provider's page (the picker, its
+    // Settings page), so a missing agent the machine shows signs of using
+    // starts downloading now and the read already reports it.
+    pinnedToolStatus: async (args?: { provider?: string; open?: boolean }) => {
       const provider = requireNonEmptyString(args?.provider, "provider");
+      if (args?.open === true) requestAgentToolForModels(provider, { kind: provider === "cursor" ? "cli" : "chat" });
       const { getPinnedProviderToolStatus } = await import("../ai/pinnedProviderTools");
       return getPinnedProviderToolStatus(provider);
     },

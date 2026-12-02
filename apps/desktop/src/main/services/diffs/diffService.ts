@@ -15,6 +15,37 @@ export function appendDiffTruncationNotice(text: string): string {
   return `${text.replace(/\s*$/, "")}${DIFF_TRUNCATION_NOTICE}`;
 }
 
+/** Whether git cleans this path's CRLF to LF on add: a text or eol attribute, else `core.autocrlf` true or input. */
+async function gitCleansCrlf(cwd: string, gitPath: string): Promise<boolean> {
+  const attrs = await runGit(["check-attr", "text", "eol", "--", gitPath], { cwd, timeoutMs: 5_000 });
+  const attr = (name: string): string =>
+    new RegExp(`: ${name}: (\\S+)\\s*$`, "m").exec(attrs.exitCode === 0 ? attrs.stdout : "")?.[1] ?? "unspecified";
+  const text = attr("text");
+  if (text === "unset") return false;
+  if (text !== "unspecified" || attr("eol") !== "unspecified") return true;
+  const autocrlf = await runGit(["config", "--get", "core.autocrlf"], { cwd, timeoutMs: 5_000 });
+  return autocrlf.exitCode === 0 && /^(?:true|yes|on|1|input)$/i.test(autocrlf.stdout.trim());
+}
+
+/**
+ * A blob's text with the line endings its checkout writes, for a diff against
+ * the file on disk. A checkout that writes CRLF (`core.autocrlf=true`, a
+ * `text` or `eol` attribute) has CRLF on disk where the blob has LF; git
+ * cleans those before it compares, so a line diff of the raw sides marks
+ * every line changed. The blob side moves, not the disk side: an editable
+ * diff saves the disk side back as shown. Git is asked only when the two
+ * sides disagree on CRLF.
+ */
+export async function blobTextAsCheckedOut(
+  cwd: string,
+  gitPath: string,
+  blobText: string,
+  worktreeText: string,
+): Promise<string> {
+  if (!blobText || blobText.includes("\r") || !worktreeText.includes("\r\n")) return blobText;
+  return await gitCleansCrlf(cwd, gitPath) ? blobText.replace(/\n/g, "\r\n") : blobText;
+}
+
 function parseStatusKind(code: string): FileChange["kind"] {
   if (code === "??") return "untracked";
   const c = code.replace(/[^A-Z]/g, "");
@@ -557,11 +588,12 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
 
         const commitSide = await gitShowText(worktreePath, `${ref}:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES);
         const wt = readTextFileSafe(absPath, MAX_DIFF_SIDE_TEXT_BYTES);
+        const commitText = await blobTextAsCheckedOut(worktreePath, gitPath, commitSide.text, wt.text);
         const isBinary = Boolean(commitSide.isBinary || wt.isBinary);
         return {
           path: gitPath,
           mode,
-          original: { exists: commitSide.exists, text: commitSide.text, size: commitSide.size, isTruncated: commitSide.isTruncated },
+          original: { exists: commitSide.exists, text: commitText, size: commitSide.size, isTruncated: commitSide.isTruncated },
           modified: { exists: wt.exists, text: wt.text, size: wt.size, isTruncated: wt.isTruncated },
           ...(isBinary ? { isBinary: true } : {})
         };
@@ -570,11 +602,12 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
       // Unstaged: index -> working tree
       const idx = await gitShowText(worktreePath, `:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES);
       const wt = readTextFileSafe(absPath, MAX_DIFF_SIDE_TEXT_BYTES);
+      const idxText = await blobTextAsCheckedOut(worktreePath, gitPath, idx.text, wt.text);
       const isBinary = Boolean(idx.isBinary || wt.isBinary);
       return {
         path: gitPath,
         mode,
-        original: { exists: idx.exists, text: idx.text, size: idx.size, isTruncated: idx.isTruncated },
+        original: { exists: idx.exists, text: idxText, size: idx.size, isTruncated: idx.isTruncated },
         modified: { exists: wt.exists, text: wt.text, size: wt.size, isTruncated: wt.isTruncated },
         ...(isBinary ? { isBinary: true } : {})
       };

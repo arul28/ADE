@@ -88,7 +88,7 @@ import {
   type ProviderFamily,
   type FastTier,
 } from "../../../shared/modelRegistry";
-import { codexDaybreakProgram } from "../../../shared/codexDaybreak";
+import { codexDaybreakBlocked, codexDaybreakProgram } from "../../../shared/codexDaybreak";
 import { claudeApprovalOptionsOfferSession } from "../../../shared/claudePermissionDialog";
 import {
   composerTriggerForSelection,
@@ -151,6 +151,7 @@ import {
   isHeicAttachment,
   type ActiveTurnSendMode,
   type AgentChatCopilotContextTier,
+  type AgentChatCopilotAutoTier,
 } from "../../../shared/types/chat";
 import { cn } from "../ui/cn";
 import { PendingInputStack, type PendingInputStackEntry } from "./PendingInputStack";
@@ -338,7 +339,7 @@ import {
   DEVIN_CLI_PERMISSION_OPTIONS,
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
-  OPENCODE_PERMISSION_OPTIONS,
+  openCodePermissionOptionsFor,
   PI_PERMISSION_OPTIONS,
   type CodexPermissionPreset,
   type MusePermissionPickerValue,
@@ -2899,9 +2900,9 @@ function AgentChatComposerImpl({
   onCopilotPermissionModeChange?: (mode: "plan" | "ask" | "assisted" | "auto-edit" | "full-auto") => void;
   copilotContextTier?: AgentChatCopilotContextTier;
   onCopilotContextTierChange?: (modelId: string, tier: AgentChatCopilotContextTier) => void;
-  copilotAutoTier?: "efficiency" | "balance" | "intelligence" | null;
+  copilotAutoTier?: AgentChatCopilotAutoTier | null;
   copilotAutoTierPending?: boolean;
-  onCopilotAutoTierChange?: (tier: "efficiency" | "balance" | "intelligence") => void;
+  onCopilotAutoTierChange?: (tier: AgentChatCopilotAutoTier) => void;
   musePermissionMode?: AgentChatMusePermissionMode;
   /** Devin's own mode; the picker lists Devin's chat modes, or its terminal modes when `devinPermissionSurface` is "cli". */
   devinPermissionMode?: AgentChatDevinPermissionMode;
@@ -3415,6 +3416,11 @@ function AgentChatComposerImpl({
       // `modes` entirely, so interrupt is the only target left there — the CTO
       // thread cannot stage a message for later.
       : activeTurnSendCapability.modes.find(activeTurnSendModeDispatchable) ?? "queue";
+  // A provider that can only stage the next turn (its profile's steer row)
+  // does not promise a steer.
+  const activeTurnPlaceholder = effectiveActiveTurnSendMode === "queue"
+    ? "Queue a message for the next turn..."
+    : "Steer the active turn...";
   // The split send affordance appears for any provider with at least one wired
   // atomic active-turn delivery handler. Everything else keeps the single queue
   // button.
@@ -6757,14 +6763,23 @@ function AgentChatComposerImpl({
   // Only a Codex catalog lists access programs, and only for the signed-in
   // account, so the switch appears where Daybreak can apply. Once on, it stays
   // visible on any Codex model so it can always be turned off again.
+  // Codex 0.172 also says when the account must enroll first, or when the
+  // model has no Daybreak: the switch then shows, off and locked, and says why.
+  const daybreakBlock = codexDaybreak === true ? null : codexDaybreakBlocked(fastModeDescriptor?.daybreakAvailability);
+  const daybreakBlockReason = daybreakBlock?.reason ?? null;
   const daybreakOffered = !parallelChatMode && Boolean(onCodexDaybreakChange)
     && (codexDaybreakProgram(fastModeDescriptor?.cyberAccessPrograms) != null
+      || daybreakBlockReason != null
       || (codexDaybreak === true && fastModeDescriptor?.family === "openai" && sessionProvider === "codex"));
   const daybreakControl = useMemo(
     () => (daybreakOffered && onCodexDaybreakChange
-      ? { active: codexDaybreak === true, onChange: onCodexDaybreakChange }
+      ? {
+          active: codexDaybreak === true,
+          onChange: onCodexDaybreakChange,
+          ...(daybreakBlockReason ? { blocked: codexDaybreakBlocked(daybreakBlockReason) } : {}),
+        }
       : null),
-    [codexDaybreak, daybreakOffered, onCodexDaybreakChange],
+    [codexDaybreak, daybreakBlockReason, daybreakOffered, onCodexDaybreakChange],
   );
 
   /* Where this chat executes.
@@ -7090,11 +7105,13 @@ function AgentChatComposerImpl({
       );
     }
 
+    // Every other provider on OpenCode's permission words (Qwen, Kimi, Grok,
+    // Antigravity, ...) is named as itself.
     return (
       <PermissionModePicker
-        ariaLabel="OpenCode permission mode"
+        ariaLabel={`${providerDisplayLabel(sp, "OpenCode")} permission mode`}
         selectedValue={opmUse ?? "edit"}
-        options={withoutPlanning(OPENCODE_PERMISSION_OPTIONS)}
+        options={withoutPlanning(openCodePermissionOptionsFor(sp))}
         title={nativeLockTitle} disabled={nativeControlsDisabled || (!onOpenCodePermissionModeChange && !parallelControlSlot)}
         onSelect={permissionAppliers.opencode}
       />
@@ -10221,7 +10238,7 @@ function AgentChatComposerImpl({
                     )}>
                       {answer
                         ? answer.placeholder
-                        : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? "Steer the active turn..." : (messagePlaceholder || "Type to vibecode..."))}
+                        : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? activeTurnPlaceholder : (messagePlaceholder || "Type to vibecode..."))}
                     </div>
                   )
                 ) : null}
@@ -10474,7 +10491,7 @@ function AgentChatComposerImpl({
                   data-chat-composer-text=""
                   // A suggestion draws as its own one-line hint: a long placeholder
                   // would wrap, and the field sizes itself to fit it.
-                  placeholder={offeredPromptSuggestion ? "" : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? "Steer the active turn..." : (messagePlaceholder || "Type to vibecode..."))}
+                  placeholder={offeredPromptSuggestion ? "" : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? activeTurnPlaceholder : (messagePlaceholder || "Type to vibecode..."))}
                   onKeyDown={handleKeyDown}
                   onPaste={handlePaste}
                   onCopy={handleCopy}

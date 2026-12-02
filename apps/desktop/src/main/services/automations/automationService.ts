@@ -3199,12 +3199,16 @@ export function createAutomationService({
   const runCommand = async (args: { command: string; cwd: string; timeoutMs: number }): Promise<{ output: string; exitCode: number | null }> => {
     const startedAt = Date.now();
     const shellFile = process.platform === "win32" ? (process.env.ComSpec?.trim() || "cmd.exe") : "sh";
-    const shellArgs = process.platform === "win32" ? ["/d", "/s", "/c", args.command] : ["-lc", args.command];
+    // cmd.exe gets the command as typed, as Node's own `shell: true` passes it: `/s /c "<command>"`
+    // with verbatim arguments. Without that, Node escapes each `"` as `\"`, which cmd.exe does not
+    // read, so a command with a quoted path or argument fails.
+    const shellArgs = process.platform === "win32" ? ["/d", "/s", "/c", `"${args.command}"`] : ["-lc", args.command];
     const child = spawn(shellFile, shellArgs, {
       cwd: args.cwd,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
+      windowsVerbatimArguments: process.platform === "win32",
     });
     let stdout = "";
     let stderr = "";
@@ -3694,7 +3698,10 @@ export function createAutomationService({
           trigger.summary ?? null,
         ].filter(Boolean).join("\n");
       // Starts the way the project's new-lane defaults say.
-      const lane = await laneService.create({ name: laneName, description }, { origin: "automation" });
+      const lane = await laneService.create(
+        { name: laneName, description, createdBy: { kind: "automation", label: rule.name } },
+        { origin: "automation" },
+      );
       trigger.laneId = lane.id;
       trigger.laneName = lane.name;
       trigger.branch = lane.branchRef;
@@ -4220,6 +4227,7 @@ export function createAutomationService({
     const lane = await laneService.create({
       name: candidate,
       description,
+      createdBy: { kind: "automation", label: rule.name },
     }, { origin: "automation" });
     trigger.laneId = lane.id;
     trigger.laneName = lane.name;

@@ -177,7 +177,7 @@ describe("runCloudBootLaunch: a chat started from the phone", () => {
     { name: "Codex full access", provider: "codex", modelId: "openai/gpt-5.5", permissions: "full-auto", create: { codexConfigSource: "flags", codexSandbox: "danger-full-access", codexApprovalPolicy: "never" } },
     { name: "Droid AGI", provider: "droid", modelId: "droid/claude-fable-5-1", permissions: "full-auto", create: { droidPermissionMode: "agi" } },
     { name: "Muse read-only", provider: "muse", modelId: "muse/muse-1", permissions: "plan", create: { interactionMode: "default", musePermissionMode: "denyUnmatched" } },
-    { name: "Copilot Assisted with its tiers", provider: "copilot", modelId: "github-copilot/auto", permissions: "default", create: { copilotPermissionMode: "assisted", copilotContextTier: "long_context", copilotAutoTier: "balance" } },
+    { name: "Copilot Assisted with its tiers", provider: "copilot", modelId: "github-copilot/auto", permissions: "default", create: { copilotPermissionMode: "assisted", copilotContextTier: "long_context", copilotAutoTier: "high" } },
     { name: "Qwen edit", provider: "qwen", modelId: "qwen/qwen3-coder", permissions: "edit", create: { opencodePermissionMode: "edit" } },
     { name: "Devin Ask", provider: "devin", modelId: "devin/devin", permissions: "plan", create: { devinPermissionMode: "ask", opencodePermissionMode: "plan" } },
   ])("$name reaches the chat's create", async ({ provider, modelId, permissions, create }) => {

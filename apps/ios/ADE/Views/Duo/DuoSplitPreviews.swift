@@ -161,7 +161,7 @@ private struct DuoLaneDetailFixture: View {
     let detail = DuoSplitFixtureData.laneDetail(snapshot)
     LaneDuoDetailLayout(
       snapshot: snapshot,
-      machineName: "Arul’s Mac Studio",
+      machineName: "Mac Studio",
       pullRequest: nil,
       canCreatePullRequest: true,
       onOpenPullRequest: { _ in },
@@ -176,7 +176,7 @@ private struct DuoLaneDetailFixture: View {
       LaneDuoDashboard(
         snapshot: snapshot,
         detail: detail,
-        machineName: "Arul’s Mac Studio",
+        machineName: "Mac Studio",
         pullRequests: [PrFlatPreviewData.pr(state: "open")],
         canCreatePullRequest: true,
         onOpenPullRequest: { _ in },
@@ -382,7 +382,8 @@ private enum DuoSplitFixtureData {
     type: String = "worktree",
     branch: String,
     color: String?,
-    status: LaneStatus = LaneStatus(dirty: false, ahead: 0, behind: 0, remoteBehind: 0, rebaseInProgress: false)
+    status: LaneStatus = LaneStatus(dirty: false, ahead: 0, behind: 0, remoteBehind: 0, rebaseInProgress: false),
+    createdBy: LaneCreator? = nil
   ) -> LaneSummary {
     LaneSummary(
       id: id,
@@ -401,7 +402,8 @@ private enum DuoSplitFixtureData {
       folder: nil,
       createdAt: "2026-09-28T12:00:00Z",
       archivedAt: nil,
-      devicesOpen: nil
+      devicesOpen: nil,
+      createdBy: createdBy
     )
   }
 
@@ -426,11 +428,12 @@ private enum DuoSplitFixtureData {
         "fix sync loop",
         branch: "ade/fix-sync-loop-2f81",
         color: "#A855F7",
-        status: LaneStatus(dirty: true, ahead: 3, behind: 1, remoteBehind: 0, rebaseInProgress: false)
+        status: LaneStatus(dirty: true, ahead: 3, behind: 1, remoteBehind: 0, rebaseInProgress: false),
+        createdBy: LaneCreator(kind: "agent", label: "Fix the sync loop", provider: "codex")
       ),
       awaiting: 1
     ),
-    snapshot(lane("s-docs", "docs refresh", branch: "ade/docs-refresh-91aa", color: "#22C55E")),
+    snapshot(lane("s-docs", "docs refresh", branch: "ade/docs-refresh-91aa", color: "#22C55E", createdBy: LaneCreator(kind: "cli"))),
   ]
 
   static func laneDetail(_ snapshot: LaneListSnapshot) -> LaneDetailPayload {

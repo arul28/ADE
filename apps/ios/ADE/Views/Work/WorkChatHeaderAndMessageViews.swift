@@ -1916,21 +1916,79 @@ struct WorkTurnEndMarkerView: View {
   }
 }
 
-/// The chat's goal as the composer chip (desktop `GoalChip`): Codex
-/// `thread/goal` or Claude's native `/goal`. Codex goals that finished drop it.
+/// What the goal card offers on a provider whose profile has goals: hand
+/// mirror of desktop `GoalControls` (the `goals` rows of
+/// `shared/providerCapabilities.ts`). Used for the shared goal record
+/// (`ChatGoal`); Codex and Claude keep their own paths.
+struct WorkChatGoalControls: Equatable {
+  var edit: Bool
+  var pauseResume: Bool
+  var clear: Bool
+  /// Changes wait for the running turn to end (the engine is a `/goal` message).
+  var betweenTurns: Bool
+  /// Pause, resume and clear still work during a turn (Qwen's `goal/control`).
+  var controlsDuringTurn: Bool = false
+  /// False when the provider reports no goal status back (`status: "sent"`).
+  var reportsStatus: Bool = true
+
+  /// The row for `provider`, or nil when its chats have no goals.
+  static func forProvider(_ provider: String) -> WorkChatGoalControls? {
+    switch providerFamilyKey(provider) {
+    case "claude", "copilot", "devin":
+      return WorkChatGoalControls(edit: true, pauseResume: false, clear: true, betweenTurns: true)
+    case "codex", "muse", "opencode":
+      return WorkChatGoalControls(edit: true, pauseResume: true, clear: true, betweenTurns: false)
+    case "cursor":
+      return WorkChatGoalControls(edit: true, pauseResume: true, clear: true, betweenTurns: true)
+    case "qwen":
+      return WorkChatGoalControls(edit: true, pauseResume: true, clear: true, betweenTurns: true, controlsDuringTurn: true)
+    case "grok":
+      return WorkChatGoalControls(edit: true, pauseResume: true, clear: true, betweenTurns: true, reportsStatus: false)
+    case "antigravity":
+      return WorkChatGoalControls(edit: true, pauseResume: false, clear: true, betweenTurns: true, reportsStatus: false)
+    default:
+      // Droid, Pi and Kimi chats have no goal mechanism DAEX drives.
+      return nil
+    }
+  }
+}
+
+/// The chat's goal as the composer chip (desktop `GoalChip` / `GoalCard`):
+/// Codex `thread/goal`, Claude's native `/goal`, or the shared goal record
+/// every other provider with goals sends. Goals that finished drop it.
 struct WorkChatGoalModel: Equatable {
-  enum Provider: Equatable { case claude, codex }
+  enum Provider: Equatable { case claude, codex, chat }
   let provider: Provider
   let objective: String
-  /// Codex goal status; Claude goals are `active` while they exist.
+  /// Codex goal status, the shared record's status, or `active` for Claude.
   let status: String
   let iterations: Int?
   let tokensUsed: Double?
   let lastReason: String?
+  var statusReported: Bool = true
+  var percentComplete: Double? = nil
+  var timeUsedSeconds: Double? = nil
+  var currentWork: String? = nil
+  var providerStatus: String? = nil
+  /// `.chat` goals only: what the provider lets the person change.
+  var controls: WorkChatGoalControls? = nil
+  /// "Grok", "OpenCode": named in the lock and status-not-reported lines.
+  var providerLabel: String = ""
 
-  var paused: Bool { provider == .codex && status == "paused" }
+  var paused: Bool { provider != .claude && status == "paused" }
 
   var statusLabel: String {
+    if provider == .chat {
+      // Desktop `GoalCard` `statusTag`.
+      switch status {
+      case "reached": return "reached"
+      case "blocked": return "blocked"
+      case "paused":
+        let word = providerStatus?.replacingOccurrences(of: "_", with: " ") ?? ""
+        return word.localizedCaseInsensitiveContains("limit") ? word : "paused"
+      default: return statusReported ? "active" : "sent"
+      }
+    }
     switch status {
     case "usage_limited": return "waiting on usage limit"
     case "budget_limited": return "budget reached"
@@ -1940,20 +1998,39 @@ struct WorkChatGoalModel: Equatable {
   }
 
   var progressLabel: String? {
-    if let iterations, iterations > 0 { return "iteration \(iterations)" }
-    guard let tokensUsed, tokensUsed.isFinite, tokensUsed > 0 else { return nil }
-    if tokensUsed >= 1_000_000 { return String(format: "%.1fM tokens", tokensUsed / 1_000_000) }
-    if tokensUsed >= 1_000 { return "\(Int((tokensUsed / 1_000).rounded()))k tokens" }
-    return "\(Int(tokensUsed)) tokens"
+    if let iterations, iterations > 0 {
+      return provider == .chat ? (iterations == 1 ? "1 check" : "\(iterations) checks") : "iteration \(iterations)"
+    }
+    var facts: [String] = []
+    if let percentComplete, percentComplete > 0 { facts.append("\(Int(percentComplete.rounded()))% done") }
+    if let tokensUsed, tokensUsed.isFinite, tokensUsed > 0 {
+      if tokensUsed >= 1_000_000 { facts.append(String(format: "%.1fM tokens", tokensUsed / 1_000_000)) }
+      else if tokensUsed >= 1_000 { facts.append("\(Int((tokensUsed / 1_000).rounded()))k tokens") }
+      else { facts.append("\(Int(tokensUsed)) tokens") }
+    }
+    if let timeUsedSeconds, timeUsedSeconds >= 60 { facts.append("\(Int(timeUsedSeconds / 60))m") }
+    return facts.isEmpty ? nil : facts.joined(separator: " · ")
+  }
+
+  /// The card's line when the status is what DAEX sent, not what the provider said.
+  var notReportedNote: String? {
+    guard provider == .chat, !statusReported else { return nil }
+    let name = providerLabel.isEmpty ? "The agent" : providerLabel
+    return controls?.reportsStatus == false
+      ? "\(name) doesn't report goal status; this is what \(Brand.name) sent."
+      : "\(name) hasn't confirmed this goal yet; this is what \(Brand.name) sent."
   }
 }
 
 /// Desktop's pick, in its order: a live Codex goal on a Codex chat, else a
-/// Claude `/goal` condition.
+/// Claude `/goal` condition, else the shared goal record (desktop
+/// `chatGoalFromSnapshot` and the latest `goal_updated` event). A reached goal
+/// drops the chip, as it drops the Work row's goal.
 func workChatGoalModel(
   provider: String,
   claudeGoal: AgentChatClaudeGoal?,
-  codexGoal: AgentChatCodexGoal?
+  codexGoal: AgentChatCodexGoal?,
+  chatGoal: ChatGoal? = nil
 ) -> WorkChatGoalModel? {
   let family = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
   if family == "codex", let codexGoal, codexGoal.isLive {
@@ -1978,7 +2055,40 @@ func workChatGoalModel(
       lastReason: claudeGoal.lastReason?.trimmingCharacters(in: .whitespacesAndNewlines)
     )
   }
+  if let chatGoal, chatGoal.isLive, chatGoal.status != "reached" {
+    return WorkChatGoalModel(
+      provider: .chat,
+      objective: chatGoal.objective,
+      status: chatGoal.status,
+      iterations: chatGoal.checks,
+      tokensUsed: chatGoal.tokensUsed,
+      lastReason: chatGoal.lastReason,
+      statusReported: chatGoal.statusReported,
+      percentComplete: chatGoal.percentComplete,
+      timeUsedSeconds: chatGoal.timeUsedSeconds,
+      currentWork: chatGoal.currentWork,
+      providerStatus: chatGoal.providerStatus,
+      controls: WorkChatGoalControls.forProvider(provider),
+      providerLabel: workChatGoalProviderLabel(provider)
+    )
+  }
   return nil
+}
+
+private func workChatGoalProviderLabel(_ provider: String) -> String {
+  switch providerFamilyKey(provider) {
+  case "claude": return "Claude"
+  case "codex": return "Codex"
+  case "cursor": return "Cursor"
+  case "opencode": return "OpenCode"
+  case "muse": return "Muse"
+  case "qwen": return "Qwen"
+  case "grok": return "Grok"
+  case "copilot": return "GitHub Copilot"
+  case "devin": return "Devin"
+  case "antigravity": return "Antigravity"
+  default: return "The agent"
+  }
 }
 
 /// One-line goal chip above the composer. Tap opens a sheet with the full
@@ -1992,9 +2102,23 @@ struct WorkChatGoalChip: View {
   var onEdit: ((String) -> Void)? = nil
   var onClear: (() -> Void)? = nil
   var onSetPaused: ((Bool) -> Void)? = nil
+  /// Codex only: mark the goal `complete` (reached) or `blocked` by hand.
+  var onMarkOutcome: ((String) -> Void)? = nil
 
   @State private var sheetPresented = false
   @State private var pulse = false
+
+  /// Tall enough to open on every control the sheet offers (and the goal's
+  /// last-check line), so Clear is never below the fold.
+  private var sheetHeight: CGFloat {
+    var rows = 0
+    if onEdit != nil { rows += 1 }
+    if onSetPaused != nil, goal.provider != .claude { rows += 1 }
+    if onMarkOutcome != nil { rows += goal.status == "blocked" ? 1 : 2 }
+    if onClear != nil { rows += 1 }
+    let hasDetail = goal.currentWork?.isEmpty == false || goal.lastReason?.isEmpty == false || goal.notReportedNote != nil
+    return 240 + (hasDetail ? 56 : 0) + CGFloat(rows) * 58
+  }
 
   /// Amber while working toward the goal, grey when paused.
   private var dotColor: Color { goal.paused ? ADEColor.textMuted : ADEColor.warning }
@@ -2029,15 +2153,24 @@ struct WorkChatGoalChip: View {
     .accessibilityLabel("Goal, \(goal.statusLabel): \(goal.objective)")
     .accessibilityHint("Opens goal controls")
     .accessibilityIdentifier("Work.Chat.GoalChip")
+    #if DEBUG
+    // `-adePreviewScreen chat-goal -adePreviewOpenGoal`: open the sheet for a screenshot.
+    .onAppear {
+      if ProcessInfo.processInfo.arguments.contains("-adePreviewOpenGoal") {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { sheetPresented = true }
+      }
+    }
+    #endif
     .sheet(isPresented: $sheetPresented) {
       WorkChatGoalSheet(
         goal: goal,
         turnActive: turnActive,
         onEdit: onEdit,
         onClear: onClear,
-        onSetPaused: onSetPaused
+        onSetPaused: onSetPaused,
+        onMarkOutcome: onMarkOutcome
       )
-      .presentationDetents([.height(340), .medium])
+      .presentationDetents([.height(sheetHeight), .large])
       .presentationDragIndicator(.visible)
     }
   }
@@ -2049,12 +2182,44 @@ private struct WorkChatGoalSheet: View {
   let onEdit: ((String) -> Void)?
   let onClear: (() -> Void)?
   let onSetPaused: ((Bool) -> Void)?
+  let onMarkOutcome: ((String) -> Void)?
 
   @Environment(\.dismiss) private var dismiss
   @State private var editing = false
   @State private var draft = ""
 
-  private var claudeLocked: Bool { goal.provider == .claude && turnActive }
+  /// Setting or editing the objective waits for the turn to end: Claude's
+  /// `/goal`, and every shared-record provider whose row says `betweenTurns`.
+  private var editLocked: Bool {
+    guard turnActive else { return false }
+    switch goal.provider {
+    case .claude: return true
+    case .codex: return false
+    case .chat: return goal.controls?.betweenTurns == true
+    }
+  }
+
+  /// Pause, resume and clear: as `editLocked`, except where the provider
+  /// takes them during a turn (Qwen's `goal/control`).
+  private var controlsLocked: Bool {
+    editLocked && !(goal.provider == .chat && goal.controls?.controlsDuringTurn == true)
+  }
+
+  private var lockedProviderLabel: String {
+    goal.provider == .claude ? "Claude" : (goal.providerLabel.isEmpty ? "The agent" : goal.providerLabel)
+  }
+
+  /// Pause/resume, where the provider has it: Codex, and a shared-record
+  /// goal whose row offers it. Resume also restarts a blocked goal.
+  private var pauseResumeOffered: Bool {
+    switch goal.provider {
+    case .claude: return false
+    case .codex: return true
+    case .chat:
+      guard goal.controls?.pauseResume == true else { return false }
+      return goal.status == "active" || goal.status == "paused" || goal.status == "blocked"
+    }
+  }
 
   var body: some View {
     NavigationStack {
@@ -2063,16 +2228,25 @@ private struct WorkChatGoalSheet: View {
           Text(goal.objective)
             .font(.body)
             .textSelection(.enabled)
-          if let lastReason = goal.lastReason, !lastReason.isEmpty {
+          if let currentWork = goal.currentWork, !currentWork.isEmpty {
+            Text(currentWork)
+              .font(.footnote)
+              .foregroundStyle(ADEColor.textMuted)
+          } else if let lastReason = goal.lastReason, !lastReason.isEmpty {
             Text("Last check: \(lastReason)")
+              .font(.footnote)
+              .foregroundStyle(ADEColor.textMuted)
+          }
+          if let note = goal.notReportedNote {
+            Text(note)
               .font(.footnote)
               .foregroundStyle(ADEColor.textMuted)
           }
         } header: {
           Text(["Goal · \(goal.statusLabel)", goal.progressLabel].compactMap { $0 }.joined(separator: " · "))
         } footer: {
-          if claudeLocked {
-            Text("Claude takes goal changes between turns.")
+          if editLocked {
+            Text("\(lockedProviderLabel) takes goal changes between turns.")
           }
         }
 
@@ -2088,7 +2262,7 @@ private struct WorkChatGoalSheet: View {
               onEdit(normalizedDraft)
               dismiss()
             }
-            .disabled(claudeLocked || normalizedDraft.isEmpty || normalizedDraft == goal.objective)
+            .disabled(editLocked || normalizedDraft.isEmpty || normalizedDraft == goal.objective)
           }
         } else {
           Section {
@@ -2099,15 +2273,37 @@ private struct WorkChatGoalSheet: View {
               } label: {
                 Label("Edit", systemImage: "pencil")
               }
-              .disabled(claudeLocked)
+              .disabled(editLocked)
             }
-            if goal.provider == .codex, let onSetPaused {
+            if pauseResumeOffered, let onSetPaused {
+              // A blocked goal resumes too (desktop `GoalCard`).
+              let resumes = goal.paused || goal.status == "blocked"
               Button {
-                onSetPaused(!goal.paused)
+                onSetPaused(!resumes)
                 dismiss()
               } label: {
-                Label(goal.paused ? "Resume" : "Pause", systemImage: goal.paused ? "play.fill" : "pause.fill")
+                Label(resumes ? "Resume" : "Pause", systemImage: resumes ? "play.fill" : "pause.fill")
               }
+              .disabled(controlsLocked)
+            }
+            // Desktop `GoalCard`: blocked or reached by hand, until it is reached.
+            if let onMarkOutcome, goal.status != "complete", goal.status != "reached" {
+              if goal.status != "blocked" {
+                Button {
+                  onMarkOutcome("blocked")
+                  dismiss()
+                } label: {
+                  Label("Mark blocked", systemImage: "exclamationmark.circle")
+                }
+                .disabled(editLocked)
+              }
+              Button {
+                onMarkOutcome("complete")
+                dismiss()
+              } label: {
+                Label("Mark reached", systemImage: "checkmark.circle")
+              }
+              .disabled(editLocked)
             }
             if let onClear {
               Button(role: .destructive) {
@@ -2116,7 +2312,7 @@ private struct WorkChatGoalSheet: View {
               } label: {
                 Label("Clear", systemImage: "xmark")
               }
-              .disabled(claudeLocked)
+              .disabled(controlsLocked)
             }
           }
         }

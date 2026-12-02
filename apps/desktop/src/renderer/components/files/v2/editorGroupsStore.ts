@@ -30,6 +30,7 @@ export type ViewerKind =
   | "audio"
   | "video"
   | "document"
+  | "model3d"
   | "largeText"
   | "binary"
   | "diff"

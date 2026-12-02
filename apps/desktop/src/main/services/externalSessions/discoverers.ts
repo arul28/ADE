@@ -30,4 +30,7 @@ export const EXTERNAL_SESSION_DISCOVERERS: Record<
   grok: discoverGrokSessions,
   copilot: discoverCopilotSessions,
   antigravity: discoverAntigravitySessions,
+  // No reader for Devin's own store yet: nothing to list, and a deleted Devin
+  // chat reopens from DAEX's kept transcript (`deletedChats.ts`).
+  devin: async () => [],
 };

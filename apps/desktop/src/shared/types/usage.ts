@@ -756,9 +756,13 @@ export type AdeUsageRollupActivity = {
 // Live quota tracking types (Claude/Codex API windows plus local runtime cost scans)
 // ---------------------------------------------------------------------------
 
-export type UsageProvider = "claude" | "codex" | "cursor" | "copilot" | "grok" | "opencode" | "kimi" | "muse";
+export type UsageProvider = "claude" | "codex" | "cursor" | "copilot" | "grok" | "opencode" | "kimi" | "muse" | "antigravity";
 
-/** Providers the live-quota poller can publish. History-only providers stay off this list. */
+/**
+ * Providers the live-quota poller can publish. History-only providers stay off
+ * this list. Antigravity's reading is agy's own headless `/usage`, read only
+ * while a usage surface is on screen (`antigravityLiveQuota.ts`).
+ */
 export const LIVE_QUOTA_PROVIDERS = [
   "claude",
   "codex",
@@ -768,7 +772,35 @@ export const LIVE_QUOTA_PROVIDERS = [
   "opencode",
   "kimi",
   "muse",
+  "antigravity",
 ] as const satisfies readonly UsageProvider[];
+
+/**
+ * Providers whose limits DAEX reads only some of the time, and where the
+ * person reads them otherwise.
+ *
+ * Antigravity: its ACP server reports no usage, so DAEX runs agy's own
+ * `/usage` and `/credits` headless (Google's terms, section 6, permit the CLI
+ * in headless mode and from another harness). When that read fails, or agy is
+ * not downloaded or has no account quota (a key sign-in), the limits popover
+ * shows `where` and `links` instead of an error. With a reading it shows
+ * `more` under the bars. The heading's link is the provider's
+ * `USAGE_PROVIDER_ACCOUNT_URLS` entry.
+ */
+export const USAGE_READ_ELSEWHERE: Partial<Record<UsageProvider, {
+  where: string;
+  links: ReadonlyArray<{ label: string; url: string }>;
+  more: { label: string; url: string };
+}>> = {
+  antigravity: {
+    where: "See your limits in Antigravity under Settings › Models, or run /usage in agy.",
+    links: [
+      { label: "Plans and limits", url: "https://antigravity.google/docs/plans" },
+      { label: "The /usage command", url: "https://antigravity.google/docs/cli/commands/usage" },
+    ],
+    more: { label: "More on Google's page", url: "https://antigravity.google/docs/plans" },
+  },
+};
 
 export type UsageWindowType = "five_hour" | "weekly" | "monthly" | "weekly_oauth_apps" | "weekly_cowork";
 
@@ -1244,6 +1276,7 @@ export const USAGE_PROVIDER_ACCOUNT_URLS: Partial<Record<UsageProvider, string>>
   copilot: "https://github.com/settings/copilot",
   grok: "https://grok.com",
   opencode: "https://opencode.ai",
+  antigravity: "https://antigravity.google/docs/plans",
 };
 
 export function usageProviderAccountUrl(provider: UsageProvider): string | undefined {

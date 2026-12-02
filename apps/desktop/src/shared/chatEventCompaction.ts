@@ -386,6 +386,14 @@ export const compactChatEventForStorage = (event: AgentChatEvent): AgentChatEven
     return pathIsInline ? { ...event, path: null } : event;
   }
 
+  if (event.type === "generated_media") {
+    const urlBytes = inlineImageDataUrlBytes(event.url);
+    if (urlBytes != null && urlBytes > STORED_INLINE_IMAGE_DATA_URL_MAX_BYTES) {
+      return { ...event, url: null, urlOriginalBytes: urlBytes, urlOmittedBytes: urlBytes };
+    }
+    return event;
+  }
+
   return event;
 };
 

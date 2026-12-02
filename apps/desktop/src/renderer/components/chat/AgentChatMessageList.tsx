@@ -30,6 +30,7 @@ import {
   MagnifyingGlass,
   Globe,
   ShieldCheck,
+  ShieldWarning,
   CopySimple,
   Brain,
   Code,
@@ -62,6 +63,8 @@ import type {
   TurnDiffSummary,
 } from "../../../shared/types";
 import { sideChatSendBlocksToMarkdown } from "../../../shared/sideChat";
+import { codexAutoReviewItemId, type CodexAutoReviewVerdict } from "../../../shared/codexAutoReview";
+import type { ChatGoalStatus } from "../../../shared/chatGoals";
 import { CLAUDE_ROOT_FULL_ACCESS_NOTICE_STATUS, CTO_CONTEXT_REFRESHED_STATUS, SUBAGENT_ANSWER_UNSENT_NOTICE_STATUS, assistantMessageReactionKey } from "../../../shared/types/chat";
 import { CloudQueuedBubbleStatus } from "./CloudQueuedMessages";
 import { SideChatTranscriptContext } from "./sideChatState";
@@ -267,7 +270,7 @@ import { PasswordLoginRequestReceipt } from "./PasswordLoginCard";
 import { isQuestionKind } from "../../../shared/pendingInputAnswers";
 import { CodexPlanCard } from "./codex/CodexPlanCard";
 import { ChatTaskListCard } from "./ChatTaskListCard";
-import { CodexImageGenerationCard } from "./codex/CodexImageGenerationCard";
+import { GeneratedMediaCard } from "./GeneratedMediaCard";
 import { CodexImageViewLine } from "./codex/CodexImageViewLine";
 import { ContextCompactDivider } from "./ContextCompactDivider";
 import { contextCompactMergeKey, isManualCompactCommand, providerSupportsManualCompact } from "../../../shared/contextCompaction";
@@ -1762,9 +1765,10 @@ function QuietNoticeRow({
           id={panelId}
           className="ml-[18px] space-y-1.5 border-l border-fg/[0.08] pb-1 pl-3 pt-1"
         >
-          {(grouped ? entries : entries.slice(0, 1)).map((entry) => (
+          {/* The lead's message is the line above: only its detail opens here. */}
+          {(grouped ? entries.filter((entry) => entry.key !== "lead" || entry.event.detail) : entries.slice(0, 1)).map((entry) => (
             <div key={entry.key} className="space-y-1">
-              {grouped ? (
+              {grouped && entry.key !== "lead" ? (
                 <div className="flex min-w-0 items-center gap-2 text-[length:calc(var(--chat-font-size)*10.5/14)] text-fg/55">
                   <QuietEntryIcon event={entry.event} />
                   <span className="min-w-0 break-words">{entry.event.message}</span>
@@ -3096,6 +3100,49 @@ function SpawnCompletionGroupLine({ count, inline, items }: { count: number; inl
   );
 }
 
+/**
+ * Auto-review ids whose "Approve anyway" this window already sent. Codex takes
+ * one approval per blocked action (one retry), and the list remounts rows as
+ * it scrolls, so a row's own state alone would offer it again.
+ */
+const sentCodexAutoReviewApprovals = new Set<string>();
+
+function CodexApproveAnywayButton({ reviewId, onApprove }: { reviewId: string; onApprove: () => void }) {
+  const [sent, setSent] = React.useState(() => sentCodexAutoReviewApprovals.has(reviewId));
+  return (
+    <button
+      type="button"
+      disabled={sent}
+      className="shrink-0 rounded-md border border-amber-500/30 px-2 py-0.5 font-sans text-[length:calc(var(--chat-font-size)*10/14)] text-amber-200/85 transition-colors hover:bg-amber-500/15 disabled:cursor-default disabled:border-amber-500/15 disabled:text-amber-200/45 disabled:hover:bg-transparent"
+      title={sent ? "Approval sent for one retry." : "Approves one retry. Codex reads it in the running turn, or on its next one."}
+      onClick={() => {
+        if (sentCodexAutoReviewApprovals.has(reviewId)) return;
+        sentCodexAutoReviewApprovals.add(reviewId);
+        setSent(true);
+        onApprove();
+      }}
+    >
+      {sent ? "Approval sent" : "Approve anyway"}
+    </button>
+  );
+}
+
+const AUTO_REVIEW_VERDICT_LABEL: Record<CodexAutoReviewVerdict, string> = {
+  approved: "Auto-review approved",
+  denied: "Auto-review blocked",
+  timedOut: "Auto-review timed out",
+  aborted: "Auto-review stopped",
+};
+
+/** The goal row's words; an active goal with progress reads "Goal N% done" instead. */
+const GOAL_ROW_ACTION: Record<ChatGoalStatus, string> = {
+  active: "Goal set",
+  paused: "Goal paused",
+  reached: "Goal reached",
+  blocked: "Goal blocked",
+  cleared: "Goal cleared",
+};
+
 function renderEvent(
   envelope: RenderEnvelope,
   options?: SpawnedChatProviderProps & {
@@ -3760,8 +3807,8 @@ function renderEvent(
     );
   }
 
-  if (event.type === "codex_image_generation") {
-    return <CodexImageGenerationCard event={event} />;
+  if (event.type === "codex_image_generation" || event.type === "generated_media") {
+    return <GeneratedMediaCard event={event} />;
   }
 
   if (event.type === "codex_image_view") {
@@ -3771,21 +3818,49 @@ function renderEvent(
   /* ── Auto Approval Review (Guardian) ── */
   if (event.type === "auto_approval_review") {
     const isStarted = event.reviewStatus === "started";
+    // Codex 0.172 sends a verdict; a row from before that read as approved.
+    const verdict = isStarted ? null : event.verdict ?? "approved";
+    const blocked = verdict === "denied";
+    const label = verdict ? AUTO_REVIEW_VERDICT_LABEL[verdict] ?? "Auto-review approved" : "Auto-review checking";
+    const reviewId = event.reviewId;
+    const canApprove = blocked && event.overridable === true && reviewId != null && options?.onApproval != null;
     return (
-      <div className="flex items-center gap-2.5 rounded-lg border border-indigo-500/10 bg-indigo-500/[0.04] px-3.5 py-2">
-        {isStarted ? (
-          <ChatStatusGlyph status="working" size={13} />
-        ) : (
-          <ShieldCheck size={13} weight="bold" className="text-indigo-400/60" />
-        )}
-        <span className="font-mono text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-indigo-300/55">
-          {isStarted ? "Guardian reviewing" : "Guardian approved"}
-        </span>
-        {event.action ? (
-          <span className="font-mono text-[length:calc(var(--chat-font-size)*9/14)] text-fg/30">{event.action}</span>
-        ) : null}
+      <div className={cn(
+        "rounded-lg border px-3.5 py-2",
+        blocked ? "border-amber-500/20 bg-amber-500/[0.05]" : "border-indigo-500/10 bg-indigo-500/[0.04]",
+      )}>
+        <div className="flex items-center gap-2.5">
+          {isStarted ? (
+            <ChatStatusGlyph status="working" size={13} />
+          ) : blocked ? (
+            <ShieldWarning size={13} weight="bold" className="shrink-0 text-amber-400/75" />
+          ) : (
+            <ShieldCheck size={13} weight="bold" className="shrink-0 text-indigo-400/60" />
+          )}
+          <span className={cn(
+            "shrink-0 font-mono text-[length:calc(var(--chat-font-size)*9/14)] font-medium",
+            blocked ? "text-amber-300/80" : "text-indigo-300/55",
+          )}>
+            {label}{event.riskLevel ? ` · ${event.riskLevel} risk` : ""}
+          </span>
+          {event.action ? (
+            <span className="min-w-0 flex-1 truncate font-mono text-[length:calc(var(--chat-font-size)*9/14)] text-fg/40" title={event.action}>{event.action}</span>
+          ) : <span className="flex-1" />}
+          {canApprove ? (
+            <CodexApproveAnywayButton
+              reviewId={reviewId}
+              onApprove={() => options?.onApproval?.(codexAutoReviewItemId(reviewId), "accept")}
+            />
+          ) : null}
+        </div>
         {event.review ? (
-          <span className="flex-1 truncate text-[length:calc(var(--chat-font-size)*11/14)] text-fg/45">{event.review}</span>
+          <details className="group mt-1 font-sans text-[length:calc(var(--chat-font-size)*10.5/14)] text-fg/45">
+            <summary className="cursor-pointer select-none list-none hover:text-fg/70">
+              <span className="group-open:hidden">Why</span>
+              <span className="hidden group-open:inline">Hide why</span>
+            </summary>
+            <p className="mt-1 whitespace-pre-wrap break-words leading-relaxed text-fg/60">{event.review}</p>
+          </details>
         ) : null}
       </div>
     );
@@ -4024,7 +4099,26 @@ function renderEvent(
     );
   }
 
-  /* ── Codex Goal ── */
+  /* ── Goal (every provider; the older provider-named events follow) ── */
+  if (event.type === "goal_updated" || event.type === "goal_cleared") {
+    const goal = event.type === "goal_updated" ? event.goal : null;
+    const objective = goal?.objective.trim() ?? "";
+    const percent = typeof goal?.percentComplete === "number" && goal.percentComplete > 0
+      ? Math.round(goal.percentComplete)
+      : null;
+    const status = goal?.status ?? "cleared";
+    const action = status === "active" && percent != null ? `Goal ${percent}% done` : GOAL_ROW_ACTION[status] ?? "Goal set";
+    const message = goal && goal.status !== "cleared" && objective ? `${action}: ${objective}` : action;
+    return (
+      <div className="inline-flex max-w-[var(--chat-content-width,52rem)] items-center gap-2 rounded-lg border border-amber-400/16 bg-amber-500/[0.055] px-2.5 py-1.5 font-sans text-[length:calc(var(--chat-font-size)*10.5/14)] text-amber-100/78">
+        <Target size={11} weight="duotone" className="shrink-0 text-amber-300/80" />
+        <span className="shrink-0 text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-amber-200/55">Goal</span>
+        <span className="min-w-0 truncate">{message}</span>
+      </div>
+    );
+  }
+
+  /* ── Codex Goal (also Muse's, from older brains) ── */
   if (event.type === "codex_goal_updated" || event.type === "codex_goal_cleared") {
     const goal = event.type === "codex_goal_updated" ? event.goal : null;
     const updateKind = event.type === "codex_goal_updated" ? event.updateKind : undefined;
@@ -5150,6 +5244,13 @@ export function deriveTurnEndDurations(
   for (const row of rows) {
     const ts = Date.parse(row.timestamp);
     if (row.event.type === "user_message") {
+      // A message still waiting in a queue, or a steer the running turn took
+      // in, starts no turn: the clock keeps running from the turn's own
+      // message. (A Codex turn read "ran 5.5s" after 17s: the clock restarted
+      // at the steer sent during it.)
+      const message = row.event as Pick<Extract<AgentChatEvent, { type: "user_message" }>, "steerId" | "deliveryState" | "turnId">;
+      if (message.deliveryState === "queued") continue;
+      if (userStartMs !== null && !userMessageStartsTurn(message, null)) continue;
       if (Number.isFinite(ts)) userStartMs = ts;
       continue;
     }

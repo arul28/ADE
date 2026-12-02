@@ -71,6 +71,27 @@ describe("Pi settings never written from ADE", () => {
     expect(options).toEqual({ projectTrusted: false });
   });
 
+  const GIT_BASH = "C:\\Program Files\\Git\\bin\\bash.exe";
+  it.each([
+    ["the user's own shellPath wins", "{\"shellPath\":\"D:\\\\msys64\\\\usr\\\\bin\\\\bash.exe\",\"theme\":\"dark\"}", GIT_BASH, { shellPath: "D:\\msys64\\usr\\bin\\bash.exe", theme: "dark" }],
+    ["Git Bash fills a missing shellPath", "{\"theme\":\"dark\"}", GIT_BASH, { shellPath: GIT_BASH, theme: "dark" }],
+    ["Git Bash fills a blank shellPath", "\uFEFF{\"shellPath\":\"  \",\"theme\":\"dark\"}", GIT_BASH, { shellPath: GIT_BASH, theme: "dark" }],
+    ["Git Bash is the shell with no settings file", null, GIT_BASH, { shellPath: GIT_BASH }],
+    ["no Git Bash leaves Pi's own pick", "{\"theme\":\"dark\"}", null, { theme: "dark" }],
+    ["no Git Bash and no file reads nothing", null, null, undefined],
+  ])("reads the shell Pi runs bash in: %s", (_name, file, gitBash, seenByPi) => {
+    const dir = agentDir();
+    if (file !== null) fs.writeFileSync(path.join(dir, "settings.json"), file);
+    const before = fs.readdirSync(dir).map((name) => fs.readFileSync(path.join(dir, name), "utf8"));
+    let seen: string | undefined;
+    createPiReadOnlySettingsStorage(dir, gitBash).withLock("global", (current) => {
+      seen = current;
+      return current;
+    });
+    expect(seen === undefined ? undefined : JSON.parse(seen.replace(/^\uFEFF/u, ""))).toEqual(seenByPi);
+    expect(fs.readdirSync(dir).map((name) => fs.readFileSync(path.join(dir, name), "utf8"))).toEqual(before);
+  });
+
   it("disarms the default setters on a Pi build that cannot take a storage backend", () => {
     const writes: string[] = [];
     const created = {

@@ -50,6 +50,7 @@ import {
   preferredSessionLabel,
   providerFromChatToolType,
   sessionActivityInstant,
+  sessionGoalTitle,
 } from "../../lib/sessions";
 import { relativeTimeCompact } from "../../lib/format";
 import { CHAT_MENTION_DND_MIME } from "../../../shared/chatMentions";
@@ -232,20 +233,41 @@ export function shouldShowCursorCloudRowBadge(connected: boolean, agentHref: str
  *      as the question while it blocks,
  *   2. the agent-authored statusNote (prefixed "done:" once settled — the
  *      outcome line),
- *   3. the sanitized terminal output tail,
- *   4. the AI session summary,
- *   5. the session goal.
+ *   3. for an agent CLI, its live goal (Claude's `/goal`),
+ *   4. the output line: a shell's last screen line; for an agent CLI, its
+ *      reply's line or the prompt it was last sent, which the brain takes
+ *      only from structured sources (hooks, server events, what was typed),
+ *      never from the screen,
+ *   5. the AI session summary (not for an agent CLI: it is read off the
+ *      transcript),
+ *   6. the session goal.
+ * An agent CLI whose only line is its title (a short prompt such as "ok"
+ * names the row and is its preview too) shows its status word instead, but
+ * not during a turn: the status slot already says so, and the prompt shows.
  */
 type SessionPreviewLine = {
   text: string;
   linkify: boolean;
-  source: "ask" | "note" | "output" | "summary" | "goal";
+  source: "ask" | "note" | "output" | "summary" | "goal" | "status";
 };
+
+/**
+ * Whether a preview says what the title already says. A title made from the
+ * first prompt is sentence-cased with its end punctuation cut ("ok" names the
+ * row "Ok"), so the prompt under it repeated the title in other letters.
+ */
+function sameLineText(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const normalize = (text: string) => text.replace(/\s+/gu, " ").replace(/[\s.?!,:;]+$/u, "").trim().toLowerCase();
+  return normalize(a) === normalize(b);
+}
 
 function getPreviewLine(
   session: TerminalSessionSummary,
   primaryText: string,
   settled: boolean,
+  statusWord: string | null,
+  running = false,
 ): SessionPreviewLine | null {
   if (session.attentionRequestedAt) {
     const ask = sanitizeTerminalInlineText(session.attentionMessage, 120);
@@ -259,17 +281,30 @@ function getPreviewLine(
       source: "note",
     };
   }
+  const agentCli = isTrackedAgentCliToolType(session.toolType);
+  if (agentCli && session.activeGoal?.objective) {
+    const goalLine = sanitizeTerminalInlineText(sessionGoalTitle(session.activeGoal), 120);
+    if (goalLine) return { text: goalLine, linkify: false, source: "goal" };
+  }
+  // During an agent CLI's turn the status slot already says "Working", so
+  // the line under the title is the prompt even when the title repeats it
+  // (a CLI that sets its window title to the prompt, as Antigravity does).
+  const turnRunning = agentCli && running;
   const output = sanitizeTerminalInlineText(session.lastOutputPreview, 120);
-  if (output && output !== primaryText) {
+  if (output && (turnRunning || !sameLineText(output, primaryText))) {
     return { text: output, linkify: false, source: "output" };
   }
-  const summary = preferredSessionLabel(session.summary);
-  if (summary && summary !== primaryText) {
+  const summary = agentCli ? null : preferredSessionLabel(session.summary);
+  if (summary && !sameLineText(summary, primaryText)) {
     return { text: summary, linkify: false, source: "summary" };
   }
   const goal = preferredSessionLabel(session.goal);
-  if (goal && goal !== primaryText) {
+  if (goal && (turnRunning || !sameLineText(goal, primaryText))) {
     return { text: goal, linkify: false, source: "goal" };
+  }
+  const titleOnly = sameLineText(output, primaryText) || sameLineText(goal, primaryText);
+  if (agentCli && !turnRunning && titleOnly && statusWord) {
+    return { text: statusWord, linkify: false, source: "status" };
   }
   return null;
 }
@@ -330,12 +365,6 @@ function LinkifiedPreviewLine({
  */
 function branchDisplayLabel(branchName: string): string {
   return stripDefaultLaneBranchPrefix(branchName);
-}
-
-/** "Goal: <objective>", with the status when it is not plain active. */
-function sessionGoalTitle(goal: NonNullable<TerminalSessionSummary["activeGoal"]>): string {
-  const status = goal.status !== "active" ? ` (${goal.status.replace(/_/g, " ")})` : "";
-  return `Goal${status}: ${goal.objective}`;
 }
 
 /** `·` between the adaptive "where" line's parts. Decoration, never read out. */
@@ -721,7 +750,6 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
   const rowToolUse = sessionToolUseOf(session, "row");
   const toolUseSession = rowToolUse?.length ? { ...session, toolUse: [...rowToolUse], title: primaryText } : null;
   const settled = canonicalPhase === "settled";
-  const previewLine = getPreviewLine(session, primaryText, settled);
 
   // Snooze/woke never touch the canonical phase — they are read straight off
   // their own columns and handed to the presentation module as an overlay, so
@@ -741,6 +769,7 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
     woke: !snoozed && Boolean(wokeMarker),
     snoozeWakeLabel: snoozed ? snoozeWakeLabel(session.snoozedUntil) : null,
   }, { subagentBusy });
+  const previewLine = getPreviewLine(session, primaryText, settled, presentation?.label ?? null, canonicalPhase === "running");
 
   // Pulse once when an already-mounted row transitions into the loud Needs-you
   // state. First render stays calm, and motion-safe suppresses it for users who
@@ -797,6 +826,7 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
   const staleAgeHours = getStaleRunningCliSessionAgeHours(session);
   const importedFrom = readImportedFrom(session);
   const isHighlighted = Boolean(isSelected || isMultiSelected);
+  const [pointerOnRow, setPointerOnRow] = React.useState(false);
   // Lane accent survives the surface purge for exactly one job: the warm flash
   // when an AI-generated title lands. That is an event, not a state.
   const laneAccent = lane?.color ?? null;
@@ -1401,7 +1431,9 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
           aria-label={goalTitle}
           className={cn(
             "inline-flex shrink-0 items-center justify-center",
-            activeGoal.status === "active" ? "text-amber-300/80" : "text-muted-fg/55",
+            activeGoal.status === "active"
+              ? "text-amber-300/80"
+              : activeGoal.status === "reached" ? "text-emerald-300/80" : "text-muted-fg/55",
           )}
         >
           <Target size={11} weight="duotone" />
@@ -1583,12 +1615,18 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
         "group/v2-row relative w-full select-none overflow-hidden rounded-md text-left outline-none transition-[background-color,opacity] duration-100",
         launchRowJustAppeared && "ade-launch-row-enter",
         disabledReason ? "cursor-default" : "cursor-pointer",
-        isHighlighted ? "bg-fg/[0.06]" : "hover:bg-fg/[0.05]",
+        // The hover fill follows the pointer's own moves, not CSS `:hover`: a
+        // selected row that moves to another group (Ready to Working) slides
+        // another row under a still cursor, and that row's hover fill, a shade
+        // off the selected one, read as the selection jumping (live pass 15).
+        isHighlighted ? "bg-fg/[0.06]" : pointerOnRow && "bg-fg/[0.05]",
         isMultiSelected && "ring-1 ring-accent/35",
       )}
       {...(disabledReason
         ? { "aria-label": `${primaryText}: ${disabledReason}` }
         : { "aria-label": primaryText })}
+      onPointerMove={pointerOnRow ? undefined : () => setPointerOnRow(true)}
+      onPointerLeave={pointerOnRow ? () => setPointerOnRow(false) : undefined}
       {...pressActivation((event) => {
         // Selecting loads this session into the very area the card floats over,
         // so the card gets out of the way the moment the row is acted on.

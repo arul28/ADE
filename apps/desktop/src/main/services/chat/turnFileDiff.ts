@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import nodePath from "node:path";
 import type { AgentChatGetTurnFileDiffArgs, AgentChatTurnFileDiff } from "../../../shared/types";
-import { appendDiffTruncationNotice, MAX_DIFF_SIDE_TEXT_BYTES } from "../diffs/diffService";
+import { appendDiffTruncationNotice, blobTextAsCheckedOut, MAX_DIFF_SIDE_TEXT_BYTES } from "../diffs/diffService";
 import { runGit } from "../git/git";
 import { isPathInside } from "../shared/pathCompare";
 
@@ -77,6 +77,8 @@ export async function getTurnFileDiffFromGit(
   const modResult = uncommitted
     ? await readWorktreeSide(arg.filePath)
     : await readSide(`${arg.afterSha}:${arg.filePath}`);
+  // A file on disk against a commit: its line endings as the checkout writes them.
+  if (uncommitted) origResult.text = await blobTextAsCheckedOut(projectRoot, arg.filePath, origResult.text, modResult.text);
   return {
     path: arg.filePath,
     mode: "commit",

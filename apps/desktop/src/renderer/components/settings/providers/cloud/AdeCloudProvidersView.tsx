@@ -241,7 +241,15 @@ export function AdeCloudProvidersView({
           : { kind: "button", label: "Sign in", aria: `Sign in to ${descriptor.label} on this computer`, run: () => openOnThisComputer(descriptor.id) };
       case "allow-keychain":
         // A short label leaves the tile room for its line; the full words are its name.
-        return { kind: "button", label: "Allow", aria: keyringWords.aria, busy: allowing, run: allowKeychain };
+        return {
+          kind: "button",
+          label: "Copy",
+          aria: keyringWords.aria,
+          busy: allowing,
+          run: allowKeychain,
+          pageLabel: keyringWords.label,
+          busyLabel: keyringWords.waiting,
+        };
       // The page has the sign-in on the cloud computer, through that computer's pin.
       case "sign-in-cloud":
         return onProviderChange

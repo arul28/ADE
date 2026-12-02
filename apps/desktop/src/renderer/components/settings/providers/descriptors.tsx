@@ -20,12 +20,12 @@ import {
 import { ClaudeAuthActions, CodexAuthActions, DroidAuthActions, CopilotAuthActions } from "./bodies/CliAuthActions";
 import { CodexBody } from "./bodies/CodexBody";
 import { CursorAuthActions, cursorOauthSignedIn } from "./bodies/CursorBody";
-import { PiBody } from "./bodies/PiBody";
+import { PiBody, PiSignIn } from "./bodies/PiBody";
 import { MuseAuthActions } from "./bodies/MuseAuthActions";
 import { MuseBody } from "./bodies/MuseBody";
 import { MUSE_DEFAULT_MODEL_ID, listCuratedModelDescriptors } from "../../../../shared/modelRegistry";
 import { PROVIDER_DISPLAY_NAME } from "../../../../shared/providers";
-import { OpenCodeBody } from "./bodies/OpenCodeBody";
+import { OpenCodeBody, OpenCodeSignIn } from "./bodies/OpenCodeBody";
 import { ACP_PROVIDER_DESCRIPTORS } from "./acpProviders";
 import type {
   ProviderDescriptor,
@@ -341,6 +341,8 @@ export const PROVIDER_DESCRIPTORS: ProviderDescriptor[] = [
     },
     facts: (ctx) => pathFacts(ctx.status?.providerConnections?.pi?.path, "Path"),
     credentialLine: (ctx) => credentialLine(ctx, "pi"),
+    SignIn: PiSignIn,
+    signInTitle: "Sign in to a model provider",
     Body: PiBody,
   },
   {
@@ -381,7 +383,10 @@ export const PROVIDER_DESCRIPTORS: ProviderDescriptor[] = [
       const connected = ctx.connectedOpenCodeProviders.length;
       // OpenCode holds no login of its own; it is signed in when one of its
       // providers is. With none, it still runs (free models), so "Ready".
-      const signedIn = (ctx.status?.opencodeProviders ?? []).some((provider) => provider.signedIn === true);
+      // The same rule as `daex providers status`: a login, or a key OpenCode
+      // reads from its config or the environment.
+      const signedIn = (ctx.status?.opencodeProviders ?? []).some((provider) =>
+        provider.signedIn === true || provider.credentialSource != null);
       return {
         state: "connected",
         label: signedIn ? SIGNED_IN_LABEL : "Ready",
@@ -399,6 +404,8 @@ export const PROVIDER_DESCRIPTORS: ProviderDescriptor[] = [
     // sub-provider inside it, and naming one of forty on the tile would be
     // arbitrary. The count of connected providers is already in the message.
     credentialLine: () => null,
+    SignIn: OpenCodeSignIn,
+    signInTitle: "Sign in to a model provider",
     Body: OpenCodeBody,
   },
   // The four ACP providers. They are built from one shared table rather than

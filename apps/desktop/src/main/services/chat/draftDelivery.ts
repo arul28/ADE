@@ -65,6 +65,8 @@ export type DraftDeliveryDeps = {
     attachments: AgentChatFileRef[];
     /** The draft's author, only when it has one. A guest's draft is sent as a plain prompt, with the author kept. */
     author?: AdeMessageAuthor;
+    /** The person wrote the draft (`DraftEntry.createdByPerson`): the send counts as theirs. */
+    sentByUser?: boolean;
   }) => Promise<void>;
   /** Create the chat the schedule asked for, then deliver into it. */
   createChatAndSend: (args: {
@@ -195,7 +197,13 @@ export async function deliverDraft(
           moveAwayHeldAt: new Date(nowMs).toISOString(),
         });
       }
-      await deps.sendToChat({ sessionId, text: draft.text, attachments, ...(draft.author ? { author: draft.author } : {}) });
+      await deps.sendToChat({
+        sessionId,
+        text: draft.text,
+        attachments,
+        ...(draft.author ? { author: draft.author } : {}),
+        ...(draft.createdByPerson === true ? { sentByUser: true } : {}),
+      });
     }
     return { status: "sent", firedAt: new Date(nowMs).toISOString() };
   } catch (error) {

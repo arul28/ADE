@@ -36,7 +36,12 @@ files are listed in the provider docs; renderer chat files in
 | `renderer/state/adeCloudChatQueue.ts`, `renderer/state/cloudSavedChats.ts` | The account's message queue for an asleep or deleted DAEX Cloud chat. |
 | `main/services/chat/sideChatService.ts`, `shared/sideChat.ts`, `sideChatClaudeCut.ts`, `piForkCut.ts` | Side chats (`/side`). |
 | `main/services/chat/chatProviderFork.ts`, `crossMachineForkTransport.ts`, `codexEphemeralFork.ts`, `shared/crossMachineHandoff.ts` | Native forks and cross-machine fork transport. |
-| `main/services/chat/deletedChats.ts`, `cliSessionLifecycle.ts`, `cliCrossMachineMove.ts` | Recently deleted chats; tracked agent CLI lifecycle and moves. |
+| `main/services/chat/deletedChats.ts`, `deletedChatFiles.ts`, `deletedChatLocator.ts`, `cliSessionLifecycle.ts`, `cliCrossMachineMove.ts` | Recently deleted chats (DAEX's kept copy under `.ade/cache/deleted-chats/<id>/` for 30 days; where the agent's copy is); tracked agent CLI lifecycle and moves. |
+| `shared/providerCapabilities.ts`, `shared/providerCapabilityTables.ts`, `shared/providerSupport.ts` | [Provider capability profiles](#provider-capability-profiles): one profile per provider and surface, the tables read from it, and the support levels. |
+| `shared/chatGoals.ts`, `main/services/chat/chatGoalTracker.ts`, `renderer/components/chat/GoalCard.tsx`, `main/services/pty/cliGoalTracker.ts` | [Goals](#goals): the record and its event folding, DAEX's own record for providers that keep none, the card, a Claude terminal's `/goal`. |
+| `main/services/chat/gitFileRewindPlan.ts`, `rewindPointMatch.ts` | File rewind: what DAEX's Git restore may put back for a message; matching an agent's own rewind points to the chat's messages. |
+| `main/services/chat/generatedMediaWatcher.ts`, `shared/generatedMedia.ts`, `renderer/components/chat/GeneratedMediaCard.tsx` | [Generated media](#generated-media). |
+| `shared/chatSessionRuntimeProjection.ts`, `shared/titleDelimiters.ts` | The Work-row fields a chat's live state decides; the one cleanup for every chat and CLI title. |
 | `main/services/chat/agentCliWakes.ts`, `agentCliTyping.ts`, `main/services/pty/cliStatusInspector.ts` | Wakes and typed text for tracked agent CLIs; idle-terminal check. |
 | `main/services/chat/spawnMissionOwnership.ts`, `parentWakeBatcher.ts`, `childReportText.ts`, `childAncestry.ts`, `shared/sessionSpawnNesting.ts` | Spawns: who a child works for, parent wakes, child reports, orphaned children, Work filing. |
 | `main/services/chat/chatScheduledWorkScheduler.ts`, `claudeCliScheduledWork.ts`, `shared/chatScheduledWork.ts` | Durable scheduled work for chats and tracked Claude CLIs. |
@@ -62,8 +67,9 @@ files are listed in the provider docs; renderer chat files in
 | `main/services/chat/hostSleepChipTracker.ts`, `shared/hostSleepNotice.ts` | "Paused — computer asleep". |
 | `main/services/runtime/brainUnplannedRestart.ts`, `liveTurnProjects.ts`, `renderer/components/app/BrainRestartNotice.tsx` | Continuing chats after an unplanned brain restart. |
 | `main/services/chat/providerThreadMove.ts`, `providerResumeClassifier.ts`, `continuityConversation.ts` | Moving a thread between accounts; resume failure classes; continuity summaries. |
-| `main/services/chat/claudeInputPump.ts`, `buildClaudeV2Message.ts`, `claudeSdkCompat.ts`, `claudeSubprocessReaper.ts`, `claudeMcpConfigFile.ts`, `claudeOutputStyles.ts` | Claude runtime pieces. |
-| `main/services/chat/codexAppServerPool.ts`, `codexPlanHandoff.ts`, `codexErrorPresentation.ts`, `codexThreadSample.ts` | Codex runtime pieces. |
+| `main/services/chat/claudeInputPump.ts`, `buildClaudeV2Message.ts`, `claudeSdkCompat.ts`, `claudeSubprocessReaper.ts`, `claudeMcpConfigFile.ts`, `claudeOutputStyles.ts`, `claudeMachineLaunch.ts` | Claude runtime pieces; this machine's Claude settings applied at each launch. |
+| `main/services/chat/codexAppServerPool.ts`, `codexPlanHandoff.ts`, `codexErrorPresentation.ts`, `codexThreadSample.ts`, `shared/codexAutoReview.ts` | Codex runtime pieces; Codex's auto-review cards and "Approve anyway". |
+| `main/services/chat/droidLoopScheduledWork.ts`, `shared/copilotAutoTier.ts`, `shared/copilotShellAuth.ts`, `renderer/components/chat/CopilotShellAuthCard.tsx` | Droid's loops mirrored into DAEX's scheduler; Copilot Auto profiles; Copilot shell password prompts. |
 | `main/services/chat/cursorSdk*.ts`, `cursorCloud*.ts`, `cloudAgentsService.ts` | Cursor adapter, Cursor Cloud, cloud agents. |
 | `main/services/chat/droidSdk*.ts`, `piSdk*.ts`, `piSession*.ts`, `copilotSdk*.ts`, `acpHost/`, `main/services/opencode/*` | Other provider adapters (see provider docs). |
 | `main/services/chat/museSdkHost.ts`, `museSdkEventMapper.ts` | Muse adapter. Chat renames reach Muse only when the host grants `sessionRename` (Windows hosts do not). The mapper tells narration from the answer by `messagePhase` and shows Muse's settled-only kinds (`systemNotice`, `earlierHistory`, `backgroundTerminalCompletion`) as quiet notices or as updates to the row they belong to. |
@@ -439,6 +445,46 @@ chat's persisted state carries a `runtimeOwner` stamp (`chatRuntimeOwnership.ts`
 - A non-owner never re-stamps or releases, reports `runtimeOwnedElsewhere`, and
   defers the chat's scheduled work.
 
+## Provider capability profiles
+
+`shared/providerCapabilities.ts` holds one profile per provider and surface:
+`PROVIDER_PROFILES[provider].chat` and `.cli`, keyed on all 13 providers
+(`ProviderId`, from `CHAT_PROVIDER_IDS`). A missing provider or a missing field
+is a compile error; there are no optional fields and no defaults. Each field
+says how it is delivered: `native` (the vendor's mechanism, DAEX maps it),
+`daex` (DAEX runs it itself), `partial` (with the `gap`) or `none` (with the
+`reason`). Caller MCP keeps its own vocabulary (`enforced`, `best-effort` with
+a residual, `unsupported`).
+
+The chat profile covers steer (`inline`, `interrupt`, `queueReorder`,
+`liveRedirect`), stop (`background`, `keepQueue`, `perTask`), `goals`,
+`subagents`, `compaction`, `rewind` and `mcp`. The CLI profile covers
+`turnState`, `mcpAtLaunch`, `goals`, `signIn` and `skills`. The support words
+(`Support`, `none`, `ProviderId`) live in `shared/providerSupport.ts`, so both
+table modules import them without importing each other.
+`shared/providerCapabilityTables.ts` (re-exported by `providerCapabilities.ts`)
+holds the per-provider tables outside the surface profiles: gates a surface
+reads (`PROVIDER_CONFIG_FILE_PERMISSIONS`, `PROVIDER_SHELL_PASSWORD_PROMPTS`,
+`PROVIDER_MEDIA[…].generated`) and records of each provider's decision
+(`PROVIDER_USAGE_LIMIT_RESUME`, `PROVIDER_RATE_LIMIT_RECOVERY`,
+`PROVIDER_AUTO_TIERS`, `PROVIDER_APPROVAL_REVIEWER`). The old tables are views of the profiles:
+`ACTIVE_TURN_DISPATCH_MODES`, `queuedSteersCanReorder`,
+`activeTurnInlineCarriesAttachments`, `activeTurnInterruptContinues`,
+`CTO_LIVE_REDIRECT_PROVIDERS` (a provider must have `liveRedirect` and a
+non-queue mode), `providerStopModeSupport`, `providerSupportsPerTaskStop`,
+`SUBAGENT_CAPABILITIES`, `providerSupportsManualCompact`, `CALLER_MCP_SUPPORT`;
+the goal card and the `chat.*Goal` actions read `goals` (see Goals), and the chat pane reads `rewind` directly. `chatProfileFor` returns an
+all-`none` profile for a provider with no row. Static facts only: facts that
+depend on the lane's machine (a CLI version, a Cursor Cloud run) stay with the
+session.
+
+**Adding a feature:** add the field to `ProviderChatProfile` or
+`ProviderCliProfile`, fill it for all 13 providers (the compiler lists the
+ones left), and make the surface read the field. A provider that cannot do it
+gets `none` with a reason the UI can show. Never add a `provider === "x"` list.
+The iOS app still copies several of these tables by hand
+(`WorkModels.swift`); change them together.
+
 ## Caller-injected MCP
 
 An embedder (the DAEX SDK, or `daex chat create --arg-json`) can pass MCP
@@ -448,8 +494,11 @@ user's own MCP config. They merge with DAEX-managed servers.
 `resolveCallerMcpCapability` reports it as the session's `mcpCapability`
 (`level`, `mechanism`, `residual`, `delivered`, `strictRequested`).
 
-- Strict is **enforced only on Claude**; Codex, Cursor, Droid and OpenCode are
-  best-effort with a named residual; Pi refuses injected servers.
+- Strict is **enforced only on Claude**; Codex, Cursor, Droid, OpenCode, Muse,
+  Copilot and the five ACP agents are best-effort with a named residual; Pi
+  refuses injected servers. A Devin Cloud chat gets none (its relay has no MCP
+  injection). The rows are each provider
+  profile's `chat.mcp` ([Provider capability profiles](#provider-capability-profiles)).
 - Absent `strictMcpConfig` loads the user's MCP, except on the lightweight
   profile (SDK/personal chats), which is strict by default.
 - Create refuses invalid servers, reserved names (`computer_use`, `daex-cto`,
@@ -469,10 +518,13 @@ clashes. See [MCP servers](../onboarding-and-settings/mcp-servers.md).
 
 - Not on the light profile or with `strictMcpConfig: true`.
 - Only providers with `registryMcpSupport` (`shared/callerMcpServers.ts`) get
-  them: Grok, Qwen and Devin do not. Pi registers them in its worker
-  ([Pi MCP servers](agent-routing.md#pi-mcp-servers)); Kimi and Antigravity via
-  ACP `session/new`; Copilot via the SDK's `mcpServers`.
-- Unusable transports and missing secrets are left out with a warning notice.
+  them. Pi registers them in its worker
+  ([Pi MCP servers](agent-routing.md#pi-mcp-servers)); the five ACP agents via
+  `session/new` (`acpMcpServersFor`; the session keeps only the transports the
+  agent advertises in `initialize`, so Antigravity gets stdio only; a Devin
+  Cloud chat gets none); Copilot via the SDK's `mcpServers`.
+- Unusable transports, missing secrets and expired sign-ins get a warning
+  notice (`mcpRegistryLaunchNotices`), the same on every provider.
 
 ## Caller-supplied permission policy
 
@@ -511,6 +563,17 @@ expire after seven days.
 Claude owns the job id; DAEX records a job only after the successful
 `PostToolUse` hook and mirrors it durably as an independent delivery guarantee.
 `CronCreate` always creates a new job.
+
+**Droid SDK chats** can arm Droid's loops (`loop_create`, droid 1.23+): a
+five-field UTC cron that always recurs. Droid keeps a loop in its local daemon
+and runs it only while the session is open, so DAEX mirrors each successful
+`loop_create` result as its own UTC cron row `droid-loop:<loopId>` and delivers
+it itself (`droidLoopScheduledWork.ts`, `mirrorDroidLoopToolEvent`). A
+successful `loop_cancel` cancels the row; `loop_pause` / `loop_resume` pause and
+resume it. The row expires when Droid's loop says it does, else after seven
+days. Droid's own copy is advisory and is not cancelled by DAEX (its CLI
+refuses loop commands from outside the session). Droid terminals are not
+mirrored.
 
 ### The durable schedule store
 
@@ -583,11 +646,13 @@ armed for restart.
 ### Auto-resume after a usage limit
 
 When a turn dies at a usage limit and the provider published a reset
-(Claude's plan-quota snapshot, Codex's `account/rateLimits`, and the reset
+(Claude's plan-quota snapshot, Codex's `account/rateLimits`, Copilot's
+`retryAfterSeconds`, OpenCode's typed limit with `retryAfterMs`, and the reset
 Antigravity names in its turn outcome, `antigravityTurnOutcome.ts`),
 `chatAutoResumeCoordinator.ts` arms a one-shot at reset + 90 s
 (`source: "auto_resume_limit"`, id `auto-resume:<sessionId>`). Others show
-`no_reset`.
+`no_reset`. Which providers publish one is the
+`PROVIDER_USAGE_LIMIT_RESUME` table in `shared/providerCapabilityTables.ts`.
 
 - **The limit holds the queue:** messages queued behind the limited turn move to
   `usageLimitHeldSteers` (persisted) and go with the next turn. A model or
@@ -772,15 +837,64 @@ provider whose error says so; "words" below means only that.
 
 ### Goals
 
-| Provider | Mechanism |
-|---|---|
-| Codex | App-server `thread/goal/*` (Edit, Pause/Resume, Clear). |
-| Claude | `/goal <condition>` / `/goal clear`; DAEX tracks it (`noteClaudeGoalCommand`, `settleClaudeGoalOnTurnEnd`) because `active_goal` messages are unreliable. |
-| Copilot | Autopilot goals ([Copilot doc](copilot-sdk-provider.md#goals-goal)). |
+One concept, one card, one set of actions for every provider that has goals.
+DAEX owns the record and the UI; the vendor's goal mechanism is the engine.
 
-The goal shows first in the actions drawer and as a Work-row glyph. Reached or
-blocked goals post `goal_reached` / `goal_blocked` notices, a phone push and an
-OS notification.
+- **Record:** `ChatGoal` in `shared/chatGoals.ts`: objective, status
+  (`active`, `paused`, `reached`, `blocked`, `cleared`), `updatedAt`,
+  `statusReported`, and the provider's extras when it sends them (tokens,
+  elapsed, Claude's checks and last reason, Muse's percent and current work,
+  the provider's own status word).
+- **Events:** `goal_updated` / `goal_cleared`. Codex, Claude and Copilot still
+  write `codex_goal_*` / `claude_goal_*` (the iPhone and older desktops read
+  them), and saved transcripts keep them, so every reader folds all of them
+  through `reduceChatGoalEvent` / `chatGoalFromEvents` / `chatGoalFromSnapshot`.
+  Muse wrote `codex_goal_*` before; it now writes the concept events.
+- **Actions:** `chat.setGoal`, `editGoal`, `pauseGoal`, `resumeGoal`,
+  `clearGoal` (`AgentChatGoalArgs`). Each takes the chat's pin
+  (`window.ade.agentChat.goal.*` → `callPinnedOrBoundRuntimeActionOr`), is
+  allowlisted and actor-stamped, and has a sync command of the same name for
+  the phone. The brain refuses an op the profile does not offer. `daex chat
+  goal` uses them; `--status blocked|complete` stays Codex's
+  `setCodexGoalStatus`.
+- **Card:** `GoalCard` in the actions drawer. The profile's `goals` row
+  (`GoalControls`: `edit`, `pauseResume`, `clear`, `markOutcome`,
+  `betweenTurns`, `status`) decides each control; no provider names. With no
+  goal set, a "Set a goal" row shows when the drawer has other content. A
+  `betweenTurns` provider's controls lock while a turn runs. A `status: "sent"`
+  provider shows what DAEX sent and says its status isn't reported.
+
+| Provider | Engine | Card |
+|---|---|---|
+| Codex | App-server `thread/goal/set`, `get`, `clear` | Set, edit, pause/resume, mark blocked/reached, clear; any time |
+| Claude | `/goal <condition>` / `/goal clear`; DAEX also tracks it (`noteClaudeGoalCommand`, `settleClaudeGoalOnTurnEnd`) because `active_goal` is unreliable | Set, edit, clear; between turns |
+| Copilot | `/goal` in Autopilot, settled by `session.task_complete` ([Copilot doc](copilot-sdk-provider.md#goals-goal)) | Set, edit, clear; between turns |
+| Muse | MSP `goal/set`, `edit`, `pause`, `resume`, `clear`; `session/goalChanged` carries the whole goal | Set, edit, pause/resume, clear; any time |
+| OpenCode | 2.4's goal plugin: `/goal <objective>\|pause\|resume\|clear` through `client.session.command` (only when OpenCode lists `goal`); status from `opencode.goal` `get` (reopen, after a gap) and its `rpc.opencode.goal.changed` event (`applyOpenCodeGoal`) | Set, edit (a new goal), pause/resume, clear; any time (during a turn straight to the command endpoint, `delivery: "queue"`) |
+| Qwen | ACP `goal` command; `qwen/notify/session/goal-changed` carries only the session id | Set, edit, pause/resume, clear; between turns; status not reported |
+| Grok | ACP `goal` command (`<objective>\|pause\|resume\|clear`), when goal mode is on | Set, edit, pause/resume, clear; between turns; status not reported |
+| Devin | ACP `goal` command (`<objective>\|resume\|clear`) | Set, edit, clear; between turns; status not reported |
+| Antigravity | `/goal <objective>` over ACP | Set only; status not reported |
+| Cursor | A prompt asking the model to call its `create_goal` / `update_goal` tools (`goalRequestPrompt`, profile `askModel`); status read from the local agent's latest checkpoint (`goalState`) after each run | Set, edit (clear-and-create), pause/resume, clear; between turns; local runs only |
+| Kimi, Pi, Droid | none | No card; the profile says why |
+
+For `status: "sent"` providers the `/goal ...` message is the record
+(`noteSentGoalCommand`): typed in the composer or sent by the card, it is the
+same message.
+
+Cursor (@cursor/sdk 1.5.2) has no client goal call, and its stream drops the
+goal tool calls, so the worker reads `checkpointStore.loadLatest(agentId)`
+after each local run (`cursorSdkGoalFromCheckpoint`, one local store read per
+turn end, 2 s cap) and puts the reading on `run_result.goal`;
+`applyCursorSdkGoal` settles the card. Cursor offers the goal tools and
+continues a goal after a turn only under its server gate
+`agent_goal_continuation`. With the gate off the model creates no goal: the
+card keeps the goal as "sent" and the chat posts one notice saying Cursor won't
+keep working on it. Cursor Cloud runs report no goal.
+
+The goal shows first in the actions drawer and as a Work-row glyph
+(`projectActiveGoal`, every provider). Reached or blocked goals post
+`goal_reached` / `goal_blocked` notices, a phone push and an OS notification.
 
 ### Waits
 
@@ -844,7 +958,10 @@ decides for every restart kind.
   reconstructed from session rows of dead owners
   (`findCliSessionsCutOffByCrash`). Each reopen claims once per session and
   owner, at most `MAX_CONSECUTIVE_RESTART_RESUMES` in a row, none in a restart
-  loop. A reopened CLI resumes at its prompt and gets one restart row.
+  loop. A reopened CLI resumes at its prompt. It gets one restart message only
+  when it was not idle (`cliRestartMessage`): a continue when its turn or its
+  background agents ran, a "what happened" note when it waited on the person
+  or only its output looked like a turn. An idle CLI reopens silently.
 - Entry points all go through `runRestartRecoveryIfPending`: the stale-run sweep
   (5 s after start, then every minute), load/startup for `detached` rows, and a
   turn start.
@@ -953,9 +1070,36 @@ modes per provider are in
   Bash or web fetch; DAEX keeps the row running
   (`ClaudeRuntime.detachedToolCalls`) and settles it from the later
   `<task-notification>`.
-- **Cursor:** `Run.steer()` inline (local only); **Interrupt & continue** stops
-  with `stop_only` + `preserveQueuedSteersOnInterrupt` and sends the message as
-  the next turn. Cursor Cloud refuses steers.
+- **Cursor:** `Run.steer()` inline, local and Cursor Cloud (SDK 1.5.2 steers a
+  cloud run by its id, `steerRun`); **Interrupt & continue** stops with
+  `stop_only` + `preserveQueuedSteersOnInterrupt` and sends the message as the
+  next turn. A cloud account without cloud steering (`FeatureUnavailableError`)
+  refuses, and the message is staged with the fallback notice; a steer the
+  server turns into a queued follow-up run is cancelled and staged the same way.
+- **Droid and Pi:** **Interrupt & continue** (DAEX's engine, `replaceRunningTurn`
+  with `stop_and_clear`): Droid's `interruptSession` or Pi's abort, a wait for
+  the run to end (Pi is not a hosted-turn provider, so the settle wait reads its
+  runtime's `busy` / `activeTurnId`), then the message as the next turn on the
+  same session. Pi's abort drops Pi's own staged steers, as Stop does. Droid
+  also has **Send during turn**: the worker's `steer` calls droid-sdk 0.11
+  `addUserMessage({ queuePlacement: "end_of_turn" })`, which Droid's daemon
+  folds into the running loop; a refusal stages the message instead. Droid's
+  `/compact` (`compact()`) and file rewind (`getRewindInfo` / `rewind`, keyed by
+  the turn prompt's Droid id in `rewindPointIds`) both move the chat to the new
+  session Droid returns (`adoptDroidReplacementSession`), and Stop's background
+  choice kills the processes Droid's `background_processes_changed` snapshots
+  name. OpenCode's file rewind is `session.revert.stage` then `commit`, to the
+  message id `session.prompt` answered. None is checked in a live turn yet.
+- **Devin and Grok** (ACP, `dialect.midTurnMessage`, partial): Devin gets a
+  concurrent `session/prompt` that joins the running turn when `initialize`
+  advertises `cognition.ai/midTurnPrompts` (Devin's own SDK does the same); a
+  refusal that arrives later puts the message back on the queue. Grok gets its
+  undocumented `_x.ai/interject { sessionId, text }`; any error stages the
+  message, and "method not found" stops the tries for the chat. Antigravity
+  gets a concurrent `session/prompt` too (agy 1.5.0 added "steering a running
+  turn by sending another prompt"; it advertises nothing, so it is always
+  tried, and a refusal stages the message). None is checked in a live turn
+  yet. Qwen and Kimi stay queue-only.
 - `steer()` returns `{ steerId, queued, reason?: "queue_full" }`. Immediate
   modes are one atomic call. Each steer settles once (`settledSteerIds`).
 - **The CTO thread's queue cap is zero:** deliveries without a mode use the
@@ -963,7 +1107,12 @@ modes per provider are in
   `CTO_LIVE_REDIRECT_PROVIDERS` (`shared/types/chat.ts`).
 - `sendMessage({ routeActiveToSteer })` turns a phone's mid-turn `chat.send` into
   a steer ([remote commands](../sync-and-multi-device/remote-commands.md)).
-- `ade.agentChat.stopTask({ sessionId, taskId })` stops one task.
+- `ade.agentChat.stopTask({ sessionId, taskId })` stops one task, and
+  `messageSubagent` messages one helper; both are pinned to the chat's machine.
+  The Subagents panel shows Stop where the profile's `stop.perTask` is offered
+  (Claude, OpenCode, Muse, Copilot `tasks.cancel`, Droid mission workers
+  `killWorkerSession`, Grok `_x.ai/subagent/cancel`) and Message where
+  `subagents.canMessage` is (Muse, Copilot `tasks.sendMessage`).
 
 ### Inline agent download and the sign-in card
 
@@ -1120,16 +1269,76 @@ Source ≤ 96,000 bytes (`SCENE_LIMITS.maxSourceBytes`); height 120–960 px; 64
 documents in the store. Errors pin to the toolbar without tearing the frame
 down; a throw before `ready` collapses to a banner with Retry / Show code.
 
+## Generated media
+
+Images, videos and 3D models an agent makes show as one card in the thread
+(`GeneratedMediaCard.tsx`), whatever the provider. The event drives it:
+`generated_media` (`shared/generatedMedia.ts`: `mediaKind` image, video or
+model; `paths` on the chat's machine; `posterPath`; `jobId` for a background
+job) or the older Codex-shape `codex_image_generation`. A later event with the
+same `itemId` updates the card in place, wherever it is in the thread
+(`chatTranscriptRows.ts`), so a job that finishes turns later settles the card
+it started. `PROVIDER_MEDIA[…].generated` records each provider's source:
+
+- **native:** Codex (`imageGeneration` item), Cursor (`generate_image`), Droid
+  (image blocks), OpenCode 2.4 (`generate_image` / `generate_video` jobs: the
+  call's `metadata.jobID` starts a running card, the job's `session.synthetic`
+  notice settles it with the saved paths, also after a server restart;
+  `openCodeMediaJobStarted` / `openCodeMediaJobSettled`).
+- **daex** (`generatedMediaWatcher.ts`): every other provider. A finished call
+  of a media-making tool (`mediaGenerationToolKind`: `generate_image`,
+  `image_generation`, `generate_video`, `image_to_3d`, …) whose result names
+  absolute media paths becomes a card; a 3D tool's image is its poster. Muse's
+  `image_generation` and its 3D tool (GLB, FBX, USDZ) come through here; the
+  3D tool's name was not captured, so this is `partial`.
+
+**Reading the files.** A thumbnail or poster is read on the chat's machine by
+its pin (`readAttachmentImageDataUrl`, the chat image reader: project, lanes,
+temp, Downloads, Documents, Desktop). A click opens the file in the Files
+viewer (`ChatAttachmentPreviewModal` → `ViewerHost`) through the pinned Files
+API when the file is in a workspace. A file outside every workspace (OpenCode
+saves to its temp folder by default) opens as a loose folder of this disk
+(`files.openExternalPath`) only when the chat runs on this computer
+(`chatRunsOnThisComputer`); a chat on another machine shows the read
+picture, or says the file is outside its workspaces. Never a local path for
+another machine's file. The phone does not show the card yet.
+
+**3D viewer** (`files/v2/viewers/Model3dViewer.tsx`, `model3dScene.ts`):
+viewer kind `model3d` for GLB, glTF, FBX, USDZ/USD/USDA/USDC, OBJ and STL,
+with three.js's own loaders. ViewerHost loads it with `React.lazy`, and each
+loader is a further dynamic import, so three.js reaches the window only when a
+3D file opens. Bytes come through the pinned Files API; a `.gltf`'s buffers
+and textures are read ahead the same way, because the renderer CSP allows no
+`fetch` of `blob:`/`data:` (textures load as `<img>`). It draws only on a drag,
+a resize or while an animation plays. Draco and meshopt compressed models need
+a WebAssembly decoder the window does not load: the viewer says so and offers
+**Open in system viewer**.
+
 ## MCP Apps
 
 An **MCP App** is a page an MCP server ships with a tool (`_meta.ui.resourceUri`
 `ui://…`); DAEX shows it under the tool call. The page is third-party code.
-Runs in Claude and Codex chats on desktop and iPhone; other providers show
-ordinary rows; hosted web shows fallback text.
+Runs in Claude, Codex and Copilot chats on desktop and iPhone; other providers
+show ordinary rows; hosted web shows fallback text. `PROVIDER_MEDIA[…].mcpApps`
+(`shared/providerCapabilities.ts`) records each provider's answer.
 
+- **Copilot** (SDK 2.0.4, experimental): the worker opens interactive sessions
+  with `mcp.enableApps`; the runtime keeps it only behind its `MCP_APPS` flag
+  (or `COPILOT_MCP_APPS=true`) and says so in `capabilities.ui.mcpApps`, which
+  the runtime keeps as `CopilotRuntime.mcpApps`. The tool call names its page
+  (`tool.execution_start` `toolDescription._meta.ui.resourceUri`, mapped onto
+  `mcp.resourceUri` like Codex). Reads, calls and the tool list go through the
+  worker's `mcp_apps` request to `session.rpc.mcp.apps` (`readResource`,
+  `callTool` with the app's own server as `originServerName`, `listTools` per
+  connected server).
+- **Qwen: not supported.** Qwen 0.28.7 renders apps only when the client sends
+  `clientCapabilities._meta["qwen.mcpAppHost"]`, but ACP has no method to read
+  a `ui://` page and `qwen/session/mcp-app/call` needs the private parent
+  secret Qwen's own serve bridge holds. DAEX does not send the flag.
 - **Capture** (`mcpAppHost.ts`): on tool completion, read the page through the
   chat's provider session (`query.readMcpResource` for Claude, needs
-  `mcp_read_resource_v1`; `mcpServer/resource/read` for Codex), require
+  `mcp_read_resource_v1`; `mcpServer/resource/read` for Codex;
+  `session.rpc.mcp.apps.readResource` for Copilot), require
   `text/html;profile=mcp-app` ≤ 4 MB, store it (`mcpAppStore.ts`) and emit an
   `ade_card` `mcp_app` (`mcp-app:<tool call id>`). Claude Code is told it may
   render apps via `CLAUDE_CODE_MCP_APPS_HOST=1` (undocumented; recheck on CLI
@@ -1143,8 +1352,8 @@ ordinary rows; hosted web shows fallback text.
   `ui/initialize`, tool input/result notifications, size changes, `ui/open-link`
   and `ui/message` (only right after a click), `tools/call` and
   `resources/read` (to the brain). Everything else is refused.
-- **Calls back** (`chat.mcpAppRequest`): only while the chat's Claude query or
-  Codex app-server is live (nothing is woken); read-only tools run at once;
+- **Calls back** (`chat.mcpAppRequest`): only while the chat's Claude query,
+  Codex app-server or Copilot session is live (nothing is woken); read-only tools run at once;
   others need `userActivated` and, the first time, a user-only approval card
   (Allow once / Always allow / Don't allow). Grants are per server and tool,
   stored in `agent-chat:mcp-app-grants:v1` (`mcpAppGrants.ts`) with a server
@@ -1243,12 +1452,20 @@ events (`externalChatHistoryImport.ts`); imported tool turns get a `done`
 
 ## Recently deleted chats
 
-Deleting a chat removes DAEX's record and transcript, never the agent's own
-copy. Settings › Deleted & Archived › Recently deleted (`daex chat deleted
-list|reopen`) reads those copies back (`deletedChats.ts`).
+Deleting a chat never touches the agent's own copy. Settings › Deleted &
+Archived › Recently deleted (`daex chat deleted list|reopen`) reads those
+copies back (`deletedChats.ts`; `deletedChatLocator.ts` finds them, and a chat
+whose copy is gone leaves the list).
 
 - A row is written just before the delete; `deleted_chats` stays on this machine
   (excluded from CRR sync). The delete returns `{ recoverable }`.
+- **DAEX keeps its own copy too** (`deletedChatFiles.ts`). The agent's copy
+  holds the messages only; DAEX's record and transcript hold the tool cards,
+  compaction dividers, notices and turn stats. A delete the person can undo
+  moves both to `.ade/cache/deleted-chats/<id>/`, and a reopen puts the
+  transcript back. They go when the chat leaves the list or after 30 days
+  (`DELETED_CHAT_FILES_KEEP_DAYS`, the same window as a deleted lane;
+  `pruneKeptChatFiles` runs from the lane lifecycle scan).
 - **Reopen** goes through the external-session import (same lane continues;
   another lane is a copy). **Remove from list** is user-only
   (`chat.removeDeletedChats`).
@@ -1290,7 +1507,7 @@ are refused with a pointer to `daex terminal write`.
 | --- | --- |
 | `send` | Typed at a free prompt (`deliverWakeToSession`); busy → a durable queued wait (`delivery: "queued"`, cancel with `daex chat wait --cancel`). No attachments. |
 | `steer` | Typed now, even mid-turn. |
-| `interrupt` | Presses the cancel key (Esc; Esc twice for OpenCode; Ctrl-C for Cursor); nothing at a free prompt. |
+| `interrupt` | Presses the CLI's own stop key (`pty/agentCliKeys.ts`): Esc; Esc twice for OpenCode and Devin; Ctrl-C for Cursor, Copilot and Grok. Nothing at a free prompt. |
 | `restart` | Stops, waits up to 5 s, resumes in the same row. |
 | `update` | Title/pin are row settings; model, effort, fast and permission go on the resume launch and relaunch the CLI (refused mid-turn or when the CLI cannot carry the setting). |
 | `switch-account` | Claude and Codex: copies the conversation into the new account's config home and relaunches. |
@@ -1748,7 +1965,7 @@ knowing:
   answers `{ dispatchedAt: null }` without throwing; callers must read it).
 - `ade.agentChat.interrupt` takes a stop mode; a queue-clearing mode settles
   Codex cards on every path.
-- `ade.agentChat.stopTask` (one Claude task), `restoreCancelledQueue` (8 s
+- `ade.agentChat.stopTask` (one task, per the profile's `stop.perTask`), `restoreCancelledQueue` (8 s
   undo), `recoverCodexTurn` (one guarded recovery per turn).
 - `ade.agentChat.respondToInput` is the unified pending-input answer;
   `dismissPendingInput` only for `providerMetadata.dismissible: true`.

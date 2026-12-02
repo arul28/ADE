@@ -17,6 +17,8 @@ import type { CrossMachineHandoffTransport } from "../../desktop/src/main/servic
 import type { AccountRollupFetcher } from "../../desktop/src/main/services/usage/usageTrackingService";
 import type { AccountResetCreditSpender } from "../../desktop/src/main/services/usage/accountUsageLiveRefresh";
 import { DELETED_LANE_KEEP_DAYS } from "../../desktop/src/shared/laneCleanup";
+import { normalizeLaneCreator } from "../../desktop/src/shared/laneCreator";
+import { COPILOT_AUTO_TIER_INPUT_VALUES, normalizeCopilotAutoTier } from "../../desktop/src/shared/copilotAutoTier";
 import { stripAnsiWithOptions } from "../../desktop/src/shared/ansiStrip";
 import {
   describeFallbackChain,
@@ -56,6 +58,7 @@ import {
   MACHINE_ROW_KEY,
   cloudComputerKeysOf,
   commandStartsComputer,
+  cloudComputersListNote,
   createMachineRemoteConnection,
   machineListLabel,
   markCloudComputers,
@@ -99,6 +102,7 @@ import {
 } from "./issueCliFields";
 import { buildGithubIssuePlan } from "./cliGithubIssue";
 import { buildJiraPlan } from "./cliJira";
+import { decodeTerminalInputEscapes } from "./terminalInputEscapes";
 import { buildIssuePlan } from "./cliIssue";
 import { buildCodePlan, buildMessagesPlan, buildPasswordsPlan, formatPasswords, formatPasswordsCode, formatSecretsExec } from "./cliPasswords";
 import { flagValueVerbRepair, withFlagValueVerbsMoved } from "./cliFlagValueVerbs";
@@ -1022,6 +1026,8 @@ export type InvocationStep = {
   /** Not run when this says so, given the earlier steps' values (a fallback for an older host). */
   skipWhen?: (values: JsonObject) => boolean;
   injectProjectRootIntoArgs?: boolean;
+  /** The step makes a lane: its template's steps print to stderr as they run (`watchLaneSetupProgress`). */
+  reportLaneSetupProgress?: boolean;
   /**
    * What a step whose `params` are built from earlier answers calls, known
    * before they are built: a `--machine` command tells work from a read by it
@@ -2707,7 +2713,9 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
     --on <remote|local|uncommitted>  Which copy of the branch to start from.
     --existing-branch <branch>  Work directly on an existing branch.
     --no-report            From an agent the new session is a subagent that
-                           reports back (the default). --no-report: it does not.
+                           reports back (the default). --no-report: it stays
+                           linked to that agent's chat but does not report back,
+                           until that agent sends it more work.
     --provider <name>      Chat: claude | codex | cursor | droid | opencode | pi | muse | qwen | kimi | grok | copilot | devin | antigravity.
                            CLI: claude | codex | cursor | droid | opencode | pi | muse | qwen | kimi | grok | copilot | devin | antigravity; CLI mode also accepts shell.
     --model <id>           Required (not for a plain shell). The model id:
@@ -2729,7 +2737,7 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
                            Copilot only: plan | ask | assisted | auto-edit | full-auto.
     --copilot-context-tier <t>
                            Copilot only: default | long_context (long context costs more per token).
-    --copilot-auto-tier <p> Copilot Auto only: balance (Standard) | intelligence.
+    --copilot-auto-tier <p> Copilot Auto only: standard | high | max | intelligence (Fusion; High and Max depend on the Copilot plan).
     --fast                 Request fast service tier when supported.
     --ultrafast             Codex: Fast at the Ultrafast tier, on models whose catalog offers it.
     --no-fast, --standard  Disable fast service tier explicitly.
@@ -2741,7 +2749,8 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
 
   Spawn lineage:
     From an agent, the new session is a subagent of that agent's chat and
-    reports back to it. --no-report: it does not report back. --no-parent: a
+    reports back to it. --no-report: it stays linked but does not report back
+    (a later message from that agent makes it a subagent again). --no-parent: a
     separate chat, only when the user asks. Plain shell terminals do not record
     lineage.
 
@@ -3064,8 +3073,14 @@ ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
     $ daex terminal read --terminal <session-id> --text Read terminal scrollback
     $ daex terminal read --pty <pty-id> --text      Read by PTY id
     $ daex app-control logs --text                  Read the active App Control launch terminal
-    $ daex terminal write --terminal <session-id> --data "y\\n"
+    $ daex terminal write --terminal <session-id> --data "y" --submit
+                                                    Type y and press Enter
+    $ daex terminal write --terminal <session-id> --submit  Press Enter
     $ daex terminal signal --terminal <session-id> --signal SIGINT
+
+  terminal write types --data as keys. It reads \\n, \\r (Enter in a TUI), \\t,
+  \\\\ and \\xNN (\\x03 is Ctrl+C); --submit presses Enter after the text, and
+  --raw sends the text exactly as given (a Windows path such as C:\\new).
 
   Watch a terminal instead of polling it. ${BRAND.NAME} wakes your chat when the
   terminal prints something new (after it goes quiet for a few seconds), with
@@ -3177,7 +3192,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex chat list --include-automation --text
     $ daex chat create --lane <lane> --provider codex --model openai/gpt-5.6-sol --reasoning-effort xhigh --no-fast --permissions full-auto
     $ daex chat create --personal --provider codex --model openai/gpt-5.6-sol --prompt "Plan my trip"
-    $ daex chat create --personal --provider copilot --model github-copilot/auto --copilot-auto-tier balance
+    $ daex chat create --personal --provider copilot --model github-copilot/auto --copilot-auto-tier standard
     $ daex chat create --personal --provider claude --model anthropic/claude-opus-5 --arg-json mcpServers='{"docs":{"type":"http","url":"https://mcp.example/mcp"}}'
                                                     Inject caller-owned MCP servers into one chat. There is no typed
                                                     --mcp-server flag: the config is nested JSON, which --arg-json
@@ -3318,8 +3333,8 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex chat read <session> --limit 20 --max-chars 8000 --text
                                                     Read a bounded recent window
     $ daex chat read <session> --page --cursor <n>  Page older transcript content
-    $ daex chat goal <session> --objective "Ship it" Set or inspect a Codex goal
-    $ daex chat goal <session> --status paused      Update a Codex goal status
+    $ daex chat goal <session> --objective "Ship it" Set a chat's goal (bare: inspect a Codex goal)
+    $ daex chat goal <session> --status paused      Pause or resume (active) a goal
     $ daex chat handoff <session> --model openai/gpt-5.6-sol --note "focus on tests"
                                                     Start a new chat with an extra handoff note
     $ daex chat handoff <session> --model openai/gpt-5.6-sol --target-lane <lane-id>
@@ -3523,7 +3538,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
                             Copilot only: plan | ask | assisted | auto-edit | full-auto.
     --copilot-context-tier <t>
                             Copilot only: default | long_context (long context costs more per token).
-    --copilot-auto-tier <p> Copilot Auto only: balance (Standard) | intelligence.
+    --copilot-auto-tier <p> Copilot Auto only: standard | high | max | intelligence (Fusion; High and Max depend on the Copilot plan).
     --fast                  Request fast service tier when supported.
     --ultrafast             Codex: Fast at the Ultrafast tier, on models whose catalog offers it.
     --no-fast, --standard   Disable fast mode explicitly.
@@ -4514,7 +4529,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
 
   Terminal:
     $ daex app-control logs --text                 Read the launch terminal
-    $ daex app-control terminal write --data "y\\n" Answer a prompt in that terminal
+    $ daex app-control terminal write --data "y" --submit  Answer a prompt in that terminal
     $ daex app-control terminal signal --signal SIGINT
     $ daex terminal read --terminal <session-id> --text Read a specific attached terminal
 
@@ -5854,7 +5869,6 @@ const COPILOT_CONTEXT_TIER_FLAGS = ["--copilot-context-tier"] as const;
 const COPILOT_AUTO_TIER_FLAGS = ["--copilot-auto-tier"] as const;
 const COPILOT_PERMISSION_MODE_VALUES = ["plan", "ask", "assisted", "auto-edit", "full-auto"] as const;
 const COPILOT_CONTEXT_TIER_VALUES = ["default", "long_context"] as const;
-const COPILOT_AUTO_TIER_VALUES = ["efficiency", "balance", "intelligence"] as const;
 
 /**
  * The Copilot-only chat flags. They mean something only for a Copilot chat, so
@@ -5864,7 +5878,7 @@ const COPILOT_AUTO_TIER_VALUES = ["efficiency", "balance", "intelligence"] as co
 function readCopilotLaunchFlags(args: string[], provider: string): {
   copilotPermissionMode?: (typeof COPILOT_PERMISSION_MODE_VALUES)[number];
   copilotContextTier?: (typeof COPILOT_CONTEXT_TIER_VALUES)[number];
-  copilotAutoTier?: (typeof COPILOT_AUTO_TIER_VALUES)[number];
+  copilotAutoTier?: NonNullable<ReturnType<typeof normalizeCopilotAutoTier>>;
 } {
   const permission = readValue(args, COPILOT_PERMISSION_MODE_FLAGS)?.trim().toLowerCase();
   const context = readValue(args, COPILOT_CONTEXT_TIER_FLAGS)?.trim().toLowerCase();
@@ -5887,10 +5901,12 @@ function readCopilotLaunchFlags(args: string[], provider: string): {
     flags.copilotContextTier = context as (typeof COPILOT_CONTEXT_TIER_VALUES)[number];
   }
   if (auto != null) {
-    if (!(COPILOT_AUTO_TIER_VALUES as readonly string[]).includes(auto)) {
-      throw new CliUsageError(`--copilot-auto-tier must be one of ${COPILOT_AUTO_TIER_VALUES.join(", ")}.`);
+    // Fusion Standard/High/Max or Intelligence; `balance` (Standard) and the
+    // retired `efficiency` still parse (shared/copilotAutoTier.ts).
+    if (!(COPILOT_AUTO_TIER_INPUT_VALUES as readonly string[]).includes(auto)) {
+      throw new CliUsageError(`--copilot-auto-tier must be one of ${COPILOT_AUTO_TIER_INPUT_VALUES.join(", ")}.`);
     }
-    flags.copilotAutoTier = auto as (typeof COPILOT_AUTO_TIER_VALUES)[number];
+    flags.copilotAutoTier = normalizeCopilotAutoTier(auto) ?? undefined;
   }
   return flags;
 }
@@ -6116,6 +6132,33 @@ export function readRepeatedValues(args: string[], names: readonly string[]): st
     values.push(value);
   }
   return values;
+}
+
+/**
+ * What `terminal write` types: `--data` with its escapes decoded (`\n`, `\r`,
+ * `\t`, `\\`, `\xNN`), as typed with `--raw`, and Enter after it with
+ * `--submit`. `--submit` alone presses Enter.
+ *
+ * `submit` asks the brain to send that Enter as its own keystroke after the
+ * CLI's settle delay, as DAEX's own typed messages do: in one write Devin's
+ * input took the Enter as a line break (live pass 20). The data still ends in
+ * the Enter, so a brain that predates `submit` presses it as before.
+ */
+function readTerminalWriteData(
+  args: string[],
+  options: { takeTarget?: boolean } = {},
+): { data: string; submit: boolean; target: string | null } {
+  const value = readValue(args, ["--data", "--value", "--text"]);
+  const raw = readFlag(args, ["--raw"]);
+  const submit = readFlag(args, ["--submit"]);
+  // The target comes off after the flags and their values and before the
+  // text, so `write <id> --submit` sends only Enter and `write <id> <text>`
+  // only the text.
+  const target = options.takeTarget ? firstPositional(args) : null;
+  const text = value ?? args.join(" ");
+  if (!text.length && !submit) throw new CliUsageError("data is required (--data <text>, or --submit to press Enter).");
+  const decoded = raw ? text : decodeTerminalInputEscapes(text);
+  return { data: submit ? `${decoded}\r` : decoded, submit, target };
 }
 
 export function readFlag(args: string[], names: readonly string[]): boolean {
@@ -6489,6 +6532,26 @@ type UnprocessedMessageCliAction = "run_next" | "dismiss";
 
 function isCodexGoalCliStatus(value: string | null): value is CodexGoalCliStatus {
   return value === "active" || value === "paused" || value === "blocked" || value === "complete";
+}
+
+/** `chat goal --status`: paused and active are the shared pause and resume; blocked and complete are Codex's. */
+function chatGoalStatusPlan(
+  status: CodexGoalCliStatus,
+  sessionId: string,
+  withSession: (base: JsonObject) => JsonObject,
+): CliPlan {
+  if (status === "paused" || status === "active") {
+    return {
+      kind: "execute",
+      label: status === "paused" ? "chat pause goal" : "chat resume goal",
+      steps: [actionStep("result", "chat", status === "paused" ? "pauseGoal" : "resumeGoal", withSession({ sessionId }))],
+    };
+  }
+  return {
+    kind: "execute",
+    label: "chat Codex goal status",
+    steps: [actionStep("result", "chat", "setCodexGoalStatus", withSession({ sessionId, status }))],
+  };
 }
 
 function normalizeChatRecoveryCliAction(value: string | null): ChatRecoveryCliAction {
@@ -7842,6 +7905,91 @@ function newLaneSetupTimeoutMs(): number | null {
   return longRunningLocalRuntimeActionTimeoutMs("lane.applyTemplate");
 }
 
+const LANE_SETUP_PROGRESS_POLL_MS = 1_500;
+
+/**
+ * While a lane is made, its template's steps as lines on stderr: the lane's
+ * setup (an npm install, say) can run for minutes with nothing else on
+ * screen. Reads the `lane-env-init` progress the lane's brain puts in its
+ * event buffer, through the same connection, so a lane made on another
+ * machine reports from that machine. Follows the first lane whose setup
+ * starts after this call. Best effort: a brain that cannot answer, or an
+ * older one, prints nothing. Returns the stop.
+ */
+function watchLaneSetupProgress(
+  connection: Pick<CliConnection, "request">,
+  write: (line: string) => void = (line) => { process.stderr.write(`${line}\n`); },
+): () => void {
+  const sinceMs = Date.now() - 1_000;
+  let cursor: number | null = null;
+  let laneId: string | null = null;
+  const shown = new Map<string, string>();
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const read = async (args: JsonObject): Promise<Record<string, unknown> | null> => {
+    const raw = unwrapToolResult(await connection.request("ade/actions/call", { name: "stream_events", arguments: args }));
+    return isRecord(raw) ? raw : null;
+  };
+  const showProgress = (progress: Record<string, unknown>): void => {
+    const id = asString(progress.laneId);
+    if (!id) return;
+    if (laneId == null) {
+      const startedAt = Date.parse(asString(progress.startedAt) ?? "");
+      if (!Number.isFinite(startedAt) || startedAt < sinceMs) return;
+      laneId = id;
+    }
+    if (id !== laneId || !Array.isArray(progress.steps)) return;
+    for (const step of progress.steps) {
+      if (!isRecord(step)) continue;
+      const label = asString(step.label) ?? asString(step.kind);
+      const status = asString(step.status);
+      if (!label || !status || shown.get(label) === status) continue;
+      shown.set(label, status);
+      if (status === "running") write(`Lane setup: ${label}…`);
+      else if (status === "completed") write(`Lane setup: ${label} done.`);
+      else if (status === "failed") write(`Lane setup: ${label} failed${asString(step.error) ? `: ${asString(step.error)}` : "."}`);
+    }
+  };
+  const poll = async (): Promise<void> => {
+    try {
+      if (cursor == null) {
+        // Start at the buffer's end; a brain that ignores `fromLatest`
+        // answers from its start, and the start-time check above skips those.
+        const head = await read({ fromLatest: true, cursor: 0, limit: 100, category: "runtime" });
+        cursor = typeof head?.nextCursor === "number" ? head.nextCursor : 0;
+        if (Array.isArray(head?.events) && head.events.length > 0) handleEvents(head.events);
+      }
+      for (let page = 0; page < 10 && !stopped; page += 1) {
+        const result = await read({ cursor, limit: 100, category: "runtime" });
+        if (!result) break;
+        if (Array.isArray(result.events)) handleEvents(result.events);
+        if (typeof result.nextCursor === "number") cursor = result.nextCursor;
+        if (result.hasMore !== true) break;
+      }
+    } catch {
+      // Progress is a courtesy; the create call reports its own result.
+    }
+    if (!stopped) {
+      timer = setTimeout(() => { void poll(); }, LANE_SETUP_PROGRESS_POLL_MS);
+      timer.unref?.();
+    }
+  };
+  const handleEvents = (events: unknown[]): void => {
+    for (const event of events) {
+      if (stopped || !isRecord(event) || !isRecord(event.payload)) continue;
+      const payload = event.payload;
+      if (payload.type !== "lane_env_event" || !isRecord(payload.event) || payload.event.type !== "lane-env-init") continue;
+      if (isRecord(payload.event.progress)) showProgress(payload.event.progress);
+    }
+  };
+  // At once: the setup's first step can start within the first poll's wait.
+  void poll();
+  return () => {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+  };
+}
+
 function newLaneSetupFailed(result: unknown): boolean {
   if (!isRecord(result) || !isRecord(result.setup)) return false;
   const setup = result.setup;
@@ -8481,7 +8629,7 @@ function buildLanePlan(args: string[]): CliPlan {
     const start = laneStartFromFlags(existing ? null : changes, "defaults");
     const steps: InvocationStep[] = [
       ...start.steps,
-      { key: "result", method: "ade/actions/call", unwrapToolResult: true, params: values => ({ name: existing ? "import_lane" : "create_lane", arguments: { ...input, ...(existing ? { branchRef: existing } : start.args(values)) } }) },
+      { key: "result", method: "ade/actions/call", unwrapToolResult: true, reportLaneSetupProgress: true, params: values => ({ name: existing ? "import_lane" : "create_lane", arguments: { ...input, ...(existing ? { branchRef: existing } : start.args(values)) } }) },
     ];
     // The new lane's template setup runs inside the create call; wait for it.
     const setupTimeoutMs = newLaneSetupTimeoutMs();
@@ -9306,8 +9454,13 @@ function buildNewChatPlan(args: string[], defaultMode: "chat" | "cli"): CliPlan 
   // Consume the flags in both modes so they never leak into the generic arg
   // bag. Both chat and CLI modes record the same spawn lineage fields; CLI
   // sessions keep chatSessionId free for true attached-terminal ownership.
+  // Read before the lineage read, which consumes `--no-parent`: the runtime
+  // then records no launcher either (`noParent`), so nothing links the new
+  // chat to the one that ran this.
+  const noParent = findFlagName(args, ["--no-parent"]) !== null;
   const lineage = readAgentSpawnLineage(args, { allowSpawnType: provider !== "shell" });
   const { base: lineageArgs, launchOptions } = spawnLineageLaunchArgs(lineage, launchOpts);
+  if (noParent && provider !== "shell") lineageArgs.noParent = true;
   const launchArgs = mode === "chat"
     ? collectLaunchArgs(args, {
         provider,
@@ -9396,7 +9549,7 @@ function buildNewChatPlan(args: string[], defaultMode: "chat" | "cli"): CliPlan 
     const start = laneStartFromFlags(isRecord(create._startFlags) ? create._startFlags as LaneStartFlags : null);
     delete create._startFlags;
     steps.push(...start.steps);
-    steps.push({ key: "lane", method: "ade/actions/call", unwrapToolResult: true, params: values => ({ name: create.branchRef ? "import_lane" : "create_lane", arguments: { ...create, ...start.args(values) } }) });
+    steps.push({ key: "lane", method: "ade/actions/call", unwrapToolResult: true, reportLaneSetupProgress: true, params: values => ({ name: create.branchRef ? "import_lane" : "create_lane", arguments: { ...create, ...start.args(values) } }) });
   }
   // The new lane's template setup runs inside `create_lane`.
   const laneSetupTimeoutMs = lane.autoCreateLane ? newLaneSetupTimeoutMs() : null;
@@ -9768,7 +9921,7 @@ function buildCreateLaneFromLinearPlan(args: string[], issue: JsonObject): CliPl
   const start = laneStartFromFlags(startFlags, "defaults");
   steps.push(...start.steps);
   const laneInput = collectGenericObjectArgs(args, createInput);
-  steps.push({ key: "lane", method: "ade/actions/call", unwrapToolResult: true, params: values => ({ name: "create_lane", arguments: { ...laneInput, ...start.args(values) } }) });
+  steps.push({ key: "lane", method: "ade/actions/call", unwrapToolResult: true, reportLaneSetupProgress: true, params: values => ({ name: "create_lane", arguments: { ...laneInput, ...start.args(values) } }) });
 
   if (startChat) {
     steps.push({
@@ -9879,7 +10032,7 @@ function buildBatchCreateLanesFromLinearPlan(args: string[], issues: JsonObject[
       ...(skipSetup ? { skipSetup: true } : {}),
     };
     return {
-      key, method: "ade/actions/call", unwrapToolResult: true,
+      key, method: "ade/actions/call", unwrapToolResult: true, reportLaneSetupProgress: true,
       params: values => ({ name: "create_lane", arguments: { ...createInput, ...start.args(values) } }),
       optional: true,
     };
@@ -11885,15 +12038,14 @@ function buildTerminalPlan(args: string[]): CliPlan {
       label: "terminal actions",
       steps: [listActionsStep("actions", "terminal")],
     };
-  const chatSessionId = () =>
+  const explicitChatSessionId = () =>
     readValue(args, [
       "--chat-session",
       "--chat-session-id",
       "--session",
       "--session-id",
-    ]) ??
-    process.env.ADE_CHAT_SESSION_ID ??
-    null;
+    ]);
+  const chatSessionId = () => explicitChatSessionId() ?? process.env.ADE_CHAT_SESSION_ID ?? null;
   if (sub === "list" || sub === "ls") {
     return {
       kind: "execute",
@@ -11983,10 +12135,16 @@ function buildTerminalPlan(args: string[]): CliPlan {
   if (sub === "write" || sub === "send" || sub === "input") {
     const terminal = readValue(args, ["--terminal", "--terminal-id"]);
     const ptyId = readValue(args, ["--pty", "--pty-id"]);
-    const chat = chatSessionId();
-    const data =
-      readValue(args, ["--data", "--value", "--text"]) ?? args.join(" ");
-    if (!data.length) throw new CliUsageError("data is required.");
+    const explicitChat = explicitChatSessionId();
+    const chat = explicitChat ?? process.env.ADE_CHAT_SESSION_ID ?? null;
+    // A positional word is the terminal id unless a flag already names the
+    // target: --terminal, --pty, or an explicit --chat-session (its words are
+    // the text). The chat an agent's shell inherits (ADE_CHAT_SESSION_ID) is
+    // only a fallback, so a positional id still wins there.
+    const { data, submit, target: positionalTarget } = readTerminalWriteData(args, {
+      takeTarget: !terminal && !ptyId && !explicitChat,
+    });
+    const target = terminal ?? positionalTarget;
     return {
       kind: "execute",
       label: "terminal write",
@@ -11996,10 +12154,11 @@ function buildTerminalPlan(args: string[]): CliPlan {
           "terminal",
           "write",
           collectGenericObjectArgs(args, {
-            terminalId: terminal ?? firstPositional(args),
+            terminalId: target,
             ptyId,
             chatSessionId: chat,
             data,
+            ...(submit ? { submit: true } : {}),
           }),
         ),
       ],
@@ -13426,7 +13585,8 @@ function buildChatPlan(args: string[]): CliPlan {
     const attachmentFlags = linearIssue ? readLinearAttachmentFlags(args) : {};
     // Checked before the lineage read, which consumes `--no-parent`. An agent
     // that opts out of lineage gets one hint on stderr (stdout may be JSON).
-    if (findFlagName(args, ["--no-parent"]) !== null && process.env.ADE_CHAT_SESSION_ID?.trim()) {
+    const noParent = findFlagName(args, ["--no-parent"]) !== null;
+    if (noParent && process.env.ADE_CHAT_SESSION_ID?.trim()) {
       process.stderr.write(
         "note: --no-parent starts a separate chat that will not report back to you. Drop --no-parent for a subagent.\n",
       );
@@ -13445,6 +13605,9 @@ function buildChatPlan(args: string[]): CliPlan {
     const { instanceId, presetId, credentialId } = selected;
     const provider = requireChatProvider(selected.provider);
     const { base: lineageArgs, launchOptions } = spawnLineageLaunchArgs(lineage, launchOpts);
+    // The runtime then records no launcher either: nothing links the new chat
+    // to the one that ran this.
+    if (noParent) lineageArgs.noParent = true;
     const explicitLane = readLaneId(args);
     // Only `--machine cloud` takes these: the same id again follows that
     // launch, and the new lane (and its computer) gets the name.
@@ -14103,25 +14266,21 @@ function buildChatPlan(args: string[]): CliPlan {
     if (status && !isCodexGoalCliStatus(status)) {
       throw new CliUsageError("chat goal --status must be active, paused, blocked, or complete.");
     }
+    // Set, pause, resume and clear are the shared goal actions, for every
+    // provider whose profile has goals; marking blocked or complete is Codex's.
     if (clear) {
       return {
         kind: "execute",
-        label: "chat clear Codex goal",
-        steps: [actionStep("result", "chat", "clearCodexGoal", withSession({ sessionId: requireSession() }))],
+        label: "chat clear goal",
+        steps: [actionStep("result", "chat", "clearGoal", withSession({ sessionId: requireSession() }))],
       };
     }
-    if (status) {
-      return {
-        kind: "execute",
-        label: "chat Codex goal status",
-        steps: [actionStep("result", "chat", "setCodexGoalStatus", withSession({ sessionId: requireSession(), status }))],
-      };
-    }
+    if (status && isCodexGoalCliStatus(status)) return chatGoalStatusPlan(status, requireSession(), withSession);
     if (objective) {
       return {
         kind: "execute",
-        label: "chat Codex goal",
-        steps: [actionStep("result", "chat", "setCodexGoal", withSession({ sessionId: requireSession(), objective }))],
+        label: "chat goal",
+        steps: [actionStep("result", "chat", "setGoal", withSession({ sessionId: requireSession(), objective }))],
       };
     }
     return {
@@ -14135,17 +14294,13 @@ function buildChatPlan(args: string[]): CliPlan {
     if (!isCodexGoalCliStatus(status)) {
       throw new CliUsageError("chat goal-status requires status active, paused, blocked, or complete.");
     }
-    return {
-      kind: "execute",
-      label: "chat Codex goal status",
-      steps: [actionStep("result", "chat", "setCodexGoalStatus", withSession({ sessionId: requireSession(), status }))],
-    };
+    return chatGoalStatusPlan(status, requireSession(), withSession);
   }
   if (sub === "clear-goal" || sub === "goal-clear" || sub === "delete-goal") {
     return {
       kind: "execute",
-      label: "chat clear Codex goal",
-      steps: [actionStep("result", "chat", "clearCodexGoal", withSession({ sessionId: requireSession() }))],
+      label: "chat clear goal",
+      steps: [actionStep("result", "chat", "clearGoal", withSession({ sessionId: requireSession() }))],
     };
   }
   if (sub === "handoff" || sub === "fork") refuseRemovedFlags(args, REMOVED_HANDOFF_FLAGS);
@@ -19063,9 +19218,7 @@ function buildAppControlSubcommandPlan(args: string[]): CliPlan {
       };
     }
     if (mode === "write" || mode === "send" || mode === "input") {
-      const data =
-        readValue(args, ["--data", "--value", "--text"]) ?? args.join(" ");
-      if (!data.length) throw new CliUsageError("data is required.");
+      const { data } = readTerminalWriteData(args);
       return {
         kind: "execute",
         label: "terminal write",
@@ -29918,7 +30071,9 @@ async function runRuntimeCommand(
     });
   }
 
-  const socketOverride = readValue(args, ["--socket"]);
+  // The subcommand's own `--socket`, else the global one (`daex --socket X
+  // runtime status`), which the parser takes before the command name.
+  const socketOverride = readValue(args, ["--socket"]) ?? options.socketPath;
   const socketPath = await resolveMachineRuntimeSocketPath(socketOverride);
 
   if (sub === "status") {
@@ -30572,7 +30727,8 @@ async function runBrainCommand(
 ): Promise<unknown> {
   const args = [...rest];
   const sub = firstPositional(args) ?? "status";
-  const socketOverride = readValue(args, ["--socket"]);
+  // As `runtime status`: the global `--socket` counts too.
+  const socketOverride = readValue(args, ["--socket"]) ?? options.socketPath;
 
   if (sub === "status" || sub === "show") {
     const scanListeners = readFlag(args, ["--scan-listeners"]);
@@ -31520,7 +31676,9 @@ async function runServe(
   // account token on every run (githubShellShim.ts); off, they get a frozen one.
   {
     const { configureGithubShellShim } = await import("../../desktop/src/main/services/github/githubShellShim");
-    configureGithubShellShim({ env: process.env, logger: headlessProjectLogger });
+    // Its CLI entry finds the launcher in a dev checkout, where
+    // `process.resourcesPath` is not the app's (or is unset under Node).
+    configureGithubShellShim({ env: process.env, logger: headlessProjectLogger, cliEntry: process.argv[1] ?? null });
   }
   // Only the machine brain publishes the machine heartbeat; see the helper.
   const servesMachineEndpoint = servesMachineRuntimeEndpoint(rawSocketPath, machineRuntimeNames);
@@ -31936,6 +32094,15 @@ async function runServe(
         logger: headlessProjectLogger,
       })
     : null;
+  // A DAEX Cloud Mac's fixed drive: its download caches go when it runs low (`cloudMacDriveCare.ts`), on the keep-awake's checks.
+  const cloudMacDriveCare = cloudKeepAwakeModule && isAdeCloudMac()
+    ? (await import("./services/power/cloudMacDriveCare")).createCloudMacDriveCare({
+        drive: path.join(os.homedir(), "drive"),
+        home: os.homedir(),
+        adeHome: layout.adeDir,
+        logger: headlessProjectLogger,
+      })
+    : null;
   // The computer's own word on its work, for a lane's status menu
   // (`cloudActivityReporter.ts`): its agents from each busy read, its idle
   // clock from the keep-awake's checks; made once the account client exists below.
@@ -32289,6 +32456,7 @@ async function runServe(
         reportBooted: async () => await cloudComputerReports?.reportBooted() ?? { sleepWhenIdle: false },
         reportBusy: async () => { await cloudComputerReports?.reportBusy(); },
         sampleCpu: cloudCpuWatch ? (at, reasons) => cloudCpuWatch.sample(at, reasons) : undefined,
+        careForDrive: cloudMacDriveCare ? (reasons) => cloudMacDriveCare.check(reasons) : undefined,
         // The status menu's idle clock is the keep-awake's own.
         onIdleFacts: cloudActivityReporter ? (idle) => cloudActivityReporter?.noteIdle(idle) : undefined,
         sendTimedWake: async (wake) => {
@@ -38526,8 +38694,22 @@ function formatLaneDetail(value: unknown): string {
     ["linear issue", linearLabels[0] ?? null],
     ["linear links", linearLabels.length > 1 ? linearLabels.slice(1).join(", ") : null],
     ["status", lane.status ?? root.rebaseStatus],
+    ["made by", laneCreatorText(lane.createdBy)],
     ["worktree", lane.worktreePath],
   ]);
+}
+
+/** Who the lane's record says made it (`LaneSummary.createdBy`), as the Lanes page's "by …"; null when unknown. */
+function laneCreatorText(value: unknown): string | null {
+  const creator = normalizeLaneCreator(value);
+  if (!creator) return null;
+  if (creator.kind === "agent") {
+    const who = creator.provider ? `agent (${creator.provider})` : "agent";
+    return creator.label ? `${who}, chat "${creator.label}"` : who;
+  }
+  if (creator.kind === "automation") return creator.label ? `automation "${creator.label}"` : "automation";
+  if (creator.kind === "cli") return `${BRAND.CLI} in a terminal`;
+  return "the person";
 }
 
 /**
@@ -42176,6 +42358,7 @@ function formatAccountMachines(value: unknown): string {
     // machine on this account is actually asleep, so the hint never becomes
     // noise on a list of awake machines.
     ...(anyAsleep ? ["A machine listed asleep wakes when you connect to it."] : []),
+    ...cloudComputersListNote(machines.some(({ cloud }) => cloud)),
   ].join("\n");
 }
 
@@ -44856,18 +45039,23 @@ async function executePlan(
               },
             }
           : resolvedParams;
-        const answer = waitThroughBrowserApproval(async () => {
-          const raw = await connection.request(step.method, params);
-          return step.unwrapToolResult ? unwrapToolResult(raw) : raw;
-        });
-        values[step.key] = step.optional && step.timeoutMs != null
-          ? await Promise.race([
-            answer,
-            new Promise<never>((_, reject) => {
-              setTimeout(() => reject(new Error(`${step.method} did not answer in ${step.timeoutMs} ms.`)), step.timeoutMs).unref?.();
-            }),
-          ])
-          : await answer;
+        const stopLaneSetupProgress = step.reportLaneSetupProgress ? watchLaneSetupProgress(connection) : null;
+        try {
+          const answer = waitThroughBrowserApproval(async () => {
+            const raw = await connection.request(step.method, params);
+            return step.unwrapToolResult ? unwrapToolResult(raw) : raw;
+          });
+          values[step.key] = step.optional && step.timeoutMs != null
+            ? await Promise.race([
+              answer,
+              new Promise<never>((_, reject) => {
+                setTimeout(() => reject(new Error(`${step.method} did not answer in ${step.timeoutMs} ms.`)), step.timeoutMs).unref?.();
+              }),
+            ])
+            : await answer;
+        } finally {
+          stopLaneSetupProgress?.();
+        }
       } catch (error) {
         if (!step.optional) {
           // A move holds the chat's ADE Cloud computer (`cloudMoveMark.ts`):
@@ -46353,11 +46541,12 @@ async function main(): Promise<void> {
     }
     // A tracked Claude CLI's turn hook (cliTurnHook.ts): silent, always exit 0.
     if (process.argv[2] === CLI_TURN_HOOK_COMMAND) {
-      await runCliTurnHook(process.argv.slice(3), (argv) => runCli(argv));
+      const hookExitCode = await runCliTurnHook(process.argv.slice(3), (argv) => runCli(argv));
       // The hook gives up after its deadline, but a report still in flight
       // (a hung socket) or an unclosed stdin would keep the process alive.
-      // Claude waits on nothing from it, so end it here.
-      process.exit(0);
+      // Claude waits on nothing from it, so end it here. Only a guard that
+      // refuses (the WorktreeCreate one) exits non-zero.
+      process.exit(hookExitCode);
     }
     // The proxy supervisor's synchronous health probe on the standalone runtime.
     if (process.argv[2] === PROXY_HEALTH_PROBE_COMMAND) {

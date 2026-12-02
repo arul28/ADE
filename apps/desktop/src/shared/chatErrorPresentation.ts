@@ -363,6 +363,27 @@ function isCursorProviderLabel(label: string | undefined): boolean {
  * the provider that actually failed; without it the copy stays provider-neutral
  * rather than guessing. Raw text lands only in `technicalDetail`.
  */
+/**
+ * Qwen Code 0.29.1 refuses to start while its settings turn on
+ * `tools.executionSandbox` and the launch uses ACP, MCP servers or `-i`
+ * (`loadCliConfig`: "tools.executionSandbox does not yet support …, ACP,
+ * worktree management, MCP, extensions or provisional workspaces."), and it
+ * prints only that line. DAEX chats always use ACP, and its terminals pass
+ * MCP servers and the first message that way.
+ */
+const QWEN_EXECUTION_SANDBOX_REFUSAL = /tools\.executionSandbox does not yet support\b/u;
+
+/** The line that explains Qwen's sandbox refusal on `surface`, or null when `text` is not that refusal. */
+export function qwenExecutionSandboxRefusal(
+  text: string | null | undefined,
+  surface: "chat" | "terminal",
+): string | null {
+  if (!text || !QWEN_EXECUTION_SANDBOX_REFUSAL.test(text)) return null;
+  return surface === "chat"
+    ? `Qwen Code won't start ${BRAND.NAME} chats while tools.executionSandbox is set in its settings.json: Qwen doesn't support that sandbox with chats (ACP) or MCP servers yet. Remove tools.executionSandbox from Qwen's settings, then send again.`
+    : `Qwen Code won't start with ${BRAND.NAME}'s MCP servers or a first message while tools.executionSandbox is set in its settings.json. Remove tools.executionSandbox from Qwen's settings, then start it again.`;
+}
+
 export function presentChatFailure(args: {
   kind?: ChatErrorPresentationKind | null;
   message?: string | null;
@@ -404,9 +425,12 @@ export function presentChatFailure(args: {
   // sentence tells the user to edit `local.sandboxOptions` /
   // `~/.cursor/sandbox.json`, which is never card copy.
   const hostBody = kind === "configuration" ? undefined : message;
+  // Qwen's one-line refusal names ACP and LSP, not the setting's fix.
+  const qwenSandbox = qwenExecutionSandboxRefusal([args.stderrTail, message, detail].filter(Boolean).join("\n"), "chat");
   return {
     title: copy.title,
-    body: stderr.headline
+    body: qwenSandbox
+      ?? stderr.headline
       ?? (hostBody && isFriendlyHostCopy(hostBody) ? hostBody : copy.fallbackBody),
     nextAction: copy.nextAction,
     ...(technical ? { technicalDetail: technical } : {}),

@@ -9,13 +9,14 @@ import type {
 } from "../../../shared/types";
 import { cleanExternalSessionUserText, isClaudeRequestLogRecord } from "../externalSessions/discoveryUtils";
 import { codexImageGenerationRefFields } from "../../../shared/codexImageGeneration";
+import { importProviderLabel } from "../../../shared/externalSessionPolicy";
 
 const DEFAULT_MAX_IMPORTED_EVENTS = 2000;
 export const MAX_IMPORT_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
 
 export type ExternalChatHistoryImportOptions = {
   sessionId: string;
-  /** Named in the "Session imported from {provider} CLI" notice. */
+  /** Named in the "Imported from {provider}" notice. */
   provider: AgentChatImportProvider | ExternalSessionProvider;
   externalSessionId: string;
   importedAt?: number;
@@ -105,11 +106,35 @@ export function readTailLines(
   }
 }
 
+/**
+ * A session id short enough for a notice. A prefixed id (OpenCode's `ses_…`)
+ * begins with a time stamp that sessions made close together share, so its
+ * end is what tells them apart; any other id keeps its first 8 characters.
+ */
 export function shortExternalSessionId(sessionId: string): string {
   const trimmed = sessionId.trim();
   if (trimmed.length <= 12) return trimmed;
+  const prefix = /^[A-Za-z]{2,8}_/.exec(trimmed)?.[0];
+  if (prefix) return `${prefix}…${trimmed.slice(-8)}`;
   return trimmed.slice(0, 8);
 }
+
+/**
+ * The notice heading an imported history: the agent's own name and which of
+ * its sessions. It says "session", not "CLI": the copy may come from the
+ * agent's CLI, its app, or a DAEX chat that ran on it.
+ */
+export function externalImportNoticeText(provider: ExternalSessionProvider, externalSessionId: string): string {
+  return `Imported from ${importProviderLabel(provider)} (session ${shortExternalSessionId(externalSessionId)})`;
+}
+
+/** True for that notice, including the wording older imports saved ("Session imported from … CLI"). */
+export function isExternalImportNotice(message: string): boolean {
+  return message.startsWith("Imported from ") || message.startsWith("Session imported from ");
+}
+
+/** What a chat brought back from Settings › Recently deleted says instead. */
+export const REOPENED_FROM_RECENTLY_DELETED = "Reopened from Recently deleted";
 
 function parseJsonObject(line: string): JsonRecord | null {
   const trimmed = line.trim();
@@ -218,7 +243,7 @@ function byteLimitLabel(bytes: number): string {
 }
 
 /**
- * Content events plus the import notices ("Session imported from …", byte and
+ * Content events plus the import notices ("Imported from …", byte and
  * event truncation), keeping only the newest `maxEvents` content events.
  */
 export function finalizeExternalImportEvents(
@@ -238,7 +263,7 @@ export function finalizeExternalImportEvents(
   const noticeTimestamp = () => new Date(noticeBaseMs + noticeOffset++).toISOString();
   const notices = [
     systemNoticeEnvelope(
-      `Session imported from ${options.provider} CLI (${shortExternalSessionId(options.externalSessionId)})`,
+      externalImportNoticeText(options.provider, options.externalSessionId),
       options,
       noticeTimestamp(),
     ),

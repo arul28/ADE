@@ -92,7 +92,7 @@ describe("claudeJsonlToChatEvents", () => {
     ]);
     expect(events[0]!.event).toMatchObject({
       type: "system_notice",
-      message: "Session imported from claude CLI (11111111)",
+      message: "Imported from Claude (session 11111111)",
     });
     expect(events[1]!.event).toMatchObject({ type: "user_message", text: "Please inspect the failing test." });
     expect(events[2]!.event).toMatchObject({ type: "text", text: "I will check the test output." });
@@ -197,7 +197,7 @@ describe("claudeJsonlToChatEvents", () => {
     expect(events.slice(0, 3).map((envelope) => envelope.event)).toEqual([
       expect.objectContaining({
         type: "system_notice",
-        message: "Session imported from claude CLI (11111111)",
+        message: "Imported from Claude (session 11111111)",
       }),
       expect.objectContaining({
         type: "system_notice",
@@ -252,7 +252,7 @@ describe("codexTurnsToChatEvents", () => {
     ]);
     expect(events[0]!.event).toMatchObject({
       type: "system_notice",
-      message: "Session imported from codex CLI (thread_a)",
+      message: "Imported from Codex (session thread_…23456789)",
     });
     expect(events[3]!.event).toMatchObject({
       type: "command",

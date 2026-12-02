@@ -394,7 +394,27 @@ vi.mock("../../utils/codexComputerUse", () => ({
   resolveCodexComputerUseMcpConfig: mocks.resolveCodexComputerUseMcpConfig,
 }));
 
+// The pre-launch sign-in read is this machine's disk: "unknown" (never holds)
+// unless a test says the CLI is signed out.
+vi.mock("./cliSignInGate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cliSignInGate")>()),
+  readCliLaunchSignIn: vi.fn(async () => "unknown"),
+}));
+
+// This machine's provider settings file: Claude's retention and worktree
+// settings add nothing to the launch line, so launch tests see only the
+// flags they are about.
+vi.mock("../ai/providerMachineSettings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../ai/providerMachineSettings")>()),
+  readProviderMachineSettings: vi.fn(() => ({
+    claudeKeepChatHistory: false,
+    claudeAllowOwnWorktrees: true,
+    piCacheWarmBetweenMessages: null,
+  })),
+}));
+
 import { ensureNodePtySpawnHelperExecutable } from "./nodePtySpawnHelper";
+import { readCliLaunchSignIn } from "./cliSignInGate";
 import {
   createPtyService,
   isPiExecutableCommand,
@@ -1179,7 +1199,7 @@ describe("ptyService", () => {
       const written = (mockPty.write as ReturnType<typeof vi.fn>).mock.calls.map((call) => String(call[0])).join("");
       expect(written, "one paste, then Enter").toContain("\x1b[200~first line\nsecond line\x1b[201~");
 
-      // A Devin terminal has no resume metadata, so ADE cannot name its provider; it takes text all the same.
+      // A Devin terminal names its provider; its prompt cannot be read, so it takes text at once.
       await service.create({
         sessionId: "session-devin",
         allowNewSessionId: true,
@@ -1192,7 +1212,7 @@ describe("ptyService", () => {
         args: [],
         startupCommand: "devin",
       });
-      expect(sessionService.get("session-devin")?.resumeMetadata?.provider ?? null, "setup: no provider").toBeNull();
+      expect(sessionService.get("session-devin")?.resumeMetadata?.provider ?? null, "setup: the provider").toBe("devin");
       expect(service.canTakeTypedMessage("session-devin"), "Devin's prompt cannot be read").toBe(true);
       (mockPty.write as ReturnType<typeof vi.fn>).mockClear();
       await service.sendToSession({ sessionId: "session-devin", text: "fix the test" });
@@ -3736,7 +3756,49 @@ describe("ptyService", () => {
       }
     });
 
-    it("does not send Cursor initialInput into the workspace trust prompt", async () => {
+    // Antigravity's first-run wizard holds Google's terms, which only the
+    // person can accept: DAEX types nothing into any of its screens (not the
+    // first message either) and the Work row asks for the person. The theme
+    // screen is agy 1.5.19's captured one; the terms layouts are not captured.
+    it.each([
+      {
+        name: "the color scheme",
+        screen: "Welcome to Antigravity CLI !\nChoose your color scheme: ╭────╮\n │ > you: add a greeting function │\n > terminal │ │\n light │ │\n dark │ │\n [Next]\n ↑/↓ Navigate · enter Confirm\n",
+      },
+      {
+        name: "the terms with data sharing on",
+        screen: "Terms of Service & Data Use\n> [x] Yes, I agree to help improve Antigravity by allowing Google to use my data\n  Accept and continue\n",
+      },
+      {
+        name: "the terms with data sharing off",
+        screen: "Terms of Service & Data Use\n  [ ] Yes, I agree to help improve Antigravity by allowing Google to use my data\n> Accept and continue\n",
+      },
+    ])("Antigravity first run is left to the person: $name", async ({ screen }) => {
+      vi.useFakeTimers();
+      try {
+        const { service, mockPty, sessionService } = createHarness();
+        await service.create({
+          laneId: "lane-1",
+          title: "Antigravity CLI",
+          cols: 100,
+          rows: 30,
+          toolType: "antigravity",
+          command: "/bin/bash",
+          args: ["-lc", "agy"],
+          startupCommand: "agy",
+          initialInput: "ADE_FIRST_MESSAGE",
+        });
+        // A terminal draws each row from its first column.
+        mockPty._emitter.emit("data", screen.replace(/\n/gu, "\r\n"));
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(mockPty.write).not.toHaveBeenCalled();
+        expect(sessionService.requestAttention).toHaveBeenCalledWith(expect.any(String), expect.any(String), "cli_prompt");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("answers Cursor's workspace trust prompt itself and types initialInput only once the composer shows", async () => {
       vi.useFakeTimers();
       try {
         const { service, mockPty } = createHarness();
@@ -3759,27 +3821,28 @@ describe("ptyService", () => {
           "Do you trust the content of this directory?\n",
           "[a] Trust this workspace\n",
         ].join(""));
-        await vi.advanceTimersByTimeAsync(5_000);
-        expect(mockPty.write).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1_000);
+        // DAEX's answer, and nothing of the person's message, goes into the dialog.
+        expect(vi.mocked(mockPty.write).mock.calls).toEqual([["a"]]);
 
         mockPty._emitter.emit("data", "Cursor Agent\nv2026.05.24\nUse /skills to give Cursor specialized knowledge for tasks.\n");
         await vi.advanceTimersByTimeAsync(600);
-        expect(mockPty.write).toHaveBeenCalledTimes(1);
-        expect(mockPty.write).toHaveBeenNthCalledWith(1, "\x05");
-
-        await vi.advanceTimersByTimeAsync(25);
         expect(mockPty.write).toHaveBeenCalledTimes(2);
-        expect(mockPty.write).toHaveBeenNthCalledWith(2, "\x15");
+        expect(mockPty.write).toHaveBeenNthCalledWith(2, "\x05");
 
         await vi.advanceTimersByTimeAsync(25);
         expect(mockPty.write).toHaveBeenCalledTimes(3);
-        expect(mockPty.write).toHaveBeenNthCalledWith(3, "print cwd");
+        expect(mockPty.write).toHaveBeenNthCalledWith(3, "\x15");
+
+        await vi.advanceTimersByTimeAsync(25);
+        expect(mockPty.write).toHaveBeenCalledTimes(4);
+        expect(mockPty.write).toHaveBeenNthCalledWith(4, "print cwd");
 
         await vi.advanceTimersByTimeAsync(499);
-        expect(mockPty.write).toHaveBeenCalledTimes(3);
+        expect(mockPty.write).toHaveBeenCalledTimes(4);
 
         await vi.advanceTimersByTimeAsync(1);
-        expect(mockPty.write).toHaveBeenCalledTimes(4);
+        expect(mockPty.write).toHaveBeenCalledTimes(5);
         expect(mockPty.write).toHaveBeenLastCalledWith("\r");
       } finally {
         vi.useRealTimers();
@@ -3868,6 +3931,53 @@ describe("ptyService", () => {
         await vi.advanceTimersByTimeAsync(1);
         expect(mockPty.write).toHaveBeenCalledTimes(1);
         expect(mockPty.write).toHaveBeenNthCalledWith(1, "\x05");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    // The sign-in gate's lifecycle seam: a CLI the machine reads as signed out
+    // does not start, and after the sign-in its launch and its first message
+    // each go in exactly once, however often the release is asked for.
+    it("holds a signed-out CLI's launch until sign-in, then sends its first message once", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.mocked(readCliLaunchSignIn).mockResolvedValueOnce("signed-out");
+        const { service, mockPty, sessionService } = createHarness();
+        const created = await service.create({
+          laneId: "lane-1",
+          title: "Droid CLI",
+          cols: 80,
+          rows: 24,
+          toolType: "droid",
+          command: "droid",
+          args: [],
+          startupCommand: "droid",
+          initialInput: "print cwd",
+        });
+        const writes = () => vi.mocked(mockPty.write).mock.calls.map(([data]) => String(data));
+        const row = () => service.enrichSessions([sessionService.get(created.sessionId)])[0];
+
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(writes()).toEqual([]);
+        expect(row().signInNeeded).toMatchObject({ provider: "droid", reason: "no-login", holdsFirstMessage: true });
+        expect(row().attentionRequestedAt).toBeTruthy();
+
+        const [first, second] = await Promise.all([
+          service.releaseSignInHold({ sessionId: created.sessionId, action: "signed-in" }),
+          service.releaseSignInHold({ sessionId: created.sessionId, action: "signed-in" }),
+        ]);
+        expect([first.released, second.released].sort()).toEqual([false, true]);
+        await vi.advanceTimersByTimeAsync(1_000);
+        const launchLines = writes().filter((data) => /droid/.test(data) && data.endsWith("\r"));
+        expect(launchLines).toHaveLength(1);
+        expect(row().signInNeeded ?? null).toBeNull();
+
+        mockPty._emitter.emit("data", "Message Droid\n");
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await service.releaseSignInHold({ sessionId: created.sessionId, action: "signed-in" })).toEqual({ released: false });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(writes().filter((data) => data.includes("print cwd"))).toHaveLength(1);
       } finally {
         vi.useRealTimers();
       }
@@ -3987,7 +4097,13 @@ describe("ptyService", () => {
         // A launch waits up to AGENT_CLI_LAUNCH_READY_TIMEOUT_MS for the first prompt.
         await vi.advanceTimersByTimeAsync(180_500);
 
-        expect(mockPty.write).not.toHaveBeenCalled();
+        // DAEX answered the dialog (once, plus one retry when nothing changed),
+        // then gave it to the person; the message never went into it.
+        expect(vi.mocked(mockPty.write).mock.calls).toEqual([["a"], ["a"]]);
+        expect(logger.warn).toHaveBeenCalledWith(
+          "pty.launch_dialog_answer_stopped",
+          expect.objectContaining({ provider: "cursor", reason: "screen_unchanged_after_answer" }),
+        );
         expect(logger.warn).toHaveBeenCalledWith(
           "pty.agent_cli_ready_wait_timeout",
           expect.objectContaining({ provider: "cursor" }),
@@ -4965,6 +5081,17 @@ describe("ptyService", () => {
       afterEach(() => {
         if (originalUserProfile == null) delete process.env.USERPROFILE;
         else process.env.USERPROFILE = originalUserProfile;
+      });
+
+      // Pi's home is the harness's fake HOME. The host's USERPROFILE (always
+      // set on Windows) and Pi's own dir variables would otherwise win.
+      beforeEach(() => {
+        vi.stubEnv("USERPROFILE", "");
+        vi.stubEnv("PI_CODING_AGENT_DIR", "");
+        vi.stubEnv("PI_CODING_AGENT_SESSION_DIR", "");
+      });
+      afterEach(() => {
+        vi.unstubAllEnvs();
       });
 
       /** A native Pi session on disk whose header predates the terminal. */
@@ -6003,7 +6130,7 @@ describe("ptyService", () => {
         const spawn = (loadPty.mock.results[0]?.value as any).spawn;
         expect(spawn).toHaveBeenCalledWith(
           "/bin/bash",
-          ["--noprofile", "--norc", "-lc", `${PINNED_CURSOR} --model auto --resume cursor-chat-1`],
+          ["--noprofile", "--norc", "-lc", `${PINNED_CURSOR} --trust --model auto --resume cursor-chat-1`],
           expect.any(Object),
         );
         mockPty._emitter.emit("data", "Cursor Agent\nv2026.05.24\n→ Add a follow-up\n");
@@ -6084,7 +6211,7 @@ describe("ptyService", () => {
         const spawn = (loadPty.mock.results[0]?.value as any).spawn;
         expect(spawn).toHaveBeenCalledWith(
           "/bin/bash",
-          ["--noprofile", "--norc", "-lc", `${PINNED_CURSOR} --model auto --resume cursor-chat-trust`],
+          ["--noprofile", "--norc", "-lc", `${PINNED_CURSOR} --trust --model auto --resume cursor-chat-trust`],
           expect.any(Object),
         );
         expect(mockPty.write).not.toHaveBeenCalled();
@@ -6477,13 +6604,15 @@ describe("ptyService", () => {
       );
     });
 
+    // The launch model is in each CLI's own words (Droid's settings id,
+    // OpenCode's `provider/model`); the helper runs its registry row.
     it.each([
-      ["claude", "Claude Code", BACKGROUND_UTILITY_CLAUDE_MODEL_ID],
-      ["codex", "Codex session", BACKGROUND_UTILITY_CODEX_MODEL_ID],
-      ["cursor-cli", "Cursor Agent CLI", BACKGROUND_UTILITY_CURSOR_MODEL_ID],
-      ["droid", "Factory Droid CLI", "openai/gpt-5.4"],
-      ["opencode", "OpenCode CLI", "openai/gpt-5.4"],
-    ] as const)("generates %s titles from the first submitted PTY write using the bound cwd", async (toolType, title, expectedModel) => {
+      ["claude", "Claude Code", "openai/gpt-5.4", BACKGROUND_UTILITY_CLAUDE_MODEL_ID],
+      ["codex", "Codex session", "openai/gpt-5.4", BACKGROUND_UTILITY_CODEX_MODEL_ID],
+      ["cursor-cli", "Cursor Agent CLI", "openai/gpt-5.4", BACKGROUND_UTILITY_CURSOR_MODEL_ID],
+      ["droid", "Factory Droid CLI", "deepseek-v4.1-flash", "droid/deepseek-v4.1-flash"],
+      ["opencode", "OpenCode CLI", "opencode-go/beam-free", "opencode/opencode-go/beam-free"],
+    ] as const)("generates %s titles from the first submitted PTY write using the bound cwd", async (toolType, title, launchModel, expectedModel) => {
       vi.useFakeTimers();
       try {
         mocks.existsSyncResults.set("/tmp/test-worktree/subdir", true);
@@ -6503,7 +6632,7 @@ describe("ptyService", () => {
             provider: "claude",
             targetKind: "session",
             targetId: null,
-            launch: { model: "openai/gpt-5.4" },
+            launch: { model: launchModel },
           },
         });
         // Mark the metadata file as non-existent so readPersistedChatManuallyNamed returns false
@@ -6540,10 +6669,12 @@ describe("ptyService", () => {
       }
     });
 
+    // A TUI's startup screen is its own chrome (Copilot's tab bar, a trust
+    // dialog), so an agent CLI's title comes from the person's prompt only.
     it.each([
-      ["a fresh launch", null, true],
+      ["a fresh launch", null, false],
       ["an imported conversation", "57b78fec-325e-44cf-93f8-2be5234510a1", false],
-    ] as const)("titles %s of an output-titled CLI from its startup output only when it is new", async (_label, targetId, expectTitle) => {
+    ] as const)("never titles %s of an agent CLI from its startup screen", async (_label, targetId, expectTitle) => {
       vi.useFakeTimers();
       try {
         const aiIntegrationService = {
@@ -7074,7 +7205,7 @@ describe("ptyService", () => {
       vi.useFakeTimers();
       try {
         const { service, mockPty, onSessionRuntimeSignal } = createHarness();
-        const { sessionId } = await service.create({
+        const { ptyId, sessionId } = await service.create({
           laneId: "lane-1",
           title: "Claude CLI",
           cols: 80,
@@ -7082,6 +7213,8 @@ describe("ptyService", () => {
           toolType: "claude",
         });
 
+        // A prompt makes the output a turn; before one the CLI reads Ready.
+        service.write({ ptyId, data: "fix the build\r" });
         mockPty._emitter.emit("data", "working...\n");
         onSessionRuntimeSignal.mockClear();
 
@@ -7138,7 +7271,7 @@ describe("ptyService", () => {
 
     it("does not infer card statuses from TUI text and preserves explicit ADE asks", async () => {
       const { service, mockPty, sessionService } = createHarness();
-      const { sessionId } = await service.create({
+      const { ptyId, sessionId } = await service.create({
         laneId: "lane-1",
         title: "Claude CLI",
         cols: 80,
@@ -7147,6 +7280,7 @@ describe("ptyService", () => {
         tracked: true,
       });
 
+      service.write({ ptyId, data: "plan the refactor\r" });
       mockPty._emitter.emit(
         "data",
         "⏸ plan mode on\nDo you want to proceed? (y/n)\n",
@@ -7191,13 +7325,15 @@ describe("ptyService", () => {
       expect(stale).toMatchObject({ status: "completed", ptyId: null });
 
       const enriched = service.enrichSessions([stale] as any);
+      // Live again, and sent no prompt yet: Ready.
       expect(enriched[0]).toMatchObject({
         id: sessionId,
         ptyId,
         status: "running",
         endedAt: null,
         exitCode: null,
-        runtimeState: "running",
+        runtimeState: "idle",
+        awaitingFirstPrompt: true,
       });
     });
 
@@ -7886,13 +8022,10 @@ describe("ptyService", () => {
       mockPty._emitter.emit("data", "final answer\n");
 
       expect(sessionService.get(sessionId)?.settledAt).toBe("2026-07-23T12:00:00.000Z");
-      // Output that brings a new preview line records the session's activity
-      // in the same write, so the preview write carries the settle decision.
-      expect(sessionService.setLastOutputPreview).toHaveBeenLastCalledWith(
-        sessionId,
-        "preview",
-        { clearSettled: false },
-      );
+      // An agent CLI's row line never comes off its screen, and output with
+      // no turn running (a redraw at its prompt) is not activity either.
+      expect(sessionService.setLastOutputPreview).not.toHaveBeenCalled();
+      expect(sessionService.touchSessionActivity).not.toHaveBeenCalled();
 
       service.write({ ptyId, data: "continue\r" });
 
@@ -10655,7 +10788,9 @@ describe("idle terminal check: what leaves the machine", () => {
 describe("a command another machine runs here once (remoteRunOnceShellLaunch)", () => {
   // The words a chat on another machine sends, and what its shell must not
   // expand: history, variables, command substitution, zsh `=cmd`, quotes.
-  const words = ["a b", "it's", "!x", "$HOME", "=x", "`id`", "50%", "\"q\"", "’curly’"];
+  // `"a b"` and `x="c d"` keep every space inside quotes, which Windows
+  // PowerShell 5.1 passes unwrapped (so they split); `%OS%` must not expand.
+  const words = ["a b", "it's", "!x", "$HOME", "=x", "`id`", "50%", "\"q\"", "’curly’", "\"a b\"", "x=\"c d\"", "e f\\", "%OS%"];
   const echo = "process.stdout.write(JSON.stringify([process.env.ADE_RUN_PROBE, ...process.argv.slice(1)]))";
 
   // Real shells, so the child process module and the file system are the real ones here.

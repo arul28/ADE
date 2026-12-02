@@ -3,6 +3,7 @@ import {
   buildCodingAgentSystemPrompt,
   claudeSdkCreateSessionCompat,
   claudeSdkResumeSessionCompat,
+  codexAppServerSpawns,
   createAgentChatService,
   createCtoMemoryService,
   createCtoStateService,
@@ -17,15 +18,16 @@ import {
   path,
   readPersistedChatState,
   runGit,
-  spawn,
   storedWakeup,
   streamText,
+  tmpHomeRoot,
   tmpRoot,
   waitFor,
   waitForCondition,
   writePersistedChatState,
 } from "./agentChatService.testHarness";
 import { openFreshKvDb } from "../../../test/freshKvDb";
+import { getMachineProviderInstanceStore } from "../../../../../ade-cli/src/services/providerInstances/providerInstanceStore";
 import { userMessageReactionKey, type AgentChatEvent, type AgentChatEventEnvelope } from "../../../shared/types/chat";
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
 
@@ -221,13 +223,9 @@ describe("createAgentChatService", () => {
       // never the process: `-c` is the highest config layer (above the user's
       // ~/.codex/config.toml and their per-project .codex/config.toml) and a
       // spawn arg would apply to every thread on this app-server.
-      expect(spawn).toHaveBeenCalledWith(
-        "codex",
-        expect.arrayContaining(["app-server"]),
-        expect.any(Object),
-      );
-      const spawnArgs = vi.mocked(spawn).mock.calls[0]?.[1] as string[] | undefined;
-      expect(spawnArgs?.join(" ")).not.toContain("model_reasoning_effort");
+      const appServer = codexAppServerSpawns()[0];
+      expect(appServer).toBeDefined();
+      expect(appServer?.args.join(" ")).not.toContain("model_reasoning_effort");
 
       const startPayload = mockState.codexRequestPayloads.find((payload) => payload.method === "thread/start");
       const startParams = startPayload?.params as {
@@ -350,27 +348,19 @@ describe("createAgentChatService", () => {
       });
 
       expect(getAdeCliAgentEnv).toHaveBeenCalled();
-      expect(spawn).toHaveBeenCalledWith(
-        "codex",
-        expect.arrayContaining(["app-server"]),
-        expect.objectContaining({
-          env: expect.objectContaining({
-            PATH: "/tmp/ade-cli/bin",
-            ADE_CLI_PATH: "/tmp/ade-cli/bin/ade",
-            ADE_CLI_BIN_DIR: "/tmp/ade-cli/bin",
-            ADE_DEFAULT_ROLE: "agent",
-          }),
-        }),
-      );
-      const spawnCall = vi.mocked(spawn).mock.calls.find((call) =>
-        call[0] === "codex" && Array.isArray(call[1]) && call[1].includes("app-server")
-      );
-      const spawnArgs = spawnCall?.[1] as string[] | undefined;
+      const appServer = codexAppServerSpawns()[0];
+      expect(appServer?.options?.env).toEqual(expect.objectContaining({
+        PATH: "/tmp/ade-cli/bin",
+        ADE_CLI_PATH: "/tmp/ade-cli/bin/ade",
+        ADE_CLI_BIN_DIR: "/tmp/ade-cli/bin",
+        ADE_DEFAULT_ROLE: "agent",
+      }));
+      const spawnArgs = appServer?.args;
       expect(spawnArgs).toBeDefined();
       // One app-server serves many chats, so the process env names none of
       // them; this chat's identity rides on its thread, where its shell
       // commands (and `ade`) read it.
-      const spawnEnv = (spawnCall?.[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env ?? {};
+      const spawnEnv = appServer?.options?.env ?? {};
       expect(spawnEnv.ADE_CHAT_SESSION_ID).toBeUndefined();
       expect(spawnEnv.ADE_LANE_ID).toBeUndefined();
       expect(spawnEnv.DAEX_CHAT_SESSION_ID).toBeUndefined();
@@ -421,10 +411,7 @@ describe("createAgentChatService", () => {
           expect(mockState.codexRequestPayloads.some((payload) => payload.method === "thread/start")).toBe(true);
         });
 
-        const spawnCall = vi.mocked(spawn).mock.calls.find((call) =>
-          call[0] === "codex" && Array.isArray(call[1]) && call[1].includes("app-server")
-        );
-        const spawnEnv = (spawnCall?.[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env;
+        const spawnEnv = codexAppServerSpawns()[0]?.options?.env;
         expect(spawnEnv).toMatchObject({
           ADE_RPC_URL: runtimeSocketPath,
           ADE_RPC_SOCKET_PATH: runtimeSocketPath,
@@ -2292,7 +2279,11 @@ describe("createAgentChatService", () => {
       ]);
     });
 
-    it("starts a fresh Claude thread when the saved provider account was removed", async () => {
+    // Removing an account deletes no folder: its home still holds the chat's
+    // thread, so the chat moves to the default with it instead of starting over.
+    it("moves a chat off a removed account with its conversation before the next turn", async () => {
+      const defaultHome = path.join(tmpHomeRoot, "claude-default-home");
+      process.env.CLAUDE_CONFIG_DIR = defaultHome;
       installClaudeResponseFixture({ sdkSessionId: "sdk-old-account", responseText: "Primed." });
       const scheduledWork = createScheduledWorkDb();
       const { service, sessionService } = createService({ db: scheduledWork.db });
@@ -2315,30 +2306,37 @@ describe("createAgentChatService", () => {
         ...primed,
         instanceId: "gone-account",
         sdkSessionId: "sdk-old-account",
-        forkFromSdkSessionId: "sdk-old-account",
       });
+      // The removed account's folder, as `remove` leaves it, with the real thread.
+      const relative = path.join("projects", "-lane-1", "sdk-old-account.jsonl");
+      const adeDir = path.dirname(getMachineProviderInstanceStore().registryPath);
+      const removedHome = path.join(adeDir, "provider-homes", "claude", "gone-account");
+      fs.mkdirSync(path.dirname(path.join(removedHome, relative)), { recursive: true });
+      fs.writeFileSync(path.join(removedHome, relative), "the real conversation\n", "utf8");
       const fresh = installClaudeResponseFixture({
-        sdkSessionId: "sdk-fresh-account",
-        responseText: "Started on the available account.",
+        sdkSessionId: "sdk-old-account",
+        responseText: "Continued on the default account.",
       });
       vi.mocked(claudeSdkResumeSessionCompat).mockClear();
+      const events: AgentChatEventEnvelope[] = [];
 
-      const resumed = createService({ db: scheduledWork.db }).service;
+      const resumed = createService({ db: scheduledWork.db, onEvent: (event: AgentChatEventEnvelope) => events.push(event) }).service;
       await resumed.resumeSession({ sessionId: session.id });
-      const result = await resumed.runSessionTurn({
+      await resumed.runSessionTurn({
         sessionId: session.id,
         text: "continue after account removal",
         timeoutMs: 15_000,
       });
 
       const saved = readPersistedChatState(session.id);
-      expect(result.sdkSessionId).toBe("sdk-fresh-account");
-      expect(claudeSdkResumeSessionCompat).not.toHaveBeenCalledWith("sdk-old-account", expect.anything());
-      expect(claudeSdkCreateSessionCompat).toHaveBeenCalled();
+      expect(claudeSdkResumeSessionCompat).toHaveBeenCalledWith("sdk-old-account", expect.anything());
       expect(fresh.send).toHaveBeenCalledWith(expect.stringContaining("continue after account removal"));
-      expect(saved.sdkSessionId).toBe("sdk-fresh-account");
-      expect(saved.forkFromSdkSessionId).not.toBe("sdk-old-account");
+      expect(fs.readFileSync(path.join(defaultHome, relative), "utf8")).toBe("the real conversation\n");
       expect(saved.instanceId).not.toBe("gone-account");
+      expect(saved.sdkSessionId).toBe("sdk-old-account");
+      // One line in the chat says where it went and why.
+      expect(events.filter((envelope) =>
+        envelope.event.type === "system_notice" && envelope.event.message.includes("gone-account"))).toHaveLength(1);
       resumed.forceDisposeAll();
     });
 

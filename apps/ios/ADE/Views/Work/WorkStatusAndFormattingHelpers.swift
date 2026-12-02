@@ -1094,16 +1094,56 @@ func workCopilotContextTier(_ raw: String?) -> String {
   raw == "long_context" ? "long_context" : "default"
 }
 
-/// Copilot's Auto routing profiles, in the order the effort slot lists them.
-/// Copilot retired Efficiency; the brain moves a saved one to `balance`.
+/// Copilot's Auto routing profiles when the brain reported none, in the order
+/// the effort slot lists them. The phone sends `balance` for Fusion Standard,
+/// which every brain accepts; a newer brain stores and reports it as
+/// `standard`. High and Max are never offered blind: they depend on the plan.
 let workCopilotAutoTiers = ["balance", "intelligence"]
+
+/// What the Copilot Auto profile pills offer (desktop
+/// `copilotAutoTierPickerOptions`): the account's tiers when the chat's
+/// machine reported them (`copilotAutoTiers` on the Auto model, with a tier
+/// the plan refuses kept, disabled, with its reason), else Standard and
+/// Intelligence. A saved tier the list lacks stays shown, so it is not lost.
+func workCopilotAutoTierOptions(
+  reported: [AgentChatCopilotAutoTierOption],
+  selected: String?
+) -> [AgentChatCopilotAutoTierOption] {
+  var options: [AgentChatCopilotAutoTierOption] = []
+  for option in reported where !option.tier.isEmpty {
+    guard ["standard", "high", "max", "intelligence"].contains(option.tier),
+          !options.contains(where: { $0.tier == option.tier }) else { continue }
+    var row = option
+    if row.label.isEmpty { row.label = workCopilotAutoTierLabel(row.tier) }
+    options.append(row)
+  }
+  if options.isEmpty {
+    options = workCopilotAutoTiers.map {
+      AgentChatCopilotAutoTierOption(tier: $0, label: workCopilotAutoTierLabel($0))
+    }
+  }
+  if let selected, !selected.isEmpty,
+     !options.contains(where: { workCopilotAutoTierMatches(selected, $0.tier) }) {
+    let multiPass = ["high", "max", "hydrafusion", "hydrafusion-max"].contains(selected)
+    options.append(AgentChatCopilotAutoTierOption(tier: selected, label: workCopilotAutoTierLabel(selected), multiPass: multiPass))
+  }
+  return options
+}
 
 func workCopilotAutoTierLabel(_ tier: String) -> String {
   switch tier {
-  case "efficiency", "balance": return "Standard"
+  case "efficiency", "balance", "standard": return "Standard"
+  case "high", "hydrafusion": return "High"
+  case "max", "hydrafusion-max": return "Max"
   case "intelligence": return "Intelligence"
   default: return tier.capitalized
   }
+}
+
+/// Whether a stored profile is this pill's: `standard` and `balance` are one tier.
+func workCopilotAutoTierMatches(_ stored: String?, _ tier: String) -> Bool {
+  guard let stored else { return false }
+  return workCopilotAutoTierLabel(stored) == workCopilotAutoTierLabel(tier)
 }
 
 /// Copilot's Auto model. The catalog id is `github-copilot/auto` (or bare `auto`).

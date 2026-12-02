@@ -405,7 +405,7 @@ describe("createAgentChatService", () => {
     });
   });
 
-    it("keeps one message id for idle-reader deltas whose message_start it never saw", async () => {
+    it("opens no idle turn from deltas whose message_start it never saw; the snapshot shows the message whole", async () => {
       const events: AgentChatEventEnvelope[] = [];
       const setPermissionMode = vi.fn().mockResolvedValue(undefined);
       const send = vi.fn().mockResolvedValue(undefined);
@@ -508,9 +508,9 @@ describe("createAgentChatService", () => {
           event.type === "text" && event.turnId === idleDone.event.turnId
         );
       expect(textEvents.map((event) => event.text).join("")).toBe(fullText);
-      // One stable id (the first frame's), so the renderer draws one row and
-      // the turn fold has no split fragments to hide.
-      expect(new Set(textEvents.map((event) => event.messageId))).toEqual(new Set(["wire-idle-delta-1"]));
+      // The bare deltas opened nothing (a stopped turn's tail looks the same);
+      // the snapshot drew the text once, under the message's own id.
+      expect(new Set(textEvents.map((event) => event.messageId))).toEqual(new Set([messageId]));
     });
 
     it("emits a data-only sources event for an agentMessage memoryCitation", async () => {
