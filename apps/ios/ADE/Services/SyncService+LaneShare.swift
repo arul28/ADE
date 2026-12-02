@@ -20,8 +20,12 @@ struct LaneShareTarget: Equatable, Identifiable {
   /// The id the phone's screens use (tagged for another machine's lane).
   let navigationLaneId: String
   let laneName: String
+  /// A lane of the focused machine: that machine and the open project when
+  /// the sheet opened (`SyncService.laneShareFocusScope`). A later switch of
+  /// either never sends this lane's calls to the new focus.
+  var focusScope: String? = nil
 
-  var id: String { "\(machine.id)|\(laneId)" }
+  var id: String { "\(machine.id)|\(focusScope ?? "")|\(laneId)" }
 }
 
 /// A lane share call that failed, in words for the sheet.
@@ -53,7 +57,34 @@ extension SyncService {
     }
     let plain = workParseRemoteLaneId(laneId)?.laneId ?? laneId
     let machine = ProjectCopyMachine(id: "", name: focusedMachineDisplayName, projectId: nil, rootPath: nil)
-    return LaneShareTarget(machine: machine, laneId: plain, navigationLaneId: laneId, laneName: laneName)
+    return laneShareTarget(machine: machine, laneId: plain, navigationLaneId: laneId, laneName: laneName)
+  }
+
+  /// A share target on `machine`, holding the focus it was made under when
+  /// that machine is the focused one.
+  func laneShareTarget(machine: ProjectCopyMachine, laneId: String, navigationLaneId: String, laneName: String) -> LaneShareTarget {
+    LaneShareTarget(
+      machine: machine,
+      laneId: laneId,
+      navigationLaneId: navigationLaneId,
+      laneName: laneName,
+      focusScope: machine.isFocused ? laneShareFocusScope : nil
+    )
+  }
+
+  /// The focused machine and the open project, as one key.
+  var laneShareFocusScope: String { "\(focusedMachineKey ?? "")|\(activeProjectId ?? "")" }
+
+  /// False once the focused machine or the open project changed since the
+  /// target was made: its calls would reach another machine or project.
+  func laneShareTargetIsCurrent(_ target: LaneShareTarget) -> Bool {
+    target.focusScope.map { $0 == laneShareFocusScope } ?? true
+  }
+
+  /// The lane's own machine answers now: the focused link for its lanes
+  /// (`focusedLive`, the screen's own live check), that machine's link for another's.
+  func laneShareMachineIsLive(_ machine: ProjectCopyMachine, focusedLive: Bool) -> Bool {
+    machine.isFocused ? focusedLive : machineFleet?.isLive(machine.id) == true
   }
 
   /// The command list of the machine a lane share call goes to.
@@ -78,10 +109,13 @@ extension SyncService {
   }
 
   /// Whether the lane can be shared from the phone: a lane (not the main
-  /// checkout), not archived, on a machine that takes shares from the phone.
-  func canShareLane(_ lane: LaneSummary) -> Bool {
+  /// checkout), not archived, on a live machine that takes shares from the
+  /// phone. `focusedLive` gates only the focused machine's lanes; another
+  /// machine's lane needs its own link, whatever the focused one does.
+  func canShareLane(_ lane: LaneSummary, focusedLive: Bool) -> Bool {
     guard lane.laneType != "primary", lane.archivedAt == nil,
-          let target = laneShareTarget(laneId: lane.id, laneName: lane.name) else { return false }
+          let target = laneShareTarget(laneId: lane.id, laneName: lane.name),
+          laneShareMachineIsLive(target.machine, focusedLive: focusedLive) else { return false }
     return supportsLaneSharing(on: target.machine)
   }
 
@@ -211,6 +245,9 @@ final class LaneShareStatusStore {
   static let staleAfter: TimeInterval = 60
 
   private(set) var byMachine: [String: Entry] = [:]
+  /// Grants stopped on their machine whose revoke the account directory has
+  /// not recorded yet: shown as "Removed here", with a retry, never as editable.
+  private(set) var revokePending: Set<String> = []
   @ObservationIgnored private var reading: Set<String> = []
   @ObservationIgnored private var failedAt: [String: Date] = [:]
 
@@ -225,8 +262,19 @@ final class LaneShareStatusStore {
     byMachine[Self.key(machine, sync: sync)]?.result
   }
 
+  /// Records a revoke's directory answer for the grant.
+  func markRevokePending(_ grantId: String, _ pending: Bool) {
+    if pending { revokePending.insert(grantId) } else { revokePending.remove(grantId) }
+  }
+
+  func isRevokePending(_ grantId: String) -> Bool { revokePending.contains(grantId) }
+
   func store(_ result: LaneShareListResult, forKey key: String) {
     failedAt[key] = nil
+    // A grant the directory lists as over (revoked, ended) has finished its revoke.
+    for entry in result.shares where !entry.isLive && revokePending.contains(entry.grantId) {
+      revokePending.remove(entry.grantId)
+    }
     if byMachine[key]?.result != result || byMachine[key] == nil {
       byMachine[key] = Entry(result: result, readAt: Date())
     } else {
@@ -284,9 +332,13 @@ final class LaneSharePresenter: ObservableObject {
   @Published private(set) var target: LaneShareTarget?
   @Published private(set) var hosts: [UUID] = []
   private var presenter: UUID?
+  /// The newest request; a menu request still waiting yields to a newer one.
+  private var request = UUID()
 
   /// `fromMenu`: a context menu is still closing, and a sheet presented into that is dropped.
   func present(_ target: LaneShareTarget, fromMenu: Bool = false) {
+    let id = UUID()
+    request = id
     let show = { [self] in
       presenter = hosts.last
       self.target = target
@@ -294,6 +346,7 @@ final class LaneSharePresenter: ObservableObject {
     guard fromMenu else { return show() }
     Task { @MainActor in
       try? await Task.sleep(for: .milliseconds(450))
+      guard request == id else { return }
       show()
     }
   }
@@ -301,6 +354,7 @@ final class LaneSharePresenter: ObservableObject {
   func target(for host: UUID) -> LaneShareTarget? { presenter == host ? target : nil }
 
   func close() {
+    request = UUID()
     target = nil
     presenter = nil
   }

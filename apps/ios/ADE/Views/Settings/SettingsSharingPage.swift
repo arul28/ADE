@@ -98,8 +98,12 @@ struct SettingsSharingPage: View {
             Button {
               open(group)
             } label: {
-              LaneSharePersonRow(entry: row.entry, access: row.entry.accessTitle)
-                .contentShape(Rectangle())
+              LaneSharePersonRow(
+                entry: row.entry,
+                access: row.entry.accessTitle,
+                revokePending: LaneShareStatusStore.shared.isRevokePending(row.entry.grantId)
+              )
+              .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(store.running != nil)
@@ -109,7 +113,10 @@ struct SettingsSharingPage: View {
                 Button(role: .destructive) {
                   pendingRevoke = row
                 } label: {
-                  Label("Stop sharing", systemImage: "person.crop.circle.badge.xmark")
+                  Label(
+                    LaneShareStatusStore.shared.isRevokePending(row.entry.grantId) ? "Stop again" : "Stop sharing",
+                    systemImage: "person.crop.circle.badge.xmark"
+                  )
                 }
               }
             }
@@ -125,7 +132,7 @@ struct SettingsSharingPage: View {
 
   private func open(_ group: SharingEverywhereStore.LaneGroup) {
     store.lastOpenedMachineId = group.machine.id
-    sheetTarget = LaneShareTarget(
+    sheetTarget = syncService.laneShareTarget(
       machine: group.machine,
       laneId: group.laneId,
       navigationLaneId: group.machine.navigationLaneId(group.laneId),
@@ -218,6 +225,9 @@ final class SharingEverywhereStore {
     if next != groups { groups = next }
   }
 
+  /// Stops a share on its computer. The row goes only once the account
+  /// directory records the revoke; until then it stays as "Removed here",
+  /// and its swipe stops it again on the same computer.
   func revoke(_ row: Row, sync: SyncService) async {
     guard running == nil else { return }
     running = row.id
@@ -225,10 +235,14 @@ final class SharingEverywhereStore {
     do {
       let result = try await sync.revokeLaneShare(grantId: row.entry.grantId, on: row.machine)
       ADEHaptics.success()
-      toast = result.directoryRevoked == false
+      let recorded = result.directoryRevoked != false
+      LaneShareStatusStore.shared.markRevokePending(row.entry.grantId, !recorded)
+      toast = !recorded
         ? ADEToastMessage(text: "Stopped on \(row.machine.name)", kind: .info, detail: "The account directory did not record it yet. Stop sharing again to finish.")
         : ADEToastMessage(text: "Stopped sharing with \(row.entry.receiverEmail ?? "this guest")", kind: .success)
-      reads.update(row.machine.id) { list in list.shares.removeAll { $0.grantId == row.entry.grantId } }
+      if recorded {
+        reads.update(row.machine.id) { list in list.shares.removeAll { $0.grantId == row.entry.grantId } }
+      }
     } catch {
       ADEHaptics.error()
       let message = (error as? LaneShareFailure)?.message ?? SyncUserFacingError.message(for: error)

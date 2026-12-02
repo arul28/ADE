@@ -202,8 +202,14 @@ struct LaneShareRightsEditor: View {
       TextField("No limit", text: Binding(
         get: { rights[keyPath: keyPath].map(String.init) ?? "" },
         set: { text in
-          let digits = text.filter(\.isNumber)
-          rights[keyPath: keyPath] = digits.isEmpty ? nil : min(Int(digits.prefix(7)) ?? 0, 1_000_000)
+          // ASCII 0-9 only: `Int` reads no other digits, so a pasted "๒" never becomes 0.
+          let digits = String(text.unicodeScalars.filter { ("0"..."9").contains($0) })
+          guard !digits.isEmpty else {
+            // Blank is "No limit"; text with no 0-9 keeps the current limit.
+            if text.trimmingCharacters(in: .whitespaces).isEmpty { rights[keyPath: keyPath] = nil }
+            return
+          }
+          if let value = Int(digits.prefix(7)) { rights[keyPath: keyPath] = min(value, 1_000_000) }
         }
       ))
       .keyboardType(.numberPad)

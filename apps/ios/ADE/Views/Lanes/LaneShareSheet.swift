@@ -26,12 +26,21 @@ final class LaneShareSheetModel {
   var email = ""
   var newRights = LaneSharePreset.watch.rights
   /// Unsaved changes per person.
-  var edits: [String: LaneShareRights] = [:]
+  private(set) var edits: [String: Edit] = [:]
   /// A high-risk invite or change waiting for "I trust them".
   var pendingHighRisk: PendingHighRisk?
   var pendingRevoke: LaneShareGivenEntry?
   /// A preview's fixture: it never calls a machine.
   @ObservationIgnored private let frozen: Bool
+  /// Counts started list reads; only the newest may publish.
+  @ObservationIgnored private var loadGeneration = 0
+
+  /// An unsaved change to one person: the rights shown when it was made, and
+  /// the rights it set. Only the rights it changed are saved (`changes(from:appliedTo:)`).
+  struct Edit {
+    var base: LaneShareRights
+    var rights: LaneShareRights
+  }
 
   struct PendingHighRisk: Identifiable {
     let id = UUID()
@@ -62,22 +71,65 @@ final class LaneShareSheetModel {
     return rights
   }
 
+  /// The latest saved rights with only this owner's changes on top.
   func shownRights(_ entry: LaneShareGivenEntry) -> LaneShareRights {
-    (edits[entry.grantId] ?? savedRights(entry)).forHost(cliTyping)
+    let saved = savedRights(entry)
+    guard let edit = edits[entry.grantId] else { return saved }
+    return edit.rights.changes(from: edit.base, appliedTo: saved).forHost(cliTyping)
   }
 
-  func isDirty(_ entry: LaneShareGivenEntry) -> Bool {
+  func setEdit(_ rights: LaneShareRights, for entry: LaneShareGivenEntry) {
+    edits[entry.grantId] = Edit(base: savedRights(entry), rights: rights)
+    formError = nil
+  }
+
+  /// The person's access changed elsewhere since this edit began.
+  func editIsStale(_ entry: LaneShareGivenEntry) -> Bool {
     guard let edit = edits[entry.grantId] else { return false }
-    return edit.forHost(cliTyping) != savedRights(entry) || entry.needsRights
+    return !edit.base.sameRights(savedRights(entry))
+  }
+
+  /// Stopped on the machine; the account directory has not recorded it yet.
+  func isRevokePending(_ entry: LaneShareGivenEntry) -> Bool {
+    LaneShareStatusStore.shared.isRevokePending(entry.grantId)
+  }
+
+  func canEdit(_ entry: LaneShareGivenEntry) -> Bool {
+    entry.isEditable && !blocked && !isRevokePending(entry)
+  }
+
+  /// A change to save, or a share that holds no rights here yet.
+  func isDirty(_ entry: LaneShareGivenEntry) -> Bool {
+    guard canEdit(entry) else { return false }
+    if entry.needsRights { return true }
+    guard edits[entry.grantId] != nil else { return false }
+    return !shownRights(entry).sameRights(savedRights(entry))
+  }
+
+  /// False, with a blocking notice, once the phone's focus moved off the
+  /// machine and project this sheet opened on.
+  private func scopeIsCurrent(_ sync: SyncService) -> Bool {
+    guard sync.laneShareTargetIsCurrent(target) else {
+      problem = LaneShareFailure(
+        code: "focus_changed",
+        message: "This phone switched computer or project. Open sharing again from the lane.",
+        blocking: true
+      )
+      return false
+    }
+    return true
   }
 
   func load(sync: SyncService) async {
-    guard !frozen else { return }
+    guard !frozen, scopeIsCurrent(sync) else { return }
+    loadGeneration += 1
+    let generation = loadGeneration
     let storeKey = LaneShareStatusStore.key(target.machine, sync: sync)
     loading = true
-    defer { loading = false }
+    defer { if generation == loadGeneration { loading = false } }
     do {
       let result = try await sync.listLaneShares(on: target.machine)
+      guard generation == loadGeneration else { return }
       list = result
       if LaneShareStatusStore.key(target.machine, sync: sync) == storeKey {
         LaneShareStatusStore.shared.store(result, forKey: storeKey)
@@ -87,8 +139,10 @@ final class LaneShareSheetModel {
       let ids = Set(shares.map(\.grantId))
       edits = edits.filter { ids.contains($0.key) }
     } catch let failure as LaneShareFailure {
+      guard generation == loadGeneration else { return }
       problem = failure
     } catch {
+      guard generation == loadGeneration else { return }
       problem = LaneShareFailure(code: nil, message: SyncUserFacingError.message(for: error), blocking: false)
     }
   }
@@ -122,7 +176,7 @@ final class LaneShareSheetModel {
   }
 
   private func sendInvite(_ address: String, rights: LaneShareRights, confirmed: Bool, sync: SyncService) async {
-    guard !isBusy, !blocked else { return }
+    guard !isBusy, !blocked, scopeIsCurrent(sync) else { return }
     busy = "invite"
     formError = nil
     defer { busy = nil }
@@ -168,7 +222,7 @@ final class LaneShareSheetModel {
   }
 
   private func sendSave(_ entry: LaneShareGivenEntry, rights: LaneShareRights, confirmed: Bool, sync: SyncService) async {
-    guard !isBusy, !blocked else { return }
+    guard !isBusy, !blocked, scopeIsCurrent(sync) else { return }
     busy = "save"
     formError = nil
     defer { busy = nil }
@@ -196,7 +250,7 @@ final class LaneShareSheetModel {
   /// Returns the resulting grant id (may change if the directory replaced an expired invite).
   @discardableResult
   func resend(_ entry: LaneShareGivenEntry, sync: SyncService) async -> String? {
-    guard !isBusy, !blocked else { return nil }
+    guard !isBusy, !blocked, scopeIsCurrent(sync) else { return nil }
     busy = "resend"
     formError = nil
     defer { busy = nil }
@@ -206,6 +260,7 @@ final class LaneShareSheetModel {
       toast = ADEToastMessage(
         text: "Invite sent again",
         kind: .success,
+        action: result.directory?.link.map { link in ADEToastAction(title: "Copy link") { UIPasteboard.general.string = link } },
         detail: laneShareEmailNote(result.directory) ?? "The invite to \(entry.receiverEmail ?? "the guest") works for 24 hours."
       )
       await load(sync: sync)
@@ -216,10 +271,12 @@ final class LaneShareSheetModel {
     }
   }
 
-  /// Returns whether the share is gone from this lane's list.
+  /// Returns whether the share is gone: stopped on the machine and recorded
+  /// by the account directory. Until the directory records it, the person
+  /// stays listed as "Removed here" with Stop sharing to retry.
   @discardableResult
   func revoke(_ entry: LaneShareGivenEntry, sync: SyncService) async -> Bool {
-    guard !isBusy, !blocked else { return false }
+    guard !isBusy, !blocked, scopeIsCurrent(sync) else { return false }
     busy = "revoke"
     formError = nil
     defer { busy = nil }
@@ -227,7 +284,9 @@ final class LaneShareSheetModel {
       let result = try await sync.revokeLaneShare(grantId: entry.grantId, on: target.machine)
       ADEHaptics.success()
       edits[entry.grantId] = nil
-      toast = result.directoryRevoked == false
+      let recorded = result.directoryRevoked != false
+      LaneShareStatusStore.shared.markRevokePending(entry.grantId, !recorded)
+      toast = !recorded
         ? ADEToastMessage(
           text: "Stopped on \(target.machine.name)",
           kind: .info,
@@ -235,7 +294,7 @@ final class LaneShareSheetModel {
         )
         : ADEToastMessage(text: "Stopped sharing with \(entry.receiverEmail ?? "this guest")", kind: .success)
       await load(sync: sync)
-      return true
+      return recorded
     } catch {
       fail(error)
       return false
@@ -298,6 +357,11 @@ struct LaneShareSheet: View {
         LaneSharePersonScreen(model: model, grantId: route.grantId)
       }
       .task { await model.load(sync: syncService) }
+    }
+    // The focused computer or the open project changed under a sheet of the
+    // focused computer's lane: close it rather than act on the new focus.
+    .onChange(of: syncService.laneShareFocusScope) { _, _ in
+      if !syncService.laneShareTargetIsCurrent(model.target) { dismiss() }
     }
     .laneShareHighRiskAlert(model: model)
     .laneShareRevokeConfirmation($model.pendingRevoke, model: model, sync: syncService)
@@ -370,7 +434,7 @@ struct LaneShareSheet: View {
   @ViewBuilder
   private var peopleSection: some View {
     Section {
-      if model.list == nil && model.loading {
+      if model.list == nil && model.problem == nil {
         HStack(spacing: 10) {
           ProgressView().controlSize(.small)
           Text("Reading who has access…")
@@ -378,6 +442,9 @@ struct LaneShareSheet: View {
             .foregroundStyle(ADEColor.textSecondary)
         }
         .adeSettingsListRow()
+      } else if model.list == nil {
+        // The first read failed: the notice above says why, with Try again.
+        EmptyView()
       } else if model.shares.isEmpty {
         Text("Nobody else has access to this lane yet.")
           .font(.subheadline)
@@ -386,7 +453,11 @@ struct LaneShareSheet: View {
       } else {
         ForEach(model.shares) { entry in
           NavigationLink(value: LaneSharePersonRoute(grantId: entry.grantId)) {
-            LaneSharePersonRow(entry: entry, access: model.edits[entry.grantId]?.accessTitle ?? entry.accessTitle)
+            LaneSharePersonRow(
+              entry: entry,
+              access: model.edits[entry.grantId] == nil ? entry.accessTitle : model.shownRights(entry).accessTitle,
+              revokePending: model.isRevokePending(entry)
+            )
           }
           .adeSettingsListRow()
           .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -394,7 +465,7 @@ struct LaneShareSheet: View {
               Button(role: .destructive) {
                 model.pendingRevoke = entry
               } label: {
-                Label("Stop sharing", systemImage: "person.crop.circle.badge.xmark")
+                Label(model.isRevokePending(entry) ? "Stop again" : "Stop sharing", systemImage: "person.crop.circle.badge.xmark")
               }
             }
           }
@@ -417,9 +488,11 @@ struct LaneSharePersonRoute: Hashable {
 struct LaneSharePersonRow: View {
   let entry: LaneShareGivenEntry
   let access: String
+  /// Stopped on the machine; the account directory has not recorded it yet.
+  var revokePending = false
 
   var body: some View {
-    let state = entry.stateLabel()
+    let state = revokePending ? (text: "Removed here", tone: LaneShareTone.warn) : entry.stateLabel()
     HStack(spacing: 12) {
       Image(systemName: entry.isHereNow ? "person.crop.circle.fill" : "person.crop.circle")
         .font(.system(size: 22))
@@ -583,12 +656,13 @@ struct LaneSharePersonScreen: View {
   private func binding(_ entry: LaneShareGivenEntry) -> Binding<LaneShareRights> {
     Binding(
       get: { model.shownRights(entry) },
-      set: { model.edits[entry.grantId] = $0; model.formError = nil }
+      set: { model.setEdit($0, for: entry) }
     )
   }
 
   private func content(_ entry: LaneShareGivenEntry) -> some View {
-    let editable = entry.isEditable && !model.blocked
+    let editable = model.canEdit(entry)
+    let pending = model.isRevokePending(entry)
     let disabled = !editable || model.isBusy
     let rights = binding(entry)
     return List {
@@ -639,7 +713,7 @@ struct LaneSharePersonScreen: View {
       }
 
       Section {
-        if entry.local && (entry.state == "pending" || entry.inviteExpired()) {
+        if entry.local && !pending && (entry.state == "pending" || entry.inviteExpired()) {
           ADESettingsActionRow(title: "Resend invite", symbol: "envelope.arrow.triangle.branch", disabled: model.isBusy || model.blocked) {
             Task {
               if let sentGrantId = await model.resend(entry, sync: syncService) {
@@ -657,7 +731,7 @@ struct LaneSharePersonScreen: View {
           .adeSettingsListRow(insets: EdgeInsets())
         }
         if entry.isLive && entry.local {
-          ADESettingsActionRow(title: "Stop sharing", symbol: "person.crop.circle.badge.xmark", destructive: true, disabled: model.isBusy || model.blocked) {
+          ADESettingsActionRow(title: pending ? "Stop sharing again" : "Stop sharing", symbol: "person.crop.circle.badge.xmark", destructive: true, disabled: model.isBusy || model.blocked) {
             pendingRevoke = entry
           }
           .adeSettingsListRow(insets: EdgeInsets())
@@ -671,7 +745,7 @@ struct LaneSharePersonScreen: View {
   /// State (here now), access, end date and messages left today. The
   /// email is the screen's title.
   private func factsRow(_ entry: LaneShareGivenEntry) -> some View {
-    let state = entry.stateLabel()
+    let state = model.isRevokePending(entry) ? (text: "Removed here", tone: LaneShareTone.warn) : entry.stateLabel()
     return VStack(alignment: .leading, spacing: 8) {
       HStack {
         Text("State")
@@ -708,10 +782,14 @@ struct LaneSharePersonScreen: View {
 
   /// One plain line about the share's state, when it needs saying (`selectedNoteText`).
   private func note(_ entry: LaneShareGivenEntry, editable: Bool) -> String? {
+    if model.isRevokePending(entry) {
+      return "Removed on \(model.target.machine.name), but the account directory has not recorded it yet. Stop sharing again to finish."
+    }
     if entry.laneState == "missing" { return "The lane was deleted, so the share ended." }
     if !entry.local { return "This share was made on another computer. Change it there." }
     if entry.needsRights { return "\(model.target.machine.name) holds no rights for this share, so they get nothing. Save access here, or stop sharing." }
     if entry.laneState == "archived" { return "The lane is archived, so the share is paused. Unarchive the lane to resume it." }
+    if editable && model.editIsStale(entry) { return "Access changed elsewhere. Only your changes are saved on top of it." }
     if entry.isHereNow && editable { return "Here now. A change applies to their next action." }
     return nil
   }

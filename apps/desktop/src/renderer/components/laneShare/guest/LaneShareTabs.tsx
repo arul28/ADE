@@ -29,6 +29,7 @@ export function LaneShareTabs({
 }) {
   const openTabs = useLaneShareGuestStore((state) => state.openTabs);
   const received = useLaneShareGuestStore((state) => state.received);
+  const pendingInvitesUnavailable = useLaneShareGuestStore((state) => state.pendingInvitesUnavailable);
   const hasTabs = openTabs.length > 0;
   React.useEffect(() => {
     if (hasTabs) void loadLaneShareReceived();
@@ -38,8 +39,11 @@ export function LaneShareTabs({
     <>
       {openTabs.map((grantId) => {
         const entry = received?.find((candidate) => candidate.grantId === grantId) ?? null;
-        // A share that ended (or another account's, after a sign-in) has no tab.
-        if (received && (!entry || (entry.state !== "active" && entry.state !== "pending"))) return null;
+        // A share that ended (or another account's, after a sign-in) has no
+        // tab. One missing from the list keeps its tab while pending invites
+        // could not be read: it may be an invite the read left out.
+        if (entry && entry.state !== "active" && entry.state !== "pending") return null;
+        if (received && !entry && !pendingInvitesUnavailable) return null;
         return (
           <LaneShareTab
             key={grantId}

@@ -397,7 +397,44 @@ extension LaneShareRights {
   /// `laneShareRightsPreset`: the preset these rights match, or nil (Custom).
   var matchingPreset: LaneSharePreset? {
     let label = presetLabel
-    return withPreset(label) == self ? label : nil
+    return withPreset(label).modesAsSet == modesAsSet ? label : nil
+  }
+
+  /// Permission modes compared as a set: turning Ask first off and on keeps Collaborate.
+  private var modesAsSet: LaneShareRights {
+    var copy = self
+    copy.run.permissionModes = Array(Set(run.permissionModes)).sorted()
+    return copy
+  }
+
+  /// The same rights, whatever the order of the permission modes.
+  func sameRights(_ other: LaneShareRights) -> Bool { modesAsSet == other.modesAsSet }
+
+  /// An owner's edit as changes only: each right this edit changed from
+  /// `base` (the rights it started from) lands on `latest`; every right it
+  /// did not touch keeps `latest`'s value. So a right turned off elsewhere
+  /// after the edit began stays off unless this edit turned it on.
+  func changes(from base: LaneShareRights, appliedTo latest: LaneShareRights) -> LaneShareRights {
+    var next = latest
+    func take<Value: Equatable>(_ path: WritableKeyPath<LaneShareRights, Value>) {
+      if self[keyPath: path] != base[keyPath: path] { next[keyPath: path] = self[keyPath: path] }
+    }
+    func takeList(_ path: WritableKeyPath<LaneShareRights, [String]>) {
+      if Set(self[keyPath: path]) != Set(base[keyPath: path]) { next[keyPath: path] = self[keyPath: path] }
+    }
+    take(\.see.chats); take(\.see.subagentChats); take(\.see.cliSessions); take(\.see.shells)
+    take(\.see.historyBeforeShare)
+    take(\.speak.comment); take(\.speak.drafts); take(\.speak.send); take(\.speak.steer)
+    take(\.speak.interruptAnyTurn)
+    take(\.run.startChats); take(\.run.startCliSessions); take(\.run.typeInCliSessions)
+    takeList(\.run.models); takeList(\.run.reasoningLevels); takeList(\.run.permissionModes)
+    take(\.decide.approvals); take(\.decide.questions)
+    for domain in Set(tools.keys).union(base.tools.keys) where tools[domain] != base.tools[domain] {
+      next.tools[domain] = tools[domain]
+    }
+    take(\.limits.messagesPerDay); take(\.limits.messagesTotal); take(\.limits.endsAt)
+    take(\.privacy.hideMachines); take(\.privacy.hideModels)
+    return next
   }
 
   /// "Watch", or "Custom".

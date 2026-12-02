@@ -18420,6 +18420,19 @@ export function AgentChatPane({
       const listPatchSessionId = sessionId;
       const listPatchStartsNewTurn = !turnActive;
       pendingSendListPatchRef.current?.flush();
+      // A shared lane can keep the message as a draft for the owner: no turn
+      // starts, so the chat's row goes back to how it was before the send.
+      const summaryBeforeSend = sessionsRef.current.find((s) => s.sessionId === listPatchSessionId);
+      const undoListPatchForDraft = () => {
+        listPatch.flush();
+        if (!summaryBeforeSend) return;
+        patchSessionSummary(listPatchSessionId, {
+          status: summaryBeforeSend.status,
+          idleSinceAt: summaryBeforeSend.idleSinceAt,
+          awaitingInput: summaryBeforeSend.awaitingInput,
+          currentTurnStartedAt: summaryBeforeSend.currentTurnStartedAt,
+        });
+      };
       const listPatch = {
         sessionId: listPatchSessionId,
         flush: runAfterNextPaint(() => {
@@ -18510,8 +18523,10 @@ export function AgentChatPane({
           const queuedByAccount = adeCloudQueueHoldsMessage(sendAttemptId);
           const keptAsDraft = !queuedByAccount && Boolean(agentChatApiRef.current.consumeSavedAsDraft?.(sessionId));
           if (queuedByAccount || keptAsDraft) setOptimisticOutgoingMessageSynced(null);
-          if (keptAsDraft) clearChatSendStart(sessionId, sendAttemptId);
-          else noteChatSendAccepted(sessionId, sendAttemptId, { viaQueue: queuedByAccount });
+          if (keptAsDraft) {
+            clearChatSendStart(sessionId, sendAttemptId);
+            undoListPatchForDraft();
+          } else noteChatSendAccepted(sessionId, sendAttemptId, { viaQueue: queuedByAccount });
           // The answer confirms it: this message is not waiting to be retried.
           forgetUnconfirmedSend(identityKey, sendAttemptId);
         } catch (sendError) {
@@ -18554,6 +18569,7 @@ export function AgentChatPane({
       // sees a stale mark.
       if (agentChatApiRef.current.consumeSavedAsDraft?.(sessionId)) {
         setOptimisticOutgoingMessageSynced(null);
+        undoListPatchForDraft();
       }
       listPatch.flush();
       // The person sent a message: Pricing v3's proof for this chat's computer or iPhone.

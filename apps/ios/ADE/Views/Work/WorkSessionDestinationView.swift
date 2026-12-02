@@ -985,19 +985,34 @@ struct WorkSessionDestinationView: View {
 
   /// The lane whose sharing the header shows: a lane-backed session of the
   /// project (not a personal chat), on the lane's own machine. Nil for none.
+  /// A chat on another machine counts when it is in that machine's copy of
+  /// the open project; a quick look into another project never does.
   var chatLaneShareLaneId: String? {
-    guard !personalChat, showsLaneActions, !isRemoteOnlyChat, let current = session ?? initialSession else { return nil }
+    guard !personalChat, showsLaneActions, let current = session ?? initialSession else { return nil }
+    if isRemoteOnlyChat && !isRemoteMachineChatOfOpenProject { return nil }
     let laneId = current.laneId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !laneId.isEmpty else { return nil }
     // A chat another machine serves: its lane is that machine's, never a
     // lane of the focused machine with the same id or name.
-    if let machineKey = syncService.remoteChatMachineKey(sessionId: current.id) {
+    let remoteMachineKey = syncService.remoteChatMachineKey(sessionId: current.id)
+      ?? (isRemoteMachineChat ? chatContext?.machineKey : nil)
+    if let machineKey = remoteMachineKey {
       if let tagged = workParseRemoteLaneId(laneId) {
         return tagged.machineKey == machineKey ? laneId : nil
       }
       return workRemoteLaneId(machineKey: machineKey, laneId: laneId)
     }
     return laneId
+  }
+
+  /// A chat on another machine in that machine's copy of the open project
+  /// (the Lanes and Work rows of another machine), not another project.
+  var isRemoteMachineChatOfOpenProject: Bool {
+    guard isRemoteMachineChat, let context = chatContext, let machineKey = context.machineKey,
+          let repo = syncService.remoteLaneRepo(machineKey: machineKey) else { return false }
+    if repo.projectId == context.projectId { return true }
+    guard let root = context.projectRootPath, !root.isEmpty else { return false }
+    return root == repo.rootPath
   }
 
   /// The chat lane's share mark: nil while the lane is not shared.

@@ -411,7 +411,7 @@ struct LaneDetailScreen: View {
   /// The lane's share sheet target, when the phone may share it: a lane (not
   /// the main checkout), not archived, on a computer that takes shares.
   private var shareTarget: LaneShareTarget? {
-    guard canRunLiveActions, syncService.canShareLane(currentSnapshot.lane) else { return nil }
+    guard syncService.canShareLane(currentSnapshot.lane, focusedLive: canRunLiveActions) else { return nil }
     return syncService.laneShareTarget(laneId: laneId, laneName: currentSnapshot.lane.displayName)
   }
 
