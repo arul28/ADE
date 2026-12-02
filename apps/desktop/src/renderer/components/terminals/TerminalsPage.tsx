@@ -755,6 +755,9 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       }
       const laneHint = detail.laneId ?? null;
       const loaded = work.sessionsById.has(sessionId);
+      // Opening a chat dives out of the board, as a row click does: in board
+      // mode the chat is not mounted, so it would be selected and not shown.
+      if (work.workViewMode === "board") work.setWorkViewMode("list");
       applySessionFocus(sessionId, laneHint);
       // A chat created a moment ago (a cloud agent opened from its panel, often
       // in a lane that is also new) is not in the loaded list yet. Load it,
