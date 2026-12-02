@@ -522,11 +522,12 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
   const mainContextTier: AgentChatCopilotContextTier = identity?.modelPreferences?.copilotContextTier
     ?? (runningOnBackup ? null : currentContextTier)
     ?? "default";
-  // Copilot Auto's Fusion profile: the live thread's (a refused tier is not
-  // kept there) while on the main model, else the saved one.
-  const mainAutoTier: AgentChatCopilotAutoTier | null = (runningOnBackup ? null : currentAutoTier)
-    ?? identity?.modelPreferences?.copilotAutoTier
-    ?? null;
+  // Copilot Auto's Fusion profile: the live thread's while it is on the main
+  // model (a refused tier is not kept there, and unset is Copilot's default),
+  // else the saved one.
+  const mainAutoTier: AgentChatCopilotAutoTier | null = sessionId && !runningOnBackup
+    ? currentAutoTier
+    : identity?.modelPreferences?.copilotAutoTier ?? null;
 
   // The backups are the CTO chat's fallback chain, edited in the same editor
   // as any chat's, on the CTO's own machine.

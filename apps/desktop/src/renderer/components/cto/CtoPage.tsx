@@ -506,7 +506,16 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
       if (!isCurrentCto(key)) return;
       setCtoIdentity(saved.identity);
       // On a backup the thread keeps the backup's settings until it returns.
-      if (session?.provider === "copilot" && (session.modelId ?? current.modelId) === current.modelId) {
+      // This page's copy can be stale (the chain may have moved the thread
+      // while the save ran), so ask where the thread is now; unknown counts
+      // as moved, and the saved choice still applies on the next ensure.
+      const onBackupNow = session && window.ade.agentChat.getFallbackChain
+        ? await window.ade.agentChat.getFallbackChain({ sessionId: session.id }, ctoPin)
+          .then((view) => Boolean(view.fallbackChainState?.origin))
+          .catch(() => true)
+        : Boolean(session?.fallbackChainState?.origin);
+      if (!isCurrentCto(key)) return;
+      if (session?.provider === "copilot" && !onBackupNow && (session.modelId ?? current.modelId) === current.modelId) {
         const updated = await window.ade.agentChat.updateSession({ sessionId: session.id, ...change }, ctoPin);
         ctoPrimarySessions.set(key, updated);
         if (isCurrentCto(key)) setSession(updated);
