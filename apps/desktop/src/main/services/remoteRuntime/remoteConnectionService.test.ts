@@ -1328,7 +1328,7 @@ describe("RemoteConnectionService", () => {
     expect(snapshots).toHaveLength(1);
   });
 
-  it("preserves account-created paired trust on sign-out while revoking live Relay", () => {
+  it("keeps account paired trust for a session that is only gone for now, and forgets it on a real sign-out", () => {
     const accountOwned = {
       ...target("account-owned", null),
       transport: "paired" as const,
@@ -1338,7 +1338,7 @@ describe("RemoteConnectionService", () => {
     const registry = {
       list: vi.fn(() => [accountOwned]),
       get: vi.fn(() => accountOwned),
-      pruneAccountOwned: vi.fn(),
+      pruneAccountOwned: vi.fn(() => [accountOwned]),
       remove: vi.fn(),
     } as unknown as RemoteTargetRegistry;
     const pool = {
@@ -1351,7 +1351,7 @@ describe("RemoteConnectionService", () => {
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
-    const pairedStore = { pruneAccountOwned: vi.fn() };
+    const pairedStore = { pruneAccountOwned: vi.fn(() => []) };
     const service = new RemoteConnectionService(registry, pool, {}, pairedStore as any);
 
     expect(service.reconcileAccountOwnership(null)).toEqual({
@@ -1364,6 +1364,13 @@ describe("RemoteConnectionService", () => {
     expect(registry.pruneAccountOwned).not.toHaveBeenCalled();
     expect(pairedStore.pruneAccountOwned).not.toHaveBeenCalled();
     expect(registry.remove).not.toHaveBeenCalled();
+
+    // A real sign-out leaves this computer no way into the account's machines.
+    expect(service.reconcileAccountOwnership(null, { signedOut: true }).removedTargetIds)
+      .toEqual([accountOwned.id]);
+    expect(registry.pruneAccountOwned).toHaveBeenCalledWith(null);
+    expect(pairedStore.pruneAccountOwned).toHaveBeenCalledWith(null);
+    expect(pool.disconnect).toHaveBeenCalledWith(accountOwned.id);
   });
 
   it("keeps snapshot pure when a target disappears outside a service command", async () => {

@@ -74,9 +74,10 @@ export type AccountMachineTrustReconciliationResult = {
 
 /**
  * Remove client-side machine trust that belongs to a different signed-in ADE
- * account. Sign-out keeps host-issued paired secrets for LAN/Tailscale while
- * Relay and directory access remain disabled. Ownerless PIN/address/SSH
- * credentials are deliberately kept.
+ * account. A real sign-out (`signedOut`) removes every account's machine
+ * trust, so a signed-out computer keeps no way into the person's machines. A
+ * null owner without it (an expired or unreadable session) removes nothing.
+ * Ownerless PIN/address/SSH credentials are deliberately kept.
  * Any target left pointing at a removed credential is unusable and is removed
  * in the same pass so a partial historical write cannot leak its machine name.
  */
@@ -85,12 +86,15 @@ export function reconcileAccountOwnedMachineTrust(
   options: {
     pairedStore?: AccountMachineCredentialPruner;
     targetRegistry?: AccountMachineTargetPruner;
+    /** The person signed out: no session is left (not an expired or unreadable one). */
+    signedOut?: boolean;
   } = {},
 ): AccountMachineTrustReconciliationResult {
   const currentOwnerUserId = currentOwnerUserIdValue?.trim() || null;
+  const prune = Boolean(currentOwnerUserId) || options.signedOut === true;
   const pairedStore = options.pairedStore ?? new DesktopPairedMachineStore();
   const targetRegistry = options.targetRegistry ?? new RemoteTargetRegistry();
-  const removedCredentials = currentOwnerUserId
+  const removedCredentials = prune
     ? pairedStore.pruneAccountOwned(currentOwnerUserId)
     : [];
   const removedCredentialIds = new Set<string>();
@@ -100,7 +104,7 @@ export function reconcileAccountOwnedMachineTrust(
   }
 
   const removedTargetIds = new Set(
-    currentOwnerUserId
+    prune
       ? targetRegistry.pruneAccountOwned(currentOwnerUserId).map((target) => target.id)
       : [],
   );

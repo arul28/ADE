@@ -280,6 +280,16 @@ export type AccountMachineReconciliationResult = {
   currentOwnerUserId: string | null;
 };
 
+export type AccountMachineReconciliationOptions = {
+  /**
+   * The person signed out of this computer (a real sign-out: no session is
+   * left, not an expired or unreadable one). Every machine that came from an
+   * account goes with it, so the signed-out computer cannot reach them and
+   * lists none of them. Without it, a null owner only drops the Relay leases.
+   */
+  signedOut?: boolean;
+};
+
 type RemoteConnectionDisconnectOptions = {
   manual?: boolean;
 };
@@ -793,23 +803,27 @@ export class RemoteConnectionService {
   }
 
   /**
-   * Canonical account-trust reconciliation command. Sign-out revokes Relay
-   * leases but preserves host-issued paired secrets so LAN/Tailscale remain
-   * available. Switching to a different signed-in account prunes the previous
-   * account's records as one lifecycle boundary. Ownerless PIN/link/SSH trust
-   * is always untouched.
+   * Canonical account-trust reconciliation command. Switching to a different
+   * signed-in account prunes the previous account's records as one lifecycle
+   * boundary. A real sign-out (`signedOut`) prunes every account's records, so
+   * a signed-out computer keeps no way into the person's machines. A null
+   * owner without it (an expired or unreadable session, a failed read) only
+   * revokes Relay leases: guessing wrong there would cost the owner a re-pair.
+   * Ownerless PIN/link/SSH trust is always untouched.
    */
   reconcileAccountOwnership(
     currentOwnerUserIdValue: string | null,
+    options: AccountMachineReconciliationOptions = {},
   ): AccountMachineReconciliationResult {
     const currentOwnerUserId = currentOwnerUserIdValue?.trim() || null;
     const disconnectedRelayTargetIds = this.pool.reconcileAccountRelayOwner?.(
       currentOwnerUserId,
     ) ?? [];
-    const removedTargets = currentOwnerUserId
+    const prune = Boolean(currentOwnerUserId) || options.signedOut === true;
+    const removedTargets = prune
       ? this.registry.pruneAccountOwned(currentOwnerUserId)
       : [];
-    const removedCredentials = currentOwnerUserId
+    const removedCredentials = prune
       ? this.pairedStore.pruneAccountOwned(currentOwnerUserId)
       : [];
     const removedCredentialIds = new Set<string>();

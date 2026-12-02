@@ -2031,6 +2031,17 @@ export function createMultiProjectRpcRequestHandler(
   const stopGithubTokenSignOut = accountAuthService.onSignedOut?.(() => {
     machineGithubTokenUserId = null;
     purgeAccountGithubToken();
+    // The account's machines go with a real sign-out, from any surface (the
+    // CLI's logout, or this computer being removed or wiped). A session that
+    // is only unreadable for a moment also reads as signed out; it keeps them.
+    if (accountAuthService.getStatus().sessionState !== "signed_out") return;
+    try {
+      reconcileAccountOwnership(null, { signedOut: true });
+    } catch (error) {
+      machineProjectLogger.warn("account.signed_out_machines_forget_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   });
   const stopGithubTokenSignIn = accountAuthService.onSignedIn(() => {
     const next = currentAccountOwnerUserId();
