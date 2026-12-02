@@ -138,7 +138,9 @@ didn't start with **Retry**). Failed wins over an agent that started
 Main hides the pop-up (`open`), picks the window showing that project (the
 owner window when its key matches, else any project window with that key,
 else the owner), brings it forward and sends it `IPC.quickPromptOpenInWindow`;
-that window runs `openChatInWork` with the pin. Work mounts on its first
+that window runs `openChatInWork` with the pin. Work leaves the board and,
+in the Focus grid, focuses the chat's tile or leaves the grid when it has none,
+exactly as a row click does (`revealInFocusGrid`). Work mounts on its first
 visit, so a window that has not shown it yet (on Settings since it opened)
 has no listener for the select request: `focusWorkSession` keeps a request
 nobody marked heard for 30 s, and Work takes it when it mounts
