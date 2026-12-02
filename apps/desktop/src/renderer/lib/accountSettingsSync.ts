@@ -315,6 +315,15 @@ type AccountSettingsSyncOptionsBase<State> = {
   /** This computer's sync device id, for per-device settings; null until known. */
   getLocalDeviceId?: () => string | null;
   settings?: readonly AccountSyncedSetting<State>[];
+  /**
+   * This page is not the one that merges the account: a project window on
+   * this computer does, and the brain keeps its own copy current
+   * (`accountSettingsStore.startPeriodicSync`). Starting, a sign-in and the
+   * device id arriving then read the brain's copy instead of forcing a relay
+   * pull, and nothing is seeded. Edits push, and held edits merge, as always.
+   * The quick prompt pop-up starts this at every show.
+   */
+  readsBrainCopy?: boolean;
   pollMs?: number;
   now?: () => number;
   storage?: Pick<Storage, "getItem" | "setItem">;
@@ -451,7 +460,7 @@ export function startAccountSettingsSync<State = AccountSyncedState>(
    * mid-restart, exactly as the poll always did; a machine that has never
    * merged has nothing else that would ever upload its existing preferences.
    */
-  let mergedAccount = false;
+  let mergedAccount = options.readsBrainCopy === true;
   /**
    * The REAL account id, or null.
    *
@@ -772,6 +781,16 @@ export function startAccountSettingsSync<State = AccountSyncedState>(
     void pullThenHydrate();
   };
 
+  /** A start or an identity change: merge, or for a page that reads the brain's copy, read it. */
+  const catchUp = (): void => {
+    if (!options.readsBrainCopy) {
+      resync();
+      return;
+    }
+    flushDirty();
+    void hydrate();
+  };
+
   const unsubscribeAccount = options.subscribeSignedIn?.(() => {
     const nextUserId = resolveAccountUserId();
     if (nextUserId === accountUserId) return;
@@ -779,24 +798,26 @@ export function startAccountSettingsSync<State = AccountSyncedState>(
     identityGeneration += 1;
     accountUserId = nextUserId;
     // The new owner has not been merged yet, so the tick goes back to asking
-    // until it has been.
-    mergedAccount = false;
+    // until it has been (a page reading the brain's copy leaves that to the
+    // project window).
+    mergedAccount = options.readsBrainCopy === true;
     stamps = readStamps(storage, accountUserId);
     lastSeen.clear();
     for (const [key, value] of snapshot()) lastSeen.set(key, value);
-    resync();
+    catchUp();
   });
 
   const unsubscribeDevice = options.subscribeLocalDeviceId?.(() => {
     if (!options.getApi() || !options.isSignedIn()) return;
-    resync();
+    catchUp();
   });
 
   const unsubscribeSettingsChanged = options.getApi()?.onChanged?.(() => {
     if (!stopped && options.getApi() && options.isSignedIn()) void hydrate();
   });
 
-  void pullThenHydrate();
+  if (options.readsBrainCopy) void hydrate();
+  else void pullThenHydrate();
 
   const tick = (): void => {
     if (!options.getApi() || !options.isSignedIn()) return;

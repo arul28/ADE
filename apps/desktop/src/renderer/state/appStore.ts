@@ -5231,11 +5231,13 @@ export const rootAppStoreApi: AppStoreApi = rootAppStore;
  * record, so a page that changes one preference from a stale copy would put
  * back the old value of every other. The quick prompt pop-up, which lives
  * long and is not the window the person changes settings in, calls this at
- * each show.
+ * each show. The star pill keeps its own storage key, outside the record, and
+ * is account-synced too, so it is read again as well: a send here counts from
+ * the saved count, not from this page's.
  */
 export function reloadSavedUserPreferences(): void {
   const saved = readUnifiedUserPreferences();
-  if (saved) rootAppStore.setState(saved);
+  rootAppStore.setState({ ...(saved ?? {}), starPill: readPersistedStarPillPrefs() });
 }
 
 // Renderer caches key a pin that names the tab's own copy as no pin (see

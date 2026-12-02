@@ -11,6 +11,7 @@ import { laneDisplayName } from "../../shared/laneDisplayName";
 import { reloadSavedUserPreferences, rootAppStoreApi, useAppStore } from "../state/appStore";
 import { useCrossMachineLaneSync } from "../state/crossMachineLanes";
 import { useAccountSettingsSync } from "../lib/useAccountSettingsSync";
+import { rereadSavedInvitePill } from "../lib/invitePill";
 import { isDraftLaunchJobTerminal } from "../lib/draftLaunchJobs";
 import { displayZoomToLevel, getStoredZoomLevel, zoomFactorForDisplay } from "../lib/zoom";
 import { COMPOSER_TEXT_SELECTOR } from "../components/chat/launch/chatLaunchDock";
@@ -121,6 +122,9 @@ function RouteForwarder({ projectKey }: { projectKey: string | null }): null {
   return null;
 }
 
+/** The project window merges the account; the pop-up reads the brain's copy at each show. */
+const POPUP_ACCOUNT_SYNC = { readsBrainCopy: true } as const;
+
 function QuickPromptPopup() {
   const [view, setView] = useState<View>({ kind: "waiting" });
   const viewRef = useRef(view);
@@ -139,7 +143,7 @@ function QuickPromptPopup() {
   // account's answer on every machine.
   const [visible, setVisible] = useState(false);
   useCrossMachineLaneSync(visible);
-  useAccountSettingsSync(visible);
+  useAccountSettingsSync(visible, POPUP_ACCOUNT_SYNC);
 
   // ── Main's show: read the window session, draw the box, then say ready.
   useEffect(() => {
@@ -151,8 +155,8 @@ function QuickPromptPopup() {
       // Saved preferences first, so nothing here writes back a stale copy of
       // what another window changed meanwhile, and the sync starts from them.
       reloadSavedUserPreferences();
+      rereadSavedInvitePill();
       setProjectKey(show.projectKey);
-      setVisible(true);
       void (async () => {
         const zoomFactor = applyStoredZoom();
         if (viewRef.current.kind === "started") setComposerKey((key) => key + 1);
@@ -164,6 +168,8 @@ function QuickPromptPopup() {
         }
         if (!isCurrent()) return;
         const hasProject = applyWindowSession(session);
+        // The syncs start on the press's project, never on the last one's.
+        setVisible(true);
         setView(hasProject ? { kind: "composer" } : { kind: "no-project" });
         if (hasProject) {
           // The lane cache draws the box at once; the read brings it up to date.

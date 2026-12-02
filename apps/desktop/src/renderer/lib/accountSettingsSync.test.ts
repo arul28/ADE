@@ -646,6 +646,48 @@ describe("accountSettingsSync (renderer)", () => {
     stop();
   });
 
+  // The quick prompt pop-up starts the sync at every show; a relay pull per
+  // show would be a second merge of what the project window already merged.
+  it("reads the brain's copy at start, sign-in and device id without a relay pull or a seed, and still pushes edits", async () => {
+    const { store, state } = createStore({ theme: "dark", chatFontSizePx: 14 });
+    const api = createApi([row("theme", "light", "2030-01-01T00:00:00.000Z")]);
+    let signedIn = false;
+    const notifiers: Array<() => void> = [];
+    let deviceReady: (() => void) | null = null;
+    const stop = startAccountSettingsSync(
+      baseOptions({
+        store,
+        getApi: () => api,
+        isSignedIn: () => signedIn,
+        getAccountUserId: () => (signedIn ? "user-1" : null),
+        readsBrainCopy: true,
+        subscribeSignedIn: (listener) => {
+          notifiers.push(listener);
+          return () => {};
+        },
+        subscribeLocalDeviceId: (listener) => {
+          deviceReady = listener;
+          return () => {};
+        },
+      }),
+    );
+    signedIn = true;
+    notifiers[0]?.();
+    deviceReady!();
+    await settle();
+    expect(state.theme).toBe("light");
+    expect(api.sync).not.toHaveBeenCalled();
+    expect(api.set).not.toHaveBeenCalled();
+
+    state.setTheme("dusk");
+    await settle();
+    expect(api.set).toHaveBeenCalledWith(expect.objectContaining({ scope: "all", key: "theme", value: "dusk" }));
+    timers[0]?.();
+    await settle();
+    expect(api.sync).not.toHaveBeenCalled();
+    stop();
+  });
+
   it("rehydrates a direct account switch and ignores the old account's in-flight response", async () => {
     const { store, state } = createStore({ theme: "local" });
     const api = createApi();

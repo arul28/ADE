@@ -60,6 +60,15 @@ function current(): InvitePillPrefs {
   return prefs;
 }
 
+/**
+ * Read the saved prefs again on next use. A long-lived page that another
+ * window may have changed them under (the quick prompt pop-up, at each show)
+ * calls this so a send there counts from the saved count, not a stale one.
+ */
+export function rereadSavedInvitePill(): void {
+  prefs = null;
+}
+
 export function updateInvitePill(next: (prev: InvitePillPrefs) => InvitePillPrefs): void {
   prefs = normalize(next(current()));
   try {

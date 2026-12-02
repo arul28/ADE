@@ -37,9 +37,12 @@ import {
  * remote on the day one appears.
  *
  * `active` false stops it: the quick prompt pop-up runs it only while it is
- * on screen, and reads the saved preferences again before each start.
+ * on screen, and reads the saved preferences again before each start. It
+ * passes `readsBrainCopy`, so a show reads the brain's copy of the account's
+ * values instead of forcing a relay pull; the project window merges.
  */
-export function useAccountSettingsSync(active = true): void {
+export function useAccountSettingsSync(active = true, options: { readsBrainCopy?: boolean } = {}): void {
+  const readsBrainCopy = options.readsBrainCopy === true;
   useEffect(() => {
     if (!active) return undefined;
     let signedIn = false;
@@ -58,6 +61,7 @@ export function useAccountSettingsSync(active = true): void {
       .catch(() => undefined);
     const stop = startAccountSettingsSync({
       store: rootAppStoreApi,
+      readsBrainCopy,
       getApi: () => window.ade?.accountSettings ?? null,
       isSignedIn: () => signedIn,
       getAccountUserId: () => accountUserId,
@@ -103,5 +107,5 @@ export function useAccountSettingsSync(active = true): void {
       registerAccountSettingsSync(null);
       stop();
     };
-  }, [active]);
+  }, [active, readsBrainCopy]);
 }
