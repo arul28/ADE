@@ -16,7 +16,7 @@ services are in [pty-and-sessions.md](./pty-and-sessions.md).
 | `useWorkMachineRouter.ts` | The one per-session routing authority (`pinForSession`, `resolveSessionRuntimePin`). |
 | `SessionListPane.tsx` | The list: lane/status/time grouping, quiet tails, Focus shelf, filters, bulk bar, board swap. |
 | `SessionCard.tsx`, `SessionHoverCard`, `shared/sessionStatusPresentation.ts` | The three-line row, its status label and hover card. |
-| `workLaneFocus.ts`, `useTurnStallClock.ts` (`renderer/lib/`) | `summarizeLaneFocus` / `workFocusQueue`: the one Focus rule; stall re-render clock. |
+| `workLaneFocus.ts`, `useTurnStallClock.ts` (`renderer/lib/`) | `summarizeLaneFocus` / `workFocusQueueBuckets`: the one Focus rule; stall re-render clock. |
 | `useWorkFocusGrid.ts`, `useWorkFocusQueueReport.ts`, `WorkFocusGrid.tsx` | The Focus grid. |
 | `WorkKanbanBoard.tsx`, `sessionBoardMoveUi.ts` | The board view and board moves with undo. |
 | `workLaneOrder.ts`, `useWorkLaneReorder.ts`, `workSessionFilters.ts`, `WorkFilterPanel.tsx` | Lane tiers and sort; chip filters. |
