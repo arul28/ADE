@@ -19,8 +19,8 @@ export type WorkSessionSelection = {
   binding?: OpenProjectBinding;
 };
 
-/** How long a select request waits for the Work tab to mount. */
-const PENDING_SELECTION_TTL_MS = 30_000;
+/** How long a select request waits for the Work tab to mount, and for its chat to load there. */
+export const PENDING_SELECTION_TTL_MS = 30_000;
 let pendingSelection: { selection: WorkSessionSelection; at: number } | null = null;
 
 /**

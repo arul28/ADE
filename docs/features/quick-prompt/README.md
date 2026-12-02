@@ -143,7 +143,9 @@ in the Focus grid, focuses the chat's tile or leaves the grid when it has none,
 as a row click does (`revealInFocusGrid`). It waits to say "no tile" until
 Work's lists have the chat and the sidebar has reported its queue, so a
 request taken on Work's first mount never turns the saved grid setting off
-against an empty queue. Work mounts on its first
+against an empty queue. A reveal still waiting acts only while the Open is
+the person's latest word: any press, key or wheel in that window drops it,
+and so does the request's 30 s. Work mounts on its first
 visit, so a window that has not shown it yet (on Settings since it opened)
 has no listener for the select request: `focusWorkSession` keeps a request
 nobody marked heard for 30 s, and Work takes it when it mounts

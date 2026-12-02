@@ -146,7 +146,7 @@ import { useLifecycleDecoratedSlices } from "../../state/sessionLifecycleOptimis
 import { writeClientLayout } from "../ui/clientLayoutStore";
 import { requireChatPin, withChatPin } from "../chat/chatMachinePin";
 import { plainErrorText } from "../../lib/plainError";
-import { takePendingWorkSessionSelection } from "../../lib/workSessionRequests";
+import { PENDING_SELECTION_TTL_MS, takePendingWorkSessionSelection } from "../../lib/workSessionRequests";
 import { BRAND } from "../../../shared/brand";
 import { markFoundHere } from "../../onboarding/foundFeatures";
 
@@ -335,19 +335,36 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
     return true;
   });
   // A select request's reveal not decided yet: tried again after each render
-  // (the lists and the grid's report land over the next commits). Dropped
-  // once decided, on a row click or a grid toggle, or once the person has
-  // moved to another chat.
-  const pendingGridRevealRef = useRef<{ sessionId: string; selected: boolean } | null>(null);
+  // (the lists and the grid's report land over the next commits, a chat on
+  // another machine later still). One rule: it acts only while the request
+  // is still the person's latest word. Any press, key or wheel in this window
+  // after it (a tile, the pager or roster, a row, the grid toggle, typing)
+  // drops it, and so does the select request's own 30 s. So it never turns a
+  // page or takes the keyboard from something the person chose since.
+  const pendingGridRevealRef = useRef<{ sessionId: string; until: number; stop: () => void } | null>(null);
+  const dropPendingGridReveal = useCallback(() => {
+    const pending = pendingGridRevealRef.current;
+    pendingGridRevealRef.current = null;
+    pending?.stop();
+  }, []);
+  const queueGridReveal = useCallback((sessionId: string) => {
+    dropPendingGridReveal();
+    const yieldToPerson = () => dropPendingGridReveal();
+    const events = ["pointerdown", "keydown", "wheel"] as const;
+    for (const type of events) window.addEventListener(type, yieldToPerson, { capture: true, passive: true });
+    pendingGridRevealRef.current = {
+      sessionId,
+      until: Date.now() + PENDING_SELECTION_TTL_MS,
+      stop: () => {
+        for (const type of events) window.removeEventListener(type, yieldToPerson, { capture: true });
+      },
+    };
+  }, [dropPendingGridReveal]);
+  useEffect(() => dropPendingGridReveal, [dropPendingGridReveal]);
   useEffect(() => {
     const pending = pendingGridRevealRef.current;
     if (!pending) return;
-    if (work.selectedSessionId === pending.sessionId) pending.selected = true;
-    else if (pending.selected) {
-      pendingGridRevealRef.current = null;
-      return;
-    }
-    if (revealInFocusGrid(pending.sessionId, true)) pendingGridRevealRef.current = null;
+    if (Date.now() > pending.until || revealInFocusGrid(pending.sessionId, true)) dropPendingGridReveal();
   });
   const [boardHost, setBoardHost] = useState<HTMLDivElement | null>(null);
 
@@ -537,7 +554,6 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
          early, because multi-select is a thing you do while staying on the
          board. The toggle in the toolbar is the way back. */
       if (work.workViewMode === "board") work.setWorkViewMode("list");
-      pendingGridRevealRef.current = null;
       revealInFocusGrid(id, false);
       // Opening the row IS the acknowledgement — the "woke" marker only exists
       // to explain an unexpected return, so it goes as soon as it is seen.
@@ -791,7 +807,8 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       // Opening a chat dives out of the board and into its grid tile (or out
       // of the grid), as a row click does: otherwise it is selected and not shown.
       if (work.workViewMode === "board") work.setWorkViewMode("list");
-      pendingGridRevealRef.current = revealInFocusGrid(sessionId, true) ? null : { sessionId, selected: false };
+      if (revealInFocusGrid(sessionId, true)) dropPendingGridReveal();
+      else queueGridReveal(sessionId);
       applySessionFocus(sessionId, laneHint);
       // A chat created a moment ago (a cloud agent opened from its panel, often
       // in a lane that is also new) is not in the loaded list yet. Load it,
@@ -815,7 +832,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
     const pendingSelection = takePendingWorkSessionSelection();
     if (pendingSelection) handler(new CustomEvent("ade:work:select-session", { detail: pendingSelection }));
     return () => window.removeEventListener("ade:work:select-session", handler as EventListener);
-  }, [applySessionFocus, machineRouter, refreshLanes, resolveSessionRuntimePin, revealInFocusGrid, work]);
+  }, [applySessionFocus, dropPendingGridReveal, machineRouter, queueGridReveal, refreshLanes, resolveSessionRuntimePin, revealInFocusGrid, work]);
 
   // A pane that cannot mount the menu itself (the chat actions pane's shell
   // rows) asks for it here, so there is still exactly one menu host.
@@ -2378,7 +2395,6 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
             setWorkFoldBusyLanes={work.setWorkFoldBusyLanes}
             workFocusGrid={work.workFocusGrid}
             setWorkFocusGrid={(enabled: boolean) => {
-              pendingGridRevealRef.current = null;
               if (enabled) markFoundHere("grid-view");
               work.setWorkFocusGrid(enabled);
             }}
