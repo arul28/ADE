@@ -113,9 +113,10 @@ describe("caret offsets beside chips and context cards", () => {
     const endOfFirstBlock = composerCursorOffsetAt(blocks, firstBlock.firstChild!, "line one".length);
     expect(endOfFirstBlock).toBe("line one".length);
     expect(composerPointAtCursorOffset(blocks, endOfFirstBlock)).toEqual({ node: firstBlock.firstChild, offset: "line one".length });
-    // ...and the start of the second block is after that block's newline.
+    // ...and the start of the second block is inside that block, before its
+    // content, so a chip inserted there sits on the second line.
     const startOfSecondBlock = composerCursorOffsetAt(blocks, secondBlock.firstChild!, 0);
     expect(startOfSecondBlock).toBe("line one".length + 1);
-    expect(composerPointAtCursorOffset(blocks, startOfSecondBlock)).toEqual({ node: blocks, offset: 1 });
+    expect(composerPointAtCursorOffset(blocks, startOfSecondBlock)).toEqual({ node: secondBlock, offset: 0 });
   });
 });

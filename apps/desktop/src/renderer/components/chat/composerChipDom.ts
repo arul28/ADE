@@ -267,11 +267,15 @@ export function composerPointAtCursorOffset(
       return;
     }
     node.childNodes.forEach(visit);
-    // The block's newline is the boundary after it; a caret there is the start
-    // of the next line, not the end of this one.
+    // The block's newline is the boundary after it. A caret there belongs to the
+    // start of the next block's content when one follows, so an attachment
+    // inserted there joins that line instead of becoming a line of its own.
     if (!found && (node.tagName === "DIV" || node.tagName === "P")) {
       if (remaining <= 1) {
-        found = pointAt(node, true);
+        const next = node.nextSibling;
+        found = next instanceof HTMLElement && (next.tagName === "DIV" || next.tagName === "P")
+          ? { node: next, offset: 0 }
+          : pointAt(node, true);
         return;
       }
       remaining -= 1;
