@@ -78,7 +78,11 @@ struct WorkContextCompactDivider: View {
       TimelineView(.animation(minimumInterval: 1, paused: !isInProgress)) { context in
         HStack(spacing: 6) {
           hairline
-          Image(systemName: failed ? "exclamationmark.circle" : "rectangle.compress.vertical")
+          if isInProgress {
+            DaexActivityGlyphView(kind: .compacting, tint: ADEColor.accent, height: 13)
+          } else {
+            Image(systemName: failed ? "exclamationmark.circle" : "rectangle.compress.vertical")
+          }
           // The title takes its width before the hairlines do, so a short
           // line ("Nothing to compact yet") never wraps between them.
           Button { expanded.toggle() } label: { Text(title(at: context.date)).lineLimit(1) }

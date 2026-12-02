@@ -82,8 +82,8 @@ struct WorkReasoningCard: View {
     }
   }
 
-  /// Single collapsed one-liner: caret + "Thinking"/"Thought" only. The body
-  /// stays hidden until expand — no preview line, no brain icon.
+  /// Single collapsed one-liner: live thinking glyph (or chevron once settled)
+  /// + "Thinking"/"Thought" only. The body stays hidden until expand.
   private var compactPill: some View {
     Button {
       withAnimation(ADEMotion.quick(reduceMotion: reduceMotion)) {
@@ -91,10 +91,14 @@ struct WorkReasoningCard: View {
       }
     } label: {
       HStack(spacing: 6) {
-        Image(systemName: "chevron.right")
-          .font(.system(size: 11, weight: .bold))
-          .foregroundStyle(ADEColor.textMuted)
-          .rotationEffect(isExpanded ? .degrees(90) : .degrees(0))
+        if isLive {
+          DaexActivityGlyphView(kind: .thinking, tint: ADEColor.textSecondary, height: 13)
+        } else {
+          Image(systemName: "chevron.right")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(ADEColor.textMuted)
+            .rotationEffect(isExpanded ? .degrees(90) : .degrees(0))
+        }
         Text(headerTitle)
           .font(.caption.weight(.medium))
           .foregroundStyle(isLive ? ADEColor.textSecondary : ADEColor.textMuted)

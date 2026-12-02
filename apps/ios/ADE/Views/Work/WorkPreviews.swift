@@ -1872,6 +1872,7 @@ enum ADEPreviewScreen: String, CaseIterable {
   case updateGateMachine = "update-gate-machine"
   case updateGateMachineOld = "update-gate-machine-old"
   case updateGateCloud = "update-gate-cloud"
+  case activityIndicators = "activity-indicators"
 
   /// `-adePreviewScreen <value>`. Matches the shape `simctl launch` and the
   /// Xcode scheme editor both use for launch arguments.
@@ -2262,6 +2263,56 @@ struct ADEPreviewScreenHost: View {
       MachineVersionGatePreviewHost(variant: .cloud)
     case .limitResets:
       ADEResetCreditRowsPreviewHost()
+    case .activityIndicators:
+      let iso = ISO8601DateFormatter()
+      let t0 = iso.string(from: Date().addingTimeInterval(-12))
+      let t1 = iso.string(from: Date().addingTimeInterval(-8))
+      let t2 = iso.string(from: Date().addingTimeInterval(-4))
+      NavigationStack {
+        workPreviewChatSessionView(
+          transcript: [
+            WorkChatEnvelope(
+              sessionId: WorkPreviewData.chatSummary.sessionId,
+              timestamp: t0,
+              sequence: 1,
+              event: .userMessage(
+                text: "Verify the æ-morph activity indicators across thinking, compacting, and live turns.",
+                attachments: nil,
+                turnId: "turn-live",
+                steerId: nil,
+                deliveryState: nil,
+                processed: nil
+              )
+            ),
+            WorkChatEnvelope(
+              sessionId: WorkPreviewData.chatSummary.sessionId,
+              timestamp: t1,
+              sequence: 2,
+              event: .contextCompact(
+                summary: "Pre-compact tokens: 128000",
+                isInProgress: true,
+                postTokens: nil,
+                turnId: "turn-live",
+                compactionId: "cmp-live"
+              )
+            ),
+            WorkChatEnvelope(
+              sessionId: WorkPreviewData.chatSummary.sessionId,
+              timestamp: t2,
+              sequence: 3,
+              event: .reasoning(
+                text: "Checking the shared 20 fps cadence and optical alignment across desktop, web, and iOS.",
+                turnId: "turn-live",
+                itemId: "reason-live",
+                summaryIndex: 0
+              )
+            ),
+          ],
+          isStreaming: true
+        )
+      }
+      .environmentObject(WorkPreviewData.syncService)
+      .environmentObject(WorkPreviewData.dictationController)
     }
   }
 }

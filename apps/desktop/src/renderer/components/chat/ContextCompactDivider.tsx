@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { ArrowRight, ArrowsInLineVertical, CaretDown, CircleNotch, WarningCircle } from "@phosphor-icons/react";
+import { ArrowRight, ArrowsInLineVertical, CaretDown, WarningCircle } from "@phosphor-icons/react";
 import type { AgentChatEvent } from "../../../shared/types";
 import { compactionFailLabel, formatCompactTokenCount, formatCompactDuration } from "../../../shared/contextCompaction";
 import { cn } from "../ui/cn";
+import { ActivityGlyph } from "../ui/ThinkingIndicator";
 import { useTicker } from "../../lib/ticker";
 import { BRAND } from "../../../shared/brand";
 
@@ -87,7 +88,7 @@ export function ContextCompactDivider({ event, startedAt, onRetry }: {
   } else if (running) {
     pill = (
       <span className={cn(PILL_CLASS, textSize, "border-fg/[0.08] bg-fg/[0.03] text-fg/75")}>
-        <CircleNotch size={12} weight="bold" className="shrink-0 text-accent motion-safe:animate-spin" aria-hidden />
+        <ActivityGlyph activity="compacting" className="text-accent" />
         <span className="font-medium">Compacting</span>
         {pre ? <span className={cn(NUMBER_CLASS, "text-fg/45")}>{pre}</span> : null}
         {elapsed >= 5 ? <span className={cn(NUMBER_CLASS, "text-fg/35")}>{elapsed}s</span> : null}
