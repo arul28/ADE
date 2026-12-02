@@ -18,7 +18,7 @@ import type { TimelineEvent, WIPNode } from "./timelineTypes";
 
 type TimelineGraphProps = {
   events: TimelineEvent[];
-  lanes: Array<{ id: string; name: string; color: string | null }>;
+  lanes: Array<{ id: string; name: string; color: string | null; laneType?: string | null }>;
   wipNodes: WIPNode[];
   selectedEventId: string | null;
   hoveredLaneId: string | null;

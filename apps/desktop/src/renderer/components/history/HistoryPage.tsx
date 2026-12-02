@@ -698,6 +698,7 @@ function HistoryPageContent({ active = true }: { active?: boolean } = {}) {
         id: l.id,
         name: l.name,
         color: l.color ?? null,
+        laneType: l.laneType ?? null,
       })),
     [lanes],
   );
