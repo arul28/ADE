@@ -297,6 +297,13 @@ struct WorkChatInputAttachment: Identifiable {
   /// re-uploads and re-persists; the id — and with it the tile's place and
   /// its `[Image #k]` — never changes.
   var revision: Int
+  /// Names these exact bytes in the on-disk draft cache. A new value is minted
+  /// whenever the bytes change (every init, an annotation, a revert), and a
+  /// copy that keeps its bytes keeps it, so a re-persist of unchanged bytes
+  /// finds its file by name without reading or hashing them. Unlike
+  /// `revision`, it never repeats: a restore starts `revision` over at 0, so
+  /// an edit after one could land on a stale file left by an earlier edit.
+  var cacheToken: UUID
 
   init(
     id: UUID = UUID(),
@@ -307,7 +314,8 @@ struct WorkChatInputAttachment: Identifiable {
     kind: WorkChatInputAttachmentKind = .image,
     hostRef: AgentChatFileRef? = nil,
     state: WorkChatInputAttachmentState,
-    revision: Int = 0
+    revision: Int = 0,
+    cacheToken: UUID = UUID()
   ) {
     self.id = id
     self.image = image
@@ -318,6 +326,7 @@ struct WorkChatInputAttachment: Identifiable {
     self.hostRef = hostRef
     self.state = state
     self.revision = revision
+    self.cacheToken = cacheToken
   }
 
   var isReady: Bool {
@@ -660,16 +669,36 @@ func workChatInputAttachment(
   } else {
     throw workChatDraftImageRestoreError
   }
-  guard let image = WorkChatAttachmentImagePreview.image(
-          fromDataUrl: dataUrl,
-          maxPixelSize: 2400,
+  guard let source = WorkChatAttachmentImagePreview.decodedDataUrl(
+          dataUrl,
           maxBytes: workChatInputAttachmentMaxBytes
         ),
-        var attachment = workChatInputAttachment(
-          from: image,
-          filename: workChatAttachmentDisplayName(ref),
-          id: id
+        let display = WorkChatAttachmentImagePreview.downsampledImage(
+          data: source.data,
+          maxPixelSize: 2400
         ) else {
+    throw workChatDraftImageRestoreError
+  }
+  // Keep the host's own bytes (a PNG stays a PNG) as the upload and cache
+  // copy; only the tile's picture is downsampled. A payload that does not
+  // name an image type is re-encoded, as before.
+  if source.mimeType.hasPrefix("image/") {
+    return WorkChatInputAttachment(
+      id: id,
+      image: display,
+      uploadData: source.data,
+      filename: workChatAttachmentDisplayName(ref),
+      mimeType: source.mimeType,
+      kind: .image,
+      hostRef: ref,
+      state: .ready
+    )
+  }
+  guard var attachment = workChatInputAttachment(
+    from: display,
+    filename: workChatAttachmentDisplayName(ref),
+    id: id
+  ) else {
     throw workChatDraftImageRestoreError
   }
   attachment.hostRef = ref
@@ -1730,6 +1759,20 @@ enum WorkChatAttachmentImagePreview {
     ] as CFDictionary
     guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions) else { return nil }
     return UIImage(cgImage: cgImage)
+  }
+
+  /// The bytes and MIME type of a `data:<mime>;base64,<payload>` URL, or nil
+  /// when it is malformed or decodes past `maxBytes` (checked before the bytes
+  /// are allocated). A URL with no type reads as `application/octet-stream`.
+  static func decodedDataUrl(_ dataUrl: String, maxBytes: Int) -> (data: Data, mimeType: String)? {
+    guard dataUrl.hasPrefix("data:"), let commaIndex = dataUrl.firstIndex(of: ",") else { return nil }
+    let header = dataUrl[dataUrl.index(dataUrl.startIndex, offsetBy: 5)..<commaIndex]
+    let parameters = header.split(separator: ";", omittingEmptySubsequences: false)
+    guard parameters.dropFirst().contains(where: { $0.lowercased() == "base64" }) else { return nil }
+    let declared = parameters.first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
+    let base64 = String(dataUrl[dataUrl.index(after: commaIndex)...])
+    guard let data = base64DecodedImageData(base64, maxBytes: maxBytes) else { return nil }
+    return (data, declared.isEmpty ? "application/octet-stream" : declared)
   }
 
   static func image(

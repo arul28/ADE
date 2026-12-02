@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Component, Suspense, lazy, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { PencilSimple, X } from "@phosphor-icons/react";
 import type { OpenProjectBinding } from "../../../shared/types/core";
 import { createMonacoModelRegistry } from "../files/monacoModelRegistry";
@@ -13,6 +13,7 @@ import {
   type AttachmentViewerTarget,
 } from "./attachmentViewerTarget";
 import { Dialog } from "../ui/dialog";
+import { Banner } from "../ui/notice";
 import { useChatImageReader, useChatPaneScope } from "./agentChatApi";
 import { useAppearanceStore } from "../../state/appearanceStore";
 import { plainErrorText } from "../../lib/plainError";
@@ -211,7 +212,6 @@ export function ChatAttachmentPreviewModal({
     setEditedImageUrl(`data:${result.mimeType};base64,${result.data}`);
     setViewerEpoch((n) => n + 1);
     setAnnotating(false);
-    closeButtonRef.current?.focus({ preventScroll: true });
   };
 
   const revertAnnotation = async () => {
@@ -220,13 +220,19 @@ export function ChatAttachmentPreviewModal({
     setEditedImageUrl(null);
     setViewerEpoch((n) => n + 1);
     setAnnotating(false);
-    closeButtonRef.current?.focus({ preventScroll: true });
   };
 
-  const stopAnnotating = () => {
-    setAnnotating(false);
-    closeButtonRef.current?.focus({ preventScroll: true });
-  };
+  const stopAnnotating = () => setAnnotating(false);
+
+  // Leaving the annotator (Done, Revert, Cancel) hands focus back to Close,
+  // once Close is rendered again: it is `hidden` while annotating, and a
+  // hidden button can't take focus.
+  const wasAnnotatingRef = useRef(annotating);
+  useEffect(() => {
+    const was = wasAnnotatingRef.current;
+    wasAnnotatingRef.current = annotating;
+    if (was && !annotating) closeButtonRef.current?.focus({ preventScroll: true });
+  }, [annotating]);
 
   // Escape closes — but a viewer that answers Escape itself (Monaco's find
   // widget) stops it at its own node, so the close listens where the viewer
@@ -312,27 +318,29 @@ export function ChatAttachmentPreviewModal({
         </div>
         <div className={annotating ? "flex min-h-0 flex-1 flex-col" : "min-h-0 flex-1"}>
           {annotating && annotation ? (
-            <Suspense
-              fallback={(
-                <Centered>
-                  <span className="flex flex-col items-center gap-3">
-                    <span>Opening {title}…</span>
-                    <button type="button" className="kit-btn kit-btn-ghost" data-size="sm" onClick={stopAnnotating}>
-                      Cancel
-                    </button>
-                  </span>
-                </Centered>
-              )}
-            >
-              <ImageAnnotator
-                loadImageDataUrl={loadAnnotationSource}
-                title={title}
-                canRevertToOriginal={annotation.canRevertToOriginal === true}
-                onSave={saveAnnotation}
-                onRevertToOriginal={annotation.onRevertToOriginal ? revertAnnotation : undefined}
-                onCancel={stopAnnotating}
-              />
-            </Suspense>
+            <AnnotatorErrorBoundary onBack={stopAnnotating}>
+              <Suspense
+                fallback={(
+                  <Centered>
+                    <span className="flex flex-col items-center gap-3">
+                      <span>Opening {title}…</span>
+                      <button type="button" className="kit-btn kit-btn-ghost" data-size="sm" onClick={stopAnnotating}>
+                        Cancel
+                      </button>
+                    </span>
+                  </Centered>
+                )}
+              >
+                <ImageAnnotator
+                  loadImageDataUrl={loadAnnotationSource}
+                  title={title}
+                  canRevertToOriginal={annotation.canRevertToOriginal === true}
+                  onSave={saveAnnotation}
+                  onRevertToOriginal={annotation.onRevertToOriginal ? revertAnnotation : undefined}
+                  onCancel={stopAnnotating}
+                />
+              </Suspense>
+            </AnnotatorErrorBoundary>
           ) : editedImageUrl ? (
             <div className="flex h-full items-center justify-center p-4">
               <img
@@ -388,7 +396,40 @@ async function openHereOutsideWorkspaces(path: string): Promise<AttachmentViewer
   }
 }
 
-function Centered({ children, tone }: { children: React.ReactNode; tone?: "danger" }) {
+/**
+ * Keeps the preview open when the annotator can't load (its lazy chunk failed
+ * to download) or throws while rendering: an inline error with a way back to
+ * the preview, instead of the error taking the dialog and the transcript down.
+ * The boundary unmounts with the annotator, so the next Annotate tries again.
+ */
+class AnnotatorErrorBoundary extends Component<{ onBack: () => void; children: ReactNode }, { message: string | null }> {
+  state: { message: string | null } = { message: null };
+
+  static getDerivedStateFromError(error: unknown): { message: string } {
+    return { message: plainErrorText(error, "The markup tools couldn't load.") };
+  }
+
+  render(): ReactNode {
+    if (this.state.message == null) return this.props.children;
+    return (
+      <Centered>
+        <Banner
+          layout="inline"
+          testId="chat-attachment-annotator-error"
+          model={{
+            id: "annotator-load-error",
+            tone: "error",
+            title: "The markup tools couldn't open",
+            detail: this.state.message,
+            actions: [{ label: "Back to preview", onClick: this.props.onBack }],
+          }}
+        />
+      </Centered>
+    );
+  }
+}
+
+function Centered({ children, tone }: { children: ReactNode; tone?: "danger" }) {
   return (
     <div
       className={`flex h-full items-center justify-center p-6 text-center text-sm ${

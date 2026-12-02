@@ -5757,7 +5757,8 @@ function AgentChatComposerImpl({
    *  4. Uploading tokens take their pending record's state; one whose record
    *     is gone (removed, cancelled) leaves, unless its chip is still queued.
    *     A placeholder in the text (a draft rebuilt mid-upload) becomes the
-   *     uploading token again while its record lives, and goes otherwise.
+   *     uploading token again while its record lives or its chip is still
+   *     queued, and goes otherwise.
    */
   const reconcileAttachmentChipsInEditor = useCallback((editor: HTMLElement): boolean => {
     const current = attachmentsRef.current;
@@ -5766,6 +5767,11 @@ function AgentChatComposerImpl({
     const indexByPath = new Map(current.map((attachment, index) => [attachment.path, index]));
     let changed = syncAttachmentChipNodes(editor);
     const pendingRecords = new Map(pendingImageAttachmentsRef.current.map((entry) => [entry.id, entry]));
+    // Uploads whose record is done but whose chip still waits for the
+    // attachment to reach the tray: their placeholder is where that chip goes.
+    const queuedPendingIds = new Set(queuedAttachmentChipsRef.current.flatMap((entry) => (
+      entry.placement.kind === "pending" ? [entry.placement.pendingId] : []
+    )));
 
     if (current.length || hasPendingAttachmentToken(editor.textContent ?? "")) {
       const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT, {
@@ -5800,9 +5806,12 @@ function AgentChatComposerImpl({
           }
         }
         for (const placeholder of parsePendingAttachmentTokens(text)) {
-          const record = pendingRecords.get(placeholder.pendingId);
-          const live = record && !hydratedPendingIds.has(record.id) && !findPendingAttachmentChip(editor, record.id);
-          if (live) hydratedPendingIds.add(record.id);
+          const id = placeholder.pendingId;
+          // The record, or (its upload finished, the chip still queued) a
+          // stand-in that keeps the spot until the attachment lands.
+          const record = pendingRecords.get(id) ?? (queuedPendingIds.has(id) ? { id, name: "image" } : undefined);
+          const live = record && !hydratedPendingIds.has(id) && !findPendingAttachmentChip(editor, id);
+          if (live) hydratedPendingIds.add(id);
           const end = text[placeholder.end] === " " ? placeholder.end + 1 : placeholder.end;
           segments.push({ start: placeholder.start, end: live ? placeholder.end : end, node: live ? createPendingAttachmentChipNode(record) : null });
         }

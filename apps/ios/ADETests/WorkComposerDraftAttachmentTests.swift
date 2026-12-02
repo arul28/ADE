@@ -680,18 +680,31 @@ final class WorkComposerDraftAttachmentTests: XCTestCase {
   func testAReleasedUploadLandingLateDoesNotOverwriteItsReplacement() async {
     let id = UUID()
     let uploads = WorkComposerAttachmentUploads.shared
+    var staleStarted: CheckedContinuation<Void, Never>?
     var releaseStale: CheckedContinuation<Void, Never>?
-    defer { uploads.release([id]) }
+    var staleReturning: CheckedContinuation<Void, Never>?
+    defer {
+      releaseStale?.resume()
+      uploads.release([id])
+    }
 
     uploads.begin(id: id) {
       await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
         releaseStale = continuation
+        staleStarted?.resume()
+        staleStarted = nil
       }
+      staleReturning?.resume()
+      staleReturning = nil
       return AgentChatFileRef(path: "/stale.jpg", type: "image")
     }
-    for _ in 0..<20 where releaseStale == nil {
-      await Task.yield()
+    // Wait until the stale upload is parked, genuinely in flight.
+    if releaseStale == nil {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        staleStarted = continuation
+      }
     }
+    XCTAssertNotNil(releaseStale)
     uploads.release([id])
     uploads.begin(id: id) {
       AgentChatFileRef(path: "/annotated.jpg", type: "image")
@@ -699,11 +712,17 @@ final class WorkComposerDraftAttachmentTests: XCTestCase {
     let fresh = await uploads.resolve(id, timeoutNanoseconds: 5_000_000_000)
     XCTAssertEqual(fresh, .ref(AgentChatFileRef(path: "/annotated.jpg", type: "image")))
 
-    releaseStale?.resume()
-    releaseStale = nil
-    for _ in 0..<20 {
-      await Task.yield()
+    // Release the stale upload and wait for it to return. Everything here is
+    // on the main actor: the job that resumes this test is queued first, then
+    // the same job finishes the upload and queues the tracker's completion
+    // handler. One main-actor hop queued after that handler therefore resumes
+    // only once the handler has run.
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      staleReturning = continuation
+      releaseStale?.resume()
+      releaseStale = nil
     }
+    await Task { @MainActor in }.value
     XCTAssertEqual(uploads.ref(for: id)?.path, "/annotated.jpg")
   }
 

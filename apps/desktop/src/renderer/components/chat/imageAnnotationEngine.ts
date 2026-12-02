@@ -707,7 +707,8 @@ function markHitDistance(
 
 /**
  * The mark the eraser takes at `point`: lowest `HIT_RANK` first, then the
- * nearest, then the topmost. Null when nothing is within `tolerance`.
+ * nearest, then the topmost, among marks not hidden under a blur that covers
+ * the point. Null when nothing is within `tolerance`.
  */
 export function hitTestMarks(
   marks: readonly AnnotationMark[],
@@ -725,6 +726,10 @@ export function hitTestMarks(
     if (!best || rank < best.rank || (rank === best.rank && distance < best.distance)) {
       best = { mark, rank, distance };
     }
+    // A blur covering the point hides every mark drawn before (under) it: the
+    // eraser must take the redaction, never a mark the user can't see through
+    // it. Marks drawn after (above) it were already weighed.
+    if (mark.kind === "blur" && insideRect(point, mark.rect)) break;
   }
   return best?.mark ?? null;
 }

@@ -15047,7 +15047,16 @@ export function AgentChatPane({
   // directly with no status banner. If the inline open was skipped because this
   // pane remounted mid-launch, this effect opens the ready job from whichever
   // instance is mounted.
-  const clearDraftLaunchComposer = useCallback((snapshot: DraftLaunchSnapshot) => {
+  const clearDraftLaunchComposer = useCallback((
+    snapshot: DraftLaunchSnapshot,
+    /**
+     * `preserveOriginals`: the launch is not confirmed yet (a new lane still
+     * being set up), so the sent pictures keep their pre-annotation originals;
+     * a failed setup puts the draft back with Revert to original still there.
+     * The caller clears them once the launch is confirmed.
+     */
+    options: { preserveOriginals?: boolean } = {},
+  ) => {
     const clearSubmittedContent = (saved: ComposerDraftStorageSnapshot): ComposerDraftStorageSnapshot => {
       const attachmentResult = removeSubmittedDraftItemsById(
         saved.attachments,
@@ -15154,7 +15163,7 @@ export function AgentChatPane({
       sameStoredDraftItem,
     );
     setAttachmentsRenumbered(liveAttachmentResult.items);
-    clearSentAttachmentOriginals(snapshot.attachmentDraftIds ?? [], liveAttachmentResult.ids);
+    if (!options.preserveOriginals) clearSentAttachmentOriginals(snapshot.attachmentDraftIds ?? [], liveAttachmentResult.ids);
     setContextAttachments((current) => removeSubmittedDraftItems(current, snapshot.contextAttachments, sameStoredDraftItem));
     setIosElementContextItems((current) => removeSubmittedDraftItems(current, snapshot.iosContextItems, sameStoredDraftItem));
     setAppControlContextItems((current) => removeSubmittedDraftItems(current, snapshot.appControlContextItems, sameStoredDraftItem));
@@ -16123,7 +16132,10 @@ export function AgentChatPane({
         ...(newDraftMarkAtSend ? { newDraftMarkAtSend } : {}),
         onUnsupported,
       }).then((outcome) => {
-        if (outcome === "started") sentPromptHistory.record(snapshot.text);
+        if (outcome === "started") {
+          sentPromptHistory.record(snapshot.text);
+          clearSentAttachmentOriginals(snapshot.attachmentDraftIds ?? [], attachmentDraftIdsRef.current);
+        }
       });
     } else {
       registerChatLaunchLocalRecord(launchId, {
@@ -16149,7 +16161,8 @@ export function AgentChatPane({
     }
     // CLI keeps the prompt until the session exists (see the effect above).
     // A chat opens its thread now, so the composer can clear with it.
-    if (kind !== "cli") clearDraftLaunchComposer(snapshot);
+    // The pictures keep their originals until the launch is confirmed below.
+    if (kind !== "cli") clearDraftLaunchComposer(snapshot, { preserveOriginals: true });
     if (opensNow) {
       openLaunchedDraftSession({ laneId: newLaneId, laneName, sessionId: launchId, draftKind: "chat" });
     }
@@ -16165,6 +16178,7 @@ export function AgentChatPane({
       if (outcome === "started") {
         recordStartOnLastMachine(startedOn.tabId, startedOn.machineKey);
         sentPromptHistory.record(snapshot.text);
+        clearSentAttachmentOriginals(snapshot.attachmentDraftIds ?? [], attachmentDraftIdsRef.current);
       }
     });
     return true;
@@ -18902,7 +18916,9 @@ export function AgentChatPane({
     const cloudWake = selectedSessionId ? markCloudWakeForSend(selectedSessionId, chatRuntimePinRef.current) : null;
     if (!deferComposerClear) {
       lastUserDraftTextRef.current = "";
-      setDraft("");
+      // An image still uploading keeps its placeholder, so it lands in the
+      // next message; a send with no upload in flight clears to "".
+      setDraft(draftTextLeftAfterSend(liveDraftRef.current, draftSnapshot));
       forgetSentDraft(draftsPerSessionRef.current, selectedSessionId);
       setAttachments(keepEmptyArray);
       setContextAttachments(keepEmptyArray);
@@ -19312,6 +19328,13 @@ export function AgentChatPane({
         // steer was out stays, the dropped message's files join it, and its
         // `[Image #k]` tokens are renumbered for the merged list so each still
         // names its own file.
+        // A pane that moved on to another chat while the steer was out does
+        // not get this chat's words and files: they go back in the sending
+        // chat's saved draft instead.
+        if (draftStorageKeyAtSend !== composerDraftStorageKeyRef.current) {
+          putUnsentSendInSavedDraft(draftStorageKeyAtSend, unsentRestoreAtSend);
+          return null;
+        }
         mergeRestoredIntoComposer({
           text: draftSnapshot,
           attachments: attachmentsSnapshot,
@@ -19983,7 +20006,16 @@ export function AgentChatPane({
     // restores it when delivery failed, because a failed response leaves the
     // card open and still asking.
     if (!selectedSessionId || !pendingInput) return false;
-    return await handleApproval(pendingInput.itemId, decision, responseText, answers, {
+    // An answer typed in the composer may still hold an uploading image's
+    // placeholder; it names nothing the agent can read, so it never goes out.
+    const cleanAnswers = answers
+      ? Object.fromEntries(Object.entries(answers).map(([key, value]) => [
+        key,
+        Array.isArray(value) ? value.map(stripPendingAttachmentTokens) : stripPendingAttachmentTokens(value),
+      ]))
+      : answers;
+    const cleanResponseText = typeof responseText === "string" ? stripPendingAttachmentTokens(responseText) : responseText;
+    return await handleApproval(pendingInput.itemId, decision, cleanResponseText, cleanAnswers, {
       inlineError: cardShowsOwnError(readNativeInputCard(pendingInput.request)),
     });
   }, [handleApproval, pendingInput, selectedSessionId]);

@@ -627,10 +627,10 @@ enum WorkComposerDraftAttachmentCache {
   /// them. Deleting first left a committed entry naming a file that was gone
   /// whenever the app died between the two steps.
   ///
-  /// A file is named by its attachment id, the bytes' `revision` and their
-  /// size, so a re-persist of bytes already on disk (an upload landing, a
-  /// tray change elsewhere) rewrites nothing and hashes nothing, and an
-  /// annotation under the same id gets a new file. This runs on the main
+  /// A file is named by its attachment id and the bytes' `cacheToken`, so a
+  /// re-persist of bytes already on disk (an upload landing, a tray change
+  /// elsewhere) rewrites nothing and hashes nothing, and an annotation or a
+  /// revert under the same id gets a new file that no stale one can share. This runs on the main
   /// actor on every tray change, so it must never read or digest the bytes it
   /// already holds: up to 50 MB per tile.
   @discardableResult
@@ -650,7 +650,7 @@ enum WorkComposerDraftAttachmentCache {
       // on leave — this tier is a best-effort cache the OS may reclaim — but
       // the ones that fit are kept.
       guard totalBytes + data.count <= maxBytesPerKey else { continue }
-      let name = workDraftCacheFileName(attachment, byteCount: data.count)
+      let name = workDraftCacheFileName(attachment)
       let url = directory.appendingPathComponent(name)
       if !FileManager.default.fileExists(atPath: url.path) {
         do {
@@ -688,11 +688,22 @@ enum WorkComposerDraftAttachmentCache {
     }
   }
 
-  /// `<id>-r<revision>-<bytes>`. The revision changes whenever the bytes are
-  /// replaced under the same id; the size guards the one case it cannot
-  /// (a restore starts every tile back at revision 0).
-  private static func workDraftCacheFileName(_ attachment: WorkChatInputAttachment, byteCount: Int) -> String {
-    "\(attachment.id.uuidString)-r\(attachment.revision)-\(byteCount)"
+  /// `<id>-<cacheToken>`. The token is minted whenever the bytes are
+  /// replaced under the same id and is never reused, so a name can only ever
+  /// hold the bytes it was first written with.
+  private static func workDraftCacheFileName(_ attachment: WorkChatInputAttachment) -> String {
+    "\(attachment.id.uuidString)-\(attachment.cacheToken.uuidString)"
+  }
+
+  /// The token a cache file's name carries, so bytes read back keep naming
+  /// the same file and the next persist does not write them again. Names in
+  /// an older format carry none; those bytes get a new token and file once.
+  private static func workDraftCacheToken(fromFileName name: String) -> UUID? {
+    let idLength = 36
+    guard name.count == idLength * 2 + 1 else { return nil }
+    let separator = name.index(name.startIndex, offsetBy: idLength)
+    guard name[separator] == "-" else { return nil }
+    return UUID(uuidString: String(name[name.index(after: separator)...]))
   }
 
   static func read(_ files: [StoredFile], for draftKey: String) -> [WorkChatInputAttachment] {
@@ -708,7 +719,8 @@ enum WorkComposerDraftAttachmentCache {
         filename: file.filename,
         mimeType: file.mimeType,
         kind: kind,
-        state: file.uploadFailed == true ? .uploadFailed : .ready
+        state: file.uploadFailed == true ? .uploadFailed : .ready,
+        cacheToken: workDraftCacheToken(fromFileName: file.name) ?? UUID()
       )
     }
   }

@@ -385,9 +385,13 @@ export async function flattenAnnotationsToPng(
     ctx.restore();
   }
 
+  // A canvas that can't encode (too large, out of memory) returns "data:,";
+  // that must fail here, never stage as an empty attachment.
   const dataUrl = canvas.toDataURL("image/png");
-  const comma = dataUrl.indexOf(",");
-  return { data: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl, mimeType: "image/png", width, height };
+  const prefix = "data:image/png;base64,";
+  const data = dataUrl.startsWith(prefix) ? dataUrl.slice(prefix.length) : "";
+  if (!data) throw new Error("Couldn't encode the annotated image.");
+  return { data, mimeType: "image/png", width, height };
 }
 
 /** Decodes a data URL (or any URL the renderer may load) into an image element. */

@@ -52,10 +52,16 @@ export function cursorFor(tool: AnnotationTool): string {
 }
 
 export function cropHandleAt(rect: AnnotationRect, point: AnnotationPoint, tolerance: number): CropHandle | null {
-  const left = Math.abs(point.x - rect.x) <= tolerance;
-  const right = Math.abs(point.x - (rect.x + rect.width)) <= tolerance;
-  const top = Math.abs(point.y - rect.y) <= tolerance;
-  const bottom = Math.abs(point.y - (rect.y + rect.height)) <= tolerance;
+  const toLeft = Math.abs(point.x - rect.x);
+  const toRight = Math.abs(point.x - (rect.x + rect.width));
+  const toTop = Math.abs(point.y - rect.y);
+  const toBottom = Math.abs(point.y - (rect.y + rect.height));
+  // On a crop smaller than twice the tolerance both edges of an axis are in
+  // reach; the nearer one wins, so the east/south edge stays draggable.
+  const left = toLeft <= tolerance && toLeft <= toRight;
+  const right = toRight <= tolerance && !left;
+  const top = toTop <= tolerance && toTop <= toBottom;
+  const bottom = toBottom <= tolerance && !top;
   const withinX = point.x >= rect.x - tolerance && point.x <= rect.x + rect.width + tolerance;
   const withinY = point.y >= rect.y - tolerance && point.y <= rect.y + rect.height + tolerance;
   if (!withinX || !withinY) return null;

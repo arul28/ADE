@@ -124,11 +124,19 @@ const CROP_HANDLE_SCREEN_PX = 10;
 
 type ViewMapping = { scale: number; left: number; top: number };
 
-type Gesture =
+/**
+ * A drag in progress. `pointerId` is the pointer that started it: a second
+ * finger or pen never starts, moves or ends another pointer's drag.
+ */
+type Gesture = (
   | { kind: "stroke"; tool: "pen" | "highlighter"; points: AnnotationPoint[]; size: number; color: string }
   | { kind: "shape"; tool: "arrow" | "rectangle" | "ellipse" | "blur"; anchor: AnnotationPoint; current: AnnotationPoint; size: number; color: string }
   | { kind: "erase"; ids: Set<string> }
-  | { kind: "crop"; handle: CropHandle | "new"; origin: AnnotationPoint; start: AnnotationRect };
+  | { kind: "crop"; handle: CropHandle | "new"; origin: AnnotationPoint; start: AnnotationRect }
+) & { pointerId: number };
+
+/** Minimum width of the live label field, in screen pixels. */
+const TEXT_FIELD_MIN_WIDTH = 80;
 
 /** `layoutBounds` is the rect the label was placed in (the crop, or the whole image). */
 type TextDraft = { at: AnnotationPoint; value: string; color: string; fontSize: number; layoutBounds: AnnotationRect };
@@ -392,6 +400,9 @@ function AnnotatorWorkspace({
   // ---- text labels ----
 
   const commitText = useCallback(() => {
+    // No edit lands while a save or revert is in flight: the PNG being
+    // written (or the original being put back) is what the user chose.
+    if (busyRef.current) return;
     const draft = textDraftRef.current;
     if (!draft) return;
     setTextDraft(null);
@@ -404,6 +415,7 @@ function AnnotatorWorkspace({
   // ---- tools ----
 
   const setTool = useCallback((next: AnnotationTool) => {
+    if (busyRef.current) return;
     if (textDraft) commitText();
     setToolState((current) => {
       if (current !== "crop") lastDrawingToolRef.current = current;
@@ -414,28 +426,38 @@ function AnnotatorWorkspace({
   }, [commitText, doc.crop, doc.width, doc.height, textDraft]);
 
   const leaveCrop = useCallback(() => {
+    if (busyRef.current) return;
     setCropDraft(null);
     setToolState(lastDrawingToolRef.current === "crop" ? "pen" : lastDrawingToolRef.current);
   }, []);
 
   const applyCrop = () => {
+    if (busyRef.current) return;
     if (cropDraft) setState((previous) => setCrop(previous, cropDraft));
     leaveCrop();
     focusRoot();
   };
 
   const resetCrop = () => {
+    if (busyRef.current) return;
     setState((previous) => setCrop(previous, null));
     setCropDraft({ x: 0, y: 0, width: doc.width, height: doc.height });
     focusRoot();
   };
 
   const doUndo = () => {
+    if (busyRef.current) return;
     if (textDraft) cancelText();
     setState(undo);
   };
-  const doRedo = () => setState(redo);
-  const doClear = () => setState(clearMarks);
+  const doRedo = () => {
+    if (busyRef.current) return;
+    setState(redo);
+  };
+  const doClear = () => {
+    if (busyRef.current) return;
+    setState(clearMarks);
+  };
 
   // ---- save / revert / cancel ----
 
@@ -534,6 +556,15 @@ function AnnotatorWorkspace({
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (isTypingTarget(event.target)) return;
+    if (busyRef.current) {
+      // Nothing changes while a save or revert runs, and Escape must not
+      // close the dialog around it either.
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
     const mod = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
     if (event.key === "Escape") {
@@ -637,7 +668,9 @@ function AnnotatorWorkspace({
   };
 
   const handlePointerDown = (event: ReactPointerEvent<SVGSVGElement>) => {
-    if (event.button !== 0 || busy) return;
+    // One drag at a time: a second pointer while one is down is ignored.
+    if (event.button !== 0 || busyRef.current || gestureRef.current) return;
+    const pointerId = event.pointerId;
     const m = mapping();
     const raw = toNatural(event.clientX, event.clientY, m);
     const point = clampPoint(raw, cropping ? view : bounds);
@@ -679,7 +712,7 @@ function AnnotatorWorkspace({
     event.currentTarget.setPointerCapture?.(event.pointerId);
     const size = strokeWidthFor(strokePreset, bounds);
     if (tool === "pen" || tool === "highlighter") {
-      const gesture: Gesture = { kind: "stroke", tool, points: [point], size, color };
+      const gesture: Gesture = { kind: "stroke", tool, points: [point], size, color, pointerId };
       gestureRef.current = gesture;
       const path = draftPathRef.current;
       if (path) {
@@ -692,11 +725,11 @@ function AnnotatorWorkspace({
       return;
     }
     if (tool === "arrow" || tool === "rectangle" || tool === "ellipse" || tool === "blur") {
-      gestureRef.current = { kind: "shape", tool, anchor: point, current: point, size, color };
+      gestureRef.current = { kind: "shape", tool, anchor: point, current: point, size, color, pointerId };
       return;
     }
     if (tool === "eraser") {
-      const gesture: Gesture = { kind: "erase", ids: new Set() };
+      const gesture: Gesture = { kind: "erase", ids: new Set(), pointerId };
       gestureRef.current = gesture;
       eraseAt(gesture, raw, m);
       return;
@@ -704,13 +737,13 @@ function AnnotatorWorkspace({
     if (tool === "crop") {
       const start = cropDraft ?? { x: 0, y: 0, width: doc.width, height: doc.height };
       const handle = cropHandleAt(start, raw, CROP_HANDLE_SCREEN_PX / m.scale);
-      gestureRef.current = { kind: "crop", handle: handle ?? "new", origin: point, start };
+      gestureRef.current = { kind: "crop", handle: handle ?? "new", origin: point, start, pointerId };
     }
   };
 
   const handlePointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
     const gesture = gestureRef.current;
-    if (!gesture) return;
+    if (!gesture || event.pointerId !== gesture.pointerId) return;
     const m = mapping();
     const native = event.nativeEvent;
     const samples = gesture.kind === "stroke" && typeof native.getCoalescedEvents === "function"
@@ -752,7 +785,7 @@ function AnnotatorWorkspace({
 
   const handlePointerUp = (event: ReactPointerEvent<SVGSVGElement>) => {
     const gesture = gestureRef.current;
-    if (!gesture) return;
+    if (!gesture || event.pointerId !== gesture.pointerId) return;
     gestureRef.current = null;
     event.currentTarget.releasePointerCapture?.(event.pointerId);
     const m = mapping();
@@ -770,7 +803,9 @@ function AnnotatorWorkspace({
     });
   };
 
-  const handlePointerCancel = () => cancelGesture();
+  const handlePointerCancel = (event: ReactPointerEvent<SVGSVGElement>) => {
+    if (gestureRef.current?.pointerId === event.pointerId) cancelGesture();
+  };
 
   // ---- text field placement ----
 
@@ -783,9 +818,14 @@ function AnnotatorWorkspace({
     const m = mapping();
     const stageRect = stage.getBoundingClientRect();
     const fontPx = Math.max(10, textDraft.fontSize * m.scale);
-    const left = m.left - stageRect.left + (textDraft.at.x - view.x) * m.scale;
+    const anchorLeft = m.left - stageRect.left + (textDraft.at.x - view.x) * m.scale;
+    // The field is at least TEXT_FIELD_MIN_WIDTH wide; near the right edge it
+    // slides left so it stays inside the stage. Only the field moves: the
+    // label's anchor (`textDraft.at`) is unchanged, and the final layout
+    // slides it inside the image the same way.
+    const left = Math.max(0, Math.min(anchorLeft, stageRect.width - TEXT_FIELD_MIN_WIDTH));
     const top = m.top - stageRect.top + (textDraft.at.y - view.y) * m.scale - fontPx * 0.65;
-    const maxWidth = Math.max(80, m.left - stageRect.left + (bounds.x + bounds.width - view.x) * m.scale - left - 4);
+    const maxWidth = Math.max(TEXT_FIELD_MIN_WIDTH, m.left - stageRect.left + (bounds.x + bounds.width - view.x) * m.scale - left - 4);
     const outline = contrastColor(textDraft.color);
     return {
       left,
@@ -829,12 +869,13 @@ function AnnotatorWorkspace({
           ))}
         </div>
         <div className="flex items-center gap-1" role="radiogroup" aria-label="Color">
-          {ANNOTATION_COLORS.map((entry) => (
+          {ANNOTATION_COLORS.map((entry, index) => (
             <button
               key={entry.id}
               type="button"
               role="radio"
               aria-checked={color === entry.value}
+              tabIndex={color === entry.value ? 0 : -1}
               aria-label={entry.label}
               title={entry.label}
               className={cn(
@@ -844,28 +885,33 @@ function AnnotatorWorkspace({
                   : "border-fg/20 hover:border-fg/45",
               )}
               style={{ background: entry.value }}
-              onClick={() => {
+              onClick={(event) => {
                 setColor(entry.value);
-                focusRoot();
+                // A pointer click hands the keys back to the canvas; Space on
+                // the focused radio keeps focus in the group.
+                if (event.detail !== 0) focusRoot();
               }}
+              onKeyDown={(event) => handleRadioKeyDown(event, index, ANNOTATION_COLORS.length, (next) => setColor(ANNOTATION_COLORS[next]!.value))}
             />
           ))}
         </div>
         <div className="kit-seg" role="radiogroup" aria-label="Stroke">
-          {ANNOTATION_STROKE_PRESETS.map((entry) => (
+          {ANNOTATION_STROKE_PRESETS.map((entry, index) => (
             <button
               key={entry.id}
               type="button"
               role="radio"
               aria-checked={strokePreset === entry.id}
+              tabIndex={strokePreset === entry.id ? 0 : -1}
               aria-label={`${entry.label} stroke`}
               title={`${entry.label} stroke`}
               className="inline-grid place-items-center"
               style={{ width: 26, padding: 0 }}
-              onClick={() => {
+              onClick={(event) => {
                 setStrokePreset(entry.id);
-                focusRoot();
+                if (event.detail !== 0) focusRoot();
               }}
+              onKeyDown={(event) => handleRadioKeyDown(event, index, ANNOTATION_STROKE_PRESETS.length, (next) => setStrokePreset(ANNOTATION_STROKE_PRESETS[next]!.id))}
             >
               <span className="block rounded-full bg-current" style={{ width: entry.width + 2, height: entry.width + 2 }} />
             </button>
@@ -976,8 +1022,8 @@ function AnnotatorWorkspace({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
-          onLostPointerCapture={() => {
-            if (gestureRef.current) cancelGesture();
+          onLostPointerCapture={(event) => {
+            if (gestureRef.current?.pointerId === event.pointerId) cancelGesture();
           }}
         >
           <defs>
@@ -1010,7 +1056,7 @@ function AnnotatorWorkspace({
             className="absolute resize-none overflow-hidden border-0 bg-transparent p-0 leading-tight outline-none placeholder:text-white/45"
             style={{
               ...textFieldStyle,
-              minWidth: 80,
+              minWidth: TEXT_FIELD_MIN_WIDTH,
               fieldSizing: "content",
             } as CSSProperties}
             onChange={(event) => {
@@ -1067,6 +1113,29 @@ function finishGesture(gesture: Exclude<Gesture, { kind: "crop" }>, scale: numbe
 
 function applyFinishedGesture(state: AnnotationState, finished: FinishedGesture): AnnotationState {
   return finished.kind === "add" ? addMark(state, finished.mark) : eraseMarks(state, finished.ids);
+}
+
+/**
+ * Arrow keys inside a radio group: Left/Up picks the previous option and
+ * Right/Down the next (wrapping), and focus moves to the newly picked radio,
+ * as the ARIA radio group pattern expects.
+ */
+function handleRadioKeyDown(
+  event: ReactKeyboardEvent<HTMLButtonElement>,
+  index: number,
+  count: number,
+  select: (next: number) => void,
+): void {
+  let step = 0;
+  if (event.key === "ArrowLeft" || event.key === "ArrowUp") step = -1;
+  else if (event.key === "ArrowRight" || event.key === "ArrowDown") step = 1;
+  if (step === 0 || count === 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const next = (index + step + count) % count;
+  select(next);
+  const radios = event.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role="radio"]');
+  radios?.[next]?.focus({ preventScroll: true });
 }
 
 function textMarkFromDraft(draft: TextDraft): AnnotationMark | null {

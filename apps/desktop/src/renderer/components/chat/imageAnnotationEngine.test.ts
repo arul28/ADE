@@ -124,7 +124,8 @@ describe("eraser hit testing", () => {
   it.each([
     { name: "a thin arrow inside a freehand loop", marks: [arrow("arrow", [200, 250], [300, 250]), loop], at: [250, 251], want: "arrow" },
     { name: "an arrow drawn under a loop still wins near its ink", marks: [arrow("arrow", [90, 250], [300, 250]), loop], at: [101, 250], want: "arrow" },
-    { name: "a callout over a redaction", marks: [callout("badge", 1, [200, 200]), blur("redact", { x: 150, y: 150, width: 200, height: 200 })], at: [205, 200], want: "badge" },
+    { name: "a callout over a redaction", marks: [blur("redact", { x: 150, y: 150, width: 200, height: 200 }), callout("badge", 1, [200, 200])], at: [205, 200], want: "badge" },
+    { name: "a redaction over the callout it hides", marks: [callout("badge", 1, [200, 200]), blur("redact", { x: 150, y: 150, width: 200, height: 200 })], at: [205, 200], want: "redact" },
     { name: "a redaction hit anywhere inside", marks: [blur("redact", { x: 150, y: 150, width: 200, height: 200 })], at: [300, 300], want: "redact" },
     { name: "a loop by its ink, not its bounds", marks: [loop], at: [250, 250], want: null },
     { name: "a loop near its stroke", marks: [loop], at: [250, 104], want: "loop" },
@@ -197,12 +198,30 @@ describe("redaction", () => {
 
 describe("geometry", () => {
   it("draws a freehand stroke as midpoint quadratic curves from its first to its last point", () => {
-    const d = smoothStrokePath([{ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 20, y: 0 }, { x: 30, y: 10 }]);
-    expect(d.startsWith("M0 0")).toBe(true);
-    expect(d.match(/Q/g)).toHaveLength(2);
-    expect(d).toContain("Q10 10 15 5");
-    expect(d.endsWith("L30 10")).toBe(true);
-    expect(smoothStrokePath([{ x: 5, y: 5 }])).toBe("M5 5L5 5");
+    // Reads the path's geometry (commands and their numbers), not its spelling.
+    const parse = (d: string) => Array.from(d.matchAll(/([MLQ])([^MLQ]*)/g), ([, command, args]) => ({
+      command,
+      numbers: (args!.match(/-?\d*\.?\d+(?:e-?\d+)?/gi) ?? []).map(Number),
+    }));
+    const points = [{ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 20, y: 0 }, { x: 30, y: 10 }];
+    const segments = parse(smoothStrokePath(points));
+    expect(segments[0]).toEqual({ command: "M", numbers: [0, 0] });
+    expect(segments.at(-1)).toEqual({ command: "L", numbers: [30, 10] });
+    const curves = segments.filter((segment) => segment.command === "Q");
+    expect(curves).toHaveLength(2);
+    // Each interior sample is a control point; the curve ends halfway to the next sample.
+    curves.forEach(({ numbers }, i) => {
+      const [cx, cy, ex, ey] = numbers;
+      const control = points[i + 1]!;
+      const next = points[i + 2]!;
+      expect(cx).toBeCloseTo(control.x);
+      expect(cy).toBeCloseTo(control.y);
+      expect(ex).toBeCloseTo((control.x + next.x) / 2);
+      expect(ey).toBeCloseTo((control.y + next.y) / 2);
+    });
+    // A single sample is a dot: it starts and ends at that point.
+    const dot = parse(smoothStrokePath([{ x: 5, y: 5 }]));
+    expect(dot.map((segment) => segment.numbers)).toEqual([[5, 5], [5, 5]]);
   });
 
   it("keeps an arrowhead inside the image near an edge, and never longer than 45% of the arrow", () => {
@@ -350,7 +369,14 @@ describe("flattenAnnotationsToPng", () => {
     // Inside it (source 60..100 x 30..50 → output 20..60 x 10..30) the pixels
     // are 16px blocks: a 40x20 rect spans at most 4x3 cells of any phase.
     const inside = new Set<string>();
-    for (let y = 10; y < 30; y += 1) for (let x = 20; x < 60; x += 1) inside.add(at(x, y).join(","));
+    const alpha = (x: number, y: number) => out.pixels[(y * out.width + x) * 4 + 3];
+    for (let y = 10; y < 30; y += 1) {
+      for (let x = 20; x < 60; x += 1) {
+        inside.add(at(x, y).join(","));
+        // A redaction is fully opaque: nothing of the source shows through.
+        expect(alpha(x, y)).toBe(255);
+      }
+    }
     expect(inside.size).toBeLessThanOrEqual(12);
     // Right next to it, untouched.
     expect(at(19, 15)).toEqual([59, 35, 0]);

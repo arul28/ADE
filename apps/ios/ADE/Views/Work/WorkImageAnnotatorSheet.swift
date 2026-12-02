@@ -146,6 +146,8 @@ enum WorkImageAnnotationEdit {
     }
     originals.rememberIfAbsent(current, ownerKey: ownerKey)
     replacement.revision = current.revision + 1
+    // New bytes, new cache file name (see `cacheToken`).
+    replacement.cacheToken = UUID()
     uploads.release([id])
     var next = attachments
     next[index] = replacement
@@ -176,7 +178,8 @@ enum WorkImageAnnotationEdit {
       kind: .image,
       hostRef: nil,
       state: .ready,
-      revision: current.revision + 1
+      revision: current.revision + 1,
+      cacheToken: UUID()
     )
     return next
   }
@@ -274,9 +277,8 @@ final class WorkImageAnnotatorCanvasHost: UIView, PKCanvasViewDelegate {
     if fitted.size != canvasSize {
       // A rotation or a size class change refits the image; ink already
       // drawn scales with it so it stays on the same pixels.
-      if canvasSize.width > 0, !canvasView.drawing.strokes.isEmpty {
-        let scale = fitted.width / canvasSize.width
-        canvasView.drawing = canvasView.drawing.transformed(using: CGAffineTransform(scaleX: scale, y: scale))
+      if !canvasView.drawing.strokes.isEmpty {
+        canvasView.drawing = Self.drawing(canvasView.drawing, scaledFrom: canvasSize, to: fitted.size)
       }
       canvasSize = fitted.size
       canvasView.zoomScale = 1
@@ -321,14 +323,28 @@ final class WorkImageAnnotatorCanvasHost: UIView, PKCanvasViewDelegate {
     replaceDrawing(with: PKDrawing())
   }
 
-  private func replaceDrawing(with drawing: PKDrawing) {
+  /// Swaps in `drawing`, drawn when the canvas was `size`, and registers the
+  /// swap back. Each snapshot keeps the canvas size it was taken at: a
+  /// rotation between Clear and its undo (or redo) refits the canvas, and the
+  /// snapshot is scaled the way live ink was, so it lands on the same pixels.
+  private func replaceDrawing(with drawing: PKDrawing, drawnAt size: CGSize? = nil) {
     let current = canvasView.drawing
-    canvasView.drawing = drawing
+    let currentSize = canvasSize
+    canvasView.drawing = Self.drawing(drawing, scaledFrom: size ?? canvasSize, to: canvasSize)
     canvasView.undoManager?.registerUndo(withTarget: self) { host in
       MainActor.assumeIsolated {
-        host.replaceDrawing(with: current)
+        host.replaceDrawing(with: current, drawnAt: currentSize)
       }
     }
+  }
+
+  /// `drawing` moved from a canvas of `oldSize` to one of `newSize`. The
+  /// canvas is always the image's aspect-fit rect, so one scale covers both
+  /// axes. Unchanged when either size is not laid out yet.
+  private static func drawing(_ drawing: PKDrawing, scaledFrom oldSize: CGSize, to newSize: CGSize) -> PKDrawing {
+    guard oldSize.width > 0, newSize.width > 0, oldSize != newSize, !drawing.strokes.isEmpty else { return drawing }
+    let scale = newSize.width / oldSize.width
+    return drawing.transformed(using: CGAffineTransform(scaleX: scale, y: scale))
   }
 
   func flattened() -> UIImage {

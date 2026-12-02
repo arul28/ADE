@@ -4319,6 +4319,9 @@ private struct WorkChatComposerDraftInput: View {
   /// The key whose saved attachments are being brought back right now. The
   /// tray is not that draft's yet, so nothing may be persisted over it.
   @State private var restoringDraftKey: String?
+  /// The newest `restoreDraftAttachments` run. A run that finishes after a
+  /// newer one started (for the same chat, too) touches neither key above.
+  @State private var restoreAttemptToken: UUID?
   /// Set when `unresolvedRestoreKey`'s restore brought a ref back that the
   /// host could not answer. While the tray still matches the restored set
   /// (`unresolvedRestoreSignature`), no autosave rewrites that stored entry:
@@ -4966,6 +4969,8 @@ private struct WorkChatComposerDraftInput: View {
   private func restoreDraftAttachments() async {
     let key = draftPersistenceKey
     guard restoredDraftKey != key else { return }
+    let attemptToken = UUID()
+    restoreAttemptToken = attemptToken
     let previousKey = restoredDraftKey
     if !previousKey.isEmpty, previousKey != key {
       // The visible attachments belong to the chat we just left. Flush them
@@ -4985,6 +4990,9 @@ private struct WorkChatComposerDraftInput: View {
     }
     // A hold belongs to the tray that was restored; this tray is another.
     clearUnresolvedRestoreHold()
+    // Any older run is superseded by this one's token and will not clear its
+    // own marker, so this run drops it once the old tray is flushed.
+    restoringDraftKey = nil
     restoredDraftKey = key
     guard !key.isEmpty, inputAttachments.isEmpty,
           let entry = WorkComposerDraftStore.loadEntry(key),
@@ -5011,12 +5019,14 @@ private struct WorkChatComposerDraftInput: View {
       // `previousKey`: that tray was already flushed and cleared, and naming
       // it again would flush the empty tray over its draft), so no autosave
       // can write over the stored entry and the next run restores it again.
-      abandonDraftRestore(key)
+      abandonDraftRestore(key, attemptToken: attemptToken)
       return
     }
+    // A newer run owns the keys and the tray now.
+    guard restoreAttemptToken == attemptToken else { return }
     if restoringDraftKey == key { restoringDraftKey = nil }
     guard !Task.isCancelled else {
-      abandonDraftRestore(key)
+      abandonDraftRestore(key, attemptToken: attemptToken)
       return
     }
     guard draftPersistenceKey == key, restoredDraftKey == key else { return }
@@ -5098,7 +5108,9 @@ private struct WorkChatComposerDraftInput: View {
   }
 
   @MainActor
-  private func abandonDraftRestore(_ key: String) {
+  private func abandonDraftRestore(_ key: String, attemptToken: UUID) {
+    // A late cancelled run must not undo a newer run for the same key.
+    guard restoreAttemptToken == attemptToken else { return }
     if restoringDraftKey == key { restoringDraftKey = nil }
     if restoredDraftKey == key { restoredDraftKey = "" }
   }
