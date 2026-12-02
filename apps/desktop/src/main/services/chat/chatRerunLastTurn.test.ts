@@ -83,9 +83,13 @@ describe("chat rerun history", () => {
       ...queuedThenDelivered.slice(0, 4),
       envelope(5, { type: "status", turnStatus: "started", turnId: "turn-b" }),
       envelope(6, { type: "user_message", text: "queued one", steerId: "q1", turnId: "turn-b", deliveryState: "delivered" }),
+      envelope(7, { type: "error", message: "The provider failed the turn." }),
+      envelope(8, { type: "done", status: "failed", turnId: "turn-b" }),
     ]);
     expect(nativeQueue?.event.text).toBe("queued one");
     expect(nativeQueue?.envelope.sequence).toBe(6);
+    // The provider took it (its turn started first), so rerun rolls it back.
+    expect(nativeQueue?.delivered).toBe(true);
   });
 
   it("cuts a transcript line spanning the reverse-read chunk boundary", () => {

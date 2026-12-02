@@ -309,6 +309,11 @@ describe("ChatGitToolbar", () => {
         useAppStore.setState({ crossMachineLanesByMachineId: { "target-asleep": machineB(true) } as any });
       });
       await waitFor(() => expect(screen.queryByRole("button", { name: /#77/ })).toBeNull());
+      // Its answer still wins once its slice reads offline again.
+      act(() => {
+        useAppStore.setState({ crossMachineLanesByMachineId: { "target-asleep": machineB(false) } as any });
+      });
+      expect(screen.queryByRole("button", { name: /#77/ })).toBeNull();
     } finally {
       useAppStore.setState({ crossMachineLanesByMachineId: {} as any });
     }

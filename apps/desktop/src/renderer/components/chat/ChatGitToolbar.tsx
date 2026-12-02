@@ -184,16 +184,17 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
   const [dirtyCount, setDirtyCount] = useState(0);
   const [liveLinkedPrs, setLiveLinkedPrs] = useState<PrSummary[]>([]);
   const [liveLinkedPr, setLiveLinkedPr] = useState<PrSummary | null>(null);
-  // The last live read failed (no answer from the machine), as opposed to an
-  // answer with no PR, which a fresh unlink also gives.
-  const [liveReadFailed, setLiveReadFailed] = useState(false);
+  // How the machine last answered a PR read: not yet, with its PRs (none is an
+  // answer too, as a fresh unlink gives), or not at all.
+  const [liveRead, setLiveRead] = useState<"pending" | "answered" | "failed">("pending");
   // Another machine's PR rows, as the last read of its lanes carried them (what
   // the Work row shows). A sleeping DAEX Cloud computer answers no read, and a
-  // read never wakes it, so while that machine is offline or its live read
-  // fails the header shows these; no network.
+  // read never wakes it, so until the machine answers, while it is offline or
+  // its live read fails, the header shows these; no network.
   const pinMachine = useMachineEntryForBinding(foreignPin);
   const pinMachineOnline = pinMachine?.online ?? null;
-  const savedPinPrs = liveReadFailed || pinMachineOnline === false ? pinMachine?.prs ?? null : null;
+  const useSavedRows = liveRead === "failed" || (liveRead === "pending" && pinMachineOnline === false);
+  const savedPinPrs = useSavedRows ? pinMachine?.prs ?? null : null;
   const savedPr = useMemo(
     () => (savedPinPrs ? pickChatLanePrs(laneForPr, selectPrsForChatInLane(savedPinPrs, laneId, sessionId), sessionId) : null),
     [laneForPr, laneId, savedPinPrs, sessionId],
@@ -265,7 +266,7 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
       if (!requestIsCurrent()) return null;
       setLiveLinkedPrs(picked?.prs ?? []);
       setLiveLinkedPr(pr);
-      setLiveReadFailed(false);
+      setLiveRead("answered");
       setPrLoaded(true);
       if (options.live && pr && !pr.unmapped) {
         try {
@@ -291,7 +292,7 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
       if (requestIsCurrent()) {
         setLiveLinkedPrs([]);
         setLiveLinkedPr(null);
-        setLiveReadFailed(true);
+        setLiveRead("failed");
         setPrLoaded(true);
       }
       return null;
@@ -306,7 +307,7 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
     setDirtyCount(0);
     setLiveLinkedPrs([]);
     setLiveLinkedPr(null);
-    setLiveReadFailed(false);
+    setLiveRead("pending");
     setPrLoaded(false);
     setPrMenuOpen(false);
     setPrChecks(null);
@@ -321,9 +322,12 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
   // a PR event or the focus reconcile.
   const wasOnline = React.useRef(pinMachineOnline);
   useEffect(() => {
-    if (pinMachineOnline && wasOnline.current === false) void refreshPr();
+    if (pinMachineOnline && wasOnline.current === false) {
+      invalidatePrListCache({ projectRoot, pin: runtimePinRef.current, bindingKey: prListBindingKey });
+      void refreshPr();
+    }
     wasOnline.current = pinMachineOnline;
-  }, [pinMachineOnline, refreshPr]);
+  }, [pinMachineOnline, prListBindingKey, projectRoot, refreshPr]);
 
   // Re-poll after the runtime finishes an action (from either pane or toolbar)
   const prevBusy = React.useRef(runtime.busyAction);
@@ -394,9 +398,11 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
       if (eventIncludesLanePr || eventIncludesLinkedPr) {
         void refreshPr();
       } else if (current) {
-        // The linked PR vanished from the latest snapshot — clear the pill.
+        // The linked PR vanished from the latest snapshot — clear the pill. The
+        // snapshot is the machine's answer, so the saved rows stay out too.
         setLiveLinkedPrs([]);
         setLiveLinkedPr(null);
+        setLiveRead("answered");
       }
     }, feedPin);
     return () => {

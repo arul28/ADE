@@ -72,7 +72,10 @@ export function findLastTurnUserMessage(envelopes: readonly AgentChatEventEnvelo
     if (event.type !== "user_message" || !userMessageOpensOwnTurn(envelopes, index)) continue;
     if (typeof envelope.sequence !== "number") return null;
     let turnId = event.turnId?.trim() || null;
-    let delivered = false;
+    // Codex's own queue writes a delivered message after its turn started.
+    let delivered = turnId != null && envelopes.slice(0, index).some((earlier) => (
+      showsProviderTookTurn(earlier.event) && (earlier.event as { turnId?: unknown }).turnId === turnId
+    ));
     for (let later = index + 1; later < envelopes.length && !(delivered && turnId); later += 1) {
       const laterEvent = envelopes[later]!.event;
       if (!showsProviderTookTurn(laterEvent)) continue;
