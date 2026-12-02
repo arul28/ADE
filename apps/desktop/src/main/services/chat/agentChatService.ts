@@ -33877,6 +33877,8 @@ export function createAgentChatService(args: {
       providerSlashCommand?: boolean;
       forceClaudeUserMessage?: boolean;
       optimisticCodexTurnStart?: boolean;
+      /** A queued message this turn delivers: its row lands as `delivered` on that steer. */
+      steerId?: string;
       onDispatched?: () => void;
     },
   ): Promise<void> => {
@@ -34185,6 +34187,7 @@ export function createAgentChatService(args: {
           attachments,
           contextAttachments,
           metadata: args.metadata,
+          ...(args.steerId ? { steerId: args.steerId } : {}),
           laneDirectiveKey: args.laneDirectiveKey,
           onDispatched: markDispatched,
         });
@@ -41393,6 +41396,8 @@ export function createAgentChatService(args: {
       metadata?: AgentChatEventMetadata | null | undefined;
       laneDirectiveKey?: string | null;
       providerSlashCommand?: boolean;
+      /** A queued message this turn delivers: its row lands as `delivered` on that steer. */
+      steerId?: string;
       onDispatched?: () => void;
       onBackendDispatched?: () => void;
     },
@@ -41425,6 +41430,7 @@ export function createAgentChatService(args: {
       contextAttachments: args.contextAttachments ?? [],
       metadata: args.metadata,
       turnId,
+      ...(args.steerId ? { steerId: args.steerId } : {}),
       laneDirectiveKey: args.laneDirectiveKey,
       onDispatched: args.onDispatched,
     });
@@ -44439,8 +44445,9 @@ export function createAgentChatService(args: {
       providerSlashCommand?: boolean;
       forceClaudeUserMessage?: boolean;
       /**
-       * See `CursorSdkTurnArgs.steerId`. Read by the OpenCode path below and
-       * by `runClaudeTurn`; Pi and ACP ignore it.
+       * See `CursorSdkTurnArgs.steerId`. Read by the OpenCode path below,
+       * `runClaudeTurn`, `runPiTurn` and `runAcpTurn`; Muse stamps its own
+       * turn id instead.
        */
       steerId?: string;
       /**
@@ -53897,14 +53904,12 @@ export function createAgentChatService(args: {
       finalizeCancelledSteer(managed, nextSteer.steerId, runtime.activeTurnId, { removedSteer: nextSteer });
       return deliverNextQueuedSteerInner(managed, runtime);
     }
-    // A Cursor steer the live turn refused already has a row of its own. Its
-    // turn lands on that row as `delivered` instead of leaving it beside a
-    // second bubble. Taken at the shift, so a refusal still awaiting its answer
-    // sees the steer as taken, not lost.
-    const acceptedRowSteerId = takeAcceptedSteerRow(managed, nextSteer.steerId)
-      && runtime.kind === "cursor"
-      ? nextSteer.steerId
-      : undefined;
+    // A Cursor steer the live turn refused already has a row of its own; taken
+    // at the shift, so a refusal still awaiting its answer sees the steer as
+    // taken, not lost. Every turn below writes its message on the steer's id as
+    // `delivered`, so the steer's `queued` row settles and its bubble reads
+    // "Sent after turn" (Muse stamps its own turn id instead).
+    takeAcceptedSteerRow(managed, nextSteer.steerId);
 
     const trimmed = nextSteer.text.trim();
     if (!trimmed.length) {
@@ -53980,6 +53985,7 @@ export function createAgentChatService(args: {
         contextAttachments: nextSteer.contextAttachments,
         resolvedAttachments: nextSteer.resolvedAttachments,
         metadata: nextSteer.metadata,
+        steerId: nextSteer.steerId,
         laneDirectiveKey: shouldInjectLaneDirective ? laneDirectiveKey : null,
       });
     } else if (runtime.kind === "claude") {
@@ -54000,7 +54006,7 @@ export function createAgentChatService(args: {
         promptText,
         userText: trimmed,
         displayText,
-        ...(acceptedRowSteerId ? { steerId: acceptedRowSteerId } : {}),
+        steerId: nextSteer.steerId,
         attachments: nextSteer.attachments,
         contextAttachments: nextSteer.contextAttachments,
         resolvedAttachments: nextSteer.resolvedAttachments,
@@ -54012,6 +54018,7 @@ export function createAgentChatService(args: {
         promptText,
         userText: trimmed,
         displayText,
+        steerId: nextSteer.steerId,
         attachments: nextSteer.attachments,
         contextAttachments: nextSteer.contextAttachments,
         resolvedAttachments: nextSteer.resolvedAttachments,
@@ -54023,6 +54030,7 @@ export function createAgentChatService(args: {
         promptText, userText: trimmed, displayText,
         attachments: nextSteer.attachments, contextAttachments: nextSteer.contextAttachments,
         resolvedAttachments: nextSteer.resolvedAttachments, metadata: nextSteer.metadata,
+        steerId: nextSteer.steerId,
         laneDirectiveKey: shouldInjectLaneDirective ? laneDirectiveKey : null,
       });
     } else if (runtime.kind === "pi") {
@@ -54047,7 +54055,7 @@ export function createAgentChatService(args: {
         // reads the raw user text and, when the agent advertised the command,
         // sends it bare instead of the composed prompt.
         providerSlashCommand: runtime.kind === "acp" && isProviderSlashCommandInput(trimmed),
-        ...(acceptedRowSteerId ? { steerId: acceptedRowSteerId } : {}),
+        steerId: nextSteer.steerId,
         attachments: nextSteer.attachments,
         contextAttachments: nextSteer.contextAttachments,
         resolvedAttachments: nextSteer.resolvedAttachments,
@@ -70543,6 +70551,8 @@ export function createAgentChatService(args: {
     promptText: string; userText?: string; displayText: string; attachments: AgentChatFileRef[];
     contextAttachments: AgentChatContextAttachment[]; resolvedAttachments: ResolvedAgentChatFileRef[];
     metadata?: AgentChatEventMetadata | null; laneDirectiveKey?: string | null; turnId?: string;
+    /** A queued message this turn delivers: its row lands as `delivered` on that steer. */
+    steerId?: string;
     onDispatched?: () => void; onBackendDispatched?: () => void;
   }): Promise<void> => {
     const quickQuestionMainId = copilotQuickQuestionMainId(managed);
@@ -70603,6 +70613,7 @@ export function createAgentChatService(args: {
       text: userText, displayText, attachments: args.attachments,
       contextAttachments: args.contextAttachments, metadata: args.metadata, turnId,
       messageId: userMessageId,
+      ...(args.steerId ? { steerId: args.steerId } : {}),
       laneDirectiveKey: args.laneDirectiveKey, onDispatched: args.onDispatched,
     });
     // The Copilot worker can take a second to start: the turn shows as working meanwhile.
@@ -71000,6 +71011,8 @@ export function createAgentChatService(args: {
       laneDirectiveKey?: string | null;
       turnId?: string;
       optimisticDroidTurnStart?: boolean;
+      /** A queued message this turn delivers: its row lands as `delivered` on that steer. */
+      steerId?: string;
       onDispatched?: () => void;
       onBackendDispatched?: () => void;
     },
@@ -71045,6 +71058,7 @@ export function createAgentChatService(args: {
         contextAttachments: args.contextAttachments,
         metadata: args.metadata,
         turnId,
+        ...(args.steerId ? { steerId: args.steerId } : {}),
         laneDirectiveKey: args.laneDirectiveKey,
         onDispatched: args.onDispatched,
       });

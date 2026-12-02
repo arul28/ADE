@@ -37,6 +37,8 @@ import { selectChatPrs } from "../lanes/lanePageModel";
 import { GitHubStackBadge } from "../prs/shared/GitHubStackBadge";
 import { PrWatchPill } from "./PrWatchPill";
 import { withChatPin } from "./chatMachinePin";
+import { useCloudComputerAsleep } from "../remoteTargets/useCloudComputer";
+import { useMachineEntryForBinding } from "../../state/crossMachineLanes";
 import { BRAND } from "../../../shared/brand";
 
 // ---------------------------------------------------------------------------
@@ -183,8 +185,23 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
   }), [laneBaseRef, laneBranchRef, laneExpectedBranchRef, laneHeadBranchRef, laneId, laneType]);
 
   const [dirtyCount, setDirtyCount] = useState(0);
-  const [linkedPrs, setLinkedPrs] = useState<PrSummary[]>([]);
-  const [linkedPr, setLinkedPr] = useState<PrSummary | null>(null);
+  const [liveLinkedPrs, setLinkedPrs] = useState<PrSummary[]>([]);
+  const [liveLinkedPr, setLinkedPr] = useState<PrSummary | null>(null);
+  // A sleeping DAEX Cloud computer answers no read, and a read never wakes it.
+  // Its PR still shows, from the PRs the last read of that computer's lanes
+  // carried (what the Work row and the PR pane show too); no network.
+  const asleepBox = useCloudComputerAsleep(runtimePin);
+  const pinMachine = useMachineEntryForBinding(runtimePin);
+  const savedPinPrs = asleepBox ? pinMachine?.prs ?? null : null;
+  const savedPr = useMemo(() => {
+    if (!savedPinPrs) return null;
+    const lanePrs = selectPrsForChatInLane(savedPinPrs, laneId, sessionId);
+    const visible = selectChatPrs(laneForPr, lanePrs, sessionId);
+    const pr = pickPrimaryPr(visible) ?? selectPrimaryLanePr(laneForPr, lanePrs);
+    return pr ? { pr, prs: visible.length > 0 ? visible : [pr] } : null;
+  }, [laneForPr, laneId, savedPinPrs, sessionId]);
+  const linkedPr = liveLinkedPr ?? savedPr?.pr ?? null;
+  const linkedPrs = liveLinkedPr ? liveLinkedPrs : savedPr?.prs ?? liveLinkedPrs;
   const [prLoaded, setPrLoaded] = useState(false);
   const [prActionBusy, setPrActionBusy] = useState(false);
   const [prMenuOpen, setPrMenuOpen] = useState(false);
@@ -777,7 +794,8 @@ export const ChatGitToolbar = React.memo(function ChatGitToolbar({
       {prBadge ? (
         <div className="flex items-center gap-1.5">
           {prBadge}
-          {sessionId && linkedPr && !linkedPr.unmapped ? (
+          {/* The watch lives on the chat's computer; asleep, it can't be read or changed. */}
+          {sessionId && linkedPr && !linkedPr.unmapped && !asleepBox ? (
             <PrWatchPill sessionId={sessionId} pr={linkedPr} runtimePin={runtimePin} />
           ) : null}
           <AnimatePresence initial={false}>

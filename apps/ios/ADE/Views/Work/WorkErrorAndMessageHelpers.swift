@@ -2509,6 +2509,41 @@ func normalizedQueuedSteerText(_ text: String) -> String {
     .lowercased()
 }
 
+/// "Delivering your queued message…" notices whose message already arrived
+/// (desktop `filterChatDisplayEvents` in `chatHistoryWindow.ts`). The line
+/// says the message is on its way; left after it went, it reads as pending
+/// forever. The message row carries the steer's id; an older host wrote it
+/// with none, as the next message that opened its own turn (no steer id, or
+/// Muse's own turn id). Returns the notices' envelope ids.
+func workDeliveredQueueNoticeIds(_ transcript: [WorkChatEnvelope]) -> Set<String> {
+  var waiting: [(steerId: String, envelopeId: String)] = []
+  var delivered = Set<String>()
+  for envelope in transcript {
+    switch envelope.event {
+    case .systemNotice(_, let message, _, _, let steerId):
+      let steer = steerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      guard !steer.isEmpty, workIsQueuedDeliveryNotice(message) else { continue }
+      waiting.append((steer, envelope.id))
+    case .userMessage(_, _, let turnId, let steerId, let deliveryState, _):
+      guard !waiting.isEmpty else { continue }
+      let steer = steerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      if !steer.isEmpty && deliveryState == "queued" { continue }
+      let own = steer.isEmpty ? nil : waiting.firstIndex { $0.steerId == steer }
+      let opensOwnTurn = steer.isEmpty || steer == turnId?.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard let at = own ?? (opensOwnTurn ? 0 : nil) else { continue }
+      delivered.insert(waiting.remove(at: at).envelopeId)
+    default:
+      continue
+    }
+  }
+  return delivered
+}
+
+func workIsQueuedDeliveryNotice(_ message: String) -> Bool {
+  message.trimmingCharacters(in: .whitespacesAndNewlines)
+    .range(of: #"^Delivering (your )?queued message\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+}
+
 func workSystemNoticeResolvesQueuedSteer(_ message: String) -> Bool {
   let normalized = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
   return normalized.contains("cancelled")

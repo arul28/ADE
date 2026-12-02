@@ -15,6 +15,7 @@ import {
 } from "../../../shared/chatHistoryMerge";
 import { retainUnresolvedApprovalRequests } from "../../../shared/chatPendingInputRetention";
 import { steerNoticeResolvesSteer } from "../../../shared/steerOrder";
+import { isQueuedSteer } from "../../../shared/chatUserMessageStatus";
 
 const chatEventResidentSizeCache = new WeakMap<AgentChatEventEnvelope, number>();
 
@@ -917,36 +918,61 @@ function isSubagentTwin(envelope: AgentChatEventEnvelope): boolean {
   return envelope.event.type.startsWith("subagent.");
 }
 
+/**
+ * An event that can settle or hide a steer notice. Any user message counts: a
+ * host older than the steer-stamped delivery writes the delivered message with
+ * no steer id, and that row is what settles its "Delivering…" notice.
+ */
 function touchesSteerState(envelope: AgentChatEventEnvelope): boolean {
   const event = envelope.event;
-  return (event.type === "user_message" || event.type === "system_notice") && Boolean(event.steerId);
+  return event.type === "user_message" || (event.type === "system_notice" && Boolean(event.steerId));
 }
+
+const QUEUED_DELIVERY_NOTICE = /^Delivering (?:your )?queued message\b/i;
 
 function filterChatDisplayEvents(events: AgentChatEventEnvelope[]): ChatDisplayFilter {
   const settledSteerIds = new Set<string>();
+  // "Delivering your queued message…" says the message is on its way. Once
+  // its message row is in the transcript it went, and the line would read as
+  // still pending forever. The row carries the steer's id; an older host wrote
+  // it with none, as the next message that opened its own turn.
+  const deliveringSteerIds: string[] = [];
+  const deliveredSteerIds = new Set<string>();
   for (const { event } of events) {
-    if (event.type === "user_message" && event.steerId && event.deliveryState !== "queued") {
-      settledSteerIds.add(event.steerId);
+    if (event.type === "user_message") {
+      if (event.steerId && event.deliveryState === "queued") continue;
+      if (event.steerId) settledSteerIds.add(event.steerId);
+      // Its own steer's notice, else (a row that opened its own turn: no steer
+      // id, or Muse's turn id) the oldest one still waiting.
+      const own = event.steerId ? deliveringSteerIds.indexOf(event.steerId) : -1;
+      const at = own >= 0 ? own : isQueuedSteer(event) ? -1 : 0;
+      if (at >= 0 && deliveringSteerIds.length > 0) {
+        deliveredSteerIds.add(deliveringSteerIds[at]!);
+        deliveringSteerIds.splice(at, 1);
+      }
     } else if (
       event.type === "system_notice"
       && event.steerId
       && steerNoticeResolvesSteer(event.message)
     ) {
       settledSteerIds.add(event.steerId);
+      if (QUEUED_DELIVERY_NOTICE.test(event.message)) deliveringSteerIds.push(event.steerId);
     }
   }
   const droppedIndexes: number[] = [];
   const display = events.filter((envelope, index) => {
     const event = envelope.event;
     const hidden = isSubagentTwin(envelope)
-      // Historical immediate sends were first persisted as queued and then
-      // resolved under the same steer id. Once resolved, hide the obsolete
-      // queue notice so the transcript cannot contradict the delivered bubble.
       || (
         event.type === "system_notice"
         && Boolean(event.steerId)
-        && settledSteerIds.has(event.steerId!)
-        && /^Message queued\b/i.test(event.message)
+        && (
+          // Historical immediate sends were first persisted as queued and then
+          // resolved under the same steer id. Once resolved, hide the obsolete
+          // queue notice so the transcript cannot contradict the delivered bubble.
+          (settledSteerIds.has(event.steerId!) && /^Message queued\b/i.test(event.message))
+          || (deliveredSteerIds.has(event.steerId!) && QUEUED_DELIVERY_NOTICE.test(event.message))
+        )
       );
     if (hidden) droppedIndexes.push(index);
     return !hidden;
