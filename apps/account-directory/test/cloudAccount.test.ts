@@ -6384,7 +6384,11 @@ describe("ADE Cloud without a computer", () => {
     expect([refused.status, ((await refused.json()) as { error?: { code?: string } }).error?.code]).toEqual([409, "controls_need_computer"]);
     expect(providerCalls(harness, /POST .*\/instances$/)).toHaveLength(0);
     // Once one has, the launch continues the chat with the controls, which its computer applies before the message.
-    harness.exec("update cloud_computers set ade_features = 'chat_queue,chat_controls' where instance_id = ?", INSTANCE);
+    // A report from before the computer's last update started came from the image it left: it doesn't count.
+    harness.exec("update cloud_computers set ade_features = 'chat_queue,chat_controls', ade_version_at = ?, update_started_at = ? where instance_id = ?", NOW - 1_000, NOW, INSTANCE);
+    const stale = await send("m1b");
+    expect([stale.status, ((await stale.json()) as { error?: { code?: string } }).error?.code]).toEqual([409, "controls_need_computer"]);
+    harness.exec("update cloud_computers set ade_version_at = ? where instance_id = ?", NOW + 1_000, INSTANCE);
     const sent = await send("m2");
     expect([sent.status, ((await sent.json()) as { controlsKept?: boolean }).controlsKept]).toEqual([201, true]);
     const request = JSON.parse(String(harness.row("select request_json from cloud_launches").request_json)) as { continueChat?: { settings?: unknown } };

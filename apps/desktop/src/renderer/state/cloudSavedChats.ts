@@ -385,11 +385,12 @@ export function clearQueuedChatPicks(chatId: string): void {
 }
 
 /**
- * The picks each queued send carried, oldest first, by chat id, with when it
- * went (`savedChatSummary` shows them). One entry per send: a saved row newer
+ * The picks each queued send carried, by chat id, in the order the sends
+ * read them (so the latest pick wins when they overlap), with when the queue
+ * took each (`savedChatSummary` shows them). One entry per send: a saved row newer
  * than a send replaces that send's picks, never a later send's.
  */
-const sentChatPicks = new Map<string, Array<{ picks: QueuedChatPicks; sentAtMs: number }>>();
+const sentChatPicks = new Map<string, Array<{ picks: QueuedChatPicks; sentAtMs: number; pickedAtMs: number }>>();
 /** A computer that never saved a newer row: its sent picks stop showing after a day. */
 const SENT_PICKS_MAX_MS = 24 * 60 * 60 * 1000;
 /** The sends kept apart per chat: as many as a chat's queue holds open (`CLOUD_CHAT_MESSAGES_OPEN_PER_CHAT`). */
@@ -397,7 +398,7 @@ const SENT_PICKS_MAX_SENDS = 20;
 
 /**
  * The account's queue took a send that carried `sent` (the chat's picks as
- * the send read them). Those picks show until the computer saves a newer row,
+ * the send read them, at `pickedAtMs`). Those picks show until the computer saves a newer row,
  * which has them applied; without this the composer goes back to the older
  * saved settings meanwhile. All of `sent` is kept, even a key picked again
  * while the send was out: the computer may apply it, so a later send must
@@ -405,7 +406,7 @@ const SENT_PICKS_MAX_SENDS = 20;
  * it carried go; one picked while the send was out (another value, or a new
  * key) stays for the next send, and shows over the sent one.
  */
-export function noteQueuedChatPicksSent(chatId: string, sent: QueuedChatPicks | null): void {
+export function noteQueuedChatPicksSent(chatId: string, sent: QueuedChatPicks | null, pickedAtMs: number): void {
   if (!sent || Object.keys(sent).length === 0) return;
   const current = queuedChatPicks.get(chatId);
   if (current) {
@@ -418,7 +419,9 @@ export function noteQueuedChatPicksSent(chatId: string, sent: QueuedChatPicks | 
   }
   const nowMs = Date.now();
   const sends = (sentChatPicks.get(chatId) ?? []).filter((entry) => nowMs - entry.sentAtMs < SENT_PICKS_MAX_MS);
-  sends.push({ picks: { ...sent }, sentAtMs: nowMs });
+  // Two sends can overlap and answer out of order: each goes where its picks were read.
+  const at = sends.findIndex((entry) => entry.pickedAtMs > pickedAtMs);
+  sends.splice(at < 0 ? sends.length : at, 0, { picks: { ...sent }, sentAtMs: nowMs, pickedAtMs });
   // Past the cap, the oldest send folds into the next one, so each field keeps its latest choice.
   while (sends.length > SENT_PICKS_MAX_SENDS) {
     const oldest = sends.shift();

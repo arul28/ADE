@@ -299,7 +299,7 @@ describe("a model change for a chat whose ADE Cloud computer is asleep", () => {
     );
     await api.updateSession({ sessionId: "chat-1", ...lowered }, PIN);
     // The account's queue took the first send with these picks.
-    noteQueuedChatPicksSent("chat-1", peekQueuedChatPicks("chat-1"));
+    noteQueuedChatPicksSent("chat-1", peekQueuedChatPicks("chat-1"), Date.now());
     expect(peekQueuedChatPicks("chat-1")).toBeNull();
 
     const outcome = api.send(ARGS, PIN);

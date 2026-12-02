@@ -2326,7 +2326,14 @@ export function cloudChatMessageRequiredControlsKept(raw: unknown, checked: Clou
   if (checked?.controlsRequired !== true) return false;
   const sent = record.controls && typeof record.controls === "object" ? record.controls as Record<string, unknown> : {};
   const kept: Record<string, unknown> = checked.controls ?? {};
-  return Object.entries(sent).every(([key, value]) => value === undefined || key in kept);
+  return Object.entries(sent).every(([key, value]) => {
+    if (value === undefined) return true;
+    if (!(key in kept)) return false;
+    // Cursor's values: each one sent must be kept (a value past the cap, or one this server can't read, is not).
+    if (key !== "cursorConfigValues" || !value || typeof value !== "object") return true;
+    const keptValues = kept.cursorConfigValues;
+    return Boolean(keptValues) && Object.keys(value).every((entry) => entry in (keptValues as Record<string, unknown>));
+  });
 }
 
 /**

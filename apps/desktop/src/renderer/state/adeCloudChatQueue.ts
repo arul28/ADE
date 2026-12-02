@@ -301,6 +301,7 @@ export const sendThroughAdeCloudQueue: SavedChatQueueSend = async (location, arg
   // computer applies a sent model as a pick, and a gone computer's launch
   // falls back to the saved model. "Compact first" is this message's own choice.
   const queuedPicks = peekQueuedChatPicks(location.chatId);
+  const pickedAtMs = Date.now();
   const { modelId: pickedModel, settings } = queuedSendSettings(location, null, args.compactFirst);
   // A picked model names the agent it runs on: the message shows as that agent's, and a gone computer's
   // launch starts the chat on it, not on the saved one.
@@ -316,7 +317,7 @@ export const sendThroughAdeCloudQueue: SavedChatQueueSend = async (location, arg
   });
   if (answer.state === "unsupported") return "unsupported";
   if (answer.state === "refused") throw new Error(answer.message);
-  noteQueuedChatPicksSent(location.chatId, queuedPicks);
+  noteQueuedChatPicksSent(location.chatId, queuedPicks, pickedAtMs);
   noteAdeCloudQueuedSend({ machineKey: location.machineKey, chatId: location.chatId }, answer, { text, provider, modelId: pickedModel ?? location.row.model ?? null });
   return "sent";
 };

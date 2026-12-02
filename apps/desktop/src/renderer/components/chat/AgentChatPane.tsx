@@ -17314,6 +17314,12 @@ export function AgentChatPane({
       return "refused";
     }
     if (!text) return "refused";
+    // The box's model and controls are this chat's only once its own summary is in: until then they can still be
+    // the chat shown before, and the message would carry that chat's access level.
+    if (selectedSession?.sessionId !== chat.chatId) {
+      setError({ message: "This chat is still loading. Send again in a moment.", kind: "hint" });
+      return "refused";
+    }
     if (cloudQueueSendInFlightRef.current) return "refused";
     cloudQueueSendInFlightRef.current = true;
     const messageId = newClientSendId();
@@ -17330,6 +17336,7 @@ export function AgentChatPane({
     // here lives only in the box.
     const picked = buildDeferredSessionUpdate(chat.chatId, nativeControlsRef.current, true).update;
     const queuedPicks = peekQueuedChatPicks(chat.chatId);
+    const pickedAtMs = Date.now();
     const { settings } = queuedSendSettings(
       savedChatLocation(chatForeignPin, chat.chatId, () => false) ?? { chatId: chat.chatId, row: { provider } },
       { ...picked, ...(modelId ? { modelId } : {}) },
@@ -17343,7 +17350,7 @@ export function AgentChatPane({
       }
       // Queued: the chat shows it as its own queued row (`adeCloudChatQueue.ts`),
       // the box clears, and the chat stays selected with the launch's card.
-      noteQueuedChatPicksSent(chat.chatId, queuedPicks);
+      noteQueuedChatPicksSent(chat.chatId, queuedPicks, pickedAtMs);
       noteAdeCloudQueuedSend(chat, answer, { text, provider, modelId: modelId || null });
       sentPromptHistory.record(text);
       // A size picked while the send was out stays for the next send.
