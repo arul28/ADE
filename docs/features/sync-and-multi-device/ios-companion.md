@@ -293,6 +293,9 @@ GitHub directly when the project's computer is not connected.
 ## DAEX Cloud on the phone
 
 Every cloud computer is shown as "DAEX Cloud" (`CloudLaneComputerLabels.label`).
+Machine lists and filters (Work Machine filter, Lanes chips, Duo split menu)
+fold all cloud computers into one DAEX Cloud entry, while create-lane, personal
+chats, and provider accounts omit individual cloud computers.
 
 - **Reading never wakes**: saved chats, copies, Git summaries, files, history,
   the CTO copy, Linear and Settings › DAEX Cloud come from the account server or

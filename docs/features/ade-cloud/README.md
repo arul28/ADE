@@ -89,7 +89,9 @@ account calls), `cloudApiClient.ts` (typed fetch client), `cloudTiers.ts`,
 UI: `renderer/components/settings/cloudDashboard/*`,
 `renderer/components/cloudLane/*` (`CloudLaneHeaderButton.tsx`,
 `CloudLaneComputerPanel.tsx`, `cloudLaneStatus.ts`, `CloudLaneSavedWork.tsx`),
-`renderer/components/remoteTargets/cloudBrand.tsx`; iOS `Views/Cloud/`.
+`renderer/components/remoteTargets/cloudBrand.tsx`,
+`renderer/state/adeCloudLaneIndex.ts` (`isAdeCloudComputer`),
+`renderer/state/laneMachineRouting.ts` (`personMachineCount`, `connectedPersonRemoteCount`); iOS `Views/Cloud/`.
 
 Image: `infra/ade-cloud/` (see its README).
 
@@ -116,6 +118,15 @@ Image: `infra/ade-cloud/` (see its README).
   `DAEX Cloud computer` and the old `ADE Cloud computer` forms).
 - **A lane computer has one lane**; lane lists leave out its main checkout
   (`crossMachineLanes.ts`).
+- **DAEX Cloud is one machine in every machine list, filter, picker and count.**
+  Desktop and web fold every cloud computer into one DAEX Cloud entry through
+  `isAdeCloudComputer` (`renderer/state/adeCloudLaneIndex.ts`),
+  `personMachineCount`, and `connectedPersonRemoteCount` (`laneMachineRouting.ts`),
+  and iOS folds them in `WorkRemoteMachineRows.swift`, `LanesTabView.swift`, and
+  `DuoLanesSplit.swift`, while each cloud lane still routes to its own computer
+  by its pin. `daex machines list` keeps one row per cloud computer for agents
+  and prints a note (`cloudComputersListNote`) that people see them as one
+  "DAEX Cloud".
 
 ## The provider seam
 
